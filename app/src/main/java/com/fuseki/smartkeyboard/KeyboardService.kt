@@ -1,0 +1,907 @@
+package com.fuseki.smartkeyboard
+
+import android.content.Intent
+import android.inputmethodservice.InputMethodService
+import android.text.InputType
+import android.util.Log
+import android.view.KeyEvent
+import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.ExtractedText
+import android.view.inputmethod.ExtractedTextRequest
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputMethodManager
+import android.widget.LinearLayout
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import com.fuseki.smartkeyboard.clipboard.ClipItem
+import com.fuseki.smartkeyboard.clipboard.ClipboardHistoryActivity
+import com.fuseki.smartkeyboard.clipboard.ClipboardRepository
+import com.fuseki.smartkeyboard.mcphee.McPheeAnalysis
+import com.fuseki.smartkeyboard.mcphee.McPheeBackwardFix
+import com.fuseki.smartkeyboard.mcphee.McPheeDictSummary
+import com.fuseki.smartkeyboard.mcphee.McPheeFix
+import com.fuseki.smartkeyboard.mcphee.McPheeIssue
+import com.fuseki.smartkeyboard.mcphee.McPheeOriginReport
+import com.fuseki.smartkeyboard.mcphee.McPheeRuntimeHolder
+import com.fuseki.smartkeyboard.mcphee.ShiftMode
+import com.fuseki.smartkeyboard.mcphee.ShiftStateMachine
+import com.fuseki.smartkeyboard.mcphee.TextEditPlanner
+import com.fuseki.smartkeyboard.ui.ClipboardPanelView
+import com.fuseki.smartkeyboard.ui.KeyCode
+import com.fuseki.smartkeyboard.ui.KeyboardLayout
+import com.fuseki.smartkeyboard.ui.KeyboardView
+import com.fuseki.smartkeyboard.ui.McpheePanelView
+import com.fuseki.smartkeyboard.ui.McpheeStripView
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+
+/**
+ * Main InputMethodService combining precise non-swipe QWERTY input,
+ * SQLite clipboard history, and canonical McPhee checking via QuickJS.
+ */
+class KeyboardService :
+    InputMethodService(),
+    KeyboardView.KeyboardActionListener,
+    McpheeStripView.Listener,
+    McpheePanelView.Listener,
+    ClipboardPanelView.Listener {
+
+    private enum class DrawerMode { KEYS, MCPHEE, CLIPBOARD }
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private lateinit var prefsStore: PrefsStore
+    private lateinit var clipboardRepository: ClipboardRepository
+    private val shiftState = ShiftStateMachine()
+
+    private var rootContainer: LinearLayout? = null
+    private var stripView: McpheeStripView? = null
+    private var keyboardView: KeyboardView? = null
+    private var mcpheePanelView: McpheePanelView? = null
+    private var clipboardPanelView: ClipboardPanelView? = null
+
+    private var drawerMode: DrawerMode = DrawerMode.KEYS
+    private var pendingLayout: KeyboardLayout = KeyboardLayout.QWERTY
+    private var pendingEnterLabel: String = "\u21b5"
+    private var currentPackageName: String? = null
+    private var currentFieldId: Int = 0
+    private var currentProfile: String = PrefsStore.PROFILE_STANDARD
+    private var currentFieldDisabledReason: String? = null
+
+    private var runtimeState: McPheeRuntimeHolder.RuntimeState = McPheeRuntimeHolder.RuntimeState()
+    private var latestAnalysis: McPheeAnalysis? = null
+    private var latestBackwardFix: McPheeBackwardFix? = null
+    private var latestOriginReport: McPheeOriginReport? = null
+    private var latestDictSummary: McPheeDictSummary = McPheeDictSummary()
+    private var recentClips: List<ClipItem> = emptyList()
+    private var lastUndoRecord: TextEditPlanner.UndoRecord? = null
+
+    private var analyzeJob: Job? = null
+    private var suppressNextSelectionAnalyze: Boolean = false
+
+    override fun onCreate() {
+        super.onCreate()
+        prefsStore = PrefsStore(this)
+        clipboardRepository = ClipboardRepository.getInstance(this)
+        McPheeRuntimeHolder.ensureStarted(this, prefsStore.defaultProfile)
+
+        serviceScope.launch {
+            McPheeRuntimeHolder.state.collectLatest { state ->
+                runtimeState = state
+                if (state.status == McPheeRuntimeHolder.Status.READY) {
+                    refreshDictSummary()
+                    scheduleAnalyze(delayMs = 0L)
+                } else {
+                    renderUi()
+                }
+            }
+        }
+
+        serviceScope.launch {
+            clipboardRepository.recentClips.collectLatest { clips ->
+                recentClips = clips
+                clipboardPanelView?.updateClips(clips)
+                renderStrip()
+            }
+        }
+    }
+
+    override fun onCreateInputView(): View {
+        val strip = McpheeStripView(this).apply {
+            listener = this@KeyboardService
+        }
+        val kb = KeyboardView(this).apply {
+            setKeyboardActionListener(this@KeyboardService)
+            setLayout(pendingLayout)
+            setEnterLabel(pendingEnterLabel)
+        }
+        val mPanel = McpheePanelView(this).apply {
+            listener = this@KeyboardService
+            visibility = View.GONE
+        }
+        val cPanel = ClipboardPanelView(this).apply {
+            listener = this@KeyboardService
+            visibility = View.GONE
+        }
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(strip)
+            addView(kb)
+            addView(mPanel)
+            addView(cPanel)
+        }
+
+        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+            val navBottom = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
+            v.setPadding(0, 0, 0, navBottom)
+            insets
+        }
+
+        stripView = strip
+        keyboardView = kb
+        mcpheePanelView = mPanel
+        clipboardPanelView = cPanel
+        rootContainer = root
+
+        applyPrefsToViews()
+        syncDrawerVisibility()
+        renderUi()
+        return root
+    }
+
+    override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
+        super.onStartInput(attribute, restarting)
+        val newPkg = attribute?.packageName
+        val newFieldId = attribute?.fieldId ?: 0
+        val fieldChanged = !restarting || newPkg != currentPackageName || newFieldId != currentFieldId
+
+        currentPackageName = newPkg
+        currentFieldId = newFieldId
+        currentProfile = prefsStore.profileForPackage(newPkg)
+        currentFieldDisabledReason = disabledReasonFor(attribute)
+        pendingLayout = layoutForEditorInfo(attribute)
+        pendingEnterLabel = enterLabelForEditorInfo(attribute)
+
+        if (fieldChanged) {
+            lastUndoRecord = null
+            latestAnalysis = null
+            latestBackwardFix = null
+            latestOriginReport = null
+            serviceScope.launch {
+                runCatching { McPheeRuntimeHolder.engineOrNull()?.clearSessionRepeats() }
+            }
+        }
+
+        keyboardView?.let { kb ->
+            kb.setLayout(pendingLayout)
+            kb.setEnterLabel(pendingEnterLabel)
+        }
+        shiftState.reset()
+        updateShiftDisplay()
+    }
+
+    override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
+        super.onStartInputView(info, restarting)
+        applyPrefsToViews()
+        drawerMode = DrawerMode.KEYS
+        syncDrawerVisibility()
+        clipboardRepository.captureCurrentClipboard(currentPackageName)
+        maybeAutoShift()
+        scheduleAnalyze(delayMs = 40L)
+    }
+
+    override fun onUpdateSelection(
+        oldSelStart: Int,
+        oldSelEnd: Int,
+        newSelStart: Int,
+        newSelEnd: Int,
+        candidatesStart: Int,
+        candidatesEnd: Int,
+    ) {
+        super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        if (suppressNextSelectionAnalyze) {
+            suppressNextSelectionAnalyze = false
+            return
+        }
+        if (newSelStart != oldSelStart || newSelEnd != oldSelEnd) {
+            maybeAutoShift()
+            scheduleAnalyze(delayMs = ANALYZE_DEBOUNCE_MS)
+        }
+    }
+
+    override fun onFinishInputView(finishingInput: Boolean) {
+        keyboardView?.dismissPopups()
+        analyzeJob?.cancel()
+        super.onFinishInputView(finishingInput)
+    }
+
+    override fun onDestroy() {
+        analyzeJob?.cancel()
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+
+    // ---- KeyboardView.KeyboardActionListener ----
+
+    override fun onKeyPress(keyCode: Int, keyLabel: String) {
+        val ic = currentInputConnection ?: return
+        when (keyCode) {
+            KeyCode.DELETE -> handleDelete(ic)
+            KeyCode.ENTER -> handleEnter(ic)
+            KeyCode.SPACE -> {
+                commitTextWithUndoClear(ic, " ")
+                maybeAutoShift()
+                scheduleAnalyze(delayMs = 120L)
+            }
+            KeyCode.SHIFT -> {
+                shiftState.onShiftTap(System.currentTimeMillis())
+                updateShiftDisplay()
+            }
+            KeyCode.SYMBOLS -> toggleSymbolsLayout()
+            KeyCode.LETTERS -> keyboardView?.setLayout(KeyboardLayout.QWERTY)
+            KeyCode.IME_SWITCH -> {
+                val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
+                imm.showInputMethodPicker()
+            }
+            else -> {
+                val text = if (shiftState.isUpperCase && keyLabel.length == 1 && keyLabel[0].isLetter()) {
+                    keyLabel.uppercase()
+                } else {
+                    keyLabel
+                }
+                commitTextWithUndoClear(ic, text)
+                shiftState.onCharacterCommitted()
+                updateShiftDisplay()
+                val debounce = if (text.any { !it.isLetterOrDigit() }) 120L else ANALYZE_DEBOUNCE_MS
+                scheduleAnalyze(delayMs = debounce)
+            }
+        }
+    }
+
+    override fun onKeyLongPressCommit(charText: String) {
+        val ic = currentInputConnection ?: return
+        commitTextWithUndoClear(ic, charText)
+        shiftState.onCharacterCommitted()
+        updateShiftDisplay()
+        scheduleAnalyze(delayMs = ANALYZE_DEBOUNCE_MS)
+    }
+
+    // ---- McpheeStripView.Listener ----
+
+    override fun onToggleMcpheePanel() {
+        drawerMode = if (drawerMode == DrawerMode.MCPHEE) DrawerMode.KEYS else DrawerMode.MCPHEE
+        if (drawerMode == DrawerMode.MCPHEE) {
+            refreshDictSummary()
+            scheduleAnalyze(delayMs = 0L)
+        }
+        syncDrawerVisibility()
+        renderUi()
+    }
+
+    override fun onRetryMcpheeInit() {
+        McPheeRuntimeHolder.retry(this, prefsStore.defaultProfile)
+    }
+
+    override fun onApplyBackwardFix() {
+        val bf = latestBackwardFix ?: return
+        if (!bf.found || bf.to.isEmpty()) return
+        applySpanEdit(
+            start = bf.start,
+            end = bf.end,
+            expectedOriginal = bf.from,
+            replacement = bf.to,
+        )
+    }
+
+    override fun onUndoLastMcpheeEdit() {
+        val undo = lastUndoRecord ?: return
+        val ic = currentInputConnection ?: return
+        val extracted = readExtractedText(ic) ?: return
+        val currentText = extracted.text?.toString() ?: return
+        val plan = TextEditPlanner.planUndo(currentText, undo) ?: run {
+            lastUndoRecord = null
+            renderStrip()
+            return
+        }
+        commitPlannedReplacement(ic, extracted.startOffset, plan)
+        lastUndoRecord = null
+        scheduleAnalyze(delayMs = 0L)
+    }
+
+    override fun onIssueChipClicked(issue: McPheeIssue) {
+        if (issue.kind == "echo" || issue.kind == "obscure") {
+            jumpToNextOccurrence(issue)
+            return
+        }
+        val fix = issue.bestFix
+        if (fix != null) {
+            val expected = if (fix.start == issue.start && fix.end == issue.end) issue.value else null
+            applySpanEdit(fix.start, fix.end, expected, fix.to)
+            return
+        }
+        drawerMode = DrawerMode.MCPHEE
+        syncDrawerVisibility()
+        mcpheePanelView?.focusIssue(issue.id)
+        renderUi()
+    }
+
+    override fun onClipChipClicked(clip: ClipItem) {
+        pasteClipContent(clip)
+    }
+
+    override fun onToggleClipboardPanel() {
+        drawerMode = if (drawerMode == DrawerMode.CLIPBOARD) DrawerMode.KEYS else DrawerMode.CLIPBOARD
+        if (drawerMode == DrawerMode.CLIPBOARD) {
+            clipboardRepository.captureCurrentClipboard(currentPackageName)
+        }
+        syncDrawerVisibility()
+        renderUi()
+    }
+
+    override fun onOpenSettings() {
+        val intent = Intent(this, SettingsActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        startActivity(intent)
+    }
+
+    // ---- McpheePanelView.Listener ----
+
+    override fun onClosePanel() {
+        drawerMode = DrawerMode.KEYS
+        syncDrawerVisibility()
+        renderUi()
+    }
+
+    override fun onSelectProfile(profile: String) {
+        currentProfile = PrefsStore.normalizeProfile(profile)
+        prefsStore.setProfileForPackage(currentPackageName, currentProfile)
+        scheduleAnalyze(delayMs = 0L)
+    }
+
+    override fun onRecheck() {
+        latestOriginReport = null
+        refreshDictSummary()
+        scheduleAnalyze(delayMs = 0L)
+    }
+
+    override fun onFixAll() {
+        val engine = McPheeRuntimeHolder.engineOrNull() ?: return
+        val ic = currentInputConnection ?: return
+        val extracted = readExtractedText(ic) ?: return
+        val currentText = extracted.text?.toString() ?: return
+        val selStart = extracted.selectionStart
+        val selEnd = extracted.selectionEnd
+
+        serviceScope.launch {
+            try {
+                val plan = engine.planLocalFix(currentText, currentProfile)
+                if (plan.text == currentText) return@launch
+                applyFullRewrite(ic, currentText, selStart, selEnd, plan.text)
+                scheduleAnalyze(delayMs = 0L)
+            } catch (t: Throwable) {
+                Log.e(TAG, "Fix-all failed: ${t.javaClass.simpleName}")
+            }
+        }
+    }
+
+    override fun onApplyFix(issue: McPheeIssue, fix: McPheeFix) {
+        val expected = if (fix.start == issue.start && fix.end == issue.end) issue.value else null
+        applySpanEdit(fix.start, fix.end, expected, fix.to)
+    }
+
+    override fun onJumpOccurrence(issue: McPheeIssue) {
+        jumpToNextOccurrence(issue)
+    }
+
+    override fun onAddCustomWord(word: String) {
+        val engine = McPheeRuntimeHolder.engineOrNull() ?: return
+        serviceScope.launch {
+            runCatching { engine.addCustomWord(word) }
+                .onFailure { Log.e(TAG, "addCustomWord failed: ${it.javaClass.simpleName}") }
+            refreshDictSummary()
+            scheduleAnalyze(delayMs = 0L)
+        }
+    }
+
+    override fun onRemoveCustomWord(word: String) {
+        val engine = McPheeRuntimeHolder.engineOrNull() ?: return
+        serviceScope.launch {
+            runCatching { engine.removeCustomWord(word) }
+                .onFailure { Log.e(TAG, "removeCustomWord failed: ${it.javaClass.simpleName}") }
+            refreshDictSummary()
+            scheduleAnalyze(delayMs = 0L)
+        }
+    }
+
+    override fun onIgnoreWord(word: String) {
+        val engine = McPheeRuntimeHolder.engineOrNull() ?: return
+        serviceScope.launch {
+            runCatching { engine.ignoreWord(word) }
+                .onFailure { Log.e(TAG, "ignoreWord failed: ${it.javaClass.simpleName}") }
+            refreshDictSummary()
+            scheduleAnalyze(delayMs = 0L)
+        }
+    }
+
+    override fun onUnignoreWord(word: String) {
+        val engine = McPheeRuntimeHolder.engineOrNull() ?: return
+        serviceScope.launch {
+            runCatching { engine.unignoreWord(word) }
+                .onFailure { Log.e(TAG, "unignoreWord failed: ${it.javaClass.simpleName}") }
+            refreshDictSummary()
+            scheduleAnalyze(delayMs = 0L)
+        }
+    }
+
+    override fun onUnignoreAll() {
+        val engine = McPheeRuntimeHolder.engineOrNull() ?: return
+        serviceScope.launch {
+            runCatching { engine.unignoreAll() }
+                .onFailure { Log.e(TAG, "unignoreAll failed: ${it.javaClass.simpleName}") }
+            refreshDictSummary()
+            scheduleAnalyze(delayMs = 0L)
+        }
+    }
+
+    override fun onIgnoreRepeat(norm: String) {
+        val engine = McPheeRuntimeHolder.engineOrNull() ?: return
+        serviceScope.launch {
+            runCatching { engine.ignoreRepeat(norm) }
+                .onFailure { Log.e(TAG, "ignoreRepeat failed: ${it.javaClass.simpleName}") }
+            scheduleAnalyze(delayMs = 0L)
+        }
+    }
+
+    override fun onMarkNotRare(word: String) {
+        val engine = McPheeRuntimeHolder.engineOrNull() ?: return
+        serviceScope.launch {
+            runCatching { engine.markNotRare(word) }
+                .onFailure { Log.e(TAG, "markNotRare failed: ${it.javaClass.simpleName}") }
+            refreshDictSummary()
+            scheduleAnalyze(delayMs = 0L)
+        }
+    }
+
+    override fun onUnmarkNotRare(word: String) {
+        val engine = McPheeRuntimeHolder.engineOrNull() ?: return
+        serviceScope.launch {
+            runCatching { engine.unmarkNotRare(word) }
+                .onFailure { Log.e(TAG, "unmarkNotRare failed: ${it.javaClass.simpleName}") }
+            refreshDictSummary()
+            scheduleAnalyze(delayMs = 0L)
+        }
+    }
+
+    override fun onConvertCaps(styleId: String) {
+        val engine = McPheeRuntimeHolder.engineOrNull() ?: return
+        val ic = currentInputConnection ?: return
+        val extracted = readExtractedText(ic) ?: return
+        val currentText = extracted.text?.toString() ?: return
+        val selStart = extracted.selectionStart
+        val selEnd = extracted.selectionEnd
+
+        serviceScope.launch {
+            try {
+                val res = engine.convertCaps(currentText, styleId, currentProfile)
+                if (res.text != currentText) {
+                    applyFullRewrite(ic, currentText, selStart, selEnd, res.text)
+                    scheduleAnalyze(delayMs = 0L)
+                }
+            } catch (t: Throwable) {
+                Log.e(TAG, "convertCaps failed: ${t.javaClass.simpleName}")
+            }
+        }
+    }
+
+    override fun onRequestOrigins() {
+        val engine = McPheeRuntimeHolder.engineOrNull() ?: return
+        val ic = currentInputConnection ?: return
+        val text = readExtractedText(ic)?.text?.toString() ?: return
+        serviceScope.launch {
+            try {
+                latestOriginReport = engine.originReport(text, currentProfile)
+                renderUi()
+            } catch (t: Throwable) {
+                Log.e(TAG, "originReport failed: ${t.javaClass.simpleName}")
+            }
+        }
+    }
+
+    override fun onReplaceOriginWord(wordKey: String, replacement: String) {
+        val report = latestOriginReport ?: return
+        val suggestion = report.suggestions.firstOrNull { it.key == wordKey } ?: return
+        val firstSpan = suggestion.spans.firstOrNull() ?: return
+        if (firstSpan.size < 2) return
+        applySpanEdit(firstSpan[0], firstSpan[1], null, replacement)
+        latestOriginReport = null
+        onRequestOrigins()
+    }
+
+    override fun onIgnoreOriginWord(word: String) {
+        val engine = McPheeRuntimeHolder.engineOrNull() ?: return
+        serviceScope.launch {
+            runCatching { engine.ignoreOriginSuggestion(word) }
+            latestOriginReport = null
+            onRequestOrigins()
+        }
+    }
+
+    // ---- ClipboardPanelView.Listener ----
+
+    override fun onCloseClipboardPanel() {
+        drawerMode = DrawerMode.KEYS
+        syncDrawerVisibility()
+        renderUi()
+    }
+
+    override fun onPasteClip(clip: ClipItem) {
+        pasteClipContent(clip)
+    }
+
+    override fun onTogglePinClip(clip: ClipItem) {
+        serviceScope.launch {
+            clipboardRepository.togglePinned(clip.id)
+        }
+    }
+
+    override fun onDeleteClip(clip: ClipItem) {
+        serviceScope.launch {
+            clipboardRepository.deleteClip(clip.id)
+        }
+    }
+
+    override fun onClearUnpinnedClips() {
+        serviceScope.launch {
+            clipboardRepository.clearUnpinned()
+        }
+    }
+
+    override fun onOpenFullHistory() {
+        val intent = Intent(this, ClipboardHistoryActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        startActivity(intent)
+    }
+
+    // ---- Internals ----
+
+    private fun applyPrefsToViews() {
+        keyboardView?.apply {
+            setHapticsEnabled(prefsStore.hapticsEnabled)
+            setNumberRowEnabled(prefsStore.numberRowEnabled)
+            setHeightScale(prefsStore.heightPreset.scale)
+            val kbH = currentKeyboardHeightPx()
+            mcpheePanelView?.setPanelHeightPx(kbH)
+            clipboardPanelView?.setPanelHeightPx(kbH)
+        }
+    }
+
+    private fun syncDrawerVisibility() {
+        keyboardView?.visibility = if (drawerMode == DrawerMode.KEYS) View.VISIBLE else View.GONE
+        mcpheePanelView?.visibility = if (drawerMode == DrawerMode.MCPHEE) View.VISIBLE else View.GONE
+        clipboardPanelView?.visibility = if (drawerMode == DrawerMode.CLIPBOARD) View.VISIBLE else View.GONE
+    }
+
+    private fun handleDelete(ic: InputConnection) {
+        lastUndoRecord = null
+        val extracted = readExtractedText(ic)
+        if (extracted != null && extracted.selectionStart != extracted.selectionEnd) {
+            ic.commitText("", 1)
+        } else {
+            val selected = ic.getSelectedText(0)
+            if (!selected.isNullOrEmpty()) {
+                ic.commitText("", 1)
+            } else {
+                ic.deleteSurroundingTextInCodePoints(1, 0)
+            }
+        }
+        maybeAutoShift()
+        scheduleAnalyze(delayMs = ANALYZE_DEBOUNCE_MS)
+    }
+
+    private fun handleEnter(ic: InputConnection) {
+        lastUndoRecord = null
+        val info = currentInputEditorInfo
+        val imeOptions = info?.imeOptions ?: 0
+        val action = imeOptions and EditorInfo.IME_MASK_ACTION
+        val noEnterAction = (imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0
+        val multiLine = ((info?.inputType ?: 0) and EditorInfo.TYPE_TEXT_FLAG_MULTI_LINE) != 0
+
+        if (!multiLine && !noEnterAction && action != EditorInfo.IME_ACTION_NONE && action != EditorInfo.IME_ACTION_UNSPECIFIED) {
+            ic.performEditorAction(action)
+        } else if (!multiLine && noEnterAction) {
+            ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
+            ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
+        } else {
+            ic.commitText("\n", 1)
+        }
+        maybeAutoShift()
+        scheduleAnalyze(delayMs = 150L)
+    }
+
+    private fun commitTextWithUndoClear(ic: InputConnection, text: String) {
+        lastUndoRecord = null
+        ic.commitText(text, 1)
+    }
+
+    private fun pasteClipContent(clip: ClipItem) {
+        val ic = currentInputConnection ?: return
+        commitTextWithUndoClear(ic, clip.content)
+        scheduleAnalyze(delayMs = 120L)
+    }
+
+    private fun toggleSymbolsLayout() {
+        val kb = keyboardView ?: return
+        val next = when (kb.currentLayout) {
+            KeyboardLayout.QWERTY -> KeyboardLayout.SYMBOLS_1
+            KeyboardLayout.SYMBOLS_1 -> KeyboardLayout.SYMBOLS_2
+            KeyboardLayout.SYMBOLS_2 -> KeyboardLayout.QWERTY
+            else -> KeyboardLayout.SYMBOLS_1
+        }
+        kb.setLayout(next)
+    }
+
+    private fun maybeAutoShift() {
+        if (!prefsStore.autoCapEnabled) return
+        if (currentFieldDisabledReason != null) return
+        val ic = currentInputConnection ?: return
+        val capsMode = ic.getCursorCapsMode(
+            currentInputEditorInfo?.inputType ?: InputType.TYPE_CLASS_TEXT,
+        )
+        shiftState.applyAutoShift(capsMode != 0)
+        updateShiftDisplay()
+    }
+
+    private fun updateShiftDisplay() {
+        keyboardView?.setShiftMode(shiftState.mode)
+    }
+
+    private fun scheduleAnalyze(delayMs: Long) {
+        analyzeJob?.cancel()
+        if (currentFieldDisabledReason != null) {
+            latestAnalysis = null
+            latestBackwardFix = null
+            renderUi()
+            return
+        }
+        val engine = McPheeRuntimeHolder.engineOrNull()
+        if (engine == null) {
+            renderUi()
+            return
+        }
+        analyzeJob = serviceScope.launch {
+            if (delayMs > 0L) delay(delayMs)
+            val ic = currentInputConnection ?: return@launch
+            val extracted = readExtractedText(ic) ?: return@launch
+            val text = extracted.text?.toString() ?: return@launch
+            val caret = if (extracted.selectionStart == extracted.selectionEnd) {
+                extracted.selectionStart.coerceIn(0, text.length)
+            } else {
+                null
+            }
+            val backwardCaret = extracted.selectionEnd.coerceIn(0, text.length)
+            try {
+                val analysis = engine.analyze(
+                    text = text,
+                    profile = currentProfile,
+                    caret = caret,
+                    includeFixes = true,
+                )
+                val backward = if (text.isNotEmpty()) {
+                    engine.nearestBackwardFix(text, backwardCaret, currentProfile)
+                } else {
+                    McPheeBackwardFix(found = false)
+                }
+                latestAnalysis = analysis
+                latestBackwardFix = backward
+                renderUi()
+            } catch (t: Throwable) {
+                Log.e(TAG, "Analyze error: ${t.javaClass.simpleName}")
+            }
+        }
+    }
+
+    private fun applySpanEdit(
+        start: Int,
+        end: Int,
+        expectedOriginal: String?,
+        replacement: String,
+    ) {
+        val ic = currentInputConnection ?: return
+        val extracted = readExtractedText(ic) ?: return
+        val currentText = extracted.text?.toString() ?: return
+        val plan = TextEditPlanner.planReplacement(
+            currentText = currentText,
+            caretStart = extracted.selectionStart,
+            caretEnd = extracted.selectionEnd,
+            start = start,
+            end = end,
+            expectedOriginal = expectedOriginal,
+            replacement = replacement,
+        )
+        if (plan == null) {
+            Log.w(TAG, "Skipped stale McPhee span edit")
+            scheduleAnalyze(delayMs = 0L)
+            return
+        }
+        commitPlannedReplacement(ic, extracted.startOffset, plan)
+        lastUndoRecord = plan.undoRecord
+        scheduleAnalyze(delayMs = 0L)
+    }
+
+    private fun applyFullRewrite(
+        ic: InputConnection,
+        beforeText: String,
+        caretStart: Int,
+        caretEnd: Int,
+        afterText: String,
+    ) {
+        if (beforeText == afterText) return
+        var prefix = 0
+        val minLen = minOf(beforeText.length, afterText.length)
+        while (prefix < minLen && beforeText[prefix] == afterText[prefix]) {
+            prefix++
+        }
+        var suffix = 0
+        while (
+            suffix < (minLen - prefix) &&
+            beforeText[beforeText.length - 1 - suffix] == afterText[afterText.length - 1 - suffix]
+        ) {
+            suffix++
+        }
+        val sliceStart = prefix
+        val sliceEnd = beforeText.length - suffix
+        val sliceReplacement = afterText.substring(prefix, afterText.length - suffix)
+
+        val extracted = readExtractedText(ic) ?: return
+        val latest = extracted.text?.toString() ?: return
+        if (latest != beforeText) {
+            Log.w(TAG, "Skipped stale McPhee full rewrite")
+            return
+        }
+        val plan = TextEditPlanner.planReplacement(
+            currentText = latest,
+            caretStart = caretStart,
+            caretEnd = caretEnd,
+            start = sliceStart,
+            end = sliceEnd,
+            expectedOriginal = latest.substring(sliceStart, sliceEnd),
+            replacement = sliceReplacement,
+        ) ?: return
+        commitPlannedReplacement(ic, extracted.startOffset, plan)
+        lastUndoRecord = plan.undoRecord
+    }
+
+    private fun commitPlannedReplacement(
+        ic: InputConnection,
+        baseOffset: Int,
+        plan: TextEditPlanner.PlannedReplacement,
+    ) {
+        suppressNextSelectionAnalyze = true
+        ic.beginBatchEdit()
+        try {
+            ic.finishComposingText()
+            ic.setSelection(baseOffset + plan.selectStart, baseOffset + plan.selectEnd)
+            ic.commitText(plan.replacement, 1)
+            ic.setSelection(baseOffset + plan.newCaretStart, baseOffset + plan.newCaretEnd)
+        } finally {
+            ic.endBatchEdit()
+        }
+    }
+
+    private fun jumpToNextOccurrence(issue: McPheeIssue) {
+        val ic = currentInputConnection ?: return
+        val extracted = readExtractedText(ic) ?: return
+        val idx = TextEditPlanner.nextOccurrenceIndex(
+            occurrences = issue.occurrences,
+            currentSelStart = extracted.selectionStart,
+            currentSelEnd = extracted.selectionEnd,
+        )
+        val span = issue.occurrences.getOrNull(idx) ?: return
+        val textLen = extracted.text?.length ?: return
+        val s = span.start.coerceIn(0, textLen)
+        val e = span.end.coerceIn(s, textLen)
+        val base = extracted.startOffset
+        suppressNextSelectionAnalyze = true
+        ic.setSelection(base + s, base + e)
+    }
+
+    private fun refreshDictSummary() {
+        val engine = McPheeRuntimeHolder.engineOrNull() ?: return
+        serviceScope.launch {
+            runCatching { engine.dictSummary() }
+                .onSuccess {
+                    latestDictSummary = it
+                    renderUi()
+                }
+        }
+    }
+
+    private fun renderUi() {
+        renderStrip()
+        mcpheePanelView?.updateState(
+            profile = currentProfile,
+            analysis = latestAnalysis,
+            originReport = latestOriginReport,
+            dictSummary = latestDictSummary,
+        )
+        clipboardPanelView?.updateClips(recentClips)
+    }
+
+    private fun renderStrip() {
+        stripView?.render(
+            runtimeState = runtimeState,
+            analysis = latestAnalysis,
+            backwardFix = latestBackwardFix,
+            recentClips = recentClips,
+            hasUndo = lastUndoRecord != null,
+            fieldDisabledReason = currentFieldDisabledReason,
+            activeMcpheePanel = drawerMode == DrawerMode.MCPHEE,
+            activeClipPanel = drawerMode == DrawerMode.CLIPBOARD,
+        )
+    }
+
+    private fun readExtractedText(ic: InputConnection): ExtractedText? {
+        return runCatching { ic.getExtractedText(ExtractedTextRequest(), 0) }.getOrNull()
+    }
+
+    private fun disabledReasonFor(attribute: EditorInfo?): String? {
+        if (attribute == null) return "No input field"
+        val inputType = attribute.inputType
+        val cls = inputType and EditorInfo.TYPE_MASK_CLASS
+        val variation = inputType and EditorInfo.TYPE_MASK_VARIATION
+        val isPassword = when (cls) {
+            EditorInfo.TYPE_CLASS_TEXT -> variation in setOf(
+                EditorInfo.TYPE_TEXT_VARIATION_PASSWORD,
+                EditorInfo.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
+                EditorInfo.TYPE_TEXT_VARIATION_WEB_PASSWORD,
+            )
+            EditorInfo.TYPE_CLASS_NUMBER -> variation == EditorInfo.TYPE_NUMBER_VARIATION_PASSWORD
+            else -> false
+        }
+        if (isPassword) return "Password field (McPhee off)"
+        if (cls == EditorInfo.TYPE_CLASS_NUMBER || cls == EditorInfo.TYPE_CLASS_PHONE || cls == EditorInfo.TYPE_CLASS_DATETIME) {
+            return "Numeric field"
+        }
+        if ((inputType and EditorInfo.TYPE_TEXT_FLAG_NO_SUGGESTIONS) != 0) {
+            return "No-suggestions field"
+        }
+        return null
+    }
+
+    private fun layoutForEditorInfo(attribute: EditorInfo?): KeyboardLayout {
+        val cls = (attribute?.inputType ?: EditorInfo.TYPE_CLASS_TEXT) and EditorInfo.TYPE_MASK_CLASS
+        return when (cls) {
+            EditorInfo.TYPE_CLASS_NUMBER -> KeyboardLayout.NUMBER
+            EditorInfo.TYPE_CLASS_PHONE -> KeyboardLayout.PHONE
+            else -> KeyboardLayout.QWERTY
+        }
+    }
+
+    private fun enterLabelForEditorInfo(attribute: EditorInfo?): String {
+        val opts = attribute?.imeOptions ?: 0
+        if ((opts and EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0) return "\u21b5"
+        return when (opts and EditorInfo.IME_MASK_ACTION) {
+            EditorInfo.IME_ACTION_GO -> "Go"
+            EditorInfo.IME_ACTION_SEARCH -> "Search"
+            EditorInfo.IME_ACTION_SEND -> "Send"
+            EditorInfo.IME_ACTION_NEXT -> "Next"
+            EditorInfo.IME_ACTION_DONE -> "Done"
+            else -> "\u21b5"
+        }
+    }
+
+    companion object {
+        private const val TAG = "KeyboardService"
+        private const val ANALYZE_DEBOUNCE_MS = 280L
+    }
+}

@@ -1,0 +1,209 @@
+package com.fuseki.smartkeyboard
+
+import com.fuseki.smartkeyboard.mcphee.McPheeAssetLoader
+import com.fuseki.smartkeyboard.mcphee.McPheeEngine
+import com.fuseki.smartkeyboard.mcphee.McPheeLogger
+import com.fuseki.smartkeyboard.mcphee.McPheeStorage
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import java.nio.file.Files
+import java.nio.file.Path
+
+class McPheeEngineTest {
+
+    private lateinit var storage: InMemoryStorage
+    private lateinit var engine: McPheeEngine
+
+    @Before
+    fun setUp() {
+        storage = InMemoryStorage()
+        engine = createEngine(storage)
+    }
+
+    @After
+    fun tearDown() {
+        engine.close()
+    }
+
+    @Test
+    fun initializesCanonicalMcpheeAndReportsTimings() = runBlocking {
+        val info = engine.initialize()
+        assertEquals("3.14.2", info.version)
+        assertTrue("Expected spell checker", info.checkers.contains("spell"))
+        assertTrue("Expected spell2026 checker", info.checkers.contains("spell2026"))
+        println("McPhee JVM QuickJS init=${engine.initDurationMs}ms version=${info.version}")
+    }
+
+    @Test
+    fun analyzesSpellingViterbiRegionCultureDoublespaceAndRepetition() = runBlocking {
+        engine.initialize()
+
+        val text = "teh obstreperous cat went to thequick store in japanese and was obstreperous  today."
+        val analysis = engine.analyze(text, profile = "standard", caret = null, includeFixes = true)
+        val coldMs = engine.lastAnalyzeDurationMs
+        engine.analyze(text, profile = "standard", caret = null, includeFixes = true)
+        val warmMs = engine.lastAnalyzeDurationMs
+        println("McPhee JVM QuickJS analyze cold=${coldMs}ms warm=${warmMs}ms issues=${analysis.issues.size}")
+
+        val teh = analysis.issues.first { it.value == "teh" }
+        assertEquals("misspelled", teh.classification)
+        assertEquals("the", teh.bestFix?.to)
+
+        val runOn = analysis.issues.first { it.value == "thequick" }
+        assertEquals("misspelled", runOn.classification)
+        assertEquals("the quick", runOn.bestFix?.to)
+        assertTrue(runOn.bestFix?.viterbi == true)
+
+        val japanese = analysis.issues.first { it.value == "japanese" }
+        assertEquals("culture", japanese.classification)
+        assertEquals("Japanese", japanese.bestFix?.to)
+
+        val dblSpace = analysis.issues.first { it.kind == "doublespace" }
+        assertEquals(" ", dblSpace.bestFix?.to)
+
+        val repeat = analysis.issues.first { it.value == "obstreperous" }
+        assertTrue(repeat.kind == "echo" || repeat.kind == "obscure")
+        assertNull("Repetition must never have auto bestFix", repeat.bestFix)
+        assertTrue("Repetition must have no suggestions", repeat.suggestions.isEmpty())
+        assertEquals(2, repeat.occurrences.size)
+        assertEquals(2, repeat.count)
+
+        val autoRegion = engine.analyze("a beauti ful day", profile = "standard")
+        assertEquals(1, autoRegion.issues.size)
+        assertEquals("beauti ful", autoRegion.issues.first().value)
+        assertEquals("beautiful", autoRegion.issues.first().bestFix?.to)
+
+        val manualRegion = engine.analyze("a pro blem here", profile = "standard")
+        val problemIssue = manualRegion.issues.firstOrNull()
+        assertNotNull("Expected region issue for 'pro blem'", problemIssue)
+        assertNull("Non-automatic region fix must stay manual", problemIssue!!.bestFix)
+        assertEquals("problem", problemIssue.suggestions.firstOrNull()?.to)
+        assertEquals(2, problemIssue.suggestions.first().start)
+        assertEquals(10, problemIssue.suggestions.first().end)
+    }
+
+    @Test
+    fun handlesCaretTypingHidingAndUnicodeOffsets() = runBlocking {
+        engine.initialize()
+
+        val text = "😀 teh cat"
+        // Caret inside "teh" (positions 3..6 in UTF-16: 😀 is length 2, space at 2, 't' at 3)
+        val hidden = engine.analyze(text, profile = "standard", caret = 5)
+        assertFalse("Word at caret must be hidden", hidden.issues.any { it.value == "teh" })
+
+        // Caret outside "teh"
+        val shown = engine.analyze(text, profile = "standard", caret = text.length)
+        val teh = shown.issues.first { it.value == "teh" }
+        assertEquals(3, teh.start)
+        assertEquals(6, teh.end)
+        assertEquals("teh", text.substring(teh.start, teh.end))
+        assertEquals("the", teh.bestFix?.to)
+
+        val backward = engine.nearestBackwardFix(text, text.length, profile = "standard")
+        assertTrue(backward.found)
+        assertEquals(3, backward.start)
+        assertEquals(6, backward.end)
+        assertEquals("teh", backward.from)
+        assertEquals("the", backward.to)
+    }
+
+    @Test
+    fun persistsDictionaryAndSessionDismissalsMatchContract() = runBlocking {
+        engine.initialize()
+
+        val sample = "zxqword obstreperous cat and obstreperous dog"
+        assertTrue(engine.analyze(sample, profile = "standard").issues.any { it.value == "zxqword" })
+
+        engine.addCustomWord("zxqword")
+        assertFalse(engine.analyze(sample, profile = "standard").issues.any { it.value == "zxqword" })
+
+        // Session-only repeat dismissal
+        engine.ignoreRepeat("obstreperous")
+        val afterDismiss = engine.analyze(sample, profile = "standard")
+        assertFalse(afterDismiss.issues.any { it.value == "obstreperous" })
+
+        // Persistent ignore & markNotRare
+        engine.ignoreWord("florb")
+        assertFalse(engine.analyze("florb", profile = "standard").issues.any { it.value == "florb" })
+        engine.markNotRare("deliberate")
+
+        // Verify persistence across a fresh QuickJS + McPheeEngine restart with same storage
+        engine.close()
+        engine = createEngine(storage)
+        engine.initialize()
+
+        val summary = engine.dictSummary()
+        assertTrue(summary.customWords.contains("zxqword"))
+        assertTrue(summary.ignoredWords.contains("florb"))
+        assertTrue(summary.notRareWords.contains("deliberate"))
+        assertFalse(engine.analyze(sample, profile = "standard").issues.any { it.value == "zxqword" })
+        assertTrue(
+            "Session repeat dismissal must NOT persist across restarts",
+            engine.analyze(sample, profile = "standard").issues.any { it.value == "obstreperous" },
+        )
+    }
+
+    @Test
+    fun supportsCapsOriginsAndLocalFixPlan() = runBlocking {
+        engine.initialize()
+
+        val caps = engine.convertCaps("hello. world.", "traditional", profile = "standard")
+        assertEquals("Hello. World.", caps.text)
+        assertEquals(2, caps.changeCount)
+
+        val origins = engine.originReport("We should commence soon.", profile = "standard")
+        val commence = origins.suggestions.firstOrNull { it.key == "commence" }
+        assertNotNull("Expected Anglo-Saxon swap suggestion for commence", commence)
+        assertTrue(commence!!.alternatives.isNotEmpty())
+
+        val plan = engine.planLocalFix("teh  cat", profile = "standard")
+        assertEquals("the cat", plan.text)
+        assertEquals(1, plan.wordChangeCount)
+        assertEquals(1, plan.spaceRuns)
+    }
+
+    private fun createEngine(store: McPheeStorage): McPheeEngine {
+        val assetRoot = Path.of("src/main/assets")
+        check(Files.isDirectory(assetRoot)) {
+            "Expected src/main/assets under working dir ${Path.of("").toAbsolutePath()}"
+        }
+        val loader = object : McPheeAssetLoader {
+            override fun readText(relativePath: String): String {
+                val clean = relativePath.removePrefix("/").removePrefix("mcphee/")
+                val target = if (relativePath == "mcphee_bridge.js") {
+                    assetRoot.resolve("mcphee_bridge.js")
+                } else {
+                    assetRoot.resolve("mcphee").resolve(clean)
+                }
+                return Files.newInputStream(target).use { input ->
+                    McPheeAssetLoader.readStream(input, relativePath)
+                }
+            }
+        }
+        val logger = object : McPheeLogger {
+            override fun info(msg: String) {}
+            override fun error(msg: String, t: Throwable?) {
+                t?.printStackTrace()
+            }
+        }
+        return McPheeEngine(loader, store, logger)
+    }
+
+    private class InMemoryStorage : McPheeStorage {
+        private val map = linkedMapOf<String, String>()
+        override fun getItem(key: String): String? = map[key]
+        override fun setItem(key: String, value: String) {
+            map[key] = value
+        }
+        override fun removeItem(key: String) {
+            map.remove(key)
+        }
+    }
+}

@@ -1,0 +1,11 @@
+{
+  "mcphee": {
+    "defaultProfile": "casual",
+    "remoteDictUrl": "",
+    "customDictStorageKey": "smart_keyboard_mcphee"
+  },
+  "llm": {
+    "localUrl": "",
+    "remoteModel": ""
+  }
+}

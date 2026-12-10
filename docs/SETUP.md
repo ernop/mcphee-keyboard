@@ -1,0 +1,62 @@
+# Smart Keyboard Development Setup
+
+Build, test, and device deployment runbook for PC and Pixel 9 Pro XL.
+
+## Toolchain
+
+- **JDK:** JDK 21 at `~/.local/opt/jdk-21.0.12.1+1` (AGP `9.4.1`, Gradle `9.8.0`).
+- **Android SDK:** `~/Android/Sdk` with `platforms;android-37.2` (required by
+  `quickjs-kt-android:1.1.3` `compileSdk`), `build-tools`, and `platform-tools`
+  (`adb`). `targetSdk = 36`, `minSdk = 28`.
+- **`local.properties`** (gitignored):
+  ```properties
+  sdk.dir=/home/ef/Android/Sdk
+  ```
+
+## Syncing McPhee Assets
+
+Whenever `../mcphee` updates, sync verbatim assets before building:
+
+```bash
+./scripts/sync-mcphee.sh
+./scripts/sync-mcphee.sh --check
+```
+
+## Build and Unit Tests
+
+`./scripts/build.sh` verifies McPhee asset parity (if `../mcphee` exists), runs
+all JVM unit tests (including `McPheeEngineTest` executing real `mcphee.js`
+inside `quickjs-kt-jvm`), and produces `app/build/outputs/apk/debug/app-debug.apk`:
+
+```bash
+./scripts/build.sh
+```
+
+## Deploy to Pixel 9 Pro XL
+
+Connect the phone via USB (or wireless ADB) and verify `adb devices` lists it,
+then run:
+
+```bash
+./scripts/deploy.sh --full
+```
+
+`--full` builds, installs (`adb install -r`), enables and selects
+`com.fuseki.smartkeyboard/.KeyboardService`, and opens `SettingsActivity` with
+the interactive McPhee Test Playground.
+
+To enable or switch keyboards manually over ADB:
+
+```bash
+adb shell ime enable com.fuseki.smartkeyboard/.KeyboardService
+adb shell ime set com.fuseki.smartkeyboard/.KeyboardService
+```
+
+## Viewing Logs
+
+```bash
+./scripts/logcat-filter.sh
+```
+
+Logs record only structured diagnostic codes, counts, and timings — never typed
+text or clipboard contents.
