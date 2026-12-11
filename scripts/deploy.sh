@@ -68,6 +68,10 @@ if [[ "$FULL" == "true" ]]; then
   fi
   MSYS_NO_PATHCONV=1 adb "${DEVICE_ARG[@]}" shell ime enable "$IME_ID"
   MSYS_NO_PATHCONV=1 adb "${DEVICE_ARG[@]}" shell ime set "$IME_ID"
+  SPELL_ID="com.fuseki.mcpheekeyboard/.McPheeSpellCheckerService"
+  MSYS_NO_PATHCONV=1 adb "${DEVICE_ARG[@]}" shell settings put secure spell_checker_enabled 1
+  MSYS_NO_PATHCONV=1 adb "${DEVICE_ARG[@]}" shell settings put secure selected_spell_checker "$SPELL_ID"
+  MSYS_NO_PATHCONV=1 adb "${DEVICE_ARG[@]}" shell settings put secure selected_spell_checker_subtype 0
   MSYS_NO_PATHCONV=1 adb "${DEVICE_ARG[@]}" shell am start -n com.fuseki.mcpheekeyboard/.SettingsActivity
 fi
 

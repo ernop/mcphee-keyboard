@@ -54,6 +54,23 @@
                 android:textColor="@color/text_on_accent" />
         </LinearLayout>
 
+        <TextView
+            android:id="@+id/textSpellCheckerStatus"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/spacing_medium"
+            android:textColor="@color/text_secondary"
+            android:textSize="14sp" />
+
+        <Button
+            android:id="@+id/buttonSpellCheckerSettings"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/spacing_small"
+            android:backgroundTint="@color/key_special_background"
+            android:text="Spell Checker Settings"
+            android:textColor="@color/text_primary" />
+
         <View
             android:layout_width="match_parent"
             android:layout_height="1dp"

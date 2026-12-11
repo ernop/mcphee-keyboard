@@ -30,7 +30,12 @@ and repetition detection on-device.
   - Auto-spacing, active shift casing, alternative-candidate chips in the top
     strip for one-tap replacement, and one-tap Backspace to remove the just-swiped
     word.
-- **McPhee Suggestion Strip & Panel** — Runs canonical `mcphee.js` (v3.14.2) in
+- **McPhee System Spell Checker** — Bundles an Android `SpellCheckerService`
+  (`McPheeSpellCheckerService`) backed by the same process-wide McPhee engine
+  and personal dictionary, adding live inline red typo underlines, blue
+  grammar/style underlines (extra spaces, culture capitalization, sentence caps),
+  and tap-to-fix suggestions inside Signal, Gmail, and native Android text fields.
+- **McPhee Suggestion Strip & Panel** — Runs canonical `mcphee.js` (v3.14.3) in
   an embedded QuickJS engine over both English Hunspell dictionaries, 30k word
   ranks, 100k bigrams (Viterbi split-word and contextual fixes), and word-origin
   data:

@@ -1,6 +1,7 @@
 package com.fuseki.mcpheekeyboard
 
 import android.app.AlertDialog
+import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Intent
 import android.os.Build
@@ -10,6 +11,7 @@ import android.text.Editable
 import android.text.TextWatcher
 import android.view.View
 import android.view.inputmethod.InputMethodManager
+import android.view.textservice.TextServicesManager
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
@@ -20,6 +22,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.fuseki.mcpheekeyboard.clipboard.ClipboardHistoryActivity
+import com.fuseki.mcpheekeyboard.mcphee.AndroidMcPheeLogger
 import com.fuseki.mcpheekeyboard.mcphee.McPheeRuntimeHolder
 import com.fuseki.mcpheekeyboard.swipe.SwipeEngineHolder
 import kotlinx.coroutines.Job
@@ -34,9 +37,11 @@ import kotlinx.coroutines.launch
  */
 class SettingsActivity : AppCompatActivity() {
 
+    private val logger = AndroidMcPheeLogger()
     private lateinit var prefsStore: PrefsStore
 
     private lateinit var textKeyboardStatus: TextView
+    private lateinit var textSpellCheckerStatus: TextView
     private lateinit var textMcpheeStatus: TextView
     private lateinit var buttonRetryMcphee: Button
     private lateinit var editPlayground: EditText
@@ -52,6 +57,7 @@ class SettingsActivity : AppCompatActivity() {
         SwipeEngineHolder.ensureStarted(this)
 
         textKeyboardStatus = findViewById(R.id.textKeyboardStatus)
+        textSpellCheckerStatus = findViewById(R.id.textSpellCheckerStatus)
         textMcpheeStatus = findViewById(R.id.textMcpheeStatus)
         buttonRetryMcphee = findViewById(R.id.buttonRetryMcphee)
         editPlayground = findViewById(R.id.editPlayground)
@@ -80,6 +86,7 @@ class SettingsActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         updateKeyboardStatus()
+        updateSpellCheckerStatus()
         renderRuntimeStates(McPheeRuntimeHolder.state.value, SwipeEngineHolder.state.value)
     }
 
@@ -87,6 +94,7 @@ class SettingsActivity : AppCompatActivity() {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
             updateKeyboardStatus()
+            updateSpellCheckerStatus()
         }
     }
 
@@ -98,7 +106,69 @@ class SettingsActivity : AppCompatActivity() {
             val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
             imm.showInputMethodPicker()
         }
+        findViewById<Button>(R.id.buttonSpellCheckerSettings).setOnClickListener {
+            openSpellCheckerSettings()
+        }
         updateKeyboardStatus()
+        updateSpellCheckerStatus()
+    }
+
+    private fun openSpellCheckerSettings() {
+        val intent = Intent().setComponent(
+            ComponentName(
+                "com.android.settings",
+                "com.android.settings.Settings\$SpellCheckersSettingsActivity",
+            ),
+        )
+        try {
+            startActivity(intent)
+        } catch (e: ActivityNotFoundException) {
+            logger.error("SPELL_CHECKER_SETTINGS_ACTIVITY_MISSING", e)
+            runCatching {
+                startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
+            }.onFailure { fallbackErr ->
+                logger.error("INPUT_METHOD_SETTINGS_ACTIVITY_MISSING", fallbackErr)
+            }
+            Toast.makeText(
+                this,
+                "Open System -> Keyboard -> Spell checker and choose McPhee Keyboard.",
+                Toast.LENGTH_LONG,
+            ).show()
+        }
+    }
+
+    private fun updateSpellCheckerStatus() {
+        val (statusText, colorRes) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val tsm = getSystemService(TextServicesManager::class.java)
+            if (tsm == null) {
+                "Android Spell Checker service is unavailable on this device." to R.color.error
+            } else if (!tsm.isSpellCheckerEnabled) {
+                "System Spell Checker is OFF. Tap 'Spell Checker Settings' to turn it on and pick McPhee Keyboard." to R.color.error
+            } else {
+                val current = tsm.currentSpellCheckerInfo
+                val label = current?.loadLabel(packageManager)?.toString()?.takeIf { it.isNotBlank() }
+                    ?: current?.packageName
+                if (current?.packageName == packageName) {
+                    "System Spell Checker is active (McPhee Keyboard — inline underlines in native fields)." to R.color.success
+                } else {
+                    "System Spell Checker is set to ${label ?: "another service"}. Tap 'Spell Checker Settings' to select McPhee Keyboard." to R.color.error
+                }
+            }
+        } else {
+            val enabled = Settings.Secure.getInt(contentResolver, "spell_checker_enabled", 1) != 0
+            val selected = Settings.Secure.getString(contentResolver, "selected_spell_checker")
+            val selectedPkg = selected?.let(ComponentName::unflattenFromString)?.packageName
+            when {
+                !enabled ->
+                    "System Spell Checker is OFF. Tap 'Spell Checker Settings' to turn it on and pick McPhee Keyboard." to R.color.error
+                selectedPkg == packageName ->
+                    "System Spell Checker is active (McPhee Keyboard — inline underlines in native fields)." to R.color.success
+                else ->
+                    "System Spell Checker is set to ${selectedPkg ?: "another service"}. Tap 'Spell Checker Settings' to select McPhee Keyboard." to R.color.error
+            }
+        }
+        textSpellCheckerStatus.text = statusText
+        textSpellCheckerStatus.setTextColor(ContextCompat.getColor(this, colorRes))
     }
 
     private fun updateKeyboardStatus() {
