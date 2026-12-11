@@ -28,6 +28,7 @@ star and Phase 7 roadmap.
 - [docs/MCPHEE-INTEGRATION.md](docs/MCPHEE-INTEGRATION.md) — architecture decision (canonical `mcphee.js` in `quickjs-kt`, no Kotlin port), bridge contract, runtime measurements, and UI design.
 - [docs/SETUP.md](docs/SETUP.md) — PC toolchain (JDK 21, Android SDK, Gradle 9.8.0 / AGP 9.4.1), Pixel 9 Pro XL ADB workflow, and debugging commands.
 - [docs/EXISTING-PROJECTS.md](docs/EXISTING-PROJECTS.md) — prior-art survey comparing FlorisBoard, HeliBoard, LeanType, FUTO, and Simple Keyboard.
+- [docs/issues/README.md](docs/issues/README.md) — field-test issue pages (one page per observed keyboard issue, with code root causes and product-needs sections).
 
 ## Commands
 
