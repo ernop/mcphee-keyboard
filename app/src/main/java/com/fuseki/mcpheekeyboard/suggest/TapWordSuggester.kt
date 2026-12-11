@@ -39,6 +39,7 @@ class TapWordSuggester private constructor(
     private val wordToId: HashMap<String, Int>,
     private val byLength: Array<Array<LexEntry>>,
     private val byFirstLetter: Array<Array<LexEntry>>,
+    private val byFirstTwoLetters: Array<Array<LexEntry>>,
     private val bigrams: SwipeBigramTable,
 ) {
 
@@ -577,10 +578,13 @@ class TapWordSuggester private constructor(
     ) {
         var hits = 0
         fun collectPrefix(prefix: String, extraPenalty: Float) {
-            val firstChar = prefix.firstOrNull() ?: return
+            val pLen = prefix.length
+            if (pLen == 0) return
+            val firstChar = prefix[0]
             if (firstChar !in 'a'..'z') return
-            val bucket = byFirstLetter[firstChar - 'a']
-            if (prefix.length == 1) {
+            val firstIdx = firstChar - 'a'
+            if (pLen == 1) {
+                val bucket = byFirstLetter[firstIdx]
                 val limit = minOf(bucket.size, 500)
                 for (i in 0 until limit) {
                     val entry = bucket[i]
@@ -593,12 +597,46 @@ class TapWordSuggester private constructor(
                 }
                 return
             }
+            val secondChar = prefix[1]
+            if (secondChar in 'a'..'z') {
+                val bucket = byFirstTwoLetters[firstIdx * 26 + (secondChar - 'a')]
+                if (pLen == 2) {
+                    val limit = minOf(bucket.size, 120)
+                    for (i in 0 until limit) {
+                        val entry = bucket[i]
+                        if (entry.lower == lower) continue
+                        val extraLen = (entry.lower.length - 2).coerceAtLeast(1)
+                        val cacheBonus = if (entry.lower in recentContextWords) CONTEXT_CACHE_BONUS else 0f
+                        val score = lmBits(entry.rank, entry.wordId, prevId) + 0.22f * extraLen + 1.6f + extraPenalty - cacheBonus
+                        push(styleCandidate(rawWord, entry.display), TapSuggestion.Kind.COMPLETION, score, false, false)
+                        hits++
+                    }
+                    return
+                }
+                val thirdChar = prefix[2]
+                var matched = 0
+                for (entry in bucket) {
+                    val w = entry.lower
+                    if (w.length < pLen || w[2] != thirdChar || !w.startsWith(prefix)) continue
+                    matched++
+                    if (w != lower) {
+                        val extraLen = (w.length - pLen).coerceAtLeast(1)
+                        val cacheBonus = if (w in recentContextWords) CONTEXT_CACHE_BONUS else 0f
+                        val score = lmBits(entry.rank, entry.wordId, prevId) + 0.22f * extraLen + 1.6f + extraPenalty - cacheBonus
+                        push(styleCandidate(rawWord, entry.display), TapSuggestion.Kind.COMPLETION, score, false, false)
+                        hits++
+                    }
+                    if (matched >= 120) break
+                }
+                return
+            }
+            val bucket = byFirstLetter[firstIdx]
             var matched = 0
             for (entry in bucket) {
                 if (!entry.lower.startsWith(prefix)) continue
                 matched++
                 if (entry.lower != lower) {
-                    val extraLen = (entry.lower.length - prefix.length).coerceAtLeast(1)
+                    val extraLen = (entry.lower.length - pLen).coerceAtLeast(1)
                     val cacheBonus = if (entry.lower in recentContextWords) CONTEXT_CACHE_BONUS else 0f
                     val score = lmBits(entry.rank, entry.wordId, prevId) + 0.22f * extraLen + 1.6f + extraPenalty - cacheBonus
                     push(styleCandidate(rawWord, entry.display), TapSuggestion.Kind.COMPLETION, score, false, false)
@@ -847,26 +885,38 @@ class TapWordSuggester private constructor(
             val entryByLower = HashMap<String, LexEntry>(48_000)
             val lenBuckets = Array(MAX_SPATIAL_LEN + 1) { ArrayList<LexEntry>() }
             val firstLetterBuckets = Array(26) { ArrayList<LexEntry>(1500) }
+            val firstTwoBuckets = Array(26 * 26) { ArrayList<LexEntry>() }
 
             fun registerEntry(entry: LexEntry) {
                 if (entryByLower.putIfAbsent(entry.lower, entry) != null) return
                 val lower = entry.lower
-                val first = lower.firstOrNull()
-                if (first != null && first in 'a'..'z' && lower.all { (it in 'a'..'z') || it == '\'' }) {
-                    firstLetterBuckets[first - 'a'].add(entry)
-                }
-                if (lower.length in 2..MAX_SPATIAL_LEN) {
-                    var asciiLetters = true
-                    for (k in 0 until lower.length) {
-                        val c = lower[k]
-                        if (c !in 'a'..'z') {
-                            asciiLetters = false
+                val len = lower.length
+                if (len == 0) return
+                var asciiLetters = true
+                var asciiOrApos = true
+                for (k in 0 until len) {
+                    val c = lower[k]
+                    if (c !in 'a'..'z') {
+                        asciiLetters = false
+                        if (c != '\'') {
+                            asciiOrApos = false
                             break
                         }
                     }
-                    if (asciiLetters) {
-                        lenBuckets[lower.length].add(entry)
+                }
+                val first = lower[0]
+                if (asciiOrApos && first in 'a'..'z') {
+                    val fIdx = first - 'a'
+                    firstLetterBuckets[fIdx].add(entry)
+                    if (len >= 2) {
+                        val second = lower[1]
+                        if (second in 'a'..'z') {
+                            firstTwoBuckets[fIdx * 26 + (second - 'a')].add(entry)
+                        }
                     }
+                }
+                if (asciiLetters && len in 2..MAX_SPATIAL_LEN) {
+                    lenBuckets[len].add(entry)
                 }
             }
 
@@ -894,12 +944,24 @@ class TapWordSuggester private constructor(
                 Arrays.sort(arr) { a, b -> a.rank.compareTo(b.rank) }
                 arr
             }
+            val emptyEntries = emptyArray<LexEntry>()
+            val byFirstTwoLetters = Array(26 * 26) { idx ->
+                val list = firstTwoBuckets[idx]
+                if (list.isEmpty()) {
+                    emptyEntries
+                } else {
+                    val arr = list.toTypedArray()
+                    Arrays.sort(arr) { a, b -> a.rank.compareTo(b.rank) }
+                    arr
+                }
+            }
 
             return TapWordSuggester(
                 entryByLower = entryByLower,
                 wordToId = wordToId,
                 byLength = byLength,
                 byFirstLetter = byFirstLetter,
+                byFirstTwoLetters = byFirstTwoLetters,
                 bigrams = bigrams,
             )
         }
