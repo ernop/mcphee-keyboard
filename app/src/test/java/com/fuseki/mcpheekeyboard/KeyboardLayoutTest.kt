@@ -21,6 +21,11 @@ class KeyboardLayoutTest {
         assertTrue(flatQwerty.any { it.code == KeyCode.SYMBOLS })
         assertTrue(flatQwerty.any { it.code == KeyCode.SPACE })
         assertTrue(flatQwerty.any { it.code == KeyCode.ENTER })
+        assertTrue(flatQwerty.any { it.code == KeyCode.NAV })
+        val nav = KeyboardLayout.NAV.getRows(false).flatten().map { it.code }
+        for (code in listOf(KeyCode.LEFT, KeyCode.RIGHT, KeyCode.UP, KeyCode.DOWN, KeyCode.WORD_LEFT, KeyCode.WORD_RIGHT, KeyCode.SELECT_TOGGLE)) {
+            assertTrue("NAV missing $code", code in nav)
+        }
 
         for (symLayout in listOf(KeyboardLayout.SYMBOLS_1, KeyboardLayout.SYMBOLS_2)) {
             val flat = symLayout.getRows(false).flatten().filter { !it.isSpacer }
@@ -30,7 +35,9 @@ class KeyboardLayoutTest {
 
         for (mainLayout in listOf(KeyboardLayout.QWERTY, KeyboardLayout.SYMBOLS_1, KeyboardLayout.SYMBOLS_2)) {
             val spaceKey = mainLayout.getRows(false).flatten().first { it.code == KeyCode.SPACE }
-            assertEquals("${mainLayout.name} spacebar width should be 4.5f", 4.5f, spaceKey.width, 1e-4f)
+            // QWERTY gives 0.9 to the Nav key.
+            val expected = if (mainLayout == KeyboardLayout.QWERTY) 3.6f else 4.5f
+            assertEquals("${mainLayout.name} spacebar width", expected, spaceKey.width, 1e-4f)
         }
         val flatNumber = KeyboardLayout.NUMBER.getRows(false).flatten().filter { !it.isSpacer }
         assertTrue("NUMBER layout should include FORWARD_DELETE", flatNumber.any { it.code == KeyCode.FORWARD_DELETE })

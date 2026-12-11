@@ -8,6 +8,22 @@ object KeyCode {
     const val SYMBOLS = -5
     const val LETTERS = -6
     const val FORWARD_DELETE = -8
+    const val NAV = -9
+    const val LEFT = -10
+    const val RIGHT = -11
+    const val UP = -12
+    const val DOWN = -13
+    const val WORD_LEFT = -14
+    const val WORD_RIGHT = -15
+    const val HOME = -16
+    const val END = -17
+    const val SELECT_TOGGLE = -18
+    const val SELECT_ALL = -19
+    const val CUT = -20
+    const val COPY = -21
+    const val PASTE = -22
+
+    val REPEATING = setOf(DELETE, FORWARD_DELETE, LEFT, RIGHT, UP, DOWN, WORD_LEFT, WORD_RIGHT)
 }
 
 data class KeyDef(
@@ -24,7 +40,8 @@ enum class KeyboardLayout {
     SYMBOLS_1,
     SYMBOLS_2,
     NUMBER,
-    PHONE;
+    PHONE,
+    NAV;
 
     fun getRows(includeNumberRow: Boolean = false): List<List<KeyDef>> = when (this) {
         QWERTY -> if (includeNumberRow) listOf(numberTopRow) + qwertyRows else qwertyRows
@@ -32,6 +49,7 @@ enum class KeyboardLayout {
         SYMBOLS_2 -> symbols2Rows
         NUMBER -> numberPadRows
         PHONE -> phonePadRows
+        NAV -> navRows
     }
 }
 
@@ -80,7 +98,8 @@ private val qwertyRows = listOf(
     listOf(
         KeyDef("?123", KeyCode.SYMBOLS, 1.3f, isSpecial = true),
         KeyDef(",", longPressChars = "'\"", width = 0.9f),
-        KeyDef(" ", KeyCode.SPACE, 4.5f),
+        KeyDef(" ", KeyCode.SPACE, 3.6f),
+        KeyDef("Nav", KeyCode.NAV, 0.9f, isSpecial = true),
         KeyDef(".", longPressChars = "?!,;:-/", width = 0.9f),
         KeyDef("Del", KeyCode.FORWARD_DELETE, 1.1f, isSpecial = true),
         KeyDef("\u21b5", KeyCode.ENTER, 1.3f, isSpecial = true),
@@ -157,5 +176,34 @@ private val phonePadRows = listOf(
         KeyDef("+"),
         KeyDef("0"),
         KeyDef("\u232b", KeyCode.DELETE, 1f, isSpecial = true),
+    ),
+)
+
+private val navRows = listOf(
+    listOf(
+        KeyDef("Select", KeyCode.SELECT_TOGGLE, isSpecial = true),
+        KeyDef("Home", KeyCode.HOME, isSpecial = true),
+        KeyDef("\u2191", KeyCode.UP, isSpecial = true),
+        KeyDef("End", KeyCode.END, isSpecial = true),
+        KeyDef("All", KeyCode.SELECT_ALL, isSpecial = true),
+    ),
+    listOf(
+        KeyDef("\u25c0 Word", KeyCode.WORD_LEFT, isSpecial = true),
+        KeyDef("\u2190", KeyCode.LEFT, isSpecial = true),
+        KeyDef("\u2193", KeyCode.DOWN, isSpecial = true),
+        KeyDef("\u2192", KeyCode.RIGHT, isSpecial = true),
+        KeyDef("Word \u25b6", KeyCode.WORD_RIGHT, isSpecial = true),
+    ),
+    listOf(
+        KeyDef("Cut", KeyCode.CUT, isSpecial = true),
+        KeyDef("Copy", KeyCode.COPY, isSpecial = true),
+        KeyDef("Paste", KeyCode.PASTE, isSpecial = true),
+        KeyDef("\u232b", KeyCode.DELETE, isSpecial = true),
+    ),
+    listOf(
+        KeyDef("ABC", KeyCode.LETTERS, 1.3f, isSpecial = true),
+        KeyDef(" ", KeyCode.SPACE, 4.5f),
+        KeyDef("Del", KeyCode.FORWARD_DELETE, 1.1f, isSpecial = true),
+        KeyDef("\u21b5", KeyCode.ENTER, 1.3f, isSpecial = true),
     ),
 )

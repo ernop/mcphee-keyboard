@@ -11,6 +11,8 @@ and repetition detection on-device.
 
 ## Features
 
+- **Nav layout** (`Nav` key on the QWERTY bottom row): arrows, up/down, by-word moves, Home/End, a sticky `Select` toggle that extends the selection while moving, Select all, Cut/Copy/Paste. Arrows send DPAD key events (Ctrl for word, Shift while Select is on), so it works in Firefox. Arrow and word keys repeat on hold.
+
 - **Clean QWERTY Layout & Offline Slide Typing** — Light, high-contrast Canvas
   keyboard with shift/caps lock, two symbol layers, number/phone layouts,
   optional top number row, floating key preview, hold-to-pick alternates,

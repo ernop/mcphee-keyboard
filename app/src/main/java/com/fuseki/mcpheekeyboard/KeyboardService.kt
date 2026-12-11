@@ -124,6 +124,9 @@ class KeyboardService :
     private val sessionRevertedWords = HashSet<String>()
 
     private var analyzeJob: Job? = null
+    private var refreshJob: Job? = null
+    private var lastKeyWasLetter = false
+    private var selectMode = false
     private var suppressNextSelectionAnalyze: Boolean = false
 
     override fun onCreate() {
@@ -318,9 +321,7 @@ class KeyboardService :
             return
         }
         if (newSelStart != oldSelStart || newSelEnd != oldSelEnd) {
-            maybeAutoShift()
-            refreshActiveSuggestions(currentInputConnection)
-            renderStrip()
+            scheduleSuggestionRefresh()
             scheduleAnalyze(delayMs = ANALYZE_DEBOUNCE_MS)
         }
     }
@@ -329,6 +330,9 @@ class KeyboardService :
         keyboardView?.dismissPopups()
         activeTapTrace.clear()
         analyzeJob?.cancel()
+        refreshJob?.cancel()
+        refreshJob = null
+        lastKeyWasLetter = false
         super.onFinishInputView(finishingInput)
     }
 
@@ -372,6 +376,11 @@ class KeyboardService :
 
     override fun onKeyPress(keyCode: Int, keyLabel: String, canonicalTap: SwipePoint?) {
         val ic = currentInputConnection ?: return
+        // Mid-word letters skip the flush so bursts commit back-to-back without blocking reads.
+        val isLetter = keyCode > 0 && keyLabel.length == 1 && keyLabel[0].isLetter()
+        if (!(isLetter && lastKeyWasLetter)) flushSuggestionRefresh()
+        lastKeyWasLetter = isLetter
+        if (handleNavKey(ic, keyCode)) return
         when (keyCode) {
             KeyCode.DELETE -> handleDelete(ic)
             KeyCode.FORWARD_DELETE -> handleForwardDelete(ic)
@@ -404,8 +413,7 @@ class KeyboardService :
                 commitTextWithUndoClear(ic, text)
                 shiftState.onCharacterCommitted()
                 updateShiftDisplay()
-                refreshActiveSuggestions(ic)
-                renderStrip()
+                scheduleSuggestionRefresh()
                 val debounce = if (text.any { !it.isLetterOrDigit() }) 120L else ANALYZE_DEBOUNCE_MS
                 scheduleAnalyze(delayMs = debounce)
             }
@@ -1258,6 +1266,71 @@ class KeyboardService :
         keyboardView?.setShiftMode(shiftState.mode)
     }
 
+    // Each refresh does blocking InputConnection reads; Firefox answers slowly, so
+    // coalesce them instead of running two per keystroke.
+    private fun scheduleSuggestionRefresh() {
+        refreshJob?.cancel()
+        refreshJob = serviceScope.launch {
+            delay(REFRESH_DEBOUNCE_MS)
+            runSuggestionRefresh()
+        }
+    }
+
+    private fun flushSuggestionRefresh() {
+        val pending = refreshJob ?: return
+        pending.cancel()
+        runSuggestionRefresh()
+    }
+
+    private fun runSuggestionRefresh() {
+        refreshJob = null
+        maybeAutoShift()
+        refreshActiveSuggestions(currentInputConnection)
+        renderStrip()
+    }
+
+    private fun handleNavKey(ic: InputConnection, keyCode: Int): Boolean {
+        val dpad = when (keyCode) {
+            KeyCode.LEFT, KeyCode.WORD_LEFT -> KeyEvent.KEYCODE_DPAD_LEFT
+            KeyCode.RIGHT, KeyCode.WORD_RIGHT -> KeyEvent.KEYCODE_DPAD_RIGHT
+            KeyCode.UP -> KeyEvent.KEYCODE_DPAD_UP
+            KeyCode.DOWN -> KeyEvent.KEYCODE_DPAD_DOWN
+            KeyCode.HOME -> KeyEvent.KEYCODE_MOVE_HOME
+            KeyCode.END -> KeyEvent.KEYCODE_MOVE_END
+            else -> null
+        }
+        if (dpad != null) {
+            var meta = 0
+            if (keyCode == KeyCode.WORD_LEFT || keyCode == KeyCode.WORD_RIGHT) meta = meta or KeyEvent.META_CTRL_ON
+            if (selectMode) meta = meta or KeyEvent.META_SHIFT_ON
+            prepareForCaretMove()
+            val now = SystemClock.uptimeMillis()
+            ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, dpad, 0, meta))
+            ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, dpad, 0, meta))
+            return true
+        }
+        when (keyCode) {
+            KeyCode.NAV -> keyboardView?.setLayout(KeyboardLayout.NAV)
+            KeyCode.SELECT_TOGGLE -> {
+                selectMode = !selectMode
+                keyboardView?.setSelectMode(selectMode)
+            }
+            KeyCode.SELECT_ALL -> ic.performContextMenuAction(android.R.id.selectAll)
+            KeyCode.CUT -> ic.performContextMenuAction(android.R.id.cut)
+            KeyCode.COPY -> ic.performContextMenuAction(android.R.id.copy)
+            KeyCode.PASTE -> ic.performContextMenuAction(android.R.id.paste)
+            else -> return false
+        }
+        return true
+    }
+
+    private fun prepareForCaretMove() {
+        lastUndoRecord = null
+        lastSwipeState = null
+        lastAutoCorrectState = null
+        activeTapTrace.clear()
+    }
+
     private fun scheduleAnalyze(delayMs: Long) {
         analyzeJob?.cancel()
         if (currentFieldDisabledReason != null) {
@@ -1519,6 +1592,7 @@ class KeyboardService :
     companion object {
         private const val TAG = "KeyboardService"
         private const val ANALYZE_DEBOUNCE_MS = 280L
+        private const val REFRESH_DEBOUNCE_MS = 40L
         private const val SWIPE_SELECTION_GRACE_MS = 300L
         private val AUTO_CORRECT_PUNCTUATION = hashSetOf('.', ',', '!', '?', ';', ':')
         private val NO_AUTO_SPACE_AFTER = hashSetOf('.', ',', '!', '?', ';', ':', ')', ']', '}', '\'', '"', '\u201d', '\u2019')

@@ -166,6 +166,14 @@ class KeyboardView @JvmOverloads constructor(
         invalidate()
     }
 
+    private var selectMode = false
+
+    fun setSelectMode(on: Boolean) {
+        if (selectMode == on) return
+        selectMode = on
+        invalidate()
+    }
+
     fun setEnterLabel(label: String) {
         if (enterLabel == label) return
         enterLabel = label
@@ -248,11 +256,12 @@ class KeyboardView @JvmOverloads constructor(
 
     private fun drawKey(canvas: Canvas, rect: RectF, keyDef: KeyDef, isPressed: Boolean) {
         val isAccentKey = !isPressed &&
-            (keyDef.code == KeyCode.ENTER || (keyDef.code == KeyCode.SHIFT && shiftMode != ShiftMode.OFF))
+            (keyDef.code == KeyCode.ENTER || (keyDef.code == KeyCode.SHIFT && shiftMode != ShiftMode.OFF) || (keyDef.code == KeyCode.SELECT_TOGGLE && selectMode))
         keyPaint.color = when {
             isPressed -> keyPressedBgColor
             keyDef.code == KeyCode.ENTER -> actionBgColor
             keyDef.code == KeyCode.SHIFT && shiftMode != ShiftMode.OFF -> shiftActiveBgColor
+            keyDef.code == KeyCode.SELECT_TOGGLE && selectMode -> shiftActiveBgColor
             keyDef.isSpecial -> specialBgColor
             else -> keyBgColor
         }
@@ -323,8 +332,7 @@ class KeyboardView @JvmOverloads constructor(
                     if (
                         curKey != null &&
                         !curKey.isSpacer &&
-                        curKey.code != KeyCode.DELETE &&
-                        curKey.code != KeyCode.FORWARD_DELETE
+                        curKey.code !in KeyCode.REPEATING
                     ) {
                         listener?.onKeyPress(curKey.code, curKey.label)
                     }
@@ -608,7 +616,7 @@ class KeyboardView @JvmOverloads constructor(
 
     private fun scheduleHoldAction(keyDef: KeyDef, rect: RectF) {
         cancelHoldRunnables()
-        if (keyDef.code == KeyCode.DELETE || keyDef.code == KeyCode.FORWARD_DELETE) {
+        if (keyDef.code in KeyCode.REPEATING) {
             val repeatCode = keyDef.code
             val repeatLabel = keyDef.label
             val repeater = object : Runnable {
