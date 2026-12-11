@@ -2,6 +2,7 @@ package com.fuseki.smartkeyboard
 
 import android.content.Intent
 import android.inputmethodservice.InputMethodService
+import android.os.SystemClock
 import android.text.InputType
 import android.util.Log
 import android.view.KeyEvent
@@ -27,6 +28,9 @@ import com.fuseki.smartkeyboard.mcphee.McPheeRuntimeHolder
 import com.fuseki.smartkeyboard.mcphee.ShiftMode
 import com.fuseki.smartkeyboard.mcphee.ShiftStateMachine
 import com.fuseki.smartkeyboard.mcphee.TextEditPlanner
+import com.fuseki.smartkeyboard.swipe.SwipeEngineHolder
+import com.fuseki.smartkeyboard.swipe.SwipePoint
+import com.fuseki.smartkeyboard.swipe.SwipeTextHelper
 import com.fuseki.smartkeyboard.ui.ClipboardPanelView
 import com.fuseki.smartkeyboard.ui.KeyCode
 import com.fuseki.smartkeyboard.ui.KeyboardLayout
@@ -43,7 +47,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
 /**
- * Main InputMethodService combining precise non-swipe QWERTY input,
+ * Main InputMethodService combining precision-tap and slide QWERTY input,
  * SQLite clipboard history, and canonical McPhee checking via QuickJS.
  */
 class KeyboardService :
@@ -54,6 +58,16 @@ class KeyboardService :
     ClipboardPanelView.Listener {
 
     private enum class DrawerMode { KEYS, MCPHEE, CLIPBOARD }
+
+    private data class LastSwipeState(
+        val committedWord: String,
+        val committedFullText: String,
+        val hadLeadingSpace: Boolean,
+        val wordStart: Int?,
+        val wordEnd: Int?,
+        val expectedCaret: Int?,
+        val alternatives: List<String>,
+    )
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -73,6 +87,7 @@ class KeyboardService :
     private var currentPackageName: String? = null
     private var currentFieldId: Int = 0
     private var currentProfile: String = PrefsStore.PROFILE_STANDARD
+    private var currentFieldIsPassword: Boolean = false
     private var currentFieldDisabledReason: String? = null
 
     private var runtimeState: McPheeRuntimeHolder.RuntimeState = McPheeRuntimeHolder.RuntimeState()
@@ -82,6 +97,8 @@ class KeyboardService :
     private var latestDictSummary: McPheeDictSummary = McPheeDictSummary()
     private var recentClips: List<ClipItem> = emptyList()
     private var lastUndoRecord: TextEditPlanner.UndoRecord? = null
+    private var lastSwipeState: LastSwipeState? = null
+    private var suppressSwipeClearUntilMs: Long = 0L
 
     private var analyzeJob: Job? = null
     private var suppressNextSelectionAnalyze: Boolean = false
@@ -91,6 +108,7 @@ class KeyboardService :
         prefsStore = PrefsStore(this)
         clipboardRepository = ClipboardRepository.getInstance(this)
         McPheeRuntimeHolder.ensureStarted(this, prefsStore.defaultProfile)
+        SwipeEngineHolder.ensureStarted(this)
 
         serviceScope.launch {
             McPheeRuntimeHolder.state.collectLatest { state ->
@@ -166,12 +184,14 @@ class KeyboardService :
         currentPackageName = newPkg
         currentFieldId = newFieldId
         currentProfile = prefsStore.profileForPackage(newPkg)
+        currentFieldIsPassword = isPasswordField(attribute)
         currentFieldDisabledReason = disabledReasonFor(attribute)
         pendingLayout = layoutForEditorInfo(attribute)
         pendingEnterLabel = enterLabelForEditorInfo(attribute)
 
         if (fieldChanged) {
             lastUndoRecord = null
+            lastSwipeState = null
             latestAnalysis = null
             latestBackwardFix = null
             latestOriginReport = null
@@ -183,6 +203,7 @@ class KeyboardService :
         keyboardView?.let { kb ->
             kb.setLayout(pendingLayout)
             kb.setEnterLabel(pendingEnterLabel)
+            kb.setSlideTypingEnabled(prefsStore.slideTypingEnabled && !currentFieldIsPassword)
         }
         shiftState.reset()
         updateShiftDisplay()
@@ -207,6 +228,19 @@ class KeyboardService :
         candidatesEnd: Int,
     ) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        val activeSwipe = lastSwipeState
+        if (activeSwipe != null) {
+            val expected = activeSwipe.expectedCaret
+            val keep = if (expected != null) {
+                newSelStart == expected && newSelEnd == expected
+            } else {
+                SystemClock.uptimeMillis() <= suppressSwipeClearUntilMs
+            }
+            if (!keep) {
+                lastSwipeState = null
+                renderStrip()
+            }
+        }
         if (suppressNextSelectionAnalyze) {
             suppressNextSelectionAnalyze = false
             return
@@ -274,9 +308,77 @@ class KeyboardService :
         scheduleAnalyze(delayMs = ANALYZE_DEBOUNCE_MS)
     }
 
+    override fun onSwipeGesture(points: List<SwipePoint>) {
+        val ic = currentInputConnection ?: return
+        val decoder = SwipeEngineHolder.decoderOrNull() ?: return
+        val beforeCursor = ic.getTextBeforeCursor(64, 0)?.toString().orEmpty()
+        val prevWord = SwipeTextHelper.extractPreviousWord(beforeCursor)
+        val candidates = decoder.decode(points, previousWord = prevWord, maxResults = 5)
+        if (candidates.isEmpty()) return
+
+        val usedShift = shiftState.mode
+        val insertion = SwipeTextHelper.formatSwipeInsertion(
+            word = candidates.first().word,
+            textBeforeCursor = beforeCursor,
+            shiftMode = usedShift,
+        )
+        val alts = SwipeTextHelper.buildAlternatives(
+            candidates = candidates,
+            chosenWord = insertion.committedWord,
+            shiftMode = usedShift,
+            maxAlternatives = 4,
+        )
+
+        lastUndoRecord = null
+        suppressSwipeClearUntilMs = SystemClock.uptimeMillis() + SWIPE_SELECTION_GRACE_MS
+        ic.commitText(insertion.fullText, 1)
+        shiftState.onCharacterCommitted()
+        updateShiftDisplay()
+
+        val postExtracted = readExtractedText(ic)
+        val wordStart: Int?
+        val wordEnd: Int?
+        val expectedCaret: Int?
+        val postText = postExtracted?.text?.toString()
+        if (
+            postExtracted != null &&
+            postText != null &&
+            postExtracted.selectionStart == postExtracted.selectionEnd
+        ) {
+            val end = postExtracted.selectionEnd
+            val start = end - insertion.committedWord.length
+            if (start >= 0 && end <= postText.length && postText.substring(start, end) == insertion.committedWord) {
+                wordStart = start
+                wordEnd = end
+                expectedCaret = postExtracted.startOffset + end
+            } else {
+                wordStart = null
+                wordEnd = null
+                expectedCaret = null
+            }
+        } else {
+            wordStart = null
+            wordEnd = null
+            expectedCaret = null
+        }
+
+        lastSwipeState = LastSwipeState(
+            committedWord = insertion.committedWord,
+            committedFullText = insertion.fullText,
+            hadLeadingSpace = insertion.hadLeadingSpace,
+            wordStart = wordStart,
+            wordEnd = wordEnd,
+            expectedCaret = expectedCaret,
+            alternatives = alts,
+        )
+        renderStrip()
+        scheduleAnalyze(delayMs = 120L)
+    }
+
     // ---- McpheeStripView.Listener ----
 
     override fun onToggleMcpheePanel() {
+        lastSwipeState = null
         drawerMode = if (drawerMode == DrawerMode.MCPHEE) DrawerMode.KEYS else DrawerMode.MCPHEE
         if (drawerMode == DrawerMode.MCPHEE) {
             refreshDictSummary()
@@ -302,6 +404,7 @@ class KeyboardService :
     }
 
     override fun onUndoLastMcpheeEdit() {
+        lastSwipeState = null
         val undo = lastUndoRecord ?: return
         val ic = currentInputConnection ?: return
         val extracted = readExtractedText(ic) ?: return
@@ -313,6 +416,78 @@ class KeyboardService :
         }
         commitPlannedReplacement(ic, extracted.startOffset, plan)
         lastUndoRecord = null
+        scheduleAnalyze(delayMs = 0L)
+    }
+
+    override fun onSwipeAlternativeClicked(word: String) {
+        val state = lastSwipeState ?: return
+        val ic = currentInputConnection ?: return
+        val nextFullText = if (state.hadLeadingSpace) " $word" else word
+        val rotatedAlts = buildList {
+            add(state.committedWord)
+            addAll(state.alternatives.filterNot { it.equals(word, ignoreCase = true) })
+        }.take(4)
+
+        suppressSwipeClearUntilMs = SystemClock.uptimeMillis() + SWIPE_SELECTION_GRACE_MS
+
+        if (state.wordStart != null && state.wordEnd != null) {
+            val extracted = readExtractedText(ic)
+            val currentText = extracted?.text?.toString()
+            val plan = if (extracted != null && currentText != null) {
+                TextEditPlanner.planReplacement(
+                    currentText = currentText,
+                    caretStart = extracted.selectionStart,
+                    caretEnd = extracted.selectionEnd,
+                    start = state.wordStart,
+                    end = state.wordEnd,
+                    expectedOriginal = state.committedWord,
+                    replacement = word,
+                )
+            } else {
+                null
+            }
+            if (extracted == null || plan == null) {
+                Log.w(TAG, "Skipped stale swipe alternative replacement")
+                lastSwipeState = null
+                renderStrip()
+                return
+            }
+            commitPlannedReplacement(ic, extracted.startOffset, plan)
+            lastUndoRecord = plan.undoRecord
+            val newEnd = state.wordStart + word.length
+            lastSwipeState = state.copy(
+                committedWord = word,
+                committedFullText = nextFullText,
+                wordEnd = newEnd,
+                expectedCaret = extracted.startOffset + newEnd,
+                alternatives = rotatedAlts,
+            )
+        } else {
+            // Only reached on editors where getExtractedText() returned null; still fail-closed against text before cursor.
+            val before = ic.getTextBeforeCursor(state.committedWord.length, 0)?.toString()
+            if (before != state.committedWord) {
+                Log.w(TAG, "Skipped stale swipe alternative (no ExtractedText match)")
+                lastSwipeState = null
+                renderStrip()
+                return
+            }
+            ic.beginBatchEdit()
+            try {
+                ic.finishComposingText()
+                val cpCount = state.committedWord.codePointCount(0, state.committedWord.length)
+                ic.deleteSurroundingTextInCodePoints(cpCount, 0)
+                ic.commitText(word, 1)
+            } finally {
+                ic.endBatchEdit()
+            }
+            lastSwipeState = state.copy(
+                committedWord = word,
+                committedFullText = nextFullText,
+                alternatives = rotatedAlts,
+            )
+        }
+
+        renderStrip()
         scheduleAnalyze(delayMs = 0L)
     }
 
@@ -338,6 +513,7 @@ class KeyboardService :
     }
 
     override fun onToggleClipboardPanel() {
+        lastSwipeState = null
         drawerMode = if (drawerMode == DrawerMode.CLIPBOARD) DrawerMode.KEYS else DrawerMode.CLIPBOARD
         if (drawerMode == DrawerMode.CLIPBOARD) {
             clipboardRepository.captureCurrentClipboard(currentPackageName)
@@ -579,6 +755,7 @@ class KeyboardService :
             setHapticsEnabled(prefsStore.hapticsEnabled)
             setNumberRowEnabled(prefsStore.numberRowEnabled)
             setHeightScale(prefsStore.heightPreset.scale)
+            setSlideTypingEnabled(prefsStore.slideTypingEnabled && !currentFieldIsPassword)
             val kbH = currentKeyboardHeightPx()
             mcpheePanelView?.setPanelHeightPx(kbH)
             clipboardPanelView?.setPanelHeightPx(kbH)
@@ -593,7 +770,29 @@ class KeyboardService :
 
     private fun handleDelete(ic: InputConnection) {
         lastUndoRecord = null
+        val swipeState = lastSwipeState
         val extracted = readExtractedText(ic)
+        val hasSelection = (extracted != null && extracted.selectionStart != extracted.selectionEnd) ||
+            !ic.getSelectedText(0).isNullOrEmpty()
+
+        if (swipeState != null && !hasSelection) {
+            val expectedMatches = swipeState.wordEnd == null ||
+                (extracted != null && extracted.selectionStart == swipeState.wordEnd && extracted.selectionEnd == swipeState.wordEnd)
+            val textBeforeMatches = ic.getTextBeforeCursor(swipeState.committedFullText.length, 0)?.toString() ==
+                swipeState.committedFullText
+            if (expectedMatches && textBeforeMatches) {
+                val cpCount = swipeState.committedFullText.codePointCount(0, swipeState.committedFullText.length)
+                ic.deleteSurroundingTextInCodePoints(cpCount, 0)
+                lastSwipeState = null
+                renderStrip()
+                maybeAutoShift()
+                scheduleAnalyze(delayMs = ANALYZE_DEBOUNCE_MS)
+                return
+            }
+        }
+
+        val hadSwipeState = lastSwipeState != null
+        lastSwipeState = null
         if (extracted != null && extracted.selectionStart != extracted.selectionEnd) {
             ic.commitText("", 1)
         } else {
@@ -604,12 +803,16 @@ class KeyboardService :
                 ic.deleteSurroundingTextInCodePoints(1, 0)
             }
         }
+        if (hadSwipeState) {
+            renderStrip()
+        }
         maybeAutoShift()
         scheduleAnalyze(delayMs = ANALYZE_DEBOUNCE_MS)
     }
 
     private fun handleEnter(ic: InputConnection) {
         lastUndoRecord = null
+        lastSwipeState = null
         val info = currentInputEditorInfo
         val imeOptions = info?.imeOptions ?: 0
         val action = imeOptions and EditorInfo.IME_MASK_ACTION
@@ -630,6 +833,10 @@ class KeyboardService :
 
     private fun commitTextWithUndoClear(ic: InputConnection, text: String) {
         lastUndoRecord = null
+        if (lastSwipeState != null) {
+            lastSwipeState = null
+            renderStrip()
+        }
         ic.commitText(text, 1)
     }
 
@@ -716,6 +923,7 @@ class KeyboardService :
         expectedOriginal: String?,
         replacement: String,
     ) {
+        lastSwipeState = null
         val ic = currentInputConnection ?: return
         val extracted = readExtractedText(ic) ?: return
         val currentText = extracted.text?.toString() ?: return
@@ -745,6 +953,7 @@ class KeyboardService :
         caretEnd: Int,
         afterText: String,
     ) {
+        lastSwipeState = null
         if (beforeText == afterText) return
         var prefix = 0
         val minLen = minOf(beforeText.length, afterText.length)
@@ -821,6 +1030,7 @@ class KeyboardService :
             runCatching { engine.dictSummary() }
                 .onSuccess {
                     latestDictSummary = it
+                    SwipeEngineHolder.updateCustomWords(it.customWords)
                     renderUi()
                 }
         }
@@ -847,6 +1057,7 @@ class KeyboardService :
             fieldDisabledReason = currentFieldDisabledReason,
             activeMcpheePanel = drawerMode == DrawerMode.MCPHEE,
             activeClipPanel = drawerMode == DrawerMode.CLIPBOARD,
+            swipeAlternatives = lastSwipeState?.alternatives.orEmpty(),
         )
     }
 
@@ -854,12 +1065,12 @@ class KeyboardService :
         return runCatching { ic.getExtractedText(ExtractedTextRequest(), 0) }.getOrNull()
     }
 
-    private fun disabledReasonFor(attribute: EditorInfo?): String? {
-        if (attribute == null) return "No input field"
+    private fun isPasswordField(attribute: EditorInfo?): Boolean {
+        if (attribute == null) return false
         val inputType = attribute.inputType
         val cls = inputType and EditorInfo.TYPE_MASK_CLASS
         val variation = inputType and EditorInfo.TYPE_MASK_VARIATION
-        val isPassword = when (cls) {
+        return when (cls) {
             EditorInfo.TYPE_CLASS_TEXT -> variation in setOf(
                 EditorInfo.TYPE_TEXT_VARIATION_PASSWORD,
                 EditorInfo.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
@@ -868,7 +1079,13 @@ class KeyboardService :
             EditorInfo.TYPE_CLASS_NUMBER -> variation == EditorInfo.TYPE_NUMBER_VARIATION_PASSWORD
             else -> false
         }
-        if (isPassword) return "Password field (McPhee off)"
+    }
+
+    private fun disabledReasonFor(attribute: EditorInfo?): String? {
+        if (attribute == null) return "No input field"
+        if (isPasswordField(attribute)) return "Password field (McPhee off)"
+        val inputType = attribute.inputType
+        val cls = inputType and EditorInfo.TYPE_MASK_CLASS
         if (cls == EditorInfo.TYPE_CLASS_NUMBER || cls == EditorInfo.TYPE_CLASS_PHONE || cls == EditorInfo.TYPE_CLASS_DATETIME) {
             return "Numeric field"
         }
@@ -903,5 +1120,6 @@ class KeyboardService :
     companion object {
         private const val TAG = "KeyboardService"
         private const val ANALYZE_DEBOUNCE_MS = 280L
+        private const val SWIPE_SELECTION_GRACE_MS = 300L
     }
 }

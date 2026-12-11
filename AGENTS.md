@@ -1,7 +1,7 @@
 # Smart Keyboard — Project Index for Agents
 
-Standalone Android input method (`com.fuseki.smartkeyboard`) combining a precise
-non-swipe QWERTY keyboard, persistent SQLite clipboard history, and canonical
+Standalone Android input method (`com.fuseki.smartkeyboard`) combining precision-tap and
+offline slide QWERTY input, persistent SQLite clipboard history, and canonical
 McPhee (`personalized-spelling`) checking executed verbatim inside an embedded
 QuickJS runtime.
 

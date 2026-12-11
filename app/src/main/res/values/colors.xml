@@ -34,4 +34,7 @@
 
     <color name="success">#66BB6A</color>
     <color name="error">#C93B3B</color>
+
+    <color name="swipe_trail">#5FA8FF</color>
+    <color name="swipe_candidate_bg">#283D5B</color>
 </resources>

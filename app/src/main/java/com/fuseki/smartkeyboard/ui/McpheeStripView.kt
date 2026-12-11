@@ -28,6 +28,7 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         fun onRetryMcpheeInit()
         fun onApplyBackwardFix()
         fun onUndoLastMcpheeEdit()
+        fun onSwipeAlternativeClicked(word: String)
         fun onIssueChipClicked(issue: McPheeIssue)
         fun onClipChipClicked(clip: ClipItem)
         fun onToggleClipboardPanel()
@@ -51,11 +52,13 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
     private val accentColor = ContextCompat.getColor(context, R.color.key_action_background)
     private val okColor = ContextCompat.getColor(context, R.color.success)
     private val errColor = ContextCompat.getColor(context, R.color.error)
+    private val swipeCandidateBg = ContextCompat.getColor(context, R.color.swipe_candidate_bg)
 
     private var runtimeStatus: McPheeRuntimeHolder.Status = McPheeRuntimeHolder.Status.IDLE
     private var analysis: McPheeAnalysis? = null
     private var backwardFix: McPheeBackwardFix? = null
     private var recentClips: List<ClipItem> = emptyList()
+    private var swipeAlternatives: List<String> = emptyList()
     private var hasUndo: Boolean = false
     private var fieldDisabledReason: String? = null
     private var activeMcpheePanel: Boolean = false
@@ -124,6 +127,7 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         fieldDisabledReason: String?,
         activeMcpheePanel: Boolean,
         activeClipPanel: Boolean,
+        swipeAlternatives: List<String> = emptyList(),
     ) {
         this.runtimeStatus = runtimeState.status
         this.analysis = analysis
@@ -133,6 +137,7 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         this.fieldDisabledReason = fieldDisabledReason
         this.activeMcpheePanel = activeMcpheePanel
         this.activeClipPanel = activeClipPanel
+        this.swipeAlternatives = swipeAlternatives
 
         renderStatusButton(runtimeState)
         renderBackwardFixButton()
@@ -199,6 +204,15 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
             chipRow.addView(undoChip, chipParams())
         }
 
+        if (swipeAlternatives.isNotEmpty()) {
+            for (word in swipeAlternatives) {
+                val altChip = makeStripChip(word, swipeCandidateBg, textPrimary, false) {
+                    listener?.onSwipeAlternativeClicked(word)
+                }
+                chipRow.addView(altChip, chipParams())
+            }
+        }
+
         if (runtimeStatus == McPheeRuntimeHolder.Status.ERROR) {
             val errChip = makeStripChip("McPhee load error (tap Retry)", errColor, textPrimary, false) {
                 listener?.onRetryMcpheeInit()
@@ -216,6 +230,10 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
                 }
                 chipRow.addView(chip, chipParams())
             }
+            return
+        }
+
+        if (swipeAlternatives.isNotEmpty()) {
             return
         }
 

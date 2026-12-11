@@ -18,9 +18,11 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import com.fuseki.smartkeyboard.clipboard.ClipboardHistoryActivity
 import com.fuseki.smartkeyboard.mcphee.McPheeRuntimeHolder
+import com.fuseki.smartkeyboard.swipe.SwipeEngineHolder
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 /**
@@ -44,6 +46,7 @@ class SettingsActivity : AppCompatActivity() {
         setContentView(R.layout.activity_settings)
         prefsStore = PrefsStore(this)
         McPheeRuntimeHolder.ensureStarted(this, prefsStore.defaultProfile)
+        SwipeEngineHolder.ensureStarted(this)
 
         textKeyboardStatus = findViewById(R.id.textKeyboardStatus)
         textMcpheeStatus = findViewById(R.id.textMcpheeStatus)
@@ -58,21 +61,23 @@ class SettingsActivity : AppCompatActivity() {
         setupClipboardSection()
 
         lifecycleScope.launch {
-            McPheeRuntimeHolder.state.collectLatest { state ->
-                renderMcpheeState(state)
-                if (state.status == McPheeRuntimeHolder.Status.READY) {
-                    schedulePlaygroundSummary(0L)
+            combine(
+                McPheeRuntimeHolder.state,
+                SwipeEngineHolder.state,
+            ) { mcpheeState, swipeState -> mcpheeState to swipeState }
+                .collectLatest { (mcpheeState, swipeState) ->
+                    renderRuntimeStates(mcpheeState, swipeState)
+                    if (mcpheeState.status == McPheeRuntimeHolder.Status.READY) {
+                        schedulePlaygroundSummary(0L)
+                    }
                 }
-            }
         }
     }
 
     override fun onResume() {
         super.onResume()
         updateKeyboardStatus()
-        if (McPheeRuntimeHolder.state.value.status == McPheeRuntimeHolder.Status.READY) {
-            renderMcpheeState(McPheeRuntimeHolder.state.value)
-        }
+        renderRuntimeStates(McPheeRuntimeHolder.state.value, SwipeEngineHolder.state.value)
     }
 
     private fun setupEnableButtons() {
@@ -98,7 +103,12 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun setupMcpheeSection() {
         buttonRetryMcphee.setOnClickListener {
-            McPheeRuntimeHolder.retry(this, prefsStore.defaultProfile)
+            if (McPheeRuntimeHolder.state.value.status == McPheeRuntimeHolder.Status.ERROR) {
+                McPheeRuntimeHolder.retry(this, prefsStore.defaultProfile)
+            }
+            if (SwipeEngineHolder.state.value.status == SwipeEngineHolder.Status.ERROR) {
+                SwipeEngineHolder.retry(this)
+            }
         }
         findViewById<Button>(R.id.buttonManageDict).setOnClickListener {
             showDictionaryManagerDialog()
@@ -126,11 +136,13 @@ class SettingsActivity : AppCompatActivity() {
         val checkHaptics = findViewById<CheckBox>(R.id.checkHaptics)
         val checkNumberRow = findViewById<CheckBox>(R.id.checkNumberRow)
         val checkAutoCap = findViewById<CheckBox>(R.id.checkAutoCap)
+        val checkSlideTyping = findViewById<CheckBox>(R.id.checkSlideTyping)
         val heightGroup = findViewById<RadioGroup>(R.id.radioGroupHeight)
 
         checkHaptics.isChecked = prefsStore.hapticsEnabled
         checkNumberRow.isChecked = prefsStore.numberRowEnabled
         checkAutoCap.isChecked = prefsStore.autoCapEnabled
+        checkSlideTyping.isChecked = prefsStore.slideTypingEnabled
 
         checkHaptics.setOnCheckedChangeListener { _, isChecked ->
             prefsStore.hapticsEnabled = isChecked
@@ -140,6 +152,9 @@ class SettingsActivity : AppCompatActivity() {
         }
         checkAutoCap.setOnCheckedChangeListener { _, isChecked ->
             prefsStore.autoCapEnabled = isChecked
+        }
+        checkSlideTyping.setOnCheckedChangeListener { _, isChecked ->
+            prefsStore.slideTypingEnabled = isChecked
         }
 
         val heightId = when (prefsStore.heightPreset) {
@@ -179,22 +194,30 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
 
-    private fun renderMcpheeState(state: McPheeRuntimeHolder.RuntimeState) {
+    private fun renderRuntimeStates(
+        state: McPheeRuntimeHolder.RuntimeState,
+        swipeState: SwipeEngineHolder.RuntimeState,
+    ) {
+        val swipeLine = formatSwipeStatusLine(swipeState)
+        val hasError = state.status == McPheeRuntimeHolder.Status.ERROR ||
+            swipeState.status == SwipeEngineHolder.Status.ERROR
+        buttonRetryMcphee.visibility = if (hasError) View.VISIBLE else View.GONE
+
         when (state.status) {
             McPheeRuntimeHolder.Status.IDLE,
             McPheeRuntimeHolder.Status.LOADING -> {
-                textMcpheeStatus.text = "Loading canonical McPhee JS engine and Hunspell dictionaries\u2026"
-                buttonRetryMcphee.visibility = View.GONE
+                textMcpheeStatus.text = "Loading canonical McPhee JS engine and Hunspell dictionaries\u2026\n$swipeLine"
             }
             McPheeRuntimeHolder.Status.ERROR -> {
-                textMcpheeStatus.text = "McPhee init error [${state.errorCode}]: ${state.errorMessage}"
-                buttonRetryMcphee.visibility = View.VISIBLE
+                textMcpheeStatus.text = "McPhee init error [${state.errorCode}]: ${state.errorMessage}\n$swipeLine"
             }
             McPheeRuntimeHolder.Status.READY -> {
-                buttonRetryMcphee.visibility = View.GONE
                 val engine = McPheeRuntimeHolder.engineOrNull()
                 lifecycleScope.launch {
                     val summary = runCatching { engine?.dictSummary() }.getOrNull()
+                    if (summary != null) {
+                        SwipeEngineHolder.updateCustomWords(summary.customWords)
+                    }
                     val info = state.info
                     val metrics = engine?.metrics()
                     textMcpheeStatus.text = buildString {
@@ -206,10 +229,19 @@ class SettingsActivity : AppCompatActivity() {
                         if (summary != null) {
                             append("\nCustom dict: ${summary.customWords.size} · Ignored: ${summary.ignoredWords.size} · Not rare: ${summary.notRareWords.size}")
                         }
+                        append("\n").append(formatSwipeStatusLine(SwipeEngineHolder.state.value))
                     }
                 }
             }
         }
+    }
+
+    private fun formatSwipeStatusLine(swipeState: SwipeEngineHolder.RuntimeState): String = when (swipeState.status) {
+        SwipeEngineHolder.Status.IDLE,
+        SwipeEngineHolder.Status.LOADING -> "Slide lexicon: loading\u2026"
+        SwipeEngineHolder.Status.ERROR -> "Slide lexicon error [${swipeState.errorCode}]: ${swipeState.errorMessage}"
+        SwipeEngineHolder.Status.READY ->
+            "Slide lexicon: %,d words ready (%d ms)".format(swipeState.wordCount, swipeState.initDurationMs)
     }
 
     private fun schedulePlaygroundSummary(delayMs: Long) {
@@ -269,7 +301,7 @@ class SettingsActivity : AppCompatActivity() {
                         setNeutralButton("Unignore All") { _, _ ->
                             lifecycleScope.launch {
                                 engine.unignoreAll()
-                                renderMcpheeState(McPheeRuntimeHolder.state.value)
+                                renderRuntimeStates(McPheeRuntimeHolder.state.value, SwipeEngineHolder.state.value)
                             }
                         }
                     }

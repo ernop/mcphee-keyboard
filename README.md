@@ -1,15 +1,23 @@
 # Smart Keyboard
 
-Personal Android keyboard (`InputMethodService`) built for precise tapping,
-persistent clipboard history, and [personalized-spelling](https://github.com/ernop/mcphee)
-(`McPhee`) spellcheck and repetition detection on-device.
+Personal Android keyboard (`InputMethodService`) built for precision tapping,
+offline slide typing, persistent clipboard history, and
+[personalized-spelling](https://github.com/ernop/mcphee) (`McPhee`) spellcheck
+and repetition detection on-device.
 
 ## Features
 
-- **Clean QWERTY Layout (No Slide Typing)** — Dark, high-contrast Canvas
+- **Clean QWERTY Layout & Offline Slide Typing** — Dark, high-contrast Canvas
   keyboard with shift/caps lock, two symbol layers, number/phone layouts,
   optional top number row, floating key preview, hold-to-pick alternates,
-  hold-to-repeat backspace, and a one-tap IME switcher key.
+  hold-to-repeat backspace, a one-tap IME switcher key, and toggleable glide
+  typing across QWERTY letter keys:
+  - Offline SHARK² + key-alignment decoder over McPhee's bundled 30k frequency
+    lexicon (`en-30k.txt`), 100k bigram model (`en-bigrams.txt`), common
+    contractions, and synced personal dictionary words.
+  - Auto-spacing, active shift casing, alternative-candidate chips in the top
+    strip for one-tap replacement, and one-tap Backspace to remove the just-swiped
+    word.
 - **McPhee Suggestion Strip & Panel** — Runs canonical `mcphee.js` (v3.14.2) in
   an embedded QuickJS engine over both English Hunspell dictionaries, 30k word
   ranks, 100k bigrams (Viterbi split-word and contextual fixes), and word-origin
