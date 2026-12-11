@@ -9,7 +9,6 @@ import com.fuseki.mcpheekeyboard.swipe.SwipeTextHelper
 import java.util.Arrays
 import java.util.Locale
 import kotlin.math.abs
-import kotlin.math.hypot
 import kotlin.math.ln
 
 data class TapSuggestion(
@@ -70,6 +69,15 @@ class TapWordSuggester private constructor(
         var isCurated: Boolean,
     )
 
+    private class OsaScratch {
+        val r0 = IntArray(MAX_SPATIAL_LEN + 4)
+        val r1 = IntArray(MAX_SPATIAL_LEN + 4)
+        val r2 = IntArray(MAX_SPATIAL_LEN + 4)
+        val countScratch = IntArray(26)
+    }
+
+    private val scratchLocal = ThreadLocal.withInitial { OsaScratch() }
+
     @Volatile
     private var userOverlay: UserOverlay = UserOverlay.EMPTY
 
@@ -89,6 +97,64 @@ class TapWordSuggester private constructor(
         userOverlay = UserOverlay(customMap, ignoredSet)
     }
 
+    /**
+     * O(1) fast-path check for Space/punctuation commits: returns false whenever [rawWord]
+     * cannot possibly trigger an automatic replacement, avoiding any lexicon scan on valid words.
+     */
+    fun needsBoundaryAutoCorrectCheck(
+        rawWord: String,
+        profile: String = "standard",
+        sessionReverted: Set<String> = emptySet(),
+    ): Boolean {
+        if (rawWord.isEmpty()) return false
+        val lower = rawWord.replace('\u2019', '\'').lowercase(Locale.US)
+        if (lower == "i") {
+            return rawWord != "I" && profile != "casual" && !sessionReverted.contains("i")
+        }
+        var letterCount = 0
+        var hasLower = false
+        for (k in 0 until rawWord.length) {
+            val ch = rawWord[k]
+            if (ch.isLetter()) {
+                letterCount++
+                if (ch.isLowerCase()) hasLower = true
+            }
+        }
+        if (letterCount == 0) return false
+        if (letterCount >= 2 && !hasLower) return false
+        if (sessionReverted.contains(lower)) return false
+        val overlay = userOverlay
+        if (overlay.customLowerToDisplay.containsKey(lower) || overlay.ignoredLower.contains(lower)) {
+            return false
+        }
+        if (CURATED_AUTO_MAP.containsKey(lower)) return true
+        if (entryByLower.containsKey(lower)) return false
+        return lower.length >= 2
+    }
+
+    /**
+     * Boundary-only suggestion lookup for Space/punctuation auto-correct.
+     * Skips prefix completions and real-word neighbors since neither can auto-commit.
+     */
+    fun suggestForBoundary(
+        rawWord: String,
+        previousWord: String? = null,
+        tapPoints: List<SwipePoint?>? = null,
+        profile: String = "standard",
+        sessionReverted: Set<String> = emptySet(),
+        maxResults: Int = 4,
+    ): List<TapSuggestion> = suggestInternal(
+        rawWord = rawWord,
+        previousWord = previousWord,
+        tapPoints = tapPoints,
+        profile = profile,
+        sessionReverted = sessionReverted,
+        recentContextWords = emptySet(),
+        maxResults = maxResults,
+        includeCompletions = false,
+        includeRealWordNeighbors = false,
+    )
+
     fun suggest(
         rawWord: String,
         previousWord: String? = null,
@@ -97,6 +163,28 @@ class TapWordSuggester private constructor(
         sessionReverted: Set<String> = emptySet(),
         recentContextWords: Set<String> = emptySet(),
         maxResults: Int = 4,
+    ): List<TapSuggestion> = suggestInternal(
+        rawWord = rawWord,
+        previousWord = previousWord,
+        tapPoints = tapPoints,
+        profile = profile,
+        sessionReverted = sessionReverted,
+        recentContextWords = recentContextWords,
+        maxResults = maxResults,
+        includeCompletions = true,
+        includeRealWordNeighbors = true,
+    )
+
+    private fun suggestInternal(
+        rawWord: String,
+        previousWord: String?,
+        tapPoints: List<SwipePoint?>?,
+        profile: String,
+        sessionReverted: Set<String>,
+        recentContextWords: Set<String>,
+        maxResults: Int,
+        includeCompletions: Boolean,
+        includeRealWordNeighbors: Boolean,
     ): List<TapSuggestion> {
         if (rawWord.isEmpty() || maxResults <= 0) return emptyList()
 
@@ -186,14 +274,20 @@ class TapWordSuggester private constructor(
             tapPoints.size == rawWord.length &&
             tapPoints.all { it != null }
         val isAsciiLetters = lower.all { it in 'a'..'z' }
+        val tapDistSq = if (hasTapPoints && isAsciiLetters && lower.length in 2..MAX_SPATIAL_LEN) {
+            buildTapDistSqTable(tapPoints, lower.length)
+        } else {
+            null
+        }
 
         // 4. Spatial touch-coordinate, unrestricted OSA<=2 typos, and real-word neighbor surfacing
         if (isAsciiLetters && lower.length in 2..MAX_SPATIAL_LEN) {
-            if (hasTapPoints) {
+            if (hasTapPoints && tapDistSq != null) {
                 scoreSpatialNeighbors(
                     rawWord = rawWord,
                     lower = lower,
                     tapPoints = tapPoints,
+                    tapDistSq = tapDistSq,
                     prevId = prevId,
                     isUserWord = isUserWord,
                     push = ::push,
@@ -203,12 +297,12 @@ class TapWordSuggester private constructor(
                         rawWord = rawWord,
                         lower = lower,
                         prevId = prevId,
-                        tapPoints = tapPoints,
+                        tapDistSq = tapDistSq,
                         hasTapPoints = true,
                         skipSameLenSub = true,
                         push = ::push,
                     )
-                } else if (knownEntry != null && !isUserWord && curated == null && ambiguousSpec == null) {
+                } else if (includeRealWordNeighbors && knownEntry != null && !isUserWord && curated == null && ambiguousSpec == null) {
                     val litFloor = (cands[lower]?.score ?: lmBits(knownEntry.rank, knownEntry.wordId, prevId)) + 0.35f
                     addRealWordNeighbors(
                         rawWord = rawWord,
@@ -225,12 +319,12 @@ class TapWordSuggester private constructor(
                     rawWord = rawWord,
                     lower = lower,
                     prevId = prevId,
-                    tapPoints = null,
+                    tapDistSq = null,
                     hasTapPoints = false,
                     skipSameLenSub = false,
                     push = ::push,
                 )
-            } else if (knownEntry != null && !isUserWord && curated == null && ambiguousSpec == null) {
+            } else if (includeRealWordNeighbors && knownEntry != null && !isUserWord && curated == null && ambiguousSpec == null) {
                 val litScore = lmBits(knownEntry.rank, knownEntry.wordId, prevId) -
                     if (knownEntry.rank <= REAL_WORD_COMMON_RANK) 2.2f else 1.6f
                 push(rawWord, TapSuggestion.Kind.LITERAL, litScore, autoEligible = false)
@@ -257,7 +351,7 @@ class TapWordSuggester private constructor(
         }
 
         // 7. Prefix completions (1-letter completions, document-context cache boost, and edit-1 prefix fallback)
-        if (isAsciiLetters && lower.length in 1..20) {
+        if (includeCompletions && isAsciiLetters && lower.length in 1..20) {
             if (lower.length == 1 && knownEntry != null) {
                 push(rawWord, TapSuggestion.Kind.LITERAL, -1.0f, autoEligible = false)
             }
@@ -315,10 +409,27 @@ class TapWordSuggester private constructor(
         return out
     }
 
+    private fun buildTapDistSqTable(tapPoints: List<SwipePoint?>, len: Int): FloatArray {
+        val table = FloatArray(len * 26)
+        for (i in 0 until len) {
+            val pt = tapPoints[i]!!
+            val px = pt.x
+            val py = pt.y
+            val base = i * 26
+            for (k in 0 until 26) {
+                val dx = px - SwipeGeometry.keyX(k)
+                val dy = py - SwipeGeometry.keyY(k)
+                table[base + k] = dx * dx + dy * dy
+            }
+        }
+        return table
+    }
+
     private fun scoreSpatialNeighbors(
         rawWord: String,
         lower: String,
         tapPoints: List<SwipePoint?>,
+        tapDistSq: FloatArray,
         prevId: Int,
         isUserWord: Boolean,
         push: (String, TapSuggestion.Kind, Float, Boolean, Boolean) -> Unit,
@@ -338,7 +449,7 @@ class TapWordSuggester private constructor(
                 val targetEntry = entryByLower[curated.lowercase(Locale.US)]
                 val rank = targetEntry?.rank ?: 250
                 val wid = targetEntry?.wordId ?: -1
-                val spatialSum = spatialCostForWord(lower, pos, sub, tapPoints)
+                val spatialSum = spatialCostForWord(lower, pos, sub, tapDistSq)
                 val uni = lmBits(rank, wid, prevId)
                 val apostropheExtra = if ('\'' in curated) 0.9f else 0f
                 val styled = styleCandidate(rawWord, curated)
@@ -349,37 +460,36 @@ class TapWordSuggester private constructor(
 
         // Scan same-length valid lexicon entries (up to 2 spatial substitutions within key proximity).
         val maxDiffs = if (len <= 8) 2 else 1
+        val radius1Sq = 1.75f * 1.75f
+        val radius2Sq = 1.6f * 1.6f
+        val closeSubSq = 0.55f * 0.55f
         for (entry in bucket) {
             val w = entry.lower
             var diffs = 0
             var spatialCost = 0f
-            var maxSubDist = 0f
+            var maxSubDistSq = 0f
             var rejected = false
             for (i in 0 until len) {
-                val pt = tapPoints[i]!!
                 val ch = w[i]
                 if (ch !in 'a'..'z') {
                     rejected = true
                     break
                 }
-                val idx = ch - 'a'
-                val dx = pt.x - SwipeGeometry.keyX(idx)
-                val dy = pt.y - SwipeGeometry.keyY(idx)
-                val d = hypot(dx, dy)
+                val d2 = tapDistSq[i * 26 + (ch - 'a')]
                 if (ch != lower[i]) {
                     diffs++
                     if (diffs > maxDiffs) {
                         rejected = true
                         break
                     }
-                    if (d > maxSubDist) maxSubDist = d
-                    val radiusLimit = if (maxDiffs == 2 && diffs == 2) 1.6f else 1.75f
-                    if (d > radiusLimit) {
+                    val radiusLimitSq = if (maxDiffs == 2 && diffs == 2) radius2Sq else radius1Sq
+                    if (d2 > radiusLimitSq) {
                         rejected = true
                         break
                     }
+                    if (d2 > maxSubDistSq) maxSubDistSq = d2
                 }
-                spatialCost += 2.6f * d * d
+                spatialCost += 2.6f * d2
             }
             if (rejected) continue
             if (diffs == 0) {
@@ -392,7 +502,7 @@ class TapWordSuggester private constructor(
                 )
             } else {
                 val editPenalty = when {
-                    diffs == 1 && maxSubDist <= 0.55f -> 0.55f
+                    diffs == 1 && maxSubDistSq <= closeSubSq -> 0.55f
                     diffs == 1 -> 1.15f
                     else -> 2.75f
                 }
@@ -408,16 +518,13 @@ class TapWordSuggester private constructor(
         base: String,
         pos: Int,
         subChar: Char,
-        tapPoints: List<SwipePoint?>,
+        tapDistSq: FloatArray,
     ): Float {
         var sum = 0f
-        for (i in base.indices) {
+        for (i in 0 until base.length) {
             val ch = if (i == pos) subChar else base[i]
-            val pt = tapPoints[i] ?: continue
             if (ch !in 'a'..'z') continue
-            val idx = ch - 'a'
-            val d = hypot(pt.x - SwipeGeometry.keyX(idx), pt.y - SwipeGeometry.keyY(idx))
-            sum += 2.6f * d * d
+            sum += 2.6f * tapDistSq[i * 26 + (ch - 'a')]
         }
         return sum
     }
@@ -426,17 +533,18 @@ class TapWordSuggester private constructor(
         rawWord: String,
         lower: String,
         prevId: Int,
-        tapPoints: List<SwipePoint?>?,
+        tapDistSq: FloatArray?,
         hasTapPoints: Boolean,
         skipSameLenSub: Boolean,
         push: (String, TapSuggestion.Kind, Float, Boolean, Boolean) -> Unit,
     ) {
         val m = lower.length
         val mMask = letterBitmask(lower)
-        val r0 = IntArray(MAX_SPATIAL_LEN + 4)
-        val r1 = IntArray(MAX_SPATIAL_LEN + 4)
-        val r2 = IntArray(MAX_SPATIAL_LEN + 4)
-        val countScratch = IntArray(26)
+        val scratch = scratchLocal.get()!!
+        val r0 = scratch.r0
+        val r1 = scratch.r1
+        val r2 = scratch.r2
+        val countScratch = scratch.countScratch
         val minLen = maxOf(2, m - 2)
         val maxLen = minOf(MAX_SPATIAL_LEN, m + 2)
 
@@ -506,17 +614,14 @@ class TapWordSuggester private constructor(
                                 (nextC != '\u0000' && LexiconConstants.qwertyDistance(ch, nextC) <= 1.25f) -> 2.6f
                             else -> 3.3f
                         }
-                        if (hasTapPoints && tapPoints != null) {
+                        if (hasTapPoints && tapDistSq != null) {
                             var keptSpatial = 0f
                             var kIdx = 0
                             for (j in 0 until m) {
                                 if (j == pos) continue
-                                val pt = tapPoints[j]
                                 val c = w[kIdx++]
-                                if (pt != null && c in 'a'..'z') {
-                                    val idx = c - 'a'
-                                    val d = hypot(pt.x - SwipeGeometry.keyX(idx), pt.y - SwipeGeometry.keyY(idx))
-                                    keptSpatial += 2.6f * d * d
+                                if (c in 'a'..'z') {
+                                    keptSpatial += 2.6f * tapDistSq[j * 26 + (c - 'a')]
                                 }
                             }
                             delCost += 1.2f + keptSpatial
@@ -563,9 +668,10 @@ class TapWordSuggester private constructor(
 
         val mMask = letterBitmask(lower)
         val knownLm = lmBits(knownRank, knownEntry.wordId, prevId)
-        val r0 = IntArray(MAX_SPATIAL_LEN + 4)
-        val r1 = IntArray(MAX_SPATIAL_LEN + 4)
-        val r2 = IntArray(MAX_SPATIAL_LEN + 4)
+        val scratch = scratchLocal.get()!!
+        val r0 = scratch.r0
+        val r1 = scratch.r1
+        val r2 = scratch.r2
         val minLen = maxOf(2, m - 1)
         val maxLen = minOf(MAX_SPATIAL_LEN, m + 1)
 
@@ -640,10 +746,11 @@ class TapWordSuggester private constructor(
         }
 
         // Stripped-contraction OSA==1 recovery ("dnot" -> "don't", "youer" -> "you're")
+        val scratch = scratchLocal.get()!!
         if (lower.length in 2..10) {
-            val r0 = IntArray(14)
-            val r1 = IntArray(14)
-            val r2 = IntArray(14)
+            val r0 = scratch.r0
+            val r1 = scratch.r1
+            val r2 = scratch.r2
             for (spec in LexiconConstants.CONTRACTIONS) {
                 val stripped = spec.letters
                 if (abs(stripped.length - lower.length) > 1) continue
@@ -664,9 +771,9 @@ class TapWordSuggester private constructor(
 
         // Custom user dictionary OSA<=2 recovery
         if (overlay.customLowerToDisplay.isNotEmpty()) {
-            val cr0 = IntArray(MAX_SPATIAL_LEN + 4)
-            val cr1 = IntArray(MAX_SPATIAL_LEN + 4)
-            val cr2 = IntArray(MAX_SPATIAL_LEN + 4)
+            val cr0 = scratch.r0
+            val cr1 = scratch.r1
+            val cr2 = scratch.r2
             for ((cLow, cDisp) in overlay.customLowerToDisplay) {
                 if (cLow == lower || cLow.length > MAX_SPATIAL_LEN) continue
                 val d = osaDistanceMax2(lower, cLow, cr0, cr1, cr2)

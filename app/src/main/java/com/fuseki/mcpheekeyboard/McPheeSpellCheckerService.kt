@@ -59,7 +59,7 @@ class McPheeSpellCheckerService : SpellCheckerService() {
                 val analysis = runCatching {
                     runBlocking {
                         withTimeout(ANALYZE_TIMEOUT_MS) {
-                            engine.analyze(text, profile = profile, caret = null, includeFixes = true)
+                            engine.analyze(text, profile = profile, caret = null, includeFixes = true, includeCaps = false)
                         }
                     }
                 }.getOrElse { err ->
@@ -94,7 +94,7 @@ class McPheeSpellCheckerService : SpellCheckerService() {
             val analysis = runCatching {
                 runBlocking {
                     withTimeout(ANALYZE_TIMEOUT_MS) {
-                        engine.analyze(word, profile = profile, caret = null, includeFixes = true)
+                        engine.analyze(word, profile = profile, caret = null, includeFixes = true, includeCaps = false)
                     }
                 }
             }.getOrElse { err ->

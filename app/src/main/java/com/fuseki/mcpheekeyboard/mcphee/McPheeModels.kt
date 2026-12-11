@@ -116,6 +116,12 @@ data class McPheeBackwardFix(
 )
 
 @Serializable
+data class McPheeImeCheck(
+    val analysis: McPheeAnalysis = McPheeAnalysis(),
+    val backwardFix: McPheeBackwardFix = McPheeBackwardFix(),
+)
+
+@Serializable
 data class McPheeLocalFixPlan(
     val text: String,
     val edits: List<McPheeFix> = emptyList(),

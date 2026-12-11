@@ -39,6 +39,8 @@ class ClipboardPanelView(context: Context) : LinearLayout(context) {
 
     private val listContainer: LinearLayout
     private var targetHeightPx: Int = dp(220)
+    private var currentClips: List<ClipItem> = emptyList()
+    private var dirty: Boolean = true
 
     init {
         orientation = VERTICAL
@@ -77,7 +79,26 @@ class ClipboardPanelView(context: Context) : LinearLayout(context) {
         super.onMeasure(widthMeasureSpec, exactHeightSpec)
     }
 
+    override fun setVisibility(visibility: Int) {
+        val wasVisible = this.visibility == View.VISIBLE
+        super.setVisibility(visibility)
+        if (!wasVisible && visibility == View.VISIBLE && dirty) {
+            renderClips()
+        }
+    }
+
     fun updateClips(clips: List<ClipItem>) {
+        if (clips == currentClips && !dirty) return
+        currentClips = clips
+        dirty = true
+        if (visibility == View.VISIBLE) {
+            renderClips()
+        }
+    }
+
+    private fun renderClips() {
+        dirty = false
+        val clips = currentClips
         listContainer.removeAllViews()
         if (clips.isEmpty()) {
             listContainer.addView(TextView(context).apply {

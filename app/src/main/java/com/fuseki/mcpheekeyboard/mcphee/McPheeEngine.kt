@@ -45,6 +45,44 @@ class McPheeEngine(
     private var quickJs: QuickJs? = null
     private var initInfo: McPheeInitInfo? = null
 
+    private data class AnalyzeCacheKey(
+        val text: String,
+        val profile: String,
+        val caret: Int?,
+        val includeFixes: Boolean,
+        val includeCaps: Boolean,
+        val dictGen: Long,
+    )
+
+    private data class ImeCacheKey(
+        val text: String,
+        val profile: String,
+        val caret: Int?,
+        val backwardCaret: Int,
+        val includeCaps: Boolean,
+        val dictGen: Long,
+    )
+
+    private val cacheLock = Any()
+    @Volatile
+    private var dictGeneration: Long = 0L
+    private val analyzeCache = object : LinkedHashMap<AnalyzeCacheKey, McPheeAnalysis>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<AnalyzeCacheKey, McPheeAnalysis>?): Boolean =
+            size > MAX_ANALYZE_CACHE_ENTRIES
+    }
+    private val imeCache = object : LinkedHashMap<ImeCacheKey, McPheeImeCheck>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<ImeCacheKey, McPheeImeCheck>?): Boolean =
+            size > MAX_IME_CACHE_ENTRIES
+    }
+
+    private fun invalidateAnalysisCaches() {
+        synchronized(cacheLock) {
+            dictGeneration++
+            analyzeCache.clear()
+            imeCache.clear()
+        }
+    }
+
     @Volatile
     private var pendingArg0: String? = null
     @Volatile
@@ -117,21 +155,86 @@ class McPheeEngine(
         profile: String = "standard",
         caret: Int? = null,
         includeFixes: Boolean = true,
-    ): McPheeAnalysis = withInitializedEngine { engine ->
-        val optsJson = buildJsonObject {
-            put("profile", JsonPrimitive(profile))
-            put("includeFixes", JsonPrimitive(includeFixes))
-            if (caret != null) {
-                put("caret", JsonPrimitive(caret))
+        includeCaps: Boolean = true,
+    ): McPheeAnalysis {
+        val gen = dictGeneration
+        val key = AnalyzeCacheKey(text, profile, caret, includeFixes, includeCaps, gen)
+        synchronized(cacheLock) {
+            analyzeCache[key]?.let {
+                lastAnalyzeDurationMs = 0L
+                return it
             }
-        }.toString()
-
-        lateinit var raw: String
-        val elapsed = measureTimeMillis {
-            raw = callBridge2(engine, "globalThis.analyzeText(__arg0(), __arg1())", text, optsJson)
         }
-        lastAnalyzeDurationMs = elapsed
-        json.decodeFromString(McPheeAnalysis.serializer(), raw)
+        val result = withInitializedEngine { engine ->
+            val optsJson = buildJsonObject {
+                put("profile", JsonPrimitive(profile))
+                put("includeFixes", JsonPrimitive(includeFixes))
+                put("includeCaps", JsonPrimitive(includeCaps))
+                if (caret != null) {
+                    put("caret", JsonPrimitive(caret))
+                }
+            }.toString()
+
+            lateinit var raw: String
+            val elapsed = measureTimeMillis {
+                raw = callBridge2(engine, "globalThis.analyzeText(__arg0(), __arg1())", text, optsJson)
+            }
+            lastAnalyzeDurationMs = elapsed
+            json.decodeFromString(McPheeAnalysis.serializer(), raw)
+        }
+        synchronized(cacheLock) {
+            if (dictGeneration == gen) {
+                analyzeCache[key] = result
+            }
+        }
+        return result
+    }
+
+    /**
+     * Single-pass IME check returning both [McPheeAnalysis] and [McPheeBackwardFix] from one
+     * `sw.analyze()` invocation, skipping `capsReport` unless the Caps panel needs it.
+     */
+    suspend fun analyzeForIme(
+        text: String,
+        profile: String = "standard",
+        caret: Int? = null,
+        backwardCaret: Int = text.length,
+        includeCaps: Boolean = false,
+    ): McPheeImeCheck {
+        val gen = dictGeneration
+        val key = ImeCacheKey(text, profile, caret, backwardCaret, includeCaps, gen)
+        synchronized(cacheLock) {
+            imeCache[key]?.let {
+                lastAnalyzeDurationMs = 0L
+                return it
+            }
+        }
+        val result = withInitializedEngine { engine ->
+            val optsJson = buildJsonObject {
+                put("profile", JsonPrimitive(profile))
+                put("includeFixes", JsonPrimitive(true))
+                put("includeCaps", JsonPrimitive(includeCaps))
+                put("backwardCaret", JsonPrimitive(backwardCaret))
+                if (caret != null) {
+                    put("caret", JsonPrimitive(caret))
+                }
+            }.toString()
+
+            lateinit var raw: String
+            val elapsed = measureTimeMillis {
+                raw = callBridge2(engine, "globalThis.analyzeForIme(__arg0(), __arg1())", text, optsJson)
+            }
+            lastAnalyzeDurationMs = elapsed
+            json.decodeFromString(McPheeImeCheck.serializer(), raw)
+        }
+        synchronized(cacheLock) {
+            if (dictGeneration == gen) {
+                imeCache[key] = result
+                val analyzeKey = AnalyzeCacheKey(text, profile, caret, includeFixes = true, includeCaps = includeCaps, dictGen = gen)
+                analyzeCache[analyzeKey] = result.analysis
+            }
+        }
+        return result
     }
 
     suspend fun nearestBackwardFix(
@@ -165,46 +268,55 @@ class McPheeEngine(
 
     suspend fun addCustomWord(word: String): List<String> = withInitializedEngine { engine ->
         val raw = callBridge1(engine, "globalThis.addCustomWord(__arg0())", word)
+        invalidateAnalysisCaches()
         json.decodeFromString(raw)
     }
 
     suspend fun removeCustomWord(word: String): List<String> = withInitializedEngine { engine ->
         val raw = callBridge1(engine, "globalThis.removeCustomWord(__arg0())", word)
+        invalidateAnalysisCaches()
         json.decodeFromString(raw)
     }
 
     suspend fun ignoreWord(word: String): List<String> = withInitializedEngine { engine ->
         val raw = callBridge1(engine, "globalThis.ignoreWord(__arg0())", word)
+        invalidateAnalysisCaches()
         json.decodeFromString(raw)
     }
 
     suspend fun unignoreWord(word: String): List<String> = withInitializedEngine { engine ->
         val raw = callBridge1(engine, "globalThis.unignoreWord(__arg0())", word)
+        invalidateAnalysisCaches()
         json.decodeFromString(raw)
     }
 
     suspend fun unignoreAll(): List<String> = withInitializedEngine { engine ->
         val raw = engine.evaluate<String>("globalThis.unignoreAll()", "bridge.js")
+        invalidateAnalysisCaches()
         json.decodeFromString(raw)
     }
 
     suspend fun ignoreRepeat(norm: String): List<String> = withInitializedEngine { engine ->
         val raw = callBridge1(engine, "globalThis.ignoreRepeat(__arg0())", norm)
+        invalidateAnalysisCaches()
         json.decodeFromString(raw)
     }
 
     suspend fun clearSessionRepeats(): Unit = withInitializedEngine { engine ->
         engine.evaluate<String>("globalThis.clearSessionRepeats()", "bridge.js")
+        invalidateAnalysisCaches()
         return@withInitializedEngine
     }
 
     suspend fun markNotRare(word: String): List<String> = withInitializedEngine { engine ->
         val raw = callBridge1(engine, "globalThis.markNotRare(__arg0())", word)
+        invalidateAnalysisCaches()
         json.decodeFromString(raw)
     }
 
     suspend fun unmarkNotRare(word: String): List<String> = withInitializedEngine { engine ->
         val raw = callBridge1(engine, "globalThis.unmarkNotRare(__arg0())", word)
+        invalidateAnalysisCaches()
         json.decodeFromString(raw)
     }
 
@@ -375,5 +487,7 @@ class McPheeEngine(
 
     companion object {
         const val DEFAULT_STORAGE_KEY = "mcphee_keyboard_mcphee"
+        private const val MAX_ANALYZE_CACHE_ENTRIES = 12
+        private const val MAX_IME_CACHE_ENTRIES = 6
     }
 }

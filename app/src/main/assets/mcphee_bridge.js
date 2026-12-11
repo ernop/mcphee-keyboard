@@ -136,9 +136,19 @@
     });
   };
 
-  global.analyzeText = function (text, optsJson) {
+  function emptyCapsReport() {
+    return {
+      starts: { upper: 0, lower: 0, neutral: 0 },
+      gaps: { one: 0, two: 0, more: 0 },
+      startCase: null,
+      gapWidth: null,
+      consistent: true,
+      styles: [],
+    };
+  }
+
+  function analyzeCore(text, opts) {
     var sw = requireMcPhee();
-    var opts = optsJson ? JSON.parse(optsJson) : {};
     var rawIssues = sw.analyze(text, opts);
     var rankMap = sw.sectionRank(opts);
 
@@ -382,11 +392,67 @@
       return a.start - b.start;
     });
 
-    var caps = sw.capsReport(text, opts);
-    return JSON.stringify({
+    var caps = opts.includeCaps === false ? emptyCapsReport() : sw.capsReport(text, opts);
+    return {
       issues: out,
       caps: caps,
       counts: counts,
+    };
+  }
+
+  function backwardFixFromIssues(text, issues, backwardCaret) {
+    if (!text || !issues || !issues.length) {
+      return { found: false };
+    }
+    var best = null;
+    for (var i = 0; i < issues.length; i++) {
+      var issue = issues[i];
+      if (issue.kind !== "word" || issue.classification !== "misspelled") continue;
+      if (issue.start > backwardCaret) continue;
+      if (!best || issue.start > best.start) best = issue;
+    }
+    if (!best) {
+      return { found: false };
+    }
+    var primary = best.bestFix || (best.suggestions && best.suggestions.length ? best.suggestions[0] : null);
+    if (!primary) {
+      return { found: false };
+    }
+    var primaryKey = primary.start + ":" + primary.end + ":" + normKey(primary.to);
+    var alternatives = [];
+    var suggs = best.suggestions || [];
+    for (var j = 0; j < suggs.length && alternatives.length < 4; j++) {
+      var cand = suggs[j];
+      var k = cand.start + ":" + cand.end + ":" + normKey(cand.to);
+      if (k === primaryKey) continue;
+      alternatives.push(cand);
+    }
+    return {
+      found: true,
+      start: primary.start,
+      end: primary.end,
+      from: text.slice(primary.start, primary.end),
+      to: primary.to,
+      automatic: !!primary.automatic,
+      viterbi: !!primary.viterbi,
+      alternatives: alternatives,
+    };
+  }
+
+  global.analyzeText = function (text, optsJson) {
+    var opts = optsJson ? JSON.parse(optsJson) : {};
+    return JSON.stringify(analyzeCore(text, opts));
+  };
+
+  // Single-pass IME check: avoids running sw.analyze() + buildWordSuggestions() twice per pause.
+  global.analyzeForIme = function (text, optsJson) {
+    var opts = optsJson ? JSON.parse(optsJson) : {};
+    var backwardCaret = typeof opts.backwardCaret === "number" ? opts.backwardCaret : text.length;
+    var analysis = analyzeCore(text, opts);
+    var backwardFix = backwardFixFromIssues(text, analysis.issues, backwardCaret);
+    return JSON.stringify({
+      analysis: analysis,
+      backwardFix: backwardFix,
     });
   };
 

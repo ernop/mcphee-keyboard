@@ -70,6 +70,7 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
     private var currentDictSummary: McPheeDictSummary = McPheeDictSummary()
     private var focusedIssueId: String? = null
     private var targetHeightPx: Int = dp(220)
+    private var dirty: Boolean = true
 
     init {
         orientation = VERTICAL
@@ -148,10 +149,21 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
         super.onMeasure(widthMeasureSpec, exactHeightSpec)
     }
 
+    override fun setVisibility(visibility: Int) {
+        val wasVisible = this.visibility == View.VISIBLE
+        super.setVisibility(visibility)
+        if (!wasVisible && visibility == View.VISIBLE && dirty) {
+            renderBody()
+        }
+    }
+
     fun focusIssue(issueId: String) {
         activeTab = Tab.ISSUES
         focusedIssueId = issueId
-        renderBody()
+        dirty = true
+        if (visibility == View.VISIBLE) {
+            renderBody()
+        }
     }
 
     fun updateState(
@@ -160,14 +172,26 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
         originReport: McPheeOriginReport?,
         dictSummary: McPheeDictSummary,
     ) {
+        if (
+            profile == currentProfile &&
+            analysis == currentAnalysis &&
+            originReport == currentOriginReport &&
+            dictSummary == currentDictSummary
+        ) {
+            return
+        }
         currentProfile = profile
         currentAnalysis = analysis
         currentOriginReport = originReport
         currentDictSummary = dictSummary
-        renderBody()
+        dirty = true
+        if (visibility == View.VISIBLE) {
+            renderBody()
+        }
     }
 
     private fun renderBody() {
+        dirty = false
         profileButtons.forEach { (id, btn) ->
             val selected = id == currentProfile
             stylePill(

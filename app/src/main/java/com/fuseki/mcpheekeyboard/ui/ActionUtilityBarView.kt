@@ -15,6 +15,9 @@ import com.fuseki.mcpheekeyboard.mcphee.TextEditPlanner
 /**
  * 46dp utility bar anchored above the McPhee strip providing Undo, compact
  * cursor-word navigation/deletion symbols, and non-clashing field clipboard/clear controls.
+ *
+ * All child views and drawables are pre-allocated once in [init] and toggled via visibility
+ * to avoid per-keystroke view inflation and GC churn during typing.
  */
 class ActionUtilityBarView(context: Context) : LinearLayout(context) {
 
@@ -44,6 +47,21 @@ class ActionUtilityBarView(context: Context) : LinearLayout(context) {
     private val accentColor = ContextCompat.getColor(context, R.color.key_action_background)
     private val undoBg = ContextCompat.getColor(context, R.color.swipe_candidate_bg)
     private val copiedText = ContextCompat.getColor(context, R.color.success)
+    private val strokePx = dp(1).coerceAtLeast(1)
+    private val cornerPx = dp(7).toFloat()
+
+    private val undoBtn: TextView
+    private val undoDiv: View
+    private val delBeforeBtn: TextView
+    private val delWordBtn: TextView
+    private val delAfterBtn: TextView
+    private val jumpEndBtn: TextView
+    private val wordDiv: View
+    private val allBtn: TextView
+    private val copyBtn: TextView
+    private val copyBg: GradientDrawable
+    private val cutBtn: TextView
+    private val clearBtn: TextView
 
     private var lastWordStateKey: Int = -1
     private var lastAllowClipboardActions: Boolean? = null
@@ -71,7 +89,49 @@ class ActionUtilityBarView(context: Context) : LinearLayout(context) {
         val divider = View(context).apply {
             setBackgroundColor(borderColor)
         }
-        addView(divider, LayoutParams(LayoutParams.MATCH_PARENT, dp(1).coerceAtLeast(1)))
+        addView(divider, LayoutParams(LayoutParams.MATCH_PARENT, strokePx))
+
+        undoBtn = createChip("\u21b6", "Undo last edit", undoBg, accentColor, accentColor) {
+            listener?.onUndoLastEdit()
+        }
+        undoDiv = createDivider()
+
+        delBeforeBtn = createChip("\u2190\u2715", "Delete before cursor in word", btnSurface, destructiveText, borderColor) {
+            listener?.onDeleteWordBeforeCursor()
+        }
+        delWordBtn = createChip("\u2715w", "Delete whole word", btnSurface, destructiveText, borderColor) {
+            listener?.onDeleteWholeWord()
+        }
+        delAfterBtn = createChip("\u2715\u2192", "Delete after cursor in word", btnSurface, destructiveText, borderColor) {
+            listener?.onDeleteWordAfterCursor()
+        }
+        jumpEndBtn = createChip("\u2192|", "Move cursor to end of word", btnSurface, textPrimary, borderColor) {
+            listener?.onJumpWordEnd()
+        }
+        wordDiv = createDivider()
+
+        allBtn = createChip("All", "Select all", btnSurface, textPrimary, borderColor) {
+            listener?.onSelectAll()
+        }
+        copyBg = makeChipDrawable(btnSurface, borderColor)
+        copyBtn = createChipWithDrawable("Copy", "Copy all", copyBg, textPrimary) {
+            listener?.onCopyAll()
+        }
+        cutBtn = createChip("Cut", "Cut all", btnSurface, destructiveText, borderColor) {
+            listener?.onCutAll()
+        }
+        clearBtn = createChip("Clear", "Clear field without changing clipboard", btnSurface, destructiveText, borderColor) {
+            listener?.onClearAll()
+        }
+
+        // Start with dynamic chips hidden until first render().
+        undoBtn.visibility = View.GONE
+        undoDiv.visibility = View.GONE
+        delBeforeBtn.visibility = View.GONE
+        delWordBtn.visibility = View.GONE
+        delAfterBtn.visibility = View.GONE
+        jumpEndBtn.visibility = View.GONE
+        wordDiv.visibility = View.GONE
     }
 
     fun render(
@@ -97,86 +157,101 @@ class ActionUtilityBarView(context: Context) : LinearLayout(context) {
             return
         }
         val layoutResetNeeded = wordStateKey != lastWordStateKey || hasUndo != lastHasUndo
+        val copyChanged = allowClipboardActions != lastAllowClipboardActions || showCopiedFeedback != lastShowCopiedFeedback
+        val undoChanged = hasUndo != lastHasUndo || undoLabel != lastUndoLabel
+        val wordChanged = wordStateKey != lastWordStateKey
+
         lastWordStateKey = wordStateKey
         lastAllowClipboardActions = allowClipboardActions
         lastShowCopiedFeedback = showCopiedFeedback
         lastHasUndo = hasUndo
         lastUndoLabel = undoLabel
 
-        chipRow.removeAllViews()
-
-        if (hasUndo) {
-            addChip(
-                label = undoLabel ?: "\u21b6",
-                description = "Undo last edit",
-                bgColor = undoBg,
-                fgColor = accentColor,
-                strokeColor = accentColor,
-            ) { listener?.onUndoLastEdit() }
-            addDivider()
-        }
-
-        when (wordStateKey) {
-            WORD_INSIDE -> {
-                addDestructiveChip("\u2190\u2715", "Delete before cursor in word") {
-                    listener?.onDeleteWordBeforeCursor()
+        if (undoChanged) {
+            if (hasUndo) {
+                val targetLabel = undoLabel ?: "\u21b6"
+                if (undoBtn.text?.toString() != targetLabel) {
+                    undoBtn.text = targetLabel
                 }
-                addDestructiveChip("\u2715w", "Delete whole word") { listener?.onDeleteWholeWord() }
-                addDestructiveChip("\u2715\u2192", "Delete after cursor in word") {
-                    listener?.onDeleteWordAfterCursor()
-                }
-                addNeutralChip("\u2192|", "Move cursor to end of word") { listener?.onJumpWordEnd() }
-                addDivider()
-            }
-            WORD_START -> {
-                addDestructiveChip("\u2715w", "Delete whole word") { listener?.onDeleteWholeWord() }
-                addNeutralChip("\u2192|", "Move cursor to end of word") { listener?.onJumpWordEnd() }
-                addDivider()
-            }
-            WORD_END -> {
-                addDestructiveChip("\u2715w", "Delete whole word") { listener?.onDeleteWholeWord() }
-                addDivider()
+                setVis(undoBtn, View.VISIBLE)
+                setVis(undoDiv, View.VISIBLE)
+            } else {
+                setVis(undoBtn, View.GONE)
+                setVis(undoDiv, View.GONE)
             }
         }
 
-        addFieldChips(allowClipboardActions, showCopiedFeedback)
+        if (wordChanged) {
+            setVis(delBeforeBtn, if (wordStateKey == WORD_INSIDE) View.VISIBLE else View.GONE)
+            setVis(delWordBtn, if (wordStateKey != WORD_NONE) View.VISIBLE else View.GONE)
+            setVis(delAfterBtn, if (wordStateKey == WORD_INSIDE) View.VISIBLE else View.GONE)
+            setVis(jumpEndBtn, if (wordStateKey == WORD_INSIDE || wordStateKey == WORD_START) View.VISIBLE else View.GONE)
+            setVis(wordDiv, if (wordStateKey != WORD_NONE) View.VISIBLE else View.GONE)
+        }
 
-        if (layoutResetNeeded) {
+        if (copyChanged) {
+            if (allowClipboardActions) {
+                setVis(copyBtn, View.VISIBLE)
+                setVis(cutBtn, View.VISIBLE)
+                if (showCopiedFeedback) {
+                    copyBtn.text = "Copied \u2713"
+                    copyBtn.contentDescription = "Copied all text"
+                    copyBtn.setTextColor(copiedText)
+                    copyBg.setColor(undoBg)
+                    copyBg.setStroke(strokePx, accentColor)
+                } else {
+                    copyBtn.text = "Copy"
+                    copyBtn.contentDescription = "Copy all"
+                    copyBtn.setTextColor(textPrimary)
+                    copyBg.setColor(btnSurface)
+                    copyBg.setStroke(strokePx, borderColor)
+                }
+            } else {
+                setVis(copyBtn, View.GONE)
+                setVis(cutBtn, View.GONE)
+            }
+        }
+
+        if (layoutResetNeeded && chipScroll.scrollX != 0) {
             chipScroll.scrollTo(0, 0)
         }
     }
 
-    private fun addFieldChips(allowClipboardActions: Boolean, showCopiedFeedback: Boolean) {
-        addNeutralChip("All", "Select all") { listener?.onSelectAll() }
-        if (allowClipboardActions) {
-            if (showCopiedFeedback) {
-                addChip("Copied \u2713", "Copied all text", undoBg, copiedText, accentColor) {
-                    listener?.onCopyAll()
-                }
-            } else {
-                addNeutralChip("Copy", "Copy all") { listener?.onCopyAll() }
-            }
-            addDestructiveChip("Cut", "Cut all") { listener?.onCutAll() }
+    private fun setVis(v: View, visibility: Int) {
+        if (v.visibility != visibility) {
+            v.visibility = visibility
         }
-        addDestructiveChip("Clear", "Clear field without changing clipboard") { listener?.onClearAll() }
     }
 
-    private fun addNeutralChip(label: String, description: String, onClick: () -> Unit) {
-        addChip(label, description, btnSurface, textPrimary, borderColor, onClick)
-    }
+    private fun makeChipDrawable(bgColor: Int, strokeColor: Int): GradientDrawable =
+        GradientDrawable().apply {
+            setColor(bgColor)
+            cornerRadius = cornerPx
+            setStroke(strokePx, strokeColor)
+        }
 
-    private fun addDestructiveChip(label: String, description: String, onClick: () -> Unit) {
-        addChip(label, description, btnSurface, destructiveText, borderColor, onClick)
-    }
-
-    private fun addChip(
+    private fun createChip(
         label: String,
         description: String,
         bgColor: Int,
         fgColor: Int,
-        strokeColor: Int = borderColor,
+        strokeColor: Int,
         onClick: () -> Unit,
-    ) {
+    ): TextView = createChipWithDrawable(
+        label = label,
+        description = description,
+        bg = makeChipDrawable(bgColor, strokeColor),
+        fgColor = fgColor,
+        onClick = onClick,
+    )
+
+    private fun createChipWithDrawable(
+        label: String,
+        description: String,
+        bg: GradientDrawable,
+        fgColor: Int,
+        onClick: () -> Unit,
+    ): TextView {
         val chip = TextView(context).apply {
             text = label
             contentDescription = description
@@ -187,11 +262,7 @@ class ActionUtilityBarView(context: Context) : LinearLayout(context) {
             setTextColor(fgColor)
             setPadding(dp(11), 0, dp(11), 0)
             minWidth = dp(44)
-            background = GradientDrawable().apply {
-                setColor(bgColor)
-                cornerRadius = dp(7).toFloat()
-                setStroke(dp(1).coerceAtLeast(1), strokeColor)
-            }
+            background = bg
             setOnClickListener { onClick() }
         }
         chipRow.addView(
@@ -200,19 +271,21 @@ class ActionUtilityBarView(context: Context) : LinearLayout(context) {
                 marginEnd = dp(6)
             },
         )
+        return chip
     }
 
-    private fun addDivider() {
+    private fun createDivider(): View {
         val div = View(context).apply {
             setBackgroundColor(borderColor)
         }
         chipRow.addView(
             div,
-            LayoutParams(dp(1).coerceAtLeast(1), dp(24)).apply {
+            LayoutParams(strokePx, dp(24)).apply {
                 marginStart = dp(1)
                 marginEnd = dp(5)
             },
         )
+        return div
     }
 
     private fun dp(v: Int): Int = (v * density).toInt()

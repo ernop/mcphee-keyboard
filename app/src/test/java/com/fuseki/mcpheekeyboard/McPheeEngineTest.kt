@@ -213,6 +213,56 @@ class McPheeEngineTest {
         assertEquals(1, plan.spaceRuns)
     }
 
+    @Test
+    fun singlePassAnalyzeForImeMatchesAndInvalidatesCacheOnDictChange() = runBlocking {
+        engine.initialize()
+
+        val text = "zxqtest walked to teh "
+        val check = engine.analyzeForIme(
+            text = text,
+            profile = "standard",
+            caret = text.length,
+            backwardCaret = text.length,
+            includeCaps = false,
+        )
+        val coldImeMs = engine.lastAnalyzeDurationMs
+        assertEquals("the", check.analysis.issues.first { it.value == "teh" }.bestFix?.to)
+        assertTrue("Expected zxqtest flagged initially", check.analysis.issues.any { it.value == "zxqtest" })
+        assertTrue("Expected backwardFix found", check.backwardFix.found)
+        assertEquals("teh", check.backwardFix.from)
+        assertEquals("the", check.backwardFix.to)
+        assertEquals(
+            "Single-pass backwardFix must match standalone nearestBackwardFix",
+            engine.nearestBackwardFix(text, text.length, profile = "standard"),
+            check.backwardFix,
+        )
+        assertTrue("Expected caps styles skipped when includeCaps=false", check.analysis.caps.styles.isEmpty())
+
+        // Identical repeat hits cache immediately (same object / 0ms duration)
+        val cached = engine.analyzeForIme(
+            text = text,
+            profile = "standard",
+            caret = text.length,
+            backwardCaret = text.length,
+            includeCaps = false,
+        )
+        val cachedImeMs = engine.lastAnalyzeDurationMs
+        assertEquals(check, cached)
+        assertEquals("Expected cached analyzeForIme to take 0ms", 0L, cachedImeMs)
+        println("McPhee JVM QuickJS analyzeForIme cold=${coldImeMs}ms cached=${cachedImeMs}ms")
+
+        // Adding custom word must invalidate cache so zxqtest clears immediately
+        engine.addCustomWord("zxqtest")
+        val afterDict = engine.analyzeForIme(
+            text = text,
+            profile = "standard",
+            caret = text.length,
+            backwardCaret = text.length,
+            includeCaps = false,
+        )
+        assertFalse("Cache must invalidate after addCustomWord", afterDict.analysis.issues.any { it.value == "zxqtest" })
+    }
+
     private fun createEngine(store: McPheeStorage): McPheeEngine {
         val assetRoot = Path.of("src/main/assets")
         check(Files.isDirectory(assetRoot)) {

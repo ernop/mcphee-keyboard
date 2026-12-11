@@ -92,8 +92,8 @@ class TelemetryRepository private constructor(context: Context) {
         suggestions: List<String> = emptyList(),
         swipePoints: List<SwipePoint>? = null,
     ) {
-        val suggJson = encodeStringArrayOrNull(suggestions)
-        val swipeJson = encodeSwipePointsOrNull(swipePoints)
+        val suggSnap = if (suggestions.isEmpty()) emptyList() else ArrayList(suggestions)
+        val swipeSnap = if (swipePoints.isNullOrEmpty()) null else ArrayList(swipePoints)
         executor.execute {
             runCatching {
                 val sid = activeSessionId
@@ -101,6 +101,8 @@ class TelemetryRepository private constructor(context: Context) {
                     logger.error("TELEMETRY_DROPPED_NO_SESSION type=$eventType")
                     return@runCatching
                 }
+                val suggJson = encodeStringArrayOrNull(suggSnap)
+                val swipeJson = encodeSwipePointsOrNull(swipeSnap)
                 store.insertKeyEvent(
                     sessionId = sid,
                     tsMs = tsMs,
@@ -133,7 +135,7 @@ class TelemetryRepository private constructor(context: Context) {
         chosenRank: Int? = null,
         latencyMs: Long? = null,
     ) {
-        val offeredJson = encodeStringArrayOrNull(offered)
+        val offeredSnap = if (offered.isEmpty()) emptyList() else ArrayList(offered)
         val trimmedBefore = contextBefore?.takeLast(MAX_CONTEXT_CHARS)
         val trimmedAfter = contextAfter?.take(MAX_CONTEXT_CHARS)
         executor.execute {
@@ -143,6 +145,7 @@ class TelemetryRepository private constructor(context: Context) {
                     logger.error("TELEMETRY_DROPPED_NO_SESSION kind=$kind")
                     return@runCatching
                 }
+                val offeredJson = encodeStringArrayOrNull(offeredSnap)
                 store.insertCorrectionEvent(
                     sessionId = sid,
                     tsMs = tsMs,

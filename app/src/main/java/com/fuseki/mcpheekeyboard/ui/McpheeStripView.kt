@@ -24,6 +24,9 @@ import java.util.Locale
  * 46dp strip above the keys showing McPhee status, prominent backward-fix chip (`walke→walked`),
  * live active-word suggestions, secondary prior-typo alternatives, scrollable McPhee issue chips
  * (or recent clips when clean), Clipboard drawer toggle, and Settings.
+ *
+ * Uses pooled chip views and reusable [GradientDrawable] instances so per-keystroke suggestion
+ * updates mutate views in place without `removeAllViews()` or repeated View/Drawable allocations.
  */
 class McpheeStripView(context: Context) : LinearLayout(context) {
 
@@ -42,12 +45,30 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
 
     var listener: Listener? = null
 
+    private class PooledSlot(
+        val view: TextView,
+        val bg: GradientDrawable,
+        var onClick: (() -> Unit)? = null,
+        var isPlainLabel: Boolean = false,
+        var isBold: Boolean = false,
+        var lastBgColor: Int = 0,
+        var lastFgColor: Int = 0,
+        var lastStrokeColor: Int = 0,
+        var lastStrokeWidth: Int = -1,
+    )
+
     private val statusBtn: TextView
+    private val statusBg: GradientDrawable
     private val backwardFixBtn: TextView
+    private val backwardFixBg: GradientDrawable
     private val chipScroll: HorizontalScrollView
     private val chipRow: LinearLayout
     private val clipboardBtn: TextView
+    private val clipboardBg: GradientDrawable
     private val settingsBtn: TextView
+    private val settingsBg: GradientDrawable
+
+    private val chipPool = ArrayList<PooledSlot>(12)
 
     private val density = resources.displayMetrics.density
     private val bgStrip = ContextCompat.getColor(context, R.color.toolbar_background)
@@ -61,6 +82,20 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
     private val swipeCandidateBg = ContextCompat.getColor(context, R.color.swipe_candidate_bg)
     private val keyBorderColor = ContextCompat.getColor(context, R.color.key_border)
     private val misspelledBg = ContextCompat.getColor(context, R.color.mcphee_misspelled_bg)
+    private val unknownBg = ContextCompat.getColor(context, R.color.mcphee_unknown_bg)
+    private val cultureBg = ContextCompat.getColor(context, R.color.mcphee_culture_bg)
+    private val doubleSpaceBg = ContextCompat.getColor(context, R.color.mcphee_doublespace_bg)
+    private val echoBg = ContextCompat.getColor(context, R.color.mcphee_echo_bg)
+    private val obscureBg = ContextCompat.getColor(context, R.color.mcphee_obscure_bg)
+    private val capsBg = ContextCompat.getColor(context, R.color.mcphee_caps_bg)
+
+    private val cornerPx = dp(6).toFloat()
+    private val strokeThinPx = dp(1).coerceAtLeast(1)
+    private val strokeHighlightPx = dp(1.5f).coerceAtLeast(1)
+    private val chipPadH = dp(11)
+    private val labelPadH = dp(5)
+    private val chipHeightPx = dp(38)
+    private val chipMarginEndPx = dp(5)
 
     private var runtimeStatus: McPheeRuntimeHolder.Status = McPheeRuntimeHolder.Status.IDLE
     private var analysis: McPheeAnalysis? = null
@@ -72,6 +107,7 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
     private var fieldDisabledReason: String? = null
     private var activeMcpheePanel: Boolean = false
     private var activeClipPanel: Boolean = false
+
     private data class RenderSignature(
         val status: McPheeRuntimeHolder.Status,
         val analysis: McPheeAnalysis?,
@@ -96,23 +132,28 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         setPadding(padH, dp(4), padH, dp(4))
         layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(46))
 
-        statusBtn = makeActionChip("\u2026") {
+        statusBg = makeDrawable()
+        statusBtn = makeActionChip("\u2026", statusBg) {
             if (runtimeStatus == McPheeRuntimeHolder.Status.ERROR) {
                 listener?.onRetryMcpheeInit()
             } else {
                 listener?.onToggleMcpheePanel()
             }
         }
-        addView(statusBtn, LayoutParams(LayoutParams.WRAP_CONTENT, dp(38)).apply {
+        addView(statusBtn, LayoutParams(LayoutParams.WRAP_CONTENT, chipHeightPx).apply {
             marginEnd = dp(4)
         })
 
-        backwardFixBtn = makeActionChip("Fix") {
+        backwardFixBg = makeDrawable()
+        backwardFixBtn = makeActionChip("Fix", backwardFixBg) {
             listener?.onApplyBackwardFix()
         }.apply {
+            maxWidth = dp(164)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
             visibility = View.GONE
         }
-        addView(backwardFixBtn, LayoutParams(LayoutParams.WRAP_CONTENT, dp(38)).apply {
+        addView(backwardFixBtn, LayoutParams(LayoutParams.WRAP_CONTENT, chipHeightPx).apply {
             marginEnd = dp(4)
         })
 
@@ -126,21 +167,26 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
             overScrollMode = View.OVER_SCROLL_NEVER
             addView(chipRow, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
         }
-        addView(chipScroll, LayoutParams(0, dp(38), 1f))
+        addView(chipScroll, LayoutParams(0, chipHeightPx, 1f))
 
-        clipboardBtn = makeActionChip("Clip") {
+        clipboardBg = makeDrawable()
+        clipboardBtn = makeActionChip("Clip", clipboardBg) {
             listener?.onToggleClipboardPanel()
         }
-        addView(clipboardBtn, LayoutParams(LayoutParams.WRAP_CONTENT, dp(38)).apply {
+        addView(clipboardBtn, LayoutParams(LayoutParams.WRAP_CONTENT, chipHeightPx).apply {
             marginStart = dp(4)
         })
 
-        settingsBtn = makeActionChip("\u2699") {
+        settingsBg = makeDrawable()
+        settingsBtn = makeActionChip("\u2699", settingsBg) {
             listener?.onOpenSettings()
         }
-        addView(settingsBtn, LayoutParams(LayoutParams.WRAP_CONTENT, dp(38)).apply {
+        addView(settingsBtn, LayoutParams(LayoutParams.WRAP_CONTENT, chipHeightPx).apply {
             marginStart = dp(4)
         })
+
+        // Pre-warm initial chip slots to avoid allocations on first keystrokes.
+        repeat(INITIAL_POOL_SIZE) { createPooledSlot() }
     }
 
     fun render(
@@ -191,7 +237,7 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         renderPanelToggles()
         renderChips()
 
-        if (shouldResetScroll) {
+        if (shouldResetScroll && chipScroll.scrollX != 0) {
             chipScroll.scrollTo(0, 0)
         }
     }
@@ -200,30 +246,29 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         when (runtimeState.status) {
             McPheeRuntimeHolder.Status.IDLE,
             McPheeRuntimeHolder.Status.LOADING -> {
-                statusBtn.text = "\u2026"
-                styleChip(statusBtn, btnSurface, textSecondary, activeMcpheePanel)
+                setTextIfChanged(statusBtn, "\u2026")
+                styleReusableChip(statusBtn, statusBg, btnSurface, textSecondary, activeMcpheePanel)
             }
             McPheeRuntimeHolder.Status.ERROR -> {
-                statusBtn.text = "! Retry"
-                styleChip(statusBtn, errColor, textOnAccent, highlighted = false)
+                setTextIfChanged(statusBtn, "! Retry")
+                styleReusableChip(statusBtn, statusBg, errColor, textOnAccent, highlighted = false)
             }
             McPheeRuntimeHolder.Status.READY -> {
                 val count = analysis?.counts?.total ?: 0
                 if (fieldDisabledReason != null) {
-                    statusBtn.text = "\u2014"
-                    styleChip(statusBtn, btnSurface, textSecondary, activeMcpheePanel)
+                    setTextIfChanged(statusBtn, "\u2014")
+                    styleReusableChip(statusBtn, statusBg, btnSurface, textSecondary, activeMcpheePanel)
                 } else if (count == 0) {
-                    statusBtn.text = "\u2713"
-                    styleChip(statusBtn, btnSurface, okColor, activeMcpheePanel)
+                    setTextIfChanged(statusBtn, "\u2713")
+                    styleReusableChip(statusBtn, statusBg, btnSurface, okColor, activeMcpheePanel)
                 } else {
-                    statusBtn.text = "! $count"
+                    setTextIfChanged(statusBtn, "! $count")
                     val badgeColor = when {
                         (analysis?.counts?.misspelled ?: 0) > 0 -> misspelledBg
-                        (analysis?.counts?.echo ?: 0) + (analysis?.counts?.obscure ?: 0) > 0 ->
-                            ContextCompat.getColor(context, R.color.mcphee_echo_bg)
-                        else -> ContextCompat.getColor(context, R.color.mcphee_unknown_bg)
+                        (analysis?.counts?.echo ?: 0) + (analysis?.counts?.obscure ?: 0) > 0 -> echoBg
+                        else -> unknownBg
                     }
-                    styleChip(statusBtn, badgeColor, textPrimary, activeMcpheePanel)
+                    styleReusableChip(statusBtn, statusBg, badgeColor, textPrimary, activeMcpheePanel)
                 }
             }
         }
@@ -232,42 +277,133 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
     private fun renderBackwardFixButton() {
         val bf = backwardFix
         if (fieldDisabledReason == null && bf != null && bf.found && bf.to.isNotEmpty()) {
-            backwardFixBtn.visibility = View.VISIBLE
-            backwardFixBtn.maxWidth = dp(164)
-            backwardFixBtn.maxLines = 1
-            backwardFixBtn.ellipsize = TextUtils.TruncateAt.END
-            backwardFixBtn.text = if (bf.from.isNotEmpty()) {
+            if (backwardFixBtn.visibility != View.VISIBLE) {
+                backwardFixBtn.visibility = View.VISIBLE
+            }
+            val label = if (bf.from.isNotEmpty()) {
                 "${bf.from}\u2192${bf.to}"
             } else {
                 "Fix\u2192${bf.to}"
             }
+            setTextIfChanged(backwardFixBtn, label)
             if (bf.automatic) {
-                styleChip(backwardFixBtn, accentColor, textOnAccent, highlighted = false)
+                styleReusableChip(backwardFixBtn, backwardFixBg, accentColor, textOnAccent, highlighted = false)
             } else {
-                styleChip(backwardFixBtn, misspelledBg, textPrimary, highlighted = true)
+                styleReusableChip(backwardFixBtn, backwardFixBg, misspelledBg, textPrimary, highlighted = true)
             }
-        } else {
+        } else if (backwardFixBtn.visibility != View.GONE) {
             backwardFixBtn.visibility = View.GONE
         }
     }
 
     private fun renderPanelToggles() {
-        styleChip(clipboardBtn, btnSurface, textPrimary, activeClipPanel)
-        styleChip(settingsBtn, btnSurface, textPrimary, highlighted = false)
+        styleReusableChip(clipboardBtn, clipboardBg, btnSurface, textPrimary, activeClipPanel)
+        styleReusableChip(settingsBtn, settingsBg, btnSurface, textPrimary, highlighted = false)
     }
 
     private fun renderChips() {
-        chipRow.removeAllViews()
-
+        var used = 0
         var showedPrimaryContent = false
+
+        fun bindChip(
+            label: String,
+            bgColor: Int,
+            fgColor: Int,
+            bold: Boolean,
+            highlighted: Boolean = false,
+            strokeColor: Int? = null,
+            onClick: () -> Unit,
+        ) {
+            if (used >= MAX_STRIP_CHIPS) return
+            val slot = acquireSlot(used++)
+            val tv = slot.view
+            if (slot.isPlainLabel) {
+                slot.isPlainLabel = false
+                tv.textSize = 13.5f
+                tv.setPadding(chipPadH, 0, chipPadH, 0)
+                tv.background = slot.bg
+                tv.isClickable = true
+            }
+            setTextIfChanged(tv, label)
+            if (slot.isBold != bold) {
+                slot.isBold = bold
+                tv.typeface = if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            }
+            if (slot.lastFgColor != fgColor) {
+                slot.lastFgColor = fgColor
+                tv.setTextColor(fgColor)
+            }
+            val targetStrokeWidth = when {
+                highlighted -> strokeHighlightPx
+                strokeColor != null -> strokeThinPx
+                else -> 0
+            }
+            val targetStrokeColor = when {
+                highlighted -> accentColor
+                strokeColor != null -> strokeColor
+                else -> 0
+            }
+            if (slot.lastBgColor != bgColor) {
+                slot.lastBgColor = bgColor
+                slot.bg.setColor(bgColor)
+            }
+            if (slot.lastStrokeWidth != targetStrokeWidth || slot.lastStrokeColor != targetStrokeColor) {
+                slot.lastStrokeWidth = targetStrokeWidth
+                slot.lastStrokeColor = targetStrokeColor
+                slot.bg.setStroke(targetStrokeWidth, targetStrokeColor)
+            }
+            slot.onClick = onClick
+            if (tv.visibility != View.VISIBLE) {
+                tv.visibility = View.VISIBLE
+            }
+        }
+
+        fun bindLabel(label: String, textSizeSp: Float) {
+            if (used >= MAX_STRIP_CHIPS) return
+            val slot = acquireSlot(used++)
+            val tv = slot.view
+            if (!slot.isPlainLabel) {
+                slot.isPlainLabel = true
+                tv.background = null
+                tv.setPadding(labelPadH, 0, labelPadH, 0)
+                tv.isClickable = false
+                slot.lastBgColor = 0
+                slot.lastStrokeWidth = -1
+            }
+            if (slot.isBold) {
+                slot.isBold = false
+                tv.typeface = Typeface.DEFAULT
+            }
+            if (tv.textSize != textSizeSp * resources.displayMetrics.scaledDensity) {
+                tv.textSize = textSizeSp
+            }
+            if (slot.lastFgColor != textSecondary) {
+                slot.lastFgColor = textSecondary
+                tv.setTextColor(textSecondary)
+            }
+            setTextIfChanged(tv, label)
+            slot.onClick = null
+            if (tv.visibility != View.VISIBLE) {
+                tv.visibility = View.VISIBLE
+            }
+        }
+
+        fun finishSlots() {
+            for (i in used until chipPool.size) {
+                val slot = chipPool[i]
+                slot.onClick = null
+                if (slot.view.visibility != View.GONE) {
+                    slot.view.visibility = View.GONE
+                }
+            }
+        }
 
         if (swipeAlternatives.isNotEmpty()) {
             showedPrimaryContent = true
             for (word in swipeAlternatives) {
-                val altChip = makeStripChip(word, swipeCandidateBg, textPrimary, bold = false) {
+                bindChip(word, swipeCandidateBg, textPrimary, bold = false) {
                     listener?.onSwipeAlternativeClicked(word)
                 }
-                chipRow.addView(altChip, chipParams())
             }
         } else if (fieldDisabledReason == null && activeSuggestions.isNotEmpty()) {
             showedPrimaryContent = true
@@ -275,7 +411,7 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
                 val isAutoTop = idx == 0 && sug.autoCommit
                 val bg = if (isAutoTop) swipeCandidateBg else btnSurface
                 val border = if (!isAutoTop) keyBorderColor else null
-                val chip = makeStripChip(
+                bindChip(
                     label = sug.word,
                     bgColor = bg,
                     fgColor = textPrimary,
@@ -285,15 +421,14 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
                 ) {
                     listener?.onActiveSuggestionClicked(sug)
                 }
-                chipRow.addView(chip, chipParams())
             }
         }
 
         if (runtimeStatus == McPheeRuntimeHolder.Status.ERROR) {
-            val errChip = makeStripChip("McPhee load error (tap Retry)", errColor, textOnAccent, bold = false) {
+            bindChip("McPhee load error (tap Retry)", errColor, textOnAccent, bold = false) {
                 listener?.onRetryMcpheeInit()
             }
-            chipRow.addView(errChip, chipParams())
+            finishSlots()
             return
         }
 
@@ -313,19 +448,11 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
             }.take(3)
             if (priorAlts.isNotEmpty()) {
                 if (showedPrimaryContent && !activeSameWord && bf.from.isNotEmpty()) {
-                    val tagView = TextView(context).apply {
-                        text = "${bf.from}:"
-                        setTextColor(textSecondary)
-                        textSize = 11.5f
-                        maxLines = 1
-                        gravity = Gravity.CENTER_VERTICAL
-                        setPadding(dp(4), 0, dp(4), 0)
-                    }
-                    chipRow.addView(tagView, LayoutParams(LayoutParams.WRAP_CONTENT, dp(38)))
+                    bindLabel("${bf.from}:", 11.5f)
                 }
                 showedPrimaryContent = true
                 for (alt in priorAlts) {
-                    val altChip = makeStripChip(
+                    bindChip(
                         label = alt.to,
                         bgColor = btnSurface,
                         fgColor = textPrimary,
@@ -334,7 +461,6 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
                     ) {
                         listener?.onApplyBackwardAlternative(alt)
                     }
-                    chipRow.addView(altChip, chipParams())
                 }
             }
         }
@@ -349,25 +475,25 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
             showedPrimaryContent = true
             for (issue in remainingIssues) {
                 val (bg, text) = colorsAndLabelForIssue(issue)
-                val chip = makeStripChip(text, bg, textPrimary, bold = issue.bestFix != null) {
+                bindChip(text, bg, textPrimary, bold = issue.bestFix != null) {
                     listener?.onIssueChipClicked(issue)
                 }
-                chipRow.addView(chip, chipParams())
             }
         }
 
         if (showedPrimaryContent) {
+            finishSlots()
             return
         }
 
         if (recentClips.isNotEmpty()) {
             for (clip in recentClips.take(3)) {
                 val label = (if (clip.isPinned) "\u2605 " else "") + clip.preview(24)
-                val chip = makeStripChip(label, btnSurface, textSecondary, bold = false) {
+                bindChip(label, btnSurface, textSecondary, bold = false) {
                     listener?.onClipChipClicked(clip)
                 }
-                chipRow.addView(chip, chipParams())
             }
+            finishSlots()
             return
         }
 
@@ -378,28 +504,53 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         } else {
             "Loading McPhee\u2026"
         }
-        val labelView = TextView(context).apply {
-            text = hint
-            setTextColor(textSecondary)
-            textSize = 12f
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(6), 0, dp(6), 0)
+        bindLabel(hint, 12f)
+        finishSlots()
+    }
+
+    private fun acquireSlot(index: Int): PooledSlot {
+        while (chipPool.size <= index) {
+            createPooledSlot()
         }
-        chipRow.addView(labelView, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
+        return chipPool[index]
+    }
+
+    private fun createPooledSlot(): PooledSlot {
+        val bg = makeDrawable()
+        lateinit var slot: PooledSlot
+        val tv = TextView(context).apply {
+            textSize = 13.5f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            typeface = Typeface.DEFAULT
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(chipPadH, 0, chipPadH, 0)
+            background = bg
+            visibility = View.GONE
+            setOnClickListener { slot.onClick?.invoke() }
+        }
+        slot = PooledSlot(view = tv, bg = bg)
+        chipPool.add(slot)
+        chipRow.addView(
+            tv,
+            LayoutParams(LayoutParams.WRAP_CONTENT, chipHeightPx).apply {
+                marginEnd = chipMarginEndPx
+            },
+        )
+        return slot
     }
 
     private fun colorsAndLabelForIssue(issue: McPheeIssue): Pair<Int, String> {
-        val bgRes = when (issue.classification) {
-            "misspelled" -> R.color.mcphee_misspelled_bg
-            "unknown" -> R.color.mcphee_unknown_bg
-            "culture" -> R.color.mcphee_culture_bg
-            "doublespace" -> R.color.mcphee_doublespace_bg
-            "echo" -> R.color.mcphee_echo_bg
-            "obscure" -> R.color.mcphee_obscure_bg
-            "caps", "capitalization", "punctuation" -> R.color.mcphee_caps_bg
-            else -> R.color.key_background
+        val bg = when (issue.classification) {
+            "misspelled" -> misspelledBg
+            "unknown" -> unknownBg
+            "culture" -> cultureBg
+            "doublespace" -> doubleSpaceBg
+            "echo" -> echoBg
+            "obscure" -> obscureBg
+            "caps", "capitalization", "punctuation" -> capsBg
+            else -> btnSurface
         }
-        val bg = ContextCompat.getColor(context, bgRes)
         val label = when {
             issue.kind == "echo" -> "\u21bb ${issue.value} (\u00d7${issue.count})"
             issue.kind == "obscure" -> "\u25c6 ${issue.value} (\u00d7${issue.count})"
@@ -414,64 +565,56 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         return bg to label
     }
 
-    private fun makeActionChip(label: String, onClick: () -> Unit): TextView {
+    private fun makeDrawable(): GradientDrawable = GradientDrawable().apply {
+        cornerRadius = cornerPx
+    }
+
+    private fun makeActionChip(label: String, bg: GradientDrawable, onClick: () -> Unit): TextView {
         return TextView(context).apply {
             text = label
             textSize = 13.5f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             setTextColor(textPrimary)
-            setPadding(dp(11), 0, dp(11), 0)
+            setPadding(chipPadH, 0, chipPadH, 0)
             minWidth = dp(40)
+            background = bg
             setOnClickListener { onClick() }
         }
     }
 
-    private fun makeStripChip(
-        label: String,
-        bgColor: Int,
-        fgColor: Int,
-        bold: Boolean,
-        highlighted: Boolean = false,
-        strokeColor: Int? = null,
-        onClick: () -> Unit,
-    ): TextView {
-        return TextView(context).apply {
-            text = label
-            textSize = 13.5f
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-            typeface = if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(11), 0, dp(11), 0)
-            styleChip(this, bgColor, fgColor, highlighted, strokeColor)
-            setOnClickListener { onClick() }
-        }
-    }
-
-    private fun styleChip(
+    private fun styleReusableChip(
         view: TextView,
+        bg: GradientDrawable,
         bgColor: Int,
         fgColor: Int,
         highlighted: Boolean,
         strokeColor: Int? = null,
     ) {
-        view.setTextColor(fgColor)
-        view.background = GradientDrawable().apply {
-            setColor(bgColor)
-            cornerRadius = dp(6).toFloat()
-            if (highlighted) {
-                setStroke(dp(1.5f), accentColor)
-            } else if (strokeColor != null) {
-                setStroke(dp(1).coerceAtLeast(1), strokeColor)
-            }
+        if (view.currentTextColor != fgColor) {
+            view.setTextColor(fgColor)
+        }
+        bg.setColor(bgColor)
+        if (highlighted) {
+            bg.setStroke(strokeHighlightPx, accentColor)
+        } else if (strokeColor != null) {
+            bg.setStroke(strokeThinPx, strokeColor)
+        } else {
+            bg.setStroke(0, 0)
         }
     }
 
-    private fun chipParams(): LayoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, dp(38)).apply {
-        marginEnd = dp(5)
+    private fun setTextIfChanged(view: TextView, text: String) {
+        if (view.text?.toString() != text) {
+            view.text = text
+        }
     }
 
     private fun dp(v: Int): Int = (v * density).toInt()
     private fun dp(v: Float): Int = (v * density).toInt()
+
+    companion object {
+        private const val INITIAL_POOL_SIZE = 8
+        private const val MAX_STRIP_CHIPS = 16
+    }
 }

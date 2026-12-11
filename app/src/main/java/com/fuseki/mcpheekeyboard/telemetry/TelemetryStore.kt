@@ -21,6 +21,12 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
         db.enableWriteAheadLogging()
+        // Avoid per-keystroke flash fsync stalls while remaining app-crash-safe under WAL.
+        db.rawQuery("PRAGMA synchronous = NORMAL", null).use { cursor ->
+            while (cursor.moveToNext()) {
+                // Drain PRAGMA result row.
+            }
+        }
     }
 
     override fun onCreate(db: SQLiteDatabase) {

@@ -1,6 +1,7 @@
 package com.fuseki.mcpheekeyboard.ui
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
@@ -112,11 +113,15 @@ class KeyboardView @JvmOverloads constructor(
     private val keyHintColor = ContextCompat.getColor(context, R.color.key_text_secondary)
     private val keyBorderColor = ContextCompat.getColor(context, R.color.key_border)
     private val popupBgColor = ContextCompat.getColor(context, R.color.key_popup_background)
+    private val density = resources.displayMetrics.density
     private val keyBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 1f * resources.displayMetrics.density
+        strokeWidth = 1f * density
         color = keyBorderColor
     }
+    private var staticKeysBitmap: Bitmap? = null
+    private var staticKeysCanvas: Canvas? = null
+    private var staticBitmapDirty: Boolean = true
 
     private val baseKeyHeight = resources.getDimension(R.dimen.key_height)
     private val keyMargin = resources.getDimension(R.dimen.key_margin)
@@ -150,6 +155,7 @@ class KeyboardView @JvmOverloads constructor(
     fun setHeightScale(scale: Float) {
         if (heightScale == scale) return
         heightScale = scale
+        staticBitmapDirty = true
         requestLayout()
         invalidate()
     }
@@ -169,6 +175,7 @@ class KeyboardView @JvmOverloads constructor(
     fun setShiftMode(mode: ShiftMode) {
         if (shiftMode == mode) return
         shiftMode = mode
+        staticBitmapDirty = true
         invalidate()
     }
 
@@ -177,12 +184,14 @@ class KeyboardView @JvmOverloads constructor(
     fun setSelectMode(on: Boolean) {
         if (selectMode == on) return
         selectMode = on
+        staticBitmapDirty = true
         invalidate()
     }
 
     fun setEnterLabel(label: String) {
         if (enterLabel == label) return
         enterLabel = label
+        staticBitmapDirty = true
         invalidate()
     }
 
@@ -190,6 +199,7 @@ class KeyboardView @JvmOverloads constructor(
         val coerced = px.coerceAtLeast(0)
         if (extraBottomTouchPadPx == coerced) return
         extraBottomTouchPadPx = coerced
+        staticBitmapDirty = true
         requestLayout()
         invalidate()
     }
@@ -207,6 +217,7 @@ class KeyboardView @JvmOverloads constructor(
 
     private fun refreshRows() {
         keyDefs = currentLayout.getRows(includeNumberRow)
+        staticBitmapDirty = true
         clearTouchState()
         requestLayout()
         if (width > 0) {
@@ -256,19 +267,59 @@ class KeyboardView @JvmOverloads constructor(
         }
         keyHitBoxes = hitBoxes
         coordMapper = buildCoordMapper()
+        staticBitmapDirty = true
+    }
+
+    private fun ensureStaticKeysBitmap(): Bitmap? {
+        val w = width
+        val h = height
+        if (w <= 0 || h <= 0) return null
+        var bmp = staticKeysBitmap
+        if (bmp == null || bmp.isRecycled || bmp.width != w || bmp.height != h) {
+            bmp?.recycle()
+            bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            staticKeysBitmap = bmp
+            staticKeysCanvas = Canvas(bmp)
+            staticBitmapDirty = true
+        }
+        if (staticBitmapDirty) {
+            val c = staticKeysCanvas ?: Canvas(bmp).also { staticKeysCanvas = it }
+            c.drawColor(keyboardBgColor)
+            for ((rowIndex, row) in keyDefs.withIndex()) {
+                val rectRow = keyRects.getOrNull(rowIndex) ?: continue
+                for ((colIndex, keyDef) in row.withIndex()) {
+                    if (keyDef.isSpacer) continue
+                    val rect = rectRow.getOrNull(colIndex) ?: continue
+                    drawKey(c, rect, keyDef, isPressed = false)
+                }
+            }
+            staticBitmapDirty = false
+        }
+        return bmp
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        canvas.drawColor(keyboardBgColor)
-
-        for ((rowIndex, row) in keyDefs.withIndex()) {
-            val rectRow = keyRects.getOrNull(rowIndex) ?: continue
-            for ((colIndex, keyDef) in row.withIndex()) {
-                if (keyDef.isSpacer) continue
-                val rect = rectRow.getOrNull(colIndex) ?: continue
-                val isPressed = rowIndex == pressedRow && colIndex == pressedCol
-                drawKey(canvas, rect, keyDef, isPressed)
+        val bmp = ensureStaticKeysBitmap()
+        if (bmp != null) {
+            canvas.drawBitmap(bmp, 0f, 0f, null)
+            if (pressedRow >= 0 && pressedCol >= 0) {
+                val keyDef = keyDefs.getOrNull(pressedRow)?.getOrNull(pressedCol)
+                val rect = keyRects.getOrNull(pressedRow)?.getOrNull(pressedCol)
+                if (keyDef != null && !keyDef.isSpacer && rect != null) {
+                    drawKey(canvas, rect, keyDef, isPressed = true)
+                }
+            }
+        } else {
+            canvas.drawColor(keyboardBgColor)
+            for ((rowIndex, row) in keyDefs.withIndex()) {
+                val rectRow = keyRects.getOrNull(rowIndex) ?: continue
+                for ((colIndex, keyDef) in row.withIndex()) {
+                    if (keyDef.isSpacer) continue
+                    val rect = rectRow.getOrNull(colIndex) ?: continue
+                    val isPressed = rowIndex == pressedRow && colIndex == pressedCol
+                    drawKey(canvas, rect, keyDef, isPressed)
+                }
             }
         }
 
@@ -544,6 +595,10 @@ class KeyboardView @JvmOverloads constructor(
 
     override fun onDetachedFromWindow() {
         clearTouchState()
+        staticKeysBitmap?.recycle()
+        staticKeysBitmap = null
+        staticKeysCanvas = null
+        staticBitmapDirty = true
         super.onDetachedFromWindow()
     }
 
@@ -711,7 +766,10 @@ class KeyboardView @JvmOverloads constructor(
         val maxX = (parentW - w).coerceAtLeast(0f)
         val x = (left + rect.centerX() - w / 2f).coerceIn(0f, maxX)
         val y = (top + rect.top - h - 6f * density).coerceAtLeast(0f)
-        overlay.text = displayLabelFor(keyDef)
+        val label = displayLabelFor(keyDef)
+        if (overlay.text?.toString() != label) {
+            overlay.text = label
+        }
         overlay.translationX = x
         overlay.translationY = y
         if (overlay.visibility != View.VISIBLE) {

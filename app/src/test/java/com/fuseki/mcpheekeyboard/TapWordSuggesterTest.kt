@@ -1,5 +1,6 @@
 package com.fuseki.mcpheekeyboard
 
+import com.fuseki.mcpheekeyboard.suggest.TapSuggestion
 import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
 import com.fuseki.mcpheekeyboard.swipe.LexiconConstants
 import com.fuseki.mcpheekeyboard.swipe.SwipeBigramTable
@@ -206,6 +207,64 @@ class TapWordSuggesterTest {
         assertTrue("Expected avg tap suggestion latency < 2ms, got ${avgMs}ms", avgMs < 2.0)
         assertNotNull(en30kText)
         assertNotNull(bigramsText)
+    }
+
+    @Test
+    fun boundaryFastPathSkipsValidWordsAndMatchesFullAutoCorrect() {
+        // Common valid words must skip boundary lexicon scans in O(1)
+        for (valid in listOf("the", "software", "testing", "event", "today", "baseball", "its", "well", "NASA")) {
+            assertFalse(
+                "Valid word '$valid' should skip boundary auto-correct scan",
+                suggester.needsBoundaryAutoCorrectCheck(valid, profile = "standard"),
+            )
+        }
+        // Curated contractions, standalone lowercase 'i', and unknown typos must still check
+        for (needsCheck in listOf("i", "im", "dont", "cant", "teh", "hellp", "inbthe", "walke")) {
+            assertTrue(
+                "Expected '$needsCheck' to require boundary auto-correct check",
+                suggester.needsBoundaryAutoCorrectCheck(needsCheck, profile = "standard"),
+            )
+        }
+        assertFalse("Casual profile skips standalone 'i' auto-cap", suggester.needsBoundaryAutoCorrectCheck("i", profile = "casual"))
+        assertFalse("Session-reverted word skips boundary check", suggester.needsBoundaryAutoCorrectCheck("teh", sessionReverted = setOf("teh")))
+
+        // Boundary-only lookup produces the same auto-commit decisions as full suggest() without completions
+        for (typo in listOf("teh", "dont", "hellp", "inbthe", "readyti", "oshuld", "i")) {
+            val fullAuto = suggester.suggest(typo, previousWord = "we").firstOrNull { it.autoCommit }?.word
+            val boundaryRes = suggester.suggestForBoundary(typo, previousWord = "we")
+            val boundaryAuto = boundaryRes.firstOrNull { it.autoCommit }?.word
+            assertEquals("Boundary auto-commit mismatch for '$typo'", fullAuto, boundaryAuto)
+            assertTrue(
+                "Boundary lookup must not spend work on prefix completions for '$typo'",
+                boundaryRes.none { it.kind == TapSuggestion.Kind.COMPLETION },
+            )
+        }
+
+        // Spatial tap-point scoring benchmark with precomputed distance-squared table
+        val sampleWord = "hellp"
+        val tapsTowardsO = sampleWord.mapIndexed { pos, ch ->
+            val idx = ch - 'a'
+            if (pos == 4) {
+                val oIdx = 'o' - 'a'
+                // Slight slip right of 'o' onto 'p' key edge
+                SwipePoint(
+                    SwipeGeometry.keyX(oIdx) * 0.6f + SwipeGeometry.keyX(idx) * 0.4f,
+                    SwipeGeometry.keyY(idx),
+                )
+            } else {
+                SwipePoint(SwipeGeometry.keyX(idx), SwipeGeometry.keyY(idx))
+            }
+        }
+        suggester.suggest(sampleWord, tapPoints = tapsTowardsO)
+        val spatialNs = measureNanoTime {
+            repeat(100) {
+                val res = suggester.suggest(sampleWord, tapPoints = tapsTowardsO)
+                assertEquals("hello", res.firstOrNull()?.word)
+            }
+        }
+        val spatialAvgMs = (spatialNs / 100.0) / 1_000_000.0
+        println("TapWordSuggester spatialTapAvg=${"%.3f".format(spatialAvgMs)}ms")
+        assertTrue("Expected spatial tap query < 2.0ms, got ${spatialAvgMs}ms", spatialAvgMs < 2.0)
     }
 
     companion object {
