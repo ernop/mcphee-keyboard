@@ -9,10 +9,22 @@ All durable project decisions, measurements, and guides live in checked-in
 Markdown files linked through this index. Global workspace rules come from
 `~/proj/AGENTS.md` (symlinked to `~/proj/mybrowser/config/agent-rules/global-rules.md`).
 
+## Long-Term Goal & Iteration Loop
+
+This project exists to build and continually improve `@ernop`'s personal input
+and correction system across every device (Android phone now, then Linux PC on
+Ubuntu and Windows laptop) using a closed telemetry-and-evaluation loop: collect
+structured typing/correction telemetry on device (skipping password fields and
+locked Direct Boot), pull and analyze real accepts/reverts/ignores/offsets in
+`eval/data/` outside git, convert real failures into automated tests, and keep
+improving unrestricted multi-edit, length-changing, real-word neighbor, and
+contextual algorithms per modality. See [PLAN.md](PLAN.md) for the full north
+star and Phase 7 roadmap.
+
 ## Documentation Tree
 
 - [README.md](README.md) — product overview, feature summary, and quick-start build/deploy commands.
-- [PLAN.md](PLAN.md) — phased feature roadmap (completed Phases 1–3 and upcoming LLM actions, remote dictionary hub sync, and cross-session rare-word tracking).
+- [PLAN.md](PLAN.md) — long-term cross-device personalization north star, completed Phases 1–3, and upcoming Phases 4–7 (hub sync, LLM actions, repetition log, and desktop/telemetry iteration).
 - [docs/MCPHEE-INTEGRATION.md](docs/MCPHEE-INTEGRATION.md) — architecture decision (canonical `mcphee.js` in `quickjs-kt`, no Kotlin port), bridge contract, runtime measurements, and UI design.
 - [docs/SETUP.md](docs/SETUP.md) — PC toolchain (JDK 21, Android SDK, Gradle 9.8.0 / AGP 9.4.1), Pixel 9 Pro XL ADB workflow, and debugging commands.
 - [docs/EXISTING-PROJECTS.md](docs/EXISTING-PROJECTS.md) — prior-art survey comparing FlorisBoard, HeliBoard, LeanType, FUTO, and Simple Keyboard.
@@ -33,6 +45,12 @@ Run from the repository root:
 
 # Stream structured diagnostics (no typed prose or clip content logged)
 ./scripts/logcat-filter.sh
+
+# Pull local typing telemetry SQLite DB from an ADB device and summarize
+./scripts/pull-telemetry.sh
+
+# Re-run offline analysis against the latest pulled database
+python3 scripts/eval-telemetry.py eval/data/latest.db
 ```
 
 ## Guardrails

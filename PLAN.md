@@ -8,6 +8,39 @@ See [docs/MCPHEE-INTEGRATION.md](docs/MCPHEE-INTEGRATION.md) for the settled
 McPhee architecture and measurements, and [docs/EXISTING-PROJECTS.md](docs/EXISTING-PROJECTS.md)
 for the open-source survey.
 
+## Long-Term North Star: Continuous Cross-Device Personalization Loop
+
+McPhee Keyboard is built for one sole user (`@ernop`) as a unified, continually
+improving personal input and editing system across all of @ernop's devices (Android
+phone now; Linux PC on Ubuntu and Windows laptop later). As more typing data
+accumulates across devices, future sessions must treat this iterative loop as the
+central direction of the project:
+
+1. **Continuous telemetry collection:** Record structured session, touch
+   coordinate, glide trajectory, offered suggestion, accept, ignore, revert,
+   undo, and manual edit outcomes locally on device (never inside password
+   fields or locked Direct Boot state, and never committing private databases or
+   logging prose to Logcat). Live on Android in `mcphee_telemetry.db` via
+   `TelemetryStore` and `TelemetryRepository`, pulled privately to `eval/data/`
+   with `./scripts/pull-telemetry.sh` and inspected via `scripts/eval-telemetry.py`.
+2. **Data-driven failure mining and evaluation:** Measure auto-correct survival,
+   suggestion rank acceptance, ignore/revert clusters, and per-key spatial
+   offsets from pulled telemetry, export real failure cases into replayable JSON
+   sets, and expand `TypingEvalSuiteTest` so real typos and regressions are
+   tested automatically on every build.
+3. **Unrestricted, modality-aware correction algorithms:** Never restrict typo
+   recovery to same-length swaps or Hamming-1 / edit-1 scans. Continuously
+   refine multi-edit (`OSA <= 2` and beyond), length-changing, transposition,
+   split/merge, real-word neighbor, and contextual ranking models tuned to each
+   input modality (mobile thumb tap, mobile slide/glide, and physical PC/laptop
+   keyboard), adding lightweight local contextual reranking when justified by
+   measured gains on personal data.
+4. **Cross-device convergence:** Bring the same McPhee prior-typo fix key,
+   alternative fix chips, tone/capitalization controls, navigation ergonomics,
+   shared personal vocabulary, and unified device- and modality-tagged telemetry
+   to Linux PC (Ubuntu) and Windows laptop so every pulled session improves the
+   entire personal typing model across all three platforms.
+
 ## Completed Phases
 
 ### Phase 1: Precise QWERTY Foundation
@@ -23,7 +56,7 @@ for the open-source survey.
 - [x] Quick-bar clips in the top strip when McPhee finds zero issues, in-keyboard clipboard drawer (`ClipboardPanelView`), and full searchable `ClipboardHistoryActivity`
 - [x] Local typing telemetry (`TelemetryStore` + `TelemetryRepository` in `mcphee_telemetry.db`, toggleable in Settings, password/Direct Boot excluded) with `./scripts/pull-telemetry.sh` and `scripts/eval-telemetry.py`
 
-### Phase 3: Canonical McPhee Integration (v3.14.2 via QuickJS)
+### Phase 3: Canonical McPhee Integration (v3.14.3 via QuickJS)
 - [x] Verbatim `mcphee.js` + dual Hunspell dictionaries + 30k frequencies + 100k bigrams + 60k word origins synced via `scripts/sync-mcphee.sh`
 - [x] `McPheeEngine` running `quickjs-kt-android` (with `quickjs-kt-jvm` substitution for host unit tests) and `SharedPreferences` `localStorage` bridge
 - [x] Debounced `ExtractedText` analysis with caret-word hiding, fail-closed `TextEditPlanner` span verification, and single-step `Undo`
@@ -42,3 +75,9 @@ for the open-source survey.
 
 ### Phase 6: Cross-Session Rare-Word Repetition Log
 - [ ] Local timestamp-only rare-word index across apps and days ("don't use *obstreperous* twice in a week") without storing typed prose
+
+### Phase 7: Cross-Device Input, Shared Telemetry Hub, and Personalized Model Iteration
+- [ ] Per-key touch offset calibration, personal typo confusion matrix, and personalized unigram/bigram priors learned from pulled `mcphee_telemetry.db` archives
+- [ ] Private centralized telemetry archive and replay evaluation pipeline feeding real mined failures into `TypingEvalSuiteTest`
+- [ ] Desktop input/correction companions on Linux PC (Ubuntu) and Windows laptop providing consistent McPhee prior-typo fix ergonomics, alternative-fix chips, navigation/tone tools, and unified device- and modality-tagged telemetry
+- [ ] Modality-aware error models (mobile tap, mobile swipe, physical keyboard) and lightweight local contextual reranking evaluated directly against accumulated personal typing data
