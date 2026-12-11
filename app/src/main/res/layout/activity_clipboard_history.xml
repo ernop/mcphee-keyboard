@@ -12,6 +12,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:background="@color/toolbar_background"
+        app:navigationIconTint="@color/text_primary"
         app:title="@string/clipboard_history_title"
         app:titleTextColor="@color/text_primary" />
 
@@ -42,7 +43,7 @@
             android:layout_height="wrap_content"
             android:backgroundTint="@color/key_action_background"
             android:text="Clear"
-            android:textColor="@color/text_primary" />
+            android:textColor="@color/text_on_accent" />
     </LinearLayout>
 
     <androidx.recyclerview.widget.RecyclerView

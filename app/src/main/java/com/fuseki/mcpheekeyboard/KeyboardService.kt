@@ -13,8 +13,10 @@ import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import android.widget.LinearLayout
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.fuseki.mcpheekeyboard.clipboard.ClipItem
 import com.fuseki.mcpheekeyboard.clipboard.ClipboardHistoryActivity
 import com.fuseki.mcpheekeyboard.clipboard.ClipboardRepository
@@ -151,6 +153,7 @@ class KeyboardService :
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            setBackgroundColor(ContextCompat.getColor(this@KeyboardService, R.color.keyboard_background))
             addView(strip)
             addView(kb)
             addView(mPanel)
@@ -170,6 +173,7 @@ class KeyboardService :
         rootContainer = root
 
         applyPrefsToViews()
+        applyLightNavigationBar()
         syncDrawerVisibility()
         renderUi()
         return root
@@ -212,6 +216,7 @@ class KeyboardService :
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
         applyPrefsToViews()
+        applyLightNavigationBar()
         drawerMode = DrawerMode.KEYS
         syncDrawerVisibility()
         clipboardRepository.captureCurrentClipboard(currentPackageName)
@@ -749,6 +754,12 @@ class KeyboardService :
     }
 
     // ---- Internals ----
+
+    private fun applyLightNavigationBar() {
+        window?.window?.let { win ->
+            WindowInsetsControllerCompat(win, win.decorView).isAppearanceLightNavigationBars = true
+        }
+    }
 
     private fun applyPrefsToViews() {
         keyboardView?.apply {

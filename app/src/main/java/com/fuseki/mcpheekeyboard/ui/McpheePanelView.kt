@@ -55,6 +55,7 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
     private val accentColor = ContextCompat.getColor(context, R.color.key_action_background)
     private val textPrimary = ContextCompat.getColor(context, R.color.text_primary)
     private val textSecondary = ContextCompat.getColor(context, R.color.text_secondary)
+    private val textOnAccent = ContextCompat.getColor(context, R.color.text_on_accent)
 
     private val profileButtons = linkedMapOf<String, TextView>()
     private val tabButtons = linkedMapOf<Tab, TextView>()
@@ -98,7 +99,7 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
         val recheckBtn = makePill("\u21bb", cardColor) { listener?.onRecheck() }
         topRow.addView(recheckBtn, pillParams(marginEnd = dp(4)))
 
-        fixAllBtn = makePill("Fix all", accentColor) { listener?.onFixAll() }
+        fixAllBtn = makePill("Fix all", accentColor, textOnAccent) { listener?.onFixAll() }
         topRow.addView(fixAllBtn, pillParams(marginEnd = 0))
         addView(topRow, LayoutParams(LayoutParams.MATCH_PARENT, dp(36)))
 
@@ -168,7 +169,13 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
 
     private fun renderBody() {
         profileButtons.forEach { (id, btn) ->
-            stylePill(btn, if (id == currentProfile) accentColor else cardColor, true)
+            val selected = id == currentProfile
+            stylePill(
+                btn,
+                bg = if (selected) accentColor else cardColor,
+                bold = true,
+                fg = if (selected) textOnAccent else textPrimary,
+            )
         }
         val issueCount = currentAnalysis?.counts?.total ?: 0
         tabButtons[Tab.ISSUES]?.text = if (issueCount > 0) "Issues ($issueCount)" else "Issues"
@@ -409,7 +416,7 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
 
         if (currentDictSummary.ignoredWords.isNotEmpty()) {
             val hdr = makeSectionHeader("Ignored words (tap to unignore)")
-            hdr.addView(makeMiniBtn("Unignore all", accentColor) { listener?.onUnignoreAll() })
+            hdr.addView(makeMiniBtn("Unignore all", accentColor, textOnAccent) { listener?.onUnignoreAll() })
             contentContainer.addView(hdr)
             renderWordButtons(currentDictSummary.ignoredWords) { listener?.onUnignoreWord(it) }
         }
@@ -481,24 +488,24 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
         }
     }
 
-    private fun makePill(label: String, bg: Int, onClick: () -> Unit): TextView {
+    private fun makePill(label: String, bg: Int, fg: Int = textPrimary, onClick: () -> Unit): TextView {
         return TextView(context).apply {
             text = label
             textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             setPadding(dp(9), 0, dp(9), 0)
-            stylePill(this, bg, false)
+            stylePill(this, bg, false, fg)
             setOnClickListener { onClick() }
         }
     }
 
-    private fun makeMiniBtn(label: String, bg: Int, onClick: () -> Unit): TextView {
+    private fun makeMiniBtn(label: String, bg: Int, fg: Int = textPrimary, onClick: () -> Unit): TextView {
         return TextView(context).apply {
             text = label
             textSize = 12f
             gravity = Gravity.CENTER
-            setTextColor(textPrimary)
+            setTextColor(fg)
             setPadding(dp(9), dp(5), dp(9), dp(5))
             background = GradientDrawable().apply {
                 setColor(bg)
@@ -508,8 +515,8 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
         }
     }
 
-    private fun stylePill(tv: TextView, bg: Int, bold: Boolean) {
-        tv.setTextColor(textPrimary)
+    private fun stylePill(tv: TextView, bg: Int, bold: Boolean, fg: Int = textPrimary) {
+        tv.setTextColor(fg)
         tv.typeface = if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
         tv.background = GradientDrawable().apply {
             setColor(bg)

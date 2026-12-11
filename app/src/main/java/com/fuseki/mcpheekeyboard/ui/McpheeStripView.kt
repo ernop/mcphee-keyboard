@@ -48,6 +48,7 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
     private val bgStrip = ContextCompat.getColor(context, R.color.toolbar_background)
     private val textPrimary = ContextCompat.getColor(context, R.color.text_primary)
     private val textSecondary = ContextCompat.getColor(context, R.color.text_secondary)
+    private val textOnAccent = ContextCompat.getColor(context, R.color.text_on_accent)
     private val btnSurface = ContextCompat.getColor(context, R.color.key_background)
     private val accentColor = ContextCompat.getColor(context, R.color.key_action_background)
     private val okColor = ContextCompat.getColor(context, R.color.success)
@@ -154,7 +155,7 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
             }
             McPheeRuntimeHolder.Status.ERROR -> {
                 statusBtn.text = "! Retry"
-                styleChip(statusBtn, errColor, textPrimary, false)
+                styleChip(statusBtn, errColor, textOnAccent, false)
             }
             McPheeRuntimeHolder.Status.READY -> {
                 val count = analysis?.counts?.total ?: 0
@@ -214,7 +215,7 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         }
 
         if (runtimeStatus == McPheeRuntimeHolder.Status.ERROR) {
-            val errChip = makeStripChip("McPhee load error (tap Retry)", errColor, textPrimary, false) {
+            val errChip = makeStripChip("McPhee load error (tap Retry)", errColor, textOnAccent, false) {
                 listener?.onRetryMcpheeInit()
             }
             chipRow.addView(errChip, chipParams())

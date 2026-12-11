@@ -41,7 +41,7 @@
                 android:layout_weight="1"
                 android:backgroundTint="@color/secondary"
                 android:text="Enable Keyboard"
-                android:textColor="@color/text_primary" />
+                android:textColor="@color/text_on_accent" />
 
             <Button
                 android:id="@+id/buttonSelectKeyboard"
@@ -51,14 +51,14 @@
                 android:layout_weight="1"
                 android:backgroundTint="@color/secondary"
                 android:text="Select Keyboard"
-                android:textColor="@color/text_primary" />
+                android:textColor="@color/text_on_accent" />
         </LinearLayout>
 
         <View
             android:layout_width="match_parent"
             android:layout_height="1dp"
             android:layout_marginVertical="@dimen/spacing_large"
-            android:background="@color/key_background" />
+            android:background="@color/key_border" />
 
         <TextView
             android:layout_width="match_parent"
@@ -104,7 +104,7 @@
             android:layout_width="match_parent"
             android:layout_height="1dp"
             android:layout_marginVertical="@dimen/spacing_large"
-            android:background="@color/key_background" />
+            android:background="@color/key_border" />
 
         <TextView
             android:layout_width="match_parent"
@@ -143,7 +143,7 @@
                 android:layout_marginStart="@dimen/spacing_small"
                 android:backgroundTint="@color/error"
                 android:text="Retry Init"
-                android:textColor="@color/text_primary"
+                android:textColor="@color/text_on_accent"
                 android:visibility="gone" />
         </LinearLayout>
 
@@ -165,6 +165,7 @@
                 android:id="@+id/radioProfileCasual"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:buttonTint="@color/secondary"
                 android:text="casual"
                 android:textColor="@color/text_primary" />
 
@@ -173,6 +174,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="@dimen/spacing_medium"
+                android:buttonTint="@color/secondary"
                 android:text="normal"
                 android:textColor="@color/text_primary" />
 
@@ -181,6 +183,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="@dimen/spacing_medium"
+                android:buttonTint="@color/secondary"
                 android:text="formal"
                 android:textColor="@color/text_primary" />
         </RadioGroup>
@@ -189,7 +192,7 @@
             android:layout_width="match_parent"
             android:layout_height="1dp"
             android:layout_marginVertical="@dimen/spacing_large"
-            android:background="@color/key_background" />
+            android:background="@color/key_border" />
 
         <TextView
             android:layout_width="match_parent"
@@ -203,6 +206,7 @@
             android:id="@+id/checkHaptics"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:buttonTint="@color/secondary"
             android:text="Haptic feedback on keypress"
             android:textColor="@color/text_primary" />
 
@@ -210,6 +214,7 @@
             android:id="@+id/checkNumberRow"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:buttonTint="@color/secondary"
             android:text="Show top number row"
             android:textColor="@color/text_primary" />
 
@@ -217,6 +222,7 @@
             android:id="@+id/checkAutoCap"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:buttonTint="@color/secondary"
             android:text="Auto-capitalize sentence starts"
             android:textColor="@color/text_primary" />
 
@@ -224,6 +230,7 @@
             android:id="@+id/checkSlideTyping"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:buttonTint="@color/secondary"
             android:text="Enable slide typing (glide across letters)"
             android:textColor="@color/text_primary" />
 
@@ -245,6 +252,7 @@
                 android:id="@+id/radioHeightCompact"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:buttonTint="@color/secondary"
                 android:text="Compact"
                 android:textColor="@color/text_primary" />
 
@@ -253,6 +261,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="@dimen/spacing_medium"
+                android:buttonTint="@color/secondary"
                 android:text="Normal"
                 android:textColor="@color/text_primary" />
 
@@ -261,6 +270,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="@dimen/spacing_medium"
+                android:buttonTint="@color/secondary"
                 android:text="Tall"
                 android:textColor="@color/text_primary" />
         </RadioGroup>
@@ -269,7 +279,7 @@
             android:layout_width="match_parent"
             android:layout_height="1dp"
             android:layout_marginVertical="@dimen/spacing_large"
-            android:background="@color/key_background" />
+            android:background="@color/key_border" />
 
         <Button
             android:id="@+id/buttonViewHistory"
@@ -277,7 +287,7 @@
             android:layout_height="wrap_content"
             android:backgroundTint="@color/secondary"
             android:text="Open Paste History"
-            android:textColor="@color/text_primary" />
+            android:textColor="@color/text_on_accent" />
 
     </LinearLayout>
 

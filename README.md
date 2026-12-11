@@ -7,7 +7,7 @@ and repetition detection on-device.
 
 ## Features
 
-- **Clean QWERTY Layout & Offline Slide Typing** — Dark, high-contrast Canvas
+- **Clean QWERTY Layout & Offline Slide Typing** — Light, high-contrast Canvas
   keyboard with shift/caps lock, two symbol layers, number/phone layouts,
   optional top number row, floating key preview, hold-to-pick alternates,
   hold-to-repeat backspace, a one-tap IME switcher key, and toggleable glide

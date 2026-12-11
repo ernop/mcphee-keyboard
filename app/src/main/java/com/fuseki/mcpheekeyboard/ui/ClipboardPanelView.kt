@@ -35,6 +35,7 @@ class ClipboardPanelView(context: Context) : LinearLayout(context) {
     private val accentColor = ContextCompat.getColor(context, R.color.key_action_background)
     private val textPrimary = ContextCompat.getColor(context, R.color.text_primary)
     private val textSecondary = ContextCompat.getColor(context, R.color.text_secondary)
+    private val textOnAccent = ContextCompat.getColor(context, R.color.text_on_accent)
 
     private val listContainer: LinearLayout
     private var targetHeightPx: Int = dp(220)
@@ -51,7 +52,7 @@ class ClipboardPanelView(context: Context) : LinearLayout(context) {
         topRow.addView(makeBtn("Keys", specialColor) { listener?.onCloseClipboardPanel() }, btnParams(dp(6)))
         topRow.addView(makeBtn("Search / All", cardColor) { listener?.onOpenFullHistory() }, btnParams(dp(6)))
         topRow.addView(View(context), LayoutParams(0, 1, 1f))
-        topRow.addView(makeBtn("Clear", accentColor) { listener?.onClearUnpinnedClips() }, btnParams(0))
+        topRow.addView(makeBtn("Clear", accentColor, textOnAccent) { listener?.onClearUnpinnedClips() }, btnParams(0))
         addView(topRow, LayoutParams(LayoutParams.MATCH_PARENT, dp(36)))
 
         listContainer = LinearLayout(context).apply {
@@ -136,12 +137,12 @@ class ClipboardPanelView(context: Context) : LinearLayout(context) {
         }
     }
 
-    private fun makeBtn(label: String, bg: Int, onClick: () -> Unit): TextView {
+    private fun makeBtn(label: String, bg: Int, fg: Int = textPrimary, onClick: () -> Unit): TextView {
         return TextView(context).apply {
             text = label
             textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(textPrimary)
+            setTextColor(fg)
             gravity = Gravity.CENTER
             setPadding(dp(9), dp(5), dp(9), dp(5))
             background = GradientDrawable().apply {

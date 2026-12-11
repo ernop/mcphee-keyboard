@@ -102,8 +102,15 @@ class KeyboardView @JvmOverloads constructor(
     private val actionBgColor = ContextCompat.getColor(context, R.color.key_action_background)
     private val shiftActiveBgColor = ContextCompat.getColor(context, R.color.key_shift_active)
     private val keyTextColor = ContextCompat.getColor(context, R.color.key_text)
+    private val keyTextOnAccent = ContextCompat.getColor(context, R.color.text_on_accent)
     private val keyHintColor = ContextCompat.getColor(context, R.color.key_text_secondary)
+    private val keyBorderColor = ContextCompat.getColor(context, R.color.key_border)
     private val popupBgColor = ContextCompat.getColor(context, R.color.key_popup_background)
+    private val keyBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1f * resources.displayMetrics.density
+        color = keyBorderColor
+    }
 
     private val baseKeyHeight = resources.getDimension(R.dimen.key_height)
     private val keyMargin = resources.getDimension(R.dimen.key_margin)
@@ -240,6 +247,8 @@ class KeyboardView @JvmOverloads constructor(
     }
 
     private fun drawKey(canvas: Canvas, rect: RectF, keyDef: KeyDef, isPressed: Boolean) {
+        val isAccentKey = !isPressed &&
+            (keyDef.code == KeyCode.ENTER || (keyDef.code == KeyCode.SHIFT && shiftMode != ShiftMode.OFF))
         keyPaint.color = when {
             isPressed -> keyPressedBgColor
             keyDef.code == KeyCode.ENTER -> actionBgColor
@@ -248,9 +257,12 @@ class KeyboardView @JvmOverloads constructor(
             else -> keyBgColor
         }
         canvas.drawRoundRect(rect, keyCornerRadius, keyCornerRadius, keyPaint)
+        if (!isAccentKey && !isPressed) {
+            canvas.drawRoundRect(rect, keyCornerRadius, keyCornerRadius, keyBorderPaint)
+        }
 
         val displayLabel = displayLabelFor(keyDef)
-        textPaint.color = keyTextColor
+        textPaint.color = if (isAccentKey) keyTextOnAccent else keyTextColor
         textPaint.textSize = when {
             displayLabel.length > 2 -> keyTextSizeSmall * 0.9f
             displayLabel.length > 1 -> keyTextSizeSmall
@@ -262,7 +274,7 @@ class KeyboardView @JvmOverloads constructor(
         canvas.drawText(displayLabel, rect.centerX(), textY, textPaint)
 
         if (keyDef.code == KeyCode.SHIFT && shiftMode == ShiftMode.CAPS_LOCK) {
-            accentPaint.color = keyTextColor
+            accentPaint.color = if (isAccentKey) keyTextOnAccent else keyTextColor
             val barW = rect.width() * 0.36f
             val barY = rect.bottom - keyCornerRadius * 1.1f
             canvas.drawRoundRect(
@@ -625,7 +637,7 @@ class KeyboardView @JvmOverloads constructor(
             background = GradientDrawable().apply {
                 setColor(popupBgColor)
                 cornerRadius = 8f * density
-                setStroke((1 * density).toInt(), shiftActiveBgColor)
+                setStroke((1 * density).toInt(), keyBorderColor)
             }
         }.also { previewText = it }
 
@@ -669,7 +681,7 @@ class KeyboardView @JvmOverloads constructor(
             background = GradientDrawable().apply {
                 setColor(popupBgColor)
                 cornerRadius = 8f * density
-                setStroke((1 * density).toInt(), shiftActiveBgColor)
+                setStroke((1 * density).toInt(), keyBorderColor)
             }
         }
         val cells = chars.map { ch ->
@@ -722,11 +734,13 @@ class KeyboardView @JvmOverloads constructor(
         val density = resources.displayMetrics.density
         longPressCells.forEachIndexed { i, tv ->
             if (i == index) {
+                tv.setTextColor(keyTextOnAccent)
                 tv.background = GradientDrawable().apply {
                     setColor(actionBgColor)
                     cornerRadius = 6f * density
                 }
             } else {
+                tv.setTextColor(keyTextColor)
                 tv.background = null
             }
         }

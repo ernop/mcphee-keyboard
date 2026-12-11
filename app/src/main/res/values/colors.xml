@@ -1,40 +1,42 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="primary">#141824</color>
-    <color name="primary_variant">#10131D</color>
-    <color name="secondary">#22385E</color>
-    <color name="secondary_variant">#D94C64</color>
+    <color name="primary">#F4F6F9</color>
+    <color name="primary_variant">#E4E8EF</color>
+    <color name="secondary">#1F5FAA</color>
+    <color name="secondary_variant">#C83E63</color>
 
-    <color name="keyboard_background">#121621</color>
-    <color name="key_background">#262C3D</color>
-    <color name="key_background_pressed">#3B445E</color>
-    <color name="key_special_background">#1D3557</color>
-    <color name="key_action_background">#B83B5E</color>
-    <color name="key_shift_active">#3A6EA5</color>
-    <color name="key_popup_background">#2E364D</color>
-    <color name="key_text">#FFFFFF</color>
-    <color name="key_text_secondary">#B8C0D4</color>
+    <color name="keyboard_background">#E3E7EE</color>
+    <color name="key_background">#FFFFFF</color>
+    <color name="key_background_pressed">#CFD8E6</color>
+    <color name="key_special_background">#D2D9E5</color>
+    <color name="key_action_background">#1F5FAA</color>
+    <color name="key_shift_active">#1F5FAA</color>
+    <color name="key_popup_background">#FFFFFF</color>
+    <color name="key_border">#C5CDD9</color>
+    <color name="key_text">#1C2129</color>
+    <color name="key_text_secondary">#5A6577</color>
 
-    <color name="toolbar_background">#181D2B</color>
-    <color name="clip_item_background">#222838</color>
-    <color name="clip_item_pinned">#264653</color>
+    <color name="toolbar_background">#ECEFF4</color>
+    <color name="clip_item_background">#FFFFFF</color>
+    <color name="clip_item_pinned">#DCEBFA</color>
 
-    <!-- McPhee semantic chip colors (high contrast for white text) -->
-    <color name="mcphee_misspelled_bg">#7B2841</color>
-    <color name="mcphee_unknown_bg">#244D73</color>
-    <color name="mcphee_culture_bg">#1D5C5C</color>
-    <color name="mcphee_doublespace_bg">#6D5718</color>
-    <color name="mcphee_echo_bg">#4D356B</color>
-    <color name="mcphee_obscure_bg">#27593A</color>
-    <color name="mcphee_caps_bg">#5A4E27</color>
+    <!-- McPhee semantic chip colors (pastel tints for dark ink) -->
+    <color name="mcphee_misspelled_bg">#FAD4DC</color>
+    <color name="mcphee_unknown_bg">#D5E6FA</color>
+    <color name="mcphee_culture_bg">#CCEFE9</color>
+    <color name="mcphee_doublespace_bg">#FBE9B7</color>
+    <color name="mcphee_echo_bg">#E5D9FA</color>
+    <color name="mcphee_obscure_bg">#D3F0DC</color>
+    <color name="mcphee_caps_bg">#F3E2C6</color>
 
-    <color name="text_primary">#FFFFFF</color>
-    <color name="text_secondary">#B8C0D4</color>
-    <color name="text_hint">#7A849E</color>
+    <color name="text_primary">#1C2129</color>
+    <color name="text_secondary">#525D6F</color>
+    <color name="text_hint">#7A8599</color>
+    <color name="text_on_accent">#FFFFFF</color>
 
-    <color name="success">#66BB6A</color>
-    <color name="error">#C93B3B</color>
+    <color name="success">#1E8E3E</color>
+    <color name="error">#C62828</color>
 
-    <color name="swipe_trail">#5FA8FF</color>
-    <color name="swipe_candidate_bg">#283D5B</color>
+    <color name="swipe_trail">#1F6FE5</color>
+    <color name="swipe_candidate_bg">#DCEBFA</color>
 </resources>
