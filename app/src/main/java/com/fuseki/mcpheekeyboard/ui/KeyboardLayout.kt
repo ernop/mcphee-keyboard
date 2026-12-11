@@ -8,6 +8,7 @@ object KeyCode {
     const val SYMBOLS = -5
     const val LETTERS = -6
     const val IME_SWITCH = -7
+    const val FORWARD_DELETE = -8
 }
 
 data class KeyDef(
@@ -78,12 +79,13 @@ private val qwertyRows = listOf(
         KeyDef("\u232b", KeyCode.DELETE, 1.5f, isSpecial = true),
     ),
     listOf(
-        KeyDef("?123", KeyCode.SYMBOLS, 1.4f, isSpecial = true),
-        KeyDef(",", longPressChars = "'\""),
-        KeyDef("\u2328", KeyCode.IME_SWITCH, 1.0f, isSpecial = true),
-        KeyDef(" ", KeyCode.SPACE, 4.2f),
-        KeyDef(".", longPressChars = "?!,;:-/"),
-        KeyDef("\u21b5", KeyCode.ENTER, 1.4f, isSpecial = true),
+        KeyDef("?123", KeyCode.SYMBOLS, 1.3f, isSpecial = true),
+        KeyDef(",", longPressChars = "'\"", width = 0.9f),
+        KeyDef("\u2328", KeyCode.IME_SWITCH, 0.9f, isSpecial = true),
+        KeyDef(" ", KeyCode.SPACE, 3.6f),
+        KeyDef(".", longPressChars = "?!,;:-/", width = 0.9f),
+        KeyDef("Del", KeyCode.FORWARD_DELETE, 1.1f, isSpecial = true),
+        KeyDef("\u21b5", KeyCode.ENTER, 1.3f, isSpecial = true),
     ),
 )
 
@@ -103,12 +105,13 @@ private val symbols1Rows = listOf(
         KeyDef("\u232b", KeyCode.DELETE, 1.5f, isSpecial = true),
     ),
     listOf(
-        KeyDef("ABC", KeyCode.LETTERS, 1.4f, isSpecial = true),
-        KeyDef(","),
-        KeyDef("\u2328", KeyCode.IME_SWITCH, 1.0f, isSpecial = true),
-        KeyDef(" ", KeyCode.SPACE, 4.2f),
-        KeyDef("."),
-        KeyDef("\u21b5", KeyCode.ENTER, 1.4f, isSpecial = true),
+        KeyDef("ABC", KeyCode.LETTERS, 1.3f, isSpecial = true),
+        KeyDef(",", width = 0.9f),
+        KeyDef("\u2328", KeyCode.IME_SWITCH, 0.9f, isSpecial = true),
+        KeyDef(" ", KeyCode.SPACE, 3.6f),
+        KeyDef(".", width = 0.9f),
+        KeyDef("Del", KeyCode.FORWARD_DELETE, 1.1f, isSpecial = true),
+        KeyDef("\u21b5", KeyCode.ENTER, 1.3f, isSpecial = true),
     ),
 )
 
@@ -128,12 +131,13 @@ private val symbols2Rows = listOf(
         KeyDef("\u232b", KeyCode.DELETE, 1.5f, isSpecial = true),
     ),
     listOf(
-        KeyDef("ABC", KeyCode.LETTERS, 1.4f, isSpecial = true),
-        KeyDef(","),
-        KeyDef("\u2328", KeyCode.IME_SWITCH, 1.0f, isSpecial = true),
-        KeyDef(" ", KeyCode.SPACE, 4.2f),
-        KeyDef("."),
-        KeyDef("\u21b5", KeyCode.ENTER, 1.4f, isSpecial = true),
+        KeyDef("ABC", KeyCode.LETTERS, 1.3f, isSpecial = true),
+        KeyDef(",", width = 0.9f),
+        KeyDef("\u2328", KeyCode.IME_SWITCH, 0.9f, isSpecial = true),
+        KeyDef(" ", KeyCode.SPACE, 3.6f),
+        KeyDef(".", width = 0.9f),
+        KeyDef("Del", KeyCode.FORWARD_DELETE, 1.1f, isSpecial = true),
+        KeyDef("\u21b5", KeyCode.ENTER, 1.3f, isSpecial = true),
     ),
 )
 

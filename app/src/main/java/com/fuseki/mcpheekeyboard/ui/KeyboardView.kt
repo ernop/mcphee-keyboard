@@ -320,7 +320,12 @@ class KeyboardView @JvmOverloads constructor(
             MotionEvent.ACTION_POINTER_DOWN -> {
                 if (!isSwiping && longPressPopup?.isShowing != true) {
                     val curKey = keyDefs.getOrNull(pressedRow)?.getOrNull(pressedCol)
-                    if (curKey != null && !curKey.isSpacer && curKey.code != KeyCode.DELETE) {
+                    if (
+                        curKey != null &&
+                        !curKey.isSpacer &&
+                        curKey.code != KeyCode.DELETE &&
+                        curKey.code != KeyCode.FORWARD_DELETE
+                    ) {
                         listener?.onKeyPress(curKey.code, curKey.label)
                     }
                     clearTouchState()
@@ -592,11 +597,13 @@ class KeyboardView @JvmOverloads constructor(
 
     private fun scheduleHoldAction(keyDef: KeyDef, rect: RectF) {
         cancelHoldRunnables()
-        if (keyDef.code == KeyCode.DELETE) {
+        if (keyDef.code == KeyCode.DELETE || keyDef.code == KeyCode.FORWARD_DELETE) {
+            val repeatCode = keyDef.code
+            val repeatLabel = keyDef.label
             val repeater = object : Runnable {
                 override fun run() {
                     if (pressedRow >= 0 && pressedCol >= 0) {
-                        listener?.onKeyPress(KeyCode.DELETE, keyDef.label)
+                        listener?.onKeyPress(repeatCode, repeatLabel)
                         postDelayed(this, DELETE_REPEAT_MS)
                     }
                 }

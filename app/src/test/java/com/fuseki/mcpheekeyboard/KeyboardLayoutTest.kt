@@ -17,10 +17,31 @@ class KeyboardLayoutTest {
         val flatQwerty = qwerty.flatten().filter { !it.isSpacer }
         assertTrue(flatQwerty.any { it.code == KeyCode.SHIFT })
         assertTrue(flatQwerty.any { it.code == KeyCode.DELETE })
+        assertTrue(flatQwerty.any { it.code == KeyCode.FORWARD_DELETE })
         assertTrue(flatQwerty.any { it.code == KeyCode.SYMBOLS })
         assertTrue(flatQwerty.any { it.code == KeyCode.IME_SWITCH })
         assertTrue(flatQwerty.any { it.code == KeyCode.SPACE })
         assertTrue(flatQwerty.any { it.code == KeyCode.ENTER })
+
+        for (symLayout in listOf(KeyboardLayout.SYMBOLS_1, KeyboardLayout.SYMBOLS_2)) {
+            val flat = symLayout.getRows(false).flatten().filter { !it.isSpacer }
+            assertTrue("${symLayout.name} should have Backspace", flat.any { it.code == KeyCode.DELETE })
+            assertTrue("${symLayout.name} should have Del", flat.any { it.code == KeyCode.FORWARD_DELETE })
+        }
+
+        for (includeNum in listOf(false, true)) {
+            for (row in KeyboardLayout.QWERTY.getRows(includeNum)) {
+                val sum = row.sumOf { it.width.toDouble() }
+                assertEquals("QWERTY (num=$includeNum) row width should sum to 10.0", 10.0, sum, 1e-4)
+            }
+        }
+        for (symLayout in listOf(KeyboardLayout.SYMBOLS_1, KeyboardLayout.SYMBOLS_2)) {
+            val rows = symLayout.getRows(false)
+            assertEquals(10.0, rows[0].sumOf { it.width.toDouble() }, 1e-4)
+            assertEquals(9.0, rows[1].sumOf { it.width.toDouble() }, 1e-4)
+            assertEquals(10.0, rows[2].sumOf { it.width.toDouble() }, 1e-4)
+            assertEquals(10.0, rows[3].sumOf { it.width.toDouble() }, 1e-4)
+        }
 
         for (layout in KeyboardLayout.entries) {
             val rows = layout.getRows(false)

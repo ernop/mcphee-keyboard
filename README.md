@@ -10,8 +10,9 @@ and repetition detection on-device.
 - **Clean QWERTY Layout & Offline Slide Typing** — Light, high-contrast Canvas
   keyboard with shift/caps lock, two symbol layers, number/phone layouts,
   optional top number row, floating key preview, hold-to-pick alternates,
-  hold-to-repeat backspace, a one-tap IME switcher key, and toggleable glide
-  typing across QWERTY letter keys:
+  dedicated Backspace (`⌫`) and forward `Del` keys with hold-to-repeat, a
+  one-tap IME switcher key, and toggleable glide typing across QWERTY letter
+  keys:
   - Offline SHARK² + key-alignment decoder over McPhee's bundled 30k frequency
     lexicon (`en-30k.txt`), 100k bigram model (`en-bigrams.txt`), common
     contractions, and synced personal dictionary words.

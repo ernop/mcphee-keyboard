@@ -13,7 +13,7 @@ for the open-source survey.
 ### Phase 1: Precise QWERTY Foundation
 - [x] `InputMethodService` lifecycle, field-type detection (`QWERTY`, `NUMBER`, `PHONE`), and dynamic Enter action labels
 - [x] Shift state machine (`OFF` / `SHIFTED` / `CAPS_LOCK`), symbol layers (`SYMBOLS_1`, `SYMBOLS_2`), optional number row, and height presets
-- [x] Floating key preview, long-press alternate character popup, hold-to-repeat backspace, haptic toggle, and IME picker button
+- [x] Floating key preview, long-press alternate character popup, hold-to-repeat Backspace (`⌫`) and forward `Del` keys, haptic toggle, and IME picker button
 - [x] Offline slide (glide) typing across QWERTY letter keys powered by SHARK² + key-alignment decoding over bundled `en-30k` / `en-bigrams` + McPhee custom dictionary words, with tapered Canvas trail, candidate swap chips in the top strip, auto-spacing, single-tap swipe-backspace, and Settings toggle
 - [x] Android 15–17 navigation bar bottom inset handling (`WindowInsetsCompat`)
 

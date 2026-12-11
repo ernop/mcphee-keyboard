@@ -274,6 +274,7 @@ class KeyboardService :
         val ic = currentInputConnection ?: return
         when (keyCode) {
             KeyCode.DELETE -> handleDelete(ic)
+            KeyCode.FORWARD_DELETE -> handleForwardDelete(ic)
             KeyCode.ENTER -> handleEnter(ic)
             KeyCode.SPACE -> {
                 commitTextWithUndoClear(ic, " ")
@@ -795,15 +796,32 @@ class KeyboardService :
                 val cpCount = swipeState.committedFullText.codePointCount(0, swipeState.committedFullText.length)
                 ic.deleteSurroundingTextInCodePoints(cpCount, 0)
                 lastSwipeState = null
-                renderStrip()
-                maybeAutoShift()
-                scheduleAnalyze(delayMs = ANALYZE_DEBOUNCE_MS)
+                finishDeleteUpdate(hadSwipeState = true)
                 return
             }
         }
 
         val hadSwipeState = lastSwipeState != null
         lastSwipeState = null
+        deleteSelectionOrCodePoint(ic, extracted, beforeCodePoints = 1, afterCodePoints = 0)
+        finishDeleteUpdate(hadSwipeState)
+    }
+
+    private fun handleForwardDelete(ic: InputConnection) {
+        lastUndoRecord = null
+        val hadSwipeState = lastSwipeState != null
+        lastSwipeState = null
+        val extracted = readExtractedText(ic)
+        deleteSelectionOrCodePoint(ic, extracted, beforeCodePoints = 0, afterCodePoints = 1)
+        finishDeleteUpdate(hadSwipeState)
+    }
+
+    private fun deleteSelectionOrCodePoint(
+        ic: InputConnection,
+        extracted: ExtractedText?,
+        beforeCodePoints: Int,
+        afterCodePoints: Int,
+    ) {
         if (extracted != null && extracted.selectionStart != extracted.selectionEnd) {
             ic.commitText("", 1)
         } else {
@@ -811,9 +829,12 @@ class KeyboardService :
             if (!selected.isNullOrEmpty()) {
                 ic.commitText("", 1)
             } else {
-                ic.deleteSurroundingTextInCodePoints(1, 0)
+                ic.deleteSurroundingTextInCodePoints(beforeCodePoints, afterCodePoints)
             }
         }
+    }
+
+    private fun finishDeleteUpdate(hadSwipeState: Boolean) {
         if (hadSwipeState) {
             renderStrip()
         }
