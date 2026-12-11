@@ -5,8 +5,10 @@ import com.fuseki.mcpheekeyboard.mcphee.ShiftMode
 import com.fuseki.mcpheekeyboard.mcphee.ShiftStateMachine
 import com.fuseki.mcpheekeyboard.mcphee.TextEditPlanner
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TextEditPlannerTest {
@@ -109,5 +111,119 @@ class TextEditPlannerTest {
         // Slow second tap -> turns OFF instead of CAPS_LOCK
         assertEquals(ShiftMode.SHIFTED, sm.onShiftTap(3000L))
         assertEquals(ShiftMode.OFF, sm.onShiftTap(3600L))
+    }
+
+    @Test
+    fun findCursorWordHandlesInteriorBoundariesContractionsHyphensAndQuotes() {
+        val mid = TextEditPlanner.findCursorWord("prefix he", "llo suffix")
+        assertNotNull(mid)
+        assertEquals("hello", mid!!.word)
+        assertEquals(2, mid.charsBefore)
+        assertEquals(3, mid.charsAfter)
+        assertTrue(mid.isInsideWord)
+        assertFalse(mid.isAtWordStart)
+        assertFalse(mid.isAtWordEnd)
+
+        val end = TextEditPlanner.findCursorWord("hello", " world")
+        assertNotNull(end)
+        assertEquals("hello", end!!.word)
+        assertEquals(5, end.charsBefore)
+        assertEquals(0, end.charsAfter)
+        assertTrue(end.isAtWordEnd)
+        assertFalse(end.isInsideWord)
+
+        val start = TextEditPlanner.findCursorWord("hello ", "world")
+        assertNotNull(start)
+        assertEquals("world", start!!.word)
+        assertEquals(0, start.charsBefore)
+        assertEquals(5, start.charsAfter)
+        assertTrue(start.isAtWordStart)
+        assertFalse(start.isInsideWord)
+
+        val contraction = TextEditPlanner.findCursorWord("I don'", "t stop")
+        assertNotNull(contraction)
+        assertEquals("don't", contraction!!.word)
+        assertEquals(4, contraction.charsBefore)
+        assertEquals(1, contraction.charsAfter)
+        assertTrue(contraction.isInsideWord)
+
+        val hyphen = TextEditPlanner.findCursorWord("well-k", "nown fact")
+        assertNotNull(hyphen)
+        assertEquals("well-known", hyphen!!.word)
+        assertEquals(6, hyphen.charsBefore)
+        assertEquals(4, hyphen.charsAfter)
+
+        val insideQuoted = TextEditPlanner.findCursorWord("'", "hello'")
+        assertNotNull(insideQuoted)
+        assertEquals("hello", insideQuoted!!.word)
+        assertEquals(0, insideQuoted.charsBefore)
+        assertEquals(5, insideQuoted.charsAfter)
+
+        assertNull(TextEditPlanner.findCursorWord("", "'hello"))
+        assertNull(TextEditPlanner.findCursorWord("hello ", " world"))
+        assertNull(TextEditPlanner.findCursorWord("-", "--"))
+    }
+
+    @Test
+    fun wordScopedDeletesAndClearAllPlanCleanlyWithUndo() {
+        val text = "alpha bravo charlie"
+        // Caret inside "bravo" between 'a' and 'v' (index 8: "alpha br|avo charlie")
+        val caret = 8
+        val ctx = TextEditPlanner.findCursorWord(text.substring(0, caret), text.substring(caret))!!
+        assertEquals("bravo", ctx.word)
+        assertEquals(2, ctx.charsBefore)
+        assertEquals(3, ctx.charsAfter)
+
+        val delWhole = TextEditPlanner.planReplacement(
+            currentText = text,
+            caretStart = caret,
+            caretEnd = caret,
+            start = caret - ctx.charsBefore,
+            end = caret + ctx.charsAfter,
+            expectedOriginal = text.substring(caret - ctx.charsBefore, caret + ctx.charsAfter),
+            replacement = "",
+        )!!
+        assertEquals("alpha  charlie", delWhole.newText)
+        assertEquals(6, delWhole.newCaretStart)
+        assertEquals(text, TextEditPlanner.planUndo(delWhole.newText, delWhole.undoRecord)!!.newText)
+
+        val delBefore = TextEditPlanner.planReplacement(
+            currentText = text,
+            caretStart = caret,
+            caretEnd = caret,
+            start = caret - ctx.charsBefore,
+            end = caret,
+            expectedOriginal = "br",
+            replacement = "",
+        )!!
+        assertEquals("alpha avo charlie", delBefore.newText)
+        assertEquals(6, delBefore.newCaretStart)
+
+        val delAfter = TextEditPlanner.planReplacement(
+            currentText = text,
+            caretStart = caret,
+            caretEnd = caret,
+            start = caret,
+            end = caret + ctx.charsAfter,
+            expectedOriginal = "avo",
+            replacement = "",
+        )!!
+        assertEquals("alpha br charlie", delAfter.newText)
+        assertEquals(8, delAfter.newCaretStart)
+
+        val cleared = TextEditPlanner.planReplacement(
+            currentText = text,
+            caretStart = caret,
+            caretEnd = caret,
+            start = 0,
+            end = text.length,
+            expectedOriginal = text,
+            replacement = "",
+        )!!
+        assertEquals("", cleared.newText)
+        assertEquals(0, cleared.newCaretStart)
+        val restored = TextEditPlanner.planUndo(cleared.newText, cleared.undoRecord)!!
+        assertEquals(text, restored.newText)
+        assertEquals(caret, restored.newCaretStart)
     }
 }

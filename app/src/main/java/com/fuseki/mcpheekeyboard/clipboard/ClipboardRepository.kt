@@ -111,6 +111,20 @@ class ClipboardRepository private constructor(context: Context) {
         systemClipboard.setPrimaryClip(clip)
     }
 
+    /** Copies [content] to the system clipboard and stores/bumps it in persistent paste history. */
+    fun copyAndRecord(content: String, sourceApp: String?) {
+        if (content.isEmpty()) return
+        lastCapturedText = content
+        val clip = ClipData.newPlainText("McPhee Keyboard", content)
+        systemClipboard.setPrimaryClip(clip)
+        if (content.isNotBlank() && content.length <= MAX_CLIP_CHARS) {
+            scope.launch {
+                store.saveOrBump(content, sourceApp, maxHistorySize)
+                refreshRecent()
+            }
+        }
+    }
+
     private fun refreshRecent() {
         _recentClips.value = store.getRecent(QUICK_BAR_LIMIT)
     }

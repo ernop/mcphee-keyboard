@@ -22,6 +22,68 @@ object TextEditPlanner {
         val undoRecord: UndoRecord,
     )
 
+    data class CursorWordContext(
+        val word: String,
+        val charsBefore: Int,
+        val charsAfter: Int,
+    ) {
+        val isInsideWord: Boolean get() = charsBefore > 0 && charsAfter > 0
+        val isAtWordStart: Boolean get() = charsBefore == 0 && charsAfter > 0
+        val isAtWordEnd: Boolean get() = charsBefore > 0 && charsAfter == 0
+    }
+
+    /**
+     * Identifies the word under or immediately adjacent to the cursor and returns the exact
+     * UTF-16 code-unit counts [charsBefore] and [charsAfter] relative to the caret.
+     */
+    fun findCursorWord(beforeCursor: String, afterCursor: String): CursorWordContext? {
+        var left = beforeCursor.length
+        while (left > 0) {
+            val c = beforeCursor[left - 1]
+            if (isWordCoreChar(c) || isWordConnectorChar(c)) {
+                left--
+            } else {
+                break
+            }
+        }
+        var right = 0
+        while (right < afterCursor.length) {
+            val c = afterCursor[right]
+            if (isWordCoreChar(c) || isWordConnectorChar(c)) {
+                right++
+            } else {
+                break
+            }
+        }
+        val beforePart = beforeCursor.substring(left)
+        val afterPart = afterCursor.substring(0, right)
+        val combined = beforePart + afterPart
+        val caret = beforePart.length
+
+        var trimStart = 0
+        while (trimStart < combined.length && isWordConnectorChar(combined[trimStart])) {
+            trimStart++
+        }
+        var trimEnd = combined.length
+        while (trimEnd > trimStart && isWordConnectorChar(combined[trimEnd - 1])) {
+            trimEnd--
+        }
+        if (trimStart >= trimEnd) return null
+        if (caret !in trimStart..trimEnd) return null
+
+        val word = combined.substring(trimStart, trimEnd)
+        if (word.none { isWordCoreChar(it) }) return null
+        return CursorWordContext(
+            word = word,
+            charsBefore = caret - trimStart,
+            charsAfter = trimEnd - caret,
+        )
+    }
+
+    private fun isWordCoreChar(ch: Char): Boolean = ch.isLetterOrDigit() || ch == '_'
+
+    private fun isWordConnectorChar(ch: Char): Boolean = ch == '\'' || ch == '\u2019' || ch == '-'
+
     /**
      * Verifies that [currentText] still holds [expectedOriginal] at [start]..[end] before any edit.
      * Returns null (fail-closed) when text has drifted since the async McPhee snapshot.
