@@ -38,8 +38,7 @@ class TapWordSuggester private constructor(
     private val entryByLower: HashMap<String, LexEntry>,
     private val wordToId: HashMap<String, Int>,
     private val byLength: Array<Array<LexEntry>>,
-    private val sortedByPrefix: Array<LexEntry>,
-    private val prefixKeys: Array<String>,
+    private val byFirstLetter: Array<Array<LexEntry>>,
     private val bigrams: SwipeBigramTable,
 ) {
 
@@ -93,6 +92,7 @@ class TapWordSuggester private constructor(
         tapPoints: List<SwipePoint?>? = null,
         profile: String = "standard",
         sessionReverted: Set<String> = emptySet(),
+        recentContextWords: Set<String> = emptySet(),
         maxResults: Int = 4,
     ): List<TapSuggestion> {
         if (rawWord.isEmpty() || maxResults <= 0) return emptyList()
@@ -211,9 +211,20 @@ class TapWordSuggester private constructor(
             addSpaceSplits(rawWord, lower, tapPoints, hasTapPoints, prevId, ::push)
         }
 
-        // 7. Prefix completions (with edit-1 prefix fallback for unknown prefixes >= 4 chars)
-        if (isAsciiLetters && lower.length in 2..20) {
-            addPrefixCompletions(rawWord, lower, prevId, isKnownWord, overlay, ::push)
+        // 7. Prefix completions (1-letter completions, document-context cache boost, and edit-1 prefix fallback)
+        if (isAsciiLetters && lower.length in 1..20) {
+            if (lower.length == 1 && knownEntry != null) {
+                push(rawWord, TapSuggestion.Kind.LITERAL, -1.0f, autoEligible = false)
+            }
+            addPrefixCompletions(
+                rawWord = rawWord,
+                lower = lower,
+                prevId = prevId,
+                isKnownWord = isKnownWord,
+                overlay = overlay,
+                recentContextWords = recentContextWords,
+                push = ::push,
+            )
         }
 
         // Keep user's custom word visible if typed closely or exact
@@ -561,32 +572,64 @@ class TapWordSuggester private constructor(
         prevId: Int,
         isKnownWord: Boolean,
         overlay: UserOverlay,
+        recentContextWords: Set<String>,
         push: (String, TapSuggestion.Kind, Float, Boolean, Boolean) -> Unit,
     ) {
         var hits = 0
         fun collectPrefix(prefix: String, extraPenalty: Float) {
-            val idx = lowerBoundPrefix(prefix)
-            var scanned = 0
-            for (i in idx until prefixKeys.size) {
-                val key = prefixKeys[i]
-                if (!key.startsWith(prefix)) break
-                scanned++
-                if (scanned > 140) break
-                val entry = sortedByPrefix[i]
-                if (entry.lower == lower) continue
-                val extraLen = (entry.lower.length - prefix.length).coerceAtLeast(1)
-                val score = lmBits(entry.rank, entry.wordId, prevId) + 0.22f * extraLen + 1.6f + extraPenalty
-                push(styleCandidate(rawWord, entry.display), TapSuggestion.Kind.COMPLETION, score, false, false)
-                hits++
+            val firstChar = prefix.firstOrNull() ?: return
+            if (firstChar !in 'a'..'z') return
+            val bucket = byFirstLetter[firstChar - 'a']
+            if (prefix.length == 1) {
+                val limit = minOf(bucket.size, 500)
+                for (i in 0 until limit) {
+                    val entry = bucket[i]
+                    if (entry.lower == lower) continue
+                    val extraLen = (entry.lower.length - 1).coerceAtLeast(1)
+                    val cacheBonus = if (entry.lower in recentContextWords) CONTEXT_CACHE_BONUS else 0f
+                    val score = lmBits(entry.rank, entry.wordId, prevId) + 0.22f * extraLen + 1.6f + extraPenalty - cacheBonus
+                    push(styleCandidate(rawWord, entry.display), TapSuggestion.Kind.COMPLETION, score, false, false)
+                    hits++
+                }
+                return
+            }
+            var matched = 0
+            for (entry in bucket) {
+                if (!entry.lower.startsWith(prefix)) continue
+                matched++
+                if (entry.lower != lower) {
+                    val extraLen = (entry.lower.length - prefix.length).coerceAtLeast(1)
+                    val cacheBonus = if (entry.lower in recentContextWords) CONTEXT_CACHE_BONUS else 0f
+                    val score = lmBits(entry.rank, entry.wordId, prevId) + 0.22f * extraLen + 1.6f + extraPenalty - cacheBonus
+                    push(styleCandidate(rawWord, entry.display), TapSuggestion.Kind.COMPLETION, score, false, false)
+                    hits++
+                }
+                if (matched >= 120) break
             }
         }
 
         collectPrefix(lower, extraPenalty = 0f)
 
+        // Document-cache boost for matching topic words earlier in the field, even outside top-500 or lexicon.
+        for (ctx in recentContextWords) {
+            if (ctx == lower || !ctx.startsWith(lower)) continue
+            if (ctx in overlay.ignoredLower) continue
+            val customDisp = overlay.customLowerToDisplay[ctx]
+            val entry = entryByLower[ctx]
+            val rank = entry?.rank ?: 5000
+            val wid = entry?.wordId ?: -1
+            val disp = customDisp ?: entry?.display ?: ctx
+            val extraLen = (ctx.length - lower.length).coerceAtLeast(1)
+            val score = lmBits(rank, wid, prevId) + 0.22f * extraLen + 1.6f - CONTEXT_CACHE_BONUS
+            push(styleCandidate(rawWord, disp), TapSuggestion.Kind.COMPLETION, score, false, false)
+            hits++
+        }
+
         // Custom dictionary prefix completions
         for ((cLow, cDisp) in overlay.customLowerToDisplay) {
             if (cLow != lower && cLow.startsWith(lower)) {
-                push(cDisp, TapSuggestion.Kind.COMPLETION, 8.5f + 0.4f * (cLow.length - lower.length), false, false)
+                val cacheBonus = if (cLow in recentContextWords) CONTEXT_CACHE_BONUS else 0f
+                push(cDisp, TapSuggestion.Kind.COMPLETION, 8.5f + 0.4f * (cLow.length - lower.length) - cacheBonus, false, false)
                 hits++
             }
         }
@@ -613,11 +656,6 @@ class TapWordSuggester private constructor(
                 collectPrefix(probe, extraPenalty = 3.2f)
             }
         }
-    }
-
-    private fun lowerBoundPrefix(prefix: String): Int {
-        val raw = Arrays.binarySearch(prefixKeys, prefix)
-        return if (raw >= 0) raw else -raw - 1
     }
 
     private fun lmBits(rank: Int, wordId: Int, prevId: Int): Float {
@@ -650,7 +688,19 @@ class TapWordSuggester private constructor(
     companion object {
         private const val MAX_SPATIAL_LEN = 20
         private const val BOTTOM_SPACE_NEIGHBORS = "cvbnm"
+        private const val CONTEXT_CACHE_BONUS = 4.2f
         private val LN2 = ln(2.0)
+
+        private val CONTEXT_STOPWORDS = hashSetOf(
+            "to", "of", "in", "on", "at", "by", "as", "is", "it", "be",
+            "or", "an", "so", "my", "we", "he", "do", "no", "if", "up",
+            "the", "and", "for", "that", "with", "this", "from", "have", "but", "not",
+            "you", "all", "can", "had", "her", "was", "one", "our", "out", "are",
+            "his", "they", "were", "been", "has", "into", "over", "than", "then", "them",
+            "when", "what", "will", "would", "there", "their", "about", "which", "could", "other",
+            "after", "first", "never", "before", "just", "more", "some", "very", "also", "only",
+            "even", "she", "end",
+        )
 
         private val PREV_CONTRACTION_CUES = hashSetOf(
             "think", "know", "hope", "believe", "guess", "suppose", "assume", "feel",
@@ -758,6 +808,30 @@ class TapWordSuggester private constructor(
             return ActiveWordSlice(word = word, previousWord = prev)
         }
 
+        /**
+         * Extracts distinct lowercase content words preceding the active word for document-cache boosting.
+         */
+        fun extractContextWords(textBeforeActiveWord: String): Set<String> {
+            if (textBeforeActiveWord.isEmpty()) return emptySet()
+            val out = LinkedHashSet<String>()
+            var i = 0
+            val len = textBeforeActiveWord.length
+            while (i < len) {
+                while (i < len && !isWordChar(textBeforeActiveWord[i])) i++
+                val start = i
+                while (i < len && isWordChar(textBeforeActiveWord[i])) i++
+                if (i - start >= 2) {
+                    val word = textBeforeActiveWord.substring(start, i)
+                        .replace('\u2019', '\'')
+                        .lowercase(Locale.US)
+                    if (word.length >= 2 && word !in CONTEXT_STOPWORDS) {
+                        out.add(word)
+                    }
+                }
+            }
+            return out
+        }
+
         fun fromAssets(en30kText: String, bigramsText: String): TapWordSuggester {
             val rawWords = LexiconConstants.parseWordList(en30kText)
             val bigrams = SwipeBigramTable.parse(bigramsText)
@@ -772,12 +846,15 @@ class TapWordSuggester private constructor(
 
             val entryByLower = HashMap<String, LexEntry>(48_000)
             val lenBuckets = Array(MAX_SPATIAL_LEN + 1) { ArrayList<LexEntry>() }
-            val allEntries = ArrayList<LexEntry>(30_000)
+            val firstLetterBuckets = Array(26) { ArrayList<LexEntry>(1500) }
 
             fun registerEntry(entry: LexEntry) {
                 if (entryByLower.putIfAbsent(entry.lower, entry) != null) return
-                allEntries.add(entry)
                 val lower = entry.lower
+                val first = lower.firstOrNull()
+                if (first != null && first in 'a'..'z' && lower.all { (it in 'a'..'z') || it == '\'' }) {
+                    firstLetterBuckets[first - 'a'].add(entry)
+                }
                 if (lower.length in 2..MAX_SPATIAL_LEN) {
                     var asciiLetters = true
                     for (k in 0 until lower.length) {
@@ -812,16 +889,17 @@ class TapWordSuggester private constructor(
                 Arrays.sort(arr) { a, b -> a.rank.compareTo(b.rank) }
                 arr
             }
-            val sortedByPrefix = allEntries.toTypedArray()
-            Arrays.sort(sortedByPrefix) { a, b -> a.lower.compareTo(b.lower) }
-            val prefixKeys = Array(sortedByPrefix.size) { sortedByPrefix[it].lower }
+            val byFirstLetter = Array(26) { idx ->
+                val arr = firstLetterBuckets[idx].toTypedArray()
+                Arrays.sort(arr) { a, b -> a.rank.compareTo(b.rank) }
+                arr
+            }
 
             return TapWordSuggester(
                 entryByLower = entryByLower,
                 wordToId = wordToId,
                 byLength = byLength,
-                sortedByPrefix = sortedByPrefix,
-                prefixKeys = prefixKeys,
+                byFirstLetter = byFirstLetter,
                 bigrams = bigrams,
             )
         }

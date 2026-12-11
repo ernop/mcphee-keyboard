@@ -140,6 +140,40 @@ class TapWordSuggesterTest {
     }
 
     @Test
+    fun supportsOneLetterCompletionsFrequencyPrefixAndDocumentContext() {
+        val singleB = suggester.suggest("b", previousWord = "a", maxResults = 4)
+        assertTrue("Expected 1-letter prefix completions for 'b'", singleB.isNotEmpty())
+        assertTrue(
+            "Expected common 'b' completion after 'a': $singleB",
+            singleB.any { it.word in setOf("bit", "big", "book", "bus", "but") },
+        )
+        assertFalse("1-letter prefix completions must not autoCommit", singleB.any { it.autoCommit })
+
+        val singleA = suggester.suggest("a", maxResults = 4)
+        assertEquals("a", singleA.first().word)
+        assertFalse(singleA.first().autoCommit)
+
+        val coWords = suggester.suggest("co", maxResults = 4).map { it.word }
+        assertTrue("Frequency-ranked prefix scan must include high-rank 'could' for 'co': $coWords", "could" in coWords)
+
+        val sentencePrefix = "I walked over to the bus stop and waited but in the end I never saw a "
+        val ctx = TapWordSuggester.extractContextWords(sentencePrefix)
+        assertTrue("Expected 'bus' in context words: $ctx", "bus" in ctx)
+        assertTrue("Expected 'stop' in context words: $ctx", "stop" in ctx)
+        assertTrue("Expected 'walked' in context words: $ctx", "walked" in ctx)
+        assertTrue("Expected 'waited' in context words: $ctx", "waited" in ctx)
+        assertFalse("Stopword 'the' must be filtered from context words", "the" in ctx)
+        assertFalse("Stopword 'and' must be filtered from context words", "and" in ctx)
+        assertFalse("Stopword 'over' must be filtered from context words", "over" in ctx)
+
+        val boostedB = suggester.suggest("b", previousWord = "a", recentContextWords = ctx, maxResults = 4)
+        assertEquals("Topic word 'bus' from earlier in field should rank #1 for 'b'", "bus", boostedB.first().word)
+
+        val walkeWords = suggester.suggest("walke", previousWord = "I", maxResults = 4).map { it.word }
+        assertTrue("Expected 'walked' in top suggestions for 'walke': $walkeWords", "walked" in walkeWords)
+    }
+
+    @Test
     fun extractsActiveWordSafelyAndMeetsLatencyBudget() {
         assertEquals("im", TapWordSuggester.extractActiveWord("hello im", "")?.word)
         assertEquals("hello", TapWordSuggester.extractActiveWord("hello im", "")?.previousWord)

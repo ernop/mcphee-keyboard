@@ -96,12 +96,12 @@ private val qwertyRows = listOf(
         KeyDef("\u232b", KeyCode.DELETE, 1.5f, isSpecial = true),
     ),
     listOf(
-        KeyDef("?123", KeyCode.SYMBOLS, 1.3f, isSpecial = true),
-        KeyDef(",", longPressChars = "'\"", width = 0.9f),
-        KeyDef(" ", KeyCode.SPACE, 3.6f),
+        KeyDef("?123", KeyCode.SYMBOLS, 1.2f, isSpecial = true),
         KeyDef("Nav", KeyCode.NAV, 0.9f, isSpecial = true),
-        KeyDef(".", longPressChars = "?!,;:-/", width = 0.9f),
-        KeyDef("Del", KeyCode.FORWARD_DELETE, 1.1f, isSpecial = true),
+        KeyDef(",", longPressChars = "'\"", width = 0.8f),
+        KeyDef(" ", KeyCode.SPACE, 4.0f),
+        KeyDef(".", longPressChars = "?!,;:-/", width = 0.8f),
+        KeyDef("Del", KeyCode.FORWARD_DELETE, 1.0f, isSpecial = true),
         KeyDef("\u21b5", KeyCode.ENTER, 1.3f, isSpecial = true),
     ),
 )

@@ -224,9 +224,11 @@ class KeyboardService :
             addView(cPanel)
         }
 
+        val extraBottomClearance = (14 * resources.displayMetrics.density).toInt()
+        root.setPadding(0, 0, 0, extraBottomClearance)
         ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
             val navBottom = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
-            v.setPadding(0, 0, 0, navBottom)
+            v.setPadding(0, 0, 0, navBottom + extraBottomClearance)
             insets
         }
 
@@ -581,29 +583,6 @@ class KeyboardService :
             expectedOriginal = expected,
             replacement = fix.to,
         )
-    }
-
-    override fun onUndoLastMcpheeEdit() {
-        lastSwipeState = null
-        val ic = currentInputConnection ?: return
-        val undo = lastUndoRecord
-        if (undo != null) {
-            val extracted = readExtractedText(ic) ?: return
-            val currentText = extracted.text?.toString() ?: return
-            val plan = TextEditPlanner.planUndo(currentText, undo) ?: run {
-                lastUndoRecord = null
-                renderStrip()
-                return
-            }
-            commitPlannedReplacement(ic, extracted.startOffset, plan)
-            lastUndoRecord = null
-            refreshCursorAndSuggestions(ic)
-            renderStrip()
-            scheduleAnalyze(delayMs = 0L)
-            return
-        }
-        val auto = lastAutoCorrectState ?: return
-        revertAutoCorrectState(ic, auto, extracted = readExtractedText(ic))
     }
 
     override fun onActiveSuggestionClicked(suggestion: TapSuggestion) {
@@ -993,6 +972,29 @@ class KeyboardService :
     }
 
     // ---- ActionUtilityBarView.Listener ----
+
+    override fun onUndoLastEdit() {
+        lastSwipeState = null
+        val ic = currentInputConnection ?: return
+        val undo = lastUndoRecord
+        if (undo != null) {
+            val extracted = readExtractedText(ic) ?: return
+            val currentText = extracted.text?.toString() ?: return
+            val plan = TextEditPlanner.planUndo(currentText, undo) ?: run {
+                lastUndoRecord = null
+                renderStrip()
+                return
+            }
+            commitPlannedReplacement(ic, extracted.startOffset, plan)
+            lastUndoRecord = null
+            refreshCursorAndSuggestions(ic)
+            renderStrip()
+            scheduleAnalyze(delayMs = 0L)
+            return
+        }
+        val auto = lastAutoCorrectState ?: return
+        revertAutoCorrectState(ic, auto, extracted = readExtractedText(ic))
+    }
 
     override fun onJumpWordEnd() {
         refreshJob?.cancel()
@@ -1424,6 +1426,8 @@ class KeyboardService :
             activeTapTrace.clear()
             null
         }
+        val prefixLen = (before.length - slice.word.length).coerceAtLeast(0)
+        val recentContextWords = TapWordSuggester.extractContextWords(before.substring(0, prefixLen))
         activeWord = slice.word
         activeSuggestions = suggester.suggest(
             rawWord = slice.word,
@@ -1431,6 +1435,7 @@ class KeyboardService :
             tapPoints = tapPoints,
             profile = currentProfile,
             sessionReverted = sessionRevertedWords,
+            recentContextWords = recentContextWords,
             maxResults = 4,
         )
     }
@@ -1453,8 +1458,8 @@ class KeyboardService :
             activeTapTrace.clear()
             return
         }
-        // Single pair of InputConnection reads feeds both cursor-word tools and live suggestions.
-        val before = runCatching { ic.getTextBeforeCursor(64, 0)?.toString() }.getOrNull().orEmpty()
+        // Single pair of InputConnection reads feeds cursor-word tools, live suggestions, and document-cache context.
+        val before = runCatching { ic.getTextBeforeCursor(512, 0)?.toString() }.getOrNull().orEmpty()
         val after = runCatching { ic.getTextAfterCursor(64, 0)?.toString() }.getOrNull().orEmpty()
         cursorWordContext = TextEditPlanner.findCursorWord(before, after)
         updateActiveSuggestionsFromText(before, after)
@@ -1863,33 +1868,33 @@ class KeyboardService :
     }
 
     private fun renderUtilityBar() {
+        val undoText = if (lastUndoRecord == null && lastAutoCorrectState != null) {
+            "\u21b6 ${lastAutoCorrectState!!.originalWord}"
+        } else {
+            null
+        }
         utilityBarView?.render(
             cursorWord = cursorWordContext,
             allowClipboardActions = !currentFieldIsPassword && isUserUnlocked(),
             showCopiedFeedback = showCopiedFeedback,
+            hasUndo = lastUndoRecord != null || lastAutoCorrectState != null,
+            undoLabel = undoText,
         )
     }
 
     private fun renderStrip() {
         renderUtilityBar()
-        val autoUndoLabel = if (lastUndoRecord == null && lastAutoCorrectState != null) {
-            "\u21a9 ${lastAutoCorrectState!!.originalWord}"
-        } else {
-            null
-        }
         stripView?.render(
             runtimeState = runtimeState,
             analysis = latestAnalysis,
             backwardFix = latestBackwardFix,
             recentClips = recentClips,
-            hasUndo = lastUndoRecord != null || lastAutoCorrectState != null,
             fieldDisabledReason = currentFieldDisabledReason,
             activeMcpheePanel = drawerMode == DrawerMode.MCPHEE,
             activeClipPanel = drawerMode == DrawerMode.CLIPBOARD,
             swipeAlternatives = lastSwipeState?.alternatives.orEmpty(),
             activeSuggestions = activeSuggestions,
             activeWord = activeWord,
-            undoLabel = autoUndoLabel,
         )
     }
 

@@ -21,9 +21,9 @@ import com.fuseki.mcpheekeyboard.suggest.TapSuggestion
 import java.util.Locale
 
 /**
- * 44dp top strip above the keys showing McPhee status, backward-fix button,
- * live active-word suggestions, prior-typo alternative fixes, scrollable McPhee issue chips
- * (or recent clips when clean), Undo, Clipboard toggle, and Settings.
+ * 44dp strip above the keys showing McPhee status, prominent backward-fix chip (`walke→walked`),
+ * live active-word suggestions, secondary prior-typo alternatives, scrollable McPhee issue chips
+ * (or recent clips when clean), Clipboard drawer toggle, and Settings.
  */
 class McpheeStripView(context: Context) : LinearLayout(context) {
 
@@ -32,7 +32,6 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         fun onRetryMcpheeInit()
         fun onApplyBackwardFix()
         fun onApplyBackwardAlternative(fix: McPheeFix)
-        fun onUndoLastMcpheeEdit()
         fun onSwipeAlternativeClicked(word: String)
         fun onActiveSuggestionClicked(suggestion: TapSuggestion)
         fun onIssueChipClicked(issue: McPheeIssue)
@@ -60,7 +59,7 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
     private val okColor = ContextCompat.getColor(context, R.color.success)
     private val errColor = ContextCompat.getColor(context, R.color.error)
     private val swipeCandidateBg = ContextCompat.getColor(context, R.color.swipe_candidate_bg)
-    private val specialBg = ContextCompat.getColor(context, R.color.key_special_background)
+    private val keyBorderColor = ContextCompat.getColor(context, R.color.key_border)
     private val misspelledBg = ContextCompat.getColor(context, R.color.mcphee_misspelled_bg)
 
     private var runtimeStatus: McPheeRuntimeHolder.Status = McPheeRuntimeHolder.Status.IDLE
@@ -70,11 +69,10 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
     private var swipeAlternatives: List<String> = emptyList()
     private var activeSuggestions: List<TapSuggestion> = emptyList()
     private var activeWord: String? = null
-    private var hasUndo: Boolean = false
-    private var undoLabel: String? = null
     private var fieldDisabledReason: String? = null
     private var activeMcpheePanel: Boolean = false
     private var activeClipPanel: Boolean = false
+    private var lastScrollKey: Triple<String?, Pair<String, String>?, String?>? = null
 
     init {
         orientation = HORIZONTAL
@@ -91,7 +89,7 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
                 listener?.onToggleMcpheePanel()
             }
         }
-        addView(statusBtn, LayoutParams(LayoutParams.WRAP_CONTENT, dp(36)).apply {
+        addView(statusBtn, LayoutParams(LayoutParams.WRAP_CONTENT, dp(34)).apply {
             marginEnd = dp(4)
         })
 
@@ -100,32 +98,33 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         }.apply {
             visibility = View.GONE
         }
-        addView(backwardFixBtn, LayoutParams(LayoutParams.WRAP_CONTENT, dp(36)).apply {
+        addView(backwardFixBtn, LayoutParams(LayoutParams.WRAP_CONTENT, dp(34)).apply {
             marginEnd = dp(4)
         })
 
         chipRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(2), 0, dp(2), 0)
         }
         chipScroll = HorizontalScrollView(context).apply {
             isHorizontalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_NEVER
             addView(chipRow, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
         }
-        addView(chipScroll, LayoutParams(0, dp(36), 1f))
+        addView(chipScroll, LayoutParams(0, dp(34), 1f))
 
         clipboardBtn = makeActionChip("Clip") {
             listener?.onToggleClipboardPanel()
         }
-        addView(clipboardBtn, LayoutParams(LayoutParams.WRAP_CONTENT, dp(36)).apply {
+        addView(clipboardBtn, LayoutParams(LayoutParams.WRAP_CONTENT, dp(34)).apply {
             marginStart = dp(4)
         })
 
         settingsBtn = makeActionChip("\u2699") {
             listener?.onOpenSettings()
         }
-        addView(settingsBtn, LayoutParams(LayoutParams.WRAP_CONTENT, dp(36)).apply {
+        addView(settingsBtn, LayoutParams(LayoutParams.WRAP_CONTENT, dp(34)).apply {
             marginStart = dp(4)
         })
     }
@@ -135,21 +134,17 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         analysis: McPheeAnalysis?,
         backwardFix: McPheeBackwardFix?,
         recentClips: List<ClipItem>,
-        hasUndo: Boolean,
         fieldDisabledReason: String?,
         activeMcpheePanel: Boolean,
         activeClipPanel: Boolean,
         swipeAlternatives: List<String> = emptyList(),
         activeSuggestions: List<TapSuggestion> = emptyList(),
         activeWord: String? = null,
-        undoLabel: String? = null,
     ) {
         this.runtimeStatus = runtimeState.status
         this.analysis = analysis
         this.backwardFix = backwardFix
         this.recentClips = recentClips
-        this.hasUndo = hasUndo
-        this.undoLabel = undoLabel
         this.fieldDisabledReason = fieldDisabledReason
         this.activeMcpheePanel = activeMcpheePanel
         this.activeClipPanel = activeClipPanel
@@ -157,10 +152,19 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         this.activeSuggestions = activeSuggestions
         this.activeWord = activeWord
 
+        val bfPair = backwardFix?.takeIf { it.found }?.let { it.from to it.to }
+        val scrollKey = Triple(activeWord, bfPair, swipeAlternatives.firstOrNull())
+        val shouldResetScroll = scrollKey != lastScrollKey
+        lastScrollKey = scrollKey
+
         renderStatusButton(runtimeState)
         renderBackwardFixButton()
         renderPanelToggles()
         renderChips()
+
+        if (shouldResetScroll) {
+            chipScroll.scrollTo(0, 0)
+        }
     }
 
     private fun renderStatusButton(runtimeState: McPheeRuntimeHolder.RuntimeState) {
@@ -172,7 +176,7 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
             }
             McPheeRuntimeHolder.Status.ERROR -> {
                 statusBtn.text = "! Retry"
-                styleChip(statusBtn, errColor, textOnAccent, false)
+                styleChip(statusBtn, errColor, textOnAccent, highlighted = false)
             }
             McPheeRuntimeHolder.Status.READY -> {
                 val count = analysis?.counts?.total ?: 0
@@ -183,9 +187,9 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
                     statusBtn.text = "\u2713"
                     styleChip(statusBtn, btnSurface, okColor, activeMcpheePanel)
                 } else {
-                    statusBtn.text = "\u2713 $count"
+                    statusBtn.text = "! $count"
                     val badgeColor = when {
-                        (analysis?.counts?.misspelled ?: 0) > 0 -> ContextCompat.getColor(context, R.color.mcphee_misspelled_bg)
+                        (analysis?.counts?.misspelled ?: 0) > 0 -> misspelledBg
                         (analysis?.counts?.echo ?: 0) + (analysis?.counts?.obscure ?: 0) > 0 ->
                             ContextCompat.getColor(context, R.color.mcphee_echo_bg)
                         else -> ContextCompat.getColor(context, R.color.mcphee_unknown_bg)
@@ -200,12 +204,19 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         val bf = backwardFix
         if (fieldDisabledReason == null && bf != null && bf.found && bf.to.isNotEmpty()) {
             backwardFixBtn.visibility = View.VISIBLE
-            backwardFixBtn.maxWidth = dp(136)
+            backwardFixBtn.maxWidth = dp(164)
             backwardFixBtn.maxLines = 1
             backwardFixBtn.ellipsize = TextUtils.TruncateAt.END
-            backwardFixBtn.text = "Fix\u2192${bf.to}"
-            val bg = if (bf.automatic) specialBg else misspelledBg
-            styleChip(backwardFixBtn, bg, textPrimary, !bf.automatic)
+            backwardFixBtn.text = if (bf.from.isNotEmpty()) {
+                "${bf.from}\u2192${bf.to}"
+            } else {
+                "Fix\u2192${bf.to}"
+            }
+            if (bf.automatic) {
+                styleChip(backwardFixBtn, accentColor, textOnAccent, highlighted = false)
+            } else {
+                styleChip(backwardFixBtn, misspelledBg, textPrimary, highlighted = true)
+            }
         } else {
             backwardFixBtn.visibility = View.GONE
         }
@@ -213,18 +224,11 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
 
     private fun renderPanelToggles() {
         styleChip(clipboardBtn, btnSurface, textPrimary, activeClipPanel)
-        styleChip(settingsBtn, btnSurface, textPrimary, false)
+        styleChip(settingsBtn, btnSurface, textPrimary, highlighted = false)
     }
 
     private fun renderChips() {
         chipRow.removeAllViews()
-
-        if (hasUndo) {
-            val undoChip = makeStripChip(undoLabel ?: "Undo", specialBg, textPrimary, bold = true) {
-                listener?.onUndoLastMcpheeEdit()
-            }
-            chipRow.addView(undoChip, chipParams())
-        }
 
         var showedPrimaryContent = false
 
@@ -241,12 +245,14 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
             activeSuggestions.forEachIndexed { idx, sug ->
                 val isAutoTop = idx == 0 && sug.autoCommit
                 val bg = if (isAutoTop) swipeCandidateBg else btnSurface
+                val border = if (!isAutoTop) keyBorderColor else null
                 val chip = makeStripChip(
                     label = sug.word,
                     bgColor = bg,
                     fgColor = textPrimary,
                     bold = (idx == 0),
                     highlighted = isAutoTop,
+                    strokeColor = border,
                 ) {
                     listener?.onActiveSuggestionClicked(sug)
                 }
@@ -290,7 +296,13 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
                 }
                 showedPrimaryContent = true
                 for (alt in priorAlts) {
-                    val altChip = makeStripChip(alt.to, misspelledBg, textPrimary, bold = false) {
+                    val altChip = makeStripChip(
+                        label = alt.to,
+                        bgColor = btnSurface,
+                        fgColor = textPrimary,
+                        bold = false,
+                        strokeColor = keyBorderColor,
+                    ) {
                         listener?.onApplyBackwardAlternative(alt)
                     }
                     chipRow.addView(altChip, chipParams())
@@ -392,6 +404,7 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         fgColor: Int,
         bold: Boolean,
         highlighted: Boolean = false,
+        strokeColor: Int? = null,
         onClick: () -> Unit,
     ): TextView {
         return TextView(context).apply {
@@ -402,18 +415,26 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
             typeface = if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(10), 0, dp(10), 0)
-            styleChip(this, bgColor, fgColor, highlighted)
+            styleChip(this, bgColor, fgColor, highlighted, strokeColor)
             setOnClickListener { onClick() }
         }
     }
 
-    private fun styleChip(view: TextView, bgColor: Int, fgColor: Int, highlighted: Boolean) {
+    private fun styleChip(
+        view: TextView,
+        bgColor: Int,
+        fgColor: Int,
+        highlighted: Boolean,
+        strokeColor: Int? = null,
+    ) {
         view.setTextColor(fgColor)
         view.background = GradientDrawable().apply {
             setColor(bgColor)
             cornerRadius = dp(6).toFloat()
             if (highlighted) {
                 setStroke(dp(1.5f), accentColor)
+            } else if (strokeColor != null) {
+                setStroke(dp(1).coerceAtLeast(1), strokeColor)
             }
         }
     }
