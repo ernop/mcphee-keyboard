@@ -7,7 +7,6 @@ object KeyCode {
     const val SHIFT = -4
     const val SYMBOLS = -5
     const val LETTERS = -6
-    const val IME_SWITCH = -7
     const val FORWARD_DELETE = -8
 }
 
@@ -81,8 +80,7 @@ private val qwertyRows = listOf(
     listOf(
         KeyDef("?123", KeyCode.SYMBOLS, 1.3f, isSpecial = true),
         KeyDef(",", longPressChars = "'\"", width = 0.9f),
-        KeyDef("\u2328", KeyCode.IME_SWITCH, 0.9f, isSpecial = true),
-        KeyDef(" ", KeyCode.SPACE, 3.6f),
+        KeyDef(" ", KeyCode.SPACE, 4.5f),
         KeyDef(".", longPressChars = "?!,;:-/", width = 0.9f),
         KeyDef("Del", KeyCode.FORWARD_DELETE, 1.1f, isSpecial = true),
         KeyDef("\u21b5", KeyCode.ENTER, 1.3f, isSpecial = true),
@@ -107,8 +105,7 @@ private val symbols1Rows = listOf(
     listOf(
         KeyDef("ABC", KeyCode.LETTERS, 1.3f, isSpecial = true),
         KeyDef(",", width = 0.9f),
-        KeyDef("\u2328", KeyCode.IME_SWITCH, 0.9f, isSpecial = true),
-        KeyDef(" ", KeyCode.SPACE, 3.6f),
+        KeyDef(" ", KeyCode.SPACE, 4.5f),
         KeyDef(".", width = 0.9f),
         KeyDef("Del", KeyCode.FORWARD_DELETE, 1.1f, isSpecial = true),
         KeyDef("\u21b5", KeyCode.ENTER, 1.3f, isSpecial = true),
@@ -133,8 +130,7 @@ private val symbols2Rows = listOf(
     listOf(
         KeyDef("ABC", KeyCode.LETTERS, 1.3f, isSpecial = true),
         KeyDef(",", width = 0.9f),
-        KeyDef("\u2328", KeyCode.IME_SWITCH, 0.9f, isSpecial = true),
-        KeyDef(" ", KeyCode.SPACE, 3.6f),
+        KeyDef(" ", KeyCode.SPACE, 4.5f),
         KeyDef(".", width = 0.9f),
         KeyDef("Del", KeyCode.FORWARD_DELETE, 1.1f, isSpecial = true),
         KeyDef("\u21b5", KeyCode.ENTER, 1.3f, isSpecial = true),
@@ -146,7 +142,7 @@ private val numberPadRows = listOf(
     listOf(KeyDef("4"), KeyDef("5"), KeyDef("6"), KeyDef(",")),
     listOf(KeyDef("1"), KeyDef("2"), KeyDef("3"), KeyDef("\u232b", KeyCode.DELETE, 1f, isSpecial = true)),
     listOf(
-        KeyDef("\u2328", KeyCode.IME_SWITCH, 1f, isSpecial = true),
+        KeyDef("Del", KeyCode.FORWARD_DELETE, 1f, isSpecial = true),
         KeyDef("0"),
         KeyDef("."),
         KeyDef("\u21b5", KeyCode.ENTER, 1f, isSpecial = true),

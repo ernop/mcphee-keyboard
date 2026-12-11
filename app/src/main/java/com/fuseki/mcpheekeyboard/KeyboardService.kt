@@ -1,8 +1,12 @@
 package com.fuseki.mcpheekeyboard
 
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.inputmethodservice.InputMethodService
 import android.os.SystemClock
+import android.os.UserManager
 import android.text.InputType
 import android.util.Log
 import android.view.KeyEvent
@@ -11,7 +15,6 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.ExtractedText
 import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
-import android.view.inputmethod.InputMethodManager
 import android.widget.LinearLayout
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
@@ -84,7 +87,9 @@ class KeyboardService :
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private lateinit var prefsStore: PrefsStore
-    private lateinit var clipboardRepository: ClipboardRepository
+    private var clipboardRepository: ClipboardRepository? = null
+    private var unlockedServicesStarted: Boolean = false
+    private var userUnlockedReceiver: BroadcastReceiver? = null
     private val shiftState = ShiftStateMachine()
 
     private var rootContainer: LinearLayout? = null
@@ -124,8 +129,6 @@ class KeyboardService :
     override fun onCreate() {
         super.onCreate()
         prefsStore = PrefsStore(this)
-        clipboardRepository = ClipboardRepository.getInstance(this)
-        McPheeRuntimeHolder.ensureStarted(this, prefsStore.defaultProfile)
         SwipeEngineHolder.ensureStarted(this)
 
         serviceScope.launch {
@@ -153,11 +156,26 @@ class KeyboardService :
             }
         }
 
-        serviceScope.launch {
-            clipboardRepository.recentClips.collectLatest { clips ->
-                recentClips = clips
-                clipboardPanelView?.updateClips(clips)
-                renderStrip()
+        if (isUserUnlocked()) {
+            startUnlockedServices()
+        } else {
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(context: Context?, intent: Intent?) {
+                    if (intent?.action == Intent.ACTION_USER_UNLOCKED) {
+                        startUnlockedServices()
+                    }
+                }
+            }
+            userUnlockedReceiver = receiver
+            ContextCompat.registerReceiver(
+                this,
+                receiver,
+                IntentFilter(Intent.ACTION_USER_UNLOCKED),
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            // Close race where user unlocks between initial check and receiver registration.
+            if (isUserUnlocked()) {
+                startUnlockedServices()
             }
         }
     }
@@ -253,7 +271,7 @@ class KeyboardService :
         applyLightNavigationBar()
         drawerMode = DrawerMode.KEYS
         syncDrawerVisibility()
-        clipboardRepository.captureCurrentClipboard(currentPackageName)
+        clipboardRepository?.captureCurrentClipboard(currentPackageName)
         maybeAutoShift()
         refreshActiveSuggestions(currentInputConnection)
         renderStrip()
@@ -315,9 +333,39 @@ class KeyboardService :
     }
 
     override fun onDestroy() {
+        unregisterUserUnlockedReceiver()
         analyzeJob?.cancel()
         serviceScope.cancel()
         super.onDestroy()
+    }
+
+    private fun isUserUnlocked(): Boolean =
+        getSystemService(UserManager::class.java)?.isUserUnlocked ?: true
+
+    private fun startUnlockedServices() {
+        unregisterUserUnlockedReceiver()
+        if (unlockedServicesStarted) return
+        unlockedServicesStarted = true
+
+        val repo = ClipboardRepository.getInstance(this)
+        clipboardRepository = repo
+        serviceScope.launch {
+            repo.recentClips.collectLatest { clips ->
+                recentClips = clips
+                clipboardPanelView?.updateClips(clips)
+                renderStrip()
+            }
+        }
+
+        McPheeRuntimeHolder.ensureStarted(this, prefsStore.defaultProfile)
+        currentFieldDisabledReason = disabledReasonFor(currentInputEditorInfo)
+        renderUi()
+    }
+
+    private fun unregisterUserUnlockedReceiver() {
+        val receiver = userUnlockedReceiver ?: return
+        userUnlockedReceiver = null
+        runCatching { unregisterReceiver(receiver) }
     }
 
     // ---- KeyboardView.KeyboardActionListener ----
@@ -335,10 +383,6 @@ class KeyboardService :
             }
             KeyCode.SYMBOLS -> toggleSymbolsLayout()
             KeyCode.LETTERS -> keyboardView?.setLayout(KeyboardLayout.QWERTY)
-            KeyCode.IME_SWITCH -> {
-                val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
-                imm.showInputMethodPicker()
-            }
             else -> {
                 val text = if (shiftState.isUpperCase && keyLabel.length == 1 && keyLabel[0].isLetter()) {
                     keyLabel.uppercase()
@@ -465,6 +509,7 @@ class KeyboardService :
     }
 
     override fun onRetryMcpheeInit() {
+        if (!isUserUnlocked()) return
         McPheeRuntimeHolder.retry(this, prefsStore.defaultProfile)
     }
 
@@ -662,13 +707,14 @@ class KeyboardService :
         lastSwipeState = null
         drawerMode = if (drawerMode == DrawerMode.CLIPBOARD) DrawerMode.KEYS else DrawerMode.CLIPBOARD
         if (drawerMode == DrawerMode.CLIPBOARD) {
-            clipboardRepository.captureCurrentClipboard(currentPackageName)
+            clipboardRepository?.captureCurrentClipboard(currentPackageName)
         }
         syncDrawerVisibility()
         renderUi()
     }
 
     override fun onOpenSettings() {
+        if (!isUserUnlocked()) return
         val intent = Intent(this, SettingsActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
@@ -872,24 +918,28 @@ class KeyboardService :
     }
 
     override fun onTogglePinClip(clip: ClipItem) {
+        val repo = clipboardRepository ?: return
         serviceScope.launch {
-            clipboardRepository.togglePinned(clip.id)
+            repo.togglePinned(clip.id)
         }
     }
 
     override fun onDeleteClip(clip: ClipItem) {
+        val repo = clipboardRepository ?: return
         serviceScope.launch {
-            clipboardRepository.deleteClip(clip.id)
+            repo.deleteClip(clip.id)
         }
     }
 
     override fun onClearUnpinnedClips() {
+        val repo = clipboardRepository ?: return
         serviceScope.launch {
-            clipboardRepository.clearUnpinned()
+            repo.clearUnpinned()
         }
     }
 
     override fun onOpenFullHistory() {
+        if (!isUserUnlocked()) return
         val intent = Intent(this, ClipboardHistoryActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
@@ -1431,6 +1481,7 @@ class KeyboardService :
 
     private fun disabledReasonFor(attribute: EditorInfo?): String? {
         if (attribute == null) return "No input field"
+        if (!isUserUnlocked()) return "Device locked (Direct Boot)"
         if (isPasswordField(attribute)) return "Password field (McPhee off)"
         val inputType = attribute.inputType
         val cls = inputType and EditorInfo.TYPE_MASK_CLASS

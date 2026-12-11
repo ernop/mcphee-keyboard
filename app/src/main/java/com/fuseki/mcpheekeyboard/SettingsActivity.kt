@@ -1,7 +1,9 @@
 package com.fuseki.mcpheekeyboard
 
 import android.app.AlertDialog
+import android.content.ComponentName
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.text.Editable
@@ -15,6 +17,7 @@ import android.widget.RadioGroup
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.fuseki.mcpheekeyboard.clipboard.ClipboardHistoryActivity
 import com.fuseki.mcpheekeyboard.mcphee.McPheeRuntimeHolder
@@ -80,6 +83,13 @@ class SettingsActivity : AppCompatActivity() {
         renderRuntimeStates(McPheeRuntimeHolder.state.value, SwipeEngineHolder.state.value)
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            updateKeyboardStatus()
+        }
+    }
+
     private fun setupEnableButtons() {
         findViewById<Button>(R.id.buttonEnableKeyboard).setOnClickListener {
             startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
@@ -93,12 +103,44 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun updateKeyboardStatus() {
         val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
-        val isEnabled = imm.enabledInputMethodList.any { it.packageName == packageName }
-        textKeyboardStatus.text = if (isEnabled) {
-            "McPhee Keyboard is enabled in Android system settings."
+        val enabledList = imm.enabledInputMethodList
+        val isEnabled = enabledList.any { it.packageName == packageName }
+        val otherEnabledCount = enabledList.count { it.packageName != packageName }
+
+        val isActive: Boolean
+        val currentLabel: String?
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val currentInfo = imm.currentInputMethodInfo
+            isActive = currentInfo?.packageName == packageName
+            currentLabel = currentInfo?.loadLabel(packageManager)?.toString()?.takeIf { it.isNotBlank() }
+                ?: currentInfo?.packageName
         } else {
-            "McPhee Keyboard is not enabled yet. Tap 'Enable Keyboard', toggle it on, then tap 'Select Keyboard'."
+            val defaultIme = Settings.Secure.getString(
+                contentResolver,
+                Settings.Secure.DEFAULT_INPUT_METHOD,
+            )
+            val defaultComponent = defaultIme?.let(ComponentName::unflattenFromString)
+            isActive = defaultComponent?.packageName == packageName
+            currentLabel = enabledList
+                .firstOrNull { it.packageName == defaultComponent?.packageName }
+                ?.loadLabel(packageManager)
+                ?.toString()
+                ?.takeIf { it.isNotBlank() }
+                ?: defaultComponent?.packageName
         }
+
+        val (statusText, colorRes) = when {
+            !isEnabled ->
+                "McPhee Keyboard is NOT enabled. Tap 'Enable Keyboard', toggle it on, then tap 'Select Keyboard'." to R.color.error
+            !isActive ->
+                "McPhee Keyboard is enabled, NOT active (current: ${currentLabel ?: "another keyboard"}). Tap 'Select Keyboard' to switch to it." to R.color.error
+            otherEnabledCount == 0 ->
+                "McPhee Keyboard is active (only enabled keyboard — system switcher hidden)." to R.color.success
+            else ->
+                "McPhee Keyboard is active ($otherEnabledCount other keyboard(s) enabled — Android shows the bottom-right switcher button)." to R.color.success
+        }
+        textKeyboardStatus.text = statusText
+        textKeyboardStatus.setTextColor(ContextCompat.getColor(this, colorRes))
     }
 
     private fun setupMcpheeSection() {

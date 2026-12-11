@@ -19,7 +19,6 @@ class KeyboardLayoutTest {
         assertTrue(flatQwerty.any { it.code == KeyCode.DELETE })
         assertTrue(flatQwerty.any { it.code == KeyCode.FORWARD_DELETE })
         assertTrue(flatQwerty.any { it.code == KeyCode.SYMBOLS })
-        assertTrue(flatQwerty.any { it.code == KeyCode.IME_SWITCH })
         assertTrue(flatQwerty.any { it.code == KeyCode.SPACE })
         assertTrue(flatQwerty.any { it.code == KeyCode.ENTER })
 
@@ -27,6 +26,18 @@ class KeyboardLayoutTest {
             val flat = symLayout.getRows(false).flatten().filter { !it.isSpacer }
             assertTrue("${symLayout.name} should have Backspace", flat.any { it.code == KeyCode.DELETE })
             assertTrue("${symLayout.name} should have Del", flat.any { it.code == KeyCode.FORWARD_DELETE })
+        }
+
+        for (mainLayout in listOf(KeyboardLayout.QWERTY, KeyboardLayout.SYMBOLS_1, KeyboardLayout.SYMBOLS_2)) {
+            val spaceKey = mainLayout.getRows(false).flatten().first { it.code == KeyCode.SPACE }
+            assertEquals("${mainLayout.name} spacebar width should be 4.5f", 4.5f, spaceKey.width, 1e-4f)
+        }
+        val flatNumber = KeyboardLayout.NUMBER.getRows(false).flatten().filter { !it.isSpacer }
+        assertTrue("NUMBER layout should include FORWARD_DELETE", flatNumber.any { it.code == KeyCode.FORWARD_DELETE })
+
+        for (layout in KeyboardLayout.entries) {
+            val flat = layout.getRows(false).flatten()
+            assertTrue("${layout.name} should not have keyboard switcher icon", flat.none { it.label == "\u2328" })
         }
 
         for (includeNum in listOf(false, true)) {

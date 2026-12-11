@@ -52,6 +52,18 @@ adb shell ime enable com.fuseki.mcpheekeyboard/.KeyboardService
 adb shell ime set com.fuseki.mcpheekeyboard/.KeyboardService
 ```
 
+To hide Android's bottom-right single-tap keyboard switcher button (which appears
+whenever more than one IME is enabled), disable Gboard so McPhee Keyboard is the
+sole enabled keyboard (or re-enable Gboard if needed later):
+
+```bash
+# Disable Gboard (hides the system IME switcher button)
+adb shell ime disable com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME
+
+# Re-enable Gboard if ever needed
+adb shell ime enable com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME
+```
+
 ## Viewing Logs
 
 ```bash

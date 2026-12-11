@@ -1,10 +1,22 @@
 package com.fuseki.mcpheekeyboard
 
 import android.content.Context
+import android.content.SharedPreferences
+import android.os.UserManager
 
 class PrefsStore(context: Context) {
 
-    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val prefs: SharedPreferences = openDeviceProtectedPrefs(context.applicationContext)
+
+    private fun openDeviceProtectedPrefs(appContext: Context): SharedPreferences {
+        val deContext = appContext.createDeviceProtectedStorageContext()
+        val userManager = appContext.getSystemService(UserManager::class.java)
+        // Migrate existing CE preferences before opening DE prefs so memory cache is never primed empty.
+        if (userManager?.isUserUnlocked != false) {
+            deContext.moveSharedPreferencesFrom(appContext, PREFS_NAME)
+        }
+        return deContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    }
 
     var hapticsEnabled: Boolean
         get() = prefs.getBoolean(KEY_HAPTICS, true)
