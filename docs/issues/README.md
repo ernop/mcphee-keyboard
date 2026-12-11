@@ -15,3 +15,7 @@ design choices before implementation.
 6. [06 — Crowded `Nav`/`,` bottom row and horizontal jumping in the top utility bar](06-bottom-row-nav-crowding-and-top-bar-jump.md)
 7. [07 — Duplicate `All`/`Copy`/`Cut` on `Nav` + top bar with conflicting scope (and no jump-to-unfixable-error)](07-nav-duplicate-conflicting-clipboard-keys.md)
 8. [08 — Blind/dead `"McPhee ready"` state in Search fields (`baseball`), missing next-word prediction, and 92dp chrome](08-search-field-blind-state-and-empty-chrome.md)
+9. [09 — 3+ adjacent-key spatial slips (`ragibfs` → `ratings`) get zero suggestions](09-three-neighbor-slips-exceed-edit-cap.md)
+10. [10 — Single-letter non-word slips (`s` → `a`) and clear contractions (`that id love`) escape both suggester and McPhee](10-uncaught-single-letter-and-contraction-slips.md)
+11. [11 — Tapping inside a word (`ragibf|s`) disables suggestions, wipes McPhee issues behind fake `✓ McPhee ready`, and shifts the top bar half a screen](11-midword-tap-kills-suggestions-and-analysis.md)
+12. [12 — Modern dictionary gap (`pickleball` flagged as `pickle ball?`) and high friction to learn words](12-modern-dict-gap-and-learn-friction.md)
