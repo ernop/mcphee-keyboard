@@ -4,6 +4,7 @@ import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -40,6 +41,7 @@ class SettingsActivity : AppCompatActivity() {
     private val logger = AndroidMcPheeLogger()
     private lateinit var prefsStore: PrefsStore
 
+    private lateinit var textBuildInfo: TextView
     private lateinit var textKeyboardStatus: TextView
     private lateinit var textSpellCheckerStatus: TextView
     private lateinit var textMcpheeStatus: TextView
@@ -56,6 +58,8 @@ class SettingsActivity : AppCompatActivity() {
         McPheeRuntimeHolder.ensureStarted(this, prefsStore.defaultProfile)
         SwipeEngineHolder.ensureStarted(this)
 
+        textBuildInfo = findViewById(R.id.textBuildInfo)
+        textBuildInfo.setOnClickListener { updateBuildInfo() }
         textKeyboardStatus = findViewById(R.id.textKeyboardStatus)
         textSpellCheckerStatus = findViewById(R.id.textSpellCheckerStatus)
         textMcpheeStatus = findViewById(R.id.textMcpheeStatus)
@@ -63,6 +67,7 @@ class SettingsActivity : AppCompatActivity() {
         editPlayground = findViewById(R.id.editPlayground)
         textPlaygroundSummary = findViewById(R.id.textPlaygroundSummary)
 
+        updateBuildInfo()
         setupEnableButtons()
         setupMcpheeSection()
         setupPreferencesSection()
@@ -85,6 +90,7 @@ class SettingsActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        updateBuildInfo()
         updateKeyboardStatus()
         updateSpellCheckerStatus()
         renderRuntimeStates(McPheeRuntimeHolder.state.value, SwipeEngineHolder.state.value)
@@ -93,9 +99,33 @@ class SettingsActivity : AppCompatActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
+            updateBuildInfo()
             updateKeyboardStatus()
             updateSpellCheckerStatus()
         }
+    }
+
+    private fun updateBuildInfo() {
+        val installTimeMs = runCatching {
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.getPackageInfo(packageName, 0)
+            }
+            info.lastUpdateTime
+        }.onFailure { err ->
+            logger.error("BUILD_INFO_PACKAGE_LOOKUP_FAILED err=${err.javaClass.simpleName}", err)
+        }.getOrNull()
+
+        textBuildInfo.text = BuildInfoFormatter.formatBanner(
+            versionName = BuildConfig.VERSION_NAME,
+            buildNumber = BuildConfig.VERSION_CODE,
+            gitRef = BuildConfig.GIT_REF,
+            buildTimeEpochMs = BuildConfig.BUILD_TIME_EPOCH_MS,
+            installTimeEpochMs = installTimeMs,
+            nowEpochMs = System.currentTimeMillis(),
+        )
     }
 
     private fun setupEnableButtons() {

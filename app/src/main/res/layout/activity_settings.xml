@@ -20,6 +20,17 @@
             android:textStyle="bold" />
 
         <TextView
+            android:id="@+id/textBuildInfo"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/spacing_small"
+            android:background="@color/clip_item_background"
+            android:fontFamily="monospace"
+            android:padding="@dimen/spacing_small"
+            android:textColor="@color/text_secondary"
+            android:textSize="12sp" />
+
+        <TextView
             android:id="@+id/textKeyboardStatus"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

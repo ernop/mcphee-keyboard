@@ -3,6 +3,29 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
+fun gitOutput(vararg args: String): String {
+    val execResult = providers.exec {
+        workingDir = rootProject.projectDir
+        isIgnoreExitValue = true
+        commandLine("git", *args)
+    }
+    val exitCode = execResult.result.get().exitValue
+    check(exitCode == 0) {
+        "git ${args.joinToString(" ")} failed ($exitCode): ${execResult.standardError.asText.get().trim()}"
+    }
+    return execResult.standardOutput.asText.get().trim()
+}
+
+val gitBuildNumber = gitOutput("rev-list", "--count", "HEAD").toInt().also { count ->
+    check(count > 0) { "Expected positive git commit count for versionCode, got $count" }
+}
+val gitSha = gitOutput("rev-parse", "--short", "HEAD").also { sha ->
+    check(sha.isNotBlank()) { "Expected non-empty git short SHA" }
+}
+val gitDirty = gitOutput("status", "--porcelain").isNotEmpty()
+val gitRef = if (gitDirty) "$gitSha-dirty" else gitSha
+val buildTimeEpochMs = System.currentTimeMillis()
+
 android {
     namespace = "com.fuseki.mcpheekeyboard"
     compileSdk {
@@ -13,10 +36,17 @@ android {
         applicationId = "com.fuseki.mcpheekeyboard"
         minSdk = 28
         targetSdk = 36
-        versionCode = 1
+        versionCode = gitBuildNumber
         versionName = "0.2.0"
 
+        buildConfigField("long", "BUILD_TIME_EPOCH_MS", "${buildTimeEpochMs}L")
+        buildConfigField("String", "GIT_REF", "\"$gitRef\"")
+
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     buildTypes {
