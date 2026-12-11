@@ -10,7 +10,7 @@ Build, test, and device deployment runbook for PC and Pixel 9 Pro XL.
   (`adb`). `targetSdk = 36`, `minSdk = 28`.
 - **`local.properties`** (gitignored):
   ```properties
-  sdk.dir=/home/ef/Android/Sdk
+  sdk.dir=/path/to/Android/Sdk
   ```
 
 ## Syncing McPhee Assets

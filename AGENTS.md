@@ -19,7 +19,7 @@ Markdown files linked through this index. Global workspace rules come from
 
 ## Commands
 
-Run from `/home/ef/proj/mcphee-keyboard`:
+Run from the repository root:
 
 ```bash
 # Sync McPhee 3.14.2 assets verbatim from ../mcphee

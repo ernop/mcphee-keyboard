@@ -1,3 +1,7 @@
+*Note: This README and repository documentation were produced by an AI coding agent working for @ernop at their request.*
+
+---
+
 # McPhee Keyboard
 
 Personal Android keyboard (`InputMethodService`) built for precision tapping,
