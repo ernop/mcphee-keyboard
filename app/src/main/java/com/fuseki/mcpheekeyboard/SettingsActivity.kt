@@ -136,12 +136,14 @@ class SettingsActivity : AppCompatActivity() {
         val checkHaptics = findViewById<CheckBox>(R.id.checkHaptics)
         val checkNumberRow = findViewById<CheckBox>(R.id.checkNumberRow)
         val checkAutoCap = findViewById<CheckBox>(R.id.checkAutoCap)
+        val checkAutoCorrect = findViewById<CheckBox>(R.id.checkAutoCorrect)
         val checkSlideTyping = findViewById<CheckBox>(R.id.checkSlideTyping)
         val heightGroup = findViewById<RadioGroup>(R.id.radioGroupHeight)
 
         checkHaptics.isChecked = prefsStore.hapticsEnabled
         checkNumberRow.isChecked = prefsStore.numberRowEnabled
         checkAutoCap.isChecked = prefsStore.autoCapEnabled
+        checkAutoCorrect.isChecked = prefsStore.autoCorrectEnabled
         checkSlideTyping.isChecked = prefsStore.slideTypingEnabled
 
         checkHaptics.setOnCheckedChangeListener { _, isChecked ->
@@ -152,6 +154,9 @@ class SettingsActivity : AppCompatActivity() {
         }
         checkAutoCap.setOnCheckedChangeListener { _, isChecked ->
             prefsStore.autoCapEnabled = isChecked
+        }
+        checkAutoCorrect.setOnCheckedChangeListener { _, isChecked ->
+            prefsStore.autoCorrectEnabled = isChecked
         }
         checkSlideTyping.setOnCheckedChangeListener { _, isChecked ->
             prefsStore.slideTypingEnabled = isChecked

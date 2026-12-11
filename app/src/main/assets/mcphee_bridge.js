@@ -122,7 +122,7 @@
       freqUrl: cfg.freqUrl || "vendor/wordfreq/en-30k.txt",
       bigramUrl: cfg.bigramUrl || "vendor/wordfreq/en-bigrams.txt",
       originsUrl: cfg.originsUrl || "vendor/etymology/en-origins.txt",
-      customDictStorageKey: cfg.customDictStorageKey || "smart_keyboard_mcphee",
+      customDictStorageKey: cfg.customDictStorageKey || "mcphee_keyboard_mcphee",
       profile: cfg.profile || "standard",
     };
     var sw = await global.McPhee.create(createOpts);
@@ -398,45 +398,28 @@
     if (!issue) {
       return JSON.stringify({ found: false });
     }
-    var span = null;
-    if (issue.regionFix && issue.regionFix.automatic) {
-      span = {
-        start: issue.regionFix.start,
-        end: issue.regionFix.end,
-        from: text.slice(issue.regionFix.start, issue.regionFix.end),
-        to: issue.regionFix.to,
-        viterbi: !!issue.regionFix.viterbi,
-      };
-    } else if (issue.contextFix && issue.contextFix.automatic) {
-      span = {
-        start: issue.contextFix.start,
-        end: issue.contextFix.end,
-        from: text.slice(issue.contextFix.start, issue.contextFix.end),
-        to: issue.contextFix.to,
-        viterbi: true,
-      };
-    } else {
-      var correction = sw.pickCorrection(issue.value, opts);
-      if (correction) {
-        span = {
-          start: issue.start,
-          end: issue.end,
-          from: issue.value,
-          to: correction,
-          viterbi: false,
-        };
-      }
-    }
-    if (!span) {
+    var resolved = buildWordSuggestions(sw, issue, opts);
+    var primary = resolved.bestFix || (resolved.suggestions.length ? resolved.suggestions[0] : null);
+    if (!primary) {
       return JSON.stringify({ found: false });
+    }
+    var primaryKey = primary.start + ":" + primary.end + ":" + normKey(primary.to);
+    var alternatives = [];
+    for (var i = 0; i < resolved.suggestions.length && alternatives.length < 4; i++) {
+      var cand = resolved.suggestions[i];
+      var k = cand.start + ":" + cand.end + ":" + normKey(cand.to);
+      if (k === primaryKey) continue;
+      alternatives.push(cand);
     }
     return JSON.stringify({
       found: true,
-      start: span.start,
-      end: span.end,
-      from: span.from,
-      to: span.to,
-      viterbi: span.viterbi,
+      start: primary.start,
+      end: primary.end,
+      from: text.slice(primary.start, primary.end),
+      to: primary.to,
+      automatic: !!primary.automatic,
+      viterbi: !!primary.viterbi,
+      alternatives: alternatives,
     });
   };
 

@@ -34,7 +34,7 @@ class KeyboardView @JvmOverloads constructor(
 ) : View(context, attrs, defStyleAttr) {
 
     interface KeyboardActionListener {
-        fun onKeyPress(keyCode: Int, keyLabel: String)
+        fun onKeyPress(keyCode: Int, keyLabel: String, canonicalTap: SwipePoint? = null)
         fun onKeyLongPressCommit(charText: String)
         fun onSwipeGesture(points: List<SwipePoint>)
     }
@@ -470,9 +470,20 @@ class KeyboardView @JvmOverloads constructor(
         }
 
         val keyDef = keyDefs.getOrNull(pressedRow)?.getOrNull(pressedCol)
+        val mapper = coordMapper
+        val canonicalTap = if (
+            keyDef != null &&
+            currentLayout == KeyboardLayout.QWERTY &&
+            mapper != null &&
+            isSwipeLetterKey(keyDef)
+        ) {
+            mapper.toCanonical(upX, upY)
+        } else {
+            null
+        }
         clearTouchState()
         if (keyDef != null && !keyDef.isSpacer) {
-            listener?.onKeyPress(keyDef.code, keyDef.label)
+            listener?.onKeyPress(keyDef.code, keyDef.label, canonicalTap)
         }
         return true
     }

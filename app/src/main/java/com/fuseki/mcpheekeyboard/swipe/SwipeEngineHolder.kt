@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.SystemClock
 import android.util.Log
 import com.fuseki.mcpheekeyboard.mcphee.AndroidMcPheeAssetLoader
+import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -12,7 +13,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
-/** Process-wide holder for the single on-device SwipeDecoder instance shared across IME & Settings. */
+/** Process-wide holder for the shared SwipeDecoder and TapWordSuggester instances. */
 object SwipeEngineHolder {
 
     private const val TAG = "SwipeEngine"
@@ -43,11 +44,17 @@ object SwipeEngineHolder {
     private var decoder: SwipeDecoder? = null
 
     @Volatile
+    private var suggester: TapWordSuggester? = null
+
+    @Volatile
     private var started = false
 
     private var pendingCustomWords: List<String> = emptyList()
+    private var pendingIgnoredWords: List<String> = emptyList()
 
     fun decoderOrNull(): SwipeDecoder? = if (_state.value.status == Status.READY) decoder else null
+
+    fun suggesterOrNull(): TapWordSuggester? = if (_state.value.status == Status.READY) suggester else null
 
     fun ensureStarted(context: Context) {
         val appContext = context.applicationContext
@@ -62,19 +69,29 @@ object SwipeEngineHolder {
         val appContext = context.applicationContext
         synchronized(lock) {
             decoder = null
+            suggester = null
             started = true
         }
         startInternal(appContext)
     }
 
     fun updateCustomWords(words: Collection<String>) {
-        val snapshot = words.toList()
+        updateUserLists(words, pendingIgnoredWords)
+    }
+
+    fun updateUserLists(customWords: Collection<String>, ignoredWords: Collection<String>) {
+        val customSnap = customWords.toList()
+        val ignoredSnap = ignoredWords.toList()
         val activeDecoder: SwipeDecoder?
+        val activeSuggester: TapWordSuggester?
         synchronized(lock) {
-            pendingCustomWords = snapshot
+            pendingCustomWords = customSnap
+            pendingIgnoredWords = ignoredSnap
             activeDecoder = decoder
+            activeSuggester = suggester
         }
-        activeDecoder?.updateCustomWords(snapshot)
+        activeDecoder?.updateCustomWords(customSnap)
+        activeSuggester?.updateUserLists(customSnap, ignoredSnap)
     }
 
     private fun startInternal(appContext: Context) {
@@ -83,23 +100,30 @@ object SwipeEngineHolder {
             val t0 = SystemClock.elapsedRealtime()
             try {
                 val loader = AndroidMcPheeAssetLoader(appContext)
-                val en30k = loader.readText("vendor/wordfreq/en-30k.txt")
-                val bigrams = loader.readText("vendor/wordfreq/en-bigrams.txt")
-                val built = SwipeDecoder.fromAssets(en30k, bigrams)
-                val customSnapshot: List<String>
+                val rawWords = LexiconConstants.parseWordList(loader.readText("vendor/wordfreq/en-30k.txt"))
+                val bigrams = SwipeBigramTable.parse(loader.readText("vendor/wordfreq/en-bigrams.txt"))
+                val builtDecoder = SwipeDecoder.fromParsed(rawWords, bigrams)
+                val builtSuggester = TapWordSuggester.fromParsed(rawWords, bigrams)
+                val customSnap: List<String>
+                val ignoredSnap: List<String>
                 synchronized(lock) {
-                    customSnapshot = pendingCustomWords
-                    decoder = built
+                    customSnap = pendingCustomWords
+                    ignoredSnap = pendingIgnoredWords
+                    decoder = builtDecoder
+                    suggester = builtSuggester
                 }
-                if (customSnapshot.isNotEmpty()) {
-                    built.updateCustomWords(customSnapshot)
+                if (customSnap.isNotEmpty()) {
+                    builtDecoder.updateCustomWords(customSnap)
+                }
+                if (customSnap.isNotEmpty() || ignoredSnap.isNotEmpty()) {
+                    builtSuggester.updateUserLists(customSnap, ignoredSnap)
                 }
                 val elapsed = SystemClock.elapsedRealtime() - t0
-                Log.i(TAG, "SwipeDecoder initialized: words=${built.wordCount} bigrams=${built.bigramCount} initMs=$elapsed")
+                Log.i(TAG, "SwipeDecoder initialized: words=${builtDecoder.wordCount} bigrams=${builtDecoder.bigramCount} initMs=$elapsed")
                 _state.value = RuntimeState(
                     status = Status.READY,
-                    wordCount = built.wordCount,
-                    bigramCount = built.bigramCount,
+                    wordCount = builtDecoder.wordCount,
+                    bigramCount = builtDecoder.bigramCount,
                     initDurationMs = elapsed,
                 )
             } catch (t: Throwable) {

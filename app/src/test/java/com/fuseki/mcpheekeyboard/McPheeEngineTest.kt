@@ -35,7 +35,7 @@ class McPheeEngineTest {
     @Test
     fun initializesCanonicalMcpheeAndReportsTimings() = runBlocking {
         val info = engine.initialize()
-        assertEquals("3.14.2", info.version)
+        assertEquals("3.14.3", info.version)
         assertTrue("Expected spell checker", info.checkers.contains("spell"))
         assertTrue("Expected spell2026 checker", info.checkers.contains("spell2026"))
         println("McPhee JVM QuickJS init=${engine.initDurationMs}ms version=${info.version}")
@@ -112,6 +112,50 @@ class McPheeEngineTest {
         assertEquals(6, backward.end)
         assertEquals("teh", backward.from)
         assertEquals("the", backward.to)
+        assertTrue(backward.automatic)
+        assertTrue("Expected alternatives alongside primary Fix", backward.alternatives.isNotEmpty())
+    }
+
+    @Test
+    fun fixesContractionsAndReturnsBackwardAlternativesForAmbiguousTypos() = runBlocking {
+        engine.initialize()
+
+        for ((typo, expected) in listOf(
+            "im" to "I'm",
+            "Im" to "I'm",
+            "ive" to "I've",
+            "Ive" to "I've",
+            "thats" to "that's",
+            "youre" to "you're",
+            "havent" to "haven't",
+            "arent" to "aren't",
+            "hes" to "he's",
+            "shes" to "she's",
+            "theres" to "there's",
+        )) {
+            for (profile in listOf("standard", "casual")) {
+                val analysis = engine.analyze("$typo ", profile = profile, caret = typo.length + 1)
+                val issue = analysis.issues.firstOrNull { it.value == typo }
+                assertNotNull("Expected issue for '$typo' ($profile)", issue)
+                assertEquals("Expected auto bestFix for '$typo' ($profile)", expected, issue!!.bestFix?.to)
+            }
+        }
+
+        val imBackward = engine.nearestBackwardFix("im ", caret = 3, profile = "standard")
+        assertTrue(imBackward.found)
+        assertEquals("im", imBackward.from)
+        assertEquals("I'm", imBackward.to)
+        assertTrue(imBackward.automatic)
+        assertTrue("Expected runner-up alternatives for 'im'", imBackward.alternatives.isNotEmpty())
+
+        val ambiguousText = "the trck sat "
+        val trckBackward = engine.nearestBackwardFix(ambiguousText, caret = ambiguousText.length, profile = "standard")
+        assertTrue("Ambiguous prior typo should still surface primary guess", trckBackward.found)
+        assertFalse("Ambiguous tie should be marked automatic=false", trckBackward.automatic)
+        assertEquals("trck", trckBackward.from)
+        assertEquals("track", trckBackward.to)
+        val altWords = trckBackward.alternatives.map { it.to }
+        assertTrue("Expected runner-up like truck or trick in $altWords", "truck" in altWords || "trick" in altWords)
     }
 
     @Test

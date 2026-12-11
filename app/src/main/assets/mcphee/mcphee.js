@@ -9,7 +9,7 @@ var McPhee = (function () {
   "use strict";
   // ===== 01-constants.js =====
 
-  var VERSION = "3.14.2";
+  var VERSION = "3.14.3";
 
   // Keep accented words, contractions, and identifiers intact while preserving
   // UTF-16 offsets for textarea selections.
@@ -127,14 +127,40 @@ var McPhee = (function () {
   var STOPWORDS = new Set(("a about above after again against all also although always am an and any are around as at be because been before being below between both but by came can cannot come could day did do does doing down during each even every few first for from get give go good got had has have having he her here hers herself him himself his how however i if in into is it its itself just know like little long made make many may me might more most much must my myself never new no nor not now of off on once one only onto or other our ours ourselves out over own said same see she should since so some still such take than that the their theirs them themselves then there these they this those through time to too two under until up upon us used very was way we well went were what when where which while who whom why will with without would year you your yours yourself yourselves"
     + " ain't aren't can't couldn't didn't doesn't don't hadn't hasn't haven't he'd he'll i'd i'll i'm i've isn't it'll mightn't mustn't needn't shan't she'd she'll shouldn't that'll there'd there'll they'd they'll they're they've wasn't we'd we'll we're we've weren't won't wouldn't you'd you'll you're you've could've might've must've should've would've y'all o'clock").split(" "));
 
+  // Ranked contraction frequencies supplement en-30k.txt (which omits apostrophe tokens).
+  var CONTRACTION_FREQ_RANK = {
+    "i'm": 40, "don't": 45, "it's": 50, "that's": 70, "can't": 85,
+    "i've": 95, "you're": 100, "didn't": 110, "won't": 130, "i'll": 135,
+    "isn't": 140, "doesn't": 145, "i'd": 150, "there's": 155, "we're": 165,
+    "they're": 170, "he's": 175, "what's": 180, "she's": 185, "wasn't": 195,
+    "couldn't": 200, "wouldn't": 205, "let's": 210, "haven't": 220, "aren't": 230,
+    "shouldn't": 240, "we've": 250, "you've": 255, "you'll": 260, "we'll": 265,
+    "they've": 270, "who's": 275, "hasn't": 280, "hadn't": 290, "weren't": 300,
+    "here's": 310, "where's": 320, "you'd": 330, "they'll": 340, "they'd": 350,
+    "he'll": 360, "she'll": 370, "he'd": 380, "she'd": 390, "we'd": 400,
+    "it'll": 420, "that'll": 450, "ain't": 500, "y'all": 550, "could've": 550,
+    "would've": 550, "should've": 550, "might've": 650, "must've": 650,
+    "o'clock": 700, "ma'am": 800,
+  };
+
   // Classic finger-slips whose right answer typo-js ranks poorly or misses.
   var COMMON_TYPOS = {
     teh: "the", hte: "the", taht: "that", thsi: "this", tihs: "this",
     adn: "and", jsut: "just", waht: "what", wiht: "with", thier: "their",
     woudl: "would", coudl: "could", beleive: "believe", untill: "until",
     wierd: "weird", becuase: "because", tommorow: "tomorrow", tommorrow: "tomorrow",
-    dont: "don't", doesnt: "doesn't", isnt: "isn't", didnt: "didn't",
-    wasnt: "wasn't", couldnt: "couldn't", wouldnt: "wouldn't", shouldnt: "shouldn't",
+    im: "I'm", ive: "I've", thats: "that's", youre: "you're", theyre: "they're",
+    theres: "there's", whats: "what's", whos: "who's", heres: "here's",
+    hes: "he's", shes: "she's", dont: "don't", doesnt: "doesn't", isnt: "isn't",
+    didnt: "didn't", wasnt: "wasn't", couldnt: "couldn't", wouldnt: "wouldn't",
+    shouldnt: "shouldn't", havent: "haven't", hasnt: "hasn't", hadnt: "hadn't",
+    arent: "aren't", werent: "weren't", weve: "we've", youve: "you've",
+    theyve: "they've", youll: "you'll", theyll: "they'll", youd: "you'd",
+    theyd: "they'd", itll: "it'll", thatll: "that'll", couldve: "could've",
+    wouldve: "would've", shouldve: "should've", mightve: "might've", mustve: "must've",
+    aint: "ain't", yall: "y'all", whod: "who'd", wholl: "who'll", thatd: "that'd",
+    therell: "there'll", whove: "who've", mustnt: "mustn't", neednt: "needn't",
+    mightnt: "mightn't", oclock: "o'clock", maam: "ma'am",
     recieve: "receive", recieved: "received", recieving: "receiving",
     speling: "spelling", writting: "writing", canot: "cannot",
     definately: "definitely", goverment: "government", mispelled: "misspelled",
@@ -270,8 +296,14 @@ var McPhee = (function () {
     return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   }
 
+  function pronounIForm(lower) {
+    return /^i'(?:m|ve|ll|d)$/.test(lower) ? "I" + lower.slice(1) : null;
+  }
+
   function polishPronounI(phrase) {
-    return phrase.replace(/(^|\s)i(?=\s|$)/g, function (_, p) { return p + "I"; });
+    return phrase.replace(/(^|\s)i(?=(?:['\u2019](?:m|ve|ll|d))?(?:\s|$))/g, function (_, p) {
+      return p + "I";
+    });
   }
 
   // Membership test over sorted [start, end) ranges for monotonically
@@ -1159,6 +1191,8 @@ var McPhee = (function () {
     if (this.customWords.has(lower) || this.extraWords.has(lower)) return true;
     var plain = word.replace(/\u2019/g, "'");
     if (this._dictHas(plain, dicts) || this._dictHas(lower, dicts)) return true;
+    var pi = pronounIForm(lower);
+    if (pi && this._dictHas(pi, dicts)) return true;
     return false;
   };
 
@@ -1171,9 +1205,15 @@ var McPhee = (function () {
     var r = null;
     if (this.freqRank) {
       r = this.freqRank.get(lower);
+      if (lower.indexOf("'") !== -1 && Object.prototype.hasOwnProperty.call(CONTRACTION_FREQ_RANK, lower)) {
+        var cr = CONTRACTION_FREQ_RANK[lower];
+        if (typeof r !== "number" || cr < r) r = cr;
+      }
       if (r === undefined && lower.indexOf("'") !== -1) {
         r = this.freqRank.get(lower.replace(/'/g, ""));
       }
+    } else if (lower.indexOf("'") !== -1 && Object.prototype.hasOwnProperty.call(CONTRACTION_FREQ_RANK, lower)) {
+      r = CONTRACTION_FREQ_RANK[lower];
     }
     if (typeof r === "number" && r > 0) return Math.log(r + 1);
     if (STOPWORDS.has(lower)) return Math.log(50);
@@ -1253,6 +1293,12 @@ var McPhee = (function () {
       if (self._dictHas(cand, dicts) || self.customWords.has(cand) || self.extraWords.has(cand)) {
         seen.add(cand);
         out.push(cand);
+        return;
+      }
+      var pi = pronounIForm(cand);
+      if (pi && self._dictHas(pi, dicts)) {
+        seen.add(cand);
+        out.push(pi);
       }
     }
 
@@ -1500,8 +1546,7 @@ var McPhee = (function () {
           || a.localeCompare(b);
       });
       this.suggestionCache.set(key, out.map(function (s) {
-        var styled = correctionStyle(word, s);
-        return s.indexOf(" ") !== -1 ? polishPronounI(styled) : styled;
+        return polishPronounI(correctionStyle(word, s));
       }));
     }
     return this.suggestionCache.get(key).slice(0, limit || 3);
@@ -1526,7 +1571,7 @@ var McPhee = (function () {
     var singleWords = raw.filter(function (s) {
       if (s.indexOf(" ") !== -1) return false;
       var plain = s.replace(/\u2019/g, "'");
-      return /^[a-z]+(?:'[a-z]+)*$/.test(plain) && this._dictHas(plain, dicts);
+      return /^(?:[a-z]+(?:'[a-z]+)*|I(?:'[a-z]+)+)$/.test(plain) && this._dictHas(plain, dicts);
     }, this);
 
     var bestSingle = Infinity;
@@ -1987,7 +2032,7 @@ var McPhee = (function () {
     if (Math.abs(la - lb) > 2) return 14.0;
 
     // Missing or extra apostrophe in contractions ("dont" -> "don't", "im" -> "i'm").
-    if (a.replace(/'/g, "") === b.replace(/'/g, "")) return 3.5;
+    if (a.replace(/'/g, "") === b.replace(/'/g, "")) return 2.6;
 
     var d = editDistance(a, b);
     if (d === 1) {
@@ -2013,7 +2058,7 @@ var McPhee = (function () {
       var prevCh = p > 0 ? longer.charAt(p - 1) : "";
       var nextCh = p + 1 < longer.length ? longer.charAt(p + 1) : "";
       if (extraCh === prevCh || extraCh === nextCh) return 4.2;
-      if (extraCh === "'") return 3.5;
+      if (extraCh === "'") return 2.6;
       if ((prevCh && qwertyDist(extraCh, prevCh) <= 1.25)
         || (nextCh && qwertyDist(extraCh, nextCh) <= 1.25)) {
         return 4.8;
@@ -2036,13 +2081,20 @@ var McPhee = (function () {
   // Unigram surprisal in bits (higher = rarer).
   Checker.prototype._unigramBits = function (lower) {
     if (lower === "a" || lower === "i") return 5.4;
+    var r = null;
     if (this.freqRank) {
-      var r = this.freqRank.get(lower);
+      r = this.freqRank.get(lower);
+      if (lower.indexOf("'") !== -1 && Object.prototype.hasOwnProperty.call(CONTRACTION_FREQ_RANK, lower)) {
+        var cr = CONTRACTION_FREQ_RANK[lower];
+        if (typeof r !== "number" || cr < r) r = cr;
+      }
       if (r === undefined && lower.indexOf("'") !== -1) {
         r = this.freqRank.get(lower.replace(/'/g, ""));
       }
-      if (typeof r === "number" && r > 0) return Math.log2(r + 12) + 2.4;
+    } else if (lower.indexOf("'") !== -1 && Object.prototype.hasOwnProperty.call(CONTRACTION_FREQ_RANK, lower)) {
+      r = CONTRACTION_FREQ_RANK[lower];
     }
+    if (typeof r === "number" && r > 0) return Math.log2(r + 12) + 2.4;
     if (STOPWORDS.has(lower)) return 9.5;
     return 19.5;
   };
@@ -2080,14 +2132,15 @@ var McPhee = (function () {
     var cands = [];
     var anyBigramHit = false;
     for (var i = 0; i < raw.length; i++) {
-      var norm = raw[i];
+      var cand = raw[i];
+      var norm = spellingKey(cand);
       if (!this._tokenOk(norm, dicts)) continue;
       var hitL = prevLower ? this._hasBigram(prevLower, norm) : false;
       var hitR = nextLower ? this._hasBigram(norm, nextLower) : false;
       if (hitL || hitR) anyBigramHit = true;
       var ch = channelCost(lower, norm);
       var lm = this.lmCost(prevLower, norm) + (nextLower ? this.lmCost(norm, nextLower) : 0);
-      cands.push({ text: correctionStyle(word, norm), norm: norm, dist: 1, score: ch + lm, hitL: hitL, hitR: hitR, hit: hitL || hitR });
+      cands.push({ text: polishPronounI(correctionStyle(word, cand)), norm: norm, dist: 1, score: ch + lm, hitL: hitL, hitR: hitR, hit: hitL || hitR });
     }
     if (!anyBigramHit || cands.length < 2) return null;
     cands.sort(function (a, b) { return a.score - b.score || a.norm.localeCompare(b.norm); });
@@ -2160,14 +2213,14 @@ var McPhee = (function () {
       if (Object.prototype.hasOwnProperty.call(self.autofixMap, chunk)) {
         var mapped = spellingKey(self.autofixMap[chunk]);
         if (mapped && mapped.indexOf(" ") === -1 && self._tokenOk(mapped, dicts)) {
-          add(mapped, 3.6, 1);
+          add(mapped, Math.min(3.6, channelCost(chunk, mapped)), 1);
         }
       }
       // Contraction apostrophe recovery ("dont" -> "don't", "cant" -> "can't", "im" -> "i'm").
       if (chunk.length >= 2 && chunk.length <= 10 && chunk.indexOf("'") === -1) {
         for (var ap = 1; ap < chunk.length; ap++) {
           var withAp = chunk.slice(0, ap) + "'" + chunk.slice(ap);
-          if (self._tokenOk(withAp, dicts)) add(withAp, 3.5, 1);
+          if (self._tokenOk(withAp, dicts)) add(withAp, 2.6, 1);
         }
       }
       if (allowCharEdit && chunk.length >= 2 && chunk.length <= 12 && !self._tokenOk(chunk, dicts)) {
@@ -2175,7 +2228,7 @@ var McPhee = (function () {
         if (ed1.length) {
           var ranked = [];
           for (var si = 0; si < ed1.length; si++) {
-            var s = ed1[si];
+            var s = spellingKey(ed1[si]);
             if (!self._tokenOk(s, dicts)) continue;
             var ec = channelCost(chunk, s);
             ranked.push({ word: s, editCost: ec, rank: ec + self._unigramBits(s) });

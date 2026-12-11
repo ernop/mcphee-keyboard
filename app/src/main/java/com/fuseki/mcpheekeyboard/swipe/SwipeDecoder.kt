@@ -432,85 +432,16 @@ class SwipeDecoder private constructor(
         private const val INF_DIST = 1e9f
         private val EMPTY_FLOAT_ARRAY = FloatArray(0)
 
-        private val ALLOW_LEN2 = hashSetOf(
-            "of", "to", "in", "is", "on", "by", "it", "or", "be", "at",
-            "as", "an", "we", "us", "if", "my", "do", "no", "he", "up",
-            "so", "am", "me", "go", "oh", "ok", "hi", "ad", "ah", "eh",
-            "ex", "ha", "id", "ox", "pi", "uh", "um", "ya", "yo", "tv",
-            "pm", "mr", "ms", "dr", "vs",
-        )
-
-        private val ALLOW_VOWELLESS = hashSetOf("mrs", "hmm", "nth", "shh", "psst")
-
-        private data class ContractionSpec(val display: String, val letters: String, val rank: Int)
-
-        private val CONTRACTIONS = listOf(
-            ContractionSpec("don't", "dont", 90),
-            ContractionSpec("I'm", "im", 110),
-            ContractionSpec("it's", "its", 140),
-            ContractionSpec("can't", "cant", 180),
-            ContractionSpec("that's", "thats", 210),
-            ContractionSpec("didn't", "didnt", 230),
-            ContractionSpec("you're", "youre", 250),
-            ContractionSpec("won't", "wont", 320),
-            ContractionSpec("I've", "ive", 330),
-            ContractionSpec("doesn't", "doesnt", 350),
-            ContractionSpec("isn't", "isnt", 370),
-            ContractionSpec("there's", "theres", 390),
-            ContractionSpec("they're", "theyre", 420),
-            ContractionSpec("we're", "were", 450),
-            ContractionSpec("wasn't", "wasnt", 460),
-            ContractionSpec("couldn't", "couldnt", 470),
-            ContractionSpec("wouldn't", "wouldnt", 480),
-            ContractionSpec("let's", "lets", 500),
-            ContractionSpec("I'll", "ill", 520),
-            ContractionSpec("what's", "whats", 540),
-            ContractionSpec("shouldn't", "shouldnt", 560),
-            ContractionSpec("haven't", "havent", 580),
-            ContractionSpec("aren't", "arent", 600),
-            ContractionSpec("I'd", "id", 620),
-            ContractionSpec("he's", "hes", 640),
-            ContractionSpec("she's", "shes", 660),
-            ContractionSpec("we've", "weve", 700),
-            ContractionSpec("you've", "youve", 720),
-            ContractionSpec("we'll", "well", 750),
-            ContractionSpec("you'll", "youll", 760),
-            ContractionSpec("they've", "theyve", 780),
-            ContractionSpec("hasn't", "hasnt", 800),
-            ContractionSpec("hadn't", "hadnt", 820),
-            ContractionSpec("weren't", "werent", 840),
-            ContractionSpec("who's", "whos", 860),
-        )
-
-        private val SKIP_STRIPPED = hashSetOf(
-            "dont", "im", "didnt", "youre", "ive", "doesnt", "isnt", "theres",
-            "theyre", "wasnt", "couldnt", "wouldnt", "shouldnt", "havent", "arent",
-            "whats", "weve", "youve", "youll", "theyve", "hasnt", "hadnt",
-            "werent", "whos", "thats", "hes", "shes",
-        )
-
         fun fromAssets(en30kText: String, bigramsText: String): SwipeDecoder {
-            val rawWords = ArrayList<String>(30_000)
-            val wordToId = HashMap<String, Int>(45_000)
-            run {
-                val len = en30kText.length
-                var pos = 0
-                var id = 0
-                while (pos < len) {
-                    var lineEnd = en30kText.indexOf('\n', pos)
-                    if (lineEnd < 0) lineEnd = len
-                    var end = lineEnd
-                    if (end > pos && en30kText[end - 1] == '\r') end--
-                    if (end > pos) {
-                        val word = en30kText.substring(pos, end).trim()
-                        if (word.isNotEmpty()) {
-                            rawWords.add(word)
-                            wordToId[word] = id
-                            id++
-                        }
-                    }
-                    pos = lineEnd + 1
-                }
+            val rawWords = LexiconConstants.parseWordList(en30kText)
+            val bigrams = SwipeBigramTable.parse(bigramsText)
+            return fromParsed(rawWords, bigrams)
+        }
+
+        fun fromParsed(rawWords: List<String>, bigrams: SwipeBigramTable): SwipeDecoder {
+            val wordToId = HashMap<String, Int>(rawWords.size * 3 / 2)
+            for (i in rawWords.indices) {
+                wordToId[rawWords[i]] = i
             }
 
             val capacityEstimate = 29_000
@@ -547,16 +478,13 @@ class SwipeDecoder private constructor(
                 bucketLists[bucketKey].add(entryIndex)
             }
 
-            for (spec in CONTRACTIONS) {
+            for (spec in LexiconConstants.CONTRACTIONS) {
                 addEntry(spec.display, spec.letters, spec.rank, wordToId[spec.letters] ?: -1)
             }
 
             for (i in rawWords.indices) {
                 val w = rawWords[i]
-                if (w.length < 2) continue
-                if (w.length == 2 && !ALLOW_LEN2.contains(w)) continue
-                if (w.length >= 3 && !hasVowel(w) && !ALLOW_VOWELLESS.contains(w)) continue
-                if (SKIP_STRIPPED.contains(w)) continue
+                if (!LexiconConstants.isFilteredLexiconWord(w)) continue
                 addEntry(w, w, i, i)
             }
 
@@ -571,7 +499,6 @@ class SwipeDecoder private constructor(
                 if (list.isEmpty()) EMPTY_INT_ARRAY else list.toIntArray()
             }
 
-            val bigrams = SwipeBigramTable.parse(bigramsText)
             return SwipeDecoder(
                 displayWords = dispList.toTypedArray(),
                 collapsedWords = colList.toTypedArray(),
@@ -583,15 +510,6 @@ class SwipeDecoder private constructor(
                 wordToId = wordToId,
                 bigrams = bigrams,
             )
-        }
-
-        private fun hasVowel(word: String): Boolean {
-            for (c in word) {
-                if (c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u' || c == 'y') {
-                    return true
-                }
-            }
-            return false
         }
 
         private val EMPTY_INT_ARRAY = IntArray(0)

@@ -18,6 +18,10 @@ class PrefsStore(context: Context) {
         get() = prefs.getBoolean(KEY_AUTO_CAP, true)
         set(value) = prefs.edit().putBoolean(KEY_AUTO_CAP, value).apply()
 
+    var autoCorrectEnabled: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_CORRECT, true)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_CORRECT, value).apply()
+
     var slideTypingEnabled: Boolean
         get() = prefs.getBoolean(KEY_SLIDE_TYPING, true)
         set(value) = prefs.edit().putBoolean(KEY_SLIDE_TYPING, value).apply()
@@ -74,6 +78,7 @@ class PrefsStore(context: Context) {
         private const val KEY_HAPTICS = "haptics_enabled"
         private const val KEY_NUMBER_ROW = "number_row_enabled"
         private const val KEY_AUTO_CAP = "auto_cap_enabled"
+        private const val KEY_AUTO_CORRECT = "auto_correct_enabled"
         private const val KEY_SLIDE_TYPING = "slide_typing_enabled"
         private const val KEY_HEIGHT_PRESET = "height_preset"
         private const val KEY_DEFAULT_PROFILE = "default_profile"

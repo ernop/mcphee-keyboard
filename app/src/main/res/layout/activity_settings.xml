@@ -227,6 +227,14 @@
             android:textColor="@color/text_primary" />
 
         <CheckBox
+            android:id="@+id/checkAutoCorrect"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:buttonTint="@color/secondary"
+            android:text="Auto-correct unambiguous typos on Space"
+            android:textColor="@color/text_primary" />
+
+        <CheckBox
             android:id="@+id/checkSlideTyping"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

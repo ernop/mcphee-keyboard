@@ -110,7 +110,9 @@ data class McPheeBackwardFix(
     val end: Int = 0,
     val from: String = "",
     val to: String = "",
+    val automatic: Boolean = false,
     val viterbi: Boolean = false,
+    val alternatives: List<McPheeFix> = emptyList(),
 )
 
 @Serializable

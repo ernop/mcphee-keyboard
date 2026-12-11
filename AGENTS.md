@@ -1,9 +1,9 @@
 # McPhee Keyboard — Project Index for Agents
 
-Standalone Android input method (`com.fuseki.mcpheekeyboard`) combining precision-tap and
-offline slide QWERTY input, persistent SQLite clipboard history, and canonical
-McPhee (`personalized-spelling`) checking executed verbatim inside an embedded
-QuickJS runtime.
+Standalone Android input method (`com.fuseki.mcpheekeyboard`) combining precision-tap (with
+`TapWordSuggester` spatial touch + contraction + prefix chips) and offline slide QWERTY
+input, persistent SQLite clipboard history, and canonical McPhee (`personalized-spelling`)
+checking executed verbatim inside an embedded QuickJS runtime.
 
 All durable project decisions, measurements, and guides live in checked-in
 Markdown files linked through this index. Global workspace rules come from
@@ -22,7 +22,7 @@ Markdown files linked through this index. Global workspace rules come from
 Run from the repository root:
 
 ```bash
-# Sync McPhee 3.14.2 assets verbatim from ../mcphee
+# Sync McPhee 3.14.3 assets verbatim from ../mcphee
 ./scripts/sync-mcphee.sh
 
 # Verify asset parity, run JVM QuickJS tests, and build app-debug.apk

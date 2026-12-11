@@ -1,0 +1,190 @@
+package com.fuseki.mcpheekeyboard
+
+import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
+import com.fuseki.mcpheekeyboard.swipe.SwipeBigramTable
+import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
+import com.fuseki.mcpheekeyboard.swipe.SwipePoint
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.BeforeClass
+import org.junit.Test
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlin.system.measureNanoTime
+
+class TapWordSuggesterTest {
+
+    @Test
+    fun recoversContractionsAndStandaloneI() {
+        val im = suggester.suggest("im")
+        assertEquals("I'm", im.first().word)
+        assertTrue("'im' should autoCommit to I'm", im.first().autoCommit)
+
+        val imCap = suggester.suggest("Im")
+        assertEquals("I'm", imCap.first().word)
+        assertTrue("'Im' should autoCommit to I'm", imCap.first().autoCommit)
+
+        val imAllCaps = suggester.suggest("IM")
+        assertEquals("I'm", imAllCaps.first().word)
+        assertFalse("ALLCAPS 'IM' must not autoCommit", imAllCaps.first().autoCommit)
+
+        for ((raw, expected) in listOf(
+            "ive" to "I've",
+            "thats" to "that's",
+            "youre" to "you're",
+            "dont" to "don't",
+            "wont" to "won't",
+        )) {
+            val res = suggester.suggest(raw)
+            assertEquals("Expected $expected first for $raw", expected, res.first().word)
+            assertTrue("Expected autoCommit for $raw -> $expected", res.first().autoCommit)
+        }
+
+        val cant = suggester.suggest("cant")
+        assertEquals("can't", cant.first().word)
+        assertTrue(cant.first().autoCommit)
+        assertTrue("Expected literal 'cant' kept as runner-up", cant.any { it.word == "cant" })
+
+        val iStd = suggester.suggest("i", profile = "standard")
+        assertEquals("I", iStd.first().word)
+        assertTrue("Standalone 'i' should autoCommit in standard profile", iStd.first().autoCommit)
+
+        val iCasual = suggester.suggest("i", profile = "casual")
+        assertEquals("I", iCasual.first().word)
+        assertFalse("Standalone 'i' must stay manual in casual profile", iCasual.first().autoCommit)
+    }
+
+    @Test
+    fun keepsAmbiguousContractionsManualAndContextSensitive() {
+        for ((raw, contr) in listOf(
+            "its" to "it's",
+            "ill" to "I'll",
+            "id" to "I'd",
+            "were" to "we're",
+            "well" to "we'll",
+            "lets" to "let's",
+        )) {
+            val res = suggester.suggest(raw)
+            assertFalse("Ambiguous valid word '$raw' must never autoCommit", res.first().autoCommit)
+            assertTrue("Expected contraction '$contr' in $res", res.any { it.word == contr })
+        }
+
+        val afterThink = suggester.suggest("its", previousWord = "think")
+        assertEquals("it's", afterThink.first().word)
+        assertFalse(afterThink.first().autoCommit)
+
+        val afterIn = suggester.suggest("its", previousWord = "in")
+        assertEquals("its", afterIn.first().word)
+        assertFalse(afterIn.first().autoCommit)
+        assertTrue(afterIn.any { it.word == "it's" })
+    }
+
+    @Test
+    fun usesSpatialTouchCoordinatesToResolveKeyBorderTypos() {
+        fun keyPt(ch: Char, dx: Float = 0f, dy: Float = 0f): SwipePoint {
+            val idx = ch - 'a'
+            return SwipePoint(SwipeGeometry.keyX(idx) + dx, SwipeGeometry.keyY(idx) + dy)
+        }
+
+        // Typed "hellp" with last tap near border between 'o' and 'p'
+        val hellpPts = listOf(
+            keyPt('h'),
+            keyPt('e'),
+            keyPt('l'),
+            keyPt('l'),
+            SwipePoint(SwipeGeometry.keyX('o' - 'a') + 0.35f, SwipeGeometry.keyY('o' - 'a') + 0.05f),
+        )
+        val hellpRes = suggester.suggest("hellp", tapPoints = hellpPts)
+        assertEquals("hello", hellpRes.first().word)
+        assertTrue(hellpRes.first().autoCommit)
+
+        // Typed "om" with first tap shifted strongly toward 'i'
+        val omShiftedToI = listOf(
+            SwipePoint(SwipeGeometry.keyX('i' - 'a') + 0.15f, SwipeGeometry.keyY('i' - 'a') + 0.05f),
+            keyPt('m'),
+        )
+        val omWords = suggester.suggest("om", tapPoints = omShiftedToI, maxResults = 4).map { it.word }
+        val iOrImIdx = omWords.indexOfFirst { it == "I'm" || it == "in" }
+        val onIdx = omWords.indexOf("on")
+        assertTrue("Expected I'm or in in top candidates for 'om' near 'i': $omWords", iOrImIdx >= 0)
+        assertTrue("Expected I'm/in ahead of 'on': $omWords", onIdx == -1 || iOrImIdx < onIdx)
+    }
+
+    @Test
+    fun handlesSpaceMissSplitsPrefixCompletionsAndUserLists() {
+        assertEquals("of the", suggester.suggest("ofthe").first().word)
+        assertEquals("the cat", suggester.suggest("thecat").first().word)
+        val fatFingerSpace = suggester.suggest("inbthe")
+        assertEquals("in the", fatFingerSpace.first().word)
+        assertTrue(fatFingerSpace.first().autoCommit)
+
+        assertTrue("Expected tomorrow completion for 'tomor'", suggester.suggest("tomor").any { it.word == "tomorrow" })
+        assertTrue("Expected define completion for 'defi'", suggester.suggest("defi").any { it.word == "define" })
+        assertTrue("Expected definitely completion for 'definit'", suggester.suggest("definit").any { it.word == "definitely" })
+        val definately = suggester.suggest("definately")
+        assertEquals("definitely", definately.first().word)
+        assertTrue(definately.first().autoCommit)
+        assertTrue("Expected because completion for 'becu'", suggester.suggest("becu").any { it.word == "because" })
+
+        val local = TapWordSuggester.fromAssets(en30kText, bigramsText)
+        local.updateUserLists(customWords = listOf("McPhee"), ignoredWords = listOf("teh"))
+        val mcp = local.suggest("mcphee")
+        assertEquals("McPhee", mcp.first().word)
+        assertFalse(mcp.first().autoCommit)
+        val tehIgnored = local.suggest("teh")
+        assertFalse("Ignored word must not autoCommit away", tehIgnored.firstOrNull()?.autoCommit == true)
+    }
+
+    @Test
+    fun extractsActiveWordSafelyAndMeetsLatencyBudget() {
+        assertEquals("im", TapWordSuggester.extractActiveWord("hello im", "")?.word)
+        assertEquals("hello", TapWordSuggester.extractActiveWord("hello im", "")?.previousWord)
+        assertEquals("im", TapWordSuggester.extractActiveWord("hello im", "!")?.word)
+        assertEquals("don't", TapWordSuggester.extractActiveWord("we don't", " go")?.word)
+        assertNull("Mid-word cursor returns null", TapWordSuggester.extractActiveWord("he", "llo"))
+        assertNull("After space returns null", TapWordSuggester.extractActiveWord("hello ", ""))
+        assertNull("Identifier with underscore returns null", TapWordSuggester.extractActiveWord("foo_im", ""))
+        assertNull("Numeric prefix returns null", TapWordSuggester.extractActiveWord("v2im", ""))
+
+        // Warm JIT
+        suggester.suggest("because")
+
+        val queries = listOf("im", "ive", "thats", "youre", "hellp", "inbthe", "tomor", "becu", "its", "cant")
+        val iterations = 50
+        val nanos = measureNanoTime {
+            repeat(iterations) {
+                for (q in queries) {
+                    suggester.suggest(q, previousWord = "think", maxResults = 4)
+                }
+            }
+        }
+        val avgMs = (nanos / (iterations * queries.size)) / 1_000_000.0
+        println("TapWordSuggester JVM init=${initMs}ms avgQuery=${"%.3f".format(avgMs)}ms")
+        assertTrue("Expected TapWordSuggester init < 250ms, got ${initMs}ms", initMs < 250L)
+        assertTrue("Expected avg tap suggestion latency < 2ms, got ${avgMs}ms", avgMs < 2.0)
+        assertNotNull(en30kText)
+        assertNotNull(bigramsText)
+    }
+
+    companion object {
+        private lateinit var en30kText: String
+        private lateinit var bigramsText: String
+        private lateinit var suggester: TapWordSuggester
+        private var initMs: Long = 0L
+
+        @JvmStatic
+        @BeforeClass
+        fun setUpClass() {
+            val wordfreqRoot = Path.of("src/main/assets/mcphee/vendor/wordfreq")
+            en30kText = Files.readString(wordfreqRoot.resolve("en-30k.txt"))
+            bigramsText = Files.readString(wordfreqRoot.resolve("en-bigrams.txt"))
+            val nanos = measureNanoTime {
+                suggester = TapWordSuggester.fromAssets(en30kText, bigramsText)
+            }
+            initMs = nanos / 1_000_000L
+        }
+    }
+}
