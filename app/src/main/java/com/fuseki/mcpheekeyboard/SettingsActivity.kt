@@ -26,6 +26,7 @@ import com.fuseki.mcpheekeyboard.clipboard.ClipboardHistoryActivity
 import com.fuseki.mcpheekeyboard.mcphee.AndroidMcPheeLogger
 import com.fuseki.mcpheekeyboard.mcphee.McPheeRuntimeHolder
 import com.fuseki.mcpheekeyboard.swipe.SwipeEngineHolder
+import com.fuseki.mcpheekeyboard.telemetry.TelemetryRepository
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -45,6 +46,7 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var textKeyboardStatus: TextView
     private lateinit var textSpellCheckerStatus: TextView
     private lateinit var textMcpheeStatus: TextView
+    private lateinit var textTelemetryStatus: TextView
     private lateinit var buttonRetryMcphee: Button
     private lateinit var editPlayground: EditText
     private lateinit var textPlaygroundSummary: TextView
@@ -63,6 +65,7 @@ class SettingsActivity : AppCompatActivity() {
         textKeyboardStatus = findViewById(R.id.textKeyboardStatus)
         textSpellCheckerStatus = findViewById(R.id.textSpellCheckerStatus)
         textMcpheeStatus = findViewById(R.id.textMcpheeStatus)
+        textTelemetryStatus = findViewById(R.id.textTelemetryStatus)
         buttonRetryMcphee = findViewById(R.id.buttonRetryMcphee)
         editPlayground = findViewById(R.id.editPlayground)
         textPlaygroundSummary = findViewById(R.id.textPlaygroundSummary)
@@ -73,6 +76,7 @@ class SettingsActivity : AppCompatActivity() {
         setupPreferencesSection()
         setupPlaygroundSection()
         setupClipboardSection()
+        updateTelemetryStatus()
 
         lifecycleScope.launch {
             combine(
@@ -93,6 +97,7 @@ class SettingsActivity : AppCompatActivity() {
         updateBuildInfo()
         updateKeyboardStatus()
         updateSpellCheckerStatus()
+        updateTelemetryStatus()
         renderRuntimeStates(McPheeRuntimeHolder.state.value, SwipeEngineHolder.state.value)
     }
 
@@ -280,6 +285,7 @@ class SettingsActivity : AppCompatActivity() {
         val checkAutoCap = findViewById<CheckBox>(R.id.checkAutoCap)
         val checkAutoCorrect = findViewById<CheckBox>(R.id.checkAutoCorrect)
         val checkSlideTyping = findViewById<CheckBox>(R.id.checkSlideTyping)
+        val checkTelemetry = findViewById<CheckBox>(R.id.checkTelemetry)
         val heightGroup = findViewById<RadioGroup>(R.id.radioGroupHeight)
 
         checkHaptics.isChecked = prefsStore.hapticsEnabled
@@ -287,6 +293,7 @@ class SettingsActivity : AppCompatActivity() {
         checkAutoCap.isChecked = prefsStore.autoCapEnabled
         checkAutoCorrect.isChecked = prefsStore.autoCorrectEnabled
         checkSlideTyping.isChecked = prefsStore.slideTypingEnabled
+        checkTelemetry.isChecked = prefsStore.telemetryEnabled
 
         checkHaptics.setOnCheckedChangeListener { _, isChecked ->
             prefsStore.hapticsEnabled = isChecked
@@ -302,6 +309,10 @@ class SettingsActivity : AppCompatActivity() {
         }
         checkSlideTyping.setOnCheckedChangeListener { _, isChecked ->
             prefsStore.slideTypingEnabled = isChecked
+        }
+        checkTelemetry.setOnCheckedChangeListener { _, isChecked ->
+            prefsStore.telemetryEnabled = isChecked
+            updateTelemetryStatus()
         }
 
         val heightId = when (prefsStore.heightPreset) {
@@ -338,6 +349,18 @@ class SettingsActivity : AppCompatActivity() {
     private fun setupClipboardSection() {
         findViewById<Button>(R.id.buttonViewHistory).setOnClickListener {
             startActivity(Intent(this, ClipboardHistoryActivity::class.java))
+        }
+    }
+
+    private fun updateTelemetryStatus() {
+        if (!prefsStore.telemetryEnabled) {
+            textTelemetryStatus.text = "Telemetry: paused"
+            return
+        }
+        lifecycleScope.launch {
+            val stats = TelemetryRepository.getInstance(this@SettingsActivity).getStats()
+            textTelemetryStatus.text =
+                "Telemetry: ${stats.sessionCount} sessions \u00b7 ${stats.keyEventCount} key events \u00b7 ${stats.correctionCount} corrections"
         }
     }
 

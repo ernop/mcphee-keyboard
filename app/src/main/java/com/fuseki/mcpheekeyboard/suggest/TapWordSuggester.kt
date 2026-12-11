@@ -8,6 +8,7 @@ import com.fuseki.mcpheekeyboard.swipe.SwipePoint
 import com.fuseki.mcpheekeyboard.swipe.SwipeTextHelper
 import java.util.Arrays
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.ln
 
@@ -48,6 +49,7 @@ class TapWordSuggester private constructor(
         val display: String,
         val rank: Int,
         val wordId: Int,
+        val mask: Int,
     )
 
     private class UserOverlay(
@@ -126,10 +128,14 @@ class TapWordSuggester private constructor(
             if (existing == null) {
                 cands[norm] = ScoredCand(display, norm, kind, score, autoEligible, isCurated)
             } else {
+                val preserveCorrectionKind =
+                    kind == TapSuggestion.Kind.COMPLETION && existing.kind != TapSuggestion.Kind.COMPLETION
                 if (score < existing.score) {
                     existing.score = score
                     existing.display = display
-                    existing.kind = kind
+                    if (!preserveCorrectionKind) {
+                        existing.kind = kind
+                    }
                 }
                 existing.autoEligible = existing.autoEligible || autoEligible
                 existing.isCurated = existing.isCurated || isCurated
@@ -181,7 +187,7 @@ class TapWordSuggester private constructor(
             tapPoints.all { it != null }
         val isAsciiLetters = lower.all { it in 'a'..'z' }
 
-        // 4. Spatial touch-coordinate & QWERTY same-length scan
+        // 4. Spatial touch-coordinate, unrestricted OSA<=2 typos, and real-word neighbor surfacing
         if (isAsciiLetters && lower.length in 2..MAX_SPATIAL_LEN) {
             if (hasTapPoints) {
                 scoreSpatialNeighbors(
@@ -192,19 +198,57 @@ class TapWordSuggester private constructor(
                     isUserWord = isUserWord,
                     push = ::push,
                 )
+                if (!isKnownWord) {
+                    addUnrestrictedOsaCandidates(
+                        rawWord = rawWord,
+                        lower = lower,
+                        prevId = prevId,
+                        tapPoints = tapPoints,
+                        hasTapPoints = true,
+                        skipSameLenSub = true,
+                        push = ::push,
+                    )
+                } else if (knownEntry != null && !isUserWord && curated == null && ambiguousSpec == null) {
+                    val litFloor = (cands[lower]?.score ?: lmBits(knownEntry.rank, knownEntry.wordId, prevId)) + 0.35f
+                    addRealWordNeighbors(
+                        rawWord = rawWord,
+                        lower = lower,
+                        knownEntry = knownEntry,
+                        prevId = prevId,
+                        allowSameLength = false,
+                        litFloorScore = litFloor,
+                        push = ::push,
+                    )
+                }
             } else if (!isKnownWord) {
-                scoreQwertySameLength(
+                addUnrestrictedOsaCandidates(
                     rawWord = rawWord,
                     lower = lower,
                     prevId = prevId,
+                    tapPoints = null,
+                    hasTapPoints = false,
+                    skipSameLenSub = false,
+                    push = ::push,
+                )
+            } else if (knownEntry != null && !isUserWord && curated == null && ambiguousSpec == null) {
+                val litScore = lmBits(knownEntry.rank, knownEntry.wordId, prevId) -
+                    if (knownEntry.rank <= REAL_WORD_COMMON_RANK) 2.2f else 1.6f
+                push(rawWord, TapSuggestion.Kind.LITERAL, litScore, autoEligible = false)
+                addRealWordNeighbors(
+                    rawWord = rawWord,
+                    lower = lower,
+                    knownEntry = knownEntry,
+                    prevId = prevId,
+                    allowSameLength = true,
+                    litFloorScore = litScore + 0.35f,
                     push = ::push,
                 )
             }
         }
 
-        // 5. General edit-distance-1 edits (transpositions, deletions, insertions, missing apostrophe)
-        if (!isKnownWord && isAsciiLetters && lower.length in 2..16) {
-            addEditDistance1Candidates(rawWord, lower, prevId, tapPoints, hasTapPoints, overlay, ::push)
+        // 5. Missing apostrophes, stripped contractions, and custom dictionary recovery
+        if (!isKnownWord && isAsciiLetters && lower.length in 2..MAX_SPATIAL_LEN) {
+            addMissingApostropheAndCustomCandidates(rawWord, lower, prevId, overlay, ::push)
         }
 
         // 6. Missing spacebar & bottom-row fat-finger splits
@@ -378,103 +422,210 @@ class TapWordSuggester private constructor(
         return sum
     }
 
-    private fun scoreQwertySameLength(
-        rawWord: String,
-        lower: String,
-        prevId: Int,
-        push: (String, TapSuggestion.Kind, Float, Boolean, Boolean) -> Unit,
-    ) {
-        val len = lower.length
-        val bucket = byLength.getOrNull(len) ?: return
-        for (entry in bucket) {
-            val w = entry.lower
-            var diffPos = -1
-            var diffs = 0
-            for (i in 0 until len) {
-                if (w[i] != lower[i]) {
-                    diffs++
-                    diffPos = i
-                    if (diffs > 1) break
-                }
-            }
-            if (diffs != 1) continue
-            val kd = LexiconConstants.qwertyDistance(lower[diffPos], w[diffPos])
-            val channel = 1.6f + 1.15f * minOf(kd, 2.5f) * minOf(kd, 2.5f)
-            val styled = styleCandidate(rawWord, entry.display)
-            val kind = if ('\'' in styled) TapSuggestion.Kind.CONTRACTION else TapSuggestion.Kind.CORRECTION
-            push(styled, kind, channel + lmBits(entry.rank, entry.wordId, prevId), entry.rank <= 15_000, false)
-        }
-    }
-
-    private fun addEditDistance1Candidates(
+    private fun addUnrestrictedOsaCandidates(
         rawWord: String,
         lower: String,
         prevId: Int,
         tapPoints: List<SwipePoint?>?,
         hasTapPoints: Boolean,
+        skipSameLenSub: Boolean,
+        push: (String, TapSuggestion.Kind, Float, Boolean, Boolean) -> Unit,
+    ) {
+        val m = lower.length
+        val mMask = letterBitmask(lower)
+        val r0 = IntArray(MAX_SPATIAL_LEN + 4)
+        val r1 = IntArray(MAX_SPATIAL_LEN + 4)
+        val r2 = IntArray(MAX_SPATIAL_LEN + 4)
+        val countScratch = IntArray(26)
+        val minLen = maxOf(2, m - 2)
+        val maxLen = minOf(MAX_SPATIAL_LEN, m + 2)
+
+        for (targetLen in minLen..maxLen) {
+            val bucket = byLength.getOrNull(targetLen) ?: continue
+            val lenDiff = abs(targetLen - m)
+            // Exact length-differential bitmask limits for OSA <= 2: cannot exceed len-forced ins/del budget.
+            val maxAOnly = when (targetLen - m) {
+                2 -> 0
+                1 -> 1
+                else -> 2
+            }
+            val maxBOnly = when (m - targetLen) {
+                2 -> 0
+                1 -> 1
+                else -> 2
+            }
+
+            for (entry in bucket) {
+                val wMask = entry.mask
+                if (Integer.bitCount(mMask and wMask.inv()) > maxAOnly) continue
+                if (Integer.bitCount(wMask and mMask.inv()) > maxBOnly) continue
+                val w = entry.lower
+                val dist = osaDistanceMax2(lower, w, r0, r1, r2)
+                if (dist == 0 || dist > 2) continue
+
+                val channelCost: Float
+                val autoEligible: Boolean
+                if (dist == 1) {
+                    if (targetLen == m) {
+                        var diffPos = -1
+                        var diffs = 0
+                        for (i in 0 until m) {
+                            if (w[i] != lower[i]) {
+                                diffs++
+                                diffPos = i
+                            }
+                        }
+                        if (diffs == 1) {
+                            if (skipSameLenSub) continue
+                            val kd = LexiconConstants.qwertyDistance(lower[diffPos], w[diffPos])
+                            channelCost = 1.6f + 1.15f * minOf(kd, 2.5f) * minOf(kd, 2.5f)
+                        } else {
+                            channelCost = 2.4f + (if (hasTapPoints) 1.2f else 0f)
+                        }
+                    } else if (targetLen == m + 1) {
+                        var pos = 0
+                        while (pos < m && lower[pos] == w[pos]) pos++
+                        val ch = w[pos]
+                        val prevC = if (pos > 0) w[pos - 1] else '\u0000'
+                        val nextC = if (pos + 1 < w.length) w[pos + 1] else '\u0000'
+                        channelCost = when {
+                            ch == prevC || ch == nextC -> 2.4f
+                            (prevC != '\u0000' && LexiconConstants.qwertyDistance(ch, prevC) <= 1.25f) ||
+                                (nextC != '\u0000' && LexiconConstants.qwertyDistance(ch, nextC) <= 1.25f) -> 3.0f
+                            else -> 3.9f
+                        }
+                    } else {
+                        var pos = 0
+                        while (pos < targetLen && lower[pos] == w[pos]) pos++
+                        val ch = lower[pos]
+                        val prevC = if (pos > 0) lower[pos - 1] else '\u0000'
+                        val nextC = if (pos + 1 < m) lower[pos + 1] else '\u0000'
+                        var delCost = when {
+                            ch == prevC || ch == nextC -> 2.1f
+                            (prevC != '\u0000' && LexiconConstants.qwertyDistance(ch, prevC) <= 1.25f) ||
+                                (nextC != '\u0000' && LexiconConstants.qwertyDistance(ch, nextC) <= 1.25f) -> 2.6f
+                            else -> 3.3f
+                        }
+                        if (hasTapPoints && tapPoints != null) {
+                            var keptSpatial = 0f
+                            var kIdx = 0
+                            for (j in 0 until m) {
+                                if (j == pos) continue
+                                val pt = tapPoints[j]
+                                val c = w[kIdx++]
+                                if (pt != null && c in 'a'..'z') {
+                                    val idx = c - 'a'
+                                    val d = hypot(pt.x - SwipeGeometry.keyX(idx), pt.y - SwipeGeometry.keyY(idx))
+                                    keptSpatial += 2.6f * d * d
+                                }
+                            }
+                            delCost += 1.2f + keptSpatial
+                        }
+                        channelCost = delCost
+                    }
+                    val maxAutoRank = if (m <= 3) REAL_WORD_COMMON_RANK else 28_000
+                    autoEligible = entry.rank <= maxAutoRank
+                } else {
+                    val sameSet = targetLen == m && sameCharCounts(lower, w, countScratch)
+                    if (!sameSet) {
+                        if (m < 5 || targetLen < 4) continue
+                        if (lenDiff == 2 && (m < 6 || targetLen < 5)) continue
+                    } else if (m < 4) {
+                        continue
+                    }
+                    channelCost = when {
+                        sameSet -> 4.6f
+                        lenDiff == 1 -> 5.7f
+                        else -> 6.3f
+                    } + (if (hasTapPoints) 1.0f else 0f)
+                    autoEligible = entry.rank <= 5_000
+                }
+
+                val styled = styleCandidate(rawWord, entry.display)
+                val kind = if ('\'' in styled) TapSuggestion.Kind.CONTRACTION else TapSuggestion.Kind.CORRECTION
+                push(styled, kind, channelCost + lmBits(entry.rank, entry.wordId, prevId), autoEligible, false)
+            }
+        }
+    }
+
+    private fun addRealWordNeighbors(
+        rawWord: String,
+        lower: String,
+        knownEntry: LexEntry,
+        prevId: Int,
+        allowSameLength: Boolean,
+        litFloorScore: Float,
+        push: (String, TapSuggestion.Kind, Float, Boolean, Boolean) -> Unit,
+    ) {
+        val m = lower.length
+        val knownRank = knownEntry.rank
+        if (knownRank < REAL_WORD_COMMON_RANK && prevId < 0) return
+
+        val mMask = letterBitmask(lower)
+        val knownLm = lmBits(knownRank, knownEntry.wordId, prevId)
+        val r0 = IntArray(MAX_SPATIAL_LEN + 4)
+        val r1 = IntArray(MAX_SPATIAL_LEN + 4)
+        val r2 = IntArray(MAX_SPATIAL_LEN + 4)
+        val minLen = maxOf(2, m - 1)
+        val maxLen = minOf(MAX_SPATIAL_LEN, m + 1)
+
+        for (targetLen in minLen..maxLen) {
+            if (!allowSameLength && targetLen == m) continue
+            val bucket = byLength.getOrNull(targetLen) ?: continue
+            val maxAOnly = if (targetLen > m) 1 else 2
+            val maxBOnly = if (m > targetLen) 1 else 2
+
+            for (entry in bucket) {
+                if (entry.rank > REAL_WORD_COMMON_RANK) break
+                val wMask = entry.mask
+                if (Integer.bitCount(mMask and wMask.inv()) > maxAOnly) continue
+                if (Integer.bitCount(wMask and mMask.inv()) > maxBOnly) continue
+                val w = entry.lower
+                if (w == lower) continue
+                val dist = osaDistanceMax2(lower, w, r0, r1, r2)
+                if (dist != 1) continue
+
+                val candLm = lmBits(entry.rank, entry.wordId, prevId)
+                val contextuallyFavored = prevId >= 0 && (knownLm - candLm) >= 0.85f
+                val muchCommoner = knownRank >= REAL_WORD_COMMON_RANK &&
+                    (knownRank >= entry.rank * 8 || contextuallyFavored)
+                if (!muchCommoner && !(prevId >= 0 && (knownLm - candLm) >= 1.15f)) continue
+
+                val channelCost = if (targetLen == m) {
+                    var diffPos = -1
+                    var diffs = 0
+                    for (i in 0 until m) {
+                        if (w[i] != lower[i]) {
+                            diffs++
+                            diffPos = i
+                        }
+                    }
+                    if (diffs == 1) {
+                        val kd = LexiconConstants.qwertyDistance(lower[diffPos], w[diffPos])
+                        if (kd > 1.5f && !contextuallyFavored) continue
+                        1.6f + 0.85f * minOf(kd, 2.0f)
+                    } else {
+                        2.3f
+                    }
+                } else {
+                    2.1f
+                }
+
+                val rawScore = candLm + channelCost - (if (contextuallyFavored) 0.45f else 0f)
+                val finalScore = maxOf(litFloorScore, rawScore)
+                val styled = styleCandidate(rawWord, entry.display)
+                push(styled, TapSuggestion.Kind.CORRECTION, finalScore, false, false)
+            }
+        }
+    }
+
+    private fun addMissingApostropheAndCustomCandidates(
+        rawWord: String,
+        lower: String,
+        prevId: Int,
         overlay: UserOverlay,
         push: (String, TapSuggestion.Kind, Float, Boolean, Boolean) -> Unit,
     ) {
-        fun consider(cand: String, channelCost: Float) {
-            val custom = overlay.customLowerToDisplay[cand]
-            if (custom != null) {
-                push(custom, TapSuggestion.Kind.CORRECTION, channelCost + 6.0f, true, false)
-                return
-            }
-            val curated = CURATED_AUTO_MAP[cand]
-            if (curated != null) {
-                val entry = entryByLower[curated.lowercase(Locale.US)]
-                val rank = entry?.rank ?: 250
-                val wid = entry?.wordId ?: -1
-                val styled = styleCandidate(rawWord, curated)
-                val kind = if ('\'' in styled) TapSuggestion.Kind.CONTRACTION else TapSuggestion.Kind.CORRECTION
-                push(styled, kind, channelCost + 1.0f + lmBits(rank, wid, prevId), true, false)
-                return
-            }
-            val entry = entryByLower[cand] ?: return
-            val styled = styleCandidate(rawWord, entry.display)
-            val kind = if ('\'' in styled) TapSuggestion.Kind.CONTRACTION else TapSuggestion.Kind.CORRECTION
-            push(styled, kind, channelCost + lmBits(entry.rank, entry.wordId, prevId), entry.rank <= 15_000, false)
-        }
-
-        // Transpositions
-        for (i in 0 until lower.length - 1) {
-            if (lower[i] == lower[i + 1]) continue
-            consider(lower.substring(0, i) + lower[i + 1] + lower[i] + lower.substring(i + 2), 2.5f)
-        }
-
-        // Single deletions (extra accidental key)
-        if (lower.length >= 3) {
-            for (i in lower.indices) {
-                val deleted = lower.substring(0, i) + lower.substring(i + 1)
-                val ch = lower[i]
-                val prevC = if (i > 0) lower[i - 1] else '\u0000'
-                val nextC = if (i + 1 < lower.length) lower[i + 1] else '\u0000'
-                var cost = when {
-                    ch == prevC || ch == nextC -> 2.3f
-                    (prevC != '\u0000' && LexiconConstants.qwertyDistance(ch, prevC) <= 1.25f) ||
-                        (nextC != '\u0000' && LexiconConstants.qwertyDistance(ch, nextC) <= 1.25f) -> 2.7f
-                    else -> 3.6f
-                }
-                if (hasTapPoints && tapPoints != null) {
-                    var keptSpatial = 0f
-                    var kIdx = 0
-                    for (j in lower.indices) {
-                        if (j == i) continue
-                        val pt = tapPoints[j]
-                        val c = deleted[kIdx++]
-                        if (pt != null && c in 'a'..'z') {
-                            val idx = c - 'a'
-                            val d = hypot(pt.x - SwipeGeometry.keyX(idx), pt.y - SwipeGeometry.keyY(idx))
-                            keptSpatial += 2.6f * d * d
-                        }
-                    }
-                    cost += 1.2f + keptSpatial
-                }
-                consider(deleted, cost)
-            }
-        }
-
         // Missing apostrophe recovery
         for (ap in 1 until lower.length) {
             val withAp = lower.substring(0, ap) + "'" + lower.substring(ap)
@@ -488,21 +639,40 @@ class TapWordSuggester private constructor(
             )
         }
 
-        // Single insertions (dropped key)
-        if (lower.length <= 10) {
-            for (pos in 0..lower.length) {
-                val pre = lower.substring(0, pos)
-                val post = lower.substring(pos)
-                val prevC = if (pos > 0) lower[pos - 1] else '\u0000'
-                val nextC = if (pos < lower.length) lower[pos] else '\u0000'
-                for (ch in 'a'..'z') {
-                    val cost = when {
-                        ch == prevC || ch == nextC -> 2.5f
-                        (prevC != '\u0000' && LexiconConstants.qwertyDistance(ch, prevC) <= 1.25f) ||
-                            (nextC != '\u0000' && LexiconConstants.qwertyDistance(ch, nextC) <= 1.25f) -> 3.2f
-                        else -> 4.1f
-                    }
-                    consider(pre + ch + post, cost)
+        // Stripped-contraction OSA==1 recovery ("dnot" -> "don't", "youer" -> "you're")
+        if (lower.length in 2..10) {
+            val r0 = IntArray(14)
+            val r1 = IntArray(14)
+            val r2 = IntArray(14)
+            for (spec in LexiconConstants.CONTRACTIONS) {
+                val stripped = spec.letters
+                if (abs(stripped.length - lower.length) > 1) continue
+                if (osaDistanceMax2(lower, stripped, r0, r1, r2) == 1) {
+                    val targetEntry = entryByLower[spec.display.lowercase(Locale.US)]
+                    val rank = targetEntry?.rank ?: spec.rank
+                    val wid = targetEntry?.wordId ?: -1
+                    push(
+                        styleCandidate(rawWord, spec.display),
+                        TapSuggestion.Kind.CONTRACTION,
+                        3.2f + lmBits(rank, wid, prevId),
+                        spec.rank <= REAL_WORD_COMMON_RANK,
+                        false,
+                    )
+                }
+            }
+        }
+
+        // Custom user dictionary OSA<=2 recovery
+        if (overlay.customLowerToDisplay.isNotEmpty()) {
+            val cr0 = IntArray(MAX_SPATIAL_LEN + 4)
+            val cr1 = IntArray(MAX_SPATIAL_LEN + 4)
+            val cr2 = IntArray(MAX_SPATIAL_LEN + 4)
+            for ((cLow, cDisp) in overlay.customLowerToDisplay) {
+                if (cLow == lower || cLow.length > MAX_SPATIAL_LEN) continue
+                val d = osaDistanceMax2(lower, cLow, cr0, cr1, cr2)
+                if (d in 1..2) {
+                    val cost = if (d == 1) 7.5f else 9.8f
+                    push(cDisp, TapSuggestion.Kind.CORRECTION, cost, d == 1, false)
                 }
             }
         }
@@ -725,9 +895,108 @@ class TapWordSuggester private constructor(
 
     companion object {
         private const val MAX_SPATIAL_LEN = 20
+        private const val REAL_WORD_COMMON_RANK = 4_000
         private const val BOTTOM_SPACE_NEIGHBORS = "cvbnm"
         private const val CONTEXT_CACHE_BONUS = 4.2f
         private val LN2 = ln(2.0)
+
+        internal fun letterBitmask(s: String): Int {
+            var m = 0
+            for (i in 0 until s.length) {
+                val c = s[i]
+                if (c in 'a'..'z') {
+                    m = m or (1 shl (c - 'a'))
+                }
+            }
+            return m
+        }
+
+        private fun sameCharCounts(a: String, b: String, counts: IntArray): Boolean {
+            if (a.length != b.length) return false
+            for (i in 0 until a.length) {
+                counts[a[i] - 'a']++
+                counts[b[i] - 'a']--
+            }
+            var same = true
+            for (i in 0 until a.length) {
+                val ia = a[i] - 'a'
+                val ib = b[i] - 'a'
+                if (counts[ia] != 0 || counts[ib] != 0) same = false
+                counts[ia] = 0
+                counts[ib] = 0
+            }
+            return same
+        }
+
+        internal fun osaDistanceMax2(a: String, b: String): Int {
+            val n = b.length
+            val r0 = IntArray(n + 4)
+            val r1 = IntArray(n + 4)
+            val r2 = IntArray(n + 4)
+            return osaDistanceMax2(a, b, r0, r1, r2)
+        }
+
+        /**
+         * Exact Optimal String Alignment distance capped at 3 (meaning >= 3), using a
+         * zero-allocation banded rolling DP. Any path of total OSA cost <= 2 stays within |i - j| <= 2.
+         */
+        private fun osaDistanceMax2(
+            a: String,
+            b: String,
+            r0: IntArray,
+            r1: IntArray,
+            r2: IntArray,
+        ): Int {
+            val m = a.length
+            val n = b.length
+            if (m == 0) return minOf(n, 3)
+            if (n == 0) return minOf(m, 3)
+            if (abs(m - n) > 2) return 3
+            if (a == b) return 0
+
+            var p2 = r0
+            var p1 = r1
+            var cur = r2
+
+            val initEnd = minOf(n, 2)
+            for (j in 0..initEnd) {
+                p1[j] = j
+            }
+            if (n >= 3) p1[3] = 3
+
+            for (i in 1..m) {
+                val jStart = maxOf(1, i - 2)
+                val jEnd = minOf(n, i + 2)
+                cur[jStart - 1] = if (jStart == 1) minOf(i, 3) else 3
+                if (i + 2 <= n) p1[i + 2] = 3
+
+                var rowMin = 3
+                val ai = a[i - 1]
+                for (j in jStart..jEnd) {
+                    val bj = b[j - 1]
+                    var v = p1[j - 1] + (if (ai == bj) 0 else 1)
+                    val del = p1[j] + 1
+                    if (del < v) v = del
+                    val ins = cur[j - 1] + 1
+                    if (ins < v) v = ins
+                    if (i >= 2 && j >= 2 && ai == b[j - 2] && a[i - 2] == bj) {
+                        val trans = p2[j - 2] + 1
+                        if (trans < v) v = trans
+                    }
+                    if (v > 3) v = 3
+                    cur[j] = v
+                    if (v < rowMin) rowMin = v
+                }
+                if (rowMin > 2) return 3
+
+                val tmp = p2
+                p2 = p1
+                p1 = cur
+                cur = tmp
+            }
+
+            return p1[n]
+        }
 
         private val CONTEXT_STOPWORDS = hashSetOf(
             "to", "of", "in", "on", "at", "by", "as", "is", "it", "be",
@@ -920,18 +1189,18 @@ class TapWordSuggester private constructor(
                 }
             }
 
-            registerEntry(LexEntry("a", "a", 4, wordToId["a"] ?: -1))
-            registerEntry(LexEntry("i", "I", 10, wordToId["i"] ?: -1))
+            registerEntry(LexEntry("a", "a", 4, wordToId["a"] ?: -1, letterBitmask("a")))
+            registerEntry(LexEntry("i", "I", 10, wordToId["i"] ?: -1, letterBitmask("i")))
 
             for (spec in LexiconConstants.CONTRACTIONS) {
                 val low = spec.display.lowercase(Locale.US)
-                registerEntry(LexEntry(low, spec.display, spec.rank, wordToId[spec.letters] ?: -1))
+                registerEntry(LexEntry(low, spec.display, spec.rank, wordToId[spec.letters] ?: -1, letterBitmask(low)))
             }
 
             for (i in rawWords.indices) {
                 val w = rawWords[i]
                 if (!LexiconConstants.isFilteredLexiconWord(w)) continue
-                registerEntry(LexEntry(w, w, i + 1, i))
+                registerEntry(LexEntry(w, w, i + 1, i, letterBitmask(w)))
             }
 
             val byLength = Array(MAX_SPATIAL_LEN + 1) { len ->

@@ -150,6 +150,14 @@
             android:textColor="@color/text_secondary"
             android:textSize="13sp" />
 
+        <TextView
+            android:id="@+id/textTelemetryStatus"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:textColor="@color/text_secondary"
+            android:textSize="13sp" />
+
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -268,6 +276,14 @@
             android:layout_height="wrap_content"
             android:buttonTint="@color/secondary"
             android:text="Enable slide typing (glide across letters)"
+            android:textColor="@color/text_primary" />
+
+        <CheckBox
+            android:id="@+id/checkTelemetry"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:buttonTint="@color/secondary"
+            android:text="Record local typing telemetry (SQLite)"
             android:textColor="@color/text_primary" />
 
         <TextView

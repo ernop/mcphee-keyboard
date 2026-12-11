@@ -12,6 +12,11 @@ settings.json
 *.local
 signing/
 
+# Pulled device telemetry databases & Python cache
+eval/data/
+__pycache__/
+*.pyc
+
 # IDE / OS
 .idea/
 *.iml

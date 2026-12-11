@@ -38,6 +38,10 @@ class PrefsStore(context: Context) {
         get() = prefs.getBoolean(KEY_SLIDE_TYPING, true)
         set(value) = prefs.edit().putBoolean(KEY_SLIDE_TYPING, value).apply()
 
+    var telemetryEnabled: Boolean
+        get() = prefs.getBoolean(KEY_TELEMETRY, true)
+        set(value) = prefs.edit().putBoolean(KEY_TELEMETRY, value).apply()
+
     var heightPreset: HeightPreset
         get() = HeightPreset.fromId(prefs.getString(KEY_HEIGHT_PRESET, HeightPreset.NORMAL.id))
         set(value) = prefs.edit().putString(KEY_HEIGHT_PRESET, value.id).apply()
@@ -92,6 +96,7 @@ class PrefsStore(context: Context) {
         private const val KEY_AUTO_CAP = "auto_cap_enabled"
         private const val KEY_AUTO_CORRECT = "auto_correct_enabled"
         private const val KEY_SLIDE_TYPING = "slide_typing_enabled"
+        private const val KEY_TELEMETRY = "telemetry_enabled"
         private const val KEY_HEIGHT_PRESET = "height_preset"
         private const val KEY_DEFAULT_PROFILE = "default_profile"
         private const val KEY_PKG_PROFILE_PREFIX = "pkg_profile_"

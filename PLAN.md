@@ -17,10 +17,11 @@ for the open-source survey.
 - [x] Offline slide (glide) typing across QWERTY letter keys powered by SHARK² + key-alignment decoding over bundled `en-30k` / `en-bigrams` + McPhee custom dictionary words, with tapered Canvas trail, candidate swap chips in the top strip, auto-spacing, single-tap swipe-backspace, and Settings toggle
 - [x] Android 15–17 navigation bar bottom inset handling (`WindowInsetsCompat`)
 
-### Phase 2: Persistent SQLite Paste History
+### Phase 2: Persistent SQLite Paste History & Local Typing Telemetry
 - [x] `ClipboardStore` (`SQLiteOpenHelper`) with category detection (`text`, `url`, `code`), pinning, duplicate timestamp bumping, search, and pruning of unpinned items
 - [x] `ClipboardRepository` capturing system clipboard on IME focus/show (`Android 10+` compliant) and clipboard change events
 - [x] Quick-bar clips in the top strip when McPhee finds zero issues, in-keyboard clipboard drawer (`ClipboardPanelView`), and full searchable `ClipboardHistoryActivity`
+- [x] Local typing telemetry (`TelemetryStore` + `TelemetryRepository` in `mcphee_telemetry.db`, toggleable in Settings, password/Direct Boot excluded) with `./scripts/pull-telemetry.sh` and `scripts/eval-telemetry.py`
 
 ### Phase 3: Canonical McPhee Integration (v3.14.2 via QuickJS)
 - [x] Verbatim `mcphee.js` + dual Hunspell dictionaries + 30k frequencies + 100k bigrams + 60k word origins synced via `scripts/sync-mcphee.sh`

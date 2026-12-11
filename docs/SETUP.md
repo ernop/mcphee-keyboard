@@ -84,3 +84,14 @@ adb shell ime enable com.google.android.inputmethod.latin/com.android.inputmetho
 
 Logs record only structured diagnostic codes, counts, and timings — never typed
 text or clipboard contents.
+
+## Pulling & Evaluating Typing Telemetry
+
+McPhee Keyboard records local-only tap coordinates, swipe trajectories, offered
+suggestions, accepts, reverts, undos, and session outcomes in `mcphee_telemetry.db`
+(strictly disabled in password fields and Direct Boot, and gitignored under `eval/data/`):
+
+```bash
+./scripts/pull-telemetry.sh
+python3 scripts/eval-telemetry.py eval/data/latest.db --export-cases eval/data/cases.json
+```
