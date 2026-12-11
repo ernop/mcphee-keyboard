@@ -121,13 +121,21 @@ object LexiconConstants {
         while (pos < len) {
             var lineEnd = en30kText.indexOf('\n', pos)
             if (lineEnd < 0) lineEnd = len
+            var start = pos
             var end = lineEnd
-            if (end > pos && en30kText[end - 1] == '\r') end--
-            if (end > pos) {
-                val word = en30kText.substring(pos, end).trim()
-                if (word.isNotEmpty() && !word.startsWith("#")) {
-                    rawWords.add(word.lowercase(Locale.US))
+            while (start < end && en30kText[start] <= ' ') start++
+            while (end > start && en30kText[end - 1] <= ' ') end--
+            if (end > start && en30kText[start] != '#') {
+                var hasUpper = false
+                for (i in start until end) {
+                    val c = en30kText[i]
+                    if (c in 'A'..'Z' || c.code > 127) {
+                        hasUpper = true
+                        break
+                    }
                 }
+                val slice = en30kText.substring(start, end)
+                rawWords.add(if (hasUpper) slice.lowercase(Locale.US) else slice)
             }
             pos = lineEnd + 1
         }

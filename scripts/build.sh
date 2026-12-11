@@ -7,18 +7,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(dirname "$SCRIPT_DIR")"
 cd "$ROOT"
 
-export JAVA_HOME="${JAVA_HOME:-$HOME/.local/opt/jdk-21.0.12.1+1}"
-export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"
-export PATH="$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$PATH"
-
-if [[ ! -x "$JAVA_HOME/bin/java" ]]; then
-  echo "ERROR: JDK 21 not found at $JAVA_HOME" >&2
-  exit 1
-fi
-if [[ ! -d "$ANDROID_HOME" ]]; then
-  echo "ERROR: Android SDK not found at $ANDROID_HOME" >&2
-  exit 1
-fi
+# shellcheck source=scripts/toolchain-env.sh
+source "$SCRIPT_DIR/toolchain-env.sh"
+init_android_toolchain
 
 if [[ -x "$ROOT/../mcphee/scripts/sync-hosts.sh" ]]; then
   "$SCRIPT_DIR/sync-mcphee.sh" --check

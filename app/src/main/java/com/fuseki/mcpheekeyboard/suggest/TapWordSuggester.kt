@@ -770,37 +770,50 @@ class TapWordSuggester private constructor(
                 wordToId[rawWords[i]] = i
             }
 
-            val entryByLower = HashMap<String, LexEntry>(32_000)
-            val aEntry = LexEntry("a", "a", 4, wordToId["a"] ?: -1)
-            val iEntry = LexEntry("i", "I", 10, wordToId["i"] ?: -1)
-            entryByLower["a"] = aEntry
-            entryByLower["i"] = iEntry
+            val entryByLower = HashMap<String, LexEntry>(48_000)
+            val lenBuckets = Array(MAX_SPATIAL_LEN + 1) { ArrayList<LexEntry>() }
+            val allEntries = ArrayList<LexEntry>(30_000)
+
+            fun registerEntry(entry: LexEntry) {
+                if (entryByLower.putIfAbsent(entry.lower, entry) != null) return
+                allEntries.add(entry)
+                val lower = entry.lower
+                if (lower.length in 2..MAX_SPATIAL_LEN) {
+                    var asciiLetters = true
+                    for (k in 0 until lower.length) {
+                        val c = lower[k]
+                        if (c !in 'a'..'z') {
+                            asciiLetters = false
+                            break
+                        }
+                    }
+                    if (asciiLetters) {
+                        lenBuckets[lower.length].add(entry)
+                    }
+                }
+            }
+
+            registerEntry(LexEntry("a", "a", 4, wordToId["a"] ?: -1))
+            registerEntry(LexEntry("i", "I", 10, wordToId["i"] ?: -1))
 
             for (spec in LexiconConstants.CONTRACTIONS) {
                 val low = spec.display.lowercase(Locale.US)
-                entryByLower.putIfAbsent(low, LexEntry(low, spec.display, spec.rank, wordToId[spec.letters] ?: -1))
+                registerEntry(LexEntry(low, spec.display, spec.rank, wordToId[spec.letters] ?: -1))
             }
 
             for (i in rawWords.indices) {
                 val w = rawWords[i]
                 if (!LexiconConstants.isFilteredLexiconWord(w)) continue
-                entryByLower.putIfAbsent(w, LexEntry(w, w, i + 1, i))
-            }
-
-            val lenBuckets = Array(MAX_SPATIAL_LEN + 1) { ArrayList<LexEntry>() }
-            val allEntries = ArrayList<LexEntry>(entryByLower.size)
-            for (entry in entryByLower.values) {
-                allEntries.add(entry)
-                if (entry.lower.length in 2..MAX_SPATIAL_LEN && entry.lower.all { it in 'a'..'z' }) {
-                    lenBuckets[entry.lower.length].add(entry)
-                }
+                registerEntry(LexEntry(w, w, i + 1, i))
             }
 
             val byLength = Array(MAX_SPATIAL_LEN + 1) { len ->
-                lenBuckets[len].sortedBy { it.rank }.toTypedArray()
+                val arr = lenBuckets[len].toTypedArray()
+                Arrays.sort(arr) { a, b -> a.rank.compareTo(b.rank) }
+                arr
             }
-            allEntries.sortBy { it.lower }
             val sortedByPrefix = allEntries.toTypedArray()
+            Arrays.sort(sortedByPrefix) { a, b -> a.lower.compareTo(b.lower) }
             val prefixKeys = Array(sortedByPrefix.size) { sortedByPrefix[it].lower }
 
             return TapWordSuggester(

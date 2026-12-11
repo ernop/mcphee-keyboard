@@ -6,9 +6,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(dirname "$SCRIPT_DIR")"
 cd "$ROOT"
 
-export JAVA_HOME="${JAVA_HOME:-$HOME/.local/opt/jdk-21.0.12.1+1}"
-export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"
-export PATH="$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$PATH"
+# shellcheck source=scripts/toolchain-env.sh
+source "$SCRIPT_DIR/toolchain-env.sh"
+init_android_toolchain
 
 FULL=false
 SKIP_BUILD=false
@@ -50,13 +50,13 @@ if [[ "$SKIP_BUILD" != "true" ]]; then
 fi
 
 APK_PATH="$ROOT/app/build/outputs/apk/debug/app-debug.apk"
-adb "${DEVICE_ARG[@]}" install -r "$APK_PATH"
+adb "${DEVICE_ARG[@]}" install -r "$(adb_host_path "$APK_PATH")"
 
 if [[ "$FULL" == "true" ]]; then
   IME_ID="com.fuseki.mcpheekeyboard/.KeyboardService"
   registered=false
   for _ in $(seq 1 20); do
-    if adb "${DEVICE_ARG[@]}" shell ime list -s -a | grep -qF "$IME_ID"; then
+    if MSYS_NO_PATHCONV=1 adb "${DEVICE_ARG[@]}" shell ime list -s -a | tr -d '\r' | grep -qF "$IME_ID"; then
       registered=true
       break
     fi
@@ -66,9 +66,9 @@ if [[ "$FULL" == "true" ]]; then
     echo "ERROR: $IME_ID did not register in InputMethodManager within 5s." >&2
     exit 1
   fi
-  adb "${DEVICE_ARG[@]}" shell ime enable "$IME_ID"
-  adb "${DEVICE_ARG[@]}" shell ime set "$IME_ID"
-  adb "${DEVICE_ARG[@]}" shell am start -n com.fuseki.mcpheekeyboard/.SettingsActivity
+  MSYS_NO_PATHCONV=1 adb "${DEVICE_ARG[@]}" shell ime enable "$IME_ID"
+  MSYS_NO_PATHCONV=1 adb "${DEVICE_ARG[@]}" shell ime set "$IME_ID"
+  MSYS_NO_PATHCONV=1 adb "${DEVICE_ARG[@]}" shell am start -n com.fuseki.mcpheekeyboard/.SettingsActivity
 fi
 
 echo "Deploy complete."

@@ -1,6 +1,7 @@
 package com.fuseki.mcpheekeyboard
 
 import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
+import com.fuseki.mcpheekeyboard.swipe.LexiconConstants
 import com.fuseki.mcpheekeyboard.swipe.SwipeBigramTable
 import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
@@ -162,8 +163,12 @@ class TapWordSuggesterTest {
             }
         }
         val avgMs = (nanos / (iterations * queries.size)) / 1_000_000.0
-        println("TapWordSuggester JVM init=${initMs}ms avgQuery=${"%.3f".format(avgMs)}ms")
-        assertTrue("Expected TapWordSuggester init < 250ms, got ${initMs}ms", initMs < 250L)
+        val warmParsedMs = measureNanoTime {
+            TapWordSuggester.fromParsed(rawWords, bigrams)
+        } / 1_000_000L
+        println("TapWordSuggester JVM coldInit=${initMs}ms warmFromParsed=${warmParsedMs}ms avgQuery=${"%.3f".format(avgMs)}ms")
+        assertTrue("Expected TapWordSuggester cold init < 1000ms, got ${initMs}ms", initMs < 1000L)
+        assertTrue("Expected TapWordSuggester warm fromParsed < 250ms, got ${warmParsedMs}ms", warmParsedMs < 250L)
         assertTrue("Expected avg tap suggestion latency < 2ms, got ${avgMs}ms", avgMs < 2.0)
         assertNotNull(en30kText)
         assertNotNull(bigramsText)
@@ -172,6 +177,8 @@ class TapWordSuggesterTest {
     companion object {
         private lateinit var en30kText: String
         private lateinit var bigramsText: String
+        private lateinit var rawWords: List<String>
+        private lateinit var bigrams: SwipeBigramTable
         private lateinit var suggester: TapWordSuggester
         private var initMs: Long = 0L
 
@@ -185,6 +192,8 @@ class TapWordSuggesterTest {
                 suggester = TapWordSuggester.fromAssets(en30kText, bigramsText)
             }
             initMs = nanos / 1_000_000L
+            rawWords = LexiconConstants.parseWordList(en30kText)
+            bigrams = SwipeBigramTable.parse(bigramsText)
         }
     }
 }

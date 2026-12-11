@@ -2,13 +2,17 @@
 # Streams McPhee Keyboard logs (errors and structured diagnostics only; no user text).
 set -euo pipefail
 
-export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"
-export PATH="$ANDROID_HOME/platform-tools:$PATH"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(dirname "$SCRIPT_DIR")"
+
+# shellcheck source=scripts/toolchain-env.sh
+source "$SCRIPT_DIR/toolchain-env.sh"
+init_android_toolchain --no-jdk
 
 LEVEL="${1:-D}"
 PACKAGE="com.fuseki.mcpheekeyboard"
 
-PID="$(adb shell pidof -s "$PACKAGE" 2>/dev/null || true)"
+PID="$(MSYS_NO_PATHCONV=1 adb shell pidof -s "$PACKAGE" 2>/dev/null | tr -d '\r\n' || true)"
 if [[ -n "$PID" ]]; then
   echo "Streaming logcat for PID $PID..."
   exec adb logcat --pid="$PID" -v time

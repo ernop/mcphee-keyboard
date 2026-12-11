@@ -1,5 +1,7 @@
 package com.fuseki.mcpheekeyboard.swipe
 
+import java.util.Arrays
+
 /**
  * Primitive open-addressed hash table over McPhee's bundled vendor/wordfreq/en-bigrams.txt
  * (conditional -log2 P(w2 | w1) stored as half-bit units 1..31, keyed by base-36 en-30k ranks).
@@ -26,11 +28,13 @@ class SwipeBigramTable private constructor(
         private const val CAPACITY = 262_144
         private const val MASK = CAPACITY - 1
         private const val MAX_WORD_ID = 32_768
+        private const val HASH_MULT = -1640531527 // 0x9E3779B9
 
-        private fun hash(key: Int): Int = ((key * 0x9E3779B9.toInt()) ushr 14) and MASK
+        private fun hash(key: Int): Int = ((key * HASH_MULT) ushr 14) and MASK
 
         fun parse(text: String): SwipeBigramTable {
-            val keys = IntArray(CAPACITY) { -1 }
+            val keys = IntArray(CAPACITY)
+            Arrays.fill(keys, -1)
             val halfBits = ByteArray(CAPACITY)
             var count = 0
 
@@ -45,34 +49,72 @@ class SwipeBigramTable private constructor(
                 var cur = pos
                 while (cur < end && text[cur] <= ' ') cur++
                 if (cur < end && text[cur] != '#') {
-                    val spaceIdx = indexOfWhitespace(text, cur, end)
-                    if (spaceIdx > cur) {
-                        val id1 = parseBase36(text, cur, spaceIdx)
-                        if (id1 in 0 until MAX_WORD_ID) {
-                            val hi = id1 shl 15
-                            var tokStart = skipWhitespace(text, spaceIdx + 1, end)
-                            while (tokStart < end) {
-                                val tokEnd = indexOfWhitespace(text, tokStart, end).let {
-                                    if (it < 0) end else it
+                    var id1 = 0
+                    var valid1 = false
+                    while (cur < end) {
+                        val c = text[cur]
+                        if (c <= ' ') break
+                        val d = base36Digit(c)
+                        if (d < 0) {
+                            id1 = -1
+                            break
+                        }
+                        id1 = id1 * 36 + d
+                        valid1 = true
+                        cur++
+                    }
+                    if (valid1 && id1 in 0 until MAX_WORD_ID && cur < end && text[cur] <= ' ') {
+                        val hi = id1 shl 15
+                        while (cur < end) {
+                            while (cur < end && text[cur] <= ' ') cur++
+                            if (cur >= end) break
+
+                            var id2 = 0
+                            var hasId2 = false
+                            var bad = false
+                            while (cur < end) {
+                                val c = text[cur]
+                                if (c == ':' || c <= ' ') break
+                                val d = base36Digit(c)
+                                if (d < 0) {
+                                    bad = true
+                                } else {
+                                    id2 = id2 * 36 + d
+                                    hasId2 = true
                                 }
-                                val colon = text.indexOf(':', tokStart)
-                                if (colon > tokStart && colon + 1 < tokEnd) {
-                                    val id2 = parseBase36(text, tokStart, colon)
-                                    val q = parseBase36(text, colon + 1, tokEnd)
-                                    if (id2 in 0 until MAX_WORD_ID && q in 1..31) {
-                                        val key = hi or id2
-                                        var slot = hash(key)
-                                        while (keys[slot] >= 0 && keys[slot] != key) {
-                                            slot = (slot + 1) and MASK
-                                        }
-                                        if (keys[slot] < 0) {
-                                            count++
-                                        }
-                                        keys[slot] = key
-                                        halfBits[slot] = q.toByte()
+                                cur++
+                            }
+
+                            if (!bad && hasId2 && cur < end && text[cur] == ':') {
+                                cur++
+                                var q = 0
+                                var hasQ = false
+                                while (cur < end) {
+                                    val c = text[cur]
+                                    if (c <= ' ') break
+                                    val d = base36Digit(c)
+                                    if (d < 0) {
+                                        bad = true
+                                    } else {
+                                        q = q * 36 + d
+                                        hasQ = true
                                     }
+                                    cur++
                                 }
-                                tokStart = skipWhitespace(text, tokEnd + 1, end)
+                                if (!bad && hasQ && id2 in 0 until MAX_WORD_ID && q in 1..31) {
+                                    val key = hi or id2
+                                    var slot = ((key * HASH_MULT) ushr 14) and MASK
+                                    while (keys[slot] >= 0 && keys[slot] != key) {
+                                        slot = (slot + 1) and MASK
+                                    }
+                                    if (keys[slot] < 0) {
+                                        count++
+                                    }
+                                    keys[slot] = key
+                                    halfBits[slot] = q.toByte()
+                                }
+                            } else {
+                                while (cur < end && text[cur] > ' ') cur++
                             }
                         }
                     }
@@ -83,33 +125,11 @@ class SwipeBigramTable private constructor(
             return SwipeBigramTable(keys = keys, halfBits = halfBits, size = count)
         }
 
-        private fun indexOfWhitespace(text: String, start: Int, end: Int): Int {
-            for (i in start until end) {
-                if (text[i] <= ' ') return i
-            }
-            return -1
-        }
-
-        private fun skipWhitespace(text: String, start: Int, end: Int): Int {
-            var i = start
-            while (i < end && text[i] <= ' ') i++
-            return i
-        }
-
-        private fun parseBase36(text: String, start: Int, end: Int): Int {
-            if (start >= end) return -1
-            var value = 0
-            for (i in start until end) {
-                val c = text[i]
-                val digit = when (c) {
-                    in '0'..'9' -> c.code - '0'.code
-                    in 'a'..'z' -> c.code - 'a'.code + 10
-                    in 'A'..'Z' -> c.code - 'A'.code + 10
-                    else -> return -1
-                }
-                value = value * 36 + digit
-            }
-            return value
+        private fun base36Digit(c: Char): Int = when (c) {
+            in '0'..'9' -> c.code - '0'.code
+            in 'a'..'z' -> c.code - 'a'.code + 10
+            in 'A'..'Z' -> c.code - 'A'.code + 10
+            else -> -1
         }
     }
 }

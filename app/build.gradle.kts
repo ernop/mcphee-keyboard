@@ -41,6 +41,8 @@ android {
     testOptions {
         unitTests.isReturnDefaultValues = true
         unitTests.all {
+            it.minHeapSize = "512m"
+            it.maxHeapSize = "1536m"
             it.testLogging {
                 showStandardStreams = true
             }
