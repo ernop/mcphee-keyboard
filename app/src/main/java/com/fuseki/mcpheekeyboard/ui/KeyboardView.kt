@@ -52,11 +52,18 @@ class KeyboardView @JvmOverloads constructor(
 
     private var keyDefs: List<List<KeyDef>> = KeyboardLayout.QWERTY.getRows(false)
     private var keyRects: MutableList<MutableList<RectF>> = mutableListOf()
+    private var keyHitBoxes: List<List<KeyHitBox>> = emptyList()
     private var coordMapper: SwipeCoordMapper? = null
+    private var extraBottomTouchPadPx: Int = 0
 
     private var pressedRow: Int = -1
     private var pressedCol: Int = -1
     private var activePointerId: Int = MotionEvent.INVALID_POINTER_ID
+    private var downX: Float = 0f
+    private var downY: Float = 0f
+    private var lastX: Float = 0f
+    private var lastY: Float = 0f
+    private var didRepeat: Boolean = false
 
     private var swipeEligible: Boolean = false
     private var isSwiping: Boolean = false
@@ -67,8 +74,7 @@ class KeyboardView @JvmOverloads constructor(
     private var longPressRunnable: Runnable? = null
     private var deleteRepeatRunnable: Runnable? = null
 
-    private var previewPopup: PopupWindow? = null
-    private var previewText: TextView? = null
+    private var previewOverlay: TextView? = null
 
     private var longPressPopup: PopupWindow? = null
     private var longPressChars: List<String> = emptyList()
@@ -180,10 +186,23 @@ class KeyboardView @JvmOverloads constructor(
         invalidate()
     }
 
+    fun setExtraBottomTouchPaddingPx(px: Int) {
+        val coerced = px.coerceAtLeast(0)
+        if (extraBottomTouchPadPx == coerced) return
+        extraBottomTouchPadPx = coerced
+        requestLayout()
+        invalidate()
+    }
+
+    fun attachPreviewOverlay(view: TextView) {
+        previewOverlay = view
+        view.visibility = View.INVISIBLE
+    }
+
     fun currentKeyboardHeightPx(): Int {
         val scaledKeyH = baseKeyHeight * heightScale
         val rowCount = keyDefs.size
-        return (scaledKeyH * rowCount + keyMargin * (rowCount + 1)).toInt()
+        return (scaledKeyH * rowCount + keyMargin * (rowCount + 1)).toInt() + extraBottomTouchPadPx
     }
 
     private fun refreshRows() {
@@ -209,29 +228,33 @@ class KeyboardView @JvmOverloads constructor(
     private fun calculateKeyPositions() {
         keyRects.clear()
         val totalWidth = width.toFloat()
-        if (totalWidth <= 0f) return
+        if (totalWidth <= 0f) {
+            keyHitBoxes = emptyList()
+            return
+        }
 
+        val hitBoxes = ArrayList<List<KeyHitBox>>(keyDefs.size)
         val scaledKeyH = baseKeyHeight * heightScale
         var y = keyMargin
         for (row in keyDefs) {
             val rowRects = mutableListOf<RectF>()
+            val rowHitBoxes = ArrayList<KeyHitBox>(row.size)
             val totalWeight = row.sumOf { it.width.toDouble() }.toFloat().coerceAtLeast(1f)
             val nonSpacerCount = row.count { !it.isSpacer }
             val availableWidth = (totalWidth - keyMargin * (nonSpacerCount + 1)).coerceAtLeast(1f)
             var x = keyMargin
             for (keyDef in row) {
                 val keyWidth = (keyDef.width / totalWeight) * availableWidth
-                if (keyDef.isSpacer) {
-                    rowRects.add(RectF(x, y, x + keyWidth, y + scaledKeyH))
-                    x += keyWidth
-                } else {
-                    rowRects.add(RectF(x, y, x + keyWidth, y + scaledKeyH))
-                    x += keyWidth + keyMargin
-                }
+                val rect = RectF(x, y, x + keyWidth, y + scaledKeyH)
+                rowRects.add(rect)
+                rowHitBoxes.add(KeyHitBox(rect.left, rect.top, rect.right, rect.bottom, keyDef.isSpacer))
+                x += if (keyDef.isSpacer) keyWidth else keyWidth + keyMargin
             }
             keyRects.add(rowRects)
+            hitBoxes.add(rowHitBoxes)
             y += scaledKeyH + keyMargin
         }
+        keyHitBoxes = hitBoxes
         coordMapper = buildCoordMapper()
     }
 
@@ -327,20 +350,35 @@ class KeyboardView @JvmOverloads constructor(
             }
 
             MotionEvent.ACTION_POINTER_DOWN -> {
-                if (!isSwiping && longPressPopup?.isShowing != true) {
+                if (longPressPopup?.isShowing == true) {
+                    return true
+                }
+                if (isSwiping) {
+                    finishActivePointer(lastX, lastY)
+                } else {
                     val curKey = keyDefs.getOrNull(pressedRow)?.getOrNull(pressedCol)
+                    val mapper = coordMapper
                     if (
                         curKey != null &&
                         !curKey.isSpacer &&
-                        curKey.code !in KeyCode.REPEATING
+                        (curKey.code !in KeyCode.REPEATING || !didRepeat)
                     ) {
-                        listener?.onKeyPress(curKey.code, curKey.label)
+                        val canonicalTap = if (
+                            currentLayout == KeyboardLayout.QWERTY &&
+                            mapper != null &&
+                            isSwipeLetterKey(curKey)
+                        ) {
+                            mapper.toCanonical(downX, downY)
+                        } else {
+                            null
+                        }
+                        listener?.onKeyPress(curKey.code, curKey.label, canonicalTap)
                     }
                     clearTouchState()
-                    val pIdx = event.actionIndex
-                    activePointerId = event.getPointerId(pIdx)
-                    startPointerPress(event.getX(pIdx), event.getY(pIdx))
                 }
+                val pIdx = event.actionIndex
+                activePointerId = event.getPointerId(pIdx)
+                startPointerPress(event.getX(pIdx), event.getY(pIdx))
                 return true
             }
 
@@ -349,6 +387,8 @@ class KeyboardView @JvmOverloads constructor(
                 if (idx < 0) return true
                 val x = event.getX(idx)
                 val y = event.getY(idx)
+                lastX = x
+                lastY = y
 
                 if (longPressPopup?.isShowing == true) {
                     updateLongPressSelection(x)
@@ -367,30 +407,30 @@ class KeyboardView @JvmOverloads constructor(
                         val (row, col) = findKeyAt(x, y)
                         if (mapper != null && y >= mapper.letterBandTop && y <= mapper.letterBandBottom) {
                             val leftStartKey = row != pressedRow || col != pressedCol
-                            val triggerSwipe = (leftStartKey && swipeTotalDistPx >= mapper.unitW * 0.55f) ||
-                                swipeTotalDistPx >= mapper.unitW * 0.85f
-                            if (triggerSwipe) {
+                            val netDistPx = hypot(x - downX, y - downY)
+                            if (KeyboardHitTester.shouldStartSwipe(leftStartKey, netDistPx, swipeTotalDistPx, mapper.unitW)) {
                                 isSwiping = true
                                 cancelHoldRunnables()
                                 dismissKeyPreview()
                                 pressedRow = -1
                                 pressedCol = -1
                                 invalidate()
-                                return true
                             }
                         }
+                        return true
                     } else {
                         invalidate()
                         return true
                     }
                 }
 
-                val (row, col) = findKeyAt(x, y)
-                if (row != pressedRow || col != pressedCol) {
-                    cancelHoldRunnables()
-                    dismissKeyPreview()
-                    setPressedKey(row, col)
-                    if (row >= 0 && col >= 0) {
+                val moveThreshold = (coordMapper?.unitW ?: (40f * resources.displayMetrics.density)) * 0.45f
+                if (hypot(x - downX, y - downY) >= moveThreshold) {
+                    val (row, col) = findKeyAt(x, y)
+                    if (row >= 0 && col >= 0 && (row != pressedRow || col != pressedCol)) {
+                        cancelHoldRunnables()
+                        dismissKeyPreview()
+                        setPressedKey(row, col)
                         val nextKey = keyDefs[row][col]
                         val nextRect = keyRects[row][col]
                         showKeyPreview(nextKey, nextRect)
@@ -424,6 +464,11 @@ class KeyboardView @JvmOverloads constructor(
     }
 
     private fun startPointerPress(x: Float, y: Float) {
+        downX = x
+        downY = y
+        lastX = x
+        lastY = y
+        didRepeat = false
         val (row, col) = findKeyAt(x, y)
         val keyDef = if (row >= 0 && col >= 0) keyDefs[row][col] else null
         swipeEligible = slideTypingEnabled &&
@@ -485,12 +530,13 @@ class KeyboardView @JvmOverloads constructor(
             mapper != null &&
             isSwipeLetterKey(keyDef)
         ) {
-            mapper.toCanonical(upX, upY)
+            mapper.toCanonical(downX, downY)
         } else {
             null
         }
+        val skipDueToRepeat = keyDef != null && keyDef.code in KeyCode.REPEATING && didRepeat
         clearTouchState()
-        if (keyDef != null && !keyDef.isSpacer) {
+        if (keyDef != null && !keyDef.isSpacer && !skipDueToRepeat) {
             listener?.onKeyPress(keyDef.code, keyDef.label, canonicalTap)
         }
         return true
@@ -512,6 +558,11 @@ class KeyboardView @JvmOverloads constructor(
         pressedRow = -1
         pressedCol = -1
         activePointerId = MotionEvent.INVALID_POINTER_ID
+        downX = 0f
+        downY = 0f
+        lastX = 0f
+        lastY = 0f
+        didRepeat = false
         swipeEligible = false
         isSwiping = false
         swipeTotalDistPx = 0f
@@ -622,6 +673,7 @@ class KeyboardView @JvmOverloads constructor(
             val repeater = object : Runnable {
                 override fun run() {
                     if (pressedRow >= 0 && pressedCol >= 0) {
+                        didRepeat = true
                         listener?.onKeyPress(repeatCode, repeatLabel)
                         postDelayed(this, DELETE_REPEAT_MS)
                     }
@@ -647,47 +699,32 @@ class KeyboardView @JvmOverloads constructor(
     }
 
     private fun showKeyPreview(keyDef: KeyDef, rect: RectF) {
+        val overlay = previewOverlay ?: return
         if (keyDef.isSpecial || keyDef.isSpacer || keyDef.code == KeyCode.SPACE) {
             dismissKeyPreview()
             return
         }
-        val label = displayLabelFor(keyDef)
         val density = resources.displayMetrics.density
-        val w = (rect.width() * 1.15f).toInt().coerceAtLeast((38 * density).toInt())
-        val h = (rect.height() * 1.1f).toInt().coerceAtLeast((44 * density).toInt())
-
-        val tv = previewText ?: TextView(context).apply {
-            gravity = Gravity.CENTER
-            setTextColor(keyTextColor)
-            textSize = 24f
-            background = GradientDrawable().apply {
-                setColor(popupBgColor)
-                cornerRadius = 8f * density
-                setStroke((1 * density).toInt(), keyBorderColor)
-            }
-        }.also { previewText = it }
-
-        tv.text = label
-        val popup = previewPopup ?: PopupWindow(tv, w, h, false).apply {
-            isTouchable = false
-            isClippingEnabled = false
-        }.also { previewPopup = it }
-
-        popup.width = w
-        popup.height = h
-        val loc = IntArray(2)
-        getLocationInWindow(loc)
-        val popupX = (loc[0] + rect.centerX() - w / 2f).toInt().coerceIn(0, (width - w).coerceAtLeast(0))
-        val popupY = (loc[1] + rect.top - h - 6 * density).toInt()
-        if (popup.isShowing) {
-            popup.update(popupX, popupY, w, h)
-        } else {
-            popup.showAtLocation(this, Gravity.NO_GRAVITY, popupX, popupY)
+        val w = if (overlay.width > 0) overlay.width.toFloat() else 46f * density
+        val h = if (overlay.height > 0) overlay.height.toFloat() else 52f * density
+        val parentW = ((overlay.parent as? View)?.width ?: width).toFloat()
+        val maxX = (parentW - w).coerceAtLeast(0f)
+        val x = (left + rect.centerX() - w / 2f).coerceIn(0f, maxX)
+        val y = (top + rect.top - h - 6f * density).coerceAtLeast(0f)
+        overlay.text = displayLabelFor(keyDef)
+        overlay.translationX = x
+        overlay.translationY = y
+        if (overlay.visibility != View.VISIBLE) {
+            overlay.visibility = View.VISIBLE
         }
     }
 
     private fun dismissKeyPreview() {
-        previewPopup?.takeIf { it.isShowing }?.dismiss()
+        previewOverlay?.let { overlay ->
+            if (overlay.visibility != View.INVISIBLE) {
+                overlay.visibility = View.INVISIBLE
+            }
+        }
     }
 
     private fun showLongPressPopup(keyDef: KeyDef, rect: RectF) {
@@ -780,18 +817,8 @@ class KeyboardView @JvmOverloads constructor(
         longPressSelectedIndex = -1
     }
 
-    private fun findKeyAt(x: Float, y: Float): Pair<Int, Int> {
-        for ((rowIndex, rowRects) in keyRects.withIndex()) {
-            for ((colIndex, rect) in rowRects.withIndex()) {
-                val def = keyDefs.getOrNull(rowIndex)?.getOrNull(colIndex) ?: continue
-                if (def.isSpacer) continue
-                if (rect.contains(x, y)) {
-                    return rowIndex to colIndex
-                }
-            }
-        }
-        return -1 to -1
-    }
+    private fun findKeyAt(x: Float, y: Float): Pair<Int, Int> =
+        KeyboardHitTester.findNearestKey(keyHitBoxes, x, y, height.toFloat(), keyMargin)
 
     companion object {
         private const val HOLD_DELAY_MS = 380L

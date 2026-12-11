@@ -1,8 +1,11 @@
 package com.fuseki.mcpheekeyboard
 
 import com.fuseki.mcpheekeyboard.ui.KeyCode
+import com.fuseki.mcpheekeyboard.ui.KeyHitBox
+import com.fuseki.mcpheekeyboard.ui.KeyboardHitTester
 import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -72,5 +75,56 @@ class KeyboardLayoutTest {
                 assertTrue("${layout.name} row total weight > 0", row.sumOf { it.width.toDouble() } > 0.0)
             }
         }
+    }
+
+    @Test
+    fun hitTesterEliminatesDeadGuttersSpacersAndGuardsTinyJitter() {
+        val margin = 3f
+        val keyH = 44f
+        val unitW = 40f
+        val totalW = 10f * unitW + 11f * margin
+
+        val boxes = KeyboardLayout.QWERTY.getRows(includeNumberRow = false).mapIndexed { rIdx, row ->
+            val y = margin + rIdx * (keyH + margin)
+            val totalWeight = row.sumOf { it.width.toDouble() }.toFloat()
+            val nonSpacerCount = row.count { !it.isSpacer }
+            val availW = totalW - margin * (nonSpacerCount + 1)
+            var x = margin
+            row.map { kd ->
+                val w = (kd.width / totalWeight) * availW
+                val box = KeyHitBox(x, y, x + w, y + keyH, kd.isSpacer)
+                x += if (kd.isSpacer) w else w + margin
+                box
+            }
+        }
+        val extraPad = 14f
+        val viewH = 4 * keyH + 5 * margin + extraPad
+
+        // 1. Horizontal 3px gutter between 'q' (col 0) and 'w' (col 1) never returns -1.
+        val qRight = boxes[0][0].right
+        val wLeft = boxes[0][1].left
+        assertEquals(0 to 0, KeyboardHitTester.findNearestKey(boxes, qRight + 0.5f, keyH * 0.5f, viewH, margin))
+        assertEquals(0 to 1, KeyboardHitTester.findNearestKey(boxes, wLeft - 0.5f, keyH * 0.5f, viewH, margin))
+
+        // 2. Vertical 3px gutter between row 0 and row 1 resolves to nearest row's key.
+        val row0Bottom = boxes[0][0].bottom
+        assertEquals(0, KeyboardHitTester.findNearestKey(boxes, wLeft + 10f, row0Bottom + 0.5f, viewH, margin).first)
+        assertEquals(1, KeyboardHitTester.findNearestKey(boxes, wLeft + 10f, boxes[1][1].top - 0.5f, viewH, margin).first)
+
+        // 3. Row 1 edge spacers resolve cleanly to 'a' (col 1) on left and 'l' (col 9) on right.
+        val row1Y = (boxes[1][1].top + boxes[1][1].bottom) * 0.5f
+        assertEquals(1 to 1, KeyboardHitTester.findNearestKey(boxes, 1f, row1Y, viewH, margin))
+        assertEquals(1 to 9, KeyboardHitTester.findNearestKey(boxes, totalW - 1f, row1Y, viewH, margin))
+
+        // 4. Touch inside the bottom 14px cushion directly under Spacebar hits Spacebar.
+        val spaceIdx = KeyboardLayout.QWERTY.getRows(false).last().indexOfFirst { it.code == KeyCode.SPACE }
+        val spaceBox = boxes[3][spaceIdx]
+        val cushionY = spaceBox.bottom + 10f
+        assertEquals(3 to spaceIdx, KeyboardHitTester.findNearestKey(boxes, (spaceBox.left + spaceBox.right) * 0.5f, cushionY, viewH, margin))
+
+        // 5. Small thumb jitter (~20px net across a border) does not start a swipe; real glide (>1.1x unitW) does.
+        assertFalse(KeyboardHitTester.shouldStartSwipe(leftStartKey = true, netDistPx = 20f, totalDistPx = 24f, unitW = unitW))
+        assertTrue(KeyboardHitTester.shouldStartSwipe(leftStartKey = true, netDistPx = unitW * 1.1f, totalDistPx = unitW * 1.15f, unitW = unitW))
+        assertTrue(KeyboardHitTester.shouldStartSwipe(leftStartKey = false, netDistPx = unitW * 1.3f, totalDistPx = unitW * 1.3f, unitW = unitW))
     }
 }

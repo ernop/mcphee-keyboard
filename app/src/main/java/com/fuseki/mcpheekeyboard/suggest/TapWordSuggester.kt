@@ -698,18 +698,71 @@ class TapWordSuggester private constructor(
         }
 
         // Pure missing space: "ofthe" -> "of the", "thecat" -> "the cat"
+        // Plus missing-space + 1-key slip on short ultra-common right word: "readyti" -> "ready to", "onteh" -> "on the"
         for (i in 1 until lower.length) {
-            val left = resolvePart(lower.substring(0, i), maxRank = 4_000) ?: continue
-            val right = resolvePart(lower.substring(i), maxRank = 4_000) ?: continue
-            val pairCost = pairPhraseScore(left, right, prevId)
-            val phrase = "${left.display} ${right.display}"
-            push(
-                styleCandidate(rawWord, phrase),
-                TapSuggestion.Kind.SPLIT,
-                3.6f + pairCost,
-                left.rank <= 2_500 && right.rank <= 2_500,
-                false,
-            )
+            val leftStr = lower.substring(0, i)
+            val rightRaw = lower.substring(i)
+            val left = resolvePart(leftStr, maxRank = 4_000) ?: continue
+            val right = resolvePart(rightRaw, maxRank = 4_000)
+            if (right != null) {
+                val pairCost = pairPhraseScore(left, right, prevId)
+                val phrase = "${left.display} ${right.display}"
+                push(
+                    styleCandidate(rawWord, phrase),
+                    TapSuggestion.Kind.SPLIT,
+                    3.6f + pairCost,
+                    left.rank <= 2_500 && right.rank <= 2_500,
+                    false,
+                )
+            } else if (left.rank <= 2_500 && rightRaw.length in 2..3) {
+                val exactRight = entryByLower[rightRaw]
+                if (exactRight == null || exactRight.rank > 4_000) {
+                    val rightBucket = byLength.getOrNull(rightRaw.length) ?: continue
+                    for (rightCand in rightBucket) {
+                        if (rightCand.rank > 150) break
+                        val w = rightCand.lower
+                        var diffs = 0
+                        var diffPos = -1
+                        for (k in 0 until w.length) {
+                            if (w[k] != rightRaw[k]) {
+                                diffs++
+                                diffPos = k
+                            }
+                        }
+                        if (diffs == 1) {
+                            val kd = LexiconConstants.qwertyDistance(rightRaw[diffPos], w[diffPos])
+                            if (kd > 1.25f) continue
+                            val pairCost = pairPhraseScore(left, rightCand, prevId)
+                            val phrase = "${left.display} ${rightCand.display}"
+                            push(
+                                styleCandidate(rawWord, phrase),
+                                TapSuggestion.Kind.SPLIT,
+                                4.2f + 0.9f * kd + pairCost,
+                                true,
+                                false,
+                            )
+                        } else if (diffs == 2) {
+                            var isTransposition = false
+                            for (p in 0 until w.length - 1) {
+                                if (rightRaw[p] == w[p + 1] && rightRaw[p + 1] == w[p]) {
+                                    isTransposition = true
+                                    break
+                                }
+                            }
+                            if (!isTransposition) continue
+                            val pairCost = pairPhraseScore(left, rightCand, prevId)
+                            val phrase = "${left.display} ${rightCand.display}"
+                            push(
+                                styleCandidate(rawWord, phrase),
+                                TapSuggestion.Kind.SPLIT,
+                                4.2f + 1.2f + pairCost,
+                                true,
+                                false,
+                            )
+                        }
+                    }
+                }
+            }
         }
 
         // Bottom-row key hit instead of spacebar: "inbthe" -> "in the"

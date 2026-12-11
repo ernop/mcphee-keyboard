@@ -13,7 +13,7 @@ import com.fuseki.mcpheekeyboard.R
 import com.fuseki.mcpheekeyboard.mcphee.TextEditPlanner
 
 /**
- * Compact 34dp utility bar anchored above the McPhee strip providing Undo, compact
+ * 46dp utility bar anchored above the McPhee strip providing Undo, compact
  * cursor-word navigation/deletion symbols, and non-clashing field clipboard/clear controls.
  */
 class ActionUtilityBarView(context: Context) : LinearLayout(context) {
@@ -54,12 +54,12 @@ class ActionUtilityBarView(context: Context) : LinearLayout(context) {
     init {
         orientation = VERTICAL
         setBackgroundColor(bgStrip)
-        layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(34))
+        layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(46))
 
         chipRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(6), dp(3), dp(6), dp(3))
+            setPadding(dp(6), dp(4), dp(6), dp(4))
         }
         chipScroll = HorizontalScrollView(context).apply {
             isHorizontalScrollBarEnabled = false
@@ -180,24 +180,24 @@ class ActionUtilityBarView(context: Context) : LinearLayout(context) {
         val chip = TextView(context).apply {
             text = label
             contentDescription = description
-            textSize = 11.5f
+            textSize = 13.5f
             maxLines = 1
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             setTextColor(fgColor)
-            setPadding(dp(7), 0, dp(7), 0)
-            minWidth = dp(30)
+            setPadding(dp(11), 0, dp(11), 0)
+            minWidth = dp(44)
             background = GradientDrawable().apply {
                 setColor(bgColor)
-                cornerRadius = dp(5).toFloat()
+                cornerRadius = dp(7).toFloat()
                 setStroke(dp(1).coerceAtLeast(1), strokeColor)
             }
             setOnClickListener { onClick() }
         }
         chipRow.addView(
             chip,
-            LayoutParams(LayoutParams.WRAP_CONTENT, dp(26)).apply {
-                marginEnd = dp(4)
+            LayoutParams(LayoutParams.WRAP_CONTENT, dp(38)).apply {
+                marginEnd = dp(6)
             },
         )
     }
@@ -208,7 +208,7 @@ class ActionUtilityBarView(context: Context) : LinearLayout(context) {
         }
         chipRow.addView(
             div,
-            LayoutParams(dp(1).coerceAtLeast(1), dp(18)).apply {
+            LayoutParams(dp(1).coerceAtLeast(1), dp(24)).apply {
                 marginStart = dp(1)
                 marginEnd = dp(5)
             },

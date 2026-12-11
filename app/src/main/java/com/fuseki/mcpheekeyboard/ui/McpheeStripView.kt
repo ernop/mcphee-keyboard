@@ -21,7 +21,7 @@ import com.fuseki.mcpheekeyboard.suggest.TapSuggestion
 import java.util.Locale
 
 /**
- * 44dp strip above the keys showing McPhee status, prominent backward-fix chip (`walke→walked`),
+ * 46dp strip above the keys showing McPhee status, prominent backward-fix chip (`walke→walked`),
  * live active-word suggestions, secondary prior-typo alternatives, scrollable McPhee issue chips
  * (or recent clips when clean), Clipboard drawer toggle, and Settings.
  */
@@ -72,15 +72,29 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
     private var fieldDisabledReason: String? = null
     private var activeMcpheePanel: Boolean = false
     private var activeClipPanel: Boolean = false
+    private data class RenderSignature(
+        val status: McPheeRuntimeHolder.Status,
+        val analysis: McPheeAnalysis?,
+        val backwardFix: McPheeBackwardFix?,
+        val recentClips: List<ClipItem>,
+        val fieldDisabledReason: String?,
+        val activeMcpheePanel: Boolean,
+        val activeClipPanel: Boolean,
+        val swipeAlternatives: List<String>,
+        val activeSuggestions: List<TapSuggestion>,
+        val activeWord: String?,
+    )
+
     private var lastScrollKey: Triple<String?, Pair<String, String>?, String?>? = null
+    private var lastRenderSignature: RenderSignature? = null
 
     init {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         setBackgroundColor(bgStrip)
         val padH = dp(4)
-        setPadding(padH, dp(3), padH, dp(3))
-        layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(44))
+        setPadding(padH, dp(4), padH, dp(4))
+        layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(46))
 
         statusBtn = makeActionChip("\u2026") {
             if (runtimeStatus == McPheeRuntimeHolder.Status.ERROR) {
@@ -89,7 +103,7 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
                 listener?.onToggleMcpheePanel()
             }
         }
-        addView(statusBtn, LayoutParams(LayoutParams.WRAP_CONTENT, dp(34)).apply {
+        addView(statusBtn, LayoutParams(LayoutParams.WRAP_CONTENT, dp(38)).apply {
             marginEnd = dp(4)
         })
 
@@ -98,7 +112,7 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         }.apply {
             visibility = View.GONE
         }
-        addView(backwardFixBtn, LayoutParams(LayoutParams.WRAP_CONTENT, dp(34)).apply {
+        addView(backwardFixBtn, LayoutParams(LayoutParams.WRAP_CONTENT, dp(38)).apply {
             marginEnd = dp(4)
         })
 
@@ -112,19 +126,19 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
             overScrollMode = View.OVER_SCROLL_NEVER
             addView(chipRow, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
         }
-        addView(chipScroll, LayoutParams(0, dp(34), 1f))
+        addView(chipScroll, LayoutParams(0, dp(38), 1f))
 
         clipboardBtn = makeActionChip("Clip") {
             listener?.onToggleClipboardPanel()
         }
-        addView(clipboardBtn, LayoutParams(LayoutParams.WRAP_CONTENT, dp(34)).apply {
+        addView(clipboardBtn, LayoutParams(LayoutParams.WRAP_CONTENT, dp(38)).apply {
             marginStart = dp(4)
         })
 
         settingsBtn = makeActionChip("\u2699") {
             listener?.onOpenSettings()
         }
-        addView(settingsBtn, LayoutParams(LayoutParams.WRAP_CONTENT, dp(34)).apply {
+        addView(settingsBtn, LayoutParams(LayoutParams.WRAP_CONTENT, dp(38)).apply {
             marginStart = dp(4)
         })
     }
@@ -141,6 +155,21 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         activeSuggestions: List<TapSuggestion> = emptyList(),
         activeWord: String? = null,
     ) {
+        val signature = RenderSignature(
+            status = runtimeState.status,
+            analysis = analysis,
+            backwardFix = backwardFix,
+            recentClips = recentClips,
+            fieldDisabledReason = fieldDisabledReason,
+            activeMcpheePanel = activeMcpheePanel,
+            activeClipPanel = activeClipPanel,
+            swipeAlternatives = swipeAlternatives,
+            activeSuggestions = activeSuggestions,
+            activeWord = activeWord,
+        )
+        if (signature == lastRenderSignature) return
+        lastRenderSignature = signature
+
         this.runtimeStatus = runtimeState.status
         this.analysis = analysis
         this.backwardFix = backwardFix
@@ -292,7 +321,7 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
                         gravity = Gravity.CENTER_VERTICAL
                         setPadding(dp(4), 0, dp(4), 0)
                     }
-                    chipRow.addView(tagView, LayoutParams(LayoutParams.WRAP_CONTENT, dp(34)))
+                    chipRow.addView(tagView, LayoutParams(LayoutParams.WRAP_CONTENT, dp(38)))
                 }
                 showedPrimaryContent = true
                 for (alt in priorAlts) {
@@ -388,12 +417,12 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
     private fun makeActionChip(label: String, onClick: () -> Unit): TextView {
         return TextView(context).apply {
             text = label
-            textSize = 13f
+            textSize = 13.5f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             setTextColor(textPrimary)
-            setPadding(dp(10), 0, dp(10), 0)
-            minWidth = dp(36)
+            setPadding(dp(11), 0, dp(11), 0)
+            minWidth = dp(40)
             setOnClickListener { onClick() }
         }
     }
@@ -409,12 +438,12 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
     ): TextView {
         return TextView(context).apply {
             text = label
-            textSize = 12.5f
+            textSize = 13.5f
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             typeface = if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10), 0, dp(10), 0)
+            setPadding(dp(11), 0, dp(11), 0)
             styleChip(this, bgColor, fgColor, highlighted, strokeColor)
             setOnClickListener { onClick() }
         }
@@ -439,7 +468,7 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         }
     }
 
-    private fun chipParams(): LayoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, dp(34)).apply {
+    private fun chipParams(): LayoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, dp(38)).apply {
         marginEnd = dp(5)
     }
 

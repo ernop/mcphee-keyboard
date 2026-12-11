@@ -140,6 +140,8 @@ class TypingEvalSuiteTest {
         checkTop1("LenChange/Del", "ggreat", "great", requireAuto = true)
         checkTop1("LenChange/Del", "aftert", "after", requireAuto = true)
         checkTop1("LenChange/Del", "hightlight", "highlight", requireAuto = true)
+        checkTop1("LenChange/Del", "fgood", "good", requireAuto = false)
+        checkTop1("NeighborSub", "jeys", "keys", requireAuto = false)
         checkOffered("NeighborSub", "usef", "user")
         total++
         val usefCtx = queryTap("usef", prev = "a")
@@ -155,6 +157,8 @@ class TypingEvalSuiteTest {
         checkTop1("SpaceSplit", "delto", "del to", requireAuto = true)
         checkTop1("SpaceSplit", "toend", "to end", requireAuto = true)
         checkTop1("SpaceSplit", "thequick", "the quick", requireAuto = true)
+        checkTop1("SpaceSplit/1", "readyti", "ready to", requireAuto = true)
+        checkTop1("SpaceSplit/1", "onteh", "on the", requireAuto = true)
 
         // 4. Real-word neighbors: never silently overwrite valid typed words; surface plausible neighbors
         checkTop1("CleanWord", "cat", "cat", requireAuto = false)

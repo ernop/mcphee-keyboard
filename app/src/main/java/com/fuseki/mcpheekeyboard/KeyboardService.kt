@@ -4,18 +4,23 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.drawable.GradientDrawable
 import android.inputmethodservice.InputMethodService
+import android.os.Build
 import android.os.SystemClock
 import android.os.UserManager
 import android.text.InputType
 import android.util.Log
+import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.ExtractedText
 import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
+import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -54,6 +59,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 /**
@@ -88,6 +94,12 @@ class KeyboardService :
         val expectedCaret: Int?,
     )
 
+    private data class SurroundingSnapshot(
+        val before: String,
+        val after: String,
+        val hasSelection: Boolean,
+    )
+
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private lateinit var prefsStore: PrefsStore
@@ -99,7 +111,7 @@ class KeyboardService :
     private var userUnlockedReceiver: BroadcastReceiver? = null
     private val shiftState = ShiftStateMachine()
 
-    private var rootContainer: LinearLayout? = null
+    private var rootContainer: FrameLayout? = null
     private var utilityBarView: ActionUtilityBarView? = null
     private var stripView: McpheeStripView? = null
     private var keyboardView: KeyboardView? = null
@@ -136,10 +148,11 @@ class KeyboardService :
     private var lastAutoCorrectState: LastAutoCorrectState? = null
     private var suppressAutoCorrectClearUntilMs: Long = 0L
     private val sessionRevertedWords = HashSet<String>()
+    private val cachedContextWords = LinkedHashSet<String>()
 
     private var analyzeJob: Job? = null
     private var refreshJob: Job? = null
-    private var lastKeyWasLetter = false
+    private var inputGeneration: Long = 0L
     private var selectMode = false
     private var suppressNextSelectionAnalyze: Boolean = false
 
@@ -218,7 +231,11 @@ class KeyboardService :
             visibility = View.GONE
         }
 
-        val root = LinearLayout(this).apply {
+        val density = resources.displayMetrics.density
+        val extraBottomClearance = (14 * density).toInt()
+        kb.setExtraBottomTouchPaddingPx(extraBottomClearance)
+
+        val contentColumn = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(ContextCompat.getColor(this@KeyboardService, R.color.keyboard_background))
             addView(utilityBar)
@@ -228,11 +245,41 @@ class KeyboardService :
             addView(cPanel)
         }
 
-        val extraBottomClearance = (14 * resources.displayMetrics.density).toInt()
-        root.setPadding(0, 0, 0, extraBottomClearance)
+        val keyPreviewOverlay = TextView(this).apply {
+            gravity = Gravity.CENTER
+            setTextColor(ContextCompat.getColor(this@KeyboardService, R.color.key_text))
+            textSize = 24f
+            elevation = 4f * density
+            visibility = View.INVISIBLE
+            background = GradientDrawable().apply {
+                setColor(ContextCompat.getColor(this@KeyboardService, R.color.key_popup_background))
+                cornerRadius = 8f * density
+                setStroke(
+                    (1 * density).toInt().coerceAtLeast(1),
+                    ContextCompat.getColor(this@KeyboardService, R.color.key_border),
+                )
+            }
+        }
+        kb.attachPreviewOverlay(keyPreviewOverlay)
+
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(ContextCompat.getColor(this@KeyboardService, R.color.keyboard_background))
+            addView(
+                contentColumn,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                ),
+            )
+            addView(
+                keyPreviewOverlay,
+                FrameLayout.LayoutParams((46 * density).toInt(), (52 * density).toInt()),
+            )
+        }
+
         ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
             val navBottom = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
-            v.setPadding(0, 0, 0, navBottom + extraBottomClearance)
+            v.setPadding(0, 0, 0, navBottom)
             insets
         }
 
@@ -269,6 +316,9 @@ class KeyboardService :
 
         if (fieldChanged) {
             closeTelemetrySession(ic = null)
+            inputGeneration++
+            refreshJob?.cancel()
+            refreshJob = null
             lastUndoRecord = null
             lastSwipeState = null
             lastAutoCorrectState = null
@@ -280,6 +330,7 @@ class KeyboardService :
             copiedFeedbackJob?.cancel()
             copiedFeedbackJob = null
             sessionRevertedWords.clear()
+            cachedContextWords.clear()
             latestAnalysis = null
             latestBackwardFix = null
             latestOriginReport = null
@@ -332,7 +383,7 @@ class KeyboardService :
         hasSelection = newSelStart != newSelEnd
 
         val activeSwipe = lastSwipeState
-        if (activeSwipe != null) {
+        if (selectionChanged && activeSwipe != null) {
             val expected = activeSwipe.expectedCaret
             val keep = if (expected != null) {
                 newSelStart == expected && newSelEnd == expected
@@ -345,7 +396,7 @@ class KeyboardService :
             }
         }
         val activeAuto = lastAutoCorrectState
-        if (activeAuto != null) {
+        if (selectionChanged && activeAuto != null) {
             val expected = activeAuto.expectedCaret
             val keep = if (expected != null) {
                 newSelStart == expected && newSelEnd == expected
@@ -364,7 +415,7 @@ class KeyboardService :
             return
         }
         if (selectionChanged) {
-            scheduleSuggestionRefresh()
+            scheduleSuggestionRefresh(REFRESH_DEBOUNCE_MS)
             scheduleAnalyze(delayMs = ANALYZE_DEBOUNCE_MS)
         }
     }
@@ -376,10 +427,10 @@ class KeyboardService :
         analyzeJob?.cancel()
         refreshJob?.cancel()
         refreshJob = null
+        inputGeneration++
         copiedFeedbackJob?.cancel()
         copiedFeedbackJob = null
         showCopiedFeedback = false
-        lastKeyWasLetter = false
         super.onFinishInputView(finishingInput)
     }
 
@@ -517,10 +568,7 @@ class KeyboardService :
 
     override fun onKeyPress(keyCode: Int, keyLabel: String, canonicalTap: SwipePoint?) {
         val ic = currentInputConnection ?: return
-        // Mid-word letters skip the flush so bursts commit back-to-back without blocking reads.
-        val isLetter = keyCode > 0 && keyLabel.length == 1 && keyLabel[0].isLetter()
-        if (!(isLetter && lastKeyWasLetter)) flushSuggestionRefresh()
-        lastKeyWasLetter = isLetter
+        inputGeneration++
         if (handleNavKey(ic, keyCode)) return
         when (keyCode) {
             KeyCode.DELETE -> handleDelete(ic)
@@ -564,8 +612,8 @@ class KeyboardService :
                 )
                 shiftState.onCharacterCommitted()
                 updateShiftDisplay()
-                scheduleSuggestionRefresh()
-                val debounce = if (text.any { !it.isLetterOrDigit() }) 120L else ANALYZE_DEBOUNCE_MS
+                scheduleSuggestionRefresh(REFRESH_DEBOUNCE_MS)
+                val debounce = if (text.any { !it.isLetterOrDigit() }) 160L else ANALYZE_DEBOUNCE_MS
                 scheduleAnalyze(delayMs = debounce)
             }
         }
@@ -573,6 +621,9 @@ class KeyboardService :
 
     override fun onKeyLongPressCommit(charText: String) {
         val ic = currentInputConnection ?: return
+        inputGeneration++
+        refreshJob?.cancel()
+        refreshJob = null
         val activeBefore = activeWord
         lastAutoCorrectState = null
         activeTapTrace.clear()
@@ -593,7 +644,11 @@ class KeyboardService :
     override fun onSwipeGesture(points: List<SwipePoint>) {
         val ic = currentInputConnection ?: return
         val decoder = SwipeEngineHolder.decoderOrNull() ?: return
-        val beforeCursor = ic.getTextBeforeCursor(64, 0)?.toString().orEmpty()
+        inputGeneration++
+        refreshJob?.cancel()
+        refreshJob = null
+        val snap = readSurrounding(ic, 64, 0)
+        val beforeCursor = snap.before
         val prevWord = SwipeTextHelper.extractPreviousWord(beforeCursor)
         val candidates = decoder.decode(points, previousWord = prevWord, maxResults = 5)
         if (candidates.isEmpty()) return
@@ -1211,7 +1266,7 @@ class KeyboardService :
     override fun onJumpWordEnd() {
         refreshJob?.cancel()
         refreshJob = null
-        lastKeyWasLetter = false
+        inputGeneration++
         val ic = currentInputConnection ?: return
         lastSwipeState = null
         lastAutoCorrectState = null
@@ -1268,7 +1323,7 @@ class KeyboardService :
     override fun onSelectAll() {
         refreshJob?.cancel()
         refreshJob = null
-        lastKeyWasLetter = false
+        inputGeneration++
         val ic = currentInputConnection ?: return
         lastSwipeState = null
         lastAutoCorrectState = null
@@ -1286,7 +1341,7 @@ class KeyboardService :
         if (currentFieldIsPassword || !isUserUnlocked()) return
         refreshJob?.cancel()
         refreshJob = null
-        lastKeyWasLetter = false
+        inputGeneration++
         val ic = currentInputConnection ?: return
         val extracted = readExtractedText(ic)
         val snapshot = extracted?.text?.toString()
@@ -1343,7 +1398,7 @@ class KeyboardService :
         // Must never alter the system clipboard or SQLite clip history.
         refreshJob?.cancel()
         refreshJob = null
-        lastKeyWasLetter = false
+        inputGeneration++
         val ic = currentInputConnection ?: return
         val extracted = readExtractedText(ic)
         if (extracted != null) {
@@ -1404,44 +1459,49 @@ class KeyboardService :
     }
 
     private fun handleDelete(ic: InputConnection) {
+        refreshJob?.cancel()
+        refreshJob = null
+        inputGeneration++
         lastUndoRecord = null
         val autoState = lastAutoCorrectState
         val swipeState = lastSwipeState
-        val extracted = readExtractedText(ic)
-        val hasSelection = (extracted != null && extracted.selectionStart != extracted.selectionEnd) ||
-            !ic.getSelectedText(0).isNullOrEmpty()
 
-        if (autoState != null && !hasSelection) {
-            if (revertAutoCorrectState(ic, autoState, extracted)) {
-                return
+        if (autoState != null || swipeState != null) {
+            val extracted = readExtractedText(ic)
+            val selectionNonEmpty = (extracted != null && extracted.selectionStart != extracted.selectionEnd) ||
+                hasSelection
+            if (autoState != null && !selectionNonEmpty) {
+                if (revertAutoCorrectState(ic, autoState, extracted)) {
+                    return
+                }
+                lastAutoCorrectState = null
             }
-            lastAutoCorrectState = null
-        }
 
-        if (swipeState != null && !hasSelection) {
-            val expectedMatches = swipeState.wordEnd == null ||
-                (extracted != null && extracted.selectionStart == swipeState.wordEnd && extracted.selectionEnd == swipeState.wordEnd)
-            val textBeforeMatches = ic.getTextBeforeCursor(swipeState.committedFullText.length, 0)?.toString() ==
-                swipeState.committedFullText
-            if (expectedMatches && textBeforeMatches) {
-                val cpCount = swipeState.committedFullText.codePointCount(0, swipeState.committedFullText.length)
-                ic.deleteSurroundingTextInCodePoints(cpCount, 0)
-                recordKeyTelemetry(
-                    eventType = "backspace",
-                    keyCode = KeyCode.DELETE,
-                    keyLabel = "\u232b",
-                    activeWordBefore = swipeState.committedWord,
-                )
-                recordCorrectionTelemetry(
-                    kind = "swipe_reverted",
-                    beforeWord = swipeState.committedWord,
-                    afterWord = "",
-                    offered = listOf(swipeState.committedWord) + swipeState.alternatives,
-                )
-                lastSwipeState = null
-                activeTapTrace.clear()
-                finishDeleteUpdate(ic, hadTransientStripState = true)
-                return
+            if (swipeState != null && !selectionNonEmpty) {
+                val expectedMatches = swipeState.wordEnd == null ||
+                    (extracted != null && extracted.selectionStart == swipeState.wordEnd && extracted.selectionEnd == swipeState.wordEnd)
+                val textBeforeMatches = ic.getTextBeforeCursor(swipeState.committedFullText.length, 0)?.toString() ==
+                    swipeState.committedFullText
+                if (expectedMatches && textBeforeMatches) {
+                    val cpCount = swipeState.committedFullText.codePointCount(0, swipeState.committedFullText.length)
+                    ic.deleteSurroundingTextInCodePoints(cpCount, 0)
+                    recordKeyTelemetry(
+                        eventType = "backspace",
+                        keyCode = KeyCode.DELETE,
+                        keyLabel = "\u232b",
+                        activeWordBefore = swipeState.committedWord,
+                    )
+                    recordCorrectionTelemetry(
+                        kind = "swipe_reverted",
+                        beforeWord = swipeState.committedWord,
+                        afterWord = "",
+                        offered = listOf(swipeState.committedWord) + swipeState.alternatives,
+                    )
+                    lastSwipeState = null
+                    activeTapTrace.clear()
+                    finishDeleteUpdateAsync(hadTransientStripState = true)
+                    return
+                }
             }
         }
 
@@ -1452,65 +1512,59 @@ class KeyboardService :
         if (activeTapTrace.isNotEmpty()) {
             activeTapTrace.removeAt(activeTapTrace.lastIndex)
         }
-        deleteSelectionOrCodePoint(ic, extracted, beforeCodePoints = 1, afterCodePoints = 0)
+        if (hasSelection) {
+            hasSelection = false
+            ic.commitText("", 1)
+        } else {
+            ic.deleteSurroundingTextInCodePoints(1, 0)
+        }
         recordKeyTelemetry(
             eventType = "backspace",
             keyCode = KeyCode.DELETE,
             keyLabel = "\u232b",
             activeWordBefore = activeBefore,
         )
-        finishDeleteUpdate(ic, hadTransientStripState)
+        finishDeleteUpdateAsync(hadTransientStripState)
     }
 
     private fun handleForwardDelete(ic: InputConnection) {
+        refreshJob?.cancel()
+        refreshJob = null
+        inputGeneration++
         lastUndoRecord = null
         val activeBefore = activeWord
         val hadTransientStripState = lastSwipeState != null || lastAutoCorrectState != null
         lastSwipeState = null
         lastAutoCorrectState = null
         activeTapTrace.clear()
-        val extracted = readExtractedText(ic)
-        deleteSelectionOrCodePoint(ic, extracted, beforeCodePoints = 0, afterCodePoints = 1)
+        if (hasSelection) {
+            hasSelection = false
+            ic.commitText("", 1)
+        } else {
+            ic.deleteSurroundingTextInCodePoints(0, 1)
+        }
         recordKeyTelemetry(
             eventType = "forward_delete",
             keyCode = KeyCode.FORWARD_DELETE,
             keyLabel = "Del",
             activeWordBefore = activeBefore,
         )
-        finishDeleteUpdate(ic, hadTransientStripState)
+        finishDeleteUpdateAsync(hadTransientStripState)
     }
 
-    private fun deleteSelectionOrCodePoint(
-        ic: InputConnection,
-        extracted: ExtractedText?,
-        beforeCodePoints: Int,
-        afterCodePoints: Int,
-    ) {
-        if (extracted != null && extracted.selectionStart != extracted.selectionEnd) {
-            hasSelection = false
-            ic.commitText("", 1)
-        } else {
-            val selected = ic.getSelectedText(0)
-            if (!selected.isNullOrEmpty()) {
-                hasSelection = false
-                ic.commitText("", 1)
-            } else {
-                ic.deleteSurroundingTextInCodePoints(beforeCodePoints, afterCodePoints)
-            }
-        }
-    }
-
-    private fun finishDeleteUpdate(ic: InputConnection, hadTransientStripState: Boolean) {
-        refreshCursorAndSuggestions(ic)
-        renderUtilityBar()
-        if (hadTransientStripState || activeWord != null || activeSuggestions.isNotEmpty()) {
+    private fun finishDeleteUpdateAsync(hadTransientStripState: Boolean) {
+        if (hadTransientStripState) {
+            cursorWordContext = null
             renderStrip()
         }
-        maybeAutoShift()
+        scheduleSuggestionRefresh(delayMs = DELETE_REFRESH_DEBOUNCE_MS)
         scheduleAnalyze(delayMs = ANALYZE_DEBOUNCE_MS)
     }
 
     private fun handleEnter(ic: InputConnection) {
+        refreshJob?.cancel()
+        refreshJob = null
+        inputGeneration++
         val activeBefore = activeWord
         lastUndoRecord = null
         lastSwipeState = null
@@ -1518,6 +1572,7 @@ class KeyboardService :
         activeWord = null
         activeSuggestions = emptyList()
         activeTapTrace.clear()
+        cursorWordContext = null
         recordKeyTelemetry(
             eventType = "enter",
             keyCode = KeyCode.ENTER,
@@ -1538,89 +1593,124 @@ class KeyboardService :
         } else {
             ic.commitText("\n", 1)
         }
-        refreshCursorWordContext(ic)
         renderStrip()
         maybeAutoShift()
-        scheduleAnalyze(delayMs = 150L)
+        scheduleAnalyze(delayMs = 160L)
     }
 
     private fun handleBoundaryCommit(ic: InputConnection, boundaryText: String) {
-        val activeBefore = activeWord
-        val offeredWords = activeSuggestions.map { it.word }
+        refreshJob?.cancel()
+        refreshJob = null
+        inputGeneration++
+
+        val prevActiveWord = activeWord
+        var currentWord = prevActiveWord
+        var currentSuggestions = activeSuggestions
+        var textBeforeForContext = ""
+        val canAuto = prefsStore.autoCorrectEnabled && currentFieldDisabledReason == null
+
+        if (canAuto) {
+            val snap = readSurrounding(ic, 64, 16)
+            textBeforeForContext = snap.before
+            if (snap.before.isNotEmpty()) {
+                cachedContextWords.addAll(TapWordSuggester.extractContextWords(snap.before))
+            }
+            val slice = if (!snap.hasSelection) {
+                TapWordSuggester.extractActiveWord(snap.before, snap.after)
+            } else {
+                null
+            }
+            if (slice == null) {
+                currentWord = null
+                currentSuggestions = emptyList()
+            } else if (slice.word != prevActiveWord || currentSuggestions.isEmpty()) {
+                val suggester = SwipeEngineHolder.suggesterOrNull()
+                if (suggester != null) {
+                    val traceMatches = activeTapTrace.size == slice.word.length &&
+                        activeTapTrace.indices.all { i -> activeTapTrace[i].first == slice.word[i] }
+                    val tapPoints = if (traceMatches) activeTapTrace.map { it.second } else null
+                    val prefixLen = (snap.before.length - slice.word.length).coerceAtLeast(0)
+                    val mergedCtx = LinkedHashSet(cachedContextWords).apply {
+                        addAll(TapWordSuggester.extractContextWords(snap.before.substring(0, prefixLen)))
+                    }
+                    currentWord = slice.word
+                    currentSuggestions = suggester.suggest(
+                        rawWord = slice.word,
+                        previousWord = slice.previousWord,
+                        tapPoints = tapPoints,
+                        profile = currentProfile,
+                        sessionReverted = sessionRevertedWords,
+                        recentContextWords = mergedCtx,
+                        maxResults = 4,
+                    )
+                }
+            }
+        }
+
+        val offeredWords = currentSuggestions.map { it.word }
         val boundaryKeyCode = if (boundaryText == " ") KeyCode.SPACE else boundaryText.firstOrNull()?.code ?: 0
         recordKeyTelemetry(
             eventType = "boundary",
             keyCode = boundaryKeyCode,
             keyLabel = boundaryText,
-            activeWordBefore = activeBefore,
+            activeWordBefore = currentWord ?: prevActiveWord,
             suggestions = offeredWords,
         )
-        val candidate = if (prefsStore.autoCorrectEnabled && currentFieldDisabledReason == null && activeWord != null) {
-            activeSuggestions.firstOrNull { it.autoCommit }
+
+        val candidate = if (canAuto && currentWord != null) {
+            currentSuggestions.firstOrNull { it.autoCommit }
         } else {
             null
         }
-        val currentWord = activeWord
         if (
             candidate != null &&
             currentWord != null &&
             !candidate.word.equals(currentWord, ignoreCase = false)
         ) {
-            val before = ic.getTextBeforeCursor(currentWord.length + 1, 0)?.toString().orEmpty()
-            val after = ic.getTextAfterCursor(4, 0)?.toString().orEmpty()
-            val slice = TapWordSuggester.extractActiveWord(before, after)
-            if (slice != null && slice.word == currentWord) {
-                lastUndoRecord = null
-                lastSwipeState = null
-                activeWord = null
-                activeSuggestions = emptyList()
-                activeTapTrace.clear()
-                suppressAutoCorrectClearUntilMs = SystemClock.uptimeMillis() + SWIPE_SELECTION_GRACE_MS
+            lastUndoRecord = null
+            lastSwipeState = null
+            activeWord = null
+            activeSuggestions = emptyList()
+            activeTapTrace.clear()
+            cursorWordContext = null
+            hasSelection = false
+            suppressAutoCorrectClearUntilMs = SystemClock.uptimeMillis() + SWIPE_SELECTION_GRACE_MS
 
-                ic.beginBatchEdit()
-                try {
-                    ic.finishComposingText()
-                    val cpCount = currentWord.codePointCount(0, currentWord.length)
-                    ic.deleteSurroundingTextInCodePoints(cpCount, 0)
-                    ic.commitText(candidate.word + boundaryText, 1)
-                } finally {
-                    ic.endBatchEdit()
-                }
-                recordCorrectionTelemetry(
-                    kind = "auto_correct",
-                    beforeWord = currentWord,
-                    afterWord = candidate.word,
-                    contextBefore = before,
-                    contextAfter = after,
-                    offered = offeredWords,
-                    chosenRank = 0,
-                )
-
-                val postExtracted = readExtractedText(ic)
-                val expectedCaret = if (postExtracted != null && postExtracted.selectionStart == postExtracted.selectionEnd) {
-                    postExtracted.startOffset + postExtracted.selectionEnd
-                } else {
-                    null
-                }
-                lastAutoCorrectState = LastAutoCorrectState(
-                    originalWord = currentWord,
-                    correctedWord = candidate.word,
-                    trailingText = boundaryText,
-                    expectedCaret = expectedCaret,
-                )
-                refreshCursorWordContext(ic)
-                renderStrip()
-                maybeAutoShift()
-                scheduleAnalyze(delayMs = 120L)
-                return
+            ic.beginBatchEdit()
+            try {
+                ic.finishComposingText()
+                val cpCount = currentWord.codePointCount(0, currentWord.length)
+                ic.deleteSurroundingTextInCodePoints(cpCount, 0)
+                ic.commitText(candidate.word + boundaryText, 1)
+            } finally {
+                ic.endBatchEdit()
             }
+            recordCorrectionTelemetry(
+                kind = "auto_correct",
+                beforeWord = currentWord,
+                afterWord = candidate.word,
+                contextBefore = textBeforeForContext,
+                offered = offeredWords,
+                chosenRank = 0,
+            )
+
+            lastAutoCorrectState = LastAutoCorrectState(
+                originalWord = currentWord,
+                correctedWord = candidate.word,
+                trailingText = boundaryText,
+                expectedCaret = null,
+            )
+            renderStrip()
+            maybeAutoShiftAfterBoundary(boundaryText, textBeforeForContext)
+            scheduleAnalyze(delayMs = 160L)
+            return
         }
 
-        if (activeBefore != null && offeredWords.isNotEmpty() && !offeredWords.first().equals(activeBefore, ignoreCase = false)) {
+        if (currentWord != null && offeredWords.isNotEmpty() && !offeredWords.first().equals(currentWord, ignoreCase = false)) {
             recordCorrectionTelemetry(
                 kind = "suggestion_ignored",
-                beforeWord = activeBefore,
-                afterWord = activeBefore,
+                beforeWord = currentWord,
+                afterWord = currentWord,
                 offered = offeredWords,
                 chosenRank = null,
             )
@@ -1629,11 +1719,19 @@ class KeyboardService :
         activeWord = null
         activeSuggestions = emptyList()
         activeTapTrace.clear()
+        cursorWordContext = null
+        hasSelection = false
         commitTextWithUndoClear(ic, boundaryText)
-        refreshCursorWordContext(ic)
         renderStrip()
-        maybeAutoShift()
-        scheduleAnalyze(delayMs = 120L)
+        maybeAutoShiftAfterBoundary(boundaryText, textBeforeForContext)
+        scheduleAnalyze(delayMs = 160L)
+    }
+
+    private fun maybeAutoShiftAfterBoundary(boundaryText: String, beforeText: String) {
+        val lastCh = beforeText.lastOrNull()
+        if (boundaryText != " " || (lastCh != null && lastCh in SENTENCE_END_CHARS)) {
+            maybeAutoShift()
+        }
     }
 
     private fun revertAutoCorrectState(
@@ -1705,7 +1803,9 @@ class KeyboardService :
             null
         }
         val prefixLen = (before.length - slice.word.length).coerceAtLeast(0)
-        val recentContextWords = TapWordSuggester.extractContextWords(before.substring(0, prefixLen))
+        val mergedCtx = LinkedHashSet(cachedContextWords).apply {
+            addAll(TapWordSuggester.extractContextWords(before.substring(0, prefixLen)))
+        }
         activeWord = slice.word
         activeSuggestions = suggester.suggest(
             rawWord = slice.word,
@@ -1713,7 +1813,7 @@ class KeyboardService :
             tapPoints = tapPoints,
             profile = currentProfile,
             sessionReverted = sessionRevertedWords,
-            recentContextWords = recentContextWords,
+            recentContextWords = mergedCtx,
             maxResults = 4,
         )
     }
@@ -1727,20 +1827,20 @@ class KeyboardService :
             activeTapTrace.clear()
             return
         }
-        val selected = runCatching { ic.getSelectedText(0) }.getOrNull()
-        if (hasSelection || !selected.isNullOrEmpty()) {
-            if (!selected.isNullOrEmpty()) hasSelection = true
+        val snap = readSurrounding(ic, 512, 64)
+        if (hasSelection || snap.hasSelection) {
+            if (snap.hasSelection) hasSelection = true
             cursorWordContext = null
             activeWord = null
             activeSuggestions = emptyList()
             activeTapTrace.clear()
             return
         }
-        // Single pair of InputConnection reads feeds cursor-word tools, live suggestions, and document-cache context.
-        val before = runCatching { ic.getTextBeforeCursor(512, 0)?.toString() }.getOrNull().orEmpty()
-        val after = runCatching { ic.getTextAfterCursor(64, 0)?.toString() }.getOrNull().orEmpty()
-        cursorWordContext = TextEditPlanner.findCursorWord(before, after)
-        updateActiveSuggestionsFromText(before, after)
+        cursorWordContext = TextEditPlanner.findCursorWord(snap.before, snap.after)
+        if (snap.before.isNotEmpty()) {
+            cachedContextWords.addAll(TapWordSuggester.extractContextWords(snap.before))
+        }
+        updateActiveSuggestionsFromText(snap.before, snap.after)
     }
 
     private fun refreshCursorWordContext(ic: InputConnection?) {
@@ -1749,21 +1849,19 @@ class KeyboardService :
             hasSelection = false
             return
         }
-        val selected = runCatching { ic.getSelectedText(0) }.getOrNull()
-        if (hasSelection || !selected.isNullOrEmpty()) {
-            if (!selected.isNullOrEmpty()) hasSelection = true
+        val snap = readSurrounding(ic, 64, 64)
+        if (hasSelection || snap.hasSelection) {
+            if (snap.hasSelection) hasSelection = true
             cursorWordContext = null
             return
         }
-        val before = runCatching { ic.getTextBeforeCursor(64, 0)?.toString() }.getOrNull().orEmpty()
-        val after = runCatching { ic.getTextAfterCursor(64, 0)?.toString() }.getOrNull().orEmpty()
-        cursorWordContext = TextEditPlanner.findCursorWord(before, after)
+        cursorWordContext = TextEditPlanner.findCursorWord(snap.before, snap.after)
     }
 
     private fun handleWordDelete(mode: WordDeleteMode) {
         refreshJob?.cancel()
         refreshJob = null
-        lastKeyWasLetter = false
+        inputGeneration++
         val ic = currentInputConnection ?: return
         lastSwipeState = null
         lastAutoCorrectState = null
@@ -1841,6 +1939,8 @@ class KeyboardService :
     }
 
     private fun clearFieldTransientStateAfterWipe() {
+        inputGeneration++
+        cachedContextWords.clear()
         lastSwipeState = null
         lastAutoCorrectState = null
         activeWord = null
@@ -1910,26 +2010,79 @@ class KeyboardService :
         keyboardView?.setShiftMode(shiftState.mode)
     }
 
-    // Each refresh does blocking InputConnection reads; Firefox answers slowly, so
-    // coalesce them instead of running two per keystroke.
-    private fun scheduleSuggestionRefresh() {
+    // Batch InputConnection reads into a single call on API 31+ and run suggestion scoring off the UI thread.
+    private fun scheduleSuggestionRefresh(delayMs: Long = REFRESH_DEBOUNCE_MS) {
         refreshJob?.cancel()
         refreshJob = serviceScope.launch {
-            delay(REFRESH_DEBOUNCE_MS)
+            if (delayMs > 0L) delay(delayMs)
             runSuggestionRefresh()
         }
     }
 
-    private fun flushSuggestionRefresh() {
-        val pending = refreshJob ?: return
-        pending.cancel()
-        runSuggestionRefresh()
-    }
-
-    private fun runSuggestionRefresh() {
+    private suspend fun runSuggestionRefresh() {
         refreshJob = null
-        maybeAutoShift()
-        refreshCursorAndSuggestions(currentInputConnection)
+        val gen = inputGeneration
+        val ic = currentInputConnection ?: return
+        val snap = readSurrounding(ic, 64, 32)
+        if (snap.hasSelection) {
+            hasSelection = true
+            cursorWordContext = null
+            activeWord = null
+            activeSuggestions = emptyList()
+            activeTapTrace.clear()
+            renderStrip()
+            return
+        }
+        hasSelection = false
+
+        val traceSnapshot = ArrayList(activeTapTrace)
+        val ctxSnapshot = HashSet(cachedContextWords)
+        val revertedSnapshot = HashSet(sessionRevertedWords)
+        val profileSnapshot = currentProfile
+        val fieldDisabled = currentFieldDisabledReason != null
+        val suggester = SwipeEngineHolder.suggesterOrNull()
+
+        var nextCursorCtx: TextEditPlanner.CursorWordContext? = null
+        var nextActiveWord: String? = null
+        var nextSuggestions: List<TapSuggestion> = emptyList()
+        var traceMatched = false
+
+        withContext(Dispatchers.Default) {
+            nextCursorCtx = TextEditPlanner.findCursorWord(snap.before, snap.after)
+            if (!fieldDisabled && suggester != null) {
+                val slice = TapWordSuggester.extractActiveWord(snap.before, snap.after)
+                if (slice != null) {
+                    nextActiveWord = slice.word
+                    traceMatched = traceSnapshot.size == slice.word.length &&
+                        traceSnapshot.indices.all { i -> traceSnapshot[i].first == slice.word[i] }
+                    val tapPoints = if (traceMatched) traceSnapshot.map { it.second } else null
+                    val prefixLen = (snap.before.length - slice.word.length).coerceAtLeast(0)
+                    val mergedCtx = LinkedHashSet(ctxSnapshot).apply {
+                        addAll(TapWordSuggester.extractContextWords(snap.before.substring(0, prefixLen)))
+                    }
+                    nextSuggestions = suggester.suggest(
+                        rawWord = slice.word,
+                        previousWord = slice.previousWord,
+                        tapPoints = tapPoints,
+                        profile = profileSnapshot,
+                        sessionReverted = revertedSnapshot,
+                        recentContextWords = mergedCtx,
+                        maxResults = 4,
+                    )
+                }
+            }
+        }
+
+        if (gen != inputGeneration) return
+        cursorWordContext = nextCursorCtx
+        activeWord = nextActiveWord
+        activeSuggestions = nextSuggestions
+        if (nextActiveWord == null || !traceMatched) {
+            activeTapTrace.clear()
+        }
+        if (activeWord == null) {
+            maybeAutoShift()
+        }
         renderStrip()
     }
 
@@ -2029,6 +2182,10 @@ class KeyboardService :
                 }
                 latestAnalysis = analysis
                 latestBackwardFix = backward
+                val ctxFromText = withContext(Dispatchers.Default) {
+                    TapWordSuggester.extractContextWords(text)
+                }
+                cachedContextWords.addAll(ctxFromText)
                 renderUi()
             } catch (t: Throwable) {
                 Log.e(TAG, "Analyze error: ${t.javaClass.simpleName}")
@@ -2203,6 +2360,32 @@ class KeyboardService :
         )
     }
 
+    private fun readSurrounding(
+        ic: InputConnection,
+        beforeChars: Int,
+        afterChars: Int,
+    ): SurroundingSnapshot {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val st = runCatching { ic.getSurroundingText(beforeChars, afterChars, 0) }.getOrNull()
+                ?: return SurroundingSnapshot("", "", hasSelection = false)
+            val text = st.text
+            val low = minOf(st.selectionStart, st.selectionEnd).coerceIn(0, text.length)
+            val high = maxOf(st.selectionStart, st.selectionEnd).coerceIn(0, text.length)
+            return SurroundingSnapshot(
+                before = text.subSequence(0, low).toString(),
+                after = text.subSequence(high, text.length).toString(),
+                hasSelection = low != high,
+            )
+        }
+        val selected = runCatching { ic.getSelectedText(0) }.getOrNull()
+        if (!selected.isNullOrEmpty()) {
+            return SurroundingSnapshot("", "", hasSelection = true)
+        }
+        val before = runCatching { ic.getTextBeforeCursor(beforeChars, 0)?.toString() }.getOrNull().orEmpty()
+        val after = runCatching { ic.getTextAfterCursor(afterChars, 0)?.toString() }.getOrNull().orEmpty()
+        return SurroundingSnapshot(before = before, after = after, hasSelection = false)
+    }
+
     private fun readExtractedText(ic: InputConnection): ExtractedText? {
         return runCatching { ic.getExtractedText(ExtractedTextRequest(), 0) }.getOrNull()
     }
@@ -2262,9 +2445,11 @@ class KeyboardService :
 
     companion object {
         private const val TAG = "KeyboardService"
-        private const val ANALYZE_DEBOUNCE_MS = 280L
-        private const val REFRESH_DEBOUNCE_MS = 40L
+        private const val ANALYZE_DEBOUNCE_MS = 380L
+        private const val REFRESH_DEBOUNCE_MS = 85L
+        private const val DELETE_REFRESH_DEBOUNCE_MS = 65L
         private const val SWIPE_SELECTION_GRACE_MS = 300L
+        private val SENTENCE_END_CHARS = charArrayOf('.', '!', '?', '\n')
         private val AUTO_CORRECT_PUNCTUATION = hashSetOf('.', ',', '!', '?', ';', ':')
         private val NO_AUTO_SPACE_AFTER = hashSetOf('.', ',', '!', '?', ';', ':', ')', ']', '}', '\'', '"', '\u201d', '\u2019')
     }
