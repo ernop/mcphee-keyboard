@@ -56,9 +56,10 @@ dictionaries, `en-30k.txt`, `en-bigrams.txt`, and `en-origins.txt`:
 
 | Step | Measured Time |
 | --- | --- |
-| `McPhee.create` (bootstrap + all dictionaries/tables) | **619 ms** |
-| First `analyze()` (cold dictionary bucket build, 5 issues) | **239 ms** |
-| Warm repeat `analyze()` | **3 ms** |
+| `McPhee.create` (JVM x86_64, bootstrap + all dictionaries/tables) | **618 ms** |
+| First `analyze()` (JVM x86_64, cold dictionary bucket build, 5 issues) | **237 ms** |
+| Warm repeat `analyze()` (JVM x86_64) | **3 ms** |
+| `McPhee.create` (Pixel 9 Pro XL `arm64-v8a` Android 17, verified in logcat) | **1,047 ms** |
 
 Because `McPheeRuntimeHolder` keeps a single process-wide `McPheeEngine`
 instance initialized asynchronously off the main thread, startup happens once

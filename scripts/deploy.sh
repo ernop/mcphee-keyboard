@@ -53,8 +53,21 @@ APK_PATH="$ROOT/app/build/outputs/apk/debug/app-debug.apk"
 adb "${DEVICE_ARG[@]}" install -r "$APK_PATH"
 
 if [[ "$FULL" == "true" ]]; then
-  adb "${DEVICE_ARG[@]}" shell ime enable com.fuseki.smartkeyboard/.KeyboardService
-  adb "${DEVICE_ARG[@]}" shell ime set com.fuseki.smartkeyboard/.KeyboardService
+  IME_ID="com.fuseki.smartkeyboard/.KeyboardService"
+  registered=false
+  for _ in $(seq 1 20); do
+    if adb "${DEVICE_ARG[@]}" shell ime list -s -a | grep -qF "$IME_ID"; then
+      registered=true
+      break
+    fi
+    sleep 0.25
+  done
+  if [[ "$registered" != "true" ]]; then
+    echo "ERROR: $IME_ID did not register in InputMethodManager within 5s." >&2
+    exit 1
+  fi
+  adb "${DEVICE_ARG[@]}" shell ime enable "$IME_ID"
+  adb "${DEVICE_ARG[@]}" shell ime set "$IME_ID"
   adb "${DEVICE_ARG[@]}" shell am start -n com.fuseki.smartkeyboard/.SettingsActivity
 fi
 
