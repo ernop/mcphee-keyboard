@@ -1,0 +1,339 @@
+package com.fuseki.mcpheekeyboard
+
+import com.fuseki.mcpheekeyboard.mcphee.ShiftMode
+import com.fuseki.mcpheekeyboard.swipe.SwipeBigramTable
+import com.fuseki.mcpheekeyboard.swipe.SwipeCandidate
+import com.fuseki.mcpheekeyboard.swipe.SwipeDecoder
+import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
+import com.fuseki.mcpheekeyboard.swipe.SwipePoint
+import com.fuseki.mcpheekeyboard.swipe.SwipeTextHelper
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.BeforeClass
+import org.junit.Test
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.Random
+import kotlin.math.hypot
+import kotlin.system.measureNanoTime
+
+class SwipeDecoderTest {
+
+    @Test
+    fun decodesCleanAndNoisyHumanSwipesWithHighAccuracyAndLowLatency() {
+        val expectedBySwipe = mapOf(
+            "dont" to "don't",
+            "im" to "I'm",
+            "youre" to "you're",
+            "cant" to "can't",
+            "thats" to "that's",
+        )
+        val cases: List<Pair<String, String?>> = listOf(
+            "the" to null,
+            "and" to null,
+            "hello" to null,
+            "world" to null,
+            "word" to null,
+            "quick" to null,
+            "keyboard" to null,
+            "people" to null,
+            "because" to null,
+            "coffee" to null,
+            "running" to null,
+            "apple" to null,
+            "there" to null,
+            "three" to null,
+            "to" to "want",
+            "too" to "me",
+            "good" to "a",
+            "this" to null,
+            "that" to null,
+            "with" to null,
+            "from" to null,
+            "about" to null,
+            "would" to null,
+            "should" to null,
+            "could" to null,
+            "think" to null,
+            "right" to null,
+            "going" to null,
+            "something" to null,
+            "important" to null,
+            "different" to null,
+            "tomorrow" to null,
+            "actually" to null,
+            "in" to null,
+            "on" to null,
+            "we" to null,
+            "all" to null,
+            "see" to null,
+            "have" to null,
+            "dont" to null,
+            "im" to null,
+            "youre" to null,
+            "cant" to null,
+            "thats" to null,
+        )
+
+        var cleanTop1 = 0
+        var cleanTop3 = 0
+        for ((idx, pair) in cases.withIndex()) {
+            val (letters, prev) = pair
+            val expected = expectedBySwipe[letters] ?: letters
+            val pts = simulateHumanSwipe(
+                word = letters,
+                jitter = 0.08f,
+                cornerRadius = 0.15f,
+                driftX = 0f,
+                driftY = 0f,
+                seed = 10L + idx,
+            )
+            val cands = decoder.decode(pts, previousWord = prev, maxResults = 5)
+            val words = cands.map { it.word }
+            if (words.firstOrNull() == expected) cleanTop1++
+            if (expected in words.take(3)) cleanTop3++
+        }
+
+        // Warm JIT slightly, then measure realistic noisy decode accuracy & latency.
+        decoder.decode(simulateHumanSwipe("keyboard", 0.22f, 0.30f, 0.15f, 0.12f, 1L), null)
+
+        var noisyTop1 = 0
+        var noisyTop3 = 0
+        val totalNanos = measureNanoTime {
+            for ((idx, pair) in cases.withIndex()) {
+                val (letters, prev) = pair
+                val expected = expectedBySwipe[letters] ?: letters
+                val pts = simulateHumanSwipe(
+                    word = letters,
+                    jitter = 0.22f,
+                    cornerRadius = 0.30f,
+                    driftX = 0.15f,
+                    driftY = 0.12f,
+                    seed = 100L + idx,
+                )
+                val cands = decoder.decode(pts, previousWord = prev, maxResults = 5)
+                val words = cands.map { it.word }
+                if (words.firstOrNull() == expected) noisyTop1++
+                if (expected in words.take(3)) noisyTop3++
+            }
+        }
+
+        val avgMs = (totalNanos / cases.size) / 1_000_000.0
+        val cleanTop1Pct = 100.0 * cleanTop1 / cases.size
+        val cleanTop3Pct = 100.0 * cleanTop3 / cases.size
+        val noisyTop1Pct = 100.0 * noisyTop1 / cases.size
+        val noisyTop3Pct = 100.0 * noisyTop3 / cases.size
+        println(
+            "SwipeDecoder JVM init=${initMs}ms words=${decoder.wordCount} bigrams=${decoder.bigramCount} " +
+                "clean=${cleanTop1}/${cases.size} (${cleanTop1Pct.toInt()}%)/top3=${cleanTop3}/${cases.size} " +
+                "noisy=${noisyTop1}/${cases.size} (${noisyTop1Pct.toInt()}%)/top3=${noisyTop3}/${cases.size} " +
+                "avg=${"%.2f".format(avgMs)}ms",
+        )
+
+        assertTrue("Expected clean top-1 >= 90%, got $cleanTop1/${cases.size}", cleanTop1Pct >= 90.0)
+        assertTrue("Expected clean top-3 >= 98%, got $cleanTop3/${cases.size}", cleanTop3Pct >= 98.0)
+        assertTrue("Expected noisy top-1 >= 80%, got $noisyTop1/${cases.size}", noisyTop1Pct >= 80.0)
+        assertTrue("Expected noisy top-3 >= 93%, got $noisyTop3/${cases.size}", noisyTop3Pct >= 93.0)
+        assertTrue("Expected avg JVM decode < 15ms, got $avgMs", avgMs < 15.0)
+    }
+
+    @Test
+    fun filtersJunkTwoLetterCodesAndSupportsBigramBoost() {
+        assertEquals(100_000, bigramTable.size)
+
+        val wantId = wordToId.getValue("want")
+        val toId = wordToId.getValue("to")
+        val thankId = wordToId.getValue("thank")
+        val youId = wordToId.getValue("you")
+        val aId = wordToId.getValue("a")
+        val goodId = wordToId.getValue("good")
+
+        assertTrue("Expected positive half-bits for want->to", bigramTable.lookupHalfBits(wantId, toId) > 0)
+        assertTrue("Expected positive half-bits for thank->you", bigramTable.lookupHalfBits(thankId, youId) > 0)
+        assertTrue("Expected positive half-bits for a->good", bigramTable.lookupHalfBits(aId, goodId) > 0)
+
+        for (target in listOf("all", "see", "the")) {
+            val pts = simulateHumanSwipe(target, 0.10f, 0.15f, 0f, 0f, seed = 7L)
+            val topWords = decoder.decode(pts, maxResults = 5).map { it.word }
+            assertEquals("Expected '$target' at rank 1, got $topWords", target, topWords.first())
+            assertFalse("Junk 2-letter token 'al' must not appear", "al" in topWords)
+            assertFalse("Junk 2-letter token 'se' must not appear", "se" in topWords)
+            assertFalse("Junk 2-letter token 'th' must not appear", "th" in topWords)
+        }
+    }
+
+    @Test
+    fun includesCustomDictionaryWordsAndPreservesCasing() {
+        val localDecoder = SwipeDecoder.fromAssets(en30kText, bigramsText)
+        localDecoder.updateCustomWords(listOf("McPhee", "Fuseki", "obstreperous", "invalid word", "1234", "x"))
+        assertEquals(3, localDecoder.customWordCount)
+
+        for (custom in listOf("McPhee", "Fuseki", "obstreperous")) {
+            val pts = simulateHumanSwipe(custom.lowercase(), 0.12f, 0.20f, 0.05f, 0.05f, seed = 21L)
+            val cands = localDecoder.decode(pts, maxResults = 5)
+            val words = cands.map { it.word }
+            assertEquals("Expected custom word '$custom' first, got $words", custom, words.firstOrNull())
+            assertEquals(
+                "Candidates must be case-insensitively deduplicated",
+                words.size,
+                words.map { it.lowercase() }.toSet().size,
+            )
+        }
+    }
+
+    @Test
+    fun rejectsShortOrEmptyPaths() {
+        assertTrue(decoder.decode(emptyList()).isEmpty())
+        assertTrue(decoder.decode(listOf(SwipePoint(1.0f, 0.0f))).isEmpty())
+        assertTrue(
+            decoder.decode(
+                listOf(
+                    SwipePoint(1.0f, 0.0f),
+                    SwipePoint(1.15f, 0.05f),
+                    SwipePoint(1.25f, 0.08f),
+                ),
+            ).isEmpty(),
+        )
+    }
+
+    @Test
+    fun formatsSpacingCasingPreviousWordAndAlternatives() {
+        assertFalse(SwipeTextHelper.needsLeadingSpace(""))
+        assertFalse(SwipeTextHelper.needsLeadingSpace("hello "))
+        assertFalse(SwipeTextHelper.needsLeadingSpace("hello\n"))
+        assertFalse(SwipeTextHelper.needsLeadingSpace("("))
+        assertFalse(SwipeTextHelper.needsLeadingSpace("\""))
+        assertFalse(SwipeTextHelper.needsLeadingSpace("@"))
+        assertTrue(SwipeTextHelper.needsLeadingSpace("hello"))
+        assertTrue(SwipeTextHelper.needsLeadingSpace("hello,"))
+        assertTrue(SwipeTextHelper.needsLeadingSpace("done."))
+
+        assertEquals("hello", SwipeTextHelper.applyShiftMode("hello", ShiftMode.OFF))
+        assertEquals("I'm", SwipeTextHelper.applyShiftMode("I'm", ShiftMode.OFF))
+        assertEquals("McPhee", SwipeTextHelper.applyShiftMode("McPhee", ShiftMode.OFF))
+        assertEquals("Hello", SwipeTextHelper.applyShiftMode("hello", ShiftMode.SHIFTED))
+        assertEquals("Don't", SwipeTextHelper.applyShiftMode("don't", ShiftMode.SHIFTED))
+        assertEquals("McPhee", SwipeTextHelper.applyShiftMode("McPhee", ShiftMode.SHIFTED))
+        assertEquals("HELLO", SwipeTextHelper.applyShiftMode("hello", ShiftMode.CAPS_LOCK))
+        assertEquals("MCPHEE", SwipeTextHelper.applyShiftMode("McPhee", ShiftMode.CAPS_LOCK))
+
+        assertEquals("want", SwipeTextHelper.extractPreviousWord("I want "))
+        assertEquals("hello", SwipeTextHelper.extractPreviousWord("hello"))
+        assertNull(SwipeTextHelper.extractPreviousWord(""))
+        assertNull(SwipeTextHelper.extractPreviousWord("   "))
+        assertNull(SwipeTextHelper.extractPreviousWord("line one\n"))
+        assertNull(SwipeTextHelper.extractPreviousWord("Sentence. "))
+        assertNull(SwipeTextHelper.extractPreviousWord("Wait, "))
+
+        val inserted = SwipeTextHelper.formatSwipeInsertion("don't", "Hello", ShiftMode.SHIFTED)
+        assertEquals("Don't", inserted.committedWord)
+        assertEquals(" Don't", inserted.fullText)
+        assertTrue(inserted.hadLeadingSpace)
+
+        val noSpace = SwipeTextHelper.formatSwipeInsertion("world", "Hello (", ShiftMode.OFF)
+        assertEquals("world", noSpace.committedWord)
+        assertEquals("world", noSpace.fullText)
+        assertFalse(noSpace.hadLeadingSpace)
+
+        val alts = SwipeTextHelper.buildAlternatives(
+            candidates = listOf(
+                SwipeCandidate("hello", 0.1f),
+                SwipeCandidate("help", 0.3f),
+                SwipeCandidate("HELL", 0.4f),
+                SwipeCandidate("hell", 0.45f),
+                SwipeCandidate("hero", 0.5f),
+                SwipeCandidate("here", 0.6f),
+            ),
+            chosenWord = "Hello",
+            shiftMode = ShiftMode.SHIFTED,
+            maxAlternatives = 4,
+        )
+        assertEquals(listOf("Help", "HELL", "Hero", "Here"), alts)
+    }
+
+    private fun simulateHumanSwipe(
+        word: String,
+        jitter: Float,
+        cornerRadius: Float,
+        driftX: Float,
+        driftY: Float,
+        seed: Long,
+    ): List<SwipePoint> {
+        val rng = Random(seed)
+        val col = SwipeGeometry.collapseLetters(word)
+        val raw = col.map { ch ->
+            val idx = ch - 'a'
+            SwipeGeometry.keyX(idx) to SwipeGeometry.keyY(idx)
+        }
+        val noisy = raw.mapIndexed { i, (baseX, baseY) ->
+            var x = baseX
+            var y = baseY
+            if (i in 1 until raw.lastIndex) {
+                val (px, py) = raw[i - 1]
+                val (nx, ny) = raw[i + 1]
+                val v1x = px - x
+                val v1y = py - y
+                val v2x = nx - x
+                val v2y = ny - y
+                val l1 = hypot(v1x, v1y).coerceAtLeast(1e-4f)
+                val l2 = hypot(v2x, v2y).coerceAtLeast(1e-4f)
+                val bx = v1x / l1 + v2x / l2
+                val by = v1y / l1 + v2y / l2
+                val bl = hypot(bx, by)
+                if (bl > 1e-4f) {
+                    x += (bx / bl) * cornerRadius
+                    y += (by / bl) * cornerRadius
+                }
+            }
+            val jx = (rng.nextFloat() * 2f - 1f) * jitter
+            val jy = (rng.nextFloat() * 2f - 1f) * jitter
+            SwipePoint(x + driftX + jx, y + driftY + jy)
+        }
+        val out = ArrayList<SwipePoint>(noisy.size * 6)
+        for (i in 0 until noisy.lastIndex) {
+            val a = noisy[i]
+            val b = noisy[i + 1]
+            for (s in 0 until 6) {
+                val t = s / 6f
+                out.add(SwipePoint(a.x + t * (b.x - a.x), a.y + t * (b.y - a.y)))
+            }
+        }
+        out.add(noisy.last())
+        return out
+    }
+
+    companion object {
+        private lateinit var en30kText: String
+        private lateinit var bigramsText: String
+        private lateinit var wordToId: Map<String, Int>
+        private lateinit var bigramTable: SwipeBigramTable
+        private lateinit var decoder: SwipeDecoder
+        private var initMs: Long = 0L
+
+        @JvmStatic
+        @BeforeClass
+        fun setUpClass() {
+            val wordfreqRoot = Path.of("src/main/assets/mcphee/vendor/wordfreq")
+            en30kText = Files.readString(wordfreqRoot.resolve("en-30k.txt"))
+            bigramsText = Files.readString(wordfreqRoot.resolve("en-bigrams.txt"))
+
+            val map = HashMap<String, Int>(45_000)
+            var idx = 0
+            for (line in en30kText.lineSequence()) {
+                val w = line.trim()
+                if (w.isNotEmpty()) {
+                    map[w] = idx++
+                }
+            }
+            wordToId = map
+            bigramTable = SwipeBigramTable.parse(bigramsText)
+
+            val nanos = measureNanoTime {
+                decoder = SwipeDecoder.fromAssets(en30kText, bigramsText)
+            }
+            initMs = nanos / 1_000_000L
+        }
+    }
+}

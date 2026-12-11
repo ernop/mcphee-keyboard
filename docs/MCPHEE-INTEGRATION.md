@@ -1,7 +1,7 @@
 # McPhee on Android — Architecture and Integration Record
 
 Originally investigated 2026-09-01; implemented and verified 2026-12-10 in the
-standalone `smart-keyboard` repository against **McPhee 3.14.2** (`ernop/mcphee`).
+standalone `mcphee-keyboard` repository against **McPhee 3.14.2** (`ernop/mcphee`).
 
 ## Settled Architecture Decision: Embed QuickJS, Run Canonical `mcphee.js` Verbatim
 

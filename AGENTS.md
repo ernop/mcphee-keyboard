@@ -1,6 +1,6 @@
-# Smart Keyboard — Project Index for Agents
+# McPhee Keyboard — Project Index for Agents
 
-Standalone Android input method (`com.fuseki.smartkeyboard`) combining precision-tap and
+Standalone Android input method (`com.fuseki.mcpheekeyboard`) combining precision-tap and
 offline slide QWERTY input, persistent SQLite clipboard history, and canonical
 McPhee (`personalized-spelling`) checking executed verbatim inside an embedded
 QuickJS runtime.
@@ -19,7 +19,7 @@ Markdown files linked through this index. Global workspace rules come from
 
 ## Commands
 
-Run from `/home/ef/proj/smart-keyboard`:
+Run from `/home/ef/proj/mcphee-keyboard`:
 
 ```bash
 # Sync McPhee 3.14.2 assets verbatim from ../mcphee

@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "smart-keyboard"
+rootProject.name = "mcphee-keyboard"
 include(":app")

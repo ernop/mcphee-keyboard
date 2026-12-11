@@ -1,4 +1,4 @@
-# Smart Keyboard Project Plan
+# McPhee Keyboard Project Plan
 
 Personal Android keyboard (`InputMethodService`) built from scratch in Kotlin,
 running canonical McPhee (`mcphee.js`) via embedded QuickJS alongside deep

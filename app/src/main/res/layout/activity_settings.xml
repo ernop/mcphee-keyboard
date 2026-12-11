@@ -75,7 +75,7 @@
             android:layout_marginTop="@dimen/spacing_small"
             android:background="@color/clip_item_background"
             android:gravity="top|start"
-            android:hint="Tap here to test Smart Keyboard + McPhee"
+            android:hint="Tap here to test McPhee Keyboard"
             android:inputType="textMultiLine|textCapSentences"
             android:minLines="3"
             android:padding="@dimen/spacing_medium"
@@ -87,7 +87,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="@dimen/spacing_small"
-            android:text="Tap 'Load McPhee Sample' or type above with Smart Keyboard."
+            android:text="Tap 'Load McPhee Sample' or type above with McPhee Keyboard."
             android:textColor="@color/text_secondary"
             android:textSize="13sp" />
 

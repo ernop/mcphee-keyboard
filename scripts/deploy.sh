@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds, installs, activates, and opens Smart Keyboard Settings/Playground on an ADB-connected device.
+# Builds, installs, activates, and opens McPhee Keyboard Settings/Playground on an ADB-connected device.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -53,7 +53,7 @@ APK_PATH="$ROOT/app/build/outputs/apk/debug/app-debug.apk"
 adb "${DEVICE_ARG[@]}" install -r "$APK_PATH"
 
 if [[ "$FULL" == "true" ]]; then
-  IME_ID="com.fuseki.smartkeyboard/.KeyboardService"
+  IME_ID="com.fuseki.mcpheekeyboard/.KeyboardService"
   registered=false
   for _ in $(seq 1 20); do
     if adb "${DEVICE_ARG[@]}" shell ime list -s -a | grep -qF "$IME_ID"; then
@@ -68,7 +68,7 @@ if [[ "$FULL" == "true" ]]; then
   fi
   adb "${DEVICE_ARG[@]}" shell ime enable "$IME_ID"
   adb "${DEVICE_ARG[@]}" shell ime set "$IME_ID"
-  adb "${DEVICE_ARG[@]}" shell am start -n com.fuseki.smartkeyboard/.SettingsActivity
+  adb "${DEVICE_ARG[@]}" shell am start -n com.fuseki.mcpheekeyboard/.SettingsActivity
 fi
 
 echo "Deploy complete."

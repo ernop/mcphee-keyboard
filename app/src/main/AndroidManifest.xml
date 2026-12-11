@@ -8,7 +8,7 @@
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"
-        android:theme="@style/Theme.SmartKeyboard">
+        android:theme="@style/Theme.McPheeKeyboard">
 
         <service
             android:name=".KeyboardService"
@@ -27,7 +27,7 @@
             android:exported="true"
             android:label="@string/settings_title"
             android:windowSoftInputMode="adjustResize"
-            android:theme="@style/Theme.SmartKeyboard">
+            android:theme="@style/Theme.McPheeKeyboard">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -38,7 +38,7 @@
             android:name=".clipboard.ClipboardHistoryActivity"
             android:exported="false"
             android:label="@string/clipboard_history_title"
-            android:theme="@style/Theme.SmartKeyboard" />
+            android:theme="@style/Theme.McPheeKeyboard" />
 
     </application>
 

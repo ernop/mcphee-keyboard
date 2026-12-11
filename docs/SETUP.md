@@ -1,4 +1,4 @@
-# Smart Keyboard Development Setup
+# McPhee Keyboard Development Setup
 
 Build, test, and device deployment runbook for PC and Pixel 9 Pro XL.
 
@@ -42,14 +42,14 @@ then run:
 ```
 
 `--full` builds, installs (`adb install -r`), enables and selects
-`com.fuseki.smartkeyboard/.KeyboardService`, and opens `SettingsActivity` with
+`com.fuseki.mcpheekeyboard/.KeyboardService`, and opens `SettingsActivity` with
 the interactive McPhee Test Playground.
 
 To enable or switch keyboards manually over ADB:
 
 ```bash
-adb shell ime enable com.fuseki.smartkeyboard/.KeyboardService
-adb shell ime set com.fuseki.smartkeyboard/.KeyboardService
+adb shell ime enable com.fuseki.mcpheekeyboard/.KeyboardService
+adb shell ime set com.fuseki.mcpheekeyboard/.KeyboardService
 ```
 
 ## Viewing Logs

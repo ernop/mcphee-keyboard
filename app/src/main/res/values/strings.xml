@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Smart Keyboard</string>
-    <string name="settings_title">Smart Keyboard</string>
+    <string name="app_name">McPhee Keyboard</string>
+    <string name="settings_title">McPhee Keyboard</string>
     <string name="clipboard_history_title">Paste History</string>
     <string name="subtype_en_us">English (US)</string>
     <string name="clipboard_empty">No clips saved yet</string>

@@ -1,6 +1,6 @@
 # Existing Android Keyboard Projects Research
 
-Research conducted to find existing projects with similar goals to Smart Keyboard.
+Research conducted to find existing projects with similar goals to McPhee Keyboard.
 
 ## Summary
 
@@ -205,7 +205,7 @@ There are many standalone clipboard manager apps on Android, but integrating cli
 
 ---
 
-## Key Takeaways for Smart Keyboard
+## Key Takeaways for McPhee Keyboard
 
 ### What's Already Been Done Well
 1. **Clipboard history in keyboard**: HeliBoard, FlorisBoard have this

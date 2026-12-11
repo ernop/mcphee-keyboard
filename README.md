@@ -1,4 +1,4 @@
-# Smart Keyboard
+# McPhee Keyboard
 
 Personal Android keyboard (`InputMethodService`) built for precision tapping,
 offline slide typing, persistent clipboard history, and
@@ -50,6 +50,6 @@ for technical documentation.
 # Verify McPhee asset sync, run JVM QuickJS tests, and build app-debug.apk
 ./scripts/build.sh
 
-# Build, install, enable, select Smart Keyboard, and open the playground
+# Build, install, enable, select McPhee Keyboard, and open the playground
 ./scripts/deploy.sh --full
 ```

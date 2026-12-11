@@ -4,13 +4,13 @@ plugins {
 }
 
 android {
-    namespace = "com.fuseki.smartkeyboard"
+    namespace = "com.fuseki.mcpheekeyboard"
     compileSdk {
         version = release(37) { minorApiLevel = 2 }
     }
 
     defaultConfig {
-        applicationId = "com.fuseki.smartkeyboard"
+        applicationId = "com.fuseki.mcpheekeyboard"
         minSdk = 28
         targetSdk = 36
         versionCode = 1
