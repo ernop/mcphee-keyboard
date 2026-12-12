@@ -1,5 +1,14 @@
 # McPhee on Android — Architecture and Integration Record
 
+> **2026-12-11 Cutover to 100% Native Kotlin:** QuickJS (`quickjs-kt`), `mcphee.js`,
+> `mcphee_bridge.js`, and `typo.min.js` were retired on 2026-12-11 in favor of a pure
+> native Kotlin implementation (`HunspellDictionary.kt` + `McPheeEngine.kt`) over the
+> bundled dictionary/frequency/bigram/origin data assets. Measured JVM speedups:
+> `init` `616ms → 110ms` (5.6×), cold `analyze` `261ms → 4ms` (65×), `analyzeForIme`
+> `241ms → 8ms` (30×), Hunspell `underilnes` `214ms → 6ms` (35×). See
+> [LAYOUT-AND-UI-DESIGN.md](LAYOUT-AND-UI-DESIGN.md#2-engine-architecture-100-native-kotlin-completed-2026-12-11).
+> The historical QuickJS integration record below is kept for context only.
+
 Originally investigated 2026-09-01; implemented and verified 2026-12-10 in the
 standalone `mcphee-keyboard` repository against **McPhee 3.14.2** (`ernop/mcphee`).
 

@@ -34,31 +34,24 @@ organization, product design, issue tracking, telemetry evaluation, and implemen
 
 ---
 
-## 2. Engine Architecture: JS (QuickJS) vs Native Kotlin
+## 2. Engine Architecture: 100% Native Kotlin (Completed 2026-12-11)
 
-**Question:** Are we required to use JavaScript (`mcphee.js` in QuickJS), and is it fast enough
-given our current focus on the Android keyboard?
+QuickJS (`quickjs-kt-android`, `quickjs-kt-jvm`, `mcphee.js`, `mcphee_bridge.js`, `typo.min.js`)
+has been **completely retired** in favor of **100% native compiled Kotlin** (`HunspellDictionary.kt`
++ `McPheeEngine.kt` + `TapWordSuggester.kt` + `SwipeDecoder.kt`), running native ARM64 machine
+code under ART with zero JNI marshaling overhead:
 
-- **Not required.** QuickJS was chosen originally to share `mcphee.js` verbatim with the web
-  app (`../mcphee`) with zero rule drift.
-- **Speed reality (measured):**
-  - **Live typing / spatial decoding / real-time autocorrect: JS is NOT fast enough** and
-    cannot see raw `(x, y)` touch coordinates (`~600ms` init, `~230ms` cold pass, `~214ms` on a
-    long Hunspell typo, and misses 3-slip typos like `ragibfs` completely). `TapWordSuggester`
-    (`0.2ms`) and `SwipeDecoder` (`0.6ms`) are already native compiled Kotlin.
-  - **Full-block review (`McPhee Mode`):** Single-pass cached `analyzeForIme` (`0ms` repeat,
-    `~230ms` cold off-UI-thread) is acceptable asynchronously, though slower than native Kotlin.
-- **Architectural options:**
-  - **Option K1 (Recommended now — Native Kotlin Core + QuickJS Full-Block Review):** Put **100%**
-    of live typing, continuous space-agnostic touch-cloud decoding, weird-space live fixes,
-    next-word prediction, personal dictionary lookup, clipboard/phrases, and `Fix Spaces` in
-    compiled Kotlin (`<1–2ms`). Keep `mcphee.js` *strictly* for asynchronous Full-Text Edit Mode
-    (subtle echo/obscure repetitions, caps style, Anglo-Saxon origins, deep Hunspell fallback).
-  - **Option K2 (Full Native Kotlin — Retire QuickJS later if Android stays sole focus):**
-    Port the remaining full-block rules (repetitions, caps, origins, word lookup) into Kotlin
-    and delete `quickjs-kt`. Gains: `~50ms` cold startup (12× faster), `~5–15ms` full-block
-    checks (20× faster), smaller APK, removes `compileSdk 37.2` constraint, and lets full-block
-    review use touch history directly. Costs: diverges from web `../mcphee` unless web is paused.
+- **Init:** `616ms` → **`110ms`** (5.6× faster; parallel asset loading on `Dispatchers.Default`).
+- **Full-block `analyze` cold:** `261ms` → **`4ms`** (65× faster); cached **`0ms`**.
+- **Single-pass `analyzeForIme` cold:** `241ms` → **`8ms`** (30× faster); cached **`0ms`**.
+- **Long Hunspell typo (`underilnes` → `underlines`):** `214ms` → **`6ms`** (35× faster).
+- **Contextual/split checks (`walke`, `beauti ful`, `cuta ll`):** `22–46ms` → **`1–2ms`** (23× faster).
+- **Zero JS native `.so` bloat** across all 4 ABIs, and all future full-block checks can share
+  touch-coordinate streams and lexicon indexes directly in RAM.
+
+*(Why Kotlin over C++/Rust NDK? ART AOT compiles Kotlin directly to ARM64 machine code with
+0.2ms tap queries — 40× faster than a 120Hz frame — while avoiding NDK cross-compile toolchains
+and per-keystroke JNI marshaling overhead.)*
 
 ---
 
@@ -69,12 +62,34 @@ given our current focus on the Android keyboard?
 | **Active-word completion & garble decoding** | Live Typing Strip (always above keys) | Works mid-word too ([Issue 11](issues/11-midword-tap-kills-suggestions-and-analysis.md)); never promotes unresolved typos; bigram next-word chips when between words. |
 | **Word power tools** (`✕w`, `←✕`, `✕→`, `→|`, `Undo`, `Del`) | Fixed 1-tap `✕w` in Typing Mode + `⌫` swipe-left gesture + full row in `Nav` & `McPhee Mode` | `✕w` never shifts neighbors; `Undo` reverts last edit/fix/clear/LLM rewrite. |
 | **Nav keys** (arrows, word jumps, Home/End, Select, Error jump) | Spacebar horizontal trackpad (0-tap!) + 1-tap `Nav` drawer | Drops duplicate `All/Copy/Cut`; adds `◀ Err` / `Err ▶` issue jumping ([Issue 07](issues/07-nav-duplicate-conflicting-clipboard-keys.md)). |
-| **Paste & Full Clipboard History** | 1-tap `Paste` (current clip) + 1-tap `Clip` drawer (keeps **ALL** clips forever) | **Deterministic:** never time-gated ("only if fresh"). Strip `https://`/`http://`/`www.` from URL previews; aggregate/group repeated URLs by domain. Never suggest unsuitable clips (e.g., never URL mid-word or in prose). |
+| **Paste & Full Clipboard History** | 1-tap `Paste` (current clip) + 1-tap `Clip` drawer (keeps **ALL** clips forever) | **Deterministic:** never time-gated ("only if fresh"). Smart preview shortening & hygiene (below). Never suggest unsuitable clips (e.g., never URL mid-word or in prose). |
 | **Full-Block Review & Editing (`McPhee Mode`)** | 1-tap `[McPhee ! N]` enters dedicated Full-Text Edit Mode in-place | Start-to-finish issues, subtle `echo`/`obscure` repetitions, `Fix All`, `Fix Spaces`, `Caps`, `Origins`, `Dict`, `casual/normal/formal`, plus 1-tap `All`/`CopyAll`/`CutAll`/`Undo`/`◀ Err`/`Err ▶`. |
 | **Weird-Space Cleanup** | Live (decoder) + 1-tap `Fix Spaces` in `McPhee Mode` | Live: missing spaces (`oiecebof`, `Ibjustvjee`), split words (`beauti ful`), double spaces, space before punctuation. Full-block: repeated spaces, NBSP/tabs from pastes, stray pre-punctuation spaces, missing post-punctuation spaces, trailing spaces. |
 | **Personal Dictionary** | 1-tap inline `+Dict` chip + `Dict` tab in `McPhee Mode` | Confirmed working end-to-end (`McPheeEngine` + `TapWordSuggester` + `SwipeDecoder`). Disable/avoid Android's OS `Add to dictionary` popup (`McPheeSpellCheckerService`). |
 | **Future: Personal Phrases** | `Phrases` tab inside `Clip` drawer + explicit shortcut chip in Live Strip | Same 1-tap insert muscle memory as past clips; explicit tap only (no silent expansion). |
 | **Future: LLM Writing Tools** | Dedicated `AI` tab/launcher (visible once backend configured) | `Selection` vs `Full block` scope, configurable outer-prompt buttons, preview + 1-tap `Undo`, explicit error notices. |
+
+### Smart Clipboard Shortening & Normalization Rules (Beyond Stripping `https://`)
+
+1. **URL previews & aggregation:**
+   - Strip redundant scheme & prefixes: `https://`, `http://`, `www.`, `m.` (mobile subdomain).
+   - Strip noisy tracking parameters in previews (and offer clean-paste option): `utm_*`,
+     `si`, `fbclid`, `gclid`, `ref_src`, `feature=shared`, X/Twitter `s`/`t` share tokens.
+   - **Middle-truncate** long paths to keep **host + meaningful tail** (`github.com/…/KeyboardService.kt`
+     instead of useless prefix truncation like `github.com/ernop/mcphee-keyb…`).
+   - Normalize trailing `/` and tracking params when deduplicating, and group multiple clips
+     from the same domain (`github.com (3)` expandable in the Clip drawer).
+2. **Text & pasted-prose hygiene:**
+   - Strip invisible clipboard junk in previews (and optionally on paste): zero-width spaces
+     (`\u200B`), BOM (`\uFEFF`), and non-breaking spaces (`\u00A0` → regular space).
+   - Collapse multi-line whitespace/tabs into compact `↵` / single-space preview lines; trim
+     leading/trailing whitespace.
+   - Show compact type/length badges (`URL`, `OTP`, `Code`, `Email`, `Phone`, `42w`) so you
+     recognize clips at a glance without reading 80 characters.
+3. **Deterministic context suitability:**
+   - Never surface clipboard chips while `activeWord != null` (mid-word).
+   - Prefer `OTP` / numeric codes in verification/number fields, `URL` clips in URL/empty fields,
+     and text snippets in prose fields — strictly deterministic from field type + cursor state.
 
 ---
 
@@ -114,57 +129,84 @@ keyboards refuse to ship:
 
 ---
 
-## 5. Continuous Space-Agnostic Touch-Cloud Decoder (Built for Garble)
+## 5. Detailed Plan: Eliminating All Hard Limits (Continuous Space-Agnostic Touch-Cloud Decoder)
 
-Current `TapWordSuggester` fails on `oiecebof` → `piece of`, `Ibjustvjee` → `I just ...`,
-`ragibfs` → `ratings`, and `rhabj` → `thank` because of three structural flaws:
-1. Hard edit caps (`maxDiffs = 2`, `OSA <= 2`).
-2. Spacebar treated as an infallible hard word separator.
-3. Raw `(x, y)` coordinates discarded after each Space or when >2 letters differ.
+Current `TapWordSuggester` fails on `oiecebof` → `piece of`, `Ibjustvjee` → `I just need`,
+`ragibfs` → `ratings`, and `rhabj` → `thank` because of three hard-coded cliffs:
+1. Hard substitution/edit caps (`maxDiffs = 2`, `OSA <= 2`).
+2. Spacebar treated as an infallible delimiter, and split logic requiring exact/edit-0 halves.
+3. Raw `(x, y)` coordinates wiped at every Space and ignored whenever >2 letters differ.
 
-**New Native Kotlin Decoder Design (Track B):**
-- **Rolling touch buffer:** Keep the last ~20 raw `(x, y, down/up)` touch events across Space
-  boundaries instead of wiping on Space.
-- **27-key continuous spatial model (Space = key #27):** Score every tap against all 26 letters
-  AND the Spacebar band using a 2D Gaussian calibrated from `@ernop`'s telemetry (including
-  per-key bias + variance). A low `b`/`v`/`n` tap naturally carries probability mass for *both*
-  that letter and Space.
-- **Correlated hand-drift model:** Allow a small shared `(Δx, Δy)` word-level offset so 3–4
-  consistently shifted adjacent hits (`ragibfs` → `ratings`, `rhabj` → `thank`) score cleanly
-  with zero hard edit-2 rejection cliff.
-- **Unified beam / Viterbi phrase search:** Simultaneously explores substitutions (any count,
-  continuous distance cost), insertions, deletions, transpositions, missing spaces (multi-word
-  splits), and accidental extra spaces (merges) weighted by `en-30k` + `en-bigrams` + personal
-  dictionary priors.
-- **Anti-garbage filter:** Unresolved unknown strings are NEVER inserted into `cachedContextWords`
-  and NEVER boosted as autocomplete candidates.
+### 4-Stage Native Kotlin Replacement Plan (Target: `< 1.0ms` per tap)
+
+1. **Stage 1 — Touch Physics & Rolling Stream (`TapStreamBuffer`):**
+   - Lock Spacebar down-events against upward `ACTION_MOVE` mutation into `v`/`b`/`n` ([Issue 14](issues/14-spacebar-drag-mutates-to-vbn.md)).
+   - Keep a rolling ring buffer of the last ~24 raw touches `(downX, downY, upX, upY, durationMs, committedChar)`
+     **across Space boundaries** instead of clearing on Space.
+   - Calibrate per-key Gaussian centers `(μ_x[k], μ_y[k], σ_x[k], σ_y[k])` from telemetry.
+2. **Stage 2 — Continuous 27-Key Emission + Correlated Hand-Drift Scoring (Kills Edit-2 Cliff):**
+   - Treat **Space as key #27** with its real spatial band (`y = 3.75`, `x ∈ [2.2..7.8]`). Every
+     touch `t_i` emits continuous Gaussian log-likelihood `E(t_i | k)` for `a..z` AND `SPACE`.
+   - Replace `if (diffs > 2) break` with **cumulative spatial cost pruning** (`totalCost > beamBudget`).
+   - Add **word-level correlated drift compensation:** for candidate word `w` of length `L`,
+     estimate shared thumb drift `(Δx*, Δy*) = clamp(mean(t_i - center(w_i)), ±0.85)` and score
+     `driftPenalty(Δx*, Δy*) + Σ ||t_i - (center(w_i) + Δ*)||²`. When 3–4 adjacent keys shift
+     together (`ragibfs` → `ratings`, `rhabj` → `thank`), residual error collapses and the word wins.
+3. **Stage 3 — Unified Flat-Trie Beam Phrase Decoder (Kills Sacred Space & Exact-Half Rules):**
+   - Build a flat primitive `IntArray` prefix trie over `en-30k` + contractions + custom words
+     (~75k nodes, ~2MB RAM, <15ms init).
+   - Advance a beam of `K = 32` hypotheses across `t_0..t_{n-1}` with **5 unified transitions**
+     (no separate exact-split hacks!):
+     1. **Letter advance:** step trie to child `c` paying `E(t_i | c)` (any number of slips!).
+     2. **Word boundary (noisy Space):** from any word-end trie node, pay bigram LM cost
+        `SwipeBigramTable(prevWord, word)` and jump to trie root via EITHER `E(t_i | SPACE)`
+        (recovers low `b`/`v`/`n` hits like `oiecebof` → `piece of`, `Ibjustvjee` → `I just ...`)
+        OR zero-touch missed-space penalty `λ_miss_space` (recovers `thequick`, `readyti`).
+     3. **Extra touch / drag-typo / accidental space skip:** skip `t_i` with penalty `λ_del`
+        (discounted when `t_i` is an accidental Space mid-word like `beauti ful` → `beautiful`
+        or right next to `t_{i-1}` like `ggreat`).
+     4. **Dropped letter:** advance trie one child without consuming `t_i` (`λ_ins`, recovers `abou`, `walke`).
+     5. **Adjacent transposition:** lookahead swap `(t_i, t_{i+1})` (`λ_trans`, recovers `oshuld`, `teh`).
+   - **Performance budget:** `L <= 16` × `K = 32` × ~5 top transitions ≈ 2,500 primitive array ops
+     → **`~0.4–1.0ms` in native Kotlin**.
+4. **Stage 4 — Anti-Garbage Filter & Confidence Calibration:**
+   - Never insert unresolved/unknown tokens into `cachedContextWords` or autocomplete ([Issue 02](issues/02-context-cache-pollutes-suggestions.md)).
+   - Auto-commit only when `best` is a verified dictionary/custom phrase AND beats runner-up by
+     a calibrated margin; otherwise offer top 3–4 candidates as 1-tap chips in the Live Strip.
 
 ---
 
-## 6. Continuous Telemetry Loop ("Now and Forever")
+## 6. Evolving Cross-Device Telemetry Architecture (Android + PC)
 
-Real typing data is already flowing into `mcphee_telemetry.db` on the Pixel 9 Pro XL
-(`851` sessions, `9,736` key events, `640` correction events as of 2026-12-11).
+Telemetry evaluation is a **living foundation that evolves with the data**, not a frozen script:
 
-**Permanent analysis & improvement pipeline:**
-1. **Pull:** `./scripts/pull-telemetry.sh` copies the DB privately to gitignored `eval/data/latest.db`
-   and runs `scripts/eval-telemetry.py`.
-2. **Diagnose (now fixed & expanded in `eval-telemetry.py`):**
-   - True `SwipeGeometry` per-key `(mean_dx, mean_dy, radius_sd)` bias map.
-   - Spacebar-band leakage into `z/x/c/v/b/n/m`.
-   - Backspace-to-tap ratio, auto-correct survival, tap-suggestion rank curve, and ignored/reverted clusters.
-3. **Fix telemetry blind spots (upcoming):**
-   - Currently only 40 of 96 keystroke sessions retain `final_text` because chat apps clear the
-     compose box when pressing Send *before* `onFinishInputView()` fires. Add periodic/pre-clear
-     text snapshots (still skipping passwords & Direct Boot) AND add a session-keystroke
-     reconstructor to `eval-telemetry.py` so every typed burst can be audited.
-4. **Close the loop:** Export mined failures via `--export-cases`, convert real garbled bursts
-   (with their real `(x, y)` tap traces!) into automated `TypingEvalSuiteTest` cases, re-tune
-   decoder weights & per-key hit offsets, and measure backspace-ratio drop on the next pull.
+- **Android collector (`mcphee_telemetry.db`):** Pre-Send `final_text` retention fixed
+  (2026-12-11) so chat/search apps that clear the box on Send no longer drop typed text.
+  Baseline (`eval/data/latest.db`): `35.3%` backspace-to-tap ratio (`2,174 / 6,160`, vs typical
+  smartphone `10–15%`).
+- **PC collector (`~/proj/mybrowser/utilities/pc-typing-telemetry/`):** Hardened `evdev`
+  service (`mcphee-pc-telemetry.service`, `User=ef`, `SupplementaryGroups=input`, `UMask=0077`)
+  capturing microsecond hold/flight/rollover timings, full keystreams, and auto-mined
+  `edit_episodes` (`erased_text` → `retyped_word`) into private `0600` SQLite, with `ScrollLock`
+  instant privacy pause and side-by-side Android comparison (`eval_pc_telemetry.py`).
+- **How evaluation will grow over time:**
+  1. **Now (v1 descriptive):** Backspace rates, Spacebar leakage, true per-key `(dx, dy)` bias,
+     and mined revert/erase pairs across Android + PC.
+  2. **Next (v2 offline replay A/B harness):** Replay historical raw `(x, y)` touch streams
+     through old vs new decoders to measure exact top-1 / top-3 recovery and simulated backspace
+     reduction before deploying changes.
+  3. **Later (v3 rolling drift & personal model training):** Track weekly trends per app/device,
+     cluster newly emerging typo patterns, auto-fit per-key Gaussian hit boxes & confusion
+     matrices, and train lightweight personal language/reranking models across Android + PC.
 
 ---
 
 ## 7. Unified Execution Roadmap (Tracks A, B, C)
+
+### Completed (2026-12-11)
+- [x] **100% Native Kotlin engine cutover:** Retired QuickJS/`mcphee.js`; `65×` faster cold analysis (`4ms`), `35×` faster Hunspell (`6ms`), `38/38` tests passing.
+- [x] **Android pre-Send telemetry fix:** Retain last non-empty session text before Send/Enter clears the field.
+- [x] **PC full-typing telemetry service built & dry-run verified** in `mybrowser/utilities/pc-typing-telemetry/`.
 
 ### Track B0 — Immediate High-Impact Bugs & Ergonomics (Zero UI-Decision Blockers)
 1. **[Issue 14](issues/14-spacebar-drag-mutates-to-vbn.md):** Lock Spacebar down-touches against
@@ -178,26 +220,23 @@ Real typing data is already flowing into `mcphee_telemetry.db` on the Pixel 9 Pr
    and contextual `id` → `I'd`.
 5. **Disable OS dictionary popup:** Stop Android system `Add to dictionary` popups cleanly.
 
-### Track A1 — Stationary Direct Chrome, Full-Text Edit Mode & Clip Drawer (`Issues 03, 05, 06, 07, 08, 11, 12`)
+### Track A1 — Stationary Direct Chrome, Full-Text Edit Mode & Smart Clip Drawer (`Issues 03, 05, 06, 07, 08, 11, 12`)
 1. Implement zero-jump direct header (chosen **L1 2-Row** or **L2 3-Row** — zero 2-step toolboxes)
    with 1-tap `McPhee Mode` toggle, 1-tap `Clip` drawer, 1-tap `Paste`, 1-tap `✕w`, and 6-key
    bottom row (`5.0u` Spacebar).
 2. Dedicate Live Typing Strip strictly to active word (including mid-word cursor), bigram
    next-word prediction, and inline 1-tap `+Dict`; remove false green `✓` and unsuitable clips.
-3. Upgrade `Clip` drawer: keep ALL clips, strip `https://`/`http://`/`www.` from URLs, group
-   repeated URLs by domain, deterministic rules only.
+3. Upgrade `Clip` drawer: keep ALL clips, apply smart URL/text shortenings (strip scheme/`www.`/`m.`/tracking params, middle-truncate paths, domain aggregation, invisible-char hygiene), deterministic rules only.
 4. Upgrade `McPhee Mode` (Full-Text Edit drawer): add `Fix Spaces`, direct `All/CopyAll/CutAll/Undo`,
    `◀ Err/Err ▶` jumping, and tap-to-jump on unfixable issues.
 5. Upgrade `Nav` pad: drop duplicate `All/Copy/Cut`, add `◀ Err/Err ▶` and `[←✕][✕w][✕→][→|]` row.
 
 ### Track B1 — Continuous Space-Agnostic Touch-Cloud Decoder (`Issues 01, 04, 09`)
-1. Rolling `(x, y)` tap buffer across Space boundaries.
-2. Continuous 27-key Gaussian + correlated hand-drift beam decoder (removes edit-2 cliff and
-   handles `oiecebof` → `piece of`, `Ibjustvjee`, `ragibfs` → `ratings`, `rhabj` → `thank`).
-3. Per-key invisible hit-center calibration from `eval-telemetry.py`.
+1. `TapStreamBuffer` (rolling `(x, y)` touch history across Space boundaries).
+2. Flat-trie 27-key Gaussian + correlated hand-drift beam decoder (Section 5 Stages 1–4).
+3. Offline replay harness over pulled `eval/data/*.db` + per-key hit-center calibration.
 
-### Track A2 & C — Phrases, LLM Tools, Telemetry Capture & Optional Full-Kotlin Cutover
-1. Fix pre-Send telemetry text capture + keystroke-session reconstructor in `eval-telemetry.py`.
-2. Add `Phrases` tab to `Clip` drawer + explicit shortcut chips in Live Strip.
-3. Phase 5 explicit LLM Writing Tools inside `McPhee Mode` (`AI` tab) with preview & Undo.
-4. Re-evaluate Option K2 (retiring QuickJS for 100% native Kotlin) once Track B1 is live.
+### Track A2 & C — Phrases, LLM Tools & Cross-Device Unification
+1. Add `Phrases` tab to `Clip` drawer + explicit shortcut chips in Live Strip.
+2. Phase 5 explicit LLM Writing Tools inside `McPhee Mode` (`AI` tab) with preview & Undo.
+3. Unify Android + PC telemetry analysis and personal typo/vocabulary adaptation.

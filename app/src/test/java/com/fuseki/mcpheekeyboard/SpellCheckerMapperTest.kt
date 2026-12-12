@@ -220,11 +220,7 @@ class SpellCheckerMapperTest {
         val loader = object : McPheeAssetLoader {
             override fun readText(relativePath: String): String {
                 val clean = relativePath.removePrefix("/").removePrefix("mcphee/")
-                val target = if (relativePath == "mcphee_bridge.js") {
-                    assetRoot.resolve("mcphee_bridge.js")
-                } else {
-                    assetRoot.resolve("mcphee").resolve(clean)
-                }
+                val target = assetRoot.resolve("mcphee").resolve(clean)
                 return Files.newInputStream(target).use { input ->
                     McPheeAssetLoader.readStream(input, relativePath)
                 }

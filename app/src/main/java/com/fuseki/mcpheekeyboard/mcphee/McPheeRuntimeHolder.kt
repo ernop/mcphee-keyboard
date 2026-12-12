@@ -9,7 +9,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
-/** Process-wide holder for the single QuickJS + McPhee runtime shared by KeyboardService and SettingsActivity. */
+/** Process-wide holder for the single native Kotlin McPhee runtime shared by KeyboardService and SettingsActivity. */
 object McPheeRuntimeHolder {
 
     enum class Status {

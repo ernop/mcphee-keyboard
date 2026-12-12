@@ -35,10 +35,10 @@ class McPheeEngineTest {
     @Test
     fun initializesCanonicalMcpheeAndReportsTimings() = runBlocking {
         val info = engine.initialize()
-        assertEquals("3.14.3", info.version)
+        assertEquals(McPheeEngine.ENGINE_VERSION, info.version)
         assertTrue("Expected spell checker", info.checkers.contains("spell"))
         assertTrue("Expected spell2026 checker", info.checkers.contains("spell2026"))
-        println("McPhee JVM QuickJS init=${engine.initDurationMs}ms version=${info.version}")
+        println("McPhee Native Kotlin init=${engine.initDurationMs}ms version=${info.version}")
     }
 
     @Test
@@ -50,7 +50,7 @@ class McPheeEngineTest {
         val coldMs = engine.lastAnalyzeDurationMs
         engine.analyze(text, profile = "standard", caret = null, includeFixes = true)
         val warmMs = engine.lastAnalyzeDurationMs
-        println("McPhee JVM QuickJS analyze cold=${coldMs}ms warm=${warmMs}ms issues=${analysis.issues.size}")
+        println("McPhee Native Kotlin analyze cold=${coldMs}ms warm=${warmMs}ms issues=${analysis.issues.size}")
 
         val teh = analysis.issues.first { it.value == "teh" }
         assertEquals("misspelled", teh.classification)
@@ -249,7 +249,7 @@ class McPheeEngineTest {
         val cachedImeMs = engine.lastAnalyzeDurationMs
         assertEquals(check, cached)
         assertEquals("Expected cached analyzeForIme to take 0ms", 0L, cachedImeMs)
-        println("McPhee JVM QuickJS analyzeForIme cold=${coldImeMs}ms cached=${cachedImeMs}ms")
+        println("McPhee Native Kotlin analyzeForIme cold=${coldImeMs}ms cached=${cachedImeMs}ms")
 
         // Adding custom word must invalidate cache so zxqtest clears immediately
         engine.addCustomWord("zxqtest")
@@ -271,11 +271,7 @@ class McPheeEngineTest {
         val loader = object : McPheeAssetLoader {
             override fun readText(relativePath: String): String {
                 val clean = relativePath.removePrefix("/").removePrefix("mcphee/")
-                val target = if (relativePath == "mcphee_bridge.js") {
-                    assetRoot.resolve("mcphee_bridge.js")
-                } else {
-                    assetRoot.resolve("mcphee").resolve(clean)
-                }
+                val target = assetRoot.resolve("mcphee").resolve(clean)
                 return Files.newInputStream(target).use { input ->
                     McPheeAssetLoader.readStream(input, relativePath)
                 }

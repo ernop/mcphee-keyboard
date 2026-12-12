@@ -1,9 +1,11 @@
 # McPhee Keyboard — Project Index for Agents
 
-Standalone Android input method (`com.fuseki.mcpheekeyboard`) combining precision-tap (with
-`TapWordSuggester` spatial touch + contraction + prefix chips) and offline slide QWERTY
-input, persistent SQLite clipboard history, and canonical McPhee (`personalized-spelling`)
-checking executed verbatim inside an embedded QuickJS runtime.
+Standalone Android input method (`com.fuseki.mcpheekeyboard`) written 100% in native
+Kotlin (ART AOT compiled, zero JavaScript/QuickJS runtime), combining precision-tap
+(`TapWordSuggester`), offline slide QWERTY (`SwipeDecoder`), persistent SQLite clipboard
+history, and a native Kotlin McPhee engine (`HunspellDictionary` + `McPheeEngine`) over
+bundled Hunspell (`en_US` + `en_US_2026`), frequency (`en-30k`), bigram (`en-bigrams`),
+and etymology (`en-origins`) data assets.
 
 All durable project decisions, measurements, and guides live in checked-in
 Markdown files linked through this index. Global workspace rules come from
@@ -40,10 +42,7 @@ organization, product requirements, UI architecture, issue tracking, and telemet
 Run from the repository root:
 
 ```bash
-# Sync McPhee 3.14.3 assets verbatim from ../mcphee
-./scripts/sync-mcphee.sh
-
-# Verify asset parity, run JVM QuickJS tests, and build app-debug.apk
+# Run all JVM unit tests (native Kotlin McPhee + TapWordSuggester + SwipeDecoder) and build APK
 ./scripts/build.sh
 
 # Build, install, enable/set IME, and open the test playground on a connected device
@@ -55,15 +54,19 @@ Run from the repository root:
 # Pull local typing telemetry SQLite DB from an ADB device and summarize
 ./scripts/pull-telemetry.sh
 
-# Re-run offline analysis against the latest pulled database
+# Re-run offline analysis against the latest pulled Android database
 python3 scripts/eval-telemetry.py eval/data/latest.db
+
+# Analyze PC full-typing telemetry side-by-side with Android (from hub repo mybrowser)
+python3 ../mybrowser/utilities/pc-typing-telemetry/eval_pc_telemetry.py
 ```
 
 ## Guardrails
 
-- **Never port McPhee rules to Kotlin.** Keep `app/src/main/assets/mcphee/`
-  byte-identical to `../mcphee` via `./scripts/sync-mcphee.sh`. Put only thin
-  host/UI glue in `app/src/main/assets/mcphee_bridge.js` and `McPheeEngine.kt`.
+- **100% Native Kotlin (no JS/QuickJS runtime).** Keep all live decoding, Hunspell lookup,
+  region/context fixing, repetition detection, caps/origins analysis, and personal dictionary
+  logic in native compiled Kotlin (`HunspellDictionary.kt`, `McPheeEngine.kt`, `TapWordSuggester.kt`,
+  `SwipeDecoder.kt`) over the bundled data files under `app/src/main/assets/mcphee/vendor/`.
 - **Never auto-fix repetitions.** `echo` and `obscure` chips jump between
   occurrences and open dismissal/dictionary actions; choosing a replacement word
   stays the author's job.
@@ -75,5 +78,4 @@ python3 scripts/eval-telemetry.py eval/data/latest.db
   `settings.json` (`settings.example.json` checked in) and surface failures
   explicitly with retry controls.
 - **Keep AGP 9.x Kotlin convention.** Do not re-add `org.jetbrains.kotlin.android`
-  to `app/build.gradle.kts` (AGP 9.4.1 provides built-in Kotlin support), and
-  preserve `compileSdk` >= 37.2 required by `quickjs-kt-android:1.1.3`.
+  to `app/build.gradle.kts` (AGP 9.4.1 provides built-in Kotlin support).

@@ -41,12 +41,7 @@ class AndroidMcPheeAssetLoader(context: Context) : McPheeAssetLoader {
 
     override fun readText(relativePath: String): String {
         val clean = relativePath.removePrefix("/").removePrefix("mcphee/")
-        val path = if (relativePath == "mcphee_bridge.js") {
-            "mcphee_bridge.js"
-        } else {
-            "mcphee/$clean"
-        }
-        return McPheeAssetLoader.readStream(assets.open(path), relativePath)
+        return McPheeAssetLoader.readStream(assets.open("mcphee/$clean"), relativePath)
     }
 }
 

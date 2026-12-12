@@ -173,6 +173,8 @@ class KeyboardService :
     private var lastAnalyzedProfile: String? = null
     private var lastAnalyzedWithCaps: Boolean = false
     private var lastAnalyzedGen: Long = -1L
+    private var lastNonEmptySessionText: String? = null
+    private var lastNonEmptySessionIssueCount: Int? = null
 
     private var analyzeJob: Job? = null
     private var refreshJob: Job? = null
@@ -508,6 +510,8 @@ class KeyboardService :
         if (!shouldRecordTelemetry()) return
         val repo = telemetryRepository ?: return
         telemetrySessionOpen = true
+        lastNonEmptySessionText = null
+        lastNonEmptySessionIssueCount = null
         repo.beginSession(
             startedAtMs = System.currentTimeMillis(),
             appPackage = currentPackageName,
@@ -524,7 +528,12 @@ class KeyboardService :
         if (!telemetrySessionOpen) return
         telemetrySessionOpen = false
         val repo = telemetryRepository ?: return
-        val finalText = if (!currentFieldIsPassword && isUserUnlocked()) {
+        val cachedPreSendText = lastNonEmptySessionText
+        val cachedPreSendIssues = lastNonEmptySessionIssueCount
+        lastNonEmptySessionText = null
+        lastNonEmptySessionIssueCount = null
+
+        val liveText = if (!currentFieldIsPassword && isUserUnlocked()) {
             if (lastAnalyzedText != null && lastAnalyzedGen == inputGeneration) {
                 lastAnalyzedText
             } else if (ic != null) {
@@ -535,7 +544,18 @@ class KeyboardService :
         } else {
             null
         }
-        val finalIssueCount = if (finalText != null) latestAnalysis?.counts?.total else null
+        // Chat/search apps often clear the compose box on Send before onFinishInputView() runs;
+        // retain the last non-empty snapshot from this session instead of dropping final_text.
+        val finalText = when {
+            !liveText.isNullOrBlank() -> liveText
+            !cachedPreSendText.isNullOrBlank() -> cachedPreSendText
+            else -> liveText
+        }
+        val finalIssueCount = when {
+            !liveText.isNullOrBlank() -> latestAnalysis?.counts?.total
+            !cachedPreSendText.isNullOrBlank() -> cachedPreSendIssues
+            else -> null
+        }
         repo.finishSession(
             endedAtMs = System.currentTimeMillis(),
             finalText = finalText,
@@ -1704,6 +1724,12 @@ class KeyboardService :
         val multiLine = ((info?.inputType ?: 0) and EditorInfo.TYPE_TEXT_FLAG_MULTI_LINE) != 0
 
         if (!multiLine && !noEnterAction && action != EditorInfo.IME_ACTION_NONE && action != EditorInfo.IME_ACTION_UNSPECIFIED) {
+            if (shouldRecordTelemetry()) {
+                readExtractedText(ic)?.text?.toString()?.takeIf { it.isNotBlank() }?.let {
+                    lastNonEmptySessionText = it
+                    lastNonEmptySessionIssueCount = latestAnalysis?.counts?.total
+                }
+            }
             invalidateLocalTypingState()
             ic.performEditorAction(action)
         } else if (!multiLine && noEnterAction) {
@@ -2601,6 +2627,10 @@ class KeyboardService :
                 lastAnalyzedProfile = profileSnapshot
                 lastAnalyzedWithCaps = includeCaps
                 lastAnalyzedGen = genAtStart
+                if (text.isNotBlank() && shouldRecordTelemetry()) {
+                    lastNonEmptySessionText = text
+                    lastNonEmptySessionIssueCount = imeCheck.analysis.counts.total
+                }
                 val ctxFromText = withContext(Dispatchers.Default) {
                     TapWordSuggester.extractContextWords(text)
                 }
