@@ -12,6 +12,7 @@ import android.widget.TextView
 import androidx.core.content.ContextCompat
 import com.fuseki.mcpheekeyboard.R
 import com.fuseki.mcpheekeyboard.clipboard.ClipItem
+import com.fuseki.mcpheekeyboard.clipboard.PhraseItem
 import com.fuseki.mcpheekeyboard.mcphee.McPheeAnalysis
 import com.fuseki.mcpheekeyboard.mcphee.McPheeBackwardFix
 import com.fuseki.mcpheekeyboard.mcphee.McPheeFix
@@ -39,6 +40,8 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         fun onActiveSuggestionClicked(suggestion: TapSuggestion)
         fun onAddActiveWordToDict(word: String)
         fun onNextWordClicked(word: String)
+        fun onPhraseShortcutClicked(phrase: PhraseItem)
+        fun onCrossSpaceMergeClicked(prevWord: String, currentWord: String, merged: String)
         fun onIssueChipClicked(issue: McPheeIssue)
         fun onClipChipClicked(clip: ClipItem)
         fun onToggleClipboardPanel()
@@ -109,6 +112,8 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
     private var activeWord: String? = null
     private var activeWordIsUnknown: Boolean = false
     private var nextWordPredictions: List<String> = emptyList()
+    private var matchingPhrases: List<PhraseItem> = emptyList()
+    private var crossSpaceMerge: Triple<String, String, String>? = null
     private var allowClipStripChips: Boolean = false
     private var fieldDisabledReason: String? = null
     private var transientNotice: String? = null
@@ -129,6 +134,8 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         val activeWord: String?,
         val activeWordIsUnknown: Boolean,
         val nextWordPredictions: List<String>,
+        val matchingPhrases: List<PhraseItem>,
+        val crossSpaceMerge: Triple<String, String, String>?,
         val allowClipStripChips: Boolean,
     )
 
@@ -213,6 +220,8 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         activeWord: String? = null,
         activeWordIsUnknown: Boolean = false,
         nextWordPredictions: List<String> = emptyList(),
+        matchingPhrases: List<PhraseItem> = emptyList(),
+        crossSpaceMerge: Triple<String, String, String>? = null,
         allowClipStripChips: Boolean = false,
         transientNotice: String? = null,
     ) {
@@ -230,6 +239,8 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
             activeWord = activeWord,
             activeWordIsUnknown = activeWordIsUnknown,
             nextWordPredictions = nextWordPredictions,
+            matchingPhrases = matchingPhrases,
+            crossSpaceMerge = crossSpaceMerge,
             allowClipStripChips = allowClipStripChips,
         )
         if (signature == lastRenderSignature) return
@@ -248,6 +259,8 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         this.activeWord = activeWord
         this.activeWordIsUnknown = activeWordIsUnknown
         this.nextWordPredictions = nextWordPredictions
+        this.matchingPhrases = matchingPhrases
+        this.crossSpaceMerge = crossSpaceMerge
         this.allowClipStripChips = allowClipStripChips
 
         val bfPair = backwardFix?.takeIf { it.found }?.let { it.from to it.to }
@@ -461,6 +474,37 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
                     strokeColor = border,
                 ) {
                     listener?.onActiveSuggestionClicked(sug)
+                }
+            }
+        }
+
+        // Live cross-space split merge chip ("beauti ful" -> "beautiful") when accidental Space split a word.
+        val merge = crossSpaceMerge
+        if (fieldDisabledReason == null && swipeAlternatives.isEmpty() && merge != null) {
+            showedPrimaryContent = true
+            bindChip(
+                label = "${merge.first} ${merge.second}\u2192${merge.third}",
+                bgColor = swipeCandidateBg,
+                fgColor = textPrimary,
+                bold = true,
+                highlighted = true,
+            ) {
+                listener?.onCrossSpaceMergeClicked(merge.first, merge.second, merge.third)
+            }
+        }
+
+        // Explicit 1-tap personal phrase shortcut chips (never silent auto-expansion).
+        if (fieldDisabledReason == null && swipeAlternatives.isEmpty() && matchingPhrases.isNotEmpty()) {
+            showedPrimaryContent = true
+            for (phrase in matchingPhrases.take(2)) {
+                bindChip(
+                    label = "\u21b3 ${phrase.preview(22)}",
+                    bgColor = swipeCandidateBg,
+                    fgColor = textPrimary,
+                    bold = false,
+                    strokeColor = accentColor,
+                ) {
+                    listener?.onPhraseShortcutClicked(phrase)
                 }
             }
         }

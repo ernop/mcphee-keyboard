@@ -12,6 +12,23 @@ data class ClipItem(
 ) {
     fun preview(maxLength: Int = 36): String = formatPreview(content, category, maxLength)
 
+    fun urlHost(): String? = if (category == CATEGORY_URL) extractUrlHost(content) else null
+
+    fun metadataSummary(): String = when (category) {
+        CATEGORY_URL -> urlHost()?.let { "URL \u00b7 $it" } ?: "URL \u00b7 ${content.length} chars"
+        CATEGORY_OTP -> "OTP \u00b7 ${content.trim().length} digits"
+        CATEGORY_CODE -> "CODE \u00b7 ${content.length} chars"
+        else -> {
+            val words = content.trim().split(WHITESPACE_RUN_RE).count { it.isNotEmpty() }
+            if (words >= 4) "TEXT \u00b7 ${words}w" else "TEXT \u00b7 ${content.length} chars"
+        }
+    }
+
+    sealed class ClipDisplayEntry {
+        data class Single(val clip: ClipItem) : ClipDisplayEntry()
+        data class DomainGroup(val host: String, val clips: List<ClipItem>) : ClipDisplayEntry()
+    }
+
     companion object {
         const val CATEGORY_TEXT = "text"
         const val CATEGORY_URL = "url"
@@ -117,6 +134,57 @@ data class ClipItem(
                 }
             }
             return s.take((maxLength - 1).coerceAtLeast(1)) + "\u2026"
+        }
+
+        fun extractUrlHost(raw: String): String? {
+            var s = raw.trim()
+            when {
+                s.startsWith("https://", ignoreCase = true) -> s = s.substring(8)
+                s.startsWith("http://", ignoreCase = true) -> s = s.substring(7)
+                s.startsWith("www.", ignoreCase = true) -> Unit
+                else -> return null
+            }
+            when {
+                s.startsWith("www.", ignoreCase = true) -> s = s.substring(4)
+                s.startsWith("m.", ignoreCase = true) -> s = s.substring(2)
+            }
+            val end = s.indexOfAny(charArrayOf('/', '?', '#', ':'))
+            val host = (if (end >= 0) s.substring(0, end) else s).lowercase(Locale.US)
+            return if (host.contains('.') && host.length in 3..80) host else null
+        }
+
+        /**
+         * Groups consecutive or scattered unpinned URL clips sharing the same host into expandable
+         * [ClipDisplayEntry.DomainGroup] entries while keeping pinned clips and non-grouped clips
+         * as immediate 1-tap [ClipDisplayEntry.Single] cards in original recency order.
+         */
+        fun groupForDrawer(clips: List<ClipItem>): List<ClipDisplayEntry> {
+            if (clips.isEmpty()) return emptyList()
+            val unpinnedByHost = LinkedHashMap<String, MutableList<ClipItem>>()
+            for (clip in clips) {
+                if (clip.isPinned) continue
+                val host = clip.urlHost() ?: continue
+                unpinnedByHost.getOrPut(host) { ArrayList() }.add(clip)
+            }
+
+            val emittedHosts = HashSet<String>()
+            val out = ArrayList<ClipDisplayEntry>(clips.size)
+            for (clip in clips) {
+                if (clip.isPinned) {
+                    out.add(ClipDisplayEntry.Single(clip))
+                    continue
+                }
+                val host = clip.urlHost()
+                val bucket = if (host != null) unpinnedByHost[host] else null
+                if (host != null && bucket != null && bucket.size >= 2) {
+                    if (emittedHosts.add(host)) {
+                        out.add(ClipDisplayEntry.DomainGroup(host, bucket))
+                    }
+                } else {
+                    out.add(ClipDisplayEntry.Single(clip))
+                }
+            }
+            return out
         }
     }
 }

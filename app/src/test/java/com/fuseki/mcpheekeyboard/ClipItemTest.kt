@@ -35,5 +35,27 @@ class ClipItemTest {
 
         val otp = ClipItem(content = "482910")
         assertEquals(ClipItem.CATEGORY_OTP, otp.category)
+        assertEquals("OTP \u00b7 6 digits", otp.metadataSummary())
+    }
+
+    @Test
+    fun groupsUnpinnedUrlsByHostWhileKeepingPinnedClipsTopLevel() {
+        val pinnedGh = ClipItem(id = 1, content = "https://github.com/ernop/pinned", isPinned = true)
+        val gh1 = ClipItem(id = 2, content = "https://www.github.com/ernop/mcphee-keyboard/issues/1")
+        val note = ClipItem(id = 3, content = "Buy groceries on the way home")
+        val gh2 = ClipItem(id = 4, content = "https://github.com/ernop/mcphee-keyboard/pulls/2")
+        val singleUrl = ClipItem(id = 5, content = "https://example.org/docs")
+
+        val grouped = ClipItem.groupForDrawer(listOf(pinnedGh, gh1, note, gh2, singleUrl))
+        assertEquals(4, grouped.size)
+        assertTrue(grouped[0] is ClipItem.ClipDisplayEntry.Single)
+        assertEquals(pinnedGh.id, (grouped[0] as ClipItem.ClipDisplayEntry.Single).clip.id)
+
+        val ghGroup = grouped[1] as ClipItem.ClipDisplayEntry.DomainGroup
+        assertEquals("github.com", ghGroup.host)
+        assertEquals(listOf(gh1.id, gh2.id), ghGroup.clips.map { it.id })
+
+        assertTrue(grouped[2] is ClipItem.ClipDisplayEntry.Single)
+        assertTrue(grouped[3] is ClipItem.ClipDisplayEntry.Single)
     }
 }

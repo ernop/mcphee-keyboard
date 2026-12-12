@@ -28,8 +28,12 @@ class ClipboardRepository private constructor(context: Context) {
     private val _recentClips = MutableStateFlow<List<ClipItem>>(emptyList())
     val recentClips: StateFlow<List<ClipItem>> = _recentClips.asStateFlow()
 
+    private val _phrases = MutableStateFlow<List<PhraseItem>>(emptyList())
+    val phrases: StateFlow<List<PhraseItem>> = _phrases.asStateFlow()
+
+    // 0 = keep ALL clips forever in SQLite (no automatic pruning).
     @Volatile
-    var maxHistorySize: Int = DEFAULT_MAX_UNPINNED
+    var maxHistorySize: Int = UNLIMITED_HISTORY
 
     @Volatile
     private var lastCapturedText: String? = null
@@ -42,6 +46,7 @@ class ClipboardRepository private constructor(context: Context) {
         systemClipboard.addPrimaryClipChangedListener(clipListener)
         scope.launch {
             refreshRecent()
+            refreshPhrases()
         }
     }
 
@@ -125,14 +130,35 @@ class ClipboardRepository private constructor(context: Context) {
         }
     }
 
+    suspend fun savePhrase(shortcut: String, body: String): Long = withContext(Dispatchers.IO) {
+        val id = store.savePhrase(shortcut, body)
+        refreshPhrases()
+        id
+    }
+
+    suspend fun togglePhrasePinned(phraseId: Long): Boolean = withContext(Dispatchers.IO) {
+        val next = store.togglePhrasePin(phraseId)
+        refreshPhrases()
+        next
+    }
+
+    suspend fun deletePhrase(phraseId: Long) = withContext(Dispatchers.IO) {
+        store.deletePhrase(phraseId)
+        refreshPhrases()
+    }
+
     private fun refreshRecent() {
-        _recentClips.value = store.getRecent(QUICK_BAR_LIMIT)
+        _recentClips.value = store.getRecent(DRAWER_LIMIT)
+    }
+
+    private fun refreshPhrases() {
+        _phrases.value = store.getAllPhrases()
     }
 
     companion object {
         private const val TAG = "ClipboardRepository"
-        private const val DEFAULT_MAX_UNPINNED = 150
-        private const val QUICK_BAR_LIMIT = 15
+        private const val UNLIMITED_HISTORY = 0
+        private const val DRAWER_LIMIT = 200
         private const val MAX_CLIP_CHARS = 65_536
 
         @Volatile

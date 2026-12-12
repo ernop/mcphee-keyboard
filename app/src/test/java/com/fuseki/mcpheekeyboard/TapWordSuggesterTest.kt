@@ -274,9 +274,11 @@ class TapWordSuggesterTest {
 
     @Test
     fun recoversFieldTestGarbleSplitsDriftSingleSAndNextWord() {
-        // Issue 01: compound typo + bottom-row spacebar miss
+        // Issue 01: compound typo + bottom-row spacebar miss & dual-half fuzzy missing space
         val oiecebof = suggester.suggest("oiecebof", maxResults = 4).map { it.word }
         assertTrue("Expected 'piece of' for 'oiecebof', got $oiecebof", "piece of" in oiecebof)
+        val onkyslightky = suggester.suggest("onkyslightky", maxResults = 4).map { it.word }
+        assertTrue("Expected 'only slightly' for 'onkyslightky', got $onkyslightky", "only slightly" in onkyslightky)
 
         // Issue 04: multi-word spacebar-miss chain while still typing
         val ibjustvjee = suggester.suggest("Ibjustvjee", maxResults = 4).map { it.word }

@@ -28,6 +28,9 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
         fun onSelectProfile(profile: String)
         fun onRecheck()
         fun onFixAll()
+        fun onFixSpaces()
+        fun onJumpPrevIssue()
+        fun onJumpNextIssue()
         fun onApplyFix(issue: McPheeIssue, fix: McPheeFix)
         fun onJumpOccurrence(issue: McPheeIssue)
         fun onAddCustomWord(word: String)
@@ -104,7 +107,7 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
         topRow.addView(fixAllBtn, pillParams(marginEnd = 0))
         addView(topRow, LayoutParams(LayoutParams.MATCH_PARENT, dp(36)))
 
-        // Sub-tabs row: Issues | Caps | Origins | Dict
+        // Sub-tabs & full-text quick actions row: Issues | Caps | Origins | Dict | Spaces | ◀ | ▶
         val tabRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -126,7 +129,15 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
             tabButtons[tab] = btn
             tabRow.addView(btn, pillParams(marginEnd = dp(4)))
         }
-        addView(tabRow, LayoutParams(LayoutParams.MATCH_PARENT, dp(38)))
+        tabRow.addView(makePill("Spaces", cardColor) { listener?.onFixSpaces() }, pillParams(marginEnd = dp(4)))
+        tabRow.addView(makePill("\u25c0", specialColor) { listener?.onJumpPrevIssue() }, pillParams(marginEnd = dp(4)))
+        tabRow.addView(makePill("\u25b6", specialColor) { listener?.onJumpNextIssue() }, pillParams(marginEnd = 0))
+        val tabScroll = android.widget.HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            addView(tabRow, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
+        }
+        addView(tabScroll, LayoutParams(LayoutParams.MATCH_PARENT, dp(38)))
 
         contentContainer = LinearLayout(context).apply {
             orientation = VERTICAL
@@ -246,10 +257,11 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
                 }
             }
 
-            // Header row: word/phrase + type tag + Jump
+            // Header row: word/phrase + type tag + tap-to-jump (works on unfixable issues too)
             val header = LinearLayout(context).apply {
                 orientation = HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
+                setOnClickListener { listener?.onJumpOccurrence(issue) }
             }
             val titleText = when {
                 issue.kind == "echo" -> {
@@ -267,8 +279,8 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
             }
             header.addView(title, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
 
-            if (issue.occurrences.isNotEmpty()) {
-                val jumpLabel = if (issue.occurrences.size > 1) "Jump \u21bb" else "Select"
+            if (issue.occurrences.isNotEmpty() || issue.end > issue.start) {
+                val jumpLabel = if (issue.occurrences.size > 1) "Jump \u21bb" else "Jump"
                 header.addView(makeMiniBtn(jumpLabel, specialColor) {
                     listener?.onJumpOccurrence(issue)
                 })

@@ -113,6 +113,33 @@ class TapWordSuggester private constructor(
     }
 
     /**
+     * Detects accidental mid-word Space splits live (`"beauti"` + `"ful"` -> `"beautiful"`,
+     * `"to"` + `"morrow"` -> `"tomorrow"`). Triggers only when the combined word is a common
+     * dictionary word and at least one half is unknown or significantly rarer than the merged word.
+     */
+    fun suggestCrossSpaceMerge(previousWord: String?, currentWord: String?): String? {
+        if (previousWord.isNullOrEmpty() || currentWord.isNullOrEmpty()) return null
+        if (previousWord.length < 2 || currentWord.length < 2) return null
+        if (previousWord.length + currentWord.length > MAX_SPATIAL_LEN) return null
+        val leftLow = previousWord.lowercase(Locale.US)
+        val rightLow = currentWord.lowercase(Locale.US)
+        if (!leftLow.all { it in 'a'..'z' } || !rightLow.all { it in 'a'..'z' }) return null
+
+        val joined = leftLow + rightLow
+        val merged = entryByLower[joined] ?: return null
+        if (merged.rank > 12_000) return null
+
+        val leftEntry = entryByLower[leftLow]
+        val rightEntry = entryByLower[rightLow]
+        val leftKnownCommon = leftEntry != null && leftEntry.rank <= 6_000
+        val rightKnownCommon = rightEntry != null && rightEntry.rank <= 6_000
+        // Do not merge two ordinary common words like "to day" unless one half is unknown/rare.
+        if (leftKnownCommon && rightKnownCommon) return null
+
+        return styleCandidate(previousWord, merged.display)
+    }
+
+    /**
      * O(1) bigram next-word prediction when the cursor is between words (Issue 08).
      */
     fun predictNextWords(previousWord: String?, maxResults: Int = 3): List<String> {
@@ -1154,23 +1181,25 @@ class TapWordSuggester private constructor(
             return if (e.rank <= maxRank) e else null
         }
 
-        // Pure missing space + fuzzy 1-key slip on either half ("ofthe", "readyti", "onteh", "oieceof")
+        // Pure missing space + fuzzy 1-key slip on either or both halves ("ofthe", "readyti", "onteh", "onkyslightky")
         for (i in 1 until lower.length) {
             val leftMatches = fuzzyWords(lower.substring(0, i), maxRank = 3_500, limit = 2)
             if (leftMatches.isEmpty()) continue
             val rightMatches = fuzzyWords(lower.substring(i), maxRank = 3_500, limit = 3)
             if (rightMatches.isEmpty()) continue
+            val allowBothFuzzy = i >= 4 && (lower.length - i) >= 4
             for ((left, leftEdit) in leftMatches) {
                 for ((right, rightEdit) in rightMatches) {
-                    if (leftEdit > 0.2f && rightEdit > 0.2f) continue
+                    if (leftEdit > 0.2f && rightEdit > 0.2f && !allowBothFuzzy) continue
                     val pairCost = pairPhraseScore(left, right, prevId)
                     val phrase = "${if (left.lower == "i") "I" else left.display} ${if (right.lower == "i") "I" else right.display}"
                     val editExtra = leftEdit + rightEdit
+                    val bothFuzzy = leftEdit > 0.2f && rightEdit > 0.2f
                     push(
                         styleCandidate(rawWord, phrase),
                         TapSuggestion.Kind.SPLIT,
-                        3.6f + editExtra + pairCost,
-                        left.rank <= 2_500 && right.rank <= 2_500 && editExtra <= 2.4f,
+                        3.6f + editExtra + (if (bothFuzzy) 0.5f else 0f) + pairCost,
+                        !bothFuzzy && left.rank <= 2_500 && right.rank <= 2_500 && editExtra <= 2.4f,
                         false,
                     )
                 }

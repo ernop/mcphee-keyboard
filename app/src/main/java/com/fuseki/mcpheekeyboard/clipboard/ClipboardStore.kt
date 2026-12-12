@@ -24,10 +24,29 @@ class ClipboardStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         )
         db.execSQL("CREATE INDEX idx_clips_pin_ts ON $TABLE_CLIPS(is_pinned DESC, timestamp DESC)")
         db.execSQL("CREATE INDEX idx_clips_content ON $TABLE_CLIPS(content)")
+        createPhrasesTable(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // Initial schema v1.
+        if (oldVersion < 2) {
+            createPhrasesTable(db)
+        }
+    }
+
+    private fun createPhrasesTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $TABLE_PHRASES (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                shortcut TEXT NOT NULL DEFAULT '',
+                body TEXT NOT NULL,
+                is_pinned INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_phrases_pin_ts ON $TABLE_PHRASES(is_pinned DESC, updated_at DESC)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_phrases_shortcut ON $TABLE_PHRASES(shortcut)")
     }
 
     @Synchronized
@@ -57,7 +76,9 @@ class ClipboardStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                     put("source_app", sourceApp)
                 }
                 val inserted = db.insert(TABLE_CLIPS, null, values)
-                pruneUnpinned(db, maxUnpinned)
+                if (maxUnpinned > 0) {
+                    pruneUnpinned(db, maxUnpinned)
+                }
                 inserted
             }
             db.setTransactionSuccessful()
@@ -211,10 +232,102 @@ class ClipboardStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         )
     }
 
+    @Synchronized
+    fun savePhrase(
+        shortcut: String,
+        body: String,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Long {
+        val normShortcut = shortcut.trim().lowercase()
+        val trimmedBody = body.trim()
+        if (trimmedBody.isEmpty()) return -1L
+        val db = writableDatabase
+        val existingId = db.query(
+            TABLE_PHRASES,
+            arrayOf("id"),
+            if (normShortcut.isNotEmpty()) "shortcut = ? OR body = ?" else "body = ?",
+            if (normShortcut.isNotEmpty()) arrayOf(normShortcut, trimmedBody) else arrayOf(trimmedBody),
+            null,
+            null,
+            null,
+            "1",
+        ).use { c -> if (c.moveToFirst()) c.getLong(0) else null }
+
+        val values = ContentValues().apply {
+            put("shortcut", normShortcut)
+            put("body", trimmedBody)
+            put("updated_at", nowMs)
+        }
+        return if (existingId != null) {
+            db.update(TABLE_PHRASES, values, "id = ?", arrayOf(existingId.toString()))
+            existingId
+        } else {
+            values.put("is_pinned", 0)
+            db.insert(TABLE_PHRASES, null, values)
+        }
+    }
+
+    @Synchronized
+    fun getAllPhrases(): List<PhraseItem> {
+        val db = readableDatabase
+        return db.query(
+            TABLE_PHRASES,
+            PHRASE_COLUMNS,
+            null,
+            null,
+            null,
+            null,
+            "is_pinned DESC, updated_at DESC",
+        ).use { cursor ->
+            val out = ArrayList<PhraseItem>(cursor.count)
+            while (cursor.moveToNext()) {
+                out.add(
+                    PhraseItem(
+                        id = cursor.getLong(0),
+                        shortcut = cursor.getString(1).orEmpty(),
+                        body = cursor.getString(2),
+                        isPinned = cursor.getInt(3) != 0,
+                        updatedAtMs = cursor.getLong(4),
+                    ),
+                )
+            }
+            out
+        }
+    }
+
+    @Synchronized
+    fun togglePhrasePin(id: Long): Boolean {
+        val db = writableDatabase
+        val current = db.query(
+            TABLE_PHRASES,
+            arrayOf("is_pinned"),
+            "id = ?",
+            arrayOf(id.toString()),
+            null,
+            null,
+            null,
+        ).use { c -> if (c.moveToFirst()) c.getInt(0) != 0 else null } ?: return false
+        val next = !current
+        db.update(
+            TABLE_PHRASES,
+            ContentValues().apply { put("is_pinned", if (next) 1 else 0) },
+            "id = ?",
+            arrayOf(id.toString()),
+        )
+        return next
+    }
+
+    @Synchronized
+    fun deletePhrase(id: Long) {
+        writableDatabase.delete(TABLE_PHRASES, "id = ?", arrayOf(id.toString()))
+    }
+
     companion object {
         private const val DB_NAME = "mcphee_keyboard_clips.db"
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = 2
         private const val TABLE_CLIPS = "clip_items"
+        private const val TABLE_PHRASES = "personal_phrases"
         private val COLUMNS = arrayOf("id", "content", "timestamp", "category", "is_pinned", "source_app")
+        private val PHRASE_COLUMNS = arrayOf("id", "shortcut", "body", "is_pinned", "updated_at")
     }
 }

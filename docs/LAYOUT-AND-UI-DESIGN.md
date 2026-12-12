@@ -222,12 +222,17 @@ Telemetry evaluation is a **living foundation that evolves with the data**, not 
   - Upgraded `Nav` pad: dropped duplicate `All`/`Cut`/`Copy`/`Paste`, added `◀ Err`/`Err ▶` issue jump and `←✕`/`✕w`/`✕→` (`Issue 07`).
   - Killed false green `✓` and mid-word clipboard takeover (`Issues 05, 08`); added O(1) bigram next-word prediction, inline 1-tap `+ <word>` personal-dictionary chip, modern everyday word supplement (`pickleball`, etc.), and smart URL/whitespace preview shortening (`ClipItem`).
   - Fixed mid-word active-word extraction & replacement (`Issue 11`: `ragibf|s` → `ratings`), anti-garbage context cache filtering (`Issue 02`), standalone `s` → `a`, and contextual `id` → `I'd` (`Issue 10`).
-- [x] **Track B1 Core Decoder (`Issues 01, 04, 09`):**
+- [x] **Track B1 Core Decoder (`Issues 01, 04, 09`) & Rolling `TapStreamBuffer`:**
   - Correlated hand-drift & 3–4 neighbor-slip scoring (`ragibfs` → `ratings`, `rhabj` → `thank`).
-  - Compound fuzzy+spacebar splits (`oiecebof` → `piece of`) and multi-word spacebar-miss chain beam decoder (`Ibjustvjee` → `I just need`), keeping avg tap query at `0.23ms`.
+  - Compound fuzzy+spacebar splits (`oiecebof` → `piece of`) and multi-word spacebar-miss chain beam decoder (`Ibjustvjee` → `I just need`), keeping avg tap query at `0.28ms`.
+  - Rolling `TapStreamBuffer` retains raw `(x, y)` coordinates across Space boundaries (survives backspacing across Space) and surfaces live 1-tap cross-space merges (`beauti ful` → `beautiful`).
+- [x] **Clip Drawer Domain Grouping, Unlimited Archive & Personal Phrases (`ClipboardPanelView`, `ClipboardStore` v2):**
+  - Removed the 150-clip auto-prune cap (keeps ALL clips forever in SQLite), grouped repeated unpinned URL clips by domain (`github.com (3)` expandable inline), and added a 1-tap `Phrases` tab (`+ Field`, `+ Clip`, pin, delete) plus explicit Live Strip shortcut chips (`shortcut: body`).
+- [x] **McPhee Full-Text Edit Mode Enhancements (`SpaceCleaner`, `McpheePanelView`):**
+  - Added 1-tap `Spaces` cleanup (`SpaceCleaner`: NBSP/ZWSP/tabs, double spaces, stray pre-punctuation spaces, missing post-punctuation spaces, URL/email safe, 1-tap `Undo`), tap-to-jump on all issue headers (including unfixable issues), and `◀` / `▶` issue stepping inside the panel.
+- [x] **Offline Chronological A/B Replay Harness (`eval/run_replay_ab.sh`, `TelemetryReplayBenchTest`):**
+  - Replays real pulled `eval/data/*.db` taps (70/30 chronological split) and mined erased→retyped episodes directly through compiled Kotlin `TouchCalibration` and `TapWordSuggester`.
 
-### Next Up — Remaining Track A1, B1 & A2/C Polish
-1. **Clip drawer domain grouping & `Phrases` tab:** Group multiple clips from the same host (`github.com (3)`) and add 1-tap `Phrases` tab inside `Clip` drawer.
-2. **McPhee Full-Text Edit Mode (`Fix Spaces` + tap-to-jump):** Add dedicated 1-tap `Fix Spaces` action inside `McpheePanelView` and tap-to-jump on unfixable issues.
-3. **Full rolling `TapStreamBuffer` across Space boundaries + offline replay A/B harness** over pulled `eval/data/*.db` (Section 5 Stage 1 & Section 6 v2).
-4. **Phase 5 LLM Writing Tools (`AI` tab)** and cross-device Android + PC telemetry analysis.
+### Next Up — Phase 5 & Cross-Device Unification
+1. **Phase 5 LLM Writing Tools (`AI` tab):** Configurable prompt actions (`Selection` vs `Full block`), preview + 1-tap `Undo`, and explicit error handling once backend endpoint is selected.
+2. **Cross-device Android + PC telemetry unification:** Compare Android vs PC backspace/typo distributions and feed combined personal confusion tables & vocabulary back into the decoder.

@@ -12,8 +12,16 @@ import android.widget.TextView
 import androidx.core.content.ContextCompat
 import com.fuseki.mcpheekeyboard.R
 import com.fuseki.mcpheekeyboard.clipboard.ClipItem
+import com.fuseki.mcpheekeyboard.clipboard.PhraseItem
 
-/** In-keyboard clipboard drawer showing pinned and recent clips with pin/delete/clear actions. */
+/**
+ * In-keyboard Clipboard & Personal Phrases drawer (replaces keys when open).
+ *
+ * - Clips tab: keeps ALL clips, aggregates repeated URL clips by host (`github.com (3)`),
+ *   applies smart shortened URL/text previews, and offers 1-tap paste / pin / delete.
+ * - Phrases tab: 1-tap insert of saved personal phrases plus 1-tap `+ Save field` and
+ *   `+ Save clip` buttons so saving reusable snippets never needs leaving the keyboard.
+ */
 class ClipboardPanelView(context: Context) : LinearLayout(context) {
 
     interface Listener {
@@ -23,7 +31,14 @@ class ClipboardPanelView(context: Context) : LinearLayout(context) {
         fun onDeleteClip(clip: ClipItem)
         fun onClearUnpinnedClips()
         fun onOpenFullHistory()
+        fun onInsertPhrase(phrase: PhraseItem)
+        fun onSaveFieldAsPhrase()
+        fun onSaveLatestClipAsPhrase()
+        fun onTogglePinPhrase(phrase: PhraseItem)
+        fun onDeletePhrase(phrase: PhraseItem)
     }
+
+    enum class Tab { CLIPS, PHRASES }
 
     var listener: Listener? = null
 
@@ -37,9 +52,19 @@ class ClipboardPanelView(context: Context) : LinearLayout(context) {
     private val textSecondary = ContextCompat.getColor(context, R.color.text_secondary)
     private val textOnAccent = ContextCompat.getColor(context, R.color.text_on_accent)
 
+    private val clipsTabBtn: TextView
+    private val phrasesTabBtn: TextView
+    private val searchAllBtn: TextView
+    private val clearBtn: TextView
+    private val saveFieldBtn: TextView
+    private val saveClipBtn: TextView
     private val listContainer: LinearLayout
-    private var targetHeightPx: Int = dp(220)
+
+    private var activeTab: Tab = Tab.CLIPS
+    private var targetHeightPx: Int = dp(240)
     private var currentClips: List<ClipItem> = emptyList()
+    private var currentPhrases: List<PhraseItem> = emptyList()
+    private val expandedDomains = HashSet<String>()
     private var dirty: Boolean = true
 
     init {
@@ -51,10 +76,33 @@ class ClipboardPanelView(context: Context) : LinearLayout(context) {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        topRow.addView(makeBtn("Keys", specialColor) { listener?.onCloseClipboardPanel() }, btnParams(dp(6)))
-        topRow.addView(makeBtn("Search / All", cardColor) { listener?.onOpenFullHistory() }, btnParams(dp(6)))
+        topRow.addView(makeBtn("Keys", specialColor) { listener?.onCloseClipboardPanel() }, btnParams(dp(5)))
+        clipsTabBtn = makeBtn("Clips", accentColor, textOnAccent) {
+            activeTab = Tab.CLIPS
+            renderBody()
+        }
+        topRow.addView(clipsTabBtn, btnParams(dp(4)))
+        phrasesTabBtn = makeBtn("Phrases", cardColor) {
+            activeTab = Tab.PHRASES
+            renderBody()
+        }
+        topRow.addView(phrasesTabBtn, btnParams(dp(4)))
         topRow.addView(View(context), LayoutParams(0, 1, 1f))
-        topRow.addView(makeBtn("Clear", accentColor, textOnAccent) { listener?.onClearUnpinnedClips() }, btnParams(0))
+
+        searchAllBtn = makeBtn("Search", cardColor) { listener?.onOpenFullHistory() }
+        topRow.addView(searchAllBtn, btnParams(dp(4)))
+        clearBtn = makeBtn("Clear", specialColor) { listener?.onClearUnpinnedClips() }
+        topRow.addView(clearBtn, btnParams(0))
+
+        saveFieldBtn = makeBtn("+ Field", accentColor, textOnAccent) { listener?.onSaveFieldAsPhrase() }.apply {
+            visibility = View.GONE
+        }
+        topRow.addView(saveFieldBtn, btnParams(dp(4)))
+        saveClipBtn = makeBtn("+ Clip", cardColor) { listener?.onSaveLatestClipAsPhrase() }.apply {
+            visibility = View.GONE
+        }
+        topRow.addView(saveClipBtn, btnParams(0))
+
         addView(topRow, LayoutParams(LayoutParams.MATCH_PARENT, dp(36)))
 
         listContainer = LinearLayout(context).apply {
@@ -83,7 +131,7 @@ class ClipboardPanelView(context: Context) : LinearLayout(context) {
         val wasVisible = this.visibility == View.VISIBLE
         super.setVisibility(visibility)
         if (!wasVisible && visibility == View.VISIBLE && dirty) {
-            renderClips()
+            renderBody()
         }
     }
 
@@ -92,70 +140,205 @@ class ClipboardPanelView(context: Context) : LinearLayout(context) {
         currentClips = clips
         dirty = true
         if (visibility == View.VISIBLE) {
-            renderClips()
+            renderBody()
         }
     }
 
-    private fun renderClips() {
+    fun updatePhrases(phrases: List<PhraseItem>) {
+        if (phrases == currentPhrases && !dirty) return
+        currentPhrases = phrases
+        dirty = true
+        if (visibility == View.VISIBLE) {
+            renderBody()
+        }
+    }
+
+    private fun renderBody() {
         dirty = false
-        val clips = currentClips
+        val isClips = activeTab == Tab.CLIPS
+        clipsTabBtn.text = if (currentClips.isNotEmpty()) "Clips (${currentClips.size})" else "Clips"
+        phrasesTabBtn.text = if (currentPhrases.isNotEmpty()) "Phrases (${currentPhrases.size})" else "Phrases"
+        styleBtn(clipsTabBtn, if (isClips) accentColor else cardColor, if (isClips) textOnAccent else textPrimary)
+        styleBtn(phrasesTabBtn, if (!isClips) accentColor else cardColor, if (!isClips) textOnAccent else textPrimary)
+
+        searchAllBtn.visibility = if (isClips) View.VISIBLE else View.GONE
+        clearBtn.visibility = if (isClips) View.VISIBLE else View.GONE
+        saveFieldBtn.visibility = if (!isClips) View.VISIBLE else View.GONE
+        saveClipBtn.visibility = if (!isClips) View.VISIBLE else View.GONE
+
         listContainer.removeAllViews()
+        if (isClips) {
+            renderClipsList()
+        } else {
+            renderPhrasesList()
+        }
+    }
+
+    private fun renderClipsList() {
+        val clips = currentClips
         if (clips.isEmpty()) {
-            listContainer.addView(TextView(context).apply {
-                text = "Clipboard history is empty. Copy text anywhere to save it here."
-                setTextColor(textSecondary)
-                textSize = 13f
-                setPadding(dp(8), dp(16), dp(8), dp(16))
-            })
+            listContainer.addView(makeEmptyNote("Clipboard history is empty. Copy text anywhere to save it here."))
             return
         }
 
-        for (clip in clips) {
+        val entries = ClipItem.groupForDrawer(clips)
+        for (entry in entries) {
+            when (entry) {
+                is ClipItem.ClipDisplayEntry.Single -> {
+                    listContainer.addView(buildClipCard(entry.clip, indented = false), cardLayoutParams())
+                }
+                is ClipItem.ClipDisplayEntry.DomainGroup -> {
+                    val expanded = entry.host in expandedDomains
+                    val newest = entry.clips.first()
+                    val header = LinearLayout(context).apply {
+                        orientation = HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(dp(8), dp(6), dp(8), dp(6))
+                        background = GradientDrawable().apply {
+                            setColor(specialColor)
+                            cornerRadius = dp(6).toFloat()
+                        }
+                        setOnClickListener {
+                            if (expanded) expandedDomains.remove(entry.host) else expandedDomains.add(entry.host)
+                            renderBody()
+                        }
+                    }
+                    val textCol = LinearLayout(context).apply { orientation = VERTICAL }
+                    textCol.addView(TextView(context).apply {
+                        text = "${entry.host} (${entry.clips.size})  ${if (expanded) "\u25b4" else "\u25be"}"
+                        setTextColor(textPrimary)
+                        textSize = 13f
+                        typeface = Typeface.DEFAULT_BOLD
+                    })
+                    textCol.addView(TextView(context).apply {
+                        text = newest.preview(54)
+                        setTextColor(textSecondary)
+                        textSize = 11.5f
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                    })
+                    header.addView(textCol, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+                    header.addView(
+                        makeBtn("Paste latest", cardColor) { listener?.onPasteClip(newest) },
+                        btnParams(0),
+                    )
+                    listContainer.addView(header, cardLayoutParams())
+
+                    if (expanded) {
+                        for (child in entry.clips) {
+                            listContainer.addView(buildClipCard(child, indented = true), cardLayoutParams())
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun buildClipCard(clip: ClipItem, indented: Boolean): LinearLayout {
+        val row = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(if (indented) 14 else 8), dp(6), dp(8), dp(6))
+            background = GradientDrawable().apply {
+                setColor(if (clip.isPinned) pinnedColor else cardColor)
+                cornerRadius = dp(6).toFloat()
+            }
+            setOnClickListener { listener?.onPasteClip(clip) }
+        }
+
+        val textCol = LinearLayout(context).apply { orientation = VERTICAL }
+        textCol.addView(TextView(context).apply {
+            text = clip.preview(68)
+            setTextColor(textPrimary)
+            textSize = 13.5f
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+        })
+        textCol.addView(TextView(context).apply {
+            text = clip.metadataSummary()
+            setTextColor(textSecondary)
+            textSize = 11f
+        })
+        row.addView(textCol, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+
+        row.addView(
+            makeBtn(if (clip.isPinned) "Unpin" else "Pin", specialColor) {
+                listener?.onTogglePinClip(clip)
+            },
+            btnParams(dp(4)),
+        )
+        row.addView(
+            makeBtn("Del", bgColor) {
+                listener?.onDeleteClip(clip)
+            },
+            btnParams(0),
+        )
+        return row
+    }
+
+    private fun renderPhrasesList() {
+        val phrases = currentPhrases
+        if (phrases.isEmpty()) {
+            listContainer.addView(
+                makeEmptyNote("No personal phrases yet. Tap '+ Field' to save your current draft or '+ Clip' to save your latest copy."),
+            )
+            return
+        }
+
+        for (phrase in phrases) {
             val row = LinearLayout(context).apply {
                 orientation = HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(dp(8), dp(6), dp(8), dp(6))
                 background = GradientDrawable().apply {
-                    setColor(if (clip.isPinned) pinnedColor else cardColor)
+                    setColor(if (phrase.isPinned) pinnedColor else cardColor)
                     cornerRadius = dp(6).toFloat()
                 }
-                setOnClickListener { listener?.onPasteClip(clip) }
+                setOnClickListener { listener?.onInsertPhrase(phrase) }
             }
 
-            val textCol = LinearLayout(context).apply {
-                orientation = VERTICAL
-            }
+            val textCol = LinearLayout(context).apply { orientation = VERTICAL }
             textCol.addView(TextView(context).apply {
-                text = clip.preview(72)
+                text = phrase.preview(72)
                 setTextColor(textPrimary)
                 textSize = 13.5f
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
             })
+            val sub = buildString {
+                if (phrase.shortcut.isNotEmpty()) {
+                    append("shortcut: ${phrase.shortcut} \u00b7 ")
+                }
+                append("${phrase.body.length} chars")
+            }
             textCol.addView(TextView(context).apply {
-                text = "${clip.category.uppercase()} \u00b7 ${clip.content.length} chars"
+                text = sub
                 setTextColor(textSecondary)
                 textSize = 11f
             })
             row.addView(textCol, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
 
             row.addView(
-                makeBtn(if (clip.isPinned) "Unpin" else "Pin", specialColor) {
-                    listener?.onTogglePinClip(clip)
+                makeBtn(if (phrase.isPinned) "Unpin" else "Pin", specialColor) {
+                    listener?.onTogglePinPhrase(phrase)
                 },
                 btnParams(dp(4)),
             )
             row.addView(
                 makeBtn("Del", bgColor) {
-                    listener?.onDeleteClip(clip)
+                    listener?.onDeletePhrase(phrase)
                 },
                 btnParams(0),
             )
-
-            listContainer.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(5)
-            })
+            listContainer.addView(row, cardLayoutParams())
         }
+    }
+
+    private fun makeEmptyNote(msg: String): TextView = TextView(context).apply {
+        text = msg
+        setTextColor(textSecondary)
+        textSize = 13f
+        setPadding(dp(8), dp(16), dp(8), dp(16))
     }
 
     private fun makeBtn(label: String, bg: Int, fg: Int = textPrimary, onClick: () -> Unit): TextView {
@@ -163,15 +346,23 @@ class ClipboardPanelView(context: Context) : LinearLayout(context) {
             text = label
             textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(fg)
             gravity = Gravity.CENTER
-            setPadding(dp(9), dp(5), dp(9), dp(5))
-            background = GradientDrawable().apply {
-                setColor(bg)
-                cornerRadius = dp(5).toFloat()
-            }
+            setPadding(dp(8), dp(5), dp(8), dp(5))
+            styleBtn(this, bg, fg)
             setOnClickListener { onClick() }
         }
+    }
+
+    private fun styleBtn(tv: TextView, bg: Int, fg: Int) {
+        tv.setTextColor(fg)
+        tv.background = GradientDrawable().apply {
+            setColor(bg)
+            cornerRadius = dp(5).toFloat()
+        }
+    }
+
+    private fun cardLayoutParams(): LayoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+        bottomMargin = dp(5)
     }
 
     private fun btnParams(marginEnd: Int): LayoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, dp(32)).apply {
