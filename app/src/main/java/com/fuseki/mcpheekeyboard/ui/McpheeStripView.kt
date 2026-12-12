@@ -37,6 +37,8 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         fun onApplyBackwardAlternative(fix: McPheeFix)
         fun onSwipeAlternativeClicked(word: String)
         fun onActiveSuggestionClicked(suggestion: TapSuggestion)
+        fun onAddActiveWordToDict(word: String)
+        fun onNextWordClicked(word: String)
         fun onIssueChipClicked(issue: McPheeIssue)
         fun onClipChipClicked(clip: ClipItem)
         fun onToggleClipboardPanel()
@@ -105,6 +107,9 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
     private var swipeAlternatives: List<String> = emptyList()
     private var activeSuggestions: List<TapSuggestion> = emptyList()
     private var activeWord: String? = null
+    private var activeWordIsUnknown: Boolean = false
+    private var nextWordPredictions: List<String> = emptyList()
+    private var allowClipStripChips: Boolean = false
     private var fieldDisabledReason: String? = null
     private var transientNotice: String? = null
     private var activeMcpheePanel: Boolean = false
@@ -122,6 +127,9 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         val swipeAlternatives: List<String>,
         val activeSuggestions: List<TapSuggestion>,
         val activeWord: String?,
+        val activeWordIsUnknown: Boolean,
+        val nextWordPredictions: List<String>,
+        val allowClipStripChips: Boolean,
     )
 
     private var lastScrollKey: Triple<String?, Pair<String, String>?, String?>? = null
@@ -203,6 +211,9 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         swipeAlternatives: List<String> = emptyList(),
         activeSuggestions: List<TapSuggestion> = emptyList(),
         activeWord: String? = null,
+        activeWordIsUnknown: Boolean = false,
+        nextWordPredictions: List<String> = emptyList(),
+        allowClipStripChips: Boolean = false,
         transientNotice: String? = null,
     ) {
         val signature = RenderSignature(
@@ -217,6 +228,9 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
             swipeAlternatives = swipeAlternatives,
             activeSuggestions = activeSuggestions,
             activeWord = activeWord,
+            activeWordIsUnknown = activeWordIsUnknown,
+            nextWordPredictions = nextWordPredictions,
+            allowClipStripChips = allowClipStripChips,
         )
         if (signature == lastRenderSignature) return
         lastRenderSignature = signature
@@ -232,6 +246,9 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         this.swipeAlternatives = swipeAlternatives
         this.activeSuggestions = activeSuggestions
         this.activeWord = activeWord
+        this.activeWordIsUnknown = activeWordIsUnknown
+        this.nextWordPredictions = nextWordPredictions
+        this.allowClipStripChips = allowClipStripChips
 
         val bfPair = backwardFix?.takeIf { it.found }?.let { it.from to it.to }
         val scrollKey = Triple(activeWord, bfPair, swipeAlternatives.firstOrNull())
@@ -260,21 +277,31 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
                 styleReusableChip(statusBtn, statusBg, errColor, textOnAccent, highlighted = false)
             }
             McPheeRuntimeHolder.Status.READY -> {
-                val count = analysis?.counts?.total ?: 0
+                val curAnalysis = analysis
+                val count = curAnalysis?.counts?.total ?: 0
+                val analyzedWords = curAnalysis?.wordCount ?: 0
                 if (fieldDisabledReason != null) {
                     setTextIfChanged(statusBtn, "\u2014")
                     styleReusableChip(statusBtn, statusBg, btnSurface, textSecondary, activeMcpheePanel)
-                } else if (count == 0) {
-                    setTextIfChanged(statusBtn, "\u2713")
-                    styleReusableChip(statusBtn, statusBg, btnSurface, okColor, activeMcpheePanel)
-                } else {
+                } else if (count > 0) {
                     setTextIfChanged(statusBtn, "! $count")
                     val badgeColor = when {
-                        (analysis?.counts?.misspelled ?: 0) > 0 -> misspelledBg
-                        (analysis?.counts?.echo ?: 0) + (analysis?.counts?.obscure ?: 0) > 0 -> echoBg
+                        (curAnalysis?.counts?.misspelled ?: 0) > 0 -> misspelledBg
+                        (curAnalysis?.counts?.echo ?: 0) + (curAnalysis?.counts?.obscure ?: 0) > 0 -> echoBg
                         else -> unknownBg
                     }
                     styleReusableChip(statusBtn, statusBg, badgeColor, textPrimary, activeMcpheePanel)
+                } else if (activeWordIsUnknown) {
+                    // Never display a false green checkmark while an unrecognized word sits under the cursor (Issue 05).
+                    setTextIfChanged(statusBtn, "?")
+                    styleReusableChip(statusBtn, statusBg, unknownBg, textPrimary, activeMcpheePanel)
+                } else if (curAnalysis == null || analyzedWords == 0) {
+                    // Empty or unreadable field (e.g. Search box): neutral badge instead of fake green check (Issues 08/11).
+                    setTextIfChanged(statusBtn, "McP")
+                    styleReusableChip(statusBtn, statusBg, btnSurface, textSecondary, activeMcpheePanel)
+                } else {
+                    setTextIfChanged(statusBtn, "\u2713")
+                    styleReusableChip(statusBtn, statusBg, btnSurface, okColor, activeMcpheePanel)
                 }
             }
         }
@@ -438,6 +465,28 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
             }
         }
 
+        // Inline 1-tap personal dictionary chip for unrecognized active words (Issues 05 & 12)
+        val curActive = activeWord
+        if (
+            fieldDisabledReason == null &&
+            swipeAlternatives.isEmpty() &&
+            curActive != null &&
+            activeWordIsUnknown &&
+            curActive.length >= 3 &&
+            curActive.all { it.isLetter() || it == '\'' || it == '\u2019' }
+        ) {
+            showedPrimaryContent = true
+            bindChip(
+                label = "+ $curActive",
+                bgColor = unknownBg,
+                fgColor = textPrimary,
+                bold = false,
+                strokeColor = keyBorderColor,
+            ) {
+                listener?.onAddActiveWordToDict(curActive)
+            }
+        }
+
         if (runtimeStatus == McPheeRuntimeHolder.Status.ERROR) {
             bindChip("McPhee load error (tap Retry)", errColor, textOnAccent, bold = false) {
                 listener?.onRetryMcpheeInit()
@@ -500,9 +549,27 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
             return
         }
 
-        if (recentClips.isNotEmpty()) {
+        // Between words: show O(1) bigram next-word predictions instead of dead "McPhee ready" (Issue 08).
+        if (fieldDisabledReason == null && activeWord == null && nextWordPredictions.isNotEmpty()) {
+            for (nextWord in nextWordPredictions.take(3)) {
+                bindChip(
+                    label = nextWord,
+                    bgColor = btnSurface,
+                    fgColor = textPrimary,
+                    bold = false,
+                    strokeColor = keyBorderColor,
+                ) {
+                    listener?.onNextWordClicked(nextWord)
+                }
+            }
+            finishSlots()
+            return
+        }
+
+        // Deterministic clip surfacing (Issue 05): NEVER hijack the strip mid-word or on active typos.
+        if (allowClipStripChips && activeWord == null && recentClips.isNotEmpty()) {
             for (clip in recentClips.take(3)) {
-                val label = (if (clip.isPinned) "\u2605 " else "") + clip.preview(24)
+                val label = (if (clip.isPinned) "\u2605 " else "") + clip.preview(26)
                 bindChip(label, btnSurface, textSecondary, bold = false) {
                     listener?.onClipChipClicked(clip)
                 }
@@ -514,11 +581,13 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         val hint = if (fieldDisabledReason != null) {
             fieldDisabledReason!!
         } else if (runtimeStatus == McPheeRuntimeHolder.Status.READY) {
-            "McPhee ready"
+            ""
         } else {
             "Loading McPhee\u2026"
         }
-        bindLabel(hint, 12f)
+        if (hint.isNotEmpty()) {
+            bindLabel(hint, 12f)
+        }
         finishSlots()
     }
 

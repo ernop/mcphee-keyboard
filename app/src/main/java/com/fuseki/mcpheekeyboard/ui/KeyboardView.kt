@@ -23,6 +23,7 @@ import com.fuseki.mcpheekeyboard.R
 import com.fuseki.mcpheekeyboard.mcphee.ShiftMode
 import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
+import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -41,6 +42,8 @@ class KeyboardView @JvmOverloads constructor(
         fun onKeyPress(keyCode: Int, keyLabel: String, canonicalTap: SwipePoint? = null)
         fun onKeyLongPressCommit(charText: String)
         fun onSwipeGesture(points: List<SwipePoint>)
+        fun onCursorStep(deltaChars: Int)
+        fun onBackspaceSwipeDeleteWord()
     }
 
     private var listener: KeyboardActionListener? = null
@@ -76,6 +79,12 @@ class KeyboardView @JvmOverloads constructor(
 
     private var swipeEligible: Boolean = false
     private var isSwiping: Boolean = false
+    private var startedOnSpacebar: Boolean = false
+    private var isSpaceTrackpad: Boolean = false
+    private var spaceTrackpadLastX: Float = 0f
+    private var spaceTrackpadAccumX: Float = 0f
+    private var startedOnBackspace: Boolean = false
+    private var didBackspaceSwipeWordDelete: Boolean = false
     private var swipeTotalDistPx: Float = 0f
     private val swipePointsX = ArrayList<Float>(128)
     private val swipePointsY = ArrayList<Float>(128)
@@ -241,10 +250,17 @@ class KeyboardView @JvmOverloads constructor(
         view.visibility = View.INVISIBLE
     }
 
+    private fun rowHeightPx(rowIndex: Int, rowCount: Int, scaledKeyH: Float): Float =
+        if (rowIndex == rowCount - 1) scaledKeyH * BOTTOM_ROW_HEIGHT_MULT else scaledKeyH
+
     fun currentKeyboardHeightPx(): Int {
         val scaledKeyH = baseKeyHeight * heightScale
         val rowCount = keyDefs.size
-        return (scaledKeyH * rowCount + keyMargin * (rowCount + 1)).toInt() + extraBottomTouchPadPx
+        var total = keyMargin
+        for (i in 0 until rowCount) {
+            total += rowHeightPx(i, rowCount, scaledKeyH) + keyMargin
+        }
+        return total.toInt() + extraBottomTouchPadPx
     }
 
     private fun refreshRows() {
@@ -282,8 +298,10 @@ class KeyboardView @JvmOverloads constructor(
         val hitBoxes = ArrayList<List<KeyHitBox>>(keyDefs.size)
         val allBaseBoxes = ArrayList<List<TouchCalibration.Box>>(keyDefs.size)
         val scaledKeyH = baseKeyHeight * heightScale
+        val rowCount = keyDefs.size
         var y = keyMargin
-        for (row in keyDefs) {
+        for ((rowIdx, row) in keyDefs.withIndex()) {
+            val rowH = rowHeightPx(rowIdx, rowCount, scaledKeyH)
             val rowBaseRects = mutableListOf<RectF>()
             val rowBaseBoxes = ArrayList<TouchCalibration.Box>(row.size)
             val rowHitBoxes = ArrayList<KeyHitBox>(row.size)
@@ -293,7 +311,7 @@ class KeyboardView @JvmOverloads constructor(
             var x = keyMargin
             for (keyDef in row) {
                 val keyWidth = (keyDef.width / totalWeight) * availableWidth
-                val rect = RectF(x, y, x + keyWidth, y + scaledKeyH)
+                val rect = RectF(x, y, x + keyWidth, y + rowH)
                 rowBaseRects.add(rect)
                 rowBaseBoxes.add(TouchCalibration.Box(rect.left, rect.top, rect.right, rect.bottom))
                 rowHitBoxes.add(KeyHitBox(rect.left, rect.top, rect.right, rect.bottom, keyDef.isSpacer))
@@ -303,7 +321,7 @@ class KeyboardView @JvmOverloads constructor(
             keyRects.add(rowBaseRects.mapTo(mutableListOf()) { RectF(it) })
             allBaseBoxes.add(rowBaseBoxes)
             hitBoxes.add(rowHitBoxes)
-            y += scaledKeyH + keyMargin
+            y += rowH + keyMargin
         }
         keyHitBoxes = hitBoxes
 
@@ -538,7 +556,9 @@ class KeyboardView @JvmOverloads constructor(
                 if (longPressPopup?.isShowing == true) {
                     return true
                 }
-                if (isSwiping) {
+                if (isSpaceTrackpad || didBackspaceSwipeWordDelete) {
+                    clearTouchState()
+                } else if (isSwiping) {
                     finishActivePointer(lastX, lastY)
                 } else {
                     val curKey = keyDefs.getOrNull(pressedRow)?.getOrNull(pressedCol)
@@ -609,6 +629,64 @@ class KeyboardView @JvmOverloads constructor(
                     }
                 }
 
+                // Spacebar touches are locked against upward drift into v/b/n (Issue 14) and support horizontal trackpad.
+                if (startedOnSpacebar) {
+                    val dxFromDown = x - downX
+                    val dyFromDown = y - downY
+                    if (!isSpaceTrackpad) {
+                        val trackpadActivatePx = SPACE_TRACKPAD_ACTIVATE_DP * density
+                        if (abs(dxFromDown) >= trackpadActivatePx && abs(dxFromDown) > abs(dyFromDown) * 1.1f) {
+                            isSpaceTrackpad = true
+                            spaceTrackpadLastX = x
+                            spaceTrackpadAccumX = 0f
+                            cancelHoldRunnables()
+                            dismissKeyPreview()
+                            if (hapticsEnabled) {
+                                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            }
+                        }
+                    } else {
+                        spaceTrackpadAccumX += x - spaceTrackpadLastX
+                        spaceTrackpadLastX = x
+                        val stepPx = SPACE_TRACKPAD_STEP_DP * density
+                        var steps = 0
+                        while (spaceTrackpadAccumX >= stepPx) {
+                            spaceTrackpadAccumX -= stepPx
+                            steps++
+                        }
+                        while (spaceTrackpadAccumX <= -stepPx) {
+                            spaceTrackpadAccumX += stepPx
+                            steps--
+                        }
+                        if (steps != 0) {
+                            if (hapticsEnabled) {
+                                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            }
+                            listener?.onCursorStep(steps)
+                        }
+                    }
+                    return true
+                }
+
+                // Backspace left-swipe deletes a whole word cleanly without mutating to 'm'.
+                if (startedOnBackspace) {
+                    if (!didRepeat && !didBackspaceSwipeWordDelete) {
+                        val swipeLeftPx = downX - x
+                        val unitW = coordMapper?.unitW ?: (40f * density)
+                        val unitH = coordMapper?.unitH ?: (baseKeyHeight * heightScale)
+                        if (swipeLeftPx >= unitW * 1.15f && abs(y - downY) <= unitH * 0.9f) {
+                            didBackspaceSwipeWordDelete = true
+                            cancelHoldRunnables()
+                            dismissKeyPreview()
+                            if (hapticsEnabled) {
+                                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                            }
+                            listener?.onBackspaceSwipeDeleteWord()
+                        }
+                    }
+                    return true
+                }
+
                 val moveThreshold = (coordMapper?.unitW ?: (40f * resources.displayMetrics.density)) * 0.45f
                 if (hypot(x - downX, y - downY) >= moveThreshold) {
                     val (row, col) = findKeyAt(x, y)
@@ -656,6 +734,12 @@ class KeyboardView @JvmOverloads constructor(
         didRepeat = false
         val (row, col) = findKeyAt(x, y)
         val keyDef = if (row >= 0 && col >= 0) keyDefs[row][col] else null
+        startedOnSpacebar = keyDef?.code == KeyCode.SPACE
+        isSpaceTrackpad = false
+        spaceTrackpadLastX = x
+        spaceTrackpadAccumX = 0f
+        startedOnBackspace = keyDef?.code == KeyCode.DELETE
+        didBackspaceSwipeWordDelete = false
         swipeEligible = slideTypingEnabled &&
             currentLayout == KeyboardLayout.QWERTY &&
             coordMapper != null &&
@@ -694,6 +778,11 @@ class KeyboardView @JvmOverloads constructor(
             if (canonicalPoints != null) {
                 listener?.onSwipeGesture(canonicalPoints)
             }
+            return true
+        }
+
+        if (isSpaceTrackpad || didBackspaceSwipeWordDelete) {
+            clearTouchState()
             return true
         }
 
@@ -754,6 +843,12 @@ class KeyboardView @JvmOverloads constructor(
         didRepeat = false
         swipeEligible = false
         isSwiping = false
+        startedOnSpacebar = false
+        isSpaceTrackpad = false
+        spaceTrackpadLastX = 0f
+        spaceTrackpadAccumX = 0f
+        startedOnBackspace = false
+        didBackspaceSwipeWordDelete = false
         swipeTotalDistPx = 0f
         swipePointsX.clear()
         swipePointsY.clear()
@@ -1043,5 +1138,8 @@ class KeyboardView @JvmOverloads constructor(
         private const val TRAIL_SAMPLE_STEP_DP = 3.5f
         private const val TRAIL_MAX_SEGMENTS = 26
         private const val MAX_SWIPE_SAMPLES = 512
+        private const val BOTTOM_ROW_HEIGHT_MULT = 1.08f
+        private const val SPACE_TRACKPAD_ACTIVATE_DP = 16f
+        private const val SPACE_TRACKPAD_STEP_DP = 13f
     }
 }

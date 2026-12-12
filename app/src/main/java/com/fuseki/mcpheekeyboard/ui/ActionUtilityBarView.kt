@@ -13,16 +13,20 @@ import com.fuseki.mcpheekeyboard.R
 import com.fuseki.mcpheekeyboard.mcphee.TextEditPlanner
 
 /**
- * 46dp utility bar anchored above the McPhee strip providing Undo, compact
- * cursor-word navigation/deletion symbols, and non-clashing field clipboard/clear controls.
+ * 46dp stationary utility bar anchored above the McPhee strip.
  *
- * All child views and drawables are pre-allocated once in [init] and toggled via visibility
- * to avoid per-keystroke view inflation and GC churn during typing.
+ * Zero-jump layout invariant (Issues 06 & 11):
+ * - All 8 primary 1-tap controls (`✕w`, `Nav`, `Paste`, `All`, `Copy`, `Cut`, `Clear`, `↶`)
+ *   sit at permanent X coordinates and never collapse with `View.GONE` (inactive ones dim in place).
+ * - Contextual mid-word actions (`←✕`, `✕→`, `→|`) appear strictly to the RIGHT of the stationary
+ *   controls so tapping inside a word or hitting space never shifts any button sideways.
  */
 class ActionUtilityBarView(context: Context) : LinearLayout(context) {
 
     interface Listener {
         fun onUndoLastEdit()
+        fun onToggleNavPad()
+        fun onPasteCurrent()
         fun onJumpWordEnd()
         fun onDeleteWholeWord()
         fun onDeleteWordBeforeCursor()
@@ -42,6 +46,7 @@ class ActionUtilityBarView(context: Context) : LinearLayout(context) {
     private val bgStrip = ContextCompat.getColor(context, R.color.toolbar_background)
     private val borderColor = ContextCompat.getColor(context, R.color.key_border)
     private val textPrimary = ContextCompat.getColor(context, R.color.text_primary)
+    private val textOnAccent = ContextCompat.getColor(context, R.color.text_on_accent)
     private val btnSurface = ContextCompat.getColor(context, R.color.key_background)
     private val destructiveText = ContextCompat.getColor(context, R.color.error)
     private val accentColor = ContextCompat.getColor(context, R.color.key_action_background)
@@ -50,24 +55,31 @@ class ActionUtilityBarView(context: Context) : LinearLayout(context) {
     private val strokePx = dp(1).coerceAtLeast(1)
     private val cornerPx = dp(7).toFloat()
 
-    private val undoBtn: TextView
-    private val undoDiv: View
-    private val delBeforeBtn: TextView
+    // Stationary primary controls (fixed X slots, never View.GONE)
     private val delWordBtn: TextView
-    private val delAfterBtn: TextView
-    private val jumpEndBtn: TextView
-    private val wordDiv: View
+    private val navBtn: TextView
+    private val navBg: GradientDrawable
+    private val pasteBtn: TextView
     private val allBtn: TextView
     private val copyBtn: TextView
     private val copyBg: GradientDrawable
     private val cutBtn: TextView
     private val clearBtn: TextView
+    private val undoBtn: TextView
+    private val undoBgDrawable: GradientDrawable
+
+    // Contextual mid-word controls strictly to the RIGHT of stationary controls
+    private val midWordDiv: View
+    private val delBeforeBtn: TextView
+    private val delAfterBtn: TextView
+    private val jumpEndBtn: TextView
 
     private var lastWordStateKey: Int = -1
     private var lastAllowClipboardActions: Boolean? = null
     private var lastShowCopiedFeedback: Boolean? = null
     private var lastHasUndo: Boolean? = null
     private var lastUndoLabel: String? = null
+    private var lastNavActive: Boolean? = null
 
     init {
         orientation = VERTICAL
@@ -91,25 +103,16 @@ class ActionUtilityBarView(context: Context) : LinearLayout(context) {
         }
         addView(divider, LayoutParams(LayoutParams.MATCH_PARENT, strokePx))
 
-        undoBtn = createChip("\u21b6", "Undo last edit", undoBg, accentColor, accentColor) {
-            listener?.onUndoLastEdit()
-        }
-        undoDiv = createDivider()
-
-        delBeforeBtn = createChip("\u2190\u2715", "Delete before cursor in word", btnSurface, destructiveText, borderColor) {
-            listener?.onDeleteWordBeforeCursor()
-        }
         delWordBtn = createChip("\u2715w", "Delete whole word", btnSurface, destructiveText, borderColor) {
             listener?.onDeleteWholeWord()
         }
-        delAfterBtn = createChip("\u2715\u2192", "Delete after cursor in word", btnSurface, destructiveText, borderColor) {
-            listener?.onDeleteWordAfterCursor()
+        navBg = makeChipDrawable(btnSurface, borderColor)
+        navBtn = createChipWithDrawable("Nav", "Toggle navigation pad", navBg, textPrimary) {
+            listener?.onToggleNavPad()
         }
-        jumpEndBtn = createChip("\u2192|", "Move cursor to end of word", btnSurface, textPrimary, borderColor) {
-            listener?.onJumpWordEnd()
+        pasteBtn = createChip("Paste", "Paste current clipboard item", btnSurface, textPrimary, borderColor) {
+            listener?.onPasteCurrent()
         }
-        wordDiv = createDivider()
-
         allBtn = createChip("All", "Select all", btnSurface, textPrimary, borderColor) {
             listener?.onSelectAll()
         }
@@ -123,15 +126,26 @@ class ActionUtilityBarView(context: Context) : LinearLayout(context) {
         clearBtn = createChip("Clear", "Clear field without changing clipboard", btnSurface, destructiveText, borderColor) {
             listener?.onClearAll()
         }
+        undoBgDrawable = makeChipDrawable(btnSurface, borderColor)
+        undoBtn = createChipWithDrawable("\u21b6", "Undo last edit", undoBgDrawable, textPrimary) {
+            listener?.onUndoLastEdit()
+        }
 
-        // Start with dynamic chips hidden until first render().
-        undoBtn.visibility = View.GONE
-        undoDiv.visibility = View.GONE
+        midWordDiv = createDivider()
+        delBeforeBtn = createChip("\u2190\u2715", "Delete before cursor in word", btnSurface, destructiveText, borderColor) {
+            listener?.onDeleteWordBeforeCursor()
+        }
+        delAfterBtn = createChip("\u2715\u2192", "Delete after cursor in word", btnSurface, destructiveText, borderColor) {
+            listener?.onDeleteWordAfterCursor()
+        }
+        jumpEndBtn = createChip("\u2192|", "Move cursor to end of word", btnSurface, textPrimary, borderColor) {
+            listener?.onJumpWordEnd()
+        }
+
+        midWordDiv.visibility = View.GONE
         delBeforeBtn.visibility = View.GONE
-        delWordBtn.visibility = View.GONE
         delAfterBtn.visibility = View.GONE
         jumpEndBtn.visibility = View.GONE
-        wordDiv.visibility = View.GONE
     }
 
     fun render(
@@ -140,6 +154,7 @@ class ActionUtilityBarView(context: Context) : LinearLayout(context) {
         showCopiedFeedback: Boolean,
         hasUndo: Boolean = false,
         undoLabel: String? = null,
+        navActive: Boolean = false,
     ) {
         val wordStateKey = when {
             cursorWord == null -> WORD_NONE
@@ -152,68 +167,88 @@ class ActionUtilityBarView(context: Context) : LinearLayout(context) {
             allowClipboardActions == lastAllowClipboardActions &&
             showCopiedFeedback == lastShowCopiedFeedback &&
             hasUndo == lastHasUndo &&
-            undoLabel == lastUndoLabel
+            undoLabel == lastUndoLabel &&
+            navActive == lastNavActive
         ) {
             return
         }
-        val layoutResetNeeded = wordStateKey != lastWordStateKey || hasUndo != lastHasUndo
         val copyChanged = allowClipboardActions != lastAllowClipboardActions || showCopiedFeedback != lastShowCopiedFeedback
         val undoChanged = hasUndo != lastHasUndo || undoLabel != lastUndoLabel
         val wordChanged = wordStateKey != lastWordStateKey
+        val navChanged = navActive != lastNavActive
 
         lastWordStateKey = wordStateKey
         lastAllowClipboardActions = allowClipboardActions
         lastShowCopiedFeedback = showCopiedFeedback
         lastHasUndo = hasUndo
         lastUndoLabel = undoLabel
+        lastNavActive = navActive
+
+        if (navChanged) {
+            if (navActive) {
+                navBtn.setTextColor(textOnAccent)
+                navBg.setColor(accentColor)
+                navBg.setStroke(strokePx, accentColor)
+            } else {
+                navBtn.setTextColor(textPrimary)
+                navBg.setColor(btnSurface)
+                navBg.setStroke(strokePx, borderColor)
+            }
+        }
 
         if (undoChanged) {
+            val targetLabel = if (hasUndo) (undoLabel ?: "\u21b6") else "\u21b6"
+            if (undoBtn.text?.toString() != targetLabel) {
+                undoBtn.text = targetLabel
+            }
             if (hasUndo) {
-                val targetLabel = undoLabel ?: "\u21b6"
-                if (undoBtn.text?.toString() != targetLabel) {
-                    undoBtn.text = targetLabel
-                }
-                setVis(undoBtn, View.VISIBLE)
-                setVis(undoDiv, View.VISIBLE)
+                undoBtn.alpha = 1f
+                undoBtn.isEnabled = true
+                undoBtn.setTextColor(accentColor)
+                undoBgDrawable.setColor(undoBg)
+                undoBgDrawable.setStroke(strokePx, accentColor)
             } else {
-                setVis(undoBtn, View.GONE)
-                setVis(undoDiv, View.GONE)
+                undoBtn.alpha = 0.34f
+                undoBtn.isEnabled = false
+                undoBtn.setTextColor(textPrimary)
+                undoBgDrawable.setColor(btnSurface)
+                undoBgDrawable.setStroke(strokePx, borderColor)
             }
         }
 
         if (wordChanged) {
+            val hasWord = wordStateKey != WORD_NONE
+            delWordBtn.alpha = if (hasWord) 1f else 0.36f
+            delWordBtn.isEnabled = hasWord
+
+            val showMid = wordStateKey == WORD_INSIDE || wordStateKey == WORD_START
+            setVis(midWordDiv, if (showMid) View.VISIBLE else View.GONE)
             setVis(delBeforeBtn, if (wordStateKey == WORD_INSIDE) View.VISIBLE else View.GONE)
-            setVis(delWordBtn, if (wordStateKey != WORD_NONE) View.VISIBLE else View.GONE)
             setVis(delAfterBtn, if (wordStateKey == WORD_INSIDE) View.VISIBLE else View.GONE)
-            setVis(jumpEndBtn, if (wordStateKey == WORD_INSIDE || wordStateKey == WORD_START) View.VISIBLE else View.GONE)
-            setVis(wordDiv, if (wordStateKey != WORD_NONE) View.VISIBLE else View.GONE)
+            setVis(jumpEndBtn, if (showMid) View.VISIBLE else View.GONE)
         }
 
         if (copyChanged) {
-            if (allowClipboardActions) {
-                setVis(copyBtn, View.VISIBLE)
-                setVis(cutBtn, View.VISIBLE)
-                if (showCopiedFeedback) {
-                    copyBtn.text = "Copied \u2713"
-                    copyBtn.contentDescription = "Copied all text"
-                    copyBtn.setTextColor(copiedText)
-                    copyBg.setColor(undoBg)
-                    copyBg.setStroke(strokePx, accentColor)
-                } else {
-                    copyBtn.text = "Copy"
-                    copyBtn.contentDescription = "Copy all"
-                    copyBtn.setTextColor(textPrimary)
-                    copyBg.setColor(btnSurface)
-                    copyBg.setStroke(strokePx, borderColor)
-                }
-            } else {
-                setVis(copyBtn, View.GONE)
-                setVis(cutBtn, View.GONE)
-            }
-        }
+            pasteBtn.alpha = if (allowClipboardActions) 1f else 0.34f
+            pasteBtn.isEnabled = allowClipboardActions
+            copyBtn.alpha = if (allowClipboardActions) 1f else 0.34f
+            copyBtn.isEnabled = allowClipboardActions
+            cutBtn.alpha = if (allowClipboardActions) 1f else 0.34f
+            cutBtn.isEnabled = allowClipboardActions
 
-        if (layoutResetNeeded && chipScroll.scrollX != 0) {
-            chipScroll.scrollTo(0, 0)
+            if (allowClipboardActions && showCopiedFeedback) {
+                copyBtn.text = "Copied"
+                copyBtn.contentDescription = "Copied all text"
+                copyBtn.setTextColor(copiedText)
+                copyBg.setColor(undoBg)
+                copyBg.setStroke(strokePx, accentColor)
+            } else {
+                copyBtn.text = "Copy"
+                copyBtn.contentDescription = "Copy all"
+                copyBtn.setTextColor(textPrimary)
+                copyBg.setColor(btnSurface)
+                copyBg.setStroke(strokePx, borderColor)
+            }
         }
     }
 
@@ -255,20 +290,20 @@ class ActionUtilityBarView(context: Context) : LinearLayout(context) {
         val chip = TextView(context).apply {
             text = label
             contentDescription = description
-            textSize = 13.5f
+            textSize = 13f
             maxLines = 1
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             setTextColor(fgColor)
-            setPadding(dp(11), 0, dp(11), 0)
-            minWidth = dp(44)
+            setPadding(dp(9), 0, dp(9), 0)
+            minWidth = dp(40)
             background = bg
             setOnClickListener { onClick() }
         }
         chipRow.addView(
             chip,
             LayoutParams(LayoutParams.WRAP_CONTENT, dp(38)).apply {
-                marginEnd = dp(6)
+                marginEnd = dp(4)
             },
         )
         return chip
@@ -281,7 +316,7 @@ class ActionUtilityBarView(context: Context) : LinearLayout(context) {
         chipRow.addView(
             div,
             LayoutParams(strokePx, dp(24)).apply {
-                marginStart = dp(1)
+                marginStart = dp(2)
                 marginEnd = dp(5)
             },
         )

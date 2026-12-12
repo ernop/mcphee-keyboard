@@ -101,6 +101,7 @@ data class McPheeAnalysis(
     val issues: List<McPheeIssue> = emptyList(),
     val caps: McPheeCapsReport = McPheeCapsReport(),
     val counts: McPheeIssueCounts = McPheeIssueCounts(),
+    val wordCount: Int = 0,
 )
 
 @Serializable

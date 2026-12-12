@@ -101,6 +101,7 @@ object TouchCalibration {
     const val MIN_TOTAL_SAMPLES = 40
     private const val MIN_KEY_SAMPLES = 8
     private const val PRIOR_N = 25.0
+    private const val PRIOR_Y_N = 45.0
     private const val MAX_BIAS_X = 0.26f
     private const val MAX_BIAS_Y = 0.24f
     private const val BIAS_X_DAMPING = 0.90f
@@ -137,6 +138,7 @@ object TouchCalibration {
         for (agg in validAggs) {
             val n = agg.count.toDouble()
             val shrink = n / (n + PRIOR_N)
+            val shrinkY = n / (n + PRIOR_Y_N)
             val meanDx = agg.sumDx / n
             val meanDy = agg.sumDy / n
             val varX = (agg.sumDxSq / n - meanDx * meanDx).coerceAtLeast(0.0)
@@ -144,7 +146,7 @@ object TouchCalibration {
 
             val biasX = (shrink * meanDx * BIAS_X_DAMPING).toFloat().coerceIn(-MAX_BIAS_X, MAX_BIAS_X)
             // Canonical Y uses ROW_ASPECT per row, so divide by ROW_ASPECT to express biasY in row-height units.
-            val biasY = (shrink * (meanDy / SwipeGeometry.ROW_ASPECT) * BIAS_Y_DAMPING)
+            val biasY = (shrinkY * (meanDy / SwipeGeometry.ROW_ASPECT) * BIAS_Y_DAMPING)
                 .toFloat()
                 .coerceIn(-MAX_BIAS_Y, MAX_BIAS_Y)
 
@@ -297,7 +299,9 @@ object TouchCalibration {
                 val base = boxes[c]
                 val cal = profile.forChar(ch)
                 val bx = cal?.biasX ?: 0f
-                val by = cal?.biasY ?: 0f
+                val rawBy = cal?.biasY ?: 0f
+                // Prevent outer row-0 keys ('q', 'p') from drooping down and pinching 'a'/'w'/'l' shoulders.
+                val by = if (r == qRow && (ch == 'q' || ch == 'p')) rawBy.coerceAtMost(0.05f) else rawBy
                 val ww = cal?.widthWeight ?: 1f
                 val sx = base.centerX + bx * unitW * SITE_SHIFT_GAIN
                 val sy = base.centerY + by * unitH * SITE_SHIFT_GAIN

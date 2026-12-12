@@ -721,6 +721,7 @@ class McPheeEngine(
 
         val typingSpan = if (caret != null) wordAtCaret(text, caret) else null
         if (rules.misspelled && includeFixes) {
+            addContextualSingleAndContractionIssues(text, words, rawIssues, typingSpan, snap)
             attachRegionFixes(engineData, text, words, rawIssues, typingSpan, snap)
             attachViterbiFixes(engineData, text, words, rawIssues, typingSpan, snap)
         }
@@ -986,6 +987,7 @@ class McPheeEngine(
                 capitalization = capitalizationCount,
                 other = otherCount,
             ),
+            wordCount = words.size,
         )
     }
 
@@ -1021,10 +1023,63 @@ class McPheeEngine(
     // ---- Dictionary, Classification & Suggestion Engine ----
 
     private fun dictHas(engineData: EngineData, word: String): Boolean {
+        if (LexiconConstants.MODERN_WORDS.contains(word.lowercase(Locale.US))) return true
         for (d in engineData.dicts) {
             if (d.contains(word)) return true
         }
         return false
+    }
+
+    /**
+     * Catches high-confidence contextual slips that pass single-token dictionary checks (Issue 10):
+     * - Standalone lowercase `"s"` -> `"a"` (adjacent key on QWERTY, e.g. `"I've got s pickleball event"`).
+     * - Contextual `"id"` -> `"I'd"` when followed by a modal/verb complement (`"that id love to"`).
+     */
+    private fun addContextualSingleAndContractionIssues(
+        text: String,
+        words: List<TokenWord>,
+        rawIssues: MutableList<RawIssue>,
+        typingSpan: Pair<Int, Int>?,
+        snap: UserSetsSnapshot,
+    ) {
+        for (i in words.indices) {
+            val tok = words[i]
+            if (typingSpan != null && tok.start == typingSpan.first && tok.end == typingSpan.second) continue
+            val lower = spellingKey(tok.value)
+            if (snap.ignored.contains(lower) || snap.custom.contains(lower)) continue
+
+            if (tok.value == "s") {
+                val prevChar = if (tok.start > 0) text[tok.start - 1] else ' '
+                val nextChar = if (tok.end < text.length) text[tok.end] else ' '
+                if (prevChar != '\'' && prevChar != '\u2019' && prevChar != '-' && prevChar != '/' && nextChar != '-' && nextChar != '/') {
+                    rawIssues.add(
+                        RawIssue(
+                            kind = "word",
+                            value = tok.value,
+                            start = tok.start,
+                            end = tok.end,
+                            classification = "misspelled",
+                            contextFix = McPheeFix(tok.start, tok.end, "a", automatic = true, viterbi = true),
+                        ),
+                    )
+                }
+            } else if (lower == "id" && tok.value == "id") {
+                val prevLow = if (i > 0) spellingKey(words[i - 1].value) else ""
+                val nextLow = if (i + 1 < words.size) spellingKey(words[i + 1].value) else ""
+                if (nextLow in ID_CONTRACTION_NEXT_VERBS && prevLow !in ID_LITERAL_PREV_WORDS) {
+                    rawIssues.add(
+                        RawIssue(
+                            kind = "word",
+                            value = tok.value,
+                            start = tok.start,
+                            end = tok.end,
+                            classification = "misspelled",
+                            contextFix = McPheeFix(tok.start, tok.end, "I'd", automatic = true, viterbi = true),
+                        ),
+                    )
+                }
+            }
+        }
     }
 
     private fun classify(engineData: EngineData, word: String, snap: UserSetsSnapshot): String {
@@ -2224,6 +2279,19 @@ class McPheeEngine(
             "somthing" to "something", "pleae" to "please", "yuor" to "your", "hteir" to "their",
             "seperate" to "separate", "occured" to "occurred", "accomodate" to "accommodate",
             "alot" to "a lot",
+        )
+
+        private val ID_CONTRACTION_NEXT_VERBS = setOf(
+            "love", "like", "rather", "prefer", "be", "have", "say", "go", "do", "want",
+            "need", "never", "hate", "give", "take", "think", "probably", "definitely",
+            "get", "make", "try", "ask", "tell", "know", "guess", "assume", "expect",
+            "agree", "recommend", "suggest", "bet", "hope", "appreciate", "enjoy",
+        )
+
+        private val ID_LITERAL_PREV_WORDS = setOf(
+            "user", "photo", "student", "state", "valid", "fake", "your", "my", "his",
+            "her", "their", "the", "a", "an", "government", "driver", "member", "account",
+            "device", "session", "order", "ticket", "issue", "item", "field", "client",
         )
 
         private fun rulesForProfile(profile: String): Rules = when (profile) {

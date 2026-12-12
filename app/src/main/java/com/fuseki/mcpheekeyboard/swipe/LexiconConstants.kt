@@ -114,6 +114,17 @@ object LexiconConstants {
         "lkie", "tme", "helpsearchmemberscalendar",
     )
 
+    // Common modern everyday words absent from the bundled 2016 Hunspell / en-30k snapshots (Issue 12).
+    val MODERN_WORDS: Set<String> = linkedSetOf(
+        "pickleball", "podcast", "podcasts", "podcasting", "screenshot", "screenshots",
+        "emoji", "emojis", "onboarding", "vibe", "vibes", "selfie", "selfies",
+        "hashtag", "hashtags", "playlist", "playlists", "livestream", "livestreaming",
+        "chatbot", "chatbots", "telehealth", "wifi", "bluetooth", "airpods",
+        "subagent", "subagents", "unfollow", "meme", "memes", "vlog", "vlogs",
+        "clickbait", "cryptocurrency", "cryptocurrencies", "microplastics",
+        "contactless", "rideshare", "fintech", "coworking",
+    )
+
     fun parseWordList(en30kText: String): List<String> {
         val rawWords = ArrayList<String>(30_000)
         val len = en30kText.length

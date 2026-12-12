@@ -24,18 +24,20 @@ class KeyboardLayoutTest {
         assertTrue(flatQwerty.any { it.code == KeyCode.SYMBOLS })
         assertTrue(flatQwerty.any { it.code == KeyCode.SPACE })
         assertTrue(flatQwerty.any { it.code == KeyCode.ENTER })
-        assertTrue(flatQwerty.any { it.code == KeyCode.NAV })
+        assertFalse("Nav moved to stationary utility bar (Issue 06)", flatQwerty.any { it.code == KeyCode.NAV })
         val nav = KeyboardLayout.NAV.getRows(false).flatten().map { it.code }
         for (code in listOf(
             KeyCode.LEFT, KeyCode.RIGHT, KeyCode.UP, KeyCode.DOWN,
             KeyCode.WORD_LEFT, KeyCode.WORD_RIGHT,
             KeyCode.HOME, KeyCode.END,
-            KeyCode.SELECT_TOGGLE, KeyCode.SELECT_ALL,
-            KeyCode.CUT, KeyCode.COPY, KeyCode.PASTE,
+            KeyCode.SELECT_TOGGLE,
+            KeyCode.ERR_PREV, KeyCode.ERR_NEXT,
+            KeyCode.DEL_WORD_BEFORE, KeyCode.DEL_WORD, KeyCode.DEL_WORD_AFTER,
             KeyCode.LETTERS, KeyCode.SPACE, KeyCode.DELETE, KeyCode.FORWARD_DELETE, KeyCode.ENTER,
         )) {
             assertTrue("NAV missing $code", code in nav)
         }
+        assertFalse("NAV must not duplicate top-bar Cut/Copy/Paste (Issue 07)", KeyCode.CUT in nav || KeyCode.COPY in nav)
 
         for (symLayout in listOf(KeyboardLayout.SYMBOLS_1, KeyboardLayout.SYMBOLS_2)) {
             val flat = symLayout.getRows(false).flatten().filter { !it.isSpacer }
@@ -45,14 +47,10 @@ class KeyboardLayoutTest {
 
         for (mainLayout in listOf(KeyboardLayout.QWERTY, KeyboardLayout.SYMBOLS_1, KeyboardLayout.SYMBOLS_2)) {
             val spaceKey = mainLayout.getRows(false).flatten().first { it.code == KeyCode.SPACE }
-            // QWERTY places Nav (0.9) to the left of Space (4.0).
-            val expected = if (mainLayout == KeyboardLayout.QWERTY) 4.0f else 4.5f
+            val expected = if (mainLayout == KeyboardLayout.QWERTY) 4.9f else 4.5f
             assertEquals("${mainLayout.name} spacebar width", expected, spaceKey.width, 1e-4f)
         }
-        val bottomRowCodes = qwerty.last().map { it.code }
-        val navIdx = bottomRowCodes.indexOf(KeyCode.NAV)
-        val spaceIdx = bottomRowCodes.indexOf(KeyCode.SPACE)
-        assertTrue("Nav should sit to the left of Space on QWERTY bottom row", navIdx in 0 until spaceIdx)
+        assertEquals("QWERTY bottom row should have 6 spacious keys", 6, qwerty.last().size)
         val flatNumber = KeyboardLayout.NUMBER.getRows(false).flatten().filter { !it.isSpacer }
         assertTrue("NUMBER layout should include FORWARD_DELETE", flatNumber.any { it.code == KeyCode.FORWARD_DELETE })
 

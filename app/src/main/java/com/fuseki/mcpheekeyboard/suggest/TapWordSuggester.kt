@@ -28,15 +28,21 @@ data class TapSuggestion(
 data class ActiveWordSlice(
     val word: String,
     val previousWord: String?,
-)
+    val charsBeforeCursor: Int = word.length,
+    val charsAfterCursor: Int = 0,
+) {
+    val isMidWord: Boolean get() = charsAfterCursor > 0
+}
 
 /**
  * Pure-Kotlin live tap suggester combining curated contraction recovery, 2D key-hit coordinates,
- * edit-1 corrections, spacebar-miss splits, bigram language priors, and prefix completions.
+ * correlated hand-drift recovery, spacebar-miss multi-word splits, bigram next-word prediction,
+ * and prefix completions.
  */
 class TapWordSuggester private constructor(
     private val entryByLower: HashMap<String, LexEntry>,
     private val wordToId: HashMap<String, Int>,
+    private val idToWord: Array<String>,
     private val byLength: Array<Array<LexEntry>>,
     private val byFirstLetter: Array<Array<LexEntry>>,
     private val byFirstTwoLetters: Array<Array<LexEntry>>,
@@ -97,6 +103,36 @@ class TapWordSuggester private constructor(
         userOverlay = UserOverlay(customMap, ignoredSet)
     }
 
+    fun isKnownWord(rawWord: String): Boolean {
+        if (rawWord.isEmpty()) return false
+        val lower = rawWord.replace('\u2019', '\'').lowercase(Locale.US)
+        val overlay = userOverlay
+        return entryByLower.containsKey(lower) ||
+            overlay.customLowerToDisplay.containsKey(lower) ||
+            overlay.ignoredLower.contains(lower)
+    }
+
+    /**
+     * O(1) bigram next-word prediction when the cursor is between words (Issue 08).
+     */
+    fun predictNextWords(previousWord: String?, maxResults: Int = 3): List<String> {
+        if (previousWord.isNullOrBlank() || maxResults <= 0) return emptyList()
+        val prevNorm = previousWord.replace('\u2019', '\'').lowercase(Locale.US)
+        val prevId = wordToId[prevNorm] ?: wordToId[prevNorm.replace("'", "")] ?: return emptyList()
+        val nextIds = bigrams.topNextWordIds(prevId, maxResults + 2)
+        if (nextIds.isEmpty()) return emptyList()
+        val out = ArrayList<String>(maxResults)
+        for (id in nextIds) {
+            if (out.size >= maxResults) break
+            if (id !in idToWord.indices) continue
+            val w = idToWord[id]
+            if (w.isEmpty() || w in LexiconConstants.WEB_TYPO_TOKENS) continue
+            val disp = if (w == "i") "I" else (entryByLower[w]?.display ?: w)
+            if (disp !in out) out.add(disp)
+        }
+        return out
+    }
+
     /**
      * O(1) fast-path check for Space/punctuation commits: returns false whenever [rawWord]
      * cannot possibly trigger an automatic replacement, avoiding any lexicon scan on valid words.
@@ -110,6 +146,12 @@ class TapWordSuggester private constructor(
         val lower = rawWord.replace('\u2019', '\'').lowercase(Locale.US)
         if (lower == "i") {
             return rawWord != "I" && profile != "casual" && !sessionReverted.contains("i")
+        }
+        // Standalone lowercase "s" -> "a" (Issue 10: adjacent key slip on Space commit).
+        if (rawWord == "s") {
+            return !sessionReverted.contains("s") &&
+                !userOverlay.customLowerToDisplay.containsKey("s") &&
+                !userOverlay.ignoredLower.contains("s")
         }
         var letterCount = 0
         var hasLower = false
@@ -230,11 +272,15 @@ class TapWordSuggester private constructor(
             }
         }
 
-        // 1. Standalone lowercase "i"
+        // 1. Standalone lowercase "i" and boundary standalone "s" -> "a" (Issue 10)
         if (lower == "i") {
             if (rawWord == "I") return emptyList()
             val canAuto = profile != "casual" && !sessionReverted.contains("i")
             return listOf(TapSuggestion(word = "I", autoCommit = canAuto, kind = TapSuggestion.Kind.CORRECTION))
+        }
+        if (rawWord == "s" && !includeCompletions && !isUserWord) {
+            val canAuto = !sessionReverted.contains("s")
+            return listOf(TapSuggestion(word = "a", autoCommit = canAuto, kind = TapSuggestion.Kind.CORRECTION))
         }
 
         // 2. Curated contractions and classic finger slips
@@ -340,14 +386,34 @@ class TapWordSuggester private constructor(
             }
         }
 
+        // 4b. Correlated hand-drift & 3+ neighbor slips (Issue 09: "ragibfs" -> "ratings", "rhabj" -> "thank")
+        if (!isKnownWord && isAsciiLetters && lower.length in 4..14) {
+            addCorrelatedDriftCandidates(
+                rawWord = rawWord,
+                lower = lower,
+                tapPoints = if (hasTapPoints) tapPoints else null,
+                prevId = prevId,
+                push = ::push,
+            )
+        }
+
         // 5. Missing apostrophes, stripped contractions, and custom dictionary recovery
         if (!isKnownWord && isAsciiLetters && lower.length in 2..MAX_SPATIAL_LEN) {
             addMissingApostropheAndCustomCandidates(rawWord, lower, prevId, overlay, ::push)
         }
 
-        // 6. Missing spacebar & bottom-row fat-finger splits
+        // 6. Missing spacebar, compound typo+spacebar splits (Issue 01), and multi-word chains (Issue 04)
         if (!isKnownWord && isAsciiLetters && lower.length in 4..20) {
             addSpaceSplits(rawWord, lower, tapPoints, hasTapPoints, prevId, ::push)
+            if (lower.length >= 6) {
+                addMultiWordChainSplits(
+                    rawWord = rawWord,
+                    lower = lower,
+                    prevId = prevId,
+                    includeCompletions = includeCompletions,
+                    push = ::push,
+                )
+            }
         }
 
         // 7. Prefix completions (1-letter completions, document-context cache boost, and edit-1 prefix fallback)
@@ -785,6 +851,290 @@ class TapWordSuggester private constructor(
         }
     }
 
+    /**
+     * Recovers 2..4 correlated neighbor/hand-drift slips without a hard edit-2 cliff (Issue 09:
+     * e.g. `"ragibfs"` -> `"ratings"`, `"rhabj"` -> `"thank"`). Subtracts a clamped word-level
+     * mean hand-drift vector `(dxMean, dyMean)` so shared thumb shift collapses residual cost.
+     */
+    private fun addCorrelatedDriftCandidates(
+        rawWord: String,
+        lower: String,
+        tapPoints: List<SwipePoint?>?,
+        prevId: Int,
+        push: (String, TapSuggestion.Kind, Float, Boolean, Boolean) -> Unit,
+    ) {
+        val len = lower.length
+        val bucket = byLength.getOrNull(len) ?: return
+        val tx = FloatArray(len)
+        val ty = FloatArray(len)
+        for (i in 0 until len) {
+            val pt = tapPoints?.getOrNull(i)
+            if (pt != null) {
+                tx[i] = pt.x
+                ty[i] = pt.y
+            } else {
+                val idx = lower[i] - 'a'
+                tx[i] = SwipeGeometry.keyX(idx)
+                ty[i] = SwipeGeometry.keyY(idx)
+            }
+        }
+        val maxDiffs = minOf(4, maxOf(3, len / 2))
+        val dxArr = FloatArray(len)
+        val dyArr = FloatArray(len)
+
+        for (entry in bucket) {
+            if (entry.rank > 15_000) break
+            val w = entry.lower
+            var diffs = 0
+            var sumDx = 0f
+            var sumDy = 0f
+            var rejected = false
+            for (i in 0 until len) {
+                val c = w[i]
+                if (c !in 'a'..'z') {
+                    rejected = true
+                    break
+                }
+                val idx = c - 'a'
+                val dx = tx[i] - SwipeGeometry.keyX(idx)
+                val dy = ty[i] - SwipeGeometry.keyY(idx)
+                if (c != lower[i]) {
+                    diffs++
+                    if (diffs > maxDiffs) {
+                        rejected = true
+                        break
+                    }
+                    // Coarse reject: single key slip > 2.25 QWERTY units (dx² + dy² > 5.06)
+                    if (dx * dx + dy * dy > 5.06f) {
+                        rejected = true
+                        break
+                    }
+                }
+                dxArr[i] = dx
+                dyArr[i] = dy
+                sumDx += dx
+                sumDy += dy
+            }
+            if (rejected || diffs < 2) continue
+
+            // Estimate shared hand drift across the word and evaluate residual key distance.
+            val meanDx = (sumDx / len.toFloat()).coerceIn(-0.85f, 0.85f)
+            val meanDy = (sumDy / len.toFloat()).coerceIn(-0.85f, 0.85f)
+            var residSumSq = 0f
+            var rawSumSq = 0f
+            var maxResidSq = 0f
+            for (i in 0 until len) {
+                val rdx = dxArr[i] - meanDx
+                val rdy = dyArr[i] - meanDy
+                val r2 = rdx * rdx + rdy * rdy
+                residSumSq += r2
+                rawSumSq += dxArr[i] * dxArr[i] + dyArr[i] * dyArr[i]
+                if (r2 > maxResidSq) maxResidSq = r2
+            }
+            // Every mismatch must stay close after subtracting shared drift.
+            if (maxResidSq > 2.25f) continue
+            val avgResidSq = residSumSq / len.toFloat()
+            if (avgResidSq > 0.72f) continue
+
+            val driftPenalty = 1.6f * (meanDx * meanDx + meanDy * meanDy)
+            val effectiveSpatial = minOf(rawSumSq, residSumSq + driftPenalty)
+            val score = 2.1f + 1.85f * effectiveSpatial + 0.45f * diffs + lmBits(entry.rank, entry.wordId, prevId)
+            val styled = styleCandidate(rawWord, entry.display)
+            push(styled, TapSuggestion.Kind.CORRECTION, score, diffs <= 3 && entry.rank <= 4_000, false)
+        }
+    }
+
+    private fun bestFuzzyWord(raw: String, maxRank: Int): Pair<LexEntry, Float>? =
+        fuzzyWords(raw, maxRank, limit = 1).firstOrNull()
+
+    /**
+     * Returns up to [limit] exact or edit-1/transposition lexicon matches for [raw] along with
+     * their pure edit channel cost (without double-counting LM rank).
+     */
+    private fun fuzzyWords(raw: String, maxRank: Int, limit: Int = 3): List<Pair<LexEntry, Float>> {
+        if (raw.isEmpty() || limit <= 0) return emptyList()
+        if (raw == "a") return entryByLower["a"]?.let { listOf(it to 0f) } ?: emptyList()
+        if (raw == "i") return entryByLower["i"]?.let { listOf(it to 0f) } ?: emptyList()
+        val contr = LexiconConstants.CONTRACTION_BY_LETTERS[raw]
+        if (contr != null && raw in LexiconConstants.SKIP_STRIPPED && contr.rank <= maxRank) {
+            entryByLower[contr.display.lowercase(Locale.US)]?.let { return listOf(it to 0.15f) }
+        }
+        entryByLower[raw]?.takeIf { it.rank <= maxRank }?.let { return listOf(it to 0f) }
+        if (raw.length < 2 || raw.length > 12) return emptyList()
+
+        val bucket = byLength.getOrNull(raw.length) ?: return emptyList()
+        val out = ArrayList<Triple<LexEntry, Float, Float>>(limit + 1) // (entry, editCost, sortScore)
+        for (cand in bucket) {
+            if (cand.rank > maxRank) break
+            val w = cand.lower
+            var diffs = 0
+            var pos1 = -1
+            var pos2 = -1
+            for (k in 0 until w.length) {
+                if (w[k] != raw[k]) {
+                    diffs++
+                    if (diffs == 1) pos1 = k
+                    else if (diffs == 2) pos2 = k
+                    else break
+                }
+            }
+            val editCost = when {
+                diffs == 1 -> {
+                    val kd = LexiconConstants.qwertyDistance(raw[pos1], w[pos1])
+                    if (kd > 1.45f) continue
+                    0.95f + 0.75f * kd
+                }
+                diffs == 2 && pos2 == pos1 + 1 && raw[pos1] == w[pos2] && raw[pos2] == w[pos1] -> 1.35f
+                else -> continue
+            }
+            val sortScore = editCost + (ln((cand.rank + 10).toDouble()) / LN2).toFloat() * 0.28f
+            if (out.size < limit || sortScore < out[out.lastIndex].third) {
+                var ins = out.size
+                while (ins > 0 && sortScore < out[ins - 1].third) ins--
+                out.add(ins, Triple(cand, editCost, sortScore))
+                if (out.size > limit) out.removeAt(out.lastIndex)
+            }
+        }
+        return out.map { it.first to it.second }
+    }
+
+    private fun bestFuzzyPrefixWord(rawPrefix: String, maxRank: Int): Pair<LexEntry, Float>? {
+        if (rawPrefix.length < 2 || rawPrefix.length > 8) return null
+        // Exact prefix first
+        var bestEntry: LexEntry? = null
+        var bestCost = Float.POSITIVE_INFINITY
+        fun scanPrefix(pref: String, subPenalty: Float) {
+            if (pref.length < 2 || pref[0] !in 'a'..'z' || pref[1] !in 'a'..'z') return
+            val bucket = byFirstTwoLetters[(pref[0] - 'a') * 26 + (pref[1] - 'a')]
+            for (cand in bucket) {
+                if (cand.rank > maxRank) break
+                if (cand.lower.length < pref.length || !cand.lower.startsWith(pref)) continue
+                val extraLen = (cand.lower.length - pref.length).coerceAtMost(4)
+                val cost = subPenalty + 0.35f * extraLen + (ln((cand.rank + 10).toDouble()) / LN2).toFloat() * 0.28f
+                if (cost < bestCost) {
+                    bestCost = cost
+                    bestEntry = cand
+                }
+                break // bucket is rank-sorted, first hit is highest frequency
+            }
+        }
+        scanPrefix(rawPrefix, 0.2f)
+        // 1-adjacent-key substitution on first or internal char (e.g. "jee" -> "nee" -> "need")
+        val chars = rawPrefix.toCharArray()
+        for (pos in chars.indices) {
+            val orig = chars[pos]
+            if (orig !in 'a'..'z') continue
+            val origIdx = orig - 'a'
+            val near = SwipeGeometry.nearestKeyIndices(SwipeGeometry.keyX(origIdx), SwipeGeometry.keyY(origIdx), 1.4f, 6)
+            for (kIdx in near) {
+                val sub = ('a'.code + kIdx).toChar()
+                if (sub == orig) continue
+                chars[pos] = sub
+                val kd = LexiconConstants.qwertyDistance(orig, sub)
+                scanPrefix(String(chars), 1.45f + 0.7f * kd)
+            }
+            chars[pos] = orig
+        }
+        return bestEntry?.let { it to bestCost }
+    }
+
+    /**
+     * Multi-word spacebar-miss chain beam decoder (Issue 04: e.g. `"Ibjustvjee"` -> `"I just need"`).
+     * Treats bottom-row `v/b/n/m` hits as low-cost noisy Spacebar boundaries and supports fuzzy
+     * 1-key neighbor words (plus prefix completion on the trailing unfinished word).
+     */
+    private fun addMultiWordChainSplits(
+        rawWord: String,
+        lower: String,
+        prevId: Int,
+        includeCompletions: Boolean,
+        push: (String, TapSuggestion.Kind, Float, Boolean, Boolean) -> Unit,
+    ) {
+        val len = lower.length
+        data class BeamState(
+            val pos: Int,
+            val words: List<LexEntry>,
+            val cost: Float,
+            val fuzzyCount: Int,
+        )
+
+        var beam = listOf(BeamState(0, emptyList(), 0f, 0))
+        val finished = ArrayList<BeamState>(8)
+
+        repeat(4) { step ->
+            val nextBeam = ArrayList<BeamState>(24)
+            for (st in beam) {
+                val pos = st.pos
+                if (pos >= len) continue
+                val remaining = len - pos
+                val lastWordId = st.words.lastOrNull()?.wordId ?: prevId
+
+                // Try word ending before end of string (followed by missed space or v/b/n/m hit)
+                val maxSegLen = minOf(9, remaining)
+                for (segLen in 1..maxSegLen) {
+                    val endPos = pos + segLen
+                    if (endPos == len) {
+                        // Last word in phrase: allow exact/fuzzy full word, or fuzzy prefix completion while typing.
+                        val seg = lower.substring(pos, endPos)
+                        val match = bestFuzzyWord(seg, maxRank = 3_000)
+                        if (match != null && st.words.size >= 1) {
+                            val (entry, editCost) = match
+                            val nextFuzzy = st.fuzzyCount + if (editCost > 0.2f) 1 else 0
+                            if (nextFuzzy <= 2) {
+                                val lm = lmBits(entry.rank, entry.wordId, lastWordId) * 0.55f
+                                finished.add(BeamState(endPos, st.words + entry, st.cost + editCost + lm, nextFuzzy))
+                            }
+                        } else if (includeCompletions && st.words.size >= 2 && segLen in 3..6) {
+                            val prefMatch = bestFuzzyPrefixWord(seg, maxRank = 1_200)
+                            if (prefMatch != null) {
+                                val (entry, editCost) = prefMatch
+                                val nextFuzzy = st.fuzzyCount + if (editCost > 0.3f) 1 else 0
+                                if (nextFuzzy <= 2) {
+                                    val lm = lmBits(entry.rank, entry.wordId, lastWordId) * 0.55f
+                                    finished.add(BeamState(endPos, st.words + entry, st.cost + editCost + lm + 0.9f, nextFuzzy))
+                                }
+                            }
+                        }
+                        continue
+                    }
+
+                    if (step >= 3) continue
+                    val seg = lower.substring(pos, endPos)
+                    // Require at least 1 exact or fuzzy common word; allow 1-letter only for "a"/"i".
+                    val match = if (segLen == 1) {
+                        if (seg == "a" || seg == "i") entryByLower[seg]?.let { it to 0f } else null
+                    } else {
+                        bestFuzzyWord(seg, maxRank = 2_000)
+                    } ?: continue
+                    val (entry, editCost) = match
+                    val nextFuzzy = st.fuzzyCount + if (editCost > 0.2f) 1 else 0
+                    if (nextFuzzy > 2) continue
+                    val lm = lmBits(entry.rank, entry.wordId, lastWordId) * 0.55f
+
+                    // Transition A: bottom-row v/b/n/m char hit instead of Spacebar
+                    val boundaryChar = lower[endPos]
+                    if (boundaryChar in "vbnm" && endPos + 1 < len) {
+                        nextBeam.add(BeamState(endPos + 1, st.words + entry, st.cost + editCost + lm + 0.85f, nextFuzzy))
+                    }
+                    // Transition B: pure missed Spacebar (only when exact or short common word to limit branching)
+                    if (editCost <= 0.2f && entry.rank <= 1_500) {
+                        nextBeam.add(BeamState(endPos, st.words + entry, st.cost + editCost + lm + 1.85f, nextFuzzy))
+                    }
+                }
+            }
+            if (nextBeam.isEmpty()) return@repeat
+            beam = nextBeam.sortedBy { it.cost }.take(10)
+        }
+
+        if (finished.isEmpty()) return
+        val topFinished = finished.filter { it.words.size >= 2 }.sortedBy { it.cost }.take(3)
+        for (st in topFinished) {
+            val phrase = st.words.joinToString(" ") { w -> if (w.lower == "i") "I" else w.display }
+            val styled = styleCandidate(rawWord, phrase)
+            push(styled, TapSuggestion.Kind.SPLIT, 2.8f + st.cost, st.words.size == 2 && st.fuzzyCount <= 1, false)
+        }
+    }
+
     private fun addSpaceSplits(
         rawWord: String,
         lower: String,
@@ -804,90 +1154,53 @@ class TapWordSuggester private constructor(
             return if (e.rank <= maxRank) e else null
         }
 
-        // Pure missing space: "ofthe" -> "of the", "thecat" -> "the cat"
-        // Plus missing-space + 1-key slip on short ultra-common right word: "readyti" -> "ready to", "onteh" -> "on the"
+        // Pure missing space + fuzzy 1-key slip on either half ("ofthe", "readyti", "onteh", "oieceof")
         for (i in 1 until lower.length) {
-            val leftStr = lower.substring(0, i)
-            val rightRaw = lower.substring(i)
-            val left = resolvePart(leftStr, maxRank = 4_000) ?: continue
-            val right = resolvePart(rightRaw, maxRank = 4_000)
-            if (right != null) {
-                val pairCost = pairPhraseScore(left, right, prevId)
-                val phrase = "${left.display} ${right.display}"
-                push(
-                    styleCandidate(rawWord, phrase),
-                    TapSuggestion.Kind.SPLIT,
-                    3.6f + pairCost,
-                    left.rank <= 2_500 && right.rank <= 2_500,
-                    false,
-                )
-            } else if (left.rank <= 2_500 && rightRaw.length in 2..3) {
-                val exactRight = entryByLower[rightRaw]
-                if (exactRight == null || exactRight.rank > 4_000) {
-                    val rightBucket = byLength.getOrNull(rightRaw.length) ?: continue
-                    for (rightCand in rightBucket) {
-                        if (rightCand.rank > 150) break
-                        val w = rightCand.lower
-                        var diffs = 0
-                        var diffPos = -1
-                        for (k in 0 until w.length) {
-                            if (w[k] != rightRaw[k]) {
-                                diffs++
-                                diffPos = k
-                            }
-                        }
-                        if (diffs == 1) {
-                            val kd = LexiconConstants.qwertyDistance(rightRaw[diffPos], w[diffPos])
-                            if (kd > 1.25f) continue
-                            val pairCost = pairPhraseScore(left, rightCand, prevId)
-                            val phrase = "${left.display} ${rightCand.display}"
-                            push(
-                                styleCandidate(rawWord, phrase),
-                                TapSuggestion.Kind.SPLIT,
-                                4.2f + 0.9f * kd + pairCost,
-                                true,
-                                false,
-                            )
-                        } else if (diffs == 2) {
-                            var isTransposition = false
-                            for (p in 0 until w.length - 1) {
-                                if (rightRaw[p] == w[p + 1] && rightRaw[p + 1] == w[p]) {
-                                    isTransposition = true
-                                    break
-                                }
-                            }
-                            if (!isTransposition) continue
-                            val pairCost = pairPhraseScore(left, rightCand, prevId)
-                            val phrase = "${left.display} ${rightCand.display}"
-                            push(
-                                styleCandidate(rawWord, phrase),
-                                TapSuggestion.Kind.SPLIT,
-                                4.2f + 1.2f + pairCost,
-                                true,
-                                false,
-                            )
-                        }
-                    }
+            val leftMatches = fuzzyWords(lower.substring(0, i), maxRank = 3_500, limit = 2)
+            if (leftMatches.isEmpty()) continue
+            val rightMatches = fuzzyWords(lower.substring(i), maxRank = 3_500, limit = 3)
+            if (rightMatches.isEmpty()) continue
+            for ((left, leftEdit) in leftMatches) {
+                for ((right, rightEdit) in rightMatches) {
+                    if (leftEdit > 0.2f && rightEdit > 0.2f) continue
+                    val pairCost = pairPhraseScore(left, right, prevId)
+                    val phrase = "${if (left.lower == "i") "I" else left.display} ${if (right.lower == "i") "I" else right.display}"
+                    val editExtra = leftEdit + rightEdit
+                    push(
+                        styleCandidate(rawWord, phrase),
+                        TapSuggestion.Kind.SPLIT,
+                        3.6f + editExtra + pairCost,
+                        left.rank <= 2_500 && right.rank <= 2_500 && editExtra <= 2.4f,
+                        false,
+                    )
                 }
             }
         }
 
-        // Bottom-row key hit instead of spacebar: "inbthe" -> "in the"
+        // Bottom-row key hit instead of spacebar + compound 1-key slip ("inbthe" -> "in the", "oiecebof" -> "piece of")
         for (i in 1 until lower.length - 1) {
             val mid = lower[i]
             if (mid !in BOTTOM_SPACE_NEIGHBORS) continue
-            val left = resolvePart(lower.substring(0, i), maxRank = 2_500) ?: continue
-            val right = resolvePart(lower.substring(i + 1), maxRank = 2_500) ?: continue
+            val leftMatches = fuzzyWords(lower.substring(0, i), maxRank = 3_000, limit = 2)
+            if (leftMatches.isEmpty()) continue
+            val rightMatches = fuzzyWords(lower.substring(i + 1), maxRank = 3_000, limit = 3)
+            if (rightMatches.isEmpty()) continue
             val yBonus = if (hasTapPoints && (tapPoints!![i]?.y ?: 0f) >= 1.95f) 1.0f else 0f
-            val pairCost = pairPhraseScore(left, right, prevId)
-            val phrase = "${left.display} ${right.display}"
-            push(
-                styleCandidate(rawWord, phrase),
-                TapSuggestion.Kind.SPLIT,
-                3.8f - yBonus + pairCost,
-                true,
-                false,
-            )
+            for ((left, leftEdit) in leftMatches) {
+                for ((right, rightEdit) in rightMatches) {
+                    if (leftEdit > 0.2f && rightEdit > 0.2f) continue
+                    val pairCost = pairPhraseScore(left, right, prevId)
+                    val phrase = "${if (left.lower == "i") "I" else left.display} ${if (right.lower == "i") "I" else right.display}"
+                    val editExtra = leftEdit + rightEdit
+                    push(
+                        styleCandidate(rawWord, phrase),
+                        TapSuggestion.Kind.SPLIT,
+                        3.8f - yBonus + editExtra + pairCost,
+                        left.rank <= 2_500 && right.rank <= 2_500 && editExtra <= 2.4f,
+                        false,
+                    )
+                }
+            }
         }
     }
 
@@ -978,15 +1291,16 @@ class TapWordSuggester private constructor(
 
         collectPrefix(lower, extraPenalty = 0f)
 
-        // Document-cache boost for matching topic words earlier in the field, even outside top-500 or lexicon.
+        // Document-cache boost ONLY for verified lexicon/custom words (Issue 02: never promote unresolved typos).
         for (ctx in recentContextWords) {
             if (ctx == lower || !ctx.startsWith(lower)) continue
             if (ctx in overlay.ignoredLower) continue
             val customDisp = overlay.customLowerToDisplay[ctx]
             val entry = entryByLower[ctx]
-            val rank = entry?.rank ?: 5000
+            if (customDisp == null && entry == null) continue
+            val rank = entry?.rank ?: 2500
             val wid = entry?.wordId ?: -1
-            val disp = customDisp ?: entry?.display ?: ctx
+            val disp = customDisp ?: entry!!.display
             val extraLen = (ctx.length - lower.length).coerceAtLeast(1)
             val score = lmBits(rank, wid, prevId) + 0.22f * extraLen + 1.6f - CONTEXT_CACHE_BONUS
             push(styleCandidate(rawWord, disp), TapSuggestion.Kind.COMPLETION, score, false, false)
@@ -1173,6 +1487,7 @@ class TapWordSuggester private constructor(
             "think", "know", "hope", "believe", "guess", "suppose", "assume", "feel",
             "say", "said", "told", "sure", "bet", "maybe", "probably", "actually",
             "honestly", "yes", "no", "if", "because", "since", "though", "although",
+            "that", "wish", "glad", "mean", "heard", "realize", "promise",
         )
 
         private val PREV_LITERAL_CUES = hashSetOf(
@@ -1250,29 +1565,42 @@ class TapWordSuggester private constructor(
             (ch in 'a'..'z') || (ch in 'A'..'Z') || ch == '\'' || ch == '\u2019'
 
         /**
-         * Extracts the word immediately before the cursor only when the cursor sits at its right
-         * boundary (not inside an identifier, number, or mid-word).
+         * Extracts the word touched by the cursor, including mid-word edits (Issue 11: e.g.
+         * `"ragibf|s"` -> full word `"ragibfs"` with `charsBeforeCursor=6, charsAfterCursor=1`),
+         * while still excluding identifiers and alphanumeric tokens.
          */
         fun extractActiveWord(textBeforeCursor: String, textAfterCursor: String): ActiveWordSlice? {
-            if (textBeforeCursor.isEmpty()) return null
-            if (textAfterCursor.isNotEmpty()) {
-                val next = textAfterCursor[0]
-                if (isWordChar(next) || next.isDigit() || next == '_') return null
-            }
             var start = textBeforeCursor.length
             while (start > 0 && isWordChar(textBeforeCursor[start - 1])) {
                 start--
             }
-            if (start == textBeforeCursor.length) return null
-            val wordLen = textBeforeCursor.length - start
-            if (wordLen > 24) return null
+            val beforeLen = textBeforeCursor.length - start
+            if (beforeLen == 0) return null
+
+            var afterLen = 0
+            while (afterLen < textAfterCursor.length && isWordChar(textAfterCursor[afterLen])) {
+                afterLen++
+            }
+            if (beforeLen + afterLen > 24) return null
             if (start > 0 && (textBeforeCursor[start - 1].isDigit() || textBeforeCursor[start - 1] == '_')) {
                 return null
             }
-            val word = textBeforeCursor.substring(start)
+            if (afterLen < textAfterCursor.length && (textAfterCursor[afterLen].isDigit() || textAfterCursor[afterLen] == '_')) {
+                return null
+            }
+            val word = if (afterLen == 0) {
+                textBeforeCursor.substring(start)
+            } else {
+                textBeforeCursor.substring(start) + textAfterCursor.substring(0, afterLen)
+            }
             if (word.none { it.isLetter() }) return null
             val prev = SwipeTextHelper.extractPreviousWord(textBeforeCursor.substring(0, start))
-            return ActiveWordSlice(word = word, previousWord = prev)
+            return ActiveWordSlice(
+                word = word,
+                previousWord = prev,
+                charsBeforeCursor = beforeLen,
+                charsAfterCursor = afterLen,
+            )
         }
 
         /**
@@ -1363,6 +1691,11 @@ class TapWordSuggester private constructor(
                 registerEntry(LexEntry(w, w, i + 1, i, letterBitmask(w)))
             }
 
+            var modernRank = 6_000
+            for (mw in LexiconConstants.MODERN_WORDS) {
+                registerEntry(LexEntry(mw, mw, modernRank++, -1, letterBitmask(mw)))
+            }
+
             val byLength = Array(MAX_SPATIAL_LEN + 1) { len ->
                 val arr = lenBuckets[len].toTypedArray()
                 Arrays.sort(arr) { a, b -> a.rank.compareTo(b.rank) }
@@ -1388,6 +1721,7 @@ class TapWordSuggester private constructor(
             return TapWordSuggester(
                 entryByLower = entryByLower,
                 wordToId = wordToId,
+                idToWord = rawWords.toTypedArray(),
                 byLength = byLength,
                 byFirstLetter = byFirstLetter,
                 byFirstTwoLetters = byFirstTwoLetters,

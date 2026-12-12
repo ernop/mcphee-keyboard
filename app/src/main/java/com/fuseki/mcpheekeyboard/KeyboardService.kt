@@ -151,6 +151,8 @@ class KeyboardService :
     private var suppressSwipeClearUntilMs: Long = 0L
     private var activeWord: String? = null
     private var activeSuggestions: List<TapSuggestion> = emptyList()
+    private var nextWordPredictions: List<String> = emptyList()
+    private var currentFieldLooksEmpty: Boolean = true
     private val activeTapTrace = ArrayList<Pair<Char, SwipePoint?>>(24)
     private var cursorWordContext: TextEditPlanner.CursorWordContext? = null
     private var hasSelection: Boolean = false
@@ -362,6 +364,8 @@ class KeyboardService :
             lastAutoCorrectState = null
             activeWord = null
             activeSuggestions = emptyList()
+            nextWordPredictions = emptyList()
+            currentFieldLooksEmpty = true
             activeTapTrace.clear()
             cursorWordContext = null
             showCopiedFeedback = false
@@ -670,6 +674,7 @@ class KeyboardService :
             KeyCode.LETTERS -> {
                 resetSelectMode()
                 keyboardView?.setLayout(KeyboardLayout.QWERTY)
+                renderUtilityBar()
             }
             else -> {
                 val text = if (shiftState.isUpperCase && keyLabel.length == 1 && keyLabel[0].isLetter()) {
@@ -755,6 +760,25 @@ class KeyboardService :
         updateShiftDisplay()
         scheduleSuggestionRefresh(delayMs = 0L)
         scheduleAnalyze(delayMs = ANALYZE_DEBOUNCE_MS)
+    }
+
+    override fun onCursorStep(deltaChars: Int) {
+        if (deltaChars == 0) return
+        val ic = currentInputConnection ?: return
+        val dpad = if (deltaChars > 0) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT
+        val count = kotlin.math.abs(deltaChars).coerceAtMost(12)
+        val meta = if (selectMode) KeyEvent.META_SHIFT_ON else 0
+        prepareForCaretMove()
+        val now = SystemClock.uptimeMillis()
+        repeat(count) {
+            ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, dpad, 0, meta))
+            ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, dpad, 0, meta))
+        }
+        scheduleSuggestionRefresh(REFRESH_DEBOUNCE_MS)
+    }
+
+    override fun onBackspaceSwipeDeleteWord() {
+        onDeleteWholeWord()
     }
 
     override fun onSwipeGesture(points: List<SwipePoint>) {
@@ -925,7 +949,7 @@ class KeyboardService :
     override fun onActiveSuggestionClicked(suggestion: TapSuggestion) {
         val ic = currentInputConnection ?: return
         val before = ic.getTextBeforeCursor(64, 0)?.toString().orEmpty()
-        val after = ic.getTextAfterCursor(8, 0)?.toString().orEmpty()
+        val after = ic.getTextAfterCursor(32, 0)?.toString().orEmpty()
         val slice = TapWordSuggester.extractActiveWord(before, after) ?: return
         val offeredWords = activeSuggestions.map { it.word }
         val chosenIdx = activeSuggestions.indexOf(suggestion).takeIf { it >= 0 }
@@ -938,13 +962,21 @@ class KeyboardService :
             offered = offeredWords,
             chosenRank = chosenIdx,
         )
-        val addSpace = after.isEmpty() || (!after[0].isWhitespace() && after[0] !in NO_AUTO_SPACE_AFTER)
+        val afterRemainder = after.substring(slice.charsAfterCursor.coerceAtMost(after.length))
+        val addSpace = afterRemainder.isEmpty() ||
+            (!afterRemainder[0].isWhitespace() && afterRemainder[0] !in NO_AUTO_SPACE_AFTER)
         val trailing = if (addSpace) " " else ""
 
         lastUndoRecord = null
         lastSwipeState = null
         activeWord = null
         activeSuggestions = emptyList()
+        nextWordPredictions = if (addSpace) {
+            SwipeEngineHolder.suggesterOrNull()?.predictNextWords(suggestion.word.substringAfterLast(' '), 3).orEmpty()
+        } else {
+            emptyList()
+        }
+        currentFieldLooksEmpty = false
         activeTapTrace.clear()
         invalidateLocalTypingState()
         suppressAutoCorrectClearUntilMs = SystemClock.uptimeMillis() + SWIPE_SELECTION_GRACE_MS
@@ -952,8 +984,11 @@ class KeyboardService :
         ic.beginBatchEdit()
         try {
             ic.finishComposingText()
-            val cpCount = slice.word.codePointCount(0, slice.word.length)
-            ic.deleteSurroundingTextInCodePoints(cpCount, 0)
+            val beforePart = slice.word.substring(0, slice.charsBeforeCursor)
+            val afterPart = slice.word.substring(slice.charsBeforeCursor)
+            val cpBefore = beforePart.codePointCount(0, beforePart.length)
+            val cpAfter = afterPart.codePointCount(0, afterPart.length)
+            ic.deleteSurroundingTextInCodePoints(cpBefore, cpAfter)
             ic.commitText(suggestion.word + trailing, 1)
         } finally {
             ic.endBatchEdit()
@@ -1062,6 +1097,51 @@ class KeyboardService :
         refreshCursorWordContext(ic)
         renderStrip()
         scheduleAnalyze(delayMs = 0L)
+    }
+
+    override fun onAddActiveWordToDict(word: String) {
+        val trimmed = word.trim()
+        if (trimmed.isEmpty()) return
+        val engine = McPheeRuntimeHolder.engineOrNull() ?: return
+        serviceScope.launch {
+            runCatching { engine.addCustomWord(trimmed) }
+                .onSuccess {
+                    refreshDictSummary()
+                    showTransientNotice("Added \"$trimmed\"")
+                    scheduleSuggestionRefresh(delayMs = 0L)
+                    scheduleAnalyze(delayMs = 0L, force = true)
+                }
+                .onFailure { err ->
+                    Log.e(TAG, "ADD_ACTIVE_WORD_TO_DICT_FAILED", err)
+                    showTransientNotice("Failed to add \"$trimmed\"")
+                }
+        }
+    }
+
+    override fun onNextWordClicked(word: String) {
+        val ic = currentInputConnection ?: return
+        val before = ic.getTextBeforeCursor(8, 0)?.toString().orEmpty()
+        val needsLeadingSpace = before.isNotEmpty() && !before.last().isWhitespace() && before.last() !in "([{\"'"
+        val commit = (if (needsLeadingSpace) " " else "") + word + " "
+        lastUndoRecord = null
+        lastSwipeState = null
+        lastAutoCorrectState = null
+        activeWord = null
+        activeSuggestions = emptyList()
+        currentFieldLooksEmpty = false
+        nextWordPredictions = SwipeEngineHolder.suggesterOrNull()?.predictNextWords(word, 3).orEmpty()
+        activeTapTrace.clear()
+        invalidateLocalTypingState()
+        ic.commitText(commit, 1)
+        recordCorrectionTelemetry(
+            kind = "next_word_accepted",
+            beforeWord = SwipeTextHelper.extractPreviousWord(before),
+            afterWord = word,
+        )
+        shiftState.onCharacterCommitted()
+        updateShiftDisplay()
+        renderStrip()
+        scheduleAnalyze(delayMs = BOUNDARY_ANALYZE_DEBOUNCE_MS)
     }
 
     override fun onIssueChipClicked(issue: McPheeIssue) {
@@ -1361,6 +1441,34 @@ class KeyboardService :
     }
 
     // ---- ActionUtilityBarView.Listener ----
+
+    override fun onToggleNavPad() {
+        val kb = keyboardView ?: return
+        if (drawerMode != DrawerMode.KEYS) {
+            drawerMode = DrawerMode.KEYS
+            syncDrawerVisibility()
+            kb.setLayout(KeyboardLayout.NAV)
+        } else if (kb.currentLayout == KeyboardLayout.NAV) {
+            resetSelectMode()
+            kb.setLayout(KeyboardLayout.QWERTY)
+        } else {
+            kb.setLayout(KeyboardLayout.NAV)
+        }
+        renderUtilityBar()
+    }
+
+    override fun onPasteCurrent() {
+        val ic = currentInputConnection ?: return
+        if (currentFieldIsPassword || !isUserUnlocked()) return
+        clipboardRepository?.captureCurrentClipboard(currentPackageName)
+        val latest = recentClips.firstOrNull()
+        if (latest != null) {
+            pasteClipContent(latest)
+            return
+        }
+        invalidateLocalTypingState()
+        performContextActionOrReport(ic, android.R.id.paste, "Paste")
+    }
 
     override fun onUndoLastEdit() {
         lastSwipeState = null
@@ -1742,6 +1850,7 @@ class KeyboardService :
         lastAutoCorrectState = null
         activeWord = null
         activeSuggestions = emptyList()
+        nextWordPredictions = emptyList()
         activeTapTrace.clear()
         cursorWordContext = null
         recordKeyTelemetry(
@@ -1755,8 +1864,16 @@ class KeyboardService :
         val action = imeOptions and EditorInfo.IME_MASK_ACTION
         val noEnterAction = (imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0
         val multiLine = ((info?.inputType ?: 0) and EditorInfo.TYPE_TEXT_FLAG_MULTI_LINE) != 0
+        // Explicit Search/Go/Next/Previous actions execute even if a Search box sets TYPE_TEXT_FLAG_MULTI_LINE (Issue 13).
+        val explicitSearchOrNavAction = action == EditorInfo.IME_ACTION_SEARCH ||
+            action == EditorInfo.IME_ACTION_GO ||
+            action == EditorInfo.IME_ACTION_NEXT ||
+            action == EditorInfo.IME_ACTION_PREVIOUS
 
-        if (!multiLine && !noEnterAction && action != EditorInfo.IME_ACTION_NONE && action != EditorInfo.IME_ACTION_UNSPECIFIED) {
+        if (
+            !noEnterAction &&
+            (explicitSearchOrNavAction || (!multiLine && action != EditorInfo.IME_ACTION_NONE && action != EditorInfo.IME_ACTION_UNSPECIFIED))
+        ) {
             if (shouldRecordTelemetry()) {
                 readExtractedText(ic)?.text?.toString()?.takeIf { it.isNotBlank() }?.let {
                     lastNonEmptySessionText = it
@@ -1888,6 +2005,12 @@ class KeyboardService :
             lastSwipeState = null
             activeWord = null
             activeSuggestions = emptyList()
+            nextWordPredictions = if (boundaryText == " ") {
+                suggester?.predictNextWords(candidate.word.substringAfterLast(' '), 3).orEmpty()
+            } else {
+                emptyList()
+            }
+            currentFieldLooksEmpty = false
             activeTapTrace.clear()
             cursorWordContext = null
             hasSelection = false
@@ -1946,6 +2069,12 @@ class KeyboardService :
         lastAutoCorrectState = null
         activeWord = null
         activeSuggestions = emptyList()
+        nextWordPredictions = if (boundaryText == " " && currentWord != null) {
+            suggester?.predictNextWords(currentWord, 3).orEmpty()
+        } else {
+            emptyList()
+        }
+        currentFieldLooksEmpty = false
         activeTapTrace.clear()
         cursorWordContext = null
         hasSelection = false
@@ -2025,9 +2154,11 @@ class KeyboardService :
     }
 
     private fun updateActiveSuggestionsFromText(before: String, after: String) {
+        currentFieldLooksEmpty = before.isBlank() && after.isBlank()
         if (currentFieldDisabledReason != null) {
             activeWord = null
             activeSuggestions = emptyList()
+            nextWordPredictions = emptyList()
             activeTapTrace.clear()
             return
         }
@@ -2035,16 +2166,19 @@ class KeyboardService :
         if (suggester == null) {
             activeWord = null
             activeSuggestions = emptyList()
+            nextWordPredictions = emptyList()
             return
         }
         val slice = TapWordSuggester.extractActiveWord(before, after)
         if (slice == null) {
             activeWord = null
             activeSuggestions = emptyList()
+            nextWordPredictions = suggester.predictNextWords(SwipeTextHelper.extractPreviousWord(before), 3)
             activeTapTrace.clear()
             return
         }
-        val traceMatches = activeTapTrace.size == slice.word.length &&
+        val traceMatches = !slice.isMidWord &&
+            activeTapTrace.size == slice.word.length &&
             activeTapTrace.indices.all { i -> activeTapTrace[i].first == slice.word[i] }
         val tapPoints = if (traceMatches) {
             activeTapTrace.map { it.second }
@@ -2052,11 +2186,12 @@ class KeyboardService :
             activeTapTrace.clear()
             null
         }
-        val prefixLen = (before.length - slice.word.length).coerceAtLeast(0)
+        val prefixLen = (before.length - slice.charsBeforeCursor).coerceAtLeast(0)
         val mergedCtx = LinkedHashSet(cachedContextWords).apply {
             addAll(TapWordSuggester.extractContextWords(before.substring(0, prefixLen)))
         }
         activeWord = slice.word
+        nextWordPredictions = emptyList()
         activeSuggestions = suggester.suggest(
             rawWord = slice.word,
             previousWord = slice.previousWord,
@@ -2074,6 +2209,7 @@ class KeyboardService :
             hasSelection = false
             activeWord = null
             activeSuggestions = emptyList()
+            nextWordPredictions = emptyList()
             activeTapTrace.clear()
             return
         }
@@ -2083,13 +2219,12 @@ class KeyboardService :
             cursorWordContext = null
             activeWord = null
             activeSuggestions = emptyList()
+            nextWordPredictions = emptyList()
+            currentFieldLooksEmpty = false
             activeTapTrace.clear()
             return
         }
         cursorWordContext = TextEditPlanner.findCursorWord(snap.before, snap.after)
-        if (snap.before.isNotEmpty()) {
-            mergeContextWords(TapWordSuggester.extractContextWords(snap.before))
-        }
         updateActiveSuggestionsFromText(snap.before, snap.after)
     }
 
@@ -2368,6 +2503,8 @@ class KeyboardService :
             if (gen != inputGeneration) return@launch
             activeWord = wordSnapshot
             activeSuggestions = nextSuggestions
+            nextWordPredictions = emptyList()
+            currentFieldLooksEmpty = false
             if (!traceMatched) {
                 activeTapTrace.clear()
             }
@@ -2397,6 +2534,8 @@ class KeyboardService :
             cursorWordContext = null
             activeWord = null
             activeSuggestions = emptyList()
+            nextWordPredictions = emptyList()
+            currentFieldLooksEmpty = false
             activeTapTrace.clear()
             renderStrip()
             return
@@ -2409,11 +2548,13 @@ class KeyboardService :
         val profileSnapshot = currentProfile
         val fieldDisabled = currentFieldDisabledReason != null
         val suggester = SwipeEngineHolder.suggesterOrNull()
+        val fieldEmpty = snap.before.isBlank() && snap.after.isBlank()
 
         var nextCursorCtx: TextEditPlanner.CursorWordContext? = null
         var nextActiveWord: String? = null
         var nextPrevWord: String? = null
         var nextSuggestions: List<TapSuggestion> = emptyList()
+        var nextPredictions: List<String> = emptyList()
         var traceMatched = false
 
         withContext(Dispatchers.Default) {
@@ -2423,10 +2564,11 @@ class KeyboardService :
                 if (slice != null) {
                     nextActiveWord = slice.word
                     nextPrevWord = slice.previousWord
-                    traceMatched = traceSnapshot.size == slice.word.length &&
+                    traceMatched = !slice.isMidWord &&
+                        traceSnapshot.size == slice.word.length &&
                         traceSnapshot.indices.all { i -> traceSnapshot[i].first == slice.word[i] }
                     val tapPoints = if (traceMatched) traceSnapshot.map { it.second } else null
-                    val prefixLen = (snap.before.length - slice.word.length).coerceAtLeast(0)
+                    val prefixLen = (snap.before.length - slice.charsBeforeCursor).coerceAtLeast(0)
                     val mergedCtx = if (prefixLen > 0) {
                         val beforeWords = TapWordSuggester.extractContextWords(snap.before.substring(0, prefixLen))
                         if (beforeWords.isEmpty()) ctxSnapshot else LinkedHashSet(ctxSnapshot).apply { addAll(beforeWords) }
@@ -2444,6 +2586,9 @@ class KeyboardService :
                     )
                 } else {
                     nextPrevWord = SwipeTextHelper.extractPreviousWord(snap.before)
+                    if (!nextPrevWord.isNullOrEmpty()) {
+                        nextPredictions = suggester.predictNextWords(nextPrevWord, 3)
+                    }
                 }
             }
         }
@@ -2452,6 +2597,8 @@ class KeyboardService :
         cursorWordContext = nextCursorCtx
         activeWord = nextActiveWord
         activeSuggestions = nextSuggestions
+        nextWordPredictions = nextPredictions
+        currentFieldLooksEmpty = fieldEmpty
         if (nextActiveWord == null || !traceMatched) {
             activeTapTrace.clear()
         }
@@ -2562,11 +2709,19 @@ class KeyboardService :
             return true
         }
         when (keyCode) {
-            KeyCode.NAV -> keyboardView?.setLayout(KeyboardLayout.NAV)
+            KeyCode.NAV -> {
+                keyboardView?.setLayout(KeyboardLayout.NAV)
+                renderUtilityBar()
+            }
             KeyCode.SELECT_TOGGLE -> {
                 selectMode = !selectMode
                 keyboardView?.setSelectMode(selectMode)
             }
+            KeyCode.ERR_PREV -> jumpToAdjacentIssue(direction = -1)
+            KeyCode.ERR_NEXT -> jumpToAdjacentIssue(direction = +1)
+            KeyCode.DEL_WORD_BEFORE -> onDeleteWordBeforeCursor()
+            KeyCode.DEL_WORD -> onDeleteWholeWord()
+            KeyCode.DEL_WORD_AFTER -> onDeleteWordAfterCursor()
             KeyCode.SELECT_ALL -> {
                 invalidateLocalTypingState()
                 if (performContextActionOrReport(ic, android.R.id.selectAll, "Select all")) {
@@ -2664,8 +2819,14 @@ class KeyboardService :
                     lastNonEmptySessionText = text
                     lastNonEmptySessionIssueCount = imeCheck.analysis.counts.total
                 }
+                val flaggedLowers = imeCheck.analysis.issues
+                    .filter { it.classification == "misspelled" || it.classification == "unknown" }
+                    .mapTo(HashSet()) { it.value.lowercase(Locale.US) }
+                val suggester = SwipeEngineHolder.suggesterOrNull()
                 val ctxFromText = withContext(Dispatchers.Default) {
-                    TapWordSuggester.extractContextWords(text)
+                    TapWordSuggester.extractContextWords(text).filterTo(LinkedHashSet()) { w ->
+                        w !in flaggedLowers && (suggester == null || suggester.isKnownWord(w))
+                    }
                 }
                 mergeContextWords(ctxFromText)
                 renderUi()
@@ -2771,6 +2932,31 @@ class KeyboardService :
         }
     }
 
+    private fun jumpToAdjacentIssue(direction: Int) {
+        val ic = currentInputConnection ?: return
+        val issues = latestAnalysis?.issues.orEmpty()
+        if (issues.isEmpty()) {
+            showTransientNotice("No McPhee issues")
+            return
+        }
+        val extracted = readExtractedText(ic) ?: return
+        val textLen = extracted.text?.length ?: return
+        val caret = extracted.selectionStart.coerceIn(0, textLen)
+        val sorted = issues.sortedBy { it.start }
+        val target = if (direction >= 0) {
+            sorted.firstOrNull { it.start > caret } ?: sorted.first()
+        } else {
+            sorted.lastOrNull { it.end < caret } ?: sorted.last()
+        }
+        val s = target.start.coerceIn(0, textLen)
+        val e = target.end.coerceIn(s, textLen)
+        val base = extracted.startOffset
+        prepareForCaretMove()
+        suppressNextSelectionAnalyze = true
+        ic.setSelection(base + s, base + e)
+        scheduleSuggestionRefresh(delayMs = 0L)
+    }
+
     private fun jumpToNextOccurrence(issue: McPheeIssue) {
         val ic = currentInputConnection ?: return
         val extracted = readExtractedText(ic) ?: return
@@ -2825,11 +3011,20 @@ class KeyboardService :
             showCopiedFeedback = showCopiedFeedback,
             hasUndo = lastUndoRecord != null || lastAutoCorrectState != null,
             undoLabel = undoText,
+            navActive = drawerMode == DrawerMode.KEYS && keyboardView?.currentLayout == KeyboardLayout.NAV,
         )
     }
 
     private fun renderStrip() {
         renderUtilityBar()
+        val curWord = activeWord
+        val activeUnknown = curWord != null &&
+            SwipeEngineHolder.suggesterOrNull()?.isKnownWord(curWord) == false
+        val allowStripClips = !currentFieldIsPassword &&
+            isUserUnlocked() &&
+            curWord == null &&
+            cursorWordContext == null &&
+            currentFieldLooksEmpty
         stripView?.render(
             runtimeState = runtimeState,
             analysis = latestAnalysis,
@@ -2840,7 +3035,10 @@ class KeyboardService :
             activeClipPanel = drawerMode == DrawerMode.CLIPBOARD,
             swipeAlternatives = lastSwipeState?.alternatives.orEmpty(),
             activeSuggestions = activeSuggestions,
-            activeWord = activeWord,
+            activeWord = curWord,
+            activeWordIsUnknown = activeUnknown,
+            nextWordPredictions = nextWordPredictions,
+            allowClipStripChips = allowStripClips,
             transientNotice = transientNotice,
         )
     }

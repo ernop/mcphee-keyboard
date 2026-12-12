@@ -263,6 +263,23 @@ class McPheeEngineTest {
         assertFalse("Cache must invalidate after addCustomWord", afterDict.analysis.issues.any { it.value == "zxqtest" })
     }
 
+    @Test
+    fun catchesStandaloneSContextualIdAndAcceptsModernWords() = runBlocking {
+        engine.initialize()
+
+        val email = "I've got s pickleball event today and I know that id love to go. Bring your id card."
+        val analysis = engine.analyze(email, profile = "standard", caret = null, includeFixes = true)
+
+        assertFalse("Modern word 'pickleball' must not be flagged", analysis.issues.any { it.value == "pickleball" })
+        val sIssue = analysis.issues.firstOrNull { it.value == "s" }
+        assertNotNull("Standalone lowercase 's' should be flagged (Issue 10)", sIssue)
+        assertEquals("a", sIssue!!.bestFix?.to)
+
+        val idIssues = analysis.issues.filter { it.value == "id" }
+        assertEquals("Only contextual 'that id love' should be flagged, not 'your id card'", 1, idIssues.size)
+        assertEquals("I'd", idIssues.first().bestFix?.to)
+    }
+
     private fun createEngine(store: McPheeStorage): McPheeEngine {
         val assetRoot = Path.of("src/main/assets")
         check(Files.isDirectory(assetRoot)) {

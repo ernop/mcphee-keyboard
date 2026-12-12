@@ -180,7 +180,12 @@ class TapWordSuggesterTest {
         assertEquals("hello", TapWordSuggester.extractActiveWord("hello im", "")?.previousWord)
         assertEquals("im", TapWordSuggester.extractActiveWord("hello im", "!")?.word)
         assertEquals("don't", TapWordSuggester.extractActiveWord("we don't", " go")?.word)
-        assertNull("Mid-word cursor returns null", TapWordSuggester.extractActiveWord("he", "llo"))
+        val midSlice = TapWordSuggester.extractActiveWord("ragibf", "s")
+        assertNotNull("Mid-word cursor extracts full word (Issue 11)", midSlice)
+        assertEquals("ragibfs", midSlice!!.word)
+        assertEquals(6, midSlice.charsBeforeCursor)
+        assertEquals(1, midSlice.charsAfterCursor)
+        assertTrue(midSlice.isMidWord)
         assertNull("After space returns null", TapWordSuggester.extractActiveWord("hello ", ""))
         assertNull("Identifier with underscore returns null", TapWordSuggester.extractActiveWord("foo_im", ""))
         assertNull("Numeric prefix returns null", TapWordSuggester.extractActiveWord("v2im", ""))
@@ -265,6 +270,43 @@ class TapWordSuggesterTest {
         val spatialAvgMs = (spatialNs / 100.0) / 1_000_000.0
         println("TapWordSuggester spatialTapAvg=${"%.3f".format(spatialAvgMs)}ms")
         assertTrue("Expected spatial tap query < 2.0ms, got ${spatialAvgMs}ms", spatialAvgMs < 2.0)
+    }
+
+    @Test
+    fun recoversFieldTestGarbleSplitsDriftSingleSAndNextWord() {
+        // Issue 01: compound typo + bottom-row spacebar miss
+        val oiecebof = suggester.suggest("oiecebof", maxResults = 4).map { it.word }
+        assertTrue("Expected 'piece of' for 'oiecebof', got $oiecebof", "piece of" in oiecebof)
+
+        // Issue 04: multi-word spacebar-miss chain while still typing
+        val ibjustvjee = suggester.suggest("Ibjustvjee", maxResults = 4).map { it.word }
+        assertTrue("Expected 'I just need' for 'Ibjustvjee', got $ibjustvjee", "I just need" in ibjustvjee)
+
+        // Issue 09: 3+ correlated neighbor slips beyond old edit-2 cliff
+        val ragibfs = suggester.suggest("ragibfs", maxResults = 4).map { it.word }
+        assertTrue("Expected 'ratings' for 'ragibfs', got $ragibfs", "ratings" in ragibfs)
+        val rhabj = suggester.suggest("rhabj", maxResults = 4).map { it.word }
+        assertTrue("Expected 'thank' for 'rhabj', got $rhabj", "thank" in rhabj)
+
+        // Issue 02: unresolved typos in context cache must never leak into autocomplete
+        val withBadCtx = suggester.suggest("oie", recentContextWords = setOf("oiecebof", "zxqgarbage"), maxResults = 4)
+        assertFalse("Unresolved typo must not appear in completions: $withBadCtx", withBadCtx.any { it.word == "oiecebof" })
+
+        // Issue 10: standalone lowercase 's' -> 'a' on boundary Space, and 'that id' boosts "I'd"
+        assertTrue(suggester.needsBoundaryAutoCorrectCheck("s"))
+        val sBoundary = suggester.suggestForBoundary("s", previousWord = "got")
+        assertEquals("a", sBoundary.firstOrNull()?.word)
+        assertTrue(sBoundary.first().autoCommit)
+        val thatId = suggester.suggest("id", previousWord = "that")
+        assertEquals("I'd", thatId.first().word)
+
+        // Issue 08: bigram next-word prediction between words
+        val afterBaseball = suggester.predictNextWords("baseball", 3)
+        assertTrue("Expected bigram next-word predictions after 'baseball', got $afterBaseball", afterBaseball.isNotEmpty())
+
+        // Issue 12: modern everyday words recognized
+        assertTrue(suggester.isKnownWord("pickleball"))
+        assertFalse(suggester.isKnownWord("Snithee"))
     }
 
     companion object {

@@ -22,6 +22,11 @@ object KeyCode {
     const val CUT = -20
     const val COPY = -21
     const val PASTE = -22
+    const val ERR_PREV = -23
+    const val ERR_NEXT = -24
+    const val DEL_WORD_BEFORE = -25
+    const val DEL_WORD = -26
+    const val DEL_WORD_AFTER = -27
 
     val REPEATING = setOf(DELETE, FORWARD_DELETE, LEFT, RIGHT, UP, DOWN, WORD_LEFT, WORD_RIGHT)
 }
@@ -97,9 +102,8 @@ private val qwertyRows = listOf(
     ),
     listOf(
         KeyDef("?123", KeyCode.SYMBOLS, 1.2f, isSpecial = true),
-        KeyDef("Nav", KeyCode.NAV, 0.9f, isSpecial = true),
         KeyDef(",", longPressChars = "'\"", width = 0.8f),
-        KeyDef(" ", KeyCode.SPACE, 4.0f),
+        KeyDef(" ", KeyCode.SPACE, 4.9f),
         KeyDef(".", longPressChars = "?!,;:-/", width = 0.8f),
         KeyDef("Del", KeyCode.FORWARD_DELETE, 1.0f, isSpecial = true),
         KeyDef("\u21b5", KeyCode.ENTER, 1.3f, isSpecial = true),
@@ -185,7 +189,7 @@ private val navRows = listOf(
         KeyDef("Home", KeyCode.HOME, isSpecial = true),
         KeyDef("\u2191", KeyCode.UP, isSpecial = true),
         KeyDef("End", KeyCode.END, isSpecial = true),
-        KeyDef("All", KeyCode.SELECT_ALL, isSpecial = true),
+        KeyDef("\u25c0 Err", KeyCode.ERR_PREV, isSpecial = true),
     ),
     listOf(
         KeyDef("\u25c0 Word", KeyCode.WORD_LEFT, isSpecial = true),
@@ -195,15 +199,16 @@ private val navRows = listOf(
         KeyDef("Word \u25b6", KeyCode.WORD_RIGHT, isSpecial = true),
     ),
     listOf(
-        KeyDef("Cut", KeyCode.CUT, isSpecial = true),
-        KeyDef("Copy", KeyCode.COPY, isSpecial = true),
-        KeyDef("Paste", KeyCode.PASTE, isSpecial = true),
+        KeyDef("\u2190\u2715", KeyCode.DEL_WORD_BEFORE, isSpecial = true),
+        KeyDef("\u2715w", KeyCode.DEL_WORD, isSpecial = true),
+        KeyDef("\u2715\u2192", KeyCode.DEL_WORD_AFTER, isSpecial = true),
+        KeyDef("Err \u25b6", KeyCode.ERR_NEXT, isSpecial = true),
         KeyDef("\u232b", KeyCode.DELETE, isSpecial = true),
     ),
     listOf(
         KeyDef("ABC", KeyCode.LETTERS, 1.3f, isSpecial = true),
-        KeyDef(" ", KeyCode.SPACE, 4.5f),
-        KeyDef("Del", KeyCode.FORWARD_DELETE, 1.1f, isSpecial = true),
-        KeyDef("\u21b5", KeyCode.ENTER, 1.3f, isSpecial = true),
+        KeyDef(" ", KeyCode.SPACE, 5.0f),
+        KeyDef("Del", KeyCode.FORWARD_DELETE, 1.0f, isSpecial = true),
+        KeyDef("\u21b5", KeyCode.ENTER, 1.4f, isSpecial = true),
     ),
 )

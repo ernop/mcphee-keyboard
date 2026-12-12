@@ -209,40 +209,25 @@ Telemetry evaluation is a **living foundation that evolves with the data**, not 
 ## 7. Unified Execution Roadmap (Tracks A, B, C)
 
 ### Completed (2026-12-11)
-- [x] **100% Native Kotlin engine cutover:** Retired QuickJS/`mcphee.js`; `65×` faster cold analysis (`4ms`), `35×` faster Hunspell (`6ms`), `38/38` tests passing.
+- [x] **100% Native Kotlin engine cutover:** Retired QuickJS/`mcphee.js`; `65×` faster cold analysis (`3–4ms`), `35×` faster Hunspell (`6ms`), `46/46` tests passing.
 - [x] **Android pre-Send telemetry fix:** Retain last non-empty session text before Send/Enter clears the field.
 - [x] **PC full-typing telemetry service built & dry-run verified** in `mybrowser/utilities/pc-typing-telemetry/`.
-- [x] **3-way Adaptive Touch Calibration (`Standard` / `Invisible hitboxes` / `Visible adaptive keys`):** Live on-device calibration from `mcphee_telemetry.db` with fixed-canonical anti-runaway anchoring.
+- [x] **3-way 2D Voronoi Adaptive Touch Calibration (`Standard` / `Invisible hitboxes` / `Visible adaptive keys`):** Live on-device calibration from `mcphee_telemetry.db` with softened `q`/`p` outer-edge droop and fixed-canonical anti-runaway anchoring.
 - [x] **Android system spell checker disabled:** Set `spell_checker_enabled 0` on Pixel 9 Pro XL, updated `deploy.sh --full`, and flipped `SettingsActivity` status to recommend OFF.
+- [x] **Track B0 — Ergonomics & High-Impact Fixes (`Issues 02, 05, 06, 07, 08, 10, 11, 12, 13, 14`):**
+  - Restored taller `52dp` letter rows (`56dp` bottom row) + spacious 6-key bottom row (`4.9u` Spacebar, moved `Nav` to Row 1).
+  - Locked Spacebar down-touches against upward drift into `v`/`b`/`n` (`Issue 14`) + added 0-tap Spacebar horizontal cursor trackpad and Backspace swipe-left whole-word delete.
+  - Fixed `handleEnter()` so explicit `IME_ACTION_SEARCH`/`GO`/`NEXT`/`PREVIOUS` executes even in multi-line boxes (`Issue 13`).
+  - Zero-jump stationary top utility bar (`✕w`, `Nav`, `Paste`, `All`, `Copy`, `Cut`, `Clear`, `↶` at fixed X slots; mid-word actions strictly to the right) (`Issues 06, 11`).
+  - Upgraded `Nav` pad: dropped duplicate `All`/`Cut`/`Copy`/`Paste`, added `◀ Err`/`Err ▶` issue jump and `←✕`/`✕w`/`✕→` (`Issue 07`).
+  - Killed false green `✓` and mid-word clipboard takeover (`Issues 05, 08`); added O(1) bigram next-word prediction, inline 1-tap `+ <word>` personal-dictionary chip, modern everyday word supplement (`pickleball`, etc.), and smart URL/whitespace preview shortening (`ClipItem`).
+  - Fixed mid-word active-word extraction & replacement (`Issue 11`: `ragibf|s` → `ratings`), anti-garbage context cache filtering (`Issue 02`), standalone `s` → `a`, and contextual `id` → `I'd` (`Issue 10`).
+- [x] **Track B1 Core Decoder (`Issues 01, 04, 09`):**
+  - Correlated hand-drift & 3–4 neighbor-slip scoring (`ragibfs` → `ratings`, `rhabj` → `thank`).
+  - Compound fuzzy+spacebar splits (`oiecebof` → `piece of`) and multi-word spacebar-miss chain beam decoder (`Ibjustvjee` → `I just need`), keeping avg tap query at `0.23ms`.
 
-### Track B0 — Immediate High-Impact Bugs & Ergonomics (Zero UI-Decision Blockers)
-1. **[Issue 14](issues/14-spacebar-drag-mutates-to-vbn.md):** Lock Spacebar down-touches against
-   upward `ACTION_MOVE` mutation into `v`/`b`/`n` + add Spacebar horizontal cursor trackpad.
-2. **[Issue 13](issues/13-search-enter-inserts-newline.md):** Fix `handleEnter()` so explicit
-   `IME_ACTION_SEARCH`/`GO`/`NEXT`/`PREVIOUS` triggers `performEditorAction()` even when
-   `TYPE_TEXT_FLAG_MULTI_LINE` is set.
-3. **Restore taller keys:** Change `key_height` from `44dp` back to `52dp` (bottom row `56dp`).
-4. **[Issue 02](issues/02-context-cache-pollutes-suggestions.md) & [Issue 10](issues/10-uncaught-single-letter-and-contraction-slips.md):**
-   Stop polluting `cachedContextWords` with unverified/partial prefixes; catch standalone `s` → `a`
-   and contextual `id` → `I'd`.
-
-### Track A1 — Stationary Direct Chrome, Full-Text Edit Mode & Smart Clip Drawer (`Issues 03, 05, 06, 07, 08, 11, 12`)
-1. Implement zero-jump direct header (chosen **L1 2-Row** or **L2 3-Row** — zero 2-step toolboxes)
-   with 1-tap `McPhee Mode` toggle, 1-tap `Clip` drawer, 1-tap `Paste`, 1-tap `✕w`, and 6-key
-   bottom row (`5.0u` Spacebar).
-2. Dedicate Live Typing Strip strictly to active word (including mid-word cursor), bigram
-   next-word prediction, and inline 1-tap `+Dict`; remove false green `✓` and unsuitable clips.
-3. Upgrade `Clip` drawer: keep ALL clips, apply smart URL/text shortenings (strip scheme/`www.`/`m.`/tracking params, middle-truncate paths, domain aggregation, invisible-char hygiene), deterministic rules only.
-4. Upgrade `McPhee Mode` (Full-Text Edit drawer): add `Fix Spaces`, direct `All/CopyAll/CutAll/Undo`,
-   `◀ Err/Err ▶` jumping, and tap-to-jump on unfixable issues.
-5. Upgrade `Nav` pad: drop duplicate `All/Copy/Cut`, add `◀ Err/Err ▶` and `[←✕][✕w][✕→][→|]` row.
-
-### Track B1 — Continuous Space-Agnostic Touch-Cloud Decoder (`Issues 01, 04, 09`)
-1. `TapStreamBuffer` (rolling `(x, y)` touch history across Space boundaries).
-2. Flat-trie 27-key Gaussian + correlated hand-drift beam decoder (Section 5 Stages 1–4).
-3. Offline replay harness over pulled `eval/data/*.db` + per-key hit-center calibration.
-
-### Track A2 & C — Phrases, LLM Tools & Cross-Device Unification
-1. Add `Phrases` tab to `Clip` drawer + explicit shortcut chips in Live Strip.
-2. Phase 5 explicit LLM Writing Tools inside `McPhee Mode` (`AI` tab) with preview & Undo.
-3. Unify Android + PC telemetry analysis and personal typo/vocabulary adaptation.
+### Next Up — Remaining Track A1, B1 & A2/C Polish
+1. **Clip drawer domain grouping & `Phrases` tab:** Group multiple clips from the same host (`github.com (3)`) and add 1-tap `Phrases` tab inside `Clip` drawer.
+2. **McPhee Full-Text Edit Mode (`Fix Spaces` + tap-to-jump):** Add dedicated 1-tap `Fix Spaces` action inside `McpheePanelView` and tap-to-jump on unfixable issues.
+3. **Full rolling `TapStreamBuffer` across Space boundaries + offline replay A/B harness** over pulled `eval/data/*.db` (Section 5 Stage 1 & Section 6 v2).
+4. **Phase 5 LLM Writing Tools (`AI` tab)** and cross-device Android + PC telemetry analysis.

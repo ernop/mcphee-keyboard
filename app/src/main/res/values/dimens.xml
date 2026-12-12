@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <dimen name="key_height">44dp</dimen>
+    <dimen name="key_height">52dp</dimen>
     <dimen name="key_margin">3dp</dimen>
     <dimen name="key_corner_radius">6dp</dimen>
-    <dimen name="key_text_size">20sp</dimen>
+    <dimen name="key_text_size">20.5sp</dimen>
     <dimen name="key_text_size_small">14.5sp</dimen>
     <dimen name="key_hint_size">10sp</dimen>
 
