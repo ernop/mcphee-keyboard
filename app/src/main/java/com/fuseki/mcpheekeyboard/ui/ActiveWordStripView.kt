@@ -1,0 +1,387 @@
+package com.fuseki.mcpheekeyboard.ui
+
+import android.content.Context
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.text.TextUtils
+import android.view.Gravity
+import android.view.View
+import android.widget.HorizontalScrollView
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.core.content.ContextCompat
+import com.fuseki.mcpheekeyboard.R
+import com.fuseki.mcpheekeyboard.clipboard.ClipItem
+import com.fuseki.mcpheekeyboard.clipboard.PhraseItem
+import com.fuseki.mcpheekeyboard.mcphee.TextEditPlanner
+import com.fuseki.mcpheekeyboard.suggest.TapSuggestion
+import java.util.Locale
+
+/**
+ * Row 3 (40dp) directly above the keys, dedicated strictly to the word currently being typed:
+ * active-word completions/fixes, compact `↑X` capitalization for unknown lowercase names,
+ * cross-space merges, personal phrase shortcuts, inline `+ word` dictionary add, swipe
+ * alternatives, between-word next-word predictions, or recent clips when the field is truly empty.
+ *
+ * Full-message McPhee review issues live exclusively in Row 2 ([McpheeStripView]) so live typing
+ * and start-to-end document fixes never compete for the same strip.
+ */
+class ActiveWordStripView(context: Context) : LinearLayout(context) {
+
+    interface Listener {
+        fun onSwipeAlternativeClicked(word: String)
+        fun onActiveSuggestionClicked(suggestion: TapSuggestion)
+        fun onCapitalizeActiveWord(word: String)
+        fun onAddActiveWordToDict(word: String)
+        fun onNextWordClicked(word: String)
+        fun onPhraseShortcutClicked(phrase: PhraseItem)
+        fun onCrossSpaceMergeClicked(prevWord: String, currentWord: String, merged: String)
+        fun onClipChipClicked(clip: ClipItem)
+    }
+
+    var listener: Listener? = null
+
+    private class PooledSlot(
+        val view: TextView,
+        val bg: GradientDrawable,
+        var onClick: (() -> Unit)? = null,
+        var isBold: Boolean = false,
+        var lastBgColor: Int = 0,
+        var lastFgColor: Int = 0,
+        var lastStrokeColor: Int = 0,
+        var lastStrokeWidth: Int = -1,
+    )
+
+    private val chipScroll: HorizontalScrollView
+    private val chipRow: LinearLayout
+    private val chipPool = ArrayList<PooledSlot>(10)
+
+    private val density = resources.displayMetrics.density
+    private val bgStrip = ContextCompat.getColor(context, R.color.toolbar_background)
+    private val textPrimary = ContextCompat.getColor(context, R.color.text_primary)
+    private val textSecondary = ContextCompat.getColor(context, R.color.text_secondary)
+    private val btnSurface = ContextCompat.getColor(context, R.color.key_background)
+    private val accentColor = ContextCompat.getColor(context, R.color.key_action_background)
+    private val swipeCandidateBg = ContextCompat.getColor(context, R.color.swipe_candidate_bg)
+    private val keyBorderColor = ContextCompat.getColor(context, R.color.key_border)
+    private val unknownBg = ContextCompat.getColor(context, R.color.mcphee_unknown_bg)
+    private val capsBg = ContextCompat.getColor(context, R.color.mcphee_caps_bg)
+
+    private val cornerPx = dp(6).toFloat()
+    private val strokeThinPx = dp(1).coerceAtLeast(1)
+    private val strokeHighlightPx = dp(1.5f).coerceAtLeast(1)
+    private val chipPadH = dp(10)
+    private val chipHeightPx = dp(32)
+    private val chipMarginEndPx = dp(5)
+
+    private data class RenderSignature(
+        val fieldDisabledReason: String?,
+        val swipeAlternatives: List<String>,
+        val activeSuggestions: List<TapSuggestion>,
+        val activeWord: String?,
+        val activeWordIsUnknown: Boolean,
+        val nextWordPredictions: List<String>,
+        val matchingPhrases: List<PhraseItem>,
+        val crossSpaceMerge: Triple<String, String, String>?,
+        val allowClipStripChips: Boolean,
+        val recentClips: List<ClipItem>,
+    )
+
+    private var lastScrollKey: Pair<String?, String?>? = null
+    private var lastRenderSignature: RenderSignature? = null
+
+    init {
+        orientation = VERTICAL
+        setBackgroundColor(bgStrip)
+        layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(40))
+
+        chipRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(5), dp(3), dp(5), dp(3))
+        }
+        chipScroll = HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            addView(chipRow, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
+        }
+        addView(chipScroll, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+
+        val divider = View(context).apply {
+            setBackgroundColor(keyBorderColor)
+        }
+        addView(divider, LayoutParams(LayoutParams.MATCH_PARENT, strokeThinPx))
+
+        repeat(INITIAL_POOL_SIZE) { createPooledSlot() }
+    }
+
+    fun render(
+        fieldDisabledReason: String?,
+        swipeAlternatives: List<String>,
+        activeSuggestions: List<TapSuggestion>,
+        activeWord: String?,
+        activeWordIsUnknown: Boolean,
+        nextWordPredictions: List<String>,
+        matchingPhrases: List<PhraseItem>,
+        crossSpaceMerge: Triple<String, String, String>?,
+        allowClipStripChips: Boolean,
+        recentClips: List<ClipItem>,
+    ) {
+        val signature = RenderSignature(
+            fieldDisabledReason = fieldDisabledReason,
+            swipeAlternatives = swipeAlternatives,
+            activeSuggestions = activeSuggestions,
+            activeWord = activeWord,
+            activeWordIsUnknown = activeWordIsUnknown,
+            nextWordPredictions = nextWordPredictions,
+            matchingPhrases = matchingPhrases,
+            crossSpaceMerge = crossSpaceMerge,
+            allowClipStripChips = allowClipStripChips,
+            recentClips = recentClips,
+        )
+        if (signature == lastRenderSignature) return
+        lastRenderSignature = signature
+
+        val scrollKey = activeWord to swipeAlternatives.firstOrNull()
+        val shouldResetScroll = scrollKey != lastScrollKey
+        lastScrollKey = scrollKey
+
+        var used = 0
+
+        fun bindChip(
+            label: String,
+            bgColor: Int,
+            fgColor: Int,
+            bold: Boolean,
+            highlighted: Boolean = false,
+            strokeColor: Int? = null,
+            padH: Int = chipPadH,
+            onClick: () -> Unit,
+        ) {
+            if (used >= MAX_CHIPS) return
+            val slot = acquireSlot(used++)
+            val tv = slot.view
+            if (tv.paddingLeft != padH || tv.paddingRight != padH) {
+                tv.setPadding(padH, 0, padH, 0)
+            }
+            if (tv.text?.toString() != label) {
+                tv.text = label
+            }
+            if (slot.isBold != bold) {
+                slot.isBold = bold
+                tv.typeface = if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            }
+            if (slot.lastFgColor != fgColor) {
+                slot.lastFgColor = fgColor
+                tv.setTextColor(fgColor)
+            }
+            val targetStrokeWidth = when {
+                highlighted -> strokeHighlightPx
+                strokeColor != null -> strokeThinPx
+                else -> 0
+            }
+            val targetStrokeColor = when {
+                highlighted -> accentColor
+                strokeColor != null -> strokeColor
+                else -> 0
+            }
+            if (slot.lastBgColor != bgColor) {
+                slot.lastBgColor = bgColor
+                slot.bg.setColor(bgColor)
+            }
+            if (slot.lastStrokeWidth != targetStrokeWidth || slot.lastStrokeColor != targetStrokeColor) {
+                slot.lastStrokeWidth = targetStrokeWidth
+                slot.lastStrokeColor = targetStrokeColor
+                slot.bg.setStroke(targetStrokeWidth, targetStrokeColor)
+            }
+            slot.onClick = onClick
+            if (tv.visibility != View.VISIBLE) {
+                tv.visibility = View.VISIBLE
+            }
+        }
+
+        fun finishSlots() {
+            for (i in used until chipPool.size) {
+                val slot = chipPool[i]
+                slot.onClick = null
+                if (slot.view.visibility != View.GONE) {
+                    slot.view.visibility = View.GONE
+                }
+            }
+        }
+
+        if (swipeAlternatives.isNotEmpty()) {
+            for (word in swipeAlternatives) {
+                bindChip(word, swipeCandidateBg, textPrimary, bold = false) {
+                    listener?.onSwipeAlternativeClicked(word)
+                }
+            }
+            finishSlots()
+            if (shouldResetScroll && chipScroll.scrollX != 0) chipScroll.scrollTo(0, 0)
+            return
+        }
+
+        if (fieldDisabledReason != null) {
+            finishSlots()
+            return
+        }
+
+        val curActive = activeWord
+        if (curActive != null) {
+            val capLabel = if (activeWordIsUnknown) TextEditPlanner.capitalizeChipLabel(curActive) else null
+            val titledWord = if (capLabel != null) curActive.replaceFirstChar { it.titlecase(Locale.US) } else null
+            val showCapChip = capLabel != null &&
+                activeSuggestions.take(2).none { it.word == titledWord }
+
+            // Place compact `↑B` capitalize chip within the first 3 visible slots so it never scrolls off-screen.
+            val suggestionsBeforeCap = if (showCapChip) 2 else activeSuggestions.size
+            activeSuggestions.forEachIndexed { idx, sug ->
+                if (idx == suggestionsBeforeCap && capLabel != null && showCapChip) {
+                    bindChip(
+                        label = capLabel,
+                        bgColor = capsBg,
+                        fgColor = textPrimary,
+                        bold = true,
+                        strokeColor = keyBorderColor,
+                        padH = dp(9),
+                    ) {
+                        listener?.onCapitalizeActiveWord(curActive)
+                    }
+                }
+                val isAutoTop = idx == 0 && sug.autoCommit
+                val bg = if (isAutoTop) swipeCandidateBg else btnSurface
+                val border = if (!isAutoTop) keyBorderColor else null
+                bindChip(
+                    label = sug.word,
+                    bgColor = bg,
+                    fgColor = textPrimary,
+                    bold = (idx == 0),
+                    highlighted = isAutoTop,
+                    strokeColor = border,
+                ) {
+                    listener?.onActiveSuggestionClicked(sug)
+                }
+            }
+            if (capLabel != null && showCapChip && activeSuggestions.size <= suggestionsBeforeCap) {
+                bindChip(
+                    label = capLabel,
+                    bgColor = capsBg,
+                    fgColor = textPrimary,
+                    bold = true,
+                    strokeColor = keyBorderColor,
+                    padH = dp(9),
+                ) {
+                    listener?.onCapitalizeActiveWord(curActive)
+                }
+            }
+
+            if (crossSpaceMerge != null) {
+                bindChip(
+                    label = "${crossSpaceMerge.first} ${crossSpaceMerge.second}\u2192${crossSpaceMerge.third}",
+                    bgColor = swipeCandidateBg,
+                    fgColor = textPrimary,
+                    bold = true,
+                    highlighted = true,
+                ) {
+                    listener?.onCrossSpaceMergeClicked(
+                        crossSpaceMerge.first,
+                        crossSpaceMerge.second,
+                        crossSpaceMerge.third,
+                    )
+                }
+            }
+
+            for (phrase in matchingPhrases.take(2)) {
+                bindChip(
+                    label = "\u21b3 ${phrase.preview(22)}",
+                    bgColor = swipeCandidateBg,
+                    fgColor = textPrimary,
+                    bold = false,
+                    strokeColor = accentColor,
+                ) {
+                    listener?.onPhraseShortcutClicked(phrase)
+                }
+            }
+
+            if (
+                activeWordIsUnknown &&
+                curActive.length >= 3 &&
+                curActive.all { it.isLetter() || it == '\'' || it == '\u2019' }
+            ) {
+                bindChip(
+                    label = "+ $curActive",
+                    bgColor = unknownBg,
+                    fgColor = textPrimary,
+                    bold = false,
+                    strokeColor = keyBorderColor,
+                ) {
+                    listener?.onAddActiveWordToDict(curActive)
+                }
+            }
+        } else if (nextWordPredictions.isNotEmpty()) {
+            for (nextWord in nextWordPredictions.take(3)) {
+                bindChip(
+                    label = nextWord,
+                    bgColor = btnSurface,
+                    fgColor = textPrimary,
+                    bold = false,
+                    strokeColor = keyBorderColor,
+                ) {
+                    listener?.onNextWordClicked(nextWord)
+                }
+            }
+        } else if (allowClipStripChips && recentClips.isNotEmpty()) {
+            for (clip in recentClips.take(3)) {
+                val label = (if (clip.isPinned) "\u2605 " else "") + clip.preview(26)
+                bindChip(label, btnSurface, textSecondary, bold = false, strokeColor = keyBorderColor) {
+                    listener?.onClipChipClicked(clip)
+                }
+            }
+        }
+
+        finishSlots()
+        if (shouldResetScroll && chipScroll.scrollX != 0) {
+            chipScroll.scrollTo(0, 0)
+        }
+    }
+
+    private fun acquireSlot(index: Int): PooledSlot {
+        while (chipPool.size <= index) {
+            createPooledSlot()
+        }
+        return chipPool[index]
+    }
+
+    private fun createPooledSlot(): PooledSlot {
+        val bg = GradientDrawable().apply { cornerRadius = cornerPx }
+        lateinit var slot: PooledSlot
+        val tv = TextView(context).apply {
+            textSize = 13.5f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            typeface = Typeface.DEFAULT
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(chipPadH, 0, chipPadH, 0)
+            background = bg
+            visibility = View.GONE
+            setOnClickListener { slot.onClick?.invoke() }
+        }
+        slot = PooledSlot(view = tv, bg = bg)
+        chipPool.add(slot)
+        chipRow.addView(
+            tv,
+            LayoutParams(LayoutParams.WRAP_CONTENT, chipHeightPx).apply {
+                marginEnd = chipMarginEndPx
+            },
+        )
+        return slot
+    }
+
+    private fun dp(v: Int): Int = (v * density).toInt()
+    private fun dp(v: Float): Int = (v * density).toInt()
+
+    companion object {
+        private const val INITIAL_POOL_SIZE = 8
+        private const val MAX_CHIPS = 14
+    }
+}

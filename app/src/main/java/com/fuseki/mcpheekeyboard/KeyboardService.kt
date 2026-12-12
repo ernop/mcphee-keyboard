@@ -48,6 +48,7 @@ import com.fuseki.mcpheekeyboard.swipe.SwipePoint
 import com.fuseki.mcpheekeyboard.swipe.SwipeTextHelper
 import com.fuseki.mcpheekeyboard.telemetry.TelemetryRepository
 import com.fuseki.mcpheekeyboard.ui.ActionUtilityBarView
+import com.fuseki.mcpheekeyboard.ui.ActiveWordStripView
 import com.fuseki.mcpheekeyboard.ui.ClipboardPanelView
 import com.fuseki.mcpheekeyboard.ui.KeyCode
 import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
@@ -78,6 +79,7 @@ class KeyboardService :
     KeyboardView.KeyboardActionListener,
     ActionUtilityBarView.Listener,
     McpheeStripView.Listener,
+    ActiveWordStripView.Listener,
     McpheePanelView.Listener,
     ClipboardPanelView.Listener {
 
@@ -127,6 +129,7 @@ class KeyboardService :
     private var rootContainer: FrameLayout? = null
     private var utilityBarView: ActionUtilityBarView? = null
     private var stripView: McpheeStripView? = null
+    private var activeWordStripView: ActiveWordStripView? = null
     private var keyboardView: KeyboardView? = null
     private var mcpheePanelView: McpheePanelView? = null
     private var clipboardPanelView: ClipboardPanelView? = null
@@ -151,6 +154,11 @@ class KeyboardService :
     private var recentClips: List<ClipItem> = emptyList()
     private var savedPhrases: List<PhraseItem> = emptyList()
     private var lastUndoRecord: TextEditPlanner.UndoRecord? = null
+    private var lastUndoSetAtMs: Long = 0L
+    private var lastUndoPackage: String? = null
+    private var lastUndoFieldId: Int = 0
+    private var autoInsertedSpacePending: Boolean = false
+    private var autoInsertedSpaceSetAtMs: Long = 0L
     private var lastSwipeState: LastSwipeState? = null
     private var suppressSwipeClearUntilMs: Long = 0L
     private var activeWord: String? = null
@@ -257,6 +265,9 @@ class KeyboardService :
         val strip = McpheeStripView(this).apply {
             listener = this@KeyboardService
         }
+        val activeWordStrip = ActiveWordStripView(this).apply {
+            listener = this@KeyboardService
+        }
         val kb = KeyboardView(this).apply {
             setKeyboardActionListener(this@KeyboardService)
             setLayout(pendingLayout)
@@ -280,6 +291,7 @@ class KeyboardService :
             setBackgroundColor(ContextCompat.getColor(this@KeyboardService, R.color.keyboard_background))
             addView(utilityBar)
             addView(strip)
+            addView(activeWordStrip)
             addView(kb)
             addView(mPanel)
             addView(cPanel)
@@ -327,6 +339,7 @@ class KeyboardService :
 
         utilityBarView = utilityBar
         stripView = strip
+        activeWordStripView = activeWordStrip
         keyboardView = kb
         mcpheePanelView = mPanel
         clipboardPanelView = cPanel
@@ -358,6 +371,12 @@ class KeyboardService :
         hasSelection = lastSelectionStart >= 0 && lastSelectionEnd >= 0 && lastSelectionStart != lastSelectionEnd
 
         if (fieldChanged) {
+            // Host apps like Gmail call restartInput() immediately after Clear when injecting their
+            // empty-body ghost placeholder; keep a fresh full-field Clear Undo alive across that echo.
+            val preserveClearUndo = lastUndoRecord?.isFullFieldClear == true &&
+                newPkg == lastUndoPackage &&
+                newFieldId == lastUndoFieldId &&
+                (SystemClock.uptimeMillis() - lastUndoSetAtMs) <= CLEAR_UNDO_RESTART_GRACE_MS
             closeTelemetrySession(ic = null)
             inputGeneration++
             refreshJob?.cancel()
@@ -365,7 +384,10 @@ class KeyboardService :
             capsJob?.cancel()
             capsJob = null
             invalidateLocalTypingState()
-            lastUndoRecord = null
+            clearAutoInsertedSpace()
+            if (!preserveClearUndo) {
+                lastUndoRecord = null
+            }
             lastSwipeState = null
             lastAutoCorrectState = null
             activeWord = null
@@ -466,6 +488,13 @@ class KeyboardService :
                 renderStrip()
             }
         }
+        if (
+            selectionChanged &&
+            autoInsertedSpacePending &&
+            (SystemClock.uptimeMillis() - autoInsertedSpaceSetAtMs) > SWIPE_SELECTION_GRACE_MS
+        ) {
+            clearAutoInsertedSpace()
+        }
         if (suppressNextSelectionAnalyze) {
             suppressNextSelectionAnalyze = false
             invalidateLocalTypingState()
@@ -552,7 +581,7 @@ class KeyboardService :
         lastNonEmptySessionText = null
         lastNonEmptySessionIssueCount = null
 
-        val liveText = if (!currentFieldIsPassword && isUserUnlocked()) {
+        val rawLiveText = if (!currentFieldIsPassword && isUserUnlocked()) {
             if (lastAnalyzedText != null && lastAnalyzedGen == inputGeneration) {
                 lastAnalyzedText
             } else if (ic != null) {
@@ -563,6 +592,7 @@ class KeyboardService :
         } else {
             null
         }
+        val liveText = rawLiveText?.let { TextEditPlanner.effectiveFieldText(it, currentPackageName) }
         // Chat/search apps often clear the compose box on Send before onFinishInputView() runs;
         // retain the last non-empty snapshot from this session instead of dropping final_text.
         val finalText = when {
@@ -677,10 +707,22 @@ class KeyboardService :
         inputGeneration++
         if (handleNavKey(ic, keyCode)) return
         when (keyCode) {
-            KeyCode.DELETE -> handleDelete(ic)
-            KeyCode.FORWARD_DELETE -> handleForwardDelete(ic)
-            KeyCode.ENTER -> handleEnter(ic)
-            KeyCode.SPACE -> handleBoundaryCommit(ic, " ")
+            KeyCode.DELETE -> {
+                clearAutoInsertedSpace()
+                handleDelete(ic)
+            }
+            KeyCode.FORWARD_DELETE -> {
+                clearAutoInsertedSpace()
+                handleForwardDelete(ic)
+            }
+            KeyCode.ENTER -> {
+                clearAutoInsertedSpace()
+                handleEnter(ic)
+            }
+            KeyCode.SPACE -> {
+                clearAutoInsertedSpace()
+                handleBoundaryCommit(ic, " ")
+            }
             KeyCode.SHIFT -> {
                 shiftState.onShiftTap(System.currentTimeMillis())
                 updateShiftDisplay()
@@ -697,6 +739,10 @@ class KeyboardService :
                 } else {
                     keyLabel
                 }
+                if (tryCommitPunctuationWithAutoSpaceRetract(ic, text, keyCode)) {
+                    return
+                }
+                clearAutoInsertedSpace()
                 if (text.length == 1 && text[0] in AUTO_CORRECT_PUNCTUATION) {
                     shiftState.onCharacterCommitted()
                     handleBoundaryCommit(ic, text)
@@ -762,6 +808,10 @@ class KeyboardService :
         inputGeneration++
         refreshJob?.cancel()
         refreshJob = null
+        if (tryCommitPunctuationWithAutoSpaceRetract(ic, charText, charText.firstOrNull()?.code ?: 0)) {
+            return
+        }
+        clearAutoInsertedSpace()
         invalidateLocalTypingState()
         val activeBefore = activeWord
         lastAutoCorrectState = null
@@ -843,6 +893,7 @@ class KeyboardService :
 
         lastUndoRecord = null
         lastAutoCorrectState = null
+        clearAutoInsertedSpace()
         activeWord = null
         activeSuggestions = emptyList()
         activeTapTrace.clear()
@@ -1027,12 +1078,71 @@ class KeyboardService :
         } else {
             null
         }
+        if (addSpace) {
+            markAutoInsertedSpace()
+        } else {
+            clearAutoInsertedSpace()
+        }
         shiftState.onCharacterCommitted()
         updateShiftDisplay()
         maybeAutoShift()
         refreshCursorWordContext(ic)
         renderStrip()
         scheduleAnalyze(delayMs = 80L)
+    }
+
+    override fun onCapitalizeActiveWord(word: String) {
+        val ic = currentInputConnection ?: return
+        val before = ic.getTextBeforeCursor(64, 0)?.toString().orEmpty()
+        val after = ic.getTextAfterCursor(32, 0)?.toString().orEmpty()
+        val slice = TapWordSuggester.extractActiveWord(before, after) ?: return
+        val capitalized = slice.word.replaceFirstChar { it.titlecase(Locale.US) }
+        if (capitalized == slice.word) return
+
+        clearAutoInsertedSpace()
+        lastUndoRecord = null
+        lastSwipeState = null
+        activeTapTrace.clear()
+        invalidateLocalTypingState()
+        suppressAutoCorrectClearUntilMs = SystemClock.uptimeMillis() + SWIPE_SELECTION_GRACE_MS
+
+        ic.beginBatchEdit()
+        try {
+            ic.finishComposingText()
+            val beforePart = slice.word.substring(0, slice.charsBeforeCursor)
+            val afterPart = slice.word.substring(slice.charsBeforeCursor)
+            ic.deleteSurroundingTextInCodePoints(
+                beforePart.codePointCount(0, beforePart.length),
+                afterPart.codePointCount(0, afterPart.length),
+            )
+            ic.commitText(capitalized, 1)
+        } finally {
+            ic.endBatchEdit()
+        }
+
+        val postExtracted = readExtractedText(ic)
+        val expectedCaret = if (postExtracted != null && postExtracted.selectionStart == postExtracted.selectionEnd) {
+            postExtracted.startOffset + postExtracted.selectionEnd
+        } else {
+            null
+        }
+        lastAutoCorrectState = LastAutoCorrectState(
+            originalWord = slice.word,
+            correctedWord = capitalized,
+            trailingText = "",
+            expectedCaret = expectedCaret,
+        )
+        recordCorrectionTelemetry(
+            kind = "word_capitalized",
+            beforeWord = slice.word,
+            afterWord = capitalized,
+        )
+        currentFieldLooksEmpty = false
+        shiftState.onCharacterCommitted()
+        updateShiftDisplay()
+        refreshCursorAndSuggestions(ic)
+        renderStrip()
+        scheduleAnalyze(delayMs = 120L)
     }
 
     override fun onSwipeAlternativeClicked(word: String) {
@@ -1150,6 +1260,7 @@ class KeyboardService :
         activeTapTrace.clear()
         invalidateLocalTypingState()
         ic.commitText(commit, 1)
+        markAutoInsertedSpace()
         recordCorrectionTelemetry(
             kind = "next_word_accepted",
             beforeWord = SwipeTextHelper.extractPreviousWord(before),
@@ -1225,6 +1336,11 @@ class KeyboardService :
             ic.commitText(merged + trailing, 1)
         } finally {
             ic.endBatchEdit()
+        }
+        if (addSpace) {
+            markAutoInsertedSpace()
+        } else {
+            clearAutoInsertedSpace()
         }
         recordCorrectionTelemetry(
             kind = "cross_space_merge",
@@ -1677,26 +1793,67 @@ class KeyboardService :
 
     override fun onUndoLastEdit() {
         lastSwipeState = null
+        clearAutoInsertedSpace()
         val ic = currentInputConnection ?: return
         val undo = lastUndoRecord
         if (undo != null) {
-            val extracted = readExtractedText(ic) ?: return
-            val currentText = extracted.text?.toString() ?: return
-            val plan = TextEditPlanner.planUndo(currentText, undo) ?: run {
+            val extracted = readExtractedText(ic)
+            val currentText = extracted?.text?.toString()
+            if (extracted != null && currentText != null) {
+                val plan = TextEditPlanner.planUndo(currentText, undo, currentPackageName)
+                if (plan == null) {
+                    Log.w(
+                        TAG,
+                        "UNDO_REJECTED fullClear=${undo.isFullFieldClear} curLen=${currentText.length} expLen=${undo.expectedAfterText.length} pkg=${currentPackageName ?: "unknown"}",
+                    )
+                    lastUndoRecord = null
+                    showTransientNotice("Undo skipped: text changed")
+                    renderStrip()
+                    return
+                }
+                recordCorrectionTelemetry(
+                    kind = "edit_undone",
+                    beforeWord = undo.expectedAfterText.slice(undo.afterStart until undo.afterEnd.coerceAtMost(undo.expectedAfterText.length)).take(64),
+                    afterWord = undo.beforeSlice.take(64),
+                )
+                commitPlannedReplacement(ic, extracted.startOffset, plan)
                 lastUndoRecord = null
+                refreshCursorAndSuggestions(ic)
                 renderStrip()
+                scheduleAnalyze(delayMs = 0L)
                 return
             }
-            recordCorrectionTelemetry(
-                kind = "edit_undone",
-                beforeWord = undo.expectedAfterText.slice(undo.afterStart until undo.afterEnd.coerceAtMost(undo.expectedAfterText.length)).take(64),
-                afterWord = undo.beforeSlice.take(64),
+            if (undo.isFullFieldClear) {
+                val snap = readSurrounding(ic, 64, 64)
+                val effective = TextEditPlanner.effectiveFieldText(snap.before + snap.after, currentPackageName)
+                if (effective.isBlank()) {
+                    recordCorrectionTelemetry(
+                        kind = "edit_undone",
+                        beforeWord = "",
+                        afterWord = undo.beforeSlice.take(64),
+                    )
+                    invalidateLocalTypingState()
+                    ic.beginBatchEdit()
+                    try {
+                        ic.finishComposingText()
+                        ic.commitText(undo.beforeSlice, 1)
+                    } finally {
+                        ic.endBatchEdit()
+                    }
+                    lastUndoRecord = null
+                    refreshCursorAndSuggestions(ic)
+                    renderStrip()
+                    scheduleAnalyze(delayMs = 0L)
+                    return
+                }
+            }
+            Log.w(
+                TAG,
+                "UNDO_REJECTED_NO_EXTRACTED fullClear=${undo.isFullFieldClear} pkg=${currentPackageName ?: "unknown"}",
             )
-            commitPlannedReplacement(ic, extracted.startOffset, plan)
             lastUndoRecord = null
-            refreshCursorAndSuggestions(ic)
+            showTransientNotice("Undo unavailable in this field")
             renderStrip()
-            scheduleAnalyze(delayMs = 0L)
             return
         }
         val auto = lastAutoCorrectState ?: return
@@ -1784,16 +1941,18 @@ class KeyboardService :
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
+        clearAutoInsertedSpace()
         val ic = currentInputConnection ?: return
         val extracted = readExtractedText(ic)
-        val snapshot = extracted?.text?.toString()
-        if (extracted != null && snapshot.isNullOrEmpty()) return
+        val rawSnapshot = extracted?.text?.toString()
+        val snapshot = TextEditPlanner.effectiveFieldText(rawSnapshot, currentPackageName)
+        if (extracted != null && snapshot.isEmpty()) return
 
         ic.finishComposingText()
         ic.performContextMenuAction(android.R.id.selectAll)
         ic.performContextMenuAction(android.R.id.cut)
 
-        lastUndoRecord = if (extracted != null && !snapshot.isNullOrEmpty()) {
+        lastUndoRecord = if (extracted != null && snapshot.isNotEmpty()) {
             TextEditPlanner.UndoRecord(
                 expectedAfterText = "",
                 beforeSlice = snapshot,
@@ -1801,7 +1960,8 @@ class KeyboardService :
                 afterEnd = 0,
                 restoreCaretStart = extracted.selectionStart.coerceIn(0, snapshot.length),
                 restoreCaretEnd = extracted.selectionEnd.coerceIn(0, snapshot.length),
-            )
+                isFullFieldClear = true,
+            ).also { recordUndoMetadata() }
         } else {
             null
         }
@@ -1841,23 +2001,31 @@ class KeyboardService :
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
+        clearAutoInsertedSpace()
         val ic = currentInputConnection ?: return
         val extracted = readExtractedText(ic)
         if (extracted != null) {
-            val currentText = extracted.text?.toString().orEmpty()
-            if (currentText.isEmpty()) return
+            val rawText = extracted.text?.toString().orEmpty()
+            val effectiveText = TextEditPlanner.effectiveFieldText(rawText, currentPackageName)
+            if (effectiveText.isEmpty()) return
             val plan = TextEditPlanner.planReplacement(
-                currentText = currentText,
+                currentText = rawText,
                 caretStart = extracted.selectionStart,
                 caretEnd = extracted.selectionEnd,
                 start = 0,
-                end = currentText.length,
-                expectedOriginal = currentText,
+                end = rawText.length,
+                expectedOriginal = rawText,
                 replacement = "",
             ) ?: return
             commitPlannedReplacement(ic, extracted.startOffset, plan)
-            lastUndoRecord = if (currentFieldIsPassword) null else plan.undoRecord
+            lastUndoRecord = if (currentFieldIsPassword) {
+                null
+            } else {
+                plan.undoRecord.copy(isFullFieldClear = true).also { recordUndoMetadata() }
+            }
         } else {
+            val snap = readSurrounding(ic, 4096, 4096)
+            val captured = TextEditPlanner.effectiveFieldText(snap.before + snap.after, currentPackageName)
             ic.beginBatchEdit()
             try {
                 ic.finishComposingText()
@@ -1866,7 +2034,19 @@ class KeyboardService :
             } finally {
                 ic.endBatchEdit()
             }
-            lastUndoRecord = null
+            lastUndoRecord = if (!currentFieldIsPassword && captured.isNotEmpty()) {
+                TextEditPlanner.UndoRecord(
+                    expectedAfterText = "",
+                    beforeSlice = captured,
+                    afterStart = 0,
+                    afterEnd = 0,
+                    restoreCaretStart = snap.before.length.coerceIn(0, captured.length),
+                    restoreCaretEnd = snap.before.length.coerceIn(0, captured.length),
+                    isFullFieldClear = true,
+                ).also { recordUndoMetadata() }
+            } else {
+                null
+            }
         }
         clearFieldTransientStateAfterWipe()
         renderUi()
@@ -2366,7 +2546,10 @@ class KeyboardService :
         return true
     }
 
-    private fun updateActiveSuggestionsFromText(before: String, after: String) {
+    private fun updateActiveSuggestionsFromText(rawBefore: String, rawAfter: String) {
+        val isGhost = TextEditPlanner.isHostGhostPlaceholder(rawBefore + rawAfter, currentPackageName)
+        val before = if (isGhost) "" else TextEditPlanner.effectiveFieldText(rawBefore, currentPackageName)
+        val after = if (isGhost) "" else TextEditPlanner.effectiveFieldText(rawAfter, currentPackageName)
         currentFieldLooksEmpty = before.isBlank() && after.isBlank()
         if (currentFieldDisabledReason != null) {
             activeWord = null
@@ -2547,11 +2730,78 @@ class KeyboardService :
         lastAutoCorrectState = null
         activeWord = null
         activeSuggestions = emptyList()
+        activeCrossSpaceMerge = null
+        nextWordPredictions = emptyList()
+        currentFieldLooksEmpty = true
         activeTapTrace.clear()
+        tapStream.clear()
         latestAnalysis = null
         latestBackwardFix = null
         cursorWordContext = null
         hasSelection = false
+    }
+
+    private fun recordUndoMetadata() {
+        lastUndoSetAtMs = SystemClock.uptimeMillis()
+        lastUndoPackage = currentPackageName
+        lastUndoFieldId = currentFieldId
+    }
+
+    private fun markAutoInsertedSpace() {
+        autoInsertedSpacePending = true
+        autoInsertedSpaceSetAtMs = SystemClock.uptimeMillis()
+    }
+
+    private fun clearAutoInsertedSpace() {
+        autoInsertedSpacePending = false
+    }
+
+    private fun tryCommitPunctuationWithAutoSpaceRetract(
+        ic: InputConnection,
+        text: String,
+        keyCode: Int,
+    ): Boolean {
+        if (!autoInsertedSpacePending) return false
+        if (text.length != 1 || !TextEditPlanner.shouldRetractAutoSpaceBefore(text[0])) return false
+        clearAutoInsertedSpace()
+        val prevChar = runCatching { ic.getTextBeforeCursor(1, 0)?.toString() }.getOrNull()
+        if (prevChar != " ") return false
+
+        refreshJob?.cancel()
+        refreshJob = null
+        lastUndoRecord = null
+        lastSwipeState = null
+        lastAutoCorrectState = null
+        activeWord = null
+        activeSuggestions = emptyList()
+        activeCrossSpaceMerge = null
+        nextWordPredictions = emptyList()
+        activeTapTrace.clear()
+        tapStream.clear()
+        cursorWordContext = null
+        hasSelection = false
+        invalidateLocalTypingState()
+
+        ic.beginBatchEdit()
+        try {
+            ic.finishComposingText()
+            ic.deleteSurroundingTextInCodePoints(1, 0)
+            ic.commitText(text, 1)
+        } finally {
+            ic.endBatchEdit()
+        }
+        recordKeyTelemetry(
+            eventType = "boundary",
+            keyCode = keyCode,
+            keyLabel = text,
+            activeWordBefore = null,
+        )
+        shiftState.onCharacterCommitted()
+        updateShiftDisplay()
+        renderStrip()
+        applyLocalAutoShiftAfterBoundary(text, null)
+        scheduleAnalyze(delayMs = BOUNDARY_ANALYZE_DEBOUNCE_MS)
+        return true
     }
 
     private fun flashCopiedFeedback() {
@@ -2579,6 +2829,7 @@ class KeyboardService :
 
     private fun pasteClipContent(clip: ClipItem) {
         val ic = currentInputConnection ?: return
+        clearAutoInsertedSpace()
         invalidateLocalTypingState()
         commitTextWithUndoClear(ic, clip.content)
         hasSelection = false
@@ -2775,7 +3026,10 @@ class KeyboardService :
         val profileSnapshot = currentProfile
         val fieldDisabled = currentFieldDisabledReason != null
         val suggester = SwipeEngineHolder.suggesterOrNull()
-        val fieldEmpty = snap.before.isBlank() && snap.after.isBlank()
+        val isGhostSnap = TextEditPlanner.isHostGhostPlaceholder(snap.before + snap.after, currentPackageName)
+        val effectiveBefore = if (isGhostSnap) "" else TextEditPlanner.effectiveFieldText(snap.before, currentPackageName)
+        val effectiveAfter = if (isGhostSnap) "" else TextEditPlanner.effectiveFieldText(snap.after, currentPackageName)
+        val fieldEmpty = effectiveBefore.isBlank() && effectiveAfter.isBlank()
 
         var nextCursorCtx: TextEditPlanner.CursorWordContext? = null
         var nextActiveWord: String? = null
@@ -2786,9 +3040,9 @@ class KeyboardService :
         var traceMatched = false
 
         withContext(Dispatchers.Default) {
-            nextCursorCtx = TextEditPlanner.findCursorWord(snap.before, snap.after)
+            nextCursorCtx = TextEditPlanner.findCursorWord(effectiveBefore, effectiveAfter)
             if (!fieldDisabled && suggester != null) {
-                val slice = TapWordSuggester.extractActiveWord(snap.before, snap.after)
+                val slice = TapWordSuggester.extractActiveWord(effectiveBefore, effectiveAfter)
                 if (slice != null) {
                     nextActiveWord = slice.word
                     nextPrevWord = slice.previousWord
@@ -2802,9 +3056,9 @@ class KeyboardService :
                     } else {
                         null
                     }
-                    val prefixLen = (snap.before.length - slice.charsBeforeCursor).coerceAtLeast(0)
+                    val prefixLen = (effectiveBefore.length - slice.charsBeforeCursor).coerceAtLeast(0)
                     val mergedCtx = if (prefixLen > 0) {
-                        val beforeWords = TapWordSuggester.extractContextWords(snap.before.substring(0, prefixLen))
+                        val beforeWords = TapWordSuggester.extractContextWords(effectiveBefore.substring(0, prefixLen))
                         if (beforeWords.isEmpty()) ctxSnapshot else LinkedHashSet(ctxSnapshot).apply { addAll(beforeWords) }
                     } else {
                         ctxSnapshot
@@ -2819,14 +3073,14 @@ class KeyboardService :
                         maxResults = 4,
                     )
                     if (!slice.isMidWord && !slice.previousWord.isNullOrEmpty() &&
-                        snap.before.endsWith("${slice.previousWord} ${slice.word}")
+                        effectiveBefore.endsWith("${slice.previousWord} ${slice.word}")
                     ) {
                         suggester.suggestCrossSpaceMerge(slice.previousWord, slice.word)?.let { merged ->
                             nextMerge = Triple(slice.previousWord, slice.word, merged)
                         }
                     }
                 } else {
-                    nextPrevWord = SwipeTextHelper.extractPreviousWord(snap.before)
+                    nextPrevWord = SwipeTextHelper.extractPreviousWord(effectiveBefore)
                     if (!nextPrevWord.isNullOrEmpty()) {
                         nextPredictions = suggester.predictNextWords(nextPrevWord, 3)
                     }
@@ -2846,15 +3100,15 @@ class KeyboardService :
         }
 
         // Sync local shadow buffer whenever cursor is not inside a word or identifier.
-        val afterBlocksWordEnd = snap.after.isNotEmpty() &&
-            (isTapWordChar(snap.after[0]) || snap.after[0].isDigit() || snap.after[0] == '_')
+        val afterBlocksWordEnd = effectiveAfter.isNotEmpty() &&
+            (isTapWordChar(effectiveAfter[0]) || effectiveAfter[0].isDigit() || effectiveAfter[0] == '_')
         if (!afterBlocksWordEnd) {
             localWordBuf.setLength(0)
             if (nextActiveWord != null) {
                 localWordBuf.append(nextActiveWord)
             }
             localPrevWord = nextPrevWord
-            localLastChar = snap.before.lastOrNull()
+            localLastChar = effectiveBefore.lastOrNull()
             localTypingSynced = true
             pendingExpectedSelections.clear()
             expectedSelPos = if (lastSelectionStart >= 0 && lastSelectionStart == lastSelectionEnd) {
@@ -2996,6 +3250,7 @@ class KeyboardService :
         lastUndoRecord = null
         lastSwipeState = null
         lastAutoCorrectState = null
+        clearAutoInsertedSpace()
         activeCrossSpaceMerge = null
         activeTapTrace.clear()
         tapStream.clear()
@@ -3022,7 +3277,21 @@ class KeyboardService :
             val genAtStart = inputGeneration
             val extracted = withContext(icReadDispatcher) { readExtractedText(ic) } ?: return@launch
             if (genAtStart != inputGeneration) return@launch
-            val text = extracted.text?.toString() ?: return@launch
+            val rawText = extracted.text?.toString() ?: return@launch
+            val text = TextEditPlanner.effectiveFieldText(rawText, currentPackageName)
+            if (text.isEmpty() && rawText.isNotEmpty()) {
+                // Host-injected ghost placeholder (e.g. Gmail's "\u200bHelp me writeSwipe ➞"): treat as empty.
+                latestAnalysis = null
+                latestBackwardFix = null
+                currentFieldLooksEmpty = true
+                lastAnalyzedText = ""
+                lastAnalyzedCaret = 0
+                lastAnalyzedProfile = currentProfile
+                lastAnalyzedWithCaps = drawerMode == DrawerMode.MCPHEE
+                lastAnalyzedGen = genAtStart
+                renderUi()
+                return@launch
+            }
             val caret = if (extracted.selectionStart == extracted.selectionEnd) {
                 extracted.selectionStart.coerceIn(0, text.length)
             } else {
@@ -3088,6 +3357,7 @@ class KeyboardService :
     ) {
         lastSwipeState = null
         lastAutoCorrectState = null
+        clearAutoInsertedSpace()
         activeTapTrace.clear()
         val ic = currentInputConnection ?: return
         val extracted = readExtractedText(ic) ?: return
@@ -3288,10 +3558,14 @@ class KeyboardService :
             runtimeState = runtimeState,
             analysis = latestAnalysis,
             backwardFix = latestBackwardFix,
-            recentClips = recentClips,
+            activeWordIsUnknown = activeUnknown,
             fieldDisabledReason = currentFieldDisabledReason,
             activeMcpheePanel = drawerMode == DrawerMode.MCPHEE,
             activeClipPanel = drawerMode == DrawerMode.CLIPBOARD,
+            transientNotice = transientNotice,
+        )
+        activeWordStripView?.render(
+            fieldDisabledReason = currentFieldDisabledReason,
             swipeAlternatives = lastSwipeState?.alternatives.orEmpty(),
             activeSuggestions = activeSuggestions,
             activeWord = curWord,
@@ -3300,7 +3574,7 @@ class KeyboardService :
             matchingPhrases = matchingPhrases,
             crossSpaceMerge = activeCrossSpaceMerge,
             allowClipStripChips = allowStripClips,
-            transientNotice = transientNotice,
+            recentClips = recentClips,
         )
     }
 
@@ -3396,6 +3670,7 @@ class KeyboardService :
         private const val DELETE_REFRESH_DEBOUNCE_MS = 55L
         private const val TRANSIENT_NOTICE_MS = 2500L
         private const val SWIPE_SELECTION_GRACE_MS = 300L
+        private const val CLEAR_UNDO_RESTART_GRACE_MS = 3000L
         private const val TOUCH_CALIBRATION_REFRESH_MS = 60_000L
         private const val MAX_EXPECTED_SEL_QUEUE = 32
         private val SENTENCE_END_CHARS = charArrayOf('.', '!', '?', '\n')

@@ -226,4 +226,58 @@ class TextEditPlannerTest {
         assertEquals(text, restored.newText)
         assertEquals(caret, restored.newCaretStart)
     }
+
+    @Test
+    fun hostGhostPlaceholderAndFullClearUndoHandleGmailEmptyBanner() {
+        val gmailGhost = "\u200bHelp me writeSwipe \u279e"
+        assertTrue(TextEditPlanner.isHostGhostPlaceholder(gmailGhost, "com.google.android.gm"))
+        assertEquals("", TextEditPlanner.effectiveFieldText(gmailGhost, "com.google.android.gm"))
+        assertTrue(TextEditPlanner.isHostGhostPlaceholder("\u200b", "org.thoughtcrime.securesms"))
+        assertFalse(TextEditPlanner.isHostGhostPlaceholder("Help me write an email", "com.google.android.gm"))
+        assertFalse(TextEditPlanner.isHostGhostPlaceholder("Bhgg ", "com.google.android.gm"))
+
+        val clearPlan = TextEditPlanner.planReplacement(
+            currentText = "Bhgg ",
+            caretStart = 5,
+            caretEnd = 5,
+            start = 0,
+            end = 5,
+            expectedOriginal = "Bhgg ",
+            replacement = "",
+        )!!
+        val fullClearUndo = clearPlan.undoRecord.copy(isFullFieldClear = true)
+
+        // Gmail injects ghost prompt right after Clear; Undo must still restore "Bhgg ".
+        val gmailRestored = TextEditPlanner.planUndo(gmailGhost, fullClearUndo, "com.google.android.gm")
+        assertNotNull(gmailRestored)
+        assertEquals("Bhgg ", gmailRestored!!.newText)
+        assertEquals(0, gmailRestored.selectStart)
+        assertEquals(gmailGhost.length, gmailRestored.selectEnd)
+
+        // WebView lone newline after Clear also restores cleanly.
+        val webViewRestored = TextEditPlanner.planUndo("\n", fullClearUndo, "com.android.chrome")
+        assertNotNull(webViewRestored)
+        assertEquals("Bhgg ", webViewRestored!!.newText)
+
+        // Real user typing after Clear still fails closed so Undo never clobbers new text.
+        assertNull(TextEditPlanner.planUndo("new text", fullClearUndo, "com.google.android.gm"))
+    }
+
+    @Test
+    fun capitalizeChipLabelAndAutoSpaceRetractPunctuation() {
+        assertEquals("\u2191B", TextEditPlanner.capitalizeChipLabel("bartleby"))
+        assertEquals("\u2191W", TextEditPlanner.capitalizeChipLabel("wilson"))
+        assertNull(TextEditPlanner.capitalizeChipLabel("Bartleby"))
+        assertNull(TextEditPlanner.capitalizeChipLabel("a"))
+        assertNull(TextEditPlanner.capitalizeChipLabel("abc123"))
+
+        assertTrue(TextEditPlanner.shouldRetractAutoSpaceBefore(','))
+        assertTrue(TextEditPlanner.shouldRetractAutoSpaceBefore('.'))
+        assertTrue(TextEditPlanner.shouldRetractAutoSpaceBefore('?'))
+        assertTrue(TextEditPlanner.shouldRetractAutoSpaceBefore('!'))
+        assertTrue(TextEditPlanner.shouldRetractAutoSpaceBefore(';'))
+        assertTrue(TextEditPlanner.shouldRetractAutoSpaceBefore(':'))
+        assertFalse(TextEditPlanner.shouldRetractAutoSpaceBefore('a'))
+        assertFalse(TextEditPlanner.shouldRetractAutoSpaceBefore(' '))
+    }
 }

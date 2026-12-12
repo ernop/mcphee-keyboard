@@ -10,6 +10,7 @@ object TextEditPlanner {
         val afterEnd: Int,
         val restoreCaretStart: Int,
         val restoreCaretEnd: Int,
+        val isFullFieldClear: Boolean = false,
     )
 
     data class PlannedReplacement(
@@ -128,27 +129,97 @@ object TextEditPlanner {
         )
     }
 
+    private val INVISIBLE_PLACEHOLDER_CHARS = charArrayOf('\u200B', '\u200C', '\u200D', '\uFEFF', '\uFFFC')
+    private val GMAIL_HELP_ME_WRITE_RE =
+        Regex("^Help\\s+me\\s+write\\s*(?:Swipe\\s*[\\u2192\\u279e\\u2794>]?)?$", RegexOption.IGNORE_CASE)
+    private val AUTO_SPACE_RETRACT_PUNCT = hashSetOf('.', ',', '!', '?', ';', ':', ')', ']', '}')
+
+    /**
+     * Detects host-injected ghost placeholder text inside editable buffers when the field is actually
+     * empty — e.g. Gmail's Gemini Compose prompt `"\u200bHelp me writeSwipe ➞"` or WebView ZWSP nodes.
+     */
+    fun isHostGhostPlaceholder(text: String, packageName: String? = null): Boolean {
+        if (text.isEmpty()) return false
+        val stripped = buildString(text.length) {
+            for (ch in text) {
+                if (ch !in INVISIBLE_PLACEHOLDER_CHARS) append(ch)
+            }
+        }.trim()
+        if (stripped.isEmpty()) {
+            // Only invisible markers (ZWSP/BOM/ImageSpan replacement) with zero visible text.
+            return text.any { it in INVISIBLE_PLACEHOLDER_CHARS }
+        }
+        val isGmail = packageName != null && packageName.startsWith("com.google.android.gm")
+        val hasZeroWidthPrefix = text[0] == '\u200B' || text[0] == '\uFEFF'
+        if ((isGmail || hasZeroWidthPrefix) && GMAIL_HELP_ME_WRITE_RE.matches(stripped)) {
+            return true
+        }
+        return false
+    }
+
+    /** Returns `""` when [rawText] is null, empty, or a known host ghost placeholder. */
+    fun effectiveFieldText(rawText: String?, packageName: String? = null): String {
+        if (rawText.isNullOrEmpty()) return ""
+        return if (isHostGhostPlaceholder(rawText, packageName)) "" else rawText
+    }
+
+    /** Punctuation characters that should retract a trailing space auto-inserted by suggestion accept. */
+    fun shouldRetractAutoSpaceBefore(ch: Char): Boolean = ch in AUTO_SPACE_RETRACT_PUNCT
+
+    /**
+     * Compact 2-char capitalize chip label (`↑B` for `bartleby`) for unrecognized lowercase words,
+     * avoiding repeating the entire word on the suggestion strip.
+     */
+    fun capitalizeChipLabel(word: String): String? {
+        if (word.length < 2) return null
+        val first = word[0]
+        if (!first.isLowerCase() || !first.isLetter()) return null
+        if (!word.all { it.isLetter() || it == '\'' || it == '\u2019' }) return null
+        return "\u2191${first.uppercaseChar()}"
+    }
+
     /**
      * Plans a revert of [undoRecord] only if [currentText] matches the exact snapshot produced by
      * the edit (fail-closed so concurrent user edits are never overwritten).
+     *
+     * For full-field clears (`Clear` / `Cut`), tolerates host-injected empty placeholders such as
+     * Gmail's `"\u200bHelp me writeSwipe ➞"` or a WebView's lone `"\n"`.
      */
-    fun planUndo(currentText: String, undoRecord: UndoRecord): PlannedReplacement? {
-        if (currentText != undoRecord.expectedAfterText) return null
-        if (undoRecord.afterStart < 0 || undoRecord.afterEnd > currentText.length) return null
-        val revertedText = buildString {
-            append(currentText, 0, undoRecord.afterStart)
-            append(undoRecord.beforeSlice)
-            append(currentText, undoRecord.afterEnd, currentText.length)
+    fun planUndo(
+        currentText: String,
+        undoRecord: UndoRecord,
+        packageName: String? = null,
+    ): PlannedReplacement? {
+        if (currentText == undoRecord.expectedAfterText) {
+            if (undoRecord.afterStart < 0 || undoRecord.afterEnd > currentText.length) return null
+            val revertedText = buildString {
+                append(currentText, 0, undoRecord.afterStart)
+                append(undoRecord.beforeSlice)
+                append(currentText, undoRecord.afterEnd, currentText.length)
+            }
+            return PlannedReplacement(
+                selectStart = undoRecord.afterStart,
+                selectEnd = undoRecord.afterEnd,
+                replacement = undoRecord.beforeSlice,
+                newText = revertedText,
+                newCaretStart = undoRecord.restoreCaretStart.coerceIn(0, revertedText.length),
+                newCaretEnd = undoRecord.restoreCaretEnd.coerceIn(0, revertedText.length),
+                undoRecord = undoRecord,
+            )
         }
-        return PlannedReplacement(
-            selectStart = undoRecord.afterStart,
-            selectEnd = undoRecord.afterEnd,
-            replacement = undoRecord.beforeSlice,
-            newText = revertedText,
-            newCaretStart = undoRecord.restoreCaretStart.coerceIn(0, revertedText.length),
-            newCaretEnd = undoRecord.restoreCaretEnd.coerceIn(0, revertedText.length),
-            undoRecord = undoRecord,
-        )
+        if (undoRecord.isFullFieldClear && effectiveFieldText(currentText, packageName).isBlank()) {
+            val reverted = undoRecord.beforeSlice
+            return PlannedReplacement(
+                selectStart = 0,
+                selectEnd = currentText.length,
+                replacement = reverted,
+                newText = reverted,
+                newCaretStart = undoRecord.restoreCaretStart.coerceIn(0, reverted.length),
+                newCaretEnd = undoRecord.restoreCaretEnd.coerceIn(0, reverted.length),
+                undoRecord = undoRecord,
+            )
+        }
+        return null
     }
 
     /** Cycles through [occurrences] based on which occurrence is currently selected, if any. */

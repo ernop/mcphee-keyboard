@@ -84,12 +84,12 @@ class ActionUtilityBarView(context: Context) : LinearLayout(context) {
     init {
         orientation = VERTICAL
         setBackgroundColor(bgStrip)
-        layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(46))
+        layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(38))
 
         chipRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(6), dp(4), dp(6), dp(4))
+            setPadding(dp(5), dp(3), dp(5), dp(3))
         }
         chipScroll = HorizontalScrollView(context).apply {
             isHorizontalScrollBarEnabled = false
@@ -290,19 +290,19 @@ class ActionUtilityBarView(context: Context) : LinearLayout(context) {
         val chip = TextView(context).apply {
             text = label
             contentDescription = description
-            textSize = 13f
+            textSize = 12.5f
             maxLines = 1
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             setTextColor(fgColor)
-            setPadding(dp(9), 0, dp(9), 0)
-            minWidth = dp(40)
+            setPadding(dp(8), 0, dp(8), 0)
+            minWidth = dp(36)
             background = bg
             setOnClickListener { onClick() }
         }
         chipRow.addView(
             chip,
-            LayoutParams(LayoutParams.WRAP_CONTENT, dp(38)).apply {
+            LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply {
                 marginEnd = dp(4)
             },
         )

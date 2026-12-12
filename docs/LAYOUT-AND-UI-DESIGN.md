@@ -100,8 +100,7 @@ On Pixel 9 Pro XL (`1008×2244` @ `360dpi` = **`448dp × 997dp`**), restoring ta
 
 | Header Option | Header Height | Total KB Height (`52dp` keys) | % of Pixel 9 Height | Trade-off |
 |---|---|---|---|---|
-| **Layout L1 (Recommended): 2-Row Direct Typing + Full-Text Edit Mode** | `92dp` (`46 + 46`) | `310dp` | **31.1%** | Zero 2-step menus: Row 1 holds 7 fixed 1-tap buttons (`McPhee !N`, `Nav`, `Clip`, `Paste`, `✕w`, `Copy`, `Clear`); Row 2 is 100% live word strip. `All`, `CutAll`, `Fix All`, `Fix Spaces`, `Caps`, `Origins`, `Dict`, `◀ Err/Err ▶` live 1-tap inside `McPhee Mode` (1 tap to enter/leave). |
-| **Layout L2: 3-Row Power Header + Full-Text Edit Mode** | `132dp` (`42 + 44 + 46`) | `350dp` | **35.1%** | Even `All`, `Cut`, `Undo`, `←✕`, `✕→`, `→|` stay 1-tap visible during normal typing (Row 1: Mode Dock, Row 2: Permanent Edit/Word Power Bar, Row 3: Live Word Strip). Costs `40dp` (+4% screen) for zero mode-switching on field/word edits. |
+| **Implemented (2026-12-11): 3-Row Separated Chrome + Full-Text Edit Mode** | `116dp` (`38 + 38 + 40`) | `334dp` | **33.5%** | Completely separates Row 1 (stationary Utility bar: `✕w`, `Nav`, `Paste`, `All`, `Copy`, `Cut`, `Clear`, `↶`), Row 2 (start-to-end Full-Text McPhee review + `Clip` + compact `30dp` `⚙`), and Row 3 (strictly Active-Word live typing suggestions, `↑X` unknown-name capitalize chip, cross-space merge, phrase shortcuts, `+ dict`, next-word predictions). Zero contention between full-message issues and live word typing. |
 
 ### Unconventional Personal-Keyboard Ergonomics (Breaking Mainstream QWERTY Habits)
 

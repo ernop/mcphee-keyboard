@@ -11,23 +11,18 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import com.fuseki.mcpheekeyboard.R
-import com.fuseki.mcpheekeyboard.clipboard.ClipItem
-import com.fuseki.mcpheekeyboard.clipboard.PhraseItem
 import com.fuseki.mcpheekeyboard.mcphee.McPheeAnalysis
 import com.fuseki.mcpheekeyboard.mcphee.McPheeBackwardFix
 import com.fuseki.mcpheekeyboard.mcphee.McPheeFix
 import com.fuseki.mcpheekeyboard.mcphee.McPheeIssue
 import com.fuseki.mcpheekeyboard.mcphee.McPheeRuntimeHolder
-import com.fuseki.mcpheekeyboard.suggest.TapSuggestion
-import java.util.Locale
 
 /**
- * 46dp strip above the keys showing McPhee status, prominent backward-fix chip (`walke→walked`),
- * live active-word suggestions, secondary prior-typo alternatives, scrollable McPhee issue chips
- * (or recent clips when clean), Clipboard drawer toggle, and Settings.
+ * Row 2 (38dp): dedicated strictly to start-to-end full-message McPhee review fixes,
+ * McPhee Mode toggle badge, Clipboard drawer toggle, and compact Settings gear.
  *
- * Uses pooled chip views and reusable [GradientDrawable] instances so per-keystroke suggestion
- * updates mutate views in place without `removeAllViews()` or repeated View/Drawable allocations.
+ * Active-word typing suggestions live separately in Row 3 ([ActiveWordStripView]) so
+ * whole-message issues and active-word completions never contend for the same row.
  */
 class McpheeStripView(context: Context) : LinearLayout(context) {
 
@@ -36,14 +31,7 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         fun onRetryMcpheeInit()
         fun onApplyBackwardFix()
         fun onApplyBackwardAlternative(fix: McPheeFix)
-        fun onSwipeAlternativeClicked(word: String)
-        fun onActiveSuggestionClicked(suggestion: TapSuggestion)
-        fun onAddActiveWordToDict(word: String)
-        fun onNextWordClicked(word: String)
-        fun onPhraseShortcutClicked(phrase: PhraseItem)
-        fun onCrossSpaceMergeClicked(prevWord: String, currentWord: String, merged: String)
         fun onIssueChipClicked(issue: McPheeIssue)
-        fun onClipChipClicked(clip: ClipItem)
         fun onToggleClipboardPanel()
         fun onOpenSettings()
         fun onDismissTransientNotice() {}
@@ -85,7 +73,6 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
     private val accentColor = ContextCompat.getColor(context, R.color.key_action_background)
     private val okColor = ContextCompat.getColor(context, R.color.success)
     private val errColor = ContextCompat.getColor(context, R.color.error)
-    private val swipeCandidateBg = ContextCompat.getColor(context, R.color.swipe_candidate_bg)
     private val keyBorderColor = ContextCompat.getColor(context, R.color.key_border)
     private val misspelledBg = ContextCompat.getColor(context, R.color.mcphee_misspelled_bg)
     private val unknownBg = ContextCompat.getColor(context, R.color.mcphee_unknown_bg)
@@ -98,23 +85,15 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
     private val cornerPx = dp(6).toFloat()
     private val strokeThinPx = dp(1).coerceAtLeast(1)
     private val strokeHighlightPx = dp(1.5f).coerceAtLeast(1)
-    private val chipPadH = dp(11)
-    private val labelPadH = dp(5)
-    private val chipHeightPx = dp(38)
-    private val chipMarginEndPx = dp(5)
+    private val chipPadH = dp(9)
+    private val labelPadH = dp(4)
+    private val chipHeightPx = dp(30)
+    private val chipMarginEndPx = dp(4)
 
     private var runtimeStatus: McPheeRuntimeHolder.Status = McPheeRuntimeHolder.Status.IDLE
     private var analysis: McPheeAnalysis? = null
     private var backwardFix: McPheeBackwardFix? = null
-    private var recentClips: List<ClipItem> = emptyList()
-    private var swipeAlternatives: List<String> = emptyList()
-    private var activeSuggestions: List<TapSuggestion> = emptyList()
-    private var activeWord: String? = null
     private var activeWordIsUnknown: Boolean = false
-    private var nextWordPredictions: List<String> = emptyList()
-    private var matchingPhrases: List<PhraseItem> = emptyList()
-    private var crossSpaceMerge: Triple<String, String, String>? = null
-    private var allowClipStripChips: Boolean = false
     private var fieldDisabledReason: String? = null
     private var transientNotice: String? = null
     private var activeMcpheePanel: Boolean = false
@@ -124,46 +103,42 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         val status: McPheeRuntimeHolder.Status,
         val analysis: McPheeAnalysis?,
         val backwardFix: McPheeBackwardFix?,
-        val recentClips: List<ClipItem>,
+        val activeWordIsUnknown: Boolean,
         val fieldDisabledReason: String?,
         val transientNotice: String?,
         val activeMcpheePanel: Boolean,
         val activeClipPanel: Boolean,
-        val swipeAlternatives: List<String>,
-        val activeSuggestions: List<TapSuggestion>,
-        val activeWord: String?,
-        val activeWordIsUnknown: Boolean,
-        val nextWordPredictions: List<String>,
-        val matchingPhrases: List<PhraseItem>,
-        val crossSpaceMerge: Triple<String, String, String>?,
-        val allowClipStripChips: Boolean,
     )
 
-    private var lastScrollKey: Triple<String?, Pair<String, String>?, String?>? = null
+    private var lastScrollKey: Pair<String, String>? = null
     private var lastRenderSignature: RenderSignature? = null
 
     init {
-        orientation = HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
+        orientation = VERTICAL
         setBackgroundColor(bgStrip)
-        val padH = dp(4)
-        setPadding(padH, dp(4), padH, dp(4))
-        layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(46))
+        layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(38))
+
+        val barRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), dp(3), dp(4), dp(3))
+        }
+        addView(barRow, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
 
         statusBg = makeDrawable()
-        statusBtn = makeActionChip("\u2026", statusBg) {
+        statusBtn = makeActionChip("\u2026", statusBg, padH = dp(7), minW = dp(34)) {
             if (runtimeStatus == McPheeRuntimeHolder.Status.ERROR) {
                 listener?.onRetryMcpheeInit()
             } else {
                 listener?.onToggleMcpheePanel()
             }
         }
-        addView(statusBtn, LayoutParams(LayoutParams.WRAP_CONTENT, chipHeightPx).apply {
+        barRow.addView(statusBtn, LayoutParams(LayoutParams.WRAP_CONTENT, chipHeightPx).apply {
             marginEnd = dp(4)
         })
 
         backwardFixBg = makeDrawable()
-        backwardFixBtn = makeActionChip("Fix", backwardFixBg) {
+        backwardFixBtn = makeActionChip("Fix", backwardFixBg, padH = dp(8), minW = dp(36)) {
             listener?.onApplyBackwardFix()
         }.apply {
             maxWidth = dp(164)
@@ -171,39 +146,51 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
             ellipsize = TextUtils.TruncateAt.END
             visibility = View.GONE
         }
-        addView(backwardFixBtn, LayoutParams(LayoutParams.WRAP_CONTENT, chipHeightPx).apply {
+        barRow.addView(backwardFixBtn, LayoutParams(LayoutParams.WRAP_CONTENT, chipHeightPx).apply {
             marginEnd = dp(4)
         })
 
         chipRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(2), 0, dp(2), 0)
+            setPadding(dp(1), 0, dp(1), 0)
         }
         chipScroll = HorizontalScrollView(context).apply {
             isHorizontalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_NEVER
             addView(chipRow, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
         }
-        addView(chipScroll, LayoutParams(0, chipHeightPx, 1f))
+        barRow.addView(chipScroll, LayoutParams(0, chipHeightPx, 1f))
 
         clipboardBg = makeDrawable()
-        clipboardBtn = makeActionChip("Clip", clipboardBg) {
+        clipboardBtn = makeActionChip("Clip", clipboardBg, padH = dp(8), minW = dp(38)) {
             listener?.onToggleClipboardPanel()
         }
-        addView(clipboardBtn, LayoutParams(LayoutParams.WRAP_CONTENT, chipHeightPx).apply {
+        barRow.addView(clipboardBtn, LayoutParams(LayoutParams.WRAP_CONTENT, chipHeightPx).apply {
             marginStart = dp(4)
         })
 
         settingsBg = makeDrawable()
-        settingsBtn = makeActionChip("\u2699", settingsBg) {
-            listener?.onOpenSettings()
+        settingsBtn = TextView(context).apply {
+            text = "\u2699"
+            contentDescription = "Keyboard settings"
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(textPrimary)
+            setPadding(0, 0, 0, 0)
+            background = settingsBg
+            setOnClickListener { listener?.onOpenSettings() }
         }
-        addView(settingsBtn, LayoutParams(LayoutParams.WRAP_CONTENT, chipHeightPx).apply {
-            marginStart = dp(4)
+        barRow.addView(settingsBtn, LayoutParams(dp(30), chipHeightPx).apply {
+            marginStart = dp(3)
         })
 
-        // Pre-warm initial chip slots to avoid allocations on first keystrokes.
+        val divider = View(context).apply {
+            setBackgroundColor(keyBorderColor)
+        }
+        addView(divider, LayoutParams(LayoutParams.MATCH_PARENT, strokeThinPx))
+
         repeat(INITIAL_POOL_SIZE) { createPooledSlot() }
     }
 
@@ -211,37 +198,21 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         runtimeState: McPheeRuntimeHolder.RuntimeState,
         analysis: McPheeAnalysis?,
         backwardFix: McPheeBackwardFix?,
-        recentClips: List<ClipItem>,
+        activeWordIsUnknown: Boolean,
         fieldDisabledReason: String?,
         activeMcpheePanel: Boolean,
         activeClipPanel: Boolean,
-        swipeAlternatives: List<String> = emptyList(),
-        activeSuggestions: List<TapSuggestion> = emptyList(),
-        activeWord: String? = null,
-        activeWordIsUnknown: Boolean = false,
-        nextWordPredictions: List<String> = emptyList(),
-        matchingPhrases: List<PhraseItem> = emptyList(),
-        crossSpaceMerge: Triple<String, String, String>? = null,
-        allowClipStripChips: Boolean = false,
         transientNotice: String? = null,
     ) {
         val signature = RenderSignature(
             status = runtimeState.status,
             analysis = analysis,
             backwardFix = backwardFix,
-            recentClips = recentClips,
+            activeWordIsUnknown = activeWordIsUnknown,
             fieldDisabledReason = fieldDisabledReason,
             transientNotice = transientNotice,
             activeMcpheePanel = activeMcpheePanel,
             activeClipPanel = activeClipPanel,
-            swipeAlternatives = swipeAlternatives,
-            activeSuggestions = activeSuggestions,
-            activeWord = activeWord,
-            activeWordIsUnknown = activeWordIsUnknown,
-            nextWordPredictions = nextWordPredictions,
-            matchingPhrases = matchingPhrases,
-            crossSpaceMerge = crossSpaceMerge,
-            allowClipStripChips = allowClipStripChips,
         )
         if (signature == lastRenderSignature) return
         lastRenderSignature = signature
@@ -249,24 +220,15 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         this.runtimeStatus = runtimeState.status
         this.analysis = analysis
         this.backwardFix = backwardFix
-        this.recentClips = recentClips
+        this.activeWordIsUnknown = activeWordIsUnknown
         this.fieldDisabledReason = fieldDisabledReason
         this.transientNotice = transientNotice
         this.activeMcpheePanel = activeMcpheePanel
         this.activeClipPanel = activeClipPanel
-        this.swipeAlternatives = swipeAlternatives
-        this.activeSuggestions = activeSuggestions
-        this.activeWord = activeWord
-        this.activeWordIsUnknown = activeWordIsUnknown
-        this.nextWordPredictions = nextWordPredictions
-        this.matchingPhrases = matchingPhrases
-        this.crossSpaceMerge = crossSpaceMerge
-        this.allowClipStripChips = allowClipStripChips
 
         val bfPair = backwardFix?.takeIf { it.found }?.let { it.from to it.to }
-        val scrollKey = Triple(activeWord, bfPair, swipeAlternatives.firstOrNull())
-        val shouldResetScroll = scrollKey != lastScrollKey
-        lastScrollKey = scrollKey
+        val shouldResetScroll = bfPair != lastScrollKey
+        lastScrollKey = bfPair
 
         renderStatusButton(runtimeState)
         renderBackwardFixButton()
@@ -305,11 +267,9 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
                     }
                     styleReusableChip(statusBtn, statusBg, badgeColor, textPrimary, activeMcpheePanel)
                 } else if (activeWordIsUnknown) {
-                    // Never display a false green checkmark while an unrecognized word sits under the cursor (Issue 05).
                     setTextIfChanged(statusBtn, "?")
                     styleReusableChip(statusBtn, statusBg, unknownBg, textPrimary, activeMcpheePanel)
                 } else if (curAnalysis == null || analyzedWords == 0) {
-                    // Empty or unreadable field (e.g. Search box): neutral badge instead of fake green check (Issues 08/11).
                     setTextIfChanged(statusBtn, "McP")
                     styleReusableChip(statusBtn, statusBg, btnSurface, textSecondary, activeMcpheePanel)
                 } else {
@@ -349,7 +309,7 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
 
     private fun renderChips() {
         var used = 0
-        var showedPrimaryContent = false
+        var showedContent = false
 
         fun bindChip(
             label: String,
@@ -365,7 +325,7 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
             val tv = slot.view
             if (slot.isPlainLabel) {
                 slot.isPlainLabel = false
-                tv.textSize = 13.5f
+                tv.textSize = 12.5f
                 tv.setPadding(chipPadH, 0, chipPadH, 0)
                 tv.background = slot.bg
                 tv.isClickable = true
@@ -446,88 +406,9 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
 
         val notice = transientNotice
         if (!notice.isNullOrEmpty()) {
-            showedPrimaryContent = true
+            showedContent = true
             bindChip("! $notice", errColor, textOnAccent, bold = false) {
                 listener?.onDismissTransientNotice()
-            }
-        }
-
-        if (swipeAlternatives.isNotEmpty()) {
-            showedPrimaryContent = true
-            for (word in swipeAlternatives) {
-                bindChip(word, swipeCandidateBg, textPrimary, bold = false) {
-                    listener?.onSwipeAlternativeClicked(word)
-                }
-            }
-        } else if (fieldDisabledReason == null && activeSuggestions.isNotEmpty()) {
-            showedPrimaryContent = true
-            activeSuggestions.forEachIndexed { idx, sug ->
-                val isAutoTop = idx == 0 && sug.autoCommit
-                val bg = if (isAutoTop) swipeCandidateBg else btnSurface
-                val border = if (!isAutoTop) keyBorderColor else null
-                bindChip(
-                    label = sug.word,
-                    bgColor = bg,
-                    fgColor = textPrimary,
-                    bold = (idx == 0),
-                    highlighted = isAutoTop,
-                    strokeColor = border,
-                ) {
-                    listener?.onActiveSuggestionClicked(sug)
-                }
-            }
-        }
-
-        // Live cross-space split merge chip ("beauti ful" -> "beautiful") when accidental Space split a word.
-        val merge = crossSpaceMerge
-        if (fieldDisabledReason == null && swipeAlternatives.isEmpty() && merge != null) {
-            showedPrimaryContent = true
-            bindChip(
-                label = "${merge.first} ${merge.second}\u2192${merge.third}",
-                bgColor = swipeCandidateBg,
-                fgColor = textPrimary,
-                bold = true,
-                highlighted = true,
-            ) {
-                listener?.onCrossSpaceMergeClicked(merge.first, merge.second, merge.third)
-            }
-        }
-
-        // Explicit 1-tap personal phrase shortcut chips (never silent auto-expansion).
-        if (fieldDisabledReason == null && swipeAlternatives.isEmpty() && matchingPhrases.isNotEmpty()) {
-            showedPrimaryContent = true
-            for (phrase in matchingPhrases.take(2)) {
-                bindChip(
-                    label = "\u21b3 ${phrase.preview(22)}",
-                    bgColor = swipeCandidateBg,
-                    fgColor = textPrimary,
-                    bold = false,
-                    strokeColor = accentColor,
-                ) {
-                    listener?.onPhraseShortcutClicked(phrase)
-                }
-            }
-        }
-
-        // Inline 1-tap personal dictionary chip for unrecognized active words (Issues 05 & 12)
-        val curActive = activeWord
-        if (
-            fieldDisabledReason == null &&
-            swipeAlternatives.isEmpty() &&
-            curActive != null &&
-            activeWordIsUnknown &&
-            curActive.length >= 3 &&
-            curActive.all { it.isLetter() || it == '\'' || it == '\u2019' }
-        ) {
-            showedPrimaryContent = true
-            bindChip(
-                label = "+ $curActive",
-                bgColor = unknownBg,
-                fgColor = textPrimary,
-                bold = false,
-                strokeColor = keyBorderColor,
-            ) {
-                listener?.onAddActiveWordToDict(curActive)
             }
         }
 
@@ -541,23 +422,9 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
 
         val bf = backwardFix
         if (fieldDisabledReason == null && bf != null && bf.found && bf.alternatives.isNotEmpty()) {
-            val activeSameWord = swipeAlternatives.isEmpty() &&
-                activeSuggestions.isNotEmpty() &&
-                activeWord != null &&
-                bf.from.equals(activeWord, ignoreCase = true)
-            val activeNorms = if (activeSameWord) {
-                activeSuggestions.mapTo(HashSet()) { it.word.lowercase(Locale.US) }
-            } else {
-                emptySet()
-            }
-            val priorAlts = bf.alternatives.filter { alt ->
-                !activeSameWord || (alt.to.lowercase(Locale.US) !in activeNorms && !alt.to.equals(bf.to, ignoreCase = true))
-            }.take(3)
+            val priorAlts = bf.alternatives.filterNot { it.to.equals(bf.to, ignoreCase = true) }.take(3)
             if (priorAlts.isNotEmpty()) {
-                if (showedPrimaryContent && !activeSameWord && bf.from.isNotEmpty()) {
-                    bindLabel("${bf.from}:", 11.5f)
-                }
-                showedPrimaryContent = true
+                showedContent = true
                 for (alt in priorAlts) {
                     bindChip(
                         label = alt.to,
@@ -579,7 +446,7 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
             currentIssues
         }
         if (remainingIssues.isNotEmpty()) {
-            showedPrimaryContent = true
+            showedContent = true
             for (issue in remainingIssues) {
                 val (bg, text) = colorsAndLabelForIssue(issue)
                 bindChip(text, bg, textPrimary, bold = issue.bestFix != null) {
@@ -588,49 +455,15 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
             }
         }
 
-        if (showedPrimaryContent) {
-            finishSlots()
-            return
-        }
-
-        // Between words: show O(1) bigram next-word predictions instead of dead "McPhee ready" (Issue 08).
-        if (fieldDisabledReason == null && activeWord == null && nextWordPredictions.isNotEmpty()) {
-            for (nextWord in nextWordPredictions.take(3)) {
-                bindChip(
-                    label = nextWord,
-                    bgColor = btnSurface,
-                    fgColor = textPrimary,
-                    bold = false,
-                    strokeColor = keyBorderColor,
-                ) {
-                    listener?.onNextWordClicked(nextWord)
-                }
+        if (!showedContent) {
+            val hint = when {
+                fieldDisabledReason != null -> fieldDisabledReason!!
+                runtimeStatus != McPheeRuntimeHolder.Status.READY -> "Loading McPhee\u2026"
+                else -> ""
             }
-            finishSlots()
-            return
-        }
-
-        // Deterministic clip surfacing (Issue 05): NEVER hijack the strip mid-word or on active typos.
-        if (allowClipStripChips && activeWord == null && recentClips.isNotEmpty()) {
-            for (clip in recentClips.take(3)) {
-                val label = (if (clip.isPinned) "\u2605 " else "") + clip.preview(26)
-                bindChip(label, btnSurface, textSecondary, bold = false) {
-                    listener?.onClipChipClicked(clip)
-                }
+            if (hint.isNotEmpty()) {
+                bindLabel(hint, 11.5f)
             }
-            finishSlots()
-            return
-        }
-
-        val hint = if (fieldDisabledReason != null) {
-            fieldDisabledReason!!
-        } else if (runtimeStatus == McPheeRuntimeHolder.Status.READY) {
-            ""
-        } else {
-            "Loading McPhee\u2026"
-        }
-        if (hint.isNotEmpty()) {
-            bindLabel(hint, 12f)
         }
         finishSlots()
     }
@@ -646,7 +479,7 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         val bg = makeDrawable()
         lateinit var slot: PooledSlot
         val tv = TextView(context).apply {
-            textSize = 13.5f
+            textSize = 12.5f
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             typeface = Typeface.DEFAULT
@@ -696,15 +529,21 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         cornerRadius = cornerPx
     }
 
-    private fun makeActionChip(label: String, bg: GradientDrawable, onClick: () -> Unit): TextView {
+    private fun makeActionChip(
+        label: String,
+        bg: GradientDrawable,
+        padH: Int,
+        minW: Int,
+        onClick: () -> Unit,
+    ): TextView {
         return TextView(context).apply {
             text = label
-            textSize = 13.5f
+            textSize = 12.5f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             setTextColor(textPrimary)
-            setPadding(chipPadH, 0, chipPadH, 0)
-            minWidth = dp(40)
+            setPadding(padH, 0, padH, 0)
+            minWidth = minW
             background = bg
             setOnClickListener { onClick() }
         }
