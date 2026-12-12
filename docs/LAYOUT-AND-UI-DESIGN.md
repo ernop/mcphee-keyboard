@@ -121,12 +121,13 @@ keyboards refuse to ship:
    (fixes `,` ↔ `Nav` mis-taps in [Issue 06](issues/06-bottom-row-nav-crowding-and-top-bar-jump.md)
    and expands Space to `4.9–5.0u`; optionally relocating forward `Del` expands Space to `5.8u`
    cleanly spanning `c v b n m`).
-5. **Per-key touch adaptation from telemetry (implemented as 3-way option):** `TouchCalibration`
-   fits Bayesian-damped `(biasX, biasY, widthWeight)` per letter from local `mcphee_telemetry.db`
-   while anchoring `SwipeCoordMapper` to fixed uniform key rects (anti-runaway invariant).
-   User picks **Standard (uniform)**, **Invisible hitboxes** (uniform keycaps + 2D horizontal &
-   vertical Voronoi hitboxes), or **Visible adaptive keys** (resized/shifted keycaps + subtle
-   thumb-landing dots + 1:1 WYSIWYG hitboxes) in `SettingsActivity`.
+5. **Per-key 2D Voronoi touch adaptation from telemetry (implemented as 3-way option):**
+   `TouchCalibration` computes a 2D Power-Diagram (weighted Voronoi) tessellation over all 26
+   letters from local `mcphee_telemetry.db` while anchoring `SwipeCoordMapper` to fixed uniform
+   key rects (anti-runaway invariant). User picks **Standard (uniform)**, **Invisible hitboxes**
+   (uniform keycaps + 2D Voronoi tap zones), or **Visible adaptive keys** (2D morphed rounded
+   polygon borders across horizontal, vertical, and diagonal neighbors + subtle thumb-landing
+   dots + 1:1 WYSIWYG hitboxes) in `SettingsActivity`.
 6. **Turn off Android's OS `Add to dictionary` popup (implemented):** `deploy.sh --full` sets
    `spell_checker_enabled 0` and `SettingsActivity` recommends keeping Android's system spell
    checker OFF so Gboard and Android's hardcoded `"Add to dictionary"` popup never interfere.

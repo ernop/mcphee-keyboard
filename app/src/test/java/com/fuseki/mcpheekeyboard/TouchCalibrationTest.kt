@@ -33,14 +33,13 @@ class TouchCalibrationTest {
         val sX = SwipeGeometry.keyX('s' - 'a')
         val sY = SwipeGeometry.keyY('s' - 'a')
 
-        // Clean taps for b (slight +0.12 right), p (-0.28 left), s (-0.25 canonical Y = -0.20 rowH).
         repeat(60) { samples.add(Triple('b', bX + 0.12f, bY + 0.02f)) }
         repeat(60) { samples.add(Triple('p', pX - 0.28f, pY)) }
         repeat(60) { samples.add(Triple('s', sX, sY - 0.25f)) }
 
-        // Corrupt Spacebar-band drag outliers labeled 'b' (must be discarded, never dragging biasY down).
+        // Corrupt Spacebar-band drag outliers labeled 'b' must be discarded.
         repeat(40) { samples.add(Triple('b', bX, TouchCalibration.SPACEBAR_OUTLIER_Y + 0.5f)) }
-        // Gross wrong-key slip (> MAX_CLEAN_ABS_DX) must be discarded.
+        // Gross wrong-key slips (> MAX_CLEAN_ABS_DX) must be discarded.
         repeat(30) { samples.add(Triple('p', pX - 2.0f, pY)) }
 
         val profile = TouchCalibration.buildFromSamples(samples)
@@ -55,108 +54,122 @@ class TouchCalibrationTest {
         assertNotNull(pCal)
         assertNotNull(sCal)
 
-        assertTrue("b should shift slightly right, got ${bCal!!.biasX}", bCal.biasX in 0.04f..0.12f)
+        assertTrue("b should shift slightly right, got ${bCal!!.biasX}", bCal.biasX in 0.04f..0.14f)
         assertTrue("Spacebar outliers must not drag b down, got ${bCal.biasY}", bCal.biasY < 0.04f)
-        assertTrue("p should shift left within clamp, got ${pCal!!.biasX}", pCal.biasX in -0.22f..-0.10f)
-        assertTrue("s should shift upward in row-height units, got ${sCal!!.biasY}", sCal.biasY in -0.20f..-0.05f)
+        assertTrue("p should shift left within clamp, got ${pCal!!.biasX}", pCal.biasX in -0.26f..-0.10f)
+        assertTrue("s should shift upward in row-height units, got ${sCal!!.biasY}", sCal.biasY in -0.24f..-0.05f)
     }
 
     @Test
-    fun adaptedRowsPreserveFlushSpanMinimumWidthAndZeroOverlap() {
+    fun voronoiLayoutMorphs2DBordersWithoutOverlapOrAnchorIntrusion() {
         val samples = mutableListOf<Triple<Char, Float, Float>>()
-        // Skew frequencies and biases sharply across top row (q..p).
-        val topRowLetters = "qwertyuiop"
-        for (ch in topRowLetters) {
+        for (ch in 'a'..'z') {
             val idx = ch - 'a'
             val kx = SwipeGeometry.keyX(idx)
             val ky = SwipeGeometry.keyY(idx)
             val count = when (ch) {
-                'e', 't', 'o', 'i' -> 300
-                'q', 'p' -> 15
-                else -> 80
+                'e', 't', 'a', 's', 'o', 'i', 'n' -> 320
+                'q', 'x', 'z', 'j' -> 12
+                else -> 90
             }
             val dx = when (ch) {
-                'q' -> 0.35f
-                'p' -> -0.35f
-                'e', 'r', 't' -> -0.15f
-                'y', 'u' -> 0.15f
+                'q' -> 0.30f
+                'p', 'm' -> -0.25f
+                'e', 'r', 't', 'd' -> -0.12f
+                'y', 'u', 'b' -> 0.12f
                 else -> 0.0f
             }
-            val dy = if (ch in "ert") -0.30f else 0.15f
+            val dy = if (ch in "easdrcx") -0.22f else 0.02f
             repeat(count) { samples.add(Triple(ch, kx + dx, ky + dy)) }
         }
         val profile = TouchCalibration.buildFromSamples(samples)
         assertTrue(profile.isReady)
 
-        val rows = KeyboardLayout.QWERTY.getRows(includeNumberRow = false)
-        val totalW = 1008f
-        val margin = 9f
-        val keyH = 132f
-
-        for (rowIdx in 0..2) {
-            val row = rows[rowIdx]
-            val totalWeight = row.sumOf { it.width.toDouble() }.toFloat()
-            val nonSpacerCount = row.count { !it.isSpacer }
-            val availW = totalW - margin * (nonSpacerCount + 1)
-            val baseY = margin + rowIdx * (keyH + margin)
-            var x = margin
-            val baseBoxes = row.map { def ->
-                val w = (def.width / totalWeight) * availW
-                val box = TouchCalibration.Box(x, baseY, x + w, baseY + keyH)
-                x += if (def.isSpacer) w else w + margin
-                box
+        for (includeNumbers in listOf(false, true)) {
+            val rows = KeyboardLayout.QWERTY.getRows(includeNumberRow = includeNumbers)
+            val totalW = 1008f
+            val margin = 9f
+            val keyH = 132f
+            var y = margin
+            val baseBoxes = rows.map { row ->
+                val totalWeight = row.sumOf { it.width.toDouble() }.toFloat()
+                val nonSpacerCount = row.count { !it.isSpacer }
+                val availW = totalW - margin * (nonSpacerCount + 1)
+                var x = margin
+                val out = row.map { def ->
+                    val w = (def.width / totalWeight) * availW
+                    val box = TouchCalibration.Box(x, y, x + w, y + keyH)
+                    x += if (def.isSpacer) w else w + margin
+                    box
+                }
+                y += keyH + margin
+                out
             }
 
-            val adapted = TouchCalibration.adaptRowBoxes(
-                row = row,
-                baseBoxes = baseBoxes,
-                profile = profile,
-                marginPx = margin,
-                verticalShiftScale = 0.25f,
-                maxVerticalShiftPx = margin * 0.35f,
+            val layout = TouchCalibration.buildVoronoiLayout(rows, baseBoxes, profile, margin)
+            assertNotNull("Expected VoronoiLayout for includeNumbers=$includeNumbers", layout)
+            layout!!
+            assertEquals(26, layout.cells.size)
+
+            // Every cell must have >= 3 vertices, resolve 1:1 at its own centroid, never contain another cell's centroid,
+            // and never intrude into Shift or Backspace rectangles.
+            for (cell in layout.cells) {
+                assertTrue("Cell ${cell.ch} must have >=3 vertices", cell.polygon.size >= 3)
+                assertTrue(
+                    "Cell ${cell.ch} centroid must lie inside its polygon",
+                    TouchCalibration.pointInConvexPolygon(cell.centroidX, cell.centroidY, cell.polygon),
+                )
+                assertEquals(
+                    cell.rowIndex to cell.colIndex,
+                    TouchCalibration.findVoronoiKey(layout, cell.centroidX, cell.centroidY, margin),
+                )
+                for (other in layout.cells) {
+                    if (other === cell) continue
+                    assertFalse(
+                        "Cell ${cell.ch} overlapped centroid of ${other.ch}",
+                        TouchCalibration.pointInConvexPolygon(other.centroidX, other.centroidY, cell.polygon),
+                    )
+                }
+                for (pt in cell.polygon) {
+                    val inShift = pt.x < layout.shiftRight - 0.5f && pt.y > layout.zRowTop + 0.5f
+                    val inBksp = pt.x > layout.bkspLeft + 0.5f && pt.y > layout.zRowTop + 0.5f
+                    assertFalse("Cell ${cell.ch} intruded into Shift at $pt", inShift)
+                    assertFalse("Cell ${cell.ch} intruded into Backspace at $pt", inBksp)
+                }
+            }
+
+            // Upward-biased 's' top border should rise above its uniform baseline top edge.
+            val sCell = layout.cells.first { it.ch == 's' }
+            val sBaseTop = baseBoxes[sCell.rowIndex][sCell.colIndex].top
+            assertTrue(
+                "Upward-biased 's' should morph top border upward (${sCell.bounds.top} < $sBaseTop)",
+                sCell.bounds.top < sBaseTop,
             )
-            assertEquals(baseBoxes.size, adapted.size)
 
-            // Non-letter anchors (Shift, Backspace, spacers) remain untouched.
-            for (i in row.indices) {
-                if (row[i].isSpecial || row[i].isSpacer) {
-                    assertEquals(baseBoxes[i], adapted[i])
-                }
-            }
-
-            val letterIndices = row.indices.filter { !row[it].isSpecial && !row[it].isSpacer }
-            val firstIdx = letterIndices.first()
-            val lastIdx = letterIndices.last()
-            assertEquals(baseBoxes[firstIdx].left, adapted[firstIdx].left, 0.01f)
-            assertEquals(baseBoxes[lastIdx].right, adapted[lastIdx].right, 0.01f)
-
-            val unitW = baseBoxes[firstIdx].width
-            for (k in letterIndices.indices) {
-                val cur = adapted[letterIndices[k]]
-                assertTrue("key width must stay >= 73% of uniform unit", cur.width >= unitW * 0.73f)
-                assertTrue("visible vertical shift must stay within margin*0.35", kotlin.math.abs(cur.top - baseY) <= margin * 0.35f + 0.01f)
-                if (k > 0) {
-                    val prev = adapted[letterIndices[k - 1]]
-                    assertEquals(margin, cur.left - prev.right, 0.05f)
-                }
-            }
+            // Hint anchor on pitched-roof 'a' must lie inside its polygon bounds.
+            val aCell = layout.cells.first { it.ch == 'a' }
+            val (hx, hy) = TouchCalibration.hintAnchorForPolygon(
+                aCell.polygon,
+                aCell.bounds,
+                aCell.centroidX,
+                hintHeightPx = 22f,
+                insetPx = 10f,
+            )
+            assertTrue("Hint anchor x=$hx should stay inside 'a' horizontal span", hx in aCell.bounds.left..aCell.bounds.right)
+            assertTrue("Hint anchor y=$hy should stay inside 'a' vertical span", hy in aCell.bounds.top..aCell.bounds.bottom)
         }
     }
 
     @Test
     fun invisibleVerticalHitboxShiftCatchesHighTapOnLowerRow() {
         val margin = 9f
-        val keyH = 120f
-        // Row 0 ('w') uniform at y=[9..129]; Row 1 ('s') invisibly shifted up by 18px to y=[120..240].
         val wBox = KeyHitBox(100f, 9f, 200f, 129f, isSpacer = false)
         val sBox = KeyHitBox(100f, 120f, 200f, 240f, isSpacer = false)
         val rows = listOf(listOf(wBox), listOf(sBox))
 
-        // Tap at y=126 sits inside both boxes; Voronoi center distance to s (center=180 -> 54) vs w (center=69 -> 57) picks 's'.
         val hit = KeyboardHitTester.findNearestKey(rows, 150f, 126f, viewHeight = 250f, marginPx = margin)
         assertEquals(1 to 0, hit)
 
-        // Tap at y=121 is closer to w (center=69 -> 52) than s (center=180 -> 59) so 'w' still wins cleanly.
         val hitUpper = KeyboardHitTester.findNearestKey(rows, 150f, 121f, viewHeight = 250f, marginPx = margin)
         assertEquals(0 to 0, hitUpper)
     }

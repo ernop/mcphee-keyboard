@@ -354,7 +354,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:buttonTint="@color/secondary"
-                android:text="Invisible hitboxes (uniform look, adapted tap zones)"
+                android:text="Invisible hitboxes (uniform look, 2D Voronoi tap zones)"
                 android:textColor="@color/text_primary" />
 
             <RadioButton
@@ -362,7 +362,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:buttonTint="@color/secondary"
-                android:text="Visible adaptive keys (resized keycaps + thumb dots)"
+                android:text="Visible adaptive keys (2D morphed borders + thumb dots)"
                 android:textColor="@color/text_primary" />
         </RadioGroup>
 

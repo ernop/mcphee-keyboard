@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -22,8 +23,8 @@ import com.fuseki.mcpheekeyboard.R
 import com.fuseki.mcpheekeyboard.mcphee.ShiftMode
 import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
-import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
@@ -59,6 +60,8 @@ class KeyboardView @JvmOverloads constructor(
     private var baseKeyRects: MutableList<MutableList<RectF>> = mutableListOf()
     private var keyRects: MutableList<MutableList<RectF>> = mutableListOf()
     private var keyHitBoxes: List<List<KeyHitBox>> = emptyList()
+    private var voronoiLayout: TouchCalibration.VoronoiLayout? = null
+    private var voronoiPaths: Map<Pair<Int, Int>, Path> = emptyMap()
     private var coordMapper: SwipeCoordMapper? = null
     private var extraBottomTouchPadPx: Int = 0
 
@@ -126,14 +129,15 @@ class KeyboardView @JvmOverloads constructor(
     }
     private val adaptedBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 1.2f * density
+        strokeWidth = 1.25f * density
+        strokeJoin = Paint.Join.ROUND
         color = swipeTrailColor
-        alpha = 85
+        alpha = 115
     }
     private val centroidDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
         color = swipeTrailColor
-        alpha = 52
+        alpha = 56
     }
     private var staticKeysBitmap: Bitmap? = null
     private var staticKeysCanvas: Canvas? = null
@@ -270,18 +274,19 @@ class KeyboardView @JvmOverloads constructor(
         val totalWidth = width.toFloat()
         if (totalWidth <= 0f) {
             keyHitBoxes = emptyList()
+            voronoiLayout = null
+            voronoiPaths = emptyMap()
             return
         }
 
         val hitBoxes = ArrayList<List<KeyHitBox>>(keyDefs.size)
+        val allBaseBoxes = ArrayList<List<TouchCalibration.Box>>(keyDefs.size)
         val scaledKeyH = baseKeyHeight * heightScale
-        val adaptActive = currentLayout == KeyboardLayout.QWERTY &&
-            touchCalibration.isReady &&
-            touchAdaptMode != PrefsStore.TouchAdaptMode.OFF
         var y = keyMargin
         for (row in keyDefs) {
             val rowBaseRects = mutableListOf<RectF>()
             val rowBaseBoxes = ArrayList<TouchCalibration.Box>(row.size)
+            val rowHitBoxes = ArrayList<KeyHitBox>(row.size)
             val totalWeight = row.sumOf { it.width.toDouble() }.toFloat().coerceAtLeast(1f)
             val nonSpacerCount = row.count { !it.isSpacer }
             val availableWidth = (totalWidth - keyMargin * (nonSpacerCount + 1)).coerceAtLeast(1f)
@@ -291,54 +296,76 @@ class KeyboardView @JvmOverloads constructor(
                 val rect = RectF(x, y, x + keyWidth, y + scaledKeyH)
                 rowBaseRects.add(rect)
                 rowBaseBoxes.add(TouchCalibration.Box(rect.left, rect.top, rect.right, rect.bottom))
+                rowHitBoxes.add(KeyHitBox(rect.left, rect.top, rect.right, rect.bottom, keyDef.isSpacer))
                 x += if (keyDef.isSpacer) keyWidth else keyWidth + keyMargin
             }
             baseKeyRects.add(rowBaseRects)
-
-            if (adaptActive && touchAdaptMode == PrefsStore.TouchAdaptMode.VISIBLE) {
-                val adapted = TouchCalibration.adaptRowBoxes(
-                    row = row,
-                    baseBoxes = rowBaseBoxes,
-                    profile = touchCalibration,
-                    marginPx = keyMargin,
-                    verticalShiftScale = 0.25f,
-                    maxVerticalShiftPx = keyMargin * 0.35f,
-                )
-                keyRects.add(adapted.mapTo(mutableListOf()) { RectF(it.left, it.top, it.right, it.bottom) })
-                hitBoxes.add(
-                    adapted.mapIndexed { idx, box ->
-                        KeyHitBox(box.left, box.top, box.right, box.bottom, row[idx].isSpacer)
-                    },
-                )
-            } else if (adaptActive && touchAdaptMode == PrefsStore.TouchAdaptMode.INVISIBLE) {
-                val adaptedHits = TouchCalibration.adaptRowBoxes(
-                    row = row,
-                    baseBoxes = rowBaseBoxes,
-                    profile = touchCalibration,
-                    marginPx = keyMargin,
-                    verticalShiftScale = 0.75f,
-                    maxVerticalShiftPx = scaledKeyH * 0.16f,
-                )
-                keyRects.add(rowBaseRects.mapTo(mutableListOf()) { RectF(it) })
-                hitBoxes.add(
-                    adaptedHits.mapIndexed { idx, box ->
-                        KeyHitBox(box.left, box.top, box.right, box.bottom, row[idx].isSpacer)
-                    },
-                )
-            } else {
-                keyRects.add(rowBaseRects.mapTo(mutableListOf()) { RectF(it) })
-                hitBoxes.add(
-                    rowBaseBoxes.mapIndexed { idx, box ->
-                        KeyHitBox(box.left, box.top, box.right, box.bottom, row[idx].isSpacer)
-                    },
-                )
-            }
+            keyRects.add(rowBaseRects.mapTo(mutableListOf()) { RectF(it) })
+            allBaseBoxes.add(rowBaseBoxes)
+            hitBoxes.add(rowHitBoxes)
             y += scaledKeyH + keyMargin
         }
         keyHitBoxes = hitBoxes
+
+        val adaptActive = currentLayout == KeyboardLayout.QWERTY &&
+            touchCalibration.isReady &&
+            touchAdaptMode != PrefsStore.TouchAdaptMode.OFF
+        val builtVoronoi = if (adaptActive) {
+            TouchCalibration.buildVoronoiLayout(keyDefs, allBaseBoxes, touchCalibration, keyMargin)
+        } else {
+            null
+        }
+        voronoiLayout = builtVoronoi
+
+        if (builtVoronoi != null && touchAdaptMode == PrefsStore.TouchAdaptMode.VISIBLE) {
+            val paths = HashMap<Pair<Int, Int>, Path>(builtVoronoi.cells.size * 2)
+            for (cell in builtVoronoi.cells) {
+                paths[cell.rowIndex to cell.colIndex] = buildRoundedPolygonPath(cell.polygon, keyCornerRadius)
+                keyRects.getOrNull(cell.rowIndex)?.getOrNull(cell.colIndex)?.set(
+                    cell.bounds.left,
+                    cell.bounds.top,
+                    cell.bounds.right,
+                    cell.bounds.bottom,
+                )
+            }
+            voronoiPaths = paths
+        } else {
+            voronoiPaths = emptyMap()
+        }
+
         // Always anchor canonical coordinate mapping to uniform unadapted rects so telemetry never drifts recursively.
         coordMapper = buildCoordMapper(baseKeyRects)
         staticBitmapDirty = true
+    }
+
+    private fun buildRoundedPolygonPath(poly: List<TouchCalibration.Point2D>, cornerRadius: Float): Path {
+        val path = Path()
+        val n = poly.size
+        if (n < 3) return path
+        for (i in 0 until n) {
+            val prev = poly[(i - 1 + n) % n]
+            val cur = poly[i]
+            val next = poly[(i + 1) % n]
+            val v1x = prev.x - cur.x
+            val v1y = prev.y - cur.y
+            val v2x = next.x - cur.x
+            val v2y = next.y - cur.y
+            val l1 = hypot(v1x, v1y)
+            val l2 = hypot(v2x, v2y)
+            val r = min(cornerRadius, min(l1, l2) * 0.38f)
+            val startX = if (l1 > 1e-3f) cur.x + (v1x / l1) * r else cur.x
+            val startY = if (l1 > 1e-3f) cur.y + (v1y / l1) * r else cur.y
+            val endX = if (l2 > 1e-3f) cur.x + (v2x / l2) * r else cur.x
+            val endY = if (l2 > 1e-3f) cur.y + (v2y / l2) * r else cur.y
+            if (i == 0) {
+                path.moveTo(startX, startY)
+            } else {
+                path.lineTo(startX, startY)
+            }
+            path.quadTo(cur.x, cur.y, endX, endY)
+        }
+        path.close()
+        return path
     }
 
     private fun ensureStaticKeysBitmap(): Bitmap? {
@@ -358,11 +385,10 @@ class KeyboardView @JvmOverloads constructor(
             c.drawColor(keyboardBgColor)
             for ((rowIndex, row) in keyDefs.withIndex()) {
                 val rectRow = keyRects.getOrNull(rowIndex) ?: continue
-                val baseRow = baseKeyRects.getOrNull(rowIndex)
                 for ((colIndex, keyDef) in row.withIndex()) {
                     if (keyDef.isSpacer) continue
                     val rect = rectRow.getOrNull(colIndex) ?: continue
-                    drawKey(c, rect, baseRow?.getOrNull(colIndex), keyDef, isPressed = false)
+                    drawKey(c, rowIndex, colIndex, rect, keyDef, isPressed = false)
                 }
             }
             staticBitmapDirty = false
@@ -378,21 +404,19 @@ class KeyboardView @JvmOverloads constructor(
             if (pressedRow >= 0 && pressedCol >= 0) {
                 val keyDef = keyDefs.getOrNull(pressedRow)?.getOrNull(pressedCol)
                 val rect = keyRects.getOrNull(pressedRow)?.getOrNull(pressedCol)
-                val baseRect = baseKeyRects.getOrNull(pressedRow)?.getOrNull(pressedCol)
                 if (keyDef != null && !keyDef.isSpacer && rect != null) {
-                    drawKey(canvas, rect, baseRect, keyDef, isPressed = true)
+                    drawKey(canvas, pressedRow, pressedCol, rect, keyDef, isPressed = true)
                 }
             }
         } else {
             canvas.drawColor(keyboardBgColor)
             for ((rowIndex, row) in keyDefs.withIndex()) {
                 val rectRow = keyRects.getOrNull(rowIndex) ?: continue
-                val baseRow = baseKeyRects.getOrNull(rowIndex)
                 for ((colIndex, keyDef) in row.withIndex()) {
                     if (keyDef.isSpacer) continue
                     val rect = rectRow.getOrNull(colIndex) ?: continue
                     val isPressed = rowIndex == pressedRow && colIndex == pressedCol
-                    drawKey(canvas, rect, baseRow?.getOrNull(colIndex), keyDef, isPressed)
+                    drawKey(canvas, rowIndex, colIndex, rect, keyDef, isPressed)
                 }
             }
         }
@@ -402,20 +426,17 @@ class KeyboardView @JvmOverloads constructor(
         }
     }
 
-    private fun drawKey(canvas: Canvas, rect: RectF, baseRect: RectF?, keyDef: KeyDef, isPressed: Boolean) {
+    private fun drawKey(canvas: Canvas, rowIndex: Int, colIndex: Int, rect: RectF, keyDef: KeyDef, isPressed: Boolean) {
         val isAccentKey = !isPressed &&
             (keyDef.code == KeyCode.ENTER || (keyDef.code == KeyCode.SHIFT && shiftMode != ShiftMode.OFF) || (keyDef.code == KeyCode.SELECT_TOGGLE && selectMode))
-        val visibleAdaptCal = if (
-            touchAdaptMode == PrefsStore.TouchAdaptMode.VISIBLE &&
-            currentLayout == KeyboardLayout.QWERTY &&
-            touchCalibration.isReady &&
-            !keyDef.isSpecial &&
-            keyDef.label.length == 1
-        ) {
-            touchCalibration.forChar(keyDef.label[0])
+        val gridKey = rowIndex to colIndex
+        val voronoiCell = if (touchAdaptMode == PrefsStore.TouchAdaptMode.VISIBLE) {
+            voronoiLayout?.byGridPos?.get(gridKey)
         } else {
             null
         }
+        val voronoiPath = if (voronoiCell != null) voronoiPaths[gridKey] else null
+
         keyPaint.color = when {
             isPressed -> keyPressedBgColor
             keyDef.code == KeyCode.ENTER -> actionBgColor
@@ -424,27 +445,22 @@ class KeyboardView @JvmOverloads constructor(
             keyDef.isSpecial -> specialBgColor
             else -> keyBgColor
         }
-        canvas.drawRoundRect(rect, keyCornerRadius, keyCornerRadius, keyPaint)
-        if (!isAccentKey && !isPressed) {
-            val noticeablyAdapted = visibleAdaptCal != null &&
-                (abs(visibleAdaptCal.biasX) >= 0.06f || abs(visibleAdaptCal.widthWeight - 1f) >= 0.05f)
-            canvas.drawRoundRect(
-                rect,
-                keyCornerRadius,
-                keyCornerRadius,
-                if (noticeablyAdapted) adaptedBorderPaint else keyBorderPaint,
-            )
-        }
 
-        if (visibleAdaptCal != null && !isPressed && baseRect != null) {
-            val mapper = coordMapper
-            if (mapper != null) {
-                val dotPad = 4f * density
-                val rawDotX = baseRect.centerX() + visibleAdaptCal.biasX * mapper.unitW
-                val rawDotY = baseRect.centerY() + visibleAdaptCal.biasY * mapper.unitH
-                val dotX = rawDotX.coerceIn(rect.left + dotPad, (rect.right - dotPad).coerceAtLeast(rect.left + dotPad))
-                val dotY = rawDotY.coerceIn(rect.top + dotPad, (rect.bottom - dotPad).coerceAtLeast(rect.top + dotPad))
-                canvas.drawCircle(dotX, dotY, 2.4f * density, centroidDotPaint)
+        if (voronoiCell != null && voronoiPath != null) {
+            canvas.drawPath(voronoiPath, keyPaint)
+            if (!isPressed) {
+                canvas.drawPath(voronoiPath, adaptedBorderPaint)
+                // Draw subtle thumb landing centroid inside the morphed keycap (no numeric badges).
+                if (TouchCalibration.pointInConvexPolygon(voronoiCell.siteX, voronoiCell.siteY, voronoiCell.polygon)) {
+                    canvas.drawCircle(voronoiCell.siteX, voronoiCell.siteY, 2.3f * density, centroidDotPaint)
+                } else {
+                    canvas.drawCircle(voronoiCell.centroidX, voronoiCell.centroidY, 2.3f * density, centroidDotPaint)
+                }
+            }
+        } else {
+            canvas.drawRoundRect(rect, keyCornerRadius, keyCornerRadius, keyPaint)
+            if (!isAccentKey && !isPressed) {
+                canvas.drawRoundRect(rect, keyCornerRadius, keyCornerRadius, keyBorderPaint)
             }
         }
 
@@ -457,8 +473,10 @@ class KeyboardView @JvmOverloads constructor(
         }
         textPaint.isFakeBoldText = keyDef.code == KeyCode.ENTER || keyDef.code == KeyCode.SHIFT
 
-        val textY = rect.centerY() - (textPaint.descent() + textPaint.ascent()) / 2f
-        canvas.drawText(displayLabel, rect.centerX(), textY, textPaint)
+        val labelCenterX = voronoiCell?.centroidX ?: rect.centerX()
+        val labelCenterY = voronoiCell?.centroidY ?: rect.centerY()
+        val textY = labelCenterY - (textPaint.descent() + textPaint.ascent()) / 2f
+        canvas.drawText(displayLabel, labelCenterX, textY, textPaint)
 
         if (keyDef.code == KeyCode.SHIFT && shiftMode == ShiftMode.CAPS_LOCK) {
             accentPaint.color = if (isAccentKey) keyTextOnAccent else keyTextColor
@@ -477,8 +495,20 @@ class KeyboardView @JvmOverloads constructor(
 
         if (keyDef.longPressChars.isNotEmpty() && !keyDef.isSpecial) {
             val hint = keyDef.longPressChars.first().toString()
-            val inset = resources.displayMetrics.density * 4f
-            canvas.drawText(hint, rect.right - inset, rect.top - hintPaint.ascent() + inset * 0.4f, hintPaint)
+            val inset = density * 4f
+            if (voronoiCell != null) {
+                val hintH = hintPaint.descent() - hintPaint.ascent()
+                val (anchorX, topY) = TouchCalibration.hintAnchorForPolygon(
+                    polygon = voronoiCell.polygon,
+                    bounds = voronoiCell.bounds,
+                    centroidX = voronoiCell.centroidX,
+                    hintHeightPx = hintH,
+                    insetPx = inset,
+                )
+                canvas.drawText(hint, anchorX, topY - hintPaint.ascent(), hintPaint)
+            } else {
+                canvas.drawText(hint, rect.right - inset, rect.top - hintPaint.ascent() + inset * 0.4f, hintPaint)
+            }
         }
     }
 
@@ -979,8 +1009,33 @@ class KeyboardView @JvmOverloads constructor(
         longPressSelectedIndex = -1
     }
 
-    private fun findKeyAt(x: Float, y: Float): Pair<Int, Int> =
-        KeyboardHitTester.findNearestKey(keyHitBoxes, x, y, height.toFloat(), keyMargin)
+    private fun findKeyAt(x: Float, y: Float): Pair<Int, Int> {
+        val vLayout = voronoiLayout
+        if (vLayout != null && currentLayout == KeyboardLayout.QWERTY) {
+            // 1. Direct tap inside any non-letter anchor key (Shift, Backspace, bottom row, optional number row).
+            for (r in keyDefs.indices) {
+                val row = keyDefs[r]
+                val boxes = keyHitBoxes.getOrNull(r) ?: continue
+                for (c in row.indices) {
+                    val def = row[c]
+                    if (def.isSpacer || vLayout.byGridPos.containsKey(r to c)) continue
+                    val box = boxes.getOrNull(c) ?: continue
+                    if (x >= box.left && x <= box.right && y >= box.top && y <= box.bottom) {
+                        return r to c
+                    }
+                }
+            }
+            // 2. 2D Power-Diagram / Voronoi hit test across all 26 morphed letter borders.
+            TouchCalibration.findVoronoiKey(
+                layout = vLayout,
+                x = x,
+                y = y,
+                marginPx = keyMargin,
+                exactPolygonFirst = touchAdaptMode == PrefsStore.TouchAdaptMode.VISIBLE,
+            )?.let { return it }
+        }
+        return KeyboardHitTester.findNearestKey(keyHitBoxes, x, y, height.toFloat(), keyMargin)
+    }
 
     companion object {
         private const val HOLD_DELAY_MS = 380L
