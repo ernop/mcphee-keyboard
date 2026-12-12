@@ -4,9 +4,11 @@ Personal Android keyboard (`InputMethodService`) built from scratch in Kotlin,
 running canonical McPhee (`mcphee.js`) via embedded QuickJS alongside deep
 SQLite paste history and configurable AI actions.
 
-See [docs/MCPHEE-INTEGRATION.md](docs/MCPHEE-INTEGRATION.md) for the settled
-McPhee architecture and measurements, and [docs/EXISTING-PROJECTS.md](docs/EXISTING-PROJECTS.md)
-for the open-source survey.
+See [docs/LAYOUT-AND-UI-DESIGN.md](docs/LAYOUT-AND-UI-DESIGN.md) for the active Android-first
+architecture, layout redesign, space-agnostic decoder, and unified Track A/B/C roadmap;
+[docs/issues/README.md](docs/issues/README.md) for all tracked field-test and telemetry issues
+(`01`–`14`); [docs/MCPHEE-INTEGRATION.md](docs/MCPHEE-INTEGRATION.md) for QuickJS bridge
+details; and [docs/EXISTING-PROJECTS.md](docs/EXISTING-PROJECTS.md) for the open-source survey.
 
 ## Long-Term North Star: Continuous Cross-Device Personalization Loop
 

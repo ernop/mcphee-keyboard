@@ -2,8 +2,9 @@
 """Offline analyzer for pulled McPhee Keyboard telemetry SQLite databases.
 
 Reads `mcphee_telemetry.db` in read-only URI mode, computes correction precision/accept rates,
-per-key canonical touch bias/scatter across QWERTY centers, and mines high-value failure/undo/ignore
-cases (optionally exporting replayable JSON test cases via `--export-cases`).
+backspace ratio, true per-key canonical touch bias/scatter (matching SwipeGeometry.kt),
+Spacebar-band upward drag leakage into v/b/n, and mines high-value failure/undo/ignore cases
+(optionally exporting replayable JSON test cases via `--export-cases`).
 """
 
 import argparse
@@ -14,16 +15,20 @@ import sqlite3
 import sys
 from collections import Counter, defaultdict
 
-# Matches SwipeGeometry.kt canonical row layout (unit key width = 1.0, row height = 1.0).
+# Matches SwipeGeometry.kt exactly: ROW_ASPECT = 1.25, Q at (0.5, 0.0), A at (1.0, 1.25), Z at (2.0, 2.50).
+ROW_ASPECT = 1.25
 QWERTY_ROWS = (
-    ("qwertyuiop", 0.0, 0.0),
-    ("asdfghjkl", 0.5, 1.0),
-    ("zxcvbnm", 1.5, 2.0),
+    ("qwertyuiop", 0.5, 0.0),
+    ("asdfghjkl", 1.0, ROW_ASPECT),
+    ("zxcvbnm", 2.0, ROW_ASPECT * 2.0),
 )
 KEY_CENTER = {}
 for row_chars, x_off, y_off in QWERTY_ROWS:
     for col, ch in enumerate(row_chars):
-        KEY_CENTER[ch] = (x_off + col + 0.5, y_off + 0.5)
+        KEY_CENTER[ch] = (x_off + col, y_off)
+
+# Midpoint between bottom letter row (y=2.50) and spacebar row (y=3.75).
+SPACEBAR_BAND_Y = ROW_ASPECT * 2.5
 
 
 def connect_ro(db_path: str) -> sqlite3.Connection:
@@ -49,8 +54,14 @@ def analyze(db_path: str, export_cases_path: str | None) -> int:
     key_events = conn.execute("SELECT * FROM key_events ORDER BY id ASC").fetchall()
     corr_events = conn.execute("SELECT * FROM correction_events ORDER BY id ASC").fetchall()
 
+    sessions_with_keys = len({r["session_id"] for r in key_events})
+    sessions_with_text = sum(1 for r in sessions if r["final_text"] and r["final_text"].strip())
+
     print(f"=== McPhee Telemetry Evaluation: {db_path} ===")
-    print(f"Sessions: {len(sessions)} | Key events: {len(key_events)} | Correction events: {len(corr_events)}")
+    print(
+        f"Sessions: {len(sessions)} (with_keys={sessions_with_keys}, with_final_text={sessions_with_text}) "
+        f"| Key events: {len(key_events)} | Correction events: {len(corr_events)}"
+    )
 
     pkg_counts = Counter((r["app_package"] or "<unknown>") for r in sessions)
     if pkg_counts:
@@ -60,6 +71,10 @@ def analyze(db_path: str, export_cases_path: str | None) -> int:
     key_types = Counter(r["event_type"] for r in key_events)
     if key_types:
         print("Key event types:", ", ".join(f"{k}={v}" for k, v in key_types.most_common()))
+        taps = key_types.get("tap", 0)
+        bks = key_types.get("backspace", 0)
+        if taps > 0:
+            print(f"Backspace-to-tap ratio: {bks}/{taps} ({100.0 * bks / taps:.1f}%)")
 
     corr_kinds = Counter(r["kind"] for r in corr_events)
     if corr_kinds:
@@ -90,8 +105,10 @@ def analyze(db_path: str, export_cases_path: str | None) -> int:
         f"undo={corr_kinds.get('edit_undone', 0)}"
     )
 
-    # Spatial touch bias per letter key
+    # Spatial touch bias per letter key & spacebar-band leakage into bottom-row letters
     deltas: dict[str, list[tuple[float, float]]] = defaultdict(list)
+    space_leaks: Counter[str] = Counter()
+    bottom_counts: Counter[str] = Counter()
     for row in key_events:
         if row["event_type"] != "tap":
             continue
@@ -100,10 +117,20 @@ def analyze(db_path: str, export_cases_path: str | None) -> int:
         if len(label) == 1 and label in KEY_CENTER and cx is not None and cy is not None:
             kx, ky = KEY_CENTER[label]
             deltas[label].append((cx - kx, cy - ky))
+            if label in "zxcvbnm":
+                bottom_counts[label] += 1
+                if cy > SPACEBAR_BAND_Y:
+                    space_leaks[label] += 1
+
+    if any(space_leaks.values()):
+        print("\n--- Spacebar-Band Leakage into Bottom Letters (downY > 3.125) ---")
+        for ch in "zxcvbnm":
+            if bottom_counts[ch] > 0 and space_leaks[ch] > 0:
+                print(f"  '{ch}': {pct(space_leaks[ch], bottom_counts[ch])} started in Spacebar band")
 
     biased_keys = [(ch, pts) for ch, pts in deltas.items() if len(pts) >= 5]
     if biased_keys:
-        print("\n--- Per-Key Touch Bias (canonical key units, n >= 5) ---")
+        print("\n--- Per-Key Touch Bias (true SwipeGeometry units, n >= 5) ---")
         biased_keys.sort(key=lambda item: -len(item[1]))
         for ch, pts in biased_keys[:26]:
             n = len(pts)

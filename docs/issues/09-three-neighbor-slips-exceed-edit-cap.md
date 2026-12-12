@@ -24,6 +24,7 @@
 
 ## Product needs
 
-<!-- List the product requirements and desired behavior this issue reveals. -->
-
-- 
+- Remove hard rejection of 3+ adjacent-key slips (`maxDiffs = 2`, `OSA <= 2`), especially when slips are spatially close or correlated in finger offset (e.g. `ragibfs` → `ratings`, `rhabj` → `thank`).
+- Score words continuously using 2D touch distance from raw tap coordinates (plus correlated hand-drift tolerance) instead of rigid character-edit cliffs.
+- Note on why McPhee did not recover `ragibfs` either: `mcphee.js` delegates to Hunspell `suggest()` over plain text with zero touch-coordinate awareness and an edit-distance limit that misses 3-substitution words. Touch-aware recovery must live in the native Kotlin decoder.
+- Search Enter-key newline bug noted alongside this review is tracked separately in [Issue 13](13-search-enter-inserts-newline.md).

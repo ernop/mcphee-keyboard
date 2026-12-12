@@ -23,6 +23,6 @@
 
 ## Product needs
 
-<!-- List the product requirements and desired behavior this issue reveals. -->
-
-- 
+- Keep live word suggestions working when tapping inside a word.
+- Never wipe existing McPhee issues behind a fake green `✓` / `"McPhee ready"` when moving the cursor inside a word.
+- Eliminate the top-bar horizontal jump when entering a word (see [LAYOUT-AND-UI-DESIGN.md](../LAYOUT-AND-UI-DESIGN.md)).

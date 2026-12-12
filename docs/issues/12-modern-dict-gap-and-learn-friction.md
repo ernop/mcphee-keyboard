@@ -20,6 +20,5 @@
 
 ## Product needs
 
-<!-- List the product requirements and desired behavior this issue reveals. -->
-
-- 
+- **Verified working today (inside McPhee drawer):** `onAddCustomWord()` persists the word in McPhee's `SharedPreferences` custom dictionary, immediately pushes it to both `SwipeDecoder` and `TapWordSuggester` via `SwipeEngineHolder.updateUserLists()`, and invalidates McPhee's analysis cache.
+- **Needed improvements:** Make `+Dict` 1-tap inline (zero multi-step drawer friction) and turn off / avoid the Android OS system `Add to dictionary` popup (`McPheeSpellCheckerService` → system `UserDictionary`), which McPhee ignores and `@ernop` dislikes.

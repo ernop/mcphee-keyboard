@@ -20,6 +20,7 @@
 
 ## Product needs
 
-<!-- List the product requirements and desired behavior this issue reveals. -->
-
-- 
+- Never display clipboard items in contexts where they are unsuitable (such as mid-word typing or pasting a URL into active prose).
+- Compact pasteable URL previews by stripping redundant prefixes (`https://`, `http://`, `www.`) and aggregating/grouping repeated URLs by domain inside the Clip drawer.
+- Use **absolute, deterministic visibility rules** for clipboard chips — do NOT use `"only if fresh"` time-expiry rules that force the user to track whether a clip is still considered fresh.
+- Keep ALL saved clips accessible in the Clip drawer.

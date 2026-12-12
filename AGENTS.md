@@ -21,15 +21,19 @@ improving unrestricted multi-edit, length-changing, real-word neighbor, and
 contextual algorithms per modality. See [PLAN.md](PLAN.md) for the full north
 star and Phase 7 roadmap.
 
-## Documentation Tree
+## Central Hub & Documentation Tree
+
+This repository (`~/proj/mcphee-keyboard`) is the **central hub** for all McPhee Keyboard
+organization, product requirements, UI architecture, issue tracking, and telemetry analysis
+(current primary focus: Android keyboard).
 
 - [README.md](README.md) — product overview, feature summary, and quick-start build/deploy commands.
+- [docs/LAYOUT-AND-UI-DESIGN.md](docs/LAYOUT-AND-UI-DESIGN.md) — **master architecture & UI plan**: JS vs Kotlin decision, tool taxonomy, 2-row vs 3-row layout, Typing Mode vs Full-Text Edit (`McPhee`) Mode, Clip drawer rules, space-agnostic touch-cloud decoder, telemetry loop, and unified Track A/B/C roadmap.
+- [docs/issues/README.md](docs/issues/README.md) — field-test & telemetry issue tracker (`01`–`14`, with verified root causes and `@ernop`'s recorded product needs).
 - [PLAN.md](PLAN.md) — long-term cross-device personalization north star, completed Phases 1–3, and upcoming Phases 4–7 (hub sync, LLM actions, repetition log, and desktop/telemetry iteration).
-- [docs/MCPHEE-INTEGRATION.md](docs/MCPHEE-INTEGRATION.md) — architecture decision (canonical `mcphee.js` in `quickjs-kt`, no Kotlin port), bridge contract, runtime measurements, and UI design.
+- [docs/MCPHEE-INTEGRATION.md](docs/MCPHEE-INTEGRATION.md) — embedded QuickJS architecture, bridge contract, and runtime measurements.
 - [docs/SETUP.md](docs/SETUP.md) — PC toolchain (JDK 21, Android SDK, Gradle 9.8.0 / AGP 9.4.1), Pixel 9 Pro XL ADB workflow, and debugging commands.
 - [docs/EXISTING-PROJECTS.md](docs/EXISTING-PROJECTS.md) — prior-art survey comparing FlorisBoard, HeliBoard, LeanType, FUTO, and Simple Keyboard.
-- [docs/LAYOUT-AND-UI-DESIGN.md](docs/LAYOUT-AND-UI-DESIGN.md) — full button/tool taxonomy, fixed 2-row + drawer bay layout architecture, and phased UI redesign plan.
-- [docs/issues/README.md](docs/issues/README.md) — field-test issue pages (one page per observed keyboard issue, with code root causes and product-needs sections).
 
 ## Commands
 

@@ -1,282 +1,203 @@
-# McPhee Keyboard — Tool Taxonomy, High-Level Layout & UI Design Plan
+# McPhee Keyboard — Central Architecture, Layout & Redesign Plan
 
-Status: **Draft design plan for `@ernop` review** (2026-12-11).
-Consolidates real-device findings from [Field-Test Issue Pages](issues/README.md) (`01`–`12`)
-and long-term capabilities from [PLAN.md](../PLAN.md) into one coherent button taxonomy,
-spatial layout, and phased implementation plan.
+Status: **v2 Unified Plan (2026-12-11)** — incorporates `@ernop`'s design feedback, real
+9,736-keystroke Pixel 9 Pro XL telemetry findings, and [Field-Test Issues `01`–`14`](issues/README.md).
+This repository (`~/proj/mcphee-keyboard`) is the **central hub** for all keyboard
+organization, product design, issue tracking, telemetry evaluation, and implementation work
+(Android keyboard primary focus for now).
 
 ---
 
-## 1. Design Principles
+## 1. Core Principles (Settled)
 
-1. **Zero horizontal jumping (muscle-memory invariance):** Always-available launchers and
-   primary tools occupy fixed horizontal slots. Contextual controls never prepend left of
-   static buttons ([Issue 06](issues/06-bottom-row-nav-crowding-and-top-bar-jump.md),
+1. **Zero 2-step "toolbox → tool" menus:** Never bury frequent actions behind an intermediate
+   `Edit ▾` or `Tools ▾` expander. Frequent tools must be **1-tap direct** or **0-tap gestures**;
+   full-block review/history lives in an explicit, 1-tap top-level mode/drawer (`McPhee Mode`,
+   `Clip Drawer`, `Nav Pad`) that swaps in-place over the keys while leaving the host app visible.
+2. **Zero horizontal jumping:** Every always-visible button sits at a permanent X coordinate.
+   Contextual buttons never prepend left of static buttons ([Issue 06](issues/06-bottom-row-nav-crowding-and-top-bar-jump.md),
    [Issue 11](issues/11-midword-tap-kills-suggestions-and-analysis.md)).
-2. **Strict lane separation ("typing now" vs "whole-block review & tools"):** Active-word
-   completions/corrections never compete on the same strip with earlier-message McPhee
-   issues or clipboard chips ([Issue 03](issues/03-strip-contention-active-vs-prior.md),
-   [Issue 05](issues/05-false-green-check-and-clipboard-takeover.md)).
-3. **One unambiguous edit scope (no conflicting duplicates):** Never show two buttons with
-   identical labels (`Copy`, `Cut`, `All`) that operate on different scopes (selection vs
-   whole field) ([Issue 07](issues/07-nav-duplicate-conflicting-clipboard-keys.md)).
-4. **Honest status signals:** Never show a green `✓` when the host field is unreadable,
-   analysis has not run, or the only text is an unrecognized active word
-   ([Issue 05](issues/05-false-green-check-and-clipboard-takeover.md),
-   [Issue 08](issues/08-search-field-blind-state-and-empty-chrome.md),
-   [Issue 11](issues/11-midword-tap-kills-suggestions-and-analysis.md)).
-5. **Fixed 2-row ceiling with a pluggable drawer bay:** Every current and future tool
-   category (Clipboard, Phrases, McPhee Review, Nav, LLM Writing) fits inside a fixed
-   2-row header (`~86dp`, collapsing to 1 row in single-line search boxes) plus a
-   key-height drawer bay (`~220dp`) that replaces the QWERTY grid in place.
+3. **Absolute, deterministic behavior (no "only if fresh" mental tracking):** Never hide or
+   surface clips/tools based on opaque recency timers. Rules must be 100% predictable by cursor
+   state and field context.
+4. **Built for heavy real-world garble (Space is NOT sacred):** Telemetry shows a **35.3%
+   backspace-to-tap ratio** (2,174 backspaces / 6,160 taps) and chronic `v`/`b`/`n` ↔ Spacebar
+   collisions. The decoder must treat Space as a noisy 27th key and score continuous 2D touch
+   distances with correlated hand-drift tolerance — no rigid edit-2 or exact-split cliffs
+   ([Issues 01, 04, 09, 14](issues/README.md)).
+5. **Strict anti-garbage suggestion rule:** Never promote an unresolved/unverified new typo
+   into autocomplete or context-boosted suggestions ([Issue 02](issues/02-context-cache-pollutes-suggestions.md)).
+6. **Taller, thumb-friendly keys & willingness to break mainstream QWERTY habits:** Restore
+   `key_height` from `44dp` back to `52–54dp` (bottom row `56dp`) and use aggressive ergonomics
+   mainstream keyboards avoid (Spacebar drift-lock + trackpad, invisible per-key touch-center
+   calibration, wider Spacebar, turning off Android's OS `Add to dictionary` popup).
 
 ---
 
-## 2. Complete Button & Feature Taxonomy
+## 2. Engine Architecture: JS (QuickJS) vs Native Kotlin
 
-Grouped by user intent and mapped to interaction frequency:
+**Question:** Are we required to use JavaScript (`mcphee.js` in QuickJS), and is it fast enough
+given our current focus on the Android keyboard?
 
-- **Tier 0 (Every keystroke, inline):** Live Typing Strip (Row 2).
-- **Tier 1 (Every sentence / edit, 1 tap, fixed slot):** Top Command & Quick-Tools Bar (Row 1).
-- **Tier 2 (Multi-step / review / history, 1 tap open + 1 tap act):** Keyboard Drawer Bay.
-- **Tier 3 (Rare config / bulk management, 2 taps):** Drawer headers & Settings activity.
-
-### A. Predictive Text & Active-Word Fixing (Tier 0 — Live Typing Strip)
-- **Active-word completions & typo fixes:** Spatial tap recovery, length-changing &
-  multi-edit typos, contractions (`im` → `I'm`, `id` → `I'd`), prefix completions, and
-  mid-word cursor replacement (keeps working when tapping inside a word, fixing
-  [Issue 11](issues/11-midword-tap-kills-suggestions-and-analysis.md)).
-- **Post-commit swap / instant revert:** Right after Space, autocorrect, or swipe commit,
-  surface `[↶ orig]` + runner-up word alternatives for one-tap recovery.
-- **Next-word prediction:** After a word boundary (when no active word is being typed),
-  offer 3–4 bigram/personal next-word chips instead of dead `"McPhee ready"` text
-  ([Issue 08](issues/08-search-field-blind-state-and-empty-chrome.md)).
-
-### B. Word Power Tools (Tier 1 fixed + Tier 2 Nav pad)
-- **Delete whole word (`✕w`):** Fixed-slot one-tap button on Row 1 (dims when cursor is
-  not on a word instead of vanishing and shifting neighbors).
-- **Directional word chop & jump (`←✕`, `✕→`, `→|`):** Delete before cursor in word,
-  delete after cursor in word, jump to end of word — accessed via long-press on `✕w`
-  and permanently laid out on their own row inside the `Nav` pad (eliminating the
-  4-button mid-word horizontal jump).
-- **One-step Undo (`↶`):** Reverts last autocorrect, backward fix, word delete, `Clear`,
-  `Fix all`, `Fix spaces`, or LLM rewrite.
-- **Character delete (`⌫` hold-repeat + forward `Del`):** Stay on QWERTY / Symbols / Nav.
-
-### C. Navigation & Selection Keys (Tier 1 launcher + Tier 2 Nav Pad)
-- **Launcher moved off QWERTY bottom row to Row 1:** Eliminates the `,` ↔ `Nav` collision
-  ([Issue 06](issues/06-bottom-row-nav-crowding-and-top-bar-jump.md)) and widens the
-  Spacebar to cut `v`/`b`/`n` spacebar misses ([Issue 04](issues/04-multi-word-spacebar-miss-chain.md)).
-- **Nav Pad controls:** Character arrows (`← ↑ ↓ →`), word jumps (`◀ Word`, `Word ▶`),
-  line edges (`Home`, `End`), sticky `Select` toggle, and **issue jumping (`◀ Err`, `Err ▶`)**
-  to jump straight to unfixable McPhee typos without manually hunting with arrows
-  ([Issue 07](issues/07-nav-duplicate-conflicting-clipboard-keys.md)).
-
-### D. Field & Selection Edit Fast Tools (Tier 1 contextual mode — single source of truth)
-- **Controls:** `All`, `Copy`, `Cut`, `Paste`, `Clear`.
-- **Single-scope rule:**
-  - When a text selection exists, Row 1 automatically switches to **Selection Edit mode**
-    (`Sel`: `Copy`, `Cut`, `Paste`, `Clear`, `All` — acting strictly on the selection).
-  - When no selection exists, whole-field actions (`All`, `Copy all`, `Cut all`, `Clear`)
-    live behind one explicit `[Edit]` toggle on Row 1 (or in the Nav header) with explicit
-    whole-field labels — never duplicated with conflicting meanings across two stacked bars.
-
-### E. Paste Fast Tools & Full Clipboard History (Tier 1 quick paste + Tier 2 drawer)
-- **Instant current-clip insert (`Paste`):** Fixed one-tap `Paste` action on Row 1 (or
-  one-tap clipboard pill on Row 2 *only* when idle/empty right after a new copy — never
-  while typing a word, fixing [Issue 05](issues/05-false-green-check-and-clipboard-takeover.md)).
-- **Clipboard Drawer (`Clip`):** One-tap launcher on Row 1 opening the key-height drawer:
-  - Current clipboard pinned at top with 1-tap insert.
-  - Scrollable past history (recent + pinned filter), inline search, pin/delete controls,
-    and jump to full-screen `ClipboardHistoryActivity`.
-
-### F. Full-Block Analysis & Subtle Start-to-Finish Review — McPhee (Tier 1 badge + Tier 2 drawer)
-- **Status badge (`McPhee`) on Row 1:** Always fixed on the far left showing honest state:
-  - `✓` (green): full block analyzed and clean.
-  - `! N` (amber/red): `N` unresolved issues in the message (misspellings, weird spaces,
-    style/repetitions, caps).
-  - `•` / `?` (neutral): field unreadable, disabled (password), or active word unchecked.
-- **Idle quick-fix bridge:** When cursor pauses after a boundary (not mid-word) and McPhee
-  has a nearest backward fix (`walke → walked`), Row 2 offers a single non-intrusive
-  `Fix` pill that yields instantly when the next letter is typed.
-- **McPhee Review Drawer (full start-to-finish block workflow):**
-  - Header: `[Keys]` `[casual | normal | formal]` `[↻]` `[Fix all]` `[⚙]`
-  - **Issues tab:** Ordered start-to-finish list of misspellings, context/Viterbi swaps,
-    weird-space fixes, culture/caps issues, and subtle `echo`/`obscure` repetitions.
-    Every card supports 1-tap `Fix`, `Jump` (even for unfixable typos like `oiecebof`),
-    `+Dict`, `Ignore`, and `Not rare` / `Dismiss repeat`.
-  - **Caps tab:** Sentence capitalization consistency report + 1-tap style conversion.
-  - **Origins tab:** Subtle Anglo-Saxon vs Latinate word-choice review.
-  - **Dict tab:** Manage personal dictionary, ignored words, and not-rare words.
-
-### G. Weird-Space Cleanup (Tier 0 live + Tier 2 full-block tool)
-- **Live while typing:**
-  - Recover missing spaces (run-ons like `thequick` → `the quick`, `oiecebof` → `piece of`,
-    `inbthe` → `in the`).
-  - Merge accidental mid-word spaces (`beauti ful` → `beautiful`).
-  - Collapse double spaces (`  ` → ` `) and flag stray spaces before punctuation (`word ,`).
-- **Full-block "Fix spaces" action:**
-  - Dedicated one-tap **Spaces** cleanup button inside the McPhee Review drawer (and
-    included in `Fix all`) that normalizes the whole block with one-tap `Undo`:
-    1. Repeated ASCII spaces (`  +` → ` `).
-    2. Exotic whitespace from pastes (NBSP `\u00A0`, zero-width/stray tabs).
-    3. Stray space before punctuation (`word ,` / `word .` / `word ?`) and missing space
-       after sentence punctuation (`hello.World`, excluding URLs/decimals/domains).
-    4. Stray leading/trailing line spaces.
-
-### H. Personal Dictionary Usage (Tier 0 inline + Tier 2 Dict tab)
-- **Low-friction inline learn:** When an unknown word is active in Row 2 or flagged in the
-  McPhee strip/drawer (e.g., `pickleball` in [Issue 12](issues/12-modern-dict-gap-and-learn-friction.md)),
-  expose a direct `+Dict` (permanent) and `Ignore` (session/field) action via long-press
-  or compact action pill — immediately updating both `McPheeEngine` and `TapWordSuggester`.
-- **Management & sync:** View/add/remove custom, ignored, and not-rare words in the
-  McPhee `Dict` tab; Phase 4 syncs these sets across phone, Linux, and Windows.
-
-### I. Future: Personal Phrases & Snippets (Tier 0 trigger + Tier 2 drawer tab)
-- **Browse & 1-tap insert:** Second tab (`Phrases`) inside the `Clip` drawer (`Clips | Phrases`),
-  using the same 1-tap insert and search flow as clipboard history (grouped by tag/pinned:
-  greetings, addresses, links, frequent replies).
-- **Optional trigger expansion:** Typing a short user-defined trigger (e.g., `;addr` or
-  custom shortcut) surfaces the expanded phrase as a bold chip in Row 2 (explicit tap to
-  insert, never silent expansion).
-
-### J. Future: LLM Writing Tools (Tier 1 launcher + Tier 2 AI drawer — Phase 5)
-- **Launcher:** Dedicated `AI` slot in Row 1 (shown once a local or remote LLM backend is
-  configured in `settings.json` / Settings; hidden until configured so zero dead buttons
-  appear).
-- **AI Drawer (key-height bay):**
-  - Explicit scope switch: `Selection` (default when text is selected) vs `Full block`.
-  - Configurable outer-prompt buttons (`Tighten`, `Fix flow`, `Casual`, `Formal`,
-    `Bulletize`, `Reply`, plus custom prompts).
-  - Explicit result preview with `Apply`, `Retry`, and `Cancel`, plus one-tap `Undo` after
-    applying and visible inline error messages on failure (zero silent fallbacks).
+- **Not required.** QuickJS was chosen originally to share `mcphee.js` verbatim with the web
+  app (`../mcphee`) with zero rule drift.
+- **Speed reality (measured):**
+  - **Live typing / spatial decoding / real-time autocorrect: JS is NOT fast enough** and
+    cannot see raw `(x, y)` touch coordinates (`~600ms` init, `~230ms` cold pass, `~214ms` on a
+    long Hunspell typo, and misses 3-slip typos like `ragibfs` completely). `TapWordSuggester`
+    (`0.2ms`) and `SwipeDecoder` (`0.6ms`) are already native compiled Kotlin.
+  - **Full-block review (`McPhee Mode`):** Single-pass cached `analyzeForIme` (`0ms` repeat,
+    `~230ms` cold off-UI-thread) is acceptable asynchronously, though slower than native Kotlin.
+- **Architectural options:**
+  - **Option K1 (Recommended now — Native Kotlin Core + QuickJS Full-Block Review):** Put **100%**
+    of live typing, continuous space-agnostic touch-cloud decoding, weird-space live fixes,
+    next-word prediction, personal dictionary lookup, clipboard/phrases, and `Fix Spaces` in
+    compiled Kotlin (`<1–2ms`). Keep `mcphee.js` *strictly* for asynchronous Full-Text Edit Mode
+    (subtle echo/obscure repetitions, caps style, Anglo-Saxon origins, deep Hunspell fallback).
+  - **Option K2 (Full Native Kotlin — Retire QuickJS later if Android stays sole focus):**
+    Port the remaining full-block rules (repetitions, caps, origins, word lookup) into Kotlin
+    and delete `quickjs-kt`. Gains: `~50ms` cold startup (12× faster), `~5–15ms` full-block
+    checks (20× faster), smaller APK, removes `compileSdk 37.2` constraint, and lets full-block
+    review use touch history directly. Costs: diverges from web `../mcphee` unless web is paused.
 
 ---
 
-## 3. High-Level Layout Architecture
+## 3. Complete Tool Taxonomy & Clipboard Rules
 
-### Recommended Structure: Fixed 2-Row Header + Unified Drawer Bay + 6-Key Bottom Row
-
-```text
-┌──────────────────────────────────────────────────────────┐
-│ ROW 1: Top Command & Quick-Tools Dock (42dp, NEVER JUMPS)│
-│  [McPhee !2] [Nav] [Clip] [AI*]  │  [✕w] [Paste] [Edit]  │
-│  *(Selection active → auto-swaps to: [Sel: Copy Cut Paste Clear])│
-│  *(Edit tapped → swaps to: [←] [All] [CopyAll] [CutAll] [Clear]) │
-├──────────────────────────────────────────────────────────┤
-│ ROW 2: Live Typing Strip (44dp, CURRENT CURSOR MOMENT)   │
-│  Typing word:  [been]  [bug]  [by]  [+Dict*]             │
-│  After Space:  [↶ orig] [alt1] [alt2]  OR next-word chips│
-│  Idle w/ fix:  [Fix: walke → walked] [walk] [walker]     │
-│  Idle w/ clip: [📋 Paste: "https://..."] (only if fresh) │
-├──────────────────────────────────────────────────────────┤
-│ KEY / DRAWER BAY (~220dp, swapped in-place by Row 1)     │
-│                                                          │
-│  Default: QWERTY (6-key bottom row — wider Spacebar)     │
-│    q  w  e  r  t  y  u  i  o  p                          │
-│     a  s  d  f  g  h  j  k  l                            │
-│    ⇧  z  x  c  v  b  n  m  ⌫                             │
-│    [?123] [ , ] [     Space (4.9u)     ] [ . ] [Del] [↵] │
-│                                                          │
-│  Drawer 1 (McPhee): [Keys][cas|nor|for][↻][Spaces][FixAll][⚙]│
-│                     Tabs: Issues | Caps | Origins | Dict │
-│  Drawer 2 (Nav):    Row1: [Select][Home][↑][End][◀Err/Err▶]│
-│                     Row2: [◀Word][←][↓][→][Word▶]        │
-│                     Row3: [←✕][✕w][✕→][→|][⌫]            │
-│                     Row4: [ABC][   Space   ][Del][↵]     │
-│  Drawer 3 (Clip):   [Keys] Tabs: Clips | Pinned | Phrases [⚙]│
-│  Drawer 4 (AI*):    [Keys] Scope: Sel|All  Prompt grid [⚙]│
-└──────────────────────────────────────────────────────────┘
-```
-
-### Key Layout Wins Over Current Design
-
-1. **Zero horizontal jumping:** Every button in Row 1 (`McPhee`, `Nav`, `Clip`, `AI*`,
-   `✕w`, `Paste`, `Edit`) sits at a permanent X coordinate. `✕w` dims when not on a word
-   instead of disappearing; directional word tools (`←✕`, `✕→`, `→|`) live on `✕w`
-   long-press and in `Nav` Row 3.
-2. **Zero active-word vs document contention:** Row 2 is 100% owned by the active word
-   while typing. Earlier-message issues stay visible via Row 1's `[! N]` badge and open
-   cleanly in the McPhee drawer (or surface as a single backward-fix pill only when paused
-   between words).
-3. **Zero duplicate/conflicting `Copy`/`Cut`/`All` buttons:** Selection-scoped edit tools
-   appear automatically in Row 1 when text is selected; whole-field tools (`Copy all`,
-   `Cut all`, `Clear`) sit explicitly labeled behind `[Edit]`. `Nav` drops its 3 duplicate
-   keys and gains `◀ Err` / `Err ▶` plus the full word-chop row.
-4. **Better QWERTY bottom row:** Moving `Nav` to Row 1 changes the bottom row from 7
-   cramped keys to 6 (`?123`, `,`, `Space`, `.`, `Del`, `↵`), eliminating `,` ↔ `Nav`
-   mis-taps and expanding `Space` from `4.0` to `4.9` width units.
-5. **Settings `⚙` off the hot bar:** Moving `⚙` into the top-right header of every drawer
-   frees ~44dp of permanent typing-bar width while staying 2 taps away.
-6. **Field-aware compact mode for Search / URL boxes:** When `IME_ACTION_SEARCH` or a
-   single-line URL field is focused, collapse Row 1 into a compact right-edge `[⋯]` toggle
-   on Row 2 (`44dp` total chrome instead of `92dp`), reclaiming vertical space for search
-   results ([Issue 08](issues/08-search-field-blind-state-and-empty-chrome.md)).
-
----
-
-## 4. Layout Alternatives Considered
-
-| Option | Summary | Trade-off |
+| Category | Home | Key Rules |
 |---|---|---|
-| **A (Recommended)** | Fixed 2-row header (Row 1 Command Dock + Row 2 Live Strip) + Drawer Bay + 6-key bottom row | Best balance of 1-tap power tools, zero jump, zero contention, and future room for Phrases + AI. Uses `86dp` above keys in multi-line editors (`44dp` in search). |
-| **B (Ultra-compact)** | Single 46dp header bar toggling between Live Suggestions and Command Dock | Reclaims `40dp` everywhere, but hides McPhee `! N` badge, `✕w`, `Paste`, and `Nav` behind an extra tap during typing. |
-| **C (Minimal delta)** | Keep `All/Copy/Cut/Clear` permanently on Row 1 (right-aligned) and split Row 2 into fixed left/right lanes | Smallest code change, but permanently spends ~60% of Row 1 on low-frequency whole-field actions and leaves no clean slot for `Nav`, `Paste`, `Phrases`, or `AI`. |
+| **Active-word completion & garble decoding** | Live Typing Strip (always above keys) | Works mid-word too ([Issue 11](issues/11-midword-tap-kills-suggestions-and-analysis.md)); never promotes unresolved typos; bigram next-word chips when between words. |
+| **Word power tools** (`✕w`, `←✕`, `✕→`, `→|`, `Undo`, `Del`) | Fixed 1-tap `✕w` in Typing Mode + `⌫` swipe-left gesture + full row in `Nav` & `McPhee Mode` | `✕w` never shifts neighbors; `Undo` reverts last edit/fix/clear/LLM rewrite. |
+| **Nav keys** (arrows, word jumps, Home/End, Select, Error jump) | Spacebar horizontal trackpad (0-tap!) + 1-tap `Nav` drawer | Drops duplicate `All/Copy/Cut`; adds `◀ Err` / `Err ▶` issue jumping ([Issue 07](issues/07-nav-duplicate-conflicting-clipboard-keys.md)). |
+| **Paste & Full Clipboard History** | 1-tap `Paste` (current clip) + 1-tap `Clip` drawer (keeps **ALL** clips forever) | **Deterministic:** never time-gated ("only if fresh"). Strip `https://`/`http://`/`www.` from URL previews; aggregate/group repeated URLs by domain. Never suggest unsuitable clips (e.g., never URL mid-word or in prose). |
+| **Full-Block Review & Editing (`McPhee Mode`)** | 1-tap `[McPhee ! N]` enters dedicated Full-Text Edit Mode in-place | Start-to-finish issues, subtle `echo`/`obscure` repetitions, `Fix All`, `Fix Spaces`, `Caps`, `Origins`, `Dict`, `casual/normal/formal`, plus 1-tap `All`/`CopyAll`/`CutAll`/`Undo`/`◀ Err`/`Err ▶`. |
+| **Weird-Space Cleanup** | Live (decoder) + 1-tap `Fix Spaces` in `McPhee Mode` | Live: missing spaces (`oiecebof`, `Ibjustvjee`), split words (`beauti ful`), double spaces, space before punctuation. Full-block: repeated spaces, NBSP/tabs from pastes, stray pre-punctuation spaces, missing post-punctuation spaces, trailing spaces. |
+| **Personal Dictionary** | 1-tap inline `+Dict` chip + `Dict` tab in `McPhee Mode` | Confirmed working end-to-end (`McPheeEngine` + `TapWordSuggester` + `SwipeDecoder`). Disable/avoid Android's OS `Add to dictionary` popup (`McPheeSpellCheckerService`). |
+| **Future: Personal Phrases** | `Phrases` tab inside `Clip` drawer + explicit shortcut chip in Live Strip | Same 1-tap insert muscle memory as past clips; explicit tap only (no silent expansion). |
+| **Future: LLM Writing Tools** | Dedicated `AI` tab/launcher (visible once backend configured) | `Selection` vs `Full block` scope, configurable outer-prompt buttons, preview + 1-tap `Undo`, explicit error notices. |
 
 ---
 
-## 5. Phased Implementation Plan
+## 4. High-Level Layout: Two-Mode Architecture & 2-Row vs 3-Row Budget
 
-### Milestone 1 — Stationary Chrome, Lane Split & Nav Cleanup (Fixes Issues 03, 05, 06, 07, 11)
-1. Refactor `ActionUtilityBarView` into the fixed-slot **Top Command Dock (Row 1)** with
-   `[McPhee ! N]`, `[Nav]`, `[Clip]`, `[✕w]` (long-press for `←✕`/`✕→`/`→|`), `[Paste]`,
-   and `[Edit]` (toggling explicit `All`/`Copy all`/`Cut all`/`Clear`, or auto-switching
-   to selection-scoped `Copy`/`Cut`/`Paste`/`Clear` when `hasSelection == true`).
-2. Refactor `McpheeStripView` into the dedicated **Live Typing Strip (Row 2)**:
-   - Active word suggestions stay active even when cursor is mid-word.
-   - Never fall through to clipboard chips while `activeWord != null`.
-   - Separate honest status states (`✓` clean, `! N` issues, `•` unread/unchecked).
-   - Keep earlier-message issues in Row 1's `[! N]` drawer and idle-only backward fix.
-3. Update `KeyboardLayout.kt`:
-   - Remove `Nav` from QWERTY bottom row; widen `Space` to `4.9f`.
-   - Redesign `Nav` pad: remove duplicate `All`/`Copy`/`Cut`; add `◀ Err`, `Err ▶`, and
-     dedicated `[←✕] [✕w] [✕→] [→|]` word-power row.
-4. Move `⚙` Settings icon into drawer headers (`McpheePanelView`, `ClipboardPanelView`).
+On Pixel 9 Pro XL (`1008×2244` @ `360dpi` = **`448dp × 997dp`**), restoring taller keys
+(`52dp` letter rows, `56dp` bottom row = `218dp` key grid) leaves generous vertical room:
 
-### Milestone 2 — Search Mode, Next-Word Prediction, Quick `+Dict` & Weird Spaces (Fixes Issues 08, 12)
-1. Fix `InputConnection` blind spot (`getSurroundingText` null recovery + explicit logging)
-   and add single-row compact mode for `IME_ACTION_SEARCH` / URL fields.
-2. Add bigram-backed next-word prediction in `TapWordSuggester` when `activeWord == null`.
-3. Add inline 1-tap/long-press `+Dict` & `Ignore` on unknown active words and McPhee chips,
-   updating both `McPheeEngine` and `TapWordSuggester` immediately.
-4. Add dedicated **Fix spaces** whole-block cleaner (repeated spaces, NBSP/tabs, stray
-   punctuation spacing, missing post-punctuation spaces) with 1-tap `Undo`, plus wire
-   unfixable issue chips (`oiecebof`) to jump the cursor straight to the span.
+| Header Option | Header Height | Total KB Height (`52dp` keys) | % of Pixel 9 Height | Trade-off |
+|---|---|---|---|---|
+| **Layout L1 (Recommended): 2-Row Direct Typing + Full-Text Edit Mode** | `92dp` (`46 + 46`) | `310dp` | **31.1%** | Zero 2-step menus: Row 1 holds 7 fixed 1-tap buttons (`McPhee !N`, `Nav`, `Clip`, `Paste`, `✕w`, `Copy`, `Clear`); Row 2 is 100% live word strip. `All`, `CutAll`, `Fix All`, `Fix Spaces`, `Caps`, `Origins`, `Dict`, `◀ Err/Err ▶` live 1-tap inside `McPhee Mode` (1 tap to enter/leave). |
+| **Layout L2: 3-Row Power Header + Full-Text Edit Mode** | `132dp` (`42 + 44 + 46`) | `350dp` | **35.1%** | Even `All`, `Cut`, `Undo`, `←✕`, `✕→`, `→|` stay 1-tap visible during normal typing (Row 1: Mode Dock, Row 2: Permanent Edit/Word Power Bar, Row 3: Live Word Strip). Costs `40dp` (+4% screen) for zero mode-switching on field/word edits. |
 
-### Milestone 3 — Personal Phrases & Snippets (Extends `Clip` Drawer)
-1. Add SQLite `phrases` table (`shortcut`, `label`, `body`, `pinned`, `usage_count`) and
-   `Phrases` tab inside `ClipboardPanelView` + `SettingsActivity` manager.
-2. Surface matching shortcut triggers in Row 2 for explicit 1-tap insertion.
+### Unconventional Personal-Keyboard Ergonomics (Breaking Mainstream QWERTY Habits)
 
-### Milestone 4 — Explicit LLM Writing Drawer (Phase 5)
-1. Add explicit backend config (`settings.json` / Settings UI) and `AI` slot in Row 1 when
-   configured.
-2. Build `AiPanelView` drawer in the key bay with `Selection`/`Full block` scope, custom
-   outer-prompt buttons, diff/text preview, explicit error notices, and 1-tap `Undo`.
+Because this keyboard is built for one user, we can adopt high-leverage ergonomics mainstream
+keyboards refuse to ship:
+
+1. **Restore taller keys (`52–54dp` letters, `56dp` bottom row):** Reverts the `44dp` shrink
+   from `a3a4477` that caused chronic vertical slips.
+2. **Lock Spacebar touches against upward drift ([Issue 14](issues/14-spacebar-drag-mutates-to-vbn.md)):**
+   Telemetry proved **28 presses** (including **9.0% of all `'b'` taps**) started inside the
+   Spacebar band (`y > 3.125`) and mutated into `b`/`v`/`n` via `ACTION_MOVE`. Locking Spacebar
+   down-events so vertical roll can NEVER become a letter eliminates a major source of garble.
+3. **0-tap gestures on existing keys:**
+   - **Spacebar horizontal drag → cursor trackpad** (fine cursor placement without opening `Nav`).
+   - **Backspace (`⌫`) swipe-left → delete whole word (`✕w`)** (even faster than reaching Row 1).
+4. **6-key bottom row with `5.0u–5.8u` Spacebar:** Move `Nav` off the bottom row to Row 1
+   (fixes `,` ↔ `Nav` mis-taps in [Issue 06](issues/06-bottom-row-nav-crowding-and-top-bar-jump.md)
+   and expands Space to `4.9–5.0u`; optionally relocating forward `Del` expands Space to `5.8u`
+   cleanly spanning `c v b n m`).
+5. **Invisible per-key touch-center calibration from telemetry:** Shift each key's hidden hit
+   center toward `@ernop`'s measured `(mean_dx, mean_dy)` (e.g., Row 1 averages `-0.13` high,
+   `p` averages `-0.26` left, `q` averages `+0.33` right) while keeping visual labels aligned.
+6. **Turn off Android's OS `Add to dictionary` popup:** Make `McPheeSpellCheckerService`
+   opt-out/disabled so tapping words never triggers Android's useless system dictionary popup.
 
 ---
 
-## 6. Open Design Decisions for `@ernop`
+## 5. Continuous Space-Agnostic Touch-Cloud Decoder (Built for Garble)
 
-1. **Row 1 quick-tools set (right side of dock):**
-   - *Option 1 (Recommended):* `[✕w]` `[Paste]` `[Edit]` (with `Edit` expanding `All / Copy all / Cut all / Clear`, and `✕w` long-press revealing `←✕ / ✕→ / →|`).
-   - *Option 2:* Keep `[Clear]` directly on Row 1 instead of behind `[Edit]` (at the cost of moving `[Paste]` inside `[Clip]` or hiding `[Edit]`).
-2. **Row 1 Undo placement:**
-   - *Option 1 (Recommended):* When an undoable edit just occurred, `[↶]` appears on the left of **Row 2** (live strip) so Row 1 never changes layout.
-   - *Option 2:* `[↶]` temporarily replaces `[✕w]` in its fixed Row 1 slot for one action.
-3. **Search / single-line field compact mode:**
-   - *Option 1 (Recommended):* Collapse Row 1 automatically in `IME_ACTION_SEARCH` / URL boxes (`44dp` chrome, expandable via `[⋯]`).
-   - *Option 2:* Keep both rows (`86dp`) in all fields for maximum consistency.
-4. **`Paste` fast tool vs `Clip` drawer:**
-   - *Option 1 (Recommended):* Dedicated 1-tap `[Paste]` button on Row 1 (pastes current clip immediately) **plus** `[Clip]` drawer button (opens history & future Phrases).
-   - *Option 2:* Single `[Clip]` button (tap opens drawer, long-press pastes current clip) to free one extra slot on Row 1.
+Current `TapWordSuggester` fails on `oiecebof` → `piece of`, `Ibjustvjee` → `I just ...`,
+`ragibfs` → `ratings`, and `rhabj` → `thank` because of three structural flaws:
+1. Hard edit caps (`maxDiffs = 2`, `OSA <= 2`).
+2. Spacebar treated as an infallible hard word separator.
+3. Raw `(x, y)` coordinates discarded after each Space or when >2 letters differ.
+
+**New Native Kotlin Decoder Design (Track B):**
+- **Rolling touch buffer:** Keep the last ~20 raw `(x, y, down/up)` touch events across Space
+  boundaries instead of wiping on Space.
+- **27-key continuous spatial model (Space = key #27):** Score every tap against all 26 letters
+  AND the Spacebar band using a 2D Gaussian calibrated from `@ernop`'s telemetry (including
+  per-key bias + variance). A low `b`/`v`/`n` tap naturally carries probability mass for *both*
+  that letter and Space.
+- **Correlated hand-drift model:** Allow a small shared `(Δx, Δy)` word-level offset so 3–4
+  consistently shifted adjacent hits (`ragibfs` → `ratings`, `rhabj` → `thank`) score cleanly
+  with zero hard edit-2 rejection cliff.
+- **Unified beam / Viterbi phrase search:** Simultaneously explores substitutions (any count,
+  continuous distance cost), insertions, deletions, transpositions, missing spaces (multi-word
+  splits), and accidental extra spaces (merges) weighted by `en-30k` + `en-bigrams` + personal
+  dictionary priors.
+- **Anti-garbage filter:** Unresolved unknown strings are NEVER inserted into `cachedContextWords`
+  and NEVER boosted as autocomplete candidates.
+
+---
+
+## 6. Continuous Telemetry Loop ("Now and Forever")
+
+Real typing data is already flowing into `mcphee_telemetry.db` on the Pixel 9 Pro XL
+(`851` sessions, `9,736` key events, `640` correction events as of 2026-12-11).
+
+**Permanent analysis & improvement pipeline:**
+1. **Pull:** `./scripts/pull-telemetry.sh` copies the DB privately to gitignored `eval/data/latest.db`
+   and runs `scripts/eval-telemetry.py`.
+2. **Diagnose (now fixed & expanded in `eval-telemetry.py`):**
+   - True `SwipeGeometry` per-key `(mean_dx, mean_dy, radius_sd)` bias map.
+   - Spacebar-band leakage into `z/x/c/v/b/n/m`.
+   - Backspace-to-tap ratio, auto-correct survival, tap-suggestion rank curve, and ignored/reverted clusters.
+3. **Fix telemetry blind spots (upcoming):**
+   - Currently only 40 of 96 keystroke sessions retain `final_text` because chat apps clear the
+     compose box when pressing Send *before* `onFinishInputView()` fires. Add periodic/pre-clear
+     text snapshots (still skipping passwords & Direct Boot) AND add a session-keystroke
+     reconstructor to `eval-telemetry.py` so every typed burst can be audited.
+4. **Close the loop:** Export mined failures via `--export-cases`, convert real garbled bursts
+   (with their real `(x, y)` tap traces!) into automated `TypingEvalSuiteTest` cases, re-tune
+   decoder weights & per-key hit offsets, and measure backspace-ratio drop on the next pull.
+
+---
+
+## 7. Unified Execution Roadmap (Tracks A, B, C)
+
+### Track B0 — Immediate High-Impact Bugs & Ergonomics (Zero UI-Decision Blockers)
+1. **[Issue 14](issues/14-spacebar-drag-mutates-to-vbn.md):** Lock Spacebar down-touches against
+   upward `ACTION_MOVE` mutation into `v`/`b`/`n` + add Spacebar horizontal cursor trackpad.
+2. **[Issue 13](issues/13-search-enter-inserts-newline.md):** Fix `handleEnter()` so explicit
+   `IME_ACTION_SEARCH`/`GO`/`NEXT`/`PREVIOUS` triggers `performEditorAction()` even when
+   `TYPE_TEXT_FLAG_MULTI_LINE` is set.
+3. **Restore taller keys:** Change `key_height` from `44dp` back to `52dp` (bottom row `56dp`).
+4. **[Issue 02](issues/02-context-cache-pollutes-suggestions.md) & [Issue 10](issues/10-uncaught-single-letter-and-contraction-slips.md):**
+   Stop polluting `cachedContextWords` with unverified/partial prefixes; catch standalone `s` → `a`
+   and contextual `id` → `I'd`.
+5. **Disable OS dictionary popup:** Stop Android system `Add to dictionary` popups cleanly.
+
+### Track A1 — Stationary Direct Chrome, Full-Text Edit Mode & Clip Drawer (`Issues 03, 05, 06, 07, 08, 11, 12`)
+1. Implement zero-jump direct header (chosen **L1 2-Row** or **L2 3-Row** — zero 2-step toolboxes)
+   with 1-tap `McPhee Mode` toggle, 1-tap `Clip` drawer, 1-tap `Paste`, 1-tap `✕w`, and 6-key
+   bottom row (`5.0u` Spacebar).
+2. Dedicate Live Typing Strip strictly to active word (including mid-word cursor), bigram
+   next-word prediction, and inline 1-tap `+Dict`; remove false green `✓` and unsuitable clips.
+3. Upgrade `Clip` drawer: keep ALL clips, strip `https://`/`http://`/`www.` from URLs, group
+   repeated URLs by domain, deterministic rules only.
+4. Upgrade `McPhee Mode` (Full-Text Edit drawer): add `Fix Spaces`, direct `All/CopyAll/CutAll/Undo`,
+   `◀ Err/Err ▶` jumping, and tap-to-jump on unfixable issues.
+5. Upgrade `Nav` pad: drop duplicate `All/Copy/Cut`, add `◀ Err/Err ▶` and `[←✕][✕w][✕→][→|]` row.
+
+### Track B1 — Continuous Space-Agnostic Touch-Cloud Decoder (`Issues 01, 04, 09`)
+1. Rolling `(x, y)` tap buffer across Space boundaries.
+2. Continuous 27-key Gaussian + correlated hand-drift beam decoder (removes edit-2 cliff and
+   handles `oiecebof` → `piece of`, `Ibjustvjee`, `ragibfs` → `ratings`, `rhabj` → `thank`).
+3. Per-key invisible hit-center calibration from `eval-telemetry.py`.
+
+### Track A2 & C — Phrases, LLM Tools, Telemetry Capture & Optional Full-Kotlin Cutover
+1. Fix pre-Send telemetry text capture + keystroke-session reconstructor in `eval-telemetry.py`.
+2. Add `Phrases` tab to `Clip` drawer + explicit shortcut chips in Live Strip.
+3. Phase 5 explicit LLM Writing Tools inside `McPhee Mode` (`AI` tab) with preview & Undo.
+4. Re-evaluate Option K2 (retiring QuickJS for 100% native Kotlin) once Track B1 is live.

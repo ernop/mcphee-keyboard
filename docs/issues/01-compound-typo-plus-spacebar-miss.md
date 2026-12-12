@@ -21,6 +21,6 @@
 
 ## Product needs
 
-<!-- List the product requirements and desired behavior this issue reveals. -->
-
-- 
+- Do not require exact left/right halves or rigid edit-distance caps when splitting run-ons.
+- Explore the full probabilistic space of likely intended words/phrases from the raw touch points: fat-finger hits, nearby-key slips, drag-typos, mistaken extra spaces, missing spaces, and missing/extra letters together.
+- Dislike the Android system-based `Add to dictionary` popup; personal dictionary additions should stay inside McPhee's own UI, not Android's OS popup.

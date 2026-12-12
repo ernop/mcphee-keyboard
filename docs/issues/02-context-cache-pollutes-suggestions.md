@@ -24,6 +24,5 @@
 
 ## Product needs
 
-<!-- List the product requirements and desired behavior this issue reveals. -->
-
-- 
+- Never suggest unresolved/unverified typos (like `oiecebof`) or deleted/partial prefixes (`bu`, `bug`) as autocomplete candidates.
+- If a word is new, appears to be a typo, and is not resolved against the dictionary, treat it with high caution and never promote it into autocomplete or context-boosted suggestions.

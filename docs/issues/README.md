@@ -19,3 +19,5 @@ design choices before implementation.
 10. [10 — Single-letter non-word slips (`s` → `a`) and clear contractions (`that id love`) escape both suggester and McPhee](10-uncaught-single-letter-and-contraction-slips.md)
 11. [11 — Tapping inside a word (`ragibf|s`) disables suggestions, wipes McPhee issues behind fake `✓ McPhee ready`, and shifts the top bar half a screen](11-midword-tap-kills-suggestions-and-analysis.md)
 12. [12 — Modern dictionary gap (`pickleball` flagged as `pickle ball?`) and high friction to learn words](12-modern-dict-gap-and-learn-friction.md)
+13. [13 — Pressing Enter in multi-line Search boxes inserts a newline instead of triggering Search (`09b`)](13-search-enter-inserts-newline.md)
+14. [14 — Touches starting on Spacebar drag upward into `v`/`b`/`n` and type letters instead of Space (telemetry smoking gun)](14-spacebar-drag-mutates-to-vbn.md)

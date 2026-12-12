@@ -22,6 +22,6 @@
 
 ## Product needs
 
-<!-- List the product requirements and desired behavior this issue reveals. -->
-
-- 
+- Stop treating "space" or "no space" as sacred ground truth; treat Space as a noisy key that can be missed, doubled, or typo'd onto `v`/`b`/`n` just like any other letter.
+- Use actual touch `(x, y)` coordinates (especially vertical proximity to the Spacebar band) so presses near the bottom edge of `v`/`b`/`n` score smoothly as either letter or Space in a continuous phrase decoder.
+- Prevent presses that start inside the Spacebar band from mutating into `v`/`b`/`n` on slight upward thumb drift (see [Issue 14](14-spacebar-drag-mutates-to-vbn.md)).
