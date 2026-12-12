@@ -5,6 +5,8 @@ import android.content.Context
 import android.database.DatabaseUtils
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import com.fuseki.mcpheekeyboard.mcphee.TextEditPlanner
+import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
 import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
 import kotlin.math.abs
@@ -271,6 +273,63 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             }
         }
         return TouchCalibration.buildProfile(aggregates)
+    }
+
+    /**
+     * Trains a local-only [PersonalTypingModel] (personal unigrams, bigrams, 26x26 character
+     * confusion matrix, and verified non-reverted typo pairs) from recent typing history.
+     */
+    @Synchronized
+    fun computePersonalTypingModel(
+        isVerifiedWord: (String) -> Boolean,
+        maxSessions: Int = 2_000,
+        maxCorrections: Int = 5_000,
+    ): PersonalTypingModel {
+        val db = readableDatabase
+        val builder = PersonalTypingModel.Builder(isVerifiedWord)
+
+        db.rawQuery(
+            """
+            SELECT app_package, final_text
+            FROM $TABLE_SESSIONS
+            WHERE final_text IS NOT NULL AND length(final_text) > 0
+            ORDER BY id DESC
+            LIMIT ?
+            """.trimIndent(),
+            arrayOf(maxSessions.toString()),
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val pkg = cursor.getString(0)
+                val raw = cursor.getString(1)
+                val effective = TextEditPlanner.effectiveFieldText(raw, pkg)
+                if (effective.isNotEmpty()) {
+                    builder.addSessionText(effective)
+                }
+            }
+        }
+
+        db.rawQuery(
+            """
+            SELECT kind, before_word, after_word
+            FROM $TABLE_CORRECTION_EVENTS
+            WHERE before_word IS NOT NULL AND after_word IS NOT NULL
+            ORDER BY id DESC
+            LIMIT ?
+            """.trimIndent(),
+            arrayOf(maxCorrections.toString()),
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                builder.addCorrection(
+                    PersonalTypingModel.CorrectionSample(
+                        kind = cursor.getString(0) ?: continue,
+                        beforeWord = cursor.getString(1),
+                        afterWord = cursor.getString(2),
+                    ),
+                )
+            }
+        }
+
+        return builder.build()
     }
 
     @Synchronized

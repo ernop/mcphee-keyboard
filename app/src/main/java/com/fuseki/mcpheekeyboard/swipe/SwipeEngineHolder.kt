@@ -4,7 +4,9 @@ import android.content.Context
 import android.os.SystemClock
 import android.util.Log
 import com.fuseki.mcpheekeyboard.mcphee.AndroidMcPheeAssetLoader
+import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
 import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
+import com.fuseki.mcpheekeyboard.ui.TouchCalibration
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -51,6 +53,8 @@ object SwipeEngineHolder {
 
     private var pendingCustomWords: List<String> = emptyList()
     private var pendingIgnoredWords: List<String> = emptyList()
+    private var pendingTouchProfile: TouchCalibration.Profile = TouchCalibration.EMPTY
+    private var pendingPersonalModel: PersonalTypingModel = PersonalTypingModel.EMPTY
 
     fun decoderOrNull(): SwipeDecoder? = if (_state.value.status == Status.READY) decoder else null
 
@@ -94,6 +98,20 @@ object SwipeEngineHolder {
         activeSuggester?.updateUserLists(customSnap, ignoredSnap)
     }
 
+    fun updatePersonalization(
+        touchProfile: TouchCalibration.Profile,
+        personalModel: PersonalTypingModel,
+    ) {
+        val activeSuggester: TapWordSuggester?
+        synchronized(lock) {
+            pendingTouchProfile = touchProfile
+            pendingPersonalModel = personalModel
+            activeSuggester = suggester
+        }
+        activeSuggester?.updateTouchCalibration(touchProfile)
+        activeSuggester?.updatePersonalModel(personalModel)
+    }
+
     private fun startInternal(appContext: Context) {
         _state.value = RuntimeState(status = Status.LOADING)
         scope.launch {
@@ -106,9 +124,13 @@ object SwipeEngineHolder {
                 val builtSuggester = TapWordSuggester.fromParsed(rawWords, bigrams)
                 val customSnap: List<String>
                 val ignoredSnap: List<String>
+                val touchSnap: TouchCalibration.Profile
+                val personalSnap: PersonalTypingModel
                 synchronized(lock) {
                     customSnap = pendingCustomWords
                     ignoredSnap = pendingIgnoredWords
+                    touchSnap = pendingTouchProfile
+                    personalSnap = pendingPersonalModel
                     decoder = builtDecoder
                     suggester = builtSuggester
                 }
@@ -117,6 +139,12 @@ object SwipeEngineHolder {
                 }
                 if (customSnap.isNotEmpty() || ignoredSnap.isNotEmpty()) {
                     builtSuggester.updateUserLists(customSnap, ignoredSnap)
+                }
+                if (touchSnap.isReady) {
+                    builtSuggester.updateTouchCalibration(touchSnap)
+                }
+                if (personalSnap.isReady) {
+                    builtSuggester.updatePersonalModel(personalSnap)
                 }
                 val elapsed = SystemClock.elapsedRealtime() - t0
                 Log.i(TAG, "SwipeDecoder initialized: words=${builtDecoder.wordCount} bigrams=${builtDecoder.bigramCount} initMs=$elapsed")

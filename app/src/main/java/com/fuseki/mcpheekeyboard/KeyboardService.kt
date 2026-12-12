@@ -40,6 +40,7 @@ import com.fuseki.mcpheekeyboard.mcphee.ShiftMode
 import com.fuseki.mcpheekeyboard.mcphee.ShiftStateMachine
 import com.fuseki.mcpheekeyboard.mcphee.SpaceCleaner
 import com.fuseki.mcpheekeyboard.mcphee.TextEditPlanner
+import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
 import com.fuseki.mcpheekeyboard.suggest.TapStreamBuffer
 import com.fuseki.mcpheekeyboard.suggest.TapSuggestion
 import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
@@ -149,6 +150,7 @@ class KeyboardService :
     private var latestOriginReport: McPheeOriginReport? = null
     private var latestDictSummary: McPheeDictSummary = McPheeDictSummary()
     private var latestTouchCalibration: TouchCalibration.Profile = TouchCalibration.EMPTY
+    private var latestPersonalModel: PersonalTypingModel = PersonalTypingModel.EMPTY
     private var touchCalibrationLoadedAtMs: Long = 0L
     private var touchCalibrationJob: Job? = null
     private var recentClips: List<ClipItem> = emptyList()
@@ -229,6 +231,8 @@ class KeyboardService :
                         latestDictSummary.customWords,
                         latestDictSummary.ignoredWords,
                     )
+                    SwipeEngineHolder.updatePersonalization(latestTouchCalibration, latestPersonalModel)
+                    refreshTouchCalibrationAsync(force = !latestPersonalModel.isReady)
                     scheduleSuggestionRefresh(delayMs = 0L)
                 }
             }
@@ -2077,24 +2081,34 @@ class KeyboardService :
 
     private fun refreshTouchCalibrationAsync(force: Boolean) {
         val mode = prefsStore.touchAdaptMode
-        if (mode == PrefsStore.TouchAdaptMode.OFF) {
-            keyboardView?.setTouchAdaptation(mode, latestTouchCalibration)
-            return
-        }
         val repo = telemetryRepository ?: return
         if (!isUserUnlocked()) return
         val now = SystemClock.uptimeMillis()
-        if (!force && latestTouchCalibration.isReady && (now - touchCalibrationLoadedAtMs) < TOUCH_CALIBRATION_REFRESH_MS) {
+        if (
+            !force &&
+            (latestTouchCalibration.isReady || latestPersonalModel.isReady) &&
+            (now - touchCalibrationLoadedAtMs) < TOUCH_CALIBRATION_REFRESH_MS
+        ) {
             keyboardView?.setTouchAdaptation(mode, latestTouchCalibration)
             return
         }
+        val suggester = SwipeEngineHolder.suggesterOrNull()
         touchCalibrationJob?.cancel()
         touchCalibrationJob = serviceScope.launch {
             val profile = runCatching { repo.loadTouchCalibration() }.onFailure { err ->
                 Log.e(TAG, "TOUCH_CALIBRATION_LOAD_FAILED", err)
-            }.getOrNull() ?: return@launch
+            }.getOrDefault(TouchCalibration.EMPTY)
+            val personal = if (suggester != null) {
+                runCatching { repo.loadPersonalTypingModel(isVerifiedWord = { w -> suggester.isKnownWord(w) }) }
+                    .onFailure { err -> Log.e(TAG, "PERSONAL_MODEL_LOAD_FAILED", err) }
+                    .getOrDefault(PersonalTypingModel.EMPTY)
+            } else {
+                latestPersonalModel
+            }
             latestTouchCalibration = profile
+            latestPersonalModel = personal
             touchCalibrationLoadedAtMs = SystemClock.uptimeMillis()
+            SwipeEngineHolder.updatePersonalization(profile, personal)
             keyboardView?.setTouchAdaptation(prefsStore.touchAdaptMode, profile)
         }
     }

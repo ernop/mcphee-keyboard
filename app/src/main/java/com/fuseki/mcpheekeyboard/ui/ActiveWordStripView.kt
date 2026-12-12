@@ -332,7 +332,8 @@ class ActiveWordStripView(context: Context) : LinearLayout(context) {
             }
         } else if (allowClipStripChips && recentClips.isNotEmpty()) {
             for (clip in recentClips.take(3)) {
-                val label = (if (clip.isPinned) "\u2605 " else "") + clip.preview(26)
+                val maxLen = if (clip.category == ClipItem.CATEGORY_URL) 20 else 26
+                val label = (if (clip.isPinned) "\u2605 " else "") + clip.preview(maxLen)
                 bindChip(label, btnSurface, textSecondary, bold = false, strokeColor = keyBorderColor) {
                     listener?.onClipChipClicked(clip)
                 }

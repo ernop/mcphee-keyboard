@@ -2,6 +2,7 @@ package com.fuseki.mcpheekeyboard.telemetry
 
 import android.content.Context
 import com.fuseki.mcpheekeyboard.mcphee.AndroidMcPheeLogger
+import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
 import kotlinx.coroutines.Dispatchers
@@ -180,6 +181,17 @@ class TelemetryRepository private constructor(context: Context) {
         }.getOrElse { err ->
             logger.error("TELEMETRY_CALIBRATION_FAILED err=${err.javaClass.simpleName}", err)
             TouchCalibration.EMPTY
+        }
+    }
+
+    suspend fun loadPersonalTypingModel(
+        isVerifiedWord: (String) -> Boolean,
+    ): PersonalTypingModel = withContext(Dispatchers.IO) {
+        runCatching {
+            store.computePersonalTypingModel(isVerifiedWord = isVerifiedWord)
+        }.getOrElse { err ->
+            logger.error("TELEMETRY_PERSONAL_MODEL_FAILED err=${err.javaClass.simpleName}", err)
+            PersonalTypingModel.EMPTY
         }
     }
 

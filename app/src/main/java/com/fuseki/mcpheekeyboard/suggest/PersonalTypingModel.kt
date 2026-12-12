@@ -1,0 +1,252 @@
+package com.fuseki.mcpheekeyboard.suggest
+
+import java.util.Locale
+import kotlin.math.ln
+
+/**
+ * Pure-Kotlin on-device personal language and error model trained strictly from the user's own
+ * local typing telemetry (`typing_sessions.final_text` and `correction_events`).
+ *
+ * Anti-garbage invariant:
+ * - Unigrams and bigrams are learned only from verified words (lexicon/custom words, or tokens
+ *   repeated cleanly across >= 2 distinct sessions), never from single-session unresolved typos.
+ * - Typo-pair priors are learned only from explicitly accepted corrections and are immediately
+ *   suppressed if the user ever reverts or undoes that pair.
+ * - Character confusions (`typed -> target`) are learned from edit-1 substitutions in accepted
+ *   corrections so personal finger-slip tendencies generalize across the entire vocabulary.
+ */
+class PersonalTypingModel private constructor(
+    private val unigramCounts: Map<String, Int>,
+    private val bigramCounts: Map<String, Map<String, Int>>,
+    private val charConfusions: IntArray, // 26 * 26: [typed * 26 + target]
+    private val verifiedCorrections: Map<String, Pair<String, Int>>,
+    val sessionCount: Int,
+    val totalTokens: Int,
+) {
+    val isReady: Boolean get() = totalTokens > 0 || verifiedCorrections.isNotEmpty() || charConfusionTotal > 0
+
+    private val charConfusionTotal: Int = charConfusions.sum()
+
+    /** Bayesian log-boost (in score bits to subtract) for words the user actually writes. */
+    fun unigramBoostBits(wordLower: String): Float {
+        val c = unigramCounts[wordLower] ?: return 0f
+        if (c <= 0) return 0f
+        return (ln(1.0 + c.toDouble()).toFloat() * 0.52f).coerceAtMost(MAX_UNIGRAM_BOOST)
+    }
+
+    /** Bayesian log-boost (in score bits to subtract) for `(prevLower, wordLower)` pairs the user writes. */
+    fun bigramBoostBits(prevLower: String?, wordLower: String): Float {
+        if (prevLower.isNullOrEmpty()) return 0f
+        val nextMap = bigramCounts[prevLower] ?: return 0f
+        val c = nextMap[wordLower] ?: return 0f
+        if (c <= 0) return 0f
+        return (ln(1.0 + c.toDouble()).toFloat() * 0.85f).coerceAtMost(MAX_BIGRAM_BOOST)
+    }
+
+    /** Top next-word predictions learned from the user's own phrasing. */
+    fun topNextWords(prevLower: String?, limit: Int = 3): List<String> {
+        if (prevLower.isNullOrEmpty() || limit <= 0) return emptyList()
+        val nextMap = bigramCounts[prevLower] ?: return emptyList()
+        if (nextMap.isEmpty()) return emptyList()
+        return nextMap.entries
+            .asSequence()
+            .filter { it.value >= 2 }
+            .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
+            .take(limit)
+            .map { it.key }
+            .toList()
+    }
+
+    /**
+     * Smooth substitution-cost discount (in score bits) when the user frequently mistypes
+     * [typedChar] instead of [targetChar]. Generalizes across every word in the dictionary.
+     */
+    fun substitutionCostDiscount(typedChar: Char, targetChar: Char): Float {
+        val t = typedChar.lowercaseChar()
+        val g = targetChar.lowercaseChar()
+        if (t !in 'a'..'z' || g !in 'a'..'z' || t == g) return 0f
+        val count = charConfusions[(t - 'a') * 26 + (g - 'a')]
+        if (count <= 0) return 0f
+        return ((count.toFloat() / (count + 3f)) * 0.65f).coerceAtMost(MAX_CONFUSION_DISCOUNT)
+    }
+
+    /** Verified personal typo -> target pair (with acceptance count), or null if unseen/reverted. */
+    fun verifiedCorrection(rawLower: String): Pair<String, Int>? = verifiedCorrections[rawLower]
+
+    data class CorrectionSample(
+        val kind: String,
+        val beforeWord: String?,
+        val afterWord: String?,
+    )
+
+    class Builder(
+        private val isVerifiedWord: (String) -> Boolean,
+    ) {
+        private val unigramCounts = HashMap<String, Int>(1024)
+        private val unknownSessionSeen = HashMap<String, HashSet<Int>>()
+        private val bigramCounts = HashMap<String, HashMap<String, Int>>(1024)
+        private val charConfusions = IntArray(26 * 26)
+        private val pairAccepts = HashMap<String, HashMap<String, Int>>()
+        private val pairReverts = HashSet<Pair<String, String>>()
+        private var sessionSeq = 0
+        private var totalTokens = 0
+
+        fun addSessionText(finalText: String?) {
+            if (finalText.isNullOrBlank()) return
+            val sid = ++sessionSeq
+            val tokens = extractCleanTokens(finalText)
+            if (tokens.isEmpty()) return
+            var prevVerified: String? = null
+            for (tok in tokens) {
+                val verified = isVerifiedWord(tok)
+                if (verified) {
+                    unigramCounts[tok] = (unigramCounts[tok] ?: 0) + 1
+                    totalTokens++
+                    if (prevVerified != null) {
+                        val nextMap = bigramCounts.getOrPut(prevVerified) { HashMap() }
+                        nextMap[tok] = (nextMap[tok] ?: 0) + 1
+                    }
+                    prevVerified = tok
+                } else {
+                    if (tok.length in 3..24 && tok.all { it in 'a'..'z' }) {
+                        unknownSessionSeen.getOrPut(tok) { HashSet() }.add(sid)
+                    }
+                    prevVerified = null
+                }
+            }
+        }
+
+        fun addCorrection(sample: CorrectionSample) {
+            val before = sample.beforeWord?.trim()?.replace('\u2019', '\'')?.lowercase(Locale.US)
+            val after = sample.afterWord?.trim()?.replace('\u2019', '\'')
+            val afterLow = after?.lowercase(Locale.US)
+            if (before.isNullOrEmpty() || after.isNullOrEmpty() || afterLow.isNullOrEmpty()) return
+
+            when (sample.kind) {
+                "auto_correct_reverted", "edit_undone" -> {
+                    // Track both directions because edit_undone stores after->before while revert stores corrected->original.
+                    pairReverts.add(before to afterLow)
+                    pairReverts.add(afterLow to before)
+                }
+                "tap_suggestion_accepted",
+                "backward_fix_accepted",
+                "backward_alt_accepted",
+                "issue_chip_accepted",
+                "auto_correct",
+                "erased_retype",
+                -> {
+                    if (before == afterLow) return
+                    // Learn target unigram if verified.
+                    if (isVerifiedWord(afterLow)) {
+                        unigramCounts[afterLow] = (unigramCounts[afterLow] ?: 0) + 1
+                        totalTokens++
+                    }
+                    // Learn 26x26 single-character substitutions when lengths match and diffs <= 2.
+                    if (before.length == afterLow.length && before.length in 2..20) {
+                        var diffs = 0
+                        var p1 = -1
+                        var p2 = -1
+                        for (i in before.indices) {
+                            if (before[i] != afterLow[i]) {
+                                diffs++
+                                if (diffs == 1) p1 = i
+                                else if (diffs == 2) p2 = i
+                                else break
+                            }
+                        }
+                        if (diffs == 1) {
+                            recordCharConfusion(before[p1], afterLow[p1])
+                        } else if (diffs == 2 && !(p2 == p1 + 1 && before[p1] == afterLow[p2] && before[p2] == afterLow[p1])) {
+                            recordCharConfusion(before[p1], afterLow[p1])
+                            recordCharConfusion(before[p2], afterLow[p2])
+                        }
+                    }
+                    if (!isVerifiedWord(before) && isVerifiedWord(afterLow)) {
+                        val targets = pairAccepts.getOrPut(before) { HashMap() }
+                        targets[after] = (targets[after] ?: 0) + 1
+                    }
+                }
+            }
+        }
+
+        private fun recordCharConfusion(typed: Char, target: Char) {
+            if (typed in 'a'..'z' && target in 'a'..'z' && typed != target) {
+                charConfusions[(typed - 'a') * 26 + (target - 'a')]++
+            }
+        }
+
+        fun build(): PersonalTypingModel {
+            // Promote repeated unknown tokens only if typed cleanly across >= 3 distinct sessions.
+            for ((tok, sids) in unknownSessionSeen) {
+                if (sids.size >= 3) {
+                    unigramCounts[tok] = sids.size
+                    totalTokens += sids.size
+                }
+            }
+
+            val verifiedPairs = HashMap<String, Pair<String, Int>>(pairAccepts.size)
+            for ((beforeLow, targetCounts) in pairAccepts) {
+                var bestTarget: String? = null
+                var bestCount = 0
+                for ((target, count) in targetCounts) {
+                    if ((beforeLow to target.lowercase(Locale.US)) in pairReverts) continue
+                    if (count > bestCount) {
+                        bestCount = count
+                        bestTarget = target
+                    }
+                }
+                if (bestTarget != null && bestCount > 0) {
+                    verifiedPairs[beforeLow] = bestTarget to bestCount
+                }
+            }
+
+            return PersonalTypingModel(
+                unigramCounts = unigramCounts,
+                bigramCounts = bigramCounts,
+                charConfusions = charConfusions.copyOf(),
+                verifiedCorrections = verifiedPairs,
+                sessionCount = sessionSeq,
+                totalTokens = totalTokens,
+            )
+        }
+    }
+
+    companion object {
+        val EMPTY = PersonalTypingModel(
+            unigramCounts = emptyMap(),
+            bigramCounts = emptyMap(),
+            charConfusions = IntArray(26 * 26),
+            verifiedCorrections = emptyMap(),
+            sessionCount = 0,
+            totalTokens = 0,
+        )
+
+        private const val MAX_UNIGRAM_BOOST = 2.4f
+        private const val MAX_BIGRAM_BOOST = 2.6f
+        private const val MAX_CONFUSION_DISCOUNT = 0.65f
+
+        internal fun extractCleanTokens(text: String): List<String> {
+            val out = ArrayList<String>(16)
+            var i = 0
+            val n = text.length
+            while (i < n) {
+                while (i < n && !isTokenChar(text[i])) i++
+                val start = i
+                while (i < n && isTokenChar(text[i])) i++
+                if (i > start) {
+                    val raw = text.substring(start, i)
+                        .replace('\u2019', '\'')
+                        .trim('\'')
+                        .lowercase(Locale.US)
+                    if (raw.isNotEmpty() && raw.length <= 24 && raw.any { it in 'a'..'z' }) {
+                        out.add(raw)
+                    }
+                }
+            }
+            return out
+        }
+
+        private fun isTokenChar(ch: Char): Boolean =
+            (ch in 'a'..'z') || (ch in 'A'..'Z') || ch == '\'' || ch == '\u2019'
+    }
+}

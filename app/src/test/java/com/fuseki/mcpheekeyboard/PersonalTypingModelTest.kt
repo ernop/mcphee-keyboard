@@ -1,0 +1,101 @@
+package com.fuseki.mcpheekeyboard
+
+import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
+import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
+import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
+import com.fuseki.mcpheekeyboard.swipe.SwipePoint
+import com.fuseki.mcpheekeyboard.ui.TouchCalibration
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.nio.file.Files
+import java.nio.file.Path
+
+class PersonalTypingModelTest {
+
+    private fun loadSuggester(): TapWordSuggester {
+        val wordfreqRoot = Path.of("src/main/assets/mcphee/vendor/wordfreq")
+        return TapWordSuggester.fromAssets(
+            Files.readString(wordfreqRoot.resolve("en-30k.txt")),
+            Files.readString(wordfreqRoot.resolve("en-bigrams.txt")),
+        )
+    }
+
+    @Test
+    fun learnsPersonalVocabularyBigramsConfusionsAndSuppressesGarbageOrReverts() {
+        val suggester = loadSuggester()
+        val builder = PersonalTypingModel.Builder(isVerifiedWord = { w -> suggester.isKnownWord(w) })
+
+        // Clean repeated sessions teach personal vocabulary & bigrams; single-session gibberish is rejected.
+        builder.addSessionText("Meeting for pickleball lanes with friends today.")
+        builder.addSessionText("Checking traffic lanes and speeds before driving.")
+        builder.addSessionText("One-off typo xyzqwk should never enter unigrams.")
+        builder.addSessionText("Checking traffic lanes again.")
+
+        // Repeatedly accepting k->l slips teaches the 26x26 confusion matrix generally.
+        repeat(4) {
+            builder.addCorrection(PersonalTypingModel.CorrectionSample("tap_suggestion_accepted", "kike", "like"))
+            builder.addCorrection(PersonalTypingModel.CorrectionSample("tap_suggestion_accepted", "pkan", "plan"))
+        }
+        // An accepted pair that gets reverted later must be suppressed.
+        builder.addCorrection(PersonalTypingModel.CorrectionSample("auto_correct", "teh", "the"))
+        builder.addCorrection(PersonalTypingModel.CorrectionSample("auto_correct_reverted", "the", "teh"))
+
+        val model = builder.build()
+        assertTrue(model.isReady)
+        assertTrue(model.unigramBoostBits("lanes") > 0.4f)
+        assertEquals(0f, model.unigramBoostBits("xyzqwk"), 1e-4f)
+        assertTrue(model.bigramBoostBits("traffic", "lanes") > 0.5f)
+        assertTrue(model.topNextWords("traffic", 2).contains("lanes"))
+        assertTrue("k->l confusion discount should generalize", model.substitutionCostDiscount('k', 'l') > 0.25f)
+        assertNull("Reverted correction must be suppressed", model.verifiedCorrection("teh"))
+        assertEquals("like", model.verifiedCorrection("kike")?.first)
+    }
+
+    @Test
+    fun personalModelContextAndFuzzyPrefixesImproveGeneralTypoRecovery() {
+        val suggester = loadSuggester()
+        val builder = PersonalTypingModel.Builder(isVerifiedWord = { w -> suggester.isKnownWord(w) })
+        repeat(4) {
+            builder.addSessionText("Checking highway lanes and traffic speeds.")
+        }
+        repeat(3) {
+            builder.addCorrection(PersonalTypingModel.CorrectionSample("tap_suggestion_accepted", "kike", "like"))
+            builder.addCorrection(PersonalTypingModel.CorrectionSample("tap_suggestion_accepted", "bice", "nice"))
+        }
+        suggester.updatePersonalModel(builder.build())
+
+        // Weighted OSA-2 adjacent slips + duplicate deletion (zero word hardcoding)
+        val gerssWords = suggester.suggest("gerss", maxResults = 4).map { it.word.lowercase() }
+        assertTrue("Expected 'gets' for 'gerss', got $gerssWords", "gets" in gerssWords)
+
+        val kabesWords = suggester.suggest("kabes", previousWord = "highway", recentContextWords = setOf("lanes"), maxResults = 4)
+            .map { it.word.lowercase() }
+        assertTrue("Expected 'lanes' for 'kabes' in context, got $kabesWords", "lanes" in kabesWords)
+
+        // General keyboard-neighbor fuzzy prefix completion
+        val hapoenWords = suggester.suggest("hapoen", maxResults = 4).map { it.word.lowercase() }
+        assertTrue("Expected 'happening' or 'happen' for 'hapoen', got $hapoenWords", "happen" in hapoenWords || "happening" in hapoenWords)
+
+        val lwtWords = suggester.suggest("lwt", maxResults = 4).map { it.word.lowercase() }
+        assertTrue("Expected 'later' or 'let' for 'lwt', got $lwtWords", "later" in lwtWords || "let" in lwtWords)
+
+        // Calibrated personal touch profile shifts spatial decoding toward the user's landing bias.
+        val samples = mutableListOf<Triple<Char, Float, Float>>()
+        for (ch in 'a'..'z') {
+            val idx = ch - 'a'
+            val kx = SwipeGeometry.keyX(idx)
+            val ky = SwipeGeometry.keyY(idx)
+            // User systematically taps 0.22u left of every key center.
+            repeat(30) { samples.add(Triple(ch, kx - 0.22f, ky)) }
+        }
+        suggester.updateTouchCalibration(TouchCalibration.buildFromSamples(samples))
+        val biasedPts = "test".map { c ->
+            val idx = c - 'a'
+            SwipePoint(SwipeGeometry.keyX(idx) - 0.22f, SwipeGeometry.keyY(idx))
+        }
+        val spatial = suggester.suggest("test", tapPoints = biasedPts, maxResults = 3)
+        assertEquals("test", spatial.first().word.lowercase())
+    }
+}

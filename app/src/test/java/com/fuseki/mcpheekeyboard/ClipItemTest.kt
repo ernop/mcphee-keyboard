@@ -9,22 +9,29 @@ import org.junit.Test
 class ClipItemTest {
 
     @Test
-    fun shortensUrlsStripsTrackingAndMiddleTruncates() {
-        val xUrl = ClipItem(content = "https://x.com/unseenai/status/1234567890?s=46&t=abc123&utm_source=share")
+    fun shortensUrlsStripsTrackingAndCompressesSingleUrlsFromAnyHost() {
+        val xUrl = ClipItem(content = "https://x.com/unseenai/status/1893409238409283409?s=46&t=abc123&utm_source=share")
         assertEquals(ClipItem.CATEGORY_URL, xUrl.category)
-        val xPrev = xUrl.preview(28)
+        val xPrev = xUrl.preview(34)
         assertFalse("Should strip https://", xPrev.startsWith("http"))
         assertFalse("Should strip tracking query params", "utm_" in xPrev || "s=46" in xPrev)
-        assertTrue("Should keep host and tail: $xPrev", xPrev.startsWith("x.com/") && xPrev.length <= 28)
+        assertEquals("x.com/unseenai/\u2026", xPrev)
 
         val ghUrl = ClipItem(content = "https://www.github.com/ernop/mcphee-keyboard/blob/master/KeyboardView.kt")
-        val ghPrev = ghUrl.preview(30)
+        val ghPrev = ghUrl.preview(34)
         assertFalse("Should strip www.", ghPrev.startsWith("www."))
-        assertTrue("Should preserve host and filename via middle truncation: $ghPrev", ghPrev.startsWith("github.com/") && ghPrev.endsWith("KeyboardView.kt"))
+        assertEquals("github.com/\u2026/KeyboardView.kt", ghPrev)
+        assertEquals("/\u2026/KeyboardView.kt", ghUrl.pathPreview(30))
+
+        val docUrl = ClipItem(content = "https://docs.google.com/document/d/1a2b3c4d5e6f7g8h9i0j/edit?usp=sharing")
+        val docPrev = docUrl.preview(34)
+        assertEquals("docs.google.com/document/\u2026", docPrev)
+
+        val uuidUrl = ClipItem(content = "https://brandnew.example/items/550e8400-e29b-41d4-a716-446655440000")
+        assertEquals("brandnew.example/items/550e\u2026", uuidUrl.preview(34))
 
         val ytUrl = ClipItem(content = "https://m.youtube.com/watch?v=dQw4w9WgXcQ&si=tracking123&feature=shared")
-        val ytPrev = ytUrl.preview(40)
-        assertEquals("youtube.com/watch?v=dQw4w9WgXcQ", ytPrev)
+        assertEquals("youtube.com/watch?v=dQw4\u2026", ytUrl.preview(34))
     }
 
     @Test

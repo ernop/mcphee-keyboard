@@ -39,7 +39,33 @@ with open(taps_path, 'w') as f:
         if 'a' <= ch <= 'z':
             f.write(f'{ch}\t{cx:.4f}\t{cy:.4f}\n')
 
-# 2. Mine real erased_word -> retyped_word episodes from key_events within each session
+# 2. Export chronological sessions (session_id, final_text) and correction_events for strict causal PersonalTypingModel training
+sessions_path = os.path.join(out_dir, 'sessions.tsv')
+sess_rows = con.execute('''
+    SELECT id, coalesce(app_package, ''), final_text
+    FROM typing_sessions
+    WHERE final_text IS NOT NULL AND length(final_text) > 0
+    ORDER BY id ASC
+''').fetchall()
+with open(sessions_path, 'w') as f:
+    for sid, pkg, txt in sess_rows:
+        clean = txt.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ')
+        f.write(f'{sid}\t{pkg}\t{clean}\n')
+
+corr_path = os.path.join(out_dir, 'corrections.tsv')
+corr_rows = con.execute('''
+    SELECT session_id, kind, coalesce(before_word, ''), coalesce(after_word, '')
+    FROM correction_events
+    WHERE before_word IS NOT NULL AND after_word IS NOT NULL
+    ORDER BY session_id ASC, id ASC
+''').fetchall()
+with open(corr_path, 'w') as f:
+    for sid, kind, bw, aw in corr_rows:
+        b = bw.replace('\t', ' ').replace('\n', ' ')
+        a = aw.replace('\t', ' ').replace('\n', ' ')
+        f.write(f'{sid}\t{kind}\t{b}\t{a}\n')
+
+# 3. Mine real erased_word -> retyped_word episodes from key_events within each session (including session_id + earlier session words)
 episodes_path = os.path.join(out_dir, 'episodes.tsv')
 events = con.execute('''
     SELECT session_id, event_type, key_label, canonical_x, canonical_y, active_word_before, prev_word
@@ -51,13 +77,15 @@ episodes = []
 cur_sess = None
 buf = []        # list of (ch, cx, cy)
 prev_word = ''
+session_words = []
 erasing = False
 erased_snapshot = None
 erased_pts = None
 erased_prev = ''
+erased_ctx = ''
 
 def flush_retyped():
-    global erasing, erased_snapshot, erased_pts, erased_prev
+    global erasing, erased_snapshot, erased_pts, erased_prev, erased_ctx
     if erasing and erased_snapshot and buf:
         retyped = ''.join(c for c, _, _ in buf)
         if (
@@ -71,7 +99,7 @@ def flush_retyped():
             pts_str = ';'.join(
                 f'{x:.3f},{y:.3f}' for _, x, y in erased_pts if x is not None and y is not None
             ) if erased_pts and len(erased_pts) == len(erased_snapshot) else ''
-            episodes.append((erased_snapshot, retyped, erased_prev, pts_str))
+            episodes.append((cur_sess or 0, erased_snapshot, retyped, erased_prev, pts_str, erased_ctx))
     erasing = False
     erased_snapshot = None
     erased_pts = None
@@ -82,6 +110,7 @@ for sess, etype, lbl, cx, cy, active_before, pw in events:
         cur_sess = sess
         buf = []
         prev_word = ''
+        session_words = []
     if etype == 'tap' and lbl and len(lbl) == 1 and lbl.isalpha():
         buf.append((lbl, cx, cy))
     elif etype == 'backspace':
@@ -90,13 +119,16 @@ for sess, etype, lbl, cx, cy, active_before, pw in events:
             erased_snapshot = ''.join(c for c, _, _ in buf)
             erased_pts = list(buf)
             erased_prev = prev_word
+            erased_ctx = ','.join(sorted(set(w.lower() for w in session_words[-30:] if len(w) >= 3)))
         if buf:
             buf.pop()
-    elif etype in ('space', 'enter', 'punct'):
+    elif etype in ('space', 'enter', 'punct', 'boundary'):
         if erasing:
             flush_retyped()
         if buf:
-            prev_word = ''.join(c for c, _, _ in buf)
+            w = ''.join(c for c, _, _ in buf)
+            prev_word = w
+            session_words.append(w)
         buf = []
     else:
         flush_retyped()
@@ -104,10 +136,10 @@ for sess, etype, lbl, cx, cy, active_before, pw in events:
 flush_retyped()
 
 with open(episodes_path, 'w') as f:
-    for e, r, p, pts in episodes:
-        f.write(f'{e}\t{r}\t{p}\t{pts}\n')
+    for sid, e, r, p, pts, ctx in episodes:
+        f.write(f'{sid}\t{e}\t{r}\t{p}\t{pts}\t{ctx}\n')
 
-print(f'Extracted {len(rows)} chronological taps and {len(episodes)} erased->retyped episodes from {db_path}')
+print(f'Extracted {len(rows)} taps, {len(sess_rows)} sessions, {len(corr_rows)} corrections, {len(episodes)} episodes from {db_path}')
 PY
 
 # shellcheck source=scripts/toolchain-env.sh
@@ -118,4 +150,4 @@ cd "$ROOT"
 MCPHEE_REPLAY_DIR="$TMP_DIR" ./gradlew :app:testDebugUnitTest \
   --tests "com.fuseki.mcpheekeyboard.TelemetryReplayBenchTest" \
   --rerun-tasks \
-  --info 2>&1 | grep -E "=== Offline Replay|Uniform QWERTY|2D Voronoi|Top-1|Top-4|Auto-commit|Sample remaining|BUILD " || true
+  --info 2>&1 | grep -E "=== Offline Replay|Uniform QWERTY|2D Voronoi|Baseline|Personalized|Top-1|Top-4|Auto-commit|Sample remaining|BUILD " || true

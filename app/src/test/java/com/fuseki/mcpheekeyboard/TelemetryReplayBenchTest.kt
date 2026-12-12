@@ -1,5 +1,7 @@
 package com.fuseki.mcpheekeyboard
 
+import com.fuseki.mcpheekeyboard.mcphee.TextEditPlanner
+import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
 import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
 import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
@@ -36,16 +38,20 @@ class TelemetryReplayBenchTest {
         val dir = Path.of(replayDirProp)
         val tapsFile = dir.resolve("taps.tsv")
         val episodesFile = dir.resolve("episodes.tsv")
+        val sessionsFile = dir.resolve("sessions.tsv")
+        val correctionsFile = dir.resolve("corrections.tsv")
 
-        if (Files.isRegularFile(tapsFile)) {
+        val trainedProfile = if (Files.isRegularFile(tapsFile)) {
             evaluateChronologicalTaps(tapsFile)
+        } else {
+            TouchCalibration.EMPTY
         }
         if (Files.isRegularFile(episodesFile)) {
-            evaluateErasedEpisodes(episodesFile)
+            evaluateErasedEpisodes(episodesFile, sessionsFile, correctionsFile, trainedProfile)
         }
     }
 
-    private fun evaluateChronologicalTaps(tapsFile: Path) {
+    private fun evaluateChronologicalTaps(tapsFile: Path): TouchCalibration.Profile {
         val rows = Files.readAllLines(tapsFile).mapNotNull { line ->
             val parts = line.split('\t')
             if (parts.size < 3 || parts[0].length != 1) return@mapNotNull null
@@ -55,7 +61,7 @@ class TelemetryReplayBenchTest {
             if (ch !in 'a'..'z' || cy > TouchCalibration.SPACEBAR_OUTLIER_Y) return@mapNotNull null
             Triple(ch, cx, cy)
         }
-        if (rows.size < 100) return
+        if (rows.size < 100) return TouchCalibration.EMPTY
 
         val splitIdx = (rows.size * 0.70).toInt()
         val train = rows.subList(0, splitIdx)
@@ -132,30 +138,85 @@ class TelemetryReplayBenchTest {
                 "  Uniform QWERTY : hitMatch=${"%.2f".format(100.0 * uniformExact / n)}%  avgDistToCenter=${"%.3f".format(uniformSumDist / n)}u\n" +
                 "  2D Voronoi     : hitMatch=${"%.2f".format(100.0 * voronoiExact / n)}%  avgDistToSite=${"%.3f".format(voronoiSumDist / n)}u",
         )
+        return profile
     }
 
-    private fun evaluateErasedEpisodes(episodesFile: Path) {
+    private fun evaluateErasedEpisodes(
+        episodesFile: Path,
+        sessionsFile: Path,
+        correctionsFile: Path,
+        trainedTouchProfile: TouchCalibration.Profile,
+    ) {
         val wordfreqRoot = Path.of("src/main/assets/mcphee/vendor/wordfreq")
-        val suggester = TapWordSuggester.fromAssets(
-            Files.readString(wordfreqRoot.resolve("en-30k.txt")),
-            Files.readString(wordfreqRoot.resolve("en-bigrams.txt")),
-        )
+        val rawWords = Files.readString(wordfreqRoot.resolve("en-30k.txt"))
+        val rawBigrams = Files.readString(wordfreqRoot.resolve("en-bigrams.txt"))
+        val baselineSuggester = TapWordSuggester.fromAssets(rawWords, rawBigrams)
+        val personalSuggester = TapWordSuggester.fromAssets(rawWords, rawBigrams)
+        personalSuggester.updateTouchCalibration(trainedTouchProfile)
+
+        // Load chronological sessions and correction events so PersonalTypingModel trains strictly BEFORE each episode.
+        val sessions = if (Files.isRegularFile(sessionsFile)) {
+            Files.readAllLines(sessionsFile).mapNotNull { line ->
+                val p = line.split('\t', limit = 3)
+                val sid = p.getOrNull(0)?.toLongOrNull() ?: return@mapNotNull null
+                val pkg = p.getOrNull(1).orEmpty().ifEmpty { null }
+                val txt = TextEditPlanner.effectiveFieldText(p.getOrNull(2), pkg)
+                if (txt.isEmpty()) null else sid to txt
+            }
+        } else {
+            emptyList()
+        }
+        val corrections = if (Files.isRegularFile(correctionsFile)) {
+            Files.readAllLines(correctionsFile).mapNotNull { line ->
+                val p = line.split('\t', limit = 4)
+                val sid = p.getOrNull(0)?.toLongOrNull() ?: return@mapNotNull null
+                val kind = p.getOrNull(1)?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                sid to PersonalTypingModel.CorrectionSample(kind, p.getOrNull(2), p.getOrNull(3))
+            }
+        } else {
+            emptyList()
+        }
+
+        val personalBuilder = PersonalTypingModel.Builder(isVerifiedWord = { w -> personalSuggester.isKnownWord(w) })
+        var sessCursor = 0
+        var corrCursor = 0
 
         var total = 0
         var trueTypoTotal = 0
-        var top1 = 0
-        var top4 = 0
-        var autoHit = 0
+        var baseTop1 = 0
+        var baseTop4 = 0
+        var baseAuto = 0
+        var persTop1 = 0
+        var persTop4 = 0
+        var persAuto = 0
         val misses = ArrayList<String>()
 
         for (line in Files.readAllLines(episodesFile)) {
             val parts = line.split('\t')
-            if (parts.size < 3) continue
-            val erased = parts[0].trim()
-            val target = parts[1].trim()
-            val prev = parts[2].trim().ifEmpty { null }
-            val ptsRaw = parts.getOrNull(3).orEmpty().trim()
+            if (parts.size < 4) continue
+            val sid = parts[0].toLongOrNull() ?: 0L
+            val erased = parts[1].trim()
+            val target = parts[2].trim()
+            val prev = parts[3].trim().ifEmpty { null }
+            val ptsRaw = parts.getOrNull(4).orEmpty().trim()
+            val ctxRaw = parts.getOrNull(5).orEmpty().trim()
             if (erased.length < 2 || target.length < 2 || erased.equals(target, ignoreCase = true)) continue
+
+            // Strictly causal training: feed only sessions & corrections from EARLIER sessions (< sid).
+            var modelUpdated = false
+            while (sessCursor < sessions.size && sessions[sessCursor].first < sid) {
+                personalBuilder.addSessionText(sessions[sessCursor].second)
+                sessCursor++
+                modelUpdated = true
+            }
+            while (corrCursor < corrections.size && corrections[corrCursor].first < sid) {
+                personalBuilder.addCorrection(corrections[corrCursor].second)
+                corrCursor++
+                modelUpdated = true
+            }
+            if (modelUpdated) {
+                personalSuggester.updatePersonalModel(personalBuilder.build())
+            }
 
             val tapPoints: List<SwipePoint?>? = if (ptsRaw.isNotEmpty()) {
                 val parsed = ptsRaw.split(';').mapNotNull { pair ->
@@ -170,37 +231,55 @@ class TelemetryReplayBenchTest {
             } else {
                 null
             }
+            val ctxWords = if (ctxRaw.isEmpty()) emptySet() else ctxRaw.split(',').filterTo(HashSet()) { it.isNotEmpty() }
 
             total++
             val tLow = target.lowercase()
             val eLow = erased.lowercase()
-            // Filter out sentence rephrasings ("nis -> aggro", "euubtle -> wmall"): keep episodes where
-            // target is a valid dictionary word and erased shares >= 50% char overlap or prefix with target.
-            val targetKnown = suggester.isKnownWord(tLow)
+            val targetKnown = baselineSuggester.isKnownWord(tLow)
             val sharedChars = eLow.count { it in tLow }
-            val isTrueTypoRetype = targetKnown && !suggester.isKnownWord(eLow) &&
+            val isTrueTypoRetype = targetKnown && !baselineSuggester.isKnownWord(eLow) &&
                 (sharedChars * 2 >= minOf(eLow.length, tLow.length))
             if (!isTrueTypoRetype) continue
             trueTypoTotal++
 
-            val res = suggester.suggest(erased, previousWord = prev, tapPoints = tapPoints, maxResults = 4)
-            val words = res.map { it.word.lowercase() }
-            if (words.firstOrNull() == tLow) top1++
-            if (tLow in words) {
-                top4++
+            val baseRes = baselineSuggester.suggest(erased, previousWord = prev, tapPoints = tapPoints, maxResults = 4)
+            val baseWords = baseRes.map { it.word.lowercase() }
+            if (baseWords.firstOrNull() == tLow) baseTop1++
+            if (tLow in baseWords) baseTop4++
+            if (baseRes.firstOrNull()?.autoCommit == true && baseRes.first().word.equals(target, ignoreCase = true)) {
+                baseAuto++
+            }
+
+            val persRes = personalSuggester.suggest(
+                rawWord = erased,
+                previousWord = prev,
+                tapPoints = tapPoints,
+                recentContextWords = ctxWords,
+                maxResults = 4,
+            )
+            val persWords = persRes.map { it.word.lowercase() }
+            if (persWords.firstOrNull() == tLow) persTop1++
+            if (tLow in persWords) {
+                persTop4++
             } else if (misses.size < 8) {
-                misses.add("$erased -> $target (got ${words.take(3)})")
+                misses.add("$erased -> $target (got ${persWords.take(3)})")
             }
-            if (res.firstOrNull()?.autoCommit == true && res.first().word.equals(target, ignoreCase = true)) {
-                autoHit++
+            if (persRes.firstOrNull()?.autoCommit == true && persRes.first().word.equals(target, ignoreCase = true)) {
+                persAuto++
             }
+            // Feed this episode's retype into the causal model only AFTER evaluating it.
+            personalBuilder.addCorrection(PersonalTypingModel.CorrectionSample("erased_retype", erased, target))
         }
         if (trueTypoTotal == 0) return
         println(
             "=== Offline Replay A/B: Real True-Typo Erased Episodes (trueTypos=$trueTypoTotal / raw=$total) ===\n" +
-                "  Top-1 recovery      : $top1 / $trueTypoTotal (${"%.1f".format(100.0 * top1 / trueTypoTotal)}%)\n" +
-                "  Top-4 recovery      : $top4 / $trueTypoTotal (${"%.1f".format(100.0 * top4 / trueTypoTotal)}%)\n" +
-                "  Auto-commit exact   : $autoHit / $trueTypoTotal (${"%.1f".format(100.0 * autoHit / trueTypoTotal)}%)\n" +
+                "  Baseline Generic    : Top-1=$baseTop1/$trueTypoTotal (${"%.1f".format(100.0 * baseTop1 / trueTypoTotal)}%)  " +
+                "Top-4=$baseTop4/$trueTypoTotal (${"%.1f".format(100.0 * baseTop4 / trueTypoTotal)}%)  " +
+                "Auto=$baseAuto/$trueTypoTotal (${"%.1f".format(100.0 * baseAuto / trueTypoTotal)}%)\n" +
+                "  Personalized+Ctx    : Top-1=$persTop1/$trueTypoTotal (${"%.1f".format(100.0 * persTop1 / trueTypoTotal)}%)  " +
+                "Top-4=$persTop4/$trueTypoTotal (${"%.1f".format(100.0 * persTop4 / trueTypoTotal)}%)  " +
+                "Auto=$persAuto/$trueTypoTotal (${"%.1f".format(100.0 * persAuto / trueTypoTotal)}%)\n" +
                 "  Sample remaining misses (${misses.size}): ${misses.joinToString(" | ")}",
         )
     }

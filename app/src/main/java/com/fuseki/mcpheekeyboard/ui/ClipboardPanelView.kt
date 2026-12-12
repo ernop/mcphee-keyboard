@@ -211,7 +211,7 @@ class ClipboardPanelView(context: Context) : LinearLayout(context) {
                         typeface = Typeface.DEFAULT_BOLD
                     })
                     textCol.addView(TextView(context).apply {
-                        text = newest.preview(54)
+                        text = newest.pathPreview(32)
                         setTextColor(textSecondary)
                         textSize = 11.5f
                         maxLines = 1
@@ -246,12 +246,13 @@ class ClipboardPanelView(context: Context) : LinearLayout(context) {
             setOnClickListener { listener?.onPasteClip(clip) }
         }
 
+        val isUrl = clip.category == ClipItem.CATEGORY_URL
         val textCol = LinearLayout(context).apply { orientation = VERTICAL }
         textCol.addView(TextView(context).apply {
-            text = clip.preview(68)
+            text = if (isUrl && indented) clip.pathPreview(32) else clip.preview(if (isUrl) 34 else 64)
             setTextColor(textPrimary)
             textSize = 13.5f
-            maxLines = 2
+            maxLines = if (isUrl) 1 else 2
             ellipsize = TextUtils.TruncateAt.END
         })
         textCol.addView(TextView(context).apply {

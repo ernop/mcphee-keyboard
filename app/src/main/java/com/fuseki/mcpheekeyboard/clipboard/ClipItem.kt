@@ -12,6 +12,16 @@ data class ClipItem(
 ) {
     fun preview(maxLength: Int = 36): String = formatPreview(content, category, maxLength)
 
+    /** Relative path preview (omitting host) for URLs nested under a [ClipDisplayEntry.DomainGroup]. */
+    fun pathPreview(maxLength: Int = 32): String {
+        if (category != CATEGORY_URL) return preview(maxLength)
+        val full = shortenUrlPreview(content.trim(), maxLength + 40)
+        val slash = full.indexOf('/')
+        val rel = if (slash >= 0) full.substring(slash) else "/"
+        if (rel.length <= maxLength) return rel
+        return rel.take((maxLength - 1).coerceAtLeast(1)) + "\u2026"
+    }
+
     fun urlHost(): String? = if (category == CATEGORY_URL) extractUrlHost(content) else null
 
     fun metadataSummary(): String = when (category) {
@@ -85,6 +95,31 @@ data class ClipItem(
             return cleaned.take((maxLength - 1).coerceAtLeast(1)).trimEnd() + "\u2026"
         }
 
+        private val UUID_RE = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", RegexOption.IGNORE_CASE)
+        private val LONG_HEX_RE = Regex("^[0-9a-f]{10,}$", RegexOption.IGNORE_CASE)
+        private val LONG_DIGITS_RE = Regex("^\\d{6,}$")
+        private val GENERIC_TAIL_SEGMENTS = setOf(
+            "edit", "view", "preview", "index", "index.html", "home", "status", "posts", "post", "watch",
+        )
+
+        private fun isOpaqueIdSegment(seg: String): Boolean {
+            if (seg.isEmpty()) return false
+            if (LONG_DIGITS_RE.matches(seg) || UUID_RE.matches(seg) || LONG_HEX_RE.matches(seg)) return true
+            if (seg.length >= 10 && !seg.contains('.')) {
+                val hasDigit = seg.any { it.isDigit() }
+                val hasUpper = seg.any { it.isUpperCase() }
+                val hasLower = seg.any { it.isLowerCase() }
+                val hasWordDash = seg.contains('-') && seg.split('-').count { it.length >= 3 && it.all { c -> c.isLetter() } } >= 2
+                if (!hasWordDash && ((hasDigit && (hasUpper || hasLower)) || (hasUpper && hasLower && seg.length >= 11))) {
+                    return true
+                }
+            }
+            return false
+        }
+
+        private fun compressSegment(seg: String): String =
+            if (isOpaqueIdSegment(seg)) seg.take(4) + "\u2026" else seg
+
         private fun shortenUrlPreview(raw: String, maxLength: Int): String {
             var s = raw
             when {
@@ -93,11 +128,15 @@ data class ClipItem(
             }
             when {
                 s.startsWith("www.", ignoreCase = true) -> s = s.substring(4)
+                s.startsWith("mobile.", ignoreCase = true) -> s = s.substring(7)
                 s.startsWith("m.", ignoreCase = true) -> s = s.substring(2)
+                s.startsWith("amp.", ignoreCase = true) -> s = s.substring(4)
             }
 
-            // Strip tracking query parameters while keeping meaningful query args (e.g. ?v=...).
+            // Strip fragment and tracking query parameters while keeping meaningful query args (e.g. ?v=...).
+            val hashOnlyIdx = s.indexOf('#')
             val qIdx = s.indexOf('?')
+            var keptQuery = ""
             if (qIdx >= 0) {
                 val hashIdx = s.indexOf('#', qIdx)
                 val base = s.substring(0, qIdx)
@@ -107,33 +146,74 @@ data class ClipItem(
                     val key = part.substringBefore('=').lowercase(Locale.US)
                     !key.startsWith("utm_") && key !in TRACKING_QUERY_KEYS
                 }
-                s = if (kept.isEmpty()) base else "$base?${kept.joinToString("&")}"
+                s = base
+                if (kept.isNotEmpty()) {
+                    keptQuery = kept.joinToString("&") { part ->
+                        val eq = part.indexOf('=')
+                        if (eq > 0) {
+                            val k = part.substring(0, eq)
+                            val v = part.substring(eq + 1)
+                            "$k=${compressSegment(v)}"
+                        } else {
+                            compressSegment(part)
+                        }
+                    }
+                }
+            } else if (hashOnlyIdx >= 0) {
+                s = s.substring(0, hashOnlyIdx)
             }
             s = s.trimEnd('/')
-            if (s.length <= maxLength) return s
 
             val slashIdx = s.indexOf('/')
-            if (slashIdx in 1 until s.length - 1) {
+            val compact = if (slashIdx in 1 until s.length - 1) {
                 val host = s.substring(0, slashIdx)
-                val path = s.substring(slashIdx + 1)
-                val lastSeg = path.substringAfterLast('/')
-                if (host.length + 3 < maxLength && lastSeg.isNotEmpty() && lastSeg != path) {
-                    val tailBudget = (maxLength - host.length - 3).coerceAtLeast(4)
-                    val tail = if (lastSeg.length <= tailBudget) {
-                        lastSeg
-                    } else {
-                        lastSeg.takeLast(tailBudget)
+                val segs = s.substring(slashIdx + 1).split('/').filter { it.isNotEmpty() }
+                val compressedSegs = segs.map { compressSegment(it) }
+                val builtPath = when {
+                    segs.isEmpty() -> ""
+                    segs.size >= 3 -> {
+                        val lastRaw = segs.last()
+                        val lastLow = lastRaw.lowercase(Locale.US)
+                        val firstReadable = segs.firstOrNull { seg ->
+                            !isOpaqueIdSegment(seg) && seg.lowercase(Locale.US) !in GENERIC_TAIL_SEGMENTS && seg.length >= 2
+                        }
+                        when {
+                            !isOpaqueIdSegment(lastRaw) && lastLow !in GENERIC_TAIL_SEGMENTS ->
+                                "/\u2026/$lastRaw"
+                            firstReadable != null ->
+                                "/$firstReadable/\u2026"
+                            else ->
+                                "/\u2026/${compressedSegs.last()}"
+                        }
                     }
-                    val candidate = "$host/\u2026/$tail"
-                    if (candidate.length <= maxLength) return candidate
+                    else -> "/" + compressedSegs.joinToString("/")
                 }
-                val headLen = (maxLength * 0.55f).toInt().coerceAtLeast(host.length.coerceAtMost(maxLength - 5))
-                val tailLen = (maxLength - headLen - 1).coerceAtLeast(3)
-                if (headLen + tailLen + 1 <= maxLength && headLen < s.length - tailLen) {
-                    return s.take(headLen) + "\u2026" + s.takeLast(tailLen)
+                val withQuery = if (keptQuery.isNotEmpty()) "$host$builtPath?$keptQuery" else "$host$builtPath"
+                if (withQuery.length <= maxLength) {
+                    withQuery
+                } else {
+                    val baseCompact = "$host$builtPath"
+                    if (baseCompact.length <= maxLength) {
+                        baseCompact
+                    } else if (host.length + 3 < maxLength && segs.isNotEmpty()) {
+                        val lastSeg = compressedSegs.last()
+                        val tailBudget = (maxLength - host.length - 3).coerceAtLeast(4)
+                        val tail = if (lastSeg.length <= tailBudget) lastSeg else lastSeg.takeLast(tailBudget)
+                        "$host/\u2026/$tail"
+                    } else {
+                        baseCompact.take((maxLength - 1).coerceAtLeast(1)) + "\u2026"
+                    }
                 }
+            } else {
+                val withQuery = if (keptQuery.isNotEmpty()) "$s?$keptQuery" else s
+                if (withQuery.length <= maxLength) withQuery else withQuery.take((maxLength - 1).coerceAtLeast(1)) + "\u2026"
             }
-            return s.take((maxLength - 1).coerceAtLeast(1)) + "\u2026"
+
+            return if (compact.length <= maxLength) {
+                compact
+            } else {
+                compact.take((maxLength - 1).coerceAtLeast(1)) + "\u2026"
+            }
         }
 
         fun extractUrlHost(raw: String): String? {
