@@ -311,6 +311,30 @@ class TapWordSuggesterTest {
         assertFalse(suggester.isKnownWord("Snithee"))
     }
 
+    @Test
+    fun avoidsFalsePositiveFuzzySplitsOverSingleWordsAndPreservesExactSplitHalves() {
+        // Real v32 reverts: single-word 1-letter slips must beat ungrammatical fuzzy splits
+        val freshmab = suggester.suggest("freshmab", maxResults = 4)
+        assertEquals("Expected 'freshman' top for 'freshmab', got $freshmab", "freshman", freshmab.firstOrNull()?.word)
+
+        val stranhe = suggester.suggest("stranhe", maxResults = 4)
+        assertEquals("Expected 'strange' top for 'stranhe', got $stranhe", "strange", stranhe.firstOrNull()?.word)
+
+        // Exact lexicon split halves (> rank 3000) must not be mutated into commoner wrong words
+        val sayvrude = suggester.suggest("sayvrude", maxResults = 4)
+        assertEquals("Expected 'say rude' (not 'say ride') for 'sayvrude', got $sayvrude", "say rude", sayvrude.firstOrNull()?.word)
+
+        // Ungrammatical fuzzy splits must never falsely auto-commit
+        val itartedAuto = suggester.suggestForBoundary("itarted").firstOrNull { it.autoCommit }
+        assertFalse("Should not auto-commit 'it rated' for 'itarted', got $itartedAuto", itartedAuto?.word == "it rated")
+
+        val feemwnAuto = suggester.suggestForBoundary("feemwn").firstOrNull { it.autoCommit }
+        assertFalse("Should not auto-commit 'fee man' for 'feemwn', got $feemwnAuto", feemwnAuto?.word == "fee man")
+
+        val isineAuto = suggester.suggestForBoundary("isine").firstOrNull { it.autoCommit }
+        assertFalse("Should not auto-commit 'is one' for 'isine', got $isineAuto", isineAuto?.word == "is one")
+    }
+
     companion object {
         private lateinit var en30kText: String
         private lateinit var bigramsText: String
