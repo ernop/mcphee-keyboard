@@ -3,6 +3,7 @@ package com.fuseki.mcpheekeyboard.telemetry
 import android.content.Context
 import com.fuseki.mcpheekeyboard.mcphee.AndroidMcPheeLogger
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
+import com.fuseki.mcpheekeyboard.ui.TouchCalibration
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
@@ -170,6 +171,15 @@ class TelemetryRepository private constructor(context: Context) {
         }.getOrElse { err ->
             logger.error("TELEMETRY_STATS_FAILED err=${err.javaClass.simpleName}", err)
             TelemetryStats()
+        }
+    }
+
+    suspend fun loadTouchCalibration(): TouchCalibration.Profile = withContext(Dispatchers.IO) {
+        runCatching {
+            store.computeTouchCalibration()
+        }.getOrElse { err ->
+            logger.error("TELEMETRY_CALIBRATION_FAILED err=${err.javaClass.simpleName}", err)
+            TouchCalibration.EMPTY
         }
     }
 

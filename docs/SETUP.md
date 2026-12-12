@@ -42,10 +42,10 @@ then run:
 ```
 
 `--full` builds, installs (`adb install -r`), enables and selects
-`com.fuseki.mcpheekeyboard/.KeyboardService`, activates
-`com.fuseki.mcpheekeyboard/.McPheeSpellCheckerService` as the Android system
-spell checker, and opens `SettingsActivity` with the interactive McPhee Test
-Playground.
+`com.fuseki.mcpheekeyboard/.KeyboardService`, disables Android's system spell
+checker (`spell_checker_enabled 0` so Gboard and Android's `"Add to dictionary"`
+popup do not interfere), and opens `SettingsActivity` with the interactive
+McPhee Test Playground.
 
 To enable or switch keyboards manually over ADB:
 
@@ -54,14 +54,13 @@ adb shell ime enable com.fuseki.mcpheekeyboard/.KeyboardService
 adb shell ime set com.fuseki.mcpheekeyboard/.KeyboardService
 ```
 
-To activate and verify the McPhee system spell checker manually over ADB (for
-red/blue inline underlines in Signal, Gmail, and native Android text fields):
+To disable Android's system spell checker manually over ADB (recommended —
+prevents Gboard's spell checker and Android's system `"Add to dictionary"` popup
+from competing with McPhee's own dictionary and strip):
 
 ```bash
-adb shell settings put secure spell_checker_enabled 1
-adb shell settings put secure selected_spell_checker com.fuseki.mcpheekeyboard/.McPheeSpellCheckerService
-adb shell settings put secure selected_spell_checker_subtype 0
-adb shell dumpsys textservices
+adb shell settings put secure spell_checker_enabled 0
+adb shell dumpsys textservices | tail -n 10
 ```
 
 To hide Android's bottom-right single-tap keyboard switcher button (which appears

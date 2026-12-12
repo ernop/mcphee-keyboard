@@ -27,6 +27,7 @@ import com.fuseki.mcpheekeyboard.mcphee.AndroidMcPheeLogger
 import com.fuseki.mcpheekeyboard.mcphee.McPheeRuntimeHolder
 import com.fuseki.mcpheekeyboard.swipe.SwipeEngineHolder
 import com.fuseki.mcpheekeyboard.telemetry.TelemetryRepository
+import com.fuseki.mcpheekeyboard.ui.TouchCalibration
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -47,6 +48,7 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var textSpellCheckerStatus: TextView
     private lateinit var textMcpheeStatus: TextView
     private lateinit var textTelemetryStatus: TextView
+    private lateinit var textTouchAdaptStatus: TextView
     private lateinit var buttonRetryMcphee: Button
     private lateinit var editPlayground: EditText
     private lateinit var textPlaygroundSummary: TextView
@@ -66,6 +68,7 @@ class SettingsActivity : AppCompatActivity() {
         textSpellCheckerStatus = findViewById(R.id.textSpellCheckerStatus)
         textMcpheeStatus = findViewById(R.id.textMcpheeStatus)
         textTelemetryStatus = findViewById(R.id.textTelemetryStatus)
+        textTouchAdaptStatus = findViewById(R.id.textTouchAdaptStatus)
         buttonRetryMcphee = findViewById(R.id.buttonRetryMcphee)
         editPlayground = findViewById(R.id.editPlayground)
         textPlaygroundSummary = findViewById(R.id.textPlaygroundSummary)
@@ -166,7 +169,7 @@ class SettingsActivity : AppCompatActivity() {
             }
             Toast.makeText(
                 this,
-                "Open System -> Keyboard -> Spell checker and choose McPhee Keyboard.",
+                "Open System -> Keyboard -> Spell checker and turn it OFF to stop Android dictionary popups.",
                 Toast.LENGTH_LONG,
             ).show()
         }
@@ -176,17 +179,17 @@ class SettingsActivity : AppCompatActivity() {
         val (statusText, colorRes) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val tsm = getSystemService(TextServicesManager::class.java)
             if (tsm == null) {
-                "Android Spell Checker service is unavailable on this device." to R.color.error
+                "Android Spell Checker service is unavailable on this device." to R.color.text_secondary
             } else if (!tsm.isSpellCheckerEnabled) {
-                "System Spell Checker is OFF. Tap 'Spell Checker Settings' to turn it on and pick McPhee Keyboard." to R.color.error
+                "System Spell Checker is OFF (recommended — stops Android 'Add to dictionary' popups and Gboard interference)." to R.color.success
             } else {
                 val current = tsm.currentSpellCheckerInfo
                 val label = current?.loadLabel(packageManager)?.toString()?.takeIf { it.isNotBlank() }
                     ?: current?.packageName
                 if (current?.packageName == packageName) {
-                    "System Spell Checker is active (McPhee Keyboard — inline underlines in native fields)." to R.color.success
+                    "System Spell Checker is ON (McPhee). Android still shows system 'Add to dictionary' popups on underlined words — tap 'Spell Checker Settings' to turn it OFF." to R.color.text_secondary
                 } else {
-                    "System Spell Checker is set to ${label ?: "another service"}. Tap 'Spell Checker Settings' to select McPhee Keyboard." to R.color.error
+                    "System Spell Checker is ON (${label ?: "another service"}) — interfering with McPhee! Tap 'Spell Checker Settings' to turn it OFF." to R.color.error
                 }
             }
         } else {
@@ -195,11 +198,11 @@ class SettingsActivity : AppCompatActivity() {
             val selectedPkg = selected?.let(ComponentName::unflattenFromString)?.packageName
             when {
                 !enabled ->
-                    "System Spell Checker is OFF. Tap 'Spell Checker Settings' to turn it on and pick McPhee Keyboard." to R.color.error
+                    "System Spell Checker is OFF (recommended — stops Android 'Add to dictionary' popups and Gboard interference)." to R.color.success
                 selectedPkg == packageName ->
-                    "System Spell Checker is active (McPhee Keyboard — inline underlines in native fields)." to R.color.success
+                    "System Spell Checker is ON (McPhee). Android still shows system 'Add to dictionary' popups on underlined words — tap 'Spell Checker Settings' to turn it OFF." to R.color.text_secondary
                 else ->
-                    "System Spell Checker is set to ${selectedPkg ?: "another service"}. Tap 'Spell Checker Settings' to select McPhee Keyboard." to R.color.error
+                    "System Spell Checker is ON (${selectedPkg ?: "another service"}) — interfering with McPhee! Tap 'Spell Checker Settings' to turn it OFF." to R.color.error
             }
         }
         textSpellCheckerStatus.text = statusText
@@ -287,6 +290,7 @@ class SettingsActivity : AppCompatActivity() {
         val checkSlideTyping = findViewById<CheckBox>(R.id.checkSlideTyping)
         val checkTelemetry = findViewById<CheckBox>(R.id.checkTelemetry)
         val heightGroup = findViewById<RadioGroup>(R.id.radioGroupHeight)
+        val touchAdaptGroup = findViewById<RadioGroup>(R.id.radioGroupTouchAdapt)
 
         checkHaptics.isChecked = prefsStore.hapticsEnabled
         checkNumberRow.isChecked = prefsStore.numberRowEnabled
@@ -328,6 +332,21 @@ class SettingsActivity : AppCompatActivity() {
                 else -> PrefsStore.HeightPreset.NORMAL
             }
         }
+
+        val adaptId = when (prefsStore.touchAdaptMode) {
+            PrefsStore.TouchAdaptMode.OFF -> R.id.radioTouchAdaptOff
+            PrefsStore.TouchAdaptMode.INVISIBLE -> R.id.radioTouchAdaptInvisible
+            PrefsStore.TouchAdaptMode.VISIBLE -> R.id.radioTouchAdaptVisible
+        }
+        touchAdaptGroup.check(adaptId)
+        touchAdaptGroup.setOnCheckedChangeListener { _, checkedId ->
+            prefsStore.touchAdaptMode = when (checkedId) {
+                R.id.radioTouchAdaptInvisible -> PrefsStore.TouchAdaptMode.INVISIBLE
+                R.id.radioTouchAdaptVisible -> PrefsStore.TouchAdaptMode.VISIBLE
+                else -> PrefsStore.TouchAdaptMode.OFF
+            }
+            updateTelemetryStatus()
+        }
     }
 
     private fun setupPlaygroundSection() {
@@ -353,14 +372,33 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun updateTelemetryStatus() {
-        if (!prefsStore.telemetryEnabled) {
-            textTelemetryStatus.text = "Telemetry: paused"
-            return
-        }
         lifecycleScope.launch {
-            val stats = TelemetryRepository.getInstance(this@SettingsActivity).getStats()
-            textTelemetryStatus.text =
-                "Telemetry: ${stats.sessionCount} sessions \u00b7 ${stats.keyEventCount} key events \u00b7 ${stats.correctionCount} corrections"
+            val repo = TelemetryRepository.getInstance(this@SettingsActivity)
+            if (!prefsStore.telemetryEnabled) {
+                textTelemetryStatus.text = "Telemetry: paused"
+            } else {
+                val stats = runCatching { repo.getStats() }.onFailure { err ->
+                    logger.error("TELEMETRY_STATS_LOAD_FAILED", err)
+                }.getOrNull()
+                textTelemetryStatus.text = if (stats != null) {
+                    "Telemetry: ${stats.sessionCount} sessions \u00b7 ${stats.keyEventCount} key events \u00b7 ${stats.correctionCount} corrections"
+                } else {
+                    "Telemetry: failed to read local stats"
+                }
+            }
+
+            val profile = runCatching { repo.loadTouchCalibration() }.onFailure { err ->
+                logger.error("TOUCH_CALIBRATION_STATUS_FAILED", err)
+            }.getOrNull()
+            textTouchAdaptStatus.text = when {
+                profile == null -> "Calibration: failed to read local tap history."
+                profile.isReady ->
+                    "Calibration ready: ${profile.calibratedKeys}/26 letters from %,d clean taps (${prefsStore.touchAdaptMode.label}).".format(
+                        profile.totalSamples,
+                    )
+                else ->
+                    "Collecting taps: ${profile.totalSamples} / ${TouchCalibration.MIN_TOTAL_SAMPLES} clean taps needed before adaptation activates."
+            }
         }
     }
 
@@ -376,7 +414,7 @@ class SettingsActivity : AppCompatActivity() {
         when (state.status) {
             McPheeRuntimeHolder.Status.IDLE,
             McPheeRuntimeHolder.Status.LOADING -> {
-                textMcpheeStatus.text = "Loading canonical McPhee JS engine and Hunspell dictionaries\u2026\n$swipeLine"
+                textMcpheeStatus.text = "Loading native Kotlin McPhee engine and Hunspell dictionaries\u2026\n$swipeLine"
             }
             McPheeRuntimeHolder.Status.ERROR -> {
                 textMcpheeStatus.text = "McPhee init error [${state.errorCode}]: ${state.errorMessage}\n$swipeLine"

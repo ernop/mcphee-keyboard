@@ -51,6 +51,7 @@ import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
 import com.fuseki.mcpheekeyboard.ui.KeyboardView
 import com.fuseki.mcpheekeyboard.ui.McpheePanelView
 import com.fuseki.mcpheekeyboard.ui.McpheeStripView
+import com.fuseki.mcpheekeyboard.ui.TouchCalibration
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExecutorCoroutineDispatcher
@@ -67,7 +68,7 @@ import java.util.concurrent.Executors
 
 /**
  * Main InputMethodService combining precision-tap and slide QWERTY input,
- * SQLite clipboard history, and canonical McPhee checking via QuickJS.
+ * SQLite clipboard history, adaptive touch calibration, and native Kotlin McPhee checking.
  */
 class KeyboardService :
     InputMethodService(),
@@ -141,6 +142,9 @@ class KeyboardService :
     private var latestBackwardFix: McPheeBackwardFix? = null
     private var latestOriginReport: McPheeOriginReport? = null
     private var latestDictSummary: McPheeDictSummary = McPheeDictSummary()
+    private var latestTouchCalibration: TouchCalibration.Profile = TouchCalibration.EMPTY
+    private var touchCalibrationLoadedAtMs: Long = 0L
+    private var touchCalibrationJob: Job? = null
     private var recentClips: List<ClipItem> = emptyList()
     private var lastUndoRecord: TextEditPlanner.UndoRecord? = null
     private var lastSwipeState: LastSwipeState? = null
@@ -321,6 +325,7 @@ class KeyboardService :
         rootContainer = root
 
         applyPrefsToViews()
+        refreshTouchCalibrationAsync(force = false)
         applyLightNavigationBar()
         syncDrawerVisibility()
         renderUi()
@@ -397,6 +402,7 @@ class KeyboardService :
             openTelemetrySessionIfNeeded()
         }
         applyPrefsToViews()
+        refreshTouchCalibrationAsync(force = false)
         applyLightNavigationBar()
         drawerMode = DrawerMode.KEYS
         syncDrawerVisibility()
@@ -495,6 +501,7 @@ class KeyboardService :
         analyzeJob?.cancel()
         refreshJob?.cancel()
         capsJob?.cancel()
+        touchCalibrationJob?.cancel()
         serviceScope.cancel()
         icReadDispatcher.close()
         super.onDestroy()
@@ -634,6 +641,7 @@ class KeyboardService :
         McPheeRuntimeHolder.ensureStarted(this, prefsStore.defaultProfile)
         currentFieldDisabledReason = disabledReasonFor(currentInputEditorInfo)
         openTelemetrySessionIfNeeded()
+        refreshTouchCalibrationAsync(force = true)
         renderUi()
     }
 
@@ -1567,9 +1575,34 @@ class KeyboardService :
             setNumberRowEnabled(prefsStore.numberRowEnabled)
             setHeightScale(prefsStore.heightPreset.scale)
             setSlideTypingEnabled(prefsStore.slideTypingEnabled && !currentFieldIsPassword)
+            setTouchAdaptation(prefsStore.touchAdaptMode, latestTouchCalibration)
             val kbH = currentKeyboardHeightPx()
             mcpheePanelView?.setPanelHeightPx(kbH)
             clipboardPanelView?.setPanelHeightPx(kbH)
+        }
+    }
+
+    private fun refreshTouchCalibrationAsync(force: Boolean) {
+        val mode = prefsStore.touchAdaptMode
+        if (mode == PrefsStore.TouchAdaptMode.OFF) {
+            keyboardView?.setTouchAdaptation(mode, latestTouchCalibration)
+            return
+        }
+        val repo = telemetryRepository ?: return
+        if (!isUserUnlocked()) return
+        val now = SystemClock.uptimeMillis()
+        if (!force && latestTouchCalibration.isReady && (now - touchCalibrationLoadedAtMs) < TOUCH_CALIBRATION_REFRESH_MS) {
+            keyboardView?.setTouchAdaptation(mode, latestTouchCalibration)
+            return
+        }
+        touchCalibrationJob?.cancel()
+        touchCalibrationJob = serviceScope.launch {
+            val profile = runCatching { repo.loadTouchCalibration() }.onFailure { err ->
+                Log.e(TAG, "TOUCH_CALIBRATION_LOAD_FAILED", err)
+            }.getOrNull() ?: return@launch
+            latestTouchCalibration = profile
+            touchCalibrationLoadedAtMs = SystemClock.uptimeMillis()
+            keyboardView?.setTouchAdaptation(prefsStore.touchAdaptMode, profile)
         }
     }
 
@@ -2904,6 +2937,7 @@ class KeyboardService :
         private const val DELETE_REFRESH_DEBOUNCE_MS = 55L
         private const val TRANSIENT_NOTICE_MS = 2500L
         private const val SWIPE_SELECTION_GRACE_MS = 300L
+        private const val TOUCH_CALIBRATION_REFRESH_MS = 60_000L
         private const val MAX_EXPECTED_SEL_QUEUE = 32
         private val SENTENCE_END_CHARS = charArrayOf('.', '!', '?', '\n')
         private val AUTO_CORRECT_PUNCTUATION = hashSetOf('.', ',', '!', '?', ';', ':')

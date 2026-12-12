@@ -26,22 +26,55 @@ object KeyboardHitTester {
         val vBound = marginPx * 4f
         if (y < -vBound || y > viewHeight + vBound) return -1 to -1
 
-        var bestRow = -1
-        var bestRowDist = Float.POSITIVE_INFINITY
+        // 1. Direct 2D box containment with Voronoi center tie-breaking (supports per-key vertical adaptation).
+        var hitRow = -1
+        var hitCol = -1
+        var bestHitDistSq = Float.POSITIVE_INFINITY
         for (rowIdx in rows.indices) {
             val row = rows[rowIdx]
-            var refBox: KeyHitBox? = null
-            for (box in row) {
-                if (!box.isSpacer) {
-                    refBox = box
-                    break
+            for (colIdx in row.indices) {
+                val box = row[colIdx]
+                if (box.isSpacer) continue
+                if (x >= box.left && x <= box.right && y >= box.top && y <= box.bottom) {
+                    val dx = x - (box.left + box.right) * 0.5f
+                    val dy = y - (box.top + box.bottom) * 0.5f
+                    val dSq = dx * dx + dy * dy
+                    if (dSq < bestHitDistSq) {
+                        bestHitDistSq = dSq
+                        hitRow = rowIdx
+                        hitCol = colIdx
+                    }
                 }
             }
-            if (refBox == null) continue
-            val centerY = (refBox.top + refBox.bottom) * 0.5f
-            val distY = abs(y - centerY)
-            if (distY < bestRowDist) {
-                bestRowDist = distY
+        }
+        if (hitRow >= 0) return hitRow to hitCol
+
+        // 2. Outside all keycaps (inter-key gap, row-edge spacer, or bottom cushion): nearest row then nearest key in row.
+        var bestRow = -1
+        var bestRowGapY = Float.POSITIVE_INFINITY
+        var bestRowCenterDist = Float.POSITIVE_INFINITY
+        for (rowIdx in rows.indices) {
+            val row = rows[rowIdx]
+            var rowMinGapY = Float.POSITIVE_INFINITY
+            var rowMinCenterY = Float.POSITIVE_INFINITY
+            for (box in row) {
+                if (box.isSpacer) continue
+                val gapY = when {
+                    y < box.top -> box.top - y
+                    y > box.bottom -> y - box.bottom
+                    else -> 0f
+                }
+                val centerDist = abs(y - (box.top + box.bottom) * 0.5f)
+                if (gapY < rowMinGapY) rowMinGapY = gapY
+                if (centerDist < rowMinCenterY) rowMinCenterY = centerDist
+            }
+            if (rowMinGapY.isInfinite()) continue
+            if (
+                rowMinGapY < bestRowGapY - 1e-4f ||
+                (abs(rowMinGapY - bestRowGapY) <= 1e-4f && rowMinCenterY < bestRowCenterDist)
+            ) {
+                bestRowGapY = rowMinGapY
+                bestRowCenterDist = rowMinCenterY
                 bestRow = rowIdx
             }
         }

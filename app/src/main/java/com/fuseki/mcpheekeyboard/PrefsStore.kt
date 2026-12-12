@@ -46,6 +46,10 @@ class PrefsStore(context: Context) {
         get() = HeightPreset.fromId(prefs.getString(KEY_HEIGHT_PRESET, HeightPreset.NORMAL.id))
         set(value) = prefs.edit().putString(KEY_HEIGHT_PRESET, value.id).apply()
 
+    var touchAdaptMode: TouchAdaptMode
+        get() = TouchAdaptMode.fromId(prefs.getString(KEY_TOUCH_ADAPT_MODE, TouchAdaptMode.OFF.id))
+        set(value) = prefs.edit().putString(KEY_TOUCH_ADAPT_MODE, value.id).apply()
+
     var defaultProfile: String
         get() = normalizeProfile(prefs.getString(KEY_DEFAULT_PROFILE, PROFILE_STANDARD))
         set(value) = prefs.edit().putString(KEY_DEFAULT_PROFILE, normalizeProfile(value)).apply()
@@ -85,6 +89,17 @@ class PrefsStore(context: Context) {
         }
     }
 
+    enum class TouchAdaptMode(val id: String, val label: String) {
+        OFF("off", "Standard (uniform)"),
+        INVISIBLE("invisible", "Invisible hitboxes"),
+        VISIBLE("visible", "Visible adaptive keys");
+
+        companion object {
+            fun fromId(id: String?): TouchAdaptMode =
+                entries.firstOrNull { it.id == id } ?: OFF
+        }
+    }
+
     companion object {
         const val PROFILE_CASUAL = "casual"
         const val PROFILE_STANDARD = "standard"
@@ -98,6 +113,7 @@ class PrefsStore(context: Context) {
         private const val KEY_SLIDE_TYPING = "slide_typing_enabled"
         private const val KEY_TELEMETRY = "telemetry_enabled"
         private const val KEY_HEIGHT_PRESET = "height_preset"
+        private const val KEY_TOUCH_ADAPT_MODE = "touch_adapt_mode"
         private const val KEY_DEFAULT_PROFILE = "default_profile"
         private const val KEY_PKG_PROFILE_PREFIX = "pkg_profile_"
 

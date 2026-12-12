@@ -17,10 +17,12 @@ import android.widget.LinearLayout
 import android.widget.PopupWindow
 import android.widget.TextView
 import androidx.core.content.ContextCompat
+import com.fuseki.mcpheekeyboard.PrefsStore
 import com.fuseki.mcpheekeyboard.R
 import com.fuseki.mcpheekeyboard.mcphee.ShiftMode
 import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
+import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
@@ -50,8 +52,11 @@ class KeyboardView @JvmOverloads constructor(
     private var hapticsEnabled: Boolean = true
     private var slideTypingEnabled: Boolean = true
     private var enterLabel: String = "\u21b5"
+    private var touchAdaptMode: PrefsStore.TouchAdaptMode = PrefsStore.TouchAdaptMode.OFF
+    private var touchCalibration: TouchCalibration.Profile = TouchCalibration.EMPTY
 
     private var keyDefs: List<List<KeyDef>> = KeyboardLayout.QWERTY.getRows(false)
+    private var baseKeyRects: MutableList<MutableList<RectF>> = mutableListOf()
     private var keyRects: MutableList<MutableList<RectF>> = mutableListOf()
     private var keyHitBoxes: List<List<KeyHitBox>> = emptyList()
     private var coordMapper: SwipeCoordMapper? = null
@@ -118,6 +123,17 @@ class KeyboardView @JvmOverloads constructor(
         style = Paint.Style.STROKE
         strokeWidth = 1f * density
         color = keyBorderColor
+    }
+    private val adaptedBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1.2f * density
+        color = swipeTrailColor
+        alpha = 85
+    }
+    private val centroidDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = swipeTrailColor
+        alpha = 52
     }
     private var staticKeysBitmap: Bitmap? = null
     private var staticKeysCanvas: Canvas? = null
@@ -195,6 +211,18 @@ class KeyboardView @JvmOverloads constructor(
         invalidate()
     }
 
+    fun setTouchAdaptation(mode: PrefsStore.TouchAdaptMode, profile: TouchCalibration.Profile) {
+        if (touchAdaptMode == mode && touchCalibration == profile) return
+        touchAdaptMode = mode
+        touchCalibration = profile
+        if (width > 0) {
+            calculateKeyPositions()
+        } else {
+            staticBitmapDirty = true
+        }
+        invalidate()
+    }
+
     fun setExtraBottomTouchPaddingPx(px: Int) {
         val coerced = px.coerceAtLeast(0)
         if (extraBottomTouchPadPx == coerced) return
@@ -238,6 +266,7 @@ class KeyboardView @JvmOverloads constructor(
 
     private fun calculateKeyPositions() {
         keyRects.clear()
+        baseKeyRects.clear()
         val totalWidth = width.toFloat()
         if (totalWidth <= 0f) {
             keyHitBoxes = emptyList()
@@ -246,10 +275,13 @@ class KeyboardView @JvmOverloads constructor(
 
         val hitBoxes = ArrayList<List<KeyHitBox>>(keyDefs.size)
         val scaledKeyH = baseKeyHeight * heightScale
+        val adaptActive = currentLayout == KeyboardLayout.QWERTY &&
+            touchCalibration.isReady &&
+            touchAdaptMode != PrefsStore.TouchAdaptMode.OFF
         var y = keyMargin
         for (row in keyDefs) {
-            val rowRects = mutableListOf<RectF>()
-            val rowHitBoxes = ArrayList<KeyHitBox>(row.size)
+            val rowBaseRects = mutableListOf<RectF>()
+            val rowBaseBoxes = ArrayList<TouchCalibration.Box>(row.size)
             val totalWeight = row.sumOf { it.width.toDouble() }.toFloat().coerceAtLeast(1f)
             val nonSpacerCount = row.count { !it.isSpacer }
             val availableWidth = (totalWidth - keyMargin * (nonSpacerCount + 1)).coerceAtLeast(1f)
@@ -257,16 +289,55 @@ class KeyboardView @JvmOverloads constructor(
             for (keyDef in row) {
                 val keyWidth = (keyDef.width / totalWeight) * availableWidth
                 val rect = RectF(x, y, x + keyWidth, y + scaledKeyH)
-                rowRects.add(rect)
-                rowHitBoxes.add(KeyHitBox(rect.left, rect.top, rect.right, rect.bottom, keyDef.isSpacer))
+                rowBaseRects.add(rect)
+                rowBaseBoxes.add(TouchCalibration.Box(rect.left, rect.top, rect.right, rect.bottom))
                 x += if (keyDef.isSpacer) keyWidth else keyWidth + keyMargin
             }
-            keyRects.add(rowRects)
-            hitBoxes.add(rowHitBoxes)
+            baseKeyRects.add(rowBaseRects)
+
+            if (adaptActive && touchAdaptMode == PrefsStore.TouchAdaptMode.VISIBLE) {
+                val adapted = TouchCalibration.adaptRowBoxes(
+                    row = row,
+                    baseBoxes = rowBaseBoxes,
+                    profile = touchCalibration,
+                    marginPx = keyMargin,
+                    verticalShiftScale = 0.25f,
+                    maxVerticalShiftPx = keyMargin * 0.35f,
+                )
+                keyRects.add(adapted.mapTo(mutableListOf()) { RectF(it.left, it.top, it.right, it.bottom) })
+                hitBoxes.add(
+                    adapted.mapIndexed { idx, box ->
+                        KeyHitBox(box.left, box.top, box.right, box.bottom, row[idx].isSpacer)
+                    },
+                )
+            } else if (adaptActive && touchAdaptMode == PrefsStore.TouchAdaptMode.INVISIBLE) {
+                val adaptedHits = TouchCalibration.adaptRowBoxes(
+                    row = row,
+                    baseBoxes = rowBaseBoxes,
+                    profile = touchCalibration,
+                    marginPx = keyMargin,
+                    verticalShiftScale = 0.75f,
+                    maxVerticalShiftPx = scaledKeyH * 0.16f,
+                )
+                keyRects.add(rowBaseRects.mapTo(mutableListOf()) { RectF(it) })
+                hitBoxes.add(
+                    adaptedHits.mapIndexed { idx, box ->
+                        KeyHitBox(box.left, box.top, box.right, box.bottom, row[idx].isSpacer)
+                    },
+                )
+            } else {
+                keyRects.add(rowBaseRects.mapTo(mutableListOf()) { RectF(it) })
+                hitBoxes.add(
+                    rowBaseBoxes.mapIndexed { idx, box ->
+                        KeyHitBox(box.left, box.top, box.right, box.bottom, row[idx].isSpacer)
+                    },
+                )
+            }
             y += scaledKeyH + keyMargin
         }
         keyHitBoxes = hitBoxes
-        coordMapper = buildCoordMapper()
+        // Always anchor canonical coordinate mapping to uniform unadapted rects so telemetry never drifts recursively.
+        coordMapper = buildCoordMapper(baseKeyRects)
         staticBitmapDirty = true
     }
 
@@ -287,10 +358,11 @@ class KeyboardView @JvmOverloads constructor(
             c.drawColor(keyboardBgColor)
             for ((rowIndex, row) in keyDefs.withIndex()) {
                 val rectRow = keyRects.getOrNull(rowIndex) ?: continue
+                val baseRow = baseKeyRects.getOrNull(rowIndex)
                 for ((colIndex, keyDef) in row.withIndex()) {
                     if (keyDef.isSpacer) continue
                     val rect = rectRow.getOrNull(colIndex) ?: continue
-                    drawKey(c, rect, keyDef, isPressed = false)
+                    drawKey(c, rect, baseRow?.getOrNull(colIndex), keyDef, isPressed = false)
                 }
             }
             staticBitmapDirty = false
@@ -306,19 +378,21 @@ class KeyboardView @JvmOverloads constructor(
             if (pressedRow >= 0 && pressedCol >= 0) {
                 val keyDef = keyDefs.getOrNull(pressedRow)?.getOrNull(pressedCol)
                 val rect = keyRects.getOrNull(pressedRow)?.getOrNull(pressedCol)
+                val baseRect = baseKeyRects.getOrNull(pressedRow)?.getOrNull(pressedCol)
                 if (keyDef != null && !keyDef.isSpacer && rect != null) {
-                    drawKey(canvas, rect, keyDef, isPressed = true)
+                    drawKey(canvas, rect, baseRect, keyDef, isPressed = true)
                 }
             }
         } else {
             canvas.drawColor(keyboardBgColor)
             for ((rowIndex, row) in keyDefs.withIndex()) {
                 val rectRow = keyRects.getOrNull(rowIndex) ?: continue
+                val baseRow = baseKeyRects.getOrNull(rowIndex)
                 for ((colIndex, keyDef) in row.withIndex()) {
                     if (keyDef.isSpacer) continue
                     val rect = rectRow.getOrNull(colIndex) ?: continue
                     val isPressed = rowIndex == pressedRow && colIndex == pressedCol
-                    drawKey(canvas, rect, keyDef, isPressed)
+                    drawKey(canvas, rect, baseRow?.getOrNull(colIndex), keyDef, isPressed)
                 }
             }
         }
@@ -328,9 +402,20 @@ class KeyboardView @JvmOverloads constructor(
         }
     }
 
-    private fun drawKey(canvas: Canvas, rect: RectF, keyDef: KeyDef, isPressed: Boolean) {
+    private fun drawKey(canvas: Canvas, rect: RectF, baseRect: RectF?, keyDef: KeyDef, isPressed: Boolean) {
         val isAccentKey = !isPressed &&
             (keyDef.code == KeyCode.ENTER || (keyDef.code == KeyCode.SHIFT && shiftMode != ShiftMode.OFF) || (keyDef.code == KeyCode.SELECT_TOGGLE && selectMode))
+        val visibleAdaptCal = if (
+            touchAdaptMode == PrefsStore.TouchAdaptMode.VISIBLE &&
+            currentLayout == KeyboardLayout.QWERTY &&
+            touchCalibration.isReady &&
+            !keyDef.isSpecial &&
+            keyDef.label.length == 1
+        ) {
+            touchCalibration.forChar(keyDef.label[0])
+        } else {
+            null
+        }
         keyPaint.color = when {
             isPressed -> keyPressedBgColor
             keyDef.code == KeyCode.ENTER -> actionBgColor
@@ -341,7 +426,26 @@ class KeyboardView @JvmOverloads constructor(
         }
         canvas.drawRoundRect(rect, keyCornerRadius, keyCornerRadius, keyPaint)
         if (!isAccentKey && !isPressed) {
-            canvas.drawRoundRect(rect, keyCornerRadius, keyCornerRadius, keyBorderPaint)
+            val noticeablyAdapted = visibleAdaptCal != null &&
+                (abs(visibleAdaptCal.biasX) >= 0.06f || abs(visibleAdaptCal.widthWeight - 1f) >= 0.05f)
+            canvas.drawRoundRect(
+                rect,
+                keyCornerRadius,
+                keyCornerRadius,
+                if (noticeablyAdapted) adaptedBorderPaint else keyBorderPaint,
+            )
+        }
+
+        if (visibleAdaptCal != null && !isPressed && baseRect != null) {
+            val mapper = coordMapper
+            if (mapper != null) {
+                val dotPad = 4f * density
+                val rawDotX = baseRect.centerX() + visibleAdaptCal.biasX * mapper.unitW
+                val rawDotY = baseRect.centerY() + visibleAdaptCal.biasY * mapper.unitH
+                val dotX = rawDotX.coerceIn(rect.left + dotPad, (rect.right - dotPad).coerceAtLeast(rect.left + dotPad))
+                val dotY = rawDotY.coerceIn(rect.top + dotPad, (rect.bottom - dotPad).coerceAtLeast(rect.top + dotPad))
+                canvas.drawCircle(dotX, dotY, 2.4f * density, centroidDotPaint)
+            }
         }
 
         val displayLabel = displayLabelFor(keyDef)
@@ -665,13 +769,13 @@ class KeyboardView @JvmOverloads constructor(
         }
     }
 
-    private fun buildCoordMapper(): SwipeCoordMapper? {
+    private fun buildCoordMapper(sourceRects: List<List<RectF>>): SwipeCoordMapper? {
         if (currentLayout != KeyboardLayout.QWERTY) return null
         var qRect: RectF? = null
         var pRect: RectF? = null
         var zRect: RectF? = null
         for ((rowIdx, row) in keyDefs.withIndex()) {
-            val rectRow = keyRects.getOrNull(rowIdx) ?: continue
+            val rectRow = sourceRects.getOrNull(rowIdx) ?: continue
             for ((colIdx, keyDef) in row.withIndex()) {
                 val rect = rectRow.getOrNull(colIdx) ?: continue
                 when (keyDef.label) {

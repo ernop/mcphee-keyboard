@@ -327,6 +327,53 @@
                 android:textColor="@color/text_primary" />
         </RadioGroup>
 
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/spacing_medium"
+            android:text="Touch Adaptation (from local tap history)"
+            android:textColor="@color/text_secondary"
+            android:textSize="13sp" />
+
+        <RadioGroup
+            android:id="@+id/radioGroupTouchAdapt"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <RadioButton
+                android:id="@+id/radioTouchAdaptOff"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:buttonTint="@color/secondary"
+                android:text="Standard (uniform keys)"
+                android:textColor="@color/text_primary" />
+
+            <RadioButton
+                android:id="@+id/radioTouchAdaptInvisible"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:buttonTint="@color/secondary"
+                android:text="Invisible hitboxes (uniform look, adapted tap zones)"
+                android:textColor="@color/text_primary" />
+
+            <RadioButton
+                android:id="@+id/radioTouchAdaptVisible"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:buttonTint="@color/secondary"
+                android:text="Visible adaptive keys (resized keycaps + thumb dots)"
+                android:textColor="@color/text_primary" />
+        </RadioGroup>
+
+        <TextView
+            android:id="@+id/textTouchAdaptStatus"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:textColor="@color/text_secondary"
+            android:textSize="12sp" />
+
         <View
             android:layout_width="match_parent"
             android:layout_height="1dp"

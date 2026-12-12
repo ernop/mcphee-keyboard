@@ -121,11 +121,15 @@ keyboards refuse to ship:
    (fixes `,` ↔ `Nav` mis-taps in [Issue 06](issues/06-bottom-row-nav-crowding-and-top-bar-jump.md)
    and expands Space to `4.9–5.0u`; optionally relocating forward `Del` expands Space to `5.8u`
    cleanly spanning `c v b n m`).
-5. **Invisible per-key touch-center calibration from telemetry:** Shift each key's hidden hit
-   center toward `@ernop`'s measured `(mean_dx, mean_dy)` (e.g., Row 1 averages `-0.13` high,
-   `p` averages `-0.26` left, `q` averages `+0.33` right) while keeping visual labels aligned.
-6. **Turn off Android's OS `Add to dictionary` popup:** Make `McPheeSpellCheckerService`
-   opt-out/disabled so tapping words never triggers Android's useless system dictionary popup.
+5. **Per-key touch adaptation from telemetry (implemented as 3-way option):** `TouchCalibration`
+   fits Bayesian-damped `(biasX, biasY, widthWeight)` per letter from local `mcphee_telemetry.db`
+   while anchoring `SwipeCoordMapper` to fixed uniform key rects (anti-runaway invariant).
+   User picks **Standard (uniform)**, **Invisible hitboxes** (uniform keycaps + 2D horizontal &
+   vertical Voronoi hitboxes), or **Visible adaptive keys** (resized/shifted keycaps + subtle
+   thumb-landing dots + 1:1 WYSIWYG hitboxes) in `SettingsActivity`.
+6. **Turn off Android's OS `Add to dictionary` popup (implemented):** `deploy.sh --full` sets
+   `spell_checker_enabled 0` and `SettingsActivity` recommends keeping Android's system spell
+   checker OFF so Gboard and Android's hardcoded `"Add to dictionary"` popup never interfere.
 
 ---
 
@@ -207,6 +211,8 @@ Telemetry evaluation is a **living foundation that evolves with the data**, not 
 - [x] **100% Native Kotlin engine cutover:** Retired QuickJS/`mcphee.js`; `65×` faster cold analysis (`4ms`), `35×` faster Hunspell (`6ms`), `38/38` tests passing.
 - [x] **Android pre-Send telemetry fix:** Retain last non-empty session text before Send/Enter clears the field.
 - [x] **PC full-typing telemetry service built & dry-run verified** in `mybrowser/utilities/pc-typing-telemetry/`.
+- [x] **3-way Adaptive Touch Calibration (`Standard` / `Invisible hitboxes` / `Visible adaptive keys`):** Live on-device calibration from `mcphee_telemetry.db` with fixed-canonical anti-runaway anchoring.
+- [x] **Android system spell checker disabled:** Set `spell_checker_enabled 0` on Pixel 9 Pro XL, updated `deploy.sh --full`, and flipped `SettingsActivity` status to recommend OFF.
 
 ### Track B0 — Immediate High-Impact Bugs & Ergonomics (Zero UI-Decision Blockers)
 1. **[Issue 14](issues/14-spacebar-drag-mutates-to-vbn.md):** Lock Spacebar down-touches against
@@ -218,7 +224,6 @@ Telemetry evaluation is a **living foundation that evolves with the data**, not 
 4. **[Issue 02](issues/02-context-cache-pollutes-suggestions.md) & [Issue 10](issues/10-uncaught-single-letter-and-contraction-slips.md):**
    Stop polluting `cachedContextWords` with unverified/partial prefixes; catch standalone `s` → `a`
    and contextual `id` → `I'd`.
-5. **Disable OS dictionary popup:** Stop Android system `Add to dictionary` popups cleanly.
 
 ### Track A1 — Stationary Direct Chrome, Full-Text Edit Mode & Smart Clip Drawer (`Issues 03, 05, 06, 07, 08, 11, 12`)
 1. Implement zero-jump direct header (chosen **L1 2-Row** or **L2 3-Row** — zero 2-step toolboxes)

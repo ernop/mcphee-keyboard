@@ -5,6 +5,9 @@ import android.content.Context
 import android.database.DatabaseUtils
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
+import com.fuseki.mcpheekeyboard.ui.TouchCalibration
+import kotlin.math.abs
 
 data class TelemetryStats(
     val sessionCount: Long = 0L,
@@ -204,6 +207,70 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             keyEventCount = DatabaseUtils.queryNumEntries(db, TABLE_KEY_EVENTS),
             correctionCount = DatabaseUtils.queryNumEntries(db, TABLE_CORRECTION_EVENTS),
         )
+    }
+
+    /**
+     * Computes per-key touch bias and scatter from recent tap telemetry (`key_events`),
+     * filtering Spacebar-band drag outliers and gross wrong-key slips.
+     */
+    @Synchronized
+    fun computeTouchCalibration(maxRecentTaps: Int = 12_000): TouchCalibration.Profile {
+        val db = readableDatabase
+        val count = IntArray(26)
+        val sumDx = DoubleArray(26)
+        val sumDy = DoubleArray(26)
+        val sumDxSq = DoubleArray(26)
+        val sumDySq = DoubleArray(26)
+
+        db.rawQuery(
+            """
+            SELECT lower(key_label), canonical_x, canonical_y
+            FROM $TABLE_KEY_EVENTS
+            WHERE event_type = 'tap'
+              AND length(key_label) = 1
+              AND canonical_x IS NOT NULL
+              AND canonical_y IS NOT NULL
+            ORDER BY id DESC
+            LIMIT ?
+            """.trimIndent(),
+            arrayOf(maxRecentTaps.toString()),
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val label = cursor.getString(0) ?: continue
+                if (label.length != 1) continue
+                val ch = label[0]
+                if (ch !in 'a'..'z') continue
+                val cx = cursor.getFloat(1)
+                val cy = cursor.getFloat(2)
+                if (cy > TouchCalibration.SPACEBAR_OUTLIER_Y) continue
+                val idx = ch - 'a'
+                val dx = cx - SwipeGeometry.keyX(idx)
+                val dy = cy - SwipeGeometry.keyY(idx)
+                if (abs(dx) > TouchCalibration.MAX_CLEAN_ABS_DX || abs(dy) > TouchCalibration.MAX_CLEAN_ABS_DY) continue
+                count[idx]++
+                sumDx[idx] += dx.toDouble()
+                sumDy[idx] += dy.toDouble()
+                sumDxSq[idx] += dx.toDouble() * dx.toDouble()
+                sumDySq[idx] += dy.toDouble() * dy.toDouble()
+            }
+        }
+
+        val aggregates = ArrayList<TouchCalibration.RawKeyAggregate>(26)
+        for (i in 0 until 26) {
+            if (count[i] > 0) {
+                aggregates.add(
+                    TouchCalibration.RawKeyAggregate(
+                        ch = ('a'.code + i).toChar(),
+                        count = count[i],
+                        sumDx = sumDx[i],
+                        sumDy = sumDy[i],
+                        sumDxSq = sumDxSq[i],
+                        sumDySq = sumDySq[i],
+                    ),
+                )
+            }
+        }
+        return TouchCalibration.buildProfile(aggregates)
     }
 
     @Synchronized
