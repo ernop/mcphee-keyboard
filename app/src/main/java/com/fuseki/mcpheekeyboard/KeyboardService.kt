@@ -177,6 +177,8 @@ class KeyboardService :
     private var analyzeJob: Job? = null
     private var refreshJob: Job? = null
     private var capsJob: Job? = null
+    private var transientNoticeJob: Job? = null
+    private var transientNotice: String? = null
     private var inputGeneration: Long = 0L
     private var selectMode = false
     private var suppressNextSelectionAnalyze: Boolean = false
@@ -358,6 +360,8 @@ class KeyboardService :
             showCopiedFeedback = false
             copiedFeedbackJob?.cancel()
             copiedFeedbackJob = null
+            clearTransientNotice(render = false)
+            resetSelectMode()
             sessionRevertedWords.clear()
             cachedContextWords.clear()
             cachedContextSnapshot = emptySet()
@@ -474,6 +478,8 @@ class KeyboardService :
         copiedFeedbackJob?.cancel()
         copiedFeedbackJob = null
         showCopiedFeedback = false
+        clearTransientNotice(render = false)
+        resetSelectMode()
         super.onFinishInputView(finishingInput)
     }
 
@@ -482,6 +488,8 @@ class KeyboardService :
         unregisterUserUnlockedReceiver()
         copiedFeedbackJob?.cancel()
         copiedFeedbackJob = null
+        transientNoticeJob?.cancel()
+        transientNoticeJob = null
         analyzeJob?.cancel()
         refreshJob?.cancel()
         capsJob?.cancel()
@@ -631,7 +639,10 @@ class KeyboardService :
                 updateShiftDisplay()
             }
             KeyCode.SYMBOLS -> toggleSymbolsLayout()
-            KeyCode.LETTERS -> keyboardView?.setLayout(KeyboardLayout.QWERTY)
+            KeyCode.LETTERS -> {
+                resetSelectMode()
+                keyboardView?.setLayout(KeyboardLayout.QWERTY)
+            }
             else -> {
                 val text = if (shiftState.isUpperCase && keyLabel.length == 1 && keyLabel[0].isLetter()) {
                     keyLabel.uppercase()
@@ -1072,6 +1083,10 @@ class KeyboardService :
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         startActivity(intent)
+    }
+
+    override fun onDismissTransientNotice() {
+        clearTransientNotice(render = true)
     }
 
     // ---- McpheePanelView.Listener ----
@@ -2409,6 +2424,52 @@ class KeyboardService :
         renderStrip()
     }
 
+    private fun resetSelectMode() {
+        if (!selectMode) return
+        selectMode = false
+        keyboardView?.setSelectMode(false)
+    }
+
+    private fun showTransientNotice(message: String) {
+        transientNoticeJob?.cancel()
+        transientNotice = message
+        renderStrip()
+        transientNoticeJob = serviceScope.launch {
+            delay(TRANSIENT_NOTICE_MS)
+            transientNotice = null
+            transientNoticeJob = null
+            renderStrip()
+        }
+    }
+
+    private fun clearTransientNotice(render: Boolean) {
+        transientNoticeJob?.cancel()
+        transientNoticeJob = null
+        if (transientNotice != null) {
+            transientNotice = null
+            if (render) renderStrip()
+        }
+    }
+
+    private fun performContextActionOrReport(
+        ic: InputConnection,
+        actionId: Int,
+        actionName: String,
+    ): Boolean {
+        val ok = runCatching { ic.performContextMenuAction(actionId) }.getOrElse { t ->
+            Log.e(
+                TAG,
+                "context_action_error action=$actionName err=${t.javaClass.simpleName} pkg=${currentPackageName ?: "unknown"}",
+            )
+            false
+        }
+        if (!ok) {
+            Log.w(TAG, "context_action_rejected action=$actionName pkg=${currentPackageName ?: "unknown"}")
+            showTransientNotice("Field rejected $actionName")
+        }
+        return ok
+    }
+
     private fun handleNavKey(ic: InputConnection, keyCode: Int): Boolean {
         val dpad = when (keyCode) {
             KeyCode.LEFT, KeyCode.WORD_LEFT -> KeyEvent.KEYCODE_DPAD_LEFT
@@ -2425,8 +2486,19 @@ class KeyboardService :
             if (selectMode) meta = meta or KeyEvent.META_SHIFT_ON
             prepareForCaretMove()
             val now = SystemClock.uptimeMillis()
-            ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, dpad, 0, meta))
-            ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, dpad, 0, meta))
+            val downOk = runCatching {
+                ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, dpad, 0, meta))
+            }.getOrDefault(false)
+            val upOk = runCatching {
+                ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, dpad, 0, meta))
+            }.getOrDefault(false)
+            if (!downOk || !upOk) {
+                Log.w(
+                    TAG,
+                    "nav_key_rejected code=$keyCode dpad=$dpad meta=$meta down=$downOk up=$upOk pkg=${currentPackageName ?: "unknown"}",
+                )
+                showTransientNotice("Field rejected cursor move")
+            }
             recordKeyTelemetry("nav", keyCode, dpad.toString())
             return true
         }
@@ -2438,24 +2510,25 @@ class KeyboardService :
             }
             KeyCode.SELECT_ALL -> {
                 invalidateLocalTypingState()
-                ic.performContextMenuAction(android.R.id.selectAll)
-                hasSelection = !runCatching { ic.getSelectedText(0) }.getOrNull().isNullOrEmpty()
-                refreshCursorWordContext(ic)
-                renderUtilityBar()
+                if (performContextActionOrReport(ic, android.R.id.selectAll, "Select all")) {
+                    hasSelection = !runCatching { ic.getSelectedText(0) }.getOrNull().isNullOrEmpty()
+                    refreshCursorWordContext(ic)
+                    renderUtilityBar()
+                }
                 recordKeyTelemetry("nav", keyCode, "All")
             }
             KeyCode.CUT -> {
                 invalidateLocalTypingState()
-                ic.performContextMenuAction(android.R.id.cut)
+                performContextActionOrReport(ic, android.R.id.cut, "Cut")
                 recordKeyTelemetry("nav", keyCode, "Cut")
             }
             KeyCode.COPY -> {
-                ic.performContextMenuAction(android.R.id.copy)
+                performContextActionOrReport(ic, android.R.id.copy, "Copy")
                 recordKeyTelemetry("nav", keyCode, "Copy")
             }
             KeyCode.PASTE -> {
                 invalidateLocalTypingState()
-                ic.performContextMenuAction(android.R.id.paste)
+                performContextActionOrReport(ic, android.R.id.paste, "Paste")
                 recordKeyTelemetry("nav", keyCode, "Paste")
             }
             else -> return false
@@ -2705,6 +2778,7 @@ class KeyboardService :
             swipeAlternatives = lastSwipeState?.alternatives.orEmpty(),
             activeSuggestions = activeSuggestions,
             activeWord = activeWord,
+            transientNotice = transientNotice,
         )
     }
 
@@ -2798,6 +2872,7 @@ class KeyboardService :
         private const val LOCAL_SUGGEST_DEBOUNCE_MS = 16L
         private const val REFRESH_DEBOUNCE_MS = 60L
         private const val DELETE_REFRESH_DEBOUNCE_MS = 55L
+        private const val TRANSIENT_NOTICE_MS = 2500L
         private const val SWIPE_SELECTION_GRACE_MS = 300L
         private const val MAX_EXPECTED_SEL_QUEUE = 32
         private val SENTENCE_END_CHARS = charArrayOf('.', '!', '?', '\n')

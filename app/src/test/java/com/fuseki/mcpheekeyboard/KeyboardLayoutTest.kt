@@ -26,7 +26,14 @@ class KeyboardLayoutTest {
         assertTrue(flatQwerty.any { it.code == KeyCode.ENTER })
         assertTrue(flatQwerty.any { it.code == KeyCode.NAV })
         val nav = KeyboardLayout.NAV.getRows(false).flatten().map { it.code }
-        for (code in listOf(KeyCode.LEFT, KeyCode.RIGHT, KeyCode.UP, KeyCode.DOWN, KeyCode.WORD_LEFT, KeyCode.WORD_RIGHT, KeyCode.SELECT_TOGGLE)) {
+        for (code in listOf(
+            KeyCode.LEFT, KeyCode.RIGHT, KeyCode.UP, KeyCode.DOWN,
+            KeyCode.WORD_LEFT, KeyCode.WORD_RIGHT,
+            KeyCode.HOME, KeyCode.END,
+            KeyCode.SELECT_TOGGLE, KeyCode.SELECT_ALL,
+            KeyCode.CUT, KeyCode.COPY, KeyCode.PASTE,
+            KeyCode.LETTERS, KeyCode.SPACE, KeyCode.DELETE, KeyCode.FORWARD_DELETE, KeyCode.ENTER,
+        )) {
             assertTrue("NAV missing $code", code in nav)
         }
 

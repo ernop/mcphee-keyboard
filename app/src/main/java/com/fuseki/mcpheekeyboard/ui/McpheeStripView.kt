@@ -41,6 +41,7 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         fun onClipChipClicked(clip: ClipItem)
         fun onToggleClipboardPanel()
         fun onOpenSettings()
+        fun onDismissTransientNotice() {}
     }
 
     var listener: Listener? = null
@@ -105,6 +106,7 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
     private var activeSuggestions: List<TapSuggestion> = emptyList()
     private var activeWord: String? = null
     private var fieldDisabledReason: String? = null
+    private var transientNotice: String? = null
     private var activeMcpheePanel: Boolean = false
     private var activeClipPanel: Boolean = false
 
@@ -114,6 +116,7 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         val backwardFix: McPheeBackwardFix?,
         val recentClips: List<ClipItem>,
         val fieldDisabledReason: String?,
+        val transientNotice: String?,
         val activeMcpheePanel: Boolean,
         val activeClipPanel: Boolean,
         val swipeAlternatives: List<String>,
@@ -200,6 +203,7 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         swipeAlternatives: List<String> = emptyList(),
         activeSuggestions: List<TapSuggestion> = emptyList(),
         activeWord: String? = null,
+        transientNotice: String? = null,
     ) {
         val signature = RenderSignature(
             status = runtimeState.status,
@@ -207,6 +211,7 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
             backwardFix = backwardFix,
             recentClips = recentClips,
             fieldDisabledReason = fieldDisabledReason,
+            transientNotice = transientNotice,
             activeMcpheePanel = activeMcpheePanel,
             activeClipPanel = activeClipPanel,
             swipeAlternatives = swipeAlternatives,
@@ -221,6 +226,7 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         this.backwardFix = backwardFix
         this.recentClips = recentClips
         this.fieldDisabledReason = fieldDisabledReason
+        this.transientNotice = transientNotice
         this.activeMcpheePanel = activeMcpheePanel
         this.activeClipPanel = activeClipPanel
         this.swipeAlternatives = swipeAlternatives
@@ -395,6 +401,14 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
                 if (slot.view.visibility != View.GONE) {
                     slot.view.visibility = View.GONE
                 }
+            }
+        }
+
+        val notice = transientNotice
+        if (!notice.isNullOrEmpty()) {
+            showedPrimaryContent = true
+            bindChip("! $notice", errColor, textOnAccent, bold = false) {
+                listener?.onDismissTransientNotice()
             }
         }
 
