@@ -32,6 +32,7 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         fun onApplyBackwardFix()
         fun onApplyBackwardAlternative(fix: McPheeFix)
         fun onIssueChipClicked(issue: McPheeIssue)
+        fun onToggleAiPanel()
         fun onToggleClipboardPanel()
         fun onOpenSettings()
         fun onDismissTransientNotice() {}
@@ -57,6 +58,8 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
     private val backwardFixBg: GradientDrawable
     private val chipScroll: HorizontalScrollView
     private val chipRow: LinearLayout
+    private val aiBtn: TextView
+    private val aiBg: GradientDrawable
     private val clipboardBtn: TextView
     private val clipboardBg: GradientDrawable
     private val settingsBtn: TextView
@@ -97,6 +100,7 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
     private var fieldDisabledReason: String? = null
     private var transientNotice: String? = null
     private var activeMcpheePanel: Boolean = false
+    private var activeAiPanel: Boolean = false
     private var activeClipPanel: Boolean = false
 
     private data class RenderSignature(
@@ -107,6 +111,7 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         val fieldDisabledReason: String?,
         val transientNotice: String?,
         val activeMcpheePanel: Boolean,
+        val activeAiPanel: Boolean,
         val activeClipPanel: Boolean,
     )
 
@@ -162,12 +167,20 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         }
         barRow.addView(chipScroll, LayoutParams(0, chipHeightPx, 1f))
 
+        aiBg = makeDrawable()
+        aiBtn = makeActionChip("AI", aiBg, padH = dp(6), minW = dp(30)) {
+            listener?.onToggleAiPanel()
+        }
+        barRow.addView(aiBtn, LayoutParams(LayoutParams.WRAP_CONTENT, chipHeightPx).apply {
+            marginStart = dp(4)
+        })
+
         clipboardBg = makeDrawable()
-        clipboardBtn = makeActionChip("Clip", clipboardBg, padH = dp(8), minW = dp(38)) {
+        clipboardBtn = makeActionChip("Clip", clipboardBg, padH = dp(7), minW = dp(36)) {
             listener?.onToggleClipboardPanel()
         }
         barRow.addView(clipboardBtn, LayoutParams(LayoutParams.WRAP_CONTENT, chipHeightPx).apply {
-            marginStart = dp(4)
+            marginStart = dp(3)
         })
 
         settingsBg = makeDrawable()
@@ -201,6 +214,7 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         activeWordIsUnknown: Boolean,
         fieldDisabledReason: String?,
         activeMcpheePanel: Boolean,
+        activeAiPanel: Boolean,
         activeClipPanel: Boolean,
         transientNotice: String? = null,
     ) {
@@ -212,6 +226,7 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
             fieldDisabledReason = fieldDisabledReason,
             transientNotice = transientNotice,
             activeMcpheePanel = activeMcpheePanel,
+            activeAiPanel = activeAiPanel,
             activeClipPanel = activeClipPanel,
         )
         if (signature == lastRenderSignature) return
@@ -224,6 +239,7 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         this.fieldDisabledReason = fieldDisabledReason
         this.transientNotice = transientNotice
         this.activeMcpheePanel = activeMcpheePanel
+        this.activeAiPanel = activeAiPanel
         this.activeClipPanel = activeClipPanel
 
         val bfPair = backwardFix?.takeIf { it.found }?.let { it.from to it.to }
@@ -303,6 +319,7 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
     }
 
     private fun renderPanelToggles() {
+        styleReusableChip(aiBtn, aiBg, btnSurface, textPrimary, activeAiPanel)
         styleReusableChip(clipboardBtn, clipboardBg, btnSurface, textPrimary, activeClipPanel)
         styleReusableChip(settingsBtn, settingsBg, btnSurface, textPrimary, highlighted = false)
     }

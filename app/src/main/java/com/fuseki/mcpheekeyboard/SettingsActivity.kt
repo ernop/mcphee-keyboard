@@ -16,13 +16,20 @@ import android.view.textservice.TextServicesManager
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.LinearLayout
 import android.widget.RadioGroup
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.fuseki.mcpheekeyboard.clipboard.ClipboardHistoryActivity
+import com.fuseki.mcpheekeyboard.llm.LlmAction
+import com.fuseki.mcpheekeyboard.llm.LlmClient
+import com.fuseki.mcpheekeyboard.llm.LlmConfig
+import com.fuseki.mcpheekeyboard.llm.LlmConfigStore
+import com.fuseki.mcpheekeyboard.llm.LlmResult
 import com.fuseki.mcpheekeyboard.mcphee.AndroidMcPheeLogger
 import com.fuseki.mcpheekeyboard.mcphee.McPheeRuntimeHolder
 import com.fuseki.mcpheekeyboard.swipe.SwipeEngineHolder
@@ -42,13 +49,20 @@ class SettingsActivity : AppCompatActivity() {
 
     private val logger = AndroidMcPheeLogger()
     private lateinit var prefsStore: PrefsStore
+    private lateinit var llmConfigStore: LlmConfigStore
+    private var currentLlmConfig: LlmConfig = LlmConfig()
 
+    private lateinit var scrollSettings: ScrollView
     private lateinit var textBuildInfo: TextView
     private lateinit var textKeyboardStatus: TextView
     private lateinit var textSpellCheckerStatus: TextView
     private lateinit var textMcpheeStatus: TextView
     private lateinit var textTelemetryStatus: TextView
     private lateinit var textTouchAdaptStatus: TextView
+    private lateinit var textAiStatus: TextView
+    private lateinit var editAiEndpoint: EditText
+    private lateinit var editAiModel: EditText
+    private lateinit var editAiApiKey: EditText
     private lateinit var buttonRetryMcphee: Button
     private lateinit var editPlayground: EditText
     private lateinit var textPlaygroundSummary: TextView
@@ -59,9 +73,11 @@ class SettingsActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_settings)
         prefsStore = PrefsStore(this)
+        llmConfigStore = LlmConfigStore(this)
         McPheeRuntimeHolder.ensureStarted(this, prefsStore.defaultProfile)
         SwipeEngineHolder.ensureStarted(this)
 
+        scrollSettings = findViewById(R.id.scrollSettings)
         textBuildInfo = findViewById(R.id.textBuildInfo)
         textBuildInfo.setOnClickListener { updateBuildInfo() }
         textKeyboardStatus = findViewById(R.id.textKeyboardStatus)
@@ -69,6 +85,10 @@ class SettingsActivity : AppCompatActivity() {
         textMcpheeStatus = findViewById(R.id.textMcpheeStatus)
         textTelemetryStatus = findViewById(R.id.textTelemetryStatus)
         textTouchAdaptStatus = findViewById(R.id.textTouchAdaptStatus)
+        textAiStatus = findViewById(R.id.textAiStatus)
+        editAiEndpoint = findViewById(R.id.editAiEndpoint)
+        editAiModel = findViewById(R.id.editAiModel)
+        editAiApiKey = findViewById(R.id.editAiApiKey)
         buttonRetryMcphee = findViewById(R.id.buttonRetryMcphee)
         editPlayground = findViewById(R.id.editPlayground)
         textPlaygroundSummary = findViewById(R.id.textPlaygroundSummary)
@@ -77,9 +97,17 @@ class SettingsActivity : AppCompatActivity() {
         setupEnableButtons()
         setupMcpheeSection()
         setupPreferencesSection()
+        setupAiSection()
         setupPlaygroundSection()
         setupClipboardSection()
         updateTelemetryStatus()
+
+        if (intent?.getBooleanExtra(EXTRA_FOCUS_AI, false) == true) {
+            scrollSettings.post {
+                val aiHeader = findViewById<View>(R.id.textAiSectionHeader)
+                scrollSettings.smoothScrollTo(0, aiHeader.top)
+            }
+        }
 
         lifecycleScope.launch {
             combine(
@@ -371,6 +399,172 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
 
+    private fun setupAiSection() {
+        currentLlmConfig = llmConfigStore.load()
+        populateAiFields(currentLlmConfig)
+
+        findViewById<Button>(R.id.buttonPresetOllama).setOnClickListener {
+            editAiEndpoint.setText(LlmConfig.PRESET_OLLAMA_URL)
+            editAiModel.setText(LlmConfig.PRESET_OLLAMA_MODEL)
+            textAiStatus.text = "Loaded Ollama LAN preset — edit IP/model if needed and tap Save AI."
+            textAiStatus.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
+        }
+        findViewById<Button>(R.id.buttonPresetGemini).setOnClickListener {
+            editAiEndpoint.setText(LlmConfig.PRESET_GEMINI_URL)
+            editAiModel.setText(LlmConfig.PRESET_GEMINI_MODEL)
+            textAiStatus.text = "Loaded Gemini preset — paste your API key and tap Save AI."
+            textAiStatus.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
+        }
+        findViewById<Button>(R.id.buttonPresetOpenAi).setOnClickListener {
+            editAiEndpoint.setText(LlmConfig.PRESET_OPENAI_URL)
+            editAiModel.setText(LlmConfig.PRESET_OPENAI_MODEL)
+            textAiStatus.text = "Loaded OpenAI preset — paste your API key and tap Save AI."
+            textAiStatus.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
+        }
+
+        findViewById<Button>(R.id.buttonSaveAi).setOnClickListener {
+            val updated = buildConfigFromUi()
+            val err = if (updated.endpointUrl.isNotEmpty()) LlmClient.validateEndpointUrl(updated.endpointUrl) else null
+            if (err != null) {
+                textAiStatus.text = "${err.code}: ${err.userMessage}"
+                textAiStatus.setTextColor(ContextCompat.getColor(this, R.color.error))
+                return@setOnClickListener
+            }
+            llmConfigStore.save(updated)
+            currentLlmConfig = updated
+            renderAiStatus(updated)
+            Toast.makeText(this, "Saved AI settings", Toast.LENGTH_SHORT).show()
+        }
+
+        findViewById<Button>(R.id.buttonTestAi).setOnClickListener {
+            val candidate = buildConfigFromUi()
+            textAiStatus.text = "Testing connection to ${candidate.model.ifBlank { "(no model)" }}\u2026"
+            textAiStatus.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
+            lifecycleScope.launch {
+                when (val res = LlmClient.testConnection(candidate)) {
+                    is LlmResult.Success -> {
+                        textAiStatus.text = "Connected (${res.latencyMs} ms · ${res.model}): ${res.outputText.take(40)}"
+                        textAiStatus.setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.success))
+                    }
+                    is LlmResult.Error -> {
+                        textAiStatus.text = "${res.code}: ${res.userMessage}"
+                        textAiStatus.setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.error))
+                    }
+                }
+            }
+        }
+
+        findViewById<Button>(R.id.buttonEditAiActions).setOnClickListener {
+            showAiActionsDialog()
+        }
+    }
+
+    private fun populateAiFields(cfg: LlmConfig) {
+        editAiEndpoint.setText(cfg.endpointUrl)
+        editAiModel.setText(cfg.model)
+        editAiApiKey.setText(cfg.apiKey)
+        renderAiStatus(cfg)
+    }
+
+    private fun buildConfigFromUi(): LlmConfig = currentLlmConfig.copy(
+        endpointUrl = editAiEndpoint.text?.toString()?.trim().orEmpty(),
+        model = editAiModel.text?.toString()?.trim().orEmpty(),
+        apiKey = editAiApiKey.text?.toString()?.trim().orEmpty(),
+    )
+
+    private fun renderAiStatus(cfg: LlmConfig) {
+        if (cfg.isConfigured) {
+            val keyFlag = if (cfg.apiKey.isNotBlank()) "key set" else "no key"
+            textAiStatus.text = "Ready: ${cfg.model} ($keyFlag · ${cfg.effectiveActions().size} prompt buttons)"
+            textAiStatus.setTextColor(ContextCompat.getColor(this, R.color.success))
+        } else {
+            textAiStatus.text = "Not configured. Pick a preset, enter URL & model, or run scripts/push-llm-settings.sh from PC."
+            textAiStatus.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
+        }
+    }
+
+    private fun showAiActionsDialog() {
+        val actions = currentLlmConfig.effectiveActions()
+        val labels = actions.map { "${it.label} (${it.defaultMode})" }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("AI Prompt Actions (${actions.size})")
+            .setItems(labels) { _, which ->
+                showEditSingleAiActionDialog(actions[which], which)
+            }
+            .setPositiveButton("Add Action") { _, _ ->
+                showEditSingleAiActionDialog(null, -1)
+            }
+            .setNeutralButton("Reset Defaults") { _, _ ->
+                currentLlmConfig = buildConfigFromUi().copy(actions = LlmConfig.DEFAULT_ACTIONS)
+                llmConfigStore.save(currentLlmConfig)
+                renderAiStatus(currentLlmConfig)
+                Toast.makeText(this, "Reset default AI prompts", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun showEditSingleAiActionDialog(existing: LlmAction?, index: Int) {
+        val pad = (16 * resources.displayMetrics.density).toInt()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, 0)
+        }
+        val labelEdit = EditText(this).apply {
+            hint = "Button label (e.g. Reply politely)"
+            setText(existing?.label.orEmpty())
+            isSingleLine = true
+        }
+        val promptEdit = EditText(this).apply {
+            hint = "Outer prompt using {{input}}"
+            setText(existing?.promptTemplate ?: "Rewrite clearly:\n\n{{input}}")
+            minLines = 3
+        }
+        val insertCheck = CheckBox(this).apply {
+            text = "Prefer 'Insert below' (for drafting/agent fill)"
+            isChecked = existing?.isInsertDefault == true
+        }
+        container.addView(labelEdit)
+        container.addView(promptEdit)
+        container.addView(insertCheck)
+
+        AlertDialog.Builder(this)
+            .setTitle(if (existing == null) "Add AI Prompt Action" else "Edit '${existing.label}'")
+            .setView(container)
+            .setPositiveButton("Save") { _, _ ->
+                val label = labelEdit.text?.toString()?.trim().orEmpty()
+                val prompt = promptEdit.text?.toString()?.trim().orEmpty()
+                if (label.isEmpty() || prompt.isEmpty()) {
+                    Toast.makeText(this, "Label and prompt are required", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                val nextAction = LlmAction(
+                    id = existing?.id ?: ("custom_" + System.currentTimeMillis()),
+                    label = label,
+                    promptTemplate = prompt,
+                    defaultMode = if (insertCheck.isChecked) LlmAction.MODE_INSERT else LlmAction.MODE_REPLACE,
+                )
+                val nextList = currentLlmConfig.effectiveActions().toMutableList()
+                if (index in nextList.indices) nextList[index] = nextAction else nextList.add(nextAction)
+                currentLlmConfig = buildConfigFromUi().copy(actions = nextList)
+                llmConfigStore.save(currentLlmConfig)
+                renderAiStatus(currentLlmConfig)
+            }
+            .apply {
+                if (existing != null && index >= 0) {
+                    setNeutralButton("Delete") { _, _ ->
+                        val nextList = currentLlmConfig.effectiveActions().toMutableList()
+                        if (index in nextList.indices) nextList.removeAt(index)
+                        currentLlmConfig = buildConfigFromUi().copy(actions = nextList.ifEmpty { LlmConfig.DEFAULT_ACTIONS })
+                        llmConfigStore.save(currentLlmConfig)
+                        renderAiStatus(currentLlmConfig)
+                    }
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
     private fun updateTelemetryStatus() {
         lifecycleScope.launch {
             val repo = TelemetryRepository.getInstance(this@SettingsActivity)
@@ -519,6 +713,7 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     companion object {
+        const val EXTRA_FOCUS_AI = "focus_ai_section"
         private const val SAMPLE_TEXT =
             "teh obstreperous cat went to thequick store in japanese and was obstreperous  today to commence."
     }

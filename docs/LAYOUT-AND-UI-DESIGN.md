@@ -230,8 +230,16 @@ Telemetry evaluation is a **living foundation that evolves with the data**, not 
 - [x] **McPhee Full-Text Edit Mode Enhancements (`SpaceCleaner`, `McpheePanelView`):**
   - Added 1-tap `Spaces` cleanup (`SpaceCleaner`: NBSP/ZWSP/tabs, double spaces, stray pre-punctuation spaces, missing post-punctuation spaces, URL/email safe, 1-tap `Undo`), tap-to-jump on all issue headers (including unfixable issues), and `◀` / `▶` issue stepping inside the panel.
 - [x] **Offline Chronological A/B Replay Harness (`eval/run_replay_ab.sh`, `TelemetryReplayBenchTest`):**
-  - Replays real pulled `eval/data/*.db` taps (70/30 chronological split) and mined erased→retyped episodes directly through compiled Kotlin `TouchCalibration` and `TapWordSuggester`.
+  - Replays real pulled `eval/data/*.db` taps (70/30 chronological split) and mined erased→retyped episodes directly through compiled Kotlin `TouchCalibration`, `PersonalTypingModel`, and `TapWordSuggester`.
+- [x] **3-Row Separated Chrome, Smart Punctuation, Gmail Clear Undo & Single-URL Compression:**
+  - Separated Row 1 (Utility), Row 2 (Start-to-End Full-Text McPhee + 1-tap `AI` + `Clip` + `30dp` `⚙`), and Row 3 (Active-Word live suggestions + `↑X` compact capitalize chip for unknown lowercase names).
+  - Smart punctuation retracts auto-inserted trailing space before `,`, `.`, `!`, `?`, `;`, `:`, `)`, `]`, `}`.
+  - Filtered Gmail's `"\u200bHelp me writeSwipe ➞"` ghost placeholder and preserved full-field `Clear` Undo across `restartInput()`.
+  - Structural single-URL compression for any host (strips scheme/mobile prefix/tracking params and compresses UUIDs/opaque IDs).
+- [x] **On-Device Personal & Context-Aware Decoder (`PersonalTypingModel`, Calibrated Touch, Weighted OSA-2 & Fuzzy Prefix):**
+  - Learns personal unigrams, bigrams, 26×26 character confusions, and verified non-reverted corrections locally from `mcphee_telemetry.db`; scores taps against calibrated per-key landing sites and boosts document context across all correction paths (causal A/B replay Top-1 `33.3% → 47.2%`, Top-4 `52.8% → 63.9%`).
+- [x] **Phase 5 LLM Writing & Agent Tab (`AI` tab, `LlmConfig`, `LlmClient`, `SettingsActivity`):**
+  - 1-tap `AI` trigger on Row 2 + `AI` tab inside `McpheePanelView`, `Selection` vs `Full block` scope, configurable `{{input}}` prompt buttons (`Fix & Polish`, `Tighten`, `Clearer`, `Casual`, `Formal`, `Agent Fill`, `Summarize`, editable in Settings or `settings.json` via `scripts/push-llm-settings.sh`), live preview + fail-closed `Apply` / `Insert below` with 1-tap `Undo`, LAN-only cleartext guard, and safe non-JSON proxy error handling.
 
-### Next Up — Phase 5 & Cross-Device Unification
-1. **Phase 5 LLM Writing Tools (`AI` tab):** Configurable prompt actions (`Selection` vs `Full block`), preview + 1-tap `Undo`, and explicit error handling once backend endpoint is selected.
-2. **Cross-device Android + PC telemetry unification:** Compare Android vs PC backspace/typo distributions and feed combined personal confusion tables & vocabulary back into the decoder.
+### Next Up — Cross-Device Unification
+1. **Cross-device Android + PC telemetry unification:** Compare Android vs PC backspace/typo distributions and feed combined personal confusion tables & vocabulary back into the decoder.

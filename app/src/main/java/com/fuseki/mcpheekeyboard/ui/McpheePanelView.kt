@@ -11,6 +11,8 @@ import android.widget.TextView
 import androidx.core.content.ContextCompat
 import com.fuseki.mcpheekeyboard.PrefsStore
 import com.fuseki.mcpheekeyboard.R
+import com.fuseki.mcpheekeyboard.llm.LlmAction
+import com.fuseki.mcpheekeyboard.llm.LlmConfig
 import com.fuseki.mcpheekeyboard.mcphee.McPheeAnalysis
 import com.fuseki.mcpheekeyboard.mcphee.McPheeDictSummary
 import com.fuseki.mcpheekeyboard.mcphee.McPheeFix
@@ -45,9 +47,38 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
         fun onRequestOrigins()
         fun onReplaceOriginWord(wordKey: String, replacement: String)
         fun onIgnoreOriginWord(word: String)
+        fun onAiSelectScope(scope: AiScope)
+        fun onAiRunAction(action: LlmAction)
+        fun onAiCancel()
+        fun onAiApplyReplace()
+        fun onAiApplyInsertBelow()
+        fun onAiCopyResult()
+        fun onAiRetry()
+        fun onAiDiscardResult()
+        fun onAiOpenSettings()
     }
 
-    enum class Tab { ISSUES, CAPS, ORIGINS, DICT }
+    enum class Tab { ISSUES, AI, CAPS, ORIGINS, DICT }
+
+    enum class AiScope { SELECTION, FULL_FIELD }
+
+    data class AiUiState(
+        val config: LlmConfig = LlmConfig(),
+        val scope: AiScope = AiScope.FULL_FIELD,
+        val hasSelection: Boolean = false,
+        val selectionWords: Int = 0,
+        val fieldWords: Int = 0,
+        val isPasswordField: Boolean = false,
+        val runningActionLabel: String? = null,
+        val resultActionLabel: String? = null,
+        val resultText: String? = null,
+        val resultModel: String? = null,
+        val resultLatencyMs: Long = 0L,
+        val resultPreferInsert: Boolean = false,
+        val errorCode: String? = null,
+        val errorMessage: String? = null,
+        val errorRetryable: Boolean = false,
+    )
 
     var listener: Listener? = null
 
@@ -56,6 +87,9 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
     private val cardColor = ContextCompat.getColor(context, R.color.key_background)
     private val specialColor = ContextCompat.getColor(context, R.color.key_special_background)
     private val accentColor = ContextCompat.getColor(context, R.color.key_action_background)
+    private val errColor = ContextCompat.getColor(context, R.color.error)
+    private val errBgColor = ContextCompat.getColor(context, R.color.mcphee_misspelled_bg)
+    private val previewBgColor = ContextCompat.getColor(context, R.color.swipe_candidate_bg)
     private val textPrimary = ContextCompat.getColor(context, R.color.text_primary)
     private val textSecondary = ContextCompat.getColor(context, R.color.text_secondary)
     private val textOnAccent = ContextCompat.getColor(context, R.color.text_on_accent)
@@ -71,6 +105,7 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
     private var currentAnalysis: McPheeAnalysis? = null
     private var currentOriginReport: McPheeOriginReport? = null
     private var currentDictSummary: McPheeDictSummary = McPheeDictSummary()
+    private var currentAiState: AiUiState = AiUiState()
     private var focusedIssueId: String? = null
     private var targetHeightPx: Int = dp(220)
     private var dirty: Boolean = true
@@ -115,6 +150,7 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
         }
         listOf(
             Tab.ISSUES to "Issues",
+            Tab.AI to "AI",
             Tab.CAPS to "Caps",
             Tab.ORIGINS to "Origins",
             Tab.DICT to "Dict",
@@ -168,6 +204,17 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
         }
     }
 
+    fun isShowingAiTab(): Boolean = activeTab == Tab.AI
+
+    fun openTab(tab: Tab) {
+        if (activeTab == tab && !dirty) return
+        activeTab = tab
+        dirty = true
+        if (visibility == View.VISIBLE) {
+            renderBody()
+        }
+    }
+
     fun focusIssue(issueId: String) {
         activeTab = Tab.ISSUES
         focusedIssueId = issueId
@@ -182,12 +229,14 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
         analysis: McPheeAnalysis?,
         originReport: McPheeOriginReport?,
         dictSummary: McPheeDictSummary,
+        aiState: AiUiState = currentAiState,
     ) {
         if (
             profile == currentProfile &&
             analysis == currentAnalysis &&
             originReport == currentOriginReport &&
-            dictSummary == currentDictSummary
+            dictSummary == currentDictSummary &&
+            aiState == currentAiState
         ) {
             return
         }
@@ -195,6 +244,7 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
         currentAnalysis = analysis
         currentOriginReport = originReport
         currentDictSummary = dictSummary
+        currentAiState = aiState
         dirty = true
         if (visibility == View.VISIBLE) {
             renderBody()
@@ -223,9 +273,263 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
         contentContainer.removeAllViews()
         when (activeTab) {
             Tab.ISSUES -> renderIssuesTab()
+            Tab.AI -> renderAiTab()
             Tab.CAPS -> renderCapsTab()
             Tab.ORIGINS -> renderOriginsTab()
             Tab.DICT -> renderDictTab()
+        }
+    }
+
+    private fun renderAiTab() {
+        val ai = currentAiState
+        if (ai.isPasswordField) {
+            contentContainer.addView(makeEmptyNote("AI writing tools are disabled in password fields."))
+            return
+        }
+        if (!ai.config.isConfigured) {
+            val card = LinearLayout(context).apply {
+                orientation = VERTICAL
+                setPadding(dp(10), dp(10), dp(10), dp(10))
+                background = GradientDrawable().apply {
+                    setColor(cardColor)
+                    cornerRadius = dp(6).toFloat()
+                }
+            }
+            card.addView(TextView(context).apply {
+                text = "AI Writing & Agent Backend Not Configured"
+                setTextColor(textPrimary)
+                textSize = 13.5f
+                typeface = Typeface.DEFAULT_BOLD
+            })
+            card.addView(TextView(context).apply {
+                text = "Set a local Ollama/llamafile LAN URL or an HTTPS OpenAI-compatible API endpoint (Gemini, OpenAI, custom agent) in AI Settings, or push settings.json via scripts/push-llm-settings.sh."
+                setTextColor(textSecondary)
+                textSize = 12f
+                setPadding(0, dp(4), 0, dp(8))
+            })
+            card.addView(
+                makeMiniBtn("Configure AI Settings", accentColor, textOnAccent) { listener?.onAiOpenSettings() },
+                LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT),
+            )
+            contentContainer.addView(card)
+            return
+        }
+
+        // Scope selector + model summary row
+        val scopeRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(2), 0, dp(6))
+        }
+        val selLabel = if (ai.hasSelection) "Selection (${ai.selectionWords}w)" else "Selection"
+        val fullLabel = "Full block (${ai.fieldWords}w)"
+        val selActive = ai.scope == AiScope.SELECTION && ai.hasSelection
+        val selBtn = makeMiniBtn(
+            selLabel,
+            if (selActive) accentColor else cardColor,
+            if (selActive) textOnAccent else textPrimary,
+        ) {
+            if (ai.hasSelection) listener?.onAiSelectScope(AiScope.SELECTION)
+        }.apply {
+            alpha = if (ai.hasSelection) 1f else 0.42f
+            isEnabled = ai.hasSelection
+        }
+        val fullBtn = makeMiniBtn(
+            fullLabel,
+            if (!selActive) accentColor else cardColor,
+            if (!selActive) textOnAccent else textPrimary,
+        ) {
+            listener?.onAiSelectScope(AiScope.FULL_FIELD)
+        }
+        scopeRow.addView(selBtn, pillParams(marginEnd = dp(5)))
+        scopeRow.addView(fullBtn, pillParams(marginEnd = dp(6)))
+        scopeRow.addView(
+            TextView(context).apply {
+                text = ai.config.model.take(22)
+                setTextColor(textSecondary)
+                textSize = 11.5f
+                gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                maxLines = 1
+            },
+            LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f),
+        )
+        scopeRow.addView(
+            makeMiniBtn("\u2699", specialColor) { listener?.onAiOpenSettings() },
+            LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply { marginStart = dp(4) },
+        )
+        contentContainer.addView(scopeRow)
+
+        // Running state
+        if (ai.runningActionLabel != null) {
+            val runCard = LinearLayout(context).apply {
+                orientation = HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+                background = GradientDrawable().apply {
+                    setColor(previewBgColor)
+                    cornerRadius = dp(6).toFloat()
+                }
+            }
+            runCard.addView(
+                TextView(context).apply {
+                    text = "Running ${ai.runningActionLabel} (${ai.config.model})\u2026"
+                    setTextColor(textPrimary)
+                    textSize = 13f
+                    typeface = Typeface.DEFAULT_BOLD
+                },
+                LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f),
+            )
+            runCard.addView(
+                makeMiniBtn("Cancel", errColor, textOnAccent) { listener?.onAiCancel() },
+                LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT),
+            )
+            contentContainer.addView(
+                runCard,
+                LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) },
+            )
+        }
+
+        // Error card with explicit code + recovery buttons
+        if (ai.errorMessage != null) {
+            val errCard = LinearLayout(context).apply {
+                orientation = VERTICAL
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+                background = GradientDrawable().apply {
+                    setColor(errBgColor)
+                    cornerRadius = dp(6).toFloat()
+                }
+            }
+            errCard.addView(TextView(context).apply {
+                text = "${ai.errorCode ?: "LLM_ERROR"}: ${ai.errorMessage}"
+                setTextColor(textPrimary)
+                textSize = 12.5f
+            })
+            val errBtns = LinearLayout(context).apply {
+                orientation = HORIZONTAL
+                setPadding(0, dp(6), 0, 0)
+            }
+            if (ai.errorRetryable) {
+                errBtns.addView(
+                    makeMiniBtn("Retry", accentColor, textOnAccent) { listener?.onAiRetry() },
+                    pillParams(marginEnd = dp(5)),
+                )
+            }
+            errBtns.addView(
+                makeMiniBtn("AI Settings", cardColor) { listener?.onAiOpenSettings() },
+                pillParams(marginEnd = dp(5)),
+            )
+            errBtns.addView(
+                makeMiniBtn("Dismiss", specialColor) { listener?.onAiDiscardResult() },
+                pillParams(marginEnd = 0),
+            )
+            errCard.addView(errBtns)
+            contentContainer.addView(
+                errCard,
+                LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) },
+            )
+        }
+
+        // Result preview card with Replace / Insert below / Copy / Retry / Discard
+        if (ai.resultText != null) {
+            val prevCard = LinearLayout(context).apply {
+                orientation = VERTICAL
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+                background = GradientDrawable().apply {
+                    setColor(previewBgColor)
+                    cornerRadius = dp(6).toFloat()
+                }
+            }
+            val secStr = "%.1fs".format(ai.resultLatencyMs / 1000.0)
+            prevCard.addView(TextView(context).apply {
+                text = "${ai.resultActionLabel ?: "AI"} \u00b7 $secStr \u00b7 ${ai.resultModel ?: ai.config.model}"
+                setTextColor(textSecondary)
+                textSize = 11.5f
+                typeface = Typeface.DEFAULT_BOLD
+            })
+            prevCard.addView(TextView(context).apply {
+                text = ai.resultText
+                setTextColor(textPrimary)
+                textSize = 13.5f
+                setPadding(0, dp(4), 0, dp(8))
+            })
+            val actScroll = android.widget.HorizontalScrollView(context).apply {
+                isHorizontalScrollBarEnabled = false
+            }
+            val actRow = LinearLayout(context).apply { orientation = HORIZONTAL }
+            if (ai.resultPreferInsert) {
+                actRow.addView(
+                    makeMiniBtn("Insert below", accentColor, textOnAccent) { listener?.onAiApplyInsertBelow() },
+                    pillParams(marginEnd = dp(5)),
+                )
+                actRow.addView(
+                    makeMiniBtn("Replace", cardColor) { listener?.onAiApplyReplace() },
+                    pillParams(marginEnd = dp(5)),
+                )
+            } else {
+                actRow.addView(
+                    makeMiniBtn("Apply", accentColor, textOnAccent) { listener?.onAiApplyReplace() },
+                    pillParams(marginEnd = dp(5)),
+                )
+                actRow.addView(
+                    makeMiniBtn("Insert below", cardColor) { listener?.onAiApplyInsertBelow() },
+                    pillParams(marginEnd = dp(5)),
+                )
+            }
+            actRow.addView(
+                makeMiniBtn("Copy", cardColor) { listener?.onAiCopyResult() },
+                pillParams(marginEnd = dp(5)),
+            )
+            actRow.addView(
+                makeMiniBtn("Retry", cardColor) { listener?.onAiRetry() },
+                pillParams(marginEnd = dp(5)),
+            )
+            actRow.addView(
+                makeMiniBtn("Discard", specialColor) { listener?.onAiDiscardResult() },
+                pillParams(marginEnd = 0),
+            )
+            actScroll.addView(actRow)
+            prevCard.addView(actScroll)
+            contentContainer.addView(
+                prevCard,
+                LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) },
+            )
+        }
+
+        // Configurable outer-prompt action buttons laid out in tidy 3-per-row rows (1-tap direct)
+        val actions = ai.config.effectiveActions()
+        val perRow = 3
+        var idx = 0
+        while (idx < actions.size) {
+            val row = LinearLayout(context).apply {
+                orientation = HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            for (c in 0 until perRow) {
+                val action = actions.getOrNull(idx + c)
+                if (action != null) {
+                    val btn = makeMiniBtn(action.label, cardColor) {
+                        listener?.onAiRunAction(action)
+                    }.apply {
+                        typeface = Typeface.DEFAULT_BOLD
+                        maxLines = 1
+                        isEnabled = ai.runningActionLabel == null
+                        alpha = if (ai.runningActionLabel == null) 1f else 0.5f
+                    }
+                    row.addView(
+                        btn,
+                        LayoutParams(0, dp(38), 1f).apply {
+                            if (c < perRow - 1) marginEnd = dp(5)
+                        },
+                    )
+                } else {
+                    row.addView(View(context), LayoutParams(0, dp(38), 1f))
+                }
+            }
+            contentContainer.addView(
+                row,
+                LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(5) },
+            )
+            idx += perRow
         }
     }
 

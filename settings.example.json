@@ -1,11 +1,50 @@
 {
-  "mcphee": {
-    "defaultProfile": "casual",
-    "remoteDictUrl": "",
-    "customDictStorageKey": "mcphee_keyboard_mcphee"
-  },
-  "llm": {
-    "localUrl": "",
-    "remoteModel": ""
-  }
+  "endpointUrl": "http://192.168.1.50:11434/v1/chat/completions",
+  "model": "qwen2.5:14b",
+  "apiKey": "",
+  "timeoutSeconds": 30,
+  "actions": [
+    {
+      "id": "polish",
+      "label": "Fix & Polish",
+      "promptTemplate": "Fix grammar, spelling, and awkward phrasing while preserving the author's direct voice and meaning. Return only the revised text with no commentary or quotes.\n\n{{input}}",
+      "defaultMode": "replace"
+    },
+    {
+      "id": "tighten",
+      "label": "Tighten",
+      "promptTemplate": "Make this text more concise and direct while keeping every concrete fact and nuance. Return only the revised text.\n\n{{input}}",
+      "defaultMode": "replace"
+    },
+    {
+      "id": "clearer",
+      "label": "Clearer",
+      "promptTemplate": "Rewrite this text for clarity and smooth flow without adding fluff or corporate tone. Return only the revised text.\n\n{{input}}",
+      "defaultMode": "replace"
+    },
+    {
+      "id": "casual",
+      "label": "Casual",
+      "promptTemplate": "Rewrite this in a natural, relaxed conversational tone suitable for a text message or chat. Return only the revised text.\n\n{{input}}",
+      "defaultMode": "replace"
+    },
+    {
+      "id": "formal",
+      "label": "Formal",
+      "promptTemplate": "Rewrite this in a crisp, polite, professional tone suitable for email. Return only the revised text.\n\n{{input}}",
+      "defaultMode": "replace"
+    },
+    {
+      "id": "agent_fill",
+      "label": "Agent Fill",
+      "promptTemplate": "Act as a direct personal writing agent. Follow any inline instruction or question in the text, or draft the requested continuation/reply cleanly. Return only the text to insert or replace, with no preamble.\n\n{{input}}",
+      "defaultMode": "insert"
+    },
+    {
+      "id": "summarize",
+      "label": "Summarize",
+      "promptTemplate": "Summarize this text into concise bullet points. Return only the summary.\n\n{{input}}",
+      "defaultMode": "replace"
+    }
+  ]
 }

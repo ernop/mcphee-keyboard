@@ -29,6 +29,11 @@ import com.fuseki.mcpheekeyboard.clipboard.ClipItem
 import com.fuseki.mcpheekeyboard.clipboard.ClipboardHistoryActivity
 import com.fuseki.mcpheekeyboard.clipboard.ClipboardRepository
 import com.fuseki.mcpheekeyboard.clipboard.PhraseItem
+import com.fuseki.mcpheekeyboard.llm.LlmAction
+import com.fuseki.mcpheekeyboard.llm.LlmClient
+import com.fuseki.mcpheekeyboard.llm.LlmConfig
+import com.fuseki.mcpheekeyboard.llm.LlmConfigStore
+import com.fuseki.mcpheekeyboard.llm.LlmResult
 import com.fuseki.mcpheekeyboard.mcphee.McPheeAnalysis
 import com.fuseki.mcpheekeyboard.mcphee.McPheeBackwardFix
 import com.fuseki.mcpheekeyboard.mcphee.McPheeDictSummary
@@ -110,6 +115,14 @@ class KeyboardService :
         val hasSelection: Boolean,
     )
 
+    private data class AiTargetSnapshot(
+        val fullText: String,
+        val spanStart: Int,
+        val spanEnd: Int,
+        val targetText: String,
+        val scope: McpheePanelView.AiScope,
+    )
+
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val icReadDispatcher: ExecutorCoroutineDispatcher = Executors.newSingleThreadExecutor { r ->
         Thread(r, "mcphee-ic-reader").apply {
@@ -151,6 +164,12 @@ class KeyboardService :
     private var latestDictSummary: McPheeDictSummary = McPheeDictSummary()
     private var latestTouchCalibration: TouchCalibration.Profile = TouchCalibration.EMPTY
     private var latestPersonalModel: PersonalTypingModel = PersonalTypingModel.EMPTY
+    private var llmConfigStore: LlmConfigStore? = null
+    private var latestLlmConfig: LlmConfig = LlmConfig()
+    private var aiUiState: McpheePanelView.AiUiState = McpheePanelView.AiUiState()
+    private var aiJob: Job? = null
+    private var lastAiAction: LlmAction? = null
+    private var lastAiTargetSnapshot: AiTargetSnapshot? = null
     private var touchCalibrationLoadedAtMs: Long = 0L
     private var touchCalibrationJob: Job? = null
     private var recentClips: List<ClipItem> = emptyList()
@@ -413,6 +432,16 @@ class KeyboardService :
             latestAnalysis = null
             latestBackwardFix = null
             latestOriginReport = null
+            aiJob?.cancel()
+            aiJob = null
+            lastAiTargetSnapshot = null
+            aiUiState = aiUiState.copy(
+                runningActionLabel = null,
+                resultText = null,
+                errorCode = null,
+                errorMessage = null,
+                isPasswordField = currentFieldIsPassword,
+            )
             resetAnalysisDedupe()
             serviceScope.launch {
                 runCatching { McPheeRuntimeHolder.engineOrNull()?.clearSessionRepeats() }
@@ -547,6 +576,7 @@ class KeyboardService :
         refreshJob?.cancel()
         capsJob?.cancel()
         touchCalibrationJob?.cancel()
+        aiJob?.cancel()
         serviceScope.cancel()
         icReadDispatcher.close()
         super.onDestroy()
@@ -674,6 +704,10 @@ class KeyboardService :
         unlockedServicesStarted = true
 
         telemetryRepository = TelemetryRepository.getInstance(this)
+        val configStore = LlmConfigStore(this)
+        llmConfigStore = configStore
+        latestLlmConfig = configStore.load()
+        aiUiState = aiUiState.copy(config = latestLlmConfig, isPasswordField = currentFieldIsPassword)
         val repo = ClipboardRepository.getInstance(this)
         clipboardRepository = repo
         serviceScope.launch {
@@ -951,10 +985,25 @@ class KeyboardService :
 
     override fun onToggleMcpheePanel() {
         lastSwipeState = null
-        drawerMode = if (drawerMode == DrawerMode.MCPHEE) DrawerMode.KEYS else DrawerMode.MCPHEE
+        val closing = drawerMode == DrawerMode.MCPHEE && mcpheePanelView?.isShowingAiTab() != true
+        drawerMode = if (closing) DrawerMode.KEYS else DrawerMode.MCPHEE
         if (drawerMode == DrawerMode.MCPHEE) {
+            mcpheePanelView?.openTab(McpheePanelView.Tab.ISSUES)
             refreshDictSummary()
             scheduleAnalyze(delayMs = 0L, force = true)
+        }
+        syncDrawerVisibility()
+        renderUi()
+    }
+
+    override fun onToggleAiPanel() {
+        lastSwipeState = null
+        val closing = drawerMode == DrawerMode.MCPHEE && mcpheePanelView?.isShowingAiTab() == true
+        drawerMode = if (closing) DrawerMode.KEYS else DrawerMode.MCPHEE
+        if (drawerMode == DrawerMode.MCPHEE) {
+            reloadLlmConfig()
+            refreshAiContextSnapshot()
+            mcpheePanelView?.openTab(McpheePanelView.Tab.AI)
         }
         syncDrawerVisibility()
         renderUi()
@@ -1640,6 +1689,288 @@ class KeyboardService :
             latestOriginReport = null
             onRequestOrigins()
         }
+    }
+
+    override fun onAiSelectScope(scope: McpheePanelView.AiScope) {
+        aiUiState = aiUiState.copy(scope = scope)
+        renderUi()
+    }
+
+    override fun onAiRunAction(action: LlmAction) {
+        if (currentFieldIsPassword || !isUserUnlocked()) return
+        reloadLlmConfig()
+        val cfg = latestLlmConfig
+        if (!cfg.isConfigured) {
+            aiUiState = aiUiState.copy(
+                config = cfg,
+                errorCode = "LLM_NOT_CONFIGURED",
+                errorMessage = "Configure an AI endpoint and model in AI Settings first.",
+                errorRetryable = false,
+            )
+            renderUi()
+            return
+        }
+        val snapshot = captureAiTargetSnapshot(aiUiState.scope)
+        if (snapshot == null || snapshot.targetText.isBlank()) {
+            aiUiState = aiUiState.copy(
+                config = cfg,
+                errorCode = "LLM_EMPTY_INPUT",
+                errorMessage = "Type or select text first before running ${action.label}.",
+                errorRetryable = false,
+            )
+            renderUi()
+            return
+        }
+        lastAiAction = action
+        lastAiTargetSnapshot = snapshot
+        aiJob?.cancel()
+        aiUiState = aiUiState.copy(
+            config = cfg,
+            scope = snapshot.scope,
+            runningActionLabel = action.label,
+            resultActionLabel = null,
+            resultText = null,
+            errorCode = null,
+            errorMessage = null,
+        )
+        renderUi()
+
+        aiJob = serviceScope.launch {
+            val result = LlmClient.runAction(cfg, action, snapshot.targetText)
+            aiJob = null
+            when (result) {
+                is LlmResult.Success -> {
+                    Log.i(
+                        TAG,
+                        "LLM_ACTION_OK action=${action.id} latencyMs=${result.latencyMs} inChars=${snapshot.targetText.length} outChars=${result.outputText.length}",
+                    )
+                    aiUiState = aiUiState.copy(
+                        runningActionLabel = null,
+                        resultActionLabel = action.label,
+                        resultText = result.outputText,
+                        resultModel = result.model,
+                        resultLatencyMs = result.latencyMs,
+                        resultPreferInsert = action.isInsertDefault,
+                        errorCode = null,
+                        errorMessage = null,
+                    )
+                }
+                is LlmResult.Error -> {
+                    Log.w(
+                        TAG,
+                        "LLM_ACTION_FAILED code=${result.code} status=${result.httpStatus ?: 0} action=${action.id} inChars=${snapshot.targetText.length}",
+                    )
+                    aiUiState = aiUiState.copy(
+                        runningActionLabel = null,
+                        errorCode = result.code,
+                        errorMessage = result.userMessage,
+                        errorRetryable = result.retryable,
+                    )
+                }
+            }
+            renderUi()
+        }
+    }
+
+    override fun onAiCancel() {
+        aiJob?.cancel()
+        aiJob = null
+        aiUiState = aiUiState.copy(runningActionLabel = null)
+        renderUi()
+    }
+
+    override fun onAiApplyReplace() {
+        applyAiPreview(insertBelow = false)
+    }
+
+    override fun onAiApplyInsertBelow() {
+        applyAiPreview(insertBelow = true)
+    }
+
+    private fun applyAiPreview(insertBelow: Boolean) {
+        val output = aiUiState.resultText ?: return
+        val snapshot = lastAiTargetSnapshot ?: return
+        val ic = currentInputConnection ?: return
+        val extracted = readExtractedText(ic)
+        val liveText = extracted?.text?.toString()
+        if (extracted == null || liveText == null) {
+            Log.w(TAG, "LLM_APPLY_NO_EXTRACTED pkg=${currentPackageName ?: "unknown"}")
+            aiUiState = aiUiState.copy(
+                errorCode = "LLM_APPLY_UNSUPPORTED",
+                errorMessage = "Could not verify field contents safely — tap Copy to paste manually.",
+                errorRetryable = false,
+            )
+            renderUi()
+            return
+        }
+
+        val plan = if (insertBelow) {
+            val insertPos = snapshot.spanEnd.coerceIn(0, liveText.length)
+            val prefix = when {
+                insertPos == 0 -> ""
+                liveText.substring(0, insertPos).endsWith("\n\n") -> ""
+                liveText.substring(0, insertPos).endsWith("\n") -> "\n"
+                else -> "\n\n"
+            }
+            TextEditPlanner.planReplacement(
+                currentText = liveText,
+                caretStart = extracted.selectionStart,
+                caretEnd = extracted.selectionEnd,
+                start = insertPos,
+                end = insertPos,
+                expectedOriginal = "",
+                replacement = prefix + output,
+            )
+        } else {
+            TextEditPlanner.planReplacement(
+                currentText = liveText,
+                caretStart = extracted.selectionStart,
+                caretEnd = extracted.selectionEnd,
+                start = snapshot.spanStart,
+                end = snapshot.spanEnd,
+                expectedOriginal = snapshot.targetText,
+                replacement = output,
+            )
+        }
+
+        if (plan == null) {
+            Log.w(TAG, "LLM_APPLY_STALE liveLen=${liveText.length} snapLen=${snapshot.fullText.length}")
+            aiUiState = aiUiState.copy(
+                errorCode = "LLM_APPLY_STALE",
+                errorMessage = "Field changed while AI was running. Tap Copy to paste manually or Retry.",
+                errorRetryable = true,
+            )
+            renderUi()
+            return
+        }
+
+        clearAutoInsertedSpace()
+        lastSwipeState = null
+        lastAutoCorrectState = null
+        commitPlannedReplacement(ic, extracted.startOffset, plan)
+        lastUndoRecord = if (currentFieldIsPassword) null else plan.undoRecord
+        recordCorrectionTelemetry(
+            kind = if (insertBelow) "ai_insert_below" else "ai_replace",
+            beforeWord = lastAiAction?.id,
+            afterWord = aiUiState.resultModel,
+            latencyMs = aiUiState.resultLatencyMs,
+        )
+        aiUiState = aiUiState.copy(
+            resultText = null,
+            resultActionLabel = null,
+            errorCode = null,
+            errorMessage = null,
+        )
+        lastAiTargetSnapshot = null
+        refreshCursorAndSuggestions(ic)
+        refreshAiContextSnapshot()
+        showTransientNotice(if (insertBelow) "Inserted AI output (\u21b6 Undo available)" else "Applied AI edit (\u21b6 Undo available)")
+        renderUi()
+        scheduleAnalyze(delayMs = 80L)
+    }
+
+    override fun onAiCopyResult() {
+        val output = aiUiState.resultText ?: return
+        clipboardRepository?.copyAndRecord(output, currentPackageName)
+        showTransientNotice("Copied AI output")
+    }
+
+    override fun onAiRetry() {
+        val action = lastAiAction ?: return
+        onAiRunAction(action)
+    }
+
+    override fun onAiDiscardResult() {
+        aiUiState = aiUiState.copy(
+            resultText = null,
+            resultActionLabel = null,
+            errorCode = null,
+            errorMessage = null,
+        )
+        renderUi()
+    }
+
+    override fun onAiOpenSettings() {
+        val intent = Intent(this, SettingsActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            putExtra(SettingsActivity.EXTRA_FOCUS_AI, true)
+        }
+        startActivity(intent)
+    }
+
+    private fun reloadLlmConfig() {
+        if (!isUserUnlocked()) return
+        val store = llmConfigStore ?: LlmConfigStore(this).also { llmConfigStore = it }
+        latestLlmConfig = store.load()
+        aiUiState = aiUiState.copy(config = latestLlmConfig, isPasswordField = currentFieldIsPassword)
+    }
+
+    private fun refreshAiContextSnapshot() {
+        val ic = currentInputConnection
+        val extracted = ic?.let { readExtractedText(it) }
+        val rawText = extracted?.text?.toString().orEmpty()
+        val effective = TextEditPlanner.effectiveFieldText(rawText, currentPackageName)
+        val selStart = extracted?.selectionStart?.coerceIn(0, rawText.length) ?: 0
+        val selEnd = extracted?.selectionEnd?.coerceIn(0, rawText.length) ?: 0
+        val lo = minOf(selStart, selEnd)
+        val hi = maxOf(selStart, selEnd)
+        val hasSel = hi > lo && effective.isNotEmpty()
+        val selText = if (hasSel) rawText.substring(lo, hi) else ""
+        val selWords = countWords(selText)
+        val fieldWords = countWords(effective)
+        val scope = if (hasSel) McpheePanelView.AiScope.SELECTION else McpheePanelView.AiScope.FULL_FIELD
+        aiUiState = aiUiState.copy(
+            config = latestLlmConfig,
+            scope = scope,
+            hasSelection = hasSel,
+            selectionWords = selWords,
+            fieldWords = fieldWords,
+            isPasswordField = currentFieldIsPassword,
+        )
+    }
+
+    private fun captureAiTargetSnapshot(preferredScope: McpheePanelView.AiScope): AiTargetSnapshot? {
+        val ic = currentInputConnection ?: return null
+        val extracted = readExtractedText(ic) ?: return null
+        val rawText = extracted.text?.toString().orEmpty()
+        val effective = TextEditPlanner.effectiveFieldText(rawText, currentPackageName)
+        if (effective.isEmpty()) return null
+        val selStart = extracted.selectionStart.coerceIn(0, rawText.length)
+        val selEnd = extracted.selectionEnd.coerceIn(0, rawText.length)
+        val lo = minOf(selStart, selEnd)
+        val hi = maxOf(selStart, selEnd)
+        return if (preferredScope == McpheePanelView.AiScope.SELECTION && hi > lo) {
+            AiTargetSnapshot(
+                fullText = rawText,
+                spanStart = lo,
+                spanEnd = hi,
+                targetText = rawText.substring(lo, hi),
+                scope = McpheePanelView.AiScope.SELECTION,
+            )
+        } else {
+            AiTargetSnapshot(
+                fullText = rawText,
+                spanStart = 0,
+                spanEnd = rawText.length,
+                targetText = rawText,
+                scope = McpheePanelView.AiScope.FULL_FIELD,
+            )
+        }
+    }
+
+    private fun countWords(text: String): Int {
+        if (text.isBlank()) return 0
+        var count = 0
+        var inWord = false
+        for (ch in text) {
+            if (ch.isWhitespace()) {
+                inWord = false
+            } else if (!inWord) {
+                inWord = true
+                count++
+            }
+        }
+        return count
     }
 
     // ---- ClipboardPanelView.Listener ----
@@ -3531,6 +3862,7 @@ class KeyboardService :
             analysis = latestAnalysis,
             originReport = latestOriginReport,
             dictSummary = latestDictSummary,
+            aiState = aiUiState,
         )
         clipboardPanelView?.updateClips(recentClips)
         clipboardPanelView?.updatePhrases(savedPhrases)
@@ -3568,13 +3900,15 @@ class KeyboardService :
             curWord == null &&
             cursorWordContext == null &&
             currentFieldLooksEmpty
+        val showingAi = drawerMode == DrawerMode.MCPHEE && mcpheePanelView?.isShowingAiTab() == true
         stripView?.render(
             runtimeState = runtimeState,
             analysis = latestAnalysis,
             backwardFix = latestBackwardFix,
             activeWordIsUnknown = activeUnknown,
             fieldDisabledReason = currentFieldDisabledReason,
-            activeMcpheePanel = drawerMode == DrawerMode.MCPHEE,
+            activeMcpheePanel = drawerMode == DrawerMode.MCPHEE && !showingAi,
+            activeAiPanel = showingAi,
             activeClipPanel = drawerMode == DrawerMode.CLIPBOARD,
             transientNotice = transientNotice,
         )

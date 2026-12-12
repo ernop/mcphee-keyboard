@@ -71,9 +71,9 @@ central direction of the project:
 - [ ] Configure authenticated server hub URL (`/<ADMIN_PREFIX>/api/mcphee/dict/`) in `settings.json` / Settings UI
 - [ ] Connect McPhee's built-in `options.remote` `fetch` bridge to `HttpURLConnection`/OkHttp so personal dictionary, ignored words, and `notRare` sets union-sync across desktop, web, and phone
 
-### Phase 5: Explicit LLM Action Toolbar
-- [ ] Configurable outer-prompt buttons (`{{input}}`) configured via explicit backend choice (`local` llamafile/Ollama on LAN vs explicit remote API key, with visible error notices and zero silent fallbacks)
-- [ ] Selection / full-field preview and one-tap Undo on replacement
+### Phase 5: Explicit LLM Action Toolbar (Completed 2026-12-11)
+- [x] Configurable outer-prompt buttons (`{{input}}`) configured via explicit backend choice (`local` llamafile/Ollama on LAN vs explicit remote HTTPS API key in `settings.json` / Settings UI / `scripts/push-llm-settings.sh`, with visible error notices and zero silent fallbacks)
+- [x] Selection / full-field preview, `Apply` / `Insert below` / `Copy` / `Retry`, and fail-closed one-tap Undo on replacement
 
 ### Phase 6: Cross-Session Rare-Word Repetition Log
 - [ ] Local timestamp-only rare-word index across apps and days ("don't use *obstreperous* twice in a week") without storing typed prose

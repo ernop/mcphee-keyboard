@@ -1,0 +1,160 @@
+package com.fuseki.mcpheekeyboard.llm
+
+import android.content.Context
+import android.util.Log
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.io.File
+
+@Serializable
+data class LlmAction(
+    val id: String,
+    val label: String,
+    val promptTemplate: String,
+    val defaultMode: String = MODE_REPLACE,
+) {
+    val isInsertDefault: Boolean get() = defaultMode.equals(MODE_INSERT, ignoreCase = true)
+
+    companion object {
+        const val MODE_REPLACE = "replace"
+        const val MODE_INSERT = "insert"
+    }
+}
+
+@Serializable
+data class LlmConfig(
+    val endpointUrl: String = "",
+    val model: String = "",
+    val apiKey: String = "",
+    val timeoutSeconds: Int = DEFAULT_TIMEOUT_SECONDS,
+    val actions: List<LlmAction> = DEFAULT_ACTIONS,
+) {
+    val isConfigured: Boolean
+        get() = endpointUrl.trim().isNotEmpty() && model.trim().isNotEmpty()
+
+    fun effectiveTimeoutMs(): Int = (timeoutSeconds.coerceIn(5, 90)) * 1000
+
+    fun effectiveActions(): List<LlmAction> =
+        actions.filter { it.label.isNotBlank() && it.promptTemplate.isNotBlank() }
+            .ifEmpty { DEFAULT_ACTIONS }
+
+    companion object {
+        const val DEFAULT_TIMEOUT_SECONDS = 30
+        const val INPUT_PLACEHOLDER = "{{input}}"
+
+        const val PRESET_OLLAMA_URL = "http://192.168.1.50:11434/v1/chat/completions"
+        const val PRESET_OLLAMA_MODEL = "qwen2.5:14b"
+        const val PRESET_GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+        const val PRESET_GEMINI_MODEL = "gemini-2.5-flash"
+        const val PRESET_OPENAI_URL = "https://api.openai.com/v1/chat/completions"
+        const val PRESET_OPENAI_MODEL = "gpt-4o-mini"
+
+        val DEFAULT_ACTIONS: List<LlmAction> = listOf(
+            LlmAction(
+                id = "polish",
+                label = "Fix & Polish",
+                promptTemplate = "Fix grammar, spelling, and awkward phrasing while preserving the author's direct voice and meaning. Return only the revised text with no commentary or quotes.\n\n$INPUT_PLACEHOLDER",
+                defaultMode = LlmAction.MODE_REPLACE,
+            ),
+            LlmAction(
+                id = "tighten",
+                label = "Tighten",
+                promptTemplate = "Make this text more concise and direct while keeping every concrete fact and nuance. Return only the revised text.\n\n$INPUT_PLACEHOLDER",
+                defaultMode = LlmAction.MODE_REPLACE,
+            ),
+            LlmAction(
+                id = "clearer",
+                label = "Clearer",
+                promptTemplate = "Rewrite this text for clarity and smooth flow without adding fluff or corporate tone. Return only the revised text.\n\n$INPUT_PLACEHOLDER",
+                defaultMode = LlmAction.MODE_REPLACE,
+            ),
+            LlmAction(
+                id = "casual",
+                label = "Casual",
+                promptTemplate = "Rewrite this in a natural, relaxed conversational tone suitable for a text message or chat. Return only the revised text.\n\n$INPUT_PLACEHOLDER",
+                defaultMode = LlmAction.MODE_REPLACE,
+            ),
+            LlmAction(
+                id = "formal",
+                label = "Formal",
+                promptTemplate = "Rewrite this in a crisp, polite, professional tone suitable for email. Return only the revised text.\n\n$INPUT_PLACEHOLDER",
+                defaultMode = LlmAction.MODE_REPLACE,
+            ),
+            LlmAction(
+                id = "agent_fill",
+                label = "Agent Fill",
+                promptTemplate = "Act as a direct personal writing agent. Follow any inline instruction or question in the text, or draft the requested continuation/reply cleanly. Return only the text to insert or replace, with no preamble.\n\n$INPUT_PLACEHOLDER",
+                defaultMode = LlmAction.MODE_INSERT,
+            ),
+            LlmAction(
+                id = "summarize",
+                label = "Summarize",
+                promptTemplate = "Summarize this text into concise bullet points. Return only the summary.\n\n$INPUT_PLACEHOLDER",
+                defaultMode = LlmAction.MODE_REPLACE,
+            ),
+        )
+
+        private val json = Json {
+            ignoreUnknownKeys = true
+            encodeDefaults = true
+            prettyPrint = true
+        }
+
+        fun parseJson(raw: String): LlmConfig = json.decodeFromString(raw)
+
+        fun toJson(config: LlmConfig): String = json.encodeToString(config)
+
+        /** Renders an outer-prompt template, substituting `{{input}}` or appending the input if omitted. */
+        fun renderPrompt(template: String, inputText: String): String {
+            val trimmed = template.trim()
+            return if (INPUT_PLACEHOLDER in trimmed) {
+                trimmed.replace(INPUT_PLACEHOLDER, inputText)
+            } else {
+                "$trimmed\n\n$inputText"
+            }
+        }
+    }
+}
+
+/**
+ * Loads and atomically saves `filesDir/settings.json` inside CE app-private storage (never DE storage,
+ * never logged, never exposed to other apps).
+ */
+class LlmConfigStore(context: Context) {
+
+    private val file = File(context.applicationContext.filesDir, SETTINGS_FILENAME)
+
+    @Synchronized
+    fun load(): LlmConfig {
+        if (!file.isFile) return LlmConfig()
+        return runCatching {
+            LlmConfig.parseJson(file.readText(Charsets.UTF_8))
+        }.onFailure { err ->
+            Log.e(TAG, "LLM_CONFIG_PARSE_FAILED err=${err.javaClass.simpleName}")
+        }.getOrDefault(LlmConfig())
+    }
+
+    @Synchronized
+    fun save(config: LlmConfig) {
+        val parent = file.parentFile
+        if (parent != null && !parent.exists()) {
+            parent.mkdirs()
+        }
+        val tmp = File(file.parentFile, "$SETTINGS_FILENAME.tmp")
+        tmp.writeText(LlmConfig.toJson(config), Charsets.UTF_8)
+        tmp.setReadable(false, false)
+        tmp.setReadable(true, true)
+        tmp.setWritable(false, false)
+        tmp.setWritable(true, true)
+        if (!tmp.renameTo(file)) {
+            file.writeText(LlmConfig.toJson(config), Charsets.UTF_8)
+            tmp.delete()
+        }
+    }
+
+    companion object {
+        private const val TAG = "LlmConfigStore"
+        private const val SETTINGS_FILENAME = "settings.json"
+    }
+}
