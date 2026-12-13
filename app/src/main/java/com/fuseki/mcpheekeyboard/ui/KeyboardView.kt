@@ -635,7 +635,7 @@ class KeyboardView @JvmOverloads constructor(
                     val dyFromDown = y - downY
                     if (!isSpaceTrackpad) {
                         val trackpadActivatePx = SPACE_TRACKPAD_ACTIVATE_DP * density
-                        if (abs(dxFromDown) >= trackpadActivatePx && abs(dxFromDown) > abs(dyFromDown) * 1.1f) {
+                        if (abs(dxFromDown) >= trackpadActivatePx && abs(dxFromDown) > abs(dyFromDown) * 1.5f) {
                             isSpaceTrackpad = true
                             spaceTrackpadLastX = x
                             spaceTrackpadAccumX = 0f
@@ -1139,7 +1139,7 @@ class KeyboardView @JvmOverloads constructor(
         private const val TRAIL_MAX_SEGMENTS = 26
         private const val MAX_SWIPE_SAMPLES = 512
         private const val BOTTOM_ROW_HEIGHT_MULT = 1.08f
-        private const val SPACE_TRACKPAD_ACTIVATE_DP = 16f
+        private const val SPACE_TRACKPAD_ACTIVATE_DP = 30f
         private const val SPACE_TRACKPAD_STEP_DP = 13f
     }
 }

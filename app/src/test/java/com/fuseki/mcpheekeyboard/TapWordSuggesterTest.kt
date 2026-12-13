@@ -353,6 +353,32 @@ class TapWordSuggesterTest {
 
         val mynaive = suggester.suggest("mynaive", maxResults = 4)
         assertEquals("Expected 'my naive' top for 'mynaive', got $mynaive", "my naive", mynaive.firstOrNull()?.word)
+
+        // Unknown 2-letter and 6+-letter everyday typos auto-commit cleanly on Space instead of leaving garble.
+        val anither = suggester.suggestForBoundary("anither")
+        assertEquals("Expected 'another' top for 'anither', got $anither", "another", anither.firstOrNull()?.word)
+        assertTrue("Expected autoCommit for 'anither' -> 'another', got $anither", anither.firstOrNull()?.autoCommit == true)
+
+        val wantTi = suggester.suggestForBoundary("ti", previousWord = "want")
+        assertEquals("Expected 'to' top for 'want ti', got $wantTi", "to", wantTi.firstOrNull()?.word)
+        assertTrue("Expected autoCommit for 'want ti' -> 'to', got $wantTi", wantTi.firstOrNull()?.autoCommit == true)
+
+        val ia = suggester.suggestForBoundary("ia")
+        assertEquals("Expected 'is' top for 'ia', got $ia", "is", ia.firstOrNull()?.word)
+        assertTrue("Expected autoCommit for 'ia' -> 'is', got $ia", ia.firstOrNull()?.autoCommit == true)
+
+        // 2-adjacent-slip word with tapPoints (e.g. "outcine" with slight slip toward 'o'/'m' -> "outcome") auto-commits.
+        val outcinePts = "outcine".mapIndexed { pos, ch ->
+            val idx = ch - 'a'
+            when (pos) {
+                4 -> SwipePoint(SwipeGeometry.keyX(idx) + 0.35f, SwipeGeometry.keyY(idx)) // 'i' drifted toward 'o'
+                5 -> SwipePoint(SwipeGeometry.keyX(idx) + 0.35f, SwipeGeometry.keyY(idx)) // 'n' drifted toward 'm'
+                else -> SwipePoint(SwipeGeometry.keyX(idx), SwipeGeometry.keyY(idx))
+            }
+        }
+        val outcineAuto = suggester.suggestForBoundary("outcine", tapPoints = outcinePts)
+        assertEquals("Expected 'outcome' top for 'outcine' with tapPoints, got $outcineAuto", "outcome", outcineAuto.firstOrNull()?.word)
+        assertTrue("Expected autoCommit for 'outcine' -> 'outcome', got $outcineAuto", outcineAuto.firstOrNull()?.autoCommit == true)
     }
 
     companion object {

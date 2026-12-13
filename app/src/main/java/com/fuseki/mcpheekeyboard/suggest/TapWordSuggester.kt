@@ -273,6 +273,7 @@ class TapWordSuggester private constructor(
         tapPoints: List<SwipePoint?>? = null,
         profile: String = "standard",
         sessionReverted: Set<String> = emptySet(),
+        recentContextWords: Set<String> = emptySet(),
         maxResults: Int = 4,
     ): List<TapSuggestion> = suggestInternal(
         rawWord = rawWord,
@@ -280,7 +281,7 @@ class TapWordSuggester private constructor(
         tapPoints = tapPoints,
         profile = profile,
         sessionReverted = sessionReverted,
-        recentContextWords = emptySet(),
+        recentContextWords = recentContextWords,
         maxResults = maxResults,
         includeCompletions = false,
         includeRealWordNeighbors = false,
@@ -520,7 +521,7 @@ class TapWordSuggester private constructor(
 
         // 6. Missing spacebar, compound typo+spacebar splits (Issue 01), and multi-word chains (Issue 04)
         if (!isKnownWord && isAsciiLetters && lower.length in 4..20) {
-            addSpaceSplits(rawWord, lower, tapPoints, hasTapPoints, ctx, ::push)
+            addSpaceSplits(rawWord, lower, tapPoints, tapDistSq, hasTapPoints, ctx, ::push)
             if (lower.length >= 6) {
                 addMultiWordChainSplits(
                     rawWord = rawWord,
@@ -563,18 +564,30 @@ class TapWordSuggester private constructor(
 
         val top = sorted[0]
         val second = sorted.getOrNull(1)
+        val topEntryRank = entryByLower[top.normLower]?.rank ?: Int.MAX_VALUE
         val canAutoCommitBase = !isAllCaps && !isUserWord && !sessionReverted.contains(lower)
         val topAuto = if (!canAutoCommitBase || !top.autoEligible) {
             false
         } else if (top.isCurated) {
             !top.normLower.equals(lower, ignoreCase = false)
+        } else if (!isKnownWord && lower.length == 2) {
+            // Allow 2-letter unknown typos (e.g. "ir"->"it", "ia"->"is", "ti"->"to", "ar"->"are") to auto-commit
+            // only onto top-250 everyday single words with a clear lead over #2.
+            val reqMargin = if (topEntryRank <= 80) 0.70f else 1.15f
+            (top.kind == TapSuggestion.Kind.CORRECTION || top.kind == TapSuggestion.Kind.CONTRACTION) &&
+                topEntryRank <= 250 &&
+                (second == null || second.kind == TapSuggestion.Kind.COMPLETION || (second.score - top.score) >= reqMargin)
         } else {
+            val singleWordLongCommon = (top.kind == TapSuggestion.Kind.CORRECTION || top.kind == TapSuggestion.Kind.CONTRACTION) &&
+                lower.length >= 6 &&
+                topEntryRank <= 3_500
+            val reqMargin = if (singleWordLongCommon) 0.85f else 1.15f
             !isKnownWord &&
                 lower.length >= 3 &&
                 (top.kind == TapSuggestion.Kind.CORRECTION ||
                     top.kind == TapSuggestion.Kind.SPLIT ||
                     top.kind == TapSuggestion.Kind.CONTRACTION) &&
-                (second == null || second.kind == TapSuggestion.Kind.COMPLETION || (second.score - top.score) >= 1.15f)
+                (second == null || second.kind == TapSuggestion.Kind.COMPLETION || (second.score - top.score) >= reqMargin)
         }
 
         val out = ArrayList<TapSuggestion>(minOf(maxResults, sorted.size))
@@ -706,7 +719,8 @@ class TapWordSuggester private constructor(
                     styled,
                     kind,
                     spatialCost + (editPenalty - confDiscount).coerceAtLeast(0.25f) + uni,
-                    diffs == 1 && entry.rank <= 15_000,
+                    (diffs == 1 && entry.rank <= 15_000) ||
+                        (diffs == 2 && entry.rank <= 5_000 && maxSubDistSq <= 1.35f * 1.35f),
                     false,
                 )
             }
@@ -1339,10 +1353,27 @@ class TapWordSuggester private constructor(
         rawWord: String,
         lower: String,
         tapPoints: List<SwipePoint?>?,
+        tapDistSq: FloatArray?,
         hasTapPoints: Boolean,
         ctx: ScoreCtx,
         push: (String, TapSuggestion.Kind, Float, Boolean, Boolean) -> Unit,
     ) {
+        fun splitSpatialCost(leftLower: String, rightLower: String, rightStartIdx: Int): Float {
+            if (!hasTapPoints || tapDistSq == null) return 0f
+            var sum = 0f
+            val lLen = minOf(leftLower.length, rightStartIdx)
+            for (k in 0 until lLen) {
+                val c = leftLower[k]
+                if (c in 'a'..'z') sum += 2.6f * tapDistSq[k * 26 + (c - 'a')]
+            }
+            val rMax = minOf(rightLower.length, lower.length - rightStartIdx)
+            for (k in 0 until rMax) {
+                val c = rightLower[k]
+                if (c in 'a'..'z') sum += 2.6f * tapDistSq[(rightStartIdx + k) * 26 + (c - 'a')]
+            }
+            return sum
+        }
+
         // Pure missing space + fuzzy 1-key slip on either or both halves ("ofthe", "readyti", "onteh", "onkyslightky")
         for (i in 1 until lower.length) {
             val leftMatches = fuzzyWords(lower.substring(0, i), maxRank = 3_500, limit = 2)
@@ -1368,7 +1399,8 @@ class TapWordSuggester private constructor(
                         ctx.personal.bigramBoostBits(left.lower, right.lower) > 0f
                     val fuzzySplitOverhead = if (hasFuzzy) 1.0f else 0f
                     val ungrammaticalFuzzyPenalty = if (hasFuzzy && !hasBigram) 1.35f else 0f
-                    val rareUngrammaticalPenalty = if (!hasBigram && maxOf(left.rank, right.rank) > 12_000) 1.25f else 0f
+                    val rareUngrammaticalPenalty = if (!hasBigram && maxOf(left.rank, right.rank) > 12_000) 2.2f else 0f
+                    val spatialCost = splitSpatialCost(left.lower, right.lower, i)
                     val autoOk = !bothFuzzy &&
                         left.rank <= 2_500 &&
                         right.rank <= 2_500 &&
@@ -1377,7 +1409,7 @@ class TapWordSuggester private constructor(
                     push(
                         styleCandidate(rawWord, phrase),
                         TapSuggestion.Kind.SPLIT,
-                        3.6f + fuzzySplitOverhead + editExtra + (if (bothFuzzy) 0.5f else 0f) + ungrammaticalFuzzyPenalty + rareUngrammaticalPenalty + pairCost,
+                        3.6f + spatialCost + fuzzySplitOverhead + editExtra + (if (bothFuzzy) 0.5f else 0f) + ungrammaticalFuzzyPenalty + rareUngrammaticalPenalty + pairCost,
                         autoOk,
                         false,
                     )
@@ -1412,7 +1444,8 @@ class TapWordSuggester private constructor(
                         ctx.personal.bigramBoostBits(left.lower, right.lower) > 0f
                     val fuzzySplitOverhead = if (hasFuzzy) 1.0f else 0f
                     val ungrammaticalFuzzyPenalty = if (hasFuzzy && !hasBigram) 1.35f else 0f
-                    val rareUngrammaticalPenalty = if (!hasBigram && maxOf(left.rank, right.rank) > 12_000) 1.25f else 0f
+                    val rareUngrammaticalPenalty = if (!hasBigram && maxOf(left.rank, right.rank) > 12_000) 2.2f else 0f
+                    val spatialCost = splitSpatialCost(left.lower, right.lower, i + 1)
                     val autoOk = left.rank <= 2_500 &&
                         right.rank <= 2_500 &&
                         editExtra <= 2.4f &&
@@ -1420,7 +1453,7 @@ class TapWordSuggester private constructor(
                     push(
                         styleCandidate(rawWord, phrase),
                         TapSuggestion.Kind.SPLIT,
-                        3.8f - yBonus + fuzzySplitOverhead + editExtra + ungrammaticalFuzzyPenalty + rareUngrammaticalPenalty + pairCost,
+                        3.8f + spatialCost - yBonus + fuzzySplitOverhead + editExtra + ungrammaticalFuzzyPenalty + rareUngrammaticalPenalty + pairCost,
                         autoOk,
                         false,
                     )

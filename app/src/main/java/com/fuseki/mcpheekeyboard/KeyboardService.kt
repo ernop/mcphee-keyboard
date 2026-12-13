@@ -2672,6 +2672,7 @@ class KeyboardService :
                             tapPoints = tapPoints,
                             profile = currentProfile,
                             sessionReverted = sessionRevertedWords,
+                            recentContextWords = cachedContextSnapshot,
                             maxResults = 4,
                         )
                     }
@@ -2706,6 +2707,7 @@ class KeyboardService :
                             tapPoints = tapPoints,
                             profile = currentProfile,
                             sessionReverted = sessionRevertedWords,
+                            recentContextWords = cachedContextSnapshot,
                             maxResults = 4,
                         )
                     }
