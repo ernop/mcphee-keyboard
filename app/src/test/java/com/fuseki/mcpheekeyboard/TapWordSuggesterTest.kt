@@ -333,6 +333,26 @@ class TapWordSuggesterTest {
 
         val isineAuto = suggester.suggestForBoundary("isine").firstOrNull { it.autoCommit }
         assertFalse("Should not auto-commit 'is one' for 'isine', got $isineAuto", isineAuto?.word == "is one")
+
+        // Real v34 telemetry leaks: outer 'c'/'m' must not split words, fuzzy splits lose to edit-1 single words,
+        // 1-letter 'a'/'i' splits require common partners, and exact 2-word splits beat 3-word chains.
+        val outcone = suggester.suggest("outcone", maxResults = 4)
+        assertEquals("Expected 'outcome' top for 'outcone', got $outcone", "outcome", outcone.firstOrNull()?.word)
+
+        val outcine = suggester.suggest("outcine", maxResults = 4)
+        assertEquals("Expected 'outcome' top for 'outcine', got $outcine", "outcome", outcine.firstOrNull()?.word)
+
+        val ibfo = suggester.suggest("ibfo", maxResults = 4)
+        assertEquals("Expected 'info' top for 'ibfo', got $ibfo", "info", ibfo.firstOrNull()?.word)
+
+        val bossws = suggester.suggest("bossws", maxResults = 4)
+        assertEquals("Expected 'bosses' top for 'bossws', got $bossws", "bosses", bossws.firstOrNull()?.word)
+
+        val bosa = suggester.suggest("bosa", maxResults = 4)
+        assertEquals("Expected 'boss' top for 'bosa', got $bosa", "boss", bosa.firstOrNull()?.word)
+
+        val mynaive = suggester.suggest("mynaive", maxResults = 4)
+        assertEquals("Expected 'my naive' top for 'mynaive', got $mynaive", "my naive", mynaive.firstOrNull()?.word)
     }
 
     companion object {

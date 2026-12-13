@@ -1,5 +1,6 @@
 package com.fuseki.mcpheekeyboard.swipe
 
+import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -45,8 +46,53 @@ class SwipeDecoder private constructor(
         }
     }
 
+    data class ScoringConfig(
+        val stage1EndDistWeight: Float = 0.55f,
+        val stage2EndDistWeight: Float = 0.55f,
+        val stage1UniWeight: Float = 0.06f,
+        val stage2UniWeight: Float = 0.075f,
+        val uniRankOffset: Float = 2f,
+        val rareTailRank: Int = 18_000,
+        val rareTailWeight: Float = 0.14f,
+        val bigramScale: Float = 0.105f,
+        val personalUniWeight: Float = 0.03f,
+        val personalBiWeight: Float = 0.18f,
+        val contextBonus: Float = 0.15f,
+    ) {
+        companion object {
+            val DEFAULT = ScoringConfig()
+            val V34_BASELINE = ScoringConfig(
+                stage1EndDistWeight = 0.55f,
+                stage2EndDistWeight = 0.55f,
+                stage1UniWeight = 0.06f,
+                stage2UniWeight = 0.075f,
+                uniRankOffset = 2f,
+                rareTailRank = Int.MAX_VALUE,
+                rareTailWeight = 0f,
+                bigramScale = 0.085f,
+                personalUniWeight = 0f,
+                personalBiWeight = 0f,
+                contextBonus = 0f,
+            )
+        }
+    }
+
     @Volatile
     private var customOverlay: CustomOverlay = CustomOverlay.EMPTY
+
+    @Volatile
+    private var scoringConfig: ScoringConfig = ScoringConfig.DEFAULT
+
+    @Volatile
+    private var personalModel: PersonalTypingModel = PersonalTypingModel.EMPTY
+
+    fun updateScoringConfig(config: ScoringConfig) {
+        scoringConfig = config
+    }
+
+    fun updatePersonalModel(model: PersonalTypingModel) {
+        personalModel = model
+    }
 
     val wordCount: Int
         get() = displayWords.size
@@ -119,8 +165,12 @@ class SwipeDecoder private constructor(
         points: List<SwipePoint>,
         previousWord: String? = null,
         maxResults: Int = 5,
+        recentContextWords: Set<String> = emptySet(),
     ): List<SwipeCandidate> {
         if (points.size < 2 || maxResults <= 0) return emptyList()
+
+        val cfg = scoringConfig
+        val personal = personalModel
 
         val rawXs = FloatArray(points.size)
         val rawYs = FloatArray(points.size)
@@ -189,8 +239,13 @@ class SwipeDecoder private constructor(
                     if (tLen < minTemplateLen || tLen > maxTemplateLen) continue
                     val loc = meanLocationDistance(uXY, templatesXY, entryIdx * STRIDE)
                     val lpen = abs(userLen - tLen) / max(max(userLen, tLen), 1.0f)
-                    val uni = ln((ranks[entryIdx] + 2).toDouble()).toFloat()
-                    val s1 = loc + 0.55f * endDist + 0.65f * lpen + 0.06f * uni
+                    val uni = ln((ranks[entryIdx] + cfg.uniRankOffset).toDouble()).toFloat()
+                    val tailPen = if (ranks[entryIdx] > cfg.rareTailRank && cfg.rareTailWeight > 0f) {
+                        cfg.rareTailWeight * 0.5f * ln((ranks[entryIdx].toDouble() / cfg.rareTailRank.toDouble())).toFloat()
+                    } else {
+                        0f
+                    }
+                    val s1 = loc + cfg.stage1EndDistWeight * endDist + 0.65f * lpen + cfg.stage1UniWeight * uni + tailPen
                     stage1Pool.add(
                         Stage1Hit(
                             baseIdx = entryIdx,
@@ -210,8 +265,8 @@ class SwipeDecoder private constructor(
                         if (tLen < minTemplateLen || tLen > maxTemplateLen) continue
                         val loc = meanLocationDistance(uXY, entry.templateXY, 0)
                         val lpen = abs(userLen - tLen) / max(max(userLen, tLen), 1.0f)
-                        val uni = ln((entry.rank + 2).toDouble()).toFloat()
-                        val s1 = loc + 0.55f * endDist + 0.65f * lpen + 0.06f * uni
+                        val uni = ln((entry.rank + cfg.uniRankOffset).toDouble()).toFloat()
+                        val s1 = loc + cfg.stage1EndDistWeight * endDist + 0.65f * lpen + cfg.stage1UniWeight * uni
                         stage1Pool.add(
                             Stage1Hit(
                                 baseIdx = -1,
@@ -230,7 +285,8 @@ class SwipeDecoder private constructor(
         if (stage1Pool.isEmpty()) return emptyList()
         stage1Pool.sortWith { a, b -> a.s1Score.compareTo(b.s1Score) }
 
-        val prevId = previousWord?.let { wordToId[it.lowercase(Locale.US)] } ?: -1
+        val prevLow = previousWord?.replace('\u2019', '\'')?.lowercase(Locale.US)
+        val prevId = prevLow?.let { wordToId[it] ?: wordToId[it.replace("'", "")] } ?: -1
         val limit = min(stage1Pool.size, STAGE1_TOP_N)
         val tShape = FloatArray(SAMPLE_COUNT * 2)
         var prevDp = FloatArray(SAMPLE_COUNT)
@@ -302,23 +358,37 @@ class SwipeDecoder private constructor(
             val align = endAlignBest / m.toFloat()
 
             val turnPen = computeTurnPenalty(userTurnsXY, collapsed)
-            val uni = ln((rank + 2).toDouble()).toFloat()
-            val bgBonus = if (prevId >= 0 && wid >= 0) {
-                val q = bigrams.lookupHalfBits(prevId, wid)
-                if (q > 0) max(0f, (12.0f - q * 0.5f) * 0.085f) else 0f
+            val uni = ln((rank + cfg.uniRankOffset).toDouble()).toFloat()
+            val rareTailPen = if (rank > cfg.rareTailRank && cfg.rareTailWeight > 0f) {
+                cfg.rareTailWeight * ln((rank.toDouble() / cfg.rareTailRank.toDouble())).toFloat()
             } else {
                 0f
             }
+            val bgBonus = if (prevId >= 0 && wid >= 0) {
+                val q = bigrams.lookupHalfBits(prevId, wid)
+                if (q > 0) max(0f, (12.0f - q * 0.5f) * cfg.bigramScale) else 0f
+            } else {
+                0f
+            }
+            val dispLow = display.lowercase(Locale.US)
+            // Skip personal unigram / doc-context boosts on top stop words (rank < 250) so "the"/"to"/"in"
+            // don't hijack neighboring swipes like "these" or "this"; bigrams still apply to all words.
+            val nonStop = rank >= 250
+            val personalBonus = (if (nonStop) cfg.personalUniWeight * personal.unigramBoostBits(dispLow) else 0f) +
+                cfg.personalBiWeight * personal.bigramBoostBits(prevLow, dispLow) +
+                (if (nonStop && recentContextWords.isNotEmpty() && dispLow in recentContextWords) cfg.contextBonus else 0f)
 
             val finalScore =
                 1.0f * hit.loc +
                     1.5f * shape +
                     0.85f * align +
                     0.45f * turnPen +
-                    0.55f * hit.endDist +
+                    cfg.stage2EndDistWeight * hit.endDist +
                     0.85f * hit.lpen +
-                    0.075f * uni -
-                    bgBonus
+                    cfg.stage2UniWeight * uni +
+                    rareTailPen -
+                    bgBonus -
+                    personalBonus
 
             scored.add(SwipeCandidate(word = display, score = finalScore))
         }
@@ -424,9 +494,9 @@ class SwipeDecoder private constructor(
         private const val STRIDE = SAMPLE_COUNT * 2
         private const val BUCKET_COUNT = 26 * 26
         private const val MIN_SWIPE_PATH_LEN = 0.45f
-        private const val ENDPOINT_RADIUS = 1.65f
-        private const val ENDPOINT_TOP_K = 5
-        private const val STAGE1_TOP_N = 80
+        private const val ENDPOINT_RADIUS = 1.85f
+        private const val ENDPOINT_TOP_K = 6
+        private const val STAGE1_TOP_N = 96
         private const val CUSTOM_WORD_RANK = 350
         private const val TURN_COS_THRESHOLD = 0.72f
         private const val INF_DIST = 1e9f

@@ -102,12 +102,15 @@ object SwipeEngineHolder {
         touchProfile: TouchCalibration.Profile,
         personalModel: PersonalTypingModel,
     ) {
+        val activeDecoder: SwipeDecoder?
         val activeSuggester: TapWordSuggester?
         synchronized(lock) {
             pendingTouchProfile = touchProfile
             pendingPersonalModel = personalModel
+            activeDecoder = decoder
             activeSuggester = suggester
         }
+        activeDecoder?.updatePersonalModel(personalModel)
         activeSuggester?.updateTouchCalibration(touchProfile)
         activeSuggester?.updatePersonalModel(personalModel)
     }
@@ -144,6 +147,7 @@ object SwipeEngineHolder {
                     builtSuggester.updateTouchCalibration(touchSnap)
                 }
                 if (personalSnap.isReady) {
+                    builtDecoder.updatePersonalModel(personalSnap)
                     builtSuggester.updatePersonalModel(personalSnap)
                 }
                 val elapsed = SystemClock.elapsedRealtime() - t0

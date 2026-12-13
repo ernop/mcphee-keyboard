@@ -1153,8 +1153,10 @@ class TapWordSuggester private constructor(
         if (contr != null && raw in LexiconConstants.SKIP_STRIPPED && contr.rank <= maxRank) {
             entryByLower[contr.display.lowercase(Locale.US)]?.let { return listOf(it to 0.15f) }
         }
-        // Always accept exact lexicon words (e.g. "rude" in "sayvrude") before trying fuzzy edits.
-        entryByLower[raw]?.takeIf { it.rank <= maxOf(maxRank, EXACT_SPLIT_MAX_RANK) }?.let { return listOf(it to 0f) }
+        // Always accept exact lexicon words (e.g. "rude" in "sayvrude", "naive" in "mynaive") before trying fuzzy edits.
+        entryByLower[raw]?.takeIf {
+            it.rank <= maxRank || (raw.length >= 3 && it.rank <= EXACT_SPLIT_MAX_RANK)
+        }?.let { return listOf(it to 0f) }
         if (raw.length < 2 || raw.length > 12) return emptyList()
 
         val bucket = byLength.getOrNull(raw.length) ?: return emptyList()
@@ -1308,9 +1310,9 @@ class TapWordSuggester private constructor(
                     if (nextFuzzy > 2) continue
                     val lm = lmBitsForPrev(entry.rank, entry.wordId, entry.lower, lastWordId, lastWordNorm, ctx) * 0.55f
 
-                    // Transition A: bottom-row v/b/n/m char hit instead of Spacebar
+                    // Transition A: bottom-row v/b/n char hit instead of Spacebar
                     val boundaryChar = lower[endPos]
-                    if (boundaryChar in "vbnm" && endPos + 1 < len) {
+                    if (boundaryChar in "vbn" && endPos + 1 < len) {
                         nextBeam.add(BeamState(endPos + 1, st.words + entry, st.cost + editCost + lm + 0.85f, nextFuzzy))
                     }
                     // Transition B: pure missed Spacebar (only when exact or short common word to limit branching)
@@ -1329,7 +1331,7 @@ class TapWordSuggester private constructor(
         for (st in topFinished) {
             val phrase = st.words.joinToString(" ") { w -> if (w.lower == "i") "I" else w.display }
             val styled = styleCandidate(rawWord, phrase)
-            push(styled, TapSuggestion.Kind.SPLIT, 2.8f + st.cost, false, false)
+            push(styled, TapSuggestion.Kind.SPLIT, 4.1f + st.cost, false, false)
         }
     }
 
@@ -1351,6 +1353,12 @@ class TapWordSuggester private constructor(
             for ((left, leftEdit) in leftMatches) {
                 for ((right, rightEdit) in rightMatches) {
                     if (leftEdit > 0.2f && rightEdit > 0.2f && !allowBothFuzzy) continue
+                    // Guard against junk-token + 1-letter splits (e.g. "bosa" -> "bos a" beating "boss").
+                    if ((left.lower.length == 1 && right.rank > 2_500) ||
+                        (right.lower.length == 1 && left.rank > 2_500)
+                    ) {
+                        continue
+                    }
                     val pairCost = pairPhraseScore(left, right, ctx)
                     val phrase = "${if (left.lower == "i") "I" else left.display} ${if (right.lower == "i") "I" else right.display}"
                     val editExtra = leftEdit + rightEdit
@@ -1358,7 +1366,9 @@ class TapWordSuggester private constructor(
                     val bothFuzzy = leftEdit > 0.2f && rightEdit > 0.2f
                     val hasBigram = (left.wordId >= 0 && right.wordId >= 0 && bigrams.lookupHalfBits(left.wordId, right.wordId) > 0) ||
                         ctx.personal.bigramBoostBits(left.lower, right.lower) > 0f
+                    val fuzzySplitOverhead = if (hasFuzzy) 1.0f else 0f
                     val ungrammaticalFuzzyPenalty = if (hasFuzzy && !hasBigram) 1.35f else 0f
+                    val rareUngrammaticalPenalty = if (!hasBigram && maxOf(left.rank, right.rank) > 12_000) 1.25f else 0f
                     val autoOk = !bothFuzzy &&
                         left.rank <= 2_500 &&
                         right.rank <= 2_500 &&
@@ -1367,7 +1377,7 @@ class TapWordSuggester private constructor(
                     push(
                         styleCandidate(rawWord, phrase),
                         TapSuggestion.Kind.SPLIT,
-                        3.6f + editExtra + (if (bothFuzzy) 0.5f else 0f) + ungrammaticalFuzzyPenalty + pairCost,
+                        3.6f + fuzzySplitOverhead + editExtra + (if (bothFuzzy) 0.5f else 0f) + ungrammaticalFuzzyPenalty + rareUngrammaticalPenalty + pairCost,
                         autoOk,
                         false,
                     )
@@ -1375,7 +1385,7 @@ class TapWordSuggester private constructor(
             }
         }
 
-        // Bottom-row key hit instead of spacebar + compound 1-key slip ("inbthe" -> "in the", "oiecebof" -> "piece of", "sayvrude" -> "say rude")
+        // Bottom-row v/b/n key hit instead of spacebar + compound 1-key slip ("inbthe" -> "in the", "oiecebof" -> "piece of", "sayvrude" -> "say rude")
         for (i in 1 until lower.length - 1) {
             val mid = lower[i]
             if (mid !in BOTTOM_SPACE_NEIGHBORS) continue
@@ -1383,29 +1393,34 @@ class TapWordSuggester private constructor(
             if (leftMatches.isEmpty()) continue
             val rightMatches = fuzzyWords(lower.substring(i + 1), maxRank = 3_000, limit = 3)
             if (rightMatches.isEmpty()) continue
-            val isLowSpaceHit = hasTapPoints && (tapPoints!![i]?.y ?: 0f) >= 1.95f
+            // Bottom row center is y = 2.50 (ROW_ASPECT=1.25), Spacebar border is y = 3.125; only y >= 2.75 is low near Spacebar.
+            val isLowSpaceHit = hasTapPoints && (tapPoints!![i]?.y ?: 0f) >= LOW_SPACE_HIT_Y
             val yBonus = if (isLowSpaceHit) 1.0f else 0f
-            // Telemetry shows v/b/n sit over Spacebar; outer c/m rarely leak unless touch Y is explicitly low.
-            val edgeKeyPenalty = if ((mid == 'c' || mid == 'm') && !isLowSpaceHit) 1.4f else 0f
             for ((left, leftEdit) in leftMatches) {
                 for ((right, rightEdit) in rightMatches) {
                     if (leftEdit > 0.2f && rightEdit > 0.2f) continue
+                    if ((left.lower.length == 1 && right.rank > 2_500) ||
+                        (right.lower.length == 1 && left.rank > 2_500)
+                    ) {
+                        continue
+                    }
                     val pairCost = pairPhraseScore(left, right, ctx)
                     val phrase = "${if (left.lower == "i") "I" else left.display} ${if (right.lower == "i") "I" else right.display}"
                     val editExtra = leftEdit + rightEdit
                     val hasFuzzy = editExtra > 0.2f
                     val hasBigram = (left.wordId >= 0 && right.wordId >= 0 && bigrams.lookupHalfBits(left.wordId, right.wordId) > 0) ||
                         ctx.personal.bigramBoostBits(left.lower, right.lower) > 0f
+                    val fuzzySplitOverhead = if (hasFuzzy) 1.0f else 0f
                     val ungrammaticalFuzzyPenalty = if (hasFuzzy && !hasBigram) 1.35f else 0f
+                    val rareUngrammaticalPenalty = if (!hasBigram && maxOf(left.rank, right.rank) > 12_000) 1.25f else 0f
                     val autoOk = left.rank <= 2_500 &&
                         right.rank <= 2_500 &&
                         editExtra <= 2.4f &&
-                        edgeKeyPenalty == 0f &&
                         (!hasFuzzy || hasBigram)
                     push(
                         styleCandidate(rawWord, phrase),
                         TapSuggestion.Kind.SPLIT,
-                        3.8f - yBonus + edgeKeyPenalty + editExtra + ungrammaticalFuzzyPenalty + pairCost,
+                        3.8f - yBonus + fuzzySplitOverhead + editExtra + ungrammaticalFuzzyPenalty + rareUngrammaticalPenalty + pairCost,
                         autoOk,
                         false,
                     )
@@ -1635,8 +1650,9 @@ class TapWordSuggester private constructor(
     companion object {
         private const val MAX_SPATIAL_LEN = 20
         private const val REAL_WORD_COMMON_RANK = 4_000
-        private const val EXACT_SPLIT_MAX_RANK = 18_000
-        private const val BOTTOM_SPACE_NEIGHBORS = "cvbnm"
+        private const val EXACT_SPLIT_MAX_RANK = 30_000
+        private const val BOTTOM_SPACE_NEIGHBORS = "vbn"
+        private const val LOW_SPACE_HIT_Y = 2.75f
         private const val CONTEXT_CACHE_BONUS = 4.2f
         private const val DOCUMENT_CONTEXT_CORR_BONUS = 1.45f
         private val LN2 = ln(2.0)

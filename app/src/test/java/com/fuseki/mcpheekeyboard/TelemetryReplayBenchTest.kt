@@ -3,6 +3,7 @@ package com.fuseki.mcpheekeyboard
 import com.fuseki.mcpheekeyboard.mcphee.TextEditPlanner
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
 import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
+import com.fuseki.mcpheekeyboard.swipe.SwipeDecoder
 import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
 import com.fuseki.mcpheekeyboard.ui.KeyHitBox
@@ -40,6 +41,7 @@ class TelemetryReplayBenchTest {
         val episodesFile = dir.resolve("episodes.tsv")
         val sessionsFile = dir.resolve("sessions.tsv")
         val correctionsFile = dir.resolve("corrections.tsv")
+        val swipesFile = dir.resolve("swipes.tsv")
 
         val trainedProfile = if (Files.isRegularFile(tapsFile)) {
             evaluateChronologicalTaps(tapsFile)
@@ -48,6 +50,9 @@ class TelemetryReplayBenchTest {
         }
         if (Files.isRegularFile(episodesFile)) {
             evaluateErasedEpisodes(episodesFile, sessionsFile, correctionsFile, trainedProfile)
+        }
+        if (Files.isRegularFile(swipesFile)) {
+            evaluateRealSwipes(swipesFile, sessionsFile, correctionsFile)
         }
     }
 
@@ -281,6 +286,143 @@ class TelemetryReplayBenchTest {
                 "Top-4=$persTop4/$trueTypoTotal (${"%.1f".format(100.0 * persTop4 / trueTypoTotal)}%)  " +
                 "Auto=$persAuto/$trueTypoTotal (${"%.1f".format(100.0 * persAuto / trueTypoTotal)}%)\n" +
                 "  Sample remaining misses (${misses.size}): ${misses.joinToString(" | ")}",
+        )
+    }
+
+    private fun evaluateRealSwipes(
+        swipesFile: Path,
+        sessionsFile: Path,
+        correctionsFile: Path,
+    ) {
+        val wordfreqRoot = Path.of("src/main/assets/mcphee/vendor/wordfreq")
+        val rawWords = Files.readString(wordfreqRoot.resolve("en-30k.txt"))
+        val rawBigrams = Files.readString(wordfreqRoot.resolve("en-bigrams.txt"))
+        val knownSuggester = TapWordSuggester.fromAssets(rawWords, rawBigrams)
+        val baselineDecoder = SwipeDecoder.fromAssets(rawWords, rawBigrams).apply {
+            updateScoringConfig(SwipeDecoder.ScoringConfig.V34_BASELINE)
+        }
+        val personalDecoder = SwipeDecoder.fromAssets(rawWords, rawBigrams)
+
+        val sessions = if (Files.isRegularFile(sessionsFile)) {
+            Files.readAllLines(sessionsFile).mapNotNull { line ->
+                val p = line.split('\t', limit = 3)
+                val sid = p.getOrNull(0)?.toLongOrNull() ?: return@mapNotNull null
+                val pkg = p.getOrNull(1).orEmpty().ifEmpty { null }
+                val txt = TextEditPlanner.effectiveFieldText(p.getOrNull(2), pkg)
+                if (txt.isEmpty()) null else sid to txt
+            }
+        } else {
+            emptyList()
+        }
+        val corrections = if (Files.isRegularFile(correctionsFile)) {
+            Files.readAllLines(correctionsFile).mapNotNull { line ->
+                val p = line.split('\t', limit = 4)
+                val sid = p.getOrNull(0)?.toLongOrNull() ?: return@mapNotNull null
+                val kind = p.getOrNull(1)?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                sid to PersonalTypingModel.CorrectionSample(kind, p.getOrNull(2), p.getOrNull(3))
+            }
+        } else {
+            emptyList()
+        }
+
+        val personalBuilder = PersonalTypingModel.Builder(isVerifiedWord = { w -> knownSuggester.isKnownWord(w) })
+        var sessCursor = 0
+        var corrCursor = 0
+
+        var accTotal = 0
+        var accBaseTop1 = 0
+        var accBaseTop4 = 0
+        var accPersTop1 = 0
+        var accPersTop4 = 0
+        var failTotal = 0
+        var failBaseTop1 = 0
+        var failBaseTop4 = 0
+        var failPersTop1 = 0
+        var failPersTop4 = 0
+        val recoveredSamples = ArrayList<String>()
+        val regressedSamples = ArrayList<String>()
+
+        for (line in Files.readAllLines(swipesFile)) {
+            val parts = line.split('\t')
+            if (parts.size < 7) continue
+            val sid = parts[0].toLongOrNull() ?: 0L
+            val kind = parts[1].trim()
+            val committed = parts[2].trim()
+            val target = parts[3].trim()
+            val prev = parts[4].trim().ifEmpty { null }
+            val ctxRaw = parts[5].trim()
+            val ptsRaw = parts[6].trim()
+            val tLow = target.lowercase()
+            if (target.length < 2 || !knownSuggester.isKnownWord(tLow)) continue
+
+            var modelUpdated = false
+            while (sessCursor < sessions.size && sessions[sessCursor].first < sid) {
+                personalBuilder.addSessionText(sessions[sessCursor].second)
+                sessCursor++
+                modelUpdated = true
+            }
+            while (corrCursor < corrections.size && corrections[corrCursor].first < sid) {
+                personalBuilder.addCorrection(corrections[corrCursor].second)
+                corrCursor++
+                modelUpdated = true
+            }
+            if (modelUpdated) {
+                personalDecoder.updatePersonalModel(personalBuilder.build())
+            }
+
+            val pts = ptsRaw.split(';').mapNotNull { pair ->
+                val xy = pair.split(',')
+                if (xy.size == 2) {
+                    val x = xy[0].toFloatOrNull()
+                    val y = xy[1].toFloatOrNull()
+                    if (x != null && y != null) SwipePoint(x, y) else null
+                } else null
+            }
+            if (pts.size < 2) continue
+            val ctxWords = if (ctxRaw.isEmpty()) emptySet() else ctxRaw.split(',').filterTo(HashSet()) { it.isNotEmpty() }
+
+            val baseRes = baselineDecoder.decode(pts, previousWord = prev, maxResults = 4).map { it.word.lowercase() }
+            val persRes = personalDecoder.decode(
+                points = pts,
+                previousWord = prev,
+                maxResults = 4,
+                recentContextWords = ctxWords,
+            ).map { it.word.lowercase() }
+
+            if (kind == "accepted") {
+                accTotal++
+                if (baseRes.firstOrNull() == tLow) accBaseTop1++
+                if (tLow in baseRes) accBaseTop4++
+                if (persRes.firstOrNull() == tLow) {
+                    accPersTop1++
+                } else if (regressedSamples.size < 8) {
+                    regressedSamples.add("${prev ?: "_"} '$target' -> ${persRes.take(3)}")
+                }
+                if (tLow in persRes) accPersTop4++
+            } else {
+                failTotal++
+                if (baseRes.firstOrNull() == tLow) failBaseTop1++
+                if (tLow in baseRes) failBaseTop4++
+                if (persRes.firstOrNull() == tLow) {
+                    failPersTop1++
+                    if (recoveredSamples.size < 12) {
+                        recoveredSamples.add("$committed -> $target")
+                    }
+                }
+                if (tLow in persRes) failPersTop4++
+            }
+        }
+        if (accTotal == 0 && failTotal == 0) return
+        val accDen = accTotal.coerceAtLeast(1)
+        val failDen = failTotal.coerceAtLeast(1)
+        println(
+            "=== Offline Replay A/B: Real Swipe Trajectories (verifiedAccepted=$accTotal, reverted/alt=$failTotal) ===\n" +
+                "  Accepted Survival   : V34 Baseline Top-1=$accBaseTop1/$accTotal (${"%.1f".format(100.0 * accBaseTop1 / accDen)}%) Top-4=$accBaseTop4/$accTotal | " +
+                "V35 Personal+Ctx Top-1=$accPersTop1/$accTotal (${"%.1f".format(100.0 * accPersTop1 / accDen)}%) Top-4=$accPersTop4/$accTotal\n" +
+                "  Reverted Recovery   : V34 Baseline Top-1=$failBaseTop1/$failTotal (${"%.1f".format(100.0 * failBaseTop1 / failDen)}%) Top-4=$failBaseTop4/$failTotal | " +
+                "V35 Personal+Ctx Top-1=$failPersTop1/$failTotal (${"%.1f".format(100.0 * failPersTop1 / failDen)}%) Top-4=$failPersTop4/$failTotal\n" +
+                "  Recovered reverted (${recoveredSamples.size}): ${recoveredSamples.joinToString(" | ")}\n" +
+                "  Regressed accepted (${regressedSamples.size}): ${regressedSamples.joinToString(" | ")}",
         )
     }
 

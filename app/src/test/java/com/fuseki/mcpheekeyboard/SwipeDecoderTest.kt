@@ -253,6 +253,38 @@ class SwipeDecoderTest {
         assertEquals(listOf("Help", "HELL", "Hero", "Here"), alts)
     }
 
+    @Test
+    fun appliesPersonalModelAndDocumentContextWithoutStopWordHijack() {
+        val localDecoder = SwipeDecoder.fromAssets(en30kText, bigramsText)
+        val personalBuilder = com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel.Builder(
+            isVerifiedWord = { w -> w in wordToId },
+        )
+        repeat(8) {
+            personalBuilder.addSessionText("hey man this result is pretty great")
+        }
+        localDecoder.updatePersonalModel(personalBuilder.build())
+
+        // Ambiguous swipe between 'great' and 'guest' after 'pretty': bigram + personal history lifts 'great' to #1.
+        val ambiguousGreat = simulateHumanSwipe("great", jitter = 0.20f, cornerRadius = 0.25f, driftX = 0.15f, driftY = 0.08f, seed = 42L)
+        val resGreat = localDecoder.decode(
+            points = ambiguousGreat,
+            previousWord = "pretty",
+            recentContextWords = setOf("great", "pretty"),
+            maxResults = 4,
+        )
+        assertEquals("Expected 'great' first with context/personal boost, got $resGreat", "great", resGreat.firstOrNull()?.word)
+
+        // Stop words in document context ("the") must not hijack neighboring swipes like "these".
+        val swipeThese = simulateHumanSwipe("these", jitter = 0.10f, cornerRadius = 0.15f, driftX = 0f, driftY = 0f, seed = 17L)
+        val resThese = localDecoder.decode(
+            points = swipeThese,
+            previousWord = "translate",
+            recentContextWords = setOf("the", "and", "for"),
+            maxResults = 4,
+        )
+        assertEquals("Expected 'these' first despite stop words in context, got $resThese", "these", resThese.firstOrNull()?.word)
+    }
+
     private fun simulateHumanSwipe(
         word: String,
         jitter: Float,

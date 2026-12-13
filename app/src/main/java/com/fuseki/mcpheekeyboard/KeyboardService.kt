@@ -896,7 +896,12 @@ class KeyboardService :
         val snap = readSurrounding(ic, 64, 0)
         val beforeCursor = snap.before
         val prevWord = SwipeTextHelper.extractPreviousWord(beforeCursor)
-        val candidates = decoder.decode(points, previousWord = prevWord, maxResults = 5)
+        val candidates = decoder.decode(
+            points = points,
+            previousWord = prevWord,
+            maxResults = 5,
+            recentContextWords = cachedContextSnapshot,
+        )
         if (candidates.isEmpty()) return
 
         val usedShift = shiftState.mode
