@@ -55,7 +55,8 @@ class ActionUtilityBarView(context: Context) : LinearLayout(context) {
     private val strokePx = dp(1).coerceAtLeast(1)
     private val cornerPx = dp(7).toFloat()
 
-    // Stationary primary controls (fixed X slots, never View.GONE)
+    // Stationary primary controls (fixed X slots sized edge-to-edge to viewport width, never shifting)
+    private val primaryButtons: List<Pair<TextView, Float>>
     private val delWordBtn: TextView
     private val navBtn: TextView
     private val navBg: GradientDrawable
@@ -84,15 +85,16 @@ class ActionUtilityBarView(context: Context) : LinearLayout(context) {
     init {
         orientation = VERTICAL
         setBackgroundColor(bgStrip)
-        layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(38))
+        layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(44))
 
         chipRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(5), dp(3), dp(5), dp(3))
+            setPadding(dp(4), dp(3), dp(4), dp(3))
         }
         chipScroll = HorizontalScrollView(context).apply {
             isHorizontalScrollBarEnabled = false
+            isFillViewport = true
             overScrollMode = View.OVER_SCROLL_NEVER
             addView(chipRow, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
         }
@@ -130,6 +132,16 @@ class ActionUtilityBarView(context: Context) : LinearLayout(context) {
         undoBtn = createChipWithDrawable("\u21b6", "Undo last edit", undoBgDrawable, textPrimary) {
             listener?.onUndoLastEdit()
         }
+        primaryButtons = listOf(
+            delWordBtn to 0.92f,
+            navBtn to 0.96f,
+            pasteBtn to 1.16f,
+            allBtn to 0.86f,
+            copyBtn to 1.12f,
+            cutBtn to 0.92f,
+            clearBtn to 1.14f,
+            undoBtn to 0.92f,
+        )
 
         midWordDiv = createDivider()
         delBeforeBtn = createChip("\u2190\u2715", "Delete before cursor in word", btnSurface, destructiveText, borderColor) {
@@ -252,6 +264,33 @@ class ActionUtilityBarView(context: Context) : LinearLayout(context) {
         }
     }
 
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (w <= 0 || w == oldw) return
+        val padH = dp(4) * 2
+        val gap = dp(4)
+        val totalGaps = gap * (primaryButtons.size - 1)
+        val avail = (w - padH - totalGaps).coerceAtLeast(dp(320))
+        val weightSum = primaryButtons.sumOf { it.second.toDouble() }.toFloat()
+        var allocated = 0
+        primaryButtons.forEachIndexed { idx, (btn, weight) ->
+            val targetW = if (idx == primaryButtons.lastIndex) {
+                (avail - allocated).coerceAtLeast(dp(38))
+            } else {
+                ((avail * (weight / weightSum)).toInt()).coerceAtLeast(dp(38))
+            }
+            allocated += targetW
+            val lp = btn.layoutParams as LayoutParams
+            val targetMarginEnd = if (idx == primaryButtons.lastIndex) 0 else gap
+            if (lp.width != targetW || lp.marginEnd != targetMarginEnd) {
+                lp.width = targetW
+                lp.height = dp(37)
+                lp.marginEnd = targetMarginEnd
+                btn.layoutParams = lp
+            }
+        }
+    }
+
     private fun setVis(v: View, visibility: Int) {
         if (v.visibility != visibility) {
             v.visibility = visibility
@@ -290,19 +329,19 @@ class ActionUtilityBarView(context: Context) : LinearLayout(context) {
         val chip = TextView(context).apply {
             text = label
             contentDescription = description
-            textSize = 12.5f
+            textSize = 14f
             maxLines = 1
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             setTextColor(fgColor)
-            setPadding(dp(8), 0, dp(8), 0)
-            minWidth = dp(36)
+            setPadding(dp(4), 0, dp(4), 0)
+            minWidth = dp(42)
             background = bg
             setOnClickListener { onClick() }
         }
         chipRow.addView(
             chip,
-            LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply {
+            LayoutParams(LayoutParams.WRAP_CONTENT, dp(37)).apply {
                 marginEnd = dp(4)
             },
         )

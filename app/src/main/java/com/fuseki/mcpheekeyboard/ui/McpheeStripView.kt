@@ -85,13 +85,13 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
     private val obscureBg = ContextCompat.getColor(context, R.color.mcphee_obscure_bg)
     private val capsBg = ContextCompat.getColor(context, R.color.mcphee_caps_bg)
 
-    private val cornerPx = dp(6).toFloat()
+    private val cornerPx = dp(7).toFloat()
     private val strokeThinPx = dp(1).coerceAtLeast(1)
     private val strokeHighlightPx = dp(1.5f).coerceAtLeast(1)
-    private val chipPadH = dp(9)
-    private val labelPadH = dp(4)
-    private val chipHeightPx = dp(30)
-    private val chipMarginEndPx = dp(4)
+    private val chipPadH = dp(11)
+    private val labelPadH = dp(6)
+    private val chipHeightPx = dp(37)
+    private val chipMarginEndPx = dp(5)
 
     private var runtimeStatus: McPheeRuntimeHolder.Status = McPheeRuntimeHolder.Status.IDLE
     private var analysis: McPheeAnalysis? = null
@@ -121,7 +121,7 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
     init {
         orientation = VERTICAL
         setBackgroundColor(bgStrip)
-        layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(38))
+        layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(44))
 
         val barRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
@@ -131,7 +131,7 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         addView(barRow, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
 
         statusBg = makeDrawable()
-        statusBtn = makeActionChip("\u2026", statusBg, padH = dp(7), minW = dp(34)) {
+        statusBtn = makeActionChip("\u2026", statusBg, padH = dp(9), minW = dp(40)) {
             if (runtimeStatus == McPheeRuntimeHolder.Status.ERROR) {
                 listener?.onRetryMcpheeInit()
             } else {
@@ -143,10 +143,10 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         })
 
         backwardFixBg = makeDrawable()
-        backwardFixBtn = makeActionChip("Fix", backwardFixBg, padH = dp(8), minW = dp(36)) {
+        backwardFixBtn = makeActionChip("Fix", backwardFixBg, padH = dp(10), minW = dp(44)) {
             listener?.onApplyBackwardFix()
         }.apply {
-            maxWidth = dp(164)
+            maxWidth = dp(184)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             visibility = View.GONE
@@ -162,13 +162,14 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         }
         chipScroll = HorizontalScrollView(context).apply {
             isHorizontalScrollBarEnabled = false
+            isFillViewport = true
             overScrollMode = View.OVER_SCROLL_NEVER
             addView(chipRow, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
         }
         barRow.addView(chipScroll, LayoutParams(0, chipHeightPx, 1f))
 
         aiBg = makeDrawable()
-        aiBtn = makeActionChip("AI", aiBg, padH = dp(6), minW = dp(30)) {
+        aiBtn = makeActionChip("AI", aiBg, padH = dp(9), minW = dp(38)) {
             listener?.onToggleAiPanel()
         }
         barRow.addView(aiBtn, LayoutParams(LayoutParams.WRAP_CONTENT, chipHeightPx).apply {
@@ -176,18 +177,18 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         })
 
         clipboardBg = makeDrawable()
-        clipboardBtn = makeActionChip("Clip", clipboardBg, padH = dp(7), minW = dp(36)) {
+        clipboardBtn = makeActionChip("Clip", clipboardBg, padH = dp(9), minW = dp(44)) {
             listener?.onToggleClipboardPanel()
         }
         barRow.addView(clipboardBtn, LayoutParams(LayoutParams.WRAP_CONTENT, chipHeightPx).apply {
-            marginStart = dp(3)
+            marginStart = dp(4)
         })
 
         settingsBg = makeDrawable()
         settingsBtn = TextView(context).apply {
             text = "\u2699"
             contentDescription = "Keyboard settings"
-            textSize = 15f
+            textSize = 16.5f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             setTextColor(textPrimary)
@@ -195,8 +196,8 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
             background = settingsBg
             setOnClickListener { listener?.onOpenSettings() }
         }
-        barRow.addView(settingsBtn, LayoutParams(dp(30), chipHeightPx).apply {
-            marginStart = dp(3)
+        barRow.addView(settingsBtn, LayoutParams(dp(36), chipHeightPx).apply {
+            marginStart = dp(4)
         })
 
         val divider = View(context).apply {
@@ -342,7 +343,7 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
             val tv = slot.view
             if (slot.isPlainLabel) {
                 slot.isPlainLabel = false
-                tv.textSize = 12.5f
+                tv.textSize = 14f
                 tv.setPadding(chipPadH, 0, chipPadH, 0)
                 tv.background = slot.bg
                 tv.isClickable = true
@@ -412,6 +413,20 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         }
 
         fun finishSlots() {
+            val stretchCenter = used in 1..3 && (0 until used).none { chipPool[it].isPlainLabel }
+            for (i in 0 until used) {
+                val tv = chipPool[i].view
+                val lp = tv.layoutParams as LayoutParams
+                val targetWeight = if (stretchCenter) 1f else 0f
+                val targetMarginEnd = if (i == used - 1) 0 else chipMarginEndPx
+                if (lp.weight != targetWeight || lp.marginEnd != targetMarginEnd) {
+                    lp.width = LayoutParams.WRAP_CONTENT
+                    lp.height = chipHeightPx
+                    lp.weight = targetWeight
+                    lp.marginEnd = targetMarginEnd
+                    tv.layoutParams = lp
+                }
+            }
             for (i in used until chipPool.size) {
                 val slot = chipPool[i]
                 slot.onClick = null
@@ -496,12 +511,13 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         val bg = makeDrawable()
         lateinit var slot: PooledSlot
         val tv = TextView(context).apply {
-            textSize = 12.5f
+            textSize = 14f
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             typeface = Typeface.DEFAULT
-            gravity = Gravity.CENTER_VERTICAL
+            gravity = Gravity.CENTER
             setPadding(chipPadH, 0, chipPadH, 0)
+            minWidth = dp(52)
             background = bg
             visibility = View.GONE
             setOnClickListener { slot.onClick?.invoke() }
@@ -555,7 +571,7 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
     ): TextView {
         return TextView(context).apply {
             text = label
-            textSize = 12.5f
+            textSize = 14f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             setTextColor(textPrimary)

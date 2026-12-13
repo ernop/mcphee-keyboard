@@ -67,11 +67,11 @@ class ActiveWordStripView(context: Context) : LinearLayout(context) {
     private val unknownBg = ContextCompat.getColor(context, R.color.mcphee_unknown_bg)
     private val capsBg = ContextCompat.getColor(context, R.color.mcphee_caps_bg)
 
-    private val cornerPx = dp(6).toFloat()
+    private val cornerPx = dp(7).toFloat()
     private val strokeThinPx = dp(1).coerceAtLeast(1)
     private val strokeHighlightPx = dp(1.5f).coerceAtLeast(1)
-    private val chipPadH = dp(10)
-    private val chipHeightPx = dp(32)
+    private val chipPadH = dp(12)
+    private val chipHeightPx = dp(42)
     private val chipMarginEndPx = dp(5)
 
     private data class RenderSignature(
@@ -93,15 +93,16 @@ class ActiveWordStripView(context: Context) : LinearLayout(context) {
     init {
         orientation = VERTICAL
         setBackgroundColor(bgStrip)
-        layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(40))
+        layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(48))
 
         chipRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(5), dp(3), dp(5), dp(3))
+            setPadding(dp(4), dp(3), dp(4), dp(3))
         }
         chipScroll = HorizontalScrollView(context).apply {
             isHorizontalScrollBarEnabled = false
+            isFillViewport = true
             overScrollMode = View.OVER_SCROLL_NEVER
             addView(chipRow, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
         }
@@ -147,6 +148,7 @@ class ActiveWordStripView(context: Context) : LinearLayout(context) {
         lastScrollKey = scrollKey
 
         var used = 0
+        val compactSlotFlags = BooleanArray(MAX_CHIPS)
 
         fun bindChip(
             label: String,
@@ -156,10 +158,13 @@ class ActiveWordStripView(context: Context) : LinearLayout(context) {
             highlighted: Boolean = false,
             strokeColor: Int? = null,
             padH: Int = chipPadH,
+            compact: Boolean = false,
             onClick: () -> Unit,
         ) {
             if (used >= MAX_CHIPS) return
-            val slot = acquireSlot(used++)
+            val slotIdx = used++
+            compactSlotFlags[slotIdx] = compact
+            val slot = acquireSlot(slotIdx)
             val tv = slot.view
             if (tv.paddingLeft != padH || tv.paddingRight != padH) {
                 tv.setPadding(padH, 0, padH, 0)
@@ -201,6 +206,25 @@ class ActiveWordStripView(context: Context) : LinearLayout(context) {
         }
 
         fun finishSlots() {
+            // Stretch active autocomplete/prediction buttons to fill 100% of strip width when <= 5 chips fit comfortably;
+            // keep compact utility chips (e.g. `↑B`) compact so main suggestion targets stay large.
+            val stretchToFill = used in 1..5
+            for (i in 0 until used) {
+                val tv = chipPool[i].view
+                val lp = tv.layoutParams as LayoutParams
+                val wantCompact = compactSlotFlags[i]
+                val targetWeight = if (stretchToFill && !wantCompact) 1f else 0f
+                val targetMarginEnd = if (i == used - 1) 0 else chipMarginEndPx
+                val targetMinW = if (wantCompact) dp(44) else dp(68)
+                if (tv.minWidth != targetMinW) tv.minWidth = targetMinW
+                if (lp.weight != targetWeight || lp.marginEnd != targetMarginEnd) {
+                    lp.width = LayoutParams.WRAP_CONTENT
+                    lp.height = chipHeightPx
+                    lp.weight = targetWeight
+                    lp.marginEnd = targetMarginEnd
+                    tv.layoutParams = lp
+                }
+            }
             for (i in used until chipPool.size) {
                 val slot = chipPool[i]
                 slot.onClick = null
@@ -243,7 +267,8 @@ class ActiveWordStripView(context: Context) : LinearLayout(context) {
                         fgColor = textPrimary,
                         bold = true,
                         strokeColor = keyBorderColor,
-                        padH = dp(9),
+                        padH = dp(10),
+                        compact = true,
                     ) {
                         listener?.onCapitalizeActiveWord(curActive)
                     }
@@ -269,7 +294,8 @@ class ActiveWordStripView(context: Context) : LinearLayout(context) {
                     fgColor = textPrimary,
                     bold = true,
                     strokeColor = keyBorderColor,
-                    padH = dp(9),
+                    padH = dp(10),
+                    compact = true,
                 ) {
                     listener?.onCapitalizeActiveWord(curActive)
                 }
@@ -357,12 +383,13 @@ class ActiveWordStripView(context: Context) : LinearLayout(context) {
         val bg = GradientDrawable().apply { cornerRadius = cornerPx }
         lateinit var slot: PooledSlot
         val tv = TextView(context).apply {
-            textSize = 13.5f
+            textSize = 16.5f
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             typeface = Typeface.DEFAULT
-            gravity = Gravity.CENTER_VERTICAL
+            gravity = Gravity.CENTER
             setPadding(chipPadH, 0, chipPadH, 0)
+            minWidth = dp(68)
             background = bg
             visibility = View.GONE
             setOnClickListener { slot.onClick?.invoke() }
