@@ -131,5 +131,27 @@ class KeyboardLayoutTest {
         assertFalse(KeyboardHitTester.shouldStartSwipe(leftStartKey = true, netDistPx = 20f, totalDistPx = 24f, unitW = unitW))
         assertTrue(KeyboardHitTester.shouldStartSwipe(leftStartKey = true, netDistPx = unitW * 1.1f, totalDistPx = unitW * 1.15f, unitW = unitW))
         assertTrue(KeyboardHitTester.shouldStartSwipe(leftStartKey = false, netDistPx = unitW * 1.3f, totalDistPx = unitW * 1.3f, unitW = unitW))
+
+        // 6. Del-to-Send protection: Del never slides onto Enter, no key slides into Enter, and sliding off Enter cancels.
+        assertEquals(
+            KeyboardHitTester.MoveRetargetAction.KEEP_CURRENT,
+            KeyboardHitTester.resolveMoveRetarget(KeyCode.FORWARD_DELETE, KeyCode.ENTER),
+        )
+        assertEquals(
+            KeyboardHitTester.MoveRetargetAction.KEEP_CURRENT,
+            KeyboardHitTester.resolveMoveRetarget(KeyCode.FORWARD_DELETE, '.'.code),
+        )
+        assertEquals(
+            KeyboardHitTester.MoveRetargetAction.KEEP_CURRENT,
+            KeyboardHitTester.resolveMoveRetarget('.'.code, KeyCode.ENTER),
+        )
+        assertEquals(
+            KeyboardHitTester.MoveRetargetAction.CANCEL_PRESS,
+            KeyboardHitTester.resolveMoveRetarget(KeyCode.ENTER, KeyCode.FORWARD_DELETE),
+        )
+        assertEquals(
+            KeyboardHitTester.MoveRetargetAction.SWITCH_TO_TARGET,
+            KeyboardHitTester.resolveMoveRetarget('a'.code, 's'.code),
+        )
     }
 }

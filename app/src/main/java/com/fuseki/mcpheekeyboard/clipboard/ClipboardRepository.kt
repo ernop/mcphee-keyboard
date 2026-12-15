@@ -1,8 +1,10 @@
 package com.fuseki.mcpheekeyboard.clipboard
 
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
+import android.os.Build
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -35,6 +37,10 @@ class ClipboardRepository private constructor(context: Context) {
     @Volatile
     var maxHistorySize: Int = UNLIMITED_HISTORY
 
+    // True while the active IME input field is a password or incognito field.
+    @Volatile
+    var suppressAutomaticCapture: Boolean = false
+
     @Volatile
     private var lastCapturedText: String? = null
 
@@ -45,18 +51,26 @@ class ClipboardRepository private constructor(context: Context) {
     init {
         systemClipboard.addPrimaryClipChangedListener(clipListener)
         scope.launch {
-            refreshRecent()
-            refreshPhrases()
+            runCatching {
+                refreshRecent()
+                refreshPhrases()
+            }.onFailure { err ->
+                Log.e(TAG, "CLIP_INIT_REFRESH_FAILED err=${err.javaClass.simpleName}")
+            }
         }
     }
 
     /**
      * Reads the current system clipboard when the IME has focus/visibility.
      * On Android 10+, IMEs can only read the clipboard while their window has input focus.
+     * Skips clips marked sensitive (`EXTRA_IS_SENSITIVE`) before coercing text, and skips automatic
+     * capture while focused on password or incognito fields.
      */
     fun captureCurrentClipboard(sourceApp: String?) {
+        if (suppressAutomaticCapture) return
         val text = try {
             val clip = systemClipboard.primaryClip ?: return
+            if (isSensitiveDescription(clip.description)) return
             if (clip.itemCount == 0) return
             clip.getItemAt(0).coerceToText(appContext)?.toString()
         } catch (se: SecurityException) {
@@ -73,8 +87,21 @@ class ClipboardRepository private constructor(context: Context) {
         lastCapturedText = text
 
         scope.launch {
-            store.saveOrBump(text, sourceApp, maxHistorySize)
-            refreshRecent()
+            runCatching {
+                store.saveOrBump(text, sourceApp, maxHistorySize)
+                refreshRecent()
+            }.onFailure { err ->
+                Log.e(TAG, "CLIP_SAVE_FAILED err=${err.javaClass.simpleName}")
+            }
+        }
+    }
+
+    /** Returns true when the current OS primary clip carries Android's sensitive flag (password/OTP). */
+    fun hasSensitivePrimaryClip(): Boolean {
+        return try {
+            isSensitiveDescription(systemClipboard.primaryClipDescription)
+        } catch (_: Throwable) {
+            false
         }
     }
 
@@ -160,6 +187,21 @@ class ClipboardRepository private constructor(context: Context) {
         private const val UNLIMITED_HISTORY = 0
         private const val DRAWER_LIMIT = 200
         private const val MAX_CLIP_CHARS = 65_536
+        const val EXTRA_IS_SENSITIVE_COMPAT = "android.content.extra.IS_SENSITIVE"
+
+        fun isSensitiveClipFlag(isSensitiveExtra: Boolean, legacySensitiveExtra: Boolean): Boolean =
+            isSensitiveExtra || legacySensitiveExtra
+
+        internal fun isSensitiveDescription(desc: ClipDescription?): Boolean {
+            val extras = desc?.extras ?: return false
+            val apiFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                extras.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false)
+            } else {
+                false
+            }
+            val compatFlag = extras.getBoolean(EXTRA_IS_SENSITIVE_COMPAT, false)
+            return isSensitiveClipFlag(apiFlag, compatFlag)
+        }
 
         @Volatile
         private var instance: ClipboardRepository? = null

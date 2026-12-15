@@ -71,6 +71,7 @@ class KeyboardView @JvmOverloads constructor(
 
     private var pressedRow: Int = -1
     private var pressedCol: Int = -1
+    private var pressedStartKeyCode: Int = 0
     private var activePointerId: Int = MotionEvent.INVALID_POINTER_ID
     private var downX: Float = 0f
     private var downY: Float = 0f
@@ -719,13 +720,23 @@ class KeyboardView @JvmOverloads constructor(
                 if (hypot(x - downX, y - downY) >= moveThreshold) {
                     val (row, col) = findKeyAt(x, y)
                     if (row >= 0 && col >= 0 && (row != pressedRow || col != pressedCol)) {
-                        cancelHoldRunnables()
-                        dismissKeyPreview()
-                        setPressedKey(row, col)
                         val nextKey = keyDefs[row][col]
-                        val nextRect = keyRects[row][col]
-                        showKeyPreview(nextKey, nextRect)
-                        scheduleHoldAction(nextKey, nextRect)
+                        when (KeyboardHitTester.resolveMoveRetarget(pressedStartKeyCode, nextKey.code)) {
+                            KeyboardHitTester.MoveRetargetAction.KEEP_CURRENT -> Unit
+                            KeyboardHitTester.MoveRetargetAction.CANCEL_PRESS -> {
+                                cancelHoldRunnables()
+                                dismissKeyPreview()
+                                setPressedKey(-1, -1)
+                            }
+                            KeyboardHitTester.MoveRetargetAction.SWITCH_TO_TARGET -> {
+                                cancelHoldRunnables()
+                                dismissKeyPreview()
+                                setPressedKey(row, col)
+                                val nextRect = keyRects[row][col]
+                                showKeyPreview(nextKey, nextRect)
+                                scheduleHoldAction(nextKey, nextRect)
+                            }
+                        }
                     }
                 }
                 return true
@@ -762,6 +773,7 @@ class KeyboardView @JvmOverloads constructor(
         didRepeat = false
         val (row, col) = findKeyAt(x, y)
         val keyDef = if (row >= 0 && col >= 0) keyDefs[row][col] else null
+        pressedStartKeyCode = keyDef?.code ?: 0
         startedOnSpacebar = keyDef?.code == KeyCode.SPACE
         isSpaceTrackpad = false
         spaceTrackpadLastX = x
@@ -863,6 +875,7 @@ class KeyboardView @JvmOverloads constructor(
         dismissLongPressPopup()
         pressedRow = -1
         pressedCol = -1
+        pressedStartKeyCode = 0
         activePointerId = MotionEvent.INVALID_POINTER_ID
         downX = 0f
         downY = 0f

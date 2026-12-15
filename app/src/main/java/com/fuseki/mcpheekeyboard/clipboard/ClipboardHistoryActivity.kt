@@ -3,6 +3,7 @@ package com.fuseki.mcpheekeyboard.clipboard
 import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
+import android.util.Log
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -11,6 +12,7 @@ import android.widget.EditText
 import android.widget.ImageButton
 import android.widget.TextView
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -28,6 +30,7 @@ class ClipboardHistoryActivity : AppCompatActivity() {
     private lateinit var recyclerClips: RecyclerView
     private lateinit var textEmpty: TextView
     private var currentQuery: String = ""
+    private var reloadGeneration: Long = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -49,13 +52,21 @@ class ClipboardHistoryActivity : AppCompatActivity() {
             },
             onTogglePin = { clip ->
                 lifecycleScope.launch {
-                    repository.togglePinned(clip.id)
+                    runCatching { repository.togglePinned(clip.id) }
+                        .onFailure { err ->
+                            Log.e(TAG, "CLIP_PIN_FAILED err=${err.javaClass.simpleName}")
+                            Toast.makeText(this@ClipboardHistoryActivity, "Could not update pin", Toast.LENGTH_SHORT).show()
+                        }
                     reload()
                 }
             },
             onDelete = { clip ->
                 lifecycleScope.launch {
-                    repository.deleteClip(clip.id)
+                    runCatching { repository.deleteClip(clip.id) }
+                        .onFailure { err ->
+                            Log.e(TAG, "CLIP_DELETE_FAILED err=${err.javaClass.simpleName}")
+                            Toast.makeText(this@ClipboardHistoryActivity, "Could not delete clip", Toast.LENGTH_SHORT).show()
+                        }
                     reload()
                 }
             },
@@ -73,25 +84,46 @@ class ClipboardHistoryActivity : AppCompatActivity() {
         })
 
         findViewById<Button>(R.id.buttonClearUnpinned).setOnClickListener {
-            lifecycleScope.launch {
-                repository.clearUnpinned()
-                reload()
-            }
+            AlertDialog.Builder(this)
+                .setTitle("Clear unpinned clips?")
+                .setMessage("Delete all unpinned clipboard history? Pinned clips will be kept.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Clear") { _, _ ->
+                    lifecycleScope.launch {
+                        runCatching { repository.clearUnpinned() }
+                            .onFailure { err ->
+                                Log.e(TAG, "CLIP_CLEAR_FAILED err=${err.javaClass.simpleName}")
+                                Toast.makeText(this@ClipboardHistoryActivity, "Could not clear clips", Toast.LENGTH_SHORT).show()
+                            }
+                        reload()
+                    }
+                }
+                .show()
         }
 
         reload()
     }
 
     private fun reload() {
+        val gen = ++reloadGeneration
+        val query = currentQuery
         lifecycleScope.launch {
-            val items = if (currentQuery.isBlank()) {
-                repository.getAllClips()
-            } else {
-                repository.searchClips(currentQuery)
+            val result = runCatching {
+                if (query.isBlank()) {
+                    repository.getAllClips()
+                } else {
+                    repository.searchClips(query)
+                }
             }
-            adapter.submit(items)
-            textEmpty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
-            recyclerClips.visibility = if (items.isEmpty()) View.GONE else View.VISIBLE
+            if (gen != reloadGeneration) return@launch
+            result.onSuccess { items ->
+                adapter.submit(items)
+                textEmpty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
+                recyclerClips.visibility = if (items.isEmpty()) View.GONE else View.VISIBLE
+            }.onFailure { err ->
+                Log.e(TAG, "CLIP_RELOAD_FAILED err=${err.javaClass.simpleName}")
+                Toast.makeText(this@ClipboardHistoryActivity, "Failed to load clipboard history", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
@@ -134,5 +166,9 @@ class ClipboardHistoryActivity : AppCompatActivity() {
             val buttonPin: ImageButton = view.findViewById(R.id.buttonPin)
             val buttonDelete: ImageButton = view.findViewById(R.id.buttonDelete)
         }
+    }
+
+    companion object {
+        private const val TAG = "ClipboardHistoryActivity"
     }
 }

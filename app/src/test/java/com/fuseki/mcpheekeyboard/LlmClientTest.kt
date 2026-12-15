@@ -111,4 +111,59 @@ class LlmClientTest {
         assertTrue(emptyOk is LlmResult.Error)
         assertEquals("LLM_EMPTY_OUTPUT", (emptyOk as LlmResult.Error).code)
     }
+
+    @Test
+    fun blocksRedirectsClearsKeysOnOriginChangeAndSurvivesMalformedJsonErrors() {
+        // Switching providers or targeting any plain HTTP preset must clear retained API keys.
+        assertTrue(LlmConfig.shouldClearApiKeyOnEndpointChange(LlmConfig.PRESET_OPENAI_URL, LlmConfig.PRESET_OLLAMA_URL))
+        assertTrue(LlmConfig.shouldClearApiKeyOnEndpointChange(LlmConfig.PRESET_OPENAI_URL, LlmConfig.PRESET_GEMINI_URL))
+        assertTrue(LlmConfig.shouldClearApiKeyOnEndpointChange(LlmConfig.PRESET_OLLAMA_URL, LlmConfig.PRESET_OLLAMA_URL))
+        assertFalse(
+            LlmConfig.shouldClearApiKeyOnEndpointChange(
+                "https://api.openai.com/v1/chat/completions",
+                "https://api.openai.com/v1/responses",
+            ),
+        )
+        assertEquals("https://api.openai.com:443", LlmConfig.originOf(LlmConfig.PRESET_OPENAI_URL))
+
+        // HTTP 3xx redirects are blocked explicitly.
+        val redirect = LlmClient.parseChatCompletionResponse(302, "", "m", 20L)
+        assertTrue(redirect is LlmResult.Error)
+        redirect as LlmResult.Error
+        assertEquals("LLM_REDIRECT_BLOCKED", redirect.code)
+        assertFalse(redirect.retryable)
+
+        // Malformed non-primitive JSON shapes (e.g. FastAPI {"detail":[]}) must never throw.
+        val arrayDetail = LlmClient.parseChatCompletionResponse(422, """{"detail":[{"msg":"bad"}]}""", "m", 30L)
+        assertTrue(arrayDetail is LlmResult.Error)
+        assertEquals("LLM_HTTP_422", (arrayDetail as LlmResult.Error).code)
+
+        val nonPrimitiveModel = LlmClient.parseChatCompletionResponse(
+            200,
+            """{"model":["unexpected"],"choices":[{"message":{"content":"OK"}}]}""",
+            "fallback-model",
+            30L,
+        )
+        assertTrue(nonPrimitiveModel is LlmResult.Success)
+        assertEquals("fallback-model", (nonPrimitiveModel as LlmResult.Success).model)
+
+        // Bodyless HTTP 401 preserves status & auth guidance; plaintext errors do not echo secret text.
+        val bodyless401 = LlmClient.parseChatCompletionResponse(401, "", "m", 15L)
+        assertTrue(bodyless401 is LlmResult.Error)
+        bodyless401 as LlmResult.Error
+        assertEquals("LLM_HTTP_401", bodyless401.code)
+        assertFalse(bodyless401.retryable)
+
+        val plainErr = LlmClient.parseChatCompletionResponse(500, "Bearer sk-secret-token-123", "m", 15L)
+        assertTrue(plainErr is LlmResult.Error)
+        assertFalse((plainErr as LlmResult.Error).userMessage.contains("sk-secret-token-123"))
+
+        // Verify Android backup exclusion rules exist and exclude both SQLite DBs and settings.json.
+        val backupXml = Files.readString(Path.of("src/main/res/xml/backup_rules.xml"))
+        val extractXml = Files.readString(Path.of("src/main/res/xml/data_extraction_rules.xml"))
+        assertTrue(backupXml.contains("""domain="database""""))
+        assertTrue(backupXml.contains("""path="settings.json""""))
+        assertTrue(extractXml.contains("""domain="database""""))
+        assertTrue(extractXml.contains("""path="settings.json""""))
+    }
 }

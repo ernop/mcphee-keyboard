@@ -6,6 +6,8 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.net.URI
+import java.util.Locale
 
 @Serializable
 data class LlmAction(
@@ -113,6 +115,31 @@ data class LlmConfig(
             } else {
                 "$trimmed\n\n$inputText"
             }
+        }
+
+        /** Normalized `scheme://host:port` origin for credential-binding comparisons, or null if invalid. */
+        fun originOf(rawUrl: String): String? {
+            val uri = runCatching { URI(rawUrl.trim()) }.getOrNull() ?: return null
+            val scheme = uri.scheme?.lowercase(Locale.US) ?: return null
+            val host = uri.host?.lowercase(Locale.US) ?: return null
+            if (host.isEmpty() || (scheme != "http" && scheme != "https")) return null
+            val port = when {
+                uri.port > 0 -> uri.port
+                scheme == "https" -> 443
+                else -> 80
+            }
+            return "$scheme://$host:$port"
+        }
+
+        /**
+         * Returns true when switching from [previousUrl] to [newUrl] must clear any retained API key
+         * so one provider's Bearer token is never sent to a different provider or LAN HTTP endpoint.
+         */
+        fun shouldClearApiKeyOnEndpointChange(previousUrl: String, newUrl: String): Boolean {
+            val nextOrigin = originOf(newUrl) ?: return true
+            if (nextOrigin.startsWith("http://")) return true
+            val prevOrigin = originOf(previousUrl) ?: return true
+            return prevOrigin != nextOrigin
         }
     }
 }

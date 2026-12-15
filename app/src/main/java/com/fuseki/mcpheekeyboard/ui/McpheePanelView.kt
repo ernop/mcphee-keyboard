@@ -69,6 +69,7 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
         val selectionWords: Int = 0,
         val fieldWords: Int = 0,
         val isPasswordField: Boolean = false,
+        val isIncognitoField: Boolean = false,
         val runningActionLabel: String? = null,
         val resultActionLabel: String? = null,
         val resultText: String? = null,
@@ -284,6 +285,10 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
         val ai = currentAiState
         if (ai.isPasswordField) {
             contentContainer.addView(makeEmptyNote("AI writing tools are disabled in password fields."))
+            return
+        }
+        if (ai.isIncognitoField) {
+            contentContainer.addView(makeEmptyNote("AI writing tools are disabled in private/incognito fields."))
             return
         }
         if (!ai.config.isConfigured) {

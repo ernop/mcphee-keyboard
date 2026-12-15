@@ -4,7 +4,7 @@ package com.fuseki.mcpheekeyboard.mcphee
  * Pure-Kotlin full-block spacing hygiene pass for McPhee Mode's 1-tap `Fix spaces` button.
  *
  * Cleans:
- * - Invisible pasted Unicode junk (ZWSP/ZWNJ/ZWJ/BOM) and NBSP/tabs -> standard space
+ * - Invisible pasted Unicode junk (ZWSP/BOM, preserving ZWJ/ZWNJ for emoji and scripts) and NBSP/tabs -> standard space
  * - Repeated spaces (`"  "` -> `" "`) while preserving paragraph newlines
  * - Stray spaces before closing punctuation (`"hello , world ."` -> `"hello, world."`)
  *   and right after opening brackets (`"( hello )"` -> `"(hello)"`)
@@ -19,7 +19,8 @@ object SpaceCleaner {
         val changeCount: Int,
     )
 
-    private val INVISIBLE_RE = Regex("[\u200B\u200C\u200D\uFEFF]")
+    // Keep U+200C (ZWNJ) and U+200D (ZWJ) intact so compound emoji (e.g. 👩‍💻) and script joiners are never corrupted.
+    private val INVISIBLE_RE = Regex("[\u200B\uFEFF]")
     private val NBSP_TAB_RE = Regex("[\u00A0\t]+")
     private val MULTI_SPACE_RE = Regex(" {2,}")
     private val URL_OR_EMAIL_RE = Regex("""(?:https?://|www\.)\S+|\S+@\S+\.\S+""")

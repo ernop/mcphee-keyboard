@@ -25,4 +25,15 @@ class SpaceCleanerTest {
         assertEquals(clean, res.text)
         assertEquals(0, res.changeCount)
     }
+
+    @Test
+    fun preservesZwjEmojiAndZwnjWhileStrippingZwspAndBom() {
+        val withEmojiAndZwnj = "\uFEFFHello  \uD83D\uDC69\u200D\uD83D\uDCBB and \uD83D\uDC68\u200D\uD83D\uDC69\u200D\uD83D\uDC67\u200D\uD83D\uDC66 and \u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645\u200B !"
+        val res = SpaceCleaner.clean(withEmojiAndZwnj)
+        assertEquals(
+            "Hello \uD83D\uDC69\u200D\uD83D\uDCBB and \uD83D\uDC68\u200D\uD83D\uDC69\u200D\uD83D\uDC67\u200D\uD83D\uDC66 and \u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645!",
+            res.text,
+        )
+        assertTrue(res.changeCount > 0)
+    }
 }

@@ -404,22 +404,25 @@ class SettingsActivity : AppCompatActivity() {
         populateAiFields(currentLlmConfig)
 
         findViewById<Button>(R.id.buttonPresetOllama).setOnClickListener {
-            editAiEndpoint.setText(LlmConfig.PRESET_OLLAMA_URL)
-            editAiModel.setText(LlmConfig.PRESET_OLLAMA_MODEL)
-            textAiStatus.text = "Loaded Ollama LAN preset — edit IP/model if needed and tap Save AI."
-            textAiStatus.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
+            applyAiPreset(
+                url = LlmConfig.PRESET_OLLAMA_URL,
+                model = LlmConfig.PRESET_OLLAMA_MODEL,
+                statusText = "Loaded Ollama LAN preset (API key cleared) — edit IP/model if needed and tap Save AI.",
+            )
         }
         findViewById<Button>(R.id.buttonPresetGemini).setOnClickListener {
-            editAiEndpoint.setText(LlmConfig.PRESET_GEMINI_URL)
-            editAiModel.setText(LlmConfig.PRESET_GEMINI_MODEL)
-            textAiStatus.text = "Loaded Gemini preset — paste your API key and tap Save AI."
-            textAiStatus.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
+            applyAiPreset(
+                url = LlmConfig.PRESET_GEMINI_URL,
+                model = LlmConfig.PRESET_GEMINI_MODEL,
+                statusText = "Loaded Gemini preset — paste your API key and tap Save AI.",
+            )
         }
         findViewById<Button>(R.id.buttonPresetOpenAi).setOnClickListener {
-            editAiEndpoint.setText(LlmConfig.PRESET_OPENAI_URL)
-            editAiModel.setText(LlmConfig.PRESET_OPENAI_MODEL)
-            textAiStatus.text = "Loaded OpenAI preset — paste your API key and tap Save AI."
-            textAiStatus.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
+            applyAiPreset(
+                url = LlmConfig.PRESET_OPENAI_URL,
+                model = LlmConfig.PRESET_OPENAI_MODEL,
+                statusText = "Loaded OpenAI preset — paste your API key and tap Save AI.",
+            )
         }
 
         findViewById<Button>(R.id.buttonSaveAi).setOnClickListener {
@@ -457,6 +460,17 @@ class SettingsActivity : AppCompatActivity() {
         findViewById<Button>(R.id.buttonEditAiActions).setOnClickListener {
             showAiActionsDialog()
         }
+    }
+
+    private fun applyAiPreset(url: String, model: String, statusText: String) {
+        val previousUrl = editAiEndpoint.text?.toString().orEmpty()
+        if (LlmConfig.shouldClearApiKeyOnEndpointChange(previousUrl, url)) {
+            editAiApiKey.setText("")
+        }
+        editAiEndpoint.setText(url)
+        editAiModel.setText(model)
+        textAiStatus.text = statusText
+        textAiStatus.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
     }
 
     private fun populateAiFields(cfg: LlmConfig) {

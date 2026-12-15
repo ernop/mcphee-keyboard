@@ -5,14 +5,12 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -138,9 +136,18 @@ object LlmClient {
     ): LlmResult {
         val trimmed = rawBody.trim()
         val parsedObj = if (trimmed.startsWith("{")) {
-            runCatching { json.parseToJsonElement(trimmed).jsonObject }.getOrNull()
+            runCatching { json.parseToJsonElement(trimmed) as? JsonObject }.getOrNull()
         } else {
             null
+        }
+
+        if (httpStatus in 300..399) {
+            return LlmResult.Error(
+                code = "LLM_REDIRECT_BLOCKED",
+                userMessage = "AI endpoint returned redirect HTTP $httpStatus, which is blocked for security. Enter the final endpoint URL directly.",
+                httpStatus = httpStatus,
+                retryable = false,
+            )
         }
 
         if (httpStatus !in 200..299) {
@@ -148,7 +155,7 @@ object LlmClient {
             val detail = when {
                 !apiMsg.isNullOrBlank() -> apiMsg.take(180)
                 trimmed.startsWith("<") -> "Non-JSON HTML error page from server/proxy"
-                trimmed.isNotEmpty() -> trimmed.replace(Regex("\\s+"), " ").take(140)
+                trimmed.isNotEmpty() -> "Non-JSON error response (${trimmed.length} chars)"
                 else -> "Empty error body"
             }
             val hint = when (httpStatus) {
@@ -188,7 +195,7 @@ object LlmClient {
                 retryable = true,
             )
         }
-        val responseModel = parsedObj["model"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        val responseModel = parsedObj["model"].primitiveStringOrNull()?.takeIf { it.isNotBlank() }
             ?: requestedModel
         return LlmResult.Success(
             outputText = text,
@@ -197,17 +204,20 @@ object LlmClient {
         )
     }
 
+    private fun JsonElement?.primitiveStringOrNull(): String? =
+        (this as? JsonPrimitive)?.contentOrNull
+
     private fun extractErrorMessage(obj: JsonObject?): String? {
         if (obj == null) return null
         val errElem = obj["error"]
         if (errElem is JsonObject) {
-            errElem["message"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { return it }
-            errElem["type"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { return it }
+            errElem["message"].primitiveStringOrNull()?.takeIf { it.isNotBlank() }?.let { return it }
+            errElem["type"].primitiveStringOrNull()?.takeIf { it.isNotBlank() }?.let { return it }
         } else if (errElem is JsonPrimitive) {
             errElem.contentOrNull?.takeIf { it.isNotBlank() }?.let { return it }
         }
-        obj["message"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { return it }
-        obj["detail"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { return it }
+        obj["message"].primitiveStringOrNull()?.takeIf { it.isNotBlank() }?.let { return it }
+        obj["detail"].primitiveStringOrNull()?.takeIf { it.isNotBlank() }?.let { return it }
         return null
     }
 
@@ -221,7 +231,7 @@ object LlmClient {
             is JsonPrimitive -> contentElem.contentOrNull?.let { return it }
             is JsonArray -> {
                 val joined = contentElem.mapNotNull { part ->
-                    (part as? JsonObject)?.get("text")?.jsonPrimitive?.contentOrNull
+                    (part as? JsonObject)?.get("text").primitiveStringOrNull()
                 }.joinToString("")
                 if (joined.isNotBlank()) return joined
             }
@@ -229,9 +239,9 @@ object LlmClient {
         }
         // Native Ollama /api/chat fallback structure if user pointed at /api/chat
         val directMsg = obj["message"] as? JsonObject
-        directMsg?.get("content")?.jsonPrimitive?.contentOrNull?.let { return it }
+        directMsg?.get("content").primitiveStringOrNull()?.let { return it }
         // Native Ollama /api/generate field
-        obj["response"]?.jsonPrimitive?.contentOrNull?.let { return it }
+        obj["response"].primitiveStringOrNull()?.let { return it }
         return null
     }
 
@@ -287,6 +297,7 @@ object LlmClient {
         try {
             conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
+                instanceFollowRedirects = false
                 connectTimeout = minOf(10_000, timeoutMs)
                 readTimeout = timeoutMs
                 doOutput = true
@@ -303,12 +314,18 @@ object LlmClient {
             }
             coroutineContext.ensureActive()
             val status = conn.responseCode
-            val stream = if (status in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+            // Never read inputStream on non-2xx responses: bodyless 4xx/5xx throws IOException on HttpURLConnection.
+            val stream = if (status in 200..299) {
+                runCatching { conn.inputStream }.getOrNull()
+            } else {
+                conn.errorStream
+            }
             val rawBody = stream?.use { input ->
                 val buf = ByteArray(4096)
                 val out = java.io.ByteArrayOutputStream()
                 var total = 0
                 while (true) {
+                    coroutineContext.ensureActive()
                     val read = input.read(buf)
                     if (read <= 0) break
                     val keep = minOf(read, MAX_RESPONSE_BYTES - total)
@@ -337,7 +354,7 @@ object LlmClient {
         } catch (e: IOException) {
             LlmResult.Error(
                 code = "LLM_NETWORK_ERROR",
-                userMessage = "Connection failed (${e.javaClass.simpleName}): ${e.message?.take(100) ?: "unreachable"}",
+                userMessage = "Connection failed (${e.javaClass.simpleName}). Check server reachability and URL.",
                 retryable = true,
             )
         } finally {

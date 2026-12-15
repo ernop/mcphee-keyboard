@@ -48,6 +48,7 @@ class ClipboardPanelView(context: Context) : LinearLayout(context) {
     private val pinnedColor = ContextCompat.getColor(context, R.color.clip_item_pinned)
     private val specialColor = ContextCompat.getColor(context, R.color.key_special_background)
     private val accentColor = ContextCompat.getColor(context, R.color.key_action_background)
+    private val dangerColor = ContextCompat.getColor(context, R.color.error)
     private val textPrimary = ContextCompat.getColor(context, R.color.text_primary)
     private val textSecondary = ContextCompat.getColor(context, R.color.text_secondary)
     private val textOnAccent = ContextCompat.getColor(context, R.color.text_on_accent)
@@ -66,6 +67,8 @@ class ClipboardPanelView(context: Context) : LinearLayout(context) {
     private var currentPhrases: List<PhraseItem> = emptyList()
     private val expandedDomains = HashSet<String>()
     private var dirty: Boolean = true
+    private var clearArmed: Boolean = false
+    private val disarmClearRunnable = Runnable { disarmClearConfirmation() }
 
     init {
         orientation = VERTICAL
@@ -76,22 +79,30 @@ class ClipboardPanelView(context: Context) : LinearLayout(context) {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        topRow.addView(makeBtn("Keys", specialColor) { listener?.onCloseClipboardPanel() }, btnParams(dp(5)))
+        topRow.addView(makeBtn("Keys", specialColor) {
+            disarmClearConfirmation()
+            listener?.onCloseClipboardPanel()
+        }, btnParams(dp(5)))
         clipsTabBtn = makeBtn("Clips", accentColor, textOnAccent) {
+            disarmClearConfirmation()
             activeTab = Tab.CLIPS
             renderBody()
         }
         topRow.addView(clipsTabBtn, btnParams(dp(4)))
         phrasesTabBtn = makeBtn("Phrases", cardColor) {
+            disarmClearConfirmation()
             activeTab = Tab.PHRASES
             renderBody()
         }
         topRow.addView(phrasesTabBtn, btnParams(dp(4)))
         topRow.addView(View(context), LayoutParams(0, 1, 1f))
 
-        searchAllBtn = makeBtn("Search", cardColor) { listener?.onOpenFullHistory() }
+        searchAllBtn = makeBtn("Search", cardColor) {
+            disarmClearConfirmation()
+            listener?.onOpenFullHistory()
+        }
         topRow.addView(searchAllBtn, btnParams(dp(4)))
-        clearBtn = makeBtn("Clear", specialColor) { listener?.onClearUnpinnedClips() }
+        clearBtn = makeBtn("Clear", specialColor) { handleClearButtonTap() }
         topRow.addView(clearBtn, btnParams(0))
 
         saveFieldBtn = makeBtn("+ Field", accentColor, textOnAccent) { listener?.onSaveFieldAsPhrase() }.apply {
@@ -130,9 +141,40 @@ class ClipboardPanelView(context: Context) : LinearLayout(context) {
     override fun setVisibility(visibility: Int) {
         val wasVisible = this.visibility == View.VISIBLE
         super.setVisibility(visibility)
+        if (visibility != View.VISIBLE) {
+            disarmClearConfirmation()
+        }
         if (!wasVisible && visibility == View.VISIBLE && dirty) {
             renderBody()
         }
+    }
+
+    override fun onDetachedFromWindow() {
+        removeCallbacks(disarmClearRunnable)
+        clearArmed = false
+        super.onDetachedFromWindow()
+    }
+
+    private fun handleClearButtonTap() {
+        if (currentClips.none { !it.isPinned }) return
+        if (!clearArmed) {
+            clearArmed = true
+            clearBtn.text = "Confirm?"
+            styleBtn(clearBtn, dangerColor, textOnAccent)
+            removeCallbacks(disarmClearRunnable)
+            postDelayed(disarmClearRunnable, CLEAR_CONFIRM_TIMEOUT_MS)
+            return
+        }
+        disarmClearConfirmation()
+        listener?.onClearUnpinnedClips()
+    }
+
+    private fun disarmClearConfirmation() {
+        removeCallbacks(disarmClearRunnable)
+        if (!clearArmed) return
+        clearArmed = false
+        clearBtn.text = "Clear"
+        styleBtn(clearBtn, specialColor, textPrimary)
     }
 
     fun updateClips(clips: List<ClipItem>) {
@@ -371,4 +413,8 @@ class ClipboardPanelView(context: Context) : LinearLayout(context) {
     }
 
     private fun dp(v: Int): Int = (v * density).toInt()
+
+    companion object {
+        private const val CLEAR_CONFIRM_TIMEOUT_MS = 3000L
+    }
 }

@@ -318,4 +318,102 @@ class TextEditPlannerTest {
         assertFalse(TextEditPlanner.shouldAutoReturnFromSymbols("2", null))
         assertFalse(TextEditPlanner.shouldAutoReturnFromSymbols("0", '2'))
     }
+
+    @Test
+    fun rejectsSurrogateSplitsWindowOriginDriftAndStaleInsertBelow() {
+        // Surrogate pair '😀' occupies UTF-16 indices 0..2; index 1 splits it and must fail closed.
+        val emojiText = "\uD83D\uDE00"
+        assertEquals(2, emojiText.length)
+        assertFalse(TextEditPlanner.isValidUtf16Boundary(emojiText, 1))
+        assertTrue(TextEditPlanner.isValidUtf16Boundary(emojiText, 0))
+        assertTrue(TextEditPlanner.isValidUtf16Boundary(emojiText, 2))
+        assertEquals(
+            null,
+            TextEditPlanner.planReplacement(
+                currentText = emojiText,
+                caretStart = 2,
+                caretEnd = 2,
+                start = 1,
+                end = 1,
+                expectedOriginal = "",
+                replacement = "x",
+            ),
+        )
+
+        // AI Insert Below verifies source span, window origin, and surrogate boundaries.
+        val insertPlan = TextEditPlanner.planInsertBelow(
+            currentText = "Draft paragraph.",
+            currentBaseOffset = 100,
+            caretStart = 16,
+            caretEnd = 16,
+            expectedBaseOffset = 100,
+            expectedSourceStart = 0,
+            expectedSourceEnd = 16,
+            expectedSourceText = "Draft paragraph.",
+            output = "AI reply.",
+        )
+        assertTrue(insertPlan != null)
+        assertEquals("Draft paragraph.\n\nAI reply.", insertPlan!!.newText)
+        assertEquals(100, insertPlan.undoRecord.baseOffset)
+
+        // Mutated or cleared source text fails closed instead of inserting into unrelated text.
+        assertEquals(
+            null,
+            TextEditPlanner.planInsertBelow(
+                currentText = "Completely different",
+                currentBaseOffset = 100,
+                caretStart = 20,
+                caretEnd = 20,
+                expectedBaseOffset = 100,
+                expectedSourceStart = 0,
+                expectedSourceEnd = 16,
+                expectedSourceText = "Draft paragraph.",
+                output = "AI reply.",
+            ),
+        )
+        assertEquals(
+            null,
+            TextEditPlanner.planInsertBelow(
+                currentText = emojiText,
+                currentBaseOffset = 0,
+                caretStart = 2,
+                caretEnd = 2,
+                expectedBaseOffset = 0,
+                expectedSourceStart = 0,
+                expectedSourceEnd = 1,
+                expectedSourceText = "a",
+                output = "AI reply.",
+            ),
+        )
+        // Moved extracted-text window origin rejects both insert-below and undo.
+        assertEquals(
+            null,
+            TextEditPlanner.planInsertBelow(
+                currentText = "Draft paragraph.",
+                currentBaseOffset = 200,
+                caretStart = 16,
+                caretEnd = 16,
+                expectedBaseOffset = 100,
+                expectedSourceStart = 0,
+                expectedSourceEnd = 16,
+                expectedSourceText = "Draft paragraph.",
+                output = "AI reply.",
+            ),
+        )
+        assertEquals(
+            null,
+            TextEditPlanner.planUndo(
+                currentText = insertPlan.newText,
+                undoRecord = insertPlan.undoRecord,
+                currentBaseOffset = 200,
+            ),
+        )
+        val undoPlan = TextEditPlanner.planUndo(
+            currentText = insertPlan.newText,
+            undoRecord = insertPlan.undoRecord,
+            currentBaseOffset = 100,
+        )
+        assertTrue(undoPlan != null)
+        assertEquals("Draft paragraph.", undoPlan!!.newText)
+    }
 }

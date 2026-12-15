@@ -121,6 +121,10 @@ class KeyboardService :
         val spanEnd: Int,
         val targetText: String,
         val scope: McpheePanelView.AiScope,
+        val baseOffset: Int,
+        val packageName: String?,
+        val fieldId: Int,
+        val inputGeneration: Long,
     )
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -155,6 +159,7 @@ class KeyboardService :
     private var currentFieldId: Int = 0
     private var currentProfile: String = PrefsStore.PROFILE_STANDARD
     private var currentFieldIsPassword: Boolean = false
+    private var currentFieldIsIncognito: Boolean = false
     private var currentFieldDisabledReason: String? = null
 
     private var runtimeState: McPheeRuntimeHolder.RuntimeState = McPheeRuntimeHolder.RuntimeState()
@@ -381,12 +386,20 @@ class KeyboardService :
         super.onStartInput(attribute, restarting)
         val newPkg = attribute?.packageName
         val newFieldId = attribute?.fieldId ?: 0
-        val fieldChanged = !restarting || newPkg != currentPackageName || newFieldId != currentFieldId
+        val newIsPassword = isPasswordField(attribute)
+        val newIsIncognito = isIncognitoField(attribute)
+        val fieldChanged = !restarting ||
+            newPkg != currentPackageName ||
+            newFieldId != currentFieldId ||
+            newIsPassword != currentFieldIsPassword ||
+            newIsIncognito != currentFieldIsIncognito
 
         currentPackageName = newPkg
         currentFieldId = newFieldId
         currentProfile = prefsStore.profileForPackage(newPkg)
-        currentFieldIsPassword = isPasswordField(attribute)
+        currentFieldIsPassword = newIsPassword
+        currentFieldIsIncognito = newIsIncognito
+        clipboardRepository?.suppressAutomaticCapture = currentFieldIsPassword || currentFieldIsIncognito
         currentFieldDisabledReason = disabledReasonFor(attribute)
         pendingLayout = layoutForEditorInfo(attribute)
         pendingEnterLabel = enterLabelForEditorInfo(attribute)
@@ -443,6 +456,7 @@ class KeyboardService :
                 errorCode = null,
                 errorMessage = null,
                 isPasswordField = currentFieldIsPassword,
+                isIncognitoField = currentFieldIsIncognito,
             )
             resetAnalysisDedupe()
             serviceScope.launch {
@@ -475,7 +489,10 @@ class KeyboardService :
         applyLightNavigationBar()
         drawerMode = DrawerMode.KEYS
         syncDrawerVisibility()
-        clipboardRepository?.captureCurrentClipboard(currentPackageName)
+        clipboardRepository?.suppressAutomaticCapture = currentFieldIsPassword || currentFieldIsIncognito
+        if (!currentFieldIsPassword && !currentFieldIsIncognito) {
+            clipboardRepository?.captureCurrentClipboard(currentPackageName)
+        }
         invalidateLocalTypingState()
         renderStrip()
         maybeAutoShiftAsync()
@@ -589,7 +606,11 @@ class KeyboardService :
         getSystemService(UserManager::class.java)?.isUserUnlocked ?: true
 
     private fun shouldRecordTelemetry(): Boolean =
-        isUserUnlocked() && !currentFieldIsPassword && prefsStore.telemetryEnabled && telemetryRepository != null
+        isUserUnlocked() &&
+            !currentFieldIsPassword &&
+            !currentFieldIsIncognito &&
+            prefsStore.telemetryEnabled &&
+            telemetryRepository != null
 
     private fun openTelemetrySessionIfNeeded() {
         if (!shouldRecordTelemetry()) return
@@ -618,7 +639,7 @@ class KeyboardService :
         lastNonEmptySessionText = null
         lastNonEmptySessionIssueCount = null
 
-        val rawLiveText = if (!currentFieldIsPassword && isUserUnlocked()) {
+        val rawLiveText = if (!currentFieldIsPassword && !currentFieldIsIncognito && isUserUnlocked()) {
             if (lastAnalyzedText != null && lastAnalyzedGen == inputGeneration) {
                 lastAnalyzedText
             } else if (ic != null) {
@@ -710,8 +731,13 @@ class KeyboardService :
         val configStore = LlmConfigStore(this)
         llmConfigStore = configStore
         latestLlmConfig = configStore.load()
-        aiUiState = aiUiState.copy(config = latestLlmConfig, isPasswordField = currentFieldIsPassword)
+        aiUiState = aiUiState.copy(
+            config = latestLlmConfig,
+            isPasswordField = currentFieldIsPassword,
+            isIncognitoField = currentFieldIsIncognito,
+        )
         val repo = ClipboardRepository.getInstance(this)
+        repo.suppressAutomaticCapture = currentFieldIsPassword || currentFieldIsIncognito
         clipboardRepository = repo
         serviceScope.launch {
             repo.recentClips.collectLatest { clips ->
@@ -1251,6 +1277,7 @@ class KeyboardService :
                     end = state.wordEnd,
                     expectedOriginal = state.committedWord,
                     replacement = word,
+                    baseOffset = extracted.startOffset,
                 )
             } else {
                 null
@@ -1261,7 +1288,12 @@ class KeyboardService :
                 renderStrip()
                 return
             }
-            commitPlannedReplacement(ic, extracted.startOffset, plan)
+            if (!commitPlannedReplacement(ic, extracted.startOffset, plan)) {
+                lastSwipeState = null
+                showTransientNotice("Edit skipped: editor rejected selection")
+                renderStrip()
+                return
+            }
             lastUndoRecord = plan.undoRecord
             val newEnd = state.wordStart + word.length
             lastSwipeState = state.copy(
@@ -1396,15 +1428,31 @@ class KeyboardService :
 
     override fun onCrossSpaceMergeClicked(prevWord: String, currentWord: String, merged: String) {
         val ic = currentInputConnection ?: return
+        if (hasSelection || !runCatching { ic.getSelectedText(0) }.getOrNull().isNullOrEmpty()) {
+            showTransientNotice("Clear selection before merging")
+            activeCrossSpaceMerge = null
+            renderStrip()
+            return
+        }
         val before = ic.getTextBeforeCursor(64, 0)?.toString().orEmpty()
         val expectedTail = "$prevWord $currentWord"
-        if (!before.endsWith(expectedTail)) {
+        val charBeforeTail = if (before.length > expectedTail.length) {
+            before[before.length - expectedTail.length - 1]
+        } else {
+            null
+        }
+        val validLeftBoundary = charBeforeTail == null ||
+            (!charBeforeTail.isLetterOrDigit() && charBeforeTail != '_' && charBeforeTail != '\'' && charBeforeTail != '\u2019')
+        val after = ic.getTextAfterCursor(8, 0)?.toString().orEmpty()
+        val charAfterTail = after.firstOrNull()
+        val validRightBoundary = charAfterTail == null ||
+            (!charAfterTail.isLetterOrDigit() && charAfterTail != '_')
+        if (!before.endsWith(expectedTail) || !validLeftBoundary || !validRightBoundary) {
             showTransientNotice("Text changed before merge")
             activeCrossSpaceMerge = null
             renderStrip()
             return
         }
-        val after = ic.getTextAfterCursor(8, 0)?.toString().orEmpty()
         val addSpace = TextEditPlanner.shouldAppendTrailingSpace(after)
         val trailing = if (addSpace) " " else ""
         lastUndoRecord = null
@@ -1732,7 +1780,7 @@ class KeyboardService :
     }
 
     override fun onAiRunAction(action: LlmAction) {
-        if (currentFieldIsPassword || !isUserUnlocked()) return
+        if (currentFieldIsPassword || currentFieldIsIncognito || !isUserUnlocked()) return
         reloadLlmConfig()
         val cfg = latestLlmConfig
         if (!cfg.isConfigured) {
@@ -1772,6 +1820,9 @@ class KeyboardService :
 
         aiJob = serviceScope.launch {
             val result = LlmClient.runAction(cfg, action, snapshot.targetText)
+            if (lastAiTargetSnapshot !== snapshot || currentFieldIsPassword || currentFieldIsIncognito) {
+                return@launch
+            }
             aiJob = null
             when (result) {
                 is LlmResult.Success -> {
@@ -1823,9 +1874,20 @@ class KeyboardService :
     }
 
     private fun applyAiPreview(insertBelow: Boolean) {
+        if (currentFieldIsPassword || currentFieldIsIncognito || !isUserUnlocked()) return
         val output = aiUiState.resultText ?: return
         val snapshot = lastAiTargetSnapshot ?: return
         val ic = currentInputConnection ?: return
+        if (snapshot.packageName != currentPackageName || snapshot.fieldId != currentFieldId) {
+            Log.w(TAG, "LLM_APPLY_FIELD_MISMATCH")
+            aiUiState = aiUiState.copy(
+                errorCode = "LLM_APPLY_STALE",
+                errorMessage = "Active field changed while AI was running. Tap Copy to paste manually or Retry.",
+                errorRetryable = true,
+            )
+            renderUi()
+            return
+        }
         val extracted = readExtractedText(ic)
         val liveText = extracted?.text?.toString()
         if (extracted == null || liveText == null) {
@@ -1839,22 +1901,19 @@ class KeyboardService :
             return
         }
 
-        val plan = if (insertBelow) {
-            val insertPos = snapshot.spanEnd.coerceIn(0, liveText.length)
-            val prefix = when {
-                insertPos == 0 -> ""
-                liveText.substring(0, insertPos).endsWith("\n\n") -> ""
-                liveText.substring(0, insertPos).endsWith("\n") -> "\n"
-                else -> "\n\n"
-            }
-            TextEditPlanner.planReplacement(
+        val plan = if (extracted.startOffset != snapshot.baseOffset) {
+            null
+        } else if (insertBelow) {
+            TextEditPlanner.planInsertBelow(
                 currentText = liveText,
+                currentBaseOffset = extracted.startOffset,
                 caretStart = extracted.selectionStart,
                 caretEnd = extracted.selectionEnd,
-                start = insertPos,
-                end = insertPos,
-                expectedOriginal = "",
-                replacement = prefix + output,
+                expectedBaseOffset = snapshot.baseOffset,
+                expectedSourceStart = snapshot.spanStart,
+                expectedSourceEnd = snapshot.spanEnd,
+                expectedSourceText = snapshot.targetText,
+                output = output,
             )
         } else {
             TextEditPlanner.planReplacement(
@@ -1865,6 +1924,7 @@ class KeyboardService :
                 end = snapshot.spanEnd,
                 expectedOriginal = snapshot.targetText,
                 replacement = output,
+                baseOffset = extracted.startOffset,
             )
         }
 
@@ -1882,7 +1942,16 @@ class KeyboardService :
         clearAutoInsertedSpace()
         lastSwipeState = null
         lastAutoCorrectState = null
-        commitPlannedReplacement(ic, extracted.startOffset, plan)
+        if (!commitPlannedReplacement(ic, extracted.startOffset, plan)) {
+            Log.w(TAG, "LLM_APPLY_COMMIT_FAILED pkg=${currentPackageName ?: "unknown"}")
+            aiUiState = aiUiState.copy(
+                errorCode = "LLM_APPLY_FAILED",
+                errorMessage = "Editor rejected text selection — tap Copy to paste manually.",
+                errorRetryable = false,
+            )
+            renderUi()
+            return
+        }
         lastUndoRecord = if (currentFieldIsPassword) null else plan.undoRecord
         recordCorrectionTelemetry(
             kind = if (insertBelow) "ai_insert_below" else "ai_replace",
@@ -1905,6 +1974,7 @@ class KeyboardService :
     }
 
     override fun onAiCopyResult() {
+        if (currentFieldIsPassword || currentFieldIsIncognito || !isUserUnlocked()) return
         val output = aiUiState.resultText ?: return
         clipboardRepository?.copyAndRecord(output, currentPackageName)
         showTransientNotice("Copied AI output")
@@ -1937,7 +2007,11 @@ class KeyboardService :
         if (!isUserUnlocked()) return
         val store = llmConfigStore ?: LlmConfigStore(this).also { llmConfigStore = it }
         latestLlmConfig = store.load()
-        aiUiState = aiUiState.copy(config = latestLlmConfig, isPasswordField = currentFieldIsPassword)
+        aiUiState = aiUiState.copy(
+            config = latestLlmConfig,
+            isPasswordField = currentFieldIsPassword,
+            isIncognitoField = currentFieldIsIncognito,
+        )
     }
 
     private fun refreshAiContextSnapshot() {
@@ -1961,6 +2035,7 @@ class KeyboardService :
             selectionWords = selWords,
             fieldWords = fieldWords,
             isPasswordField = currentFieldIsPassword,
+            isIncognitoField = currentFieldIsIncognito,
         )
     }
 
@@ -1981,6 +2056,10 @@ class KeyboardService :
                 spanEnd = hi,
                 targetText = rawText.substring(lo, hi),
                 scope = McpheePanelView.AiScope.SELECTION,
+                baseOffset = extracted.startOffset,
+                packageName = currentPackageName,
+                fieldId = currentFieldId,
+                inputGeneration = inputGeneration,
             )
         } else {
             AiTargetSnapshot(
@@ -1989,6 +2068,10 @@ class KeyboardService :
                 spanEnd = rawText.length,
                 targetText = rawText,
                 scope = McpheePanelView.AiScope.FULL_FIELD,
+                baseOffset = extracted.startOffset,
+                packageName = currentPackageName,
+                fieldId = currentFieldId,
+                inputGeneration = inputGeneration,
             )
         }
     }
@@ -2023,21 +2106,34 @@ class KeyboardService :
     override fun onTogglePinClip(clip: ClipItem) {
         val repo = clipboardRepository ?: return
         serviceScope.launch {
-            repo.togglePinned(clip.id)
+            runCatching { repo.togglePinned(clip.id) }
+                .onFailure { err ->
+                    Log.e(TAG, "CLIP_PIN_FAILED err=${err.javaClass.simpleName}")
+                    showTransientNotice("Could not update pin")
+                }
         }
     }
 
     override fun onDeleteClip(clip: ClipItem) {
         val repo = clipboardRepository ?: return
         serviceScope.launch {
-            repo.deleteClip(clip.id)
+            runCatching { repo.deleteClip(clip.id) }
+                .onFailure { err ->
+                    Log.e(TAG, "CLIP_DELETE_FAILED err=${err.javaClass.simpleName}")
+                    showTransientNotice("Could not delete clip")
+                }
         }
     }
 
     override fun onClearUnpinnedClips() {
         val repo = clipboardRepository ?: return
         serviceScope.launch {
-            repo.clearUnpinned()
+            runCatching { repo.clearUnpinned() }
+                .onSuccess { showTransientNotice("Cleared unpinned clips") }
+                .onFailure { err ->
+                    Log.e(TAG, "CLIP_CLEAR_FAILED err=${err.javaClass.simpleName}")
+                    showTransientNotice("Could not clear clips")
+                }
         }
     }
 
@@ -2067,6 +2163,7 @@ class KeyboardService :
     }
 
     override fun onSaveFieldAsPhrase() {
+        if (currentFieldIsPassword) return
         val repo = clipboardRepository ?: return
         val ic = currentInputConnection ?: return
         val selected = runCatching { ic.getSelectedText(0)?.toString() }.getOrNull()
@@ -2151,7 +2248,16 @@ class KeyboardService :
     override fun onPasteCurrent() {
         val ic = currentInputConnection ?: return
         if (currentFieldIsPassword || !isUserUnlocked()) return
-        clipboardRepository?.captureCurrentClipboard(currentPackageName)
+        val repo = clipboardRepository
+        if (repo?.hasSensitivePrimaryClip() == true) {
+            // Sensitive clips (passwords/OTPs) are excluded from SQLite history; delegate to OS paste directly.
+            invalidateLocalTypingState()
+            performContextActionOrReport(ic, android.R.id.paste, "Paste")
+            return
+        }
+        if (!currentFieldIsIncognito) {
+            repo?.captureCurrentClipboard(currentPackageName)
+        }
         val latest = recentClips.firstOrNull()
         if (latest != null) {
             pasteClipContent(latest)
@@ -2170,14 +2276,24 @@ class KeyboardService :
             val extracted = readExtractedText(ic)
             val currentText = extracted?.text?.toString()
             if (extracted != null && currentText != null) {
-                val plan = TextEditPlanner.planUndo(currentText, undo, currentPackageName)
+                val plan = TextEditPlanner.planUndo(
+                    currentText = currentText,
+                    undoRecord = undo,
+                    packageName = currentPackageName,
+                    currentBaseOffset = extracted.startOffset,
+                )
                 if (plan == null) {
                     Log.w(
                         TAG,
-                        "UNDO_REJECTED fullClear=${undo.isFullFieldClear} curLen=${currentText.length} expLen=${undo.expectedAfterText.length} pkg=${currentPackageName ?: "unknown"}",
+                        "UNDO_REJECTED fullClear=${undo.isFullFieldClear} curLen=${currentText.length} expLen=${undo.expectedAfterText.length} base=${extracted.startOffset}/${undo.baseOffset} pkg=${currentPackageName ?: "unknown"}",
                     )
                     lastUndoRecord = null
                     showTransientNotice("Undo skipped: text changed")
+                    renderStrip()
+                    return
+                }
+                if (!commitPlannedReplacement(ic, extracted.startOffset, plan)) {
+                    showTransientNotice("Undo failed: editor rejected selection")
                     renderStrip()
                     return
                 }
@@ -2186,7 +2302,6 @@ class KeyboardService :
                     beforeWord = undo.expectedAfterText.slice(undo.afterStart until undo.afterEnd.coerceAtMost(undo.expectedAfterText.length)).take(64),
                     afterWord = undo.beforeSlice.take(64),
                 )
-                commitPlannedReplacement(ic, extracted.startOffset, plan)
                 lastUndoRecord = null
                 refreshCursorAndSuggestions(ic)
                 renderStrip()
@@ -2301,7 +2416,10 @@ class KeyboardService :
         activeTapTrace.clear()
         invalidateLocalTypingState()
         ic.finishComposingText()
-        ic.performContextMenuAction(android.R.id.selectAll)
+        if (!ic.performContextMenuAction(android.R.id.selectAll)) {
+            Log.w(TAG, "SELECT_ALL_REJECTED pkg=${currentPackageName ?: "unknown"}")
+            showTransientNotice("Editor rejected Select All")
+        }
         hasSelection = !runCatching { ic.getSelectedText(0) }.getOrNull().isNullOrEmpty()
         refreshCursorWordContext(ic)
         renderUi()
@@ -2320,10 +2438,16 @@ class KeyboardService :
         if (extracted != null && snapshot.isEmpty()) return
 
         ic.finishComposingText()
-        ic.performContextMenuAction(android.R.id.selectAll)
-        ic.performContextMenuAction(android.R.id.cut)
+        val cutApplied = ic.performContextMenuAction(android.R.id.selectAll) &&
+            ic.performContextMenuAction(android.R.id.cut)
+        if (!cutApplied) {
+            Log.w(TAG, "CUT_ALL_REJECTED pkg=${currentPackageName ?: "unknown"}")
+            showTransientNotice("Cut skipped: editor rejected action")
+            renderUi()
+            return
+        }
 
-        lastUndoRecord = if (extracted != null && snapshot.isNotEmpty()) {
+        lastUndoRecord = if (extracted != null && extracted.startOffset == 0 && snapshot.isNotEmpty()) {
             TextEditPlanner.UndoRecord(
                 expectedAfterText = "",
                 beforeSlice = snapshot,
@@ -2332,13 +2456,16 @@ class KeyboardService :
                 restoreCaretStart = extracted.selectionStart.coerceIn(0, snapshot.length),
                 restoreCaretEnd = extracted.selectionEnd.coerceIn(0, snapshot.length),
                 isFullFieldClear = true,
+                baseOffset = 0,
             ).also { recordUndoMetadata() }
         } else {
             null
         }
-        serviceScope.launch {
-            delay(80L)
-            clipboardRepository?.captureCurrentClipboard(currentPackageName)
+        if (!currentFieldIsIncognito) {
+            serviceScope.launch {
+                delay(80L)
+                clipboardRepository?.captureCurrentClipboard(currentPackageName)
+            }
         }
         clearFieldTransientStateAfterWipe()
         renderUi()
@@ -2350,19 +2477,25 @@ class KeyboardService :
         if (currentFieldIsPassword || !isUserUnlocked()) return
         val ic = currentInputConnection ?: return
         val extracted = readExtractedText(ic)
-        if (extracted != null) {
+        if (extracted != null && extracted.startOffset == 0) {
             val fullText = extracted.text?.toString().orEmpty()
             if (fullText.isEmpty()) return
-            clipboardRepository?.copyAndRecord(fullText, currentPackageName)
+            if (currentFieldIsIncognito) {
+                clipboardRepository?.copyToSystemClipboard(fullText)
+            } else {
+                clipboardRepository?.copyAndRecord(fullText, currentPackageName)
+            }
             flashCopiedFeedback()
             return
         }
         ic.finishComposingText()
         ic.performContextMenuAction(android.R.id.selectAll)
         ic.performContextMenuAction(android.R.id.copy)
-        serviceScope.launch {
-            delay(80L)
-            clipboardRepository?.captureCurrentClipboard(currentPackageName)
+        if (!currentFieldIsIncognito) {
+            serviceScope.launch {
+                delay(80L)
+                clipboardRepository?.captureCurrentClipboard(currentPackageName)
+            }
         }
         flashCopiedFeedback()
     }
@@ -2376,6 +2509,12 @@ class KeyboardService :
         val ic = currentInputConnection ?: return
         val extracted = readExtractedText(ic)
         if (extracted != null) {
+            if (extracted.startOffset != 0 && !currentFieldIsPassword) {
+                Log.w(TAG, "CLEAR_ABORTED_PARTIAL_WINDOW base=${extracted.startOffset}")
+                showTransientNotice("Partial window — use All + \u232b to clear")
+                renderUi()
+                return
+            }
             val rawText = extracted.text?.toString().orEmpty()
             val effectiveText = TextEditPlanner.effectiveFieldText(rawText, currentPackageName)
             if (effectiveText.isEmpty()) return
@@ -2387,23 +2526,46 @@ class KeyboardService :
                 end = rawText.length,
                 expectedOriginal = rawText,
                 replacement = "",
+                baseOffset = extracted.startOffset,
             ) ?: return
-            commitPlannedReplacement(ic, extracted.startOffset, plan)
+            if (!commitPlannedReplacement(ic, extracted.startOffset, plan)) {
+                showTransientNotice("Clear skipped: editor rejected selection")
+                renderUi()
+                return
+            }
             lastUndoRecord = if (currentFieldIsPassword) {
                 null
             } else {
                 plan.undoRecord.copy(isFullFieldClear = true).also { recordUndoMetadata() }
             }
         } else {
-            val snap = readSurrounding(ic, 4096, 4096)
+            val snap = readSurrounding(ic, MAX_CLEAR_UNDO_SIDE_CHARS + 1, MAX_CLEAR_UNDO_SIDE_CHARS + 1)
+            if (
+                !currentFieldIsPassword &&
+                (snap.before.length > MAX_CLEAR_UNDO_SIDE_CHARS || snap.after.length > MAX_CLEAR_UNDO_SIDE_CHARS)
+            ) {
+                Log.w(TAG, "CLEAR_ABORTED_UNDO_LIMIT before=${snap.before.length} after=${snap.after.length}")
+                showTransientNotice("Field too long for safe Clear — use All + \u232b")
+                renderUi()
+                return
+            }
             val captured = TextEditPlanner.effectiveFieldText(snap.before + snap.after, currentPackageName)
+            if (captured.isEmpty() && !currentFieldIsPassword) return
+            var cleared = false
             ic.beginBatchEdit()
             try {
                 ic.finishComposingText()
-                ic.performContextMenuAction(android.R.id.selectAll)
-                ic.commitText("", 1)
+                if (ic.performContextMenuAction(android.R.id.selectAll)) {
+                    cleared = ic.commitText("", 1)
+                }
             } finally {
                 ic.endBatchEdit()
+            }
+            if (!cleared) {
+                Log.w(TAG, "CLEAR_SELECT_ALL_FAILED pkg=${currentPackageName ?: "unknown"}")
+                showTransientNotice("Clear skipped: editor rejected Select All")
+                renderUi()
+                return
             }
             lastUndoRecord = if (!currentFieldIsPassword && captured.isNotEmpty()) {
                 TextEditPlanner.UndoRecord(
@@ -2414,6 +2576,7 @@ class KeyboardService :
                     restoreCaretStart = snap.before.length.coerceIn(0, captured.length),
                     restoreCaretEnd = snap.before.length.coerceIn(0, captured.length),
                     isFullFieldClear = true,
+                    baseOffset = 0,
                 ).also { recordUndoMetadata() }
             } else {
                 null
@@ -3075,8 +3238,12 @@ class KeyboardService :
                 end = delEnd,
                 expectedOriginal = deletedSlice,
                 replacement = "",
+                baseOffset = extracted.startOffset,
             ) ?: return
-            commitPlannedReplacement(ic, extracted.startOffset, plan)
+            if (!commitPlannedReplacement(ic, extracted.startOffset, plan)) {
+                showTransientNotice("Delete skipped: editor rejected selection")
+                return
+            }
             hasSelection = false
             lastUndoRecord = if (currentFieldIsPassword) null else plan.undoRecord
             recordCorrectionTelemetry(
@@ -3801,13 +3968,18 @@ class KeyboardService :
             end = end,
             expectedOriginal = expectedOriginal,
             replacement = replacement,
+            baseOffset = extracted.startOffset,
         )
         if (plan == null) {
             Log.w(TAG, "Skipped stale McPhee span edit")
             scheduleAnalyze(delayMs = 0L)
             return
         }
-        commitPlannedReplacement(ic, extracted.startOffset, plan)
+        if (!commitPlannedReplacement(ic, extracted.startOffset, plan)) {
+            showTransientNotice("Edit skipped: editor rejected selection")
+            scheduleAnalyze(delayMs = 0L)
+            return
+        }
         hasSelection = false
         lastUndoRecord = plan.undoRecord
         refreshCursorAndSuggestions(ic)
@@ -3854,8 +4026,12 @@ class KeyboardService :
             end = sliceEnd,
             expectedOriginal = latest.substring(sliceStart, sliceEnd),
             replacement = sliceReplacement,
+            baseOffset = extracted.startOffset,
         ) ?: return
-        commitPlannedReplacement(ic, extracted.startOffset, plan)
+        if (!commitPlannedReplacement(ic, extracted.startOffset, plan)) {
+            showTransientNotice("Rewrite skipped: editor rejected selection")
+            return
+        }
         lastUndoRecord = plan.undoRecord
     }
 
@@ -3863,18 +4039,31 @@ class KeyboardService :
         ic: InputConnection,
         baseOffset: Int,
         plan: TextEditPlanner.PlannedReplacement,
-    ) {
+    ): Boolean {
         invalidateLocalTypingState()
         suppressNextSelectionAnalyze = true
+        var applied = false
         ic.beginBatchEdit()
         try {
             ic.finishComposingText()
-            ic.setSelection(baseOffset + plan.selectStart, baseOffset + plan.selectEnd)
-            ic.commitText(plan.replacement, 1)
-            ic.setSelection(baseOffset + plan.newCaretStart, baseOffset + plan.newCaretEnd)
+            // Fail closed: never call commitText at an unrelated caret/selection if setSelection fails.
+            val selected = ic.setSelection(baseOffset + plan.selectStart, baseOffset + plan.selectEnd)
+            if (selected) {
+                applied = ic.commitText(plan.replacement, 1)
+                if (applied) {
+                    ic.setSelection(baseOffset + plan.newCaretStart, baseOffset + plan.newCaretEnd)
+                }
+            }
         } finally {
             ic.endBatchEdit()
         }
+        if (!applied) {
+            Log.w(
+                TAG,
+                "PLANNED_REPLACEMENT_FAILED start=${plan.selectStart} end=${plan.selectEnd} base=$baseOffset pkg=${currentPackageName ?: "unknown"}",
+            )
+        }
+        return applied
     }
 
     private fun jumpToAdjacentIssue(direction: Int) {
@@ -4042,6 +4231,11 @@ class KeyboardService :
         return runCatching { ic.getExtractedText(ExtractedTextRequest(), 0) }.getOrNull()
     }
 
+    private fun isIncognitoField(attribute: EditorInfo?): Boolean {
+        if (attribute == null) return false
+        return (attribute.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0
+    }
+
     private fun isPasswordField(attribute: EditorInfo?): Boolean {
         if (attribute == null) return false
         val inputType = attribute.inputType
@@ -4106,6 +4300,7 @@ class KeyboardService :
         private const val SWIPE_SELECTION_GRACE_MS = 600L
         private const val AUTO_SPACE_SELECTION_GRACE_MS = 1200L
         private const val CLEAR_UNDO_RESTART_GRACE_MS = 3000L
+        private const val MAX_CLEAR_UNDO_SIDE_CHARS = 4096
         private const val TOUCH_CALIBRATION_REFRESH_MS = 60_000L
         private const val MAX_EXPECTED_SEL_QUEUE = 32
         private val SENTENCE_END_CHARS = charArrayOf('.', '!', '?', '\n')

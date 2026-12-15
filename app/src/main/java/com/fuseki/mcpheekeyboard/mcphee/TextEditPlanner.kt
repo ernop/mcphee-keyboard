@@ -11,6 +11,7 @@ object TextEditPlanner {
         val restoreCaretStart: Int,
         val restoreCaretEnd: Int,
         val isFullFieldClear: Boolean = false,
+        val baseOffset: Int = 0,
     )
 
     data class PlannedReplacement(
@@ -86,8 +87,17 @@ object TextEditPlanner {
     private fun isWordConnectorChar(ch: Char): Boolean = ch == '\'' || ch == '\u2019' || ch == '-'
 
     /**
-     * Verifies that [currentText] still holds [expectedOriginal] at [start]..[end] before any edit.
-     * Returns null (fail-closed) when text has drifted since the async McPhee snapshot.
+     * Returns false when [index] lands between a UTF-16 high/low surrogate pair so edits never split emoji.
+     */
+    fun isValidUtf16Boundary(text: String, index: Int): Boolean {
+        if (index < 0 || index > text.length) return false
+        if (index == 0 || index == text.length) return true
+        return !(text[index - 1].isHighSurrogate() && text[index].isLowSurrogate())
+    }
+
+    /**
+     * Verifies that [currentText] still holds [expectedOriginal] at [start]..[end] (on valid UTF-16
+     * boundaries) before any edit. Returns null (fail-closed) when text has drifted since the snapshot.
      */
     fun planReplacement(
         currentText: String,
@@ -97,8 +107,10 @@ object TextEditPlanner {
         end: Int,
         expectedOriginal: String?,
         replacement: String,
+        baseOffset: Int = 0,
     ): PlannedReplacement? {
         if (start < 0 || end < start || end > currentText.length) return null
+        if (!isValidUtf16Boundary(currentText, start) || !isValidUtf16Boundary(currentText, end)) return null
         val slice = currentText.substring(start, end)
         if (expectedOriginal != null && slice != expectedOriginal) return null
 
@@ -125,7 +137,52 @@ object TextEditPlanner {
                 afterEnd = afterEnd,
                 restoreCaretStart = caretStart.coerceIn(0, currentText.length),
                 restoreCaretEnd = caretEnd.coerceIn(0, currentText.length),
+                baseOffset = baseOffset,
             ),
+        )
+    }
+
+    /**
+     * Fail-closed planner for AI "Insert below": verifies the extracted window origin and original
+     * captured source span still match [currentText] on valid UTF-16 boundaries before inserting.
+     */
+    fun planInsertBelow(
+        currentText: String,
+        currentBaseOffset: Int,
+        caretStart: Int,
+        caretEnd: Int,
+        expectedBaseOffset: Int,
+        expectedSourceStart: Int,
+        expectedSourceEnd: Int,
+        expectedSourceText: String,
+        output: String,
+    ): PlannedReplacement? {
+        if (currentBaseOffset != expectedBaseOffset) return null
+        if (expectedSourceStart < 0 || expectedSourceEnd < expectedSourceStart || expectedSourceEnd > currentText.length) {
+            return null
+        }
+        if (!isValidUtf16Boundary(currentText, expectedSourceStart) || !isValidUtf16Boundary(currentText, expectedSourceEnd)) {
+            return null
+        }
+        if (currentText.substring(expectedSourceStart, expectedSourceEnd) != expectedSourceText) {
+            return null
+        }
+        val insertPos = expectedSourceEnd
+        val prefix = when {
+            insertPos == 0 -> ""
+            currentText.substring(0, insertPos).endsWith("\n\n") -> ""
+            currentText.substring(0, insertPos).endsWith("\n") -> "\n"
+            else -> "\n\n"
+        }
+        return planReplacement(
+            currentText = currentText,
+            caretStart = caretStart,
+            caretEnd = caretEnd,
+            start = insertPos,
+            end = insertPos,
+            expectedOriginal = "",
+            replacement = prefix + output,
+            baseOffset = currentBaseOffset,
         )
     }
 
@@ -232,9 +289,17 @@ object TextEditPlanner {
         currentText: String,
         undoRecord: UndoRecord,
         packageName: String? = null,
+        currentBaseOffset: Int = 0,
     ): PlannedReplacement? {
+        if (currentBaseOffset != undoRecord.baseOffset) return null
         if (currentText == undoRecord.expectedAfterText) {
             if (undoRecord.afterStart < 0 || undoRecord.afterEnd > currentText.length) return null
+            if (
+                !isValidUtf16Boundary(currentText, undoRecord.afterStart) ||
+                !isValidUtf16Boundary(currentText, undoRecord.afterEnd)
+            ) {
+                return null
+            }
             val revertedText = buildString {
                 append(currentText, 0, undoRecord.afterStart)
                 append(undoRecord.beforeSlice)
