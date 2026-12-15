@@ -4,12 +4,15 @@ import android.content.Context
 import android.os.SystemClock
 import android.util.Log
 import com.fuseki.mcpheekeyboard.mcphee.AndroidMcPheeAssetLoader
+import com.fuseki.mcpheekeyboard.mcphee.SharedHunspellCache
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
 import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -121,10 +124,19 @@ object SwipeEngineHolder {
             val t0 = SystemClock.elapsedRealtime()
             try {
                 val loader = AndroidMcPheeAssetLoader(appContext)
-                val rawWords = LexiconConstants.parseWordList(loader.readText("vendor/wordfreq/en-30k.txt"))
-                val bigrams = SwipeBigramTable.parse(loader.readText("vendor/wordfreq/en-bigrams.txt"))
-                val builtDecoder = SwipeDecoder.fromParsed(rawWords, bigrams)
-                val builtSuggester = TapWordSuggester.fromParsed(rawWords, bigrams)
+                val (rawWords, bigrams, lexiconFilter) = coroutineScope {
+                    val wordsDef = async { LexiconConstants.parseWordList(loader.readText("vendor/wordfreq/en-30k.txt")) }
+                    val bigramsDef = async { SwipeBigramTable.parse(loader.readText("vendor/wordfreq/en-bigrams.txt")) }
+                    val hunspellDef = async { SharedHunspellCache.loadShared(loader) }
+                    val hunspell = hunspellDef.await()
+                    Triple(
+                        wordsDef.await(),
+                        bigramsDef.await(),
+                        LexiconFilter.fromHunspell(hunspell.primary, hunspell.dict2026),
+                    )
+                }
+                val builtDecoder = SwipeDecoder.fromParsed(rawWords, bigrams, lexiconFilter)
+                val builtSuggester = TapWordSuggester.fromParsed(rawWords, bigrams, lexiconFilter)
                 val customSnap: List<String>
                 val ignoredSnap: List<String>
                 val touchSnap: TouchCalibration.Profile

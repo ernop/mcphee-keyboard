@@ -14,13 +14,12 @@ import java.nio.file.Path
 
 class PersonalTypingModelTest {
 
-    private fun loadSuggester(): TapWordSuggester {
-        val wordfreqRoot = Path.of("src/main/assets/mcphee/vendor/wordfreq")
-        return TapWordSuggester.fromAssets(
-            Files.readString(wordfreqRoot.resolve("en-30k.txt")),
-            Files.readString(wordfreqRoot.resolve("en-bigrams.txt")),
+    private fun loadSuggester(): TapWordSuggester =
+        TapWordSuggester.fromAssets(
+            TestLexiconAssets.en30kText,
+            TestLexiconAssets.bigramsText,
+            TestLexiconAssets.lexiconFilter,
         )
-    }
 
     @Test
     fun learnsPersonalVocabularyBigramsConfusionsAndSuppressesGarbageOrReverts() {

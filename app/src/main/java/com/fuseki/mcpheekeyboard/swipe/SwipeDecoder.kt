@@ -20,6 +20,7 @@ class SwipeDecoder private constructor(
     private val collapsedWords: Array<String>,
     private val ranks: IntArray,
     private val wordIds: IntArray,
+    private val isProperNoun: BooleanArray,
     private val templateLens: FloatArray,
     private val templatesXY: FloatArray,
     private val buckets: Array<IntArray>,
@@ -54,6 +55,7 @@ class SwipeDecoder private constructor(
         val uniRankOffset: Float = 2f,
         val rareTailRank: Int = 18_000,
         val rareTailWeight: Float = 0.14f,
+        val properNounPenalty: Float = 0.28f,
         val bigramScale: Float = 0.105f,
         val personalUniWeight: Float = 0.03f,
         val personalBiWeight: Float = 0.18f,
@@ -69,6 +71,7 @@ class SwipeDecoder private constructor(
                 uniRankOffset = 2f,
                 rareTailRank = Int.MAX_VALUE,
                 rareTailWeight = 0f,
+                properNounPenalty = 0f,
                 bigramScale = 0.085f,
                 personalUniWeight = 0f,
                 personalBiWeight = 0f,
@@ -245,7 +248,8 @@ class SwipeDecoder private constructor(
                     } else {
                         0f
                     }
-                    val s1 = loc + cfg.stage1EndDistWeight * endDist + 0.65f * lpen + cfg.stage1UniWeight * uni + tailPen
+                    val pnPen = if (isProperNoun[entryIdx]) cfg.properNounPenalty * 0.7f else 0f
+                    val s1 = loc + cfg.stage1EndDistWeight * endDist + 0.65f * lpen + cfg.stage1UniWeight * uni + tailPen + pnPen
                     stage1Pool.add(
                         Stage1Hit(
                             baseIdx = entryIdx,
@@ -300,6 +304,7 @@ class SwipeDecoder private constructor(
             val collapsed: String
             val rank: Int
             val wid: Int
+            val properNoun: Boolean
             val tmplArr: FloatArray
             val tmplOffset: Int
 
@@ -308,6 +313,7 @@ class SwipeDecoder private constructor(
                 collapsed = custom.collapsed
                 rank = custom.rank
                 wid = custom.wordId
+                properNoun = false
                 tmplArr = custom.templateXY
                 tmplOffset = 0
             } else {
@@ -316,6 +322,7 @@ class SwipeDecoder private constructor(
                 collapsed = collapsedWords[idx]
                 rank = ranks[idx]
                 wid = wordIds[idx]
+                properNoun = isProperNoun[idx]
                 tmplArr = templatesXY
                 tmplOffset = idx * STRIDE
             }
@@ -378,6 +385,8 @@ class SwipeDecoder private constructor(
                 cfg.personalBiWeight * personal.bigramBoostBits(prevLow, dispLow) +
                 (if (nonStop && recentContextWords.isNotEmpty() && dispLow in recentContextWords) cfg.contextBonus else 0f)
 
+            val pnPen = if (properNoun) cfg.properNounPenalty else 0f
+
             val finalScore =
                 1.0f * hit.loc +
                     1.5f * shape +
@@ -386,7 +395,8 @@ class SwipeDecoder private constructor(
                     cfg.stage2EndDistWeight * hit.endDist +
                     0.85f * hit.lpen +
                     cfg.stage2UniWeight * uni +
-                    rareTailPen -
+                    rareTailPen +
+                    pnPen -
                     bgBonus -
                     personalBonus
 
@@ -502,28 +512,38 @@ class SwipeDecoder private constructor(
         private const val INF_DIST = 1e9f
         private val EMPTY_FLOAT_ARRAY = FloatArray(0)
 
-        fun fromAssets(en30kText: String, bigramsText: String): SwipeDecoder {
+        fun fromAssets(
+            en30kText: String,
+            bigramsText: String,
+            lexiconFilter: LexiconFilter,
+        ): SwipeDecoder {
             val rawWords = LexiconConstants.parseWordList(en30kText)
             val bigrams = SwipeBigramTable.parse(bigramsText)
-            return fromParsed(rawWords, bigrams)
+            return fromParsed(rawWords, bigrams, lexiconFilter)
         }
 
-        fun fromParsed(rawWords: List<String>, bigrams: SwipeBigramTable): SwipeDecoder {
+        fun fromParsed(
+            rawWords: List<String>,
+            bigrams: SwipeBigramTable,
+            lexiconFilter: LexiconFilter,
+        ): SwipeDecoder {
             val wordToId = HashMap<String, Int>(rawWords.size * 3 / 2)
             for (i in rawWords.indices) {
                 wordToId[rawWords[i]] = i
             }
 
-            val capacityEstimate = 29_000
+            val capacityEstimate = 26_000
             val dispList = ArrayList<String>(capacityEstimate)
             val colList = ArrayList<String>(capacityEstimate)
             val rankList = ArrayList<Int>(capacityEstimate)
             val widList = ArrayList<Int>(capacityEstimate)
+            val pnList = ArrayList<Boolean>(capacityEstimate)
             val lenList = ArrayList<Float>(capacityEstimate)
             val flatCoords = ArrayList<FloatArray>(capacityEstimate)
             val bucketLists = Array(BUCKET_COUNT) { ArrayList<Int>() }
+            val addedLower = HashSet<String>(capacityEstimate)
 
-            fun addEntry(display: String, letters: String, rank: Int, wordId: Int) {
+            fun addEntry(display: String, letters: String, rank: Int, wordId: Int, properNoun: Boolean) {
                 val collapsed = SwipeGeometry.collapseLetters(letters)
                 if (collapsed.length < 2) return
                 val xs = FloatArray(collapsed.length)
@@ -542,6 +562,7 @@ class SwipeDecoder private constructor(
                 colList.add(collapsed)
                 rankList.add(rank)
                 widList.add(wordId)
+                pnList.add(properNoun)
                 lenList.add(tLen)
                 flatCoords.add(resampled)
                 val bucketKey = (collapsed[0] - 'a') * 26 + (collapsed[collapsed.length - 1] - 'a')
@@ -549,13 +570,30 @@ class SwipeDecoder private constructor(
             }
 
             for (spec in LexiconConstants.CONTRACTIONS) {
-                addEntry(spec.display, spec.letters, spec.rank, wordToId[spec.letters] ?: -1)
+                addedLower.add(spec.display.lowercase(Locale.US))
+                addEntry(spec.display, spec.letters, spec.rank, wordToId[spec.letters] ?: -1, properNoun = false)
+            }
+
+            for ((w, rank) in LexiconConstants.CORE_MISSING_WORDS) {
+                if (addedLower.add(w)) {
+                    addEntry(w, w, rank, wordToId[w] ?: -1, properNoun = false)
+                }
             }
 
             for (i in rawWords.indices) {
                 val w = rawWords[i]
                 if (!LexiconConstants.isFilteredLexiconWord(w)) continue
-                addEntry(w, w, i, i)
+                val tier = lexiconFilter.classify(w)
+                if (tier == LexiconWordTier.REJECTED || tier == LexiconWordTier.NO_SUGGEST) continue
+                if (!addedLower.add(w)) continue
+                addEntry(w, w, i, i, properNoun = tier == LexiconWordTier.PROPER_NOUN)
+            }
+
+            var modernRank = 6_000
+            for (mw in LexiconConstants.MODERN_WORDS) {
+                if (addedLower.add(mw)) {
+                    addEntry(mw, mw, modernRank++, wordToId[mw] ?: -1, properNoun = false)
+                }
             }
 
             val total = dispList.size
@@ -574,6 +612,7 @@ class SwipeDecoder private constructor(
                 collapsedWords = colList.toTypedArray(),
                 ranks = rankList.toIntArray(),
                 wordIds = widList.toIntArray(),
+                isProperNoun = pnList.toBooleanArray(),
                 templateLens = lenList.toFloatArray(),
                 templatesXY = templatesXY,
                 buckets = buckets,

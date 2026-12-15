@@ -3,6 +3,7 @@ package com.fuseki.mcpheekeyboard
 import com.fuseki.mcpheekeyboard.mcphee.TextEditPlanner
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
 import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
+import com.fuseki.mcpheekeyboard.swipe.LexiconFilter
 import com.fuseki.mcpheekeyboard.swipe.SwipeDecoder
 import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
@@ -155,8 +156,8 @@ class TelemetryReplayBenchTest {
         val wordfreqRoot = Path.of("src/main/assets/mcphee/vendor/wordfreq")
         val rawWords = Files.readString(wordfreqRoot.resolve("en-30k.txt"))
         val rawBigrams = Files.readString(wordfreqRoot.resolve("en-bigrams.txt"))
-        val baselineSuggester = TapWordSuggester.fromAssets(rawWords, rawBigrams)
-        val personalSuggester = TapWordSuggester.fromAssets(rawWords, rawBigrams)
+        val baselineSuggester = TapWordSuggester.fromAssets(rawWords, rawBigrams, LexiconFilter.UNFILTERED)
+        val personalSuggester = TapWordSuggester.fromAssets(rawWords, rawBigrams, TestLexiconAssets.lexiconFilter)
         personalSuggester.updateTouchCalibration(trainedTouchProfile)
 
         // Load chronological sessions and correction events so PersonalTypingModel trains strictly BEFORE each episode.
@@ -297,11 +298,11 @@ class TelemetryReplayBenchTest {
         val wordfreqRoot = Path.of("src/main/assets/mcphee/vendor/wordfreq")
         val rawWords = Files.readString(wordfreqRoot.resolve("en-30k.txt"))
         val rawBigrams = Files.readString(wordfreqRoot.resolve("en-bigrams.txt"))
-        val knownSuggester = TapWordSuggester.fromAssets(rawWords, rawBigrams)
-        val baselineDecoder = SwipeDecoder.fromAssets(rawWords, rawBigrams).apply {
+        val knownSuggester = TapWordSuggester.fromAssets(rawWords, rawBigrams, TestLexiconAssets.lexiconFilter)
+        val baselineDecoder = SwipeDecoder.fromAssets(rawWords, rawBigrams, LexiconFilter.UNFILTERED).apply {
             updateScoringConfig(SwipeDecoder.ScoringConfig.V34_BASELINE)
         }
-        val personalDecoder = SwipeDecoder.fromAssets(rawWords, rawBigrams)
+        val personalDecoder = SwipeDecoder.fromAssets(rawWords, rawBigrams, TestLexiconAssets.lexiconFilter)
 
         val sessions = if (Files.isRegularFile(sessionsFile)) {
             Files.readAllLines(sessionsFile).mapNotNull { line ->

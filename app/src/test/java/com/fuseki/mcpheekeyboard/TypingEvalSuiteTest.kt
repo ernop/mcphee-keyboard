@@ -225,10 +225,11 @@ class TypingEvalSuiteTest {
         @JvmStatic
         @BeforeClass
         fun setUpClass() {
-            val wordfreqRoot = Path.of("src/main/assets/mcphee/vendor/wordfreq")
-            val en30k = Files.readString(wordfreqRoot.resolve("en-30k.txt"))
-            val bigrams = Files.readString(wordfreqRoot.resolve("en-bigrams.txt"))
-            suggester = TapWordSuggester.fromAssets(en30k, bigrams)
+            suggester = TapWordSuggester.fromAssets(
+                TestLexiconAssets.en30kText,
+                TestLexiconAssets.bigramsText,
+                TestLexiconAssets.lexiconFilter,
+            )
         }
 
         private fun fullReferenceOsaDistance(a: String, b: String): Int {

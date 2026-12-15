@@ -194,17 +194,25 @@ class McPheeEngine(
             var loaded: EngineData? = null
             val elapsed = measureTimeMillis {
                 loaded = coroutineScope {
-                    val primaryDef = async {
-                        val aff = assetLoader.readText("vendor/typo/en_US.aff")
-                        val dic = assetLoader.readText("vendor/typo/en_US.dic")
-                        HunspellDictionary.parse(aff, dic)
-                    }
-                    val dict2026Def = async {
-                        runCatching {
-                            val aff = assetLoader.readText("vendor/typo/en_US_2026.aff")
-                            val dic = assetLoader.readText("vendor/typo/en_US_2026.dic")
-                            HunspellDictionary.parse(aff, dic)
-                        }.getOrNull()
+                    val dictsDef = async {
+                        if (assetLoader is AndroidMcPheeAssetLoader) {
+                            val pair = SharedHunspellCache.loadShared(assetLoader)
+                            pair.primary to pair.dict2026
+                        } else {
+                            val pDef = async {
+                                val aff = assetLoader.readText("vendor/typo/en_US.aff")
+                                val dic = assetLoader.readText("vendor/typo/en_US.dic")
+                                HunspellDictionary.parse(aff, dic)
+                            }
+                            val d26Def = async {
+                                runCatching {
+                                    val aff = assetLoader.readText("vendor/typo/en_US_2026.aff")
+                                    val dic = assetLoader.readText("vendor/typo/en_US_2026.dic")
+                                    HunspellDictionary.parse(aff, dic)
+                                }.getOrNull()
+                            }
+                            pDef.await() to d26Def.await()
+                        }
                     }
                     val freqDef = async {
                         val text = assetLoader.readText("vendor/wordfreq/en-30k.txt")
@@ -219,8 +227,7 @@ class McPheeEngine(
                             parseOrigins(assetLoader.readText("vendor/etymology/en-origins.txt"))
                         }.getOrElse { OriginData(HashMap(), HashMap()) }
                     }
-                    val p = primaryDef.await()
-                    val d26 = dict2026Def.await()
+                    val (p, d26) = dictsDef.await()
                     val (fMap, idMap) = freqDef.await()
                     val bg = bigramDef.await()
                     val orig = originsDef.await()

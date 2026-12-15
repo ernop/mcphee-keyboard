@@ -131,7 +131,7 @@ class TapWordSuggesterTest {
         assertTrue(definately.first().autoCommit)
         assertTrue("Expected because completion for 'becu'", suggester.suggest("becu").any { it.word == "because" })
 
-        val local = TapWordSuggester.fromAssets(en30kText, bigramsText)
+        val local = TapWordSuggester.fromAssets(en30kText, bigramsText, TestLexiconAssets.lexiconFilter)
         local.updateUserLists(customWords = listOf("McPhee"), ignoredWords = listOf("teh"))
         val mcp = local.suggest("mcphee")
         assertEquals("McPhee", mcp.first().word)
@@ -204,7 +204,7 @@ class TapWordSuggesterTest {
         }
         val avgMs = (nanos / (iterations * queries.size)) / 1_000_000.0
         val warmParsedMs = measureNanoTime {
-            TapWordSuggester.fromParsed(rawWords, bigrams)
+            TapWordSuggester.fromParsed(rawWords, bigrams, TestLexiconAssets.lexiconFilter)
         } / 1_000_000L
         println("TapWordSuggester JVM coldInit=${initMs}ms warmFromParsed=${warmParsedMs}ms avgQuery=${"%.3f".format(avgMs)}ms")
         assertTrue("Expected TapWordSuggester cold init < 1000ms, got ${initMs}ms", initMs < 1000L)
@@ -392,11 +392,11 @@ class TapWordSuggesterTest {
         @JvmStatic
         @BeforeClass
         fun setUpClass() {
-            val wordfreqRoot = Path.of("src/main/assets/mcphee/vendor/wordfreq")
-            en30kText = Files.readString(wordfreqRoot.resolve("en-30k.txt"))
-            bigramsText = Files.readString(wordfreqRoot.resolve("en-bigrams.txt"))
+            en30kText = TestLexiconAssets.en30kText
+            bigramsText = TestLexiconAssets.bigramsText
+            val filter = TestLexiconAssets.lexiconFilter
             val nanos = measureNanoTime {
-                suggester = TapWordSuggester.fromAssets(en30kText, bigramsText)
+                suggester = TapWordSuggester.fromAssets(en30kText, bigramsText, filter)
             }
             initMs = nanos / 1_000_000L
             rawWords = LexiconConstants.parseWordList(en30kText)

@@ -1,5 +1,6 @@
 package com.fuseki.mcpheekeyboard.swipe
 
+import com.fuseki.mcpheekeyboard.mcphee.HunspellDictionary
 import java.util.Locale
 import kotlin.math.hypot
 
@@ -8,6 +9,47 @@ data class ContractionSpec(
     val letters: String,
     val rank: Int,
 )
+
+enum class LexiconWordTier {
+    /** Standard lowercase English word verified by Hunspell or curated modern vocabulary. */
+    STANDARD,
+    /** Capitalized-only proper noun or acronym in Hunspell (recognized, demoted prior). */
+    PROPER_NOUN,
+    /** Hunspell NOSUGGEST word (recognized if typed literally, never suggested or swiped). */
+    NO_SUGGEST,
+    /** Non-word web-crawl token absent from Hunspell (dropped from tap and swipe). */
+    REJECTED,
+}
+
+/**
+ * Classifies `en-30k.txt` tokens against the bundled Hunspell dictionaries (`en_US` + `en_US_2026`)
+ * so raw 2005 web-crawl noise is stripped while preserving base-36 `en-bigrams.txt` word IDs.
+ */
+fun interface LexiconFilter {
+    fun classify(wordLower: String): LexiconWordTier
+
+    companion object {
+        /** Legacy unfiltered pass-through retained strictly for offline A/B baseline comparisons. */
+        val UNFILTERED: LexiconFilter = LexiconFilter { LexiconWordTier.STANDARD }
+
+        internal fun fromHunspell(
+            primary: HunspellDictionary,
+            dict2026: HunspellDictionary?,
+        ): LexiconFilter = LexiconFilter { wordLower ->
+            val cleanLower = primary.isSuggestable(wordLower) || (dict2026?.isSuggestable(wordLower) == true)
+            when {
+                cleanLower -> LexiconWordTier.STANDARD
+                primary.isNoSuggestLower(wordLower) || (dict2026?.isNoSuggestLower(wordLower) == true) ->
+                    LexiconWordTier.NO_SUGGEST
+                wordLower in LexiconConstants.MODERN_WORDS || wordLower in LexiconConstants.ALLOW_LEN2 ->
+                    LexiconWordTier.STANDARD
+                primary.hasCapitalizedForm(wordLower) || (dict2026?.hasCapitalizedForm(wordLower) == true) ->
+                    LexiconWordTier.PROPER_NOUN
+                else -> LexiconWordTier.REJECTED
+            }
+        }
+    }
+}
 
 /**
  * Shared lexicon filters, curated contraction tables, and QWERTY key metrics used by both
@@ -114,6 +156,11 @@ object LexiconConstants {
         "lkie", "tme", "helpsearchmemberscalendar",
     )
 
+    // High-frequency everyday English words absent from the vendored en-30k.txt snapshot.
+    val CORE_MISSING_WORDS: List<Pair<String, Int>> = listOf(
+        "cannot" to 260,
+    )
+
     // Common modern everyday words absent from the bundled 2016 Hunspell / en-30k snapshots (Issue 12).
     val MODERN_WORDS: Set<String> = linkedSetOf(
         "pickleball", "podcast", "podcasts", "podcasting", "screenshot", "screenshots",
@@ -123,6 +170,12 @@ object LexiconConstants {
         "subagent", "subagents", "unfollow", "meme", "memes", "vlog", "vlogs",
         "clickbait", "cryptocurrency", "cryptocurrencies", "microplastics",
         "contactless", "rideshare", "fintech", "coworking",
+        "android", "iphone", "github", "youtube", "reddit", "openai", "chatgpt",
+        "spotify", "whatsapp", "gmail", "https", "dns", "sms", "json", "llm", "gpu",
+        "config", "wishlist", "haha", "omg", "tbh", "rollback", "throttling",
+        "overheating", "bottleneck", "bottlenecks", "whitelist", "gigabytes",
+        "megabyte", "terabyte", "reloading", "smoothness", "slowest",
+        "barista", "tacos", "ramen", "latte", "quinoa",
     )
 
     fun parseWordList(en30kText: String): List<String> {

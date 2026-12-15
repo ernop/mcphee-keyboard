@@ -37,10 +37,10 @@ class TapStreamBufferTest {
 
     @Test
     fun detectsLiveCrossSpaceMergesWithoutMergingCommonWordPairs() {
-        val wordfreqRoot = Path.of("src/main/assets/mcphee/vendor/wordfreq")
         val suggester = TapWordSuggester.fromAssets(
-            Files.readString(wordfreqRoot.resolve("en-30k.txt")),
-            Files.readString(wordfreqRoot.resolve("en-bigrams.txt")),
+            TestLexiconAssets.en30kText,
+            TestLexiconAssets.bigramsText,
+            TestLexiconAssets.lexiconFilter,
         )
 
         assertEquals("beautiful", suggester.suggestCrossSpaceMerge("beauti", "ful"))

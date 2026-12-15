@@ -2,6 +2,8 @@ package com.fuseki.mcpheekeyboard.suggest
 
 import com.fuseki.mcpheekeyboard.swipe.ContractionSpec
 import com.fuseki.mcpheekeyboard.swipe.LexiconConstants
+import com.fuseki.mcpheekeyboard.swipe.LexiconFilter
+import com.fuseki.mcpheekeyboard.swipe.LexiconWordTier
 import com.fuseki.mcpheekeyboard.swipe.SwipeBigramTable
 import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
@@ -56,6 +58,8 @@ class TapWordSuggester private constructor(
         val rank: Int,
         val wordId: Int,
         val mask: Int,
+        val isProperNoun: Boolean = false,
+        val isNoSuggest: Boolean = false,
     )
 
     private class UserOverlay(
@@ -181,7 +185,7 @@ class TapWordSuggester private constructor(
 
         val joined = leftLow + rightLow
         val merged = entryByLower[joined] ?: return null
-        if (merged.rank > 12_000) return null
+        if (merged.isNoSuggest || merged.rank > 12_000) return null
 
         val leftEntry = entryByLower[leftLow]
         val rightEntry = entryByLower[rightLow]
@@ -204,7 +208,9 @@ class TapWordSuggester private constructor(
         for (personalNext in personalModel.topNextWords(prevNorm, maxResults)) {
             if (out.size >= maxResults) break
             if (personalNext in LexiconConstants.WEB_TYPO_TOKENS) continue
-            val disp = if (personalNext == "i") "I" else (entryByLower[personalNext]?.display ?: personalNext)
+            val pEntry = entryByLower[personalNext]
+            if (pEntry?.isNoSuggest == true) continue
+            val disp = if (personalNext == "i") "I" else (pEntry?.display ?: personalNext)
             if (disp !in out) out.add(disp)
         }
         if (out.size >= maxResults) return out
@@ -216,7 +222,9 @@ class TapWordSuggester private constructor(
             if (id !in idToWord.indices) continue
             val w = idToWord[id]
             if (w.isEmpty() || w in LexiconConstants.WEB_TYPO_TOKENS) continue
-            val disp = if (w == "i") "I" else (entryByLower[w]?.display ?: w)
+            val entry = entryByLower[w]
+            if (entry == null || entry.isNoSuggest) continue
+            val disp = if (w == "i") "I" else entry.display
             if (disp !in out) out.add(disp)
         }
         return out
@@ -1560,7 +1568,7 @@ class TapWordSuggester private constructor(
             if (ctxWord in overlay.ignoredLower) continue
             val customDisp = overlay.customLowerToDisplay[ctxWord]
             val entry = entryByLower[ctxWord]
-            if (customDisp == null && entry == null) continue
+            if (customDisp == null && (entry == null || entry.isNoSuggest)) continue
             val rank = entry?.rank ?: 2500
             val wid = entry?.wordId ?: -1
             val disp = customDisp ?: entry!!.display
@@ -1661,7 +1669,8 @@ class TapWordSuggester private constructor(
         } else {
             0f
         }
-        return staticBits * 0.45f - personalUni - personalBi - docCtx
+        val properNounPen = if (entryByLower[wordLower]?.isProperNoun == true) PROPER_NOUN_PRIOR_PENALTY else 0f
+        return staticBits * 0.45f + properNounPen - personalUni - personalBi - docCtx
     }
 
     private fun styleCandidate(input: String, candidate: String): String {
@@ -1688,6 +1697,7 @@ class TapWordSuggester private constructor(
         private const val LOW_SPACE_HIT_Y = 2.75f
         private const val CONTEXT_CACHE_BONUS = 4.2f
         private const val DOCUMENT_CONTEXT_CORR_BONUS = 1.45f
+        private const val PROPER_NOUN_PRIOR_PENALTY = 1.1f
         private val LN2 = ln(2.0)
 
         internal fun letterBitmask(s: String): Int {
@@ -1943,25 +1953,35 @@ class TapWordSuggester private constructor(
             return out
         }
 
-        fun fromAssets(en30kText: String, bigramsText: String): TapWordSuggester {
+        fun fromAssets(
+            en30kText: String,
+            bigramsText: String,
+            lexiconFilter: LexiconFilter,
+        ): TapWordSuggester {
             val rawWords = LexiconConstants.parseWordList(en30kText)
             val bigrams = SwipeBigramTable.parse(bigramsText)
-            return fromParsed(rawWords, bigrams)
+            return fromParsed(rawWords, bigrams, lexiconFilter)
         }
 
-        fun fromParsed(rawWords: List<String>, bigrams: SwipeBigramTable): TapWordSuggester {
+        fun fromParsed(
+            rawWords: List<String>,
+            bigrams: SwipeBigramTable,
+            lexiconFilter: LexiconFilter,
+        ): TapWordSuggester {
             val wordToId = HashMap<String, Int>(rawWords.size * 3 / 2)
             for (i in rawWords.indices) {
                 wordToId[rawWords[i]] = i
             }
 
-            val entryByLower = HashMap<String, LexEntry>(48_000)
+            val entryByLower = HashMap<String, LexEntry>(40_000)
             val lenBuckets = Array(MAX_SPATIAL_LEN + 1) { ArrayList<LexEntry>() }
             val firstLetterBuckets = Array(26) { ArrayList<LexEntry>(1500) }
             val firstTwoBuckets = Array(26 * 26) { ArrayList<LexEntry>() }
 
             fun registerEntry(entry: LexEntry) {
                 if (entryByLower.putIfAbsent(entry.lower, entry) != null) return
+                // NOSUGGEST words stay recognized when typed literally but never enter suggestion buckets.
+                if (entry.isNoSuggest) return
                 val lower = entry.lower
                 val len = lower.length
                 if (len == 0) return
@@ -2001,15 +2021,31 @@ class TapWordSuggester private constructor(
                 registerEntry(LexEntry(low, spec.display, spec.rank, wordToId[spec.letters] ?: -1, letterBitmask(low)))
             }
 
+            for ((w, rank) in LexiconConstants.CORE_MISSING_WORDS) {
+                registerEntry(LexEntry(w, w, rank, wordToId[w] ?: -1, letterBitmask(w)))
+            }
+
             for (i in rawWords.indices) {
                 val w = rawWords[i]
                 if (!LexiconConstants.isFilteredLexiconWord(w)) continue
-                registerEntry(LexEntry(w, w, i + 1, i, letterBitmask(w)))
+                val tier = lexiconFilter.classify(w)
+                if (tier == LexiconWordTier.REJECTED) continue
+                registerEntry(
+                    LexEntry(
+                        lower = w,
+                        display = w,
+                        rank = i + 1,
+                        wordId = i,
+                        mask = letterBitmask(w),
+                        isProperNoun = tier == LexiconWordTier.PROPER_NOUN,
+                        isNoSuggest = tier == LexiconWordTier.NO_SUGGEST,
+                    ),
+                )
             }
 
             var modernRank = 6_000
             for (mw in LexiconConstants.MODERN_WORDS) {
-                registerEntry(LexEntry(mw, mw, modernRank++, -1, letterBitmask(mw)))
+                registerEntry(LexEntry(mw, mw, modernRank++, wordToId[mw] ?: -1, letterBitmask(mw)))
             }
 
             val byLength = Array(MAX_SPATIAL_LEN + 1) { len ->

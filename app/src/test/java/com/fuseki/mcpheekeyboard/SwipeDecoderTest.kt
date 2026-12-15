@@ -166,7 +166,7 @@ class SwipeDecoderTest {
 
     @Test
     fun includesCustomDictionaryWordsAndPreservesCasing() {
-        val localDecoder = SwipeDecoder.fromAssets(en30kText, bigramsText)
+        val localDecoder = SwipeDecoder.fromAssets(en30kText, bigramsText, TestLexiconAssets.lexiconFilter)
         localDecoder.updateCustomWords(listOf("McPhee", "Fuseki", "obstreperous", "invalid word", "1234", "x"))
         assertEquals(3, localDecoder.customWordCount)
 
@@ -255,7 +255,7 @@ class SwipeDecoderTest {
 
     @Test
     fun appliesPersonalModelAndDocumentContextWithoutStopWordHijack() {
-        val localDecoder = SwipeDecoder.fromAssets(en30kText, bigramsText)
+        val localDecoder = SwipeDecoder.fromAssets(en30kText, bigramsText, TestLexiconAssets.lexiconFilter)
         val personalBuilder = com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel.Builder(
             isVerifiedWord = { w -> w in wordToId },
         )
@@ -347,9 +347,9 @@ class SwipeDecoderTest {
         @JvmStatic
         @BeforeClass
         fun setUpClass() {
-            val wordfreqRoot = Path.of("src/main/assets/mcphee/vendor/wordfreq")
-            en30kText = Files.readString(wordfreqRoot.resolve("en-30k.txt"))
-            bigramsText = Files.readString(wordfreqRoot.resolve("en-bigrams.txt"))
+            en30kText = TestLexiconAssets.en30kText
+            bigramsText = TestLexiconAssets.bigramsText
+            val filter = TestLexiconAssets.lexiconFilter
 
             val map = HashMap<String, Int>(45_000)
             var idx = 0
@@ -363,7 +363,7 @@ class SwipeDecoderTest {
             bigramTable = SwipeBigramTable.parse(bigramsText)
 
             val nanos = measureNanoTime {
-                decoder = SwipeDecoder.fromAssets(en30kText, bigramsText)
+                decoder = SwipeDecoder.fromAssets(en30kText, bigramsText, filter)
             }
             initMs = nanos / 1_000_000L
         }
