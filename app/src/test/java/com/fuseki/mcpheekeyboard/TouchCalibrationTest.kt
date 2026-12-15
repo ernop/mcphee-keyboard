@@ -146,6 +146,16 @@ class TouchCalibrationTest {
                 sCell.bounds.top < sBaseTop,
             )
 
+            // Damped visual Voronoi (shiftScale=0.45f) moves borders less than full hitbox Voronoi (1.0f).
+            val visualLayout = TouchCalibration.buildVoronoiLayout(rows, baseBoxes, profile, margin, shiftScale = 0.45f)!!
+            val fullP = layout.cells.first { it.ch == 'p' }
+            val visP = visualLayout.cells.first { it.ch == 'p' }
+            val basePCenterX = baseBoxes[fullP.rowIndex][fullP.colIndex].centerX
+            assertTrue(
+                "Damped visual site should shift strictly less than full hitbox site (${visP.siteX} vs ${fullP.siteX} from $basePCenterX)",
+                kotlin.math.abs(visP.siteX - basePCenterX) < kotlin.math.abs(fullP.siteX - basePCenterX),
+            )
+
             // Hint anchor on pitched-roof 'a' must lie inside its polygon bounds.
             val aCell = layout.cells.first { it.ch == 'a' }
             val (hx, hy) = TouchCalibration.hintAnchorForPolygon(

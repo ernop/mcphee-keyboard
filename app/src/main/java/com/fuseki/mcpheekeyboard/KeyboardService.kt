@@ -180,6 +180,7 @@ class KeyboardService :
     private var lastUndoFieldId: Int = 0
     private var autoInsertedSpacePending: Boolean = false
     private var autoInsertedSpaceSetAtMs: Long = 0L
+    private var suppressedReSuggestWord: String? = null
     private var lastSwipeState: LastSwipeState? = null
     private var suppressSwipeClearUntilMs: Long = 0L
     private var activeWord: String? = null
@@ -408,6 +409,7 @@ class KeyboardService :
             capsJob = null
             invalidateLocalTypingState()
             clearAutoInsertedSpace()
+            suppressedReSuggestWord = null
             if (!preserveClearUndo) {
                 lastUndoRecord = null
             }
@@ -524,7 +526,8 @@ class KeyboardService :
         if (
             selectionChanged &&
             autoInsertedSpacePending &&
-            (SystemClock.uptimeMillis() - autoInsertedSpaceSetAtMs) > SWIPE_SELECTION_GRACE_MS
+            (newSelStart != newSelEnd ||
+                (SystemClock.uptimeMillis() - autoInsertedSpaceSetAtMs) > AUTO_SPACE_SELECTION_GRACE_MS)
         ) {
             clearAutoInsertedSpace()
         }
@@ -747,17 +750,24 @@ class KeyboardService :
         when (keyCode) {
             KeyCode.DELETE -> {
                 clearAutoInsertedSpace()
+                suppressedReSuggestWord = null
                 handleDelete(ic)
             }
             KeyCode.FORWARD_DELETE -> {
                 clearAutoInsertedSpace()
+                suppressedReSuggestWord = null
                 handleForwardDelete(ic)
             }
             KeyCode.ENTER -> {
                 clearAutoInsertedSpace()
+                suppressedReSuggestWord = null
                 handleEnter(ic)
             }
             KeyCode.SPACE -> {
+                suppressedReSuggestWord = null
+                if (tryAbsorbRedundantAutoSpace(ic)) {
+                    return
+                }
                 clearAutoInsertedSpace()
                 handleBoundaryCommit(ic, " ")
             }
@@ -772,12 +782,23 @@ class KeyboardService :
                 renderUtilityBar()
             }
             else -> {
+                suppressedReSuggestWord = null
                 val text = if (shiftState.isUpperCase && keyLabel.length == 1 && keyLabel[0].isLetter()) {
                     keyLabel.uppercase()
                 } else {
                     keyLabel
                 }
+                val inSymbolsLayout = keyboardView?.currentLayout.let {
+                    it == KeyboardLayout.SYMBOLS_1 || it == KeyboardLayout.SYMBOLS_2
+                }
+                val charBeforeSymbolCommit = if (inSymbolsLayout) {
+                    if (localTypingSynced) localLastChar
+                    else runCatching { ic.getTextBeforeCursor(1, 0)?.toString()?.lastOrNull() }.getOrNull()
+                } else {
+                    null
+                }
                 if (tryCommitPunctuationWithAutoSpaceRetract(ic, text, keyCode)) {
+                    maybeAutoReturnFromSymbols(text, charBeforeSymbolCommit)
                     return
                 }
                 clearAutoInsertedSpace()
@@ -808,6 +829,7 @@ class KeyboardService :
                 )
                 shiftState.onCharacterCommitted()
                 updateShiftDisplay()
+                maybeAutoReturnFromSymbols(text, charBeforeSymbolCommit)
 
                 if (localTypingSynced && !hasSelection) {
                     recordExpectedSelectionDelta(text.length)
@@ -846,6 +868,7 @@ class KeyboardService :
         inputGeneration++
         refreshJob?.cancel()
         refreshJob = null
+        suppressedReSuggestWord = null
         if (tryCommitPunctuationWithAutoSpaceRetract(ic, charText, charText.firstOrNull()?.code ?: 0)) {
             return
         }
@@ -937,6 +960,7 @@ class KeyboardService :
         lastUndoRecord = null
         lastAutoCorrectState = null
         clearAutoInsertedSpace()
+        suppressedReSuggestWord = null
         activeWord = null
         activeSuggestions = emptyList()
         activeTapTrace.clear()
@@ -1074,6 +1098,7 @@ class KeyboardService :
 
     override fun onActiveSuggestionClicked(suggestion: TapSuggestion) {
         val ic = currentInputConnection ?: return
+        if (hasSelection) return
         val before = ic.getTextBeforeCursor(64, 0)?.toString().orEmpty()
         val after = ic.getTextAfterCursor(32, 0)?.toString().orEmpty()
         val slice = TapWordSuggester.extractActiveWord(before, after) ?: return
@@ -1089,14 +1114,14 @@ class KeyboardService :
             chosenRank = chosenIdx,
         )
         val afterRemainder = after.substring(slice.charsAfterCursor.coerceAtMost(after.length))
-        val addSpace = afterRemainder.isEmpty() ||
-            (!afterRemainder[0].isWhitespace() && afterRemainder[0] !in NO_AUTO_SPACE_AFTER)
+        val addSpace = TextEditPlanner.shouldAppendTrailingSpace(afterRemainder)
         val trailing = if (addSpace) " " else ""
 
         lastUndoRecord = null
         lastSwipeState = null
         activeWord = null
         activeSuggestions = emptyList()
+        suppressedReSuggestWord = if (addSpace) null else suggestion.word
         nextWordPredictions = if (addSpace) {
             SwipeEngineHolder.suggesterOrNull()?.predictNextWords(suggestion.word.substringAfterLast(' '), 3).orEmpty()
         } else {
@@ -1120,18 +1145,14 @@ class KeyboardService :
             ic.endBatchEdit()
         }
 
-        val postExtracted = readExtractedText(ic)
-        val expectedCaret = if (postExtracted != null && postExtracted.selectionStart == postExtracted.selectionEnd) {
-            postExtracted.startOffset + postExtracted.selectionEnd
-        } else {
-            null
-        }
+        // Leave expectedCaret null so async WebView/editor selection echoes don't race-clear 1-tap revert;
+        // revertAutoCorrectState still verifies exact textBeforeCursor fail-closed before reverting.
         lastAutoCorrectState = if (suggestion.word != slice.word) {
             LastAutoCorrectState(
                 originalWord = slice.word,
                 correctedWord = suggestion.word,
                 trailingText = trailing,
-                expectedCaret = expectedCaret,
+                expectedCaret = null,
             )
         } else {
             null
@@ -1151,6 +1172,7 @@ class KeyboardService :
 
     override fun onCapitalizeActiveWord(word: String) {
         val ic = currentInputConnection ?: return
+        if (hasSelection) return
         val before = ic.getTextBeforeCursor(64, 0)?.toString().orEmpty()
         val after = ic.getTextAfterCursor(32, 0)?.toString().orEmpty()
         val slice = TapWordSuggester.extractActiveWord(before, after) ?: return
@@ -1158,6 +1180,7 @@ class KeyboardService :
         if (capitalized == slice.word) return
 
         clearAutoInsertedSpace()
+        suppressedReSuggestWord = null
         lastUndoRecord = null
         lastSwipeState = null
         activeTapTrace.clear()
@@ -1178,17 +1201,11 @@ class KeyboardService :
             ic.endBatchEdit()
         }
 
-        val postExtracted = readExtractedText(ic)
-        val expectedCaret = if (postExtracted != null && postExtracted.selectionStart == postExtracted.selectionEnd) {
-            postExtracted.startOffset + postExtracted.selectionEnd
-        } else {
-            null
-        }
         lastAutoCorrectState = LastAutoCorrectState(
             originalWord = slice.word,
             correctedWord = capitalized,
             trailingText = "",
-            expectedCaret = expectedCaret,
+            expectedCaret = null,
         )
         recordCorrectionTelemetry(
             kind = "word_capitalized",
@@ -1306,19 +1323,30 @@ class KeyboardService :
     override fun onNextWordClicked(word: String) {
         val ic = currentInputConnection ?: return
         val before = ic.getTextBeforeCursor(8, 0)?.toString().orEmpty()
+        val after = ic.getTextAfterCursor(8, 0)?.toString().orEmpty()
         val needsLeadingSpace = before.isNotEmpty() && !before.last().isWhitespace() && before.last() !in "([{\"'"
-        val commit = (if (needsLeadingSpace) " " else "") + word + " "
+        val addSpace = TextEditPlanner.shouldAppendTrailingSpace(after)
+        val commit = (if (needsLeadingSpace) " " else "") + word + (if (addSpace) " " else "")
         lastUndoRecord = null
         lastSwipeState = null
         lastAutoCorrectState = null
         activeWord = null
         activeSuggestions = emptyList()
+        suppressedReSuggestWord = if (addSpace) null else word
         currentFieldLooksEmpty = false
-        nextWordPredictions = SwipeEngineHolder.suggesterOrNull()?.predictNextWords(word, 3).orEmpty()
+        nextWordPredictions = if (addSpace) {
+            SwipeEngineHolder.suggesterOrNull()?.predictNextWords(word, 3).orEmpty()
+        } else {
+            emptyList()
+        }
         activeTapTrace.clear()
         invalidateLocalTypingState()
         ic.commitText(commit, 1)
-        markAutoInsertedSpace()
+        if (addSpace) {
+            markAutoInsertedSpace()
+        } else {
+            clearAutoInsertedSpace()
+        }
         recordCorrectionTelemetry(
             kind = "next_word_accepted",
             beforeWord = SwipeTextHelper.extractPreviousWord(before),
@@ -1338,6 +1366,7 @@ class KeyboardService :
         lastUndoRecord = null
         lastSwipeState = null
         lastAutoCorrectState = null
+        suppressedReSuggestWord = null
         activeWord = null
         activeSuggestions = emptyList()
         activeCrossSpaceMerge = null
@@ -1376,13 +1405,14 @@ class KeyboardService :
             return
         }
         val after = ic.getTextAfterCursor(8, 0)?.toString().orEmpty()
-        val addSpace = after.isEmpty() || (!after[0].isWhitespace() && after[0] !in NO_AUTO_SPACE_AFTER)
+        val addSpace = TextEditPlanner.shouldAppendTrailingSpace(after)
         val trailing = if (addSpace) " " else ""
         lastUndoRecord = null
         lastSwipeState = null
         lastAutoCorrectState = null
         activeWord = null
         activeSuggestions = emptyList()
+        suppressedReSuggestWord = if (addSpace) null else merged
         activeCrossSpaceMerge = null
         activeTapTrace.clear()
         tapStream.clear()
@@ -2265,6 +2295,7 @@ class KeyboardService :
         val ic = currentInputConnection ?: return
         lastSwipeState = null
         lastAutoCorrectState = null
+        suppressedReSuggestWord = null
         activeWord = null
         activeSuggestions = emptyList()
         activeTapTrace.clear()
@@ -2585,6 +2616,7 @@ class KeyboardService :
         lastUndoRecord = null
         lastSwipeState = null
         lastAutoCorrectState = null
+        suppressedReSuggestWord = null
         activeWord = null
         activeSuggestions = emptyList()
         nextWordPredictions = emptyList()
@@ -2636,6 +2668,7 @@ class KeyboardService :
         }
         renderStrip()
         applyLocalAutoShiftAfterBoundary("\n", '\n')
+        maybeAutoReturnFromSymbols("\n", null)
         scheduleAnalyze(delayMs = BOUNDARY_ANALYZE_DEBOUNCE_MS)
     }
 
@@ -2689,7 +2722,9 @@ class KeyboardService :
             } else {
                 null
             }
-            if (slice == null) {
+            // Never auto-correct across the right side of the caret when splitting/editing mid-word
+            // (e.g. `better|Please` + Space must insert a space, not delete `charsAfterCursor` left of caret).
+            if (slice == null || slice.isMidWord) {
                 currentWord = null
                 currentSuggestions = emptyList()
             } else {
@@ -2792,6 +2827,7 @@ class KeyboardService :
             )
             renderStrip()
             applyLocalAutoShiftAfterBoundary(boundaryText, lastCharBeforeBoundary)
+            maybeAutoReturnFromSymbols(boundaryText, lastCharBeforeBoundary)
             scheduleAnalyze(delayMs = BOUNDARY_ANALYZE_DEBOUNCE_MS)
             return
         }
@@ -2806,6 +2842,7 @@ class KeyboardService :
             )
         }
         lastAutoCorrectState = null
+        suppressedReSuggestWord = null
         activeWord = null
         activeSuggestions = emptyList()
         activeCrossSpaceMerge = null
@@ -2834,6 +2871,7 @@ class KeyboardService :
         commitTextWithUndoClear(ic, boundaryText)
         renderStrip()
         applyLocalAutoShiftAfterBoundary(boundaryText, lastCharBeforeBoundary)
+        maybeAutoReturnFromSymbols(boundaryText, lastCharBeforeBoundary)
         scheduleAnalyze(delayMs = BOUNDARY_ANALYZE_DEBOUNCE_MS)
     }
 
@@ -2919,11 +2957,23 @@ class KeyboardService :
         }
         val slice = TapWordSuggester.extractActiveWord(before, after)
         if (slice == null) {
+            suppressedReSuggestWord = null
             activeWord = null
             activeSuggestions = emptyList()
             nextWordPredictions = suggester.predictNextWords(SwipeTextHelper.extractPreviousWord(before), 3)
             activeTapTrace.clear()
             return
+        }
+        val suppressed = suppressedReSuggestWord
+        if (suppressed != null) {
+            if (slice.word == suppressed && slice.charsAfterCursor == 0) {
+                activeWord = null
+                activeSuggestions = emptyList()
+                nextWordPredictions = emptyList()
+                activeTapTrace.clear()
+                return
+            }
+            suppressedReSuggestWord = null
         }
         val traceMatches = !slice.isMidWord &&
             activeTapTrace.size == slice.word.length &&
@@ -3080,6 +3130,7 @@ class KeyboardService :
         resetAnalysisDedupe()
         lastSwipeState = null
         lastAutoCorrectState = null
+        suppressedReSuggestWord = null
         activeWord = null
         activeSuggestions = emptyList()
         activeCrossSpaceMerge = null
@@ -3108,22 +3159,49 @@ class KeyboardService :
         autoInsertedSpacePending = false
     }
 
+    /**
+     * Absorbs a single reflexive Space tap right after a suggestion/next-word chip already
+     * auto-inserted a trailing space, preventing accidental double spaces (`"word  |"`).
+     * A second consecutive Space inserts normally.
+     */
+    private fun tryAbsorbRedundantAutoSpace(ic: InputConnection): Boolean {
+        if (!autoInsertedSpacePending) return false
+        clearAutoInsertedSpace()
+        val prevChar = runCatching { ic.getTextBeforeCursor(1, 0)?.toString() }.getOrNull()
+        if (prevChar != " ") return false
+        maybeAutoReturnFromSymbols(" ", null)
+        renderStrip()
+        return true
+    }
+
+    private fun maybeAutoReturnFromSymbols(committedText: String, charBeforeCommit: Char?) {
+        val kb = keyboardView ?: return
+        val cur = kb.currentLayout
+        if (cur != KeyboardLayout.SYMBOLS_1 && cur != KeyboardLayout.SYMBOLS_2) return
+        if (!TextEditPlanner.shouldAutoReturnFromSymbols(committedText, charBeforeCommit)) return
+        kb.setLayout(KeyboardLayout.QWERTY)
+        updateShiftDisplay()
+    }
+
     private fun tryCommitPunctuationWithAutoSpaceRetract(
         ic: InputConnection,
         text: String,
         keyCode: Int,
     ): Boolean {
         if (!autoInsertedSpacePending) return false
-        if (text.length != 1 || !TextEditPlanner.shouldRetractAutoSpaceBefore(text[0])) return false
+        if (text.length != 1) return false
+        val before = runCatching { ic.getTextBeforeCursor(64, 0)?.toString() }.getOrNull() ?: return false
+        if (!before.endsWith(" ")) return false
+        val textBeforeSpace = before.substring(0, before.length - 1)
+        if (!TextEditPlanner.shouldRetractAutoSpaceBefore(text[0], textBeforeSpace)) return false
         clearAutoInsertedSpace()
-        val prevChar = runCatching { ic.getTextBeforeCursor(1, 0)?.toString() }.getOrNull()
-        if (prevChar != " ") return false
 
         refreshJob?.cancel()
         refreshJob = null
         lastUndoRecord = null
         lastSwipeState = null
         lastAutoCorrectState = null
+        suppressedReSuggestWord = null
         activeWord = null
         activeSuggestions = emptyList()
         activeCrossSpaceMerge = null
@@ -3603,6 +3681,7 @@ class KeyboardService :
         lastSwipeState = null
         lastAutoCorrectState = null
         clearAutoInsertedSpace()
+        suppressedReSuggestWord = null
         activeCrossSpaceMerge = null
         activeTapTrace.clear()
         tapStream.clear()
@@ -4024,12 +4103,12 @@ class KeyboardService :
         private const val REFRESH_DEBOUNCE_MS = 60L
         private const val DELETE_REFRESH_DEBOUNCE_MS = 55L
         private const val TRANSIENT_NOTICE_MS = 2500L
-        private const val SWIPE_SELECTION_GRACE_MS = 300L
+        private const val SWIPE_SELECTION_GRACE_MS = 600L
+        private const val AUTO_SPACE_SELECTION_GRACE_MS = 1200L
         private const val CLEAR_UNDO_RESTART_GRACE_MS = 3000L
         private const val TOUCH_CALIBRATION_REFRESH_MS = 60_000L
         private const val MAX_EXPECTED_SEL_QUEUE = 32
         private val SENTENCE_END_CHARS = charArrayOf('.', '!', '?', '\n')
         private val AUTO_CORRECT_PUNCTUATION = hashSetOf('.', ',', '!', '?', ';', ':')
-        private val NO_AUTO_SPACE_AFTER = hashSetOf('.', ',', '!', '?', ';', ':', ')', ']', '}', '\'', '"', '\u201d', '\u2019')
     }
 }

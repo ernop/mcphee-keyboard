@@ -64,6 +64,7 @@ class KeyboardView @JvmOverloads constructor(
     private var keyRects: MutableList<MutableList<RectF>> = mutableListOf()
     private var keyHitBoxes: List<List<KeyHitBox>> = emptyList()
     private var voronoiLayout: TouchCalibration.VoronoiLayout? = null
+    private var visualVoronoiLayout: TouchCalibration.VoronoiLayout? = null
     private var voronoiPaths: Map<Pair<Int, Int>, Path> = emptyMap()
     private var coordMapper: SwipeCoordMapper? = null
     private var extraBottomTouchPadPx: Int = 0
@@ -291,6 +292,7 @@ class KeyboardView @JvmOverloads constructor(
         if (totalWidth <= 0f) {
             keyHitBoxes = emptyList()
             voronoiLayout = null
+            visualVoronoiLayout = null
             voronoiPaths = emptyMap()
             return
         }
@@ -329,15 +331,30 @@ class KeyboardView @JvmOverloads constructor(
             touchCalibration.isReady &&
             touchAdaptMode != PrefsStore.TouchAdaptMode.OFF
         val builtVoronoi = if (adaptActive) {
-            TouchCalibration.buildVoronoiLayout(keyDefs, allBaseBoxes, touchCalibration, keyMargin)
+            TouchCalibration.buildVoronoiLayout(keyDefs, allBaseBoxes, touchCalibration, keyMargin, shiftScale = 1.0f)
         } else {
             null
         }
         voronoiLayout = builtVoronoi
 
-        if (builtVoronoi != null && touchAdaptMode == PrefsStore.TouchAdaptMode.VISIBLE) {
-            val paths = HashMap<Pair<Int, Int>, Path>(builtVoronoi.cells.size * 2)
-            for (cell in builtVoronoi.cells) {
+        // Damp visible border morphing (0.45x) while keeping full-strength 1.0x invisible hitboxes so
+        // eyes don't chase shifted visual keycaps further left over time.
+        val builtVisualVoronoi = if (builtVoronoi != null && touchAdaptMode == PrefsStore.TouchAdaptMode.VISIBLE) {
+            TouchCalibration.buildVoronoiLayout(
+                keyDefs,
+                allBaseBoxes,
+                touchCalibration,
+                keyMargin,
+                shiftScale = VISIBLE_BORDER_SHIFT_SCALE,
+            )
+        } else {
+            null
+        }
+        visualVoronoiLayout = builtVisualVoronoi
+
+        if (builtVisualVoronoi != null) {
+            val paths = HashMap<Pair<Int, Int>, Path>(builtVisualVoronoi.cells.size * 2)
+            for (cell in builtVisualVoronoi.cells) {
                 paths[cell.rowIndex to cell.colIndex] = buildRoundedPolygonPath(cell.polygon, keyCornerRadius)
                 keyRects.getOrNull(cell.rowIndex)?.getOrNull(cell.colIndex)?.set(
                     cell.bounds.left,
@@ -449,7 +466,7 @@ class KeyboardView @JvmOverloads constructor(
             (keyDef.code == KeyCode.ENTER || (keyDef.code == KeyCode.SHIFT && shiftMode != ShiftMode.OFF) || (keyDef.code == KeyCode.SELECT_TOGGLE && selectMode))
         val gridKey = rowIndex to colIndex
         val voronoiCell = if (touchAdaptMode == PrefsStore.TouchAdaptMode.VISIBLE) {
-            voronoiLayout?.byGridPos?.get(gridKey)
+            visualVoronoiLayout?.byGridPos?.get(gridKey)
         } else {
             null
         }
@@ -491,8 +508,19 @@ class KeyboardView @JvmOverloads constructor(
         }
         textPaint.isFakeBoldText = keyDef.code == KeyCode.ENTER || keyDef.code == KeyCode.SHIFT
 
-        val labelCenterX = voronoiCell?.centroidX ?: rect.centerX()
-        val labelCenterY = voronoiCell?.centroidY ?: rect.centerY()
+        val baseRect = baseKeyRects.getOrNull(rowIndex)?.getOrNull(colIndex) ?: rect
+        val (labelCenterX, labelCenterY) = if (voronoiCell != null) {
+            // Keep keycap glyph anchored near canonical center to prevent eye-chase leftward drift.
+            val blendX = baseRect.centerX() * (1f - VISIBLE_LABEL_SHIFT_BLEND) + voronoiCell.centroidX * VISIBLE_LABEL_SHIFT_BLEND
+            val blendY = baseRect.centerY() * (1f - VISIBLE_LABEL_SHIFT_BLEND) + voronoiCell.centroidY * VISIBLE_LABEL_SHIFT_BLEND
+            if (TouchCalibration.pointInConvexPolygon(blendX, blendY, voronoiCell.polygon)) {
+                blendX to blendY
+            } else {
+                voronoiCell.centroidX to voronoiCell.centroidY
+            }
+        } else {
+            rect.centerX() to rect.centerY()
+        }
         val textY = labelCenterY - (textPaint.descent() + textPaint.ascent()) / 2f
         canvas.drawText(displayLabel, labelCenterX, textY, textPaint)
 
@@ -1120,13 +1148,13 @@ class KeyboardView @JvmOverloads constructor(
                     }
                 }
             }
-            // 2. 2D Power-Diagram / Voronoi hit test across all 26 morphed letter borders.
+            // 2. 2D Power-Diagram / Voronoi hit test across all 26 full-strength calibrated letter sites.
             TouchCalibration.findVoronoiKey(
                 layout = vLayout,
                 x = x,
                 y = y,
                 marginPx = keyMargin,
-                exactPolygonFirst = touchAdaptMode == PrefsStore.TouchAdaptMode.VISIBLE,
+                exactPolygonFirst = false,
             )?.let { return it }
         }
         return KeyboardHitTester.findNearestKey(keyHitBoxes, x, y, height.toFloat(), keyMargin)
@@ -1141,5 +1169,7 @@ class KeyboardView @JvmOverloads constructor(
         private const val BOTTOM_ROW_HEIGHT_MULT = 1.08f
         private const val SPACE_TRACKPAD_ACTIVATE_DP = 30f
         private const val SPACE_TRACKPAD_STEP_DP = 13f
+        private const val VISIBLE_BORDER_SHIFT_SCALE = 0.45f
+        private const val VISIBLE_LABEL_SHIFT_BLEND = 0.35f
     }
 }

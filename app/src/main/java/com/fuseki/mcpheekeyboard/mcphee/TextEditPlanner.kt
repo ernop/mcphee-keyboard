@@ -132,7 +132,12 @@ object TextEditPlanner {
     private val INVISIBLE_PLACEHOLDER_CHARS = charArrayOf('\u200B', '\u200C', '\u200D', '\uFEFF', '\uFFFC')
     private val GMAIL_HELP_ME_WRITE_RE =
         Regex("^Help\\s+me\\s+write\\s*(?:Swipe\\s*[\\u2192\\u279e\\u2794>]?)?$", RegexOption.IGNORE_CASE)
-    private val AUTO_SPACE_RETRACT_PUNCT = hashSetOf('.', ',', '!', '?', ';', ':', ')', ']', '}')
+    private val NO_AUTO_SPACE_AFTER =
+        hashSetOf('.', ',', '!', '?', ';', ':', ')', ']', '}', '\'', '"', '\u201d', '\u2019')
+    private val AUTO_SPACE_RETRACT_PUNCT =
+        hashSetOf('.', ',', '!', '?', ';', ':', ')', ']', '}', '\'', '\u201d', '\u2019')
+    private val IMMEDIATE_SYMBOL_RETURN_CHARS =
+        hashSetOf('\'', '"', '(', '/', '@')
 
     /**
      * Detects host-injected ghost placeholder text inside editable buffers when the field is actually
@@ -163,8 +168,46 @@ object TextEditPlanner {
         return if (isHostGhostPlaceholder(rawText, packageName)) "" else rawText
     }
 
-    /** Punctuation characters that should retract a trailing space auto-inserted by suggestion accept. */
-    fun shouldRetractAutoSpaceBefore(ch: Char): Boolean = ch in AUTO_SPACE_RETRACT_PUNCT
+    /**
+     * Returns true when accepting an autocomplete/next-word/merge chip should append a trailing space
+     * based on [afterRemainder] immediately following the replaced span.
+     */
+    fun shouldAppendTrailingSpace(afterRemainder: String): Boolean =
+        afterRemainder.isEmpty() ||
+            (!afterRemainder[0].isWhitespace() && afterRemainder[0] !in NO_AUTO_SPACE_AFTER)
+
+    /**
+     * Punctuation characters that should retract a trailing space auto-inserted by suggestion accept.
+     * Double quote `"` retracts only when closing an unbalanced quote in [textBeforeSpace] so opening
+     * quotes (e.g. `he said "`) preserve their leading space.
+     */
+    fun shouldRetractAutoSpaceBefore(ch: Char, textBeforeSpace: String = ""): Boolean {
+        if (ch in AUTO_SPACE_RETRACT_PUNCT) return true
+        if (ch == '"') {
+            var quoteCount = 0
+            for (c in textBeforeSpace) {
+                if (c == '"') quoteCount++
+            }
+            return quoteCount % 2 == 1
+        }
+        return false
+    }
+
+    /**
+     * Returns true when committing [committedText] on `SYMBOLS_1` or `SYMBOLS_2` should return
+     * automatically to `QWERTY`.
+     * - Always returns on Space or Enter (captures `? + Space`, `2026 + Space`, `!! + Space`).
+     * - Immediately returns on single-shot openers/in-word chars (`'`, `"`, `(`, `/`, `@`).
+     * - Immediately returns on `-` only when not preceded by a digit (keeps ranges like `0-10` in symbols).
+     */
+    fun shouldAutoReturnFromSymbols(committedText: String, charBeforeCommit: Char?): Boolean {
+        if (committedText == " " || committedText == "\n") return true
+        if (committedText.length != 1) return false
+        val ch = committedText[0]
+        if (ch in IMMEDIATE_SYMBOL_RETURN_CHARS) return true
+        if (ch == '-') return charBeforeCommit == null || !charBeforeCommit.isDigit()
+        return false
+    }
 
     /**
      * Compact 2-char capitalize chip label (`↑B` for `bartleby`) for unrecognized lowercase words,

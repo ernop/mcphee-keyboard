@@ -221,8 +221,10 @@ object TouchCalibration {
         baseBoxes: List<List<Box>>,
         profile: Profile,
         marginPx: Float,
+        shiftScale: Float = 1.0f,
     ): VoronoiLayout? {
         if (!profile.isReady || keyDefs.size != baseBoxes.size) return null
+        val scale = shiftScale.coerceIn(0f, 1f)
 
         var qRow = -1
         var aRow = -1
@@ -303,9 +305,9 @@ object TouchCalibration {
                 // Prevent outer row-0 keys ('q', 'p') from drooping down and pinching 'a'/'w'/'l' shoulders.
                 val by = if (r == qRow && (ch == 'q' || ch == 'p')) rawBy.coerceAtMost(0.05f) else rawBy
                 val ww = cal?.widthWeight ?: 1f
-                val sx = base.centerX + bx * unitW * SITE_SHIFT_GAIN
-                val sy = base.centerY + by * unitH * SITE_SHIFT_GAIN
-                val pw = (ww - 1f) * (unitW * unitW) * POWER_WEIGHT_SCALE
+                val sx = base.centerX + bx * unitW * SITE_SHIFT_GAIN * scale
+                val sy = base.centerY + by * unitH * SITE_SHIFT_GAIN * scale
+                val pw = (ww - 1f) * (unitW * unitW) * POWER_WEIGHT_SCALE * scale
                 sites.add(
                     Site(
                         rowIndex = r,

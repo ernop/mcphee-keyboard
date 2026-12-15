@@ -277,7 +277,45 @@ class TextEditPlannerTest {
         assertTrue(TextEditPlanner.shouldRetractAutoSpaceBefore('!'))
         assertTrue(TextEditPlanner.shouldRetractAutoSpaceBefore(';'))
         assertTrue(TextEditPlanner.shouldRetractAutoSpaceBefore(':'))
+        assertTrue(TextEditPlanner.shouldRetractAutoSpaceBefore('\''))
+        assertTrue(TextEditPlanner.shouldRetractAutoSpaceBefore('\u2019'))
+        assertTrue(TextEditPlanner.shouldRetractAutoSpaceBefore('\u201d'))
+        // Double quote retracts only when closing an unbalanced quote, not when opening a new quote.
+        assertFalse(TextEditPlanner.shouldRetractAutoSpaceBefore('"', "he said"))
+        assertTrue(TextEditPlanner.shouldRetractAutoSpaceBefore('"', "he said \"hello"))
+        assertFalse(TextEditPlanner.shouldRetractAutoSpaceBefore('"', "he said \"hello\" and"))
         assertFalse(TextEditPlanner.shouldRetractAutoSpaceBefore('a'))
         assertFalse(TextEditPlanner.shouldRetractAutoSpaceBefore(' '))
+    }
+
+    @Test
+    fun trailingSpaceAndSymbolAutoReturnRulesMatchObservedTyping() {
+        // Trailing space helper shared across tap suggestion, next-word, and cross-space merge.
+        assertTrue(TextEditPlanner.shouldAppendTrailingSpace(""))
+        assertTrue(TextEditPlanner.shouldAppendTrailingSpace("(note)"))
+        assertFalse(TextEditPlanner.shouldAppendTrailingSpace(" next"))
+        assertFalse(TextEditPlanner.shouldAppendTrailingSpace("\nnext"))
+        assertFalse(TextEditPlanner.shouldAppendTrailingSpace("."))
+        assertFalse(TextEditPlanner.shouldAppendTrailingSpace(","))
+        assertFalse(TextEditPlanner.shouldAppendTrailingSpace("\""))
+        assertFalse(TextEditPlanner.shouldAppendTrailingSpace("'s"))
+
+        // Symbol-layer auto-return (Option B): Space/Enter always return; openers return immediately;
+        // '-' returns immediately except after digits; digits and sentence enders stay until Space/Enter.
+        assertTrue(TextEditPlanner.shouldAutoReturnFromSymbols(" ", '?'))
+        assertTrue(TextEditPlanner.shouldAutoReturnFromSymbols(" ", '6'))
+        assertTrue(TextEditPlanner.shouldAutoReturnFromSymbols("\n", '!'))
+        assertTrue(TextEditPlanner.shouldAutoReturnFromSymbols("'", 't'))
+        assertTrue(TextEditPlanner.shouldAutoReturnFromSymbols("\"", ' '))
+        assertTrue(TextEditPlanner.shouldAutoReturnFromSymbols("(", ' '))
+        assertTrue(TextEditPlanner.shouldAutoReturnFromSymbols("/", 'a'))
+        assertTrue(TextEditPlanner.shouldAutoReturnFromSymbols("@", ' '))
+        assertTrue(TextEditPlanner.shouldAutoReturnFromSymbols("-", 'l'))
+        assertTrue(TextEditPlanner.shouldAutoReturnFromSymbols("-", null))
+        assertFalse(TextEditPlanner.shouldAutoReturnFromSymbols("-", '0'))
+        assertFalse(TextEditPlanner.shouldAutoReturnFromSymbols("?", 'o'))
+        assertFalse(TextEditPlanner.shouldAutoReturnFromSymbols("!", 's'))
+        assertFalse(TextEditPlanner.shouldAutoReturnFromSymbols("2", null))
+        assertFalse(TextEditPlanner.shouldAutoReturnFromSymbols("0", '2'))
     }
 }
