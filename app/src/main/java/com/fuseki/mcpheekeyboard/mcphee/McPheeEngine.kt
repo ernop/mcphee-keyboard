@@ -5,11 +5,13 @@ import com.fuseki.mcpheekeyboard.swipe.SwipeBigramTable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.text.Normalizer
 import java.util.Locale
+import kotlin.coroutines.coroutineContext
 import kotlin.math.ln
 import kotlin.system.measureTimeMillis
 
@@ -286,17 +288,22 @@ class McPheeEngine(
                 return it
             }
         }
-        lateinit var result: McPheeAnalysis
-        val elapsed = measureTimeMillis {
-            result = analyzeCore(engineData, text, profile, caret, includeFixes, includeCaps)
-        }
-        lastAnalyzeDurationMs = elapsed
-        synchronized(stateLock) {
-            if (dictGeneration == gen) {
-                analyzeCache[key] = result
+        return withContext(Dispatchers.Default) {
+            val ctx = coroutineContext
+            val checkCancelled: () -> Unit = { ctx.ensureActive() }
+            checkCancelled()
+            lateinit var result: McPheeAnalysis
+            val elapsed = measureTimeMillis {
+                result = analyzeCore(engineData, text, profile, caret, includeFixes, includeCaps, checkCancelled)
             }
+            lastAnalyzeDurationMs = elapsed
+            synchronized(stateLock) {
+                if (dictGeneration == gen) {
+                    analyzeCache[key] = result
+                }
+            }
+            result
         }
-        return result
     }
 
     suspend fun analyzeForIme(
@@ -315,44 +322,66 @@ class McPheeEngine(
                 return it
             }
         }
-        lateinit var result: McPheeImeCheck
-        val elapsed = measureTimeMillis {
-            val analysis = analyzeCore(engineData, text, profile, caret, includeFixes = true, includeCaps = includeCaps)
-            val backward = backwardFixFromIssues(text, analysis.issues, backwardCaret)
-            result = McPheeImeCheck(analysis = analysis, backwardFix = backward)
-        }
-        lastAnalyzeDurationMs = elapsed
-        synchronized(stateLock) {
-            if (dictGeneration == gen) {
-                imeCache[key] = result
-                val aKey = AnalyzeCacheKey(text, profile, caret, includeFixes = true, includeCaps = includeCaps, dictGen = gen)
-                analyzeCache[aKey] = result.analysis
+        return withContext(Dispatchers.Default) {
+            val ctx = coroutineContext
+            val checkCancelled: () -> Unit = { ctx.ensureActive() }
+            checkCancelled()
+            lateinit var result: McPheeImeCheck
+            val elapsed = measureTimeMillis {
+                val analysis = analyzeCore(
+                    engineData,
+                    text,
+                    profile,
+                    caret,
+                    includeFixes = true,
+                    includeCaps = includeCaps,
+                    checkCancelled = checkCancelled,
+                )
+                checkCancelled()
+                val backward = backwardFixFromIssues(text, analysis.issues, backwardCaret)
+                result = McPheeImeCheck(analysis = analysis, backwardFix = backward)
             }
+            lastAnalyzeDurationMs = elapsed
+            synchronized(stateLock) {
+                if (dictGeneration == gen) {
+                    imeCache[key] = result
+                    val aKey = AnalyzeCacheKey(text, profile, caret, includeFixes = true, includeCaps = includeCaps, dictGen = gen)
+                    analyzeCache[aKey] = result.analysis
+                }
+            }
+            result
         }
-        return result
     }
 
     suspend fun nearestBackwardFix(
         text: String,
         caret: Int,
         profile: String = "standard",
-    ): McPheeBackwardFix {
+    ): McPheeBackwardFix = withContext(Dispatchers.Default) {
+        val ctx = coroutineContext
+        val checkCancelled: () -> Unit = { ctx.ensureActive() }
+        checkCancelled()
         val engineData = requireData()
-        val analysis = analyzeCore(engineData, text, profile, caret = null, includeFixes = true, includeCaps = false)
-        return backwardFixFromIssues(text, analysis.issues, caret)
+        val analysis = analyzeCore(engineData, text, profile, caret = null, includeFixes = true, includeCaps = false, checkCancelled = checkCancelled)
+        checkCancelled()
+        backwardFixFromIssues(text, analysis.issues, caret)
     }
 
     suspend fun planLocalFix(
         text: String,
         profile: String = "standard",
-    ): McPheeLocalFixPlan {
+    ): McPheeLocalFixPlan = withContext(Dispatchers.Default) {
+        val ctx = coroutineContext
+        val checkCancelled: () -> Unit = { ctx.ensureActive() }
+        checkCancelled()
         val engineData = requireData()
         val rules = rulesForProfile(profile)
         val snap = snapshotUserSets()
-        val analysis = analyzeCore(engineData, text, profile, caret = null, includeFixes = true, includeCaps = false)
+        val analysis = analyzeCore(engineData, text, profile, caret = null, includeFixes = true, includeCaps = false, checkCancelled = checkCancelled)
+        checkCancelled()
         val excluded = excludedRanges(text)
         val starts = if (rules.sentenceCapitalization) {
-            strictSentenceStarts(text, capsObservations(engineData, text, excluded, snap), excluded)
+            strictSentenceStarts(text, capsObservations(engineData, text, excluded, snap, checkCancelled), excluded)
         } else {
             emptySet()
         }
@@ -360,6 +389,7 @@ class McPheeEngine(
         data class EditOp(val start: Int, val end: Int, val to: String, val viterbi: Boolean, val spacing: Boolean)
         val rawEdits = ArrayList<EditOp>()
         for (issue in analysis.issues) {
+            checkCancelled()
             var op: EditOp? = null
             when {
                 issue.kind == "word" && issue.classification == "misspelled" -> {
@@ -405,7 +435,7 @@ class McPheeEngine(
             sb.replace(op.start, op.end, op.to)
             if (op.spacing) spaceRuns++ else wordChanges++
         }
-        return McPheeLocalFixPlan(
+        McPheeLocalFixPlan(
             text = sb.toString(),
             edits = accepted.map { McPheeFix(it.start, it.end, it.to, automatic = true, viterbi = it.viterbi) },
             wordChangeCount = wordChanges,
@@ -495,24 +525,31 @@ class McPheeEngine(
         text: String,
         styleId: String,
         profile: String = "standard",
-    ): McPheeCapsConversion {
+    ): McPheeCapsConversion = withContext(Dispatchers.Default) {
+        val ctx = coroutineContext
+        val checkCancelled: () -> Unit = { ctx.ensureActive() }
+        checkCancelled()
         val engineData = requireData()
         val snap = snapshotUserSets()
         val style = CAPS_STYLES.firstOrNull { it.id == styleId } ?: CAPS_STYLES.first()
-        val obs = capsObservations(engineData, text, excludedRanges(text), snap)
+        val obs = capsObservations(engineData, text, excludedRanges(text), snap, checkCancelled)
+        checkCancelled()
         val changes = capsChangesFrom(text, obs, style)
         val sb = StringBuilder(text)
         for (i in changes.lastIndex downTo 0) {
             val (s, e, rep) = changes[i]
             sb.replace(s, e, rep)
         }
-        return McPheeCapsConversion(text = sb.toString(), changeCount = changes.size)
+        McPheeCapsConversion(text = sb.toString(), changeCount = changes.size)
     }
 
     suspend fun originReport(
         text: String,
         profile: String = "standard",
-    ): McPheeOriginReport {
+    ): McPheeOriginReport = withContext(Dispatchers.Default) {
+        val ctx = coroutineContext
+        val checkCancelled: () -> Unit = { ctx.ensureActive() }
+        checkCancelled()
         val engineData = requireData()
         val snap = snapshotUserSets()
         val origins = engineData.origins
@@ -520,7 +557,7 @@ class McPheeEngine(
         for (g in ORIGIN_GROUPS) counts[g.id] = 0
 
         if (origins.wordToCode.isEmpty()) {
-            return McPheeOriginReport(
+            return@withContext McPheeOriginReport(
                 groups = ORIGIN_GROUPS.map { McPheeOriginGroup(it.id, it.label, it.germanic, 0, 0) },
             )
         }
@@ -540,7 +577,9 @@ class McPheeEngine(
         )
         val suggMap = LinkedHashMap<String, MutableOrigSugg>()
 
+        var iter = 0
         for (m in WORD_RE.findAll(text)) {
+            if ((++iter and 0x1F) == 0) checkCancelled()
             val start = m.range.first
             val end = m.range.last + 1
             val token = m.value
@@ -590,7 +629,7 @@ class McPheeEngine(
             )
         }
         val germPct = if (knownWords > 0) ((germanicCount.toDouble() / knownWords) * 100.0 + 0.5).toInt() else null
-        return McPheeOriginReport(
+        McPheeOriginReport(
             totalWords = totalWords,
             knownWords = knownWords,
             unknownWords = totalWords - knownWords,
@@ -664,15 +703,19 @@ class McPheeEngine(
         caret: Int?,
         includeFixes: Boolean,
         includeCaps: Boolean,
+        checkCancelled: () -> Unit = {},
     ): McPheeAnalysis {
+        checkCancelled()
         val rules = rulesForProfile(profile)
         val snap = snapshotUserSets()
         val excluded = excludedRanges(text)
+        checkCancelled()
         val capsObs = if (rules.caps || rules.sentenceCapitalization || includeCaps) {
-            capsObservations(engineData, text, excluded, snap)
+            capsObservations(engineData, text, excluded, snap, checkCancelled)
         } else {
             null
         }
+        checkCancelled()
         val starts = if (rules.sentenceCapitalization && capsObs != null) {
             strictSentenceStarts(text, capsObs, excluded)
         } else {
@@ -682,7 +725,9 @@ class McPheeEngine(
         val rawIssues = ArrayList<RawIssue>()
         val words = ArrayList<TokenWord>()
 
+        var tokenIter = 0
         for (m in TOKEN_RE.findAll(text)) {
+            if ((++tokenIter and 0x0F) == 0) checkCancelled()
             val start = m.range.first
             val end = m.range.last + 1
             if (isRangeExcluded(excluded, start, end)) continue
@@ -726,21 +771,24 @@ class McPheeEngine(
             }
         }
 
+        checkCancelled()
         val typingSpan = if (caret != null) wordAtCaret(text, caret) else null
         if (rules.misspelled && includeFixes) {
-            addContextualSingleAndContractionIssues(text, words, rawIssues, typingSpan, snap)
-            attachRegionFixes(engineData, text, words, rawIssues, typingSpan, snap)
-            attachViterbiFixes(engineData, text, words, rawIssues, typingSpan, snap)
+            addContextualSingleAndContractionIssues(text, words, rawIssues, typingSpan, snap, checkCancelled)
+            attachRegionFixes(engineData, text, words, rawIssues, typingSpan, snap, checkCancelled)
+            attachViterbiFixes(engineData, text, words, rawIssues, typingSpan, snap, checkCancelled)
         }
 
+        checkCancelled()
         val phraseCovered = if (rules.echo) {
-            addPhraseRepetitionIssues(text, words, excluded, rawIssues, ECHO_WINDOW_WORDS, snap)
+            addPhraseRepetitionIssues(text, words, excluded, rawIssues, ECHO_WINDOW_WORDS, snap, checkCancelled)
         } else {
             emptySet()
         }
         if (rules.echo || rules.obscureRepeat) {
-            addRepetitionIssues(engineData, words, rules, rawIssues, phraseCovered, snap)
+            addRepetitionIssues(engineData, words, rules, rawIssues, phraseCovered, snap, checkCancelled)
         }
+        checkCancelled()
         if (rules.terminalPunctuation) {
             val trimmed = text.trimEnd()
             if (trimmed.isNotEmpty() && !TERMINAL_PUNCT_RE.containsMatchIn(trimmed) &&
@@ -789,6 +837,7 @@ class McPheeEngine(
         val seenRegionFixes = HashSet<String>()
 
         for (issue in filtered) {
+            checkCancelled()
             val secRank = sectionOrderFor(issue.kind, issue.classification)
             when (issue.kind) {
                 "echo", "obscure" -> {
@@ -1048,8 +1097,10 @@ class McPheeEngine(
         rawIssues: MutableList<RawIssue>,
         typingSpan: Pair<Int, Int>?,
         snap: UserSetsSnapshot,
+        checkCancelled: () -> Unit = {},
     ) {
         for (i in words.indices) {
+            if ((i and 0x1F) == 0) checkCancelled()
             val tok = words[i]
             if (typingSpan != null && tok.start == typingSpan.first && tok.end == typingSpan.second) continue
             val lower = spellingKey(tok.value)
@@ -1454,6 +1505,7 @@ class McPheeEngine(
         issues: List<RawIssue>,
         typingSpan: Pair<Int, Int>?,
         snap: UserSetsSnapshot,
+        checkCancelled: () -> Unit = {},
     ) {
         val byStart = HashMap<Int, RawIssue>()
         for (iss in issues) {
@@ -1476,6 +1528,7 @@ class McPheeEngine(
         }
 
         for (i in 0 until words.size - 1) {
+            if ((i and 0x0F) == 0) checkCancelled()
             val left = words[i]
             val right = words[i + 1]
             if (right.start != left.end + 1 || text[left.end] != ' ') continue
@@ -1517,6 +1570,7 @@ class McPheeEngine(
         issues: List<RawIssue>,
         typingSpan: Pair<Int, Int>?,
         snap: UserSetsSnapshot,
+        checkCancelled: () -> Unit = {},
     ) {
         val byStart = HashMap<Int, RawIssue>()
         for (iss in issues) {
@@ -1530,6 +1584,7 @@ class McPheeEngine(
         for (i in words.indices) {
             val w = words[i]
             if (w.cls != "misspelled") continue
+            checkCancelled()
             val issue = byStart[w.start] ?: continue
             val lower = spellingKey(w.value)
             if (snap.ignored.contains(lower) || COMMON_TYPOS.containsKey(lower)) continue
@@ -1656,6 +1711,7 @@ class McPheeEngine(
         issues: MutableList<RawIssue>,
         echoWindowWords: Int,
         snap: UserSetsSnapshot,
+        checkCancelled: () -> Unit = {},
     ): Set<Int> {
         val covered = HashSet<Int>()
         if (words.size < 4) return covered
@@ -1667,6 +1723,7 @@ class McPheeEngine(
         val segments = IntArray(words.size)
         var seg = 0
         for (i in 1 until words.size) {
+            if ((i and 0x1F) == 0) checkCancelled()
             val gs = words[i - 1].end
             val ge = words[i].start
             val crossesExcl = isRangeExcluded(excluded, gs, ge)
@@ -1679,6 +1736,7 @@ class McPheeEngine(
         val candidates = LinkedHashMap<String, PhraseCand>()
 
         for (i in words.indices) {
+            if ((i and 0x0F) == 0) checkCancelled()
             if (!valid[i]) continue
             val jMax = (i + echoWindowWords).coerceAtMost(words.size - 1)
             for (j in i + 2..jMax) {
@@ -1772,9 +1830,11 @@ class McPheeEngine(
         issues: MutableList<RawIssue>,
         phraseCovered: Set<Int>,
         snap: UserSetsSnapshot,
+        checkCancelled: () -> Unit = {},
     ) {
         val norms = arrayOfNulls<String>(words.size)
         for (i in words.indices) {
+            if ((i and 0x1F) == 0) checkCancelled()
             val w = words[i]
             if (w.cls != "ok" || phraseCovered.contains(i)) continue
             val n = normWord(w.value)
@@ -1841,6 +1901,7 @@ class McPheeEngine(
         text: String,
         excluded: List<Pair<Int, Int>>,
         snap: UserSetsSnapshot,
+        checkCancelled: () -> Unit = {},
     ): CapsObs {
         val starts = ArrayList<CapsStart>()
         val gaps = ArrayList<CapsGap>()
@@ -1857,7 +1918,9 @@ class McPheeEngine(
         }
 
         var lineStart = 0
+        var lineIter = 0
         while (lineStart <= text.length) {
+            if ((++lineIter and 0x0F) == 0) checkCancelled()
             val nl = text.indexOf('\n', lineStart)
             val lineEnd = if (nl < 0) text.length else nl
             val line = text.substring(lineStart, lineEnd)

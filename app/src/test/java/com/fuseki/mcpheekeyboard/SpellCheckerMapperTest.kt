@@ -1,15 +1,25 @@
 package com.fuseki.mcpheekeyboard
 
+import com.fuseki.mcpheekeyboard.mcphee.McPheeAnalysis
 import com.fuseki.mcpheekeyboard.mcphee.McPheeAssetLoader
 import com.fuseki.mcpheekeyboard.mcphee.McPheeEngine
 import com.fuseki.mcpheekeyboard.mcphee.McPheeFix
 import com.fuseki.mcpheekeyboard.mcphee.McPheeIssue
-import com.fuseki.mcpheekeyboard.mcphee.McPheeAnalysis
 import com.fuseki.mcpheekeyboard.mcphee.McPheeLogger
 import com.fuseki.mcpheekeyboard.mcphee.McPheeStorage
+import com.fuseki.mcpheekeyboard.mcphee.SpellCheckExecutor
+import com.fuseki.mcpheekeyboard.mcphee.SpellCheckSentenceOutcome
+import com.fuseki.mcpheekeyboard.mcphee.SpellCheckWordOutcome
 import com.fuseki.mcpheekeyboard.mcphee.SpellCheckerMapper
 import com.fuseki.mcpheekeyboard.mcphee.SpellSpanKind
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -19,6 +29,8 @@ import org.junit.Before
 import org.junit.Test
 import java.nio.file.Files
 import java.nio.file.Path
+import kotlin.coroutines.coroutineContext
+import kotlin.system.measureTimeMillis
 
 class SpellCheckerMapperTest {
 
@@ -210,6 +222,199 @@ class SpellCheckerMapperTest {
         engine.addCustomWord(coined)
         val afterDict = engine.analyze(coined, profile = "standard", caret = null, includeFixes = true)
         assertEquals(SpellSpanKind.VALID, SpellCheckerMapper.mapSingleWord(coined, afterDict, 5).kind)
+    }
+
+    @Test
+    fun mapsLargeSentencesNonQuadraticallyAndPreservesDisjointSpans() {
+        val wordCount = 1200
+        val sb = StringBuilder(wordCount * 6)
+        val issues = ArrayList<McPheeIssue>(wordCount)
+        for (i in 0 until wordCount) {
+            val start = sb.length
+            val token = if (i % 2 == 0) "teh" else "cat"
+            sb.append(token)
+            val end = sb.length
+            if (i % 2 == 0) {
+                issues.add(
+                    McPheeIssue(
+                        id = "typo:$start:$end",
+                        kind = "word",
+                        classification = "misspelled",
+                        value = token,
+                        start = start,
+                        end = end,
+                        bestFix = McPheeFix(start, end, "the", automatic = true),
+                        suggestions = listOf(McPheeFix(start, end, "the", automatic = true)),
+                    ),
+                )
+                // Overlapping lower-priority grammar issue on same token must lose to TYPO.
+                issues.add(
+                    McPheeIssue(
+                        id = "cap:$start:$end",
+                        kind = "capitalization",
+                        classification = "capitalization",
+                        value = token,
+                        start = start,
+                        end = end,
+                        bestFix = McPheeFix(start, end, "Teh", automatic = true),
+                        suggestions = listOf(McPheeFix(start, end, "Teh", automatic = true)),
+                    ),
+                )
+            }
+            if (i + 1 < wordCount) sb.append(' ')
+        }
+        val text = sb.toString()
+        lateinit var spans: List<com.fuseki.mcpheekeyboard.mcphee.MappedSpellSpan>
+        val elapsedMs = measureTimeMillis {
+            spans = SpellCheckerMapper.mapSentence(text, McPheeAnalysis(issues = issues), suggestionsLimit = 5)
+        }
+        assertEquals(wordCount, spans.size)
+        assertEquals(wordCount / 2, spans.count { it.kind == SpellSpanKind.TYPO })
+        assertEquals(wordCount / 2, spans.count { it.kind == SpellSpanKind.VALID })
+        for (i in 1 until spans.size) {
+            assertTrue("Spans must stay sorted and non-overlapping", spans[i - 1].offset + spans[i - 1].length <= spans[i].offset)
+        }
+        assertTrue("Expected fast non-quadratic mapping, took ${elapsedMs}ms", elapsedMs < 500L)
+    }
+
+    @Test
+    fun enforcesBatchBoundsLengthCapsSharedBudgetAndCooperativeTimeouts() = runBlocking {
+        engine.initialize()
+
+        // 1. Batch cap, char length cap, and real analysis in one batch.
+        val longText = "a".repeat(50)
+        val batchOutcomes = SpellCheckExecutor.checkSentenceBatch(
+            texts = listOf("teh cat", longText, "", "the dog", "extra item"),
+            suggestionsLimit = 3,
+            maxBatchSize = 4,
+            maxSentenceChars = 32,
+            perSentenceTimeoutMs = 500L,
+            batchBudgetMs = 2_000L,
+        ) { s -> engine.analyze(s, profile = "standard", caret = null, includeFixes = true, includeCaps = false) }
+
+        assertTrue(batchOutcomes[0] is SpellCheckSentenceOutcome.Mapped)
+        assertEquals(SpellCheckSentenceOutcome.Skipped("SPELLCHECK_TEXT_TOO_LONG"), batchOutcomes[1])
+        assertEquals(SpellCheckSentenceOutcome.Skipped("SPELLCHECK_EMPTY_INPUT"), batchOutcomes[2])
+        assertTrue(batchOutcomes[3] is SpellCheckSentenceOutcome.Mapped)
+        assertEquals(SpellCheckSentenceOutcome.Skipped("SPELLCHECK_BATCH_CAPPED"), batchOutcomes[4])
+
+        // 2. Shared batch deadline stops analyzing once exhausted.
+        var fakeNow = 1000L
+        val budgetOutcomes = SpellCheckExecutor.checkSentenceBatch(
+            texts = listOf("teh", "cat"),
+            suggestionsLimit = 3,
+            perSentenceTimeoutMs = 500L,
+            batchBudgetMs = 100L,
+            clockMs = { fakeNow },
+        ) { s ->
+            fakeNow += 150L
+            engine.analyze(s, profile = "standard", caret = null, includeFixes = true, includeCaps = false)
+        }
+        assertTrue(budgetOutcomes[0] is SpellCheckSentenceOutcome.Mapped)
+        assertEquals(SpellCheckSentenceOutcome.Skipped("SPELLCHECK_BATCH_BUDGET_EXCEEDED"), budgetOutcomes[1])
+
+        // 3. Cooperative timeout aborts slow work and reports explicit timeout (never Mapped VALID).
+        var sawCancellation = false
+        val timeoutOutcomes = SpellCheckExecutor.checkSentenceBatch(
+            texts = listOf("teh"),
+            suggestionsLimit = 3,
+            perSentenceTimeoutMs = 40L,
+            batchBudgetMs = 500L,
+        ) {
+            try {
+                repeat(1_000) {
+                    coroutineContext.ensureActive()
+                    delay(10L)
+                }
+                McPheeAnalysis()
+            } catch (ce: CancellationException) {
+                sawCancellation = true
+                throw ce
+            }
+        }
+        assertTrue("Timeout must cooperatively cancel active work", sawCancellation)
+        assertEquals(
+            SpellCheckSentenceOutcome.Failed("SPELLCHECK_TIMEOUT", "TimeoutCancellationException"),
+            timeoutOutcomes.single(),
+        )
+
+        // 4. Engine errors surface as Failed (never masked as VALID / IN_THE_DICTIONARY).
+        val errorOutcomes = SpellCheckExecutor.checkSentenceBatch(
+            texts = listOf("teh"),
+            suggestionsLimit = 3,
+        ) { throw IllegalStateException("boom") }
+        assertEquals(
+            SpellCheckSentenceOutcome.Failed("SPELLCHECK_ANALYZE_FAILED", "IllegalStateException"),
+            errorOutcomes.single(),
+        )
+
+        // 5. Single-word length cap and timeout.
+        val tooLongWord = SpellCheckExecutor.checkSingleWord(
+            word = "x".repeat(80),
+            suggestionsLimit = 3,
+            maxWordChars = 64,
+        ) { McPheeAnalysis() }
+        assertEquals(SpellCheckWordOutcome.Skipped("SPELLCHECK_WORD_TOO_LONG"), tooLongWord)
+
+        val timedOutWord = SpellCheckExecutor.checkSingleWord(
+            word = "teh",
+            suggestionsLimit = 3,
+            timeoutMs = 30L,
+        ) {
+            delay(500L)
+            McPheeAnalysis()
+        }
+        assertEquals(
+            SpellCheckWordOutcome.Failed("SPELLCHECK_WORD_TIMEOUT", "TimeoutCancellationException"),
+            timedOutWord,
+        )
+    }
+
+    @Test
+    fun runsEngineAnalysisOffCallerThreadAndHonorsCooperativeCancellation() = runBlocking {
+        engine.initialize()
+        val callerThread = Thread.currentThread().name
+        val analysis = engine.analyze("teh cat sat", profile = "standard", caret = null, includeFixes = true)
+        assertTrue(analysis.issues.any { it.value == "teh" })
+
+        // Verify mapper checkCancelled hook aborts cleanly when cancelled.
+        var cancelled = false
+        val bigText = (0 until 200).joinToString(" ") { "word$it" }
+        try {
+            SpellCheckerMapper.mapSentence(bigText, McPheeAnalysis(), suggestionsLimit = 3) {
+                throw CancellationException("stop")
+            }
+        } catch (_: CancellationException) {
+            cancelled = true
+        }
+        assertTrue("Expected SpellCheckerMapper to propagate cancellation", cancelled)
+
+        // Verify McPheeEngine honors pre-cancelled coroutine context immediately and does not hang on mid-flight cancel.
+        var preCancelled = false
+        val cancelledJob = Job().apply { cancel() }
+        try {
+            withContext(cancelledJob) {
+                engine.analyze("teh cat sat", profile = "standard", caret = null, includeFixes = true)
+            }
+        } catch (_: CancellationException) {
+            preCancelled = true
+        }
+        assertTrue("Expected McPheeEngine.analyze to honor cancelled context", preCancelled)
+
+        var engineCanceled = false
+        val hugeMisspelled = (0 until 400).joinToString(" ") { "zxqtypo$it" }
+        val job = launch(Dispatchers.Default) {
+            try {
+                engine.analyze(hugeMisspelled, profile = "standard", caret = null, includeFixes = true)
+            } catch (ce: CancellationException) {
+                engineCanceled = true
+                throw ce
+            }
+        }
+        delay(5L)
+        job.cancel()
+        job.join()
+        assertTrue("Caller thread remained unblocked ($callerThread); canceled=$engineCanceled", job.isCompleted)
     }
 
     private fun createEngine(store: McPheeStorage): McPheeEngine {

@@ -5,6 +5,7 @@ import com.fuseki.mcpheekeyboard.mcphee.AndroidMcPheeLogger
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
@@ -167,31 +168,37 @@ class TelemetryRepository private constructor(context: Context) {
     }
 
     suspend fun getStats(): TelemetryStats = withContext(Dispatchers.IO) {
-        runCatching {
+        try {
             store.getStats()
-        }.getOrElse { err ->
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Throwable) {
             logger.error("TELEMETRY_STATS_FAILED err=${err.javaClass.simpleName}", err)
-            TelemetryStats()
+            throw err
         }
     }
 
     suspend fun loadTouchCalibration(): TouchCalibration.Profile = withContext(Dispatchers.IO) {
-        runCatching {
+        try {
             store.computeTouchCalibration()
-        }.getOrElse { err ->
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Throwable) {
             logger.error("TELEMETRY_CALIBRATION_FAILED err=${err.javaClass.simpleName}", err)
-            TouchCalibration.EMPTY
+            throw err
         }
     }
 
     suspend fun loadPersonalTypingModel(
         isVerifiedWord: (String) -> Boolean,
     ): PersonalTypingModel = withContext(Dispatchers.IO) {
-        runCatching {
+        try {
             store.computePersonalTypingModel(isVerifiedWord = isVerifiedWord)
-        }.getOrElse { err ->
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Throwable) {
             logger.error("TELEMETRY_PERSONAL_MODEL_FAILED err=${err.javaClass.simpleName}", err)
-            PersonalTypingModel.EMPTY
+            throw err
         }
     }
 

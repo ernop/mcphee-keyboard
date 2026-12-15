@@ -9,11 +9,12 @@ import com.fuseki.mcpheekeyboard.mcphee.AndroidMcPheeLogger
 import com.fuseki.mcpheekeyboard.mcphee.MappedSpellSpan
 import com.fuseki.mcpheekeyboard.mcphee.McPheeEngine
 import com.fuseki.mcpheekeyboard.mcphee.McPheeRuntimeHolder
-import com.fuseki.mcpheekeyboard.mcphee.SpellCheckerMapper
+import com.fuseki.mcpheekeyboard.mcphee.SpellCheckExecutor
+import com.fuseki.mcpheekeyboard.mcphee.SpellCheckSentenceOutcome
+import com.fuseki.mcpheekeyboard.mcphee.SpellCheckWordOutcome
 import com.fuseki.mcpheekeyboard.mcphee.SpellSpanKind
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -43,37 +44,50 @@ class McPheeSpellCheckerService : SpellCheckerService() {
         ): Array<SentenceSuggestionsInfo> {
             if (textInfos.isNullOrEmpty()) return emptyArray()
             val engine = resolveEngine()
+            if (engine == null) {
+                SpellCheckExecutor.recordSkipped("SPELLCHECK_ENGINE_UNAVAILABLE")
+                return Array(textInfos.size) { uncheckedSentenceResult() }
+            }
             val profile = prefsStore.defaultProfile
             val grammarSupported = supportsGrammar()
+            val texts = List(textInfos.size) { i -> textInfos[i].text.orEmpty() }
+
+            val outcomes = runBlocking {
+                SpellCheckExecutor.checkSentenceBatch(
+                    texts = texts,
+                    suggestionsLimit = suggestionsLimit,
+                ) { sentence ->
+                    engine.analyze(sentence, profile = profile, caret = null, includeFixes = true, includeCaps = false)
+                }
+            }
 
             return Array(textInfos.size) { index ->
                 val textInfo = textInfos[index]
-                val text = textInfo.text.orEmpty()
                 val cookie = textInfo.cookie
                 val sequence = textInfo.sequence
-
-                if (text.isEmpty() || engine == null) {
-                    return@Array neutralSentenceResult(text, cookie, sequence)
-                }
-
-                val analysis = runCatching {
-                    runBlocking {
-                        withTimeout(ANALYZE_TIMEOUT_MS) {
-                            engine.analyze(text, profile = profile, caret = null, includeFixes = true, includeCaps = false)
+                when (val outcome = outcomes[index]) {
+                    is SpellCheckSentenceOutcome.Mapped -> {
+                        val mapped = outcome.spans
+                        val infos = Array(mapped.size) { i ->
+                            toSuggestionsInfo(mapped[i], cookie, sequence, grammarSupported)
                         }
+                        val offsets = IntArray(mapped.size) { i -> mapped[i].offset }
+                        val lengths = IntArray(mapped.size) { i -> mapped[i].length }
+                        SentenceSuggestionsInfo(infos, offsets, lengths)
                     }
-                }.getOrElse { err ->
-                    logger.error("SPELLCHECK_ANALYZE_FAILED err=${err.javaClass.simpleName} len=${text.length}")
-                    return@Array neutralSentenceResult(text, cookie, sequence)
+                    is SpellCheckSentenceOutcome.Skipped -> {
+                        if (outcome.reasonCode != "SPELLCHECK_EMPTY_INPUT") {
+                            SpellCheckExecutor.recordSkipped(outcome.reasonCode)
+                            logger.error("${outcome.reasonCode} idx=$index batch=${textInfos.size} len=${texts[index].length}")
+                        }
+                        uncheckedSentenceResult()
+                    }
+                    is SpellCheckSentenceOutcome.Failed -> {
+                        SpellCheckExecutor.recordFailed(outcome.errorCode)
+                        logger.error("${outcome.errorCode} err=${outcome.errorType} len=${texts[index].length}")
+                        uncheckedSentenceResult()
+                    }
                 }
-
-                val mapped = SpellCheckerMapper.mapSentence(text, analysis, suggestionsLimit)
-                val infos = Array(mapped.size) { i ->
-                    toSuggestionsInfo(mapped[i], cookie, sequence, grammarSupported)
-                }
-                val offsets = IntArray(mapped.size) { i -> mapped[i].offset }
-                val lengths = IntArray(mapped.size) { i -> mapped[i].length }
-                SentenceSuggestionsInfo(infos, offsets, lengths)
             }
         }
 
@@ -82,27 +96,37 @@ class McPheeSpellCheckerService : SpellCheckerService() {
             val cookie = textInfo?.cookie ?: 0
             val sequence = textInfo?.sequence ?: 0
             if (word.isEmpty()) {
-                return SuggestionsInfo(SuggestionsInfo.RESULT_ATTR_IN_THE_DICTIONARY, emptyArray(), cookie, sequence)
+                return uncheckedWordResult(cookie, sequence)
             }
-            val engine = resolveEngine() ?: return SuggestionsInfo(
-                SuggestionsInfo.RESULT_ATTR_IN_THE_DICTIONARY,
-                emptyArray(),
-                cookie,
-                sequence,
-            )
+            val engine = resolveEngine()
+            if (engine == null) {
+                SpellCheckExecutor.recordSkipped("SPELLCHECK_ENGINE_UNAVAILABLE")
+                return uncheckedWordResult(cookie, sequence)
+            }
             val profile = prefsStore.defaultProfile
-            val analysis = runCatching {
-                runBlocking {
-                    withTimeout(ANALYZE_TIMEOUT_MS) {
-                        engine.analyze(word, profile = profile, caret = null, includeFixes = true, includeCaps = false)
-                    }
+            val outcome = runBlocking {
+                SpellCheckExecutor.checkSingleWord(
+                    word = word,
+                    suggestionsLimit = suggestionsLimit,
+                ) { input ->
+                    engine.analyze(input, profile = profile, caret = null, includeFixes = true, includeCaps = false)
                 }
-            }.getOrElse { err ->
-                logger.error("SPELLCHECK_WORD_FAILED err=${err.javaClass.simpleName} len=${word.length}")
-                return SuggestionsInfo(SuggestionsInfo.RESULT_ATTR_IN_THE_DICTIONARY, emptyArray(), cookie, sequence)
             }
-            val span = SpellCheckerMapper.mapSingleWord(word, analysis, suggestionsLimit)
-            return toSuggestionsInfo(span, cookie, sequence, supportsGrammar())
+            return when (outcome) {
+                is SpellCheckWordOutcome.Mapped -> toSuggestionsInfo(outcome.span, cookie, sequence, supportsGrammar())
+                is SpellCheckWordOutcome.Skipped -> {
+                    if (outcome.reasonCode != "SPELLCHECK_EMPTY_INPUT") {
+                        SpellCheckExecutor.recordSkipped(outcome.reasonCode)
+                        logger.error("${outcome.reasonCode} len=${word.length}")
+                    }
+                    uncheckedWordResult(cookie, sequence)
+                }
+                is SpellCheckWordOutcome.Failed -> {
+                    SpellCheckExecutor.recordFailed(outcome.errorCode)
+                    logger.error("${outcome.errorCode} err=${outcome.errorType} len=${word.length}")
+                    uncheckedWordResult(cookie, sequence)
+                }
+            }
         }
 
         private fun resolveEngine(): McPheeEngine? {
@@ -160,26 +184,15 @@ class McPheeSpellCheckerService : SpellCheckerService() {
             return SuggestionsInfo(attrs, span.suggestions.toTypedArray(), cookie, sequence)
         }
 
-        private fun neutralSentenceResult(
-            text: String,
-            cookie: Int,
-            sequence: Int,
-        ): SentenceSuggestionsInfo {
-            if (text.isEmpty()) {
-                return SentenceSuggestionsInfo(emptyArray(), IntArray(0), IntArray(0))
-            }
-            val info = SuggestionsInfo(
-                SuggestionsInfo.RESULT_ATTR_IN_THE_DICTIONARY,
-                emptyArray(),
-                cookie,
-                sequence,
-            )
-            return SentenceSuggestionsInfo(arrayOf(info), intArrayOf(0), intArrayOf(text.length))
-        }
+        // Returning empty/attribute-0 results avoids claiming RESULT_ATTR_IN_THE_DICTIONARY when a check was skipped or failed.
+        private fun uncheckedSentenceResult(): SentenceSuggestionsInfo =
+            SentenceSuggestionsInfo(emptyArray(), IntArray(0), IntArray(0))
+
+        private fun uncheckedWordResult(cookie: Int, sequence: Int): SuggestionsInfo =
+            SuggestionsInfo(0, emptyArray(), cookie, sequence)
     }
 
     companion object {
-        private const val INIT_WAIT_MS = 2500L
-        private const val ANALYZE_TIMEOUT_MS = 3000L
+        private const val INIT_WAIT_MS = 1_000L
     }
 }

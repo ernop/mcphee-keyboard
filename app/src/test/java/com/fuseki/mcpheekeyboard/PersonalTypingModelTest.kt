@@ -97,4 +97,36 @@ class PersonalTypingModelTest {
         val spatial = suggester.suggest("test", tapPoints = biasedPts, maxResults = 3)
         assertEquals("test", spatial.first().word.lowercase())
     }
+
+    @Test
+    fun revertedCorrectionRemovesUnigramConfusionAndPairTraining() {
+        val suggester = loadSuggester()
+        val builder = PersonalTypingModel.Builder(isVerifiedWord = { w -> suggester.isKnownWord(w) })
+
+        // Accept then revert: Audit #662 repro (`thos -> this` must not leak o->i confusion or unigram boost).
+        builder.addCorrection(PersonalTypingModel.CorrectionSample("auto_correct", "thos", "this"))
+        builder.addCorrection(PersonalTypingModel.CorrectionSample("auto_correct_reverted", "this", "thos"))
+
+        // Undo in opposite arrival order (edit_undone recorded before or after acceptance).
+        builder.addCorrection(PersonalTypingModel.CorrectionSample("edit_undone", "barn", "bark"))
+        builder.addCorrection(PersonalTypingModel.CorrectionSample("tap_suggestion_accepted", "bark", "barn"))
+
+        val revertedOnlyModel = builder.build()
+        assertNull("Reverted pair must not become a verified correction", revertedOnlyModel.verifiedCorrection("thos"))
+        assertEquals("Reverted o->i confusion must not leak", 0f, revertedOnlyModel.substitutionCostDiscount('o', 'i'), 1e-6f)
+        assertEquals("Reverted target unigram boost must not leak", 0f, revertedOnlyModel.unigramBoostBits("this"), 1e-6f)
+        assertEquals("Undone k->n confusion must not leak", 0f, revertedOnlyModel.substitutionCostDiscount('k', 'n'), 1e-6f)
+        assertEquals("Undone target unigram boost must not leak", 0f, revertedOnlyModel.unigramBoostBits("barn"), 1e-6f)
+        assertEquals(0, revertedOnlyModel.totalTokens)
+
+        // Unreverted accepts still train cleanly, and calling build() twice does not double-count.
+        builder.addCorrection(PersonalTypingModel.CorrectionSample("tap_suggestion_accepted", "kike", "like"))
+        val firstBuild = builder.build()
+        val secondBuild = builder.build()
+        assertEquals("like", firstBuild.verifiedCorrection("kike")?.first)
+        assertTrue(firstBuild.substitutionCostDiscount('k', 'l') > 0f)
+        assertTrue(firstBuild.unigramBoostBits("like") > 0f)
+        assertEquals(firstBuild.totalTokens, secondBuild.totalTokens)
+        assertEquals(firstBuild.unigramBoostBits("like"), secondBuild.unigramBoostBits("like"), 1e-6f)
+    }
 }

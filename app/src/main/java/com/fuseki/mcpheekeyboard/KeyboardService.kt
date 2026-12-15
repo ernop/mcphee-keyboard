@@ -64,6 +64,7 @@ import com.fuseki.mcpheekeyboard.ui.McpheeStripView
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
 import com.fuseki.mcpheekeyboard.voice.VoiceDictationController
 import com.fuseki.mcpheekeyboard.voice.VoiceTextFormatter
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExecutorCoroutineDispatcher
@@ -162,6 +163,7 @@ class KeyboardService :
     private var currentProfile: String = PrefsStore.PROFILE_STANDARD
     private var currentFieldIsPassword: Boolean = false
     private var currentFieldIsIncognito: Boolean = false
+    private var currentFieldSawSensitivePaste: Boolean = false
     private var currentFieldDisabledReason: String? = null
 
     private var runtimeState: McPheeRuntimeHolder.RuntimeState = McPheeRuntimeHolder.RuntimeState()
@@ -426,7 +428,6 @@ class KeyboardService :
         currentProfile = prefsStore.profileForPackage(newPkg)
         currentFieldIsPassword = newIsPassword
         currentFieldIsIncognito = newIsIncognito
-        clipboardRepository?.setAutomaticCaptureSuppressed(currentFieldIsPassword || currentFieldIsIncognito)
         currentFieldDisabledReason = disabledReasonFor(attribute)
         pendingLayout = layoutForEditorInfo(attribute)
         pendingEnterLabel = enterLabelForEditorInfo(attribute)
@@ -442,6 +443,7 @@ class KeyboardService :
                 newFieldId == lastUndoFieldId &&
                 (SystemClock.uptimeMillis() - lastUndoSetAtMs) <= CLEAR_UNDO_RESTART_GRACE_MS
             closeTelemetrySession(ic = null)
+            currentFieldSawSensitivePaste = false
             inputGeneration++
             refreshJob?.cancel()
             refreshJob = null
@@ -486,7 +488,7 @@ class KeyboardService :
                 errorCode = null,
                 errorMessage = null,
                 isPasswordField = currentFieldIsPassword,
-                isIncognitoField = currentFieldIsIncognito,
+                isIncognitoField = currentFieldIsIncognito || currentFieldSawSensitivePaste,
             )
             resetAnalysisDedupe()
             serviceScope.launch {
@@ -495,6 +497,7 @@ class KeyboardService :
         } else {
             invalidateLocalTypingState()
         }
+        clipboardRepository?.setAutomaticCaptureSuppressed(isSensitiveFieldSession())
         currentInputType = attribute?.inputType ?: 0
         if (fieldChanged) {
             openTelemetrySessionIfNeeded()
@@ -519,8 +522,8 @@ class KeyboardService :
         applyLightNavigationBar()
         drawerMode = DrawerMode.KEYS
         syncDrawerVisibility()
-        clipboardRepository?.setAutomaticCaptureSuppressed(currentFieldIsPassword || currentFieldIsIncognito)
-        if (!currentFieldIsPassword && !currentFieldIsIncognito) {
+        clipboardRepository?.setAutomaticCaptureSuppressed(isSensitiveFieldSession())
+        if (!isSensitiveFieldSession()) {
             clipboardRepository?.captureCurrentClipboard(currentPackageName)
         }
         invalidateLocalTypingState()
@@ -642,10 +645,28 @@ class KeyboardService :
     private fun isUserUnlocked(): Boolean =
         getSystemService(UserManager::class.java)?.isUserUnlocked ?: true
 
+    private fun isSensitiveFieldSession(): Boolean =
+        currentFieldIsPassword || currentFieldIsIncognito || currentFieldSawSensitivePaste
+
+    private fun markSensitivePasteForCurrentField() {
+        currentFieldSawSensitivePaste = true
+        lastNonEmptySessionText = null
+        lastNonEmptySessionIssueCount = null
+        clipboardRepository?.setAutomaticCaptureSuppressed(true)
+        aiJob?.cancel()
+        aiJob = null
+        aiUiState = aiUiState.copy(
+            isIncognitoField = true,
+            runningActionLabel = null,
+            resultText = null,
+            resultActionLabel = null,
+        )
+        closeTelemetrySession(ic = null)
+    }
+
     private fun shouldRecordTelemetry(): Boolean =
         isUserUnlocked() &&
-            !currentFieldIsPassword &&
-            !currentFieldIsIncognito &&
+            !isSensitiveFieldSession() &&
             prefsStore.telemetryEnabled &&
             telemetryRepository != null
 
@@ -676,7 +697,7 @@ class KeyboardService :
         lastNonEmptySessionText = null
         lastNonEmptySessionIssueCount = null
 
-        val rawLiveText = if (!currentFieldIsPassword && !currentFieldIsIncognito && isUserUnlocked()) {
+        val rawLiveText = if (!isSensitiveFieldSession() && isUserUnlocked()) {
             if (lastAnalyzedText != null && lastAnalyzedGen == inputGeneration) {
                 lastAnalyzedText
             } else if (ic != null) {
@@ -771,10 +792,10 @@ class KeyboardService :
         aiUiState = aiUiState.copy(
             config = latestLlmConfig,
             isPasswordField = currentFieldIsPassword,
-            isIncognitoField = currentFieldIsIncognito,
+            isIncognitoField = currentFieldIsIncognito || currentFieldSawSensitivePaste,
         )
         val repo = ClipboardRepository.getInstance(this)
-        repo.setAutomaticCaptureSuppressed(currentFieldIsPassword || currentFieldIsIncognito)
+        repo.setAutomaticCaptureSuppressed(isSensitiveFieldSession())
         clipboardRepository = repo
         serviceScope.launch {
             repo.recentClips.collectLatest { clips ->
@@ -1847,6 +1868,8 @@ class KeyboardService :
                 )
                 applyFullRewrite(ic, currentText, selStart, selEnd, plan.text)
                 scheduleAnalyze(delayMs = 0L)
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (t: Throwable) {
                 Log.e(TAG, "Fix-all failed: ${t.javaClass.simpleName}")
             }
@@ -1972,6 +1995,8 @@ class KeyboardService :
                     applyFullRewrite(ic, currentText, selStart, selEnd, res.text)
                     scheduleAnalyze(delayMs = 0L)
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (t: Throwable) {
                 Log.e(TAG, "convertCaps failed: ${t.javaClass.simpleName}")
             }
@@ -1990,6 +2015,8 @@ class KeyboardService :
                 latestOriginSourceText = text
                 latestOriginBaseOffset = baseOffset
                 renderUi()
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (t: Throwable) {
                 Log.e(TAG, "originReport failed: ${t.javaClass.simpleName}")
             }
@@ -2030,7 +2057,7 @@ class KeyboardService :
     }
 
     override fun onAiRunAction(action: LlmAction) {
-        if (currentFieldIsPassword || currentFieldIsIncognito || !isUserUnlocked()) return
+        if (isSensitiveFieldSession() || !isUserUnlocked()) return
         reloadLlmConfig()
         val cfg = latestLlmConfig
         if (!cfg.isConfigured) {
@@ -2070,7 +2097,7 @@ class KeyboardService :
 
         aiJob = serviceScope.launch {
             val result = LlmClient.runAction(cfg, action, snapshot.targetText)
-            if (lastAiTargetSnapshot !== snapshot || currentFieldIsPassword || currentFieldIsIncognito) {
+            if (lastAiTargetSnapshot !== snapshot || isSensitiveFieldSession()) {
                 return@launch
             }
             aiJob = null
@@ -2124,7 +2151,7 @@ class KeyboardService :
     }
 
     private fun applyAiPreview(insertBelow: Boolean) {
-        if (currentFieldIsPassword || currentFieldIsIncognito || !isUserUnlocked()) return
+        if (isSensitiveFieldSession() || !isUserUnlocked()) return
         val output = aiUiState.resultText ?: return
         val snapshot = lastAiTargetSnapshot ?: return
         val ic = currentInputConnection ?: return
@@ -2224,7 +2251,7 @@ class KeyboardService :
     }
 
     override fun onAiCopyResult() {
-        if (currentFieldIsPassword || currentFieldIsIncognito || !isUserUnlocked()) return
+        if (isSensitiveFieldSession() || !isUserUnlocked()) return
         val output = aiUiState.resultText ?: return
         clipboardRepository?.copyAndRecord(output, currentPackageName)
         showTransientNotice("Copied AI output")
@@ -2260,7 +2287,7 @@ class KeyboardService :
         aiUiState = aiUiState.copy(
             config = latestLlmConfig,
             isPasswordField = currentFieldIsPassword,
-            isIncognitoField = currentFieldIsIncognito,
+            isIncognitoField = currentFieldIsIncognito || currentFieldSawSensitivePaste,
         )
     }
 
@@ -2285,7 +2312,7 @@ class KeyboardService :
             selectionWords = selWords,
             fieldWords = fieldWords,
             isPasswordField = currentFieldIsPassword,
-            isIncognitoField = currentFieldIsIncognito,
+            isIncognitoField = currentFieldIsIncognito || currentFieldSawSensitivePaste,
         )
     }
 
@@ -2500,12 +2527,13 @@ class KeyboardService :
         if (currentFieldIsPassword || !isUserUnlocked()) return
         val repo = clipboardRepository
         if (repo?.hasSensitivePrimaryClip() == true) {
-            // Sensitive clips (passwords/OTPs) are excluded from SQLite history; delegate to OS paste directly.
+            // Sensitive clips (passwords/OTPs) are excluded from SQLite history and suppress telemetry for this field.
+            markSensitivePasteForCurrentField()
             invalidateLocalTypingState()
             performContextActionOrReport(ic, android.R.id.paste, "Paste")
             return
         }
-        if (!currentFieldIsIncognito) {
+        if (!isSensitiveFieldSession()) {
             repo?.captureCurrentClipboard(currentPackageName)
         }
         val latest = recentClips.firstOrNull()
@@ -2711,7 +2739,7 @@ class KeyboardService :
         } else {
             null
         }
-        if (!currentFieldIsIncognito) {
+        if (!isSensitiveFieldSession()) {
             serviceScope.launch {
                 delay(80L)
                 clipboardRepository?.captureCurrentClipboard(currentPackageName)
@@ -2730,7 +2758,7 @@ class KeyboardService :
         if (extracted != null && extracted.startOffset == 0) {
             val fullText = extracted.text?.toString().orEmpty()
             if (fullText.isEmpty()) return
-            if (currentFieldIsIncognito) {
+            if (isSensitiveFieldSession()) {
                 clipboardRepository?.copyToSystemClipboard(fullText)
             } else {
                 clipboardRepository?.copyAndRecord(fullText, currentPackageName)
@@ -2741,7 +2769,7 @@ class KeyboardService :
         ic.finishComposingText()
         ic.performContextMenuAction(android.R.id.selectAll)
         ic.performContextMenuAction(android.R.id.copy)
-        if (!currentFieldIsIncognito) {
+        if (!isSensitiveFieldSession()) {
             serviceScope.launch {
                 delay(80L)
                 clipboardRepository?.captureCurrentClipboard(currentPackageName)
@@ -2876,21 +2904,45 @@ class KeyboardService :
         val suggester = SwipeEngineHolder.suggesterOrNull()
         touchCalibrationJob?.cancel()
         touchCalibrationJob = serviceScope.launch {
-            val profile = runCatching { repo.loadTouchCalibration() }.onFailure { err ->
+            var anyUpdated = false
+            var allSucceeded = true
+            val loadedProfile = try {
+                repo.loadTouchCalibration()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                allSucceeded = false
                 Log.e(TAG, "TOUCH_CALIBRATION_LOAD_FAILED", err)
-            }.getOrDefault(TouchCalibration.EMPTY)
-            val personal = if (suggester != null) {
-                runCatching { repo.loadPersonalTypingModel(isVerifiedWord = { w -> suggester.isKnownWord(w) }) }
-                    .onFailure { err -> Log.e(TAG, "PERSONAL_MODEL_LOAD_FAILED", err) }
-                    .getOrDefault(PersonalTypingModel.EMPTY)
-            } else {
-                latestPersonalModel
+                null
             }
-            latestTouchCalibration = profile
-            latestPersonalModel = personal
-            touchCalibrationLoadedAtMs = SystemClock.uptimeMillis()
-            SwipeEngineHolder.updatePersonalization(profile, personal)
-            keyboardView?.setTouchAdaptation(prefsStore.touchAdaptMode, profile)
+            val loadedPersonal = if (suggester != null) {
+                try {
+                    repo.loadPersonalTypingModel(isVerifiedWord = { w -> suggester.isKnownWord(w) })
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (err: Throwable) {
+                    allSucceeded = false
+                    Log.e(TAG, "PERSONAL_MODEL_LOAD_FAILED", err)
+                    null
+                }
+            } else {
+                null
+            }
+            if (loadedProfile != null) {
+                latestTouchCalibration = loadedProfile
+                anyUpdated = true
+            }
+            if (loadedPersonal != null) {
+                latestPersonalModel = loadedPersonal
+                anyUpdated = true
+            }
+            if (allSucceeded) {
+                touchCalibrationLoadedAtMs = SystemClock.uptimeMillis()
+            }
+            if (anyUpdated) {
+                SwipeEngineHolder.updatePersonalization(latestTouchCalibration, latestPersonalModel)
+                keyboardView?.setTouchAdaptation(prefsStore.touchAdaptMode, latestTouchCalibration)
+            }
         }
     }
 
@@ -4183,6 +4235,9 @@ class KeyboardService :
                 recordKeyTelemetry("nav", keyCode, "Copy")
             }
             KeyCode.PASTE -> {
+                if (clipboardRepository?.hasSensitivePrimaryClip() == true) {
+                    markSensitivePasteForCurrentField()
+                }
                 invalidateLocalTypingState()
                 performContextActionOrReport(ic, android.R.id.paste, "Paste")
                 recordKeyTelemetry("nav", keyCode, "Paste")
@@ -4293,6 +4348,8 @@ class KeyboardService :
                 }
                 mergeContextWords(ctxFromText)
                 renderUi()
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (t: Throwable) {
                 Log.e(TAG, "Analyze error: ${t.javaClass.simpleName}")
             }

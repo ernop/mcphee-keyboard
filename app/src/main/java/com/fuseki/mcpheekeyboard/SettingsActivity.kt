@@ -37,6 +37,7 @@ import com.fuseki.mcpheekeyboard.mcphee.McPheeRuntimeHolder
 import com.fuseki.mcpheekeyboard.swipe.SwipeEngineHolder
 import com.fuseki.mcpheekeyboard.telemetry.TelemetryRepository
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -664,9 +665,14 @@ class SettingsActivity : AppCompatActivity() {
             if (!prefsStore.telemetryEnabled) {
                 textTelemetryStatus.text = "Telemetry: paused"
             } else {
-                val stats = runCatching { repo.getStats() }.onFailure { err ->
+                val stats = try {
+                    repo.getStats()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (err: Throwable) {
                     logger.error("TELEMETRY_STATS_LOAD_FAILED", err)
-                }.getOrNull()
+                    null
+                }
                 textTelemetryStatus.text = if (stats != null) {
                     "Telemetry: ${stats.sessionCount} sessions \u00b7 ${stats.keyEventCount} key events \u00b7 ${stats.correctionCount} corrections"
                 } else {
@@ -674,9 +680,14 @@ class SettingsActivity : AppCompatActivity() {
                 }
             }
 
-            val profile = runCatching { repo.loadTouchCalibration() }.onFailure { err ->
+            val profile = try {
+                repo.loadTouchCalibration()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
                 logger.error("TOUCH_CALIBRATION_STATUS_FAILED", err)
-            }.getOrNull()
+                null
+            }
             textTouchAdaptStatus.text = when {
                 profile == null -> "Calibration: failed to read local tap history."
                 profile.isReady ->

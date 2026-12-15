@@ -82,14 +82,19 @@ class PersonalTypingModel private constructor(
     class Builder(
         private val isVerifiedWord: (String) -> Boolean,
     ) {
-        private val unigramCounts = HashMap<String, Int>(1024)
+        private data class PendingCorrection(
+            val beforeLow: String,
+            val afterDisplay: String,
+            val afterLow: String,
+        )
+
+        private val sessionUnigramCounts = HashMap<String, Int>(1024)
         private val unknownSessionSeen = HashMap<String, HashSet<Int>>()
         private val bigramCounts = HashMap<String, HashMap<String, Int>>(1024)
-        private val charConfusions = IntArray(26 * 26)
-        private val pairAccepts = HashMap<String, HashMap<String, Int>>()
+        private val pendingAccepts = ArrayList<PendingCorrection>()
         private val pairReverts = HashSet<Pair<String, String>>()
         private var sessionSeq = 0
-        private var totalTokens = 0
+        private var sessionTotalTokens = 0
 
         fun addSessionText(finalText: String?) {
             if (finalText.isNullOrBlank()) return
@@ -100,8 +105,8 @@ class PersonalTypingModel private constructor(
             for (tok in tokens) {
                 val verified = isVerifiedWord(tok)
                 if (verified) {
-                    unigramCounts[tok] = (unigramCounts[tok] ?: 0) + 1
-                    totalTokens++
+                    sessionUnigramCounts[tok] = (sessionUnigramCounts[tok] ?: 0) + 1
+                    sessionTotalTokens++
                     if (prevVerified != null) {
                         val nextMap = bigramCounts.getOrPut(prevVerified) { HashMap() }
                         nextMap[tok] = (nextMap[tok] ?: 0) + 1
@@ -136,46 +141,62 @@ class PersonalTypingModel private constructor(
                 "erased_retype",
                 -> {
                     if (before == afterLow) return
-                    // Learn target unigram if verified.
-                    if (isVerifiedWord(afterLow)) {
-                        unigramCounts[afterLow] = (unigramCounts[afterLow] ?: 0) + 1
-                        totalTokens++
-                    }
-                    // Learn 26x26 single-character substitutions when lengths match and diffs <= 2.
-                    if (before.length == afterLow.length && before.length in 2..20) {
-                        var diffs = 0
-                        var p1 = -1
-                        var p2 = -1
-                        for (i in before.indices) {
-                            if (before[i] != afterLow[i]) {
-                                diffs++
-                                if (diffs == 1) p1 = i
-                                else if (diffs == 2) p2 = i
-                                else break
-                            }
-                        }
-                        if (diffs == 1) {
-                            recordCharConfusion(before[p1], afterLow[p1])
-                        } else if (diffs == 2 && !(p2 == p1 + 1 && before[p1] == afterLow[p2] && before[p2] == afterLow[p1])) {
-                            recordCharConfusion(before[p1], afterLow[p1])
-                            recordCharConfusion(before[p2], afterLow[p2])
-                        }
-                    }
-                    if (!isVerifiedWord(before) && isVerifiedWord(afterLow)) {
-                        val targets = pairAccepts.getOrPut(before) { HashMap() }
-                        targets[after] = (targets[after] ?: 0) + 1
-                    }
+                    // Defer training contributions until build() so any reverted pair is excluded
+                    // from unigram boosts, character confusions, and verified typo pairs alike.
+                    pendingAccepts.add(PendingCorrection(beforeLow = before, afterDisplay = after, afterLow = afterLow))
                 }
             }
         }
 
-        private fun recordCharConfusion(typed: Char, target: Char) {
+        private fun recordCharConfusion(charConfusions: IntArray, typed: Char, target: Char) {
             if (typed in 'a'..'z' && target in 'a'..'z' && typed != target) {
                 charConfusions[(typed - 'a') * 26 + (target - 'a')]++
             }
         }
 
         fun build(): PersonalTypingModel {
+            val unigramCounts = HashMap<String, Int>(sessionUnigramCounts.size + 64)
+            unigramCounts.putAll(sessionUnigramCounts)
+            var totalTokens = sessionTotalTokens
+            val charConfusions = IntArray(26 * 26)
+            val pairAccepts = HashMap<String, HashMap<String, Int>>()
+
+            for (entry in pendingAccepts) {
+                if ((entry.beforeLow to entry.afterLow) in pairReverts) continue
+
+                if (isVerifiedWord(entry.afterLow)) {
+                    unigramCounts[entry.afterLow] = (unigramCounts[entry.afterLow] ?: 0) + 1
+                    totalTokens++
+                }
+
+                val before = entry.beforeLow
+                val afterLow = entry.afterLow
+                if (before.length == afterLow.length && before.length in 2..20) {
+                    var diffs = 0
+                    var p1 = -1
+                    var p2 = -1
+                    for (i in before.indices) {
+                        if (before[i] != afterLow[i]) {
+                            diffs++
+                            if (diffs == 1) p1 = i
+                            else if (diffs == 2) p2 = i
+                            else break
+                        }
+                    }
+                    if (diffs == 1) {
+                        recordCharConfusion(charConfusions, before[p1], afterLow[p1])
+                    } else if (diffs == 2 && !(p2 == p1 + 1 && before[p1] == afterLow[p2] && before[p2] == afterLow[p1])) {
+                        recordCharConfusion(charConfusions, before[p1], afterLow[p1])
+                        recordCharConfusion(charConfusions, before[p2], afterLow[p2])
+                    }
+                }
+
+                if (!isVerifiedWord(before) && isVerifiedWord(afterLow)) {
+                    val targets = pairAccepts.getOrPut(before) { HashMap() }
+                    targets[entry.afterDisplay] = (targets[entry.afterDisplay] ?: 0) + 1
+                }
+            }
+
             // Promote repeated unknown tokens only if typed cleanly across >= 3 distinct sessions.
             for ((tok, sids) in unknownSessionSeen) {
                 if (sids.size >= 3) {
@@ -189,7 +210,6 @@ class PersonalTypingModel private constructor(
                 var bestTarget: String? = null
                 var bestCount = 0
                 for ((target, count) in targetCounts) {
-                    if ((beforeLow to target.lowercase(Locale.US)) in pairReverts) continue
                     if (count > bestCount) {
                         bestCount = count
                         bestTarget = target
@@ -202,8 +222,8 @@ class PersonalTypingModel private constructor(
 
             return PersonalTypingModel(
                 unigramCounts = unigramCounts,
-                bigramCounts = bigramCounts,
-                charConfusions = charConfusions.copyOf(),
+                bigramCounts = bigramCounts.mapValues { HashMap(it.value) },
+                charConfusions = charConfusions,
                 verifiedCorrections = verifiedPairs,
                 sessionCount = sessionSeq,
                 totalTokens = totalTokens,

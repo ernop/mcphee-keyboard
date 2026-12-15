@@ -1,5 +1,7 @@
 package com.fuseki.mcpheekeyboard.mcphee
 
+import java.util.TreeMap
+
 enum class SpellSpanKind {
     VALID,
     TYPO,
@@ -38,12 +40,16 @@ object SpellCheckerMapper {
         text: String,
         analysis: McPheeAnalysis,
         suggestionsLimit: Int,
+        checkCancelled: () -> Unit = {},
     ): List<MappedSpellSpan> {
         if (text.isEmpty()) return emptyList()
+        checkCancelled()
         val limit = suggestionsLimit.coerceIn(0, MAX_ANDROID_SUGGESTIONS)
 
-        val candidates = mutableListOf<CandidateSpan>()
+        val candidates = ArrayList<CandidateSpan>(analysis.issues.size)
+        var issueIter = 0
         for (issue in analysis.issues) {
+            if ((++issueIter and 0x3F) == 0) checkCancelled()
             // Repetitions stay author-choice in the keyboard panel; never underline as typos/grammar.
             if (issue.kind == "echo" || issue.kind == "obscure") continue
 
@@ -105,35 +111,59 @@ object SpellCheckerMapper {
             )
         }
 
+        checkCancelled()
         val sortedCandidates = candidates.sortedWith(
             compareBy<CandidateSpan>({ it.priority }, { it.start }, { -(it.end - it.start) }),
         )
-        val acceptedErrors = mutableListOf<CandidateSpan>()
+        // Disjoint interval index: O(log N) overlap rejection per candidate instead of O(N^2).
+        val acceptedByStart = TreeMap<Int, Int>()
+        val acceptedErrors = ArrayList<CandidateSpan>(sortedCandidates.size)
+        var candIter = 0
         for (cand in sortedCandidates) {
-            if (acceptedErrors.none { rangesOverlap(it.start, it.end, cand.start, cand.end) }) {
-                acceptedErrors.add(cand)
-            }
+            if ((++candIter and 0x3F) == 0) checkCancelled()
+            val floor = acceptedByStart.floorEntry(cand.start)
+            if (floor != null && floor.value > cand.start) continue
+            val ceil = acceptedByStart.ceilingEntry(cand.start)
+            if (ceil != null && ceil.key < cand.end) continue
+            acceptedByStart[cand.start] = cand.end
+            acceptedErrors.add(cand)
         }
 
-        val result = mutableListOf<MappedSpellSpan>()
+        val errCount = acceptedByStart.size
+        val errStarts = IntArray(errCount)
+        val errEnds = IntArray(errCount)
+        var idx = 0
+        for (entry in acceptedByStart.entries) {
+            errStarts[idx] = entry.key
+            errEnds[idx] = entry.value
+            idx++
+        }
+
+        val result = ArrayList<MappedSpellSpan>(acceptedErrors.size + 16)
         for (c in acceptedErrors) {
             result.add(c.span)
         }
 
+        // Two-pointer sweep over sorted disjoint error intervals: O(N + M) for word spans.
+        var errIdx = 0
+        var wordIter = 0
         for (match in WORD_REGEX.findAll(text)) {
+            if ((++wordIter and 0x3F) == 0) checkCancelled()
             val wStart = match.range.first
             val wEnd = match.range.last + 1
-            if (acceptedErrors.none { rangesOverlap(it.start, it.end, wStart, wEnd) }) {
-                result.add(
-                    MappedSpellSpan(
-                        offset = wStart,
-                        length = wEnd - wStart,
-                        kind = SpellSpanKind.VALID,
-                        hasRecommended = false,
-                        suggestions = emptyList(),
-                    ),
-                )
+            while (errIdx < errCount && errEnds[errIdx] <= wStart) {
+                errIdx++
             }
+            if (errIdx < errCount && errStarts[errIdx] < wEnd) continue
+            result.add(
+                MappedSpellSpan(
+                    offset = wStart,
+                    length = wEnd - wStart,
+                    kind = SpellSpanKind.VALID,
+                    hasRecommended = false,
+                    suggestions = emptyList(),
+                ),
+            )
         }
 
         if (result.isEmpty()) {
@@ -155,16 +185,14 @@ object SpellCheckerMapper {
         word: String,
         analysis: McPheeAnalysis,
         suggestionsLimit: Int,
+        checkCancelled: () -> Unit = {},
     ): MappedSpellSpan {
         if (word.isEmpty()) {
             return MappedSpellSpan(0, 0, SpellSpanKind.VALID, hasRecommended = false, emptyList())
         }
-        val spans = mapSentence(word, analysis, suggestionsLimit)
+        val spans = mapSentence(word, analysis, suggestionsLimit, checkCancelled = checkCancelled)
         return spans.firstOrNull { it.kind == SpellSpanKind.TYPO }
             ?: spans.firstOrNull { it.kind != SpellSpanKind.VALID }
             ?: MappedSpellSpan(0, word.length, SpellSpanKind.VALID, hasRecommended = false, emptyList())
     }
-
-    private fun rangesOverlap(aStart: Int, aEnd: Int, bStart: Int, bEnd: Int): Boolean =
-        aStart < bEnd && bStart < aEnd
 }
