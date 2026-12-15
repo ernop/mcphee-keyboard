@@ -63,6 +63,15 @@ python3 ../mybrowser/utilities/pc-typing-telemetry/eval_pc_telemetry.py
 
 ## Guardrails
 
+- **No single-example mini-hacks; analyze across the full sample space.** Never
+  propose or ship quick ad-hoc threshold tweaks, hardcoded word patches, or
+  special-case blockers based on one anecdote. Before changing gesture
+  detection, hit-testing, swipe-vs-tap rules, autocorrect, or UI behavior,
+  evaluate the candidate change against the entire collected telemetry corpus
+  (`eval/data/`) across all typing modes and contexts (measuring both the
+  failures it fixes and the valid behaviors it could regress), present the
+  full-sample trade-offs, and back any accepted change with unit tests covering
+  both sides.
 - **100% Native Kotlin (no JS/QuickJS runtime).** Keep all live decoding, Hunspell lookup,
   region/context fixing, repetition detection, caps/origins analysis, and personal dictionary
   logic in native compiled Kotlin (`HunspellDictionary.kt`, `McPheeEngine.kt`, `TapWordSuggester.kt`,
