@@ -112,10 +112,17 @@ object KeyboardHitTester {
      * Prevents destructive slide retargeting on bottom-row action keys:
      * - Touches starting on `FORWARD_DELETE` (`Del`) stay locked on `Del` instead of drifting into `ENTER` (`Send`).
      * - Sliding from any key onto `ENTER` never fires `Send`/`Enter`.
-     * - Sliding off `ENTER` cancels the press cleanly instead of deleting text on `Del`.
+     * - Sliding off `ENTER` cancels the press cleanly instead of deleting text on `Del` and never re-arms.
+     * - Returning onto the starting key after visiting another key (e.g. `A -> Del -> A`) switches back cleanly
+     *   by comparing against [currentKeyCode] instead of [startKeyCode].
      */
-    fun resolveMoveRetarget(startKeyCode: Int, targetKeyCode: Int): MoveRetargetAction {
-        if (startKeyCode == targetKeyCode) return MoveRetargetAction.KEEP_CURRENT
+    fun resolveMoveRetarget(
+        startKeyCode: Int,
+        currentKeyCode: Int,
+        targetKeyCode: Int,
+    ): MoveRetargetAction {
+        if (currentKeyCode == 0) return MoveRetargetAction.CANCEL_PRESS
+        if (currentKeyCode == targetKeyCode) return MoveRetargetAction.KEEP_CURRENT
         if (startKeyCode == KeyCode.FORWARD_DELETE) return MoveRetargetAction.KEEP_CURRENT
         if (startKeyCode == KeyCode.ENTER) return MoveRetargetAction.CANCEL_PRESS
         if (targetKeyCode == KeyCode.ENTER) return MoveRetargetAction.KEEP_CURRENT

@@ -131,8 +131,24 @@ class KeyboardView @JvmOverloads constructor(
     private val keyTextOnAccent = ContextCompat.getColor(context, R.color.text_on_accent)
     private val keyHintColor = ContextCompat.getColor(context, R.color.key_text_secondary)
     private val keyBorderColor = ContextCompat.getColor(context, R.color.key_border)
+    private val keyShadowColor = ContextCompat.getColor(context, R.color.key_shadow)
     private val popupBgColor = ContextCompat.getColor(context, R.color.key_popup_background)
     private val density = resources.displayMetrics.density
+    private val keyShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = keyShadowColor
+    }
+    private val keyShadowRect = RectF()
+    private val iconStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1.9f * density
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val iconFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val iconPath = Path()
     private val keyBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 1f * density
@@ -140,22 +156,23 @@ class KeyboardView @JvmOverloads constructor(
     }
     private val adaptedBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 1.25f * density
+        strokeWidth = 1.15f * density
         strokeJoin = Paint.Join.ROUND
         color = swipeTrailColor
-        alpha = 115
+        alpha = 95
     }
     private val centroidDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
         color = swipeTrailColor
-        alpha = 56
+        alpha = 52
     }
     private var staticKeysBitmap: Bitmap? = null
     private var staticKeysCanvas: Canvas? = null
     private var staticBitmapDirty: Boolean = true
 
     private val baseKeyHeight = resources.getDimension(R.dimen.key_height)
-    private val keyMargin = resources.getDimension(R.dimen.key_margin)
+    private val keyMarginH = resources.getDimension(R.dimen.key_margin_h)
+    private val keyMarginV = resources.getDimension(R.dimen.key_margin_v)
     private val keyCornerRadius = resources.getDimension(R.dimen.key_corner_radius)
     private val keyTextSize = resources.getDimension(R.dimen.key_text_size)
     private val keyTextSizeSmall = resources.getDimension(R.dimen.key_text_size_small)
@@ -252,15 +269,25 @@ class KeyboardView @JvmOverloads constructor(
         view.visibility = View.INVISIBLE
     }
 
+    fun releaseCachedBitmap() {
+        staticKeysBitmap?.recycle()
+        staticKeysBitmap = null
+        staticKeysCanvas = null
+        staticBitmapDirty = true
+    }
+
     private fun rowHeightPx(rowIndex: Int, rowCount: Int, scaledKeyH: Float): Float =
         if (rowIndex == rowCount - 1) scaledKeyH * BOTTOM_ROW_HEIGHT_MULT else scaledKeyH
 
     fun currentKeyboardHeightPx(): Int {
         val scaledKeyH = baseKeyHeight * heightScale
         val rowCount = keyDefs.size
-        var total = keyMargin
+        val topPad = keyMarginV * 0.72f
+        val bottomPad = keyMarginV * 0.72f
+        var total = topPad + bottomPad
         for (i in 0 until rowCount) {
-            total += rowHeightPx(i, rowCount, scaledKeyH) + keyMargin
+            total += rowHeightPx(i, rowCount, scaledKeyH)
+            if (i < rowCount - 1) total += keyMarginV
         }
         return total.toInt() + extraBottomTouchPadPx
     }
@@ -302,7 +329,7 @@ class KeyboardView @JvmOverloads constructor(
         val allBaseBoxes = ArrayList<List<TouchCalibration.Box>>(keyDefs.size)
         val scaledKeyH = baseKeyHeight * heightScale
         val rowCount = keyDefs.size
-        var y = keyMargin
+        var y = keyMarginV * 0.72f
         for ((rowIdx, row) in keyDefs.withIndex()) {
             val rowH = rowHeightPx(rowIdx, rowCount, scaledKeyH)
             val rowBaseRects = mutableListOf<RectF>()
@@ -310,21 +337,21 @@ class KeyboardView @JvmOverloads constructor(
             val rowHitBoxes = ArrayList<KeyHitBox>(row.size)
             val totalWeight = row.sumOf { it.width.toDouble() }.toFloat().coerceAtLeast(1f)
             val nonSpacerCount = row.count { !it.isSpacer }
-            val availableWidth = (totalWidth - keyMargin * (nonSpacerCount + 1)).coerceAtLeast(1f)
-            var x = keyMargin
+            val availableWidth = (totalWidth - keyMarginH * (nonSpacerCount + 1)).coerceAtLeast(1f)
+            var x = keyMarginH
             for (keyDef in row) {
                 val keyWidth = (keyDef.width / totalWeight) * availableWidth
                 val rect = RectF(x, y, x + keyWidth, y + rowH)
                 rowBaseRects.add(rect)
                 rowBaseBoxes.add(TouchCalibration.Box(rect.left, rect.top, rect.right, rect.bottom))
                 rowHitBoxes.add(KeyHitBox(rect.left, rect.top, rect.right, rect.bottom, keyDef.isSpacer))
-                x += if (keyDef.isSpacer) keyWidth else keyWidth + keyMargin
+                x += if (keyDef.isSpacer) keyWidth else keyWidth + keyMarginH
             }
             baseKeyRects.add(rowBaseRects)
             keyRects.add(rowBaseRects.mapTo(mutableListOf()) { RectF(it) })
             allBaseBoxes.add(rowBaseBoxes)
             hitBoxes.add(rowHitBoxes)
-            y += rowH + keyMargin
+            y += rowH + keyMarginV
         }
         keyHitBoxes = hitBoxes
 
@@ -332,7 +359,14 @@ class KeyboardView @JvmOverloads constructor(
             touchCalibration.isReady &&
             touchAdaptMode != PrefsStore.TouchAdaptMode.OFF
         val builtVoronoi = if (adaptActive) {
-            TouchCalibration.buildVoronoiLayout(keyDefs, allBaseBoxes, touchCalibration, keyMargin, shiftScale = 1.0f)
+            TouchCalibration.buildVoronoiLayout(
+                keyDefs,
+                allBaseBoxes,
+                touchCalibration,
+                marginPx = keyMarginH,
+                shiftScale = 1.0f,
+                verticalMarginPx = keyMarginV,
+            )
         } else {
             null
         }
@@ -345,8 +379,9 @@ class KeyboardView @JvmOverloads constructor(
                 keyDefs,
                 allBaseBoxes,
                 touchCalibration,
-                keyMargin,
+                marginPx = keyMarginH,
                 shiftScale = VISIBLE_BORDER_SHIFT_SCALE,
+                verticalMarginPx = keyMarginV,
             )
         } else {
             null
@@ -482,7 +517,17 @@ class KeyboardView @JvmOverloads constructor(
             else -> keyBgColor
         }
 
+        val isBottomPill = rowIndex == keyDefs.lastIndex &&
+            (keyDef.code == KeyCode.SYMBOLS || keyDef.code == KeyCode.LETTERS || keyDef.code == KeyCode.ENTER)
+        val radius = if (isBottomPill) rect.height() * 0.5f else keyCornerRadius
+
         if (voronoiCell != null && voronoiPath != null) {
+            if (!isPressed) {
+                canvas.save()
+                canvas.translate(0f, 1.2f * density)
+                canvas.drawPath(voronoiPath, keyShadowPaint)
+                canvas.restore()
+            }
             canvas.drawPath(voronoiPath, keyPaint)
             if (!isPressed) {
                 canvas.drawPath(voronoiPath, adaptedBorderPaint)
@@ -494,21 +539,14 @@ class KeyboardView @JvmOverloads constructor(
                 }
             }
         } else {
-            canvas.drawRoundRect(rect, keyCornerRadius, keyCornerRadius, keyPaint)
-            if (!isAccentKey && !isPressed) {
-                canvas.drawRoundRect(rect, keyCornerRadius, keyCornerRadius, keyBorderPaint)
+            if (!isPressed) {
+                keyShadowRect.set(rect.left, rect.top + 1.2f * density, rect.right, rect.bottom + 1.2f * density)
+                canvas.drawRoundRect(keyShadowRect, radius, radius, keyShadowPaint)
             }
+            canvas.drawRoundRect(rect, radius, radius, keyPaint)
         }
 
-        val displayLabel = displayLabelFor(keyDef)
-        textPaint.color = if (isAccentKey) keyTextOnAccent else keyTextColor
-        textPaint.textSize = when {
-            displayLabel.length > 2 -> keyTextSizeSmall * 0.9f
-            displayLabel.length > 1 -> keyTextSizeSmall
-            else -> keyTextSize
-        }
-        textPaint.isFakeBoldText = keyDef.code == KeyCode.ENTER || keyDef.code == KeyCode.SHIFT
-
+        val fgColor = if (isAccentKey) keyTextOnAccent else keyTextColor
         val baseRect = baseKeyRects.getOrNull(rowIndex)?.getOrNull(colIndex) ?: rect
         val (labelCenterX, labelCenterY) = if (voronoiCell != null) {
             // Keep keycap glyph anchored near canonical center to prevent eye-chase leftward drift.
@@ -522,27 +560,28 @@ class KeyboardView @JvmOverloads constructor(
         } else {
             rect.centerX() to rect.centerY()
         }
-        val textY = labelCenterY - (textPaint.descent() + textPaint.ascent()) / 2f
-        canvas.drawText(displayLabel, labelCenterX, textY, textPaint)
 
-        if (keyDef.code == KeyCode.SHIFT && shiftMode == ShiftMode.CAPS_LOCK) {
-            accentPaint.color = if (isAccentKey) keyTextOnAccent else keyTextColor
-            val barW = rect.width() * 0.36f
-            val barY = rect.bottom - keyCornerRadius * 1.1f
-            canvas.drawRoundRect(
-                rect.centerX() - barW / 2f,
-                barY,
-                rect.centerX() + barW / 2f,
-                barY + 3f * resources.displayMetrics.density,
-                2f,
-                2f,
-                accentPaint,
-            )
+        when {
+            keyDef.code == KeyCode.SHIFT -> drawShiftIcon(canvas, labelCenterX, labelCenterY, fgColor)
+            keyDef.code == KeyCode.DELETE -> drawBackspaceIcon(canvas, labelCenterX, labelCenterY, fgColor)
+            keyDef.code == KeyCode.ENTER && enterLabel == "\u21b5" -> drawEnterArrowIcon(canvas, labelCenterX, labelCenterY, fgColor)
+            else -> {
+                val displayLabel = displayLabelFor(keyDef)
+                textPaint.color = fgColor
+                textPaint.textSize = when {
+                    displayLabel.length > 3 -> keyTextSizeSmall * 0.92f
+                    displayLabel.length > 1 -> keyTextSizeSmall
+                    else -> keyTextSize
+                }
+                textPaint.isFakeBoldText = keyDef.code == KeyCode.ENTER || keyDef.code == KeyCode.SYMBOLS || keyDef.code == KeyCode.LETTERS
+                val textY = labelCenterY - (textPaint.descent() + textPaint.ascent()) / 2f
+                canvas.drawText(displayLabel, labelCenterX, textY, textPaint)
+            }
         }
 
         if (keyDef.longPressChars.isNotEmpty() && !keyDef.isSpecial) {
             val hint = keyDef.longPressChars.first().toString()
-            val inset = density * 4f
+            val inset = density * 4.5f
             if (voronoiCell != null) {
                 val hintH = hintPaint.descent() - hintPaint.ascent()
                 val (anchorX, topY) = TouchCalibration.hintAnchorForPolygon(
@@ -557,6 +596,92 @@ class KeyboardView @JvmOverloads constructor(
                 canvas.drawText(hint, rect.right - inset, rect.top - hintPaint.ascent() + inset * 0.4f, hintPaint)
             }
         }
+    }
+
+    private fun drawShiftIcon(canvas: Canvas, cx: Float, cy: Float, color: Int) {
+        val h = 16.5f * density
+        val headW = 17f * density
+        val stemW = 7.5f * density
+        val yOffset = if (shiftMode == ShiftMode.CAPS_LOCK) -2f * density else 0f
+        val top = cy - h * 0.5f + yOffset
+        val mid = cy + 0.5f * density + yOffset
+        val bot = cy + h * 0.5f + yOffset
+        iconPath.reset()
+        iconPath.moveTo(cx, top)
+        iconPath.lineTo(cx + headW * 0.5f, mid)
+        iconPath.lineTo(cx + stemW * 0.5f, mid)
+        iconPath.lineTo(cx + stemW * 0.5f, bot)
+        iconPath.lineTo(cx - stemW * 0.5f, bot)
+        iconPath.lineTo(cx - stemW * 0.5f, mid)
+        iconPath.lineTo(cx - headW * 0.5f, mid)
+        iconPath.close()
+
+        if (shiftMode == ShiftMode.OFF) {
+            iconStrokePaint.color = color
+            canvas.drawPath(iconPath, iconStrokePaint)
+        } else {
+            iconFillPaint.color = color
+            canvas.drawPath(iconPath, iconFillPaint)
+            if (shiftMode == ShiftMode.CAPS_LOCK) {
+                val barW = 12f * density
+                val barTop = bot + 3.2f * density
+                canvas.drawRoundRect(
+                    cx - barW * 0.5f,
+                    barTop,
+                    cx + barW * 0.5f,
+                    barTop + 2.4f * density,
+                    1.2f * density,
+                    1.2f * density,
+                    iconFillPaint,
+                )
+            }
+        }
+    }
+
+    private fun drawBackspaceIcon(canvas: Canvas, cx: Float, cy: Float, color: Int) {
+        val w = 21f * density
+        val h = 15f * density
+        val left = cx - w * 0.5f
+        val right = cx + w * 0.5f
+        val top = cy - h * 0.5f
+        val bot = cy + h * 0.5f
+        val tip = left + 5.8f * density
+        iconPath.reset()
+        iconPath.moveTo(left, cy)
+        iconPath.lineTo(tip, top)
+        iconPath.lineTo(right, top)
+        iconPath.lineTo(right, bot)
+        iconPath.lineTo(tip, bot)
+        iconPath.close()
+        iconStrokePaint.color = color
+        canvas.drawPath(iconPath, iconStrokePaint)
+
+        // Centered 'x' inside the backspace outline
+        val xCx = cx + 2.2f * density
+        val arm = 3.2f * density
+        canvas.drawLine(xCx - arm, cy - arm, xCx + arm, cy + arm, iconStrokePaint)
+        canvas.drawLine(xCx + arm, cy - arm, xCx - arm, cy + arm, iconStrokePaint)
+    }
+
+    private fun drawEnterArrowIcon(canvas: Canvas, cx: Float, cy: Float, color: Int) {
+        val w = 18f * density
+        val h = 11f * density
+        val left = cx - w * 0.5f
+        val right = cx + w * 0.5f
+        val top = cy - h * 0.5f
+        val midY = cy + h * 0.2f
+        val head = 4.6f * density
+        iconStrokePaint.color = color
+        iconPath.reset()
+        iconPath.moveTo(right, top)
+        iconPath.lineTo(right, midY)
+        iconPath.lineTo(left, midY)
+        canvas.drawPath(iconPath, iconStrokePaint)
+        iconPath.reset()
+        iconPath.moveTo(left + head, midY - head)
+        iconPath.lineTo(left, midY)
+        iconPath.lineTo(left + head, midY + head)
+        canvas.drawPath(iconPath, iconStrokePaint)
     }
 
     private fun displayLabelFor(keyDef: KeyDef): String = when {
@@ -720,8 +845,9 @@ class KeyboardView @JvmOverloads constructor(
                 if (hypot(x - downX, y - downY) >= moveThreshold) {
                     val (row, col) = findKeyAt(x, y)
                     if (row >= 0 && col >= 0 && (row != pressedRow || col != pressedCol)) {
+                        val currentKeyCode = keyDefs.getOrNull(pressedRow)?.getOrNull(pressedCol)?.code ?: 0
                         val nextKey = keyDefs[row][col]
-                        when (KeyboardHitTester.resolveMoveRetarget(pressedStartKeyCode, nextKey.code)) {
+                        when (KeyboardHitTester.resolveMoveRetarget(pressedStartKeyCode, currentKeyCode, nextKey.code)) {
                             KeyboardHitTester.MoveRetargetAction.KEEP_CURRENT -> Unit
                             KeyboardHitTester.MoveRetargetAction.CANCEL_PRESS -> {
                                 cancelHoldRunnables()
@@ -962,8 +1088,8 @@ class KeyboardView @JvmOverloads constructor(
             qCenterY = q.centerY(),
             unitW = unitW,
             unitH = unitH,
-            letterBandTop = q.top - keyMargin,
-            letterBandBottom = z.bottom + keyMargin * 2f,
+            letterBandTop = q.top - keyMarginV,
+            letterBandBottom = z.bottom + keyMarginV * 1.2f,
         )
     }
 
@@ -1166,11 +1292,12 @@ class KeyboardView @JvmOverloads constructor(
                 layout = vLayout,
                 x = x,
                 y = y,
-                marginPx = keyMargin,
+                marginPx = keyMarginH,
                 exactPolygonFirst = false,
+                verticalMarginPx = keyMarginV,
             )?.let { return it }
         }
-        return KeyboardHitTester.findNearestKey(keyHitBoxes, x, y, height.toFloat(), keyMargin)
+        return KeyboardHitTester.findNearestKey(keyHitBoxes, x, y, height.toFloat(), keyMarginV)
     }
 
     companion object {

@@ -135,23 +135,31 @@ class KeyboardLayoutTest {
         // 6. Del-to-Send protection: Del never slides onto Enter, no key slides into Enter, and sliding off Enter cancels.
         assertEquals(
             KeyboardHitTester.MoveRetargetAction.KEEP_CURRENT,
-            KeyboardHitTester.resolveMoveRetarget(KeyCode.FORWARD_DELETE, KeyCode.ENTER),
+            KeyboardHitTester.resolveMoveRetarget(KeyCode.FORWARD_DELETE, KeyCode.FORWARD_DELETE, KeyCode.ENTER),
         )
         assertEquals(
             KeyboardHitTester.MoveRetargetAction.KEEP_CURRENT,
-            KeyboardHitTester.resolveMoveRetarget(KeyCode.FORWARD_DELETE, '.'.code),
+            KeyboardHitTester.resolveMoveRetarget(KeyCode.FORWARD_DELETE, KeyCode.FORWARD_DELETE, '.'.code),
         )
         assertEquals(
             KeyboardHitTester.MoveRetargetAction.KEEP_CURRENT,
-            KeyboardHitTester.resolveMoveRetarget('.'.code, KeyCode.ENTER),
+            KeyboardHitTester.resolveMoveRetarget('.'.code, '.'.code, KeyCode.ENTER),
         )
         assertEquals(
             KeyboardHitTester.MoveRetargetAction.CANCEL_PRESS,
-            KeyboardHitTester.resolveMoveRetarget(KeyCode.ENTER, KeyCode.FORWARD_DELETE),
+            KeyboardHitTester.resolveMoveRetarget(KeyCode.ENTER, KeyCode.ENTER, KeyCode.FORWARD_DELETE),
+        )
+        assertEquals(
+            KeyboardHitTester.MoveRetargetAction.CANCEL_PRESS,
+            KeyboardHitTester.resolveMoveRetarget(KeyCode.ENTER, 0, KeyCode.ENTER),
         )
         assertEquals(
             KeyboardHitTester.MoveRetargetAction.SWITCH_TO_TARGET,
-            KeyboardHitTester.resolveMoveRetarget('a'.code, 's'.code),
+            KeyboardHitTester.resolveMoveRetarget('a'.code, 'a'.code, 's'.code),
+        )
+        assertEquals(
+            KeyboardHitTester.MoveRetargetAction.SWITCH_TO_TARGET,
+            KeyboardHitTester.resolveMoveRetarget('a'.code, 's'.code, 'a'.code),
         )
     }
 }

@@ -222,6 +222,7 @@ object TouchCalibration {
         profile: Profile,
         marginPx: Float,
         shiftScale: Float = 1.0f,
+        verticalMarginPx: Float = marginPx,
     ): VoronoiLayout? {
         if (!profile.isReady || keyDefs.size != baseBoxes.size) return null
         val scale = shiftScale.coerceIn(0f, 1f)
@@ -326,21 +327,22 @@ object TouchCalibration {
         if (sites.size < 20) return null
 
         val ay2 = Y_ANISOTROPY * Y_ANISOTROPY
-        val halfGap = marginPx * 0.5f
+        val halfGapX = marginPx * 0.5f
+        val halfGapY = verticalMarginPx * 0.5f
         val cells = ArrayList<VoronoiCell>(sites.size)
         val byGridPos = HashMap<Pair<Int, Int>, VoronoiCell>(sites.size * 2)
 
         for (i in sites.indices) {
             val s = sites[i]
             var poly: List<Point2D> = when (s.rowIndex) {
-                qRow -> rectPolygon(row0Left, row0Top, row0Right, zRowTop - marginPx)
+                qRow -> rectPolygon(row0Left, row0Top, row0Right, zRowTop - verticalMarginPx)
                 aRow -> {
-                    val maxY = if (s.isRowALeftEdge || s.isRowARightEdge) zRowTop - marginPx else zRowBottom
+                    val maxY = if (s.isRowALeftEdge || s.isRowARightEdge) zRowTop - verticalMarginPx else zRowBottom
                     var p0 = rectPolygon(row0Left, row0Top, row0Right, maxY)
                     if (!s.isRowALeftEdge && !s.isRowARightEdge) {
                         // Corner guards guarantee interior row-1 cells can never intrude into Shift or Backspace.
                         val x0 = shiftRight + marginPx
-                        val y0 = zRowTop - marginPx
+                        val y0 = zRowTop - verticalMarginPx
                         p0 = clipPolyHalfPlane(p0, -3f, 1f, -3f * x0 + y0)
                         val x1 = bkspLeft - marginPx
                         p0 = clipPolyHalfPlane(p0, 3f, 1f, 3f * x1 + y0)
@@ -360,7 +362,10 @@ object TouchCalibration {
                     (s.powerWeight - o.powerWeight)
                 val norm = hypot(a, b)
                 if (norm < 1e-5f) continue
-                poly = clipPolyHalfPlane(poly, a, b, c - halfGap * norm)
+                val nx = a / norm
+                val ny = b / norm
+                val dirHalfGap = hypot(nx * halfGapX, ny * halfGapY)
+                poly = clipPolyHalfPlane(poly, a, b, c - dirHalfGap * norm)
                 if (poly.size < 3) break
             }
 
@@ -409,6 +414,7 @@ object TouchCalibration {
         y: Float,
         marginPx: Float,
         exactPolygonFirst: Boolean = true,
+        verticalMarginPx: Float = marginPx,
     ): Pair<Int, Int>? {
         if (exactPolygonFirst) {
             for (cell in layout.cells) {
@@ -418,8 +424,8 @@ object TouchCalibration {
             }
         }
 
-        if (y < layout.letterTop - marginPx || y > layout.letterBottom + marginPx) return null
-        if (y >= layout.zRowTop - marginPx * 0.5f && (x <= layout.shiftRight + marginPx * 0.5f || x >= layout.bkspLeft - marginPx * 0.5f)) {
+        if (y < layout.letterTop - verticalMarginPx || y > layout.letterBottom + verticalMarginPx) return null
+        if (y >= layout.zRowTop - verticalMarginPx * 0.5f && (x <= layout.shiftRight + marginPx * 0.5f || x >= layout.bkspLeft - marginPx * 0.5f)) {
             return null
         }
 

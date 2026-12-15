@@ -416,4 +416,57 @@ class TextEditPlannerTest {
         assertTrue(undoPlan != null)
         assertEquals("Draft paragraph.", undoPlan!!.newText)
     }
+
+    @Test
+    fun pendingCaretAnchorAndVerifiedClearSnapshotsFailClosed() {
+        val anchor = TextEditPlanner.PendingCaretAnchor(
+            expectedCaret = 4,
+            allowedTransientCarets = setOf(0, 3),
+            expectedPrecedingText = "the ",
+            createdAtMs = 1000L,
+            echoGraceMs = 600L,
+        )
+        // Transient batch-edit echo stays alive before settling.
+        val afterTransient = anchor.onSelectionUpdate(0, 0, nowMs = 1100L)
+        assertNotNull(afterTransient)
+        assertFalse(afterTransient!!.settled)
+        // Expected caret settles the anchor; subsequent move to another occurrence clears immediately.
+        val settled = afterTransient.onSelectionUpdate(4, 4, nowMs = 1150L)
+        assertNotNull(settled)
+        assertTrue(settled!!.settled)
+        assertNull(settled.onSelectionUpdate(0, 0, nowMs = 1200L))
+        // Execution verification enforces both caret and exact preceding text.
+        assertTrue(settled.verifyAtExecution(liveCaret = 4, caretIsLiveFromEditor = true, textBeforeCursor = "the ", nowMs = 1500L))
+        assertFalse(settled.verifyAtExecution(liveCaret = 12, caretIsLiveFromEditor = true, textBeforeCursor = "the ", nowMs = 1500L))
+        assertFalse(settled.verifyAtExecution(liveCaret = 4, caretIsLiveFromEditor = true, textBeforeCursor = "cat ", nowMs = 1500L))
+
+        // Surrounding and legacy clear snapshots preserve selection and fail closed when offset or oversized.
+        val snap = TextEditPlanner.verifySurroundingClearSnapshot(
+            text = "hello world",
+            offset = 0,
+            selectionStart = 2,
+            selectionEnd = 7,
+            maxSideChars = 100,
+        )
+        assertNotNull(snap)
+        assertEquals("hello world", snap!!.fullText)
+        assertEquals(2, snap.restoreCaretStart)
+        assertEquals(7, snap.restoreCaretEnd)
+        assertNull(TextEditPlanner.verifySurroundingClearSnapshot("hello", offset = 5, 0, 5, 100))
+
+        val legacy = TextEditPlanner.verifyLegacyClearSnapshot(
+            before = "he",
+            selected = "llo ",
+            after = "world",
+            hasSelection = true,
+            maxSideChars = 100,
+        )
+        assertNotNull(legacy)
+        assertEquals("hello world", legacy!!.fullText)
+        assertEquals(2, legacy.restoreCaretStart)
+        assertEquals(6, legacy.restoreCaretEnd)
+        assertNull(TextEditPlanner.verifyLegacyClearSnapshot("he", null, "world", hasSelection = true, maxSideChars = 100))
+        assertNull(TextEditPlanner.sliceOrNull("\uD83D\uDE00", 0, 1))
+        assertEquals("\uD83D\uDE00", TextEditPlanner.sliceOrNull("\uD83D\uDE00", 0, 2))
+    }
 }

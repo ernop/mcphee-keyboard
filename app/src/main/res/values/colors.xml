@@ -7,16 +7,17 @@
 
     <color name="keyboard_background">#E3E7EE</color>
     <color name="key_background">#FFFFFF</color>
-    <color name="key_background_pressed">#CFD8E6</color>
-    <color name="key_special_background">#D2D9E5</color>
+    <color name="key_background_pressed">#D5DFEE</color>
+    <color name="key_special_background">#CFD7E3</color>
     <color name="key_action_background">#1F5FAA</color>
     <color name="key_shift_active">#1F5FAA</color>
     <color name="key_popup_background">#FFFFFF</color>
     <color name="key_border">#C5CDD9</color>
+    <color name="key_shadow">#24000000</color>
     <color name="key_text">#1C2129</color>
     <color name="key_text_secondary">#5A6577</color>
 
-    <color name="toolbar_background">#ECEFF4</color>
+    <color name="toolbar_background">#E3E7EE</color>
     <color name="clip_item_background">#FFFFFF</color>
     <color name="clip_item_pinned">#DCEBFA</color>
 

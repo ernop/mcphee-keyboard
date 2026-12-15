@@ -29,6 +29,7 @@ data class LlmConfig(
     val endpointUrl: String = "",
     val model: String = "",
     val apiKey: String = "",
+    val apiKeyOrigin: String = "",
     val timeoutSeconds: Int = DEFAULT_TIMEOUT_SECONDS,
     val actions: List<LlmAction> = DEFAULT_ACTIONS,
 ) {
@@ -41,9 +42,25 @@ data class LlmConfig(
         actions.filter { it.label.isNotBlank() && it.promptTemplate.isNotBlank() }
             .ifEmpty { DEFAULT_ACTIONS }
 
+    /** Origin that [apiKey] is bound to, or null when no API key is set. */
+    fun effectiveApiKeyOrigin(): String? {
+        if (apiKey.trim().isEmpty()) return null
+        val explicit = apiKeyOrigin.trim()
+        if (explicit.isNotEmpty()) return originOf(explicit) ?: explicit
+        return originOf(endpointUrl) ?: UNBOUND_KEY_ORIGIN
+    }
+
+    /** Returns a normalized copy with [apiKeyOrigin] explicitly bound to [endpointUrl]'s origin. */
+    fun boundToCurrentOrigin(): LlmConfig {
+        val key = apiKey.trim()
+        if (key.isEmpty()) return copy(apiKey = "", apiKeyOrigin = "")
+        return copy(apiKey = key, apiKeyOrigin = originOf(endpointUrl) ?: UNBOUND_KEY_ORIGIN)
+    }
+
     companion object {
         const val DEFAULT_TIMEOUT_SECONDS = 30
         const val INPUT_PLACEHOLDER = "{{input}}"
+        const val UNBOUND_KEY_ORIGIN = "__unbound__"
 
         const val PRESET_OLLAMA_URL = "http://192.168.1.50:11434/v1/chat/completions"
         const val PRESET_OLLAMA_MODEL = "qwen2.5:14b"
@@ -132,6 +149,22 @@ data class LlmConfig(
         }
 
         /**
+         * Returns true when [apiKey] was entered or loaded for [boundOrigin] and [endpointUrl] now
+         * points at a different origin, so the retained Bearer token must be cleared before Test/Save.
+         */
+        fun hasCredentialOriginMismatch(
+            endpointUrl: String,
+            apiKey: String,
+            boundOrigin: String?,
+        ): Boolean {
+            if (apiKey.trim().isEmpty()) return false
+            val normalizedBound = boundOrigin?.trim().orEmpty()
+            if (normalizedBound.isEmpty()) return false
+            val targetOrigin = originOf(endpointUrl) ?: return true
+            return normalizedBound != targetOrigin
+        }
+
+        /**
          * Returns true when switching from [previousUrl] to [newUrl] must clear any retained API key
          * so one provider's Bearer token is never sent to a different provider or LAN HTTP endpoint.
          */
@@ -155,27 +188,37 @@ class LlmConfigStore(context: Context) {
     @Synchronized
     fun load(): LlmConfig {
         if (!file.isFile) return LlmConfig()
-        return runCatching {
+        val parsed = runCatching {
             LlmConfig.parseJson(file.readText(Charsets.UTF_8))
         }.onFailure { err ->
             Log.e(TAG, "LLM_CONFIG_PARSE_FAILED err=${err.javaClass.simpleName}")
         }.getOrDefault(LlmConfig())
+        return if (parsed.apiKey.isNotBlank() && parsed.apiKeyOrigin.isBlank()) {
+            parsed.boundToCurrentOrigin()
+        } else {
+            parsed
+        }
     }
 
     @Synchronized
     fun save(config: LlmConfig) {
+        val toPersist = if (config.apiKey.isBlank()) {
+            config.copy(apiKey = "", apiKeyOrigin = "")
+        } else {
+            config.boundToCurrentOrigin()
+        }
         val parent = file.parentFile
         if (parent != null && !parent.exists()) {
             parent.mkdirs()
         }
         val tmp = File(file.parentFile, "$SETTINGS_FILENAME.tmp")
-        tmp.writeText(LlmConfig.toJson(config), Charsets.UTF_8)
+        tmp.writeText(LlmConfig.toJson(toPersist), Charsets.UTF_8)
         tmp.setReadable(false, false)
         tmp.setReadable(true, true)
         tmp.setWritable(false, false)
         tmp.setWritable(true, true)
         if (!tmp.renameTo(file)) {
-            file.writeText(LlmConfig.toJson(config), Charsets.UTF_8)
+            file.writeText(LlmConfig.toJson(toPersist), Charsets.UTF_8)
             tmp.delete()
         }
     }

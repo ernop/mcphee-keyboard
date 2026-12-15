@@ -1,5 +1,6 @@
 package com.fuseki.mcpheekeyboard
 
+import android.Manifest
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.ComponentName
@@ -22,6 +23,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.fuseki.mcpheekeyboard.clipboard.ClipboardHistoryActivity
@@ -51,6 +53,8 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var prefsStore: PrefsStore
     private lateinit var llmConfigStore: LlmConfigStore
     private var currentLlmConfig: LlmConfig = LlmConfig()
+    private var apiKeyBoundOrigin: String? = null
+    private var isUpdatingAiFields: Boolean = false
 
     private lateinit var scrollSettings: ScrollView
     private lateinit var textBuildInfo: TextView
@@ -108,6 +112,7 @@ class SettingsActivity : AppCompatActivity() {
                 scrollSettings.smoothScrollTo(0, aiHeader.top)
             }
         }
+        maybeRequestMicPermissionFromIntent(intent)
 
         lifecycleScope.launch {
             combine(
@@ -403,6 +408,20 @@ class SettingsActivity : AppCompatActivity() {
         currentLlmConfig = llmConfigStore.load()
         populateAiFields(currentLlmConfig)
 
+        editAiApiKey.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                if (isUpdatingAiFields) return
+                val key = s?.toString()?.trim().orEmpty()
+                apiKeyBoundOrigin = if (key.isEmpty()) {
+                    null
+                } else {
+                    LlmConfig.originOf(editAiEndpoint.text?.toString().orEmpty())
+                }
+            }
+        })
+
         findViewById<Button>(R.id.buttonPresetOllama).setOnClickListener {
             applyAiPreset(
                 url = LlmConfig.PRESET_OLLAMA_URL,
@@ -426,20 +445,35 @@ class SettingsActivity : AppCompatActivity() {
         }
 
         findViewById<Button>(R.id.buttonSaveAi).setOnClickListener {
-            val updated = buildConfigFromUi()
-            val err = if (updated.endpointUrl.isNotEmpty()) LlmClient.validateEndpointUrl(updated.endpointUrl) else null
+            val rawUrl = editAiEndpoint.text?.toString()?.trim().orEmpty()
+            val err = if (rawUrl.isNotEmpty()) LlmClient.validateEndpointUrl(rawUrl) else null
             if (err != null) {
                 textAiStatus.text = "${err.code}: ${err.userMessage}"
                 textAiStatus.setTextColor(ContextCompat.getColor(this, R.color.error))
                 return@setOnClickListener
             }
+            if (clearMismatchedApiKeyIfNeeded(rawUrl, "Save AI")) {
+                return@setOnClickListener
+            }
+            val updated = buildConfigFromUi()
             llmConfigStore.save(updated)
             currentLlmConfig = updated
+            apiKeyBoundOrigin = updated.effectiveApiKeyOrigin()
             renderAiStatus(updated)
             Toast.makeText(this, "Saved AI settings", Toast.LENGTH_SHORT).show()
         }
 
         findViewById<Button>(R.id.buttonTestAi).setOnClickListener {
+            val rawUrl = editAiEndpoint.text?.toString()?.trim().orEmpty()
+            val err = LlmClient.validateEndpointUrl(rawUrl)
+            if (err != null) {
+                textAiStatus.text = "${err.code}: ${err.userMessage}"
+                textAiStatus.setTextColor(ContextCompat.getColor(this, R.color.error))
+                return@setOnClickListener
+            }
+            if (clearMismatchedApiKeyIfNeeded(rawUrl, "Test")) {
+                return@setOnClickListener
+            }
             val candidate = buildConfigFromUi()
             textAiStatus.text = "Testing connection to ${candidate.model.ifBlank { "(no model)" }}\u2026"
             textAiStatus.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
@@ -462,29 +496,74 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
 
+    private fun clearMismatchedApiKeyIfNeeded(targetUrl: String, actionLabel: String): Boolean {
+        val enteredKey = editAiApiKey.text?.toString()?.trim().orEmpty()
+        if (!LlmConfig.hasCredentialOriginMismatch(targetUrl, enteredKey, apiKeyBoundOrigin)) {
+            return false
+        }
+        isUpdatingAiFields = true
+        try {
+            editAiApiKey.setText("")
+        } finally {
+            isUpdatingAiFields = false
+        }
+        apiKeyBoundOrigin = null
+        textAiStatus.text = "Endpoint changed \u2014 cleared previous API key for safety. Enter a key if needed, then tap $actionLabel again."
+        textAiStatus.setTextColor(ContextCompat.getColor(this, R.color.error))
+        return true
+    }
+
     private fun applyAiPreset(url: String, model: String, statusText: String) {
         val previousUrl = editAiEndpoint.text?.toString().orEmpty()
-        if (LlmConfig.shouldClearApiKeyOnEndpointChange(previousUrl, url)) {
-            editAiApiKey.setText("")
+        val currentKey = editAiApiKey.text?.toString()?.trim().orEmpty()
+        val clearKey = LlmConfig.shouldClearApiKeyOnEndpointChange(previousUrl, url) ||
+            LlmConfig.hasCredentialOriginMismatch(url, currentKey, apiKeyBoundOrigin)
+        isUpdatingAiFields = true
+        try {
+            if (clearKey) {
+                editAiApiKey.setText("")
+                apiKeyBoundOrigin = null
+            }
+            editAiEndpoint.setText(url)
+            editAiModel.setText(model)
+        } finally {
+            isUpdatingAiFields = false
         }
-        editAiEndpoint.setText(url)
-        editAiModel.setText(model)
         textAiStatus.text = statusText
         textAiStatus.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
     }
 
     private fun populateAiFields(cfg: LlmConfig) {
-        editAiEndpoint.setText(cfg.endpointUrl)
-        editAiModel.setText(cfg.model)
-        editAiApiKey.setText(cfg.apiKey)
+        isUpdatingAiFields = true
+        try {
+            editAiEndpoint.setText(cfg.endpointUrl)
+            editAiModel.setText(cfg.model)
+            editAiApiKey.setText(cfg.apiKey)
+            apiKeyBoundOrigin = cfg.effectiveApiKeyOrigin()
+        } finally {
+            isUpdatingAiFields = false
+        }
         renderAiStatus(cfg)
     }
 
-    private fun buildConfigFromUi(): LlmConfig = currentLlmConfig.copy(
-        endpointUrl = editAiEndpoint.text?.toString()?.trim().orEmpty(),
-        model = editAiModel.text?.toString()?.trim().orEmpty(),
-        apiKey = editAiApiKey.text?.toString()?.trim().orEmpty(),
-    )
+    private fun buildConfigFromUi(): LlmConfig {
+        val url = editAiEndpoint.text?.toString()?.trim().orEmpty()
+        val model = editAiModel.text?.toString()?.trim().orEmpty()
+        val rawKey = editAiApiKey.text?.toString()?.trim().orEmpty()
+        val mismatch = LlmConfig.hasCredentialOriginMismatch(url, rawKey, apiKeyBoundOrigin)
+        val safeKey = if (mismatch) "" else rawKey
+        val safeOrigin = if (safeKey.isEmpty()) {
+            ""
+        } else {
+            apiKeyBoundOrigin ?: LlmConfig.originOf(url).orEmpty()
+        }
+        return currentLlmConfig.copy(
+            endpointUrl = url,
+            model = model,
+            apiKey = safeKey,
+            apiKeyOrigin = safeOrigin,
+        )
+    }
 
     private fun renderAiStatus(cfg: LlmConfig) {
         if (cfg.isConfigured) {
@@ -509,7 +588,7 @@ class SettingsActivity : AppCompatActivity() {
                 showEditSingleAiActionDialog(null, -1)
             }
             .setNeutralButton("Reset Defaults") { _, _ ->
-                currentLlmConfig = buildConfigFromUi().copy(actions = LlmConfig.DEFAULT_ACTIONS)
+                currentLlmConfig = currentLlmConfig.copy(actions = LlmConfig.DEFAULT_ACTIONS)
                 llmConfigStore.save(currentLlmConfig)
                 renderAiStatus(currentLlmConfig)
                 Toast.makeText(this, "Reset default AI prompts", Toast.LENGTH_SHORT).show()
@@ -560,7 +639,7 @@ class SettingsActivity : AppCompatActivity() {
                 )
                 val nextList = currentLlmConfig.effectiveActions().toMutableList()
                 if (index in nextList.indices) nextList[index] = nextAction else nextList.add(nextAction)
-                currentLlmConfig = buildConfigFromUi().copy(actions = nextList)
+                currentLlmConfig = currentLlmConfig.copy(actions = nextList)
                 llmConfigStore.save(currentLlmConfig)
                 renderAiStatus(currentLlmConfig)
             }
@@ -569,7 +648,7 @@ class SettingsActivity : AppCompatActivity() {
                     setNeutralButton("Delete") { _, _ ->
                         val nextList = currentLlmConfig.effectiveActions().toMutableList()
                         if (index in nextList.indices) nextList.removeAt(index)
-                        currentLlmConfig = buildConfigFromUi().copy(actions = nextList.ifEmpty { LlmConfig.DEFAULT_ACTIONS })
+                        currentLlmConfig = currentLlmConfig.copy(actions = nextList.ifEmpty { LlmConfig.DEFAULT_ACTIONS })
                         llmConfigStore.save(currentLlmConfig)
                         renderAiStatus(currentLlmConfig)
                     }
@@ -726,8 +805,48 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        maybeRequestMicPermissionFromIntent(intent)
+    }
+
+    private fun maybeRequestMicPermissionFromIntent(sourceIntent: Intent?) {
+        if (sourceIntent?.getBooleanExtra(EXTRA_REQUEST_MIC_PERMISSION, false) != true) return
+        val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            Toast.makeText(this, "Mic permission already granted", Toast.LENGTH_SHORT).show()
+            finish()
+            return
+        }
+        ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), REQ_RECORD_AUDIO)
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_RECORD_AUDIO) {
+            val granted = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
+            val msg = if (granted) {
+                "Voice typing enabled — tap Mic on keyboard"
+            } else {
+                "Mic permission denied — enable Microphone in App Settings for voice typing"
+            }
+            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+            if (intent?.getBooleanExtra(EXTRA_REQUEST_MIC_PERMISSION, false) == true) {
+                finish()
+            }
+        }
+    }
+
     companion object {
         const val EXTRA_FOCUS_AI = "focus_ai_section"
+        const val EXTRA_REQUEST_MIC_PERMISSION = "request_mic_permission"
+        private const val REQ_RECORD_AUDIO = 4101
         private const val SAMPLE_TEXT =
             "teh obstreperous cat went to thequick store in japanese and was obstreperous  today to commence."
     }

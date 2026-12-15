@@ -5,6 +5,7 @@ import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.os.Build
+import android.os.PersistableBundle
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -39,7 +40,9 @@ class ClipboardRepository private constructor(context: Context) {
 
     // True while the active IME input field is a password or incognito field.
     @Volatile
-    var suppressAutomaticCapture: Boolean = false
+    private var suppressAutomaticCapture: Boolean = false
+
+    private val suppressionTracker = ClipboardSuppressionTracker()
 
     @Volatile
     private var lastCapturedText: String? = null
@@ -61,16 +64,62 @@ class ClipboardRepository private constructor(context: Context) {
     }
 
     /**
+     * Updates incognito/password suppression. When leaving a suppressed field, fingerprints the
+     * current primary clip first so an unmarked host Cut/Copy never leaks into SQLite on the next field.
+     */
+    fun setAutomaticCaptureSuppressed(suppressed: Boolean) {
+        val wasSuppressed = suppressAutomaticCapture
+        if (wasSuppressed && !suppressed) {
+            markCurrentClipboardSuppressed()
+        }
+        suppressAutomaticCapture = suppressed
+    }
+
+    /** Pre-suppresses known text (by SHA-256 digest only) before delegating Cut/Copy to a host app. */
+    fun suppressContent(content: String?) {
+        if (content.isNullOrBlank()) return
+        suppressionTracker.suppressClip(timestampMs = null, text = content)
+    }
+
+    /** Records the current OS primary clip's timestamp and digest so it stays excluded across field changes. */
+    fun markCurrentClipboardSuppressed() {
+        val descTimestamp = try {
+            systemClipboard.primaryClipDescription?.timestamp?.takeIf { it > 0L }
+        } catch (_: Throwable) {
+            null
+        }
+        val text = try {
+            val clip = systemClipboard.primaryClip
+            if (clip == null || isSensitiveDescription(clip.description) || clip.itemCount == 0) {
+                null
+            } else {
+                clip.getItemAt(0).coerceToText(appContext)?.toString()
+            }
+        } catch (_: Throwable) {
+            null
+        }
+        if (descTimestamp != null || !text.isNullOrBlank()) {
+            suppressionTracker.suppressClip(timestampMs = descTimestamp, text = text)
+        }
+    }
+
+    /**
      * Reads the current system clipboard when the IME has focus/visibility.
      * On Android 10+, IMEs can only read the clipboard while their window has input focus.
-     * Skips clips marked sensitive (`EXTRA_IS_SENSITIVE`) before coercing text, and skips automatic
-     * capture while focused on password or incognito fields.
+     * Skips clips marked sensitive (`EXTRA_IS_SENSITIVE`) before coercing text, skips automatic
+     * capture while focused on password or incognito fields (fingerprinting any clip created there),
+     * and preserves exclusion for suppressed clips across subsequent field switches.
      */
     fun captureCurrentClipboard(sourceApp: String?) {
-        if (suppressAutomaticCapture) return
+        if (suppressAutomaticCapture) {
+            markCurrentClipboardSuppressed()
+            return
+        }
+        var clipTimestamp: Long? = null
         val text = try {
             val clip = systemClipboard.primaryClip ?: return
             if (isSensitiveDescription(clip.description)) return
+            clipTimestamp = clip.description.timestamp.takeIf { it > 0L }
             if (clip.itemCount == 0) return
             clip.getItemAt(0).coerceToText(appContext)?.toString()
         } catch (se: SecurityException) {
@@ -83,6 +132,8 @@ class ClipboardRepository private constructor(context: Context) {
 
         if (text.isBlank()) return
         if (text.length > MAX_CLIP_CHARS) return
+        if (suppressionTracker.shouldSuppress(clipTimestamp, text)) return
+        suppressionTracker.onNormalClipObserved(clipTimestamp, text)
         if (text == lastCapturedText) return
         lastCapturedText = text
 
@@ -137,10 +188,24 @@ class ClipboardRepository private constructor(context: Context) {
         refreshRecent()
     }
 
-    fun copyToSystemClipboard(content: String) {
-        lastCapturedText = content
+    fun copyToSystemClipboard(content: String, sensitive: Boolean = false) {
         val clip = ClipData.newPlainText("McPhee Keyboard", content)
+        if (sensitive) {
+            val extras = PersistableBundle().apply {
+                putBoolean(EXTRA_IS_SENSITIVE_COMPAT, true)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                }
+            }
+            clip.description.extras = extras
+            suppressionTracker.suppressClip(timestampMs = null, text = content)
+        } else {
+            lastCapturedText = content
+        }
         systemClipboard.setPrimaryClip(clip)
+        if (sensitive) {
+            markCurrentClipboardSuppressed()
+        }
     }
 
     /** Copies [content] to the system clipboard and stores/bumps it in persistent paste history. */

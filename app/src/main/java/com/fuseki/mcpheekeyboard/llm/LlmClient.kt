@@ -86,6 +86,31 @@ object LlmClient {
         return null
     }
 
+    /**
+     * Fails closed when a non-empty API key is bound to a different server origin than [LlmConfig.endpointUrl],
+     * preventing credentials from leaking across manual URL changes or stale config copies.
+     */
+    fun validateCredentials(config: LlmConfig): LlmResult.Error? {
+        val key = config.apiKey.trim()
+        if (key.isEmpty()) return null
+        val boundOrigin = config.apiKeyOrigin.trim()
+        if (boundOrigin.isEmpty()) return null
+        if (LlmConfig.hasCredentialOriginMismatch(config.endpointUrl, key, boundOrigin)) {
+            return LlmResult.Error(
+                code = "LLM_KEY_ORIGIN_MISMATCH",
+                userMessage = "Saved API key belongs to a different server. Re-enter or clear your API key in AI Settings.",
+                retryable = false,
+            )
+        }
+        return null
+    }
+
+    internal fun authorizationHeaderFor(config: LlmConfig): String? {
+        if (validateCredentials(config) != null) return null
+        val key = config.apiKey.trim()
+        return if (key.isNotEmpty()) "Bearer $key" else null
+    }
+
     internal fun isPrivateLanHost(rawHost: String): Boolean {
         val host = rawHost.trim().lowercase(Locale.US).trim('[', ']')
         if (host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "10.0.2.2") return true
@@ -251,6 +276,7 @@ object LlmClient {
         inputText: String,
     ): LlmResult {
         validateEndpointUrl(config.endpointUrl)?.let { return it }
+        validateCredentials(config)?.let { return it }
         val model = config.model.trim()
         if (model.isEmpty()) {
             return LlmResult.Error(
@@ -272,6 +298,7 @@ object LlmClient {
 
     suspend fun testConnection(config: LlmConfig): LlmResult {
         validateEndpointUrl(config.endpointUrl)?.let { return it }
+        validateCredentials(config)?.let { return it }
         val model = config.model.trim()
         if (model.isEmpty()) {
             return LlmResult.Error(
@@ -289,6 +316,7 @@ object LlmClient {
         renderedPrompt: String,
     ): LlmResult = withContext(Dispatchers.IO) {
         coroutineContext.ensureActive()
+        validateCredentials(config)?.let { return@withContext it }
         val endpoint = config.endpointUrl.trim()
         val payloadBytes = buildRequestPayload(model, renderedPrompt).toByteArray(Charsets.UTF_8)
         val timeoutMs = config.effectiveTimeoutMs()
@@ -304,9 +332,8 @@ object LlmClient {
                 useCaches = false
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
                 setRequestProperty("Accept", "application/json")
-                val key = config.apiKey.trim()
-                if (key.isNotEmpty()) {
-                    setRequestProperty("Authorization", "Bearer $key")
+                authorizationHeaderFor(config)?.let { auth ->
+                    setRequestProperty("Authorization", auth)
                 }
             }
             conn.outputStream.use { os ->

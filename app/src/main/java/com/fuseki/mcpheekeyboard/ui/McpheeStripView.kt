@@ -1,15 +1,18 @@
 package com.fuseki.mcpheekeyboard.ui
 
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
+import androidx.core.widget.ImageViewCompat
 import com.fuseki.mcpheekeyboard.R
 import com.fuseki.mcpheekeyboard.mcphee.McPheeAnalysis
 import com.fuseki.mcpheekeyboard.mcphee.McPheeBackwardFix
@@ -35,6 +38,8 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         fun onToggleAiPanel()
         fun onToggleClipboardPanel()
         fun onOpenSettings()
+        fun onToggleVoiceInput() {}
+        fun onCancelVoiceInput() {}
         fun onDismissTransientNotice() {}
     }
 
@@ -64,6 +69,8 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
     private val clipboardBg: GradientDrawable
     private val settingsBtn: TextView
     private val settingsBg: GradientDrawable
+    private val micBtn: ImageView
+    private val micBg: GradientDrawable
 
     private val chipPool = ArrayList<PooledSlot>(12)
 
@@ -102,6 +109,8 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
     private var activeMcpheePanel: Boolean = false
     private var activeAiPanel: Boolean = false
     private var activeClipPanel: Boolean = false
+    private var voiceListening: Boolean = false
+    private var voicePartialText: String? = null
 
     private data class RenderSignature(
         val status: McPheeRuntimeHolder.Status,
@@ -113,6 +122,8 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         val activeMcpheePanel: Boolean,
         val activeAiPanel: Boolean,
         val activeClipPanel: Boolean,
+        val voiceListening: Boolean,
+        val voicePartialText: String?,
     )
 
     private var lastScrollKey: Pair<String, String>? = null
@@ -200,6 +211,21 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
             marginStart = dp(4)
         })
 
+        micBg = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = (chipHeightPx / 2f)
+        }
+        micBtn = ImageView(context).apply {
+            setImageResource(R.drawable.ic_mic)
+            scaleType = ImageView.ScaleType.CENTER
+            contentDescription = "Voice typing"
+            background = micBg
+            setOnClickListener { listener?.onToggleVoiceInput() }
+        }
+        barRow.addView(micBtn, LayoutParams(dp(38), chipHeightPx).apply {
+            marginStart = dp(4)
+        })
+
         val divider = View(context).apply {
             setBackgroundColor(keyBorderColor)
         }
@@ -218,6 +244,8 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         activeAiPanel: Boolean,
         activeClipPanel: Boolean,
         transientNotice: String? = null,
+        voiceListening: Boolean = false,
+        voicePartialText: String? = null,
     ) {
         val signature = RenderSignature(
             status = runtimeState.status,
@@ -229,6 +257,8 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
             activeMcpheePanel = activeMcpheePanel,
             activeAiPanel = activeAiPanel,
             activeClipPanel = activeClipPanel,
+            voiceListening = voiceListening,
+            voicePartialText = voicePartialText,
         )
         if (signature == lastRenderSignature) return
         lastRenderSignature = signature
@@ -242,6 +272,8 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         this.activeMcpheePanel = activeMcpheePanel
         this.activeAiPanel = activeAiPanel
         this.activeClipPanel = activeClipPanel
+        this.voiceListening = voiceListening
+        this.voicePartialText = voicePartialText
 
         val bfPair = backwardFix?.takeIf { it.found }?.let { it.from to it.to }
         val shouldResetScroll = bfPair != lastScrollKey
@@ -323,6 +355,17 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         styleReusableChip(aiBtn, aiBg, btnSurface, textPrimary, activeAiPanel)
         styleReusableChip(clipboardBtn, clipboardBg, btnSurface, textPrimary, activeClipPanel)
         styleReusableChip(settingsBtn, settingsBg, btnSurface, textPrimary, highlighted = false)
+        if (voiceListening) {
+            micBg.setColor(errColor)
+            micBg.setStroke(0, 0)
+            ImageViewCompat.setImageTintList(micBtn, ColorStateList.valueOf(textOnAccent))
+            micBtn.contentDescription = "Stop voice typing"
+        } else {
+            micBg.setColor(btnSurface)
+            micBg.setStroke(strokeThinPx, keyBorderColor)
+            ImageViewCompat.setImageTintList(micBtn, ColorStateList.valueOf(textPrimary))
+            micBtn.contentDescription = "Voice typing"
+        }
     }
 
     private fun renderChips() {
@@ -434,6 +477,19 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
                     slot.view.visibility = View.GONE
                 }
             }
+        }
+
+        if (voiceListening) {
+            val preview = voicePartialText?.takeIf { it.isNotBlank() }
+            val label = if (preview != null) "\u25cf $preview" else "\u25cf Listening\u2026"
+            bindChip(label, accentColor, textOnAccent, bold = true) {
+                listener?.onToggleVoiceInput()
+            }
+            bindChip("\u2715", btnSurface, errColor, bold = true, strokeColor = keyBorderColor) {
+                listener?.onCancelVoiceInput()
+            }
+            finishSlots()
+            return
         }
 
         val notice = transientNotice

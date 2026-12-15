@@ -1,11 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <dimen name="key_height">52dp</dimen>
-    <dimen name="key_margin">3dp</dimen>
-    <dimen name="key_corner_radius">6dp</dimen>
-    <dimen name="key_text_size">20.5sp</dimen>
-    <dimen name="key_text_size_small">14.5sp</dimen>
-    <dimen name="key_hint_size">10sp</dimen>
+    <!-- Gboard-matched key proportions on 448dp logical width: tall airy tiles with generous gutters -->
+    <dimen name="key_height">53.5dp</dimen>
+    <dimen name="key_margin">5dp</dimen>
+    <dimen name="key_margin_h">5dp</dimen>
+    <dimen name="key_margin_v">11dp</dimen>
+    <dimen name="key_corner_radius">8dp</dimen>
+    <dimen name="key_text_size">24sp</dimen>
+    <dimen name="key_text_size_small">15.5sp</dimen>
+    <dimen name="key_hint_size">10.5sp</dimen>
 
     <dimen name="spacing_small">4dp</dimen>
     <dimen name="spacing_medium">8dp</dimen>

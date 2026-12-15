@@ -86,6 +86,128 @@ object TextEditPlanner {
 
     private fun isWordConnectorChar(ch: Char): Boolean = ch == '\'' || ch == '\u2019' || ch == '-'
 
+    data class VerifiedClearSnapshot(
+        val fullText: String,
+        val restoreCaretStart: Int,
+        val restoreCaretEnd: Int,
+    )
+
+    /**
+     * Location-bound anchor for post-edit state (1-tap auto-correct revert, auto-inserted space)
+     * so cursor jumps to another occurrence or unrelated separator invalidate immediately while
+     * tolerating known async batch-edit echoes from WebView/Compose editors until [expectedCaret] settles.
+     */
+    data class PendingCaretAnchor(
+        val expectedCaret: Int?,
+        val allowedTransientCarets: Set<Int> = emptySet(),
+        val expectedPrecedingText: String,
+        val createdAtMs: Long,
+        val echoGraceMs: Long,
+        val maxLifetimeMs: Long? = null,
+        val settled: Boolean = false,
+    ) {
+        fun isExpired(nowMs: Long): Boolean {
+            val limit = maxLifetimeMs ?: return false
+            val age = nowMs - createdAtMs
+            return age < 0L || age > limit
+        }
+
+        fun onSelectionUpdate(newSelStart: Int, newSelEnd: Int, nowMs: Long): PendingCaretAnchor? {
+            if (newSelStart != newSelEnd) return null
+            if (isExpired(nowMs)) return null
+            val expected = expectedCaret
+            if (expected != null) {
+                if (newSelStart == expected) {
+                    return if (settled) this else copy(settled = true)
+                }
+                val age = nowMs - createdAtMs
+                if (!settled && age in 0L..echoGraceMs && newSelStart in allowedTransientCarets) {
+                    return this
+                }
+                return null
+            }
+            val age = nowMs - createdAtMs
+            return if (age in 0L..echoGraceMs) this else null
+        }
+
+        fun verifyAtExecution(
+            liveCaret: Int?,
+            caretIsLiveFromEditor: Boolean,
+            textBeforeCursor: String?,
+            nowMs: Long,
+        ): Boolean {
+            if (isExpired(nowMs)) return false
+            if (textBeforeCursor == null || !textBeforeCursor.endsWith(expectedPrecedingText)) return false
+            val expected = expectedCaret ?: return true
+            if (liveCaret == null) return false
+            if (liveCaret == expected) return true
+            if (!caretIsLiveFromEditor && !settled) {
+                val age = nowMs - createdAtMs
+                if (age in 0L..echoGraceMs && liveCaret in allowedTransientCarets) {
+                    return true
+                }
+            }
+            return false
+        }
+    }
+
+    /** Returns the substring at [start]..[end] only when in-bounds and aligned on UTF-16 boundaries. */
+    fun sliceOrNull(text: String?, start: Int, end: Int): String? {
+        if (text == null || start < 0 || end < start || end > text.length) return null
+        if (!isValidUtf16Boundary(text, start) || !isValidUtf16Boundary(text, end)) return null
+        return text.substring(start, end)
+    }
+
+    /**
+     * Verifies an Android 12+ `SurroundingText` snapshot for full-field Clear so selected text is
+     * preserved in Undo and truncated/offset snapshots fail closed instead of deleting unrecoverable text.
+     */
+    fun verifySurroundingClearSnapshot(
+        text: String?,
+        offset: Int,
+        selectionStart: Int,
+        selectionEnd: Int,
+        maxSideChars: Int,
+    ): VerifiedClearSnapshot? {
+        if (text == null || offset != 0) return null
+        if (selectionStart < 0 || selectionEnd < 0 || selectionStart > text.length || selectionEnd > text.length) {
+            return null
+        }
+        val low = minOf(selectionStart, selectionEnd)
+        val high = maxOf(selectionStart, selectionEnd)
+        if (low > maxSideChars || (text.length - high) > maxSideChars) return null
+        if (text.length > maxSideChars * 2) return null
+        return VerifiedClearSnapshot(
+            fullText = text,
+            restoreCaretStart = selectionStart,
+            restoreCaretEnd = selectionEnd,
+        )
+    }
+
+    /**
+     * Verifies a pre-API-31 `before`/`selected`/`after` snapshot for full-field Clear, preserving
+     * selected text and failing closed when any piece is missing or exceeds [maxSideChars].
+     */
+    fun verifyLegacyClearSnapshot(
+        before: String?,
+        selected: String?,
+        after: String?,
+        hasSelection: Boolean,
+        maxSideChars: Int,
+    ): VerifiedClearSnapshot? {
+        if (before == null || after == null) return null
+        if (hasSelection && selected == null) return null
+        if (before.length > maxSideChars || after.length > maxSideChars) return null
+        val mid = selected.orEmpty()
+        val full = before + mid + after
+        if (full.length > maxSideChars * 2) return null
+        return VerifiedClearSnapshot(
+            fullText = full,
+            restoreCaretStart = before.length,
+            restoreCaretEnd = before.length + mid.length,
+        )
+    }
+
     /**
      * Returns false when [index] lands between a UTF-16 high/low surrogate pair so edits never split emoji.
      */
@@ -105,14 +227,14 @@ object TextEditPlanner {
         caretEnd: Int,
         start: Int,
         end: Int,
-        expectedOriginal: String?,
+        expectedOriginal: String,
         replacement: String,
         baseOffset: Int = 0,
     ): PlannedReplacement? {
         if (start < 0 || end < start || end > currentText.length) return null
         if (!isValidUtf16Boundary(currentText, start) || !isValidUtf16Boundary(currentText, end)) return null
         val slice = currentText.substring(start, end)
-        if (expectedOriginal != null && slice != expectedOriginal) return null
+        if (slice != expectedOriginal) return null
 
         val newText = buildString(currentText.length - (end - start) + replacement.length) {
             append(currentText, 0, start)
