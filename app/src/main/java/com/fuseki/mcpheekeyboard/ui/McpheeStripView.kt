@@ -234,6 +234,32 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         repeat(INITIAL_POOL_SIZE) { createPooledSlot() }
     }
 
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        if (MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED) {
+            val totalW = MeasureSpec.getSize(widthMeasureSpec)
+            val urgentRecovery = voiceListening ||
+                runtimeStatus == McPheeRuntimeHolder.Status.ERROR ||
+                !transientNotice.isNullOrBlank()
+            val collapseSecondary = urgentRecovery && totalW < dp(280)
+            val secondaryVis = if (collapseSecondary) View.GONE else View.VISIBLE
+            if (aiBtn.visibility != secondaryVis) aiBtn.visibility = secondaryVis
+            if (clipboardBtn.visibility != secondaryVis) clipboardBtn.visibility = secondaryVis
+            if (settingsBtn.visibility != secondaryVis) settingsBtn.visibility = secondaryVis
+            // Keep room for status/AI/Clip/Settings/Mic controls and a visible center recovery strip on narrow windows.
+            val reservedControlsW = if (collapseSecondary) {
+                dp(40 + 38 + 16)
+            } else {
+                dp(40 + 38 + 44 + 36 + 38 + 32)
+            }
+            val minCenterStripW = dp(76)
+            val allowedFixW = (totalW - reservedControlsW - minCenterStripW).coerceIn(dp(44), dp(184))
+            if (backwardFixBtn.maxWidth != allowedFixW) {
+                backwardFixBtn.maxWidth = allowedFixW
+            }
+        }
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+
     fun render(
         runtimeState: McPheeRuntimeHolder.RuntimeState,
         analysis: McPheeAnalysis?,
@@ -331,7 +357,10 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
 
     private fun renderBackwardFixButton() {
         val bf = backwardFix
-        if (fieldDisabledReason == null && bf != null && bf.found && bf.to.isNotEmpty()) {
+        val priorityRecoveryVisible = voiceListening ||
+            runtimeStatus == McPheeRuntimeHolder.Status.ERROR ||
+            !transientNotice.isNullOrEmpty()
+        if (!priorityRecoveryVisible && fieldDisabledReason == null && bf != null && bf.found && bf.to.isNotEmpty()) {
             if (backwardFixBtn.visibility != View.VISIBLE) {
                 backwardFixBtn.visibility = View.VISIBLE
             }

@@ -196,9 +196,24 @@ class KeyboardService :
     private var lastUndoFieldId: Int = 0
     private var autoInsertedSpaceAnchor: TextEditPlanner.PendingCaretAnchor? = null
     private var suppressedReSuggest: TextEditPlanner.SuppressedReSuggest? = null
+    private data class VoiceSessionAnchor(
+        val sessionId: Long,
+        val inputConnection: InputConnection,
+        val packageName: String?,
+        val fieldId: Int,
+        val inputGeneration: Long,
+        val selStart: Int?,
+        val selEnd: Int?,
+        val hadExtractedSelection: Boolean,
+        val hadLiveSelection: Boolean,
+        val beforeSnippet: String?,
+        val afterSnippet: String?,
+    )
+
     private var voiceController: VoiceDictationController? = null
     private var voiceListening: Boolean = false
     private var voicePartialText: String? = null
+    private var activeVoiceAnchor: VoiceSessionAnchor? = null
     private var lastSwipeState: LastSwipeState? = null
     private var suppressSwipeClearUntilMs: Long = 0L
     private var activeWord: String? = null
@@ -264,11 +279,12 @@ class KeyboardService :
                     renderStrip()
                 }
 
-                override fun onVoiceFinalText(spokenText: String) {
-                    commitVoiceDictation(spokenText)
+                override fun onVoiceFinalText(sessionId: Long, spokenText: String) {
+                    commitVoiceDictation(sessionId, spokenText)
                 }
 
                 override fun onVoiceError(errorCode: String, userMessage: String) {
+                    activeVoiceAnchor = null
                     if (errorCode == "VOICE_PERMISSION") {
                         launchMicPermissionRequest()
                     }
@@ -445,6 +461,9 @@ class KeyboardService :
         lastSelectionStart = attribute?.initialSelStart ?: -1
         lastSelectionEnd = attribute?.initialSelEnd ?: -1
         hasSelection = lastSelectionStart >= 0 && lastSelectionEnd >= 0 && lastSelectionStart != lastSelectionEnd
+        if (activeVoiceAnchor != null && currentInputConnection !== activeVoiceAnchor?.inputConnection) {
+            cancelVoiceDictation()
+        }
 
         if (fieldChanged) {
             // Host apps like Gmail call restartInput() immediately after Clear when injecting their
@@ -463,7 +482,7 @@ class KeyboardService :
             invalidateLocalTypingState()
             clearAutoInsertedSpace()
             suppressedReSuggest = null
-            voiceController?.cancel()
+            cancelVoiceDictation()
             if (!preserveClearUndo) {
                 lastUndoRecord = null
             }
@@ -589,6 +608,17 @@ class KeyboardService :
         if (selectionChanged && activeAutoSpace != null) {
             autoInsertedSpaceAnchor = activeAutoSpace.onSelectionUpdate(newSelStart, newSelEnd, nowMs)
         }
+        val voiceAnchor = activeVoiceAnchor
+        if (selectionChanged && voiceAnchor != null) {
+            val newLo = minOf(newSelStart, newSelEnd)
+            val newHi = maxOf(newSelStart, newSelEnd)
+            val matchesAnchor = voiceAnchor.selStart != null && voiceAnchor.selEnd != null &&
+                newLo == voiceAnchor.selStart && newHi == voiceAnchor.selEnd
+            if (!matchesAnchor) {
+                cancelVoiceDictation()
+                showTransientNotice("Voice canceled: cursor moved")
+            }
+        }
         if (suppressNextSelectionAnalyze) {
             suppressNextSelectionAnalyze = false
             refreshJob?.cancel()
@@ -626,7 +656,7 @@ class KeyboardService :
             clipboardRepository?.markCurrentClipboardSuppressed()
         }
         closeTelemetrySession(currentInputConnection)
-        voiceController?.cancel()
+        cancelVoiceDictation()
         keyboardView?.dismissPopups()
         activeTapTrace.clear()
         invalidateLocalTypingState()
@@ -648,6 +678,7 @@ class KeyboardService :
         if (::prefsStore.isInitialized) {
             prefsStore.unregisterChangeListener(prefsChangeListener)
         }
+        activeVoiceAnchor = null
         voiceController?.destroy()
         voiceController = null
         closeTelemetrySession(ic = null)
@@ -683,6 +714,7 @@ class KeyboardService :
         currentFieldSawSensitivePaste = true
         lastNonEmptySessionText = null
         lastNonEmptySessionIssueCount = null
+        cancelVoiceDictation()
         clipboardRepository?.setAutomaticCaptureSuppressed(true)
         aiJob?.cancel()
         aiJob = null
@@ -860,8 +892,8 @@ class KeyboardService :
 
     override fun onKeyPress(keyCode: Int, keyLabel: String, canonicalTap: SwipePoint?) {
         val ic = currentInputConnection ?: return
-        if (voiceListening) {
-            voiceController?.cancel()
+        if (voiceListening || activeVoiceAnchor != null) {
+            cancelVoiceDictation()
         }
         val isNonMutatingUiKey = keyCode == KeyCode.SHIFT ||
             keyCode == KeyCode.SYMBOLS ||
@@ -1038,8 +1070,8 @@ class KeyboardService :
 
     override fun onSwipeGesture(points: List<SwipePoint>) {
         val ic = currentInputConnection ?: return
-        if (voiceListening) {
-            voiceController?.cancel()
+        if (voiceListening || activeVoiceAnchor != null) {
+            cancelVoiceDictation()
         }
         val decoder = SwipeEngineHolder.decoderOrNull() ?: return
         inputGeneration++
@@ -1805,11 +1837,16 @@ class KeyboardService :
 
     override fun onOpenSettings() {
         if (!isUserUnlocked()) return
-        voiceController?.cancel()
+        cancelVoiceDictation()
         val intent = Intent(this, SettingsActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         startActivity(intent)
+    }
+
+    private fun cancelVoiceDictation() {
+        activeVoiceAnchor = null
+        voiceController?.cancel()
     }
 
     override fun onToggleVoiceInput() {
@@ -1819,6 +1856,10 @@ class KeyboardService :
         }
         if (currentFieldIsPassword) {
             showTransientNotice("Voice disabled in password field")
+            return
+        }
+        if (currentFieldIsIncognito || currentFieldSawSensitivePaste) {
+            showTransientNotice("Voice disabled in private field")
             return
         }
         val vc = voiceController ?: return
@@ -1831,16 +1872,54 @@ class KeyboardService :
             launchMicPermissionRequest()
             return
         }
+        val ic = currentInputConnection ?: run {
+            showTransientNotice("No active text field")
+            return
+        }
         if (drawerMode != DrawerMode.KEYS) {
             drawerMode = DrawerMode.KEYS
             syncDrawerVisibility()
         }
         clearTransientNotice(render = false)
-        vc.start()
+        val startExtracted = readExtractedText(ic)
+        val selStart: Int?
+        val selEnd: Int?
+        val hadExtractedSelection: Boolean
+        if (startExtracted != null && startExtracted.selectionStart >= 0 && startExtracted.selectionEnd >= 0) {
+            selStart = startExtracted.startOffset + minOf(startExtracted.selectionStart, startExtracted.selectionEnd)
+            selEnd = startExtracted.startOffset + maxOf(startExtracted.selectionStart, startExtracted.selectionEnd)
+            hadExtractedSelection = true
+        } else if (lastSelectionStart >= 0 && lastSelectionEnd >= 0) {
+            selStart = minOf(lastSelectionStart, lastSelectionEnd)
+            selEnd = maxOf(lastSelectionStart, lastSelectionEnd)
+            hadExtractedSelection = false
+        } else {
+            selStart = null
+            selEnd = null
+            hadExtractedSelection = false
+        }
+        val startBeforeSnippet = runCatching { ic.getTextBeforeCursor(32, 0)?.toString() }.getOrNull()
+        val startAfterSnippet = runCatching { ic.getTextAfterCursor(16, 0)?.toString() }.getOrNull()
+        val startHadLiveSelection = runCatching { !ic.getSelectedText(0).isNullOrEmpty() }.getOrDefault(false)
+        if (vc.start()) {
+            activeVoiceAnchor = VoiceSessionAnchor(
+                sessionId = vc.activeSessionId,
+                inputConnection = ic,
+                packageName = currentPackageName,
+                fieldId = currentFieldId,
+                inputGeneration = inputGeneration,
+                selStart = selStart,
+                selEnd = selEnd,
+                hadExtractedSelection = hadExtractedSelection,
+                hadLiveSelection = startHadLiveSelection,
+                beforeSnippet = startBeforeSnippet,
+                afterSnippet = startAfterSnippet,
+            )
+        }
     }
 
     override fun onCancelVoiceInput() {
-        voiceController?.cancel()
+        cancelVoiceDictation()
     }
 
     private fun launchMicPermissionRequest() {
@@ -1855,10 +1934,34 @@ class KeyboardService :
             }
     }
 
-    private fun commitVoiceDictation(spokenText: String) {
-        val ic = currentInputConnection ?: return
-        val before = ic.getTextBeforeCursor(64, 0)?.toString().orEmpty()
-        val after = ic.getTextAfterCursor(16, 0)?.toString().orEmpty()
+    private fun commitVoiceDictation(sessionId: Long, spokenText: String) {
+        val anchor = activeVoiceAnchor
+        activeVoiceAnchor = null
+        if (!isUserUnlocked() || isSensitiveFieldSession()) {
+            Log.w(TAG, "VOICE_COMMIT_ABORTED reason=private_or_locked")
+            showTransientNotice("Voice canceled in private field")
+            return
+        }
+        val ic = currentInputConnection
+        if (anchor == null ||
+            anchor.sessionId != sessionId ||
+            ic == null ||
+            ic !== anchor.inputConnection ||
+            currentPackageName != anchor.packageName ||
+            currentFieldId != anchor.fieldId ||
+            inputGeneration != anchor.inputGeneration
+        ) {
+            Log.w(TAG, "VOICE_COMMIT_ABORTED reason=stale_target")
+            showTransientNotice("Voice not inserted: target changed")
+            return
+        }
+
+        val extracted = readExtractedText(ic)
+        val currentText = extracted?.text?.toString()
+        val liveBeforeRaw = runCatching { ic.getTextBeforeCursor(64, 0)?.toString() }.getOrNull()
+        val liveAfterRaw = runCatching { ic.getTextAfterCursor(16, 0)?.toString() }.getOrNull()
+        val before = liveBeforeRaw.orEmpty()
+        val after = liveAfterRaw.orEmpty()
         val addTrailingSpace = TextEditPlanner.shouldAppendTrailingSpace(after)
         val formatted = VoiceTextFormatter.formatDictationInsertion(
             spokenText = spokenText,
@@ -1867,28 +1970,28 @@ class KeyboardService :
         )
         if (formatted.isEmpty()) return
 
-        refreshJob?.cancel()
-        refreshJob = null
-        inputGeneration++
-        val preCaret = currentKnownCollapsedCaret()
-        val inFlightCarets = pendingExpectedSelections.toSet()
-        lastUndoRecord = null
-        lastSwipeState = null
-        lastAutoCorrectState = null
-        clearActiveSuggestions()
-        suppressedReSuggest = null
-        currentFieldLooksEmpty = false
-        activeTapTrace.clear()
-        tapStream.clear()
-        invalidateLocalTypingState()
-
-        val extracted = readExtractedText(ic)
-        val currentText = extracted?.text?.toString()
         var voicePostCaret: Int? = null
-        var voiceExtraTransients: Set<Int> = inFlightCarets
+        var voiceExtraTransients: Set<Int> = pendingExpectedSelections.toSet()
+        val preCaret = currentKnownCollapsedCaret()
+        val inFlightCarets = voiceExtraTransients
+
         if (extracted != null && currentText != null) {
+            if (extracted.selectionStart < 0 || extracted.selectionEnd < 0) {
+                Log.w(TAG, "VOICE_COMMIT_ABORTED reason=missing_selection")
+                showTransientNotice("Voice edit failed; try again")
+                return
+            }
             val selLo = minOf(extracted.selectionStart, extracted.selectionEnd).coerceIn(0, currentText.length)
             val selHi = maxOf(extracted.selectionStart, extracted.selectionEnd).coerceIn(0, currentText.length)
+            val absLo = extracted.startOffset + selLo
+            val absHi = extracted.startOffset + selHi
+            if (anchor.selStart != null && anchor.selEnd != null &&
+                (absLo != anchor.selStart || absHi != anchor.selEnd)
+            ) {
+                Log.w(TAG, "VOICE_COMMIT_ABORTED reason=cursor_moved")
+                showTransientNotice("Voice not inserted: cursor moved")
+                return
+            }
             val plan = TextEditPlanner.planReplacement(
                 currentText = currentText,
                 caretStart = selLo,
@@ -1899,18 +2002,95 @@ class KeyboardService :
                 replacement = formatted,
                 baseOffset = extracted.startOffset,
             )
-            if (plan != null && commitPlannedReplacement(ic, extracted.startOffset, plan)) {
-                lastUndoRecord = if (currentFieldIsPassword) null else plan.undoRecord
-                voicePostCaret = extracted.startOffset + plan.newCaretEnd
-                voiceExtraTransients = inFlightCarets + setOf(
-                    extracted.startOffset + selLo,
-                    extracted.startOffset + selHi,
-                )
-            } else {
-                ic.commitText(formatted, 1)
+            if (plan == null) {
+                Log.w(TAG, "VOICE_COMMIT_ABORTED reason=plan_rejected")
+                showTransientNotice("Voice edit failed; try again")
+                return
             }
+            refreshJob?.cancel()
+            refreshJob = null
+            inputGeneration++
+            lastUndoRecord = null
+            lastSwipeState = null
+            lastAutoCorrectState = null
+            clearActiveSuggestions()
+            suppressedReSuggest = null
+            activeTapTrace.clear()
+            tapStream.clear()
+            invalidateLocalTypingState()
+            if (!commitPlannedReplacement(ic, extracted.startOffset, plan)) {
+                Log.w(TAG, "VOICE_COMMIT_ABORTED reason=planned_commit_failed")
+                showTransientNotice("Voice edit failed; try again")
+                return
+            }
+            currentFieldLooksEmpty = false
+            lastUndoRecord = plan.undoRecord
+            voicePostCaret = extracted.startOffset + plan.newCaretEnd
+            voiceExtraTransients = inFlightCarets + setOf(
+                extracted.startOffset + selLo,
+                extracted.startOffset + selHi,
+            )
         } else {
-            ic.commitText(formatted, 1)
+            if (anchor.hadExtractedSelection || anchor.hadLiveSelection) {
+                Log.w(TAG, "VOICE_COMMIT_ABORTED reason=extracted_unavailable")
+                showTransientNotice("Voice edit failed; try again")
+                return
+            }
+            val liveSelected = runCatching { ic.getSelectedText(0) }.getOrNull()
+            if (!liveSelected.isNullOrEmpty()) {
+                Log.w(TAG, "VOICE_COMMIT_ABORTED reason=unverified_live_selection")
+                showTransientNotice("Voice not inserted: selection changed")
+                return
+            }
+            val anchorBefore = anchor.beforeSnippet
+            if (anchorBefore == null || liveBeforeRaw == null ||
+                (anchorBefore.isEmpty() && liveBeforeRaw.isNotEmpty()) ||
+                (anchorBefore.isNotEmpty() && !liveBeforeRaw.endsWith(anchorBefore))
+            ) {
+                Log.w(TAG, "VOICE_COMMIT_ABORTED reason=unverified_live_before")
+                showTransientNotice("Voice not inserted: target changed")
+                return
+            }
+            val anchorAfter = anchor.afterSnippet
+            if (anchorAfter != null && (liveAfterRaw == null ||
+                (anchorAfter.isEmpty() && liveAfterRaw.isNotEmpty()) ||
+                (anchorAfter.isNotEmpty() && !liveAfterRaw.startsWith(anchorAfter)))
+            ) {
+                Log.w(TAG, "VOICE_COMMIT_ABORTED reason=unverified_live_after")
+                showTransientNotice("Voice not inserted: target changed")
+                return
+            }
+            if (anchor.selStart != null && anchor.selEnd != null) {
+                if (lastSelectionStart < 0 || lastSelectionEnd < 0) {
+                    Log.w(TAG, "VOICE_COMMIT_ABORTED reason=missing_cached_selection")
+                    showTransientNotice("Voice not inserted: cursor changed")
+                    return
+                }
+                val curLo = minOf(lastSelectionStart, lastSelectionEnd)
+                val curHi = maxOf(lastSelectionStart, lastSelectionEnd)
+                if (curLo != anchor.selStart || curHi != anchor.selEnd) {
+                    Log.w(TAG, "VOICE_COMMIT_ABORTED reason=cursor_moved_cached")
+                    showTransientNotice("Voice not inserted: cursor moved")
+                    return
+                }
+            }
+            refreshJob?.cancel()
+            refreshJob = null
+            inputGeneration++
+            lastUndoRecord = null
+            lastSwipeState = null
+            lastAutoCorrectState = null
+            clearActiveSuggestions()
+            suppressedReSuggest = null
+            activeTapTrace.clear()
+            tapStream.clear()
+            invalidateLocalTypingState()
+            if (!ic.commitText(formatted, 1)) {
+                Log.w(TAG, "VOICE_COMMIT_ABORTED reason=commit_text_failed")
+                showTransientNotice("Voice edit failed; try again")
+                return
+            }
+            currentFieldLooksEmpty = false
         }
 
         if (addTrailingSpace && formatted.endsWith(" ")) {
@@ -3407,7 +3587,33 @@ class KeyboardService :
         } else {
             null
         }
+        val verifiedForAutoCorrect = if (
+            candidate != null &&
+            currentWord != null &&
+            !candidate.word.equals(currentWord, ignoreCase = false)
+        ) {
+            if (!useLocalShadow) {
+                true
+            } else {
+                val liveBefore = runCatching { ic.getTextBeforeCursor(currentWord.length + 2, 0)?.toString() }.getOrNull()
+                val liveAfter = runCatching { ic.getTextAfterCursor(1, 0)?.toString() }.getOrNull()
+                val liveSelected = runCatching { ic.getSelectedText(0) }.getOrNull()
+                val wordMatchesLive = liveBefore != null &&
+                    liveSelected.isNullOrEmpty() &&
+                    liveBefore.endsWith(currentWord) &&
+                    (liveBefore.length == currentWord.length || !isTapWordChar(liveBefore[liveBefore.length - currentWord.length - 1])) &&
+                    (liveAfter.isNullOrEmpty() || !isTapWordChar(liveAfter[0]))
+                if (!wordMatchesLive) {
+                    Log.w(TAG, "BOUNDARY_AUTOCORRECT_ABORTED reason=shadow_mismatch")
+                    invalidateLocalTypingState()
+                }
+                wordMatchesLive
+            }
+        } else {
+            false
+        }
         if (
+            verifiedForAutoCorrect &&
             candidate != null &&
             currentWord != null &&
             !candidate.word.equals(currentWord, ignoreCase = false)
@@ -4251,12 +4457,17 @@ class KeyboardService :
             if (gen != inputGeneration) return@launch
             activeWord = wordSnapshot
             activeSuggestions = nextSuggestions
+            val expectedPrefixSnapshot = when {
+                !prevSnapshot.isNullOrEmpty() -> "$prevSnapshot ".takeLast(TextEditPlanner.ActiveSuggestionBinding.BEFORE_SUFFIX_MAX_CHARS)
+                caretSnapshot != null && caretSnapshot == wordSnapshot.length -> ""
+                else -> null
+            }
             activeSuggestionBinding = TextEditPlanner.ActiveSuggestionBinding(
                 sourceWord = wordSnapshot,
                 charsBeforeCursor = wordSnapshot.length,
                 charsAfterCursor = 0,
                 caret = caretSnapshot,
-                expectedBeforeSuffix = null,
+                expectedBeforeSuffix = expectedPrefixSnapshot,
                 generation = gen,
                 offeredWords = nextSuggestions.map { it.word },
             )

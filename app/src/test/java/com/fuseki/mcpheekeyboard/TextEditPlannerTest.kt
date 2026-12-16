@@ -560,6 +560,31 @@ class TextEditPlannerTest {
         assertTrue(startBinding.verifyForAcceptance(5L, 5L, "teh", 3, 0, "", null, false, "the"))
         assertFalse(startBinding.verifyForAcceptance(5L, 5L, "teh", 3, 0, "prefix ", null, false, "the"))
 
+        // Unanchored binding (neither caret nor expectedBeforeSuffix verified) must fail closed.
+        val unanchoredBinding = TextEditPlanner.ActiveSuggestionBinding(
+            sourceWord = "teh",
+            charsBeforeCursor = 3,
+            charsAfterCursor = 0,
+            caret = null,
+            expectedBeforeSuffix = null,
+            generation = 6L,
+            offeredWords = listOf("the"),
+        )
+        assertFalse(unanchoredBinding.verifyForAcceptance(6L, 6L, "teh", 3, 0, "hello ", 9, false, "the"))
+        assertFalse(unanchoredBinding.verifyForAcceptance(6L, 6L, "teh", 3, 0, "", null, false, "the"))
+
+        val caretOnlyBinding = TextEditPlanner.ActiveSuggestionBinding(
+            sourceWord = "teh",
+            charsBeforeCursor = 3,
+            charsAfterCursor = 0,
+            caret = 9,
+            expectedBeforeSuffix = null,
+            generation = 7L,
+            offeredWords = listOf("the"),
+        )
+        assertTrue(caretOnlyBinding.verifyForAcceptance(7L, 7L, "teh", 3, 0, "hello ", 9, false, "the"))
+        assertFalse(caretOnlyBinding.verifyForAcceptance(7L, 7L, "teh", 3, 0, "hello ", null, false, "the"))
+
         // SuppressedReSuggest holds across async selection echoes at the accepted word/caret,
         // and releases on cursor move, mid-word edit, or word change.
         val suppressed = TextEditPlanner.SuppressedReSuggest(word = "tomorrow", expectedCaret = 14)

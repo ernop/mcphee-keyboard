@@ -36,4 +36,21 @@ class SpaceCleanerTest {
         )
         assertTrue(res.changeCount > 0)
     }
+
+    @Test
+    fun preservesLiteralPrivateUseCharactersAlongsideProtectedUrls() {
+        val text = "Marker \uE0000\uE001 and \uE000\uE001\uE010\uE003  plus https://example.com/a,b and \uE000\u200B\uE001  ok."
+        val res = SpaceCleaner.clean(text)
+        assertEquals(
+            "Marker \uE0000\uE001 and \uE000\uE001\uE010\uE003 plus https://example.com/a,b and \uE000\uE001 ok.",
+            res.text,
+        )
+        assertTrue(res.changeCount > 0)
+
+        // Already-clean text with literal PUA markers and a URL must report zero changes.
+        val alreadyClean = "Keep \uE0000\uE001 with https://fuseki.net and user@example.com."
+        val cleanRes = SpaceCleaner.clean(alreadyClean)
+        assertEquals(alreadyClean, cleanRes.text)
+        assertEquals(0, cleanRes.changeCount)
+    }
 }

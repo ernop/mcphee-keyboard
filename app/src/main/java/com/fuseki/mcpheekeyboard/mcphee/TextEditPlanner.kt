@@ -181,13 +181,18 @@ object TextEditPlanner {
             if (liveWord != sourceWord) return false
             if (liveCharsBeforeCursor != charsBeforeCursor || liveCharsAfterCursor != charsAfterCursor) return false
             if (caret != null && liveCaret != null && liveCaret != caret) return false
-            if (expectedBeforeSuffix != null) {
+            val prefixVerified = if (expectedBeforeSuffix != null) {
                 if (expectedBeforeSuffix.isEmpty()) {
                     if (liveBeforePrefix.isNotEmpty()) return false
                 } else if (!liveBeforePrefix.endsWith(expectedBeforeSuffix)) {
                     return false
                 }
+                true
+            } else {
+                false
             }
+            val caretVerified = caret != null && liveCaret == caret
+            if (!caretVerified && !prefixVerified) return false
             if (candidateWord != null && candidateWord !in offeredWords) return false
             return true
         }

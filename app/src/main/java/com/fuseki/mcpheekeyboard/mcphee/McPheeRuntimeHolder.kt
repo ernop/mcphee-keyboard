@@ -1,13 +1,117 @@
 package com.fuseki.mcpheekeyboard.mcphee
 
 import android.content.Context
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+
+/**
+ * Generation-guarded async runtime initializer shared by [McPheeRuntimeHolder] and JVM unit tests.
+ * Ensures setup exceptions publish [McPheeRuntimeHolder.Status.ERROR] (never escaping uncaught)
+ * and overlapping [retry] calls cancel/discard obsolete completions instead of publishing stale state.
+ */
+internal class RuntimeInitController<P, E>(
+    private val scope: CoroutineScope,
+    private val createAndInit: suspend (P) -> Pair<E, McPheeInitInfo>,
+    private val initDurationOf: (E) -> Long,
+    private val closeEngine: (E) -> Unit,
+    private val onErrorLog: (Throwable) -> Unit,
+) {
+    private val lock = Any()
+    private val _state = MutableStateFlow(McPheeRuntimeHolder.RuntimeState())
+    val state: StateFlow<McPheeRuntimeHolder.RuntimeState> = _state.asStateFlow()
+
+    @Volatile
+    private var engine: E? = null
+
+    @Volatile
+    private var started: Boolean = false
+
+    private var initJob: Job? = null
+    private var initGeneration: Long = 0L
+
+    fun engineOrNull(): E? = synchronized(lock) {
+        if (_state.value.status == McPheeRuntimeHolder.Status.READY) engine else null
+    }
+
+    fun ensureStarted(params: P) {
+        synchronized(lock) {
+            if (started) return
+            started = true
+            val gen = ++initGeneration
+            _state.value = McPheeRuntimeHolder.RuntimeState(status = McPheeRuntimeHolder.Status.LOADING)
+            initJob = launchInit(gen, params)
+        }
+    }
+
+    fun retry(params: P) {
+        val prevEngine: E?
+        val prevJob: Job?
+        synchronized(lock) {
+            prevEngine = engine
+            engine = null
+            prevJob = initJob
+            started = true
+            val gen = ++initGeneration
+            _state.value = McPheeRuntimeHolder.RuntimeState(status = McPheeRuntimeHolder.Status.LOADING)
+            initJob = launchInit(gen, params)
+        }
+        prevJob?.cancel()
+        if (prevEngine != null) {
+            runCatching { closeEngine(prevEngine) }
+        }
+    }
+
+    private fun launchInit(gen: Long, params: P): Job = scope.launch {
+        var builtEngine: E? = null
+        try {
+            val (candidate, info) = createAndInit(params)
+            builtEngine = candidate
+            val committed = synchronized(lock) {
+                if (gen != initGeneration) {
+                    false
+                } else {
+                    engine = candidate
+                    _state.value = McPheeRuntimeHolder.RuntimeState(
+                        status = McPheeRuntimeHolder.Status.READY,
+                        info = info,
+                        initDurationMs = initDurationOf(candidate),
+                    )
+                    true
+                }
+            }
+            if (!committed) {
+                runCatching { closeEngine(candidate) }
+            }
+        } catch (ce: CancellationException) {
+            builtEngine?.let { runCatching { closeEngine(it) } }
+            throw ce
+        } catch (t: Throwable) {
+            builtEngine?.let { runCatching { closeEngine(it) } }
+            val published = synchronized(lock) {
+                if (gen != initGeneration) {
+                    false
+                } else {
+                    _state.value = McPheeRuntimeHolder.RuntimeState(
+                        status = McPheeRuntimeHolder.Status.ERROR,
+                        errorCode = "MCPHEE_INIT_FAILED",
+                        errorMessage = t.message ?: t.javaClass.simpleName,
+                    )
+                    true
+                }
+            }
+            if (published) {
+                runCatching { onErrorLog(t) }
+            }
+        }
+    }
+}
 
 /** Process-wide holder for the single native Kotlin McPhee runtime shared by KeyboardService and SettingsActivity. */
 object McPheeRuntimeHolder {
@@ -28,40 +132,9 @@ object McPheeRuntimeHolder {
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val lock = Any()
-    private val _state = MutableStateFlow(RuntimeState())
-    val state: StateFlow<RuntimeState> = _state.asStateFlow()
-
-    @Volatile
-    private var engine: McPheeEngine? = null
-
-    @Volatile
-    private var started = false
-
-    fun engineOrNull(): McPheeEngine? = if (_state.value.status == Status.READY) engine else null
-
-    fun ensureStarted(context: Context, defaultProfile: String = "standard") {
-        val appContext = context.applicationContext
-        synchronized(lock) {
-            if (started) return
-            started = true
-        }
-        startInternal(appContext, defaultProfile)
-    }
-
-    fun retry(context: Context, defaultProfile: String = "standard") {
-        val appContext = context.applicationContext
-        synchronized(lock) {
-            runCatching { engine?.close() }
-            engine = null
-            started = true
-        }
-        startInternal(appContext, defaultProfile)
-    }
-
-    private fun startInternal(appContext: Context, defaultProfile: String) {
-        _state.value = RuntimeState(status = Status.LOADING)
-        scope.launch {
+    private val controller = RuntimeInitController<Pair<Context, String>, McPheeEngine>(
+        scope = scope,
+        createAndInit = { (appContext, defaultProfile) ->
             val prefs = appContext.getSharedPreferences(PREFS_MCPHEE_STORAGE, Context.MODE_PRIVATE)
             val logger = AndroidMcPheeLogger()
             val candidate = McPheeEngine(
@@ -74,24 +147,29 @@ object McPheeRuntimeHolder {
                     customDictStorageKey = McPheeEngine.DEFAULT_STORAGE_KEY,
                     defaultProfile = defaultProfile,
                 )
-                synchronized(lock) {
-                    engine = candidate
-                }
-                _state.value = RuntimeState(
-                    status = Status.READY,
-                    info = info,
-                    initDurationMs = candidate.initDurationMs,
-                )
+                candidate to info
             } catch (t: Throwable) {
                 runCatching { candidate.close() }
-                logger.error("McPheeRuntimeHolder init failure: ${t.javaClass.simpleName}", t)
-                _state.value = RuntimeState(
-                    status = Status.ERROR,
-                    errorCode = "MCPHEE_INIT_FAILED",
-                    errorMessage = t.message ?: t.javaClass.simpleName,
-                )
+                throw t
             }
-        }
+        },
+        initDurationOf = { it.initDurationMs },
+        closeEngine = { it.close() },
+        onErrorLog = { t ->
+            AndroidMcPheeLogger().error("McPheeRuntimeHolder init failure: ${t.javaClass.simpleName}", t)
+        },
+    )
+
+    val state: StateFlow<RuntimeState> = controller.state
+
+    fun engineOrNull(): McPheeEngine? = controller.engineOrNull()
+
+    fun ensureStarted(context: Context, defaultProfile: String = "standard") {
+        controller.ensureStarted(context.applicationContext to defaultProfile)
+    }
+
+    fun retry(context: Context, defaultProfile: String = "standard") {
+        controller.retry(context.applicationContext to defaultProfile)
     }
 
     private const val PREFS_MCPHEE_STORAGE = "mcphee_local_storage"

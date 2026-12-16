@@ -210,6 +210,57 @@ class KeyboardLayoutTest {
     }
 
     @Test
+    fun longPressPopupLayoutConstrainsNarrowWindowsWithoutCoerceInCrash() {
+        // Normal phone width: keeps preferred cell width and clamps within edge margins.
+        val wide = KeyboardHitTester.layoutPopupHorizontal(
+            viewWidthPx = 1080,
+            anchorCenterXInView = 1040f,
+            itemCount = 7,
+            preferredCellWidthPx = 114,
+            horizontalPaddingPx = 24,
+            edgeMarginPx = 12,
+        )
+        assertEquals(114, wide.cellWidthPx)
+        assertEquals(7 * 114 + 24, wide.totalWidthPx)
+        assertEquals(1080 - wide.totalWidthPx - 12, wide.xInViewPx)
+
+        // Narrow split-screen width (< ~282dp): shrinks cells instead of throwing on inverted coerceIn bounds.
+        val narrow = KeyboardHitTester.layoutPopupHorizontal(
+            viewWidthPx = 240,
+            anchorCenterXInView = 220f,
+            itemCount = 8,
+            preferredCellWidthPx = 38,
+            horizontalPaddingPx = 8,
+            edgeMarginPx = 4,
+        )
+        assertTrue("Narrow popup cell width should shrink cleanly", narrow.cellWidthPx in 1 until 38)
+        assertTrue("Narrow popup must fit inside view", narrow.xInViewPx >= 0 && narrow.xInViewPx + narrow.totalWidthPx <= 240)
+
+        // Ultra-narrow and zero-width edge cases must never throw.
+        val tiny = KeyboardHitTester.layoutPopupHorizontal(
+            viewWidthPx = 16,
+            anchorCenterXInView = 8f,
+            itemCount = 8,
+            preferredCellWidthPx = 38,
+            horizontalPaddingPx = 8,
+            edgeMarginPx = 10,
+        )
+        assertTrue(tiny.cellWidthPx >= 1)
+        assertTrue(tiny.xInViewPx >= 0)
+
+        val zero = KeyboardHitTester.layoutPopupHorizontal(
+            viewWidthPx = 0,
+            anchorCenterXInView = Float.NaN,
+            itemCount = 4,
+            preferredCellWidthPx = 38,
+            horizontalPaddingPx = 8,
+            edgeMarginPx = 4,
+        )
+        assertEquals(0, zero.xInViewPx)
+        assertEquals(38, zero.cellWidthPx)
+    }
+
+    @Test
     fun allThreeRedesignModesHaveExactRowWeightsTopLevelArrowsAndFullAlphabet() {
         val alphabet = ('a'..'z').map { it.toString() }.toSet()
 

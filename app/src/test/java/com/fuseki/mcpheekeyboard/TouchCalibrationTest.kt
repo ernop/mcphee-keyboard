@@ -215,4 +215,86 @@ class TouchCalibrationTest {
         val hitUpper = KeyboardHitTester.findNearestKey(rows, 150f, 121f, viewHeight = 250f, marginPx = margin)
         assertEquals(0 to 0, hitUpper)
     }
+
+    @Test
+    fun hintAnchorHandlesNarrowCellsAndRejectsNonFiniteInputsSafely() {
+        // Cell narrower than 2 * insetPx (e.g., < 9dp when inset is 4.5dp) must never crash coerceIn.
+        val narrowBox = TouchCalibration.Box(left = 10f, top = 20f, right = 16f, bottom = 60f)
+        val narrowPoly = listOf(
+            TouchCalibration.Point2D(10f, 20f),
+            TouchCalibration.Point2D(16f, 20f),
+            TouchCalibration.Point2D(16f, 60f),
+            TouchCalibration.Point2D(10f, 60f),
+        )
+        val (hx, hy) = TouchCalibration.hintAnchorForPolygon(
+            polygon = narrowPoly,
+            bounds = narrowBox,
+            centroidX = 13f,
+            hintHeightPx = 12f,
+            insetPx = 10f,
+        )
+        assertTrue("Narrow hint X must be finite and inside bounds, got $hx", hx.isFinite() && hx in narrowBox.left..narrowBox.right)
+        assertTrue("Narrow hint Y must be finite and inside bounds, got $hy", hy.isFinite() && hy in narrowBox.top..narrowBox.bottom)
+
+        // Empty polygon and NaN inputs must also stay finite without throwing.
+        val (emptyX, emptyY) = TouchCalibration.hintAnchorForPolygon(
+            polygon = emptyList(),
+            bounds = TouchCalibration.Box(0f, 0f, 50f, 50f),
+            centroidX = 25f,
+            hintHeightPx = 10f,
+            insetPx = 5f,
+        )
+        assertTrue(emptyX.isFinite() && emptyY.isFinite())
+
+        val (nanX, nanY) = TouchCalibration.hintAnchorForPolygon(
+            polygon = narrowPoly,
+            bounds = narrowBox,
+            centroidX = Float.NaN,
+            hintHeightPx = 10f,
+            insetPx = 5f,
+        )
+        assertTrue(nanX.isFinite() && nanY.isFinite())
+    }
+
+    @Test
+    fun rejectsNonFiniteCalibrationSamplesAggregatesAndPolygonQueries() {
+        // NaN/Infinity aggregates must be dropped instead of poisoning calibration clamps.
+        val aggs = listOf(
+            TouchCalibration.RawKeyAggregate('a', 50, Double.NaN, 0.0, 1.0, 1.0),
+            TouchCalibration.RawKeyAggregate('s', 50, Double.POSITIVE_INFINITY, 0.0, 1.0, 1.0),
+            TouchCalibration.RawKeyAggregate('d', 50, 5.0, 0.0, 2.0, 1.0),
+        )
+        val profile = TouchCalibration.buildProfile(aggs)
+        assertTrue(profile.isReady)
+        assertEquals(50, profile.totalSamples)
+        assertEquals(1, profile.calibratedKeys)
+        assertEquals(null, profile.forChar('a'))
+        assertEquals(null, profile.forChar('s'))
+        val dCal = profile.forChar('d')
+        assertNotNull(dCal)
+        assertTrue(dCal!!.biasX.isFinite() && dCal.biasY.isFinite() && dCal.widthWeight.isFinite())
+
+        // NaN samples in buildFromSamples must be skipped rather than passing NaN comparisons.
+        val eX = SwipeGeometry.keyX('e' - 'a')
+        val eY = SwipeGeometry.keyY('e' - 'a')
+        val samples = mutableListOf<Triple<Char, Float, Float>>()
+        repeat(50) { samples.add(Triple('e', eX + 0.1f, eY)) }
+        samples.add(Triple('e', Float.NaN, eY))
+        samples.add(Triple('e', eX, Float.POSITIVE_INFINITY))
+        val fromSamples = TouchCalibration.buildFromSamples(samples)
+        assertEquals(50, fromSamples.totalSamples)
+        assertTrue(fromSamples.forChar('e')!!.biasX.isFinite())
+
+        // Polygon containment and Voronoi lookup must return false/null on NaN/Infinity coordinates.
+        val square = listOf(
+            TouchCalibration.Point2D(0f, 0f),
+            TouchCalibration.Point2D(100f, 0f),
+            TouchCalibration.Point2D(100f, 100f),
+            TouchCalibration.Point2D(0f, 100f),
+        )
+        assertTrue(TouchCalibration.pointInConvexPolygon(50f, 50f, square))
+        assertFalse(TouchCalibration.pointInConvexPolygon(Float.NaN, 50f, square))
+        assertFalse(TouchCalibration.pointInConvexPolygon(50f, Float.NaN, square))
+        assertFalse(TouchCalibration.pointInConvexPolygon(Float.POSITIVE_INFINITY, 50f, square))
+    }
 }

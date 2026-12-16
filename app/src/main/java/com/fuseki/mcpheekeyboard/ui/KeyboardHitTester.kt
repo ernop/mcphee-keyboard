@@ -130,6 +130,67 @@ object KeyboardHitTester {
         return MoveRetargetAction.SWITCH_TO_TARGET
     }
 
+    data class PopupHorizontalLayout(
+        val cellWidthPx: Int,
+        val totalWidthPx: Int,
+        val xInViewPx: Int,
+    )
+
+    /**
+     * Computes horizontal geometry for an alternate-character long-press popup within [viewWidthPx].
+     * Constrains per-character cell width on narrow/split-screen windows and guarantees ordered
+     * clamp bounds so `coerceIn` can never throw [IllegalArgumentException].
+     */
+    fun layoutPopupHorizontal(
+        viewWidthPx: Int,
+        anchorCenterXInView: Float,
+        itemCount: Int,
+        preferredCellWidthPx: Int,
+        horizontalPaddingPx: Int,
+        edgeMarginPx: Int,
+    ): PopupHorizontalLayout {
+        if (itemCount <= 0) {
+            return PopupHorizontalLayout(cellWidthPx = 0, totalWidthPx = 0, xInViewPx = 0)
+        }
+        val pad = horizontalPaddingPx.coerceAtLeast(0)
+        val prefCellW = preferredCellWidthPx.coerceAtLeast(1)
+        if (viewWidthPx <= 0) {
+            val totalW = itemCount * prefCellW + pad
+            return PopupHorizontalLayout(cellWidthPx = prefCellW, totalWidthPx = totalW, xInViewPx = 0)
+        }
+        val margin = edgeMarginPx.coerceAtLeast(0).coerceAtMost(viewWidthPx / 2)
+        val maxPopupW = (viewWidthPx - 2 * margin).coerceAtLeast(1)
+        val cellW = if (itemCount.toLong() * prefCellW + pad > maxPopupW) {
+            ((maxPopupW - pad) / itemCount).coerceAtLeast(1)
+        } else {
+            prefCellW
+        }
+        val totalW = itemCount * cellW + pad
+        val minX: Int
+        val maxX: Int
+        when {
+            totalW <= viewWidthPx - 2 * margin -> {
+                minX = margin
+                maxX = viewWidthPx - totalW - margin
+            }
+            totalW <= viewWidthPx -> {
+                minX = 0
+                maxX = viewWidthPx - totalW
+            }
+            else -> {
+                minX = 0
+                maxX = 0
+            }
+        }
+        val rawX = if (anchorCenterXInView.isFinite()) (anchorCenterXInView - totalW / 2f).toInt() else minX
+        val xInView = rawX.coerceIn(minX, maxX)
+        return PopupHorizontalLayout(
+            cellWidthPx = cellW,
+            totalWidthPx = totalW,
+            xInViewPx = xInView,
+        )
+    }
+
     /**
      * Classifies whether pointer movement from a letter key has crossed from a tap (or brief thumb
      * roll) into an intentional glide-typing gesture.

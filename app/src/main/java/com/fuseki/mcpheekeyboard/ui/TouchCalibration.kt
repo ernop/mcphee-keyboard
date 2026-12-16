@@ -121,18 +121,33 @@ object TouchCalibration {
      * Builds a damped, outlier-safe [Profile] from per-key aggregates collected against fixed
      * canonical [SwipeGeometry] centers.
      */
+    private fun isFiniteAggregate(a: RawKeyAggregate): Boolean =
+        a.ch in 'a'..'z' &&
+            a.count > 0 &&
+            a.sumDx.isFinite() &&
+            a.sumDy.isFinite() &&
+            a.sumDxSq.isFinite() &&
+            a.sumDySq.isFinite()
+
+    private fun isFiniteBox(box: Box): Boolean =
+        box.left.isFinite() && box.top.isFinite() && box.right.isFinite() && box.bottom.isFinite()
+
     fun buildProfile(aggregates: List<RawKeyAggregate>): Profile {
         if (aggregates.isEmpty()) return EMPTY
+        val finiteAggs = aggregates.filter(::isFiniteAggregate)
+        if (finiteAggs.isEmpty()) return EMPTY
+
         var total = 0
-        for (a in aggregates) {
-            if (a.ch in 'a'..'z' && a.count > 0) total += a.count
+        for (a in finiteAggs) {
+            total += a.count
         }
         if (total < MIN_TOTAL_SAMPLES) return Profile(totalSamples = total)
 
-        val validAggs = aggregates.filter { it.ch in 'a'..'z' && it.count >= MIN_KEY_SAMPLES }
+        val validAggs = finiteAggs.filter { it.count >= MIN_KEY_SAMPLES }
         if (validAggs.isEmpty()) return Profile(totalSamples = total)
 
         val meanLogN = validAggs.map { ln(1.0 + it.count) }.average()
+        if (!meanLogN.isFinite()) return Profile(totalSamples = total)
         val out = HashMap<Char, KeyCalibration>(26)
 
         for (agg in validAggs) {
@@ -144,15 +159,22 @@ object TouchCalibration {
             val varX = (agg.sumDxSq / n - meanDx * meanDx).coerceAtLeast(0.0)
             val stdX = sqrt(varX).toFloat()
 
-            val biasX = (shrink * meanDx * BIAS_X_DAMPING).toFloat().coerceIn(-MAX_BIAS_X, MAX_BIAS_X)
-            // Canonical Y uses ROW_ASPECT per row, so divide by ROW_ASPECT to express biasY in row-height units.
-            val biasY = (shrinkY * (meanDy / SwipeGeometry.ROW_ASPECT) * BIAS_Y_DAMPING)
-                .toFloat()
-                .coerceIn(-MAX_BIAS_Y, MAX_BIAS_Y)
-
+            val rawBiasX = (shrink * meanDx * BIAS_X_DAMPING).toFloat()
+            val rawBiasY = (shrinkY * (meanDy / SwipeGeometry.ROW_ASPECT) * BIAS_Y_DAMPING).toFloat()
             val freqDelta = ((ln(1.0 + n) - meanLogN) * 0.14).toFloat()
-            val scatterDelta = ((stdX - 0.24f) * 0.40f).coerceIn(-0.08f, 0.14f)
+            val rawScatter = (stdX - 0.24f) * 0.40f
+            if (!stdX.isFinite() || !rawBiasX.isFinite() || !rawBiasY.isFinite() ||
+                !freqDelta.isFinite() || !rawScatter.isFinite()
+            ) {
+                continue
+            }
+
+            val biasX = rawBiasX.coerceIn(-MAX_BIAS_X, MAX_BIAS_X)
+            // Canonical Y uses ROW_ASPECT per row, so divide by ROW_ASPECT to express biasY in row-height units.
+            val biasY = rawBiasY.coerceIn(-MAX_BIAS_Y, MAX_BIAS_Y)
+            val scatterDelta = rawScatter.coerceIn(-0.08f, 0.14f)
             val rawWeight = 1.0f + (shrink.toFloat() * (freqDelta + scatterDelta))
+            if (!rawWeight.isFinite()) continue
             val widthWeight = rawWeight.coerceIn(MIN_WIDTH_WEIGHT, MAX_WIDTH_WEIGHT)
 
             out[agg.ch] = KeyCalibration(
@@ -179,12 +201,14 @@ object TouchCalibration {
         val sumDySq = DoubleArray(26)
 
         for ((rawCh, cx, cy) in samples) {
+            if (!cx.isFinite() || !cy.isFinite()) continue
             val ch = rawCh.lowercaseChar()
             if (ch !in 'a'..'z') continue
             if (cy > SPACEBAR_OUTLIER_Y) continue
             val idx = ch - 'a'
             val dx = cx - SwipeGeometry.keyX(idx)
             val dy = cy - SwipeGeometry.keyY(idx)
+            if (!dx.isFinite() || !dy.isFinite()) continue
             if (abs(dx) > MAX_CLEAN_ABS_DX || abs(dy) > MAX_CLEAN_ABS_DY) continue
             count[idx]++
             sumDx[idx] += dx.toDouble()
@@ -225,6 +249,8 @@ object TouchCalibration {
         verticalMarginPx: Float = marginPx,
     ): VoronoiLayout? {
         if (!profile.isReady || keyDefs.size != baseBoxes.size) return null
+        if (!marginPx.isFinite() || !shiftScale.isFinite() || !verticalMarginPx.isFinite()) return null
+        if (marginPx < 0f || verticalMarginPx < 0f) return null
         val scale = shiftScale.coerceIn(0f, 1f)
 
         var qRow = -1
@@ -260,14 +286,14 @@ object TouchCalibration {
             }
         }
 
-        val q = qBox ?: return null
-        val p = pBox ?: return null
-        val z = zBox ?: return null
+        val q = qBox?.takeIf(::isFiniteBox) ?: return null
+        val p = pBox?.takeIf(::isFiniteBox) ?: return null
+        val z = zBox?.takeIf(::isFiniteBox) ?: return null
         if (qRow < 0 || aRow < 0 || zRow < 0) return null
 
         val unitW = (p.centerX - q.centerX) / 9f
         val unitH = (z.centerY - q.centerY) / 2f
-        if (unitW <= 1f || unitH <= 1f) return null
+        if (!unitW.isFinite() || !unitH.isFinite() || unitW <= 1f || unitH <= 1f) return null
 
         val row0Top = q.top
         val row0Left = q.left
@@ -300,15 +326,17 @@ object TouchCalibration {
             for (c in letterCols) {
                 val ch = row[c].label[0].lowercaseChar()
                 val base = boxes[c]
+                if (!isFiniteBox(base)) return null
                 val cal = profile.forChar(ch)
-                val bx = cal?.biasX ?: 0f
-                val rawBy = cal?.biasY ?: 0f
+                val bx = cal?.biasX?.takeIf { it.isFinite() }?.coerceIn(-MAX_BIAS_X, MAX_BIAS_X) ?: 0f
+                val rawBy = cal?.biasY?.takeIf { it.isFinite() }?.coerceIn(-MAX_BIAS_Y, MAX_BIAS_Y) ?: 0f
                 // Prevent outer row-0 keys ('q', 'p') from drooping down and pinching 'a'/'w'/'l' shoulders.
                 val by = if (r == qRow && (ch == 'q' || ch == 'p')) rawBy.coerceAtMost(0.05f) else rawBy
-                val ww = cal?.widthWeight ?: 1f
+                val ww = cal?.widthWeight?.takeIf { it.isFinite() }?.coerceIn(MIN_WIDTH_WEIGHT, MAX_WIDTH_WEIGHT) ?: 1f
                 val sx = base.centerX + bx * unitW * SITE_SHIFT_GAIN * scale
                 val sy = base.centerY + by * unitH * SITE_SHIFT_GAIN * scale
                 val pw = (ww - 1f) * (unitW * unitW) * POWER_WEIGHT_SCALE * scale
+                if (!sx.isFinite() || !sy.isFinite() || !pw.isFinite()) return null
                 sites.add(
                     Site(
                         rowIndex = r,
@@ -416,6 +444,9 @@ object TouchCalibration {
         exactPolygonFirst: Boolean = true,
         verticalMarginPx: Float = marginPx,
     ): Pair<Int, Int>? {
+        if (!x.isFinite() || !y.isFinite() || !marginPx.isFinite() || !verticalMarginPx.isFinite()) {
+            return null
+        }
         if (exactPolygonFirst) {
             for (cell in layout.cells) {
                 if (pointInConvexPolygon(x, y, cell.polygon)) {
@@ -454,18 +485,35 @@ object TouchCalibration {
         hintHeightPx: Float,
         insetPx: Float,
     ): Pair<Float, Float> {
-        var topY = bounds.top + insetPx
-        var rxTop = maxXAtY(polygon, topY)
-        var rxBot = maxXAtY(polygon, topY + hintHeightPx)
-        var rightX = min(rxTop, rxBot) - insetPx
-        if (rightX < centroidX + insetPx * 1.5f) {
-            // Pitched roof (e.g., 'a'/'s'): step slightly down so the hint sits cleanly inside the slope.
-            topY = bounds.top + max(insetPx * 2f, bounds.height * 0.16f)
-            rxTop = maxXAtY(polygon, topY)
-            rxBot = maxXAtY(polygon, topY + hintHeightPx)
-            rightX = min(rxTop, rxBot) - insetPx
+        if (!isFiniteBox(bounds) || !centroidX.isFinite() || !hintHeightPx.isFinite() || !insetPx.isFinite()) {
+            val safeX = if (isFiniteBox(bounds)) bounds.centerX else 0f
+            val safeY = if (isFiniteBox(bounds)) bounds.top else 0f
+            return safeX to safeY
         }
-        return rightX.coerceIn(bounds.left + insetPx, bounds.right - insetPx) to topY
+        val safeInset = insetPx.coerceAtLeast(0f)
+        val safeHintH = hintHeightPx.coerceAtLeast(0f)
+        val minX = bounds.left + safeInset
+        val maxX = bounds.right - safeInset
+        if (minX > maxX) {
+            val clampedTop = bounds.top + safeInset.coerceAtMost(bounds.height.coerceAtLeast(0f) * 0.5f)
+            return bounds.centerX to clampedTop
+        }
+        if (polygon.isEmpty()) {
+            return maxX to (bounds.top + safeInset)
+        }
+        var topY = bounds.top + safeInset
+        var rxTop = maxXAtY(polygon, topY)
+        var rxBot = maxXAtY(polygon, topY + safeHintH)
+        var rightX = min(rxTop, rxBot) - safeInset
+        if (!rightX.isFinite() || rightX < centroidX + safeInset * 1.5f) {
+            // Pitched roof (e.g., 'a'/'s'): step slightly down so the hint sits cleanly inside the slope.
+            topY = bounds.top + max(safeInset * 2f, bounds.height.coerceAtLeast(0f) * 0.16f)
+            rxTop = maxXAtY(polygon, topY)
+            rxBot = maxXAtY(polygon, topY + safeHintH)
+            rightX = min(rxTop, rxBot) - safeInset
+        }
+        val clampedX = if (rightX.isFinite()) rightX.coerceIn(minX, maxX) else maxX
+        return clampedX to topY
     }
 
     fun maxXAtY(polygon: List<Point2D>, y: Float): Float {
@@ -494,13 +542,15 @@ object TouchCalibration {
 
     fun pointInConvexPolygon(x: Float, y: Float, polygon: List<Point2D>): Boolean {
         val n = polygon.size
-        if (n < 3) return false
+        if (n < 3 || !x.isFinite() || !y.isFinite()) return false
         var pos = false
         var neg = false
         for (i in 0 until n) {
             val a = polygon[i]
             val b = polygon[(i + 1) % n]
+            if (!a.x.isFinite() || !a.y.isFinite() || !b.x.isFinite() || !b.y.isFinite()) return false
             val cross = (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x)
+            if (!cross.isFinite()) return false
             if (cross > 1e-4f) pos = true
             else if (cross < -1e-4f) neg = true
             if (pos && neg) return false

@@ -1,7 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
-    <!-- Never back up clipboard history, typing telemetry, or AI settings/API keys. -->
+    <!-- Never back up clipboard history, typing telemetry, personal dictionaries, keyboard prefs, or AI settings/API keys. -->
     <exclude domain="database" path="." />
+    <exclude domain="device_database" path="." />
+    <exclude domain="sharedpref" path="." />
+    <exclude domain="device_sharedpref" path="." />
     <exclude domain="file" path="settings.json" />
     <exclude domain="file" path="settings.json.tmp" />
 </full-backup-content>

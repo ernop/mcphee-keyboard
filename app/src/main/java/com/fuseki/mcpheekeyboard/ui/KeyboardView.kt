@@ -785,22 +785,32 @@ class KeyboardView @JvmOverloads constructor(
 
                 if (swipeEligible) {
                     val stepPx = TRAIL_SAMPLE_STEP_DP * resources.displayMetrics.density
-                    for (h in 0 until event.historySize) {
-                        recordSwipeSample(event.getHistoricalX(idx, h), event.getHistoricalY(idx, h), stepPx)
-                    }
-                    recordSwipeSample(x, y, stepPx)
-
-                    if (!isSwiping) {
-                        val mapper = coordMapper
-                        val (row, col) = findKeyAt(x, y)
-                        if (mapper != null && y >= mapper.letterBandTop && y <= mapper.letterBandBottom) {
-                            if (row >= 0 && col >= 0) {
-                                val visitedCode = keyDefs[row][col].code
+                    val mapper = coordMapper
+                    fun recordVisitedKey(px: Float, py: Float): Pair<Int, Int> {
+                        val pos = findKeyAt(px, py)
+                        if (mapper != null && py >= mapper.letterBandTop && py <= mapper.letterBandBottom) {
+                            val (r, c) = pos
+                            if (r >= 0 && c >= 0) {
+                                val visitedCode = keyDefs[r][c].code
                                 if (visitedCode != 0 && visitedCode != swipeLastVisitedKeyCode) {
                                     swipeLastVisitedKeyCode = visitedCode
                                     swipeDistinctKeysVisited++
                                 }
                             }
+                        }
+                        return pos
+                    }
+                    for (h in 0 until event.historySize) {
+                        val hx = event.getHistoricalX(idx, h)
+                        val hy = event.getHistoricalY(idx, h)
+                        recordSwipeSample(hx, hy, stepPx)
+                        if (!isSwiping) recordVisitedKey(hx, hy)
+                    }
+                    recordSwipeSample(x, y, stepPx)
+
+                    if (!isSwiping) {
+                        val (row, col) = recordVisitedKey(x, y)
+                        if (mapper != null && y >= mapper.letterBandTop && y <= mapper.letterBandBottom) {
                             val leftStartKey = row != pressedRow || col != pressedCol
                             val netGridDist = hypot((x - downX) / mapper.unitW, (y - downY) / mapper.unitH)
                             val durationMs = (event.eventTime - touchDownEventTimeMs).coerceAtLeast(0L)
@@ -1303,11 +1313,21 @@ class KeyboardView @JvmOverloads constructor(
         if (chars.isEmpty()) return
 
         val density = resources.displayMetrics.density
-        val cellW = (38 * density).toInt()
+        val padH = (4 * density).toInt()
+        val edgeMargin = (4 * density).toInt()
+        val popupLayout = KeyboardHitTester.layoutPopupHorizontal(
+            viewWidthPx = width,
+            anchorCenterXInView = rect.centerX(),
+            itemCount = chars.size,
+            preferredCellWidthPx = (38 * density).toInt(),
+            horizontalPaddingPx = padH * 2,
+            edgeMarginPx = edgeMargin,
+        )
+        val cellW = popupLayout.cellWidthPx
         val cellH = (44 * density).toInt()
         val container = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding((4 * density).toInt(), (4 * density).toInt(), (4 * density).toInt(), (4 * density).toInt())
+            setPadding(padH, padH, padH, padH)
             background = GradientDrawable().apply {
                 setColor(popupBgColor)
                 cornerRadius = 8f * density
@@ -1324,17 +1344,15 @@ class KeyboardView @JvmOverloads constructor(
             }.also { container.addView(it) }
         }
 
-        val totalW = chars.size * cellW + (8 * density).toInt()
-        val totalH = cellH + (8 * density).toInt()
+        val totalH = cellH + padH * 2
         val loc = IntArray(2)
         getLocationInWindow(loc)
-        val x = (loc[0] + rect.centerX() - totalW / 2f).toInt()
-            .coerceIn((4 * density).toInt(), (width - totalW - (4 * density).toInt()).coerceAtLeast(0))
+        val x = loc[0] + popupLayout.xInViewPx
         val y = (loc[1] + rect.top - totalH - 6 * density).toInt()
 
         longPressChars = chars
         longPressCells = cells
-        longPressPopupX = x - loc[0]
+        longPressPopupX = popupLayout.xInViewPx + padH
         longPressCellWidthPx = cellW.toFloat()
         selectLongPressIndex(0)
 

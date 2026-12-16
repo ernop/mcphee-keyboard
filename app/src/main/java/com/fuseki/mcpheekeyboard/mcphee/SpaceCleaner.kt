@@ -31,17 +31,95 @@ object SpaceCleaner {
     private val MISSING_SPACE_AFTER_CLAUSE_RE = Regex("""([,!?;])([A-Za-z])""")
     private val MISSING_SPACE_AFTER_PERIOD_RE = Regex("""([a-z]{2,}|[\)\]"'\u201d])\.([A-Z][a-z])""")
 
+    private const val ESC_CHAR = '\uE000'
+    private const val SPAN_MARKER = '\uE001'
+    private const val LITERAL_ESC_MARKER = '\uE002'
+    private const val SPAN_END = '\uE003'
+    private const val NIBBLE_BASE = 0xE010
+
+    private fun encodeSpanToken(index: Int, out: StringBuilder) {
+        out.append(ESC_CHAR).append(SPAN_MARKER)
+        // Encode index using PUA nibbles so no spacing/punctuation regex can interact with it.
+        var v = index
+        val start = out.length
+        do {
+            out.append((NIBBLE_BASE + (v and 0xF)).toChar())
+            v = v ushr 4
+        } while (v != 0)
+        // Order does not affect round-trip as long as decode matches; keep little-endian for simplicity.
+        if (out.length == start) out.append(NIBBLE_BASE.toChar())
+        out.append(SPAN_END)
+    }
+
+    private fun appendEscapedSegment(segment: String, out: StringBuilder) {
+        var i = 0
+        while (i < segment.length) {
+            val ch = segment[i]
+            if (ch == ESC_CHAR) {
+                out.append(ESC_CHAR).append(LITERAL_ESC_MARKER)
+            } else {
+                out.append(ch)
+            }
+            i++
+        }
+    }
+
+    private fun restoreProtectedSpans(encoded: String, protected: List<String>): String {
+        val out = StringBuilder(encoded.length)
+        var i = 0
+        while (i < encoded.length) {
+            val ch = encoded[i]
+            if (ch == ESC_CHAR && i + 1 < encoded.length) {
+                when (encoded[i + 1]) {
+                    LITERAL_ESC_MARKER -> {
+                        out.append(ESC_CHAR)
+                        i += 2
+                        continue
+                    }
+                    SPAN_MARKER -> {
+                        var j = i + 2
+                        var idx = 0
+                        var shift = 0
+                        while (j < encoded.length && encoded[j] != SPAN_END) {
+                            idx = idx or ((encoded[j].code - NIBBLE_BASE) shl shift)
+                            shift += 4
+                            j++
+                        }
+                        if (j < encoded.length && encoded[j] == SPAN_END && idx in protected.indices) {
+                            out.append(protected[idx])
+                            i = j + 1
+                            continue
+                        }
+                    }
+                }
+            }
+            out.append(ch)
+            i++
+        }
+        return out.toString()
+    }
+
     fun clean(input: String): CleanResult {
         if (input.isEmpty()) return CleanResult(input, 0)
         var changes = 0
 
-        // Preserve URLs and emails verbatim via temporary tokens so punctuation rules never touch them.
+        // Preserve URLs and emails verbatim via collision-free escaped PUA tokens so literal PUA text is never altered.
         val protected = ArrayList<String>()
-        var working = URL_OR_EMAIL_RE.replace(input) { m ->
+        val encoded = StringBuilder(input.length + 16)
+        var cursor = 0
+        for (match in URL_OR_EMAIL_RE.findAll(input)) {
+            if (match.range.first > cursor) {
+                appendEscapedSegment(input.substring(cursor, match.range.first), encoded)
+            }
             val idx = protected.size
-            protected.add(m.value)
-            "\uE000$idx\uE001"
+            protected.add(match.value)
+            encodeSpanToken(idx, encoded)
+            cursor = match.range.last + 1
         }
+        if (cursor < input.length) {
+            appendEscapedSegment(input.substring(cursor), encoded)
+        }
+        var working = encoded.toString()
 
         val noInv = working.replace(INVISIBLE_RE) { changes++; "" }
         working = noInv
@@ -81,10 +159,7 @@ object SpaceCleaner {
             }
             line
         }
-        var out = cleanedLines.joinToString("\n")
-        for (i in protected.indices) {
-            out = out.replace("\uE000$i\uE001", protected[i])
-        }
+        val out = restoreProtectedSpans(cleanedLines.joinToString("\n"), protected)
         return CleanResult(text = out, changeCount = if (out == input) 0 else changes.coerceAtLeast(1))
     }
 }

@@ -69,73 +69,231 @@ object VoiceTextFormatter {
     }
 }
 
+internal interface VoiceRecognizerAdapter {
+    fun startListening()
+    fun stopListening()
+    fun cancel()
+    fun destroy()
+}
+
+internal interface VoiceRecognizerListener {
+    fun onReadyForSpeech()
+    fun onPartialText(partial: String?)
+    fun onFinalText(finalText: String?)
+    fun onError(errorCode: Int)
+}
+
+internal interface VoiceEngineFactory {
+    fun hasRecordAudioPermission(): Boolean
+    fun isServiceAvailable(): Boolean
+    fun create(listener: VoiceRecognizerListener): VoiceRecognizerAdapter?
+}
+
 /**
  * In-keyboard speech-to-text controller backed by Android's system [SpeechRecognizer]
  * (preferring Pixel/Android 12+ on-device recognition via `createOnDeviceSpeechRecognizer`,
  * matching Gboard's local speech engine without switching IMEs).
  */
-class VoiceDictationController(
-    private val context: Context,
+class VoiceDictationController internal constructor(
+    private val factory: VoiceEngineFactory,
     private val callback: Callback,
+    private val logInfo: (String) -> Unit = { msg -> Log.i(TAG, msg) },
+    private val logWarn: (String) -> Unit = { msg -> Log.w(TAG, msg) },
+    private val logError: (String) -> Unit = { msg -> Log.e(TAG, msg) },
 ) {
+
+    constructor(context: Context, callback: Callback) : this(
+        factory = AndroidVoiceEngineFactory(context),
+        callback = callback,
+    )
 
     interface Callback {
         fun onVoiceStateChanged(listening: Boolean, partialText: String?)
-        fun onVoiceFinalText(spokenText: String)
+        fun onVoiceFinalText(sessionId: Long, spokenText: String)
         fun onVoiceError(errorCode: String, userMessage: String)
     }
 
-    private var recognizer: SpeechRecognizer? = null
+    private var recognizer: VoiceRecognizerAdapter? = null
     private var listening: Boolean = false
+    private var stopping: Boolean = false
     private var latestPartial: String? = null
-    private var ignoringCancelError: Boolean = false
+    private var currentSessionId: Long = 0L
 
     val isListening: Boolean get() = listening
+    val activeSessionId: Long get() = currentSessionId
 
-    fun hasRecordAudioPermission(): Boolean =
-        ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
-            PackageManager.PERMISSION_GRANTED
+    fun hasRecordAudioPermission(): Boolean = factory.hasRecordAudioPermission()
 
-    fun isServiceAvailable(): Boolean {
-        val onDevice = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-            SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
-        return onDevice || SpeechRecognizer.isRecognitionAvailable(context)
-    }
+    fun isServiceAvailable(): Boolean = factory.isServiceAvailable()
 
     fun start(): Boolean {
         if (!hasRecordAudioPermission()) {
-            Log.w(TAG, "VOICE_START_REJECTED code=VOICE_PERMISSION")
+            logWarn("VOICE_START_REJECTED code=VOICE_PERMISSION")
             callback.onVoiceError("VOICE_PERMISSION", "Mic permission needed")
             return false
         }
         destroyRecognizer()
 
-        val useOnDevice = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-            SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
-        val rec = try {
-            when {
-                useOnDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
-                    SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
-                SpeechRecognizer.isRecognitionAvailable(context) ->
-                    SpeechRecognizer.createSpeechRecognizer(context)
-                else -> null
+        val sid = ++currentSessionId
+        val sessionListener = object : VoiceRecognizerListener {
+            override fun onReadyForSpeech() {
+                if (sid != currentSessionId || !listening) return
+                callback.onVoiceStateChanged(listening = true, partialText = latestPartial)
             }
+
+            override fun onPartialText(partial: String?) {
+                if (sid != currentSessionId || !listening) return
+                val trimmed = partial?.trim()
+                if (!trimmed.isNullOrEmpty() && trimmed != latestPartial) {
+                    latestPartial = trimmed
+                    callback.onVoiceStateChanged(listening = true, partialText = trimmed)
+                }
+            }
+
+            override fun onFinalText(finalText: String?) {
+                if (sid != currentSessionId) return
+                val best = finalText?.trim().orEmpty()
+                val hadPartial = !latestPartial.isNullOrBlank()
+                destroyRecognizer()
+                callback.onVoiceStateChanged(listening = false, partialText = null)
+                if (best.isNotEmpty()) {
+                    logInfo("VOICE_RESULT chars=${best.length}")
+                    callback.onVoiceFinalText(sid, best)
+                } else {
+                    logWarn("VOICE_RESULT_EMPTY hadPartial=$hadPartial")
+                    callback.onVoiceError("VOICE_NO_MATCH", "No speech recognized")
+                }
+            }
+
+            override fun onError(errorCode: Int) {
+                if (sid != currentSessionId) return
+                val hadPartial = !latestPartial.isNullOrBlank()
+                destroyRecognizer()
+                callback.onVoiceStateChanged(listening = false, partialText = null)
+                val (code, msg) = VoiceTextFormatter.describeError(errorCode)
+                logWarn("VOICE_ERROR code=$code raw=$errorCode hadPartial=$hadPartial")
+                callback.onVoiceError(code, msg)
+            }
+        }
+
+        val rec = try {
+            factory.create(sessionListener)
         } catch (t: Throwable) {
-            Log.e(TAG, "VOICE_INIT_FAILED onDevice=$useOnDevice err=${t.javaClass.simpleName}")
+            logError("VOICE_INIT_FAILED err=${t.javaClass.simpleName}")
             callback.onVoiceError("VOICE_INIT_FAILED", "Voice engine failed to start")
             return false
         }
 
         if (rec == null) {
-            Log.w(TAG, "VOICE_START_REJECTED code=VOICE_SERVICE_UNAVAILABLE")
+            logWarn("VOICE_START_REJECTED code=VOICE_SERVICE_UNAVAILABLE")
             callback.onVoiceError("VOICE_SERVICE_UNAVAILABLE", "No speech recognition service available")
             return false
         }
 
         recognizer = rec
         latestPartial = null
-        ignoringCancelError = false
-        rec.setRecognitionListener(listener)
+        stopping = false
+
+        try {
+            listening = true
+            callback.onVoiceStateChanged(listening = true, partialText = null)
+            rec.startListening()
+            val stillActive = listening && currentSessionId == sid
+            if (stillActive) {
+                logInfo("VOICE_START ok=true sid=$sid")
+            }
+            return stillActive
+        } catch (t: Throwable) {
+            logError("VOICE_START_FAILED err=${t.javaClass.simpleName}")
+            destroyRecognizer()
+            callback.onVoiceStateChanged(listening = false, partialText = null)
+            callback.onVoiceError("VOICE_START_FAILED", "Failed to start voice input")
+            return false
+        }
+    }
+
+    /**
+     * Stops listening and asks the recognizer to finalize any speech already captured, even if no
+     * partial transcript has arrived yet. A second stop while already finalizing cancels cleanly.
+     */
+    fun stop() {
+        val rec = recognizer ?: run {
+            if (listening) {
+                listening = false
+                stopping = false
+                latestPartial = null
+                callback.onVoiceStateChanged(listening = false, partialText = null)
+            }
+            return
+        }
+        if (stopping) {
+            cancel()
+            return
+        }
+        stopping = true
+        runCatching { rec.stopListening() }.onFailure { err ->
+            logError("VOICE_STOP_FAILED err=${err.javaClass.simpleName}")
+            cancel()
+            callback.onVoiceError("VOICE_STOP_FAILED", "Voice stop failed; try again")
+        }
+    }
+
+    /** Immediately aborts voice input and releases the microphone without inserting text. */
+    fun cancel() {
+        val wasActive = listening || recognizer != null
+        destroyRecognizer()
+        if (wasActive) {
+            callback.onVoiceStateChanged(listening = false, partialText = null)
+        }
+    }
+
+    fun destroy() {
+        destroyRecognizer()
+    }
+
+    private fun destroyRecognizer() {
+        // Bump session ID first so any callbacks triggered during cancel/destroy are ignored.
+        currentSessionId++
+        listening = false
+        stopping = false
+        latestPartial = null
+        val rec = recognizer
+        recognizer = null
+        if (rec != null) {
+            runCatching { rec.cancel() }
+            runCatching { rec.destroy() }
+        }
+    }
+
+    companion object {
+        private const val TAG = "VoiceDictation"
+    }
+}
+
+private class AndroidVoiceEngineFactory(
+    private val context: Context,
+) : VoiceEngineFactory {
+
+    override fun hasRecordAudioPermission(): Boolean =
+        ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+
+    override fun isServiceAvailable(): Boolean {
+        val onDevice = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+        return onDevice || SpeechRecognizer.isRecognitionAvailable(context)
+    }
+
+    override fun create(listener: VoiceRecognizerListener): VoiceRecognizerAdapter? {
+        val useOnDevice = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+        val rec = when {
+            useOnDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
+                SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+            SpeechRecognizer.isRecognitionAvailable(context) ->
+                SpeechRecognizer.createSpeechRecognizer(context)
+            else -> null
+        } ?: return null
 
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -150,132 +308,33 @@ class VoiceDictationController(
             }
         }
 
-        try {
-            listening = true
-            callback.onVoiceStateChanged(listening = true, partialText = null)
-            rec.startListening(intent)
-            Log.i(TAG, "VOICE_START ok=true onDevice=$useOnDevice")
-            return true
-        } catch (t: Throwable) {
-            Log.e(TAG, "VOICE_START_FAILED onDevice=$useOnDevice err=${t.javaClass.simpleName}")
-            destroyRecognizer()
-            callback.onVoiceError("VOICE_START_FAILED", "Failed to start voice input")
-            return false
-        }
-    }
-
-    /** Stops listening and asks the recognizer to finalize any speech already captured. */
-    fun stop() {
-        val rec = recognizer ?: run {
-            if (listening) {
-                listening = false
-                latestPartial = null
-                callback.onVoiceStateChanged(listening = false, partialText = null)
+        rec.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) = listener.onReadyForSpeech()
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() {}
+            override fun onError(error: Int) = listener.onError(error)
+            override fun onResults(results: Bundle?) {
+                val best = results
+                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull { it.isNotBlank() }
+                listener.onFinalText(best)
             }
-            return
-        }
-        val partial = latestPartial?.trim().orEmpty()
-        if (partial.isEmpty()) {
-            cancel()
-            return
-        }
-        runCatching { rec.stopListening() }.onFailure {
-            cancel()
-        }
-    }
-
-    /** Immediately aborts voice input and releases the microphone without inserting text. */
-    fun cancel() {
-        val wasActive = listening || recognizer != null
-        ignoringCancelError = true
-        destroyRecognizer()
-        if (wasActive) {
-            callback.onVoiceStateChanged(listening = false, partialText = null)
-        }
-    }
-
-    fun destroy() {
-        ignoringCancelError = true
-        destroyRecognizer()
-    }
-
-    private fun destroyRecognizer() {
-        listening = false
-        latestPartial = null
-        val rec = recognizer
-        recognizer = null
-        if (rec != null) {
-            runCatching { rec.cancel() }
-            runCatching { rec.destroy() }
-        }
-    }
-
-    private val listener = object : RecognitionListener {
-        override fun onReadyForSpeech(params: Bundle?) {
-            if (listening) {
-                callback.onVoiceStateChanged(listening = true, partialText = latestPartial)
+            override fun onPartialResults(partialResults: Bundle?) {
+                val partial = partialResults
+                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull { it.isNotBlank() }
+                listener.onPartialText(partial)
             }
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+        })
+
+        return object : VoiceRecognizerAdapter {
+            override fun startListening() = rec.startListening(intent)
+            override fun stopListening() = rec.stopListening()
+            override fun cancel() = rec.cancel()
+            override fun destroy() = rec.destroy()
         }
-
-        override fun onBeginningOfSpeech() {}
-        override fun onRmsChanged(rmsdB: Float) {}
-        override fun onBufferReceived(buffer: ByteArray?) {}
-
-        override fun onEndOfSpeech() {
-            // Keep UI visibly finishing until onResults / onError delivers.
-        }
-
-        override fun onError(error: Int) {
-            val ignore = ignoringCancelError
-            val partial = latestPartial?.trim().orEmpty()
-            destroyRecognizer()
-            callback.onVoiceStateChanged(listening = false, partialText = null)
-            if (ignore) return
-
-            // If user stopped after speaking and recognizer returned NO_MATCH/TIMEOUT with partial text,
-            // do not silently drop spoken words or invent them; report clear error unless partial wasn't finalized.
-            val (code, msg) = VoiceTextFormatter.describeError(error)
-            Log.w(TAG, "VOICE_ERROR code=$code raw=$error hadPartial=${partial.isNotEmpty()}")
-            if (error != SpeechRecognizer.ERROR_CLIENT) {
-                callback.onVoiceError(code, msg)
-            }
-        }
-
-        override fun onResults(results: Bundle?) {
-            val best = results
-                ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                ?.firstOrNull { it.isNotBlank() }
-                ?.trim()
-                .orEmpty()
-            val fallbackPartial = latestPartial?.trim().orEmpty()
-            destroyRecognizer()
-            callback.onVoiceStateChanged(listening = false, partialText = null)
-            val chosen = best.ifEmpty { fallbackPartial }
-            if (chosen.isNotEmpty()) {
-                Log.i(TAG, "VOICE_RESULT chars=${chosen.length}")
-                callback.onVoiceFinalText(chosen)
-            } else {
-                Log.w(TAG, "VOICE_RESULT_EMPTY")
-                callback.onVoiceError("VOICE_NO_MATCH", "No speech recognized")
-            }
-        }
-
-        override fun onPartialResults(partialResults: Bundle?) {
-            if (!listening) return
-            val partial = partialResults
-                ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                ?.firstOrNull { it.isNotBlank() }
-                ?.trim()
-            if (!partial.isNullOrEmpty() && partial != latestPartial) {
-                latestPartial = partial
-                callback.onVoiceStateChanged(listening = true, partialText = partial)
-            }
-        }
-
-        override fun onEvent(eventType: Int, params: Bundle?) {}
-    }
-
-    companion object {
-        private const val TAG = "VoiceDictation"
     }
 }
