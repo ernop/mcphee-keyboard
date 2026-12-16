@@ -323,6 +323,7 @@ class SettingsActivity : AppCompatActivity() {
         val checkAutoCorrect = findViewById<CheckBox>(R.id.checkAutoCorrect)
         val checkSlideTyping = findViewById<CheckBox>(R.id.checkSlideTyping)
         val checkTelemetry = findViewById<CheckBox>(R.id.checkTelemetry)
+        val designGroup = findViewById<RadioGroup>(R.id.radioGroupQwertyDesign)
         val heightGroup = findViewById<RadioGroup>(R.id.radioGroupHeight)
         val touchAdaptGroup = findViewById<RadioGroup>(R.id.radioGroupTouchAdapt)
 
@@ -351,6 +352,22 @@ class SettingsActivity : AppCompatActivity() {
         checkTelemetry.setOnCheckedChangeListener { _, isChecked ->
             prefsStore.telemetryEnabled = isChecked
             updateTelemetryStatus()
+        }
+
+        val designId = when (prefsStore.qwertyDesign) {
+            PrefsStore.QwertyDesign.A1_INVERTED_T -> R.id.radioDesignA1
+            PrefsStore.QwertyDesign.A2_NAV_STRIP -> R.id.radioDesignA2
+            PrefsStore.QwertyDesign.A3_ONE_HANDED -> R.id.radioDesignA3
+            PrefsStore.QwertyDesign.CLASSIC -> R.id.radioDesignClassic
+        }
+        designGroup.check(designId)
+        designGroup.setOnCheckedChangeListener { _, checkedId ->
+            prefsStore.qwertyDesign = when (checkedId) {
+                R.id.radioDesignA2 -> PrefsStore.QwertyDesign.A2_NAV_STRIP
+                R.id.radioDesignA3 -> PrefsStore.QwertyDesign.A3_ONE_HANDED
+                R.id.radioDesignClassic -> PrefsStore.QwertyDesign.CLASSIC
+                else -> PrefsStore.QwertyDesign.A1_INVERTED_T
+            }
         }
 
         val heightId = when (prefsStore.heightPreset) {

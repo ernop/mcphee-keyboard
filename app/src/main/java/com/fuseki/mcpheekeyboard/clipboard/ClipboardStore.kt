@@ -18,18 +18,26 @@ class ClipboardStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 timestamp INTEGER NOT NULL,
                 category TEXT NOT NULL,
                 is_pinned INTEGER NOT NULL DEFAULT 0,
-                source_app TEXT
+                source_app TEXT,
+                image_path TEXT,
+                mime_type TEXT
             )
             """.trimIndent()
         )
         db.execSQL("CREATE INDEX idx_clips_pin_ts ON $TABLE_CLIPS(is_pinned DESC, timestamp DESC)")
         db.execSQL("CREATE INDEX idx_clips_content ON $TABLE_CLIPS(content)")
+        db.execSQL("CREATE INDEX idx_clips_image_path ON $TABLE_CLIPS(image_path)")
         createPhrasesTable(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) {
             createPhrasesTable(db)
+        }
+        if (oldVersion < 3) {
+            db.execSQL("ALTER TABLE $TABLE_CLIPS ADD COLUMN image_path TEXT")
+            db.execSQL("ALTER TABLE $TABLE_CLIPS ADD COLUMN mime_type TEXT")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_clips_image_path ON $TABLE_CLIPS(image_path)")
         }
     }
 
@@ -86,6 +94,111 @@ class ClipboardStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         } finally {
             db.endTransaction()
         }
+    }
+
+    @Synchronized
+    fun saveOrBumpImage(
+        label: String,
+        imagePath: String,
+        mimeType: String,
+        sourceApp: String?,
+        maxUnpinnedImages: Int = 30,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Pair<ClipItem, List<String>> {
+        val db = writableDatabase
+        val evictedPaths = ArrayList<String>()
+        db.beginTransaction()
+        try {
+            val existingId = db.query(
+                TABLE_CLIPS,
+                arrayOf("id"),
+                "image_path = ?",
+                arrayOf(imagePath),
+                null,
+                null,
+                null,
+                "1",
+            ).use { c -> if (c.moveToFirst()) c.getLong(0) else null }
+
+            val id = if (existingId != null) {
+                val values = ContentValues().apply {
+                    put("content", label)
+                    put("timestamp", nowMs)
+                    put("mime_type", mimeType)
+                    if (sourceApp != null) put("source_app", sourceApp)
+                }
+                db.update(TABLE_CLIPS, values, "id = ?", arrayOf(existingId.toString()))
+                existingId
+            } else {
+                val values = ContentValues().apply {
+                    put("content", label)
+                    put("timestamp", nowMs)
+                    put("category", ClipItem.CATEGORY_IMAGE)
+                    put("is_pinned", 0)
+                    put("source_app", sourceApp)
+                    put("image_path", imagePath)
+                    put("mime_type", mimeType)
+                }
+                val inserted = db.insert(TABLE_CLIPS, null, values)
+                if (maxUnpinnedImages > 0) {
+                    evictedPaths.addAll(pruneUnpinnedImages(db, maxUnpinnedImages))
+                }
+                inserted
+            }
+            val saved = db.query(
+                TABLE_CLIPS,
+                COLUMNS,
+                "id = ?",
+                arrayOf(id.toString()),
+                null,
+                null,
+                null,
+                "1",
+            ).use { c ->
+                if (c.moveToFirst()) readRow(c) else ClipItem(
+                    id = id,
+                    content = label,
+                    timestamp = nowMs,
+                    category = ClipItem.CATEGORY_IMAGE,
+                    isPinned = false,
+                    sourceApp = sourceApp,
+                    imagePath = imagePath,
+                    mimeType = mimeType,
+                )
+            }
+            db.setTransactionSuccessful()
+            return saved to evictedPaths
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun pruneUnpinnedImages(db: SQLiteDatabase, maxUnpinnedImages: Int): List<String> {
+        val keep = maxUnpinnedImages.coerceAtLeast(1)
+        val toDelete = ArrayList<Pair<Long, String>>()
+        db.rawQuery(
+            """
+            SELECT id, image_path FROM $TABLE_CLIPS
+            WHERE category = ? AND is_pinned = 0 AND id NOT IN (
+                SELECT id FROM $TABLE_CLIPS
+                WHERE category = ? AND is_pinned = 0
+                ORDER BY timestamp DESC
+                LIMIT ?
+            )
+            """.trimIndent(),
+            arrayOf(ClipItem.CATEGORY_IMAGE, ClipItem.CATEGORY_IMAGE, keep.toString()),
+        ).use { c ->
+            while (c.moveToNext()) {
+                val path = if (c.isNull(1)) "" else c.getString(1)
+                toDelete.add(c.getLong(0) to path)
+            }
+        }
+        val evicted = ArrayList<String>()
+        for ((id, path) in toDelete) {
+            db.delete(TABLE_CLIPS, "id = ?", arrayOf(id.toString()))
+            if (path.isNotBlank()) evicted.add(path)
+        }
+        return evicted
     }
 
     @Synchronized
@@ -173,13 +286,41 @@ class ClipboardStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
     }
 
     @Synchronized
-    fun deleteById(id: Long) {
-        writableDatabase.delete(TABLE_CLIPS, "id = ?", arrayOf(id.toString()))
+    fun deleteById(id: Long): String? {
+        val db = writableDatabase
+        val imagePath = db.query(
+            TABLE_CLIPS,
+            arrayOf("image_path"),
+            "id = ?",
+            arrayOf(id.toString()),
+            null,
+            null,
+            null,
+            "1",
+        ).use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getString(0) else null }
+        db.delete(TABLE_CLIPS, "id = ?", arrayOf(id.toString()))
+        return imagePath
     }
 
     @Synchronized
-    fun clearUnpinned(): Int {
-        return writableDatabase.delete(TABLE_CLIPS, "is_pinned = 0", null)
+    fun clearUnpinned(): List<String> {
+        val db = writableDatabase
+        val imagePaths = ArrayList<String>()
+        db.query(
+            TABLE_CLIPS,
+            arrayOf("image_path"),
+            "is_pinned = 0 AND image_path IS NOT NULL",
+            null,
+            null,
+            null,
+            null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                if (!c.isNull(0)) imagePaths.add(c.getString(0))
+            }
+        }
+        db.delete(TABLE_CLIPS, "is_pinned = 0", null)
+        return imagePaths
     }
 
     private fun findIdByContent(db: SQLiteDatabase, content: String): Long? {
@@ -229,6 +370,8 @@ class ClipboardStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             category = cursor.getString(3),
             isPinned = cursor.getInt(4) != 0,
             sourceApp = if (cursor.isNull(5)) null else cursor.getString(5),
+            imagePath = if (cursor.isNull(6)) null else cursor.getString(6),
+            mimeType = if (cursor.isNull(7)) null else cursor.getString(7),
         )
     }
 
@@ -324,10 +467,10 @@ class ClipboardStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
     companion object {
         private const val DB_NAME = "mcphee_keyboard_clips.db"
-        private const val DB_VERSION = 2
+        private const val DB_VERSION = 3
         private const val TABLE_CLIPS = "clip_items"
         private const val TABLE_PHRASES = "personal_phrases"
-        private val COLUMNS = arrayOf("id", "content", "timestamp", "category", "is_pinned", "source_app")
+        private val COLUMNS = arrayOf("id", "content", "timestamp", "category", "is_pinned", "source_app", "image_path", "mime_type")
         private val PHRASE_COLUMNS = arrayOf("id", "shortcut", "body", "is_pinned", "updated_at")
     }
 }

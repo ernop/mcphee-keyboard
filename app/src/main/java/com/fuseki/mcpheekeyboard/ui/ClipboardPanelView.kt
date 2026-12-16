@@ -6,12 +6,14 @@ import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import com.fuseki.mcpheekeyboard.R
 import com.fuseki.mcpheekeyboard.clipboard.ClipItem
+import com.fuseki.mcpheekeyboard.clipboard.ClipThumbnailCache
 import com.fuseki.mcpheekeyboard.clipboard.PhraseItem
 
 /**
@@ -289,16 +291,36 @@ class ClipboardPanelView(context: Context) : LinearLayout(context) {
         }
 
         val isUrl = clip.category == ClipItem.CATEGORY_URL
+        if (clip.isImage) {
+            val thumbBmp = ClipThumbnailCache.getOrDecode(clip.imagePath, dp(52))
+            if (thumbBmp != null) {
+                val thumbView = ImageView(context).apply {
+                    setImageBitmap(thumbBmp)
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    clipToOutline = true
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(5).toFloat()
+                    }
+                }
+                row.addView(thumbView, LayoutParams(dp(46), dp(46)).apply {
+                    marginEnd = dp(8)
+                })
+            }
+        }
         val textCol = LinearLayout(context).apply { orientation = VERTICAL }
         textCol.addView(TextView(context).apply {
-            text = if (isUrl && indented) clip.pathPreview(32) else clip.preview(if (isUrl) 34 else 64)
+            text = when {
+                clip.isImage -> clip.preview(40)
+                isUrl && indented -> clip.pathPreview(32)
+                else -> clip.preview(if (isUrl) 34 else 64)
+            }
             setTextColor(textPrimary)
             textSize = 13.5f
-            maxLines = if (isUrl) 1 else 2
+            maxLines = if (isUrl || clip.isImage) 1 else 2
             ellipsize = TextUtils.TruncateAt.END
         })
         textCol.addView(TextView(context).apply {
-            text = clip.metadataSummary()
+            text = if (clip.isImage) "Tap to insert image" else clip.metadataSummary()
             setTextColor(textSecondary)
             textSize = 11f
         })

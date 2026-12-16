@@ -81,6 +81,8 @@ class ActionUtilityBarView(context: Context) : LinearLayout(context) {
     private var lastHasUndo: Boolean? = null
     private var lastUndoLabel: String? = null
     private var lastNavActive: Boolean? = null
+    private var lastShowNavButton: Boolean? = null
+    private var currentWidthPx: Int = 0
 
     init {
         orientation = VERTICAL
@@ -167,6 +169,7 @@ class ActionUtilityBarView(context: Context) : LinearLayout(context) {
         hasUndo: Boolean = false,
         undoLabel: String? = null,
         navActive: Boolean = false,
+        showNavButton: Boolean = true,
     ) {
         val wordStateKey = when {
             cursorWord == null -> WORD_NONE
@@ -180,7 +183,8 @@ class ActionUtilityBarView(context: Context) : LinearLayout(context) {
             showCopiedFeedback == lastShowCopiedFeedback &&
             hasUndo == lastHasUndo &&
             undoLabel == lastUndoLabel &&
-            navActive == lastNavActive
+            navActive == lastNavActive &&
+            showNavButton == lastShowNavButton
         ) {
             return
         }
@@ -188,6 +192,7 @@ class ActionUtilityBarView(context: Context) : LinearLayout(context) {
         val undoChanged = hasUndo != lastHasUndo || undoLabel != lastUndoLabel
         val wordChanged = wordStateKey != lastWordStateKey
         val navChanged = navActive != lastNavActive
+        val showNavChanged = showNavButton != lastShowNavButton
 
         lastWordStateKey = wordStateKey
         lastAllowClipboardActions = allowClipboardActions
@@ -195,6 +200,12 @@ class ActionUtilityBarView(context: Context) : LinearLayout(context) {
         lastHasUndo = hasUndo
         lastUndoLabel = undoLabel
         lastNavActive = navActive
+        lastShowNavButton = showNavButton
+
+        if (showNavChanged) {
+            setVis(navBtn, if (showNavButton) View.VISIBLE else View.GONE)
+            layoutPrimaryButtons(currentWidthPx)
+        }
 
         if (navChanged) {
             if (navActive) {
@@ -273,21 +284,29 @@ class ActionUtilityBarView(context: Context) : LinearLayout(context) {
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         if (w <= 0 || w == oldw) return
+        currentWidthPx = w
+        layoutPrimaryButtons(w)
+    }
+
+    private fun layoutPrimaryButtons(w: Int) {
+        if (w <= 0) return
+        val visibleButtons = primaryButtons.filter { it.first.visibility == View.VISIBLE }
+        if (visibleButtons.isEmpty()) return
         val padH = dp(4) * 2
         val gap = dp(4)
-        val totalGaps = gap * (primaryButtons.size - 1)
+        val totalGaps = gap * (visibleButtons.size - 1)
         val avail = (w - padH - totalGaps).coerceAtLeast(dp(320))
-        val weightSum = primaryButtons.sumOf { it.second.toDouble() }.toFloat()
+        val weightSum = visibleButtons.sumOf { it.second.toDouble() }.toFloat()
         var allocated = 0
-        primaryButtons.forEachIndexed { idx, (btn, weight) ->
-            val targetW = if (idx == primaryButtons.lastIndex) {
+        visibleButtons.forEachIndexed { idx, (btn, weight) ->
+            val targetW = if (idx == visibleButtons.lastIndex) {
                 (avail - allocated).coerceAtLeast(dp(38))
             } else {
                 ((avail * (weight / weightSum)).toInt()).coerceAtLeast(dp(38))
             }
             allocated += targetW
             val lp = btn.layoutParams as LayoutParams
-            val targetMarginEnd = if (idx == primaryButtons.lastIndex) 0 else gap
+            val targetMarginEnd = if (idx == visibleButtons.lastIndex) 0 else gap
             if (lp.width != targetW || lp.marginEnd != targetMarginEnd) {
                 lp.width = targetW
                 lp.height = dp(37)

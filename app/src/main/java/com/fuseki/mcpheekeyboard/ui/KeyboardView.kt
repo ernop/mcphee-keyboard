@@ -50,6 +50,7 @@ class KeyboardView @JvmOverloads constructor(
 
     var currentLayout: KeyboardLayout = KeyboardLayout.QWERTY
         private set
+    private var qwertyDesign: PrefsStore.QwertyDesign = PrefsStore.QwertyDesign.A1_INVERTED_T
     private var shiftMode: ShiftMode = ShiftMode.OFF
     private var includeNumberRow: Boolean = false
     private var heightScale: Float = 1.0f
@@ -59,7 +60,7 @@ class KeyboardView @JvmOverloads constructor(
     private var touchAdaptMode: PrefsStore.TouchAdaptMode = PrefsStore.TouchAdaptMode.OFF
     private var touchCalibration: TouchCalibration.Profile = TouchCalibration.EMPTY
 
-    private var keyDefs: List<List<KeyDef>> = KeyboardLayout.QWERTY.getRows(false)
+    private var keyDefs: List<List<KeyDef>> = KeyboardLayout.QWERTY.getRows(false, qwertyDesign)
     private var baseKeyRects: MutableList<MutableList<RectF>> = mutableListOf()
     private var keyRects: MutableList<MutableList<RectF>> = mutableListOf()
     private var keyHitBoxes: List<List<KeyHitBox>> = emptyList()
@@ -89,6 +90,8 @@ class KeyboardView @JvmOverloads constructor(
     private var spaceTrackpadAccumX: Float = 0f
     private var startedOnBackspace: Boolean = false
     private var didBackspaceSwipeWordDelete: Boolean = false
+    private var startedOnArrowCode: Int = 0
+    private var didArrowFlick: Boolean = false
     private var swipeTotalGridDist: Float = 0f
     private var swipeLastVisitedKeyCode: Int = 0
     private var swipeDistinctKeysVisited: Int = 0
@@ -198,6 +201,14 @@ class KeyboardView @JvmOverloads constructor(
         refreshRows()
     }
 
+    fun setQwertyDesign(design: PrefsStore.QwertyDesign) {
+        if (qwertyDesign == design) return
+        qwertyDesign = design
+        if (currentLayout == KeyboardLayout.QWERTY) {
+            refreshRows()
+        }
+    }
+
     fun setNumberRowEnabled(enabled: Boolean) {
         if (includeNumberRow == enabled) return
         includeNumberRow = enabled
@@ -284,8 +295,13 @@ class KeyboardView @JvmOverloads constructor(
         staticBitmapDirty = true
     }
 
-    private fun rowHeightPx(rowIndex: Int, rowCount: Int, scaledKeyH: Float): Float =
-        if (rowIndex == rowCount - 1) scaledKeyH * BOTTOM_ROW_HEIGHT_MULT else scaledKeyH
+    private fun rowHeightPx(rowIndex: Int, rowCount: Int, scaledKeyH: Float): Float {
+        val row = keyDefs.getOrNull(rowIndex)
+        if (row != null && row.isNotEmpty() && row.all { it.code in KeyCode.NAV_STRIP_CODES }) {
+            return scaledKeyH * NAV_STRIP_HEIGHT_MULT
+        }
+        return if (rowIndex == rowCount - 1) scaledKeyH * BOTTOM_ROW_HEIGHT_MULT else scaledKeyH
+    }
 
     fun currentKeyboardHeightPx(): Int {
         val scaledKeyH = baseKeyHeight * heightScale
@@ -301,7 +317,7 @@ class KeyboardView @JvmOverloads constructor(
     }
 
     private fun refreshRows() {
-        keyDefs = currentLayout.getRows(includeNumberRow)
+        keyDefs = currentLayout.getRows(includeNumberRow, qwertyDesign)
         staticBitmapDirty = true
         clearTouchState()
         requestLayout()
@@ -570,14 +586,14 @@ class KeyboardView @JvmOverloads constructor(
         }
 
         when {
-            keyDef.code == KeyCode.SHIFT -> drawShiftIcon(canvas, labelCenterX, labelCenterY, fgColor)
-            keyDef.code == KeyCode.DELETE -> drawBackspaceIcon(canvas, labelCenterX, labelCenterY, fgColor)
+            keyDef.code == KeyCode.SHIFT -> drawShiftIcon(canvas, labelCenterX, labelCenterY, fgColor, rect.width())
+            keyDef.code == KeyCode.DELETE -> drawBackspaceIcon(canvas, labelCenterX, labelCenterY, fgColor, rect.width())
             keyDef.code == KeyCode.ENTER && enterLabel == "\u21b5" -> drawEnterArrowIcon(canvas, labelCenterX, labelCenterY, fgColor)
             else -> {
                 val displayLabel = displayLabelFor(keyDef)
                 textPaint.color = fgColor
                 textPaint.textSize = when {
-                    displayLabel.length > 3 -> keyTextSizeSmall * 0.92f
+                    displayLabel.length > 3 -> keyTextSizeSmall * 0.90f
                     displayLabel.length > 1 -> keyTextSizeSmall
                     else -> keyTextSize
                 }
@@ -587,7 +603,10 @@ class KeyboardView @JvmOverloads constructor(
             }
         }
 
-        if (keyDef.longPressChars.isNotEmpty() && !keyDef.isSpecial) {
+        if (keyDef.flickHint.isNotEmpty()) {
+            val inset = density * 3.5f
+            canvas.drawText(keyDef.flickHint, rect.right - inset, rect.top - hintPaint.ascent() + inset * 0.35f, hintPaint)
+        } else if (keyDef.longPressChars.isNotEmpty() && !keyDef.isSpecial) {
             val hint = keyDef.longPressChars.first().toString()
             val inset = density * 4.5f
             if (voronoiCell != null) {
@@ -606,10 +625,11 @@ class KeyboardView @JvmOverloads constructor(
         }
     }
 
-    private fun drawShiftIcon(canvas: Canvas, cx: Float, cy: Float, color: Int) {
-        val h = 16.5f * density
-        val headW = 17f * density
-        val stemW = 7.5f * density
+    private fun drawShiftIcon(canvas: Canvas, cx: Float, cy: Float, color: Int, keyWidthPx: Float) {
+        val scale = (keyWidthPx / (38f * density)).coerceIn(0.76f, 1.0f)
+        val h = 16.5f * density * scale
+        val headW = 17f * density * scale
+        val stemW = 7.5f * density * scale
         val yOffset = if (shiftMode == ShiftMode.CAPS_LOCK) -2f * density else 0f
         val top = cy - h * 0.5f + yOffset
         val mid = cy + 0.5f * density + yOffset
@@ -631,8 +651,8 @@ class KeyboardView @JvmOverloads constructor(
             iconFillPaint.color = color
             canvas.drawPath(iconPath, iconFillPaint)
             if (shiftMode == ShiftMode.CAPS_LOCK) {
-                val barW = 12f * density
-                val barTop = bot + 3.2f * density
+                val barW = 12f * density * scale
+                val barTop = bot + 3.0f * density
                 canvas.drawRoundRect(
                     cx - barW * 0.5f,
                     barTop,
@@ -646,14 +666,15 @@ class KeyboardView @JvmOverloads constructor(
         }
     }
 
-    private fun drawBackspaceIcon(canvas: Canvas, cx: Float, cy: Float, color: Int) {
-        val w = 21f * density
-        val h = 15f * density
+    private fun drawBackspaceIcon(canvas: Canvas, cx: Float, cy: Float, color: Int, keyWidthPx: Float) {
+        val scale = (keyWidthPx / (40f * density)).coerceIn(0.76f, 1.0f)
+        val w = 21f * density * scale
+        val h = 15f * density * scale
         val left = cx - w * 0.5f
         val right = cx + w * 0.5f
         val top = cy - h * 0.5f
         val bot = cy + h * 0.5f
-        val tip = left + 5.8f * density
+        val tip = left + 5.8f * density * scale
         iconPath.reset()
         iconPath.moveTo(left, cy)
         iconPath.lineTo(tip, top)
@@ -665,8 +686,8 @@ class KeyboardView @JvmOverloads constructor(
         canvas.drawPath(iconPath, iconStrokePaint)
 
         // Centered 'x' inside the backspace outline
-        val xCx = cx + 2.2f * density
-        val arm = 3.2f * density
+        val xCx = cx + 2.2f * density * scale
+        val arm = 3.2f * density * scale
         canvas.drawLine(xCx - arm, cy - arm, xCx + arm, cy + arm, iconStrokePaint)
         canvas.drawLine(xCx + arm, cy - arm, xCx - arm, cy + arm, iconStrokePaint)
     }
@@ -866,6 +887,32 @@ class KeyboardView @JvmOverloads constructor(
                     return true
                 }
 
+                // Directional flicks on top-level Inverted-T arrows: ←/→ flick jumps word, ↑/↓ flick jumps Home/End.
+                if (startedOnArrowCode != 0) {
+                    if (!didRepeat && !didArrowFlick) {
+                        val dx = x - downX
+                        val dy = y - downY
+                        val flickPx = ARROW_FLICK_DP * density
+                        val flickAction = when (startedOnArrowCode) {
+                            KeyCode.LEFT -> if (dx <= -flickPx && abs(dx) > abs(dy) * 1.2f) KeyCode.WORD_LEFT else 0
+                            KeyCode.RIGHT -> if (dx >= flickPx && abs(dx) > abs(dy) * 1.2f) KeyCode.WORD_RIGHT else 0
+                            KeyCode.UP -> if (dy <= -flickPx && abs(dy) > abs(dx) * 1.2f) KeyCode.HOME else 0
+                            KeyCode.DOWN -> if (dy >= flickPx && abs(dy) > abs(dx) * 1.2f) KeyCode.END else 0
+                            else -> 0
+                        }
+                        if (flickAction != 0) {
+                            didArrowFlick = true
+                            cancelHoldRunnables()
+                            dismissKeyPreview()
+                            if (hapticsEnabled) {
+                                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            }
+                            listener?.onKeyPress(flickAction, "")
+                        }
+                    }
+                    return true
+                }
+
                 val moveThreshold = (coordMapper?.unitW ?: (40f * resources.displayMetrics.density)) * 0.45f
                 if (hypot(x - downX, y - downY) >= moveThreshold) {
                     val (row, col) = findKeyAt(x, y)
@@ -935,6 +982,12 @@ class KeyboardView @JvmOverloads constructor(
         spaceTrackpadAccumX = 0f
         startedOnBackspace = keyDef?.code == KeyCode.DELETE
         didBackspaceSwipeWordDelete = false
+        startedOnArrowCode = if (keyDef != null && keyDef.code in KeyCode.ARROWS && keyDef.flickHint.isNotEmpty()) {
+            keyDef.code
+        } else {
+            0
+        }
+        didArrowFlick = false
         swipeEligible = slideTypingEnabled &&
             currentLayout == KeyboardLayout.QWERTY &&
             coordMapper != null &&
@@ -976,7 +1029,7 @@ class KeyboardView @JvmOverloads constructor(
             return true
         }
 
-        if (isSpaceTrackpad || didBackspaceSwipeWordDelete) {
+        if (isSpaceTrackpad || didBackspaceSwipeWordDelete || didArrowFlick) {
             clearTouchState()
             return true
         }
@@ -1046,6 +1099,8 @@ class KeyboardView @JvmOverloads constructor(
         spaceTrackpadAccumX = 0f
         startedOnBackspace = false
         didBackspaceSwipeWordDelete = false
+        startedOnArrowCode = 0
+        didArrowFlick = false
         swipeTotalGridDist = 0f
         swipeLastVisitedKeyCode = 0
         swipeDistinctKeysVisited = 0
@@ -1103,6 +1158,7 @@ class KeyboardView @JvmOverloads constructor(
         if (currentLayout != KeyboardLayout.QWERTY) return null
         var qRect: RectF? = null
         var pRect: RectF? = null
+        var aRect: RectF? = null
         var zRect: RectF? = null
         for ((rowIdx, row) in keyDefs.withIndex()) {
             val rectRow = sourceRects.getOrNull(rowIdx) ?: continue
@@ -1111,21 +1167,29 @@ class KeyboardView @JvmOverloads constructor(
                 when (keyDef.label) {
                     "q" -> qRect = rect
                     "p" -> pRect = rect
+                    "a" -> aRect = rect
                     "z" -> zRect = rect
                 }
             }
         }
         val q = qRect ?: return null
         val p = pRect ?: return null
+        val a = aRect ?: return null
         val z = zRect ?: return null
         val unitW = (p.centerX() - q.centerX()) / 9f
         val unitH = (z.centerY() - q.centerY()) / 2f
         if (unitW <= 1f || unitH <= 1f) return null
+        // Compensate per-row horizontal offsets (A1/A3 shift Row 1/2 left by 0.5u) so all 26 letters
+        // still project onto canonical SwipeGeometry coordinates cleanly.
+        val row1DeltaX = (q.centerX() + 0.5f * unitW) - a.centerX()
+        val row2DeltaX = (q.centerX() + 1.5f * unitW) - z.centerX()
         return SwipeCoordMapper(
             qCenterX = q.centerX(),
             qCenterY = q.centerY(),
             unitW = unitW,
             unitH = unitH,
+            row1DeltaX = row1DeltaX,
+            row2DeltaX = row2DeltaX,
             letterBandTop = q.top - keyMarginV,
             letterBandBottom = z.bottom + keyMarginV * 1.2f,
         )
@@ -1139,13 +1203,24 @@ class KeyboardView @JvmOverloads constructor(
         val qCenterY: Float,
         val unitW: Float,
         val unitH: Float,
+        val row1DeltaX: Float,
+        val row2DeltaX: Float,
         val letterBandTop: Float,
         val letterBandBottom: Float,
     ) {
-        fun toCanonical(px: Float, py: Float): SwipePoint = SwipePoint(
-            x = (px - qCenterX) / unitW + SwipeGeometry.Q_CANONICAL_X,
-            y = (py - qCenterY) * SwipeGeometry.ROW_ASPECT / unitH + SwipeGeometry.Q_CANONICAL_Y,
-        )
+        fun toCanonical(px: Float, py: Float): SwipePoint {
+            val rowF = (py - qCenterY) / unitH
+            val deltaX = when {
+                rowF <= 0f -> 0f
+                rowF < 1f -> row1DeltaX * rowF
+                rowF < 2f -> row1DeltaX + (row2DeltaX - row1DeltaX) * (rowF - 1f)
+                else -> row2DeltaX
+            }
+            return SwipePoint(
+                x = (px + deltaX - qCenterX) / unitW + SwipeGeometry.Q_CANONICAL_X,
+                y = rowF * SwipeGeometry.ROW_ASPECT + SwipeGeometry.Q_CANONICAL_Y,
+            )
+        }
     }
 
     private fun setPressedKey(row: Int, col: Int) {
@@ -1345,6 +1420,8 @@ class KeyboardView @JvmOverloads constructor(
         private const val TRAIL_MAX_SEGMENTS = 26
         private const val MAX_SWIPE_SAMPLES = 512
         private const val BOTTOM_ROW_HEIGHT_MULT = 1.08f
+        private const val NAV_STRIP_HEIGHT_MULT = 0.76f
+        private const val ARROW_FLICK_DP = 20f
         private const val SPACE_TRACKPAD_ACTIVATE_DP = 30f
         private const val SPACE_TRACKPAD_STEP_DP = 13f
         private const val VISIBLE_BORDER_SHIFT_SCALE = 0.45f

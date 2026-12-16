@@ -9,8 +9,18 @@ data class ClipItem(
     val category: String = detectCategory(content),
     val isPinned: Boolean = false,
     val sourceApp: String? = null,
+    val imagePath: String? = null,
+    val mimeType: String? = null,
 ) {
-    fun preview(maxLength: Int = 36): String = formatPreview(content, category, maxLength)
+    val isImage: Boolean
+        get() = category == CATEGORY_IMAGE && !imagePath.isNullOrBlank()
+
+    fun preview(maxLength: Int = 36): String {
+        if (category == CATEGORY_IMAGE) {
+            return content.ifBlank { "Image" }
+        }
+        return formatPreview(content, category, maxLength)
+    }
 
     /** Relative path preview (omitting host) for URLs nested under a [ClipDisplayEntry.DomainGroup]. */
     fun pathPreview(maxLength: Int = 32): String {
@@ -25,6 +35,10 @@ data class ClipItem(
     fun urlHost(): String? = if (category == CATEGORY_URL) extractUrlHost(content) else null
 
     fun metadataSummary(): String = when (category) {
+        CATEGORY_IMAGE -> {
+            val ext = imageExtensionForMime(mimeType).uppercase(Locale.US)
+            if (content.startsWith("Image")) content else "IMG \u00b7 $ext"
+        }
         CATEGORY_URL -> urlHost()?.let { "URL \u00b7 $it" } ?: "URL \u00b7 ${content.length} chars"
         CATEGORY_OTP -> "OTP \u00b7 ${content.trim().length} digits"
         CATEGORY_CODE -> "CODE \u00b7 ${content.length} chars"
@@ -44,6 +58,20 @@ data class ClipItem(
         const val CATEGORY_URL = "url"
         const val CATEGORY_CODE = "code"
         const val CATEGORY_OTP = "otp"
+        const val CATEGORY_IMAGE = "image"
+
+        fun imageExtensionForMime(mimeType: String?): String = when (mimeType?.lowercase(Locale.US)?.substringBefore(';')?.trim()) {
+            "image/jpeg", "image/jpg" -> "jpg"
+            "image/webp" -> "webp"
+            "image/gif" -> "gif"
+            "image/bmp" -> "bmp"
+            else -> "png"
+        }
+
+        fun formatImageLabel(width: Int, height: Int, mimeType: String?): String {
+            val ext = imageExtensionForMime(mimeType).uppercase(Locale.US)
+            return if (width > 0 && height > 0) "Image \u00b7 ${width}\u00d7${height} $ext" else "Image \u00b7 $ext"
+        }
 
         private val INVISIBLE_CHARS_RE = Regex("[\u200B\u200C\u200D\uFEFF]")
         private val WHITESPACE_RUN_RE = Regex("[\\s\u00A0]+")

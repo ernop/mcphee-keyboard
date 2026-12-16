@@ -74,4 +74,28 @@ class ClipItemTest {
         assertFalse(ClipboardRepository.isEphemeralBrowserBlobUrl("https://multiimageclient.example/photo.png"))
         assertFalse(ClipboardRepository.isEphemeralBrowserBlobUrl("a blob of paint"))
     }
+
+    @Test
+    fun formatsImageClipMetadataAndExtensionsCleanly() {
+        assertEquals("png", ClipItem.imageExtensionForMime("image/png"))
+        assertEquals("jpg", ClipItem.imageExtensionForMime("image/jpeg"))
+        assertEquals("webp", ClipItem.imageExtensionForMime("image/webp; charset=binary"))
+        assertEquals("gif", ClipItem.imageExtensionForMime("image/gif"))
+        assertEquals("Image \u00b7 1080\u00d71920 PNG", ClipItem.formatImageLabel(1080, 1920, "image/png"))
+        assertEquals("Image \u00b7 JPG", ClipItem.formatImageLabel(0, 0, "image/jpeg"))
+
+        val img = ClipItem(
+            id = 42L,
+            content = "Image \u00b7 800\u00d7600 PNG",
+            category = ClipItem.CATEGORY_IMAGE,
+            imagePath = "/data/user/0/com.fuseki.mcpheekeyboard/files/clipboard_images/abc.png",
+            mimeType = "image/png",
+        )
+        assertTrue(img.isImage)
+        assertEquals("Image \u00b7 800\u00d7600 PNG", img.preview(40))
+        assertEquals("Image \u00b7 800\u00d7600 PNG", img.metadataSummary())
+
+        val textClip = ClipItem(content = "hello")
+        assertFalse(textClip.isImage)
+    }
 }

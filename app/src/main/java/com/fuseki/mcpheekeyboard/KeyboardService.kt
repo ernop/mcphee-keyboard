@@ -1,6 +1,7 @@
 package com.fuseki.mcpheekeyboard
 
 import android.content.BroadcastReceiver
+import android.content.ClipDescription
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -25,6 +26,9 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.core.view.inputmethod.EditorInfoCompat
+import androidx.core.view.inputmethod.InputConnectionCompat
+import androidx.core.view.inputmethod.InputContentInfoCompat
 import com.fuseki.mcpheekeyboard.clipboard.ClipItem
 import com.fuseki.mcpheekeyboard.clipboard.ClipboardHistoryActivity
 import com.fuseki.mcpheekeyboard.clipboard.ClipboardRepository
@@ -241,10 +245,15 @@ class KeyboardService :
     private var inputGeneration: Long = 0L
     private var selectMode = false
     private var suppressNextSelectionAnalyze: Boolean = false
+    private val prefsChangeListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+        applyPrefsToViews()
+        renderUtilityBar()
+    }
 
     override fun onCreate() {
         super.onCreate()
         prefsStore = PrefsStore(this)
+        prefsStore.registerChangeListener(prefsChangeListener)
         SwipeEngineHolder.ensureStarted(this)
         voiceController = VoiceDictationController(
             context = this,
@@ -636,6 +645,9 @@ class KeyboardService :
     }
 
     override fun onDestroy() {
+        if (::prefsStore.isInitialized) {
+            prefsStore.unregisterChangeListener(prefsChangeListener)
+        }
         voiceController?.destroy()
         voiceController = null
         closeTelemetrySession(ic = null)
@@ -2605,9 +2617,9 @@ class KeyboardService :
 
     override fun onSaveLatestClipAsPhrase() {
         val repo = clipboardRepository ?: return
-        val latest = recentClips.firstOrNull()?.content?.trim().orEmpty()
+        val latest = recentClips.firstOrNull { !it.isImage }?.content?.trim().orEmpty()
         if (latest.isEmpty()) {
-            showTransientNotice("Clipboard history is empty")
+            showTransientNotice("No text clip in clipboard history")
             return
         }
         saveRawTextAsPhrase(repo, latest, "Saved clip as phrase")
@@ -2681,6 +2693,18 @@ class KeyboardService :
             return
         }
         if (!isSensitiveFieldSession()) {
+            if (repo?.hasImagePrimaryClip() == true) {
+                serviceScope.launch {
+                    val savedImg = runCatching { repo.capturePrimaryImageNow(currentPackageName) }.getOrNull()
+                    if (savedImg != null && savedImg.isImage) {
+                        pasteImageClip(savedImg)
+                    } else {
+                        invalidateLocalTypingState()
+                        performContextActionOrReport(ic, android.R.id.paste, "Paste")
+                    }
+                }
+                return
+            }
             repo?.captureCurrentClipboard(currentPackageName)
         }
         val latest = recentClips.firstOrNull()
@@ -3024,6 +3048,7 @@ class KeyboardService :
     private fun applyPrefsToViews() {
         keyboardView?.apply {
             setHapticsEnabled(prefsStore.hapticsEnabled)
+            setQwertyDesign(prefsStore.qwertyDesign)
             setNumberRowEnabled(prefsStore.numberRowEnabled)
             setHeightScale(prefsStore.heightPreset.scale)
             setSlideTypingEnabled(prefsStore.slideTypingEnabled && !currentFieldIsPassword)
@@ -3984,6 +4009,10 @@ class KeyboardService :
     }
 
     private fun pasteClipContent(clip: ClipItem) {
+        if (clip.isImage) {
+            pasteImageClip(clip)
+            return
+        }
         val ic = currentInputConnection ?: return
         clearAutoInsertedSpace()
         invalidateLocalTypingState()
@@ -3991,6 +4020,93 @@ class KeyboardService :
         hasSelection = false
         scheduleSuggestionRefresh(delayMs = 0L)
         scheduleAnalyze(delayMs = BOUNDARY_ANALYZE_DEBOUNCE_MS)
+    }
+
+    /**
+     * Inserts a cached clipboard image directly into the active field:
+     * - If the app advertises image MIME support in [EditorInfoCompat.getContentMimeTypes] (Signal,
+     *   Discord, Messages, Gmail, ChatGPT, Claude, etc.), uses Android's native
+     *   [InputConnectionCompat.commitContent] with a [androidx.core.content.FileProvider] URI.
+     * - Otherwise (e.g. mobile Chrome/Firefox web editors that handle DOM `paste` events), places
+     *   the FileProvider image URI on the system clipboard and triggers [android.R.id.paste].
+     */
+    private fun pasteImageClip(clip: ClipItem) {
+        val ic = currentInputConnection ?: return
+        val editorInfo = currentInputEditorInfo ?: run {
+            showTransientNotice("No active field for image paste")
+            return
+        }
+        val repo = clipboardRepository ?: return
+        val contentUri = repo.getFileProviderUri(clip) ?: run {
+            Log.w(TAG, "IMAGE_CLIP_FILE_MISSING id=${clip.id}")
+            showTransientNotice("Image file no longer available")
+            return
+        }
+        val mime = clip.mimeType?.takeIf { it.startsWith("image/", ignoreCase = true) } ?: "image/png"
+        val targetPkg = editorInfo.packageName?.trim().orEmpty()
+        if (targetPkg.isNotEmpty()) {
+            runCatching {
+                grantUriPermission(targetPkg, contentUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }.onFailure { err ->
+                Log.w(TAG, "IMAGE_URI_GRANT_FAILED pkg=$targetPkg err=${err.javaClass.simpleName}")
+            }
+        }
+
+        val acceptedMimes = EditorInfoCompat.getContentMimeTypes(editorInfo)
+        val acceptsCommitContent = acceptedMimes.any { accepted ->
+            ClipDescription.compareMimeTypes(mime, accepted) ||
+                ClipDescription.compareMimeTypes("image/*", accepted)
+        }
+
+        clearAutoInsertedSpace()
+        invalidateLocalTypingState()
+
+        if (acceptsCommitContent) {
+            val contentInfo = InputContentInfoCompat(
+                contentUri,
+                ClipDescription("Image", arrayOf(mime)),
+                null,
+            )
+            val ok = runCatching {
+                InputConnectionCompat.commitContent(
+                    ic,
+                    editorInfo,
+                    contentInfo,
+                    InputConnectionCompat.INPUT_CONTENT_GRANT_READ_URI_PERMISSION,
+                    null,
+                )
+            }.onFailure { err ->
+                Log.e(TAG, "IMAGE_COMMIT_CONTENT_ERROR pkg=$targetPkg mime=$mime err=${err.javaClass.simpleName}")
+            }.getOrDefault(false)
+            if (ok) {
+                if (drawerMode == DrawerMode.CLIPBOARD) {
+                    drawerMode = DrawerMode.KEYS
+                    syncDrawerVisibility()
+                    renderUi()
+                }
+                recordKeyTelemetry("image_paste", KeyCode.PASTE, mime)
+            } else {
+                Log.w(TAG, "IMAGE_COMMIT_CONTENT_REJECTED pkg=$targetPkg mime=$mime")
+                showTransientNotice("This field rejected image paste")
+            }
+            return
+        }
+
+        // Host editor (e.g. mobile browser web input) did not advertise commitContent MIME types;
+        // stage the FileProvider URI on the system clipboard and invoke native Paste so DOM `paste` listeners fire.
+        repo.copyImageToSystemClipboard(contentUri)
+        val pasted = runCatching { ic.performContextMenuAction(android.R.id.paste) }.getOrDefault(false)
+        if (pasted) {
+            if (drawerMode == DrawerMode.CLIPBOARD) {
+                drawerMode = DrawerMode.KEYS
+                syncDrawerVisibility()
+                renderUi()
+            }
+            recordKeyTelemetry("image_paste_menu", KeyCode.PASTE, mime)
+        } else {
+            Log.w(TAG, "IMAGE_PASTE_UNSUPPORTED pkg=$targetPkg mime=$mime accepted=${acceptedMimes.joinToString(",")}")
+            showTransientNotice("This field doesn't accept pasted images")
+        }
     }
 
     private fun toggleSymbolsLayout() {
@@ -4782,6 +4898,7 @@ class KeyboardService :
             hasUndo = lastUndoRecord != null || lastAutoCorrectState != null,
             undoLabel = undoText,
             navActive = drawerMode == DrawerMode.KEYS && keyboardView?.currentLayout == KeyboardLayout.NAV,
+            showNavButton = !prefsStore.qwertyDesign.hasTopLevelNav,
         )
     }
 

@@ -124,6 +124,7 @@ object KeyboardHitTester {
         if (currentKeyCode == 0) return MoveRetargetAction.CANCEL_PRESS
         if (currentKeyCode == targetKeyCode) return MoveRetargetAction.KEEP_CURRENT
         if (startKeyCode == KeyCode.FORWARD_DELETE) return MoveRetargetAction.KEEP_CURRENT
+        if (startKeyCode in KeyCode.NAV_STRIP_CODES) return MoveRetargetAction.KEEP_CURRENT
         if (startKeyCode == KeyCode.ENTER) return MoveRetargetAction.CANCEL_PRESS
         if (targetKeyCode == KeyCode.ENTER) return MoveRetargetAction.KEEP_CURRENT
         return MoveRetargetAction.SWITCH_TO_TARGET

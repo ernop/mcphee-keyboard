@@ -1,5 +1,6 @@
 package com.fuseki.mcpheekeyboard
 
+import com.fuseki.mcpheekeyboard.PrefsStore
 import com.fuseki.mcpheekeyboard.ui.KeyCode
 import com.fuseki.mcpheekeyboard.ui.KeyHitBox
 import com.fuseki.mcpheekeyboard.ui.KeyboardHitTester
@@ -205,6 +206,68 @@ class KeyboardLayoutTest {
         assertEquals(
             KeyboardHitTester.MoveRetargetAction.SWITCH_TO_TARGET,
             KeyboardHitTester.resolveMoveRetarget('a'.code, 's'.code, 'a'.code),
+        )
+    }
+
+    @Test
+    fun allThreeRedesignModesHaveExactRowWeightsTopLevelArrowsAndFullAlphabet() {
+        val alphabet = ('a'..'z').map { it.toString() }.toSet()
+
+        for (design in PrefsStore.QwertyDesign.entries) {
+            assertEquals(design, PrefsStore.QwertyDesign.fromId(design.id))
+            for (includeNum in listOf(false, true)) {
+                val rows = KeyboardLayout.QWERTY.getRows(includeNumberRow = includeNum, qwertyDesign = design)
+                val expectedRowCount = when (design) {
+                    PrefsStore.QwertyDesign.A2_NAV_STRIP -> if (includeNum) 6 else 5
+                    else -> if (includeNum) 5 else 4
+                }
+                assertEquals("${design.name} (num=$includeNum) row count", expectedRowCount, rows.size)
+                for ((rIdx, row) in rows.withIndex()) {
+                    val sum = row.sumOf { it.width.toDouble() }
+                    assertEquals("${design.name} (num=$includeNum) row $rIdx weight sum", 10.0, sum, 1e-3)
+                }
+                val flat = rows.flatten().filter { !it.isSpacer }
+                val letters = flat.filter { !it.isSpecial && it.label.length == 1 && it.label[0] in 'a'..'z' }
+                    .map { it.label }
+                    .toSet()
+                assertEquals("${design.name} missing alphabet letters", alphabet, letters)
+                assertTrue("${design.name} needs Shift", flat.any { it.code == KeyCode.SHIFT })
+                assertTrue("${design.name} needs Backspace", flat.any { it.code == KeyCode.DELETE })
+                assertTrue("${design.name} needs Del", flat.any { it.code == KeyCode.FORWARD_DELETE })
+                assertTrue("${design.name} needs Space", flat.any { it.code == KeyCode.SPACE })
+                assertTrue("${design.name} needs Enter", flat.any { it.code == KeyCode.ENTER })
+
+                if (design.hasTopLevelNav) {
+                    for (arrow in listOf(KeyCode.LEFT, KeyCode.RIGHT, KeyCode.UP, KeyCode.DOWN)) {
+                        assertTrue("${design.name} must expose $arrow top-level", flat.any { it.code == arrow })
+                    }
+                    // Shift shrunk to <= 1.0u in all 3 redesigns
+                    val shiftKey = flat.first { it.code == KeyCode.SHIFT }
+                    assertTrue("${design.name} Shift should be <= 1.0u, got ${shiftKey.width}", shiftKey.width <= 1.0f + 1e-4f)
+                }
+            }
+        }
+
+        // A2 exposes direct top-level word-nav and Home/End; A3 exposes left rail word-nav + Select
+        val a2Flat = KeyboardLayout.QWERTY.getRows(false, PrefsStore.QwertyDesign.A2_NAV_STRIP).flatten()
+        assertTrue(a2Flat.any { it.code == KeyCode.WORD_LEFT })
+        assertTrue(a2Flat.any { it.code == KeyCode.WORD_RIGHT })
+        assertTrue(a2Flat.any { it.code == KeyCode.HOME })
+        assertTrue(a2Flat.any { it.code == KeyCode.END })
+
+        val a3Flat = KeyboardLayout.QWERTY.getRows(false, PrefsStore.QwertyDesign.A3_ONE_HANDED).flatten()
+        assertTrue(a3Flat.any { it.code == KeyCode.WORD_LEFT })
+        assertTrue(a3Flat.any { it.code == KeyCode.WORD_RIGHT })
+        assertTrue(a3Flat.any { it.code == KeyCode.SELECT_TOGGLE })
+
+        // Arrow keys never slide-retarget onto Enter or Delete
+        assertEquals(
+            KeyboardHitTester.MoveRetargetAction.KEEP_CURRENT,
+            KeyboardHitTester.resolveMoveRetarget(KeyCode.RIGHT, KeyCode.RIGHT, KeyCode.ENTER),
+        )
+        assertEquals(
+            KeyboardHitTester.MoveRetargetAction.KEEP_CURRENT,
+            KeyboardHitTester.resolveMoveRetarget(KeyCode.UP, KeyCode.UP, KeyCode.DELETE),
         )
     }
 }

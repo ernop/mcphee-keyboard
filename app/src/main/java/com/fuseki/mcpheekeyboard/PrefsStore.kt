@@ -18,6 +18,14 @@ class PrefsStore(context: Context) {
         return deContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     }
 
+    fun registerChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) {
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+    }
+
+    fun unregisterChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) {
+        prefs.unregisterOnSharedPreferenceChangeListener(listener)
+    }
+
     var hapticsEnabled: Boolean
         get() = prefs.getBoolean(KEY_HAPTICS, true)
         set(value) = prefs.edit().putBoolean(KEY_HAPTICS, value).apply()
@@ -45,6 +53,10 @@ class PrefsStore(context: Context) {
     var heightPreset: HeightPreset
         get() = HeightPreset.fromId(prefs.getString(KEY_HEIGHT_PRESET, HeightPreset.NORMAL.id))
         set(value) = prefs.edit().putString(KEY_HEIGHT_PRESET, value.id).apply()
+
+    var qwertyDesign: QwertyDesign
+        get() = QwertyDesign.fromId(prefs.getString(KEY_QWERTY_DESIGN, QwertyDesign.A1_INVERTED_T.id))
+        set(value) = prefs.edit().putString(KEY_QWERTY_DESIGN, value.id).apply()
 
     var touchAdaptMode: TouchAdaptMode
         get() = TouchAdaptMode.fromId(prefs.getString(KEY_TOUCH_ADAPT_MODE, TouchAdaptMode.OFF.id))
@@ -89,6 +101,18 @@ class PrefsStore(context: Context) {
         }
     }
 
+    enum class QwertyDesign(val id: String, val label: String, val hasTopLevelNav: Boolean) {
+        A1_INVERTED_T("a1_inverted_t", "A1: Inverted-T (Del over \u232b, 0 extra height)", true),
+        A2_NAV_STRIP("a2_nav_strip", "A2: Top Nav Strip + side-by-side \u232b Del", true),
+        A3_ONE_HANDED("a3_one_handed", "A3: 1-Handed Right + Inverted-T + word rail", true),
+        CLASSIC("classic", "Classic QWERTY (original layout)", false);
+
+        companion object {
+            fun fromId(id: String?): QwertyDesign =
+                entries.firstOrNull { it.id == id } ?: A1_INVERTED_T
+        }
+    }
+
     enum class TouchAdaptMode(val id: String, val label: String) {
         OFF("off", "Standard (uniform)"),
         INVISIBLE("invisible", "Invisible hitboxes"),
@@ -113,6 +137,7 @@ class PrefsStore(context: Context) {
         private const val KEY_SLIDE_TYPING = "slide_typing_enabled"
         private const val KEY_TELEMETRY = "telemetry_enabled"
         private const val KEY_HEIGHT_PRESET = "height_preset"
+        private const val KEY_QWERTY_DESIGN = "qwerty_design"
         private const val KEY_TOUCH_ADAPT_MODE = "touch_adapt_mode"
         private const val KEY_DEFAULT_PROFILE = "default_profile"
         private const val KEY_PKG_PROFILE_PREFIX = "pkg_profile_"

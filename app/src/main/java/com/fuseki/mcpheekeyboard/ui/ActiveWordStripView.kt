@@ -2,6 +2,7 @@ package com.fuseki.mcpheekeyboard.ui
 
 import android.content.Context
 import android.graphics.Typeface
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
 import android.view.Gravity
@@ -12,6 +13,7 @@ import android.widget.TextView
 import androidx.core.content.ContextCompat
 import com.fuseki.mcpheekeyboard.R
 import com.fuseki.mcpheekeyboard.clipboard.ClipItem
+import com.fuseki.mcpheekeyboard.clipboard.ClipThumbnailCache
 import com.fuseki.mcpheekeyboard.clipboard.ClipboardRepository
 import com.fuseki.mcpheekeyboard.clipboard.PhraseItem
 import com.fuseki.mcpheekeyboard.mcphee.TextEditPlanner
@@ -51,6 +53,7 @@ class ActiveWordStripView(context: Context) : LinearLayout(context) {
         var lastFgColor: Int = 0,
         var lastStrokeColor: Int = 0,
         var lastStrokeWidth: Int = -1,
+        var lastThumbPath: String? = null,
     )
 
     private val chipScroll: HorizontalScrollView
@@ -163,6 +166,7 @@ class ActiveWordStripView(context: Context) : LinearLayout(context) {
             strokeColor: Int? = null,
             padH: Int = chipPadH,
             compact: Boolean = false,
+            thumbImagePath: String? = null,
             onClick: () -> Unit,
         ) {
             if (used >= MAX_CHIPS) return
@@ -172,6 +176,27 @@ class ActiveWordStripView(context: Context) : LinearLayout(context) {
             val tv = slot.view
             if (tv.paddingLeft != padH || tv.paddingRight != padH) {
                 tv.setPadding(padH, 0, padH, 0)
+            }
+            if (slot.lastThumbPath != thumbImagePath) {
+                slot.lastThumbPath = thumbImagePath
+                val bmp = if (!thumbImagePath.isNullOrBlank()) {
+                    ClipThumbnailCache.getOrDecode(thumbImagePath, dp(34))
+                } else {
+                    null
+                }
+                if (bmp != null) {
+                    val thumbH = dp(32)
+                    val thumbW = ((bmp.width.toFloat() / bmp.height.coerceAtLeast(1)) * thumbH)
+                        .toInt().coerceIn(dp(24), dp(54))
+                    val drawable = BitmapDrawable(resources, bmp).apply {
+                        setBounds(0, 0, thumbW, thumbH)
+                    }
+                    tv.setCompoundDrawablesRelative(drawable, null, null, null)
+                    tv.compoundDrawablePadding = dp(6)
+                } else {
+                    tv.setCompoundDrawablesRelative(null, null, null, null)
+                    tv.compoundDrawablePadding = 0
+                }
             }
             if (tv.text?.toString() != label) {
                 tv.text = label
@@ -366,10 +391,25 @@ class ActiveWordStripView(context: Context) : LinearLayout(context) {
                 .filterNot { ClipboardRepository.isEphemeralBrowserBlobUrl(it.content) }
                 .take(3)
             for (clip in usableClips) {
-                val maxLen = if (clip.category == ClipItem.CATEGORY_URL) 20 else 26
-                val label = (if (clip.isPinned) "\u2605 " else "") + clip.preview(maxLen)
-                bindChip(label, btnSurface, textSecondary, bold = false, strokeColor = keyBorderColor) {
-                    listener?.onClipChipClicked(clip)
+                if (clip.isImage) {
+                    val label = (if (clip.isPinned) "\u2605 " else "") + "Paste image"
+                    bindChip(
+                        label = label,
+                        bgColor = btnSurface,
+                        fgColor = textPrimary,
+                        bold = false,
+                        strokeColor = accentColor,
+                        padH = dp(8),
+                        thumbImagePath = clip.imagePath,
+                    ) {
+                        listener?.onClipChipClicked(clip)
+                    }
+                } else {
+                    val maxLen = if (clip.category == ClipItem.CATEGORY_URL) 20 else 26
+                    val label = (if (clip.isPinned) "\u2605 " else "") + clip.preview(maxLen)
+                    bindChip(label, btnSurface, textSecondary, bold = false, strokeColor = keyBorderColor) {
+                        listener?.onClipChipClicked(clip)
+                    }
                 }
             }
         }

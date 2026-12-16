@@ -47,8 +47,18 @@ class ClipboardHistoryActivity : AppCompatActivity() {
 
         adapter = ClipsAdapter(
             onCopy = { clip ->
-                repository.copyToSystemClipboard(clip.content)
-                Toast.makeText(this, "Copied to clipboard", Toast.LENGTH_SHORT).show()
+                if (clip.isImage) {
+                    val uri = repository.getFileProviderUri(clip)
+                    if (uri != null) {
+                        repository.copyImageToSystemClipboard(uri)
+                        Toast.makeText(this, "Image copied to clipboard", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(this, "Image file no longer available", Toast.LENGTH_SHORT).show()
+                    }
+                } else {
+                    repository.copyToSystemClipboard(clip.content)
+                    Toast.makeText(this, "Copied to clipboard", Toast.LENGTH_SHORT).show()
+                }
             },
             onTogglePin = { clip ->
                 lifecycleScope.launch {

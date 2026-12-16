@@ -4,9 +4,12 @@ import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Build
 import android.os.PersistableBundle
 import android.util.Log
+import androidx.core.content.FileProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -15,6 +18,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.InputStream
+import java.security.MessageDigest
+import java.util.Locale
 
 /**
  * Coordinates system clipboard monitoring and persistent SQLite clip history.
@@ -46,6 +54,12 @@ class ClipboardRepository private constructor(context: Context) {
 
     @Volatile
     private var lastCapturedText: String? = null
+
+    @Volatile
+    private var lastCapturedImageKey: String? = null
+
+    private val imagesDir: File
+        get() = File(appContext.filesDir, IMAGE_DIR_NAME).apply { mkdirs() }
 
     private val clipListener = ClipboardManager.OnPrimaryClipChangedListener {
         captureCurrentClipboard(sourceApp = null)
@@ -115,18 +129,45 @@ class ClipboardRepository private constructor(context: Context) {
             markCurrentClipboardSuppressed()
             return
         }
-        var clipTimestamp: Long? = null
-        val text = try {
-            val clip = systemClipboard.primaryClip ?: return
-            if (isSensitiveDescription(clip.description)) return
-            clipTimestamp = clip.description.timestamp.takeIf { it > 0L }
-            if (clip.itemCount == 0) return
-            clip.getItemAt(0).coerceToText(appContext)?.toString()
+        val clip = try {
+            systemClipboard.primaryClip ?: return
         } catch (se: SecurityException) {
             Log.w(TAG, "Clipboard access denied by OS background restriction")
-            null
+            return
         } catch (t: Throwable) {
             Log.e(TAG, "Clipboard read error: ${t.javaClass.simpleName}")
+            return
+        }
+        if (isSensitiveDescription(clip.description) || clip.itemCount == 0) return
+        val clipTimestamp = clip.description.timestamp.takeIf { it > 0L }
+        val item = clip.getItemAt(0)
+
+        val imageCapture = openPrimaryImageStream(clip.description, item)
+        if (imageCapture != null) {
+            val (stream, mime, uriKey) = imageCapture
+            val dedupeKey = "${clipTimestamp ?: 0L}:$uriKey"
+            if (dedupeKey == lastCapturedImageKey) {
+                runCatching { stream.close() }
+                return
+            }
+            lastCapturedImageKey = dedupeKey
+            scope.launch {
+                runCatching {
+                    persistImageStream(stream, mime, sourceApp)
+                }.onFailure { err ->
+                    Log.e(TAG, "CLIP_IMAGE_SAVE_FAILED err=${err.javaClass.simpleName}")
+                }
+            }
+            return
+        }
+
+        val text = try {
+            item.coerceToText(appContext)?.toString()
+        } catch (se: SecurityException) {
+            Log.w(TAG, "Clipboard text read denied by OS")
+            null
+        } catch (t: Throwable) {
+            Log.e(TAG, "Clipboard text coerce error: ${t.javaClass.simpleName}")
             null
         } ?: return
 
@@ -146,6 +187,146 @@ class ClipboardRepository private constructor(context: Context) {
                 Log.e(TAG, "CLIP_SAVE_FAILED err=${err.javaClass.simpleName}")
             }
         }
+    }
+
+    /** Returns true when the current OS primary clip holds a non-sensitive image URI. */
+    fun hasImagePrimaryClip(): Boolean {
+        return try {
+            val clip = systemClipboard.primaryClip ?: return false
+            if (isSensitiveDescription(clip.description) || clip.itemCount == 0) return false
+            detectImageMime(clip.description, clip.getItemAt(0).uri) != null
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /**
+     * Immediately captures the current OS primary clipboard image (if present) and returns the
+     * persisted [ClipItem], so tapping Row 1 Paste right after copying an image works in 1 tap.
+     */
+    suspend fun capturePrimaryImageNow(sourceApp: String?): ClipItem? {
+        if (suppressAutomaticCapture) return null
+        val clip = runCatching { systemClipboard.primaryClip }.getOrNull() ?: return null
+        if (isSensitiveDescription(clip.description) || clip.itemCount == 0) return null
+        val clipTimestamp = clip.description.timestamp.takeIf { it > 0L }
+        val capture = openPrimaryImageStream(clip.description, clip.getItemAt(0)) ?: return null
+        val (stream, mime, uriKey) = capture
+        lastCapturedImageKey = "${clipTimestamp ?: 0L}:$uriKey"
+        return withContext(Dispatchers.IO) {
+            persistImageStream(stream, mime, sourceApp)
+        }
+    }
+
+    private fun openPrimaryImageStream(
+        desc: ClipDescription,
+        item: ClipData.Item,
+    ): Triple<InputStream, String, String>? {
+        val uri = item.uri ?: return null
+        val mime = detectImageMime(desc, uri) ?: return null
+        val stream = try {
+            appContext.contentResolver.openInputStream(uri)
+        } catch (se: SecurityException) {
+            Log.w(TAG, "CLIP_IMAGE_OPEN_DENIED")
+            null
+        } catch (t: Throwable) {
+            Log.e(TAG, "CLIP_IMAGE_OPEN_FAILED err=${t.javaClass.simpleName}")
+            null
+        } ?: return null
+        return Triple(stream, mime, uri.toString())
+    }
+
+    private fun detectImageMime(desc: ClipDescription, uri: Uri?): String? {
+        if (uri == null) return null
+        for (i in 0 until desc.mimeTypeCount) {
+            val mt = desc.getMimeType(i)?.lowercase(Locale.US)?.substringBefore(';')?.trim().orEmpty()
+            if (mt.startsWith("image/") && mt != "image/*") return mt
+        }
+        val resolved = runCatching { appContext.contentResolver.getType(uri) }
+            .getOrNull()?.lowercase(Locale.US)?.substringBefore(';')?.trim().orEmpty()
+        if (resolved.startsWith("image/") && resolved != "image/*") return resolved
+        for (i in 0 until desc.mimeTypeCount) {
+            val mt = desc.getMimeType(i)?.lowercase(Locale.US)?.substringBefore(';')?.trim().orEmpty()
+            if (mt == "image/*") return "image/png"
+        }
+        return null
+    }
+
+    private fun persistImageStream(
+        stream: InputStream,
+        mime: String,
+        sourceApp: String?,
+    ): ClipItem? {
+        val bytes = stream.use { input ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                total += n
+                if (total > MAX_IMAGE_BYTES) {
+                    Log.w(TAG, "CLIP_IMAGE_TOO_LARGE bytes>$MAX_IMAGE_BYTES")
+                    return null
+                }
+                out.write(buf, 0, n)
+            }
+            out.toByteArray()
+        }
+        if (bytes.isEmpty()) return null
+
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val effectiveMime = bounds.outMimeType
+            ?.takeIf { it.startsWith("image/", ignoreCase = true) }
+            ?.lowercase(Locale.US)
+            ?: mime
+        val ext = ClipItem.imageExtensionForMime(effectiveMime)
+        val shaHex = MessageDigest.getInstance("SHA-256")
+            .digest(bytes)
+            .take(12)
+            .joinToString("") { "%02x".format(it) }
+        val targetFile = File(imagesDir, "$shaHex.$ext")
+        if (!targetFile.exists() || targetFile.length() != bytes.size.toLong()) {
+            val tmpFile = File(imagesDir, "$shaHex.$ext.tmp")
+            tmpFile.writeBytes(bytes)
+            if (!tmpFile.renameTo(targetFile)) {
+                targetFile.writeBytes(bytes)
+                tmpFile.delete()
+            }
+        }
+        val label = ClipItem.formatImageLabel(bounds.outWidth, bounds.outHeight, effectiveMime)
+        val (saved, evictedPaths) = store.saveOrBumpImage(
+            label = label,
+            imagePath = targetFile.absolutePath,
+            mimeType = effectiveMime,
+            sourceApp = sourceApp,
+            maxUnpinnedImages = MAX_UNPINNED_IMAGES,
+        )
+        for (evicted in evictedPaths) {
+            if (evicted != targetFile.absolutePath) {
+                runCatching { File(evicted).delete() }
+            }
+        }
+        refreshRecent()
+        return saved
+    }
+
+    fun getFileProviderUri(clip: ClipItem): Uri? {
+        val path = clip.imagePath ?: return null
+        val file = File(path)
+        if (!file.exists()) return null
+        return runCatching {
+            FileProvider.getUriForFile(appContext, "${appContext.packageName}.fileprovider", file)
+        }.onFailure { err ->
+            Log.e(TAG, "CLIP_FILE_PROVIDER_FAILED err=${err.javaClass.simpleName}")
+        }.getOrNull()
+    }
+
+    fun copyImageToSystemClipboard(uri: Uri) {
+        val clip = ClipData.newUri(appContext.contentResolver, "McPhee Image", uri)
+        val ts = clip.description.timestamp.takeIf { it > 0L } ?: 0L
+        lastCapturedImageKey = "$ts:$uri"
+        systemClipboard.setPrimaryClip(clip)
     }
 
     /** Returns true when the current OS primary clip carries Android's sensitive flag (password/OTP). */
@@ -180,12 +361,18 @@ class ClipboardRepository private constructor(context: Context) {
     }
 
     suspend fun deleteClip(clipId: Long) = withContext(Dispatchers.IO) {
-        store.deleteById(clipId)
+        val deletedPath = store.deleteById(clipId)
+        if (!deletedPath.isNullOrBlank()) {
+            runCatching { File(deletedPath).delete() }
+        }
         refreshRecent()
     }
 
     suspend fun clearUnpinned() = withContext(Dispatchers.IO) {
-        store.clearUnpinned()
+        val deletedPaths = store.clearUnpinned()
+        for (path in deletedPaths) {
+            runCatching { File(path).delete() }
+        }
         refreshRecent()
     }
 
@@ -253,6 +440,9 @@ class ClipboardRepository private constructor(context: Context) {
         private const val UNLIMITED_HISTORY = 0
         private const val DRAWER_LIMIT = 200
         private const val MAX_CLIP_CHARS = 65_536
+        private const val MAX_IMAGE_BYTES = 16 * 1024 * 1024
+        private const val MAX_UNPINNED_IMAGES = 30
+        private const val IMAGE_DIR_NAME = "clipboard_images"
         const val EXTRA_IS_SENSITIVE_COMPAT = "android.content.extra.IS_SENSITIVE"
 
         fun isSensitiveClipFlag(isSensitiveExtra: Boolean, legacySensitiveExtra: Boolean): Boolean =
