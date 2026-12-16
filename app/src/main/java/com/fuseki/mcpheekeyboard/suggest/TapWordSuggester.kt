@@ -50,6 +50,7 @@ class TapWordSuggester private constructor(
     private val byFirstLetter: Array<Array<LexEntry>>,
     private val byFirstTwoLetters: Array<Array<LexEntry>>,
     private val bigrams: SwipeBigramTable,
+    private val lexiconFilter: LexiconFilter,
 ) {
 
     private class LexEntry(
@@ -161,13 +162,30 @@ class TapWordSuggester private constructor(
         userOverlay = UserOverlay(customMap, ignoredSet)
     }
 
+    /**
+     * Recognizes valid 5+ letter English words in the shared Hunspell dictionaries (`en_US` +
+     * `en_US_2026`) that fall outside the 2005 top-30k frequency list (`hamstring`, `blurbs`,
+     * `guava`, `barista`, `fanfiction`, `overseer`, etc.). Shorter 3–4 letter archaic Hunspell
+     * stems (`dint`, `goos`, `kike`, `inti`) stay excluded so high-frequency typo fixes survive.
+     */
+    private fun isExtendedHunspellWord(lower: String): Boolean {
+        if (lexiconFilter === LexiconFilter.UNFILTERED) return false
+        if (lower.length < EXTENDED_HUNSPELL_MIN_LEN) return false
+        for (i in lower.indices) {
+            if (lower[i] !in 'a'..'z') return false
+        }
+        val tier = lexiconFilter.classify(lower)
+        return tier == LexiconWordTier.STANDARD || tier == LexiconWordTier.NO_SUGGEST
+    }
+
     fun isKnownWord(rawWord: String): Boolean {
         if (rawWord.isEmpty()) return false
         val lower = rawWord.replace('\u2019', '\'').lowercase(Locale.US)
         val overlay = userOverlay
         return entryByLower.containsKey(lower) ||
             overlay.customLowerToDisplay.containsKey(lower) ||
-            overlay.ignoredLower.contains(lower)
+            overlay.ignoredLower.contains(lower) ||
+            isExtendedHunspellWord(lower)
     }
 
     /**
@@ -277,7 +295,7 @@ class TapWordSuggester private constructor(
             return false
         }
         if (CURATED_AUTO_MAP.containsKey(lower)) return true
-        if (entryByLower.containsKey(lower)) return false
+        if (entryByLower.containsKey(lower) || isExtendedHunspellWord(lower)) return false
         return lower.length >= 2
     }
 
@@ -347,7 +365,12 @@ class TapWordSuggester private constructor(
         val isCustomWord = overlay.customLowerToDisplay.containsKey(lower)
         val isIgnoredWord = overlay.ignoredLower.contains(lower)
         val isUserWord = isCustomWord || isIgnoredWord
-        val knownEntry = entryByLower[lower]
+        val extendedKnown = !isUserWord && !entryByLower.containsKey(lower) && isExtendedHunspellWord(lower)
+        val knownEntry = entryByLower[lower] ?: if (extendedKnown) {
+            LexEntry(lower, lower, EXTENDED_HUNSPELL_RANK, -1, letterBitmask(lower))
+        } else {
+            null
+        }
         val isKnownWord = isUserWord || knownEntry != null
 
         val prevNorm = previousWord?.replace('\u2019', '\'')?.lowercase(Locale.US)
@@ -484,6 +507,18 @@ class TapWordSuggester private constructor(
                         push = ::push,
                     )
                 } else if (includeRealWordNeighbors && knownEntry != null && !isUserWord && curated == null && ambiguousSpec == null) {
+                    if (extendedKnown) {
+                        var extSpatial = 0f
+                        for (i in 0 until lower.length) {
+                            extSpatial += 2.6f * tapDistSq[i * 26 + (lower[i] - 'a')]
+                        }
+                        push(
+                            rawWord,
+                            TapSuggestion.Kind.LITERAL,
+                            extSpatial + lmBits(knownEntry.rank, -1, lower, ctx) - 1.2f,
+                            autoEligible = false,
+                        )
+                    }
                     val litFloor = (cands[lower]?.score ?: lmBits(knownEntry.rank, knownEntry.wordId, lower, ctx)) + 0.35f
                     addRealWordNeighbors(
                         rawWord = rawWord,
@@ -534,7 +569,15 @@ class TapWordSuggester private constructor(
 
         // 5. Missing apostrophes, stripped contractions, and custom dictionary recovery
         if (!isKnownWord && isAsciiLetters && lower.length in 2..MAX_SPATIAL_LEN) {
-            addMissingApostropheAndCustomCandidates(rawWord, lower, ctx, overlay, ::push)
+            addMissingApostropheAndCustomCandidates(
+                rawWord = rawWord,
+                lower = lower,
+                tapDistSq = tapDistSq,
+                hasTapPoints = hasTapPoints,
+                ctx = ctx,
+                overlay = overlay,
+                push = ::push,
+            )
         }
 
         // 6. Missing spacebar, compound typo+spacebar splits (Issue 01), and multi-word chains (Issue 04)
@@ -681,7 +724,7 @@ class TapWordSuggester private constructor(
         }
 
         // Scan same-length valid lexicon entries (up to 2 spatial substitutions within key proximity).
-        val maxDiffs = if (len <= 8) 2 else 1
+        val maxDiffs = if (len <= 12) 2 else 1
         val radius1Sq = 1.75f * 1.75f
         val radius2Sq = 1.6f * 1.6f
         val closeSubSq = 0.55f * 0.55f
@@ -738,7 +781,8 @@ class TapWordSuggester private constructor(
                     kind,
                     spatialCost + (editPenalty - confDiscount).coerceAtLeast(0.25f) + uni,
                     (diffs == 1 && entry.rank <= 15_000) ||
-                        (diffs == 2 && entry.rank <= 5_000 && maxSubDistSq <= 1.35f * 1.35f),
+                        (diffs == 2 && maxSubDistSq <= 1.35f * 1.35f &&
+                            (entry.rank <= 5_000 || (len >= 8 && entry.rank <= 6_500 && maxSubDistSq <= 1.25f * 1.25f))),
                     false,
                 )
             }
@@ -1014,6 +1058,8 @@ class TapWordSuggester private constructor(
     private fun addMissingApostropheAndCustomCandidates(
         rawWord: String,
         lower: String,
+        tapDistSq: FloatArray?,
+        hasTapPoints: Boolean,
         ctx: ScoreCtx,
         overlay: UserOverlay,
         push: (String, TapSuggestion.Kind, Float, Boolean, Boolean) -> Unit,
@@ -1031,7 +1077,9 @@ class TapWordSuggester private constructor(
             )
         }
 
-        // Stripped-contraction OSA==1 recovery ("dnot" -> "don't", "youer" -> "you're")
+        // Stripped-contraction OSA==1 recovery ("dnot" -> "don't", "Ehats" -> "What's", "youer" -> "you're")
+        // Weight substitutions by actual QWERTY/tap distance so nearby slips ("Ehats"->"What's", E-W=1.0)
+        // cleanly beat farther higher-frequency rivals ("That's", E-T=2.0).
         val scratch = scratchLocal.get()!!
         if (lower.length in 2..10) {
             val r0 = scratch.r0
@@ -1045,10 +1093,37 @@ class TapWordSuggester private constructor(
                     val targetEntry = entryByLower[targetLow]
                     val rank = targetEntry?.rank ?: spec.rank
                     val wid = targetEntry?.wordId ?: -1
+                    val channelCost = if (lower.length == stripped.length) {
+                        var diffs = 0
+                        var diffPos = -1
+                        for (i in lower.indices) {
+                            if (lower[i] != stripped[i]) {
+                                diffs++
+                                diffPos = i
+                            }
+                        }
+                        if (diffs == 1 && diffPos >= 0) {
+                            val kd = LexiconConstants.qwertyDistance(lower[diffPos], stripped[diffPos])
+                            val conf = ctx.personal.substitutionCostDiscount(lower[diffPos], stripped[diffPos])
+                            if (hasTapPoints && tapDistSq != null) {
+                                val spatialSum = spatialCostForWord(lower, diffPos, stripped[diffPos], tapDistSq)
+                                val farExtra = if (kd > 1.55f) 1.50f else 0f
+                                (spatialSum + 1.25f + farExtra - conf).coerceAtLeast(1.1f)
+                            } else {
+                                (1.25f + 0.95f * kd * kd - conf).coerceAtLeast(1.2f)
+                            }
+                        } else {
+                            // Adjacent transposition (e.g. "dnot" -> "don't", "youer" -> "you're")
+                            2.45f + (if (hasTapPoints) 0.6f else 0f)
+                        }
+                    } else {
+                        // Single insertion/deletion
+                        3.10f + (if (hasTapPoints) 0.7f else 0f)
+                    }
                     push(
                         styleCandidate(rawWord, spec.display),
                         TapSuggestion.Kind.CONTRACTION,
-                        3.2f + lmBits(rank, wid, targetLow, ctx),
+                        channelCost + lmBits(rank, wid, targetLow, ctx),
                         spec.rank <= REAL_WORD_COMMON_RANK,
                         false,
                     )
@@ -1462,16 +1537,22 @@ class TapWordSuggester private constructor(
                         ctx.personal.bigramBoostBits(left.lower, right.lower) > 0f
                     val fuzzySplitOverhead = if (hasFuzzy) 1.0f else 0f
                     val ungrammaticalFuzzyPenalty = if (hasFuzzy && !hasBigram) 1.35f else 0f
+                    val ungrammaticalVbnPenalty = if (!hasBigram && !isLowSpaceHit) 1.45f else 0f
                     val rareUngrammaticalPenalty = if (!hasBigram && maxOf(left.rank, right.rank) > 12_000) 2.2f else 0f
                     val spatialCost = splitSpatialCost(left.lower, right.lower, i + 1)
-                    val autoOk = left.rank <= 2_500 &&
-                        right.rank <= 2_500 &&
-                        editExtra <= 2.4f &&
-                        (!hasFuzzy || hasBigram)
+                    val exactLowSpaceHit = !hasFuzzy && isLowSpaceHit &&
+                        left.rank <= 8_000 &&
+                        right.rank <= 8_000
+                    val autoOk = exactLowSpaceHit || (
+                        left.rank <= 2_500 &&
+                            right.rank <= 2_500 &&
+                            editExtra <= 2.4f &&
+                            (!hasFuzzy || hasBigram)
+                        )
                     push(
                         styleCandidate(rawWord, phrase),
                         TapSuggestion.Kind.SPLIT,
-                        3.8f + spatialCost - yBonus + fuzzySplitOverhead + editExtra + ungrammaticalFuzzyPenalty + rareUngrammaticalPenalty + pairCost,
+                        3.8f + spatialCost - yBonus + fuzzySplitOverhead + editExtra + ungrammaticalFuzzyPenalty + ungrammaticalVbnPenalty + rareUngrammaticalPenalty + pairCost,
                         autoOk,
                         false,
                     )
@@ -1601,6 +1682,7 @@ class TapWordSuggester private constructor(
         // (e.g. "hapoen" -> "happening", "ripoe" -> "ripped", "lwt" -> "later").
         if (!isKnownWord && hits == 0 && lower.length in 3..10) {
             val rankCap = if (lower.length == 3) 3_500 else 15_000
+            val spatialScaleOffset = if (tapPoints != null) 0.75f else 0f
             val subProbes = LinkedHashMap<String, Float>(24)
             val chars = lower.toCharArray()
             for (pos in chars.indices) {
@@ -1618,7 +1700,7 @@ class TapWordSuggester private constructor(
                     chars[pos] = sub
                     val probe = String(chars)
                     val conf = ctx.personal.substitutionCostDiscount(orig, sub)
-                    val pen = (2.25f + 0.75f * kd - conf).coerceAtLeast(1.5f)
+                    val pen = (2.25f + 0.75f * kd - conf).coerceAtLeast(1.5f) + spatialScaleOffset
                     val prev = subProbes[probe]
                     if (prev == null || pen < prev) subProbes[probe] = pen
                 }
@@ -1647,7 +1729,7 @@ class TapWordSuggester private constructor(
                 }
                 for (probe in editProbes) {
                     if (probe !in subProbes) {
-                        collectPrefix(probe, extraPenalty = 3.2f, maxRank = rankCap)
+                        collectPrefix(probe, extraPenalty = 3.2f + spatialScaleOffset, maxRank = rankCap)
                     }
                 }
             }
@@ -1703,6 +1785,8 @@ class TapWordSuggester private constructor(
         private const val MAX_SPATIAL_LEN = 20
         private const val REAL_WORD_COMMON_RANK = 4_000
         private const val EXACT_SPLIT_MAX_RANK = 30_000
+        private const val EXTENDED_HUNSPELL_MIN_LEN = 5
+        private const val EXTENDED_HUNSPELL_RANK = 32_000
         private const val BOTTOM_SPACE_NEIGHBORS = "vbn"
         private const val LOW_SPACE_HIT_Y = 2.75f
         private const val CONTEXT_CACHE_BONUS = 4.2f
@@ -2088,6 +2172,7 @@ class TapWordSuggester private constructor(
                 byFirstLetter = byFirstLetter,
                 byFirstTwoLetters = byFirstTwoLetters,
                 bigrams = bigrams,
+                lexiconFilter = lexiconFilter,
             )
         }
     }

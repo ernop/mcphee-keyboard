@@ -405,6 +405,66 @@ class TapWordSuggesterTest {
         assertEquals(listOf("know"), afterDont)
     }
 
+    @Test
+    fun recognizesExtendedHunspellWordsFixesContractionDistanceAndSplitRanking() {
+        // 1. Valid 5+ letter Hunspell words outside 2005 en-30k are recognized without clobbering 4-letter typo fixes.
+        for (valid in listOf("hamstring", "blurbs", "guava", "barista", "overseer", "trespassing", "preinstalled")) {
+            assertTrue("Expected extended Hunspell word '$valid' to be known", suggester.isKnownWord(valid))
+            assertFalse(
+                "Extended Hunspell word '$valid' must not trigger boundary auto-correct",
+                suggester.needsBoundaryAutoCorrectCheck(valid),
+            )
+        }
+        assertFalse("Archaic 4-letter Hunspell stem 'dint' must stay correctable", suggester.isKnownWord("dint"))
+        assertEquals("don't", suggester.suggestForBoundary("dint").firstOrNull()?.word)
+        assertEquals("good", suggester.suggestForBoundary("goos").firstOrNull()?.word)
+        assertEquals("into", suggester.suggestForBoundary("inti").firstOrNull()?.word)
+
+        // 2. QWERTY-weighted OSA-1 stripped contractions: "Ehats" (E->W=1.0) beats "That's" (E->T=2.0) and auto-commits.
+        val ehats = suggester.suggestForBoundary("Ehats")
+        assertEquals("ehats=$ehats", "What's", ehats.firstOrNull()?.word)
+        assertTrue("Expected 'Ehats' -> 'What's' auto-commit, got $ehats", ehats.firstOrNull()?.autoCommit == true)
+
+        // 3. Non-bigram v/b/n split ("can age") must not outrank 1-key neighbor typo ("cabbage").
+        val canbage = suggester.suggest("canbage")
+        assertEquals("cabbage", canbage.firstOrNull()?.word)
+
+        // 4. Exact low-space-hit split ("Onlybslight") auto-commits "Only slight" when 'b' lands low near Spacebar.
+        fun keyCenter(ch: Char): SwipePoint {
+            val idx = ch.lowercaseChar() - 'a'
+            return SwipePoint(SwipeGeometry.keyX(idx), SwipeGeometry.keyY(idx))
+        }
+        val onlybslightPts = "onlybslight".mapIndexed { i, ch ->
+            if (i == 4) SwipePoint(SwipeGeometry.keyX('b' - 'a'), 3.10f) else keyCenter(ch)
+        }
+        val onlySplit = suggester.suggestForBoundary("Onlybslight", tapPoints = onlybslightPts)
+        assertEquals("Only slight", onlySplit.firstOrNull()?.word)
+        assertTrue("Expected low-space-hit 'Onlybslight' -> 'Only slight' auto-commit", onlySplit.firstOrNull()?.autoCommit == true)
+
+        // 5. Boundary suggestions exclude fuzzy prefix completions so exact corrections ("doctor", "leg", "a") auto-commit.
+        val dictorPts = "dictor".map { keyCenter(it) }
+        val dictorLive = suggester.suggest("dictor", tapPoints = dictorPts)
+        assertEquals("doctor", dictorLive.firstOrNull()?.word)
+        val dictorBoundary = suggester.suggestForBoundary("dictor", tapPoints = dictorPts)
+        assertEquals("doctor", dictorBoundary.firstOrNull()?.word)
+        assertTrue("Expected 'dictor' -> 'doctor' auto-commit", dictorBoundary.firstOrNull()?.autoCommit == true)
+
+        val lsgPts = listOf(
+            keyCenter('l'),
+            SwipePoint(SwipeGeometry.keyX('s' - 'a') + 0.15f, SwipeGeometry.keyY('s' - 'a') - 0.35f),
+            keyCenter('g'),
+        )
+        val lsgBoundary = suggester.suggestForBoundary("lsg", previousWord = "left", tapPoints = lsgPts)
+        assertEquals("leg", lsgBoundary.firstOrNull()?.word)
+        assertTrue("Expected 'lsg' -> 'leg' auto-commit, got $lsgBoundary", lsgBoundary.firstOrNull()?.autoCommit == true)
+
+        // 6. Long 8+ char adjacent double-slip ("haooening" -> "happening") auto-commits.
+        val haooeningPts = "haooening".map { keyCenter(it) }
+        val haooening = suggester.suggestForBoundary("haooening", tapPoints = haooeningPts)
+        assertEquals("happening", haooening.firstOrNull()?.word)
+        assertTrue("Expected 'haooening' -> 'happening' auto-commit", haooening.firstOrNull()?.autoCommit == true)
+    }
+
     companion object {
         private lateinit var en30kText: String
         private lateinit var bigramsText: String

@@ -928,9 +928,11 @@ class KeyboardService :
                 if (isWordCharTap) {
                     activeTapTrace.add(text[0] to canonicalTap)
                     tapStream.recordChar(text[0], canonicalTap)
+                    keyboardView?.setInActiveTapWord(true)
                 } else {
                     activeTapTrace.clear()
                     if (text == " ") tapStream.recordSpace(canonicalTap) else tapStream.clear()
+                    keyboardView?.setInActiveTapWord(false)
                 }
                 commitTextWithUndoClear(ic, text)
                 recordKeyTelemetry(
@@ -3303,22 +3305,20 @@ class KeyboardService :
                 lastCharBeforeBoundary = shadowWord[shadowWord.length - 1]
                 textBeforeForContext = shadowWord
                 if (canAuto && suggester != null && suggester.needsBoundaryAutoCorrectCheck(shadowWord, currentProfile, sessionRevertedWords)) {
-                    if (shadowWord == prevActiveWord && activeSuggestions.isNotEmpty()) {
-                        currentSuggestions = activeSuggestions
-                    } else {
-                        val traceMatches = activeTapTrace.size == shadowWord.length &&
-                            activeTapTrace.indices.all { i -> activeTapTrace[i].first == shadowWord[i] }
-                        val tapPoints = if (traceMatches) activeTapTrace.map { it.second } else null
-                        currentSuggestions = suggester.suggestForBoundary(
-                            rawWord = shadowWord,
-                            previousWord = localPrevWord,
-                            tapPoints = tapPoints,
-                            profile = currentProfile,
-                            sessionReverted = sessionRevertedWords,
-                            recentContextWords = cachedContextSnapshot,
-                            maxResults = 4,
-                        )
-                    }
+                    // Always evaluate boundary auto-correct without prefix completions so fuzzy completions
+                    // (e.g. "doctors"/"legal"/"so") never mask exact corrections ("doctor"/"leg"/"a").
+                    val traceMatches = activeTapTrace.size == shadowWord.length &&
+                        activeTapTrace.indices.all { i -> activeTapTrace[i].first == shadowWord[i] }
+                    val tapPoints = if (traceMatches) activeTapTrace.map { it.second } else null
+                    currentSuggestions = suggester.suggestForBoundary(
+                        rawWord = shadowWord,
+                        previousWord = localPrevWord,
+                        tapPoints = tapPoints,
+                        profile = currentProfile,
+                        sessionReverted = sessionRevertedWords,
+                        recentContextWords = cachedContextSnapshot,
+                        maxResults = 4,
+                    )
                 } else if (shadowWord == prevActiveWord && activeSuggestions.isNotEmpty()) {
                     currentSuggestions = activeSuggestions
                 }
@@ -3346,22 +3346,18 @@ class KeyboardService :
                     prevBinding.charsAfterCursor == slice.charsAfterCursor &&
                     (prevBinding.caret == null || boundaryLiveCaret == null || prevBinding.caret == boundaryLiveCaret)
                 if (suggester != null && suggester.needsBoundaryAutoCorrectCheck(slice.word, currentProfile, sessionRevertedWords)) {
-                    if (bindingMatchesBoundary && activeSuggestions.isNotEmpty()) {
-                        currentSuggestions = activeSuggestions
-                    } else {
-                        val traceMatches = activeTapTrace.size == slice.word.length &&
-                            activeTapTrace.indices.all { i -> activeTapTrace[i].first == slice.word[i] }
-                        val tapPoints = if (traceMatches) activeTapTrace.map { it.second } else null
-                        currentSuggestions = suggester.suggestForBoundary(
-                            rawWord = slice.word,
-                            previousWord = slice.previousWord,
-                            tapPoints = tapPoints,
-                            profile = currentProfile,
-                            sessionReverted = sessionRevertedWords,
-                            recentContextWords = cachedContextSnapshot,
-                            maxResults = 4,
-                        )
-                    }
+                    val traceMatches = activeTapTrace.size == slice.word.length &&
+                        activeTapTrace.indices.all { i -> activeTapTrace[i].first == slice.word[i] }
+                    val tapPoints = if (traceMatches) activeTapTrace.map { it.second } else null
+                    currentSuggestions = suggester.suggestForBoundary(
+                        rawWord = slice.word,
+                        previousWord = slice.previousWord,
+                        tapPoints = tapPoints,
+                        profile = currentProfile,
+                        sessionReverted = sessionRevertedWords,
+                        recentContextWords = cachedContextSnapshot,
+                        maxResults = 4,
+                    )
                 } else if (bindingMatchesBoundary && activeSuggestions.isNotEmpty()) {
                     currentSuggestions = activeSuggestions
                 }
@@ -4792,6 +4788,9 @@ class KeyboardService :
     private fun renderStrip() {
         renderUtilityBar()
         val curWord = activeWord
+        val tapWordActive = lastSwipeState == null &&
+            (curWord != null || (localTypingSynced && localWordBuf.isNotEmpty()))
+        keyboardView?.setInActiveTapWord(tapWordActive)
         val activeUnknown = curWord != null &&
             SwipeEngineHolder.suggesterOrNull()?.isKnownWord(curWord) == false
         val matchingPhrases = if (curWord != null && savedPhrases.isNotEmpty()) {

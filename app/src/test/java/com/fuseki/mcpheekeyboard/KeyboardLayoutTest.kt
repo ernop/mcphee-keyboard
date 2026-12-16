@@ -127,10 +127,55 @@ class KeyboardLayoutTest {
         val cushionY = spaceBox.bottom + 10f
         assertEquals(3 to spaceIdx, KeyboardHitTester.findNearestKey(boxes, (spaceBox.left + spaceBox.right) * 0.5f, cushionY, viewH, margin))
 
-        // 5. Small thumb jitter (~20px net across a border) does not start a swipe; real glide (>1.1x unitW) does.
-        assertFalse(KeyboardHitTester.shouldStartSwipe(leftStartKey = true, netDistPx = 20f, totalDistPx = 24f, unitW = unitW))
-        assertTrue(KeyboardHitTester.shouldStartSwipe(leftStartKey = true, netDistPx = unitW * 1.1f, totalDistPx = unitW * 1.15f, unitW = unitW))
-        assertTrue(KeyboardHitTester.shouldStartSwipe(leftStartKey = false, netDistPx = unitW * 1.3f, totalDistPx = unitW * 1.3f, unitW = unitW))
+        // 5. Anisotropic key-grid swipe classifier: fresh/chained short swipes ("We", "were") fire cleanly;
+        //    mid-tap-word short thumb rolls ("i+moi", "rh+we") stay taps while genuine multi-key glides fire.
+        assertFalse(KeyboardHitTester.shouldStartSwipe(leftStartKey = true, netGridDist = 0.22f, totalGridDist = 0.25f))
+        assertTrue(KeyboardHitTester.shouldStartSwipe(leftStartKey = true, netGridDist = 1.10f, totalGridDist = 1.15f))
+        assertTrue(KeyboardHitTester.shouldStartSwipe(leftStartKey = false, netGridDist = 1.30f, totalGridDist = 1.30f))
+        assertFalse(
+            "Mid-word 1.08u thumb roll (i+moi) must stay a tap",
+            KeyboardHitTester.shouldStartSwipe(
+                leftStartKey = true,
+                netGridDist = 1.07f,
+                totalGridDist = 1.08f,
+                inActiveTapWord = true,
+                distinctKeysVisited = 2,
+                durationMs = 80L,
+            ),
+        )
+        assertFalse(
+            "Mid-word 2.55u brief 2-key roll must stay a tap",
+            KeyboardHitTester.shouldStartSwipe(
+                leftStartKey = true,
+                netGridDist = 2.25f,
+                totalGridDist = 2.55f,
+                inActiveTapWord = true,
+                distinctKeysVisited = 2,
+                durationMs = 95L,
+            ),
+        )
+        assertTrue(
+            "Intentional multi-key glide after tapped word (I -> think) must still swipe",
+            KeyboardHitTester.shouldStartSwipe(
+                leftStartKey = true,
+                netGridDist = 2.30f,
+                totalGridDist = 6.82f,
+                inActiveTapWord = true,
+                distinctKeysVisited = 5,
+                durationMs = 340L,
+            ),
+        )
+        assertTrue(
+            "Intentional 3-key 2.3u glide mid-word with real duration must swipe",
+            KeyboardHitTester.shouldStartSwipe(
+                leftStartKey = true,
+                netGridDist = 2.15f,
+                totalGridDist = 2.30f,
+                inActiveTapWord = true,
+                distinctKeysVisited = 3,
+                durationMs = 180L,
+            ),
+        )
 
         // 6. Del-to-Send protection: Del never slides onto Enter, no key slides into Enter, and sliding off Enter cancels.
         assertEquals(

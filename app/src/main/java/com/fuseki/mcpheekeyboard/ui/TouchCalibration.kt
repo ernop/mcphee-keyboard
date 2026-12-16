@@ -424,7 +424,7 @@ object TouchCalibration {
             }
         }
 
-        if (y < layout.letterTop - verticalMarginPx || y > layout.letterBottom + verticalMarginPx) return null
+        if (y < layout.letterTop - verticalMarginPx * 0.5f || y > layout.letterBottom + verticalMarginPx * 0.5f) return null
         if (y >= layout.zRowTop - verticalMarginPx * 0.5f && (x <= layout.shiftRight + marginPx * 0.5f || x >= layout.bkspLeft - marginPx * 0.5f)) {
             return null
         }

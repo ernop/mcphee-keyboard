@@ -166,6 +166,27 @@ class TouchCalibrationTest {
             for (vCell in visualLayout.cells) {
                 assertTrue("Anisotropic Voronoi cell ${vCell.ch} must have >=3 vertices", vCell.polygon.size >= 3)
             }
+            // Lower half of the wide vertical gutter between zxcvbnm and Spacebar must yield null (Spacebar owns it).
+            val vMargin = margin * 2.2f
+            val bCell = visualLayout.cells.first { it.ch == 'b' }
+            val lowerGutterHit = TouchCalibration.findVoronoiKey(
+                layout = visualLayout,
+                x = bCell.centroidX,
+                y = visualLayout.letterBottom + vMargin * 0.75f,
+                marginPx = margin,
+                exactPolygonFirst = true,
+                verticalMarginPx = vMargin,
+            )
+            assertEquals("Lower half of Row2-Spacebar gutter must not be claimed by Voronoi letter keys", null, lowerGutterHit)
+            val upperGutterHit = TouchCalibration.findVoronoiKey(
+                layout = visualLayout,
+                x = bCell.centroidX,
+                y = visualLayout.letterBottom + vMargin * 0.25f,
+                marginPx = margin,
+                exactPolygonFirst = true,
+                verticalMarginPx = vMargin,
+            )
+            assertTrue("Upper half of Row2 gutter must still resolve to a Row2 letter", upperGutterHit != null)
 
             // Hint anchor on pitched-roof 'a' must lie inside its polygon bounds.
             val aCell = layout.cells.first { it.ch == 'a' }

@@ -129,14 +129,28 @@ object KeyboardHitTester {
         return MoveRetargetAction.SWITCH_TO_TARGET
     }
 
+    /**
+     * Classifies whether pointer movement from a letter key has crossed from a tap (or brief thumb
+     * roll) into an intentional glide-typing gesture.
+     *
+     * Travel is measured in anisotropic key-grid units (`dx / unitW`, `dy / unitH`) so taller row
+     * pitches never magnify vertical finger slips. When actively tap-typing inside a word
+     * ([inActiveTapWord] == true), short straight thumb rolls stay taps while genuine multi-key
+     * glides still escalate cleanly into swipe words.
+     */
     fun shouldStartSwipe(
         leftStartKey: Boolean,
-        netDistPx: Float,
-        totalDistPx: Float,
-        unitW: Float,
+        netGridDist: Float,
+        totalGridDist: Float,
+        inActiveTapWord: Boolean = false,
+        distinctKeysVisited: Int = if (leftStartKey) 2 else 1,
+        durationMs: Long = 200L,
     ): Boolean {
-        if (unitW <= 0f) return false
-        return (leftStartKey && netDistPx >= unitW * 0.95f && totalDistPx >= unitW * 1.05f) ||
-            netDistPx >= unitW * 1.25f
+        if (inActiveTapWord) {
+            return totalGridDist >= 2.80f ||
+                (distinctKeysVisited >= 3 && totalGridDist >= 2.20f && durationMs >= 130L)
+        }
+        return (leftStartKey && netGridDist >= 0.95f && totalGridDist >= 1.05f) ||
+            netGridDist >= 1.25f
     }
 }

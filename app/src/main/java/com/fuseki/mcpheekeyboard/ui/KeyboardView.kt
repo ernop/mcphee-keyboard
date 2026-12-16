@@ -81,13 +81,17 @@ class KeyboardView @JvmOverloads constructor(
 
     private var swipeEligible: Boolean = false
     private var isSwiping: Boolean = false
+    private var inActiveTapWord: Boolean = false
+    private var touchDownEventTimeMs: Long = 0L
     private var startedOnSpacebar: Boolean = false
     private var isSpaceTrackpad: Boolean = false
     private var spaceTrackpadLastX: Float = 0f
     private var spaceTrackpadAccumX: Float = 0f
     private var startedOnBackspace: Boolean = false
     private var didBackspaceSwipeWordDelete: Boolean = false
-    private var swipeTotalDistPx: Float = 0f
+    private var swipeTotalGridDist: Float = 0f
+    private var swipeLastVisitedKeyCode: Int = 0
+    private var swipeDistinctKeysVisited: Int = 0
     private val swipePointsX = ArrayList<Float>(128)
     private val swipePointsY = ArrayList<Float>(128)
 
@@ -218,6 +222,10 @@ class KeyboardView @JvmOverloads constructor(
         if (!enabled && (isSwiping || swipeEligible)) {
             clearTouchState()
         }
+    }
+
+    fun setInActiveTapWord(active: Boolean) {
+        inActiveTapWord = active
     }
 
     fun setShiftMode(mode: ShiftMode) {
@@ -702,7 +710,7 @@ class KeyboardView @JvmOverloads constructor(
             MotionEvent.ACTION_DOWN -> {
                 clearTouchState()
                 activePointerId = event.getPointerId(0)
-                startPointerPress(event.x, event.y)
+                startPointerPress(event.x, event.y, event.eventTime)
                 return true
             }
 
@@ -737,7 +745,7 @@ class KeyboardView @JvmOverloads constructor(
                 }
                 val pIdx = event.actionIndex
                 activePointerId = event.getPointerId(pIdx)
-                startPointerPress(event.getX(pIdx), event.getY(pIdx))
+                startPointerPress(event.getX(pIdx), event.getY(pIdx), event.eventTime)
                 return true
             }
 
@@ -765,9 +773,26 @@ class KeyboardView @JvmOverloads constructor(
                         val mapper = coordMapper
                         val (row, col) = findKeyAt(x, y)
                         if (mapper != null && y >= mapper.letterBandTop && y <= mapper.letterBandBottom) {
+                            if (row >= 0 && col >= 0) {
+                                val visitedCode = keyDefs[row][col].code
+                                if (visitedCode != 0 && visitedCode != swipeLastVisitedKeyCode) {
+                                    swipeLastVisitedKeyCode = visitedCode
+                                    swipeDistinctKeysVisited++
+                                }
+                            }
                             val leftStartKey = row != pressedRow || col != pressedCol
-                            val netDistPx = hypot(x - downX, y - downY)
-                            if (KeyboardHitTester.shouldStartSwipe(leftStartKey, netDistPx, swipeTotalDistPx, mapper.unitW)) {
+                            val netGridDist = hypot((x - downX) / mapper.unitW, (y - downY) / mapper.unitH)
+                            val durationMs = (event.eventTime - touchDownEventTimeMs).coerceAtLeast(0L)
+                            if (
+                                KeyboardHitTester.shouldStartSwipe(
+                                    leftStartKey = leftStartKey,
+                                    netGridDist = netGridDist,
+                                    totalGridDist = swipeTotalGridDist,
+                                    inActiveTapWord = inActiveTapWord,
+                                    distinctKeysVisited = swipeDistinctKeysVisited,
+                                    durationMs = durationMs,
+                                )
+                            ) {
                                 isSwiping = true
                                 cancelHoldRunnables()
                                 dismissKeyPreview()
@@ -891,15 +916,19 @@ class KeyboardView @JvmOverloads constructor(
         return super.onTouchEvent(event)
     }
 
-    private fun startPointerPress(x: Float, y: Float) {
+    private fun startPointerPress(x: Float, y: Float, eventTimeMs: Long) {
         downX = x
         downY = y
         lastX = x
         lastY = y
+        touchDownEventTimeMs = eventTimeMs
         didRepeat = false
         val (row, col) = findKeyAt(x, y)
         val keyDef = if (row >= 0 && col >= 0) keyDefs[row][col] else null
         pressedStartKeyCode = keyDef?.code ?: 0
+        swipeLastVisitedKeyCode = pressedStartKeyCode
+        swipeDistinctKeysVisited = if (pressedStartKeyCode != 0) 1 else 0
+        swipeTotalGridDist = 0f
         startedOnSpacebar = keyDef?.code == KeyCode.SPACE
         isSpaceTrackpad = false
         spaceTrackpadLastX = x
@@ -1010,13 +1039,16 @@ class KeyboardView @JvmOverloads constructor(
         didRepeat = false
         swipeEligible = false
         isSwiping = false
+        touchDownEventTimeMs = 0L
         startedOnSpacebar = false
         isSpaceTrackpad = false
         spaceTrackpadLastX = 0f
         spaceTrackpadAccumX = 0f
         startedOnBackspace = false
         didBackspaceSwipeWordDelete = false
-        swipeTotalDistPx = 0f
+        swipeTotalGridDist = 0f
+        swipeLastVisitedKeyCode = 0
+        swipeDistinctKeysVisited = 0
         swipePointsX.clear()
         swipePointsY.clear()
         invalidate()
@@ -1028,11 +1060,17 @@ class KeyboardView @JvmOverloads constructor(
             swipePointsY.add(y)
             return
         }
-        val lastX = swipePointsX[swipePointsX.size - 1]
-        val lastY = swipePointsY[swipePointsY.size - 1]
-        val step = hypot(x - lastX, y - lastY)
+        val prevX = swipePointsX[swipePointsX.size - 1]
+        val prevY = swipePointsY[swipePointsY.size - 1]
+        val step = hypot(x - prevX, y - prevY)
         if (step < minStepPx) return
-        swipeTotalDistPx += step
+        val mapper = coordMapper
+        swipeTotalGridDist += if (mapper != null) {
+            hypot((x - prevX) / mapper.unitW, (y - prevY) / mapper.unitH)
+        } else {
+            val fallback = 40f * resources.displayMetrics.density
+            step / fallback
+        }
         if (swipePointsX.size < MAX_SWIPE_SAMPLES) {
             swipePointsX.add(x)
             swipePointsY.add(y)
