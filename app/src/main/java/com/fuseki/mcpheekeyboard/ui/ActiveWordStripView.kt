@@ -30,11 +30,11 @@ class ActiveWordStripView(context: Context) : LinearLayout(context) {
 
     interface Listener {
         fun onSwipeAlternativeClicked(word: String)
-        fun onActiveSuggestionClicked(suggestion: TapSuggestion)
-        fun onCapitalizeActiveWord(word: String)
+        fun onActiveSuggestionClicked(suggestion: TapSuggestion, generation: Long)
+        fun onCapitalizeActiveWord(word: String, generation: Long)
         fun onAddActiveWordToDict(word: String)
         fun onNextWordClicked(word: String)
-        fun onPhraseShortcutClicked(phrase: PhraseItem)
+        fun onPhraseShortcutClicked(phrase: PhraseItem, generation: Long)
         fun onCrossSpaceMergeClicked(prevWord: String, currentWord: String, merged: String)
         fun onClipChipClicked(clip: ClipItem)
     }
@@ -80,6 +80,7 @@ class ActiveWordStripView(context: Context) : LinearLayout(context) {
         val activeSuggestions: List<TapSuggestion>,
         val activeWord: String?,
         val activeWordIsUnknown: Boolean,
+        val suggestionGeneration: Long,
         val nextWordPredictions: List<String>,
         val matchingPhrases: List<PhraseItem>,
         val crossSpaceMerge: Triple<String, String, String>?,
@@ -122,6 +123,7 @@ class ActiveWordStripView(context: Context) : LinearLayout(context) {
         activeSuggestions: List<TapSuggestion>,
         activeWord: String?,
         activeWordIsUnknown: Boolean,
+        suggestionGeneration: Long,
         nextWordPredictions: List<String>,
         matchingPhrases: List<PhraseItem>,
         crossSpaceMerge: Triple<String, String, String>?,
@@ -134,6 +136,7 @@ class ActiveWordStripView(context: Context) : LinearLayout(context) {
             activeSuggestions = activeSuggestions,
             activeWord = activeWord,
             activeWordIsUnknown = activeWordIsUnknown,
+            suggestionGeneration = suggestionGeneration,
             nextWordPredictions = nextWordPredictions,
             matchingPhrases = matchingPhrases,
             crossSpaceMerge = crossSpaceMerge,
@@ -252,6 +255,7 @@ class ActiveWordStripView(context: Context) : LinearLayout(context) {
 
         val curActive = activeWord
         if (curActive != null) {
+            val boundGen = suggestionGeneration
             val capLabel = if (activeWordIsUnknown) TextEditPlanner.capitalizeChipLabel(curActive) else null
             val titledWord = if (capLabel != null) curActive.replaceFirstChar { it.titlecase(Locale.US) } else null
             val showCapChip = capLabel != null &&
@@ -270,7 +274,7 @@ class ActiveWordStripView(context: Context) : LinearLayout(context) {
                         padH = dp(10),
                         compact = true,
                     ) {
-                        listener?.onCapitalizeActiveWord(curActive)
+                        listener?.onCapitalizeActiveWord(curActive, boundGen)
                     }
                 }
                 val isAutoTop = idx == 0 && sug.autoCommit
@@ -284,7 +288,7 @@ class ActiveWordStripView(context: Context) : LinearLayout(context) {
                     highlighted = isAutoTop,
                     strokeColor = border,
                 ) {
-                    listener?.onActiveSuggestionClicked(sug)
+                    listener?.onActiveSuggestionClicked(sug, boundGen)
                 }
             }
             if (capLabel != null && showCapChip && activeSuggestions.size <= suggestionsBeforeCap) {
@@ -297,7 +301,7 @@ class ActiveWordStripView(context: Context) : LinearLayout(context) {
                     padH = dp(10),
                     compact = true,
                 ) {
-                    listener?.onCapitalizeActiveWord(curActive)
+                    listener?.onCapitalizeActiveWord(curActive, boundGen)
                 }
             }
 
@@ -325,7 +329,7 @@ class ActiveWordStripView(context: Context) : LinearLayout(context) {
                     bold = false,
                     strokeColor = accentColor,
                 ) {
-                    listener?.onPhraseShortcutClicked(phrase)
+                    listener?.onPhraseShortcutClicked(phrase, boundGen)
                 }
             }
 

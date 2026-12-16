@@ -469,4 +469,104 @@ class TextEditPlannerTest {
         assertNull(TextEditPlanner.sliceOrNull("\uD83D\uDE00", 0, 1))
         assertEquals("\uD83D\uDE00", TextEditPlanner.sliceOrNull("\uD83D\uDE00", 0, 2))
     }
+
+    @Test
+    fun activeSuggestionBindingAndSuppressionFailClosedOnStaleState() {
+        val before = "hello teh"
+        val binding = TextEditPlanner.ActiveSuggestionBinding(
+            sourceWord = "teh",
+            charsBeforeCursor = 3,
+            charsAfterCursor = 0,
+            caret = 9,
+            expectedBeforeSuffix = TextEditPlanner.ActiveSuggestionBinding.captureBeforeSuffix(before, 3),
+            generation = 42L,
+            offeredWords = listOf("the", "tea"),
+        )
+        assertEquals("hello ", binding.expectedBeforeSuffix)
+
+        // Exact live match succeeds.
+        assertTrue(
+            binding.verifyForAcceptance(
+                clickedGeneration = 42L,
+                currentGeneration = 42L,
+                liveWord = "teh",
+                liveCharsBeforeCursor = 3,
+                liveCharsAfterCursor = 0,
+                liveBeforePrefix = "hello ",
+                liveCaret = 9,
+                liveHasSelection = false,
+                candidateWord = "the",
+            ),
+        )
+        // Moving to an unrelated word fails closed.
+        assertFalse(
+            binding.verifyForAcceptance(
+                clickedGeneration = 42L,
+                currentGeneration = 42L,
+                liveWord = "world",
+                liveCharsBeforeCursor = 5,
+                liveCharsAfterCursor = 0,
+                liveBeforePrefix = "hello ",
+                liveCaret = 11,
+                liveHasSelection = false,
+                candidateWord = "the",
+            ),
+        )
+        // Moving to a second occurrence of the same word at a different caret fails closed.
+        assertFalse(
+            binding.verifyForAcceptance(
+                clickedGeneration = 42L,
+                currentGeneration = 42L,
+                liveWord = "teh",
+                liveCharsBeforeCursor = 3,
+                liveCharsAfterCursor = 0,
+                liveBeforePrefix = "hello ",
+                liveCaret = 25,
+                liveHasSelection = false,
+                candidateWord = "the",
+            ),
+        )
+        // Even when liveCaret is unavailable, preceding context drift rejects a jump to another occurrence.
+        assertFalse(
+            binding.verifyForAcceptance(
+                clickedGeneration = 42L,
+                currentGeneration = 42L,
+                liveWord = "teh",
+                liveCharsBeforeCursor = 3,
+                liveCharsAfterCursor = 0,
+                liveBeforePrefix = "other ",
+                liveCaret = null,
+                liveHasSelection = false,
+                candidateWord = "the",
+            ),
+        )
+        // Stale click generation, bumped current generation, caret shift inside word, selection, or unoffered word reject.
+        assertFalse(binding.verifyForAcceptance(41L, 42L, "teh", 3, 0, "hello ", 9, false, "the"))
+        assertFalse(binding.verifyForAcceptance(42L, 43L, "teh", 3, 0, "hello ", 9, false, "the"))
+        assertFalse(binding.verifyForAcceptance(42L, 42L, "teh", 2, 1, "hello ", 8, false, "the"))
+        assertFalse(binding.verifyForAcceptance(42L, 42L, "teh", 3, 0, "hello ", 9, true, "the"))
+        assertFalse(binding.verifyForAcceptance(42L, 42L, "teh", 3, 0, "hello ", 9, false, "other"))
+
+        // Empty-prefix binding (start of field) rejects when caret moves to a non-empty prefix with same word.
+        val startBinding = TextEditPlanner.ActiveSuggestionBinding(
+            sourceWord = "teh",
+            charsBeforeCursor = 3,
+            charsAfterCursor = 0,
+            caret = null,
+            expectedBeforeSuffix = "",
+            generation = 5L,
+            offeredWords = listOf("the"),
+        )
+        assertTrue(startBinding.verifyForAcceptance(5L, 5L, "teh", 3, 0, "", null, false, "the"))
+        assertFalse(startBinding.verifyForAcceptance(5L, 5L, "teh", 3, 0, "prefix ", null, false, "the"))
+
+        // SuppressedReSuggest holds across async selection echoes at the accepted word/caret,
+        // and releases on cursor move, mid-word edit, or word change.
+        val suppressed = TextEditPlanner.SuppressedReSuggest(word = "tomorrow", expectedCaret = 14)
+        assertTrue(suppressed.shouldSuppress("tomorrow", charsAfterCursor = 0, liveCaret = 14))
+        assertTrue(suppressed.shouldSuppress("tomorrow", charsAfterCursor = 0, liveCaret = null))
+        assertFalse(suppressed.shouldSuppress("tomorrow", charsAfterCursor = 0, liveCaret = 40))
+        assertFalse(suppressed.shouldSuppress("tomorrow", charsAfterCursor = 2, liveCaret = 12))
+        assertFalse(suppressed.shouldSuppress("today", charsAfterCursor = 0, liveCaret = 14))
+    }
 }

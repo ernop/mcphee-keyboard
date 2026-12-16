@@ -151,6 +151,74 @@ object TextEditPlanner {
         }
     }
 
+    /**
+     * Source-word, caret, prefix, and generation binding for currently displayed active-word
+     * suggestions so tapping a stale chip after a host cursor move or text mutation fails closed
+     * instead of overwriting an unrelated word.
+     */
+    data class ActiveSuggestionBinding(
+        val sourceWord: String,
+        val charsBeforeCursor: Int,
+        val charsAfterCursor: Int,
+        val caret: Int?,
+        val expectedBeforeSuffix: String?,
+        val generation: Long,
+        val offeredWords: List<String>,
+    ) {
+        fun verifyForAcceptance(
+            clickedGeneration: Long,
+            currentGeneration: Long,
+            liveWord: String,
+            liveCharsBeforeCursor: Int,
+            liveCharsAfterCursor: Int,
+            liveBeforePrefix: String,
+            liveCaret: Int?,
+            liveHasSelection: Boolean,
+            candidateWord: String? = null,
+        ): Boolean {
+            if (liveHasSelection) return false
+            if (clickedGeneration != generation || currentGeneration != generation) return false
+            if (liveWord != sourceWord) return false
+            if (liveCharsBeforeCursor != charsBeforeCursor || liveCharsAfterCursor != charsAfterCursor) return false
+            if (caret != null && liveCaret != null && liveCaret != caret) return false
+            if (expectedBeforeSuffix != null) {
+                if (expectedBeforeSuffix.isEmpty()) {
+                    if (liveBeforePrefix.isNotEmpty()) return false
+                } else if (!liveBeforePrefix.endsWith(expectedBeforeSuffix)) {
+                    return false
+                }
+            }
+            if (candidateWord != null && candidateWord !in offeredWords) return false
+            return true
+        }
+
+        companion object {
+            const val BEFORE_SUFFIX_MAX_CHARS = 16
+
+            fun captureBeforeSuffix(beforeText: String, charsBeforeCursor: Int): String {
+                val wordStart = (beforeText.length - charsBeforeCursor).coerceIn(0, beforeText.length)
+                val suffixStart = (wordStart - BEFORE_SUFFIX_MAX_CHARS).coerceAtLeast(0)
+                return beforeText.substring(suffixStart, wordStart)
+            }
+        }
+    }
+
+    /**
+     * Suppresses immediate re-suggestion of a just-accepted word (e.g. before punctuation where
+     * no trailing space is added) across both synchronous and asynchronous refresh paths, while
+     * releasing automatically once the caret leaves that word or moves to another occurrence.
+     */
+    data class SuppressedReSuggest(
+        val word: String,
+        val expectedCaret: Int? = null,
+    ) {
+        fun shouldSuppress(liveWord: String, charsAfterCursor: Int, liveCaret: Int?): Boolean {
+            if (charsAfterCursor != 0 || liveWord != word) return false
+            if (expectedCaret != null && liveCaret != null && liveCaret != expectedCaret) return false
+            return true
+        }
+    }
+
     /** Returns the substring at [start]..[end] only when in-bounds and aligned on UTF-16 boundaries. */
     fun sliceOrNull(text: String?, start: Int, end: Int): String? {
         if (text == null || start < 0 || end < start || end > text.length) return null

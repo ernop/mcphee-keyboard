@@ -198,6 +198,16 @@ class TapWordSuggester private constructor(
     }
 
     /**
+     * Resolves a raw bigram token (including apostrophe-stripped contraction tokens such as
+     * `"dont"` / `"im"`) to its registered [LexEntry] so contraction predictions are preserved.
+     */
+    private fun resolveBigramTargetEntry(rawToken: String): LexEntry? {
+        entryByLower[rawToken]?.let { return it }
+        val spec = LexiconConstants.CONTRACTION_BY_LETTERS[rawToken] ?: return null
+        return entryByLower[spec.display.lowercase(Locale.US)]
+    }
+
+    /**
      * O(1) bigram next-word prediction when the cursor is between words (Issue 08),
      * blending the user's personal phrasing bigrams ahead of generic English bigrams.
      */
@@ -208,7 +218,7 @@ class TapWordSuggester private constructor(
         for (personalNext in personalModel.topNextWords(prevNorm, maxResults)) {
             if (out.size >= maxResults) break
             if (personalNext in LexiconConstants.WEB_TYPO_TOKENS) continue
-            val pEntry = entryByLower[personalNext]
+            val pEntry = resolveBigramTargetEntry(personalNext)
             if (pEntry?.isNoSuggest == true) continue
             val disp = if (personalNext == "i") "I" else (pEntry?.display ?: personalNext)
             if (disp !in out) out.add(disp)
@@ -222,7 +232,7 @@ class TapWordSuggester private constructor(
             if (id !in idToWord.indices) continue
             val w = idToWord[id]
             if (w.isEmpty() || w in LexiconConstants.WEB_TYPO_TOKENS) continue
-            val entry = entryByLower[w]
+            val entry = resolveBigramTargetEntry(w)
             if (entry == null || entry.isNoSuggest) continue
             val disp = if (w == "i") "I" else entry.display
             if (disp !in out) out.add(disp)

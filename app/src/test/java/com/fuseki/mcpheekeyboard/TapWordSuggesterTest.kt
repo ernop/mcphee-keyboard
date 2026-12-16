@@ -381,6 +381,30 @@ class TapWordSuggesterTest {
         assertTrue("Expected autoCommit for 'outcine' -> 'outcome', got $outcineAuto", outcineAuto.firstOrNull()?.autoCommit == true)
     }
 
+    @Test
+    fun predictNextWordsResolvesContractionBigramIdsAndDropsNoise() {
+        val syntheticWords = listOf(
+            "i",
+            "dont",
+            "im",
+            "didnt",
+            "helpsearchmemberscalendar",
+            "know",
+        )
+        // Base-36 IDs: 0=i, 1=dont, 2=im, 3=didnt, 4=helpsearchmemberscalendar, 5=know
+        val syntheticBigrams = SwipeBigramTable.parse(
+            """
+            0 4:1 1:2 2:3 3:4
+            1 5:2
+            """.trimIndent(),
+        )
+        val local = TapWordSuggester.fromParsed(syntheticWords, syntheticBigrams, TestLexiconAssets.lexiconFilter)
+        val afterI = local.predictNextWords("I", maxResults = 3)
+        assertEquals(listOf("don't", "I'm", "didn't"), afterI)
+        val afterDont = local.predictNextWords("don't", maxResults = 3)
+        assertEquals(listOf("know"), afterDont)
+    }
+
     companion object {
         private lateinit var en30kText: String
         private lateinit var bigramsText: String
