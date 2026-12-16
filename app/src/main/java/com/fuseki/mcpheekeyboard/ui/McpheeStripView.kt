@@ -337,6 +337,7 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
                     setTextIfChanged(statusBtn, "! $count")
                     val badgeColor = when {
                         (curAnalysis?.counts?.misspelled ?: 0) > 0 -> misspelledBg
+                        (curAnalysis?.counts?.grammar ?: 0) > 0 -> cultureBg
                         (curAnalysis?.counts?.echo ?: 0) + (curAnalysis?.counts?.obscure ?: 0) > 0 -> echoBg
                         else -> unknownBg
                     }
@@ -621,6 +622,7 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
     private fun colorsAndLabelForIssue(issue: McPheeIssue): Pair<Int, String> {
         val bg = when (issue.classification) {
             "misspelled" -> misspelledBg
+            "grammar" -> cultureBg
             "unknown" -> unknownBg
             "culture" -> cultureBg
             "doublespace" -> doubleSpaceBg
@@ -635,6 +637,11 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
             issue.kind == "doublespace" -> {
                 val targetLen = issue.bestFix?.to?.length ?: 1
                 "${issue.value.length}sp\u2192${targetLen}sp"
+            }
+            issue.kind == "grammar" && issue.bestFix != null -> {
+                val shownFrom = if (issue.value.isBlank()) "space" else issue.value
+                val shownTo = if (issue.bestFix.to.isEmpty()) "\u2205" else issue.bestFix.to
+                "$shownFrom\u2192$shownTo"
             }
             issue.bestFix != null -> "${issue.value}\u2192${issue.bestFix.to}"
             issue.suggestions.isNotEmpty() -> "${issue.value} (${issue.suggestions.first().to}?)"

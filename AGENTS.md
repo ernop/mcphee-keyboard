@@ -1,9 +1,10 @@
 # McPhee Keyboard — Project Index for Agents
 
-Standalone Android input method (`com.fuseki.mcpheekeyboard`) written 100% in native
-Kotlin (ART AOT compiled, zero JavaScript/QuickJS runtime), combining precision-tap
+Standalone Android input method (`com.fuseki.mcpheekeyboard`) written in native
+Kotlin + Rust JNI (ART AOT compiled + native `libharper_jni.so`, zero JavaScript/QuickJS runtime), combining precision-tap
 (`TapWordSuggester`), offline slide QWERTY (`SwipeDecoder`), persistent SQLite clipboard
-history, and a native Kotlin McPhee engine (`HunspellDictionary` + `McPheeEngine`) over
+history (text + images), and a native McPhee engine (`HunspellDictionary` + `McPheeEngine` +
+offline Rust `harper-core 3.2` POS-tagged grammar engine via `HarperGrammarBridge`) over
 bundled Hunspell (`en_US` + `en_US_2026`), frequency (`en-30k`), bigram (`en-bigrams`),
 and etymology (`en-origins`) data assets.
 
@@ -42,7 +43,10 @@ organization, product requirements, UI architecture, issue tracking, and telemet
 Run from the repository root:
 
 ```bash
-# Run all JVM unit tests (native Kotlin McPhee + TapWordSuggester + SwipeDecoder) and build APK
+# Rebuild native Rust Harper JNI libs (host Linux x86_64 for JVM tests + Android arm64-v8a)
+./scripts/build-harper-jni.sh
+
+# Run all JVM unit tests (native Kotlin McPhee + Harper JNI + TapWordSuggester + SwipeDecoder) and build APK
 ./scripts/build.sh
 
 # Build, install, enable/set IME, and open the test playground on a connected device
@@ -72,10 +76,11 @@ python3 ../mybrowser/utilities/pc-typing-telemetry/eval_pc_telemetry.py
   failures it fixes and the valid behaviors it could regress), present the
   full-sample trade-offs, and back any accepted change with unit tests covering
   both sides.
-- **100% Native Kotlin (no JS/QuickJS runtime).** Keep all live decoding, Hunspell lookup,
+- **Native Kotlin + Rust JNI (no JS/QuickJS runtime).** Keep all live decoding, Hunspell lookup,
   region/context fixing, repetition detection, caps/origins analysis, and personal dictionary
   logic in native compiled Kotlin (`HunspellDictionary.kt`, `McPheeEngine.kt`, `TapWordSuggester.kt`,
-  `SwipeDecoder.kt`) over the bundled data files under `app/src/main/assets/mcphee/vendor/`.
+  `SwipeDecoder.kt`) plus the native Rust `harper-core` JNI grammar library (`harper-jni/` ->
+  `HarperGrammarBridge.kt`) over the bundled data files under `app/src/main/assets/mcphee/vendor/`.
 - **Never auto-fix repetitions.** `echo` and `obscure` chips jump between
   occurrences and open dismissal/dictionary actions; choosing a replacement word
   stays the author's job.

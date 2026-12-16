@@ -38,6 +38,7 @@ class McPheeEngineTest {
         assertEquals(McPheeEngine.ENGINE_VERSION, info.version)
         assertTrue("Expected spell checker", info.checkers.contains("spell"))
         assertTrue("Expected spell2026 checker", info.checkers.contains("spell2026"))
+        assertTrue("Expected harper grammar checker", info.checkers.contains("harper"))
         println("McPhee Native Kotlin init=${engine.initDurationMs}ms version=${info.version}")
     }
 
@@ -354,6 +355,50 @@ class McPheeEngineTest {
         val names = engine.analyze("Portner met Antigravity today.", profile = "standard", caret = null, includeFixes = true)
         assertNull("Proper name Portner must not get a bestFix split", names.issues.firstOrNull { it.value == "Portner" }?.bestFix)
         assertNull("Proper name Antigravity must not get a bestFix split", names.issues.firstOrNull { it.value == "Antigravity" }?.bestFix)
+    }
+
+    @Test
+    fun runsNativeHarperGrammarEngineAcrossRealEnglishGrammarClassesAndUtf16EmojiOffsets() = runBlocking {
+        engine.initialize()
+
+        val text = "😀 I would of gone to the the park with an cat because he don't care. Lets prepare for valentine's day."
+        val analysis = engine.analyze(text, profile = "standard", caret = null, includeFixes = true)
+        val grammar = analysis.issues.filter { it.kind == "grammar" }
+        assertTrue("Expected Harper grammar issues, got $grammar", grammar.size >= 5)
+
+        fun assertGrammarFix(expectedFrom: String, expectedTo: String) {
+            val issue = grammar.firstOrNull { it.value == expectedFrom }
+            assertNotNull("Expected Harper grammar issue for '$expectedFrom' in $grammar", issue)
+            assertEquals("Expected UTF-16 span match for '$expectedFrom'", expectedFrom, text.substring(issue!!.start, issue.end))
+            assertEquals("Expected fix '$expectedTo' for '$expectedFrom'", expectedTo, issue.bestFix?.to)
+            assertFalse("Expected explanation message for '$expectedFrom'", issue.message.isNullOrBlank())
+        }
+
+        assertGrammarFix("would of", "would have")
+        assertGrammarFix("the the", "the")
+        assertGrammarFix("an", "a")
+        assertGrammarFix("don't", "doesn't")
+        assertGrammarFix("Lets", "Let's")
+        assertGrammarFix("valentine's day", "Valentine's Day")
+
+        // Verify Fix All fixes safe automatic grammar rules while leaving ambiguous RepeatedWords manual
+        val plan = engine.planLocalFix(text, profile = "standard")
+        assertTrue(plan.text.contains("would have gone"))
+        assertTrue(plan.text.contains("a cat"))
+        assertTrue(plan.text.contains("doesn't care"))
+        assertTrue(plan.text.contains("Let's prepare"))
+        assertTrue(plan.text.contains("Valentine's Day"))
+
+        // Verify double-determiner catch ("eliminate the its threat") and "you guys" non-regression
+        val doubleDet = engine.analyze("Failing to eliminate the its threat if you guys happen to go.", profile = "standard")
+        assertTrue(
+            "Expected Harper to flag 'the its'",
+            doubleDet.issues.any { it.kind == "grammar" && it.value == "the its" },
+        )
+        assertFalse(
+            "Benign 'you guys' must not be flagged",
+            doubleDet.issues.any { it.value.equals("guys", ignoreCase = true) },
+        )
     }
 
     private fun createEngine(store: McPheeStorage): McPheeEngine {

@@ -86,6 +86,7 @@ class McPheeEngine(
         var distance: Int? = null,
         var phraseWords: Int? = null,
         var capsKind: String? = null,
+        var message: String? = null,
     )
 
     private data class CapsStart(
@@ -230,10 +231,14 @@ class McPheeEngine(
                             parseOrigins(assetLoader.readText("vendor/etymology/en-origins.txt"))
                         }.getOrElse { OriginData(HashMap(), HashMap()) }
                     }
+                    val harperDef = async {
+                        HarperGrammarBridge.ensureLoaded()
+                    }
                     val (p, d26) = dictsDef.await()
                     val (fMap, idMap) = freqDef.await()
                     val bg = bigramDef.await()
                     val orig = originsDef.await()
+                    harperDef.await()
                     val reps = LinkedHashSet<Pair<String, String>>(p.repRules)
                     d26?.repRules?.let { reps.addAll(it) }
                     EngineData(p, d26, fMap, bg, idMap, orig, reps.toList())
@@ -248,6 +253,7 @@ class McPheeEngine(
                 val checkerIds = buildList {
                     if (engineData.dict2026 != null) add("spell2026")
                     add("spell")
+                    add("harper")
                     add("unknown")
                     add("culture")
                     add("echo")
@@ -393,7 +399,7 @@ class McPheeEngine(
             checkCancelled()
             var op: EditOp? = null
             when {
-                issue.kind == "word" && issue.classification == "misspelled" -> {
+                (issue.kind == "word" && issue.classification == "misspelled") || issue.kind == "grammar" -> {
                     val bf = issue.bestFix
                     if (bf != null && bf.automatic) {
                         op = EditOp(bf.start, bf.end, bf.to, bf.viterbi, spacing = false)
@@ -778,6 +784,7 @@ class McPheeEngine(
             addContextualSingleAndContractionIssues(text, words, rawIssues, typingSpan, snap, checkCancelled)
             attachRegionFixes(engineData, text, words, rawIssues, typingSpan, snap, checkCancelled)
             attachViterbiFixes(engineData, text, words, rawIssues, typingSpan, snap, checkCancelled)
+            addHarperGrammarIssues(text, profile, excluded, typingSpan, rawIssues, snap, checkCancelled)
         }
 
         checkCancelled()
@@ -814,7 +821,7 @@ class McPheeEngine(
                 if (issue.start < typingSpan.first || issue.end > typingSpan.second) {
                     true
                 } else {
-                    issue.kind != "word" && issue.kind != "culture" && issue.kind != "capitalization" && issue.kind != "caps"
+                    issue.kind != "word" && issue.kind != "grammar" && issue.kind != "culture" && issue.kind != "capitalization" && issue.kind != "caps"
                 }
             }
         } else {
@@ -823,6 +830,7 @@ class McPheeEngine(
 
         // Convert RawIssues into public McPheeIssue list matching canonical bridge output
         var misspelledCount = 0
+        var grammarCount = 0
         var unknownCount = 0
         var cultureCount = 0
         var doublespaceCount = 0
@@ -876,6 +884,37 @@ class McPheeEngine(
                             bestFix = bestFix,
                             suggestions = suggestions,
                             occurrences = listOf(McPheeSpan(spanStart, spanEnd, displayVal)),
+                            count = 1,
+                            sectionOrder = secRank,
+                        ),
+                    )
+                }
+                "grammar" -> {
+                    grammarCount++
+                    val primary = issue.contextFix
+                    val allSuggs = ArrayList<McPheeFix>(4)
+                    val seen = HashSet<String>(6)
+                    if (primary != null && seen.add(primary.to)) {
+                        allSuggs.add(primary)
+                    }
+                    issue.contextSuggestions.orEmpty().forEach { s ->
+                        if (allSuggs.size < 4 && seen.add(s)) {
+                            allSuggs.add(McPheeFix(issue.start, issue.end, s, automatic = false, viterbi = true))
+                        }
+                    }
+                    out.add(
+                        McPheeIssue(
+                            id = "grammar:${issue.start}:${issue.end}:${issue.value}",
+                            kind = "grammar",
+                            classification = "grammar",
+                            value = issue.value,
+                            norm = spellingKey(issue.value),
+                            start = issue.start,
+                            end = issue.end,
+                            bestFix = primary,
+                            suggestions = allSuggs,
+                            occurrences = listOf(McPheeSpan(issue.start, issue.end, issue.value)),
+                            message = issue.message,
                             count = 1,
                             sectionOrder = secRank,
                         ),
@@ -1034,6 +1073,7 @@ class McPheeEngine(
             caps = caps,
             counts = McPheeIssueCounts(
                 misspelled = misspelledCount,
+                grammar = grammarCount,
                 unknown = unknownCount,
                 culture = cultureCount,
                 doublespace = doublespaceCount,
@@ -1052,7 +1092,7 @@ class McPheeEngine(
         if (text.isEmpty() || issues.isEmpty()) return McPheeBackwardFix(found = false)
         var best: McPheeIssue? = null
         for (issue in issues) {
-            if (issue.kind != "word") continue
+            if (issue.kind != "word" && issue.kind != "grammar") continue
             if (issue.classification != "misspelled" && issue.bestFix == null) continue
             if (issue.start > backwardCaret) continue
             if (best == null || issue.start > best.start) best = issue
@@ -1138,30 +1178,64 @@ class McPheeEngine(
                         ),
                     )
                 }
-            } else if (tok.value == "its" || tok.value == "Its") {
-                val prevGap = if (i > 0) text.substring(words[i - 1].end, tok.start) else text.substring(0, tok.start)
-                val atClauseStart = i == 0 || prevGap.any { it in ".!?\n,;:\u2014-(" }
-                val prevLow = if (atClauseStart || i == 0) "" else spellingKey(words[i - 1].value)
-                val nextGap = if (i + 1 < words.size) text.substring(tok.end, words[i + 1].start) else ""
-                val nextLow = if (i + 1 >= words.size || nextGap.any { it in ".!?\n,;:" }) "" else spellingKey(words[i + 1].value)
-                if (nextLow.isNotEmpty() && prevLow !in ITS_POSSESSIVE_PREV) {
-                    val isContraction = nextLow in ITS_UNCONDITIONAL_NEXT ||
-                        (nextLow in ITS_PREDICATE_NEXT && (atClauseStart || prevLow in ITS_CLAUSE_LEAD_PREV))
-                    if (isContraction) {
-                        val target = if (tok.value[0] == 'I') "It's" else "it's"
-                        rawIssues.add(
-                            RawIssue(
-                                kind = "word",
-                                value = tok.value,
-                                start = tok.start,
-                                end = tok.end,
-                                classification = "misspelled",
-                                contextFix = McPheeFix(tok.start, tok.end, target, automatic = true, viterbi = true),
-                            ),
-                        )
-                    }
-                }
             }
+        }
+    }
+
+    /**
+     * Runs the native Rust `harper-core` offline grammar checker (Brill POS tagger + curated rules)
+     * on the whole text, skipping URLs/emails, the active typing word, and spans already flagged
+     * by McPheeEngine's spelling/split/space passes.
+     */
+    private fun addHarperGrammarIssues(
+        text: String,
+        profile: String,
+        excluded: List<Pair<Int, Int>>,
+        typingSpan: Pair<Int, Int>?,
+        rawIssues: MutableList<RawIssue>,
+        snap: UserSetsSnapshot,
+        checkCancelled: () -> Unit = {},
+    ) {
+        if (text.length < 4) return
+        checkCancelled()
+        val harperIssues = try {
+            HarperGrammarBridge.lint(text, profile)
+        } catch (err: Throwable) {
+            logger.error("HARPER_LINT_FAILED profile=$profile len=${text.length}", err)
+            throw err
+        }
+        if (harperIssues.isEmpty()) return
+
+        val existingSpans = rawIssues.map { it.start to it.end }
+        for (h in harperIssues) {
+            checkCancelled()
+            if (h.start < 0 || h.end <= h.start || h.end > text.length) continue
+            if (h.suggestions.isEmpty()) continue
+            if (isRangeExcluded(excluded, h.start, h.end)) continue
+            if (typingSpan != null && h.start < typingSpan.second && h.end > typingSpan.first) continue
+            if (existingSpans.any { (s, e) -> h.start < e && h.end > s }) continue
+
+            val spanVal = text.substring(h.start, h.end)
+            val key = spellingKey(spanVal)
+            if (key.isNotEmpty() && snap.ignored.contains(key)) continue
+            // If user explicitly added a single custom word, do not flag it as a grammar error.
+            if (spanVal.none { it.isWhitespace() } && snap.custom.contains(key)) continue
+
+            val primaryText = h.suggestions.first()
+            if (primaryText == spanVal) continue
+            val isAuto = h.rule in HARPER_AUTO_RULES
+            rawIssues.add(
+                RawIssue(
+                    kind = "grammar",
+                    value = spanVal,
+                    start = h.start,
+                    end = h.end,
+                    classification = "grammar",
+                    contextFix = McPheeFix(h.start, h.end, primaryText, automatic = isAuto, viterbi = true),
+                    contextSuggestions = h.suggestions,
+                    message = h.message,
+                ),
+            )
         }
     }
 
@@ -2475,56 +2549,21 @@ class McPheeEngine(
             "device", "session", "order", "ticket", "issue", "item", "field", "client",
         )
 
-        private val ITS_POSSESSIVE_PREV = setOf(
-            "of", "from", "for", "in", "into", "on", "onto", "with", "without", "by", "at",
-            "to", "about", "through", "under", "over", "within", "against", "around", "behind",
-            "beyond", "during", "despite", "via", "unlike", "the", "a", "an", "this", "these", "those",
-            "regarding", "concerning", "toward", "towards", "between", "among", "per", "as",
-        )
-
-        private val ITS_UNCONDITIONAL_NEXT = setOf(
-            "a", "an", "not", "been", "gonna", "going", "getting", "being", "all",
-            "here", "there", "everywhere", "somewhere", "nowhere",
-            "already", "always", "never", "still", "actually", "basically", "probably",
-            "definitely", "literally", "obviously", "clearly", "mostly", "mainly",
-            "usually", "normally", "generally", "technically", "apparently", "honestly",
-            "frankly", "seriously", "totally", "completely", "especially", "certainly",
-            "truly", "really", "just", "almost", "about", "around", "like",
-            "kinda", "sorta", "quite", "rather",
-            "something", "anything", "everything", "nothing", "someone", "everyone", "nobody",
-            "so", "too", "such", "hardly", "barely",
-        )
-
-        private val ITS_PREDICATE_NEXT = setOf(
-            "pretty", "very", "less", "more", "much", "far", "even", "way",
-            "ok", "okay", "alright",
-            "good", "great", "nice", "cool", "fine", "awesome", "amazing", "bad", "terrible",
-            "awful", "horrible", "better", "worse", "best", "worst",
-            "hard", "harder", "easy", "easier", "tough", "rough", "tricky",
-            "weird", "crazy", "funny", "sad", "scary", "wild", "insane", "risky", "safe",
-            "true", "false", "possible", "impossible", "likely", "unlikely",
-            "clear", "unclear", "obvious", "important", "interesting", "helpful", "useful",
-            "different", "similar", "wrong", "ready", "full", "empty", "broken", "fixed", "dead", "alive",
-            "chilly", "cold", "hot", "warm", "dark", "bright", "loud", "quiet",
-            "slow", "fast", "cheap", "expensive", "free", "rare", "common", "normal", "standard",
-            "annoying", "frustrating", "confusing", "surprising", "exciting", "boring", "tiresome",
-            "immoral", "illegal", "legal", "fair", "unfair",
-            "missing", "working", "happening", "coming", "running", "taking", "making",
-            "looking", "feeling", "starting", "trying", "using", "doing", "having", "saying",
-            "showing", "giving", "called", "made", "meant", "supposed", "done", "gone",
-            "over", "back", "out", "up", "down", "off", "no", "got", "gotten",
-        )
-
-        private val ITS_CLAUSE_LEAD_PREV = setOf(
-            "so", "but", "and", "or", "because", "since", "that", "what", "why", "how",
-            "when", "where", "if", "though", "although", "while", "unless", "until", "like",
-            "yeah", "yes", "no", "well", "ok", "okay", "anyway", "basically", "actually",
-            "honestly", "think", "thought", "guess", "suppose", "mean", "know", "knew",
-            "feel", "feels", "felt", "seems", "seemed", "looks", "looked", "sounds", "sounded",
-            "said", "says", "told", "believe", "hope", "wish", "bet",
-            "doubt", "swear", "maybe", "perhaps", "probably", "apparently", "obviously",
-            "clearly", "literally", "seriously", "definitely", "truly", "now", "then",
-            "also", "plus", "still", "yet", "however",
+        private val HARPER_AUTO_RULES = setOf(
+            "ItsPredicateContraction",
+            "ItsContraction",
+            "ModalOf",
+            "AnA",
+            "LetsConfusion",
+            "TheMy",
+            "CommaFixes",
+            "PronounVerbAgreement",
+            "SimplePastToPastParticiple",
+            "Holidays",
+            "ThereToTheir",
+            "TheirToThere",
+            "TheirToTheyre",
+            "TheyreToTheir",
         )
 
         private val TINY_SPLIT_FILLERS = setOf("er", "eh", "oh", "ah", "um", "hm", "mm", "uh")
@@ -2549,6 +2588,7 @@ class McPheeEngine(
 
         private fun sectionOrderFor(kind: String, classification: String): Int = when {
             kind == "word" && classification == "misspelled" -> 0
+            kind == "grammar" -> 1
             kind == "word" && classification == "unknown" -> 2
             kind == "culture" -> 3
             kind == "echo" -> 4

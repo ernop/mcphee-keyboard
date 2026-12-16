@@ -596,6 +596,15 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
             }
             card.addView(header)
 
+            if (!issue.message.isNullOrBlank()) {
+                card.addView(TextView(context).apply {
+                    text = issue.message
+                    setTextColor(textSecondary)
+                    textSize = 11.5f
+                    setPadding(0, dp(2), 0, 0)
+                })
+            }
+
             // Action chips row
             val actionsRow = LinearLayout(context).apply {
                 orientation = HORIZONTAL
@@ -610,7 +619,8 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
             // Fix suggestions (NEVER for echo/obscure)
             if (issue.kind != "echo" && issue.kind != "obscure") {
                 for (fix in issue.suggestions) {
-                    actionsRow.addView(makeMiniBtn(fix.to, specialColor) {
+                    val chipLabel = if (fix.to.isEmpty()) "Remove" else fix.to
+                    actionsRow.addView(makeMiniBtn(chipLabel, specialColor) {
                         listener?.onApplyFix(issue, fix)
                     }, pillParams(marginEnd = dp(5)))
                 }
@@ -624,6 +634,13 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
                     actionsRow.addView(makeMiniBtn("Ignore", bgColor) {
                         listener?.onIgnoreWord(issue.value)
                     }, pillParams(marginEnd = dp(5)))
+                }
+                "grammar" -> {
+                    if (issue.value.isNotBlank() && issue.value.none { it.isWhitespace() }) {
+                        actionsRow.addView(makeMiniBtn("Ignore", bgColor) {
+                            listener?.onIgnoreWord(issue.value)
+                        }, pillParams(marginEnd = dp(5)))
+                    }
                 }
                 "echo" -> {
                     val key = issue.norm ?: issue.value

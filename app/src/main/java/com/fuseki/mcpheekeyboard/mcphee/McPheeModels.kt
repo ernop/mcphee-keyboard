@@ -42,6 +42,7 @@ data class McPheeIssue(
     val distance: Int? = null,
     val phraseWords: Int? = null,
     val capsKind: String? = null,
+    val message: String? = null,
     val count: Int = 1,
     val sectionOrder: Int = 0,
 )
@@ -49,6 +50,7 @@ data class McPheeIssue(
 @Serializable
 data class McPheeIssueCounts(
     val misspelled: Int = 0,
+    val grammar: Int = 0,
     val unknown: Int = 0,
     val culture: Int = 0,
     val doublespace: Int = 0,
@@ -60,7 +62,7 @@ data class McPheeIssueCounts(
     val other: Int = 0,
 ) {
     val total: Int
-        get() = misspelled + unknown + culture + doublespace + echo + obscure + caps + punctuation + capitalization + other
+        get() = misspelled + grammar + unknown + culture + doublespace + echo + obscure + caps + punctuation + capitalization + other
 }
 
 @Serializable
