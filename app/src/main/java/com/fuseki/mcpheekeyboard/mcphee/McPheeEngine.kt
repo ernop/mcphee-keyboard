@@ -119,6 +119,7 @@ class McPheeEngine(
         val parts: List<String>,
         val cost: Double,
         val dist: Int,
+        val viaBottomKey: Boolean = false,
     )
 
     private class EngineData(
@@ -1051,7 +1052,8 @@ class McPheeEngine(
         if (text.isEmpty() || issues.isEmpty()) return McPheeBackwardFix(found = false)
         var best: McPheeIssue? = null
         for (issue in issues) {
-            if (issue.kind != "word" || issue.classification != "misspelled") continue
+            if (issue.kind != "word") continue
+            if (issue.classification != "misspelled" && issue.bestFix == null) continue
             if (issue.start > backwardCaret) continue
             if (best == null || issue.start > best.start) best = issue
         }
@@ -1136,6 +1138,29 @@ class McPheeEngine(
                         ),
                     )
                 }
+            } else if (tok.value == "its" || tok.value == "Its") {
+                val prevGap = if (i > 0) text.substring(words[i - 1].end, tok.start) else text.substring(0, tok.start)
+                val atClauseStart = i == 0 || prevGap.any { it in ".!?\n,;:\u2014-(" }
+                val prevLow = if (atClauseStart || i == 0) "" else spellingKey(words[i - 1].value)
+                val nextGap = if (i + 1 < words.size) text.substring(tok.end, words[i + 1].start) else ""
+                val nextLow = if (i + 1 >= words.size || nextGap.any { it in ".!?\n,;:" }) "" else spellingKey(words[i + 1].value)
+                if (nextLow.isNotEmpty() && prevLow !in ITS_POSSESSIVE_PREV) {
+                    val isContraction = nextLow in ITS_UNCONDITIONAL_NEXT ||
+                        (nextLow in ITS_PREDICATE_NEXT && (atClauseStart || prevLow in ITS_CLAUSE_LEAD_PREV))
+                    if (isContraction) {
+                        val target = if (tok.value[0] == 'I') "It's" else "it's"
+                        rawIssues.add(
+                            RawIssue(
+                                kind = "word",
+                                value = tok.value,
+                                start = tok.start,
+                                end = tok.end,
+                                classification = "misspelled",
+                                contextFix = McPheeFix(tok.start, tok.end, target, automatic = true, viterbi = true),
+                            ),
+                        )
+                    }
+                }
             }
         }
     }
@@ -1200,17 +1225,77 @@ class McPheeEngine(
     private fun splitCandidates(engineData: EngineData, lower: String, snap: UserSetsSnapshot): List<SplitCand> {
         if (lower.length < 3 || lower.length > MAX_SUGGEST_LENGTH) return emptyList()
         if (!isLowerAsciiWord(lower)) return emptyList()
-        val twoWord = ArrayList<SplitCand>()
+        val twoWordByText = LinkedHashMap<String, SplitCand>()
+        fun addTwo(cand: SplitCand) {
+            val prev = twoWordByText[cand.text]
+            if (prev == null || cand.cost < prev.cost) {
+                twoWordByText[cand.text] = cand
+            }
+        }
+        val maxSingleAnchorCost = ln(2501.0)
+        // Pure missing-space 2-word splits ("thequick" -> "the quick")
         for (i in 1 until lower.length) {
             val a = lower.substring(0, i)
             val b = lower.substring(i)
             if (!tokenOk(engineData, a, snap) || !tokenOk(engineData, b, snap)) continue
             val cost = wordFreqCost(engineData, a) + wordFreqCost(engineData, b)
-            twoWord.add(SplitCand(polishPronounI("$a $b"), listOf(a, b), cost, dist = 1))
+            addTwo(SplitCand(polishPronounI("$a $b"), listOf(a, b), cost, dist = 1, viaBottomKey = false))
         }
-        if (twoWord.isNotEmpty()) {
-            twoWord.sortWith(compareBy<SplitCand> { it.cost }.thenBy { it.text })
-            return twoWord
+        // Bottom-row v/b/n key hit instead of Spacebar ("Onlybslight" -> "Only slight", "inbthe" -> "in the")
+        for (i in 1 until lower.length - 1) {
+            if (lower[i] !in "vbn") continue
+            val a = lower.substring(0, i)
+            val b = lower.substring(i + 1)
+            if (!tokenOk(engineData, a, snap) || !tokenOk(engineData, b, snap)) continue
+            val aCost = wordFreqCost(engineData, a)
+            val bCost = wordFreqCost(engineData, b)
+            if ((a.length == 1 && bCost > maxSingleAnchorCost) || (b.length == 1 && aCost > maxSingleAnchorCost)) continue
+            addTwo(SplitCand(polishPronounI("$a $b"), listOf(a, b), aCost + bCost + 1.2, dist = 1, viaBottomKey = true))
+        }
+        if (twoWordByText.isNotEmpty()) {
+            return twoWordByText.values.sortedWith(compareBy<SplitCand> { it.cost }.thenBy { it.text })
+        }
+        // Compound v/b/n-for-Space + 1-edit typo on one half ("oiecebof" -> "piece of")
+        if (lower.length in 5..18) {
+            val maxAnchorCost = ln(2001.0)
+            val maxFixedCost = ln(5001.0)
+            val compound = LinkedHashMap<String, SplitCand>()
+            fun addCompound(cand: SplitCand) {
+                val prev = compound[cand.text]
+                if (prev == null || cand.cost < prev.cost) {
+                    compound[cand.text] = cand
+                }
+            }
+            for (i in 1 until lower.length - 1) {
+                if (lower[i] !in "vbn") continue
+                val a = lower.substring(0, i)
+                val b = lower.substring(i + 1)
+                if (tokenOk(engineData, b, snap) && a.length >= 3) {
+                    val bCost = wordFreqCost(engineData, b)
+                    if (bCost <= maxAnchorCost) {
+                        for (aFix in editDistance1Words(engineData, a, snap)) {
+                            val aCost = wordFreqCost(engineData, aFix)
+                            if (aCost <= maxFixedCost) {
+                                addCompound(SplitCand(polishPronounI("$aFix $b"), listOf(aFix, b), aCost + bCost + 3.2, dist = 2, viaBottomKey = true))
+                            }
+                        }
+                    }
+                }
+                if (tokenOk(engineData, a, snap) && b.length >= 3) {
+                    val aCost = wordFreqCost(engineData, a)
+                    if (aCost <= maxAnchorCost) {
+                        for (bFix in editDistance1Words(engineData, b, snap)) {
+                            val bCost = wordFreqCost(engineData, bFix)
+                            if (bCost <= maxFixedCost) {
+                                addCompound(SplitCand(polishPronounI("$a $bFix"), listOf(a, bFix), aCost + bCost + 3.2, dist = 2, viaBottomKey = true))
+                            }
+                        }
+                    }
+                }
+            }
+            if (compound.isNotEmpty()) {
+                return compound.values.sortedWith(compareBy<SplitCand> { it.cost }.thenBy { it.text })
+            }
         }
         if (lower.length in 6..20) {
             val threeWord = ArrayList<SplitCand>()
@@ -1429,6 +1514,32 @@ class McPheeEngine(
             null
         }
 
+        // Surface a 1-tap (non-automatic) split fix when a TitleCase unknown token is a clear v/b/n-for-Space slip
+        // (e.g. "Onlybslight" -> "Only slight") without letting Fix All alter genuine proper names.
+        val unknownSplitFix = if (issue.classification == "unknown" && isTitleCase(issue.value)) {
+            val lower = spellingKey(issue.value)
+            val vbnSplit = splitCandidates(engineData, lower, snap)
+                .firstOrNull { sp ->
+                    sp.viaBottomKey &&
+                        sp.dist == 1 &&
+                        sp.parts.size == 2 &&
+                        sp.parts.all { p ->
+                            (p == "a" || p == "i" || (p.length >= 2 && p !in TINY_SPLIT_FILLERS)) &&
+                                wordFreqCost(engineData, p) <= ln(15001.0)
+                        }
+                }
+            if (vbnSplit != null && editDistance1Words(engineData, lower, snap).isEmpty()) {
+                val styled = polishPronounI(correctionStyle(issue.value, vbnSplit.text))
+                McPheeFix(issue.start, issue.end, styled, automatic = false, viterbi = false).also { uf ->
+                    push(uf.start, uf.end, uf.to, uf.automatic, uf.viterbi)
+                }
+            } else {
+                null
+            }
+        } else {
+            null
+        }
+
         for (rawS in suggestWords(engineData, issue.value, limit = 5, snap = snap)) {
             push(issue.start, issue.end, rawS, automatic = false, viterbi = false)
         }
@@ -1446,7 +1557,7 @@ class McPheeEngine(
                 else -> null
             }
         } else {
-            null
+            unknownSplitFix
         }
         return bestFix to list
     }
@@ -2363,6 +2474,60 @@ class McPheeEngine(
             "her", "their", "the", "a", "an", "government", "driver", "member", "account",
             "device", "session", "order", "ticket", "issue", "item", "field", "client",
         )
+
+        private val ITS_POSSESSIVE_PREV = setOf(
+            "of", "from", "for", "in", "into", "on", "onto", "with", "without", "by", "at",
+            "to", "about", "through", "under", "over", "within", "against", "around", "behind",
+            "beyond", "during", "despite", "via", "unlike", "the", "a", "an", "this", "these", "those",
+            "regarding", "concerning", "toward", "towards", "between", "among", "per", "as",
+        )
+
+        private val ITS_UNCONDITIONAL_NEXT = setOf(
+            "a", "an", "not", "been", "gonna", "going", "getting", "being", "all",
+            "here", "there", "everywhere", "somewhere", "nowhere",
+            "already", "always", "never", "still", "actually", "basically", "probably",
+            "definitely", "literally", "obviously", "clearly", "mostly", "mainly",
+            "usually", "normally", "generally", "technically", "apparently", "honestly",
+            "frankly", "seriously", "totally", "completely", "especially", "certainly",
+            "truly", "really", "just", "almost", "about", "around", "like",
+            "kinda", "sorta", "quite", "rather",
+            "something", "anything", "everything", "nothing", "someone", "everyone", "nobody",
+            "so", "too", "such", "hardly", "barely",
+        )
+
+        private val ITS_PREDICATE_NEXT = setOf(
+            "pretty", "very", "less", "more", "much", "far", "even", "way",
+            "ok", "okay", "alright",
+            "good", "great", "nice", "cool", "fine", "awesome", "amazing", "bad", "terrible",
+            "awful", "horrible", "better", "worse", "best", "worst",
+            "hard", "harder", "easy", "easier", "tough", "rough", "tricky",
+            "weird", "crazy", "funny", "sad", "scary", "wild", "insane", "risky", "safe",
+            "true", "false", "possible", "impossible", "likely", "unlikely",
+            "clear", "unclear", "obvious", "important", "interesting", "helpful", "useful",
+            "different", "similar", "wrong", "ready", "full", "empty", "broken", "fixed", "dead", "alive",
+            "chilly", "cold", "hot", "warm", "dark", "bright", "loud", "quiet",
+            "slow", "fast", "cheap", "expensive", "free", "rare", "common", "normal", "standard",
+            "annoying", "frustrating", "confusing", "surprising", "exciting", "boring", "tiresome",
+            "immoral", "illegal", "legal", "fair", "unfair",
+            "missing", "working", "happening", "coming", "running", "taking", "making",
+            "looking", "feeling", "starting", "trying", "using", "doing", "having", "saying",
+            "showing", "giving", "called", "made", "meant", "supposed", "done", "gone",
+            "over", "back", "out", "up", "down", "off", "no", "got", "gotten",
+        )
+
+        private val ITS_CLAUSE_LEAD_PREV = setOf(
+            "so", "but", "and", "or", "because", "since", "that", "what", "why", "how",
+            "when", "where", "if", "though", "although", "while", "unless", "until", "like",
+            "yeah", "yes", "no", "well", "ok", "okay", "anyway", "basically", "actually",
+            "honestly", "think", "thought", "guess", "suppose", "mean", "know", "knew",
+            "feel", "feels", "felt", "seems", "seemed", "looks", "looked", "sounds", "sounded",
+            "said", "says", "told", "believe", "hope", "wish", "bet",
+            "doubt", "swear", "maybe", "perhaps", "probably", "apparently", "obviously",
+            "clearly", "literally", "seriously", "definitely", "truly", "now", "then",
+            "also", "plus", "still", "yet", "however",
+        )
+
+        private val TINY_SPLIT_FILLERS = setOf("er", "eh", "oh", "ah", "um", "hm", "mm", "uh")
 
         private fun rulesForProfile(profile: String): Rules = when (profile) {
             "strict" -> Rules(

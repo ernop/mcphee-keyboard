@@ -12,6 +12,7 @@ import android.widget.TextView
 import androidx.core.content.ContextCompat
 import com.fuseki.mcpheekeyboard.R
 import com.fuseki.mcpheekeyboard.clipboard.ClipItem
+import com.fuseki.mcpheekeyboard.clipboard.ClipboardRepository
 import com.fuseki.mcpheekeyboard.clipboard.PhraseItem
 import com.fuseki.mcpheekeyboard.mcphee.TextEditPlanner
 import com.fuseki.mcpheekeyboard.suggest.TapSuggestion
@@ -361,7 +362,10 @@ class ActiveWordStripView(context: Context) : LinearLayout(context) {
                 }
             }
         } else if (allowClipStripChips && recentClips.isNotEmpty()) {
-            for (clip in recentClips.take(3)) {
+            val usableClips = recentClips
+                .filterNot { ClipboardRepository.isEphemeralBrowserBlobUrl(it.content) }
+                .take(3)
+            for (clip in usableClips) {
                 val maxLen = if (clip.category == ClipItem.CATEGORY_URL) 20 else 26
                 val label = (if (clip.isPinned) "\u2605 " else "") + clip.preview(maxLen)
                 bindChip(label, btnSurface, textSecondary, bold = false, strokeColor = keyBorderColor) {

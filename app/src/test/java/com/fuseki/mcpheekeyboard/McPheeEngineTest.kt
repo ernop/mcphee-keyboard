@@ -280,6 +280,82 @@ class McPheeEngineTest {
         assertEquals("I'd", idIssues.first().bestFix?.to)
     }
 
+    @Test
+    fun catchesContextualItsContractionsWithoutFlaggingPossessives() = runBlocking {
+        engine.initialize()
+
+        val contractions = listOf(
+            "Skin is a bit fluffy or something like its less dense." to "it's",
+            "Its chilly out today." to "It's",
+            "So its pretty great to have a chance." to "it's",
+            "Second because its actually a hard problem." to "it's",
+            "Yeah its nice!" to "it's",
+            "Its been good." to "It's",
+            "Wait, its not doing anything." to "it's",
+        )
+        for ((sentence, expected) in contractions) {
+            val analysis = engine.analyze(sentence, profile = "standard", caret = null, includeFixes = true)
+            val issue = analysis.issues.firstOrNull { it.value.equals("its", ignoreCase = true) }
+            assertNotNull("Expected contextual its->it's issue in: $sentence", issue)
+            assertEquals("Expected $expected in: $sentence", expected, issue!!.bestFix?.to)
+            assertTrue("Expected automatic=true for contextual its in: $sentence", issue.bestFix?.automatic == true)
+        }
+
+        val possessives = listOf(
+            "The system was noticeable for its very high correctness.",
+            "It went back of its own accord.",
+            "It inherits features from its predecessor.",
+            "Tell it that its only goal is safety.",
+            "How does mcphee store its words?",
+            "It lost its cool factor with its less dense foam.",
+            "Check its missing files and know its worth.",
+        )
+        for (sentence in possessives) {
+            val analysis = engine.analyze(sentence, profile = "standard", caret = null, includeFixes = true)
+            assertFalse(
+                "Possessive 'its' must NOT be flagged in: $sentence",
+                analysis.issues.any { it.value.equals("its", ignoreCase = true) },
+            )
+        }
+    }
+
+    @Test
+    fun splitsBottomRowSpaceTyposIncludingTitleCaseOnlybslightAndCompoundOiecebof() = runBlocking {
+        engine.initialize()
+
+        val sample = "Skin is a bit fluffy or something like its less dense.\nOnlybslight "
+        val check = engine.analyzeForIme(
+            text = sample,
+            profile = "standard",
+            caret = sample.length,
+            backwardCaret = sample.length,
+            includeCaps = false,
+        )
+        val onlyIssue = check.analysis.issues.firstOrNull { it.value == "Onlybslight" }
+        assertNotNull("Expected issue for 'Onlybslight'", onlyIssue)
+        assertEquals("Only slight", onlyIssue!!.bestFix?.to)
+        assertFalse("TitleCase unknown split must stay non-automatic so Fix All won't clobber proper names", onlyIssue.bestFix!!.automatic)
+        assertTrue("Expected backwardFix to surface 'Onlybslight' -> 'Only slight'", check.backwardFix.found)
+        assertEquals("Onlybslight", check.backwardFix.from)
+        assertEquals("Only slight", check.backwardFix.to)
+
+        // Fix All auto-fixes contextual 'its' -> 'it's' without clobbering TitleCase unknown tokens
+        val plan = engine.planLocalFix(sample, profile = "standard")
+        assertTrue(plan.text.contains("like it's less dense."))
+        assertTrue(plan.text.contains("Onlybslight"))
+
+        // Compound 1-key typo + v/b/n-for-Space ("oiecebof" -> "piece of")
+        val oiece = engine.analyze("Testing a oiecebof software ", profile = "standard", caret = 28, includeFixes = true)
+        val oieceIssue = oiece.issues.firstOrNull { it.value == "oiecebof" }
+        assertNotNull("Expected issue for 'oiecebof'", oieceIssue)
+        assertEquals("piece of", oieceIssue!!.bestFix?.to)
+
+        // Proper names like Portner and Antigravity must NOT get false bestFix splits
+        val names = engine.analyze("Portner met Antigravity today.", profile = "standard", caret = null, includeFixes = true)
+        assertNull("Proper name Portner must not get a bestFix split", names.issues.firstOrNull { it.value == "Portner" }?.bestFix)
+        assertNull("Proper name Antigravity must not get a bestFix split", names.issues.firstOrNull { it.value == "Antigravity" }?.bestFix)
+    }
+
     private fun createEngine(store: McPheeStorage): McPheeEngine {
         val assetRoot = Path.of("src/main/assets")
         check(Files.isDirectory(assetRoot)) {

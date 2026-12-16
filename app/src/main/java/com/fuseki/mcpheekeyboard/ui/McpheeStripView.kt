@@ -200,7 +200,7 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
             text = "\u2699"
             contentDescription = "Keyboard settings"
             textSize = 16.5f
-            typeface = Typeface.DEFAULT_BOLD
+            typeface = Typeface.DEFAULT
             gravity = Gravity.CENTER
             setTextColor(textPrimary)
             setPadding(0, 0, 0, 0)
@@ -627,8 +627,8 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
     ): TextView {
         return TextView(context).apply {
             text = label
-            textSize = 14f
-            typeface = Typeface.DEFAULT_BOLD
+            textSize = 13.5f
+            typeface = Typeface.DEFAULT
             gravity = Gravity.CENTER
             setTextColor(textPrimary)
             setPadding(padH, 0, padH, 0)
@@ -648,6 +648,10 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
     ) {
         if (view.currentTextColor != fgColor) {
             view.setTextColor(fgColor)
+        }
+        val targetTypeface = if (highlighted) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        if (view.typeface != targetTypeface) {
+            view.typeface = targetTypeface
         }
         bg.setColor(bgColor)
         if (highlighted) {

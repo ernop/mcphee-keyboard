@@ -132,6 +132,7 @@ class ClipboardRepository private constructor(context: Context) {
 
         if (text.isBlank()) return
         if (text.length > MAX_CLIP_CHARS) return
+        if (isEphemeralBrowserBlobUrl(text)) return
         if (suppressionTracker.shouldSuppress(clipTimestamp, text)) return
         suppressionTracker.onNormalClipObserved(clipTimestamp, text)
         if (text == lastCapturedText) return
@@ -256,6 +257,10 @@ class ClipboardRepository private constructor(context: Context) {
 
         fun isSensitiveClipFlag(isSensitiveExtra: Boolean, legacySensitiveExtra: Boolean): Boolean =
             isSensitiveExtra || legacySensitiveExtra
+
+        /** Browser `URL.createObjectURL(...)` strings are tab-local RAM handles and unusable in other apps. */
+        fun isEphemeralBrowserBlobUrl(text: String): Boolean =
+            text.trimStart().startsWith("blob:", ignoreCase = true)
 
         internal fun isSensitiveDescription(desc: ClipDescription?): Boolean {
             val extras = desc?.extras ?: return false

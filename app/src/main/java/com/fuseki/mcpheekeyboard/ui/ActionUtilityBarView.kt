@@ -119,7 +119,7 @@ class ActionUtilityBarView(context: Context) : LinearLayout(context) {
             listener?.onSelectAll()
         }
         copyBg = makeChipDrawable(btnSurface, borderColor)
-        copyBtn = createChipWithDrawable("Copy", "Copy all", copyBg, textPrimary) {
+        copyBtn = createChipWithDrawable("CopyAll", "Copy all", copyBg, textPrimary) {
             listener?.onCopyAll()
         }
         cutBtn = createChip("Cut", "Cut all", btnSurface, destructiveText, borderColor) {
@@ -133,12 +133,12 @@ class ActionUtilityBarView(context: Context) : LinearLayout(context) {
             listener?.onUndoLastEdit()
         }
         primaryButtons = listOf(
-            delWordBtn to 0.92f,
-            navBtn to 0.96f,
-            pasteBtn to 1.16f,
-            allBtn to 0.86f,
-            copyBtn to 1.12f,
-            cutBtn to 0.92f,
+            delWordBtn to 0.88f,
+            navBtn to 0.90f,
+            pasteBtn to 1.12f,
+            allBtn to 0.78f,
+            copyBtn to 1.38f,
+            cutBtn to 0.88f,
             clearBtn to 1.14f,
             undoBtn to 0.92f,
         )
@@ -198,10 +198,12 @@ class ActionUtilityBarView(context: Context) : LinearLayout(context) {
 
         if (navChanged) {
             if (navActive) {
+                navBtn.typeface = Typeface.DEFAULT_BOLD
                 navBtn.setTextColor(textOnAccent)
                 navBg.setColor(accentColor)
                 navBg.setStroke(strokePx, accentColor)
             } else {
+                navBtn.typeface = Typeface.DEFAULT
                 navBtn.setTextColor(textPrimary)
                 navBg.setColor(btnSurface)
                 navBg.setStroke(strokePx, borderColor)
@@ -216,12 +218,14 @@ class ActionUtilityBarView(context: Context) : LinearLayout(context) {
             if (hasUndo) {
                 undoBtn.alpha = 1f
                 undoBtn.isEnabled = true
+                undoBtn.typeface = Typeface.DEFAULT_BOLD
                 undoBtn.setTextColor(accentColor)
                 undoBgDrawable.setColor(undoBg)
                 undoBgDrawable.setStroke(strokePx, accentColor)
             } else {
                 undoBtn.alpha = 0.34f
                 undoBtn.isEnabled = false
+                undoBtn.typeface = Typeface.DEFAULT
                 undoBtn.setTextColor(textPrimary)
                 undoBgDrawable.setColor(btnSurface)
                 undoBgDrawable.setStroke(strokePx, borderColor)
@@ -251,12 +255,14 @@ class ActionUtilityBarView(context: Context) : LinearLayout(context) {
             if (allowClipboardActions && showCopiedFeedback) {
                 copyBtn.text = "Copied"
                 copyBtn.contentDescription = "Copied all text"
+                copyBtn.typeface = Typeface.DEFAULT_BOLD
                 copyBtn.setTextColor(copiedText)
                 copyBg.setColor(undoBg)
                 copyBg.setStroke(strokePx, accentColor)
             } else {
-                copyBtn.text = "Copy"
+                copyBtn.text = "CopyAll"
                 copyBtn.contentDescription = "Copy all"
+                copyBtn.typeface = Typeface.DEFAULT
                 copyBtn.setTextColor(textPrimary)
                 copyBg.setColor(btnSurface)
                 copyBg.setStroke(strokePx, borderColor)
@@ -329,13 +335,13 @@ class ActionUtilityBarView(context: Context) : LinearLayout(context) {
         val chip = TextView(context).apply {
             text = label
             contentDescription = description
-            textSize = 14f
+            textSize = 13.5f
             maxLines = 1
-            typeface = Typeface.DEFAULT_BOLD
+            typeface = Typeface.DEFAULT
             gravity = Gravity.CENTER
             setTextColor(fgColor)
             setPadding(dp(4), 0, dp(4), 0)
-            minWidth = dp(42)
+            minWidth = dp(40)
             background = bg
             setOnClickListener { onClick() }
         }

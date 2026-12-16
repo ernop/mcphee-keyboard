@@ -1540,10 +1540,11 @@ class TapWordSuggester private constructor(
                     val ungrammaticalVbnPenalty = if (!hasBigram && !isLowSpaceHit) 1.45f else 0f
                     val rareUngrammaticalPenalty = if (!hasBigram && maxOf(left.rank, right.rank) > 12_000) 2.2f else 0f
                     val spatialCost = splitSpatialCost(left.lower, right.lower, i + 1)
-                    val exactLowSpaceHit = !hasFuzzy && isLowSpaceHit &&
+                    val exactSpaceSplit = !hasFuzzy &&
                         left.rank <= 8_000 &&
-                        right.rank <= 8_000
-                    val autoOk = exactLowSpaceHit || (
+                        right.rank <= 8_000 &&
+                        (isLowSpaceHit || (left.lower.length >= 3 && right.lower.length >= 3))
+                    val autoOk = exactSpaceSplit || (
                         left.rank <= 2_500 &&
                             right.rank <= 2_500 &&
                             editExtra <= 2.4f &&

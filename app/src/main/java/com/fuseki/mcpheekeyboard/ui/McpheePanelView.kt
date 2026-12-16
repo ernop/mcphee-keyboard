@@ -268,7 +268,7 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
         tabButtons.forEach { (tab, btn) ->
             stylePill(btn, if (tab == activeTab) specialColor else cardColor, tab == activeTab)
         }
-        val autoCount = currentAnalysis?.issues?.count { it.bestFix != null } ?: 0
+        val autoCount = currentAnalysis?.issues?.count { it.bestFix?.automatic == true } ?: 0
         fixAllBtn.visibility = if (autoCount > 0) View.VISIBLE else View.GONE
 
         contentContainer.removeAllViews()

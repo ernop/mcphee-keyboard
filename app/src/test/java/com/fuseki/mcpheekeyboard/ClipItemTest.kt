@@ -1,6 +1,7 @@
 package com.fuseki.mcpheekeyboard
 
 import com.fuseki.mcpheekeyboard.clipboard.ClipItem
+import com.fuseki.mcpheekeyboard.clipboard.ClipboardRepository
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -64,5 +65,13 @@ class ClipItemTest {
 
         assertTrue(grouped[2] is ClipItem.ClipDisplayEntry.Single)
         assertTrue(grouped[3] is ClipItem.ClipDisplayEntry.Single)
+    }
+
+    @Test
+    fun identifiesEphemeralBrowserBlobUrls() {
+        assertTrue(ClipboardRepository.isEphemeralBrowserBlobUrl("blob:https://multiimageclient.example/550e8400"))
+        assertTrue(ClipboardRepository.isEphemeralBrowserBlobUrl("  BLOB:http://localhost:8080/abc"))
+        assertFalse(ClipboardRepository.isEphemeralBrowserBlobUrl("https://multiimageclient.example/photo.png"))
+        assertFalse(ClipboardRepository.isEphemeralBrowserBlobUrl("a blob of paint"))
     }
 }

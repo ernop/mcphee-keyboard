@@ -441,6 +441,10 @@ class TapWordSuggesterTest {
         assertEquals("Only slight", onlySplit.firstOrNull()?.word)
         assertTrue("Expected low-space-hit 'Onlybslight' -> 'Only slight' auto-commit", onlySplit.firstOrNull()?.autoCommit == true)
 
+        val onlySplitCenter = suggester.suggestForBoundary("Onlybslight", tapPoints = "onlybslight".map { keyCenter(it) })
+        assertEquals("Only slight", onlySplitCenter.firstOrNull()?.word)
+        assertTrue("Expected center-tap 'Onlybslight' -> 'Only slight' auto-commit", onlySplitCenter.firstOrNull()?.autoCommit == true)
+
         // 5. Boundary suggestions exclude fuzzy prefix completions so exact corrections ("doctor", "leg", "a") auto-commit.
         val dictorPts = "dictor".map { keyCenter(it) }
         val dictorLive = suggester.suggest("dictor", tapPoints = dictorPts)
