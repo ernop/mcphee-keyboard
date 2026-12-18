@@ -41,6 +41,7 @@ class ActiveWordStripView(context: Context) : LinearLayout(context) {
         fun onPersonalSnippetClicked(snippet: PersonalSnippet, generation: Long)
         fun onCrossSpaceMergeClicked(prevWord: String, currentWord: String, merged: String, generation: Long)
         fun onClipChipClicked(clip: ClipItem)
+        fun onOpenSynonymsForWord(word: String) {}
     }
 
     var listener: Listener? = null
@@ -92,6 +93,7 @@ class ActiveWordStripView(context: Context) : LinearLayout(context) {
         val crossSpaceMerge: Triple<String, String, String>?,
         val allowClipStripChips: Boolean,
         val recentClips: List<ClipItem>,
+        val selectedWordForSynonyms: String?,
     )
 
     private var lastScrollKey: Pair<String?, String?>? = null
@@ -136,6 +138,7 @@ class ActiveWordStripView(context: Context) : LinearLayout(context) {
         allowClipStripChips: Boolean,
         recentClips: List<ClipItem>,
         matchingSnippets: List<PersonalSnippet> = emptyList(),
+        selectedWordForSynonyms: String? = null,
     ) {
         val signature = RenderSignature(
             fieldDisabledReason = fieldDisabledReason,
@@ -150,6 +153,7 @@ class ActiveWordStripView(context: Context) : LinearLayout(context) {
             crossSpaceMerge = crossSpaceMerge,
             allowClipStripChips = allowClipStripChips,
             recentClips = recentClips,
+            selectedWordForSynonyms = selectedWordForSynonyms,
         )
         if (signature == lastRenderSignature) return
         lastRenderSignature = signature
@@ -393,6 +397,16 @@ class ActiveWordStripView(context: Context) : LinearLayout(context) {
                 ) {
                     listener?.onAddActiveWordToDict(curActive, boundGen)
                 }
+            }
+        } else if (!selectedWordForSynonyms.isNullOrBlank()) {
+            bindChip(
+                label = "Synonyms: $selectedWordForSynonyms",
+                bgColor = swipeCandidateBg,
+                fgColor = textPrimary,
+                bold = true,
+                strokeColor = accentColor,
+            ) {
+                listener?.onOpenSynonymsForWord(selectedWordForSynonyms)
             }
         } else if (nextWordPredictions.isNotEmpty()) {
             for (nextWord in nextWordPredictions.take(3)) {

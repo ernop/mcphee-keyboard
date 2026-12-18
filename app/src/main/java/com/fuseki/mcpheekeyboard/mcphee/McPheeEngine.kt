@@ -152,6 +152,11 @@ class McPheeEngine(
     @Volatile
     private var data: EngineData? = null
 
+    private val thesaurusLock = Any()
+
+    @Volatile
+    private var cachedThesaurus: McPheeThesaurus? = null
+
     @Volatile
     private var initInfo: McPheeInitInfo? = null
 
@@ -240,9 +245,7 @@ class McPheeEngine(
                         SwipeBigramTable.parse(text)
                     }
                     val originsDef = async {
-                        runCatching {
-                            parseOrigins(assetLoader.readText("vendor/etymology/en-origins.txt"))
-                        }.getOrElse { OriginData(HashMap(), HashMap()) }
+                        parseOrigins(assetLoader.readText("vendor/etymology/en-origins.txt"))
                     }
                     val harperDef = async {
                         HarperGrammarBridge.ensureLoaded()
@@ -632,6 +635,55 @@ class McPheeEngine(
         wordOrigin(engineData.origins, word)
     }
 
+    private fun ensureThesaurus(): McPheeThesaurus {
+        cachedThesaurus?.let { return it }
+        synchronized(thesaurusLock) {
+            cachedThesaurus?.let { return it }
+            val parsed = McPheeThesaurus.parse(assetLoader.readText("vendor/etymology/en-thesaurus.txt"))
+            cachedThesaurus = parsed
+            return parsed
+        }
+    }
+
+    suspend fun wordAncestry(word: String): McPheeWordAncestry? = withContext(Dispatchers.Default) {
+        val engineData = requireData()
+        val thes = ensureThesaurus()
+        thes.wordAncestry(
+            word = word,
+            fallbackOrigin = { w -> wordOrigin(engineData.origins, w) },
+            metaByCode = ORIGIN_META,
+        )
+    }
+
+    suspend fun lookupSynonyms(
+        word: String,
+        prevWord: String = "",
+    ): McPheeSynonymLookup? = withContext(Dispatchers.Default) {
+        val engineData = requireData()
+        val thes = ensureThesaurus()
+        thes.lookup(
+            word = word,
+            prevWord = prevWord,
+            rankOf = { w -> rankOf(engineData, w) },
+            fallbackOrigin = { w -> wordOrigin(engineData.origins, w) },
+            metaByCode = ORIGIN_META,
+        )
+    }
+
+    suspend fun normalizeContextualSynonyms(
+        word: String,
+        rawLlmOutput: String,
+    ): List<McPheeSynonymGroup>? = withContext(Dispatchers.Default) {
+        val engineData = requireData()
+        val thes = ensureThesaurus()
+        thes.normalizeContextualSynonyms(
+            targetWord = word,
+            rawLlmText = rawLlmOutput,
+            fallbackOrigin = { w -> wordOrigin(engineData.origins, w) },
+            metaByCode = ORIGIN_META,
+        )
+    }
+
     suspend fun convertCaps(
         text: String,
         styleId: String,
@@ -783,6 +835,9 @@ class McPheeEngine(
             initInfo = null
             analyzeCache.clear()
             imeCache.clear()
+        }
+        synchronized(thesaurusLock) {
+            cachedThesaurus = null
         }
     }
 

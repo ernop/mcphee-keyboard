@@ -19,6 +19,8 @@ import com.fuseki.mcpheekeyboard.mcphee.McPheeFix
 import com.fuseki.mcpheekeyboard.mcphee.McPheeIssue
 import com.fuseki.mcpheekeyboard.mcphee.McPheeIssueCategory
 import com.fuseki.mcpheekeyboard.mcphee.McPheeOriginReport
+import com.fuseki.mcpheekeyboard.mcphee.McPheeSynonymGroup
+import com.fuseki.mcpheekeyboard.mcphee.McPheeSynonymLookup
 
 /**
  * Expandable McPhee panel inside the IME window (replaces key area when open).
@@ -48,6 +50,16 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
         fun onRequestOrigins()
         fun onReplaceOriginWord(wordKey: String, replacement: String)
         fun onIgnoreOriginWord(word: String)
+        fun onRequestWordChooser() {}
+        fun onRequestContextualSynonyms() {}
+        fun onApplySynonymChoice(
+            word: String,
+            start: Int,
+            end: Int,
+            replacement: String,
+            stratum: String,
+            fromAi: Boolean,
+        ) {}
         fun onAiSelectScope(scope: AiScope)
         fun onAiRunAction(action: LlmAction)
         fun onAiCancel()
@@ -83,6 +95,21 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
         val errorRetryable: Boolean = false,
     )
 
+    data class WordChooserState(
+        val word: String? = null,
+        val start: Int = 0,
+        val end: Int = 0,
+        val loading: Boolean = false,
+        val lookup: McPheeSynonymLookup? = null,
+        val errorMessage: String? = null,
+        val aiRunning: Boolean = false,
+        val aiModel: String? = null,
+        val aiGroups: List<McPheeSynonymGroup> = emptyList(),
+        val aiError: String? = null,
+        val canUseAi: Boolean = false,
+        val aiDisabledReason: String? = null,
+    )
+
     var listener: Listener? = null
 
     private val density = resources.displayMetrics.density
@@ -109,6 +136,7 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
     private var currentOriginReport: McPheeOriginReport? = null
     private var currentDictSummary: McPheeDictSummary = McPheeDictSummary()
     private var currentAiState: AiUiState = AiUiState()
+    private var currentWordChooser: WordChooserState = WordChooserState()
     private var focusedIssueId: String? = null
     private var targetHeightPx: Int = dp(220)
     private var dirty: Boolean = true
@@ -161,8 +189,9 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
             val btn = makePill(label, cardColor) {
                 activeTab = tab
                 listener?.onTabChanged(tab)
-                if (tab == Tab.ORIGINS && currentOriginReport == null) {
-                    listener?.onRequestOrigins()
+                if (tab == Tab.ORIGINS) {
+                    if (currentOriginReport == null) listener?.onRequestOrigins()
+                    listener?.onRequestWordChooser()
                 }
                 renderBody()
             }
@@ -234,13 +263,15 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
         originReport: McPheeOriginReport?,
         dictSummary: McPheeDictSummary,
         aiState: AiUiState = currentAiState,
+        wordChooser: WordChooserState = currentWordChooser,
     ) {
         if (
             profile == currentProfile &&
             analysis == currentAnalysis &&
             originReport == currentOriginReport &&
             dictSummary == currentDictSummary &&
-            aiState == currentAiState
+            aiState == currentAiState &&
+            wordChooser == currentWordChooser
         ) {
             return
         }
@@ -249,6 +280,7 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
         currentOriginReport = originReport
         currentDictSummary = dictSummary
         currentAiState = aiState
+        currentWordChooser = wordChooser
         dirty = true
         if (visibility == View.VISIBLE) {
             renderBody()
@@ -728,6 +760,7 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
     }
 
     private fun renderOriginsTab() {
+        renderWordChooserSection()
         val report = currentOriginReport
         if (report == null) {
             contentContainer.addView(makeEmptyNote("Loading word-origin analysis\u2026"))
@@ -776,6 +809,179 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
             contentContainer.addView(card, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = dp(5)
             })
+        }
+    }
+
+    private fun stratumChipBg(stratumId: String): Int = when (stratumId) {
+        "germanic" -> 0xFFFEF3C7.toInt()
+        "romance" -> 0xFFDBEAFE.toInt()
+        "greek" -> 0xFFD1FAE5.toInt()
+        else -> 0xFFF3E8FF.toInt()
+    }
+
+    private fun renderWordChooserSection() {
+        val st = currentWordChooser
+        val targetWord = st.word
+        val card = LinearLayout(context).apply {
+            orientation = VERTICAL
+            setPadding(dp(8), dp(7), dp(8), dp(7))
+            background = GradientDrawable().apply {
+                setColor(cardColor)
+                cornerRadius = dp(6).toFloat()
+            }
+        }
+
+        val headRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val titleCol = LinearLayout(context).apply { orientation = VERTICAL }
+        titleCol.addView(TextView(context).apply {
+            text = if (!targetWord.isNullOrBlank()) "Word chooser: $targetWord" else "Word chooser"
+            setTextColor(textPrimary)
+            textSize = 13.5f
+            typeface = Typeface.DEFAULT_BOLD
+        })
+        val subtitleText = when {
+            targetWord.isNullOrBlank() -> "Place caret inside a word or select a word to browse origin-grouped synonyms."
+            st.loading -> "Loading offline thesaurus\u2026"
+            !st.errorMessage.isNullOrBlank() -> st.errorMessage
+            st.lookup != null -> {
+                val parts = ArrayList<String>(3)
+                val orig = st.lookup.origin
+                if (orig != null) {
+                    if (orig.ancestry.isNotBlank()) parts.add("${orig.label} (${orig.ancestry})")
+                    else parts.add(orig.label)
+                }
+                if (st.lookup.slotLabel.isNotBlank()) parts.add(st.lookup.slotLabel)
+                parts.joinToString(" \u00b7 ").ifBlank { "Origin unknown" }
+            }
+            else -> "No entry found."
+        }
+        titleCol.addView(TextView(context).apply {
+            text = subtitleText
+            setTextColor(if (!st.errorMessage.isNullOrBlank()) errColor else textSecondary)
+            textSize = 11.5f
+        })
+        headRow.addView(titleCol, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+
+        if (!targetWord.isNullOrBlank()) {
+            val aiLabel = when {
+                st.aiRunning -> "Asking\u2026"
+                else -> "Context (AI)"
+            }
+            val aiBtn = makeMiniBtn(
+                label = aiLabel,
+                bg = if (st.canUseAi && !st.aiRunning) accentColor else specialColor,
+                fg = if (st.canUseAi && !st.aiRunning) textOnAccent else textSecondary,
+            ) {
+                if (st.canUseAi && !st.aiRunning) {
+                    listener?.onRequestContextualSynonyms()
+                }
+            }
+            aiBtn.isEnabled = st.canUseAi && !st.aiRunning
+            headRow.addView(aiBtn, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                marginStart = dp(6)
+            })
+        }
+        card.addView(headRow)
+
+        if (!st.aiDisabledReason.isNullOrBlank() && !targetWord.isNullOrBlank() && !st.canUseAi) {
+            card.addView(TextView(context).apply {
+                text = st.aiDisabledReason
+                setTextColor(textSecondary)
+                textSize = 11f
+                setPadding(0, dp(3), 0, 0)
+            })
+        }
+
+        if (!st.aiError.isNullOrBlank()) {
+            card.addView(TextView(context).apply {
+                text = st.aiError
+                setTextColor(errColor)
+                textSize = 11.5f
+                setPadding(0, dp(4), 0, 0)
+            })
+        }
+
+        if (st.aiGroups.isNotEmpty() && !targetWord.isNullOrBlank()) {
+            val aiHdr = if (!st.aiModel.isNullOrBlank()) "In context (${st.aiModel})" else "In context (AI)"
+            card.addView(makeSectionHeader(aiHdr))
+            renderSynonymGroups(card, targetWord, st.start, st.end, st.aiGroups, fromAi = true)
+        }
+
+        val lookup = st.lookup
+        if (lookup != null && !targetWord.isNullOrBlank()) {
+            if (lookup.senses.isEmpty()) {
+                card.addView(TextView(context).apply {
+                    text = "No offline synonym clusters for \"$targetWord\"."
+                    setTextColor(textSecondary)
+                    textSize = 12f
+                    setPadding(0, dp(6), 0, 0)
+                })
+            } else {
+                for (sense in lookup.senses.take(6)) {
+                    val glossHead = if (sense.gloss.isNotBlank()) "${sense.posLabel} \u00b7 ${sense.gloss}" else sense.posLabel
+                    card.addView(makeSectionHeader(glossHead))
+                    renderSynonymGroups(card, targetWord, st.start, st.end, sense.groups, fromAi = false)
+                }
+            }
+        }
+
+        contentContainer.addView(card, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = dp(6)
+        })
+    }
+
+    private fun renderSynonymGroups(
+        parent: LinearLayout,
+        targetWord: String,
+        start: Int,
+        end: Int,
+        groups: List<McPheeSynonymGroup>,
+        fromAi: Boolean,
+    ) {
+        for (grp in groups) {
+            val rowWrap = LinearLayout(context).apply {
+                orientation = HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(2), 0, dp(3))
+            }
+            val badge = TextView(context).apply {
+                text = grp.label
+                setTextColor(textPrimary)
+                textSize = 11f
+                typeface = Typeface.DEFAULT_BOLD
+                setPadding(dp(6), dp(3), dp(6), dp(3))
+                background = GradientDrawable().apply {
+                    setColor(stratumChipBg(grp.id))
+                    cornerRadius = dp(4).toFloat()
+                }
+            }
+            rowWrap.addView(badge, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = dp(6)
+            })
+
+            val scroll = android.widget.HorizontalScrollView(context).apply {
+                isHorizontalScrollBarEnabled = false
+                overScrollMode = View.OVER_SCROLL_NEVER
+            }
+            val chipRow = LinearLayout(context).apply {
+                orientation = HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val chipBg = stratumChipBg(grp.id)
+            for (item in grp.items.take(10)) {
+                chipRow.addView(
+                    makeMiniBtn(item.text, chipBg, textPrimary) {
+                        listener?.onApplySynonymChoice(targetWord, start, end, item.text, grp.id, fromAi)
+                    },
+                    pillParams(marginEnd = dp(4)),
+                )
+            }
+            scroll.addView(chipRow, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+            rowWrap.addView(scroll, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+            parent.addView(rowWrap, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         }
     }
 

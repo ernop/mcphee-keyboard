@@ -51,9 +51,11 @@ import com.fuseki.mcpheekeyboard.mcphee.McPheeIssue
 import com.fuseki.mcpheekeyboard.mcphee.McPheeIssueCategory
 import com.fuseki.mcpheekeyboard.mcphee.McPheeOriginReport
 import com.fuseki.mcpheekeyboard.mcphee.McPheeRuntimeHolder
+import com.fuseki.mcpheekeyboard.mcphee.McPheeThesaurus
 import com.fuseki.mcpheekeyboard.mcphee.ShiftMode
 import com.fuseki.mcpheekeyboard.mcphee.ShiftStateMachine
 import com.fuseki.mcpheekeyboard.mcphee.SpaceCleaner
+import com.fuseki.mcpheekeyboard.mcphee.TargetWordSpan
 import com.fuseki.mcpheekeyboard.mcphee.TextEditPlanner
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
 import com.fuseki.mcpheekeyboard.suggest.TapStreamBuffer
@@ -198,6 +200,12 @@ class KeyboardService :
     private var latestOriginReport: McPheeOriginReport? = null
     private var latestOriginSourceText: String? = null
     private var latestOriginBaseOffset: Int = 0
+    private var wordChooserState: McpheePanelView.WordChooserState = McpheePanelView.WordChooserState()
+    private var wordChooserSourceText: String? = null
+    private var wordChooserBaseOffset: Int = 0
+    private var wordChooserTarget: TargetWordSpan? = null
+    private var wordChooserJob: Job? = null
+    private var wordChooserAiJob: Job? = null
     private var latestDictSummary: McPheeDictSummary = McPheeDictSummary()
     private var latestTouchCalibration: TouchCalibration.Profile = TouchCalibration.EMPTY
     private var latestPersonalModel: PersonalTypingModel = PersonalTypingModel.EMPTY
@@ -579,6 +587,14 @@ class KeyboardService :
         inputGeneration++
         refreshJob?.cancel()
         refreshJob = null
+        wordChooserJob?.cancel()
+        wordChooserJob = null
+        wordChooserAiJob?.cancel()
+        wordChooserAiJob = null
+        wordChooserTarget = null
+        wordChooserSourceText = null
+        wordChooserBaseOffset = 0
+        wordChooserState = McpheePanelView.WordChooserState()
         clearActiveSuggestions()
         activeTapTrace.clear()
         tapStream.clear()
@@ -686,6 +702,14 @@ class KeyboardService :
         analyzeJob?.cancel()
         refreshJob?.cancel()
         refreshJob = null
+        wordChooserJob?.cancel()
+        wordChooserJob = null
+        wordChooserAiJob?.cancel()
+        wordChooserAiJob = null
+        wordChooserTarget = null
+        wordChooserSourceText = null
+        wordChooserBaseOffset = 0
+        wordChooserState = McpheePanelView.WordChooserState()
         capsJob?.cancel()
         capsJob = null
         inputGeneration++
@@ -2732,17 +2756,225 @@ class KeyboardService :
         val firstSpan = suggestion.spans.firstOrNull() ?: return
         if (firstSpan.size < 2) return
         val expected = TextEditPlanner.sliceOrNull(latestOriginSourceText, firstSpan[0], firstSpan[1])
-        applySpanEdit(
+        val styledReplacement = McPheeThesaurus.matchWordCase(expected ?: wordKey, replacement)
+        val opId = TelemetryIds.newOperationId("or")
+        val err = applySpanEdit(
             start = firstSpan[0],
             end = firstSpan[1],
             expectedOriginal = expected,
-            replacement = replacement,
+            replacement = styledReplacement,
             expectedBaseOffset = latestOriginBaseOffset,
+            operationId = opId,
+        )
+        recordUiTelemetry(
+            "panel_origins",
+            "replace_anglo",
+            shownSummary = "${expected ?: wordKey}->$styledReplacement",
+            operationId = opId,
+            outcome = if (err == null) "applied" else "aborted",
+            errorCode = err,
         )
         latestOriginReport = null
         latestOriginSourceText = null
         latestOriginBaseOffset = 0
         onRequestOrigins()
+    }
+
+    override fun onOpenSynonymsForWord(word: String) {
+        if (currentFieldIsPassword) return
+        drawerMode = DrawerMode.MCPHEE_ISSUES
+        mcpheePanelView?.openTab(McpheePanelView.Tab.ORIGINS)
+        syncDrawerVisibility()
+        recordUiTelemetry("active_strip_synonyms", "open", shownSummary = word)
+        if (latestOriginReport == null) onRequestOrigins()
+        onRequestWordChooser()
+    }
+
+    override fun onRequestWordChooser() {
+        wordChooserJob?.cancel()
+        wordChooserAiJob?.cancel()
+        val engine = McPheeRuntimeHolder.engineOrNull()
+        val ic = currentInputConnection
+        val extracted = ic?.let { readExtractedText(it) }
+        val text = extracted?.text?.toString()
+        if (engine == null || extracted == null || text == null) {
+            wordChooserTarget = null
+            wordChooserSourceText = null
+            wordChooserBaseOffset = 0
+            wordChooserState = McpheePanelView.WordChooserState(
+                errorMessage = if (engine == null) "McPhee engine is still loading." else null,
+            )
+            renderUi()
+            return
+        }
+        val span = McPheeThesaurus.extractTargetWordSpan(text, extracted.selectionStart, extracted.selectionEnd)
+        if (span == null) {
+            wordChooserTarget = null
+            wordChooserSourceText = null
+            wordChooserBaseOffset = 0
+            wordChooserState = McpheePanelView.WordChooserState()
+            renderUi()
+            return
+        }
+        reloadLlmConfig()
+        val (canAi, aiReason) = when {
+            currentFieldIsPassword -> false to "Contextual AI is disabled in password fields."
+            currentFieldIsIncognito -> false to "Contextual AI is disabled in incognito fields."
+            !isUserUnlocked() -> false to "Unlock device to use contextual AI."
+            !latestLlmConfig.isConfigured -> false to "Configure an AI endpoint in AI Settings to enable Context (AI)."
+            else -> true to null
+        }
+        wordChooserTarget = span
+        wordChooserSourceText = text
+        wordChooserBaseOffset = extracted.startOffset
+        wordChooserState = McpheePanelView.WordChooserState(
+            word = span.word,
+            start = span.start,
+            end = span.end,
+            loading = true,
+            canUseAi = canAi,
+            aiDisabledReason = aiReason,
+        )
+        renderUi()
+
+        wordChooserJob = serviceScope.launch {
+            try {
+                val res = engine.lookupSynonyms(span.word, span.prevWord)
+                if (wordChooserTarget != span) return@launch
+                wordChooserState = wordChooserState.copy(
+                    loading = false,
+                    lookup = res,
+                    errorMessage = null,
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Log.e(TAG, "wordChooser lookup failed: ${t.javaClass.simpleName}")
+                if (wordChooserTarget != span) return@launch
+                wordChooserState = wordChooserState.copy(
+                    loading = false,
+                    lookup = null,
+                    errorMessage = "Thesaurus load failed (${t.javaClass.simpleName}).",
+                )
+            }
+            renderUi()
+        }
+    }
+
+    override fun onRequestContextualSynonyms() {
+        val target = wordChooserTarget ?: return
+        val engine = McPheeRuntimeHolder.engineOrNull() ?: return
+        if (currentFieldIsPassword || currentFieldIsIncognito || !isUserUnlocked()) return
+        reloadLlmConfig()
+        val cfg = latestLlmConfig
+        if (!cfg.isConfigured) {
+            wordChooserState = wordChooserState.copy(
+                canUseAi = false,
+                aiError = "Configure an AI endpoint in AI Settings first.",
+            )
+            renderUi()
+            return
+        }
+        wordChooserAiJob?.cancel()
+        wordChooserState = wordChooserState.copy(
+            aiRunning = true,
+            aiError = null,
+        )
+        renderUi()
+
+        val slotLabel = wordChooserState.lookup?.slotLabel.orEmpty()
+        val prompt = McPheeThesaurus.buildContextualSynonymsPrompt(
+            word = target.word,
+            sentence = target.sentence,
+            slotLabel = slotLabel,
+        )
+        wordChooserAiJob = serviceScope.launch {
+            val result = LlmClient.runRawPrompt(cfg, prompt)
+            if (wordChooserTarget != target || isSensitiveFieldSession()) return@launch
+            when (result) {
+                is LlmResult.Success -> {
+                    val groups = runCatching {
+                        engine.normalizeContextualSynonyms(target.word, result.outputText)
+                    }.getOrNull()
+                    if (groups == null) {
+                        wordChooserState = wordChooserState.copy(
+                            aiRunning = false,
+                            aiError = "Model returned non-JSON contextual synonyms.",
+                        )
+                    } else if (groups.isEmpty()) {
+                        wordChooserState = wordChooserState.copy(
+                            aiRunning = false,
+                            aiModel = result.model,
+                            aiGroups = emptyList(),
+                            aiError = "Model returned no usable synonyms.",
+                        )
+                    } else {
+                        wordChooserState = wordChooserState.copy(
+                            aiRunning = false,
+                            aiModel = result.model,
+                            aiGroups = groups,
+                            aiError = null,
+                        )
+                    }
+                }
+                is LlmResult.Error -> {
+                    wordChooserState = wordChooserState.copy(
+                        aiRunning = false,
+                        aiError = result.userMessage,
+                    )
+                }
+            }
+            renderUi()
+        }
+    }
+
+    override fun onApplySynonymChoice(
+        word: String,
+        start: Int,
+        end: Int,
+        replacement: String,
+        stratum: String,
+        fromAi: Boolean,
+    ) {
+        val expected = TextEditPlanner.sliceOrNull(wordChooserSourceText, start, end) ?: word
+        val opId = TelemetryIds.newOperationId(if (fromAi) "sa" else "sy")
+        val err = applySpanEdit(
+            start = start,
+            end = end,
+            expectedOriginal = expected,
+            replacement = replacement,
+            expectedBaseOffset = wordChooserBaseOffset,
+            operationId = opId,
+        )
+        val outcome = if (err == null) "applied" else "aborted"
+        recordCorrectionTelemetry(
+            kind = if (fromAi) "synonym_ai_chosen" else "synonym_chosen",
+            beforeWord = word,
+            afterWord = replacement,
+            operationId = opId,
+            outcome = outcome,
+            errorCode = err,
+        )
+        recordUiTelemetry(
+            if (fromAi) "word_chooser_ai" else "word_chooser_offline",
+            "apply_$stratum",
+            shownSummary = "$word->$replacement",
+            operationId = opId,
+            outcome = outcome,
+            errorCode = err,
+        )
+        if (err == null) {
+            wordChooserTarget = null
+            wordChooserSourceText = null
+            wordChooserState = McpheePanelView.WordChooserState()
+            latestOriginReport = null
+            drawerMode = DrawerMode.KEYS
+            syncDrawerVisibility()
+            renderUi()
+        } else {
+            wordChooserState = wordChooserState.copy(errorMessage = "Text changed ($err); re-open Origins.")
+            renderUi()
+        }
     }
 
     override fun onIgnoreOriginWord(word: String) {
@@ -5531,6 +5763,7 @@ class KeyboardService :
             originReport = latestOriginReport,
             dictSummary = latestDictSummary,
             aiState = aiUiState,
+            wordChooser = wordChooserState,
         )
         clipboardPanelView?.updateClips(recentClips)
         clipboardPanelView?.updatePhrases(savedPhrases)
@@ -5591,6 +5824,24 @@ class KeyboardService :
             voiceListening = voiceListening,
             voicePartialText = voicePartialText,
         )
+        val selectedSynWord = if (
+            hasSelection &&
+            !currentFieldIsPassword &&
+            curWord == null &&
+            currentFieldDisabledReason == null &&
+            lastSelectionStart >= 0 &&
+            lastSelectionEnd >= 0 &&
+            kotlin.math.abs(lastSelectionEnd - lastSelectionStart) in 2..32
+        ) {
+            val rawSel = runCatching { currentInputConnection?.getSelectedText(0)?.toString()?.trim() }.getOrNull()
+            if (!rawSel.isNullOrEmpty() && rawSel.length in 2..28 && rawSel.all { it.isLetter() || it == '\'' || it == '\u2019' }) {
+                rawSel
+            } else {
+                null
+            }
+        } else {
+            null
+        }
         activeWordStripView?.render(
             fieldDisabledReason = currentFieldDisabledReason,
             swipeAlternatives = lastSwipeState?.alternatives.orEmpty(),
@@ -5604,6 +5855,7 @@ class KeyboardService :
             allowClipStripChips = allowStripClips,
             recentClips = recentClips,
             matchingSnippets = matchingSnippets,
+            selectedWordForSynonyms = selectedSynWord,
         )
     }
 

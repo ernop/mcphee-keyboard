@@ -162,7 +162,76 @@
     { "word": "brightly", "expectedCode": "oe", "expectedGermanic": true },
     { "word": "sky", "expectedCode": "on", "expectedGermanic": true },
     { "word": "commence", "expectedCode": "fr", "expectedGermanic": false },
-    { "word": "democracy", "expectedCode": "gr", "expectedGermanic": false }
+    { "word": "conquer", "expectedCode": "fr", "expectedGermanic": false },
+    { "word": "narrative", "expectedCode": "fr", "expectedGermanic": false },
+    { "word": "subject", "expectedCode": "fr", "expectedGermanic": false },
+    { "word": "subjected", "expectedCode": "fr", "expectedGermanic": false },
+    { "word": "object", "expectedCode": "fr", "expectedGermanic": false },
+    { "word": "democracy", "expectedCode": "gr", "expectedGermanic": false },
+    { "word": "zero", "expectedCode": "ar", "expectedGermanic": false }
+  ],
+  "thesaurusCases": [
+    {
+      "id": "conquered-after-was-past-participle",
+      "word": "conquered",
+      "prevWord": "was",
+      "expectedLemma": "conquer",
+      "expectedSlot": "part",
+      "expectedOriginCode": "fr",
+      "expectedDeepCode": "la",
+      "expectInStratum": {
+        "germanic": ["overrun", "overcome", "overthrown"],
+        "romance": ["subdued", "captured"]
+      }
+    },
+    {
+      "id": "conquered-simple-past-tense",
+      "word": "conquered",
+      "prevWord": "rome",
+      "expectedLemma": "conquer",
+      "expectedSlot": "past",
+      "expectedOriginCode": "fr",
+      "expectedDeepCode": "la",
+      "expectInStratum": {
+        "germanic": ["overran", "overcame", "overthrew"],
+        "romance": ["subdued", "captured"]
+      }
+    },
+    {
+      "id": "beaten-bidirectional-germanic-to-romance",
+      "word": "beaten",
+      "prevWord": "was",
+      "expectedLemma": "beat",
+      "expectedSlot": "part",
+      "expectedOriginCode": "oe",
+      "expectInStratum": {
+        "romance": ["vanquished"]
+      }
+    },
+    {
+      "id": "democracy-greek-ancestry-and-alternatives",
+      "word": "democracy",
+      "prevWord": "",
+      "expectedLemma": "democracy",
+      "expectedSlot": "base",
+      "expectedOriginCode": "gr",
+      "expectedDeepCode": "gr",
+      "expectInStratum": {
+        "romance": ["republic"]
+      }
+    },
+    {
+      "id": "happy-title-case-preserves-style",
+      "word": "Happy",
+      "prevWord": "",
+      "expectedLemma": "happy",
+      "expectedSlot": "base",
+      "expectedOriginCode": "on",
+      "expectInStratum": {
+        "germanic": ["Glad"],
+        "romance": ["Cheerful"]
+      }
+    }
   ],
   "personalTypoCases": [
     {

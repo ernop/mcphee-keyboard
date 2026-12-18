@@ -67,6 +67,18 @@ class CrossPlatformParityTest {
     )
 
     @Serializable
+    private data class ThesaurusCase(
+        val id: String,
+        val word: String,
+        val prevWord: String = "",
+        val expectedLemma: String,
+        val expectedSlot: String,
+        val expectedOriginCode: String,
+        val expectedDeepCode: String? = null,
+        val expectInStratum: Map<String, List<String>> = emptyMap(),
+    )
+
+    @Serializable
     private data class ParityFixtures(
         val schemaVersion: Int,
         val localFixCases: List<LocalFixCase> = emptyList(),
@@ -74,6 +86,7 @@ class CrossPlatformParityTest {
         val sentenceBoundaryAndCapsCases: List<AnalysisCase> = emptyList(),
         val morphologyAndRepetitionCases: List<AnalysisCase> = emptyList(),
         val wordOriginCases: List<WordOriginCase> = emptyList(),
+        val thesaurusCases: List<ThesaurusCase> = emptyList(),
         val personalTypoCases: List<PersonalTypoCase> = emptyList(),
     )
 
@@ -222,6 +235,37 @@ class CrossPlatformParityTest {
                 engine.removePersonalTypo(wrong)
             }
             assertEquals("parity personalTypo [${tc.id}]", tc.expected, res.text)
+        }
+    }
+
+    @Test
+    fun thesaurusParityMatchesWebSpec() = runBlocking {
+        assertTrue(fixtures.thesaurusCases.isNotEmpty())
+        for (tc in fixtures.thesaurusCases) {
+            val res = engine.lookupSynonyms(tc.word, tc.prevWord)
+            assertNotNull("parity thesaurus [${tc.id}] returned null", res)
+            assertEquals("parity thesaurus [${tc.id}] lemma", tc.expectedLemma, res!!.lemma)
+            assertEquals("parity thesaurus [${tc.id}] slot", tc.expectedSlot, res.slot)
+            assertEquals("parity thesaurus [${tc.id}] origin", tc.expectedOriginCode, res.origin?.code)
+            if (tc.expectedDeepCode != null) {
+                assertEquals("parity thesaurus [${tc.id}] deepCode", tc.expectedDeepCode, res.origin?.deepCode)
+            }
+            val byStratum = HashMap<String, MutableSet<String>>()
+            for (s in res.senses) {
+                for (g in s.groups) {
+                    val set = byStratum.getOrPut(g.id) { linkedSetOf() }
+                    for (it in g.items) set.add(it.text)
+                }
+            }
+            for ((stratum, wantedList) in tc.expectInStratum) {
+                val got = byStratum[stratum].orEmpty()
+                for (wanted in wantedList) {
+                    assertTrue(
+                        "parity thesaurus [${tc.id}] stratum=$stratum expects '$wanted' (got ${got.take(12)})",
+                        got.contains(wanted),
+                    )
+                }
+            }
         }
     }
 }

@@ -320,6 +320,30 @@ object LlmClient {
         return executePrompt(config, model, renderedPrompt)
     }
 
+    suspend fun runRawPrompt(
+        config: LlmConfig,
+        prompt: String,
+    ): LlmResult {
+        validateEndpointUrl(config.endpointUrl)?.let { return it }
+        validateCredentials(config)?.let { return it }
+        val model = config.model.trim()
+        if (model.isEmpty()) {
+            return LlmResult.Error(
+                code = "LLM_MISSING_MODEL",
+                userMessage = "Model name is empty. Set a model in AI Settings.",
+                retryable = false,
+            )
+        }
+        if (prompt.isBlank()) {
+            return LlmResult.Error(
+                code = "LLM_EMPTY_INPUT",
+                userMessage = "Prompt is empty.",
+                retryable = false,
+            )
+        }
+        return executePrompt(config, model, prompt)
+    }
+
     suspend fun testConnection(config: LlmConfig): LlmResult {
         validateEndpointUrl(config.endpointUrl)?.let { return it }
         validateCredentials(config)?.let { return it }
