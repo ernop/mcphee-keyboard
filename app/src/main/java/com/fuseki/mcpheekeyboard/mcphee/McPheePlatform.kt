@@ -10,18 +10,32 @@ import java.nio.charset.Charset
 interface McPheeAssetLoader {
     fun readText(relativePath: String): String
 
+    /**
+     * Reads raw asset bytes when the file format declares its own character encoding (such as
+     * Hunspell `.aff` `SET ISO8859-1` / `SET UTF-8`).
+     */
+    fun readBytes(relativePath: String): ByteArray = readText(relativePath).toByteArray(Charsets.UTF_8)
+
     companion object {
-        fun charsetForAsset(relativePath: String): Charset {
-            val clean = relativePath.removePrefix("/").removePrefix("mcphee/")
-            return if (clean == "vendor/typo/en_US.aff" || clean == "vendor/typo/en_US.dic") {
-                Charsets.ISO_8859_1
-            } else {
-                Charsets.UTF_8
-            }
+        /**
+         * Reads a Hunspell `.aff`/`.dic` pair honoring the declarative `SET <encoding>` directive
+         * in the `.aff` header rather than sniffing filenames.
+         */
+        fun readHunspellPair(
+            loader: McPheeAssetLoader,
+            affPath: String,
+            dicPath: String,
+        ): Pair<String, String> {
+            val affBytes = loader.readBytes(affPath)
+            val charset = HunspellDictionary.detectCharsetFromAff(affBytes)
+            val affText = String(affBytes, charset)
+            val dicBytes = loader.readBytes(dicPath)
+            val dicText = String(dicBytes, charset)
+            return affText to dicText
         }
 
-        fun readStream(input: InputStream, relativePath: String): String =
-            input.bufferedReader(charsetForAsset(relativePath)).use { it.readText() }
+        fun readStream(input: InputStream, relativePath: String = ""): String =
+            input.bufferedReader(Charsets.UTF_8).use { it.readText() }
     }
 }
 
@@ -39,10 +53,13 @@ interface McPheeLogger {
 class AndroidMcPheeAssetLoader(context: Context) : McPheeAssetLoader {
     private val assets = context.assets
 
-    override fun readText(relativePath: String): String {
+    override fun readBytes(relativePath: String): ByteArray {
         val clean = relativePath.removePrefix("/").removePrefix("mcphee/")
-        return McPheeAssetLoader.readStream(assets.open("mcphee/$clean"), relativePath)
+        return assets.open("mcphee/$clean").use { it.readBytes() }
     }
+
+    override fun readText(relativePath: String): String =
+        String(readBytes(relativePath), Charsets.UTF_8)
 }
 
 class SharedPreferencesMcPheeStorage(

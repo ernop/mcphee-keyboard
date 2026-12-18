@@ -2,6 +2,65 @@ package com.fuseki.mcpheekeyboard.mcphee
 
 import kotlinx.serialization.Serializable
 
+/** Honest provenance of how a [McPheeFix] was produced. */
+@Serializable
+enum class McPheeFixSource {
+    COMMON_TYPO,
+    PERSONAL_TYPO,
+    SINGLE_WORD,
+    REGION_PAIR,
+    VITERBI_PHRASE,
+    CONTEXTUAL_BIGRAM,
+    CONTEXTUAL_RULE,
+    HARPER_GRAMMAR,
+    CULTURE,
+    CAPITALIZATION,
+    DOUBLE_SPACE,
+    CAPS_STYLE,
+    UNKNOWN,
+}
+
+/**
+ * Exhaustive typed diagnostic category replacing ad-hoc string switches across
+ * SpellCheckerMapper, McpheePanelView, McpheeStripView, and SettingsActivity.
+ */
+@Serializable
+enum class McPheeIssueCategory {
+    SPELLING,
+    UNKNOWN_WORD,
+    GRAMMAR,
+    CULTURE,
+    ECHO,
+    OBSCURE_REPEAT,
+    CAPITALIZATION,
+    PUNCTUATION,
+    CAPS_STYLE,
+    DOUBLE_SPACE,
+    OTHER;
+
+    val isAuthorAdvisory: Boolean
+        get() = this == ECHO || this == OBSCURE_REPEAT
+
+    val isMechanicalError: Boolean
+        get() = !isAuthorAdvisory && this != OTHER
+
+    companion object {
+        fun fromKindAndClassification(kind: String, classification: String): McPheeIssueCategory = when {
+            kind == "word" && classification == "misspelled" -> SPELLING
+            kind == "word" && classification == "unknown" -> UNKNOWN_WORD
+            kind == "grammar" -> GRAMMAR
+            kind == "culture" -> CULTURE
+            kind == "echo" -> ECHO
+            kind == "obscure" -> OBSCURE_REPEAT
+            kind == "capitalization" -> CAPITALIZATION
+            kind == "punctuation" -> PUNCTUATION
+            kind == "caps" -> CAPS_STYLE
+            kind == "doublespace" -> DOUBLE_SPACE
+            else -> OTHER
+        }
+    }
+}
+
 @Serializable
 data class McPheeInitInfo(
     val version: String,
@@ -18,6 +77,8 @@ data class McPheeFix(
     val to: String,
     val automatic: Boolean = false,
     val viterbi: Boolean = false,
+    val source: McPheeFixSource = if (viterbi) McPheeFixSource.VITERBI_PHRASE else McPheeFixSource.UNKNOWN,
+    val from: String? = null,
 )
 
 @Serializable
@@ -45,7 +106,10 @@ data class McPheeIssue(
     val message: String? = null,
     val count: Int = 1,
     val sectionOrder: Int = 0,
-)
+) {
+    val category: McPheeIssueCategory
+        get() = McPheeIssueCategory.fromKindAndClassification(kind, classification)
+}
 
 @Serializable
 data class McPheeIssueCounts(
@@ -109,12 +173,14 @@ data class McPheeAnalysis(
 @Serializable
 data class McPheeBackwardFix(
     val found: Boolean = false,
+    val issueId: String? = null,
     val start: Int = 0,
     val end: Int = 0,
     val from: String = "",
     val to: String = "",
     val automatic: Boolean = false,
     val viterbi: Boolean = false,
+    val source: McPheeFixSource = McPheeFixSource.UNKNOWN,
     val alternatives: List<McPheeFix> = emptyList(),
 )
 
@@ -182,6 +248,8 @@ data class McPheeDictSummary(
     val customWords: List<String> = emptyList(),
     val ignoredWords: List<String> = emptyList(),
     val notRareWords: List<String> = emptyList(),
+    val personalTypos: Map<String, String> = emptyMap(),
+    val repeatExemptWords: List<String> = emptyList(),
 )
 
 @Serializable

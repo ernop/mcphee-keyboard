@@ -20,7 +20,9 @@ class ClipboardStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 is_pinned INTEGER NOT NULL DEFAULT 0,
                 source_app TEXT,
                 image_path TEXT,
-                mime_type TEXT
+                mime_type TEXT,
+                image_width INTEGER NOT NULL DEFAULT 0,
+                image_height INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
@@ -38,6 +40,12 @@ class ClipboardStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             db.execSQL("ALTER TABLE $TABLE_CLIPS ADD COLUMN image_path TEXT")
             db.execSQL("ALTER TABLE $TABLE_CLIPS ADD COLUMN mime_type TEXT")
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_clips_image_path ON $TABLE_CLIPS(image_path)")
+        }
+        if (oldVersion < 4) {
+            db.execSQL("ALTER TABLE $TABLE_CLIPS ADD COLUMN image_width INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE $TABLE_CLIPS ADD COLUMN image_height INTEGER NOT NULL DEFAULT 0")
+            // Purge ephemeral browser blob: URLs once at the store border so UI views never filter them.
+            db.delete(TABLE_CLIPS, "lower(trim(content)) LIKE 'blob:%'", null)
         }
     }
 
@@ -98,9 +106,10 @@ class ClipboardStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
     @Synchronized
     fun saveOrBumpImage(
-        label: String,
         imagePath: String,
         mimeType: String,
+        imageWidth: Int,
+        imageHeight: Int,
         sourceApp: String?,
         maxUnpinnedImages: Int = 30,
         nowMs: Long = System.currentTimeMillis(),
@@ -122,22 +131,26 @@ class ClipboardStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
             val id = if (existingId != null) {
                 val values = ContentValues().apply {
-                    put("content", label)
+                    put("content", "")
                     put("timestamp", nowMs)
                     put("mime_type", mimeType)
+                    put("image_width", imageWidth)
+                    put("image_height", imageHeight)
                     if (sourceApp != null) put("source_app", sourceApp)
                 }
                 db.update(TABLE_CLIPS, values, "id = ?", arrayOf(existingId.toString()))
                 existingId
             } else {
                 val values = ContentValues().apply {
-                    put("content", label)
+                    put("content", "")
                     put("timestamp", nowMs)
                     put("category", ClipItem.CATEGORY_IMAGE)
                     put("is_pinned", 0)
                     put("source_app", sourceApp)
                     put("image_path", imagePath)
                     put("mime_type", mimeType)
+                    put("image_width", imageWidth)
+                    put("image_height", imageHeight)
                 }
                 val inserted = db.insert(TABLE_CLIPS, null, values)
                 if (maxUnpinnedImages > 0) {
@@ -157,13 +170,16 @@ class ClipboardStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             ).use { c ->
                 if (c.moveToFirst()) readRow(c) else ClipItem(
                     id = id,
-                    content = label,
+                    content = "",
                     timestamp = nowMs,
                     category = ClipItem.CATEGORY_IMAGE,
                     isPinned = false,
                     sourceApp = sourceApp,
                     imagePath = imagePath,
                     mimeType = mimeType,
+                    kind = ClipKind.IMAGE,
+                    imageWidth = imageWidth,
+                    imageHeight = imageHeight,
                 )
             }
             db.setTransactionSuccessful()
@@ -363,15 +379,20 @@ class ClipboardStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
     }
 
     private fun readRow(cursor: Cursor): ClipItem {
+        val cat = cursor.getString(3)
+        val imgPath = if (cursor.isNull(6)) null else cursor.getString(6)
         return ClipItem(
             id = cursor.getLong(0),
             content = cursor.getString(1),
             timestamp = cursor.getLong(2),
-            category = cursor.getString(3),
+            category = cat,
             isPinned = cursor.getInt(4) != 0,
             sourceApp = if (cursor.isNull(5)) null else cursor.getString(5),
-            imagePath = if (cursor.isNull(6)) null else cursor.getString(6),
+            imagePath = imgPath,
             mimeType = if (cursor.isNull(7)) null else cursor.getString(7),
+            kind = if (cat == ClipItem.CATEGORY_IMAGE && !imgPath.isNullOrBlank()) ClipKind.IMAGE else ClipKind.TEXT,
+            imageWidth = if (cursor.isNull(8)) 0 else cursor.getInt(8),
+            imageHeight = if (cursor.isNull(9)) 0 else cursor.getInt(9),
         )
     }
 
@@ -467,10 +488,13 @@ class ClipboardStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
     companion object {
         private const val DB_NAME = "mcphee_keyboard_clips.db"
-        private const val DB_VERSION = 3
+        private const val DB_VERSION = 4
         private const val TABLE_CLIPS = "clip_items"
         private const val TABLE_PHRASES = "personal_phrases"
-        private val COLUMNS = arrayOf("id", "content", "timestamp", "category", "is_pinned", "source_app", "image_path", "mime_type")
+        private val COLUMNS = arrayOf(
+            "id", "content", "timestamp", "category", "is_pinned",
+            "source_app", "image_path", "mime_type", "image_width", "image_height",
+        )
         private val PHRASE_COLUMNS = arrayOf("id", "shortcut", "body", "is_pinned", "updated_at")
     }
 }

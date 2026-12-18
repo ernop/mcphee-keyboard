@@ -41,6 +41,8 @@ class TelemetryRepository private constructor(context: Context) {
         versionCode: Int,
         gitRef: String,
         heightPreset: String,
+        qwertyDesign: String? = null,
+        touchAdaptMode: String? = null,
     ) {
         executor.execute {
             runCatching {
@@ -57,6 +59,8 @@ class TelemetryRepository private constructor(context: Context) {
                     versionCode = versionCode,
                     gitRef = gitRef,
                     heightPreset = heightPreset,
+                    qwertyDesign = qwertyDesign,
+                    touchAdaptMode = touchAdaptMode,
                 )
             }.onFailure { err ->
                 logger.error("TELEMETRY_SESSION_START_FAILED err=${err.javaClass.simpleName}", err)
@@ -94,6 +98,19 @@ class TelemetryRepository private constructor(context: Context) {
         prevWord: String? = null,
         suggestions: List<String> = emptyList(),
         swipePoints: List<SwipePoint>? = null,
+        downTsMs: Long? = null,
+        upTsMs: Long? = null,
+        durationMs: Long? = null,
+        downX: Float? = null,
+        downY: Float? = null,
+        upX: Float? = null,
+        upY: Float? = null,
+        qwertyDesign: String? = null,
+        heightPreset: String? = null,
+        touchAdaptMode: String? = null,
+        wordSeq: Int? = null,
+        operationId: String? = null,
+        survived: Int? = null,
     ) {
         val suggSnap = if (suggestions.isEmpty()) emptyList() else ArrayList(suggestions)
         val swipeSnap = if (swipePoints.isNullOrEmpty()) null else ArrayList(swipePoints)
@@ -120,9 +137,36 @@ class TelemetryRepository private constructor(context: Context) {
                     prevWord = prevWord,
                     suggestionsJson = suggJson,
                     swipePointsJson = swipeJson,
+                    downTsMs = downTsMs,
+                    upTsMs = upTsMs,
+                    durationMs = durationMs,
+                    downX = downX,
+                    downY = downY,
+                    upX = upX,
+                    upY = upY,
+                    qwertyDesign = qwertyDesign,
+                    heightPreset = heightPreset,
+                    touchAdaptMode = touchAdaptMode,
+                    wordSeq = wordSeq,
+                    operationId = operationId,
+                    survived = survived,
                 )
             }.onFailure { err ->
                 logger.error("TELEMETRY_KEY_FAILED err=${err.javaClass.simpleName}", err)
+            }
+        }
+    }
+
+    fun markWordTapOutcome(wordSeq: Int, survived: Boolean) {
+        if (wordSeq <= 0) return
+        executor.execute {
+            runCatching {
+                val sid = activeSessionId
+                if (sid > 0L) {
+                    store.markWordKeyEventsOutcome(sid, wordSeq, survived)
+                }
+            }.onFailure { err ->
+                logger.error("TELEMETRY_WORD_OUTCOME_FAILED err=${err.javaClass.simpleName}", err)
             }
         }
     }
@@ -137,6 +181,11 @@ class TelemetryRepository private constructor(context: Context) {
         offered: List<String> = emptyList(),
         chosenRank: Int? = null,
         latencyMs: Long? = null,
+        operationId: String? = null,
+        targetOperationId: String? = null,
+        modality: String = "android_ime",
+        outcome: String = "applied",
+        errorCode: String? = null,
     ) {
         val offeredSnap = if (offered.isEmpty()) emptyList() else ArrayList(offered)
         val trimmedBefore = contextBefore?.takeLast(MAX_CONTEXT_CHARS)
@@ -160,9 +209,84 @@ class TelemetryRepository private constructor(context: Context) {
                     offeredJson = offeredJson,
                     chosenRank = chosenRank,
                     latencyMs = latencyMs,
+                    operationId = operationId,
+                    targetOperationId = targetOperationId,
+                    modality = modality,
+                    outcome = outcome,
+                    errorCode = errorCode,
                 )
             }.onFailure { err ->
                 logger.error("TELEMETRY_CORR_FAILED err=${err.javaClass.simpleName}", err)
+            }
+        }
+    }
+
+    fun recordUiEvent(
+        tsMs: Long,
+        controlId: String,
+        action: String,
+        drawerMode: String? = null,
+        shownSummary: String? = null,
+        issueCount: Int? = null,
+        activeWord: String? = null,
+        outcome: String = "applied",
+        errorCode: String? = null,
+        operationId: String? = null,
+        targetOperationId: String? = null,
+    ) {
+        val safeSummary = shownSummary?.take(MAX_SHOWN_SUMMARY_CHARS)
+        val safeActive = activeWord?.take(MAX_ACTIVE_WORD_CHARS)
+        executor.execute {
+            runCatching {
+                val sid = activeSessionId.takeIf { it > 0L }
+                store.insertUiEvent(
+                    sessionId = sid,
+                    tsMs = tsMs,
+                    controlId = controlId,
+                    action = action,
+                    drawerMode = drawerMode,
+                    shownSummary = safeSummary,
+                    issueCount = issueCount,
+                    activeWord = safeActive,
+                    outcome = outcome,
+                    errorCode = errorCode,
+                    operationId = operationId,
+                    targetOperationId = targetOperationId,
+                )
+            }.onFailure { err ->
+                logger.error("TELEMETRY_UI_EVENT_FAILED err=${err.javaClass.simpleName}", err)
+            }
+        }
+    }
+
+    fun recordDraftCommit(
+        tsMs: Long,
+        appPackage: String?,
+        trigger: String,
+        text: String,
+        issueCount: Int? = null,
+    ) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return
+        val wordCount = trimmed.split(WHITESPACE_RE).count { it.isNotEmpty() }
+        executor.execute {
+            runCatching {
+                val sid = activeSessionId
+                if (sid <= 0L) {
+                    logger.error("TELEMETRY_DROPPED_NO_SESSION trigger=$trigger")
+                    return@runCatching
+                }
+                store.insertDraftCommit(
+                    sessionId = sid,
+                    tsMs = tsMs,
+                    appPackage = appPackage,
+                    trigger = trigger,
+                    text = trimmed.take(MAX_DRAFT_COMMIT_CHARS),
+                    wordCount = wordCount,
+                    issueCount = issueCount,
+                )
+            }.onFailure { err ->
+                logger.error("TELEMETRY_DRAFT_COMMIT_FAILED err=${err.javaClass.simpleName}", err)
             }
         }
     }
@@ -178,9 +302,12 @@ class TelemetryRepository private constructor(context: Context) {
         }
     }
 
-    suspend fun loadTouchCalibration(): TouchCalibration.Profile = withContext(Dispatchers.IO) {
+    suspend fun loadTouchCalibration(
+        qwertyDesign: String? = null,
+        heightPreset: String? = null,
+    ): TouchCalibration.Profile = withContext(Dispatchers.IO) {
         try {
-            store.computeTouchCalibration()
+            store.computeTouchCalibration(qwertyDesign = qwertyDesign, heightPreset = heightPreset)
         } catch (ce: CancellationException) {
             throw ce
         } catch (err: Throwable) {
@@ -242,6 +369,10 @@ class TelemetryRepository private constructor(context: Context) {
     companion object {
         private const val MAX_CONTEXT_CHARS = 128
         private const val MAX_STORED_SWIPE_POINTS = 32
+        private const val MAX_SHOWN_SUMMARY_CHARS = 160
+        private const val MAX_ACTIVE_WORD_CHARS = 64
+        private const val MAX_DRAFT_COMMIT_CHARS = 8_192
+        private val WHITESPACE_RE = Regex("\\s+")
 
         @Volatile
         private var instance: TelemetryRepository? = null

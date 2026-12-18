@@ -38,12 +38,87 @@ class KeyboardView @JvmOverloads constructor(
     defStyleAttr: Int = 0,
 ) : View(context, attrs, defStyleAttr) {
 
+    data class KeyTapMetrics(
+        val downTsMs: Long,
+        val upTsMs: Long,
+        val durationMs: Long,
+        val downX: Float,
+        val downY: Float,
+        val upX: Float,
+        val upY: Float,
+    )
+
     interface KeyboardActionListener {
-        fun onKeyPress(keyCode: Int, keyLabel: String, canonicalTap: SwipePoint? = null)
+        fun onKeyPress(
+            keyCode: Int,
+            keyLabel: String,
+            canonicalTap: SwipePoint? = null,
+            tapMetrics: KeyTapMetrics? = null,
+        )
         fun onKeyLongPressCommit(charText: String)
         fun onSwipeGesture(points: List<SwipePoint>)
         fun onCursorStep(deltaChars: Int)
         fun onBackspaceSwipeDeleteWord()
+    }
+
+    private sealed class PointerGestureState {
+        object Idle : PointerGestureState()
+
+        data class KeyPressed(
+            var row: Int,
+            var col: Int,
+            val startKeyCode: Int,
+            val downX: Float,
+            val downY: Float,
+            val downTimeMs: Long,
+            var didRepeat: Boolean = false,
+            val swipeEligible: Boolean = false,
+            var swipeTotalGridDist: Float = 0f,
+            var swipeLastVisitedKeyCode: Int = startKeyCode,
+            var swipeDistinctKeysVisited: Int = if (startKeyCode != 0) 1 else 0,
+        ) : PointerGestureState()
+
+        data class SpaceLocked(
+            val row: Int,
+            val col: Int,
+            val downX: Float,
+            val downY: Float,
+            val downTimeMs: Long,
+        ) : PointerGestureState()
+
+        data class SpaceTrackpad(
+            var lastX: Float,
+            var accumX: Float = 0f,
+        ) : PointerGestureState()
+
+        data class BackspaceSwipe(
+            val row: Int,
+            val col: Int,
+            val downX: Float,
+            val downY: Float,
+            val downTimeMs: Long,
+            var didRepeat: Boolean = false,
+            var didWordDelete: Boolean = false,
+        ) : PointerGestureState()
+
+        data class ArrowFlick(
+            val row: Int,
+            val col: Int,
+            val arrowCode: Int,
+            val downX: Float,
+            val downY: Float,
+            val downTimeMs: Long,
+            var didRepeat: Boolean = false,
+            var didFlick: Boolean = false,
+        ) : PointerGestureState()
+
+        object LongPressPopupActive : PointerGestureState()
+
+        data class SwipeActive(
+            val downX: Float,
+            val downY: Float,
+            val downTimeMs: Long,
+        ) : PointerGestureState()
     }
 
     private var listener: KeyboardActionListener? = null
@@ -70,33 +145,31 @@ class KeyboardView @JvmOverloads constructor(
     private var coordMapper: SwipeCoordMapper? = null
     private var extraBottomTouchPadPx: Int = 0
 
-    private var pressedRow: Int = -1
-    private var pressedCol: Int = -1
-    private var pressedStartKeyCode: Int = 0
+    private var gestureState: PointerGestureState = PointerGestureState.Idle
     private var activePointerId: Int = MotionEvent.INVALID_POINTER_ID
-    private var downX: Float = 0f
-    private var downY: Float = 0f
     private var lastX: Float = 0f
     private var lastY: Float = 0f
-    private var didRepeat: Boolean = false
-
-    private var swipeEligible: Boolean = false
-    private var isSwiping: Boolean = false
     private var inActiveTapWord: Boolean = false
-    private var touchDownEventTimeMs: Long = 0L
-    private var startedOnSpacebar: Boolean = false
-    private var isSpaceTrackpad: Boolean = false
-    private var spaceTrackpadLastX: Float = 0f
-    private var spaceTrackpadAccumX: Float = 0f
-    private var startedOnBackspace: Boolean = false
-    private var didBackspaceSwipeWordDelete: Boolean = false
-    private var startedOnArrowCode: Int = 0
-    private var didArrowFlick: Boolean = false
-    private var swipeTotalGridDist: Float = 0f
-    private var swipeLastVisitedKeyCode: Int = 0
-    private var swipeDistinctKeysVisited: Int = 0
     private val swipePointsX = ArrayList<Float>(128)
     private val swipePointsY = ArrayList<Float>(128)
+
+    private val pressedRow: Int
+        get() = when (val st = gestureState) {
+            is PointerGestureState.KeyPressed -> st.row
+            is PointerGestureState.SpaceLocked -> st.row
+            is PointerGestureState.BackspaceSwipe -> st.row
+            is PointerGestureState.ArrowFlick -> st.row
+            else -> -1
+        }
+
+    private val pressedCol: Int
+        get() = when (val st = gestureState) {
+            is PointerGestureState.KeyPressed -> st.col
+            is PointerGestureState.SpaceLocked -> st.col
+            is PointerGestureState.BackspaceSwipe -> st.col
+            is PointerGestureState.ArrowFlick -> st.col
+            else -> -1
+        }
 
     private var longPressRunnable: Runnable? = null
     private var deleteRepeatRunnable: Runnable? = null
@@ -230,7 +303,8 @@ class KeyboardView @JvmOverloads constructor(
     fun setSlideTypingEnabled(enabled: Boolean) {
         if (slideTypingEnabled == enabled) return
         slideTypingEnabled = enabled
-        if (!enabled && (isSwiping || swipeEligible)) {
+        val st = gestureState
+        if (!enabled && (st is PointerGestureState.SwipeActive || (st is PointerGestureState.KeyPressed && st.swipeEligible))) {
             clearTouchState()
         }
     }
@@ -516,7 +590,7 @@ class KeyboardView @JvmOverloads constructor(
             }
         }
 
-        if (isSwiping && swipePointsX.size >= 2) {
+        if (gestureState is PointerGestureState.SwipeActive && swipePointsX.size >= 2) {
             drawSwipeTrail(canvas)
         }
     }
@@ -736,33 +810,37 @@ class KeyboardView @JvmOverloads constructor(
             }
 
             MotionEvent.ACTION_POINTER_DOWN -> {
-                if (longPressPopup?.isShowing == true) {
-                    return true
-                }
-                if (isSpaceTrackpad || didBackspaceSwipeWordDelete) {
-                    clearTouchState()
-                } else if (isSwiping) {
-                    finishActivePointer(lastX, lastY)
-                } else {
-                    val curKey = keyDefs.getOrNull(pressedRow)?.getOrNull(pressedCol)
-                    val mapper = coordMapper
-                    if (
-                        curKey != null &&
-                        !curKey.isSpacer &&
-                        (curKey.code !in KeyCode.REPEATING || !didRepeat)
-                    ) {
-                        val canonicalTap = if (
-                            currentLayout == KeyboardLayout.QWERTY &&
-                            mapper != null &&
-                            isSwipeLetterKey(curKey)
-                        ) {
-                            mapper.toCanonical(downX, downY)
-                        } else {
-                            null
+                when (gestureState) {
+                    is PointerGestureState.LongPressPopupActive -> return true
+                    is PointerGestureState.SpaceTrackpad -> clearTouchState()
+                    is PointerGestureState.BackspaceSwipe -> {
+                        val st = gestureState as PointerGestureState.BackspaceSwipe
+                        if (!st.didWordDelete && !st.didRepeat) {
+                            commitPressedKey(st.row, st.col, st.downX, st.downY, lastX, lastY, st.downTimeMs, event.eventTime)
                         }
-                        listener?.onKeyPress(curKey.code, curKey.label, canonicalTap)
+                        clearTouchState()
                     }
-                    clearTouchState()
+                    is PointerGestureState.SwipeActive -> finishActivePointer(lastX, lastY, event.eventTime)
+                    is PointerGestureState.ArrowFlick -> {
+                        val st = gestureState as PointerGestureState.ArrowFlick
+                        if (!st.didFlick && !st.didRepeat) {
+                            commitPressedKey(st.row, st.col, st.downX, st.downY, lastX, lastY, st.downTimeMs, event.eventTime)
+                        }
+                        clearTouchState()
+                    }
+                    is PointerGestureState.SpaceLocked -> {
+                        val st = gestureState as PointerGestureState.SpaceLocked
+                        commitPressedKey(st.row, st.col, st.downX, st.downY, lastX, lastY, st.downTimeMs, event.eventTime)
+                        clearTouchState()
+                    }
+                    is PointerGestureState.KeyPressed -> {
+                        val st = gestureState as PointerGestureState.KeyPressed
+                        if (!st.didRepeat) {
+                            commitPressedKey(st.row, st.col, st.downX, st.downY, lastX, lastY, st.downTimeMs, event.eventTime)
+                        }
+                        clearTouchState()
+                    }
+                    PointerGestureState.Idle -> clearTouchState()
                 }
                 val pIdx = event.actionIndex
                 activePointerId = event.getPointerId(pIdx)
@@ -778,94 +856,51 @@ class KeyboardView @JvmOverloads constructor(
                 lastX = x
                 lastY = y
 
-                if (longPressPopup?.isShowing == true) {
-                    updateLongPressSelection(x)
-                    return true
-                }
+                when (val st = gestureState) {
+                    PointerGestureState.Idle -> return true
 
-                if (swipeEligible) {
-                    val stepPx = TRAIL_SAMPLE_STEP_DP * resources.displayMetrics.density
-                    val mapper = coordMapper
-                    fun recordVisitedKey(px: Float, py: Float): Pair<Int, Int> {
-                        val pos = findKeyAt(px, py)
-                        if (mapper != null && py >= mapper.letterBandTop && py <= mapper.letterBandBottom) {
-                            val (r, c) = pos
-                            if (r >= 0 && c >= 0) {
-                                val visitedCode = keyDefs[r][c].code
-                                if (visitedCode != 0 && visitedCode != swipeLastVisitedKeyCode) {
-                                    swipeLastVisitedKeyCode = visitedCode
-                                    swipeDistinctKeysVisited++
-                                }
-                            }
-                        }
-                        return pos
-                    }
-                    for (h in 0 until event.historySize) {
-                        val hx = event.getHistoricalX(idx, h)
-                        val hy = event.getHistoricalY(idx, h)
-                        recordSwipeSample(hx, hy, stepPx)
-                        if (!isSwiping) recordVisitedKey(hx, hy)
-                    }
-                    recordSwipeSample(x, y, stepPx)
-
-                    if (!isSwiping) {
-                        val (row, col) = recordVisitedKey(x, y)
-                        if (mapper != null && y >= mapper.letterBandTop && y <= mapper.letterBandBottom) {
-                            val leftStartKey = row != pressedRow || col != pressedCol
-                            val netGridDist = hypot((x - downX) / mapper.unitW, (y - downY) / mapper.unitH)
-                            val durationMs = (event.eventTime - touchDownEventTimeMs).coerceAtLeast(0L)
-                            if (
-                                KeyboardHitTester.shouldStartSwipe(
-                                    leftStartKey = leftStartKey,
-                                    netGridDist = netGridDist,
-                                    totalGridDist = swipeTotalGridDist,
-                                    inActiveTapWord = inActiveTapWord,
-                                    distinctKeysVisited = swipeDistinctKeysVisited,
-                                    durationMs = durationMs,
-                                )
-                            ) {
-                                isSwiping = true
-                                cancelHoldRunnables()
-                                dismissKeyPreview()
-                                pressedRow = -1
-                                pressedCol = -1
-                                invalidate()
-                            }
-                        }
+                    PointerGestureState.LongPressPopupActive -> {
+                        updateLongPressSelection(x)
                         return true
-                    } else {
+                    }
+
+                    is PointerGestureState.SwipeActive -> {
+                        val stepPx = TRAIL_SAMPLE_STEP_DP * density
+                        for (h in 0 until event.historySize) {
+                            recordSwipeSample(event.getHistoricalX(idx, h), event.getHistoricalY(idx, h), stepPx)
+                        }
+                        recordSwipeSample(x, y, stepPx)
                         invalidate()
                         return true
                     }
-                }
 
-                // Spacebar touches are locked against upward drift into v/b/n (Issue 14) and support horizontal trackpad.
-                if (startedOnSpacebar) {
-                    val dxFromDown = x - downX
-                    val dyFromDown = y - downY
-                    if (!isSpaceTrackpad) {
+                    is PointerGestureState.SpaceLocked -> {
+                        val dxFromDown = x - st.downX
+                        val dyFromDown = y - st.downY
                         val trackpadActivatePx = SPACE_TRACKPAD_ACTIVATE_DP * density
                         if (abs(dxFromDown) >= trackpadActivatePx && abs(dxFromDown) > abs(dyFromDown) * 1.5f) {
-                            isSpaceTrackpad = true
-                            spaceTrackpadLastX = x
-                            spaceTrackpadAccumX = 0f
+                            gestureState = PointerGestureState.SpaceTrackpad(lastX = x, accumX = 0f)
                             cancelHoldRunnables()
                             dismissKeyPreview()
                             if (hapticsEnabled) {
                                 performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                             }
+                            invalidate()
                         }
-                    } else {
-                        spaceTrackpadAccumX += x - spaceTrackpadLastX
-                        spaceTrackpadLastX = x
+                        return true
+                    }
+
+                    is PointerGestureState.SpaceTrackpad -> {
+                        st.accumX += x - st.lastX
+                        st.lastX = x
                         val stepPx = SPACE_TRACKPAD_STEP_DP * density
                         var steps = 0
-                        while (spaceTrackpadAccumX >= stepPx) {
-                            spaceTrackpadAccumX -= stepPx
+                        while (st.accumX >= stepPx) {
+                            st.accumX -= stepPx
                             steps++
                         }
-                        while (spaceTrackpadAccumX <= -stepPx) {
-                            spaceTrackpadAccumX += stepPx
+                        while (st.accumX <= -stepPx) {
+                            st.accumX += stepPx
                             steps--
                         }
                         if (steps != 0) {
@@ -874,80 +909,132 @@ class KeyboardView @JvmOverloads constructor(
                             }
                             listener?.onCursorStep(steps)
                         }
+                        return true
                     }
-                    return true
-                }
 
-                // Backspace left-swipe deletes a whole word cleanly without mutating to 'm'.
-                if (startedOnBackspace) {
-                    if (!didRepeat && !didBackspaceSwipeWordDelete) {
-                        val swipeLeftPx = downX - x
-                        val unitW = coordMapper?.unitW ?: (40f * density)
-                        val unitH = coordMapper?.unitH ?: (baseKeyHeight * heightScale)
-                        if (swipeLeftPx >= unitW * 1.15f && abs(y - downY) <= unitH * 0.9f) {
-                            didBackspaceSwipeWordDelete = true
-                            cancelHoldRunnables()
-                            dismissKeyPreview()
-                            if (hapticsEnabled) {
-                                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                            }
-                            listener?.onBackspaceSwipeDeleteWord()
-                        }
-                    }
-                    return true
-                }
-
-                // Directional flicks on top-level Inverted-T arrows: ←/→ flick jumps word, ↑/↓ flick jumps Home/End.
-                if (startedOnArrowCode != 0) {
-                    if (!didRepeat && !didArrowFlick) {
-                        val dx = x - downX
-                        val dy = y - downY
-                        val flickPx = ARROW_FLICK_DP * density
-                        val flickAction = when (startedOnArrowCode) {
-                            KeyCode.LEFT -> if (dx <= -flickPx && abs(dx) > abs(dy) * 1.2f) KeyCode.WORD_LEFT else 0
-                            KeyCode.RIGHT -> if (dx >= flickPx && abs(dx) > abs(dy) * 1.2f) KeyCode.WORD_RIGHT else 0
-                            KeyCode.UP -> if (dy <= -flickPx && abs(dy) > abs(dx) * 1.2f) KeyCode.HOME else 0
-                            KeyCode.DOWN -> if (dy >= flickPx && abs(dy) > abs(dx) * 1.2f) KeyCode.END else 0
-                            else -> 0
-                        }
-                        if (flickAction != 0) {
-                            didArrowFlick = true
-                            cancelHoldRunnables()
-                            dismissKeyPreview()
-                            if (hapticsEnabled) {
-                                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                            }
-                            listener?.onKeyPress(flickAction, "")
-                        }
-                    }
-                    return true
-                }
-
-                val moveThreshold = (coordMapper?.unitW ?: (40f * resources.displayMetrics.density)) * 0.45f
-                if (hypot(x - downX, y - downY) >= moveThreshold) {
-                    val (row, col) = findKeyAt(x, y)
-                    if (row >= 0 && col >= 0 && (row != pressedRow || col != pressedCol)) {
-                        val currentKeyCode = keyDefs.getOrNull(pressedRow)?.getOrNull(pressedCol)?.code ?: 0
-                        val nextKey = keyDefs[row][col]
-                        when (KeyboardHitTester.resolveMoveRetarget(pressedStartKeyCode, currentKeyCode, nextKey.code)) {
-                            KeyboardHitTester.MoveRetargetAction.KEEP_CURRENT -> Unit
-                            KeyboardHitTester.MoveRetargetAction.CANCEL_PRESS -> {
+                    is PointerGestureState.BackspaceSwipe -> {
+                        if (!st.didRepeat && !st.didWordDelete) {
+                            val swipeLeftPx = st.downX - x
+                            val unitW = coordMapper?.unitW ?: (40f * density)
+                            val unitH = coordMapper?.unitH ?: (baseKeyHeight * heightScale)
+                            if (swipeLeftPx >= unitW * 1.15f && abs(y - st.downY) <= unitH * 0.9f) {
+                                st.didWordDelete = true
                                 cancelHoldRunnables()
                                 dismissKeyPreview()
-                                setPressedKey(-1, -1)
-                            }
-                            KeyboardHitTester.MoveRetargetAction.SWITCH_TO_TARGET -> {
-                                cancelHoldRunnables()
-                                dismissKeyPreview()
-                                setPressedKey(row, col)
-                                val nextRect = keyRects[row][col]
-                                showKeyPreview(nextKey, nextRect)
-                                scheduleHoldAction(nextKey, nextRect)
+                                if (hapticsEnabled) {
+                                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                }
+                                listener?.onBackspaceSwipeDeleteWord()
                             }
                         }
+                        return true
+                    }
+
+                    is PointerGestureState.ArrowFlick -> {
+                        if (!st.didRepeat && !st.didFlick) {
+                            val dx = x - st.downX
+                            val dy = y - st.downY
+                            val flickPx = ARROW_FLICK_DP * density
+                            val flickAction = when (st.arrowCode) {
+                                KeyCode.LEFT -> if (dx <= -flickPx && abs(dx) > abs(dy) * 1.2f) KeyCode.WORD_LEFT else 0
+                                KeyCode.RIGHT -> if (dx >= flickPx && abs(dx) > abs(dy) * 1.2f) KeyCode.WORD_RIGHT else 0
+                                KeyCode.UP -> if (dy <= -flickPx && abs(dy) > abs(dx) * 1.2f) KeyCode.HOME else 0
+                                KeyCode.DOWN -> if (dy >= flickPx && abs(dy) > abs(dx) * 1.2f) KeyCode.END else 0
+                                else -> 0
+                            }
+                            if (flickAction != 0) {
+                                st.didFlick = true
+                                cancelHoldRunnables()
+                                dismissKeyPreview()
+                                if (hapticsEnabled) {
+                                    performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                }
+                                listener?.onKeyPress(flickAction, "")
+                            }
+                        }
+                        return true
+                    }
+
+                    is PointerGestureState.KeyPressed -> {
+                        if (st.swipeEligible) {
+                            val stepPx = TRAIL_SAMPLE_STEP_DP * density
+                            val mapper = coordMapper
+                            fun recordVisitedKey(px: Float, py: Float): Pair<Int, Int> {
+                                val pos = findKeyAt(px, py)
+                                if (mapper != null && py >= mapper.letterBandTop && py <= mapper.letterBandBottom) {
+                                    val (r, c) = pos
+                                    if (r >= 0 && c >= 0) {
+                                        val visitedCode = keyDefs[r][c].code
+                                        if (visitedCode != 0 && visitedCode != st.swipeLastVisitedKeyCode) {
+                                            st.swipeLastVisitedKeyCode = visitedCode
+                                            st.swipeDistinctKeysVisited++
+                                        }
+                                    }
+                                }
+                                return pos
+                            }
+                            for (h in 0 until event.historySize) {
+                                val hx = event.getHistoricalX(idx, h)
+                                val hy = event.getHistoricalY(idx, h)
+                                st.swipeTotalGridDist += recordSwipeSample(hx, hy, stepPx)
+                                recordVisitedKey(hx, hy)
+                            }
+                            st.swipeTotalGridDist += recordSwipeSample(x, y, stepPx)
+                            val (row, col) = recordVisitedKey(x, y)
+                            if (mapper != null && y >= mapper.letterBandTop && y <= mapper.letterBandBottom) {
+                                val leftStartKey = row != st.row || col != st.col
+                                val netGridDist = hypot((x - st.downX) / mapper.unitW, (y - st.downY) / mapper.unitH)
+                                val durationMs = (event.eventTime - st.downTimeMs).coerceAtLeast(0L)
+                                if (
+                                    KeyboardHitTester.shouldStartSwipe(
+                                        leftStartKey = leftStartKey,
+                                        netGridDist = netGridDist,
+                                        totalGridDist = st.swipeTotalGridDist,
+                                        inActiveTapWord = inActiveTapWord,
+                                        distinctKeysVisited = st.swipeDistinctKeysVisited,
+                                        durationMs = durationMs,
+                                    )
+                                ) {
+                                    gestureState = PointerGestureState.SwipeActive(st.downX, st.downY, st.downTimeMs)
+                                    cancelHoldRunnables()
+                                    dismissKeyPreview()
+                                    invalidate()
+                                }
+                            }
+                            return true
+                        }
+
+                        val moveThreshold = (coordMapper?.unitW ?: (40f * density)) * 0.45f
+                        if (hypot(x - st.downX, y - st.downY) >= moveThreshold) {
+                            val (row, col) = findKeyAt(x, y)
+                            if (row >= 0 && col >= 0 && (row != st.row || col != st.col)) {
+                                val currentKeyCode = keyDefs.getOrNull(st.row)?.getOrNull(st.col)?.code ?: 0
+                                val nextKey = keyDefs[row][col]
+                                when (KeyboardHitTester.resolveMoveRetarget(st.startKeyCode, currentKeyCode, nextKey.code)) {
+                                    KeyboardHitTester.MoveRetargetAction.KEEP_CURRENT -> Unit
+                                    KeyboardHitTester.MoveRetargetAction.CANCEL_PRESS -> {
+                                        cancelHoldRunnables()
+                                        dismissKeyPreview()
+                                        st.row = -1
+                                        st.col = -1
+                                        invalidate()
+                                    }
+                                    KeyboardHitTester.MoveRetargetAction.SWITCH_TO_TARGET -> {
+                                        cancelHoldRunnables()
+                                        dismissKeyPreview()
+                                        st.row = row
+                                        st.col = col
+                                        val nextRect = keyRects[row][col]
+                                        showKeyPreview(nextKey, nextRect)
+                                        scheduleHoldAction(nextKey, nextRect)
+                                        invalidate()
+                                    }
+                                }
+                            }
+                        }
+                        return true
                     }
                 }
-                return true
             }
 
             MotionEvent.ACTION_POINTER_UP -> {
@@ -955,14 +1042,14 @@ class KeyboardView @JvmOverloads constructor(
                 if (event.getPointerId(pIdx) != activePointerId) {
                     return true
                 }
-                return finishActivePointer(event.getX(pIdx), event.getY(pIdx))
+                return finishActivePointer(event.getX(pIdx), event.getY(pIdx), event.eventTime)
             }
 
             MotionEvent.ACTION_UP -> {
                 val idx = event.findPointerIndex(activePointerId)
                 val upX = if (idx >= 0) event.getX(idx) else event.x
                 val upY = if (idx >= 0) event.getY(idx) else event.y
-                return finishActivePointer(upX, upY)
+                return finishActivePointer(upX, upY, event.eventTime)
             }
 
             MotionEvent.ACTION_CANCEL -> {
@@ -974,90 +1061,80 @@ class KeyboardView @JvmOverloads constructor(
     }
 
     private fun startPointerPress(x: Float, y: Float, eventTimeMs: Long) {
-        downX = x
-        downY = y
         lastX = x
         lastY = y
-        touchDownEventTimeMs = eventTimeMs
-        didRepeat = false
         val (row, col) = findKeyAt(x, y)
         val keyDef = if (row >= 0 && col >= 0) keyDefs[row][col] else null
-        pressedStartKeyCode = keyDef?.code ?: 0
-        swipeLastVisitedKeyCode = pressedStartKeyCode
-        swipeDistinctKeysVisited = if (pressedStartKeyCode != 0) 1 else 0
-        swipeTotalGridDist = 0f
-        startedOnSpacebar = keyDef?.code == KeyCode.SPACE
-        isSpaceTrackpad = false
-        spaceTrackpadLastX = x
-        spaceTrackpadAccumX = 0f
-        startedOnBackspace = keyDef?.code == KeyCode.DELETE
-        didBackspaceSwipeWordDelete = false
-        startedOnArrowCode = if (keyDef != null && keyDef.code in KeyCode.ARROWS && keyDef.flickHint.isNotEmpty()) {
-            keyDef.code
-        } else {
-            0
+        if (keyDef == null || keyDef.isSpacer) {
+            gestureState = PointerGestureState.Idle
+            return
         }
-        didArrowFlick = false
-        swipeEligible = slideTypingEnabled &&
-            currentLayout == KeyboardLayout.QWERTY &&
-            coordMapper != null &&
-            keyDef != null &&
-            isSwipeLetterKey(keyDef)
-        if (swipeEligible) {
-            swipePointsX.add(x)
-            swipePointsY.add(y)
-        }
-        if (row >= 0 && col >= 0 && keyDef != null) {
-            setPressedKey(row, col)
-            if (hapticsEnabled) {
-                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        gestureState = when {
+            keyDef.code == KeyCode.SPACE -> PointerGestureState.SpaceLocked(
+                row = row,
+                col = col,
+                downX = x,
+                downY = y,
+                downTimeMs = eventTimeMs,
+            )
+            keyDef.code == KeyCode.DELETE -> PointerGestureState.BackspaceSwipe(
+                row = row,
+                col = col,
+                downX = x,
+                downY = y,
+                downTimeMs = eventTimeMs,
+            )
+            keyDef.code in KeyCode.ARROWS && keyDef.flickHint.isNotEmpty() -> PointerGestureState.ArrowFlick(
+                row = row,
+                col = col,
+                arrowCode = keyDef.code,
+                downX = x,
+                downY = y,
+                downTimeMs = eventTimeMs,
+            )
+            else -> {
+                val swipeOk = slideTypingEnabled &&
+                    currentLayout == KeyboardLayout.QWERTY &&
+                    coordMapper != null &&
+                    isSwipeLetterKey(keyDef)
+                if (swipeOk) {
+                    swipePointsX.add(x)
+                    swipePointsY.add(y)
+                }
+                PointerGestureState.KeyPressed(
+                    row = row,
+                    col = col,
+                    startKeyCode = keyDef.code,
+                    downX = x,
+                    downY = y,
+                    downTimeMs = eventTimeMs,
+                    swipeEligible = swipeOk,
+                )
             }
-            val rect = keyRects[row][col]
-            showKeyPreview(keyDef, rect)
-            scheduleHoldAction(keyDef, rect)
         }
+        if (hapticsEnabled) {
+            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        }
+        val rect = keyRects[row][col]
+        showKeyPreview(keyDef, rect)
+        scheduleHoldAction(keyDef, rect)
+        invalidate()
     }
 
-    private fun finishActivePointer(upX: Float, upY: Float): Boolean {
-        cancelHoldRunnables()
-        dismissKeyPreview()
-
-        if (isSwiping) {
-            recordSwipeSample(upX, upY, minStepPx = 0.5f)
-            val mapper = coordMapper
-            val canonicalPoints = if (mapper != null && swipePointsX.size >= 2) {
-                List(swipePointsX.size) { i ->
-                    mapper.toCanonical(swipePointsX[i], swipePointsY[i])
-                }
-            } else {
-                null
-            }
-            clearTouchState()
-            if (canonicalPoints != null) {
-                listener?.onSwipeGesture(canonicalPoints)
-            }
-            return true
-        }
-
-        if (isSpaceTrackpad || didBackspaceSwipeWordDelete || didArrowFlick) {
-            clearTouchState()
-            return true
-        }
-
-        if (longPressPopup?.isShowing == true) {
-            val chosen = longPressChars.getOrNull(longPressSelectedIndex)
-            dismissLongPressPopup()
-            clearTouchState()
-            if (!chosen.isNullOrEmpty()) {
-                listener?.onKeyLongPressCommit(chosen)
-            }
-            return true
-        }
-
-        val keyDef = keyDefs.getOrNull(pressedRow)?.getOrNull(pressedCol)
+    private fun commitPressedKey(
+        row: Int,
+        col: Int,
+        downX: Float,
+        downY: Float,
+        upX: Float,
+        upY: Float,
+        downTimeMs: Long,
+        upTimeMs: Long,
+    ) {
+        val keyDef = keyDefs.getOrNull(row)?.getOrNull(col) ?: return
+        if (keyDef.isSpacer) return
         val mapper = coordMapper
         val canonicalTap = if (
-            keyDef != null &&
             currentLayout == KeyboardLayout.QWERTY &&
             mapper != null &&
             isSwipeLetterKey(keyDef)
@@ -1066,12 +1143,99 @@ class KeyboardView @JvmOverloads constructor(
         } else {
             null
         }
-        val skipDueToRepeat = keyDef != null && keyDef.code in KeyCode.REPEATING && didRepeat
-        clearTouchState()
-        if (keyDef != null && !keyDef.isSpacer && !skipDueToRepeat) {
-            listener?.onKeyPress(keyDef.code, keyDef.label, canonicalTap)
+        val metrics = KeyTapMetrics(
+            downTsMs = downTimeMs,
+            upTsMs = upTimeMs,
+            durationMs = (upTimeMs - downTimeMs).coerceAtLeast(0L),
+            downX = downX,
+            downY = downY,
+            upX = upX,
+            upY = upY,
+        )
+        listener?.onKeyPress(keyDef.code, keyDef.label, canonicalTap, metrics)
+    }
+
+    private fun finishActivePointer(upX: Float, upY: Float, upTimeMs: Long): Boolean {
+        cancelHoldRunnables()
+        dismissKeyPreview()
+
+        when (val st = gestureState) {
+            PointerGestureState.Idle -> {
+                clearTouchState()
+                return true
+            }
+
+            is PointerGestureState.SwipeActive -> {
+                recordSwipeSample(upX, upY, minStepPx = 0.5f)
+                val mapper = coordMapper
+                val canonicalPoints = if (mapper != null && swipePointsX.size >= 2) {
+                    List(swipePointsX.size) { i ->
+                        mapper.toCanonical(swipePointsX[i], swipePointsY[i])
+                    }
+                } else {
+                    null
+                }
+                clearTouchState()
+                if (canonicalPoints != null) {
+                    listener?.onSwipeGesture(canonicalPoints)
+                }
+                return true
+            }
+
+            is PointerGestureState.SpaceTrackpad -> {
+                clearTouchState()
+                return true
+            }
+
+            is PointerGestureState.SpaceLocked -> {
+                clearTouchState()
+                commitPressedKey(st.row, st.col, st.downX, st.downY, upX, upY, st.downTimeMs, upTimeMs)
+                return true
+            }
+
+            is PointerGestureState.BackspaceSwipe -> {
+                val shouldCommit = !st.didWordDelete && !st.didRepeat
+                clearTouchState()
+                if (shouldCommit) {
+                    commitPressedKey(st.row, st.col, st.downX, st.downY, upX, upY, st.downTimeMs, upTimeMs)
+                }
+                return true
+            }
+
+            is PointerGestureState.ArrowFlick -> {
+                val shouldCommit = !st.didFlick && !st.didRepeat
+                clearTouchState()
+                if (shouldCommit) {
+                    commitPressedKey(st.row, st.col, st.downX, st.downY, upX, upY, st.downTimeMs, upTimeMs)
+                }
+                return true
+            }
+
+            PointerGestureState.LongPressPopupActive -> {
+                val chosen = longPressChars.getOrNull(longPressSelectedIndex)
+                dismissLongPressPopup()
+                clearTouchState()
+                if (!chosen.isNullOrEmpty()) {
+                    listener?.onKeyLongPressCommit(chosen)
+                }
+                return true
+            }
+
+            is PointerGestureState.KeyPressed -> {
+                val keyDef = keyDefs.getOrNull(st.row)?.getOrNull(st.col)
+                val skipDueToRepeat = keyDef != null && keyDef.code in KeyCode.REPEATING && st.didRepeat
+                val row = st.row
+                val col = st.col
+                val downX = st.downX
+                val downY = st.downY
+                val downTimeMs = st.downTimeMs
+                clearTouchState()
+                if (!skipDueToRepeat) {
+                    commitPressedKey(row, col, downX, downY, upX, upY, downTimeMs, upTimeMs)
+                }
+                return true
+            }
         }
-        return true
     }
 
     override fun onDetachedFromWindow() {
@@ -1091,55 +1255,37 @@ class KeyboardView @JvmOverloads constructor(
         cancelHoldRunnables()
         dismissKeyPreview()
         dismissLongPressPopup()
-        pressedRow = -1
-        pressedCol = -1
-        pressedStartKeyCode = 0
+        gestureState = PointerGestureState.Idle
         activePointerId = MotionEvent.INVALID_POINTER_ID
-        downX = 0f
-        downY = 0f
         lastX = 0f
         lastY = 0f
-        didRepeat = false
-        swipeEligible = false
-        isSwiping = false
-        touchDownEventTimeMs = 0L
-        startedOnSpacebar = false
-        isSpaceTrackpad = false
-        spaceTrackpadLastX = 0f
-        spaceTrackpadAccumX = 0f
-        startedOnBackspace = false
-        didBackspaceSwipeWordDelete = false
-        startedOnArrowCode = 0
-        didArrowFlick = false
-        swipeTotalGridDist = 0f
-        swipeLastVisitedKeyCode = 0
-        swipeDistinctKeysVisited = 0
         swipePointsX.clear()
         swipePointsY.clear()
         invalidate()
     }
 
-    private fun recordSwipeSample(x: Float, y: Float, minStepPx: Float) {
+    private fun recordSwipeSample(x: Float, y: Float, minStepPx: Float): Float {
         if (swipePointsX.isEmpty()) {
             swipePointsX.add(x)
             swipePointsY.add(y)
-            return
+            return 0f
         }
         val prevX = swipePointsX[swipePointsX.size - 1]
         val prevY = swipePointsY[swipePointsY.size - 1]
         val step = hypot(x - prevX, y - prevY)
-        if (step < minStepPx) return
+        if (step < minStepPx) return 0f
         val mapper = coordMapper
-        swipeTotalGridDist += if (mapper != null) {
+        val gridDelta = if (mapper != null) {
             hypot((x - prevX) / mapper.unitW, (y - prevY) / mapper.unitH)
         } else {
-            val fallback = 40f * resources.displayMetrics.density
+            val fallback = 40f * density
             step / fallback
         }
         if (swipePointsX.size < MAX_SWIPE_SAMPLES) {
             swipePointsX.add(x)
             swipePointsY.add(y)
         }
+        return gridDelta
     }
 
     private fun drawSwipeTrail(canvas: Canvas) {
@@ -1233,12 +1379,6 @@ class KeyboardView @JvmOverloads constructor(
         }
     }
 
-    private fun setPressedKey(row: Int, col: Int) {
-        pressedRow = row
-        pressedCol = col
-        invalidate()
-    }
-
     private fun scheduleHoldAction(keyDef: KeyDef, rect: RectF) {
         cancelHoldRunnables()
         if (keyDef.code in KeyCode.REPEATING) {
@@ -1246,8 +1386,22 @@ class KeyboardView @JvmOverloads constructor(
             val repeatLabel = keyDef.label
             val repeater = object : Runnable {
                 override fun run() {
-                    if (pressedRow >= 0 && pressedCol >= 0) {
-                        didRepeat = true
+                    val active = when (val st = gestureState) {
+                        is PointerGestureState.KeyPressed -> {
+                            st.didRepeat = true
+                            st.row >= 0 && st.col >= 0
+                        }
+                        is PointerGestureState.BackspaceSwipe -> {
+                            st.didRepeat = true
+                            !st.didWordDelete
+                        }
+                        is PointerGestureState.ArrowFlick -> {
+                            st.didRepeat = true
+                            !st.didFlick
+                        }
+                        else -> false
+                    }
+                    if (active) {
                         listener?.onKeyPress(repeatCode, repeatLabel)
                         postDelayed(this, DELETE_REPEAT_MS)
                     }
@@ -1258,6 +1412,7 @@ class KeyboardView @JvmOverloads constructor(
         } else if (keyDef.longPressChars.isNotEmpty() && !keyDef.isSpecial) {
             val runner = Runnable {
                 dismissKeyPreview()
+                gestureState = PointerGestureState.LongPressPopupActive
                 showLongPressPopup(keyDef, rect)
             }
             longPressRunnable = runner
@@ -1403,28 +1558,33 @@ class KeyboardView @JvmOverloads constructor(
     }
 
     private fun findKeyAt(x: Float, y: Float): Pair<Int, Int> {
-        val vLayout = voronoiLayout
-        if (vLayout != null && currentLayout == KeyboardLayout.QWERTY) {
+        val activeVoronoi = when (touchAdaptMode) {
+            PrefsStore.TouchAdaptMode.VISIBLE -> visualVoronoiLayout
+            PrefsStore.TouchAdaptMode.INVISIBLE -> voronoiLayout
+            PrefsStore.TouchAdaptMode.OFF -> null
+        }
+        if (activeVoronoi != null && currentLayout == KeyboardLayout.QWERTY) {
             // 1. Direct tap inside any non-letter anchor key (Shift, Backspace, bottom row, optional number row).
             for (r in keyDefs.indices) {
                 val row = keyDefs[r]
                 val boxes = keyHitBoxes.getOrNull(r) ?: continue
                 for (c in row.indices) {
                     val def = row[c]
-                    if (def.isSpacer || vLayout.byGridPos.containsKey(r to c)) continue
+                    if (def.isSpacer || activeVoronoi.byGridPos.containsKey(r to c)) continue
                     val box = boxes.getOrNull(c) ?: continue
                     if (x >= box.left && x <= box.right && y >= box.top && y <= box.bottom) {
                         return r to c
                     }
                 }
             }
-            // 2. 2D Power-Diagram / Voronoi hit test across all 26 full-strength calibrated letter sites.
+            // 2. Honest 1:1 Voronoi hit testing: VISIBLE mode resolves drawn polygons first;
+            // INVISIBLE mode resolves full-strength Power-Diagram sites directly.
             TouchCalibration.findVoronoiKey(
-                layout = vLayout,
+                layout = activeVoronoi,
                 x = x,
                 y = y,
                 marginPx = keyMarginH,
-                exactPolygonFirst = false,
+                exactPolygonFirst = (touchAdaptMode == PrefsStore.TouchAdaptMode.VISIBLE),
                 verticalMarginPx = keyMarginV,
             )?.let { return it }
         }

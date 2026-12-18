@@ -51,16 +51,19 @@ object SpellCheckerMapper {
         for (issue in analysis.issues) {
             if ((++issueIter and 0x3F) == 0) checkCancelled()
             // Repetitions stay author-choice in the keyboard panel; never underline as typos/grammar.
-            if (issue.kind == "echo" || issue.kind == "obscure") continue
-
-            val (kind, priority) = when {
-                issue.kind == "word" && issue.classification == "misspelled" -> SpellSpanKind.TYPO to 0
-                issue.kind == "word" && issue.classification == "unknown" -> SpellSpanKind.TYPO to 1
-                issue.kind == "culture" -> SpellSpanKind.GRAMMAR to 2
-                issue.kind == "capitalization" -> SpellSpanKind.GRAMMAR to 3
-                issue.kind == "caps" -> SpellSpanKind.GRAMMAR to 4
-                issue.kind == "doublespace" -> SpellSpanKind.GRAMMAR to 5
-                else -> continue
+            val (kind, priority) = when (issue.category) {
+                McPheeIssueCategory.SPELLING -> SpellSpanKind.TYPO to 0
+                McPheeIssueCategory.GRAMMAR -> SpellSpanKind.GRAMMAR to 1
+                McPheeIssueCategory.UNKNOWN_WORD -> SpellSpanKind.TYPO to 2
+                McPheeIssueCategory.CULTURE -> SpellSpanKind.GRAMMAR to 3
+                McPheeIssueCategory.CAPITALIZATION -> SpellSpanKind.GRAMMAR to 4
+                McPheeIssueCategory.PUNCTUATION -> SpellSpanKind.GRAMMAR to 5
+                McPheeIssueCategory.CAPS_STYLE -> SpellSpanKind.GRAMMAR to 6
+                McPheeIssueCategory.DOUBLE_SPACE -> SpellSpanKind.GRAMMAR to 7
+                McPheeIssueCategory.ECHO,
+                McPheeIssueCategory.OBSCURE_REPEAT,
+                McPheeIssueCategory.OTHER,
+                -> continue
             }
 
             val best = issue.bestFix

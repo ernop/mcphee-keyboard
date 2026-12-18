@@ -25,13 +25,22 @@ data class LlmAction(
 }
 
 @Serializable
+enum class LlmWireFormat {
+    OPENAI_CHAT,
+    OLLAMA_CHAT,
+    OLLAMA_GENERATE,
+}
+
+@Serializable
 data class LlmConfig(
     val endpointUrl: String = "",
     val model: String = "",
     val apiKey: String = "",
     val apiKeyOrigin: String = "",
+    val apiKeysByOrigin: Map<String, String> = emptyMap(),
+    val wireFormat: LlmWireFormat = LlmWireFormat.OPENAI_CHAT,
     val timeoutSeconds: Int = DEFAULT_TIMEOUT_SECONDS,
-    val actions: List<LlmAction> = DEFAULT_ACTIONS,
+    val actions: List<LlmAction>? = null,
 ) {
     val isConfigured: Boolean
         get() = endpointUrl.trim().isNotEmpty() && model.trim().isNotEmpty()
@@ -39,8 +48,39 @@ data class LlmConfig(
     fun effectiveTimeoutMs(): Int = (timeoutSeconds.coerceIn(5, 90)) * 1000
 
     fun effectiveActions(): List<LlmAction> =
-        actions.filter { it.label.isNotBlank() && it.promptTemplate.isNotBlank() }
+        actions.orEmpty().filter { it.label.isNotBlank() && it.promptTemplate.isNotBlank() }
             .ifEmpty { DEFAULT_ACTIONS }
+
+    /** Resolves the API key bound to [endpointUrl]'s exact origin (never leaking across origins). */
+    fun effectiveApiKeyForCurrentOrigin(): String {
+        val targetOrigin = originOf(endpointUrl) ?: return ""
+        val byOrigin = apiKeysByOrigin[targetOrigin]?.trim().orEmpty()
+        if (byOrigin.isNotEmpty()) return byOrigin
+        val legacyKey = apiKey.trim()
+        if (legacyKey.isEmpty()) return ""
+        val bound = apiKeyOrigin.trim()
+        if (bound.isNotEmpty() && (originOf(bound) ?: bound) != targetOrigin) return ""
+        return legacyKey
+    }
+
+    /** Returns a copy storing [newKey] strictly under [endpointUrl]'s origin (never over plain http://). */
+    fun withApiKeyForCurrentOrigin(newKey: String): LlmConfig {
+        val targetOrigin = originOf(endpointUrl)
+        val trimmedKey = newKey.trim()
+        val updatedMap = LinkedHashMap(apiKeysByOrigin)
+        if (targetOrigin != null) {
+            if (trimmedKey.isEmpty()) {
+                updatedMap.remove(targetOrigin)
+            } else {
+                updatedMap[targetOrigin] = trimmedKey
+            }
+        }
+        return copy(
+            apiKey = trimmedKey,
+            apiKeyOrigin = if (trimmedKey.isEmpty()) "" else (targetOrigin ?: UNBOUND_KEY_ORIGIN),
+            apiKeysByOrigin = updatedMap,
+        )
+    }
 
     /** Origin that [apiKey] is bound to, or null when no API key is set. */
     fun effectiveApiKeyOrigin(): String? {
@@ -50,11 +90,23 @@ data class LlmConfig(
         return originOf(endpointUrl) ?: UNBOUND_KEY_ORIGIN
     }
 
-    /** Returns a normalized copy with [apiKeyOrigin] explicitly bound to [endpointUrl]'s origin. */
+    /** Returns a normalized copy with [apiKeyOrigin] and [apiKeysByOrigin] bound to [endpointUrl]'s origin. */
     fun boundToCurrentOrigin(): LlmConfig {
         val key = apiKey.trim()
-        if (key.isEmpty()) return copy(apiKey = "", apiKeyOrigin = "")
-        return copy(apiKey = key, apiKeyOrigin = originOf(endpointUrl) ?: UNBOUND_KEY_ORIGIN)
+        val targetOrigin = originOf(endpointUrl)
+        val updatedMap = LinkedHashMap(apiKeysByOrigin)
+        if (key.isEmpty()) {
+            if (targetOrigin != null) updatedMap.remove(targetOrigin)
+            return copy(apiKey = "", apiKeyOrigin = "", apiKeysByOrigin = updatedMap)
+        }
+        if (targetOrigin != null) {
+            updatedMap[targetOrigin] = key
+        }
+        return copy(
+            apiKey = key,
+            apiKeyOrigin = targetOrigin ?: UNBOUND_KEY_ORIGIN,
+            apiKeysByOrigin = updatedMap,
+        )
     }
 
     companion object {
@@ -116,7 +168,7 @@ data class LlmConfig(
 
         private val json = Json {
             ignoreUnknownKeys = true
-            encodeDefaults = true
+            encodeDefaults = false
             prettyPrint = true
         }
 
@@ -202,11 +254,9 @@ class LlmConfigStore(context: Context) {
 
     @Synchronized
     fun save(config: LlmConfig) {
-        val toPersist = if (config.apiKey.isBlank()) {
-            config.copy(apiKey = "", apiKeyOrigin = "")
-        } else {
-            config.boundToCurrentOrigin()
-        }
+        val cleanedActions = if (config.actions == LlmConfig.DEFAULT_ACTIONS) null else config.actions
+        val normalized = config.copy(actions = cleanedActions)
+        val toPersist = normalized.boundToCurrentOrigin()
         val parent = file.parentFile
         if (parent != null && !parent.exists()) {
             parent.mkdirs()

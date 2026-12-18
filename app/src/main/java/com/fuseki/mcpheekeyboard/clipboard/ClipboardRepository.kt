@@ -294,11 +294,11 @@ class ClipboardRepository private constructor(context: Context) {
                 tmpFile.delete()
             }
         }
-        val label = ClipItem.formatImageLabel(bounds.outWidth, bounds.outHeight, effectiveMime)
         val (saved, evictedPaths) = store.saveOrBumpImage(
-            label = label,
             imagePath = targetFile.absolutePath,
             mimeType = effectiveMime,
+            imageWidth = bounds.outWidth.coerceAtLeast(0),
+            imageHeight = bounds.outHeight.coerceAtLeast(0),
             sourceApp = sourceApp,
             maxUnpinnedImages = MAX_UNPINNED_IMAGES,
         )

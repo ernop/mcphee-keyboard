@@ -1,6 +1,5 @@
 package com.fuseki.mcpheekeyboard.mcphee
 
-import com.fuseki.mcpheekeyboard.swipe.LexiconConstants
 import com.fuseki.mcpheekeyboard.swipe.SwipeBigramTable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -12,15 +11,17 @@ import kotlinx.serialization.json.Json
 import java.text.Normalizer
 import java.util.Locale
 import kotlin.coroutines.coroutineContext
+import kotlin.math.abs
 import kotlin.math.ln
 import kotlin.system.measureTimeMillis
 
 /**
  * Pure native Kotlin McPhee engine (zero QuickJS/JS runtime).
  *
- * Runs dual Hunspell dictionaries (`en_US` + `en_US_2026`), frequency/bigram contextual ranking,
+ * Runs the canonical `en_US_2026` Hunspell dictionary + shared `spec/rules.json`,
+ * character-lattice Viterbi phrase decoding, frequency/bigram contextual ranking,
  * region split/merge fixes, repetition (`echo`/`obscure`) detection, capitalization analysis,
- * Anglo-Saxon word-origin reporting, and personal dictionary persistence directly on ART/JVM.
+ * Anglo-Saxon word-origin reporting, and personal knowledge persistence directly on ART/JVM.
  */
 class McPheeEngine(
     private val assetLoader: McPheeAssetLoader,
@@ -124,6 +125,7 @@ class McPheeEngine(
     )
 
     private class EngineData(
+        val spec: McPheeSpec,
         val primaryDict: HunspellDictionary,
         val dict2026: HunspellDictionary?,
         val freqRank: HashMap<String, Int>,
@@ -132,7 +134,9 @@ class McPheeEngine(
         val origins: OriginData,
         val allRepRules: List<Pair<String, String>>,
     ) {
-        val dicts: List<HunspellDictionary> = if (dict2026 != null) listOf(dict2026, primaryDict) else listOf(primaryDict)
+        // Canonical base dictionary policy: en_US_2026 is the sole default base when loaded
+        // (matching Web McPhee 03-checker.js), leaving legacy en_US optional only if dict2026 is absent.
+        val dicts: List<HunspellDictionary> = if (dict2026 != null) listOf(dict2026) else listOf(primaryDict)
     }
 
     private class ScratchBuffers {
@@ -160,6 +164,8 @@ class McPheeEngine(
     private val customWords = HashSet<String>()
     private val ignoredWords = HashSet<String>()
     private val notRareWords = HashSet<String>()
+    private val repeatExemptWords = HashSet<String>()
+    private val personalTypos = LinkedHashMap<String, String>()
     private val ignoredRepeats = HashSet<String>()
     private val ignoredOriginSuggestions = HashSet<String>()
 
@@ -198,20 +204,27 @@ class McPheeEngine(
             var loaded: EngineData? = null
             val elapsed = measureTimeMillis {
                 loaded = coroutineScope {
+                    val specDef = async { McPheeSpec.load(assetLoader) }
                     val dictsDef = async {
                         if (assetLoader is AndroidMcPheeAssetLoader) {
                             val pair = SharedHunspellCache.loadShared(assetLoader)
                             pair.primary to pair.dict2026
                         } else {
                             val pDef = async {
-                                val aff = assetLoader.readText("vendor/typo/en_US.aff")
-                                val dic = assetLoader.readText("vendor/typo/en_US.dic")
+                                val (aff, dic) = McPheeAssetLoader.readHunspellPair(
+                                    assetLoader,
+                                    "vendor/typo/en_US.aff",
+                                    "vendor/typo/en_US.dic",
+                                )
                                 HunspellDictionary.parse(aff, dic)
                             }
                             val d26Def = async {
                                 runCatching {
-                                    val aff = assetLoader.readText("vendor/typo/en_US_2026.aff")
-                                    val dic = assetLoader.readText("vendor/typo/en_US_2026.dic")
+                                    val (aff, dic) = McPheeAssetLoader.readHunspellPair(
+                                        assetLoader,
+                                        "vendor/typo/en_US_2026.aff",
+                                        "vendor/typo/en_US_2026.dic",
+                                    )
                                     HunspellDictionary.parse(aff, dic)
                                 }.getOrNull()
                             }
@@ -234,14 +247,14 @@ class McPheeEngine(
                     val harperDef = async {
                         HarperGrammarBridge.ensureLoaded()
                     }
+                    val loadedSpec = specDef.await()
                     val (p, d26) = dictsDef.await()
                     val (fMap, idMap) = freqDef.await()
                     val bg = bigramDef.await()
                     val orig = originsDef.await()
                     harperDef.await()
-                    val reps = LinkedHashSet<Pair<String, String>>(p.repRules)
-                    d26?.repRules?.let { reps.addAll(it) }
-                    EngineData(p, d26, fMap, bg, idMap, orig, reps.toList())
+                    val reps = LinkedHashSet<Pair<String, String>>(d26?.repRules ?: p.repRules)
+                    EngineData(loadedSpec, p, d26, fMap, bg, idMap, orig, reps.toList())
                 }
             }
             val engineData = loaded!!
@@ -393,7 +406,14 @@ class McPheeEngine(
             emptySet()
         }
 
-        data class EditOp(val start: Int, val end: Int, val to: String, val viterbi: Boolean, val spacing: Boolean)
+        data class EditOp(
+            val start: Int,
+            val end: Int,
+            val to: String,
+            val viterbi: Boolean,
+            val spacing: Boolean,
+            val source: McPheeFixSource,
+        )
         val rawEdits = ArrayList<EditOp>()
         for (issue in analysis.issues) {
             checkCancelled()
@@ -402,19 +422,19 @@ class McPheeEngine(
                 (issue.kind == "word" && issue.classification == "misspelled") || issue.kind == "grammar" -> {
                     val bf = issue.bestFix
                     if (bf != null && bf.automatic) {
-                        op = EditOp(bf.start, bf.end, bf.to, bf.viterbi, spacing = false)
+                        op = EditOp(bf.start, bf.end, bf.to, bf.viterbi, spacing = false, source = bf.source)
                     }
                 }
                 issue.kind == "capitalization" -> {
                     val bf = issue.bestFix
                     if (bf != null) {
-                        op = EditOp(bf.start, bf.end, bf.to, viterbi = false, spacing = false)
+                        op = EditOp(bf.start, bf.end, bf.to, viterbi = false, spacing = false, source = bf.source)
                     }
                 }
                 issue.kind == "doublespace" -> {
                     val bf = issue.bestFix
                     if (bf != null) {
-                        op = EditOp(bf.start, bf.end, bf.to, viterbi = false, spacing = true)
+                        op = EditOp(bf.start, bf.end, bf.to, viterbi = false, spacing = true, source = bf.source)
                     }
                 }
             }
@@ -444,7 +464,17 @@ class McPheeEngine(
         }
         McPheeLocalFixPlan(
             text = sb.toString(),
-            edits = accepted.map { McPheeFix(it.start, it.end, it.to, automatic = true, viterbi = it.viterbi) },
+            edits = accepted.map {
+                McPheeFix(
+                    start = it.start,
+                    end = it.end,
+                    to = it.to,
+                    automatic = true,
+                    viterbi = it.viterbi,
+                    source = it.source,
+                    from = text.substring(it.start, it.end),
+                )
+            },
             wordChangeCount = wordChanges,
             spaceRuns = spaceRuns,
         )
@@ -526,6 +556,80 @@ class McPheeEngine(
             invalidateAnalysisCachesLocked()
         }
         notRareWords.sorted()
+    }
+
+    suspend fun markRepeatExempt(word: String): List<String> = synchronized(stateLock) {
+        val key = pluralKey(normWord(word))
+        if (key.isNotEmpty()) {
+            repeatExemptWords.add(key)
+            saveListLocked("$storageKey:repeat_exempt", repeatExemptWords)
+            invalidateAnalysisCachesLocked()
+        }
+        repeatExemptWords.sorted()
+    }
+
+    suspend fun unmarkRepeatExempt(word: String): List<String> = synchronized(stateLock) {
+        val key = pluralKey(normWord(word))
+        if (repeatExemptWords.remove(key)) {
+            saveListLocked("$storageKey:repeat_exempt", repeatExemptWords)
+            invalidateAnalysisCachesLocked()
+        }
+        repeatExemptWords.sorted()
+    }
+
+    suspend fun setPersonalTypo(wrong: String, right: String): Map<String, String> = synchronized(stateLock) {
+        val lk = spellingKey(wrong)
+        val rv = right.trim()
+        if (lk.isNotEmpty() && rv.isNotEmpty() && lk != spellingKey(rv)) {
+            personalTypos[lk] = rv
+            saveMapLocked("$storageKey:personal_typos", personalTypos)
+            invalidateAnalysisCachesLocked()
+        }
+        LinkedHashMap(personalTypos)
+    }
+
+    suspend fun removePersonalTypo(wrong: String): Map<String, String> = synchronized(stateLock) {
+        val lk = spellingKey(wrong)
+        if (personalTypos.remove(lk) != null) {
+            saveMapLocked("$storageKey:personal_typos", personalTypos)
+            invalidateAnalysisCachesLocked()
+        }
+        LinkedHashMap(personalTypos)
+    }
+
+    /**
+     * Replaces in-memory personal knowledge sets from the authoritative PersonalKnowledgeStore
+     * without bouncing back through storage writes.
+     */
+    fun applyPersonalKnowledge(
+        custom: Set<String>,
+        ignored: Set<String>,
+        notRare: Set<String>,
+        typos: Map<String, String>,
+        repeatExempt: Set<String>,
+    ) = synchronized(stateLock) {
+        customWords.clear()
+        custom.forEach { w -> spellingKey(w).takeIf { it.isNotEmpty() }?.let(customWords::add) }
+        ignoredWords.clear()
+        ignored.forEach { w -> spellingKey(w).takeIf { it.isNotEmpty() }?.let(ignoredWords::add) }
+        notRareWords.clear()
+        notRare.forEach { w -> pluralKey(normWord(w)).takeIf { it.isNotEmpty() }?.let(notRareWords::add) }
+        repeatExemptWords.clear()
+        repeatExempt.forEach { w -> pluralKey(normWord(w)).takeIf { it.isNotEmpty() }?.let(repeatExemptWords::add) }
+        personalTypos.clear()
+        typos.forEach { (k, v) ->
+            val lk = spellingKey(k)
+            val rv = v.trim()
+            if (lk.isNotEmpty() && rv.isNotEmpty() && lk != spellingKey(rv)) {
+                personalTypos[lk] = rv
+            }
+        }
+        invalidateAnalysisCachesLocked()
+    }
+
+    suspend fun wordOrigin(word: String): McPheeOriginInfo? = withContext(Dispatchers.Default) {
+        val engineData = requireData()
+        wordOrigin(engineData.origins, word)
     }
 
     suspend fun convertCaps(
@@ -659,6 +763,8 @@ class McPheeEngine(
             customWords = customWords.sorted(),
             ignoredWords = ignoredWords.sorted(),
             notRareWords = notRareWords.sorted(),
+            personalTypos = LinkedHashMap(personalTypos),
+            repeatExemptWords = repeatExemptWords.sorted(),
         )
     }
 
@@ -686,6 +792,8 @@ class McPheeEngine(
         val custom: Set<String>,
         val ignored: Set<String>,
         val notRare: Set<String>,
+        val repeatExempt: Set<String>,
+        val personalTypos: Map<String, String>,
         val ignoredRepeats: Set<String>,
         val ignoredOrigins: Set<String>,
     )
@@ -695,6 +803,8 @@ class McPheeEngine(
             custom = HashSet(customWords),
             ignored = HashSet(ignoredWords),
             notRare = HashSet(notRareWords),
+            repeatExempt = HashSet(repeatExemptWords),
+            personalTypos = HashMap(personalTypos),
             ignoredRepeats = HashSet(ignoredRepeats),
             ignoredOrigins = HashSet(ignoredOriginSuggestions),
         )
@@ -745,7 +855,9 @@ class McPheeEngine(
                 val lower = spellingKey(wordVal)
                 if (snap.ignored.contains(lower)) continue
                 var expected: String? = null
-                if (rules.culture && wordVal == lower && !snap.custom.contains(lower) && !COMMON_TYPOS.containsKey(lower)) {
+                if (rules.culture && wordVal == lower && !snap.custom.contains(lower) &&
+                    !snap.personalTypos.containsKey(lower) && !COMMON_TYPOS.containsKey(lower)
+                ) {
                     expected = cultureExpected(lower)
                     if (expected == null && cls == "unknown" && lower.isNotEmpty() && dictHas(engineData, titleCase(lower))) {
                         expected = titleCase(lower)
@@ -808,7 +920,7 @@ class McPheeEngine(
             }
         }
         if (rules.caps && capsObs != null) {
-            val flagged = rawIssues.map { it.start to it.end }.sortedWith(compareBy({ it.first }, { it.second }))
+            val flagged = mergeRanges(rawIssues.map { it.start to it.end })
             for (c in capsDeparturesFrom(text, capsObs)) {
                 if (!isRangeExcluded(flagged, c.start, c.end)) {
                     rawIssues.add(c)
@@ -855,12 +967,6 @@ class McPheeEngine(
                 }
                 "word" -> {
                     val cls = issue.classification
-                    if (cls == "misspelled") misspelledCount++ else unknownCount++
-                    val (bestFix, suggestions) = if (!includeFixes) {
-                        null to emptyList()
-                    } else {
-                        buildWordSuggestions(engineData, issue, snap)
-                    }
                     var spanStart = issue.start
                     var spanEnd = issue.end
                     var displayVal = issue.value
@@ -871,6 +977,12 @@ class McPheeEngine(
                         spanStart = rf.start
                         spanEnd = rf.end
                         displayVal = text.substring(spanStart, spanEnd)
+                    }
+                    if (cls == "misspelled") misspelledCount++ else unknownCount++
+                    val (bestFix, suggestions) = if (!includeFixes) {
+                        null to emptyList()
+                    } else {
+                        buildWordSuggestions(engineData, text, issue, snap)
                     }
                     out.add(
                         McPheeIssue(
@@ -899,7 +1011,17 @@ class McPheeEngine(
                     }
                     issue.contextSuggestions.orEmpty().forEach { s ->
                         if (allSuggs.size < 4 && seen.add(s)) {
-                            allSuggs.add(McPheeFix(issue.start, issue.end, s, automatic = false, viterbi = true))
+                            allSuggs.add(
+                                McPheeFix(
+                                    start = issue.start,
+                                    end = issue.end,
+                                    to = s,
+                                    automatic = false,
+                                    viterbi = false,
+                                    source = McPheeFixSource.HARPER_GRAMMAR,
+                                    from = issue.value,
+                                ),
+                            )
                         }
                     }
                     out.add(
@@ -923,7 +1045,15 @@ class McPheeEngine(
                 "culture" -> {
                     cultureCount++
                     val exp = issue.expected ?: titleCase(issue.value)
-                    val fix = McPheeFix(issue.start, issue.end, exp, automatic = true, viterbi = false)
+                    val fix = McPheeFix(
+                        start = issue.start,
+                        end = issue.end,
+                        to = exp,
+                        automatic = true,
+                        viterbi = false,
+                        source = McPheeFixSource.CULTURE,
+                        from = issue.value,
+                    )
                     out.add(
                         McPheeIssue(
                             id = "culture:${issue.start}:${issue.end}:${issue.value}",
@@ -944,7 +1074,15 @@ class McPheeEngine(
                 "capitalization" -> {
                     capitalizationCount++
                     val capTo = titleCase(issue.value)
-                    val fix = McPheeFix(issue.start, issue.end, capTo, automatic = true, viterbi = false)
+                    val fix = McPheeFix(
+                        start = issue.start,
+                        end = issue.end,
+                        to = capTo,
+                        automatic = true,
+                        viterbi = false,
+                        source = McPheeFixSource.CAPITALIZATION,
+                        from = issue.value,
+                    )
                     out.add(
                         McPheeIssue(
                             id = "capitalization:${issue.start}:${issue.end}",
@@ -965,7 +1103,15 @@ class McPheeEngine(
                 "doublespace" -> {
                     doublespaceCount++
                     val to = issue.collapseTo ?: " "
-                    val fix = McPheeFix(issue.start, issue.end, to, automatic = true, viterbi = false)
+                    val fix = McPheeFix(
+                        start = issue.start,
+                        end = issue.end,
+                        to = to,
+                        automatic = true,
+                        viterbi = false,
+                        source = McPheeFixSource.DOUBLE_SPACE,
+                        from = issue.value,
+                    )
                     out.add(
                         McPheeIssue(
                             id = "doublespace:${issue.start}:${issue.end}",
@@ -984,7 +1130,17 @@ class McPheeEngine(
                 }
                 "caps" -> {
                     capsCount++
-                    val fix = issue.expected?.let { McPheeFix(issue.start, issue.end, it, automatic = true, viterbi = false) }
+                    val fix = issue.expected?.let {
+                        McPheeFix(
+                            start = issue.start,
+                            end = issue.end,
+                            to = it,
+                            automatic = true,
+                            viterbi = false,
+                            source = McPheeFixSource.CAPS_STYLE,
+                            from = issue.value,
+                        )
+                    }
                     out.add(
                         McPheeIssue(
                             id = "caps:${issue.start}:${issue.end}",
@@ -1108,12 +1264,14 @@ class McPheeEngine(
         }
         return McPheeBackwardFix(
             found = true,
+            issueId = target.id,
             start = primary.start,
             end = primary.end,
             from = text.substring(primary.start, primary.end),
             to = primary.to,
             automatic = primary.automatic,
             viterbi = primary.viterbi,
+            source = primary.source,
             alternatives = alternatives,
         )
     }
@@ -1121,7 +1279,9 @@ class McPheeEngine(
     // ---- Dictionary, Classification & Suggestion Engine ----
 
     private fun dictHas(engineData: EngineData, word: String): Boolean {
-        if (LexiconConstants.MODERN_WORDS.contains(word.lowercase(Locale.US))) return true
+        if (engineData.spec.modernLowercase.contains(word) || engineData.spec.modernCasedExact.contains(word)) {
+            return true
+        }
         for (d in engineData.dicts) {
             if (d.contains(word)) return true
         }
@@ -1159,7 +1319,15 @@ class McPheeEngine(
                             start = tok.start,
                             end = tok.end,
                             classification = "misspelled",
-                            contextFix = McPheeFix(tok.start, tok.end, "a", automatic = true, viterbi = true),
+                            contextFix = McPheeFix(
+                                start = tok.start,
+                                end = tok.end,
+                                to = "a",
+                                automatic = true,
+                                viterbi = false,
+                                source = McPheeFixSource.CONTEXTUAL_RULE,
+                                from = tok.value,
+                            ),
                         ),
                     )
                 }
@@ -1174,7 +1342,15 @@ class McPheeEngine(
                             start = tok.start,
                             end = tok.end,
                             classification = "misspelled",
-                            contextFix = McPheeFix(tok.start, tok.end, "I'd", automatic = true, viterbi = true),
+                            contextFix = McPheeFix(
+                                start = tok.start,
+                                end = tok.end,
+                                to = "I'd",
+                                automatic = true,
+                                viterbi = false,
+                                source = McPheeFixSource.CONTEXTUAL_RULE,
+                                from = tok.value,
+                            ),
                         ),
                     )
                 }
@@ -1231,12 +1407,26 @@ class McPheeEngine(
                     start = h.start,
                     end = h.end,
                     classification = "grammar",
-                    contextFix = McPheeFix(h.start, h.end, primaryText, automatic = isAuto, viterbi = true),
+                    contextFix = McPheeFix(
+                        start = h.start,
+                        end = h.end,
+                        to = primaryText,
+                        automatic = isAuto,
+                        viterbi = false,
+                        source = McPheeFixSource.HARPER_GRAMMAR,
+                        from = spanVal,
+                    ),
                     contextSuggestions = h.suggestions,
                     message = h.message,
                 ),
             )
         }
+    }
+
+    private fun lookupAutofix(lower: String, snap: UserSetsSnapshot): Pair<String, McPheeFixSource>? {
+        snap.personalTypos[lower]?.let { return it to McPheeFixSource.PERSONAL_TYPO }
+        COMMON_TYPOS[lower]?.let { return it to McPheeFixSource.COMMON_TYPO }
+        return null
     }
 
     private fun classify(engineData: EngineData, word: String, snap: UserSetsSnapshot): String {
@@ -1246,13 +1436,15 @@ class McPheeEngine(
         }
         val lower = spellingKey(word)
         if (snap.custom.contains(lower)) return "ok"
-        if (COMMON_TYPOS.containsKey(lower) && (word == word.lowercase(Locale.US) || isTitleCase(word))) {
+        if (snap.personalTypos.containsKey(lower) && (word == word.lowercase(Locale.US) || isTitleCase(word))) {
             return "misspelled"
         }
         val plain = normalizePlain(word)
         if (dictHas(engineData, plain) || dictHas(engineData, lower)) return "ok"
         if (!isAsciiWord(word)) return "unknown"
+        if (isTitleCase(word) && lookupAutofix(lower, snap) != null) return "misspelled"
         if (word != word.lowercase(Locale.US)) return "unknown"
+        if (engineData.spec.modernCasedByLower.containsKey(lower)) return "unknown"
         if (lower.length >= 3 && dictHas(engineData, titleCase(plain))) return "unknown"
         return "misspelled"
     }
@@ -1291,9 +1483,26 @@ class McPheeEngine(
         return sum + 0.5 * (parts.size - 1)
     }
 
-    private fun rankOf(engineData: EngineData, norm: String, snap: UserSetsSnapshot): Int {
-        if (snap.notRare.contains(pluralKey(norm))) return 1
-        return engineData.freqRank[norm] ?: 100_000
+    /**
+     * Truthful corpus/morphological frequency rank matching Web `03-checker.js:rankOf`
+     * (with 30-rule stemmer backoff and zero synthetic rank-1 lies for `notRareWords`).
+     */
+    private fun rankOf(engineData: EngineData, norm: String): Int {
+        var r = engineData.freqRank[norm]
+        if (r == null) r = engineData.freqRank[pluralKey(norm)]
+        if (r == null && '\'' in norm) {
+            r = engineData.freqRank[norm.replace("'", "")]
+        }
+        if (r == null || r > OBSCURE_RANK) {
+            for (stem in originStemCandidates(engineData.spec, norm)) {
+                val sr = engineData.freqRank[stem]
+                if (sr != null && sr > 0) {
+                    val scaled = Math.round(sr * 2.5).toInt()
+                    if (r == null || scaled < r) r = scaled
+                }
+            }
+        }
+        return r ?: 100_000
     }
 
     private fun splitCandidates(engineData: EngineData, lower: String, snap: UserSetsSnapshot): List<SplitCand> {
@@ -1476,7 +1685,7 @@ class McPheeEngine(
             }
         }
 
-        COMMON_TYPOS[lower]?.let { mapped ->
+        lookupAutofix(lower, snap)?.let { (mapped, _) ->
             pushCand(correctionStyle(word, mapped), dist = 1, bonus = 10.0)
         }
 
@@ -1515,11 +1724,11 @@ class McPheeEngine(
             .map { it.key }
     }
 
-    private fun pickCorrection(engineData: EngineData, word: String, snap: UserSetsSnapshot): String? {
+    private fun pickCorrection(engineData: EngineData, word: String, snap: UserSetsSnapshot): Pair<String, McPheeFixSource>? {
         if (classify(engineData, word, snap) != "misspelled") return null
         val lower = spellingKey(word)
-        COMMON_TYPOS[lower]?.let { mapped ->
-            return correctionStyle(word, mapped)
+        lookupAutofix(lower, snap)?.let { (mapped, source) ->
+            return correctionStyle(word, mapped) to source
         }
         val scratch = scratchLocal.get()!!
         val raw = suggestWords(engineData, word, limit = 32, snap = snap)
@@ -1542,7 +1751,7 @@ class McPheeEngine(
             }
             if (tied.size == 1) {
                 if (bestSingle == 1 && commonSplits.isNotEmpty()) return null
-                return correctionStyle(word, tied[0])
+                return correctionStyle(word, tied[0]) to McPheeFixSource.SINGLE_WORD
             }
             if (bestSingle == 1) return null
         }
@@ -1551,10 +1760,10 @@ class McPheeEngine(
             val maxAutoWordCost = ln(15001.0)
             val good = splits.filter { sp -> sp.parts.all { wordFreqCost(engineData, it) <= maxAutoWordCost } }
             if (good.size == 1 && (bestSingle > 1 || word.length < 4)) {
-                return polishPronounI(correctionStyle(word, good[0].text))
+                return polishPronounI(correctionStyle(word, good[0].text)) to McPheeFixSource.SINGLE_WORD
             }
             if (good.size >= 2 && bestSingle > 1 && (good[1].cost - good[0].cost) >= 4.0) {
-                return polishPronounI(correctionStyle(word, good[0].text))
+                return polishPronounI(correctionStyle(word, good[0].text)) to McPheeFixSource.SINGLE_WORD
             }
         }
         return null
@@ -1562,27 +1771,54 @@ class McPheeEngine(
 
     private fun buildWordSuggestions(
         engineData: EngineData,
+        text: String,
         issue: RawIssue,
         snap: UserSetsSnapshot,
     ): Pair<McPheeFix?, List<McPheeFix>> {
         val list = ArrayList<McPheeFix>(5)
         val seen = HashSet<String>(8)
 
-        fun push(start: Int, end: Int, to: String, automatic: Boolean, viterbi: Boolean) {
+        fun push(
+            start: Int,
+            end: Int,
+            to: String,
+            automatic: Boolean,
+            viterbi: Boolean,
+            source: McPheeFixSource,
+            fromText: String? = null,
+        ) {
             if (to.isEmpty() || list.size >= 5) return
             val k = "$start:$end:${spellingKey(to)}"
             if (seen.add(k)) {
-                list.add(McPheeFix(start, end, to, automatic, viterbi))
+                val safeFrom = fromText ?: if (start >= 0 && end <= text.length && end >= start) {
+                    text.substring(start, end)
+                } else {
+                    issue.value
+                }
+                list.add(
+                    McPheeFix(
+                        start = start,
+                        end = end,
+                        to = to,
+                        automatic = automatic,
+                        viterbi = viterbi,
+                        source = source,
+                        from = safeFrom,
+                    ),
+                )
             }
         }
 
-        issue.regionFix?.let { rf -> push(rf.start, rf.end, rf.to, rf.automatic, rf.viterbi) }
-        issue.contextFix?.let { cf -> push(cf.start, cf.end, cf.to, cf.automatic, viterbi = true) }
-        issue.contextSuggestions?.forEach { cs -> push(issue.start, issue.end, cs, automatic = false, viterbi = true) }
+        issue.regionFix?.let { rf -> push(rf.start, rf.end, rf.to, rf.automatic, rf.viterbi, rf.source, rf.from) }
+        issue.contextFix?.let { cf -> push(cf.start, cf.end, cf.to, cf.automatic, cf.viterbi, cf.source, cf.from) }
+        val ctxSugSource = issue.contextFix?.source ?: McPheeFixSource.CONTEXTUAL_BIGRAM
+        issue.contextSuggestions?.forEach { cs ->
+            push(issue.start, issue.end, cs, automatic = false, viterbi = false, source = ctxSugSource, fromText = issue.value)
+        }
 
         val preferred = if (issue.classification == "misspelled") {
-            pickCorrection(engineData, issue.value, snap)?.also { p ->
-                push(issue.start, issue.end, p, automatic = true, viterbi = false)
+            pickCorrection(engineData, issue.value, snap)?.also { (p, src) ->
+                push(issue.start, issue.end, p, automatic = true, viterbi = false, source = src, fromText = issue.value)
             }
         } else {
             null
@@ -1604,8 +1840,16 @@ class McPheeEngine(
                 }
             if (vbnSplit != null && editDistance1Words(engineData, lower, snap).isEmpty()) {
                 val styled = polishPronounI(correctionStyle(issue.value, vbnSplit.text))
-                McPheeFix(issue.start, issue.end, styled, automatic = false, viterbi = false).also { uf ->
-                    push(uf.start, uf.end, uf.to, uf.automatic, uf.viterbi)
+                McPheeFix(
+                    start = issue.start,
+                    end = issue.end,
+                    to = styled,
+                    automatic = false,
+                    viterbi = false,
+                    source = McPheeFixSource.SINGLE_WORD,
+                    from = issue.value,
+                ).also { uf ->
+                    push(uf.start, uf.end, uf.to, uf.automatic, uf.viterbi, uf.source, uf.from)
                 }
             } else {
                 null
@@ -1615,19 +1859,27 @@ class McPheeEngine(
         }
 
         for (rawS in suggestWords(engineData, issue.value, limit = 5, snap = snap)) {
-            push(issue.start, issue.end, rawS, automatic = false, viterbi = false)
+            push(issue.start, issue.end, rawS, automatic = false, viterbi = false, source = McPheeFixSource.SINGLE_WORD, fromText = issue.value)
         }
 
         if (list.isEmpty() && issue.value.length > 1 && issue.value == issue.value.uppercase(Locale.US)) {
             val title = issue.value[0] + issue.value.substring(1).lowercase(Locale.US)
-            push(issue.start, issue.end, title, automatic = false, viterbi = false)
+            push(issue.start, issue.end, title, automatic = false, viterbi = false, source = McPheeFixSource.SINGLE_WORD, fromText = issue.value)
         }
 
         val bestFix = if (issue.classification == "misspelled") {
             when {
                 issue.regionFix?.automatic == true -> issue.regionFix
                 issue.contextFix?.automatic == true -> issue.contextFix
-                preferred != null -> McPheeFix(issue.start, issue.end, preferred, automatic = true, viterbi = false)
+                preferred != null -> McPheeFix(
+                    start = issue.start,
+                    end = issue.end,
+                    to = preferred.first,
+                    automatic = true,
+                    viterbi = false,
+                    source = preferred.second,
+                    from = issue.value,
+                )
                 else -> null
             }
         } else {
@@ -1724,28 +1976,350 @@ class McPheeEngine(
             val leftMiss = left.cls == "misspelled" && byStart.containsKey(left.start)
             val rightMiss = right.cls == "misspelled" && byStart.containsKey(right.start)
             if (!leftMiss && !rightMiss) continue
-            if (leftMiss && COMMON_TYPOS.containsKey(leftKey)) continue
-            if (rightMiss && COMMON_TYPOS.containsKey(rightKey)) continue
+            if (leftMiss && lookupAutofix(leftKey, snap) != null) continue
+            if (rightMiss && lookupAutofix(rightKey, snap) != null) continue
+            val pairFrom = text.substring(left.start, right.end)
 
             when {
                 leftMiss && rightMiss -> {
                     val to = pickRegionFix(engineData, left.value, right.value, snap) ?: continue
-                    val fix = McPheeFix(left.start, right.end, to, automatic = true, viterbi = false)
+                    val fix = McPheeFix(
+                        start = left.start,
+                        end = right.end,
+                        to = to,
+                        automatic = true,
+                        viterbi = false,
+                        source = McPheeFixSource.REGION_PAIR,
+                        from = pairFrom,
+                    )
                     maybeAttach(byStart[left.start], fix)
                     maybeAttach(byStart[right.start], fix)
                 }
                 !leftMiss && rightMiss && left.cls == "ok" -> {
                     val to = pickRegionFix(engineData, left.value, right.value, snap) ?: continue
                     val auto = spellingKey("${left.value} ${right.value}") == "i fi" || isStraySingleLetter(left.value)
-                    maybeAttach(byStart[right.start], McPheeFix(left.start, right.end, to, automatic = auto, viterbi = false))
+                    maybeAttach(
+                        byStart[right.start],
+                        McPheeFix(
+                            start = left.start,
+                            end = right.end,
+                            to = to,
+                            automatic = auto,
+                            viterbi = false,
+                            source = McPheeFixSource.REGION_PAIR,
+                            from = pairFrom,
+                        ),
+                    )
                 }
                 leftMiss && !rightMiss && right.cls == "ok" -> {
                     val to = pickRegionFix(engineData, left.value, right.value, snap) ?: continue
                     val auto = isStraySingleLetter(right.value)
-                    maybeAttach(byStart[left.start], McPheeFix(left.start, right.end, to, automatic = auto, viterbi = false))
+                    maybeAttach(
+                        byStart[left.start],
+                        McPheeFix(
+                            start = left.start,
+                            end = right.end,
+                            to = to,
+                            automatic = auto,
+                            viterbi = false,
+                            source = McPheeFixSource.REGION_PAIR,
+                            from = pairFrom,
+                        ),
+                    )
                 }
             }
         }
+    }
+
+    // ---- Bigram LM, Noisy-Channel Model, & Character-Lattice Viterbi Phrase Decoder ----
+
+    private data class ViterbiHyp(
+        val text: String,
+        val words: List<String>,
+        val score: Double,
+        val charEdits: Int,
+        val spaceEdits: Int,
+    )
+
+    private fun isVowel(ch: Char): Boolean = ch == 'a' || ch == 'e' || ch == 'i' || ch == 'o' || ch == 'u'
+
+    private fun channelCost(spec: McPheeSpec, observed: String, candidate: String): Double {
+        if (observed == candidate) return 0.0
+        val v = spec.viterbi
+        val cc = v.channelCosts
+        val la = observed.length
+        val lb = candidate.length
+        if (abs(la - lb) > 2) return cc.fallback
+
+        if (observed.replace("'", "") == candidate.replace("'", "")) return cc.apostrophe
+
+        val scratch = scratchLocal.get()!!
+        val d = HunspellDictionary.osaDistanceMax2(observed, candidate, scratch.r0, scratch.r1, scratch.r2)
+        if (d == 1) {
+            var p = 0
+            while (p < la && p < lb && observed[p] == candidate[p]) p++
+            if (la == lb) {
+                if (p + 1 < la && observed[p] == candidate[p + 1] && observed[p + 1] == candidate[p]) {
+                    return cc.transposition
+                }
+                val ca = observed[p]
+                val cb = candidate[p]
+                val kd = spec.qwertyDist(ca, cb)
+                if (kd <= v.nearKeyDist) return cc.nearSub
+                if (isVowel(ca) && isVowel(cb)) return cc.vowelSub
+                if (kd <= v.medKeyDist) return cc.medSub
+                return cc.farSub
+            }
+            val longer = if (la > lb) observed else candidate
+            val extraCh = longer[p]
+            val prevCh = if (p > 0) longer[p - 1] else '\u0000'
+            val nextCh = if (p + 1 < longer.length) longer[p + 1] else '\u0000'
+            if (extraCh == prevCh || extraCh == nextCh) return cc.doubledLetter
+            if (extraCh == '\'') return cc.apostrophe
+            if ((prevCh != '\u0000' && spec.qwertyDist(extraCh, prevCh) <= v.nearKeyDist) ||
+                (nextCh != '\u0000' && spec.qwertyDist(extraCh, nextCh) <= v.nearKeyDist)
+            ) {
+                return cc.nearInsDel
+            }
+            return cc.otherInsDel
+        }
+        if (d == 2) return cc.edit2
+        return cc.fallback
+    }
+
+    private fun freqId(engineData: EngineData, lower: String): Int {
+        var r = engineData.freqRank[lower]
+        if (r == null && '\'' in lower) {
+            r = engineData.freqRank[lower.replace("'", "")]
+        }
+        return if (r != null && r in 1..30_000) r - 1 else -1
+    }
+
+    private fun unigramBits(engineData: EngineData, lower: String): Double {
+        val v = engineData.spec.viterbi
+        if (lower == "a" || lower == "i") return v.pronounABits
+        var r = engineData.freqRank[lower]
+        if ('\'' in lower) {
+            val cr = CONTRACTION_FREQ_RANK[lower]
+            if (cr != null && (r == null || cr < r)) r = cr
+            if (r == null) {
+                r = engineData.freqRank[lower.replace("'", "")]
+            }
+        }
+        if (r != null && r > 0) {
+            return ln((r + v.unigramOffset).toDouble()) / LN2 + v.unigramFloorBits
+        }
+        if (STOPWORDS.contains(lower)) return v.stopwordBits
+        return v.oovBits
+    }
+
+    private fun lmCost(engineData: EngineData, prevLower: String?, lower: String): Double {
+        if (!prevLower.isNullOrEmpty() && engineData.bigrams.size > 0) {
+            val id1 = freqId(engineData, prevLower)
+            val id2 = freqId(engineData, lower)
+            if (id1 >= 0 && id2 >= 0) {
+                val q = engineData.bigrams.lookupHalfBits(id1, id2)
+                if (q > 0) return q * 0.5
+            }
+        }
+        val backoff = if (!prevLower.isNullOrEmpty()) engineData.spec.viterbi.backoffPenaltyBits else 0.0
+        return backoff + unigramBits(engineData, lower)
+    }
+
+    private fun hasBigram(engineData: EngineData, prevLower: String?, lower: String): Boolean {
+        if (prevLower.isNullOrEmpty() || engineData.bigrams.size == 0) return false
+        val id1 = freqId(engineData, prevLower)
+        val id2 = freqId(engineData, lower)
+        return id1 >= 0 && id2 >= 0 && engineData.bigrams.lookupHalfBits(id1, id2) > 0
+    }
+
+    private fun decodePhraseWindow(
+        engineData: EngineData,
+        rawPhrase: String,
+        leftContext: String?,
+        rightContext: String?,
+        maxCharEdits: Int,
+        snap: UserSetsSnapshot,
+        beamWidth: Int = engineData.spec.viterbi.beamWidth,
+    ): List<ViterbiHyp> {
+        val trimmed = rawPhrase.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val tokens = trimmed.split(' ')
+        val charsSb = StringBuilder(trimmed.length)
+        val spaceBeforeList = ArrayList<Boolean>(trimmed.length)
+        for (t in tokens.indices) {
+            val tok = spellingKey(tokens[t])
+            if (tok.isEmpty() || !isLowerAsciiWord(tok)) return emptyList()
+            for (c in tok.indices) {
+                spaceBeforeList.add(t > 0 && c == 0)
+                charsSb.append(tok[c])
+            }
+        }
+        val chars = charsSb.toString()
+        val len = chars.length
+        if (len !in 2..44) return emptyList()
+        val spaceBefore = BooleanArray(len) { spaceBeforeList[it] }
+        val spacePrefix = IntArray(len + 1)
+        for (k in 0 until len) {
+            spacePrefix[k + 1] = spacePrefix[k] + if (spaceBefore[k]) 1 else 0
+        }
+
+        val leftCtx = leftContext?.let(::spellingKey)
+        val rightCtx = rightContext?.let(::spellingKey)
+        val v = engineData.spec.viterbi
+        val spaceIns = v.spaceInsertBits
+        val spaceDel = v.spaceDeleteBits
+        val spaceShift = v.spaceShiftBits
+
+        data class ChunkCand(val word: String, val editCost: Double, val charEdits: Int)
+        val chunkCache = HashMap<String, List<ChunkCand>>(64)
+        fun candidatesForChunk(chunk: String, allowCharEdit: Boolean): List<ChunkCand> {
+            val cacheKey = chunk + if (allowCharEdit) "\u0001" else "\u0000"
+            chunkCache[cacheKey]?.let { return it }
+            val out = ArrayList<ChunkCand>(8)
+            val seen = HashSet<String>(12)
+            fun add(w: String, cost: Double, ce: Int) {
+                if (w.isEmpty() || !seen.add(w)) return
+                out.add(ChunkCand(w, cost, ce))
+            }
+            val chunkOk = tokenOk(engineData, chunk, snap)
+            if (chunkOk) {
+                add(chunk, 0.0, 0)
+            }
+            lookupAutofix(chunk, snap)?.let { (rawMapped, _) ->
+                val mapped = spellingKey(rawMapped)
+                if (mapped.isNotEmpty() && ' ' !in mapped && tokenOk(engineData, mapped, snap)) {
+                    add(mapped, minOf(3.6, channelCost(engineData.spec, chunk, mapped)), 1)
+                }
+            }
+            if (chunk.length in 2..10 && '\'' !in chunk) {
+                for (ap in 1 until chunk.length) {
+                    val withAp = chunk.substring(0, ap) + "'" + chunk.substring(ap)
+                    if (tokenOk(engineData, withAp, snap)) add(withAp, 2.6, 1)
+                }
+            }
+            if (allowCharEdit && chunk.length in 2..12 && !chunkOk) {
+                val ed1 = editDistance1Words(engineData, chunk, snap)
+                if (ed1.isNotEmpty()) {
+                    data class RankedCand(val word: String, val editCost: Double, val rank: Double)
+                    val ranked = ArrayList<RankedCand>(ed1.size)
+                    for (si in ed1.indices) {
+                        val s = spellingKey(ed1[si])
+                        if (!tokenOk(engineData, s, snap)) continue
+                        val ec = channelCost(engineData.spec, chunk, s)
+                        ranked.add(RankedCand(s, ec, ec + unigramBits(engineData, s)))
+                    }
+                    ranked.sortWith(compareBy<RankedCand> { it.rank }.thenBy { it.word })
+                    val cap = minOf(ranked.size, 8)
+                    for (ri in 0 until cap) {
+                        add(ranked[ri].word, ranked[ri].editCost, 1)
+                    }
+                }
+            }
+            chunkCache[cacheKey] = out
+            return out
+        }
+
+        data class BeamState(
+            val score: Double,
+            val lastWord: String?,
+            val words: List<String>,
+            val charEdits: Int,
+            val spaceEdits: Int,
+        )
+
+        val beams = Array(len + 1) { ArrayList<BeamState>() }
+        beams[0].add(BeamState(0.0, leftCtx, emptyList(), 0, 0))
+
+        for (pos in 0 until len) {
+            var states: List<BeamState> = beams[pos]
+            if (states.isEmpty()) continue
+            if (states.size > 1) {
+                val bestByKey = HashMap<String, BeamState>(states.size * 2)
+                for (st in states) {
+                    val rkey = (st.lastWord ?: "") + "\u0000" + st.charEdits
+                    val prevBest = bestByKey[rkey]
+                    if (prevBest == null || st.score < prevBest.score) {
+                        bestByKey[rkey] = st
+                    }
+                }
+                val pruned = bestByKey.values.sortedBy { it.score }
+                states = if (pruned.size > beamWidth) pruned.subList(0, beamWidth) else pruned
+            }
+
+            val maxEnd = minOf(len, pos + 18)
+            for (end in pos + 1..maxEnd) {
+                val chunk = chars.substring(pos, end)
+                val internalSpaces = spacePrefix[end] - spacePrefix[pos + 1]
+                val missingBoundary = pos > 0 && !spaceBefore[pos]
+                val shiftedAtStart = missingBoundary && (
+                    (pos > 1 && spaceBefore[pos - 1]) || (pos + 1 < len && spaceBefore[pos + 1])
+                )
+                val boundaryCost = if (!missingBoundary) 0.0 else if (shiftedAtStart) (spaceShift - spaceDel) else spaceIns
+                val stepSpaceCost = boundaryCost + internalSpaces * spaceDel
+                val stepSpaceEdits = (if (missingBoundary) 1 else 0) + internalSpaces
+
+                val candsNoEdit = candidatesForChunk(chunk, allowCharEdit = false)
+                var candsWithEdit: List<ChunkCand>? = null
+
+                for (cur in states) {
+                    val allowCE = cur.charEdits < maxCharEdits && stepSpaceEdits <= 2
+                    val list = if (allowCE) {
+                        candsWithEdit ?: candidatesForChunk(chunk, allowCharEdit = true).also { candsWithEdit = it }
+                    } else {
+                        candsNoEdit
+                    }
+                    if (list.isEmpty()) continue
+
+                    for (cand in list) {
+                        if (cur.charEdits + cand.charEdits > maxCharEdits) continue
+                        val lm = lmCost(engineData, cur.lastWord, cand.word)
+                        val nextScore = cur.score + lm + cand.editCost + stepSpaceCost
+                        val nextWords = ArrayList<String>(cur.words.size + 1)
+                        nextWords.addAll(cur.words)
+                        nextWords.add(cand.word)
+                        beams[end].add(
+                            BeamState(
+                                score = nextScore,
+                                lastWord = cand.word,
+                                words = nextWords,
+                                charEdits = cur.charEdits + cand.charEdits,
+                                spaceEdits = cur.spaceEdits + stepSpaceEdits,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+
+        val finals = beams[len]
+        if (finals.isEmpty()) return emptyList()
+
+        val byText = HashMap<String, ViterbiHyp>(finals.size)
+        for (f in finals) {
+            val total = f.score + if (!rightCtx.isNullOrEmpty()) lmCost(engineData, f.lastWord, rightCtx) else 0.0
+            val phrase = f.words.joinToString(" ")
+            val existing = byText[phrase]
+            if (existing == null || total < existing.score) {
+                byText[phrase] = ViterbiHyp(phrase, f.words, total, f.charEdits, f.spaceEdits)
+            }
+        }
+        return byText.values
+            .sortedWith(compareBy<ViterbiHyp> { it.score }.thenBy { it.text })
+            .take(5)
+    }
+
+    private fun stylePhraseRewrite(originalText: String, phraseLower: String): String {
+        var out = phraseLower
+        if (originalText.isNotEmpty() && originalText[0] in 'A'..'Z' &&
+            (originalText.length == 1 || originalText[1] in 'a'..'z' || originalText[1] == '\'' || originalText[1] == '\u2019' || originalText[1] == ' ')
+        ) {
+            out = out[0].uppercaseChar() + out.substring(1)
+        }
+        if ('\u2019' in originalText) {
+            out = out.replace('\'', '\u2019')
+        }
+        return polishPronounI(out)
     }
 
     private fun attachViterbiFixes(
@@ -1766,62 +2340,180 @@ class McPheeEngine(
         }
         if (byStart.isEmpty()) return
 
+        val visited = HashSet<Int>()
         for (i in words.indices) {
-            val w = words[i]
-            if (w.cls != "misspelled") continue
+            if (visited.contains(i) || words[i].cls != "misspelled" || !byStart.containsKey(words[i].start)) continue
             checkCancelled()
-            val issue = byStart[w.start] ?: continue
-            val lower = spellingKey(w.value)
-            if (snap.ignored.contains(lower) || COMMON_TYPOS.containsKey(lower)) continue
-            if (issue.regionFix != null) continue
+            if (snap.ignored.contains(spellingKey(words[i].value))) continue
 
-            val leftCtx = if (i > 0 && words[i - 1].cls == "ok" && w.start == words[i - 1].end + 1 && text[words[i - 1].end] == ' ') {
-                words[i - 1].value
+            // Expand contiguous single-space cluster of misspellings (up to 4 tokens).
+            val cStart = i
+            var cEnd = i
+            while (cEnd + 1 < words.size &&
+                cEnd - cStart < 3 &&
+                words[cEnd + 1].start == words[cEnd].end + 1 &&
+                text[words[cEnd].end] == ' ' &&
+                words[cEnd + 1].cls == "misspelled" &&
+                byStart.containsKey(words[cEnd + 1].start) &&
+                !snap.ignored.contains(spellingKey(words[cEnd + 1].value))
+            ) {
+                cEnd++
+            }
+            for (v in cStart..cEnd) visited.add(v)
+
+            if (cStart == cEnd && lookupAutofix(spellingKey(words[cStart].value), snap) != null) continue
+
+            val leftCtx = if (cStart > 0 && words[cStart - 1].cls == "ok" &&
+                words[cStart].start == words[cStart - 1].end + 1 && text[words[cStart - 1].end] == ' '
+            ) {
+                words[cStart - 1].value
             } else {
                 null
             }
-            val rightCtx = if (i + 1 < words.size && words[i + 1].cls == "ok" && words[i + 1].start == w.end + 1 && text[w.end] == ' ') {
-                words[i + 1].value
+            val rightCtx = if (cEnd + 1 < words.size && words[cEnd + 1].cls == "ok" &&
+                words[cEnd + 1].start == words[cEnd].end + 1 && text[words[cEnd].end] == ' '
+            ) {
+                words[cEnd + 1].value
             } else {
                 null
             }
 
-            // 1. Split contraction ("do nt" -> "don't")
-            if (leftCtx != null && words[i - 1].value.length >= 2) {
-                val pairConcat = spellingKey(words[i - 1].value + w.value)
+            val spanStart = words[cStart].start
+            val spanEnd = words[cEnd].end
+            val rawSpan = text.substring(spanStart, spanEnd)
+            val rawLower = spellingKey(rawSpan)
+
+            // 1. Multi-token contiguous misspelling cluster (2..4 tokens): character-lattice Viterbi beam decode.
+            if (cEnd > cStart) {
+                var anyAutofix = false
+                for (a in cStart..cEnd) {
+                    if (lookupAutofix(spellingKey(words[a].value), snap) != null) {
+                        anyAutofix = true
+                        break
+                    }
+                }
+                if (anyAutofix) continue
+
+                var hyps = decodePhraseWindow(engineData, rawSpan, leftCtx, rightCtx, maxCharEdits = 0, snap = snap)
+                if (hyps.isEmpty()) {
+                    hyps = decodePhraseWindow(engineData, rawSpan, leftCtx, rightCtx, maxCharEdits = 1, snap = snap)
+                }
+                if (hyps.isNotEmpty() && hyps[0].text != rawLower) {
+                    val best = hyps[0]
+                    val margin = if (hyps.size > 1) hyps[1].score - best.score else 10.0
+                    val autoOk = best.charEdits == 0 && margin >= 3.0
+                    val styled = stylePhraseRewrite(rawSpan, best.text)
+                    val clusterFix = McPheeFix(
+                        start = spanStart,
+                        end = spanEnd,
+                        to = styled,
+                        automatic = autoOk,
+                        viterbi = true,
+                        source = McPheeFixSource.VITERBI_PHRASE,
+                        from = rawSpan,
+                    )
+                    for (ci in cStart..cEnd) {
+                        val iss = byStart[words[ci].start] ?: continue
+                        val existing = iss.regionFix
+                        if (existing == null || (existing.end - existing.start) < (spanEnd - spanStart)) {
+                            iss.regionFix = clusterFix
+                        }
+                    }
+                }
+                continue
+            }
+
+            val singleIssue = byStart[spanStart] ?: continue
+
+            // 2. Split contraction ("do nt" -> "don't", "ca nt" -> "can't")
+            if (singleIssue.regionFix == null && leftCtx != null && words[cStart - 1].value.length >= 2) {
+                val pairSpan = text.substring(words[cStart - 1].start, spanEnd)
+                val pairConcat = spellingKey(words[cStart - 1].value + words[cStart].value)
                 if (pairConcat.endsWith("nt") && pairConcat.length in 4..10 && isLowerAsciiWord(pairConcat)) {
                     val contracted = pairConcat.dropLast(2) + "n't"
-                    if (tokenOk(engineData, contracted, snap) && !snap.ignored.contains(spellingKey(words[i - 1].value))) {
-                        val styled = if (isTitleCase(words[i - 1].value)) titleCase(contracted) else contracted
-                        issue.regionFix = McPheeFix(words[i - 1].start, w.end, styled, automatic = true, viterbi = true)
+                    if (tokenOk(engineData, contracted, snap) && !snap.ignored.contains(spellingKey(words[cStart - 1].value))) {
+                        singleIssue.regionFix = McPheeFix(
+                            start = words[cStart - 1].start,
+                            end = spanEnd,
+                            to = stylePhraseRewrite(pairSpan, contracted),
+                            automatic = true,
+                            viterbi = false,
+                            source = McPheeFixSource.REGION_PAIR,
+                            from = pairSpan,
+                        )
                         continue
                     }
                 }
             }
 
-            // 2. Single long run-on token ("thequick" -> "the quick", "inthemiddle" -> "in the middle")
-            if (lower.length >= 6 && isLowerAsciiWord(lower)) {
-                val splits = splitCandidates(engineData, lower, snap)
+            // 3. Single long run-on token ("thequick" -> "the quick", "inthemiddle" -> "in the middle")
+            if (singleIssue.regionFix == null && rawLower.length >= 6 && isLowerAsciiWord(rawLower)) {
+                val zeroHyps = decodePhraseWindow(engineData, rawSpan, leftCtx, rightCtx, maxCharEdits = 0, snap = snap)
+                if (zeroHyps.isNotEmpty() && zeroHyps[0].words.size >= 2) {
+                    val singleHyps = decodePhraseWindow(engineData, rawSpan, leftCtx, rightCtx, maxCharEdits = 1, snap = snap)
+                    if (singleHyps.isNotEmpty() && singleHyps[0].words.size >= 2 && singleHyps[0].charEdits == 0) {
+                        val sBest = singleHyps[0]
+                        val sMargin = if (singleHyps.size > 1) singleHyps[1].score - sBest.score else 10.0
+                        val allCommon = sBest.words.all { pw ->
+                            pw == "a" || pw == "i" || (pw.length >= 2 && rankOf(engineData, pw) <= 20_000)
+                        }
+                        if (allCommon && sMargin >= 3.5) {
+                            singleIssue.regionFix = McPheeFix(
+                                start = spanStart,
+                                end = spanEnd,
+                                to = stylePhraseRewrite(rawSpan, sBest.text),
+                                automatic = true,
+                                viterbi = true,
+                                source = McPheeFixSource.VITERBI_PHRASE,
+                                from = rawSpan,
+                            )
+                            continue
+                        }
+                    }
+                }
+            }
+
+            // 3b. Mobile thumb v/b/n-for-Space compound split ("oiecebof" -> "piece of")
+            if (singleIssue.regionFix == null && rawLower.length >= 6 && isLowerAsciiWord(rawLower)) {
+                val splits = splitCandidates(engineData, rawLower, snap)
                 val bestSplit = splits.firstOrNull()
-                if (bestSplit != null && bestSplit.parts.size >= 2) {
-                    val allCommon = bestSplit.parts.all { p -> p == "a" || p == "i" || (p.length >= 2 && rankOf(engineData, p, snap) <= 20_000) }
-                    val e1 = editDistance1Words(engineData, lower, snap)
+                if (bestSplit != null && bestSplit.viaBottomKey && bestSplit.parts.size >= 2) {
+                    val allCommon = bestSplit.parts.all { pw ->
+                        pw == "a" || pw == "i" || (pw.length >= 2 && rankOf(engineData, pw) <= 20_000)
+                    }
+                    val e1 = editDistance1Words(engineData, rawLower, snap)
                     val margin = if (splits.size > 1) splits[1].cost - bestSplit.cost else 10.0
                     if (allCommon && e1.isEmpty() && margin >= 2.0) {
-                        val styled = polishPronounI(correctionStyle(w.value, bestSplit.text))
-                        issue.regionFix = McPheeFix(w.start, w.end, styled, automatic = true, viterbi = true)
+                        val styled = polishPronounI(correctionStyle(singleIssue.value, bestSplit.text))
+                        singleIssue.regionFix = McPheeFix(
+                            start = spanStart,
+                            end = spanEnd,
+                            to = styled,
+                            automatic = true,
+                            viterbi = false,
+                            source = McPheeFixSource.SINGLE_WORD,
+                            from = rawSpan,
+                        )
                         continue
                     }
                 }
             }
 
-            // 3. Context-aware bigram ranking for single misspellings (e.g. "I walke over" -> "walked")
-            if (leftCtx != null || rightCtx != null) {
-                val ctxRank = contextualRank(engineData, w.value, leftCtx, rightCtx, snap)
+            // 4. Context-aware bigram ranking for single misspellings ("going ot sleep" -> "to")
+            if (singleIssue.regionFix == null && engineData.bigrams.size > 0 && (leftCtx != null || rightCtx != null)) {
+                val ctxRank = contextualRank(engineData, singleIssue.value, leftCtx, rightCtx, snap)
                 if (ctxRank != null) {
-                    issue.contextSuggestions = ctxRank.first
+                    singleIssue.contextSuggestions = ctxRank.first
                     if (ctxRank.second) {
-                        issue.contextFix = McPheeFix(w.start, w.end, ctxRank.first.first(), automatic = true, viterbi = true)
+                        singleIssue.contextFix = McPheeFix(
+                            start = spanStart,
+                            end = spanEnd,
+                            to = ctxRank.first.first(),
+                            automatic = true,
+                            viterbi = false,
+                            source = McPheeFixSource.CONTEXTUAL_BIGRAM,
+                            from = singleIssue.value,
+                        )
                     }
                 }
             }
@@ -1835,56 +2527,47 @@ class McPheeEngine(
         rightCtx: String?,
         snap: UserSetsSnapshot,
     ): Pair<List<String>, Boolean>? {
+        if (engineData.bigrams.size == 0) return null
+        val prevLower = leftCtx?.let(::spellingKey)
+        val nextLower = rightCtx?.let(::spellingKey)
+        if (prevLower.isNullOrEmpty() && nextLower.isNullOrEmpty()) return null
         val lower = spellingKey(word)
-        val e1 = editDistance1Words(engineData, lower, snap)
-        if (e1.size < 2) return null
+        if (lookupAutofix(lower, snap) != null) return null
+        val raw = editDistance1Words(engineData, lower, snap)
+        if (raw.size < 2) return null
 
-        val prevId = leftCtx?.let { engineData.wordToId[spellingKey(it)] } ?: -1
-        val nextId = rightCtx?.let { engineData.wordToId[spellingKey(it)] } ?: -1
-
-        data class Scored(val display: String, val score: Double, val hasBigram: Boolean)
-        val scored = ArrayList<Scored>(e1.size)
-        for (cand in e1) {
-            val cid = engineData.wordToId[cand] ?: -1
-            val uniBits = wordFreqCost(engineData, cand) / LN2
-            var lm = 0.0
-            var hitBigram = false
-            if (prevId >= 0) {
-                val q = if (cid >= 0) engineData.bigrams.lookupHalfBits(prevId, cid) else -1
-                if (q > 0) {
-                    lm += q * 0.5
-                    hitBigram = true
-                } else {
-                    lm += uniBits + 3.5
-                }
-            } else {
-                lm += uniBits
-            }
-            if (nextId >= 0) {
-                val nextUni = wordFreqCost(engineData, spellingKey(rightCtx!!)) / LN2
-                val q = if (cid >= 0) engineData.bigrams.lookupHalfBits(cid, nextId) else -1
-                if (q > 0) {
-                    lm += q * 0.5
-                    hitBigram = true
-                } else {
-                    lm += nextUni + 3.5
-                }
-            }
-            val editPen = when {
-                isAdjacentTransposition(lower, cand) -> 0.5
-                cand.length == lower.length -> {
-                    val kd = singleSubQwertyDist(lower, cand)
-                    if (kd <= 1.25f) 0.7 else 1.5
-                }
-                else -> 1.0
-            }
-            scored.add(Scored(correctionStyle(word, cand), lm + editPen, hitBigram))
+        data class Scored(
+            val text: String,
+            val norm: String,
+            val score: Double,
+            val hitL: Boolean,
+            val hitR: Boolean,
+        ) {
+            val hit: Boolean get() = hitL || hitR
         }
-        scored.sortBy { it.score }
-        val top = scored[0]
-        val second = scored[1]
-        val confident = top.hasBigram && (second.score - top.score) >= 2.2
-        return scored.take(5).map { it.display } to confident
+
+        val cands = ArrayList<Scored>(raw.size)
+        var anyBigramHit = false
+        for (cand in raw) {
+            val norm = spellingKey(cand)
+            if (!tokenOk(engineData, norm, snap)) continue
+            val hitL = hasBigram(engineData, prevLower, norm)
+            val hitR = if (!nextLower.isNullOrEmpty()) hasBigram(engineData, norm, nextLower) else false
+            if (hitL || hitR) anyBigramHit = true
+            val ch = channelCost(engineData.spec, lower, norm)
+            val lm = lmCost(engineData, prevLower, norm) +
+                if (!nextLower.isNullOrEmpty()) lmCost(engineData, norm, nextLower) else 0.0
+            cands.add(Scored(polishPronounI(correctionStyle(word, cand)), norm, ch + lm, hitL, hitR))
+        }
+        if (!anyBigramHit || cands.size < 2) return null
+        cands.sortWith(compareBy<Scored> { it.score }.thenBy { it.norm })
+        val best = cands[0]
+        val second = cands[1]
+        val margin = second.score - best.score
+        val v = engineData.spec.viterbi
+        val confident = (best.hitL && best.hitR && margin >= v.bothSidesMarginBits) ||
+            (best.hit && margin >= v.oneSideMarginBits)
+        return cands.take(3).map { it.text } to confident
     }
 
     // ---- Repetition Detectors (Phrase Echo, Single-Word Echo, Obscure Repeat) ----
@@ -1950,7 +2633,7 @@ class McPheeEngine(
         }
         if (candidates.isEmpty()) return covered
 
-        val occupied = issues.map { it.start to it.end }.sortedWith(compareBy({ it.first }, { it.second }))
+        val occupied = mergeRanges(issues.map { it.start to it.end })
         data class Group(val key: String, val wordCount: Int, val indexes: List<Int>, val coverage: Int, val minDist: Int)
         val groups = ArrayList<Group>()
         for (entry in candidates.values) {
@@ -1987,7 +2670,7 @@ class McPheeEngine(
             for (idx in avail) {
                 for (k in idx until idx + g.wordCount) covered.add(k)
             }
-            if (snap.ignoredRepeats.contains(g.key)) continue
+            if (snap.ignoredRepeats.contains(g.key) || snap.repeatExempt.contains(g.key)) continue
             for (idx in avail) {
                 val s = words[idx].start
                 val e = words[idx + g.wordCount - 1].end
@@ -2023,8 +2706,9 @@ class McPheeEngine(
             val w = words[i]
             if (w.cls != "ok" || phraseCovered.contains(i)) continue
             val n = normWord(w.value)
+            val key = pluralKey(n)
             if (n.length < 4 || STOPWORDS.contains(n) || snap.custom.contains(n) ||
-                snap.ignoredRepeats.contains(pluralKey(n))
+                snap.ignoredRepeats.contains(key) || snap.repeatExempt.contains(key)
             ) continue
             norms[i] = n
         }
@@ -2034,8 +2718,8 @@ class McPheeEngine(
             val lastSeen = HashMap<String, Int>()
             for (i in words.indices) {
                 val n = norms[i] ?: continue
-                if (rankOf(engineData, n, snap) < ECHO_COMMON_RANK) continue
                 val key = pluralKey(n)
+                if (snap.notRare.contains(key) || rankOf(engineData, n) < ECHO_COMMON_RANK) continue
                 val prev = lastSeen[key]
                 if (prev != null && i - prev <= ECHO_WINDOW_WORDS) {
                     val dist = i - prev
@@ -2053,8 +2737,9 @@ class McPheeEngine(
             for (i in words.indices) {
                 val n = norms[i] ?: continue
                 if (echoFlagged.contains(i)) continue
-                if (rankOf(engineData, n, snap) < OBSCURE_RANK) continue
-                occ.getOrPut(pluralKey(n)) { ArrayList() }.add(i)
+                val key = pluralKey(n)
+                if (snap.notRare.contains(key) || rankOf(engineData, n) < OBSCURE_RANK) continue
+                occ.getOrPut(key) { ArrayList() }.add(i)
             }
             for ((key, idxs) in occ) {
                 if (idxs.size < 2) continue
@@ -2279,10 +2964,22 @@ class McPheeEngine(
         customWords.clear()
         ignoredWords.clear()
         notRareWords.clear()
+        repeatExemptWords.clear()
+        personalTypos.clear()
         readList(storageKey).forEach { w -> spellingKey(w).takeIf { it.isNotEmpty() }?.let(customWords::add) }
         readList("$storageKey:ignored").forEach { w -> spellingKey(w).takeIf { it.isNotEmpty() }?.let(ignoredWords::add) }
         readList("$storageKey:notrare").forEach { w ->
             pluralKey(normWord(w)).takeIf { it.isNotEmpty() }?.let(notRareWords::add)
+        }
+        readList("$storageKey:repeat_exempt").forEach { w ->
+            pluralKey(normWord(w)).takeIf { it.isNotEmpty() }?.let(repeatExemptWords::add)
+        }
+        readMap("$storageKey:personal_typos").forEach { (k, v) ->
+            val lk = spellingKey(k)
+            val rv = v.trim()
+            if (lk.isNotEmpty() && rv.isNotEmpty() && lk != spellingKey(rv)) {
+                personalTypos[lk] = rv
+            }
         }
     }
 
@@ -2291,9 +2988,20 @@ class McPheeEngine(
         return runCatching { json.decodeFromString<List<String>>(raw) }.getOrElse { emptyList() }
     }
 
+    private fun readMap(key: String): Map<String, String> {
+        val raw = storage.getItem(key) ?: return emptyMap()
+        return runCatching { json.decodeFromString<Map<String, String>>(raw) }.getOrElse { emptyMap() }
+    }
+
     private fun saveListLocked(key: String, words: Set<String>) {
         runCatching {
             storage.setItem(key, json.encodeToString(words.sorted()))
+        }
+    }
+
+    private fun saveMapLocked(key: String, entries: Map<String, String>) {
+        runCatching {
+            storage.setItem(key, json.encodeToString(entries))
         }
     }
 
@@ -2373,19 +3081,21 @@ class McPheeEngine(
 
     private fun wordOrigin(origins: OriginData, word: String): McPheeOriginInfo? {
         val lower = spellingKey(word)
+        if (lower.isEmpty()) return null
         var code = origins.wordToCode[lower]
-        if (code == null && lower.endsWith("'s") && lower.length > 3) {
-            code = origins.wordToCode[lower.dropLast(2)]
-        }
-        if (code == null && lower.endsWith("s") && lower.length > 4) {
-            code = origins.wordToCode[lower.dropLast(1)]
+        if (code == null) {
+            for (stem in originStemCandidates(McPheeSpec.get(), lower)) {
+                code = origins.wordToCode[stem]
+                if (code != null) break
+            }
         }
         return code?.let { ORIGIN_META[it] }
     }
 
     companion object {
         const val DEFAULT_STORAGE_KEY = "mcphee_keyboard_mcphee"
-        const val ENGINE_VERSION = "3.14.3-kotlin"
+        val ENGINE_VERSION: String
+            get() = "${McPheeSpec.get().version}-kotlin"
 
         private const val MAX_ANALYZE_CACHE_ENTRIES = 12
         private const val MAX_IME_CACHE_ENTRIES = 6
@@ -2409,132 +3119,36 @@ class McPheeEngine(
         private val PRONOUN_I_CAP_RE = Regex("^I(?:['\u2019](?:m|ve|d|ll))?$")
         private val PRONOUN_I_LOWER_RE = Regex("^i'(?:m|ve|ll|d)$")
         private val POLISH_I_RE = Regex("(^|\\s)i(?=(?:['\u2019](?:m|ve|ll|d))?(?:\\s|$))")
-        private val URL_OR_EMAIL_RE = Regex("(?:https?://\\S+|www\\.\\S+|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}|`[^`]+`)")
+        private val URL_OR_EMAIL_RE: Regex
+            get() = McPheeSpec.get().coreExclusionRegex
 
-        private val CAPS_STYLES = listOf(
-            CapsStyleDef("traditional", "traditional", "upper", " "),
-            CapsStyleDef("traditional2", "traditional (2 sp)", "upper", "  "),
-            CapsStyleDef("lcstyle", "lcstyle", "lower", null),
-        )
+        private val CAPS_STYLES: List<CapsStyleDef>
+            get() = McPheeSpec.get().capsStyles.map { CapsStyleDef(it.id, it.label, it.startCase, it.sentenceGap) }
 
-        private val NON_TERMINAL_ABBREVS = setOf(
-            "mr", "mrs", "ms", "dr", "st", "vs", "etc", "e.g", "i.e", "cf", "jr", "sr", "prof", "approx",
-        )
+        private val NON_TERMINAL_ABBREVS: Set<String>
+            get() = McPheeSpec.get().nonTerminalAbbrevs
 
-        private val ORIGIN_META = mapOf(
-            "oe" to McPheeOriginInfo("oe", "Old English", "oe", true),
-            "on" to McPheeOriginInfo("on", "Old Norse", "on", true),
-            "gm" to McPheeOriginInfo("gm", "Dutch / German", "gm", true),
-            "fr" to McPheeOriginInfo("fr", "French", "fr", false),
-            "la" to McPheeOriginInfo("la", "Latin", "la", false),
-            "gr" to McPheeOriginInfo("gr", "Greek", "gr", false),
-            "it" to McPheeOriginInfo("it", "Italian", "ot", false),
-            "es" to McPheeOriginInfo("es", "Spanish", "ot", false),
-            "ar" to McPheeOriginInfo("ar", "Arabic", "ot", false),
-            "ja" to McPheeOriginInfo("ja", "Japanese", "ot", false),
-            "ce" to McPheeOriginInfo("ce", "Celtic", "ot", false),
-            "sa" to McPheeOriginInfo("sa", "Sanskrit / Indian", "ot", false),
-            "ot" to McPheeOriginInfo("ot", "Other", "ot", false),
-        )
+        private val ORIGIN_META: Map<String, McPheeOriginInfo>
+            get() = McPheeSpec.get().originMeta
 
         private data class OriginGroupDef(val id: String, val label: String, val germanic: Boolean)
-        private val ORIGIN_GROUPS = listOf(
-            OriginGroupDef("oe", "Old English", true),
-            OriginGroupDef("on", "Old Norse", true),
-            OriginGroupDef("gm", "Germanic", true),
-            OriginGroupDef("fr", "French", false),
-            OriginGroupDef("la", "Latin", false),
-            OriginGroupDef("gr", "Greek", false),
-            OriginGroupDef("ot", "Other", false),
-        )
+        private val ORIGIN_GROUPS: List<OriginGroupDef>
+            get() = McPheeSpec.get().originGroups.map { OriginGroupDef(it.id, it.label, it.germanic) }
 
-        private val CULTURE_ALLCAPS = mapOf(
-            "usa" to "USA", "uk" to "UK", "uae" to "UAE", "ussr" to "USSR", "eu" to "EU", "nato" to "NATO",
-            "nyc" to "NYC", "la" to "LA", "sf" to "SF", "ddr" to "DDR",
-        )
+        private val CULTURE_ALLCAPS: Map<String, String>
+            get() = McPheeSpec.get().cultureAllcaps
 
-        private val CULTURE_WORDS = (
-            "american america americans english england britain british french france german germany germans " +
-                "spanish spain italian italy italians portuguese portugal dutch netherlands belgian belgium swiss " +
-                "switzerland austrian austria greek greece greeks russian russia russians ukrainian ukraine poland " +
-                "czech slovak slovakia hungarian hungary romanian romania bulgarian bulgaria serbian serbia croatian " +
-                "croatia danish denmark swedish sweden swedes norwegian norway finnish finland icelandic iceland " +
-                "irish ireland scottish scotland welsh wales japanese japan chinese korean korea koreans vietnamese " +
-                "vietnam thai thailand indian india indians pakistani pakistan bangladeshi bangladesh nepali nepal " +
-                "indonesian indonesia malaysian malaysia filipino filipinos philippines singaporean singapore " +
-                "mongolian mongolia taiwanese taiwan tibetan tibet african africa africans egyptian egypt moroccan " +
-                "morocco algerian algeria tunisian tunisia libyan libya nigerian nigeria kenyan kenya ethiopian " +
-                "ethiopia ghanaian ghana somali somalia sudanese sudan ugandan uganda tanzanian tanzania zimbabwean " +
-                "zimbabwe rwandan rwanda senegalese senegal cameroonian cameroon congolese congo mexican mexico " +
-                "mexicans canadian canada canadians brazilian brazil brazilians argentine argentina chilean peruvian " +
-                "peru colombian colombia venezuelan venezuela bolivian bolivia ecuadorian ecuador uruguayan uruguay " +
-                "paraguayan paraguay cuban cubans haitian haiti jamaican jamaica australian australia australians " +
-                "iranian iran iranians iraqi iraq israeli israel israelis palestinian palestine palestinians syrian " +
-                "syria lebanese lebanon saudi arabia arabian arabic turkish armenian armenia azerbaijani azerbaijan " +
-                "georgian kazakh kazakhstan uzbek uzbekistan afghan afghanistan afghans european europe europeans " +
-                "asian asia asians latino latina latinos hispanic hispanics arab arabs jewish jew jews christian " +
-                "christians muslim muslims islamic islam buddhist buddhists hindu hindus catholic catholics protestant " +
-                "protestants mormon mormons sikh sikhs london paris tokyo moscow beijing berlin madrid rome vienna " +
-                "amsterdam dublin edinburgh stockholm oslo copenhagen helsinki warsaw prague budapest athens istanbul " +
-                "cairo delhi mumbai seoul bangkok hanoi manila jakarta sydney melbourne toronto vancouver chicago " +
-                "boston seattle texas california florida hawaii alaska"
-            ).split(' ').toHashSet()
+        private val CULTURE_WORDS: Set<String>
+            get() = McPheeSpec.get().cultureWords
 
-        private val STOPWORDS = (
-            "a about above after again against all also although always am an and any are around as at be because " +
-                "been before being below between both but by came can cannot come could day did do does doing down " +
-                "during each even every few first for from get give go good got had has have having he her here hers " +
-                "herself him himself his how however i if in into is it its itself just know like little long made " +
-                "make many may me might more most much must my myself never new no nor not now of off on once one " +
-                "only onto or other our ours ourselves out over own said same see she should since so some still such " +
-                "take than that the their theirs them themselves then there these they this those through time to too " +
-                "two under until up upon us used very was way we well went were what when where which while who whom " +
-                "why will with without would year you your yours yourself yourselves ain't aren't can't couldn't " +
-                "didn't doesn't don't hadn't hasn't haven't he'd he'll i'd i'll i'm i've isn't it'll mightn't mustn't " +
-                "needn't shan't she'd she'll shouldn't that'll there'd there'll they'd they'll they're they've wasn't " +
-                "we'd we'll we're we've weren't won't wouldn't you'd you'll you're you've could've might've must've " +
-                "should've would've y'all o'clock"
-            ).split(' ').toHashSet()
+        private val STOPWORDS: Set<String>
+            get() = McPheeSpec.get().stopwords
 
-        private val CONTRACTION_FREQ_RANK = mapOf(
-            "i'm" to 40, "don't" to 45, "it's" to 50, "that's" to 70, "can't" to 85,
-            "i've" to 95, "you're" to 100, "didn't" to 110, "won't" to 130, "i'll" to 135,
-            "isn't" to 140, "doesn't" to 145, "i'd" to 150, "there's" to 155, "we're" to 165,
-            "they're" to 170, "he's" to 175, "what's" to 180, "she's" to 185, "wasn't" to 195,
-            "couldn't" to 200, "wouldn't" to 205, "let's" to 210, "haven't" to 220, "aren't" to 230,
-            "shouldn't" to 240, "we've" to 250, "you've" to 255, "you'll" to 260, "we'll" to 265,
-            "they've" to 270, "who's" to 275, "hasn't" to 280, "hadn't" to 290, "weren't" to 300,
-            "here's" to 310, "where's" to 320, "you'd" to 330, "they'll" to 340, "they'd" to 350,
-            "he'll" to 360, "she'll" to 370, "he'd" to 380, "she'd" to 390, "we'd" to 400,
-            "it'll" to 420, "that'll" to 450, "ain't" to 500, "y'all" to 550, "could've" to 550,
-            "would've" to 550, "should've" to 550, "might've" to 650, "must've" to 650,
-            "o'clock" to 700, "ma'am" to 800,
-        )
+        private val CONTRACTION_FREQ_RANK: Map<String, Int>
+            get() = McPheeSpec.get().contractionFreqRank
 
-        private val COMMON_TYPOS = mapOf(
-            "teh" to "the", "hte" to "the", "taht" to "that", "thsi" to "this", "tihs" to "this",
-            "adn" to "and", "jsut" to "just", "waht" to "what", "wiht" to "with", "thier" to "their",
-            "woudl" to "would", "coudl" to "could", "beleive" to "believe", "untill" to "until",
-            "wierd" to "weird", "becuase" to "because", "tommorow" to "tomorrow", "tommorrow" to "tomorrow",
-            "im" to "I'm", "ive" to "I've", "thats" to "that's", "youre" to "you're", "theyre" to "they're",
-            "theres" to "there's", "whats" to "what's", "whos" to "who's", "heres" to "here's",
-            "hes" to "he's", "shes" to "she's", "dont" to "don't", "doesnt" to "doesn't", "isnt" to "isn't",
-            "didnt" to "didn't", "wasnt" to "wasn't", "couldnt" to "couldn't", "wouldnt" to "wouldn't",
-            "shouldnt" to "shouldn't", "havent" to "haven't", "hasnt" to "hasn't", "hadnt" to "hadn't",
-            "arent" to "aren't", "werent" to "weren't", "weve" to "we've", "youve" to "you've",
-            "theyve" to "they've", "youll" to "you'll", "theyll" to "they'll", "youd" to "you'd",
-            "theyd" to "they'd", "itll" to "it'll", "thatll" to "that'll", "couldve" to "could've",
-            "wouldve" to "would've", "shouldve" to "should've", "mightve" to "might've", "mustve" to "must've",
-            "aint" to "ain't", "yall" to "y'all", "whod" to "who'd", "wholl" to "who'll", "thatd" to "that'd",
-            "therell" to "there'll", "whove" to "who've", "mustnt" to "mustn't", "neednt" to "needn't",
-            "mightnt" to "mightn't", "oclock" to "o'clock", "maam" to "ma'am",
-            "recieve" to "receive", "recieved" to "received", "recieving" to "receiving",
-            "speling" to "spelling", "writting" to "writing", "canot" to "cannot",
-            "definately" to "definitely", "goverment" to "government", "mispelled" to "misspelled",
-            "somthing" to "something", "pleae" to "please", "yuor" to "your", "hteir" to "their",
-            "seperate" to "separate", "occured" to "occurred", "accomodate" to "accommodate",
-            "alot" to "a lot",
-        )
+        private val COMMON_TYPOS: Map<String, String>
+            get() = McPheeSpec.get().commonTypos
 
         private val ID_CONTRACTION_NEXT_VERBS = setOf(
             "love", "like", "rather", "prefer", "be", "have", "say", "go", "do", "want",
@@ -2568,21 +3182,21 @@ class McPheeEngine(
 
         private val TINY_SPLIT_FILLERS = setOf("er", "eh", "oh", "ah", "um", "hm", "mm", "uh")
 
-        private fun rulesForProfile(profile: String): Rules = when (profile) {
-            "strict" -> Rules(
-                misspelled = true, unknown = true, doublespace = true,
-                sentenceCapitalization = true, terminalPunctuation = true,
-                echo = true, obscureRepeat = true, culture = true, caps = true, origin = false,
-            )
-            "casual" -> Rules(
-                misspelled = true, unknown = false, doublespace = true,
-                sentenceCapitalization = false, terminalPunctuation = false,
-                echo = false, obscureRepeat = false, culture = false, caps = true, origin = false,
-            )
-            else -> Rules(
-                misspelled = true, unknown = true, doublespace = true,
-                sentenceCapitalization = false, terminalPunctuation = false,
-                echo = true, obscureRepeat = true, culture = true, caps = true, origin = false,
+        private fun rulesForProfile(profile: String): Rules {
+            val specProfiles = McPheeSpec.get().profiles
+            val p = specProfiles[profile] ?: specProfiles["standard"]
+                ?: error("McPheeSpec missing standard profile")
+            return Rules(
+                misspelled = p.misspelled,
+                unknown = p.unknown,
+                doublespace = p.doublespace,
+                sentenceCapitalization = p.sentenceCapitalization,
+                terminalPunctuation = p.terminalPunctuation,
+                echo = p.echo,
+                obscureRepeat = p.obscureRepeat,
+                culture = p.culture,
+                caps = p.caps,
+                origin = p.origin,
             )
         }
 
@@ -2684,7 +3298,27 @@ class McPheeEngine(
             POLISH_I_RE.replace(phrase) { m -> m.groupValues[1] + "I" }
 
         private fun cultureExpected(lower: String): String? =
-            CULTURE_ALLCAPS[lower] ?: if (CULTURE_WORDS.contains(lower)) titleCase(lower) else null
+            CULTURE_ALLCAPS[lower]
+                ?: McPheeSpec.get().modernCasedByLower[lower]
+                ?: if (CULTURE_WORDS.contains(lower)) titleCase(lower) else null
+
+        private fun originStemCandidates(spec: McPheeSpec, lower: String): List<String> {
+            val out = ArrayList<String>(8)
+            if (lower.endsWith("'s") && lower.length > 2) out.add(lower.dropLast(2))
+            val apos = lower.indexOf('\'')
+            val base = if (apos >= 0) lower.substring(0, apos) else lower
+            if (base != lower && base.isNotEmpty()) out.add(base)
+            for ((suf, rep) in spec.originStemRules) {
+                if (base.length > suf.length + 2 && base.endsWith(suf)) {
+                    val stem = base.substring(0, base.length - suf.length) + rep
+                    out.add(stem)
+                    if (rep.isEmpty() && stem.length >= 3 && stem[stem.length - 1] == stem[stem.length - 2]) {
+                        out.add(stem.substring(0, stem.length - 1))
+                    }
+                }
+            }
+            return out
+        }
 
         private fun isStraySingleLetter(word: String): Boolean =
             word.length == 1 && word[0] !in "aAiI"
@@ -2710,18 +3344,14 @@ class McPheeEngine(
                 }
             }
             if (diffPos < 0) return 0f
-            return LexiconConstants.qwertyDistance(a[diffPos], b[diffPos])
+            return McPheeSpec.get().qwertyDist(a[diffPos], b[diffPos]).toFloat()
         }
 
-        private fun excludedRanges(text: String): List<Pair<Int, Int>> {
-            val out = ArrayList<Pair<Int, Int>>()
-            for (m in URL_OR_EMAIL_RE.findAll(text)) {
-                out.add(m.range.first to (m.range.last + 1))
-            }
-            if (out.size <= 1) return out
-            out.sortBy { it.first }
-            val merged = ArrayList<Pair<Int, Int>>(out.size)
-            for (r in out) {
+        private fun mergeRanges(raw: List<Pair<Int, Int>>): List<Pair<Int, Int>> {
+            if (raw.size <= 1) return raw
+            val sorted = raw.sortedWith(compareBy<Pair<Int, Int>> { it.first }.thenBy { it.second })
+            val merged = ArrayList<Pair<Int, Int>>(sorted.size)
+            for (r in sorted) {
                 val last = merged.lastOrNull()
                 if (last != null && r.first <= last.second) {
                     if (r.second > last.second) merged[merged.lastIndex] = last.first to r.second
@@ -2730,6 +3360,14 @@ class McPheeEngine(
                 }
             }
             return merged
+        }
+
+        private fun excludedRanges(text: String): List<Pair<Int, Int>> {
+            val out = ArrayList<Pair<Int, Int>>()
+            for (m in URL_OR_EMAIL_RE.findAll(text)) {
+                out.add(m.range.first to (m.range.last + 1))
+            }
+            return mergeRanges(out)
         }
 
         private fun isRangeExcluded(ranges: List<Pair<Int, Int>>, start: Int, end: Int): Boolean {
@@ -2769,13 +3407,18 @@ class McPheeEngine(
             return if (afterSentence) "  " else " "
         }
 
+        /**
+         * Matches Web `05-caps.js`: uppercase single initials excluding pronoun "I",
+         * dotted acronyms like "U.S.", and canonical non-terminal abbreviations.
+         */
         private fun abbreviationBefore(line: String, dotIndex: Int): Boolean {
             var s = dotIndex - 1
             while (s >= 0 && (line[s].isLetter() || line[s] == '.')) s--
-            val token = line.substring(s + 1, dotIndex).lowercase(Locale.US)
+            val token = line.substring(s + 1, dotIndex)
             if (token.isEmpty()) return false
-            if (token.length == 1 && token[0] in 'a'..'z') return true
-            return NON_TERMINAL_ABBREVS.contains(token)
+            if (token.length == 1 && token[0] in 'A'..'Z' && token[0] != 'I') return true
+            if ('.' in token) return true
+            return NON_TERMINAL_ABBREVS.contains(token.lowercase(Locale.US))
         }
     }
 }

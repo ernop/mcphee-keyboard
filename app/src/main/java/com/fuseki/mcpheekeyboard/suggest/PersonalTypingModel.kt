@@ -77,22 +77,28 @@ class PersonalTypingModel private constructor(
         val kind: String,
         val beforeWord: String?,
         val afterWord: String?,
+        val operationId: String? = null,
+        val targetOperationId: String? = null,
+        val outcome: String = "applied",
     )
 
     class Builder(
         private val isVerifiedWord: (String) -> Boolean,
     ) {
         private data class PendingCorrection(
+            val kind: String,
             val beforeLow: String,
             val afterDisplay: String,
             val afterLow: String,
+            val operationId: String?,
         )
 
         private val sessionUnigramCounts = HashMap<String, Int>(1024)
         private val unknownSessionSeen = HashMap<String, HashSet<Int>>()
         private val bigramCounts = HashMap<String, HashMap<String, Int>>(1024)
         private val pendingAccepts = ArrayList<PendingCorrection>()
-        private val pairReverts = HashSet<Pair<String, String>>()
+        private val revertedOperationIds = HashSet<String>()
+        private val legacyRevertPairCounts = HashMap<Pair<String, String>, Int>()
         private var sessionSeq = 0
         private var sessionTotalTokens = 0
 
@@ -122,31 +128,56 @@ class PersonalTypingModel private constructor(
         }
 
         fun addCorrection(sample: CorrectionSample) {
+            if (sample.outcome != "applied") return
+            val opId = sample.operationId?.trim()?.takeIf { it.isNotEmpty() }
+            val targetOpId = sample.targetOperationId?.trim()?.takeIf { it.isNotEmpty() }
+
+            if (sample.kind in REVERT_KINDS) {
+                if (targetOpId != null) {
+                    // Causal v2 revert: cancels ONLY the specific reverted operation_id,
+                    // never imposing a permanent global ban across unrelated history.
+                    revertedOperationIds.add(targetOpId)
+                    return
+                }
+                val before = sample.beforeWord?.trim()?.replace('\u2019', '\'')?.lowercase(Locale.US)
+                val afterLow = sample.afterWord?.trim()?.replace('\u2019', '\'')?.lowercase(Locale.US)
+                if (!before.isNullOrEmpty() && !afterLow.isNullOrEmpty()) {
+                    val unordered = canonicalUnorderedPair(before, afterLow)
+                    legacyRevertPairCounts[unordered] = (legacyRevertPairCounts[unordered] ?: 0) + 1
+                }
+                return
+            }
+
             val before = sample.beforeWord?.trim()?.replace('\u2019', '\'')?.lowercase(Locale.US)
             val after = sample.afterWord?.trim()?.replace('\u2019', '\'')
             val afterLow = after?.lowercase(Locale.US)
             if (before.isNullOrEmpty() || after.isNullOrEmpty() || afterLow.isNullOrEmpty()) return
 
             when (sample.kind) {
-                "auto_correct_reverted", "edit_undone" -> {
-                    // Track both directions because edit_undone stores after->before while revert stores corrected->original.
-                    pairReverts.add(before to afterLow)
-                    pairReverts.add(afterLow to before)
-                }
                 "tap_suggestion_accepted",
                 "backward_fix_accepted",
                 "backward_alt_accepted",
                 "issue_chip_accepted",
+                "panel_fix_accepted",
                 "auto_correct",
                 "erased_retype",
                 -> {
                     if (before == afterLow) return
-                    // Defer training contributions until build() so any reverted pair is excluded
-                    // from unigram boosts, character confusions, and verified typo pairs alike.
-                    pendingAccepts.add(PendingCorrection(beforeLow = before, afterDisplay = after, afterLow = afterLow))
+                    pendingAccepts.add(
+                        PendingCorrection(
+                            kind = sample.kind,
+                            beforeLow = before,
+                            afterDisplay = after,
+                            afterLow = afterLow,
+                            operationId = opId,
+                        ),
+                    )
                 }
             }
         }
+
+        private fun canonicalUnorderedPair(a: String, b: String): Pair<String, String> =
+            if (a <= b) a to b else b to a
 
         private fun recordCharConfusion(charConfusions: IntArray, typed: Char, target: Char) {
             if (typed in 'a'..'z' && target in 'a'..'z' && typed != target) {
@@ -160,9 +191,20 @@ class PersonalTypingModel private constructor(
             var totalTokens = sessionTotalTokens
             val charConfusions = IntArray(26 * 26)
             val pairAccepts = HashMap<String, HashMap<String, Int>>()
+            val remainingLegacyReverts = HashMap(legacyRevertPairCounts)
 
             for (entry in pendingAccepts) {
-                if ((entry.beforeLow to entry.afterLow) in pairReverts) continue
+                if (entry.operationId != null) {
+                    if (entry.operationId in revertedOperationIds) continue
+                } else {
+                    // Legacy pre-v2 unlinked rows: cancel 1-for-1 instead of permanently banning a pair.
+                    val key = canonicalUnorderedPair(entry.beforeLow, entry.afterLow)
+                    val rem = remainingLegacyReverts[key] ?: 0
+                    if (rem > 0) {
+                        if (rem == 1) remainingLegacyReverts.remove(key) else remainingLegacyReverts[key] = rem - 1
+                        continue
+                    }
+                }
 
                 if (isVerifiedWord(entry.afterLow)) {
                     unigramCounts[entry.afterLow] = (unigramCounts[entry.afterLow] ?: 0) + 1
@@ -244,6 +286,7 @@ class PersonalTypingModel private constructor(
         private const val MAX_UNIGRAM_BOOST = 2.4f
         private const val MAX_BIGRAM_BOOST = 2.6f
         private const val MAX_CONFUSION_DISCOUNT = 0.65f
+        private val REVERT_KINDS = setOf("auto_correct_reverted", "edit_undone", "swipe_reverted")
 
         internal fun extractCleanTokens(text: String): List<String> {
             val out = ArrayList<String>(16)

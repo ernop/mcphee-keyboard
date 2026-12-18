@@ -34,24 +34,27 @@ organization, product design, issue tracking, telemetry evaluation, and implemen
 
 ---
 
-## 2. Engine Architecture: 100% Native Kotlin (Completed 2026-12-11)
+## 2. Engine Architecture: Native Kotlin + Rust Harper JNI (Completed 2026-12-11, Aligned via `spec/rules.json` 2026-12-18)
 
 QuickJS (`quickjs-kt-android`, `quickjs-kt-jvm`, `mcphee.js`, `mcphee_bridge.js`, `typo.min.js`)
-has been **completely retired** in favor of **100% native compiled Kotlin** (`HunspellDictionary.kt`
-+ `McPheeEngine.kt` + `TapWordSuggester.kt` + `SwipeDecoder.kt`), running native ARM64 machine
-code under ART with zero JNI marshaling overhead:
+has been **completely retired** in favor of **native compiled Kotlin** (`HunspellDictionary.kt`
++ `McPheeEngine.kt` + `McPheeSpec.kt` + `TapWordSuggester.kt` + `SwipeDecoder.kt`) paired with
+the native Rust `harper-core` grammar engine (`libharper_jni.so` via `HarperGrammarBridge.kt`)
+for whole-sentence grammar passes (zero per-keystroke JNI overhead):
 
 - **Init:** `616ms` → **`110ms`** (5.6× faster; parallel asset loading on `Dispatchers.Default`).
 - **Full-block `analyze` cold:** `261ms` → **`4ms`** (65× faster); cached **`0ms`**.
 - **Single-pass `analyzeForIme` cold:** `241ms` → **`8ms`** (30× faster); cached **`0ms`**.
 - **Long Hunspell typo (`underilnes` → `underlines`):** `214ms` → **`6ms`** (35× faster).
 - **Contextual/split checks (`walke`, `beauti ful`, `cuta ll`):** `22–46ms` → **`1–2ms`** (23× faster).
-- **Zero JS native `.so` bloat** across all 4 ABIs, and all future full-block checks can share
-  touch-coordinate streams and lexicon indexes directly in RAM.
+- **Cross-platform rule parity:** Shared linguistic tables and Viterbi scoring constants live in
+  `spec/rules.json` (synced via `./scripts/sync-mcphee.sh --data-only`) and are verified
+  identically on Web (Node) and Android (JVM) by `CrossPlatformParityTest`.
 
-*(Why Kotlin over C++/Rust NDK? ART AOT compiles Kotlin directly to ARM64 machine code with
-0.2ms tap queries — 40× faster than a 120Hz frame — while avoiding NDK cross-compile toolchains
-and per-keystroke JNI marshaling overhead.)*
+*(Why Kotlin for tap/spell/Viterbi + Rust JNI only for whole-sentence Harper grammar? ART AOT
+compiles Kotlin directly to ARM64 machine code with 0.3ms tap queries, avoiding per-keystroke
+JNI marshaling while leveraging `harper-core`'s compiled Rust POS tagger on debounced sentence
+passes.)*
 
 ---
 

@@ -2,6 +2,11 @@ package com.fuseki.mcpheekeyboard.clipboard
 
 import java.util.Locale
 
+enum class ClipKind {
+    TEXT,
+    IMAGE,
+}
+
 data class ClipItem(
     val id: Long = 0L,
     val content: String,
@@ -11,13 +16,19 @@ data class ClipItem(
     val sourceApp: String? = null,
     val imagePath: String? = null,
     val mimeType: String? = null,
+    val kind: ClipKind = if (category == CATEGORY_IMAGE && !imagePath.isNullOrBlank()) ClipKind.IMAGE else ClipKind.TEXT,
+    val imageWidth: Int = 0,
+    val imageHeight: Int = 0,
 ) {
     val isImage: Boolean
-        get() = category == CATEGORY_IMAGE && !imagePath.isNullOrBlank()
+        get() = kind == ClipKind.IMAGE && !imagePath.isNullOrBlank()
 
     fun preview(maxLength: Int = 36): String {
-        if (category == CATEGORY_IMAGE) {
-            return content.ifBlank { "Image" }
+        if (isImage || category == CATEGORY_IMAGE) {
+            if (imageWidth > 0 && imageHeight > 0) {
+                return formatImageLabel(imageWidth, imageHeight, mimeType)
+            }
+            return content.ifBlank { formatImageLabel(0, 0, mimeType) }
         }
         return formatPreview(content, category, maxLength)
     }
@@ -34,14 +45,20 @@ data class ClipItem(
 
     fun urlHost(): String? = if (category == CATEGORY_URL) extractUrlHost(content) else null
 
-    fun metadataSummary(): String = when (category) {
-        CATEGORY_IMAGE -> {
-            val ext = imageExtensionForMime(mimeType).uppercase(Locale.US)
-            if (content.startsWith("Image")) content else "IMG \u00b7 $ext"
+    fun metadataSummary(): String = when {
+        isImage || category == CATEGORY_IMAGE -> {
+            if (imageWidth > 0 && imageHeight > 0) {
+                formatImageLabel(imageWidth, imageHeight, mimeType)
+            } else if (content.startsWith("Image")) {
+                content
+            } else {
+                val ext = imageExtensionForMime(mimeType).uppercase(Locale.US)
+                "IMG \u00b7 $ext"
+            }
         }
-        CATEGORY_URL -> urlHost()?.let { "URL \u00b7 $it" } ?: "URL \u00b7 ${content.length} chars"
-        CATEGORY_OTP -> "OTP \u00b7 ${content.trim().length} digits"
-        CATEGORY_CODE -> "CODE \u00b7 ${content.length} chars"
+        category == CATEGORY_URL -> urlHost()?.let { "URL \u00b7 $it" } ?: "URL \u00b7 ${content.length} chars"
+        category == CATEGORY_OTP -> "OTP \u00b7 ${content.trim().length} digits"
+        category == CATEGORY_CODE -> "CODE \u00b7 ${content.length} chars"
         else -> {
             val words = content.trim().split(WHITESPACE_RUN_RE).count { it.isNotEmpty() }
             if (words >= 4) "TEXT \u00b7 ${words}w" else "TEXT \u00b7 ${content.length} chars"

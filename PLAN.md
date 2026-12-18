@@ -1,14 +1,19 @@
 # McPhee Keyboard Project Plan
 
-Personal Android keyboard (`InputMethodService`) built from scratch in Kotlin,
-running canonical McPhee (`mcphee.js`) via embedded QuickJS alongside deep
-SQLite paste history and configurable AI actions.
+Personal Android keyboard (`InputMethodService`) built from scratch in native
+Kotlin + Rust Harper JNI (`McPheeEngine` + `HarperGrammarBridge`) over canonical
+McPhee spec/dictionary assets (`spec/rules.json`, `en_US_2026`, `en-30k`,
+`en-bigrams`, `en-origins`), alongside persistent SQLite clipboard history,
+decoupled personal knowledge (`PersonalKnowledgeStore`), causal v2 telemetry,
+and configurable AI actions.
 
 See [docs/LAYOUT-AND-UI-DESIGN.md](docs/LAYOUT-AND-UI-DESIGN.md) for the active Android-first
 architecture, layout redesign, space-agnostic decoder, and unified Track A/B/C roadmap;
 [docs/issues/README.md](docs/issues/README.md) for all tracked field-test and telemetry issues
-(`01`–`14`); [docs/MCPHEE-INTEGRATION.md](docs/MCPHEE-INTEGRATION.md) for QuickJS bridge
-details; and [docs/EXISTING-PROJECTS.md](docs/EXISTING-PROJECTS.md) for the open-source survey.
+(`01`–`14`); [docs/MCPHEE-INTEGRATION.md](docs/MCPHEE-INTEGRATION.md) for the native McPhee
+engine integration and parity contract; [docs/TOUCH-CALIBRATION-WORK-ORDER.md](docs/TOUCH-CALIBRATION-WORK-ORDER.md)
+for the empirical touch-calibration redesign plan; and [docs/EXISTING-PROJECTS.md](docs/EXISTING-PROJECTS.md)
+for the open-source survey.
 
 ## Long-Term North Star: Continuous Cross-Device Personalization Loop
 
@@ -58,18 +63,19 @@ central direction of the project:
 - [x] Quick-bar clips in the top strip when McPhee finds zero issues, in-keyboard clipboard drawer (`ClipboardPanelView`), and full searchable `ClipboardHistoryActivity`
 - [x] Local typing telemetry (`TelemetryStore` + `TelemetryRepository` in `mcphee_telemetry.db`, toggleable in Settings, password/Direct Boot excluded) with `./scripts/pull-telemetry.sh` and `scripts/eval-telemetry.py`
 
-### Phase 3: Canonical McPhee Integration (v3.14.3 via QuickJS)
-- [x] Verbatim `mcphee.js` + dual Hunspell dictionaries + 30k frequencies + 100k bigrams + 60k word origins synced via `scripts/sync-mcphee.sh`
-- [x] `McPheeEngine` running `quickjs-kt-android` (with `quickjs-kt-jvm` substitution for host unit tests) and `SharedPreferences` `localStorage` bridge
-- [x] Debounced `ExtractedText` analysis with caret-word hiding, fail-closed `TextEditPlanner` span verification, and single-step `Undo`
-- [x] Top `McpheeStripView` (issue chips, backward `Fix`, status/retry recovery) and expandable `McpheePanelView` (`Issues`, `Caps`, `Origins`, `Dict`, per-package formality profiles)
-- [x] Interactive test playground inside `SettingsActivity`
+### Phase 3: Native Kotlin McPhee Engine & Cross-Platform Spec Parity (Completed)
+- [x] Canonical `spec/rules.json`, `spec/parity-fixtures.json`, and linguistic data assets (`en_US_2026` base dictionary, `en-30k`, `en-bigrams`, `en-origins`) synced via `scripts/sync-mcphee.sh` (`--data-only`)
+- [x] Native Kotlin `McPheeEngine` + `HunspellDictionary` + character-lattice Viterbi phrase decoder + Rust `harper-core` JNI grammar engine (`HarperGrammarBridge`), verified by `CrossPlatformParityTest`
+- [x] Decoupled `PersonalKnowledgeStore` (`mcphee_personal_knowledge.db`) for custom words, ignored words, not-rare words, repeat-exempt words, personal typos, and private/public personal snippets
+- [x] Causal schema v2 telemetry (`mcphee_telemetry.db`) linking operations via `operation_id` / `target_operation_id`, full press/release tap timings, `ui_events`, and `draft_commits`
+- [x] Debounced `ExtractedText` analysis with border-scrubbed ghost-placeholder quarantine (`InputBufferBorder`), fail-closed `TextEditPlanner` span verification, and single-step `Undo`
+- [x] Top `McpheeStripView`, `ActiveWordStripView`, expandable `McpheePanelView`, and interactive test playground inside `SettingsActivity`
 
 ## Planned Phases
 
-### Phase 4: Remote Dictionary Hub Sync
-- [ ] Configure authenticated server hub URL (`/<ADMIN_PREFIX>/api/mcphee/dict/`) in `settings.json` / Settings UI
-- [ ] Connect McPhee's built-in `options.remote` `fetch` bridge to `HttpURLConnection`/OkHttp so personal dictionary, ignored words, and `notRare` sets union-sync across desktop, web, and phone
+### Phase 4: Remote Personal-Knowledge Hub Sync
+- [ ] Configure authenticated server hub endpoint in `settings.json` / Settings UI once the cross-device sync interface is finalized
+- [ ] Sync `PersonalKnowledgeStore` records (`words`, `personalTypos`, `notRare`, `repeatExempt`, `ignored`, `snippets`) with versioned conflict resolution across Android, Web, and Linux PC
 
 ### Phase 5: Explicit LLM Action Toolbar (Completed 2026-12-11)
 - [x] Configurable outer-prompt buttons (`{{input}}`) configured via explicit backend choice (`local` llamafile/Ollama on LAN vs explicit remote HTTPS API key in `settings.json` / Settings UI / `scripts/push-llm-settings.sh`, with visible error notices and zero silent fallbacks)

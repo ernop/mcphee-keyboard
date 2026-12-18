@@ -58,13 +58,19 @@ internal object SharedHunspellCache {
     suspend fun parsePair(assetLoader: McPheeAssetLoader): PairResult = withContext(Dispatchers.Default) {
         coroutineScope {
             val primaryDef = async {
-                val aff = assetLoader.readText("vendor/typo/en_US.aff")
-                val dic = assetLoader.readText("vendor/typo/en_US.dic")
+                val (aff, dic) = McPheeAssetLoader.readHunspellPair(
+                    assetLoader,
+                    "vendor/typo/en_US.aff",
+                    "vendor/typo/en_US.dic",
+                )
                 HunspellDictionary.parse(aff, dic)
             }
             val dict2026Def = async {
-                val aff = assetLoader.readText("vendor/typo/en_US_2026.aff")
-                val dic = assetLoader.readText("vendor/typo/en_US_2026.dic")
+                val (aff, dic) = McPheeAssetLoader.readHunspellPair(
+                    assetLoader,
+                    "vendor/typo/en_US_2026.aff",
+                    "vendor/typo/en_US_2026.dic",
+                )
                 HunspellDictionary.parse(aff, dic)
             }
             PairResult(primaryDef.await(), dict2026Def.await())

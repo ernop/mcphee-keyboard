@@ -407,13 +407,13 @@ class McPheeEngineTest {
             "Expected src/main/assets under working dir ${Path.of("").toAbsolutePath()}"
         }
         val loader = object : McPheeAssetLoader {
-            override fun readText(relativePath: String): String {
+            override fun readBytes(relativePath: String): ByteArray {
                 val clean = relativePath.removePrefix("/").removePrefix("mcphee/")
-                val target = assetRoot.resolve("mcphee").resolve(clean)
-                return Files.newInputStream(target).use { input ->
-                    McPheeAssetLoader.readStream(input, relativePath)
-                }
+                return Files.readAllBytes(assetRoot.resolve("mcphee").resolve(clean))
             }
+
+            override fun readText(relativePath: String): String =
+                String(readBytes(relativePath), Charsets.UTF_8)
         }
         val logger = object : McPheeLogger {
             override fun info(msg: String) {}

@@ -181,10 +181,41 @@ internal class HunspellDictionary private constructor(
     companion object {
         const val MAX_INDEX_LEN = 24
 
+        /**
+         * Reads the declarative `SET <encoding>` header from raw `.aff` bytes so `.aff` and `.dic`
+         * files are decoded honestly from their own metadata rather than filename sniffing.
+         */
+        fun detectCharsetFromAff(affBytes: ByteArray): java.nio.charset.Charset {
+            val headerLen = minOf(affBytes.size, 4096)
+            val asciiHead = String(affBytes, 0, headerLen, Charsets.ISO_8859_1)
+            for (rawLine in asciiHead.lineSequence()) {
+                val line = rawLine.trim()
+                if (line.isEmpty() || line.startsWith("#")) continue
+                val parts = line.split(WHITESPACE_RE)
+                if (parts.size >= 2 && parts[0] == "SET") {
+                    return when (parts[1].uppercase(Locale.US)) {
+                        "UTF-8", "UTF8" -> Charsets.UTF_8
+                        "ISO8859-1", "ISO-8859-1", "LATIN1" -> Charsets.ISO_8859_1
+                        else -> java.nio.charset.Charset.forName(parts[1])
+                    }
+                }
+            }
+            return Charsets.UTF_8
+        }
+
+        private fun applyIconv(text: String, iconvRules: List<Pair<String, String>>): String {
+            var cur = text
+            for ((from, to) in iconvRules) {
+                if (from in cur) cur = cur.replace(from, to)
+            }
+            return cur
+        }
+
         fun parse(affText: String, dicText: String): HunspellDictionary {
             val pfxGroups = HashMap<Char, AffixGroup>(16)
             val sfxGroups = HashMap<Char, AffixGroup>(32)
             val repRules = ArrayList<Pair<String, String>>(96)
+            val iconvRules = ArrayList<Pair<String, String>>(4)
             var noSuggestFlag: Char? = null
             var onlyInCompoundFlag: Char? = null
 
@@ -196,6 +227,11 @@ internal class HunspellDictionary private constructor(
                 when (parts[0]) {
                     "NOSUGGEST" -> noSuggestFlag = parts[1].firstOrNull()
                     "ONLYINCOMPOUND" -> onlyInCompoundFlag = parts[1].firstOrNull()
+                    "ICONV" -> {
+                        if (parts.size >= 3 && parts[1].toIntOrNull() == null) {
+                            iconvRules.add(parts[1] to parts[2])
+                        }
+                    }
                     "REP" -> {
                         if (parts.size >= 3 && parts[1].toIntOrNull() == null) {
                             repRules.add(parts[1].replace('_', ' ') to parts[2].replace('_', ' '))
@@ -211,7 +247,7 @@ internal class HunspellDictionary private constructor(
                             val group = map[flag] ?: return@forEach
                             val strip = if (parts[2] == "0") "" else parts[2]
                             val rawAdd = if (parts[3] == "0") "" else parts[3]
-                            val add = rawAdd.substringBefore('/').replace('\u2019', '\'')
+                            val add = applyIconv(rawAdd.substringBefore('/'), iconvRules).replace('\u2019', '\'')
                             val cond = AffixCond.compile(parts[4])
                             group.rules.add(AffixRule(strip, add, cond, isPrefix))
                         }

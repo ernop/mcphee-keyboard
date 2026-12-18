@@ -417,19 +417,63 @@ class SpellCheckerMapperTest {
         assertTrue("Caller thread remained unblocked ($callerThread); canceled=$engineCanceled", job.isCompleted)
     }
 
+    @Test
+    fun mapsGrammarAndPunctuationIssuesInsteadOfSilentlyDroppingThem() {
+        val text = "He should of gone home"
+        val grammarFix = McPheeFix(start = 3, end = 12, to = "should have", automatic = true)
+        val punctFix = McPheeFix(start = 18, end = 22, to = "home.", automatic = false)
+        val analysis = McPheeAnalysis(
+            issues = listOf(
+                McPheeIssue(
+                    id = "grammar:3:12:should of",
+                    kind = "grammar",
+                    classification = "grammar",
+                    value = "should of",
+                    norm = "should of",
+                    start = 3,
+                    end = 12,
+                    bestFix = grammarFix,
+                    suggestions = listOf(grammarFix),
+                ),
+                McPheeIssue(
+                    id = "punctuation:18:22:home",
+                    kind = "punctuation",
+                    classification = "punctuation",
+                    value = "home",
+                    norm = "home",
+                    start = 18,
+                    end = 22,
+                    bestFix = punctFix,
+                    suggestions = listOf(punctFix),
+                ),
+            ),
+        )
+        val spans = SpellCheckerMapper.mapSentence(text, analysis, suggestionsLimit = 5)
+        val flagged = spans.filter { it.kind != SpellSpanKind.VALID }
+        assertEquals(2, flagged.size)
+        assertEquals(3, flagged[0].offset)
+        assertEquals(9, flagged[0].length)
+        assertEquals(SpellSpanKind.GRAMMAR, flagged[0].kind)
+        assertEquals(listOf("should have"), flagged[0].suggestions)
+        assertEquals(18, flagged[1].offset)
+        assertEquals(4, flagged[1].length)
+        assertEquals(SpellSpanKind.GRAMMAR, flagged[1].kind)
+        assertEquals(listOf("home."), flagged[1].suggestions)
+    }
+
     private fun createEngine(store: McPheeStorage): McPheeEngine {
         val assetRoot = Path.of("src/main/assets")
         check(Files.isDirectory(assetRoot)) {
             "Expected src/main/assets under working dir ${Path.of("").toAbsolutePath()}"
         }
         val loader = object : McPheeAssetLoader {
-            override fun readText(relativePath: String): String {
+            override fun readBytes(relativePath: String): ByteArray {
                 val clean = relativePath.removePrefix("/").removePrefix("mcphee/")
-                val target = assetRoot.resolve("mcphee").resolve(clean)
-                return Files.newInputStream(target).use { input ->
-                    McPheeAssetLoader.readStream(input, relativePath)
-                }
+                return Files.readAllBytes(assetRoot.resolve("mcphee").resolve(clean))
             }
+
+            override fun readText(relativePath: String): String =
+                String(readBytes(relativePath), Charsets.UTF_8)
         }
         val logger = object : McPheeLogger {
             override fun info(msg: String) {}

@@ -23,7 +23,11 @@ object SpaceCleaner {
     private val INVISIBLE_RE = Regex("[\u200B\uFEFF]")
     private val NBSP_TAB_RE = Regex("[\u00A0\t]+")
     private val MULTI_SPACE_RE = Regex(" {2,}")
-    private val URL_OR_EMAIL_RE = Regex("""(?:https?://|www\.)\S+|\S+@\S+\.\S+""")
+    private const val SENTENCE_ENDS = ".!?\u2026"
+    private const val TRAILING_CLOSERS = "\"'\u2019\u201d)]"
+    // Protected spans share McPheeSpec's canonical core exclusions (URLs, www., emails, backtick code).
+    private val protectedSpanRegex: Regex
+        get() = McPheeSpec.get().coreExclusionRegex
     // Stray space before single punctuation (does not collapse intentional "word ..." ellipsis spacing).
     private val SPACE_BEFORE_PUNCT_RE = Regex(""" +([,!?;:\)\]]|\.(?!\.))""")
     private val SPACE_AFTER_OPEN_RE = Regex("""([\(\[]) +""")
@@ -103,11 +107,11 @@ object SpaceCleaner {
         if (input.isEmpty()) return CleanResult(input, 0)
         var changes = 0
 
-        // Preserve URLs and emails verbatim via collision-free escaped PUA tokens so literal PUA text is never altered.
+        // Preserve URLs, emails, and inline backtick code verbatim via collision-free escaped PUA tokens.
         val protected = ArrayList<String>()
         val encoded = StringBuilder(input.length + 16)
         var cursor = 0
-        for (match in URL_OR_EMAIL_RE.findAll(input)) {
+        for (match in protectedSpanRegex.findAll(input)) {
             if (match.range.first > cursor) {
                 appendEscapedSegment(input.substring(cursor, match.range.first), encoded)
             }
@@ -140,7 +144,20 @@ object SpaceCleaner {
                 changes++
                 line = trimmedStart
             }
-            line = MULTI_SPACE_RE.replace(line) { changes++; " " }
+            // Match McPheeEngine.classifySpaceRun: preserve deliberate exact two-space sentence gaps,
+            // collapse 3+ sentence spaces to two, and collapse mid-sentence runs to one.
+            line = MULTI_SPACE_RE.replace(line) { m ->
+                val runStart = m.range.first
+                var idx = runStart - 1
+                while (idx >= 0 && line[idx] in TRAILING_CLOSERS) idx--
+                val afterSentence = idx >= 0 && line[idx] in SENTENCE_ENDS
+                if (afterSentence && m.value.length == 2) {
+                    m.value
+                } else {
+                    changes++
+                    if (afterSentence) "  " else " "
+                }
+            }
             line = SPACE_BEFORE_PUNCT_RE.replace(line) { m ->
                 changes++
                 m.groupValues[1]

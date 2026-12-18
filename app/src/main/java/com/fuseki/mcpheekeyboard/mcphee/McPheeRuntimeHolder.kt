@@ -1,6 +1,8 @@
 package com.fuseki.mcpheekeyboard.mcphee
 
 import android.content.Context
+import com.fuseki.mcpheekeyboard.knowledge.PersonalKnowledgeSnapshot
+import com.fuseki.mcpheekeyboard.knowledge.PersonalKnowledgeStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -132,6 +134,17 @@ object McPheeRuntimeHolder {
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val knowledgeSubscribed = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val knowledgeListener: (PersonalKnowledgeSnapshot) -> Unit = { snap ->
+        engineOrNull()?.applyPersonalKnowledge(
+            custom = snap.customWordKeys,
+            ignored = snap.ignoredWords,
+            notRare = snap.notRareWords,
+            typos = snap.personalTypos,
+            repeatExempt = snap.repeatExemptWords,
+        )
+    }
+
     private val controller = RuntimeInitController<Pair<Context, String>, McPheeEngine>(
         scope = scope,
         createAndInit = { (appContext, defaultProfile) ->
@@ -146,6 +159,14 @@ object McPheeRuntimeHolder {
                 val info = candidate.initialize(
                     customDictStorageKey = McPheeEngine.DEFAULT_STORAGE_KEY,
                     defaultProfile = defaultProfile,
+                )
+                val knowledge = PersonalKnowledgeStore.getInstance(appContext).snapshot()
+                candidate.applyPersonalKnowledge(
+                    custom = knowledge.customWordKeys,
+                    ignored = knowledge.ignoredWords,
+                    notRare = knowledge.notRareWords,
+                    typos = knowledge.personalTypos,
+                    repeatExempt = knowledge.repeatExemptWords,
                 )
                 candidate to info
             } catch (t: Throwable) {
@@ -165,11 +186,19 @@ object McPheeRuntimeHolder {
     fun engineOrNull(): McPheeEngine? = controller.engineOrNull()
 
     fun ensureStarted(context: Context, defaultProfile: String = "standard") {
-        controller.ensureStarted(context.applicationContext to defaultProfile)
+        val app = context.applicationContext
+        if (knowledgeSubscribed.compareAndSet(false, true)) {
+            PersonalKnowledgeStore.getInstance(app).addListener(knowledgeListener)
+        }
+        controller.ensureStarted(app to defaultProfile)
     }
 
     fun retry(context: Context, defaultProfile: String = "standard") {
-        controller.retry(context.applicationContext to defaultProfile)
+        val app = context.applicationContext
+        if (knowledgeSubscribed.compareAndSet(false, true)) {
+            PersonalKnowledgeStore.getInstance(app).addListener(knowledgeListener)
+        }
+        controller.retry(app to defaultProfile)
     }
 
     private const val PREFS_MCPHEE_STORAGE = "mcphee_local_storage"

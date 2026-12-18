@@ -1,18 +1,35 @@
 # McPhee on Android — Architecture and Integration Record
 
-> **2026-12-11 Cutover to 100% Native Kotlin:** QuickJS (`quickjs-kt`), `mcphee.js`,
-> `mcphee_bridge.js`, and `typo.min.js` were retired on 2026-12-11 in favor of a pure
-> native Kotlin implementation (`HunspellDictionary.kt` + `McPheeEngine.kt`) over the
-> bundled dictionary/frequency/bigram/origin data assets. Measured JVM speedups:
-> `init` `616ms → 110ms` (5.6×), cold `analyze` `261ms → 4ms` (65×), `analyzeForIme`
-> `241ms → 8ms` (30×), Hunspell `underilnes` `214ms → 6ms` (35×). See
-> [LAYOUT-AND-UI-DESIGN.md](LAYOUT-AND-UI-DESIGN.md#2-engine-architecture-100-native-kotlin-completed-2026-12-11).
-> The historical QuickJS integration record below is kept for context only.
+## Active Architecture (Native Kotlin + `spec/rules.json` Parity, 2026-12-18)
+
+QuickJS (`quickjs-kt`), `mcphee.js`, `mcphee_bridge.js`, and `typo.min.js` were
+retired on 2026-12-11. Android runs a native compiled Kotlin engine
+(`McPheeEngine.kt` + `HunspellDictionary.kt` + `McPheeSpec.kt`) plus native Rust
+`harper-core` JNI (`HarperGrammarBridge.kt`) over data-only assets synced from
+`../mcphee` via `./scripts/sync-mcphee.sh` (`sync-hosts.sh --data-only`):
+
+- **Canonical rule specification:** `app/src/main/assets/mcphee/spec/rules.json`
+  supplies all shared linguistic tables (modern supplement, contractions, common
+  typos, culture lists, stopwords, morphological stem rules, Viterbi/contextual
+  scoring parameters, and non-prose exclusions).
+- **Cross-platform parity suite:** `app/src/main/assets/mcphee/spec/parity-fixtures.json`
+  is executed verbatim by `CrossPlatformParityTest.kt` on Android JVM and by
+  `test/node/parity.js` on Web Node so semantic rules cannot drift silently.
+- **Measured native speedups vs retired QuickJS:** `init` `616ms -> 110ms` (5.6x),
+  cold `analyze` `261ms -> 4ms` (65x), `analyzeForIme` `241ms -> 8ms` (30x),
+  long Hunspell typo `underilnes -> underlines` `214ms -> 6ms` (35x).
+
+---
+
+## Archived Historical Record: 2026-12-10 QuickJS Prototype (Retired)
+
+> The section below is retained only as historical context for why QuickJS was
+> originally prototyped and later replaced by native Kotlin + `spec/rules.json`.
 
 Originally investigated 2026-09-01; implemented and verified 2026-12-10 in the
 standalone `mcphee-keyboard` repository against **McPhee 3.14.2** (`ernop/mcphee`).
 
-## Settled Architecture Decision: Embed QuickJS, Run Canonical `mcphee.js` Verbatim
+### Historical Prototype Decision (Superseded): Embed QuickJS, Run Canonical `mcphee.js` Verbatim
 
 McPhee's headless analysis API (`McPhee.create()`, `analyze()`, `pickCorrection()`,
 `suggest()`, `nearestMisspellingBehind()`, `localFix()`, `capsReport()`,

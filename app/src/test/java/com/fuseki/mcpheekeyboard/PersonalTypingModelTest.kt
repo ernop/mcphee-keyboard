@@ -129,4 +129,61 @@ class PersonalTypingModelTest {
         assertEquals(firstBuild.totalTokens, secondBuild.totalTokens)
         assertEquals(firstBuild.unigramBoostBits("like"), secondBuild.unigramBoostBits("like"), 1e-6f)
     }
+
+    @Test
+    fun causalOperationIdRevertCancelsOnlyRevertedInstanceWithoutGlobalPermanentBan() {
+        val suggester = loadSuggester()
+        val builder = PersonalTypingModel.Builder(isVerifiedWord = { w -> suggester.isKnownWord(w) })
+
+        // Two valid accepts and one reverted auto-correct sharing the same word pair.
+        builder.addCorrection(
+            PersonalTypingModel.CorrectionSample(
+                kind = "tap_suggestion_accepted",
+                beforeWord = "kike",
+                afterWord = "like",
+                operationId = "op_1",
+            ),
+        )
+        builder.addCorrection(
+            PersonalTypingModel.CorrectionSample(
+                kind = "auto_correct",
+                beforeWord = "kike",
+                afterWord = "like",
+                operationId = "op_2",
+            ),
+        )
+        builder.addCorrection(
+            PersonalTypingModel.CorrectionSample(
+                kind = "auto_correct_reverted",
+                beforeWord = "like",
+                afterWord = "kike",
+                operationId = "op_3",
+                targetOperationId = "op_2",
+            ),
+        )
+        builder.addCorrection(
+            PersonalTypingModel.CorrectionSample(
+                kind = "tap_suggestion_accepted",
+                beforeWord = "kike",
+                afterWord = "like",
+                operationId = "op_4",
+            ),
+        )
+        // Non-applied / aborted edits must never train the personal model.
+        builder.addCorrection(
+            PersonalTypingModel.CorrectionSample(
+                kind = "auto_correct",
+                beforeWord = "zzfake",
+                afterWord = "planet",
+                operationId = "op_5",
+                outcome = "aborted_stale",
+            ),
+        )
+
+        val model = builder.build()
+        val learned = model.verifiedCorrection("kike")
+        assertEquals("like", learned?.first)
+        assertEquals("Only op_2 should be cancelled, leaving op_1 and op_4 intact", 2, learned?.second)
+        assertNull("Aborted event must not train personal model", model.verifiedCorrection("zzfake"))
+    }
 }

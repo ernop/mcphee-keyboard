@@ -33,16 +33,22 @@ import com.fuseki.mcpheekeyboard.clipboard.ClipItem
 import com.fuseki.mcpheekeyboard.clipboard.ClipboardHistoryActivity
 import com.fuseki.mcpheekeyboard.clipboard.ClipboardRepository
 import com.fuseki.mcpheekeyboard.clipboard.PhraseItem
+import com.fuseki.mcpheekeyboard.knowledge.PersonalKnowledgeSnapshot
+import com.fuseki.mcpheekeyboard.knowledge.PersonalKnowledgeStore
+import com.fuseki.mcpheekeyboard.knowledge.PersonalSnippet
 import com.fuseki.mcpheekeyboard.llm.LlmAction
 import com.fuseki.mcpheekeyboard.llm.LlmClient
 import com.fuseki.mcpheekeyboard.llm.LlmConfig
 import com.fuseki.mcpheekeyboard.llm.LlmConfigStore
 import com.fuseki.mcpheekeyboard.llm.LlmResult
+import com.fuseki.mcpheekeyboard.mcphee.FieldPolicy
+import com.fuseki.mcpheekeyboard.mcphee.InputBufferBorder
 import com.fuseki.mcpheekeyboard.mcphee.McPheeAnalysis
 import com.fuseki.mcpheekeyboard.mcphee.McPheeBackwardFix
 import com.fuseki.mcpheekeyboard.mcphee.McPheeDictSummary
 import com.fuseki.mcpheekeyboard.mcphee.McPheeFix
 import com.fuseki.mcpheekeyboard.mcphee.McPheeIssue
+import com.fuseki.mcpheekeyboard.mcphee.McPheeIssueCategory
 import com.fuseki.mcpheekeyboard.mcphee.McPheeOriginReport
 import com.fuseki.mcpheekeyboard.mcphee.McPheeRuntimeHolder
 import com.fuseki.mcpheekeyboard.mcphee.ShiftMode
@@ -56,6 +62,7 @@ import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
 import com.fuseki.mcpheekeyboard.swipe.SwipeEngineHolder
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
 import com.fuseki.mcpheekeyboard.swipe.SwipeTextHelper
+import com.fuseki.mcpheekeyboard.telemetry.TelemetryIds
 import com.fuseki.mcpheekeyboard.telemetry.TelemetryRepository
 import com.fuseki.mcpheekeyboard.ui.ActionUtilityBarView
 import com.fuseki.mcpheekeyboard.ui.ActiveWordStripView
@@ -96,7 +103,15 @@ class KeyboardService :
     McpheePanelView.Listener,
     ClipboardPanelView.Listener {
 
-    private enum class DrawerMode { KEYS, MCPHEE, CLIPBOARD }
+    private enum class DrawerMode {
+        KEYS,
+        MCPHEE_ISSUES,
+        MCPHEE_AI,
+        CLIPBOARD;
+
+        val isMcpheePanelOpen: Boolean
+            get() = this == MCPHEE_ISSUES || this == MCPHEE_AI
+    }
     private enum class WordDeleteMode { WHOLE, BEFORE_CURSOR, AFTER_CURSOR }
 
     private data class LastSwipeState(
@@ -107,6 +122,7 @@ class KeyboardService :
         val wordEnd: Int?,
         val expectedCaret: Int?,
         val alternatives: List<String>,
+        val operationId: String,
     )
 
     private data class LastAutoCorrectState(
@@ -114,6 +130,7 @@ class KeyboardService :
         val correctedWord: String,
         val trailingText: String,
         val anchor: TextEditPlanner.PendingCaretAnchor,
+        val operationId: String,
     )
 
     private data class SurroundingSnapshot(
@@ -146,7 +163,10 @@ class KeyboardService :
     private lateinit var prefsStore: PrefsStore
     private var clipboardRepository: ClipboardRepository? = null
     private var telemetryRepository: TelemetryRepository? = null
+    private var personalKnowledgeStore: PersonalKnowledgeStore? = null
+    private var latestPersonalKnowledge: PersonalKnowledgeSnapshot = PersonalKnowledgeSnapshot()
     private var telemetrySessionOpen: Boolean = false
+    private var currentWordSeq: Int = 1
     private var currentInputType: Int = 0
     private var unlockedServicesStarted: Boolean = false
     private var userUnlockedReceiver: BroadcastReceiver? = null
@@ -166,6 +186,7 @@ class KeyboardService :
     private var currentPackageName: String? = null
     private var currentFieldId: Int = 0
     private var currentProfile: String = PrefsStore.PROFILE_STANDARD
+    private var currentFieldPolicy: FieldPolicy = FieldPolicy.DEFAULT
     private var currentFieldIsPassword: Boolean = false
     private var currentFieldIsIncognito: Boolean = false
     private var currentFieldSawSensitivePaste: Boolean = false
@@ -191,6 +212,7 @@ class KeyboardService :
     private var recentClips: List<ClipItem> = emptyList()
     private var savedPhrases: List<PhraseItem> = emptyList()
     private var lastUndoRecord: TextEditPlanner.UndoRecord? = null
+    private var lastUndoOperationId: String? = null
     private var lastUndoSetAtMs: Long = 0L
     private var lastUndoPackage: String? = null
     private var lastUndoFieldId: Int = 0
@@ -453,6 +475,7 @@ class KeyboardService :
         currentPackageName = newPkg
         currentFieldId = newFieldId
         currentProfile = prefsStore.profileForPackage(newPkg)
+        currentFieldPolicy = FieldPolicy.fromEditorInfo(attribute)
         currentFieldIsPassword = newIsPassword
         currentFieldIsIncognito = newIsIncognito
         currentFieldDisabledReason = disabledReasonFor(attribute)
@@ -737,6 +760,7 @@ class KeyboardService :
         if (!shouldRecordTelemetry()) return
         val repo = telemetryRepository ?: return
         telemetrySessionOpen = true
+        currentWordSeq = 1
         lastNonEmptySessionText = null
         lastNonEmptySessionIssueCount = null
         repo.beginSession(
@@ -748,6 +772,8 @@ class KeyboardService :
             versionCode = BuildConfig.VERSION_CODE,
             gitRef = BuildConfig.GIT_REF,
             heightPreset = prefsStore.heightPreset.id,
+            qwertyDesign = prefsStore.qwertyDesign.id,
+            touchAdaptMode = prefsStore.touchAdaptMode.id,
         )
     }
 
@@ -771,7 +797,7 @@ class KeyboardService :
         } else {
             null
         }
-        val liveText = rawLiveText?.let { TextEditPlanner.effectiveFieldText(it, currentPackageName) }
+        val liveText = rawLiveText?.let { InputBufferBorder.scrub(it, currentPackageName) }
         // Chat/search apps often clear the compose box on Send before onFinishInputView() runs;
         // retain the last non-empty snapshot from this session instead of dropping final_text.
         val finalText = when {
@@ -783,6 +809,15 @@ class KeyboardService :
             !liveText.isNullOrBlank() -> latestAnalysis?.counts?.total
             !cachedPreSendText.isNullOrBlank() -> cachedPreSendIssues
             else -> null
+        }
+        if (!finalText.isNullOrBlank() && shouldRecordTelemetry()) {
+            repo.recordDraftCommit(
+                tsMs = System.currentTimeMillis(),
+                appPackage = currentPackageName,
+                trigger = "session_close",
+                text = finalText,
+                issueCount = finalIssueCount,
+            )
         }
         repo.finishSession(
             endedAtMs = System.currentTimeMillis(),
@@ -800,6 +835,9 @@ class KeyboardService :
         prevWord: String? = null,
         suggestions: List<String> = activeSuggestions.map { it.word },
         swipePoints: List<SwipePoint>? = null,
+        tapMetrics: KeyboardView.KeyTapMetrics? = null,
+        wordSeq: Int? = currentWordSeq,
+        operationId: String? = null,
     ) {
         if (!shouldRecordTelemetry()) return
         if (!telemetrySessionOpen) openTelemetrySessionIfNeeded()
@@ -815,6 +853,18 @@ class KeyboardService :
             prevWord = prevWord,
             suggestions = suggestions,
             swipePoints = swipePoints,
+            downTsMs = tapMetrics?.downTsMs,
+            upTsMs = tapMetrics?.upTsMs,
+            durationMs = tapMetrics?.durationMs,
+            downX = tapMetrics?.downX,
+            downY = tapMetrics?.downY,
+            upX = tapMetrics?.upX,
+            upY = tapMetrics?.upY,
+            qwertyDesign = prefsStore.qwertyDesign.id,
+            heightPreset = prefsStore.heightPreset.id,
+            touchAdaptMode = prefsStore.touchAdaptMode.id,
+            wordSeq = wordSeq,
+            operationId = operationId,
         )
     }
 
@@ -827,6 +877,10 @@ class KeyboardService :
         offered: List<String> = emptyList(),
         chosenRank: Int? = null,
         latencyMs: Long? = null,
+        operationId: String? = null,
+        targetOperationId: String? = null,
+        outcome: String = "applied",
+        errorCode: String? = null,
     ) {
         if (!shouldRecordTelemetry()) return
         if (!telemetrySessionOpen) openTelemetrySessionIfNeeded()
@@ -840,6 +894,35 @@ class KeyboardService :
             offered = offered,
             chosenRank = chosenRank,
             latencyMs = latencyMs,
+            operationId = operationId,
+            targetOperationId = targetOperationId,
+            outcome = outcome,
+            errorCode = errorCode,
+        )
+    }
+
+    private fun recordUiTelemetry(
+        controlId: String,
+        action: String,
+        shownSummary: String? = null,
+        outcome: String = "applied",
+        errorCode: String? = null,
+        operationId: String? = null,
+        targetOperationId: String? = null,
+    ) {
+        if (!shouldRecordTelemetry()) return
+        telemetryRepository?.recordUiEvent(
+            tsMs = System.currentTimeMillis(),
+            controlId = controlId,
+            action = action,
+            drawerMode = drawerMode.name,
+            shownSummary = shownSummary,
+            issueCount = latestAnalysis?.counts?.total,
+            activeWord = activeWord,
+            outcome = outcome,
+            errorCode = errorCode,
+            operationId = operationId,
+            targetOperationId = targetOperationId,
         )
     }
 
@@ -849,6 +932,19 @@ class KeyboardService :
         unlockedServicesStarted = true
 
         telemetryRepository = TelemetryRepository.getInstance(this)
+        val pkStore = PersonalKnowledgeStore.getInstance(this)
+        personalKnowledgeStore = pkStore
+        latestPersonalKnowledge = pkStore.snapshot()
+        latestDictSummary = dictSummaryFromKnowledge(latestPersonalKnowledge)
+        serviceScope.launch {
+            pkStore.state.collectLatest { snap ->
+                latestPersonalKnowledge = snap
+                latestDictSummary = dictSummaryFromKnowledge(snap)
+                resetAnalysisDedupe()
+                scheduleSuggestionRefresh(delayMs = 0L)
+                renderUi()
+            }
+        }
         val configStore = LlmConfigStore(this)
         llmConfigStore = configStore
         latestLlmConfig = configStore.load()
@@ -882,6 +978,15 @@ class KeyboardService :
         renderUi()
     }
 
+    private fun dictSummaryFromKnowledge(snap: PersonalKnowledgeSnapshot): McPheeDictSummary =
+        McPheeDictSummary(
+            customWords = snap.customWordKeys.sorted(),
+            ignoredWords = snap.ignoredWords.sorted(),
+            notRareWords = snap.notRareWords.sorted(),
+            personalTypos = LinkedHashMap(snap.personalTypos),
+            repeatExemptWords = snap.repeatExemptWords.sorted(),
+        )
+
     private fun unregisterUserUnlockedReceiver() {
         val receiver = userUnlockedReceiver ?: return
         userUnlockedReceiver = null
@@ -890,7 +995,12 @@ class KeyboardService :
 
     // ---- KeyboardView.KeyboardActionListener ----
 
-    override fun onKeyPress(keyCode: Int, keyLabel: String, canonicalTap: SwipePoint?) {
+    override fun onKeyPress(
+        keyCode: Int,
+        keyLabel: String,
+        canonicalTap: SwipePoint?,
+        tapMetrics: KeyboardView.KeyTapMetrics?,
+    ) {
         val ic = currentInputConnection ?: return
         if (voiceListening || activeVoiceAnchor != null) {
             cancelVoiceDictation()
@@ -986,6 +1096,7 @@ class KeyboardService :
                     canonicalTap = canonicalTap,
                     activeWordBefore = activeBefore,
                     suggestions = suggsBefore,
+                    tapMetrics = tapMetrics,
                 )
                 shiftState.onCharacterCommitted()
                 updateShiftDisplay()
@@ -1102,6 +1213,7 @@ class KeyboardService :
             maxAlternatives = 4,
         )
         val offeredWords = candidates.map { it.word }
+        val swipeOpId = TelemetryIds.newOperationId("sw")
         recordKeyTelemetry(
             eventType = "swipe",
             keyCode = 0,
@@ -1109,6 +1221,7 @@ class KeyboardService :
             prevWord = prevWord,
             suggestions = offeredWords,
             swipePoints = points,
+            operationId = swipeOpId,
         )
         recordCorrectionTelemetry(
             kind = "swipe_commit",
@@ -1117,6 +1230,7 @@ class KeyboardService :
             contextBefore = beforeCursor,
             offered = offeredWords,
             chosenRank = 0,
+            operationId = swipeOpId,
         )
 
         lastUndoRecord = null
@@ -1165,6 +1279,7 @@ class KeyboardService :
             wordEnd = wordEnd,
             expectedCaret = expectedCaret,
             alternatives = alts,
+            operationId = swipeOpId,
         )
         refreshCursorWordContext(ic)
         renderStrip()
@@ -1175,32 +1290,49 @@ class KeyboardService :
 
     override fun onToggleMcpheePanel() {
         lastSwipeState = null
-        val closing = drawerMode == DrawerMode.MCPHEE && mcpheePanelView?.isShowingAiTab() != true
-        drawerMode = if (closing) DrawerMode.KEYS else DrawerMode.MCPHEE
-        if (drawerMode == DrawerMode.MCPHEE) {
+        val closing = drawerMode == DrawerMode.MCPHEE_ISSUES
+        drawerMode = if (closing) DrawerMode.KEYS else DrawerMode.MCPHEE_ISSUES
+        if (drawerMode == DrawerMode.MCPHEE_ISSUES) {
             mcpheePanelView?.openTab(McpheePanelView.Tab.ISSUES)
             refreshDictSummary()
             scheduleAnalyze(delayMs = 0L, force = true)
         }
+        recordUiTelemetry("strip_mcphee", if (closing) "close" else "open")
         syncDrawerVisibility()
         renderUi()
     }
 
     override fun onToggleAiPanel() {
         lastSwipeState = null
-        val closing = drawerMode == DrawerMode.MCPHEE && mcpheePanelView?.isShowingAiTab() == true
-        drawerMode = if (closing) DrawerMode.KEYS else DrawerMode.MCPHEE
-        if (drawerMode == DrawerMode.MCPHEE) {
+        val closing = drawerMode == DrawerMode.MCPHEE_AI
+        drawerMode = if (closing) DrawerMode.KEYS else DrawerMode.MCPHEE_AI
+        if (drawerMode == DrawerMode.MCPHEE_AI) {
             reloadLlmConfig()
             refreshAiContextSnapshot()
             mcpheePanelView?.openTab(McpheePanelView.Tab.AI)
         }
+        recordUiTelemetry("strip_ai", if (closing) "close" else "open")
         syncDrawerVisibility()
+        renderUi()
+    }
+
+    override fun onTabChanged(tab: McpheePanelView.Tab) {
+        if (!drawerMode.isMcpheePanelOpen) return
+        val nextMode = if (tab == McpheePanelView.Tab.AI) DrawerMode.MCPHEE_AI else DrawerMode.MCPHEE_ISSUES
+        if (drawerMode != nextMode) {
+            drawerMode = nextMode
+            if (nextMode == DrawerMode.MCPHEE_AI) {
+                reloadLlmConfig()
+                refreshAiContextSnapshot()
+            }
+        }
+        recordUiTelemetry("panel_tab", tab.name)
         renderUi()
     }
 
     override fun onRetryMcpheeInit() {
         if (!isUserUnlocked()) return
+        recordUiTelemetry("strip_retry", "retry_init")
         McPheeRuntimeHolder.retry(this, prefsStore.defaultProfile)
     }
 
@@ -1211,19 +1343,26 @@ class KeyboardService :
             add(bf.to)
             for (alt in bf.alternatives) add(alt.to)
         }
+        val opId = TelemetryIds.newOperationId("bf")
+        val err = applySpanEdit(
+            start = bf.start,
+            end = bf.end,
+            expectedOriginal = bf.from,
+            replacement = bf.to,
+            operationId = opId,
+        )
+        val outcome = if (err == null) "applied" else "aborted"
         recordCorrectionTelemetry(
             kind = "backward_fix_accepted",
             beforeWord = bf.from,
             afterWord = bf.to,
             offered = offered,
             chosenRank = 0,
+            operationId = opId,
+            outcome = outcome,
+            errorCode = err,
         )
-        applySpanEdit(
-            start = bf.start,
-            end = bf.end,
-            expectedOriginal = bf.from,
-            replacement = bf.to,
-        )
+        recordUiTelemetry("strip_backward_fix", "apply", shownSummary = "${bf.from}->${bf.to}", outcome = outcome, errorCode = err, operationId = opId)
     }
 
     override fun onApplyBackwardAlternative(fix: McPheeFix) {
@@ -1242,19 +1381,26 @@ class KeyboardService :
             listOf(fix.to)
         }
         val altIdx = bf?.alternatives?.indexOfFirst { it.to == fix.to } ?: -1
+        val opId = TelemetryIds.newOperationId("ba")
+        val err = applySpanEdit(
+            start = fix.start,
+            end = fix.end,
+            expectedOriginal = expected,
+            replacement = fix.to,
+            operationId = opId,
+        )
+        val outcome = if (err == null) "applied" else "aborted"
         recordCorrectionTelemetry(
             kind = "backward_alt_accepted",
             beforeWord = expected,
             afterWord = fix.to,
             offered = offered,
             chosenRank = if (altIdx >= 0) altIdx + 1 else null,
+            operationId = opId,
+            outcome = outcome,
+            errorCode = err,
         )
-        applySpanEdit(
-            start = fix.start,
-            end = fix.end,
-            expectedOriginal = expected,
-            replacement = fix.to,
-        )
+        recordUiTelemetry("strip_backward_alt", "apply", shownSummary = "$expected->${fix.to}", outcome = outcome, errorCode = err, operationId = opId)
     }
 
     override fun onActiveSuggestionClicked(suggestion: TapSuggestion, generation: Long) {
@@ -1295,6 +1441,9 @@ class KeyboardService :
 
         val offeredWords = binding.offeredWords
         val chosenIdx = offeredWords.indexOf(suggestion.word).takeIf { it >= 0 }
+        val suggOpId = TelemetryIds.newOperationId("ts")
+        telemetryRepository?.markWordTapOutcome(currentWordSeq, survived = (suggestion.word == slice.word))
+        currentWordSeq++
         recordCorrectionTelemetry(
             kind = "tap_suggestion_accepted",
             beforeWord = slice.word,
@@ -1303,7 +1452,9 @@ class KeyboardService :
             contextAfter = effectiveAfter,
             offered = offeredWords,
             chosenRank = chosenIdx,
+            operationId = suggOpId,
         )
+        recordUiTelemetry("active_strip_suggestion", "accept", shownSummary = "${slice.word}->${suggestion.word}", operationId = suggOpId)
         val afterRemainder = effectiveAfter.substring(slice.charsAfterCursor.coerceAtMost(effectiveAfter.length))
         val addSpace = TextEditPlanner.shouldAppendTrailingSpace(afterRemainder)
         val trailing = if (addSpace) " " else ""
@@ -1359,6 +1510,7 @@ class KeyboardService :
                     echoGraceMs = SWIPE_SELECTION_GRACE_MS,
                     extraTransientCarets = inFlightCarets,
                 ),
+                operationId = suggOpId,
             )
         } else {
             null
@@ -1451,6 +1603,7 @@ class KeyboardService :
             ic.endBatchEdit()
         }
 
+        val capOpId = TelemetryIds.newOperationId("cap")
         lastAutoCorrectState = LastAutoCorrectState(
             originalWord = slice.word,
             correctedWord = capitalized,
@@ -1463,12 +1616,15 @@ class KeyboardService :
                 echoGraceMs = SWIPE_SELECTION_GRACE_MS,
                 extraTransientCarets = inFlightCarets,
             ),
+            operationId = capOpId,
         )
         recordCorrectionTelemetry(
             kind = "word_capitalized",
             beforeWord = slice.word,
             afterWord = capitalized,
+            operationId = capOpId,
         )
+        recordUiTelemetry("active_strip_cap", "capitalize", shownSummary = "${slice.word}->$capitalized", operationId = capOpId)
         currentFieldLooksEmpty = false
         shiftState.onCharacterCommitted()
         updateShiftDisplay()
@@ -1477,7 +1633,11 @@ class KeyboardService :
         scheduleAnalyze(delayMs = 120L)
     }
 
-    override fun onSwipeAlternativeClicked(word: String) {
+    override fun onSwipeAlternativeClicked(word: String, generation: Long) {
+        if (generation != inputGeneration) {
+            recordUiTelemetry("active_strip_swipe_alt", "accept", outcome = "aborted_stale", errorCode = "STALE_GENERATION")
+            return
+        }
         val state = lastSwipeState ?: return
         val ic = currentInputConnection ?: return
         refreshJob?.cancel()
@@ -1489,13 +1649,7 @@ class KeyboardService :
             addAll(state.alternatives.filterNot { it.equals(word, ignoreCase = true) })
         }.take(4)
         val chosenIdx = state.alternatives.indexOfFirst { it.equals(word, ignoreCase = true) }
-        recordCorrectionTelemetry(
-            kind = "swipe_alt_accepted",
-            beforeWord = state.committedWord,
-            afterWord = word,
-            offered = listOf(state.committedWord) + state.alternatives,
-            chosenRank = if (chosenIdx >= 0) chosenIdx + 1 else null,
-        )
+        val altOpId = TelemetryIds.newOperationId("sa")
 
         suppressSwipeClearUntilMs = SystemClock.uptimeMillis() + SWIPE_SELECTION_GRACE_MS
 
@@ -1518,17 +1672,40 @@ class KeyboardService :
             }
             if (extracted == null || plan == null) {
                 Log.w(TAG, "Skipped stale swipe alternative replacement")
+                recordCorrectionTelemetry(
+                    kind = "swipe_alt_accepted",
+                    beforeWord = state.committedWord,
+                    afterWord = word,
+                    offered = listOf(state.committedWord) + state.alternatives,
+                    chosenRank = if (chosenIdx >= 0) chosenIdx + 1 else null,
+                    operationId = altOpId,
+                    targetOperationId = state.operationId,
+                    outcome = "aborted_stale",
+                    errorCode = "STALE_SPAN",
+                )
                 lastSwipeState = null
                 renderStrip()
                 return
             }
             if (!commitPlannedReplacement(ic, extracted.startOffset, plan)) {
+                recordCorrectionTelemetry(
+                    kind = "swipe_alt_accepted",
+                    beforeWord = state.committedWord,
+                    afterWord = word,
+                    offered = listOf(state.committedWord) + state.alternatives,
+                    chosenRank = if (chosenIdx >= 0) chosenIdx + 1 else null,
+                    operationId = altOpId,
+                    targetOperationId = state.operationId,
+                    outcome = "aborted",
+                    errorCode = "EDITOR_REJECTED",
+                )
                 lastSwipeState = null
                 showTransientNotice("Edit skipped: editor rejected selection")
                 renderStrip()
                 return
             }
             lastUndoRecord = plan.undoRecord
+            lastUndoOperationId = altOpId
             val newEnd = state.wordStart + word.length
             lastSwipeState = state.copy(
                 committedWord = word,
@@ -1536,12 +1713,24 @@ class KeyboardService :
                 wordEnd = newEnd,
                 expectedCaret = extracted.startOffset + newEnd,
                 alternatives = rotatedAlts,
+                operationId = altOpId,
             )
         } else {
             // Only reached on editors where getExtractedText() returned null; still fail-closed against text before cursor.
             val before = ic.getTextBeforeCursor(state.committedWord.length, 0)?.toString()
             if (before != state.committedWord) {
                 Log.w(TAG, "Skipped stale swipe alternative (no ExtractedText match)")
+                recordCorrectionTelemetry(
+                    kind = "swipe_alt_accepted",
+                    beforeWord = state.committedWord,
+                    afterWord = word,
+                    offered = listOf(state.committedWord) + state.alternatives,
+                    chosenRank = if (chosenIdx >= 0) chosenIdx + 1 else null,
+                    operationId = altOpId,
+                    targetOperationId = state.operationId,
+                    outcome = "aborted_stale",
+                    errorCode = "BEFORE_MISMATCH",
+                )
                 lastSwipeState = null
                 renderStrip()
                 return
@@ -1559,17 +1748,43 @@ class KeyboardService :
                 committedWord = word,
                 committedFullText = nextFullText,
                 alternatives = rotatedAlts,
+                operationId = altOpId,
             )
         }
 
+        recordCorrectionTelemetry(
+            kind = "swipe_alt_accepted",
+            beforeWord = state.committedWord,
+            afterWord = word,
+            offered = listOf(state.committedWord) + state.alternatives,
+            chosenRank = if (chosenIdx >= 0) chosenIdx + 1 else null,
+            operationId = altOpId,
+            targetOperationId = state.operationId,
+        )
+        recordUiTelemetry("active_strip_swipe_alt", "accept", shownSummary = "${state.committedWord}->$word", operationId = altOpId, targetOperationId = state.operationId)
         refreshCursorWordContext(ic)
         renderStrip()
         scheduleAnalyze(delayMs = 0L)
     }
 
-    override fun onAddActiveWordToDict(word: String) {
+    override fun onAddActiveWordToDict(word: String, generation: Long) {
+        if (generation != (activeSuggestionBinding?.generation ?: inputGeneration)) {
+            recordUiTelemetry("active_strip_dict_add", "add", outcome = "aborted_stale", errorCode = "STALE_GENERATION")
+            return
+        }
         val trimmed = word.trim()
         if (trimmed.isEmpty()) return
+        val opId = TelemetryIds.newOperationId("da")
+        val pk = personalKnowledgeStore
+        if (pk != null) {
+            pk.addCustomWord(trimmed)
+            recordCorrectionTelemetry(kind = "dict_add", beforeWord = trimmed, afterWord = trimmed, operationId = opId)
+            recordUiTelemetry("active_strip_dict_add", "add", shownSummary = trimmed, operationId = opId)
+            showTransientNotice("Added \"$trimmed\"")
+            scheduleSuggestionRefresh(delayMs = 0L)
+            scheduleAnalyze(delayMs = 0L, force = true)
+            return
+        }
         val engine = McPheeRuntimeHolder.engineOrNull() ?: return
         serviceScope.launch {
             runCatching { engine.addCustomWord(trimmed) }
@@ -1586,7 +1801,11 @@ class KeyboardService :
         }
     }
 
-    override fun onNextWordClicked(word: String) {
+    override fun onNextWordClicked(word: String, generation: Long) {
+        if (generation != inputGeneration) {
+            recordUiTelemetry("active_strip_next_word", "accept", outcome = "aborted_stale", errorCode = "STALE_GENERATION")
+            return
+        }
         val ic = currentInputConnection ?: return
         val snap = readSurrounding(ic, 8, 8)
         if (hasSelection || snap.hasSelection) return
@@ -1601,6 +1820,7 @@ class KeyboardService :
         refreshJob = null
         inputGeneration++
         lastUndoRecord = null
+        lastUndoOperationId = null
         lastSwipeState = null
         lastAutoCorrectState = null
         clearActiveSuggestions()
@@ -1633,13 +1853,86 @@ class KeyboardService :
         } else {
             clearAutoInsertedSpace()
         }
+        val nwOpId = TelemetryIds.newOperationId("nw")
         recordCorrectionTelemetry(
             kind = "next_word_accepted",
             beforeWord = SwipeTextHelper.extractPreviousWord(before),
             afterWord = word,
+            operationId = nwOpId,
         )
+        recordUiTelemetry("active_strip_next_word", "accept", shownSummary = word, operationId = nwOpId)
         shiftState.onCharacterCommitted()
         updateShiftDisplay()
+        renderStrip()
+        scheduleAnalyze(delayMs = BOUNDARY_ANALYZE_DEBOUNCE_MS)
+    }
+
+    override fun onPersonalSnippetClicked(snippet: PersonalSnippet, generation: Long) {
+        if (snippet.isPrivate && !currentFieldPolicy.allowPrivateSnippets) {
+            recordUiTelemetry("active_strip_snippet", "blocked_policy", outcome = "aborted", errorCode = "PRIVATE_FIELD_POLICY")
+            return
+        }
+        val ic = currentInputConnection ?: return
+        val binding = activeSuggestionBinding
+        val snap = readSurrounding(ic, 64, 32)
+        val slice = TapWordSuggester.extractActiveWord(snap.before, snap.after)
+        val liveCaret = snap.caret ?: resolveLiveExtractedCaret(ic)
+        val liveBeforePrefix = if (slice != null) {
+            snap.before.substring(0, (snap.before.length - slice.charsBeforeCursor).coerceAtLeast(0))
+        } else {
+            ""
+        }
+        if (
+            binding == null ||
+            slice == null ||
+            !binding.verifyForAcceptance(
+                clickedGeneration = generation,
+                currentGeneration = inputGeneration,
+                liveWord = slice.word,
+                liveCharsBeforeCursor = slice.charsBeforeCursor,
+                liveCharsAfterCursor = slice.charsAfterCursor,
+                liveBeforePrefix = liveBeforePrefix,
+                liveCaret = liveCaret,
+                liveHasSelection = hasSelection || snap.hasSelection,
+            )
+        ) {
+            recordUiTelemetry("active_strip_snippet", "accept", outcome = "aborted_stale", errorCode = "STALE_GENERATION")
+            clearActiveSuggestions()
+            renderStrip()
+            scheduleSuggestionRefresh(delayMs = 0L)
+            return
+        }
+        refreshJob?.cancel()
+        refreshJob = null
+        inputGeneration++
+        lastUndoRecord = null
+        lastUndoOperationId = null
+        lastSwipeState = null
+        lastAutoCorrectState = null
+        suppressedReSuggest = null
+        clearActiveSuggestions()
+        activeTapTrace.clear()
+        tapStream.clear()
+        invalidateLocalTypingState()
+        ic.beginBatchEdit()
+        try {
+            ic.finishComposingText()
+            val beforePart = slice.word.substring(0, slice.charsBeforeCursor)
+            val afterPart = slice.word.substring(slice.charsBeforeCursor)
+            ic.deleteSurroundingTextInCodePoints(
+                beforePart.codePointCount(0, beforePart.length),
+                afterPart.codePointCount(0, afterPart.length),
+            )
+            ic.commitText(snippet.expansion, 1)
+        } finally {
+            ic.endBatchEdit()
+        }
+        // Strict no-leak guardrail: never record private snippet expansions or triggers in telemetry.
+        if (!snippet.isPrivate) {
+            recordUiTelemetry("active_strip_snippet", "accept", shownSummary = snippet.trigger)
+        }
+        currentFieldLooksEmpty = false
+        refreshCursorAndSuggestions(ic)
         renderStrip()
         scheduleAnalyze(delayMs = BOUNDARY_ANALYZE_DEBOUNCE_MS)
     }
@@ -1708,7 +2001,11 @@ class KeyboardService :
         scheduleAnalyze(delayMs = BOUNDARY_ANALYZE_DEBOUNCE_MS)
     }
 
-    override fun onCrossSpaceMergeClicked(prevWord: String, currentWord: String, merged: String) {
+    override fun onCrossSpaceMergeClicked(prevWord: String, currentWord: String, merged: String, generation: Long) {
+        if (generation != (activeSuggestionBinding?.generation ?: inputGeneration)) {
+            recordUiTelemetry("active_strip_cross_space", "accept", outcome = "aborted_stale", errorCode = "STALE_GENERATION")
+            return
+        }
         val ic = currentInputConnection ?: return
         val snap = readSurrounding(ic, 64, 8)
         if (hasSelection || snap.hasSelection) {
@@ -1791,7 +2088,8 @@ class KeyboardService :
     }
 
     override fun onIssueChipClicked(issue: McPheeIssue) {
-        if (issue.kind == "echo" || issue.kind == "obscure") {
+        if (issue.category.isAuthorAdvisory) {
+            recordUiTelemetry("strip_issue_chip", "jump_advisory", shownSummary = issue.value)
             jumpToNextOccurrence(issue)
             return
         }
@@ -1802,17 +2100,24 @@ class KeyboardService :
             } else {
                 TextEditPlanner.sliceOrNull(lastAnalyzedText, fix.start, fix.end)
             }
+            val opId = TelemetryIds.newOperationId("ic")
+            val err = applySpanEdit(fix.start, fix.end, expected, fix.to, operationId = opId)
+            val outcome = if (err == null) "applied" else "aborted"
             recordCorrectionTelemetry(
                 kind = "issue_chip_accepted",
                 beforeWord = issue.value,
                 afterWord = fix.to,
                 offered = issue.suggestions.map { it.to },
                 chosenRank = 0,
+                operationId = opId,
+                outcome = outcome,
+                errorCode = err,
             )
-            applySpanEdit(fix.start, fix.end, expected, fix.to)
+            recordUiTelemetry("strip_issue_chip", "apply", shownSummary = "${issue.value}->${fix.to}", outcome = outcome, errorCode = err, operationId = opId)
             return
         }
-        drawerMode = DrawerMode.MCPHEE
+        drawerMode = DrawerMode.MCPHEE_ISSUES
+        recordUiTelemetry("strip_issue_chip", "open_panel", shownSummary = issue.value)
         syncDrawerVisibility()
         mcpheePanelView?.focusIssue(issue.id)
         if (!lastAnalyzedWithCaps) {
@@ -2222,14 +2527,20 @@ class KeyboardService :
             TextEditPlanner.sliceOrNull(lastAnalyzedText, fix.start, fix.end)
         }
         val rank = issue.suggestions.indexOfFirst { it.to == fix.to }.takeIf { it >= 0 }
+        val opId = TelemetryIds.newOperationId("pf")
+        val err = applySpanEdit(fix.start, fix.end, expected, fix.to, operationId = opId)
+        val outcome = if (err == null) "applied" else "aborted"
         recordCorrectionTelemetry(
             kind = "panel_fix_accepted",
             beforeWord = issue.value,
             afterWord = fix.to,
             offered = issue.suggestions.map { it.to },
             chosenRank = rank,
+            operationId = opId,
+            outcome = outcome,
+            errorCode = err,
         )
-        applySpanEdit(fix.start, fix.end, expected, fix.to)
+        recordUiTelemetry("panel_issue_fix", "apply", shownSummary = "${issue.value}->${fix.to}", outcome = outcome, errorCode = err, operationId = opId)
     }
 
     override fun onJumpOccurrence(issue: McPheeIssue) {
@@ -2237,8 +2548,16 @@ class KeyboardService :
     }
 
     override fun onAddCustomWord(word: String) {
+        val opId = TelemetryIds.newOperationId("da")
+        recordCorrectionTelemetry(kind = "dict_add", beforeWord = word, afterWord = word, operationId = opId)
+        recordUiTelemetry("panel_dict", "add", shownSummary = word, operationId = opId)
+        val pk = personalKnowledgeStore
+        if (pk != null) {
+            pk.addCustomWord(word)
+            scheduleAnalyze(delayMs = 0L, force = true)
+            return
+        }
         val engine = McPheeRuntimeHolder.engineOrNull() ?: return
-        recordCorrectionTelemetry(kind = "dict_add", beforeWord = word, afterWord = word)
         serviceScope.launch {
             runCatching { engine.addCustomWord(word) }
                 .onFailure { Log.e(TAG, "addCustomWord failed: ${it.javaClass.simpleName}") }
@@ -2248,6 +2567,13 @@ class KeyboardService :
     }
 
     override fun onRemoveCustomWord(word: String) {
+        recordUiTelemetry("panel_dict", "remove", shownSummary = word)
+        val pk = personalKnowledgeStore
+        if (pk != null) {
+            pk.removeCustomWord(word)
+            scheduleAnalyze(delayMs = 0L, force = true)
+            return
+        }
         val engine = McPheeRuntimeHolder.engineOrNull() ?: return
         serviceScope.launch {
             runCatching { engine.removeCustomWord(word) }
@@ -2258,8 +2584,16 @@ class KeyboardService :
     }
 
     override fun onIgnoreWord(word: String) {
+        val opId = TelemetryIds.newOperationId("di")
+        recordCorrectionTelemetry(kind = "dict_ignore", beforeWord = word, afterWord = word, operationId = opId)
+        recordUiTelemetry("panel_dict", "ignore", shownSummary = word, operationId = opId)
+        val pk = personalKnowledgeStore
+        if (pk != null) {
+            pk.ignoreWord(word)
+            scheduleAnalyze(delayMs = 0L, force = true)
+            return
+        }
         val engine = McPheeRuntimeHolder.engineOrNull() ?: return
-        recordCorrectionTelemetry(kind = "dict_ignore", beforeWord = word, afterWord = word)
         serviceScope.launch {
             runCatching { engine.ignoreWord(word) }
                 .onFailure { Log.e(TAG, "ignoreWord failed: ${it.javaClass.simpleName}") }
@@ -2269,6 +2603,13 @@ class KeyboardService :
     }
 
     override fun onUnignoreWord(word: String) {
+        recordUiTelemetry("panel_dict", "unignore", shownSummary = word)
+        val pk = personalKnowledgeStore
+        if (pk != null) {
+            pk.unignoreWord(word)
+            scheduleAnalyze(delayMs = 0L, force = true)
+            return
+        }
         val engine = McPheeRuntimeHolder.engineOrNull() ?: return
         serviceScope.launch {
             runCatching { engine.unignoreWord(word) }
@@ -2279,6 +2620,13 @@ class KeyboardService :
     }
 
     override fun onUnignoreAll() {
+        recordUiTelemetry("panel_dict", "unignore_all")
+        val pk = personalKnowledgeStore
+        if (pk != null) {
+            pk.unignoreAll()
+            scheduleAnalyze(delayMs = 0L, force = true)
+            return
+        }
         val engine = McPheeRuntimeHolder.engineOrNull() ?: return
         serviceScope.launch {
             runCatching { engine.unignoreAll() }
@@ -2290,6 +2638,7 @@ class KeyboardService :
 
     override fun onIgnoreRepeat(norm: String) {
         val engine = McPheeRuntimeHolder.engineOrNull() ?: return
+        recordUiTelemetry("panel_dict", "ignore_repeat", shownSummary = norm)
         serviceScope.launch {
             runCatching { engine.ignoreRepeat(norm) }
                 .onFailure { Log.e(TAG, "ignoreRepeat failed: ${it.javaClass.simpleName}") }
@@ -2299,8 +2648,16 @@ class KeyboardService :
     }
 
     override fun onMarkNotRare(word: String) {
+        val opId = TelemetryIds.newOperationId("nr")
+        recordCorrectionTelemetry(kind = "dict_not_rare", beforeWord = word, afterWord = word, operationId = opId)
+        recordUiTelemetry("panel_dict", "mark_not_rare", shownSummary = word, operationId = opId)
+        val pk = personalKnowledgeStore
+        if (pk != null) {
+            pk.markNotRare(word)
+            scheduleAnalyze(delayMs = 0L, force = true)
+            return
+        }
         val engine = McPheeRuntimeHolder.engineOrNull() ?: return
-        recordCorrectionTelemetry(kind = "dict_not_rare", beforeWord = word, afterWord = word)
         serviceScope.launch {
             runCatching { engine.markNotRare(word) }
                 .onFailure { Log.e(TAG, "markNotRare failed: ${it.javaClass.simpleName}") }
@@ -2310,6 +2667,13 @@ class KeyboardService :
     }
 
     override fun onUnmarkNotRare(word: String) {
+        recordUiTelemetry("panel_dict", "unmark_not_rare", shownSummary = word)
+        val pk = personalKnowledgeStore
+        if (pk != null) {
+            pk.unmarkNotRare(word)
+            scheduleAnalyze(delayMs = 0L, force = true)
+            return
+        }
         val engine = McPheeRuntimeHolder.engineOrNull() ?: return
         serviceScope.launch {
             runCatching { engine.unmarkNotRare(word) }
@@ -2926,12 +3290,18 @@ class KeyboardService :
                     renderStrip()
                     return
                 }
+                val undoOpId = TelemetryIds.newOperationId("un")
+                val targetOpId = lastUndoOperationId
                 recordCorrectionTelemetry(
                     kind = "edit_undone",
                     beforeWord = undo.expectedAfterText.slice(undo.afterStart until undo.afterEnd.coerceAtMost(undo.expectedAfterText.length)).take(64),
                     afterWord = undo.beforeSlice.take(64),
+                    operationId = undoOpId,
+                    targetOperationId = targetOpId,
                 )
+                recordUiTelemetry("utility_undo", "undo", operationId = undoOpId, targetOperationId = targetOpId)
                 lastUndoRecord = null
+                lastUndoOperationId = null
                 refreshCursorAndSuggestions(ic)
                 renderStrip()
                 scheduleAnalyze(delayMs = 0L)
@@ -2939,13 +3309,18 @@ class KeyboardService :
             }
             if (undo.isFullFieldClear) {
                 val snap = readSurrounding(ic, 64, 64)
-                val effective = TextEditPlanner.effectiveFieldText(snap.before + snap.after, currentPackageName)
+                val effective = snap.before + snap.after
                 if (effective.isBlank()) {
+                    val undoOpId = TelemetryIds.newOperationId("un")
+                    val targetOpId = lastUndoOperationId
                     recordCorrectionTelemetry(
                         kind = "edit_undone",
                         beforeWord = "",
                         afterWord = undo.beforeSlice.take(64),
+                        operationId = undoOpId,
+                        targetOperationId = targetOpId,
                     )
+                    recordUiTelemetry("utility_undo", "undo_clear", operationId = undoOpId, targetOperationId = targetOpId)
                     invalidateLocalTypingState()
                     ic.beginBatchEdit()
                     try {
@@ -2955,6 +3330,7 @@ class KeyboardService :
                         ic.endBatchEdit()
                     }
                     lastUndoRecord = null
+                    lastUndoOperationId = null
                     refreshCursorAndSuggestions(ic)
                     renderStrip()
                     scheduleAnalyze(delayMs = 0L)
@@ -2965,7 +3341,9 @@ class KeyboardService :
                 TAG,
                 "UNDO_REJECTED_NO_EXTRACTED fullClear=${undo.isFullFieldClear} pkg=${currentPackageName ?: "unknown"}",
             )
+            recordUiTelemetry("utility_undo", "undo", outcome = "aborted", errorCode = "NO_EXTRACTED")
             lastUndoRecord = null
+            lastUndoOperationId = null
             showTransientNotice("Undo unavailable in this field")
             renderStrip()
             return
@@ -3106,13 +3484,17 @@ class KeyboardService :
         val ic = currentInputConnection ?: return
         val extracted = readExtractedText(ic)
         if (extracted != null && extracted.startOffset == 0) {
-            val fullText = extracted.text?.toString().orEmpty()
-            if (fullText.isEmpty()) return
+            val fullText = InputBufferBorder.scrub(extracted.text?.toString().orEmpty(), currentPackageName)
+            if (fullText.isEmpty()) {
+                recordUiTelemetry("utility_copy_all", "copy", outcome = "no_op", errorCode = "EMPTY_OR_GHOST")
+                return
+            }
             if (isSensitiveFieldSession()) {
                 clipboardRepository?.copyToSystemClipboard(fullText)
             } else {
                 clipboardRepository?.copyAndRecord(fullText, currentPackageName)
             }
+            recordUiTelemetry("utility_copy_all", "copy")
             flashCopiedFeedback()
             return
         }
@@ -3144,8 +3526,20 @@ class KeyboardService :
                 return
             }
             val rawText = extracted.text?.toString().orEmpty()
-            val effectiveText = TextEditPlanner.effectiveFieldText(rawText, currentPackageName)
-            if (effectiveText.isEmpty()) return
+            val effectiveText = InputBufferBorder.scrub(rawText, currentPackageName)
+            if (effectiveText.isEmpty()) {
+                recordUiTelemetry("utility_clear_all", "clear", outcome = "no_op", errorCode = "EMPTY_OR_GHOST")
+                return
+            }
+            if (shouldRecordTelemetry()) {
+                telemetryRepository?.recordDraftCommit(
+                    tsMs = System.currentTimeMillis(),
+                    appPackage = currentPackageName,
+                    trigger = "clear_all",
+                    text = effectiveText,
+                    issueCount = latestAnalysis?.counts?.total,
+                )
+            }
             val plan = TextEditPlanner.planReplacement(
                 currentText = rawText,
                 caretStart = extracted.selectionStart,
@@ -3258,7 +3652,10 @@ class KeyboardService :
             var anyUpdated = false
             var allSucceeded = true
             val loadedProfile = try {
-                repo.loadTouchCalibration()
+                repo.loadTouchCalibration(
+                    qwertyDesign = prefsStore.qwertyDesign.id,
+                    heightPreset = prefsStore.heightPreset.id,
+                )
             } catch (ce: CancellationException) {
                 throw ce
             } catch (err: Throwable) {
@@ -3299,7 +3696,7 @@ class KeyboardService :
 
     private fun syncDrawerVisibility() {
         keyboardView?.visibility = if (drawerMode == DrawerMode.KEYS) View.VISIBLE else View.GONE
-        mcpheePanelView?.visibility = if (drawerMode == DrawerMode.MCPHEE) View.VISIBLE else View.GONE
+        mcpheePanelView?.visibility = if (drawerMode.isMcpheePanelOpen) View.VISIBLE else View.GONE
         clipboardPanelView?.visibility = if (drawerMode == DrawerMode.CLIPBOARD) View.VISIBLE else View.GONE
     }
 
@@ -3336,11 +3733,14 @@ class KeyboardService :
                         keyLabel = "\u232b",
                         activeWordBefore = swipeState.committedWord,
                     )
+                    val revOpId = TelemetryIds.newOperationId("sr")
                     recordCorrectionTelemetry(
                         kind = "swipe_reverted",
                         beforeWord = swipeState.committedWord,
                         afterWord = "",
                         offered = listOf(swipeState.committedWord) + swipeState.alternatives,
+                        operationId = revOpId,
+                        targetOperationId = swipeState.operationId,
                     )
                     lastSwipeState = null
                     activeTapTrace.clear()
@@ -3366,6 +3766,9 @@ class KeyboardService :
         } else {
             tapStream.popLast()
             ic.deleteSurroundingTextInCodePoints(1, 0)
+        }
+        if (!deletedSelection && activeBefore != null) {
+            telemetryRepository?.markWordTapOutcome(currentWordSeq, survived = false)
         }
         recordKeyTelemetry(
             eventType = "backspace",
@@ -3459,10 +3862,20 @@ class KeyboardService :
             (explicitSearchOrNavAction || (!multiLine && action != EditorInfo.IME_ACTION_NONE && action != EditorInfo.IME_ACTION_UNSPECIFIED))
         ) {
             if (shouldRecordTelemetry()) {
-                readExtractedText(ic)?.text?.toString()?.takeIf { it.isNotBlank() }?.let {
-                    lastNonEmptySessionText = it
-                    lastNonEmptySessionIssueCount = latestAnalysis?.counts?.total
-                }
+                readExtractedText(ic)?.text?.toString()
+                    ?.let { InputBufferBorder.scrub(it, currentPackageName) }
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { cleanDraft ->
+                        lastNonEmptySessionText = cleanDraft
+                        lastNonEmptySessionIssueCount = latestAnalysis?.counts?.total
+                        telemetryRepository?.recordDraftCommit(
+                            tsMs = System.currentTimeMillis(),
+                            appPackage = currentPackageName,
+                            trigger = "enter_send",
+                            text = cleanDraft,
+                            issueCount = latestAnalysis?.counts?.total,
+                        )
+                    }
             }
             invalidateLocalTypingState()
             ic.performEditorAction(action)
@@ -3652,6 +4065,9 @@ class KeyboardService :
             } finally {
                 ic.endBatchEdit()
             }
+            val acOpId = TelemetryIds.newOperationId("ac")
+            telemetryRepository?.markWordTapOutcome(currentWordSeq, survived = false)
+            currentWordSeq++
             if (recordTelem) {
                 recordCorrectionTelemetry(
                     kind = "auto_correct",
@@ -3660,6 +4076,7 @@ class KeyboardService :
                     contextBefore = textBeforeForContext,
                     offered = offeredWords,
                     chosenRank = 0,
+                    operationId = acOpId,
                 )
             }
 
@@ -3675,6 +4092,7 @@ class KeyboardService :
                     echoGraceMs = SWIPE_SELECTION_GRACE_MS,
                     extraTransientCarets = inFlightCarets,
                 ),
+                operationId = acOpId,
             )
             renderStrip()
             applyLocalAutoShiftAfterBoundary(boundaryText, lastCharBeforeBoundary)
@@ -3683,6 +4101,10 @@ class KeyboardService :
             return
         }
 
+        if (currentWord != null) {
+            telemetryRepository?.markWordTapOutcome(currentWordSeq, survived = true)
+            currentWordSeq++
+        }
         if (recordTelem && currentWord != null && offeredWords.isNotEmpty() && !offeredWords.first().equals(currentWord, ignoreCase = false)) {
             recordCorrectionTelemetry(
                 kind = "suggestion_ignored",
@@ -3690,6 +4112,7 @@ class KeyboardService :
                 afterWord = currentWord,
                 offered = offeredWords,
                 chosenRank = null,
+                operationId = TelemetryIds.newOperationId("ig"),
             )
         }
         lastAutoCorrectState = null
@@ -3770,11 +4193,15 @@ class KeyboardService :
         } finally {
             ic.endBatchEdit()
         }
+        val revOpId = TelemetryIds.newOperationId("rv")
         recordCorrectionTelemetry(
             kind = "auto_correct_reverted",
             beforeWord = state.correctedWord,
             afterWord = state.originalWord,
+            operationId = revOpId,
+            targetOperationId = state.operationId,
         )
+        recordUiTelemetry("auto_correct_revert", "revert", shownSummary = "${state.correctedWord}->${state.originalWord}", operationId = revOpId, targetOperationId = state.operationId)
         sessionRevertedWords.add(state.originalWord.replace('\u2019', '\'').lowercase(Locale.US))
         lastAutoCorrectState = null
         lastUndoRecord = null
@@ -4818,7 +5245,7 @@ class KeyboardService :
                 lastAnalyzedBaseOffset = extracted.startOffset
                 lastAnalyzedCaret = 0
                 lastAnalyzedProfile = currentProfile
-                lastAnalyzedWithCaps = drawerMode == DrawerMode.MCPHEE
+                lastAnalyzedWithCaps = drawerMode.isMcpheePanelOpen
                 lastAnalyzedGen = genAtStart
                 renderUi()
                 return@launch
@@ -4829,7 +5256,7 @@ class KeyboardService :
                 null
             }
             val backwardCaret = extracted.selectionEnd.coerceIn(0, text.length)
-            val includeCaps = drawerMode == DrawerMode.MCPHEE
+            val includeCaps = drawerMode.isMcpheePanelOpen
             val profileSnapshot = currentProfile
 
             if (
@@ -4890,7 +5317,8 @@ class KeyboardService :
         expectedOriginal: String?,
         replacement: String,
         expectedBaseOffset: Int? = lastAnalyzedBaseOffset,
-    ) {
+        operationId: String? = null,
+    ): String? {
         lastSwipeState = null
         lastAutoCorrectState = null
         clearAutoInsertedSpace()
@@ -4899,10 +5327,10 @@ class KeyboardService :
             Log.w(TAG, "SPAN_EDIT_REJECTED_NO_EXPECTED start=$start end=$end")
             showTransientNotice("Edit skipped: text changed")
             scheduleAnalyze(delayMs = 0L)
-            return
+            return "NO_EXPECTED"
         }
-        val ic = currentInputConnection ?: return
-        val extracted = readExtractedText(ic) ?: return
+        val ic = currentInputConnection ?: return "NO_IC"
+        val extracted = readExtractedText(ic) ?: return "NO_EXTRACTED"
         if (expectedBaseOffset != null && extracted.startOffset != expectedBaseOffset) {
             Log.w(
                 TAG,
@@ -4910,9 +5338,9 @@ class KeyboardService :
             )
             showTransientNotice("Edit skipped: field scrolled")
             scheduleAnalyze(delayMs = 0L)
-            return
+            return "BASE_DRIFT"
         }
-        val currentText = extracted.text?.toString() ?: return
+        val currentText = extracted.text?.toString() ?: return "NO_TEXT"
         val plan = TextEditPlanner.planReplacement(
             currentText = currentText,
             caretStart = extracted.selectionStart,
@@ -4926,18 +5354,20 @@ class KeyboardService :
         if (plan == null) {
             Log.w(TAG, "Skipped stale McPhee span edit")
             scheduleAnalyze(delayMs = 0L)
-            return
+            return "STALE_SPAN"
         }
         if (!commitPlannedReplacement(ic, extracted.startOffset, plan)) {
             showTransientNotice("Edit skipped: editor rejected selection")
             scheduleAnalyze(delayMs = 0L)
-            return
+            return "EDITOR_REJECTED"
         }
         hasSelection = false
         lastUndoRecord = plan.undoRecord
+        lastUndoOperationId = operationId
         refreshCursorAndSuggestions(ic)
         renderStrip()
         scheduleAnalyze(delayMs = 0L)
+        return null
     }
 
     private fun applyFullRewrite(
@@ -5070,6 +5500,16 @@ class KeyboardService :
     }
 
     private fun refreshDictSummary() {
+        val pk = personalKnowledgeStore
+        if (pk != null) {
+            val snap = pk.snapshot()
+            latestPersonalKnowledge = snap
+            latestDictSummary = dictSummaryFromKnowledge(snap)
+            resetAnalysisDedupe()
+            scheduleSuggestionRefresh(delayMs = 0L)
+            renderUi()
+            return
+        }
         val engine = McPheeRuntimeHolder.engineOrNull() ?: return
         serviceScope.launch {
             runCatching { engine.dictSummary() }
@@ -5127,20 +5567,25 @@ class KeyboardService :
         } else {
             emptyList()
         }
+        val allowPrivateSnippets = currentFieldPolicy.allowPrivateSnippets && !currentFieldSawSensitivePaste
+        val matchingSnippets = if (curWord != null) {
+            latestPersonalKnowledge.matchSnippets(curWord, allowPrivate = allowPrivateSnippets, limit = 2)
+        } else {
+            emptyList()
+        }
         val allowStripClips = !currentFieldIsPassword &&
             isUserUnlocked() &&
             curWord == null &&
             cursorWordContext == null &&
             currentFieldLooksEmpty
-        val showingAi = drawerMode == DrawerMode.MCPHEE && mcpheePanelView?.isShowingAiTab() == true
         stripView?.render(
             runtimeState = runtimeState,
             analysis = latestAnalysis,
             backwardFix = latestBackwardFix,
             activeWordIsUnknown = activeUnknown,
             fieldDisabledReason = currentFieldDisabledReason,
-            activeMcpheePanel = drawerMode == DrawerMode.MCPHEE && !showingAi,
-            activeAiPanel = showingAi,
+            activeMcpheePanel = drawerMode == DrawerMode.MCPHEE_ISSUES,
+            activeAiPanel = drawerMode == DrawerMode.MCPHEE_AI,
             activeClipPanel = drawerMode == DrawerMode.CLIPBOARD,
             transientNotice = transientNotice,
             voiceListening = voiceListening,
@@ -5158,6 +5603,7 @@ class KeyboardService :
             crossSpaceMerge = activeCrossSpaceMerge,
             allowClipStripChips = allowStripClips,
             recentClips = recentClips,
+            matchingSnippets = matchingSnippets,
         )
     }
 
@@ -5166,27 +5612,40 @@ class KeyboardService :
         beforeChars: Int,
         afterChars: Int,
     ): SurroundingSnapshot {
+        val rawBefore: String
+        val rawAfter: String
+        val hasSel: Boolean
+        val absCaret: Int?
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val st = runCatching { ic.getSurroundingText(beforeChars, afterChars, 0) }.getOrNull()
                 ?: return SurroundingSnapshot("", "", hasSelection = false, caret = null)
             val text = st.text
             val low = minOf(st.selectionStart, st.selectionEnd).coerceIn(0, text.length)
             val high = maxOf(st.selectionStart, st.selectionEnd).coerceIn(0, text.length)
-            val absCaret = if (low == high && st.offset >= 0 && st.selectionStart >= 0) st.offset + low else null
-            return SurroundingSnapshot(
-                before = text.subSequence(0, low).toString(),
-                after = text.subSequence(high, text.length).toString(),
-                hasSelection = low != high,
-                caret = absCaret,
-            )
+            rawBefore = text.subSequence(0, low).toString()
+            rawAfter = text.subSequence(high, text.length).toString()
+            hasSel = low != high
+            absCaret = if (low == high && st.offset >= 0 && st.selectionStart >= 0) st.offset + low else null
+        } else {
+            val selected = runCatching { ic.getSelectedText(0) }.getOrNull()
+            if (!selected.isNullOrEmpty()) {
+                return SurroundingSnapshot("", "", hasSelection = true, caret = null)
+            }
+            rawBefore = runCatching { ic.getTextBeforeCursor(beforeChars, 0)?.toString() }.getOrNull().orEmpty()
+            rawAfter = runCatching { ic.getTextAfterCursor(afterChars, 0)?.toString() }.getOrNull().orEmpty()
+            hasSel = false
+            absCaret = null
         }
-        val selected = runCatching { ic.getSelectedText(0) }.getOrNull()
-        if (!selected.isNullOrEmpty()) {
-            return SurroundingSnapshot("", "", hasSelection = true, caret = null)
-        }
-        val before = runCatching { ic.getTextBeforeCursor(beforeChars, 0)?.toString() }.getOrNull().orEmpty()
-        val after = runCatching { ic.getTextAfterCursor(afterChars, 0)?.toString() }.getOrNull().orEmpty()
-        return SurroundingSnapshot(before = before, after = after, hasSelection = false, caret = null)
+        // Single border quarantine: scrub Gmail/WebView ghost placeholders ONCE at the InputConnection boundary.
+        val isGhost = TextEditPlanner.isHostGhostPlaceholder(rawBefore + rawAfter, currentPackageName)
+        val cleanBefore = if (isGhost) "" else InputBufferBorder.scrub(rawBefore, currentPackageName)
+        val cleanAfter = if (isGhost) "" else InputBufferBorder.scrub(rawAfter, currentPackageName)
+        return SurroundingSnapshot(
+            before = cleanBefore,
+            after = cleanAfter,
+            hasSelection = hasSel,
+            caret = if (isGhost) 0 else absCaret,
+        )
     }
 
     private fun readVerifiedClearSnapshot(ic: InputConnection): TextEditPlanner.VerifiedClearSnapshot? {

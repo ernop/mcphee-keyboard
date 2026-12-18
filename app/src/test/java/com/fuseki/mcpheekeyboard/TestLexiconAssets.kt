@@ -18,28 +18,25 @@ internal object TestLexiconAssets {
         Files.readString(mcpheeRoot.resolve("vendor/wordfreq/en-bigrams.txt"))
     }
 
+    private val loader = object : McPheeAssetLoader {
+        override fun readBytes(relativePath: String): ByteArray =
+            Files.readAllBytes(mcpheeRoot.resolve(relativePath))
+
+        override fun readText(relativePath: String): String =
+            String(readBytes(relativePath), Charsets.UTF_8)
+    }
+
     val primaryHunspell: HunspellDictionary by lazy {
-        HunspellDictionary.parse(
-            readAsset("vendor/typo/en_US.aff"),
-            readAsset("vendor/typo/en_US.dic"),
-        )
+        val (aff, dic) = McPheeAssetLoader.readHunspellPair(loader, "vendor/typo/en_US.aff", "vendor/typo/en_US.dic")
+        HunspellDictionary.parse(aff, dic)
     }
 
     val dict2026Hunspell: HunspellDictionary by lazy {
-        HunspellDictionary.parse(
-            readAsset("vendor/typo/en_US_2026.aff"),
-            readAsset("vendor/typo/en_US_2026.dic"),
-        )
+        val (aff, dic) = McPheeAssetLoader.readHunspellPair(loader, "vendor/typo/en_US_2026.aff", "vendor/typo/en_US_2026.dic")
+        HunspellDictionary.parse(aff, dic)
     }
 
     val lexiconFilter: LexiconFilter by lazy {
         LexiconFilter.fromHunspell(primaryHunspell, dict2026Hunspell)
-    }
-
-    private fun readAsset(relativePath: String): String {
-        val target = mcpheeRoot.resolve(relativePath)
-        return Files.newInputStream(target).use { input ->
-            McPheeAssetLoader.readStream(input, relativePath)
-        }
     }
 }

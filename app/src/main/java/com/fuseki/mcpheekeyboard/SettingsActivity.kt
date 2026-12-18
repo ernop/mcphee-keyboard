@@ -537,16 +537,16 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun applyAiPreset(url: String, model: String, statusText: String) {
-        val previousUrl = editAiEndpoint.text?.toString().orEmpty()
-        val currentKey = editAiApiKey.text?.toString()?.trim().orEmpty()
-        val clearKey = LlmConfig.shouldClearApiKeyOnEndpointChange(previousUrl, url) ||
-            LlmConfig.hasCredentialOriginMismatch(url, currentKey, apiKeyBoundOrigin)
+        val nextOrigin = LlmConfig.originOf(url)
+        val savedKeyForNextOrigin = if (nextOrigin != null && !nextOrigin.startsWith("http://")) {
+            currentLlmConfig.apiKeysByOrigin[nextOrigin].orEmpty()
+        } else {
+            ""
+        }
         isUpdatingAiFields = true
         try {
-            if (clearKey) {
-                editAiApiKey.setText("")
-                apiKeyBoundOrigin = null
-            }
+            editAiApiKey.setText(savedKeyForNextOrigin)
+            apiKeyBoundOrigin = if (savedKeyForNextOrigin.isNotEmpty()) nextOrigin else null
             editAiEndpoint.setText(url)
             editAiModel.setText(model)
         } finally {
@@ -561,8 +561,9 @@ class SettingsActivity : AppCompatActivity() {
         try {
             editAiEndpoint.setText(cfg.endpointUrl)
             editAiModel.setText(cfg.model)
-            editAiApiKey.setText(cfg.apiKey)
-            apiKeyBoundOrigin = cfg.effectiveApiKeyOrigin()
+            val effectiveKey = cfg.effectiveApiKeyForCurrentOrigin()
+            editAiApiKey.setText(effectiveKey)
+            apiKeyBoundOrigin = if (effectiveKey.isNotEmpty()) LlmConfig.originOf(cfg.endpointUrl) else null
         } finally {
             isUpdatingAiFields = false
         }
@@ -575,22 +576,15 @@ class SettingsActivity : AppCompatActivity() {
         val rawKey = editAiApiKey.text?.toString()?.trim().orEmpty()
         val mismatch = LlmConfig.hasCredentialOriginMismatch(url, rawKey, apiKeyBoundOrigin)
         val safeKey = if (mismatch) "" else rawKey
-        val safeOrigin = if (safeKey.isEmpty()) {
-            ""
-        } else {
-            apiKeyBoundOrigin ?: LlmConfig.originOf(url).orEmpty()
-        }
         return currentLlmConfig.copy(
             endpointUrl = url,
             model = model,
-            apiKey = safeKey,
-            apiKeyOrigin = safeOrigin,
-        )
+        ).withApiKeyForCurrentOrigin(safeKey)
     }
 
     private fun renderAiStatus(cfg: LlmConfig) {
         if (cfg.isConfigured) {
-            val keyFlag = if (cfg.apiKey.isNotBlank()) "key set" else "no key"
+            val keyFlag = if (cfg.effectiveApiKeyForCurrentOrigin().isNotBlank()) "key set" else "no key"
             textAiStatus.text = "Ready: ${cfg.model} ($keyFlag · ${cfg.effectiveActions().size} prompt buttons)"
             textAiStatus.setTextColor(ContextCompat.getColor(this, R.color.success))
         } else {
@@ -696,14 +690,17 @@ class SettingsActivity : AppCompatActivity() {
                     null
                 }
                 textTelemetryStatus.text = if (stats != null) {
-                    "Telemetry: ${stats.sessionCount} sessions \u00b7 ${stats.keyEventCount} key events \u00b7 ${stats.correctionCount} corrections"
+                    "Telemetry: ${stats.sessionCount} sessions \u00b7 ${stats.keyEventCount} keys \u00b7 ${stats.correctionCount} corr \u00b7 ${stats.uiEventCount} UI"
                 } else {
                     "Telemetry: failed to read local stats"
                 }
             }
 
             val profile = try {
-                repo.loadTouchCalibration()
+                repo.loadTouchCalibration(
+                    qwertyDesign = prefsStore.qwertyDesign.id,
+                    heightPreset = prefsStore.heightPreset.id,
+                )
             } catch (ce: CancellationException) {
                 throw ce
             } catch (err: Throwable) {
@@ -713,11 +710,11 @@ class SettingsActivity : AppCompatActivity() {
             textTouchAdaptStatus.text = when {
                 profile == null -> "Calibration: failed to read local tap history."
                 profile.isReady ->
-                    "Calibration ready: ${profile.calibratedKeys}/26 letters from %,d clean taps (${prefsStore.touchAdaptMode.label}).".format(
+                    "Calibration ready [${prefsStore.qwertyDesign.label}]: ${profile.calibratedKeys}/26 letters from %,d clean taps (${prefsStore.touchAdaptMode.label}).".format(
                         profile.totalSamples,
                     )
                 else ->
-                    "Collecting taps: ${profile.totalSamples} / ${TouchCalibration.MIN_TOTAL_SAMPLES} clean taps needed before adaptation activates."
+                    "Collecting taps [${prefsStore.qwertyDesign.label}]: ${profile.totalSamples} / ${TouchCalibration.MIN_TOTAL_SAMPLES} clean taps needed before adaptation activates."
             }
         }
     }
@@ -743,9 +740,6 @@ class SettingsActivity : AppCompatActivity() {
                 val engine = McPheeRuntimeHolder.engineOrNull()
                 lifecycleScope.launch {
                     val summary = runCatching { engine?.dictSummary() }.getOrNull()
-                    if (summary != null) {
-                        SwipeEngineHolder.updateCustomWords(summary.customWords)
-                    }
                     val info = state.info
                     val metrics = engine?.metrics()
                     textMcpheeStatus.text = buildString {

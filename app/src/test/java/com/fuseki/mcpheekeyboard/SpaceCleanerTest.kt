@@ -53,4 +53,15 @@ class SpaceCleanerTest {
         assertEquals(alreadyClean, cleanRes.text)
         assertEquals(0, cleanRes.changeCount)
     }
+
+    @Test
+    fun preservesBacktickCodeAndDeliberateTwoSpaceSentenceGaps() {
+        val text = "Run `foo  bar , baz` now.  Second sentence stays intact.   Third collapses."
+        val res = SpaceCleaner.clean(text)
+        assertEquals(
+            "Run `foo  bar , baz` now.  Second sentence stays intact.  Third collapses.",
+            res.text,
+        )
+        assertTrue(res.changeCount > 0)
+    }
 }

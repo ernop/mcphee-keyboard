@@ -17,6 +17,7 @@ import com.fuseki.mcpheekeyboard.mcphee.McPheeAnalysis
 import com.fuseki.mcpheekeyboard.mcphee.McPheeDictSummary
 import com.fuseki.mcpheekeyboard.mcphee.McPheeFix
 import com.fuseki.mcpheekeyboard.mcphee.McPheeIssue
+import com.fuseki.mcpheekeyboard.mcphee.McPheeIssueCategory
 import com.fuseki.mcpheekeyboard.mcphee.McPheeOriginReport
 
 /**
@@ -56,6 +57,7 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
         fun onAiRetry()
         fun onAiDiscardResult()
         fun onAiOpenSettings()
+        fun onTabChanged(tab: Tab) {}
     }
 
     enum class Tab { ISSUES, AI, CAPS, ORIGINS, DICT }
@@ -158,6 +160,7 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
         ).forEach { (tab, label) ->
             val btn = makePill(label, cardColor) {
                 activeTab = tab
+                listener?.onTabChanged(tab)
                 if (tab == Tab.ORIGINS && currentOriginReport == null) {
                     listener?.onRequestOrigins()
                 }
@@ -572,12 +575,12 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
                 gravity = Gravity.CENTER_VERTICAL
                 setOnClickListener { listener?.onJumpOccurrence(issue) }
             }
-            val titleText = when {
-                issue.kind == "echo" -> {
+            val titleText = when (issue.category) {
+                McPheeIssueCategory.ECHO -> {
                     val dist = issue.distance?.let { "gap $it words" } ?: ""
                     "${issue.value} (\u00d7${issue.count} $dist)".trim()
                 }
-                issue.kind == "obscure" -> "${issue.value} (rare \u00d7${issue.count})"
+                McPheeIssueCategory.OBSCURE_REPEAT -> "${issue.value} (rare \u00d7${issue.count})"
                 else -> "${issue.value}  [${issue.classification}]"
             }
             val title = TextView(context).apply {
@@ -616,8 +619,8 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
                 addView(actionsRow)
             }
 
-            // Fix suggestions (NEVER for echo/obscure)
-            if (issue.kind != "echo" && issue.kind != "obscure") {
+            // Fix suggestions (NEVER for author-advisory repetitions)
+            if (!issue.category.isAuthorAdvisory) {
                 for (fix in issue.suggestions) {
                     val chipLabel = if (fix.to.isEmpty()) "Remove" else fix.to
                     actionsRow.addView(makeMiniBtn(chipLabel, specialColor) {
@@ -626,8 +629,11 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
                 }
             }
 
-            when (issue.kind) {
-                "word", "culture" -> {
+            when (issue.category) {
+                McPheeIssueCategory.SPELLING,
+                McPheeIssueCategory.UNKNOWN_WORD,
+                McPheeIssueCategory.CULTURE,
+                -> {
                     actionsRow.addView(makeMiniBtn("+Dict", bgColor) {
                         listener?.onAddCustomWord(issue.value)
                     }, pillParams(marginEnd = dp(5)))
@@ -635,14 +641,14 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
                         listener?.onIgnoreWord(issue.value)
                     }, pillParams(marginEnd = dp(5)))
                 }
-                "grammar" -> {
+                McPheeIssueCategory.GRAMMAR -> {
                     if (issue.value.isNotBlank() && issue.value.none { it.isWhitespace() }) {
                         actionsRow.addView(makeMiniBtn("Ignore", bgColor) {
                             listener?.onIgnoreWord(issue.value)
                         }, pillParams(marginEnd = dp(5)))
                     }
                 }
-                "echo" -> {
+                McPheeIssueCategory.ECHO -> {
                     val key = issue.norm ?: issue.value
                     actionsRow.addView(makeMiniBtn("Dismiss repeat", bgColor) {
                         listener?.onIgnoreRepeat(key)
@@ -653,7 +659,7 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
                         }, pillParams(marginEnd = dp(5)))
                     }
                 }
-                "obscure" -> {
+                McPheeIssueCategory.OBSCURE_REPEAT -> {
                     val key = issue.norm ?: issue.value
                     actionsRow.addView(makeMiniBtn("Not rare", bgColor) {
                         listener?.onMarkNotRare(issue.value)
@@ -662,6 +668,12 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
                         listener?.onIgnoreRepeat(key)
                     }, pillParams(marginEnd = dp(5)))
                 }
+                McPheeIssueCategory.CAPITALIZATION,
+                McPheeIssueCategory.PUNCTUATION,
+                McPheeIssueCategory.CAPS_STYLE,
+                McPheeIssueCategory.DOUBLE_SPACE,
+                McPheeIssueCategory.OTHER,
+                -> Unit
             }
 
             if (actionsRow.childCount > 0) {

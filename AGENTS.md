@@ -10,7 +10,9 @@ and etymology (`en-origins`) data assets.
 
 All durable project decisions, measurements, and guides live in checked-in
 Markdown files linked through this index. Global workspace rules come from
-`~/proj/AGENTS.md` (symlinked to `~/proj/mybrowser/config/agent-rules/global-rules.md`).
+`~/proj/AGENTS.md` (symlinked to `~/proj/mybrowser/config/agent-rules/global-rules.md`),
+and cross-platform McPhee architectural principles live in
+`../mcphee/docs/ARCHITECTURE-PRINCIPLES.md`.
 
 ## Long-Term Goal & Iteration Loop
 
@@ -33,8 +35,10 @@ organization, product requirements, UI architecture, issue tracking, and telemet
 - [README.md](README.md) — product overview, feature summary, and quick-start build/deploy commands.
 - [docs/LAYOUT-AND-UI-DESIGN.md](docs/LAYOUT-AND-UI-DESIGN.md) — **master architecture & UI plan**: JS vs Kotlin decision, tool taxonomy, 2-row vs 3-row layout, Typing Mode vs Full-Text Edit (`McPhee`) Mode, Clip drawer rules, space-agnostic touch-cloud decoder, telemetry loop, and unified Track A/B/C roadmap.
 - [docs/issues/README.md](docs/issues/README.md) — field-test & telemetry issue tracker (`01`–`14`, with verified root causes and `@ernop`'s recorded product needs).
-- [PLAN.md](PLAN.md) — long-term cross-device personalization north star, completed Phases 1–3, and upcoming Phases 4–7 (hub sync, LLM actions, repetition log, and desktop/telemetry iteration).
-- [docs/MCPHEE-INTEGRATION.md](docs/MCPHEE-INTEGRATION.md) — embedded QuickJS architecture, bridge contract, and runtime measurements.
+- [PLAN.md](PLAN.md) — long-term cross-device personalization north star, completed Phases 1–3 and 5, and upcoming Phases 4, 6, and 7.
+- [docs/MCPHEE-INTEGRATION.md](docs/MCPHEE-INTEGRATION.md) — active native Kotlin + `spec/rules.json` integration contract (`CrossPlatformParityTest`, `--data-only` sync) and archived historical QuickJS notes.
+- [docs/TOUCH-CALIBRATION-WORK-ORDER.md](docs/TOUCH-CALIBRATION-WORK-ORDER.md) — work order to replace hardcoded touch-calibration heuristics with an empirical per-geometry 2D model using causal v2 verified taps.
+- [../mcphee/docs/ARCHITECTURE-PRINCIPLES.md](../mcphee/docs/ARCHITECTURE-PRINCIPLES.md) — shared cross-platform engineering principles (internal honesty, border quarantine, causal telemetry, Layer A/B/C separation, no fake loading placeholders, mandatory workaround call-out).
 - [docs/SETUP.md](docs/SETUP.md) — PC toolchain (JDK 21, Android SDK, Gradle 9.8.0 / AGP 9.4.1), Pixel 9 Pro XL ADB workflow, and debugging commands.
 - [docs/EXISTING-PROJECTS.md](docs/EXISTING-PROJECTS.md) — prior-art survey comparing FlorisBoard, HeliBoard, LeanType, FUTO, and Simple Keyboard.
 
@@ -78,15 +82,32 @@ python3 ../mybrowser/utilities/pc-typing-telemetry/eval_pc_telemetry.py
   both sides.
 - **Native Kotlin + Rust JNI (no JS/QuickJS runtime).** Keep all live decoding, Hunspell lookup,
   region/context fixing, repetition detection, caps/origins analysis, and personal dictionary
-  logic in native compiled Kotlin (`HunspellDictionary.kt`, `McPheeEngine.kt`, `TapWordSuggester.kt`,
-  `SwipeDecoder.kt`) plus the native Rust `harper-core` JNI grammar library (`harper-jni/` ->
-  `HarperGrammarBridge.kt`) over the bundled data files under `app/src/main/assets/mcphee/vendor/`.
+  logic in native compiled Kotlin (`HunspellDictionary.kt`, `McPheeEngine.kt`, `McPheeSpec.kt`,
+  `PersonalKnowledgeStore.kt`, `TapWordSuggester.kt`, `SwipeDecoder.kt`) plus the native Rust
+  `harper-core` JNI grammar library (`harper-jni/` -> `HarperGrammarBridge.kt`) over the bundled
+  spec (`app/src/main/assets/mcphee/spec/`) and vendor assets (`app/src/main/assets/mcphee/vendor/`),
+  synced from `../mcphee` via `./scripts/sync-mcphee.sh` (`--data-only`) and verified by
+  `CrossPlatformParityTest`.
+- **Internal honesty and border quarantine.** Never misclassify one concept onto another internal
+  pipeline (such as stuffing synthetic image labels into clip `content`, piggybacking origin tags
+  into error issues, or passing `viterbi = true` on non-Viterbi fixes). Quarantine external host
+  app quirks (such as Gmail/WebView ghost placeholders) strictly inside `InputBufferBorder` and
+  `ClipboardRepository`.
+- **Call out workarounds immediately.** Whenever reading code containing a hack, lie, or arbitrary
+  workaround, point it out directly and propose the natural structural fix instead of building on
+  top of it.
+- **No fake loading placeholders.** Never use blurred, pulsing, or skeleton placeholder shapes for
+  unloaded content in any UI panel or strip.
+- **Causal telemetry and decoupled personal knowledge.** Every correction, revert, undo, and UI
+  click carries a causal `operation_id` (and `target_operation_id` on reverts/undos) with honest
+  `outcome` (`applied`, `no_op`, `aborted_*`). Keep durable user knowledge (`PersonalKnowledgeStore`)
+  strictly separate from diagnostic telemetry (`TelemetryStore`).
 - **Never auto-fix repetitions.** `echo` and `obscure` chips jump between
   occurrences and open dismissal/dictionary actions; choosing a replacement word
   stays the author's job.
 - **Fail closed on text edits.** Always verify the live `ExtractedText` slice
   matches `expectedOriginal` before calling `setSelection` + `commitText`.
-- **Privacy-safe logging.** Never log typed prose, field contents, or clipboard
+- **Privacy-safe logging.** Never log typed prose, field contents, private snippets, or clipboard
   items to Logcat; log only structured error codes, counts, and timings.
 - **No silent fallbacks or env-var config.** Keep configuration in
   `settings.json` (`settings.example.json` checked in) and surface failures

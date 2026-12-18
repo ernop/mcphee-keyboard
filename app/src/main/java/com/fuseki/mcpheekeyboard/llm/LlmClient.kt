@@ -107,7 +107,7 @@ object LlmClient {
 
     internal fun authorizationHeaderFor(config: LlmConfig): String? {
         if (validateCredentials(config) != null) return null
-        val key = config.apiKey.trim()
+        val key = config.effectiveApiKeyForCurrentOrigin()
         return if (key.isNotEmpty()) "Bearer $key" else null
     }
 
@@ -130,21 +130,47 @@ object LlmClient {
         return false
     }
 
-    internal fun buildRequestPayload(model: String, renderedPrompt: String): String {
-        val obj = buildJsonObject {
-            put("model", model.trim())
-            put("temperature", 0.3)
-            put(
-                "messages",
-                buildJsonArray {
-                    add(
-                        buildJsonObject {
-                            put("role", "user")
-                            put("content", renderedPrompt)
-                        },
-                    )
-                },
-            )
+    internal fun buildRequestPayload(
+        model: String,
+        renderedPrompt: String,
+        wireFormat: LlmWireFormat = LlmWireFormat.OPENAI_CHAT,
+    ): String {
+        val obj = when (wireFormat) {
+            LlmWireFormat.OPENAI_CHAT -> buildJsonObject {
+                put("model", model.trim())
+                put("temperature", 0.3)
+                put(
+                    "messages",
+                    buildJsonArray {
+                        add(
+                            buildJsonObject {
+                                put("role", "user")
+                                put("content", renderedPrompt)
+                            },
+                        )
+                    },
+                )
+            }
+            LlmWireFormat.OLLAMA_CHAT -> buildJsonObject {
+                put("model", model.trim())
+                put("stream", false)
+                put(
+                    "messages",
+                    buildJsonArray {
+                        add(
+                            buildJsonObject {
+                                put("role", "user")
+                                put("content", renderedPrompt)
+                            },
+                        )
+                    },
+                )
+            }
+            LlmWireFormat.OLLAMA_GENERATE -> buildJsonObject {
+                put("model", model.trim())
+                put("stream", false)
+                put("prompt", renderedPrompt)
+            }
         }
         return obj.toString()
     }
@@ -158,6 +184,7 @@ object LlmClient {
         rawBody: String,
         requestedModel: String,
         latencyMs: Long,
+        wireFormat: LlmWireFormat = LlmWireFormat.OPENAI_CHAT,
     ): LlmResult {
         val trimmed = rawBody.trim()
         val parsedObj = if (trimmed.startsWith("{")) {
@@ -211,7 +238,7 @@ object LlmClient {
             )
         }
 
-        val text = extractAssistantContent(parsedObj)?.trim()
+        val text = extractAssistantContent(parsedObj, wireFormat)?.trim()
         if (text.isNullOrEmpty()) {
             return LlmResult.Error(
                 code = "LLM_EMPTY_OUTPUT",
@@ -246,28 +273,25 @@ object LlmClient {
         return null
     }
 
-    private fun extractAssistantContent(obj: JsonObject): String? {
-        // OpenAI / Gemini / Ollama OpenAI-compat format: choices[0].message.content
-        val choices = obj["choices"] as? JsonArray
-        val firstChoice = choices?.firstOrNull() as? JsonObject
-        val message = firstChoice?.get("message") as? JsonObject
-        val contentElem = message?.get("content")
-        when (contentElem) {
-            is JsonPrimitive -> contentElem.contentOrNull?.let { return it }
-            is JsonArray -> {
-                val joined = contentElem.mapNotNull { part ->
+    private fun extractAssistantContent(obj: JsonObject, wireFormat: LlmWireFormat): String? = when (wireFormat) {
+        LlmWireFormat.OPENAI_CHAT -> {
+            val choices = obj["choices"] as? JsonArray
+            val firstChoice = choices?.firstOrNull() as? JsonObject
+            val message = firstChoice?.get("message") as? JsonObject
+            val contentElem = message?.get("content")
+            when (contentElem) {
+                is JsonPrimitive -> contentElem.contentOrNull
+                is JsonArray -> contentElem.mapNotNull { part ->
                     (part as? JsonObject)?.get("text").primitiveStringOrNull()
-                }.joinToString("")
-                if (joined.isNotBlank()) return joined
+                }.joinToString("").takeIf { it.isNotBlank() }
+                else -> null
             }
-            else -> Unit
         }
-        // Native Ollama /api/chat fallback structure if user pointed at /api/chat
-        val directMsg = obj["message"] as? JsonObject
-        directMsg?.get("content").primitiveStringOrNull()?.let { return it }
-        // Native Ollama /api/generate field
-        obj["response"].primitiveStringOrNull()?.let { return it }
-        return null
+        LlmWireFormat.OLLAMA_CHAT -> {
+            val directMsg = obj["message"] as? JsonObject
+            directMsg?.get("content").primitiveStringOrNull()
+        }
+        LlmWireFormat.OLLAMA_GENERATE -> obj["response"].primitiveStringOrNull()
     }
 
     suspend fun runAction(
@@ -318,7 +342,7 @@ object LlmClient {
         coroutineContext.ensureActive()
         validateCredentials(config)?.let { return@withContext it }
         val endpoint = config.endpointUrl.trim()
-        val payloadBytes = buildRequestPayload(model, renderedPrompt).toByteArray(Charsets.UTF_8)
+        val payloadBytes = buildRequestPayload(model, renderedPrompt, config.wireFormat).toByteArray(Charsets.UTF_8)
         val timeoutMs = config.effectiveTimeoutMs()
         val startNs = System.nanoTime()
         var conn: HttpURLConnection? = null
@@ -365,7 +389,7 @@ object LlmClient {
                 out.toString(Charsets.UTF_8.name())
             }.orEmpty()
             val latencyMs = (System.nanoTime() - startNs) / 1_000_000L
-            parseChatCompletionResponse(status, rawBody, model, latencyMs)
+            parseChatCompletionResponse(status, rawBody, model, latencyMs, config.wireFormat)
         } catch (e: SocketTimeoutException) {
             LlmResult.Error(
                 code = "LLM_TIMEOUT",

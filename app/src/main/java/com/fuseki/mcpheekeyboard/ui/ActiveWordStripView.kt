@@ -14,8 +14,8 @@ import androidx.core.content.ContextCompat
 import com.fuseki.mcpheekeyboard.R
 import com.fuseki.mcpheekeyboard.clipboard.ClipItem
 import com.fuseki.mcpheekeyboard.clipboard.ClipThumbnailCache
-import com.fuseki.mcpheekeyboard.clipboard.ClipboardRepository
 import com.fuseki.mcpheekeyboard.clipboard.PhraseItem
+import com.fuseki.mcpheekeyboard.knowledge.PersonalSnippet
 import com.fuseki.mcpheekeyboard.mcphee.TextEditPlanner
 import com.fuseki.mcpheekeyboard.suggest.TapSuggestion
 import java.util.Locale
@@ -23,7 +23,7 @@ import java.util.Locale
 /**
  * Row 3 (40dp) directly above the keys, dedicated strictly to the word currently being typed:
  * active-word completions/fixes, compact `↑X` capitalization for unknown lowercase names,
- * cross-space merges, personal phrase shortcuts, inline `+ word` dictionary add, swipe
+ * cross-space merges, personal snippets/phrases, inline `+ word` dictionary add, swipe
  * alternatives, between-word next-word predictions, or recent clips when the field is truly empty.
  *
  * Full-message McPhee review issues live exclusively in Row 2 ([McpheeStripView]) so live typing
@@ -32,13 +32,14 @@ import java.util.Locale
 class ActiveWordStripView(context: Context) : LinearLayout(context) {
 
     interface Listener {
-        fun onSwipeAlternativeClicked(word: String)
+        fun onSwipeAlternativeClicked(word: String, generation: Long)
         fun onActiveSuggestionClicked(suggestion: TapSuggestion, generation: Long)
         fun onCapitalizeActiveWord(word: String, generation: Long)
-        fun onAddActiveWordToDict(word: String)
-        fun onNextWordClicked(word: String)
+        fun onAddActiveWordToDict(word: String, generation: Long)
+        fun onNextWordClicked(word: String, generation: Long)
         fun onPhraseShortcutClicked(phrase: PhraseItem, generation: Long)
-        fun onCrossSpaceMergeClicked(prevWord: String, currentWord: String, merged: String)
+        fun onPersonalSnippetClicked(snippet: PersonalSnippet, generation: Long)
+        fun onCrossSpaceMergeClicked(prevWord: String, currentWord: String, merged: String, generation: Long)
         fun onClipChipClicked(clip: ClipItem)
     }
 
@@ -87,6 +88,7 @@ class ActiveWordStripView(context: Context) : LinearLayout(context) {
         val suggestionGeneration: Long,
         val nextWordPredictions: List<String>,
         val matchingPhrases: List<PhraseItem>,
+        val matchingSnippets: List<PersonalSnippet>,
         val crossSpaceMerge: Triple<String, String, String>?,
         val allowClipStripChips: Boolean,
         val recentClips: List<ClipItem>,
@@ -133,6 +135,7 @@ class ActiveWordStripView(context: Context) : LinearLayout(context) {
         crossSpaceMerge: Triple<String, String, String>?,
         allowClipStripChips: Boolean,
         recentClips: List<ClipItem>,
+        matchingSnippets: List<PersonalSnippet> = emptyList(),
     ) {
         val signature = RenderSignature(
             fieldDisabledReason = fieldDisabledReason,
@@ -143,6 +146,7 @@ class ActiveWordStripView(context: Context) : LinearLayout(context) {
             suggestionGeneration = suggestionGeneration,
             nextWordPredictions = nextWordPredictions,
             matchingPhrases = matchingPhrases,
+            matchingSnippets = matchingSnippets,
             crossSpaceMerge = crossSpaceMerge,
             allowClipStripChips = allowClipStripChips,
             recentClips = recentClips,
@@ -263,10 +267,12 @@ class ActiveWordStripView(context: Context) : LinearLayout(context) {
             }
         }
 
+        val boundGen = suggestionGeneration
+
         if (swipeAlternatives.isNotEmpty()) {
             for (word in swipeAlternatives) {
                 bindChip(word, swipeCandidateBg, textPrimary, bold = false) {
-                    listener?.onSwipeAlternativeClicked(word)
+                    listener?.onSwipeAlternativeClicked(word, boundGen)
                 }
             }
             finishSlots()
@@ -281,7 +287,20 @@ class ActiveWordStripView(context: Context) : LinearLayout(context) {
 
         val curActive = activeWord
         if (curActive != null) {
-            val boundGen = suggestionGeneration
+            // Explicit 1-tap personal snippets (never auto-inserted; private snippets filtered by FieldPolicy).
+            for (snippet in matchingSnippets.take(2)) {
+                val prefixIcon = if (snippet.isPrivate) "\uD83D\uDD12 " else "\u21b3 "
+                bindChip(
+                    label = prefixIcon + snippet.chipDisplayLabel(),
+                    bgColor = swipeCandidateBg,
+                    fgColor = textPrimary,
+                    bold = snippet.pinned,
+                    strokeColor = accentColor,
+                ) {
+                    listener?.onPersonalSnippetClicked(snippet, boundGen)
+                }
+            }
+
             val capLabel = if (activeWordIsUnknown) TextEditPlanner.capitalizeChipLabel(curActive) else null
             val titledWord = if (capLabel != null) curActive.replaceFirstChar { it.titlecase(Locale.US) } else null
             val showCapChip = capLabel != null &&
@@ -343,6 +362,7 @@ class ActiveWordStripView(context: Context) : LinearLayout(context) {
                         crossSpaceMerge.first,
                         crossSpaceMerge.second,
                         crossSpaceMerge.third,
+                        boundGen,
                     )
                 }
             }
@@ -371,7 +391,7 @@ class ActiveWordStripView(context: Context) : LinearLayout(context) {
                     bold = false,
                     strokeColor = keyBorderColor,
                 ) {
-                    listener?.onAddActiveWordToDict(curActive)
+                    listener?.onAddActiveWordToDict(curActive, boundGen)
                 }
             }
         } else if (nextWordPredictions.isNotEmpty()) {
@@ -383,14 +403,11 @@ class ActiveWordStripView(context: Context) : LinearLayout(context) {
                     bold = false,
                     strokeColor = keyBorderColor,
                 ) {
-                    listener?.onNextWordClicked(nextWord)
+                    listener?.onNextWordClicked(nextWord, boundGen)
                 }
             }
         } else if (allowClipStripChips && recentClips.isNotEmpty()) {
-            val usableClips = recentClips
-                .filterNot { ClipboardRepository.isEphemeralBrowserBlobUrl(it.content) }
-                .take(3)
-            for (clip in usableClips) {
+            for (clip in recentClips.take(3)) {
                 if (clip.isImage) {
                     val label = (if (clip.isPinned) "\u2605 " else "") + "Paste image"
                     bindChip(

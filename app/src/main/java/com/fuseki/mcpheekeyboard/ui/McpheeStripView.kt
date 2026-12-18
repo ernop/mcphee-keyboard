@@ -18,6 +18,7 @@ import com.fuseki.mcpheekeyboard.mcphee.McPheeAnalysis
 import com.fuseki.mcpheekeyboard.mcphee.McPheeBackwardFix
 import com.fuseki.mcpheekeyboard.mcphee.McPheeFix
 import com.fuseki.mcpheekeyboard.mcphee.McPheeIssue
+import com.fuseki.mcpheekeyboard.mcphee.McPheeIssueCategory
 import com.fuseki.mcpheekeyboard.mcphee.McPheeRuntimeHolder
 
 /**
@@ -559,7 +560,12 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
 
         val currentIssues = if (fieldDisabledReason == null) analysis?.issues.orEmpty() else emptyList()
         val remainingIssues = if (bf != null && bf.found) {
-            currentIssues.filterNot { it.start == bf.start && it.end == bf.end }
+            val targetId = bf.issueId
+            if (!targetId.isNullOrEmpty()) {
+                currentIssues.filterNot { it.id == targetId }
+            } else {
+                currentIssues.filterNot { it.start == bf.start && it.end == bf.end }
+            }
         } else {
             currentIssues
         }
@@ -620,32 +626,46 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
     }
 
     private fun colorsAndLabelForIssue(issue: McPheeIssue): Pair<Int, String> {
-        val bg = when (issue.classification) {
-            "misspelled" -> misspelledBg
-            "grammar" -> cultureBg
-            "unknown" -> unknownBg
-            "culture" -> cultureBg
-            "doublespace" -> doubleSpaceBg
-            "echo" -> echoBg
-            "obscure" -> obscureBg
-            "caps", "capitalization", "punctuation" -> capsBg
-            else -> btnSurface
+        val bg = when (issue.category) {
+            McPheeIssueCategory.SPELLING -> misspelledBg
+            McPheeIssueCategory.GRAMMAR -> cultureBg
+            McPheeIssueCategory.UNKNOWN_WORD -> unknownBg
+            McPheeIssueCategory.CULTURE -> cultureBg
+            McPheeIssueCategory.DOUBLE_SPACE -> doubleSpaceBg
+            McPheeIssueCategory.ECHO -> echoBg
+            McPheeIssueCategory.OBSCURE_REPEAT -> obscureBg
+            McPheeIssueCategory.CAPS_STYLE,
+            McPheeIssueCategory.CAPITALIZATION,
+            McPheeIssueCategory.PUNCTUATION,
+            -> capsBg
+            McPheeIssueCategory.OTHER -> btnSurface
         }
-        val label = when {
-            issue.kind == "echo" -> "\u21bb ${issue.value} (\u00d7${issue.count})"
-            issue.kind == "obscure" -> "\u25c6 ${issue.value} (\u00d7${issue.count})"
-            issue.kind == "doublespace" -> {
+        val label = when (issue.category) {
+            McPheeIssueCategory.ECHO -> "\u21bb ${issue.value} (\u00d7${issue.count})"
+            McPheeIssueCategory.OBSCURE_REPEAT -> "\u25c6 ${issue.value} (\u00d7${issue.count})"
+            McPheeIssueCategory.DOUBLE_SPACE -> {
                 val targetLen = issue.bestFix?.to?.length ?: 1
                 "${issue.value.length}sp\u2192${targetLen}sp"
             }
-            issue.kind == "grammar" && issue.bestFix != null -> {
+            McPheeIssueCategory.GRAMMAR -> if (issue.bestFix != null) {
                 val shownFrom = if (issue.value.isBlank()) "space" else issue.value
                 val shownTo = if (issue.bestFix.to.isEmpty()) "\u2205" else issue.bestFix.to
                 "$shownFrom\u2192$shownTo"
+            } else {
+                issue.value
             }
-            issue.bestFix != null -> "${issue.value}\u2192${issue.bestFix.to}"
-            issue.suggestions.isNotEmpty() -> "${issue.value} (${issue.suggestions.first().to}?)"
-            else -> issue.value
+            McPheeIssueCategory.SPELLING,
+            McPheeIssueCategory.UNKNOWN_WORD,
+            McPheeIssueCategory.CULTURE,
+            McPheeIssueCategory.CAPITALIZATION,
+            McPheeIssueCategory.PUNCTUATION,
+            McPheeIssueCategory.CAPS_STYLE,
+            McPheeIssueCategory.OTHER,
+            -> when {
+                issue.bestFix != null -> "${issue.value}\u2192${issue.bestFix.to}"
+                issue.suggestions.isNotEmpty() -> "${issue.value} (${issue.suggestions.first().to}?)"
+                else -> issue.value
+            }
         }
         return bg to label
     }

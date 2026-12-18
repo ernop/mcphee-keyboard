@@ -3,6 +3,8 @@ package com.fuseki.mcpheekeyboard.swipe
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
+import com.fuseki.mcpheekeyboard.knowledge.PersonalKnowledgeSnapshot
+import com.fuseki.mcpheekeyboard.knowledge.PersonalKnowledgeStore
 import com.fuseki.mcpheekeyboard.mcphee.AndroidMcPheeAssetLoader
 import com.fuseki.mcpheekeyboard.mcphee.SharedHunspellCache
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
@@ -157,6 +159,10 @@ object SwipeEngineHolder {
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val knowledgeSubscribed = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val knowledgeListener: (PersonalKnowledgeSnapshot) -> Unit = { snap ->
+        coordinator.updateUserLists(snap.customWordKeys, snap.ignoredWords)
+    }
     private val _state = MutableStateFlow(RuntimeState())
     val state: StateFlow<RuntimeState> = _state.asStateFlow()
 
@@ -178,6 +184,9 @@ object SwipeEngineHolder {
 
     fun ensureStarted(context: Context) {
         val appContext = context.applicationContext
+        if (knowledgeSubscribed.compareAndSet(false, true)) {
+            PersonalKnowledgeStore.getInstance(appContext).addListener(knowledgeListener)
+        }
         val gen = coordinator.beginStart {
             _state.value = RuntimeState(status = Status.LOADING)
         } ?: return
@@ -186,6 +195,9 @@ object SwipeEngineHolder {
 
     fun retry(context: Context) {
         val appContext = context.applicationContext
+        if (knowledgeSubscribed.compareAndSet(false, true)) {
+            PersonalKnowledgeStore.getInstance(appContext).addListener(knowledgeListener)
+        }
         val gen = coordinator.beginRetry {
             _state.value = RuntimeState(status = Status.LOADING)
         }
