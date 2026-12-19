@@ -2296,7 +2296,12 @@ class KeyboardService :
                 packageName = currentPackageName,
                 fieldId = currentFieldId,
                 inputGeneration = inputGeneration,
-                target = verifiedStart,
+                selStart = selStart,
+                selEnd = selEnd,
+                hadExtractedSelection = hadExtractedSelection,
+                hadLiveSelection = startHadLiveSelection,
+                beforeSnippet = startBeforeSnippet,
+                afterSnippet = startAfterSnippet,
             )
         }
     }
