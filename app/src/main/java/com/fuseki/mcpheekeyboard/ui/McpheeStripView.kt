@@ -68,8 +68,6 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
     private val aiBg: GradientDrawable
     private val clipboardBtn: TextView
     private val clipboardBg: GradientDrawable
-    private val settingsBtn: TextView
-    private val settingsBg: GradientDrawable
     private val micBtn: ImageView
     private val micBg: GradientDrawable
 
@@ -196,22 +194,6 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
             marginStart = dp(4)
         })
 
-        settingsBg = makeDrawable()
-        settingsBtn = TextView(context).apply {
-            text = "\u2699"
-            contentDescription = "Keyboard settings"
-            textSize = 16.5f
-            typeface = Typeface.DEFAULT
-            gravity = Gravity.CENTER
-            setTextColor(textPrimary)
-            setPadding(0, 0, 0, 0)
-            background = settingsBg
-            setOnClickListener { listener?.onOpenSettings() }
-        }
-        barRow.addView(settingsBtn, LayoutParams(dp(36), chipHeightPx).apply {
-            marginStart = dp(4)
-        })
-
         micBg = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = (chipHeightPx / 2f)
@@ -245,12 +227,11 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
             val secondaryVis = if (collapseSecondary) View.GONE else View.VISIBLE
             if (aiBtn.visibility != secondaryVis) aiBtn.visibility = secondaryVis
             if (clipboardBtn.visibility != secondaryVis) clipboardBtn.visibility = secondaryVis
-            if (settingsBtn.visibility != secondaryVis) settingsBtn.visibility = secondaryVis
-            // Keep room for status/AI/Clip/Settings/Mic controls and a visible center recovery strip on narrow windows.
+            // Keep room for status/AI/Clip/Mic controls (gear moved to McP panel) and a visible center recovery strip.
             val reservedControlsW = if (collapseSecondary) {
                 dp(40 + 38 + 16)
             } else {
-                dp(40 + 38 + 44 + 36 + 38 + 32)
+                dp(40 + 38 + 44 + 38 + 28)
             }
             val minCenterStripW = dp(76)
             val allowedFixW = (totalW - reservedControlsW - minCenterStripW).coerceIn(dp(44), dp(184))
@@ -385,7 +366,6 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
     private fun renderPanelToggles() {
         styleReusableChip(aiBtn, aiBg, btnSurface, textPrimary, activeAiPanel)
         styleReusableChip(clipboardBtn, clipboardBg, btnSurface, textPrimary, activeClipPanel)
-        styleReusableChip(settingsBtn, settingsBg, btnSurface, textPrimary, highlighted = false)
         if (voiceListening) {
             micBg.setColor(errColor)
             micBg.setStroke(0, 0)

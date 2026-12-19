@@ -1,5 +1,6 @@
 package com.fuseki.mcpheekeyboard.ui
 
+import com.fuseki.mcpheekeyboard.swipe.KeyGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -94,6 +95,7 @@ object TouchCalibration {
         val shiftRight: Float,
         val bkspLeft: Float,
         val zRowTop: Float,
+        val obstacleBoxes: List<Box> = emptyList(),
     )
 
     val EMPTY = Profile()
@@ -106,10 +108,10 @@ object TouchCalibration {
     private const val MAX_BIAS_Y = 0.24f
     private const val BIAS_X_DAMPING = 0.90f
     private const val BIAS_Y_DAMPING = 0.85f
-    private const val MIN_WIDTH_WEIGHT = 0.76f
-    private const val MAX_WIDTH_WEIGHT = 1.30f
+    private const val MIN_WIDTH_WEIGHT = 0.84f
+    private const val MAX_WIDTH_WEIGHT = 1.18f
     private const val SITE_SHIFT_GAIN = 0.85f
-    private const val POWER_WEIGHT_SCALE = 0.65f
+    private const val POWER_WEIGHT_SCALE = 0.55f
     private const val Y_ANISOTROPY = 1.18f
 
     /** Spacebar-band vertical cutoff in canonical units (`ROW_ASPECT * 2.5 = 3.125`). */
@@ -193,21 +195,25 @@ object TouchCalibration {
      * Convenience builder directly from raw `(ch, canonicalX, canonicalY)` samples (used in tests
      * and offline evaluation). Filters Spacebar-band drag outliers and gross wrong-key slips.
      */
-    fun buildFromSamples(samples: Iterable<Triple<Char, Float, Float>>): Profile {
+    fun buildFromSamples(
+        samples: Iterable<Triple<Char, Float, Float>>,
+        geometry: KeyGeometry = SwipeGeometry.DEFAULT_GEOMETRY,
+    ): Profile {
         val count = IntArray(26)
         val sumDx = DoubleArray(26)
         val sumDy = DoubleArray(26)
         val sumDxSq = DoubleArray(26)
         val sumDySq = DoubleArray(26)
+        val outlierY = geometry.spacebarOutlierY
 
         for ((rawCh, cx, cy) in samples) {
             if (!cx.isFinite() || !cy.isFinite()) continue
             val ch = rawCh.lowercaseChar()
             if (ch !in 'a'..'z') continue
-            if (cy > SPACEBAR_OUTLIER_Y) continue
+            if (cy > outlierY) continue
             val idx = ch - 'a'
-            val dx = cx - SwipeGeometry.keyX(idx)
-            val dy = cy - SwipeGeometry.keyY(idx)
+            val dx = cx - geometry.keyX(idx)
+            val dy = cy - geometry.keyY(idx)
             if (!dx.isFinite() || !dy.isFinite()) continue
             if (abs(dx) > MAX_CLEAN_ABS_DX || abs(dy) > MAX_CLEAN_ABS_DY) continue
             count[idx]++
@@ -236,9 +242,11 @@ object TouchCalibration {
     }
 
     /**
-     * Computes a complete 2D Power-Diagram (weighted Voronoi) tessellation over the 26 QWERTY
-     * letter keys so horizontal, vertical, and diagonal borders morph smoothly to the user's
-     * measured touch clusters while staying strictly convex, disjoint, and flush with anchor keys.
+     * Computes a complete 2D Power-Diagram (weighted Voronoi) tessellation over all adaptable letter
+     * keys of any keyboard layout (classic 3-row QWERTY, 4-row 8-col Quasi-QWERTY, merged-key,
+     * split-center, KALQ, or personal split) while keeping cells strictly convex, disjoint,
+     * bounded cleanly inside their row envelopes (no edge-spacer ballooning on `a`/`l`), and flush
+     * with every non-letter anchor key (no diagonal slice into `k` above `Backspace`).
      */
     fun buildVoronoiLayout(
         keyDefs: List<List<KeyDef>>,
@@ -253,55 +261,71 @@ object TouchCalibration {
         if (marginPx < 0f || verticalMarginPx < 0f) return null
         val scale = shiftScale.coerceIn(0f, 1f)
 
-        var qRow = -1
-        var aRow = -1
-        var zRow = -1
-        var qBox: Box? = null
-        var pBox: Box? = null
-        var zBox: Box? = null
+        val letterRowIndices = ArrayList<Int>(4)
         var shiftBox: Box? = null
         var bkspBox: Box? = null
+        var zBox: Box? = null
+        val letterWidths = ArrayList<Float>(26)
+        val letterHeights = ArrayList<Float>(26)
+        val rowLetterBounds = HashMap<Int, Pair<Float, Float>>() // rowIdx -> (minLeft, maxRight) of letters in row
+        val rawObstacles = ArrayList<Pair<Int, Box>>(24) // (rowIdx, box)
+        val splitBarriers = ArrayList<Triple<Int, Float, Float>>() // (rowIdx, left, right) for interior split spacers
 
         for (r in keyDefs.indices) {
             val row = keyDefs[r]
             val boxes = baseBoxes[r]
             if (row.size != boxes.size) return null
+            var rowHasLetter = false
+            var rowMinL = Float.POSITIVE_INFINITY
+            var rowMaxR = Float.NEGATIVE_INFINITY
             for (c in row.indices) {
                 val def = row[c]
                 val box = boxes[c]
+                if (!isFiniteBox(box)) return null
                 when {
-                    def.label == "q" -> {
-                        qRow = r
-                        qBox = box
-                    }
-                    def.label == "p" -> pBox = box
-                    def.label == "a" -> aRow = r
-                    def.label == "z" -> {
-                        zRow = r
-                        zBox = box
-                    }
                     def.code == KeyCode.SHIFT -> shiftBox = box
                     def.code == KeyCode.DELETE -> bkspBox = box
+                    def.primaryLetter == 'z' -> zBox = box
+                }
+                if (isAdaptableLetter(def)) {
+                    rowHasLetter = true
+                    if (box.left < rowMinL) rowMinL = box.left
+                    if (box.right > rowMaxR) rowMaxR = box.right
+                    letterWidths.add(box.width + marginPx)
+                    letterHeights.add(box.height + verticalMarginPx)
+                } else if (!def.isSpacer) {
+                    rawObstacles.add(r to box)
+                } else if (c > 0 && c < row.lastIndex) {
+                    splitBarriers.add(Triple(r, box.left, box.right))
                 }
             }
+            if (rowHasLetter) {
+                letterRowIndices.add(r)
+                rowLetterBounds[r] = rowMinL to rowMaxR
+            }
         }
+        if (letterRowIndices.isEmpty() || letterWidths.size < 16) return null
 
-        val q = qBox?.takeIf(::isFiniteBox) ?: return null
-        val p = pBox?.takeIf(::isFiniteBox) ?: return null
-        val z = zBox?.takeIf(::isFiniteBox) ?: return null
-        if (qRow < 0 || aRow < 0 || zRow < 0) return null
-
-        val unitW = (p.centerX - q.centerX) / 9f
-        val unitH = (z.centerY - q.centerY) / 2f
+        letterWidths.sort()
+        letterHeights.sort()
+        val unitW = letterWidths[letterWidths.size / 2]
+        val unitH = letterHeights[letterHeights.size / 2]
         if (!unitW.isFinite() || !unitH.isFinite() || unitW <= 1f || unitH <= 1f) return null
 
-        val row0Top = q.top
-        val row0Left = q.left
-        val row0Right = p.right
-        val zRowTop = z.top
-        val zRowBottom = z.bottom
-        val shiftRight = shiftBox?.right ?: (z.left - marginPx)
-        val bkspLeft = bkspBox?.left ?: (row0Right - unitW * 1.5f)
+        val firstLetterRow = letterRowIndices.first()
+        val lastLetterRow = letterRowIndices.last()
+        // Only non-letter keys inside the letter-row band are Voronoi obstacles; top number rows and
+        // bottom spacebar/utility rows are bounded cleanly by [letterTop, letterBottom].
+        val obstacleBoxes = rawObstacles
+            .filter { (r, _) -> r in firstLetterRow..lastLetterRow }
+            .map { it.second }
+        val letterTop = baseBoxes[firstLetterRow].filterIndexed { c, _ -> isAdaptableLetter(keyDefs[firstLetterRow][c]) }
+            .minOf { it.top }
+        val letterBottom = baseBoxes[lastLetterRow].filterIndexed { c, _ -> isAdaptableLetter(keyDefs[lastLetterRow][c]) }
+            .maxOf { it.bottom }
+        val zRowTop = zBox?.top ?: baseBoxes[lastLetterRow].minOf { it.top }
+        val shiftRight = shiftBox?.right ?: Float.NEGATIVE_INFINITY
+        val bkspLeft = bkspBox?.left ?: Float.POSITIVE_INFINITY
 
         data class Site(
             val rowIndex: Int,
@@ -311,27 +335,26 @@ object TouchCalibration {
             val siteX: Float,
             val siteY: Float,
             val powerWeight: Float,
-            val isRowALeftEdge: Boolean,
-            val isRowARightEdge: Boolean,
+            val isTopOuterEdge: Boolean,
         )
 
         val sites = ArrayList<Site>(26)
-        val letterRows = intArrayOf(qRow, aRow, zRow)
-        for (r in letterRows) {
+        for (r in letterRowIndices) {
             val row = keyDefs[r]
             val boxes = baseBoxes[r]
             val letterCols = row.indices.filter { isAdaptableLetter(row[it]) }
             val firstCol = letterCols.firstOrNull() ?: -1
             val lastCol = letterCols.lastOrNull() ?: -1
             for (c in letterCols) {
-                val ch = row[c].label[0].lowercaseChar()
+                val def = row[c]
+                val ch = def.primaryLetter ?: continue
                 val base = boxes[c]
-                if (!isFiniteBox(base)) return null
                 val cal = profile.forChar(ch)
                 val bx = cal?.biasX?.takeIf { it.isFinite() }?.coerceIn(-MAX_BIAS_X, MAX_BIAS_X) ?: 0f
                 val rawBy = cal?.biasY?.takeIf { it.isFinite() }?.coerceIn(-MAX_BIAS_Y, MAX_BIAS_Y) ?: 0f
-                // Prevent outer row-0 keys ('q', 'p') from drooping down and pinching 'a'/'w'/'l' shoulders.
-                val by = if (r == qRow && (ch == 'q' || ch == 'p')) rawBy.coerceAtMost(0.05f) else rawBy
+                val isTopOuter = (r == firstLetterRow && (c == firstCol || c == lastCol))
+                // Prevent outer top-row corners ('q', 'p', etc.) from drooping onto row-1 shoulders.
+                val by = if (isTopOuter) rawBy.coerceAtMost(0.05f) else rawBy
                 val ww = cal?.widthWeight?.takeIf { it.isFinite() }?.coerceIn(MIN_WIDTH_WEIGHT, MAX_WIDTH_WEIGHT) ?: 1f
                 val sx = base.centerX + bx * unitW * SITE_SHIFT_GAIN * scale
                 val sy = base.centerY + by * unitH * SITE_SHIFT_GAIN * scale
@@ -346,38 +369,70 @@ object TouchCalibration {
                         siteX = sx,
                         siteY = sy,
                         powerWeight = pw,
-                        isRowALeftEdge = (r == aRow && c == firstCol),
-                        isRowARightEdge = (r == aRow && c == lastCol),
+                        isTopOuterEdge = isTopOuter,
                     ),
                 )
             }
         }
-        if (sites.size < 20) return null
+        if (sites.size < 16) return null
 
         val ay2 = Y_ANISOTROPY * Y_ANISOTROPY
         val halfGapX = marginPx * 0.5f
         val halfGapY = verticalMarginPx * 0.5f
+        val edgeSlackX = unitW * 0.08f
         val cells = ArrayList<VoronoiCell>(sites.size)
         val byGridPos = HashMap<Pair<Int, Int>, VoronoiCell>(sites.size * 2)
 
         for (i in sites.indices) {
             val s = sites[i]
-            var poly: List<Point2D> = when (s.rowIndex) {
-                qRow -> rectPolygon(row0Left, row0Top, row0Right, zRowTop - verticalMarginPx)
-                aRow -> {
-                    val maxY = if (s.isRowALeftEdge || s.isRowARightEdge) zRowTop - verticalMarginPx else zRowBottom
-                    var p0 = rectPolygon(row0Left, row0Top, row0Right, maxY)
-                    if (!s.isRowALeftEdge && !s.isRowARightEdge) {
-                        // Corner guards guarantee interior row-1 cells can never intrude into Shift or Backspace.
-                        val x0 = shiftRight + marginPx
-                        val y0 = zRowTop - verticalMarginPx
-                        p0 = clipPolyHalfPlane(p0, -3f, 1f, -3f * x0 + y0)
-                        val x1 = bkspLeft - marginPx
-                        p0 = clipPolyHalfPlane(p0, 3f, 1f, 3f * x1 + y0)
+            // Bound each cell cleanly to its row's letter span (+ small slack so edge letters like
+            // 'a' and 'l' never balloon across 0.5u dead spacers) and ±0.55 row vertically.
+            val (rowMinL, rowMaxR) = rowLetterBounds[s.rowIndex] ?: (s.baseBox.left to s.baseBox.right)
+            val envLeft = (rowMinL - edgeSlackX).coerceAtLeast(
+                min(s.baseBox.left, baseBoxes[s.rowIndex].first().left),
+            )
+            val envRight = (rowMaxR + edgeSlackX).coerceAtMost(
+                max(s.baseBox.right, baseBoxes[s.rowIndex].last().right),
+            )
+            val envTop = max(letterTop, s.baseBox.top - unitH * 0.55f)
+            val envBot = min(letterBottom, s.baseBox.bottom + unitH * 0.55f)
+            var poly: List<Point2D> = rectPolygon(envLeft, envTop, envRight, envBot)
+
+            // Respect interior split spacers (KALQ / Personal Split center gap).
+            for ((sr, sl, sRight) in splitBarriers) {
+                if (sr == s.rowIndex || abs(sr - s.rowIndex) <= 1) {
+                    if (s.baseBox.right <= sl + marginPx) {
+                        poly = clipPolyHalfPlane(poly, 1f, 0f, sl)
+                    } else if (s.baseBox.left >= sRight - marginPx) {
+                        poly = clipPolyHalfPlane(poly, -1f, 0f, -sRight)
                     }
-                    p0
                 }
-                else -> rectPolygon(shiftRight + marginPx, row0Top, bkspLeft - marginPx, zRowBottom)
+            }
+
+            // Clip flush against every neighboring non-letter obstacle key (Shift, Backspace, Del,
+            // Space, Enter, etc.) — clean axis-aligned walls instead of oblique slices into 'k'.
+            for (obs in obstacleBoxes) {
+                val sameRowY = obs.bottom > s.baseBox.top + 1f && obs.top < s.baseBox.bottom - 1f
+                if (sameRowY) {
+                    if (obs.right <= s.baseBox.left + marginPx + 1f) {
+                        poly = clipPolyHalfPlane(poly, -1f, 0f, -(obs.right + marginPx))
+                    } else if (obs.left >= s.baseBox.right - marginPx - 1f) {
+                        poly = clipPolyHalfPlane(poly, 1f, 0f, obs.left - marginPx)
+                    }
+                } else {
+                    val horizOverlap = obs.right > s.baseBox.left - unitW * 0.12f &&
+                        obs.left < s.baseBox.right + unitW * 0.12f
+                    if (horizOverlap) {
+                        if (obs.top >= s.baseBox.bottom - 1f && obs.top <= s.baseBox.bottom + unitH * 0.75f) {
+                            val gap = min(verticalMarginPx, max(0f, obs.top - s.baseBox.bottom))
+                            poly = clipPolyHalfPlane(poly, 0f, 1f, obs.top - gap)
+                        } else if (obs.bottom <= s.baseBox.top + 1f && obs.bottom >= s.baseBox.top - unitH * 0.75f) {
+                            val gap = min(verticalMarginPx, max(0f, s.baseBox.top - obs.bottom))
+                            poly = clipPolyHalfPlane(poly, 0f, -1f, -(obs.bottom + gap))
+                        }
+                    }
+                }
+                if (poly.size < 3) break
             }
 
             for (j in sites.indices) {
@@ -420,11 +475,12 @@ object TouchCalibration {
             cells = cells,
             byGridPos = byGridPos,
             yAnisotropySq = ay2,
-            letterTop = row0Top,
-            letterBottom = zRowBottom,
+            letterTop = letterTop,
+            letterBottom = letterBottom,
             shiftRight = shiftRight,
             bkspLeft = bkspLeft,
             zRowTop = zRowTop,
+            obstacleBoxes = obstacleBoxes,
         )
     }
 
@@ -434,7 +490,7 @@ object TouchCalibration {
      * When [exactPolygonFirst] is true (`VISIBLE` mode), taps inside any drawn Voronoi polygon
      * always resolve 1:1 to that exact key; taps in inter-cell gutters resolve to the winning
      * Power-Diagram site (matching the exact half-plane bisector shown on screen).
-     * Returns `null` when `(x, y)` falls outside the letter region or inside `Shift`/`Backspace`.
+     * Returns `null` when `(x, y)` falls outside the letter region or inside any non-letter anchor key.
      */
     fun findVoronoiKey(
         layout: VoronoiLayout,
@@ -456,8 +512,12 @@ object TouchCalibration {
         }
 
         if (y < layout.letterTop - verticalMarginPx * 0.5f || y > layout.letterBottom + verticalMarginPx * 0.5f) return null
-        if (y >= layout.zRowTop - verticalMarginPx * 0.5f && (x <= layout.shiftRight + marginPx * 0.5f || x >= layout.bkspLeft - marginPx * 0.5f)) {
-            return null
+        val halfH = marginPx * 0.5f
+        val halfV = verticalMarginPx * 0.5f
+        for (obs in layout.obstacleBoxes) {
+            if (x >= obs.left - halfH && x <= obs.right + halfH && y >= obs.top - halfV && y <= obs.bottom + halfV) {
+                return null
+            }
         }
 
         var bestCell: VoronoiCell? = null
@@ -621,6 +681,5 @@ object TouchCalibration {
         return Box(minX, minY, maxX, maxY)
     }
 
-    private fun isAdaptableLetter(def: KeyDef): Boolean =
-        !def.isSpecial && !def.isSpacer && def.label.length == 1 && def.label[0].lowercaseChar() in 'a'..'z'
+    private fun isAdaptableLetter(def: KeyDef): Boolean = def.isLetterKey
 }

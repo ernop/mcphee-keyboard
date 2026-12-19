@@ -101,11 +101,52 @@ class PrefsStore(context: Context) {
         }
     }
 
-    enum class QwertyDesign(val id: String, val label: String, val hasTopLevelNav: Boolean) {
-        A1_INVERTED_T("a1_inverted_t", "A1: Inverted-T (Del over \u232b, 0 extra height)", true),
-        A2_NAV_STRIP("a2_nav_strip", "A2: Top Nav Strip + side-by-side \u232b Del", true),
-        A3_ONE_HANDED("a3_one_handed", "A3: 1-Handed Right + Inverted-T + word rail", true),
-        CLASSIC("classic", "Classic QWERTY (original layout)", false);
+    enum class QwertyDesign(
+        val id: String,
+        val label: String,
+        val shortLabel: String,
+        val hasTopLevelNav: Boolean,
+        val supportsQwertySwipe: Boolean = true,
+    ) {
+        R1_BIG8_QUASI(
+            id = "r1_big8_quasi",
+            label = "R1: Big-Key 8-Col Quasi-QWERTY (4 rows, 2u \u232b right, left Del)",
+            shortLabel = "R1 Big-8",
+            hasTopLevelNav = false,
+            supportsQwertySwipe = false,
+        ),
+        R2_MERGED_QWERTY(
+            id = "r2_merged_qwerty",
+            label = "R2: Smart-Merged QWERTY (q\u00b7w, z\u00b7x, j\u00b7k auto-choose, 2u \u232b + left Del)",
+            shortLabel = "R2 Merged",
+            hasTopLevelNav = false,
+            supportsQwertySwipe = true,
+        ),
+        R3_SPLIT_QWERTY(
+            id = "r3_split_qwerty",
+            label = "R3: Split-Center QWERTY (center Del / \u232b / \u2715w + q\u00b7z merged)",
+            shortLabel = "R3 Split-Q",
+            hasTopLevelNav = false,
+            supportsQwertySwipe = false,
+        ),
+        R4_KALQ(
+            id = "r4_kalq",
+            label = "R4: KALQ Split Two-Thumb (CHI 2013 authentic + 2.4u \u232b + left Del)",
+            shortLabel = "R4 KALQ",
+            hasTopLevelNav = false,
+            supportsQwertySwipe = false,
+        ),
+        R5_ERNEST_SPLIT(
+            id = "r5_ernest_split",
+            label = "R5: Personal Split Two-Thumb (195k bigrams: 71% alt, 50/50 thumbs, q\u00b7z)",
+            shortLabel = "R5 Personal",
+            hasTopLevelNav = false,
+            supportsQwertySwipe = false,
+        ),
+        A1_INVERTED_T("a1_inverted_t", "A1: Inverted-T (Del over \u232b, 0 extra height)", "A1 Inv-T", true, true),
+        A2_NAV_STRIP("a2_nav_strip", "A2: Top Nav Strip + side-by-side \u232b Del", "A2 Nav", true, true),
+        A3_ONE_HANDED("a3_one_handed", "A3: 1-Handed Right + Inverted-T + word rail", "A3 1-Hand", true, true),
+        CLASSIC("classic", "Classic QWERTY (original layout)", "Classic", false, true);
 
         companion object {
             fun fromId(id: String?): QwertyDesign =

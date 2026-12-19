@@ -6,6 +6,7 @@ import android.database.DatabaseUtils
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
+import com.fuseki.mcpheekeyboard.swipe.KeyGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
 import kotlin.math.abs
@@ -446,6 +447,7 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
     fun computeTouchCalibration(
         qwertyDesign: String? = null,
         heightPreset: String? = null,
+        geometry: KeyGeometry = SwipeGeometry.DEFAULT_GEOMETRY,
         maxRecentTaps: Int = 12_000,
     ): TouchCalibration.Profile {
         val db = readableDatabase
@@ -454,6 +456,7 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         val sumDy = DoubleArray(26)
         val sumDxSq = DoubleArray(26)
         val sumDySq = DoubleArray(26)
+        val outlierY = geometry.spacebarOutlierY
 
         val whereClauses = ArrayList<String>(8)
         val args = ArrayList<String>(4)
@@ -488,10 +491,10 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 if (ch !in 'a'..'z') continue
                 val cx = cursor.getFloat(1)
                 val cy = cursor.getFloat(2)
-                if (cy > TouchCalibration.SPACEBAR_OUTLIER_Y) continue
+                if (cy > outlierY) continue
                 val idx = ch - 'a'
-                val dx = cx - SwipeGeometry.keyX(idx)
-                val dy = cy - SwipeGeometry.keyY(idx)
+                val dx = cx - geometry.keyX(idx)
+                val dy = cy - geometry.keyY(idx)
                 if (abs(dx) > TouchCalibration.MAX_CLEAN_ABS_DX || abs(dy) > TouchCalibration.MAX_CLEAN_ABS_DY) continue
                 count[idx]++
                 sumDx[idx] += dx.toDouble()

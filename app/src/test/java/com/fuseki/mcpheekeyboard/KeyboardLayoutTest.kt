@@ -261,26 +261,40 @@ class KeyboardLayoutTest {
     }
 
     @Test
-    fun allThreeRedesignModesHaveExactRowWeightsTopLevelArrowsAndFullAlphabet() {
-        val alphabet = ('a'..'z').map { it.toString() }.toSet()
+    fun allRedesignModesHaveExactRowWeightsAndFullAlphabet() {
+        val alphabet = ('a'..'z').toSet()
 
         for (design in PrefsStore.QwertyDesign.entries) {
             assertEquals(design, PrefsStore.QwertyDesign.fromId(design.id))
+            val expectedBaseRowCount = when (design) {
+                PrefsStore.QwertyDesign.A2_NAV_STRIP,
+                PrefsStore.QwertyDesign.R1_BIG8_QUASI,
+                PrefsStore.QwertyDesign.R4_KALQ,
+                PrefsStore.QwertyDesign.R5_ERNEST_SPLIT,
+                -> 5
+                else -> 4
+            }
+            val expectedRowWeight = when (design) {
+                PrefsStore.QwertyDesign.R1_BIG8_QUASI -> 8.0
+                PrefsStore.QwertyDesign.R2_MERGED_QWERTY -> 9.0
+                PrefsStore.QwertyDesign.R3_SPLIT_QWERTY -> 9.6
+                PrefsStore.QwertyDesign.R4_KALQ -> 8.5
+                PrefsStore.QwertyDesign.R5_ERNEST_SPLIT -> 8.4
+                else -> 10.0
+            }
             for (includeNum in listOf(false, true)) {
                 val rows = KeyboardLayout.QWERTY.getRows(includeNumberRow = includeNum, qwertyDesign = design)
-                val expectedRowCount = when (design) {
-                    PrefsStore.QwertyDesign.A2_NAV_STRIP -> if (includeNum) 6 else 5
-                    else -> if (includeNum) 5 else 4
-                }
+                val expectedRowCount = expectedBaseRowCount + if (includeNum) 1 else 0
                 assertEquals("${design.name} (num=$includeNum) row count", expectedRowCount, rows.size)
                 for ((rIdx, row) in rows.withIndex()) {
                     val sum = row.sumOf { it.width.toDouble() }
-                    assertEquals("${design.name} (num=$includeNum) row $rIdx weight sum", 10.0, sum, 1e-3)
+                    val isNumRow = includeNum && ((design == PrefsStore.QwertyDesign.A2_NAV_STRIP && rIdx == 1) ||
+                        (design != PrefsStore.QwertyDesign.A2_NAV_STRIP && rIdx == 0))
+                    val expectedSum = if (isNumRow) 10.0 else expectedRowWeight
+                    assertEquals("${design.name} (num=$includeNum) row $rIdx weight sum", expectedSum, sum, 1e-3)
                 }
                 val flat = rows.flatten().filter { !it.isSpacer }
-                val letters = flat.filter { !it.isSpecial && it.label.length == 1 && it.label[0] in 'a'..'z' }
-                    .map { it.label }
-                    .toSet()
+                val letters = flat.flatMap { it.representedLetters().toList() }.toSet()
                 assertEquals("${design.name} missing alphabet letters", alphabet, letters)
                 assertTrue("${design.name} needs Shift", flat.any { it.code == KeyCode.SHIFT })
                 assertTrue("${design.name} needs Backspace", flat.any { it.code == KeyCode.DELETE })
@@ -292,10 +306,17 @@ class KeyboardLayoutTest {
                     for (arrow in listOf(KeyCode.LEFT, KeyCode.RIGHT, KeyCode.UP, KeyCode.DOWN)) {
                         assertTrue("${design.name} must expose $arrow top-level", flat.any { it.code == arrow })
                     }
-                    // Shift shrunk to <= 1.0u in all 3 redesigns
+                    // Shift shrunk to <= 1.0u in A1/A2/A3 nav designs
                     val shiftKey = flat.first { it.code == KeyCode.SHIFT }
                     assertTrue("${design.name} Shift should be <= 1.0u, got ${shiftKey.width}", shiftKey.width <= 1.0f + 1e-4f)
                 }
+            }
+
+            // KeyGeometry must produce finite coordinates for all 26 letters
+            val geom = KeyboardLayout.computeKeyGeometry(design)
+            for (i in 0 until 26) {
+                assertTrue("${design.name} keyX[$i] finite", geom.keyX(i).isFinite())
+                assertTrue("${design.name} keyY[$i] finite", geom.keyY(i).isFinite())
             }
         }
 

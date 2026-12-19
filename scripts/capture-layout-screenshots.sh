@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Safely renders real on-device PNG screenshots of every McPhee Keyboard layout
+# using `assembleDebugAndroidTest` + `am instrument` WITHOUT uninstalling the
+# main app or wiping user data (unlike `./gradlew connectedDebugAndroidTest`).
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(dirname "$SCRIPT_DIR")"
+OUT_DIR="${1:-$ROOT/eval/screenshots}"
+PKG="com.fuseki.mcpheekeyboard"
+TEST_PKG="${PKG}.test"
+
+cd "$ROOT"
+# shellcheck source=scripts/toolchain-env.sh
+source "$SCRIPT_DIR/toolchain-env.sh"
+init_android_toolchain
+
+if ! adb get-state >/dev/null 2>&1; then
+  echo "ERROR: No Android device connected over ADB." >&2
+  exit 1
+fi
+
+mkdir -p "$OUT_DIR"
+
+./gradlew assembleDebugAndroidTest
+adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+
+trap 'adb shell "run-as $PKG rm -rf files/layout_screenshots" >/dev/null 2>&1 || true; adb uninstall "$TEST_PKG" >/dev/null 2>&1 || true' EXIT
+
+adb shell am instrument -w \
+  -e class com.fuseki.mcpheekeyboard.LayoutScreenshotTest \
+  "$TEST_PKG/androidx.test.runner.AndroidJUnitRunner"
+
+for f in a2_voronoi_fixed.png r1_big8_quasi.png r2_merged_qwerty.png r3_split_qwerty.png r4_kalq.png r5_ernest_split.png panel_layouts_tab.png; do
+  adb exec-out "run-as $PKG cat files/layout_screenshots/$f" > "$OUT_DIR/$f"
+done
+
+ls -lh "$OUT_DIR"/*.png
+echo "Screenshots saved to $OUT_DIR (main app and user data untouched)."

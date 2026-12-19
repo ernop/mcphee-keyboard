@@ -3,6 +3,8 @@ package com.fuseki.mcpheekeyboard.telemetry
 import android.content.Context
 import com.fuseki.mcpheekeyboard.mcphee.AndroidMcPheeLogger
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
+import com.fuseki.mcpheekeyboard.swipe.KeyGeometry
+import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
 import kotlinx.coroutines.CancellationException
@@ -305,9 +307,14 @@ class TelemetryRepository private constructor(context: Context) {
     suspend fun loadTouchCalibration(
         qwertyDesign: String? = null,
         heightPreset: String? = null,
+        geometry: KeyGeometry = SwipeGeometry.DEFAULT_GEOMETRY,
     ): TouchCalibration.Profile = withContext(Dispatchers.IO) {
         try {
-            store.computeTouchCalibration(qwertyDesign = qwertyDesign, heightPreset = heightPreset)
+            store.computeTouchCalibration(
+                qwertyDesign = qwertyDesign,
+                heightPreset = heightPreset,
+                geometry = geometry,
+            )
         } catch (ce: CancellationException) {
             throw ce
         } catch (err: Throwable) {

@@ -19,6 +19,7 @@ import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
@@ -37,6 +38,7 @@ import com.fuseki.mcpheekeyboard.mcphee.AndroidMcPheeLogger
 import com.fuseki.mcpheekeyboard.mcphee.McPheeRuntimeHolder
 import com.fuseki.mcpheekeyboard.swipe.SwipeEngineHolder
 import com.fuseki.mcpheekeyboard.telemetry.TelemetryRepository
+import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -359,20 +361,38 @@ class SettingsActivity : AppCompatActivity() {
             updateTelemetryStatus()
         }
 
-        val designId = when (prefsStore.qwertyDesign) {
-            PrefsStore.QwertyDesign.A1_INVERTED_T -> R.id.radioDesignA1
-            PrefsStore.QwertyDesign.A2_NAV_STRIP -> R.id.radioDesignA2
-            PrefsStore.QwertyDesign.A3_ONE_HANDED -> R.id.radioDesignA3
-            PrefsStore.QwertyDesign.CLASSIC -> R.id.radioDesignClassic
-        }
-        designGroup.check(designId)
-        designGroup.setOnCheckedChangeListener { _, checkedId ->
-            prefsStore.qwertyDesign = when (checkedId) {
-                R.id.radioDesignA2 -> PrefsStore.QwertyDesign.A2_NAV_STRIP
-                R.id.radioDesignA3 -> PrefsStore.QwertyDesign.A3_ONE_HANDED
-                R.id.radioDesignClassic -> PrefsStore.QwertyDesign.CLASSIC
-                else -> PrefsStore.QwertyDesign.A1_INVERTED_T
+        val secondaryTint = ContextCompat.getColorStateList(this, R.color.secondary)
+        val primaryTextColor = ContextCompat.getColor(this, R.color.text_primary)
+        val designIdToEnum = HashMap<Int, PrefsStore.QwertyDesign>(PrefsStore.QwertyDesign.entries.size)
+        designGroup.removeAllViews()
+        var selectedDesignRadioId = View.NO_ID
+        for (design in PrefsStore.QwertyDesign.entries) {
+            val rb = RadioButton(this).apply {
+                id = View.generateViewId()
+                text = design.label
+                buttonTintList = secondaryTint
+                setTextColor(primaryTextColor)
+                textSize = 13.5f
             }
+            designIdToEnum[rb.id] = design
+            designGroup.addView(
+                rb,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ),
+            )
+            if (design == prefsStore.qwertyDesign) {
+                selectedDesignRadioId = rb.id
+            }
+        }
+        if (selectedDesignRadioId != View.NO_ID) {
+            designGroup.check(selectedDesignRadioId)
+        }
+        designGroup.setOnCheckedChangeListener { _, checkedId ->
+            val picked = designIdToEnum[checkedId] ?: return@setOnCheckedChangeListener
+            prefsStore.qwertyDesign = picked
+            updateTelemetryStatus()
         }
 
         val heightId = when (prefsStore.heightPreset) {
@@ -697,9 +717,11 @@ class SettingsActivity : AppCompatActivity() {
             }
 
             val profile = try {
+                val activeDesign = prefsStore.qwertyDesign
                 repo.loadTouchCalibration(
-                    qwertyDesign = prefsStore.qwertyDesign.id,
+                    qwertyDesign = activeDesign.id,
                     heightPreset = prefsStore.heightPreset.id,
+                    geometry = KeyboardLayout.computeKeyGeometry(activeDesign),
                 )
             } catch (ce: CancellationException) {
                 throw ce

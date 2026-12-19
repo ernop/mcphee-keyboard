@@ -13,6 +13,91 @@ data class SwipeCandidate(
     val score: Float,
 )
 
+/**
+ * Layout-specific canonical 2D letter geometry and optional merged-key partner mapping.
+ * Coordinates are expressed in average single-letter horizontal pitch units (`1.0` = one key width)
+ * and `SwipeGeometry.ROW_ASPECT` vertical row units so spatial thresholds transfer uniformly across
+ * QWERTY, 8-column, 9-column, split, and KALQ layouts.
+ */
+class KeyGeometry(
+    val keyX: FloatArray,
+    val keyY: FloatArray,
+    val mergedPartner: CharArray = CharArray(26),
+    val maxLetterRowY: Float = SwipeGeometry.ROW_ASPECT * 2f,
+) {
+    val hasMergedKeys: Boolean = mergedPartner.any { it != '\u0000' }
+
+    /** Spacebar-band cutoff halfway below the lowest letter row. */
+    val spacebarOutlierY: Float = maxLetterRowY + SwipeGeometry.ROW_ASPECT * 0.5f
+
+    fun keyX(index: Int): Float = keyX[index]
+
+    fun keyY(index: Int): Float = keyY[index]
+
+    fun partnerOf(ch: Char): Char? {
+        val low = ch.lowercaseChar()
+        if (low !in 'a'..'z') return null
+        val p = mergedPartner[low - 'a']
+        return if (p != '\u0000') p else null
+    }
+
+    fun areMerged(a: Char, b: Char): Boolean {
+        val la = a.lowercaseChar()
+        val lb = b.lowercaseChar()
+        return la in 'a'..'z' && lb in 'a'..'z' && mergedPartner[la - 'a'] == lb
+    }
+
+    fun distance(a: Char, b: Char): Float {
+        val la = a.lowercaseChar()
+        val lb = b.lowercaseChar()
+        if (la == lb) return 0f
+        if (la !in 'a'..'z' || lb !in 'a'..'z') return 4.0f
+        if (mergedPartner[la - 'a'] == lb) return 0f
+        val ia = la - 'a'
+        val ib = lb - 'a'
+        return hypot(keyX[ia] - keyX[ib], keyY[ia] - keyY[ib])
+    }
+
+    fun nearestKeyIndices(
+        x: Float,
+        y: Float,
+        maxRadius: Float,
+        maxCount: Int,
+    ): IntArray {
+        val dists = FloatArray(26)
+        val order = IntArray(26) { it }
+        for (i in 0 until 26) {
+            dists[i] = hypot(keyX[i] - x, keyY[i] - y)
+        }
+        val limit = maxCount.coerceIn(1, 26)
+        for (i in 0 until limit) {
+            var bestPos = i
+            var bestDist = dists[order[i]]
+            for (j in i + 1 until 26) {
+                val candDist = dists[order[j]]
+                if (candDist < bestDist) {
+                    bestDist = candDist
+                    bestPos = j
+                }
+            }
+            if (bestPos != i) {
+                val tmp = order[i]
+                order[i] = order[bestPos]
+                order[bestPos] = tmp
+            }
+        }
+        var count = 0
+        for (i in 0 until limit) {
+            if (i == 0 || dists[order[i]] <= maxRadius) {
+                count++
+            } else {
+                break
+            }
+        }
+        return order.copyOf(count)
+    }
+}
+
 /** Canonical QWERTY geometry and polyline math used by both SwipeDecoder and KeyboardView. */
 object SwipeGeometry {
 
@@ -38,6 +123,12 @@ object SwipeGeometry {
             }
         }
     }
+
+    val DEFAULT_GEOMETRY: KeyGeometry = KeyGeometry(
+        keyX = KEY_X.copyOf(),
+        keyY = KEY_Y.copyOf(),
+        maxLetterRowY = ROW_ASPECT * 2f,
+    )
 
     fun keyX(index: Int): Float = KEY_X[index]
 

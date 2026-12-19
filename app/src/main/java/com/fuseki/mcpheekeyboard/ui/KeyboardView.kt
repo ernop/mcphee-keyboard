@@ -374,7 +374,18 @@ class KeyboardView @JvmOverloads constructor(
         if (row != null && row.isNotEmpty() && row.all { it.code in KeyCode.NAV_STRIP_CODES }) {
             return scaledKeyH * NAV_STRIP_HEIGHT_MULT
         }
-        return if (rowIndex == rowCount - 1) scaledKeyH * BOTTOM_ROW_HEIGHT_MULT else scaledKeyH
+        val fiveRowScale = if (
+            currentLayout == KeyboardLayout.QWERTY &&
+            (qwertyDesign == PrefsStore.QwertyDesign.R1_BIG8_QUASI ||
+                qwertyDesign == PrefsStore.QwertyDesign.R4_KALQ ||
+                qwertyDesign == PrefsStore.QwertyDesign.R5_ERNEST_SPLIT)
+        ) {
+            0.90f
+        } else {
+            1.0f
+        }
+        val baseH = scaledKeyH * fiveRowScale
+        return if (rowIndex == rowCount - 1) baseH * BOTTOM_ROW_HEIGHT_MULT else baseH
     }
 
     fun currentKeyboardHeightPx(): Int {
@@ -667,6 +678,7 @@ class KeyboardView @JvmOverloads constructor(
                 val displayLabel = displayLabelFor(keyDef)
                 textPaint.color = fgColor
                 textPaint.textSize = when {
+                    keyDef.mergedChars.isNotEmpty() -> keyTextSize * 0.78f
                     displayLabel.length > 3 -> keyTextSizeSmall * 0.90f
                     displayLabel.length > 1 -> keyTextSizeSmall
                     else -> keyTextSize
@@ -794,6 +806,9 @@ class KeyboardView @JvmOverloads constructor(
             ShiftMode.CAPS_LOCK -> "\u21ea"
         }
         keyDef.code == KeyCode.ENTER -> enterLabel
+        keyDef.mergedChars.isNotEmpty() -> {
+            if (shiftMode != ShiftMode.OFF) keyDef.label.uppercase() else keyDef.label.lowercase()
+        }
         keyDef.label.length == 1 && keyDef.label[0].isLetter() -> {
             if (shiftMode != ShiftMode.OFF) keyDef.label.uppercase() else keyDef.label.lowercase()
         }
@@ -1094,6 +1109,7 @@ class KeyboardView @JvmOverloads constructor(
             )
             else -> {
                 val swipeOk = slideTypingEnabled &&
+                    qwertyDesign.supportsQwertySwipe &&
                     currentLayout == KeyboardLayout.QWERTY &&
                     coordMapper != null &&
                     isSwipeLetterKey(keyDef)
@@ -1152,7 +1168,12 @@ class KeyboardView @JvmOverloads constructor(
             upX = upX,
             upY = upY,
         )
-        listener?.onKeyPress(keyDef.code, keyDef.label, canonicalTap, metrics)
+        val emitLabel = if (keyDef.mergedChars.isNotEmpty()) {
+            keyDef.primaryLetter?.toString() ?: keyDef.label
+        } else {
+            keyDef.label
+        }
+        listener?.onKeyPress(keyDef.code, emitLabel, canonicalTap, metrics)
     }
 
     private fun finishActivePointer(upX: Float, upY: Float, upTimeMs: Long): Boolean {
@@ -1312,51 +1333,83 @@ class KeyboardView @JvmOverloads constructor(
 
     private fun buildCoordMapper(sourceRects: List<List<RectF>>): SwipeCoordMapper? {
         if (currentLayout != KeyboardLayout.QWERTY) return null
-        var qRect: RectF? = null
-        var pRect: RectF? = null
-        var aRect: RectF? = null
-        var zRect: RectF? = null
-        for ((rowIdx, row) in keyDefs.withIndex()) {
-            val rectRow = sourceRects.getOrNull(rowIdx) ?: continue
-            for ((colIdx, keyDef) in row.withIndex()) {
-                val rect = rectRow.getOrNull(colIdx) ?: continue
-                when (keyDef.label) {
-                    "q" -> qRect = rect
-                    "p" -> pRect = rect
-                    "a" -> aRect = rect
-                    "z" -> zRect = rect
+        val isLegacyQwerty = qwertyDesign == PrefsStore.QwertyDesign.CLASSIC ||
+            qwertyDesign == PrefsStore.QwertyDesign.A1_INVERTED_T ||
+            qwertyDesign == PrefsStore.QwertyDesign.A2_NAV_STRIP ||
+            qwertyDesign == PrefsStore.QwertyDesign.A3_ONE_HANDED
+        if (isLegacyQwerty) {
+            var qRect: RectF? = null
+            var pRect: RectF? = null
+            var aRect: RectF? = null
+            var zRect: RectF? = null
+            for ((rowIdx, row) in keyDefs.withIndex()) {
+                val rectRow = sourceRects.getOrNull(rowIdx) ?: continue
+                for ((colIdx, keyDef) in row.withIndex()) {
+                    val rect = rectRow.getOrNull(colIdx) ?: continue
+                    when (keyDef.label) {
+                        "q" -> qRect = rect
+                        "p" -> pRect = rect
+                        "a" -> aRect = rect
+                        "z" -> zRect = rect
+                    }
                 }
             }
+            val q = qRect ?: return null
+            val p = pRect ?: return null
+            val a = aRect ?: return null
+            val z = zRect ?: return null
+            val unitW = (p.centerX() - q.centerX()) / 9f
+            val unitH = (z.centerY() - q.centerY()) / 2f
+            if (unitW <= 1f || unitH <= 1f) return null
+            // Compensate per-row horizontal offsets (A1/A3 shift Row 1/2 left by 0.5u) so all 26 letters
+            // still project onto canonical SwipeGeometry coordinates cleanly.
+            val row1DeltaX = (q.centerX() + 0.5f * unitW) - a.centerX()
+            val row2DeltaX = (q.centerX() + 1.5f * unitW) - z.centerX()
+            return SwipeCoordMapper(
+                originX = q.centerX(),
+                canonicalOffsetX = SwipeGeometry.Q_CANONICAL_X,
+                originY = q.centerY(),
+                unitW = unitW,
+                unitH = unitH,
+                row1DeltaX = row1DeltaX,
+                row2DeltaX = row2DeltaX,
+                letterBandTop = q.top - keyMarginV,
+                letterBandBottom = z.bottom + keyMarginV * 1.2f,
+            )
         }
-        val q = qRect ?: return null
-        val p = pRect ?: return null
-        val a = aRect ?: return null
-        val z = zRect ?: return null
-        val unitW = (p.centerX() - q.centerX()) / 9f
-        val unitH = (z.centerY() - q.centerY()) / 2f
+
+        // General layout-agnostic mapper matching KeyboardLayout.computeKeyGeometry(qwertyDesign).
+        val letterRowIndices = keyDefs.indices.filter { r -> keyDefs[r].any { it.isLetterKey } }
+        if (letterRowIndices.size < 2 || width <= 0) return null
+        val firstRowRects = sourceRects.getOrNull(letterRowIndices.first()) ?: return null
+        val lastRowRects = sourceRects.getOrNull(letterRowIndices.last()) ?: return null
+        val firstKey = firstRowRects.firstOrNull() ?: return null
+        val lastKey = lastRowRects.firstOrNull() ?: return null
+        val refFrac = KeyboardLayout.medianLetterWidthFraction(
+            KeyboardLayout.QWERTY.getRows(includeNumberRow = false, qwertyDesign = qwertyDesign),
+        )
+        val unitW = width.toFloat() * refFrac
+        val unitH = (lastKey.centerY() - firstKey.centerY()) / (letterRowIndices.size - 1).toFloat()
         if (unitW <= 1f || unitH <= 1f) return null
-        // Compensate per-row horizontal offsets (A1/A3 shift Row 1/2 left by 0.5u) so all 26 letters
-        // still project onto canonical SwipeGeometry coordinates cleanly.
-        val row1DeltaX = (q.centerX() + 0.5f * unitW) - a.centerX()
-        val row2DeltaX = (q.centerX() + 1.5f * unitW) - z.centerX()
         return SwipeCoordMapper(
-            qCenterX = q.centerX(),
-            qCenterY = q.centerY(),
+            originX = 0f,
+            canonicalOffsetX = 0f,
+            originY = firstKey.centerY(),
             unitW = unitW,
             unitH = unitH,
-            row1DeltaX = row1DeltaX,
-            row2DeltaX = row2DeltaX,
-            letterBandTop = q.top - keyMarginV,
-            letterBandBottom = z.bottom + keyMarginV * 1.2f,
+            row1DeltaX = 0f,
+            row2DeltaX = 0f,
+            letterBandTop = firstKey.top - keyMarginV,
+            letterBandBottom = lastKey.bottom + keyMarginV * 1.2f,
         )
     }
 
-    private fun isSwipeLetterKey(keyDef: KeyDef): Boolean =
-        !keyDef.isSpecial && !keyDef.isSpacer && keyDef.label.length == 1 && keyDef.label[0] in 'a'..'z'
+    private fun isSwipeLetterKey(keyDef: KeyDef): Boolean = keyDef.isLetterKey
 
     private class SwipeCoordMapper(
-        val qCenterX: Float,
-        val qCenterY: Float,
+        val originX: Float,
+        val canonicalOffsetX: Float,
+        val originY: Float,
         val unitW: Float,
         val unitH: Float,
         val row1DeltaX: Float,
@@ -1365,15 +1418,16 @@ class KeyboardView @JvmOverloads constructor(
         val letterBandBottom: Float,
     ) {
         fun toCanonical(px: Float, py: Float): SwipePoint {
-            val rowF = (py - qCenterY) / unitH
+            val rowF = (py - originY) / unitH
             val deltaX = when {
+                row1DeltaX == 0f && row2DeltaX == 0f -> 0f
                 rowF <= 0f -> 0f
                 rowF < 1f -> row1DeltaX * rowF
                 rowF < 2f -> row1DeltaX + (row2DeltaX - row1DeltaX) * (rowF - 1f)
                 else -> row2DeltaX
             }
             return SwipePoint(
-                x = (px + deltaX - qCenterX) / unitW + SwipeGeometry.Q_CANONICAL_X,
+                x = (px + deltaX - originX) / unitW + canonicalOffsetX,
                 y = rowF * SwipeGeometry.ROW_ASPECT + SwipeGeometry.Q_CANONICAL_Y,
             )
         }

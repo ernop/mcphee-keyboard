@@ -290,15 +290,28 @@ class KeyboardService :
     private var inputGeneration: Long = 0L
     private var selectMode = false
     private var suppressNextSelectionAnalyze: Boolean = false
+    private var lastAppliedDesign: PrefsStore.QwertyDesign? = null
     private val prefsChangeListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+        val nextDesign = prefsStore.qwertyDesign
+        val designChanged = lastAppliedDesign != null && lastAppliedDesign != nextDesign
         applyPrefsToViews()
         renderUtilityBar()
+        if (designChanged) {
+            // Keep telemetry sessions and touch calibration cleanly isolated per physical layout.
+            closeTelemetrySession(ic = currentInputConnection)
+            openTelemetrySessionIfNeeded()
+            latestTouchCalibration = TouchCalibration.EMPTY
+            refreshTouchCalibrationAsync(force = true)
+        }
+        renderUi()
     }
 
     override fun onCreate() {
         super.onCreate()
         prefsStore = PrefsStore(this)
+        lastAppliedDesign = prefsStore.qwertyDesign
         prefsStore.registerChangeListener(prefsChangeListener)
+        SwipeEngineHolder.updateLayoutGeometry(KeyboardLayout.computeKeyGeometry(prefsStore.qwertyDesign))
         SwipeEngineHolder.ensureStarted(this)
         voiceController = VoiceDictationController(
             context = this,
@@ -1066,12 +1079,32 @@ class KeyboardService :
             KeyCode.SHIFT -> {
                 shiftState.onShiftTap(System.currentTimeMillis())
                 updateShiftDisplay()
+                recordKeyTelemetry(
+                    eventType = "modifier",
+                    keyCode = KeyCode.SHIFT,
+                    keyLabel = shiftState.mode.name,
+                    tapMetrics = tapMetrics,
+                )
             }
-            KeyCode.SYMBOLS -> toggleSymbolsLayout()
+            KeyCode.SYMBOLS -> {
+                toggleSymbolsLayout()
+                recordKeyTelemetry(
+                    eventType = "modifier",
+                    keyCode = KeyCode.SYMBOLS,
+                    keyLabel = keyboardView?.currentLayout?.name ?: "SYMBOLS",
+                    tapMetrics = tapMetrics,
+                )
+            }
             KeyCode.LETTERS -> {
                 resetSelectMode()
                 keyboardView?.setLayout(KeyboardLayout.QWERTY)
                 renderUtilityBar()
+                recordKeyTelemetry(
+                    eventType = "modifier",
+                    keyCode = KeyCode.LETTERS,
+                    keyLabel = "QWERTY",
+                    tapMetrics = tapMetrics,
+                )
             }
             else -> {
                 suppressedReSuggest = null
@@ -1196,6 +1229,11 @@ class KeyboardService :
             ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, dpad, 0, meta))
             ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, dpad, 0, meta))
         }
+        recordKeyTelemetry(
+            eventType = "trackpad",
+            keyCode = KeyCode.SPACE,
+            keyLabel = if (deltaChars > 0) "\u2192$count" else "\u2190$count",
+        )
         scheduleSuggestionRefresh(REFRESH_DEBOUNCE_MS)
     }
 
@@ -2156,21 +2194,42 @@ class KeyboardService :
 
     override fun onToggleClipboardPanel() {
         lastSwipeState = null
-        drawerMode = if (drawerMode == DrawerMode.CLIPBOARD) DrawerMode.KEYS else DrawerMode.CLIPBOARD
+        val opening = drawerMode != DrawerMode.CLIPBOARD
+        drawerMode = if (!opening) DrawerMode.KEYS else DrawerMode.CLIPBOARD
         if (drawerMode == DrawerMode.CLIPBOARD) {
             clipboardRepository?.captureCurrentClipboard(currentPackageName)
         }
+        recordUiTelemetry("strip_clip", if (opening) "open" else "close")
         syncDrawerVisibility()
         renderUi()
     }
 
     override fun onOpenSettings() {
         if (!isUserUnlocked()) return
+        recordUiTelemetry("panel_settings", "open")
         cancelVoiceDictation()
         val intent = Intent(this, SettingsActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         startActivity(intent)
+    }
+
+    override fun onSelectQwertyDesign(design: PrefsStore.QwertyDesign) {
+        if (prefsStore.qwertyDesign == design) return
+        prefsStore.qwertyDesign = design
+        recordUiTelemetry("panel_layout", "select", shownSummary = design.id)
+    }
+
+    override fun onSelectTouchAdaptMode(mode: PrefsStore.TouchAdaptMode) {
+        if (prefsStore.touchAdaptMode == mode) return
+        prefsStore.touchAdaptMode = mode
+        recordUiTelemetry("panel_touch_adapt", "select", shownSummary = mode.id)
+    }
+
+    override fun onToggleNumberRow() {
+        val next = !prefsStore.numberRowEnabled
+        prefsStore.numberRowEnabled = next
+        recordUiTelemetry("panel_number_row", if (next) "enable" else "disable")
     }
 
     private fun cancelVoiceDictation() {
@@ -2237,12 +2296,7 @@ class KeyboardService :
                 packageName = currentPackageName,
                 fieldId = currentFieldId,
                 inputGeneration = inputGeneration,
-                selStart = selStart,
-                selEnd = selEnd,
-                hadExtractedSelection = hadExtractedSelection,
-                hadLiveSelection = startHadLiveSelection,
-                beforeSnippet = startBeforeSnippet,
-                afterSnippet = startAfterSnippet,
+                target = verifiedStart,
             )
         }
     }
@@ -3444,22 +3498,28 @@ class KeyboardService :
 
     override fun onToggleNavPad() {
         val kb = keyboardView ?: return
+        val opening: Boolean
         if (drawerMode != DrawerMode.KEYS) {
             drawerMode = DrawerMode.KEYS
             syncDrawerVisibility()
             kb.setLayout(KeyboardLayout.NAV)
+            opening = true
         } else if (kb.currentLayout == KeyboardLayout.NAV) {
             resetSelectMode()
             kb.setLayout(KeyboardLayout.QWERTY)
+            opening = false
         } else {
             kb.setLayout(KeyboardLayout.NAV)
+            opening = true
         }
+        recordUiTelemetry("utility_nav", if (opening) "open" else "close")
         renderUtilityBar()
     }
 
     override fun onPasteCurrent() {
         val ic = currentInputConnection ?: return
         if (currentFieldIsPassword || !isUserUnlocked()) return
+        recordUiTelemetry("utility_paste", "paste")
         val repo = clipboardRepository
         if (repo?.hasSensitivePrimaryClip() == true) {
             // Sensitive clips (passwords/OTPs) are excluded from SQLite history and suppress telemetry for this field.
@@ -3852,9 +3912,12 @@ class KeyboardService :
     }
 
     private fun applyPrefsToViews() {
+        val design = prefsStore.qwertyDesign
+        lastAppliedDesign = design
+        SwipeEngineHolder.updateLayoutGeometry(KeyboardLayout.computeKeyGeometry(design))
         keyboardView?.apply {
             setHapticsEnabled(prefsStore.hapticsEnabled)
-            setQwertyDesign(prefsStore.qwertyDesign)
+            setQwertyDesign(design)
             setNumberRowEnabled(prefsStore.numberRowEnabled)
             setHeightScale(prefsStore.heightPreset.scale)
             setSlideTypingEnabled(prefsStore.slideTypingEnabled && !currentFieldIsPassword)
@@ -3879,14 +3942,18 @@ class KeyboardService :
             return
         }
         val suggester = SwipeEngineHolder.suggesterOrNull()
+        val design = prefsStore.qwertyDesign
+        val heightPreset = prefsStore.heightPreset
+        val designGeom = KeyboardLayout.computeKeyGeometry(design)
         touchCalibrationJob?.cancel()
         touchCalibrationJob = serviceScope.launch {
             var anyUpdated = false
             var allSucceeded = true
             val loadedProfile = try {
                 repo.loadTouchCalibration(
-                    qwertyDesign = prefsStore.qwertyDesign.id,
-                    heightPreset = prefsStore.heightPreset.id,
+                    qwertyDesign = design.id,
+                    heightPreset = heightPreset.id,
+                    geometry = designGeom,
                 )
             } catch (ce: CancellationException) {
                 throw ce
@@ -5764,6 +5831,9 @@ class KeyboardService :
             dictSummary = latestDictSummary,
             aiState = aiUiState,
             wordChooser = wordChooserState,
+            qwertyDesign = prefsStore.qwertyDesign,
+            touchAdaptMode = prefsStore.touchAdaptMode,
+            numberRowEnabled = prefsStore.numberRowEnabled,
         )
         clipboardPanelView?.updateClips(recentClips)
         clipboardPanelView?.updatePhrases(savedPhrases)

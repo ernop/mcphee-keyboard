@@ -1,6 +1,7 @@
 package com.fuseki.mcpheekeyboard.suggest
 
 import com.fuseki.mcpheekeyboard.swipe.ContractionSpec
+import com.fuseki.mcpheekeyboard.swipe.KeyGeometry
 import com.fuseki.mcpheekeyboard.swipe.LexiconConstants
 import com.fuseki.mcpheekeyboard.swipe.LexiconFilter
 import com.fuseki.mcpheekeyboard.swipe.LexiconWordTier
@@ -92,29 +93,30 @@ class TapWordSuggester private constructor(
         val keyX: FloatArray,
         val keyY: FloatArray,
         val xWeight: FloatArray,
+        val geometry: KeyGeometry = SwipeGeometry.DEFAULT_GEOMETRY,
     ) {
         companion object {
-            val DEFAULT: CalibratedKeyCenters = CalibratedKeyCenters(
-                keyX = FloatArray(26) { SwipeGeometry.keyX(it) },
-                keyY = FloatArray(26) { SwipeGeometry.keyY(it) },
-                xWeight = FloatArray(26) { 1f },
-            )
+            val DEFAULT: CalibratedKeyCenters = fromProfile(TouchCalibration.EMPTY, SwipeGeometry.DEFAULT_GEOMETRY)
 
-            fun fromProfile(profile: TouchCalibration.Profile): CalibratedKeyCenters {
-                if (!profile.isReady) return DEFAULT
-                val kx = FloatArray(26) { SwipeGeometry.keyX(it) }
-                val ky = FloatArray(26) { SwipeGeometry.keyY(it) }
+            fun fromProfile(
+                profile: TouchCalibration.Profile,
+                geometry: KeyGeometry = SwipeGeometry.DEFAULT_GEOMETRY,
+            ): CalibratedKeyCenters {
+                val kx = FloatArray(26) { geometry.keyX(it) }
+                val ky = FloatArray(26) { geometry.keyY(it) }
                 val xw = FloatArray(26) { 1f }
-                for (i in 0 until 26) {
-                    val cal = profile.forChar(('a'.code + i).toChar()) ?: continue
-                    kx[i] += cal.biasX
-                    ky[i] += cal.biasY * SwipeGeometry.ROW_ASPECT
-                    // Gentle Gaussian inverse-variance weighting around typical ~0.30u thumb scatter.
-                    val sigma = cal.stdX.coerceIn(0.22f, 0.48f)
-                    val ratio = 0.30f / sigma
-                    xw[i] = (0.75f + 0.25f * ratio * ratio).coerceIn(0.75f, 1.35f)
+                if (profile.isReady) {
+                    for (i in 0 until 26) {
+                        val cal = profile.forChar(('a'.code + i).toChar()) ?: continue
+                        kx[i] += cal.biasX
+                        ky[i] += cal.biasY * SwipeGeometry.ROW_ASPECT
+                        // Gentle Gaussian inverse-variance weighting around typical ~0.30u thumb scatter.
+                        val sigma = cal.stdX.coerceIn(0.22f, 0.48f)
+                        val ratio = 0.30f / sigma
+                        xw[i] = (0.75f + 0.25f * ratio * ratio).coerceIn(0.75f, 1.35f)
+                    }
                 }
-                return CalibratedKeyCenters(kx, ky, xw)
+                return CalibratedKeyCenters(kx, ky, xw, geometry)
             }
         }
     }
@@ -133,13 +135,25 @@ class TapWordSuggester private constructor(
     private var userOverlay: UserOverlay = UserOverlay.EMPTY
 
     @Volatile
+    private var currentTouchProfile: TouchCalibration.Profile = TouchCalibration.EMPTY
+
+    @Volatile
+    private var currentLayoutGeometry: KeyGeometry = SwipeGeometry.DEFAULT_GEOMETRY
+
+    @Volatile
     private var calibratedCenters: CalibratedKeyCenters = CalibratedKeyCenters.DEFAULT
 
     @Volatile
     private var personalModel: PersonalTypingModel = PersonalTypingModel.EMPTY
 
     fun updateTouchCalibration(profile: TouchCalibration.Profile) {
-        calibratedCenters = CalibratedKeyCenters.fromProfile(profile)
+        currentTouchProfile = profile
+        calibratedCenters = CalibratedKeyCenters.fromProfile(profile, currentLayoutGeometry)
+    }
+
+    fun updateLayoutGeometry(geometry: KeyGeometry) {
+        currentLayoutGeometry = geometry
+        calibratedCenters = CalibratedKeyCenters.fromProfile(currentTouchProfile, geometry)
     }
 
     fun updatePersonalModel(model: PersonalTypingModel) {
@@ -459,6 +473,18 @@ class TapWordSuggester private constructor(
             }
         }
 
+        // 2c. Merged-key zero-cost exact disambiguation (e.g. q·w, z·x, j·k, q·z -> "wuick"->"quick", "xero"->"zero")
+        if (ctx.cal.geometry.hasMergedKeys && lower.length in 2..MAX_SPATIAL_LEN && lower.all { it in 'a'..'z' }) {
+            addMergedKeyExactCandidates(
+                rawWord = rawWord,
+                lower = lower,
+                ctx = ctx,
+                overlay = overlay,
+                isUserWord = isUserWord,
+                push = ::push,
+            )
+        }
+
         // 3. Valid words with high-frequency apostrophe contractions ("its"/"it's", "ill"/"I'll", "id"/"I'd", ...)
         val ambiguousSpec = AMBIGUOUS_CONTRACTIONS[lower]
         if (ambiguousSpec != null && !isUserWord && knownEntry != null) {
@@ -666,6 +692,70 @@ class TapWordSuggester private constructor(
         return out
     }
 
+    private fun addMergedKeyExactCandidates(
+        rawWord: String,
+        lower: String,
+        ctx: ScoreCtx,
+        overlay: UserOverlay,
+        isUserWord: Boolean,
+        push: (String, TapSuggestion.Kind, Float, Boolean, Boolean) -> Unit,
+    ) {
+        val variants = enumerateMergedVariants(lower, ctx.cal.geometry, maxSlots = 4)
+        if (variants.isEmpty()) return
+        for (cand in variants) {
+            overlay.customLowerToDisplay[cand]?.let { customDisp ->
+                push(styleCandidate(rawWord, customDisp), TapSuggestion.Kind.CORRECTION, -2.5f, !isUserWord, false)
+            }
+            val entry = entryByLower[cand]
+            if (entry != null && !entry.isNoSuggest) {
+                val score = lmBits(entry.rank, entry.wordId, cand, ctx) - 2.6f
+                push(styleCandidate(rawWord, entry.display), TapSuggestion.Kind.CORRECTION, score, !isUserWord, false)
+                continue
+            }
+            val curated = CURATED_AUTO_MAP[cand]
+            if (curated != null && !isUserWord) {
+                val targetLow = curated.lowercase(Locale.US)
+                val targetEntry = entryByLower[targetLow]
+                val score = lmBits(targetEntry?.rank ?: 250, targetEntry?.wordId ?: -1, targetLow, ctx) - 2.6f
+                val styled = styleCandidate(rawWord, curated)
+                val kind = if ('\'' in styled) TapSuggestion.Kind.CONTRACTION else TapSuggestion.Kind.CORRECTION
+                push(styled, kind, score, true, false)
+                continue
+            }
+            if (isExtendedHunspellWord(cand)) {
+                val score = lmBits(EXTENDED_HUNSPELL_RANK, -1, cand, ctx) - 2.2f
+                push(styleCandidate(rawWord, cand), TapSuggestion.Kind.CORRECTION, score, !isUserWord, false)
+            }
+        }
+    }
+
+    private fun enumerateMergedVariants(
+        lower: String,
+        geometry: KeyGeometry,
+        maxSlots: Int,
+    ): List<String> {
+        val slots = ArrayList<Int>(maxSlots)
+        for (i in lower.indices) {
+            if (geometry.partnerOf(lower[i]) != null) {
+                slots.add(i)
+                if (slots.size >= maxSlots) break
+            }
+        }
+        if (slots.isEmpty()) return emptyList()
+        val totalMasks = 1 shl slots.size
+        val out = ArrayList<String>(totalMasks - 1)
+        val chars = lower.toCharArray()
+        for (mask in 1 until totalMasks) {
+            for (bit in slots.indices) {
+                val pos = slots[bit]
+                val orig = lower[pos]
+                chars[pos] = if ((mask and (1 shl bit)) != 0) geometry.partnerOf(orig) ?: orig else orig
+            }
+            out.add(String(chars))
+        }
+        return out
+    }
+
     private fun buildTapDistSqTable(
         tapPoints: List<SwipePoint?>,
         len: Int,
@@ -704,7 +794,7 @@ class TapWordSuggester private constructor(
         // Always score curated 1-key-neighbor targets too (e.g. "om" with 1st tap near 'i' -> "im" -> "I'm").
         for (pos in 0 until len) {
             val pt = tapPoints[pos] ?: continue
-            val nearKeys = SwipeGeometry.nearestKeyIndices(pt.x, pt.y, maxRadius = 1.65f, maxCount = 5)
+            val nearKeys = ctx.cal.geometry.nearestKeyIndices(pt.x, pt.y, maxRadius = 1.65f, maxCount = 5)
             for (kIdx in nearKeys) {
                 val sub = ('a'.code + kIdx).toChar()
                 if (sub == lower[pos]) continue
@@ -860,7 +950,7 @@ class TapWordSuggester private constructor(
                         }
                         if (diffs == 1) {
                             if (skipSameLenSub) continue
-                            val kd = LexiconConstants.qwertyDistance(lower[diffPos], w[diffPos])
+                            val kd = ctx.cal.geometry.distance(lower[diffPos], w[diffPos])
                             val conf = ctx.personal.substitutionCostDiscount(lower[diffPos], w[diffPos])
                             channelCost = (1.6f + 1.15f * minOf(kd, 2.5f) * minOf(kd, 2.5f) - conf).coerceAtLeast(0.6f)
                         } else {
@@ -874,8 +964,8 @@ class TapWordSuggester private constructor(
                         val nextC = if (pos + 1 < w.length) w[pos + 1] else '\u0000'
                         channelCost = when {
                             ch == prevC || ch == nextC -> 2.4f
-                            (prevC != '\u0000' && LexiconConstants.qwertyDistance(ch, prevC) <= 1.25f) ||
-                                (nextC != '\u0000' && LexiconConstants.qwertyDistance(ch, nextC) <= 1.25f) -> 3.0f
+                            (prevC != '\u0000' && ctx.cal.geometry.distance(ch, prevC) <= 1.25f) ||
+                                (nextC != '\u0000' && ctx.cal.geometry.distance(ch, nextC) <= 1.25f) -> 3.0f
                             else -> 3.9f
                         }
                     } else {
@@ -886,8 +976,8 @@ class TapWordSuggester private constructor(
                         val nextC = if (pos + 1 < m) lower[pos + 1] else '\u0000'
                         var delCost = when {
                             ch == prevC || ch == nextC -> 2.1f
-                            (prevC != '\u0000' && LexiconConstants.qwertyDistance(ch, prevC) <= 1.25f) ||
-                                (nextC != '\u0000' && LexiconConstants.qwertyDistance(ch, nextC) <= 1.25f) -> 2.6f
+                            (prevC != '\u0000' && ctx.cal.geometry.distance(ch, prevC) <= 1.25f) ||
+                                (nextC != '\u0000' && ctx.cal.geometry.distance(ch, nextC) <= 1.25f) -> 2.6f
                             else -> 3.3f
                         }
                         if (hasTapPoints && tapDistSq != null) {
@@ -922,8 +1012,8 @@ class TapWordSuggester private constructor(
                             }
                         }
                         if (diffs == 2 && m >= 4) {
-                            val d1 = LexiconConstants.qwertyDistance(lower[p1], w[p1])
-                            val d2 = LexiconConstants.qwertyDistance(lower[p2], w[p2])
+                            val d1 = ctx.cal.geometry.distance(lower[p1], w[p1])
+                            val d2 = ctx.cal.geometry.distance(lower[p2], w[p2])
                             if (d1 <= 1.55f && d2 <= 1.55f) {
                                 val conf = ctx.personal.substitutionCostDiscount(lower[p1], w[p1]) +
                                     ctx.personal.substitutionCostDiscount(lower[p2], w[p2])
@@ -946,7 +1036,7 @@ class TapWordSuggester private constructor(
                                 if (lower[i] != w[wi]) {
                                     diffs++
                                     if (diffs > 1) break
-                                    subKd = LexiconConstants.qwertyDistance(lower[i], w[wi])
+                                    subKd = ctx.cal.geometry.distance(lower[i], w[wi])
                                     conf = ctx.personal.substitutionCostDiscount(lower[i], w[wi])
                                 }
                                 wi++
@@ -1036,7 +1126,7 @@ class TapWordSuggester private constructor(
                         }
                     }
                     if (diffs == 1) {
-                        val kd = LexiconConstants.qwertyDistance(lower[diffPos], w[diffPos])
+                        val kd = ctx.cal.geometry.distance(lower[diffPos], w[diffPos])
                         if (kd > 1.5f && !contextuallyFavored) continue
                         val conf = ctx.personal.substitutionCostDiscount(lower[diffPos], w[diffPos])
                         (1.6f + 0.85f * minOf(kd, 2.0f) - conf).coerceAtLeast(0.8f)
@@ -1103,7 +1193,7 @@ class TapWordSuggester private constructor(
                             }
                         }
                         if (diffs == 1 && diffPos >= 0) {
-                            val kd = LexiconConstants.qwertyDistance(lower[diffPos], stripped[diffPos])
+                            val kd = ctx.cal.geometry.distance(lower[diffPos], stripped[diffPos])
                             val conf = ctx.personal.substitutionCostDiscount(lower[diffPos], stripped[diffPos])
                             if (hasTapPoints && tapDistSq != null) {
                                 val spatialSum = spatialCostForWord(lower, diffPos, stripped[diffPos], tapDistSq)
@@ -1284,7 +1374,7 @@ class TapWordSuggester private constructor(
             }
             val editCost = when {
                 diffs == 1 -> {
-                    val kd = LexiconConstants.qwertyDistance(raw[pos1], w[pos1])
+                    val kd = currentLayoutGeometry.distance(raw[pos1], w[pos1])
                     if (kd > 1.45f) continue
                     0.95f + 0.75f * kd
                 }
@@ -1329,12 +1419,13 @@ class TapWordSuggester private constructor(
             val orig = chars[pos]
             if (orig !in 'a'..'z') continue
             val origIdx = orig - 'a'
-            val near = SwipeGeometry.nearestKeyIndices(SwipeGeometry.keyX(origIdx), SwipeGeometry.keyY(origIdx), 1.4f, 6)
+            val geom = currentLayoutGeometry
+            val near = geom.nearestKeyIndices(geom.keyX(origIdx), geom.keyY(origIdx), 1.4f, 6)
             for (kIdx in near) {
                 val sub = ('a'.code + kIdx).toChar()
                 if (sub == orig) continue
                 chars[pos] = sub
-                val kd = LexiconConstants.qwertyDistance(orig, sub)
+                val kd = geom.distance(orig, sub)
                 scanPrefix(String(chars), 1.45f + 0.7f * kd)
             }
             chars[pos] = orig
@@ -1654,6 +1745,13 @@ class TapWordSuggester private constructor(
 
         collectPrefix(lower, extraPenalty = 0f)
 
+        // Merged-key prefix expansions (zero-cost dual-letter prefixes, e.g. "[z·x]er" -> "zero", "[q·w]ui" -> "quick").
+        if (ctx.cal.geometry.hasMergedKeys && lower.length in 2..10) {
+            for (variant in enumerateMergedVariants(lower, ctx.cal.geometry, maxSlots = 3)) {
+                collectPrefix(variant, extraPenalty = 0.05f)
+            }
+        }
+
         // Document-cache boost ONLY for verified lexicon/custom words (Issue 02: never promote unresolved typos).
         for (ctxWord in recentContextWords) {
             if (ctxWord == lower || !ctxWord.startsWith(lower)) continue
@@ -1692,11 +1790,12 @@ class TapWordSuggester private constructor(
                 val pt = tapPoints?.getOrNull(pos)
                 val qx = pt?.x ?: ctx.cal.keyX[orig - 'a']
                 val qy = pt?.y ?: ctx.cal.keyY[orig - 'a']
-                val near = SwipeGeometry.nearestKeyIndices(qx, qy, maxRadius = 1.45f, maxCount = 4)
+                val geom = ctx.cal.geometry
+                val near = geom.nearestKeyIndices(qx, qy, maxRadius = 1.45f, maxCount = 4)
                 for (kIdx in near) {
                     val sub = ('a'.code + kIdx).toChar()
                     if (sub == orig) continue
-                    val kd = LexiconConstants.qwertyDistance(orig, sub)
+                    val kd = geom.distance(orig, sub)
                     if (kd > 1.45f) continue
                     chars[pos] = sub
                     val probe = String(chars)

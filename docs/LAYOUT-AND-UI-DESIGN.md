@@ -243,6 +243,19 @@ Telemetry evaluation is a **living foundation that evolves with the data**, not 
   - Learns personal unigrams, bigrams, 26×26 character confusions, and verified non-reverted corrections locally from `mcphee_telemetry.db`; scores taps against calibrated per-key landing sites and boosts document context across all correction paths (causal A/B replay Top-1 `33.3% → 47.2%`, Top-4 `52.8% → 63.9%`).
 - [x] **Phase 5 LLM Writing & Agent Tab (`AI` tab, `LlmConfig`, `LlmClient`, `SettingsActivity`):**
   - 1-tap `AI` trigger on Row 2 + `AI` tab inside `McpheePanelView`, `Selection` vs `Full block` scope, configurable `{{input}}` prompt buttons (`Fix & Polish`, `Tighten`, `Clearer`, `Casual`, `Formal`, `Agent Fill`, `Summarize`, editable in Settings or `settings.json` via `scripts/push-llm-settings.sh`), live preview + fail-closed `Apply` / `Insert below` with 1-tap `Undo`, LAN-only cleartext guard, and safe non-JSON proxy error handling.
+- [x] **Experimental Relayout Suite (`R1`–`R5`), Markov Merged Keys, Right-Aligned Suggestions & Voronoi Geometry Fixes (2026-12-18):**
+  - **5 live testable relayouts** selectable 1-tap inside `McP → Layouts` tab (or Settings), alongside `A1`, `A2`, `A3`, `Classic`:
+    - `R1_BIG8_QUASI`: 8-column big-key quasi-QWERTY (`2u ⌫` on right, `1.5u Del` on left, rare `q z x j` on Row 3).
+    - `R2_MERGED_QWERTY`: Smart-merged QWERTY (`q·w`, `z·x`, `j·k` auto-disambiguated at 0 edit cost via `TapWordSuggester` + explicit long-press for secondary letter; `1.3u` home-row `Del` + `2.0u ⌫`).
+    - `R3_SPLIT_QWERTY`: Split-center thumb QWERTY (`Del` / `⌫` / `✕w` center spine + `q·z` merged).
+    - `R4_KALQ`: Authentic CHI 2013 KALQ split two-thumb layout (`2.4u ⌫` + `1.4u Del` + `✕w`).
+    - `R5_ERNEST_SPLIT`: Personal two-thumb split optimized on 195k combined Android+PC bigrams (`70.6%` thumb alternation, `50/50` balance, `q·z` merged, `2.3u ⌫` + `1.5u Del`).
+  - **Layout-aware decoder (`KeyGeometry`):** `TapWordSuggester` and `TouchCalibration` now derive exact key coordinates, neighbors, and merged partners dynamically from `KeyboardLayout.computeKeyGeometry(design)` instead of hardcoded QWERTY coordinates; QWERTY glide-swipe automatically disables on non-QWERTY layouts (`supportsQwertySwipe`).
+  - **Right-aligned best suggestion (`ActiveWordStripView`):** Reversed suggestion, swipe-alt, and next-word order so rank-0 (best) sits at the far right edge under the right thumb.
+  - **Gear (`⚙`) relocated (`McpheeStripView` → `McpheePanelView`):** Removed from the top strip and placed in the `McP` panel header next to `↻`.
+  - **Voronoi `A`/`L`/`K` geometry fixes (`TouchCalibration`):** Bounded each row's Voronoi cells to its actual letter span (`+0.08u` slack) so `A` and `L` never swallow `0.5u` dead edge spacers; replaced the hardcoded oblique `3x + y` cut (which sliced `K` diagonally on `A2`) with general axis-aligned obstacle clipping against interior non-letter boxes; narrowed `widthWeight` to `[0.84, 1.18]`.
+  - **Complete v2 per-layout telemetry:** Added `modifier` (`SHIFT`/`SYMBOLS`/`LETTERS`) and `trackpad` (`onCursorStep`) key events, `ui_events` for panel/layout/clip/nav controls, automatic session isolation & calibration refresh on layout switch, and per-layout breakdown in `scripts/eval-telemetry.py`.
+  - **Safe on-device screenshot harness (`LayoutScreenshotTest`, `scripts/capture-layout-screenshots.sh`):** Renders real PNGs directly from Android's View/Canvas pipeline without uninstalling the app.
 
 ### Next Up — Cross-Device Unification
 1. **Cross-device Android + PC telemetry unification:** Compare Android vs PC backspace/typo distributions and feed combined personal confusion tables & vocabulary back into the decoder.

@@ -67,9 +67,14 @@ python3 scripts/eval-telemetry.py eval/data/latest.db
 
 # Analyze PC full-typing telemetry side-by-side with Android (from hub repo mybrowser)
 python3 ../mybrowser/utilities/pc-typing-telemetry/eval_pc_telemetry.py
+
+# Render real on-device layout PNGs safely (NEVER run `./gradlew connectedDebugAndroidTest` against a daily-driver device!)
+./scripts/capture-layout-screenshots.sh [output_dir]
 ```
 
 ## Guardrails
+
+- **NEVER run `./gradlew connectedDebugAndroidTest` against a live device.** AGP's connected test task automatically runs `pm uninstall com.fuseki.mcpheekeyboard` at teardown, wiping on-device app data (`telemetry.db`, clips, prefs, settings). Always build with `./gradlew assembleDebugAndroidTest`, install ONLY `app-debug-androidTest.apk`, run `adb shell am instrument`, and uninstall ONLY `com.fuseki.mcpheekeyboard.test` (see `./scripts/capture-layout-screenshots.sh`).
 
 - **No single-example mini-hacks; analyze across the full sample space.** Never
   propose or ship quick ad-hoc threshold tweaks, hardcoded word patches, or

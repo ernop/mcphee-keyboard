@@ -31,6 +31,7 @@ import kotlinx.coroutines.launch
 internal class SwipeEngineCoordinator<D, S>(
     private val applyUserLists: (D, S, List<String>, List<String>) -> Unit,
     private val applyPersonalization: (D, S, TouchCalibration.Profile, PersonalTypingModel) -> Unit,
+    private val applyGeometry: (S, KeyGeometry) -> Unit = { _, _ -> },
 ) {
     private val lock = Any()
 
@@ -47,6 +48,7 @@ internal class SwipeEngineCoordinator<D, S>(
     private var pendingIgnoredWords: List<String> = emptyList()
     private var pendingTouchProfile: TouchCalibration.Profile = TouchCalibration.EMPTY
     private var pendingPersonalModel: PersonalTypingModel = PersonalTypingModel.EMPTY
+    private var pendingGeometry: KeyGeometry = SwipeGeometry.DEFAULT_GEOMETRY
 
     fun decoderOrNull(): D? = decoder
 
@@ -110,6 +112,16 @@ internal class SwipeEngineCoordinator<D, S>(
         }
     }
 
+    fun updateLayoutGeometry(geometry: KeyGeometry) {
+        synchronized(lock) {
+            pendingGeometry = geometry
+            val s = suggester
+            if (s != null) {
+                applyGeometry(s, geometry)
+            }
+        }
+    }
+
     fun publishIfCurrent(
         generation: Long,
         builtDecoder: D,
@@ -120,6 +132,7 @@ internal class SwipeEngineCoordinator<D, S>(
         if (pendingCustomWords.isNotEmpty() || pendingIgnoredWords.isNotEmpty()) {
             applyUserLists(builtDecoder, builtSuggester, pendingCustomWords, pendingIgnoredWords)
         }
+        applyGeometry(builtSuggester, pendingGeometry)
         if (pendingTouchProfile.isReady || pendingPersonalModel.isReady) {
             applyPersonalization(builtDecoder, builtSuggester, pendingTouchProfile, pendingPersonalModel)
         }
@@ -176,6 +189,9 @@ object SwipeEngineHolder {
             sug.updateTouchCalibration(touch)
             sug.updatePersonalModel(personal)
         },
+        applyGeometry = { sug, geom ->
+            sug.updateLayoutGeometry(geom)
+        },
     )
 
     fun decoderOrNull(): SwipeDecoder? = if (_state.value.status == Status.READY) coordinator.decoderOrNull() else null
@@ -217,6 +233,10 @@ object SwipeEngineHolder {
         personalModel: PersonalTypingModel,
     ) {
         coordinator.updatePersonalization(touchProfile, personalModel)
+    }
+
+    fun updateLayoutGeometry(geometry: KeyGeometry) {
+        coordinator.updateLayoutGeometry(geometry)
     }
 
     private fun startInternal(appContext: Context, generation: Long) {

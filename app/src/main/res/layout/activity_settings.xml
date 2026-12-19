@@ -299,40 +299,7 @@
             android:id="@+id/radioGroupQwertyDesign"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="vertical">
-
-            <RadioButton
-                android:id="@+id/radioDesignA1"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:buttonTint="@color/secondary"
-                android:text="A1: Inverted-T (Del over ⌫, arrows on right, flick for word/Home/End)"
-                android:textColor="@color/text_primary" />
-
-            <RadioButton
-                android:id="@+id/radioDesignA2"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:buttonTint="@color/secondary"
-                android:text="A2: Top Nav Strip (⇤ ◀W ← ↑ ↓ → W▶ ⇥) + side-by-side ⌫ Del"
-                android:textColor="@color/text_primary" />
-
-            <RadioButton
-                android:id="@+id/radioDesignA3"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:buttonTint="@color/secondary"
-                android:text="A3: 1-Handed Right + Inverted-T + left word-nav rail (◀W W▶ Sel)"
-                android:textColor="@color/text_primary" />
-
-            <RadioButton
-                android:id="@+id/radioDesignClassic"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:buttonTint="@color/secondary"
-                android:text="Classic QWERTY (original layout + Nav button in Row 1)"
-                android:textColor="@color/text_primary" />
-        </RadioGroup>
+            android:orientation="vertical" />
 
         <TextView
             android:layout_width="match_parent"

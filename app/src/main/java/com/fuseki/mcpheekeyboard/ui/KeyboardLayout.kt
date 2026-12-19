@@ -1,6 +1,8 @@
 package com.fuseki.mcpheekeyboard.ui
 
 import com.fuseki.mcpheekeyboard.PrefsStore
+import com.fuseki.mcpheekeyboard.swipe.KeyGeometry
+import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
 
 object KeyCode {
     const val DELETE = -1
@@ -43,7 +45,33 @@ data class KeyDef(
     val longPressChars: String = "",
     val isSpacer: Boolean = false,
     val flickHint: String = "",
-)
+    /**
+     * When non-empty (e.g. `"qw"`, `"zx"`, `"jk"`, `"qz"`), this key represents a dual-letter
+     * merged key that emits its primary character (`code.toChar()`) and lets `TapWordSuggester`
+     * disambiguate between both letters at zero edit cost.
+     */
+    val mergedChars: String = "",
+) {
+    /** All lowercase ASCII letters represented by this key (1 for normal letters, 2 for merged keys). */
+    fun representedLetters(): String = when {
+        mergedChars.isNotEmpty() -> mergedChars.lowercase()
+        !isSpecial && !isSpacer && label.length == 1 && label[0].lowercaseChar() in 'a'..'z' -> label.lowercase()
+        else -> ""
+    }
+
+    val isLetterKey: Boolean
+        get() = representedLetters().isNotEmpty()
+
+    /** Primary ASCII character emitted on tap (lowercase). */
+    val primaryLetter: Char?
+        get() = when {
+            mergedChars.isNotEmpty() -> code.toChar().lowercaseChar().takeIf { it in 'a'..'z' }
+                ?: mergedChars.last().lowercaseChar()
+            !isSpecial && !isSpacer && label.length == 1 && label[0].lowercaseChar() in 'a'..'z' ->
+                label[0].lowercaseChar()
+            else -> null
+        }
+}
 
 enum class KeyboardLayout {
     QWERTY,
@@ -59,6 +87,11 @@ enum class KeyboardLayout {
     ): List<List<KeyDef>> = when (this) {
         QWERTY -> {
             val base = when (qwertyDesign) {
+                PrefsStore.QwertyDesign.R1_BIG8_QUASI -> r1Big8QuasiRows
+                PrefsStore.QwertyDesign.R2_MERGED_QWERTY -> r2MergedQwertyRows
+                PrefsStore.QwertyDesign.R3_SPLIT_QWERTY -> r3SplitQwertyRows
+                PrefsStore.QwertyDesign.R4_KALQ -> r4KalqRows
+                PrefsStore.QwertyDesign.R5_ERNEST_SPLIT -> r5ErnestSplitRows
                 PrefsStore.QwertyDesign.A1_INVERTED_T -> qwertyA1Rows
                 PrefsStore.QwertyDesign.A2_NAV_STRIP -> qwertyA2Rows
                 PrefsStore.QwertyDesign.A3_ONE_HANDED -> qwertyA3Rows
@@ -85,6 +118,91 @@ enum class KeyboardLayout {
         PHONE -> phonePadRows
         NAV -> navRows
     }
+
+    companion object {
+        private val geometryCache = HashMap<PrefsStore.QwertyDesign, KeyGeometry>()
+
+        /**
+         * Returns the canonical 2D [KeyGeometry] for [qwertyDesign] so spatial typo decoding,
+         * merged-key zero-cost disambiguation, and per-layout touch calibration stay aligned.
+         */
+        @Synchronized
+        fun computeKeyGeometry(qwertyDesign: PrefsStore.QwertyDesign): KeyGeometry {
+            geometryCache[qwertyDesign]?.let { return it }
+            val built = when (qwertyDesign) {
+                PrefsStore.QwertyDesign.CLASSIC,
+                PrefsStore.QwertyDesign.A1_INVERTED_T,
+                PrefsStore.QwertyDesign.A2_NAV_STRIP,
+                PrefsStore.QwertyDesign.A3_ONE_HANDED,
+                -> SwipeGeometry.DEFAULT_GEOMETRY
+                else -> buildGeometryFromRows(QWERTY.getRows(includeNumberRow = false, qwertyDesign = qwertyDesign))
+            }
+            geometryCache[qwertyDesign] = built
+            return built
+        }
+
+        /**
+         * Median normalized letter key width fraction for a row-list layout, used identically by
+         * [computeKeyGeometry] and `KeyboardView.buildCoordMapper`.
+         */
+        fun medianLetterWidthFraction(rows: List<List<KeyDef>>): Float {
+            val fracs = ArrayList<Float>(26)
+            for (row in rows) {
+                val totalW = row.sumOf { it.width.toDouble() }.toFloat().coerceAtLeast(1f)
+                for (k in row) {
+                    if (k.isLetterKey) {
+                        fracs.add(k.width / totalW)
+                    }
+                }
+            }
+            if (fracs.isEmpty()) return 0.1f
+            fracs.sort()
+            return fracs[fracs.size / 2].coerceAtLeast(0.05f)
+        }
+
+        private fun buildGeometryFromRows(rows: List<List<KeyDef>>): KeyGeometry {
+            val refUnit = medianLetterWidthFraction(rows)
+            val kx = FloatArray(26) { SwipeGeometry.keyX(it) }
+            val ky = FloatArray(26) { SwipeGeometry.keyY(it) }
+            val partner = CharArray(26)
+            val letterRows = rows.filter { row -> row.any { it.isLetterKey } }
+            var maxY = 0f
+            for ((lrIdx, row) in letterRows.withIndex()) {
+                val totalW = row.sumOf { it.width.toDouble() }.toFloat().coerceAtLeast(1f)
+                val y = lrIdx * SwipeGeometry.ROW_ASPECT
+                if (y > maxY) maxY = y
+                var xFrac = 0f
+                for (key in row) {
+                    val wFrac = key.width / totalW
+                    val centerX = (xFrac + 0.5f * wFrac) / refUnit
+                    val letters = key.representedLetters()
+                    if (letters.isNotEmpty()) {
+                        for (ch in letters) {
+                            if (ch in 'a'..'z') {
+                                kx[ch - 'a'] = centerX
+                                ky[ch - 'a'] = y
+                            }
+                        }
+                        if (letters.length == 2) {
+                            val c0 = letters[0]
+                            val c1 = letters[1]
+                            if (c0 in 'a'..'z' && c1 in 'a'..'z' && c0 != c1) {
+                                partner[c0 - 'a'] = c1
+                                partner[c1 - 'a'] = c0
+                            }
+                        }
+                    }
+                    xFrac += wFrac
+                }
+            }
+            return KeyGeometry(
+                keyX = kx,
+                keyY = ky,
+                mergedPartner = partner,
+                maxLetterRowY = maxY,
+            )
+        }
+    }
 }
 
 private val numberTopRow = listOf(
@@ -98,6 +216,278 @@ private val numberTopRowOneHanded = listOf(
     KeyDef("4", width = 0.885f), KeyDef("5", width = 0.885f), KeyDef("6", width = 0.885f),
     KeyDef("7", width = 0.885f), KeyDef("8", width = 0.885f), KeyDef("9", width = 0.885f),
     KeyDef("0", width = 0.885f),
+)
+
+/**
+ * R1: 8-Column, 4-Row Big-Key Quasi-QWERTY (row weight = 8.0u).
+ * Widens every core letter by +25% (8.85mm pitch on Pixel 9 Pro XL), groups rare q/z/x/j with
+ * promoted ? and ! on Row 3, puts a 2.0u Backspace flush-right, and moves 1.45u Del to the left thumb.
+ */
+private val r1Big8QuasiRows = listOf(
+    listOf(
+        KeyDef("w", longPressChars = "2"),
+        KeyDef("e", longPressChars = "3éèêë"),
+        KeyDef("r", longPressChars = "4"),
+        KeyDef("t", longPressChars = "5"),
+        KeyDef("y", longPressChars = "6"),
+        KeyDef("u", longPressChars = "7úùûü"),
+        KeyDef("i", longPressChars = "8íìîï"),
+        KeyDef("o", longPressChars = "9óòôö"),
+    ),
+    listOf(
+        KeyDef("a", longPressChars = "@àáâä"),
+        KeyDef("s", longPressChars = "ß$"),
+        KeyDef("d"),
+        KeyDef("f"),
+        KeyDef("g"),
+        KeyDef("h"),
+        KeyDef("k"),
+        KeyDef("l"),
+    ),
+    listOf(
+        KeyDef("c", longPressChars = "ç"),
+        KeyDef("v"),
+        KeyDef("b"),
+        KeyDef("n", longPressChars = "ñ"),
+        KeyDef("m"),
+        KeyDef("p", longPressChars = "0"),
+        KeyDef("\u232b", KeyCode.DELETE, 2.0f, isSpecial = true),
+    ),
+    listOf(
+        KeyDef("Del", KeyCode.FORWARD_DELETE, 1.45f, isSpecial = true),
+        KeyDef("Shift", KeyCode.SHIFT, 1.05f, isSpecial = true),
+        KeyDef("q", width = 0.75f, longPressChars = "1"),
+        KeyDef("z", width = 0.75f),
+        KeyDef("x", width = 0.75f),
+        KeyDef("j", width = 0.85f),
+        KeyDef("?", width = 1.20f, longPressChars = "/:"),
+        KeyDef("!", width = 1.20f, longPressChars = "\"'-"),
+    ),
+    listOf(
+        KeyDef("?123", KeyCode.SYMBOLS, 1.1f, isSpecial = true),
+        KeyDef(",", longPressChars = "'\"", width = 0.8f),
+        KeyDef(" ", KeyCode.SPACE, 4.0f),
+        KeyDef(".", longPressChars = "?!,;:-/", width = 0.9f),
+        KeyDef("\u21b5", KeyCode.ENTER, 1.2f, isSpecial = true),
+    ),
+)
+
+/**
+ * R2: Smart-Merged 9-Col QWERTY (row weight = 9.0u).
+ * Merges three empirically near-zero-collision QWERTY-adjacent pairs (q·w = 5.8 ppm, z·x = 1.9 ppm,
+ * j·k = 78 ppm), eliminating dead A-row spacers while giving Backspace 2.0u flush-right and Del 1.2u left.
+ */
+private val r2MergedQwertyRows = listOf(
+    listOf(
+        KeyDef("q\u00b7w", code = 'w'.code, width = 1.0f, longPressChars = "qw12", mergedChars = "qw"),
+        KeyDef("e", longPressChars = "3éèêë"),
+        KeyDef("r", longPressChars = "4"),
+        KeyDef("t", longPressChars = "5"),
+        KeyDef("y", longPressChars = "6"),
+        KeyDef("u", longPressChars = "7úùûü"),
+        KeyDef("i", longPressChars = "8íìîï"),
+        KeyDef("o", longPressChars = "9óòôö"),
+        KeyDef("p", longPressChars = "0"),
+    ),
+    listOf(
+        KeyDef("Del", KeyCode.FORWARD_DELETE, 1.20f, isSpecial = true),
+        KeyDef("a", width = 0.975f, longPressChars = "@àáâä"),
+        KeyDef("s", width = 0.975f, longPressChars = "ß$"),
+        KeyDef("d", width = 0.975f),
+        KeyDef("f", width = 0.975f),
+        KeyDef("g", width = 0.975f),
+        KeyDef("h", width = 0.975f),
+        KeyDef("j\u00b7k", code = 'k'.code, width = 0.975f, longPressChars = "jk", mergedChars = "jk"),
+        KeyDef("l", width = 0.975f),
+    ),
+    listOf(
+        KeyDef("Shift", KeyCode.SHIFT, 1.15f, isSpecial = true),
+        KeyDef("z\u00b7x", code = 'x'.code, width = 0.95f, longPressChars = "zx", mergedChars = "zx"),
+        KeyDef("c", width = 0.98f, longPressChars = "ç"),
+        KeyDef("v", width = 0.98f),
+        KeyDef("b", width = 0.98f),
+        KeyDef("n", width = 0.98f, longPressChars = "ñ"),
+        KeyDef("m", width = 0.98f),
+        KeyDef("\u232b", KeyCode.DELETE, 2.00f, isSpecial = true),
+    ),
+    listOf(
+        KeyDef("?123", KeyCode.SYMBOLS, 1.10f, isSpecial = true),
+        KeyDef(",", longPressChars = "'\"", width = 0.75f),
+        KeyDef("?", longPressChars = "/:", width = 0.75f),
+        KeyDef(" ", KeyCode.SPACE, 3.75f),
+        KeyDef("!", longPressChars = "\"'-", width = 0.75f),
+        KeyDef(".", longPressChars = "?!,;:-/", width = 0.75f),
+        KeyDef("\u21b5", KeyCode.ENTER, 1.15f, isSpecial = true),
+    ),
+)
+
+/**
+ * R3: Split-Center Two-Thumb QWERTY (row weight = 9.6u).
+ * Splits familiar left/right QWERTY blocks around a 1.6u center editing column (Del / ⌫ / ✕w)
+ * reachable by either thumb, with zero-collision q·z merged on the bottom left.
+ */
+private val r3SplitQwertyRows = listOf(
+    listOf(
+        KeyDef("w", longPressChars = "2"),
+        KeyDef("e", longPressChars = "3éèêë"),
+        KeyDef("r", longPressChars = "4"),
+        KeyDef("t", longPressChars = "5"),
+        KeyDef("Del", KeyCode.FORWARD_DELETE, 1.6f, isSpecial = true),
+        KeyDef("y", longPressChars = "6"),
+        KeyDef("u", longPressChars = "7úùûü"),
+        KeyDef("i", longPressChars = "8íìîï"),
+        KeyDef("o", longPressChars = "9óòôö"),
+    ),
+    listOf(
+        KeyDef("a", longPressChars = "@àáâä"),
+        KeyDef("s", longPressChars = "ß$"),
+        KeyDef("d"),
+        KeyDef("f"),
+        KeyDef("\u232b", KeyCode.DELETE, 1.6f, isSpecial = true),
+        KeyDef("h"),
+        KeyDef("j"),
+        KeyDef("k"),
+        KeyDef("l"),
+    ),
+    listOf(
+        KeyDef("g"),
+        KeyDef("c", longPressChars = "ç"),
+        KeyDef("v"),
+        KeyDef("b"),
+        KeyDef("\u2715w", KeyCode.DEL_WORD, 1.6f, isSpecial = true),
+        KeyDef("n", longPressChars = "ñ"),
+        KeyDef("m"),
+        KeyDef("p", longPressChars = "0"),
+        KeyDef("?", longPressChars = "/:"),
+    ),
+    listOf(
+        KeyDef("Shift", KeyCode.SHIFT, 1.05f, isSpecial = true),
+        KeyDef("q\u00b7z", code = 'z'.code, width = 0.85f, longPressChars = "qz1", mergedChars = "qz"),
+        KeyDef("x", width = 0.80f),
+        KeyDef(",", longPressChars = "'\"", width = 0.70f),
+        KeyDef(" ", KeyCode.SPACE, 3.00f),
+        KeyDef(".", longPressChars = "?!,;:-/", width = 0.75f),
+        KeyDef("!", longPressChars = "\"'-", width = 0.70f),
+        KeyDef("?123", KeyCode.SYMBOLS, 0.85f, isSpecial = true),
+        KeyDef("\u21b5", KeyCode.ENTER, 0.90f, isSpecial = true),
+    ),
+)
+
+/**
+ * R4: Authentic KALQ Split Two-Thumb Layout (Oulasvirta et al., ACM CHI 2013; row weight = 8.5u).
+ * Left 16-key consonant block + 0.5u center split + right 12-key vowel block ending in K-A-L-Q,
+ * with dual home-row Space keys, massive 2.4u right-thumb Backspace, and separated 1.4u left-thumb Del.
+ */
+private val r4KalqRows = listOf(
+    listOf(
+        KeyDef("m"),
+        KeyDef("b"),
+        KeyDef("w", longPressChars = "1"),
+        KeyDef("h", longPressChars = "2"),
+        KeyDef("", code = 0, width = 0.5f, isSpacer = true),
+        KeyDef("g", longPressChars = "3"),
+        KeyDef("t", longPressChars = "4"),
+        KeyDef("o", longPressChars = "5óòôö"),
+        KeyDef("j", longPressChars = "6"),
+    ),
+    listOf(
+        KeyDef("p", longPressChars = "@"),
+        KeyDef("\u2423", KeyCode.SPACE, 1.0f),
+        KeyDef("x"),
+        KeyDef("c", longPressChars = "ç"),
+        KeyDef("", code = 0, width = 0.5f, isSpacer = true),
+        KeyDef("i", longPressChars = "7íìîï"),
+        KeyDef("e", longPressChars = "8éèêë"),
+        KeyDef("\u2423", KeyCode.SPACE, 1.0f),
+        KeyDef("u", longPressChars = "9úùûü"),
+    ),
+    listOf(
+        KeyDef("r"),
+        KeyDef("y"),
+        KeyDef("s", longPressChars = "ß$"),
+        KeyDef("z"),
+        KeyDef("", code = 0, width = 0.5f, isSpacer = true),
+        KeyDef("k"),
+        KeyDef("a", longPressChars = "0àáâä"),
+        KeyDef("l"),
+        KeyDef("q"),
+    ),
+    listOf(
+        KeyDef("d"),
+        KeyDef("n", longPressChars = "ñ"),
+        KeyDef("f"),
+        KeyDef("v"),
+        KeyDef("", code = 0, width = 0.5f, isSpacer = true),
+        KeyDef("\u232b", KeyCode.DELETE, 2.4f, isSpecial = true),
+        KeyDef("\u21b5", KeyCode.ENTER, 1.6f, isSpecial = true),
+    ),
+    listOf(
+        KeyDef("Shift", KeyCode.SHIFT, 1.25f, isSpecial = true),
+        KeyDef("Del", KeyCode.FORWARD_DELETE, 1.40f, isSpecial = true),
+        KeyDef("?123", KeyCode.SYMBOLS, 1.15f, isSpecial = true),
+        KeyDef("\u2715w", KeyCode.DEL_WORD, 1.10f, isSpecial = true),
+        KeyDef(",", longPressChars = "'\"", width = 0.90f),
+        KeyDef(".", longPressChars = "?!,;:-/", width = 0.90f),
+        KeyDef("?", longPressChars = "/:", width = 0.90f),
+        KeyDef("!", longPressChars = "\"'-", width = 0.90f),
+    ),
+)
+
+/**
+ * R5: Personal Split Two-Thumb Layout optimized on Ernest's 195k Android+PC bigram corpus (row weight = 8.4u).
+ * 70.6% thumb alternation, 50/50 left-right load balance, zero-collision q·z merge (3.4 ppm),
+ * 2.3u right-thumb Backspace, 1.5u left-thumb Del, promoted ? and !, and wide Space clear of v/b/n.
+ */
+private val r5ErnestSplitRows = listOf(
+    listOf(
+        KeyDef("j", longPressChars = "1"),
+        KeyDef("b", longPressChars = "2"),
+        KeyDef("m", longPressChars = "3"),
+        KeyDef("w", longPressChars = "4"),
+        KeyDef("", code = 0, width = 0.4f, isSpacer = true),
+        KeyDef("p", longPressChars = "5"),
+        KeyDef("o", longPressChars = "6óòôö"),
+        KeyDef("u", longPressChars = "7úùûü"),
+        KeyDef("q\u00b7z", code = 'z'.code, width = 1.0f, longPressChars = "qz8", mergedChars = "qz"),
+    ),
+    listOf(
+        KeyDef("x"),
+        KeyDef("l"),
+        KeyDef("t"),
+        KeyDef("s", longPressChars = "ß$"),
+        KeyDef("", code = 0, width = 0.4f, isSpacer = true),
+        KeyDef("a", longPressChars = "@àáâä"),
+        KeyDef("e", longPressChars = "9éèêë"),
+        KeyDef("i", longPressChars = "0íìîï"),
+        KeyDef("?", longPressChars = "/:"),
+    ),
+    listOf(
+        KeyDef("v"),
+        KeyDef("c", longPressChars = "ç"),
+        KeyDef("n", longPressChars = "ñ"),
+        KeyDef("r"),
+        KeyDef("", code = 0, width = 0.4f, isSpacer = true),
+        KeyDef("y"),
+        KeyDef("h"),
+        KeyDef("g"),
+        KeyDef("!", longPressChars = "\"'-"),
+    ),
+    listOf(
+        KeyDef("Shift", KeyCode.SHIFT, 1.0f, isSpecial = true),
+        KeyDef("k"),
+        KeyDef("d"),
+        KeyDef("f"),
+        KeyDef("", code = 0, width = 0.4f, isSpacer = true),
+        KeyDef("\u232b", KeyCode.DELETE, 2.3f, isSpecial = true),
+        KeyDef("\u21b5", KeyCode.ENTER, 1.7f, isSpecial = true),
+    ),
+    listOf(
+        KeyDef("?123", KeyCode.SYMBOLS, 1.1f, isSpecial = true),
+        KeyDef("Del", KeyCode.FORWARD_DELETE, 1.5f, isSpecial = true),
+        KeyDef(",", longPressChars = "'\"", width = 0.8f),
+        KeyDef(" ", KeyCode.SPACE, 4.1f),
+        KeyDef(".", longPressChars = "?!,;:-/", width = 0.9f),
+    ),
 )
 
 private val qwertyA1Rows = listOf(

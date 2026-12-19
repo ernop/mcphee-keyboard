@@ -207,10 +207,37 @@ def analyze(db_path: str, export_cases_path: str | None) -> int:
             + ", ".join(f"{k}={v}" for k, v in trig_counts.most_common())
         )
 
-    # Spatial touch bias grouped strictly by physical geometry (qwerty_design, height_preset)
-    # so different keyboard layouts are never conflated.
     has_geom = "qwerty_design" in key_cols and "height_preset" in key_cols
     has_survived = "survived" in key_cols
+
+    # Per-geometry backspace & efficiency summary (critical when A/B testing R1..R5 vs Classic/A2)
+    if has_geom:
+        geom_counts: dict[tuple[str, str], Counter[str]] = defaultdict(Counter)
+        for row in key_events:
+            g = (row["qwerty_design"] or "<legacy_untagged>", row["height_preset"] or "<unknown>")
+            geom_counts[g][row["event_type"]] += 1
+        print("\n--- Per-Layout Key Event Summary ---")
+        for g, c in sorted(geom_counts.items(), key=lambda kv: -sum(kv[1].values())):
+            t = c.get("tap", 0)
+            b = c.get("backspace", 0)
+            fd = c.get("forward_delete", 0)
+            mod = c.get("modifier", 0)
+            tp = c.get("trackpad", 0)
+            print(
+                f"  [{g[0]} / {g[1]}]: taps={t}, bksp={pct(b, t)}, fdel={fd}, "
+                f"boundary={c.get('boundary', 0)}, mod={mod}, trackpad={tp}, nav={c.get('nav', 0)}"
+            )
+
+    # Spatial touch bias grouped strictly by physical geometry (qwerty_design, height_preset)
+    # so different keyboard layouts are never conflated.
+    legacy_qwerty_designs = {
+        "<legacy_untagged>",
+        "<legacy_v1>",
+        "classic",
+        "a1_inverted_t",
+        "a2_nav_strip",
+        "a3_one_handed",
+    }
     deltas_by_geom: dict[tuple[str, str], dict[str, list[tuple[float, float]]]] = defaultdict(lambda: defaultdict(list))
     space_leaks: Counter[str] = Counter()
     bottom_counts: Counter[str] = Counter()
@@ -223,11 +250,15 @@ def analyze(db_path: str, export_cases_path: str | None) -> int:
         label = (row["key_label"] or "").lower()
         cx, cy = row["canonical_x"], row["canonical_y"]
         if len(label) == 1 and label in KEY_CENTER and cx is not None and cy is not None:
-            kx, ky = KEY_CENTER[label]
             geom = (
                 (row["qwerty_design"] or "<legacy_untagged>") if has_geom else "<legacy_v1>",
                 (row["height_preset"] or "<unknown>") if has_geom else "<unknown>",
             )
+            if geom[0] not in legacy_qwerty_designs:
+                # Non-QWERTY layouts use layout-native canonical coordinates; report scatter around observed mean.
+                deltas_by_geom[geom][label].append((cx, cy))
+                continue
+            kx, ky = KEY_CENTER[label]
             deltas_by_geom[geom][label].append((cx - kx, cy - ky))
             if label in "zxcvbnm":
                 bottom_counts[label] += 1

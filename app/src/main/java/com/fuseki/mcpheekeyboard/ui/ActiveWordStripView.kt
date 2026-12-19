@@ -106,7 +106,7 @@ class ActiveWordStripView(context: Context) : LinearLayout(context) {
 
         chipRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            gravity = Gravity.CENTER_VERTICAL or Gravity.END
             setPadding(dp(4), dp(3), dp(4), dp(3))
         }
         chipScroll = HorizontalScrollView(context).apply {
@@ -274,13 +274,14 @@ class ActiveWordStripView(context: Context) : LinearLayout(context) {
         val boundGen = suggestionGeneration
 
         if (swipeAlternatives.isNotEmpty()) {
-            for (word in swipeAlternatives) {
+            // Best alternative on the right for right-thumb reach.
+            for (word in swipeAlternatives.asReversed()) {
                 bindChip(word, swipeCandidateBg, textPrimary, bold = false) {
                     listener?.onSwipeAlternativeClicked(word, boundGen)
                 }
             }
             finishSlots()
-            if (shouldResetScroll && chipScroll.scrollX != 0) chipScroll.scrollTo(0, 0)
+            if (shouldResetScroll) chipScroll.post { chipScroll.fullScroll(View.FOCUS_RIGHT) }
             return
         }
 
@@ -291,66 +292,34 @@ class ActiveWordStripView(context: Context) : LinearLayout(context) {
 
         val curActive = activeWord
         if (curActive != null) {
-            // Explicit 1-tap personal snippets (never auto-inserted; private snippets filtered by FieldPolicy).
-            for (snippet in matchingSnippets.take(2)) {
-                val prefixIcon = if (snippet.isPrivate) "\uD83D\uDD12 " else "\u21b3 "
+            // Place secondary actions (dict add, phrases, cross-space, snippets, ↑X) to the LEFT
+            // and render active suggestions ascending toward the RIGHT so rank 0 (best suggestion)
+            // always sits at the far right edge under the dominant right thumb.
+            if (
+                activeWordIsUnknown &&
+                curActive.length >= 3 &&
+                curActive.all { it.isLetter() || it == '\'' || it == '\u2019' }
+            ) {
                 bindChip(
-                    label = prefixIcon + snippet.chipDisplayLabel(),
+                    label = "+ $curActive",
+                    bgColor = unknownBg,
+                    fgColor = textPrimary,
+                    bold = false,
+                    strokeColor = keyBorderColor,
+                ) {
+                    listener?.onAddActiveWordToDict(curActive, boundGen)
+                }
+            }
+
+            for (phrase in matchingPhrases.take(2)) {
+                bindChip(
+                    label = "\u21b3 ${phrase.preview(22)}",
                     bgColor = swipeCandidateBg,
                     fgColor = textPrimary,
-                    bold = snippet.pinned,
+                    bold = false,
                     strokeColor = accentColor,
                 ) {
-                    listener?.onPersonalSnippetClicked(snippet, boundGen)
-                }
-            }
-
-            val capLabel = if (activeWordIsUnknown) TextEditPlanner.capitalizeChipLabel(curActive) else null
-            val titledWord = if (capLabel != null) curActive.replaceFirstChar { it.titlecase(Locale.US) } else null
-            val showCapChip = capLabel != null &&
-                activeSuggestions.take(2).none { it.word == titledWord }
-
-            // Place compact `↑B` capitalize chip within the first 3 visible slots so it never scrolls off-screen.
-            val suggestionsBeforeCap = if (showCapChip) 2 else activeSuggestions.size
-            activeSuggestions.forEachIndexed { idx, sug ->
-                if (idx == suggestionsBeforeCap && capLabel != null && showCapChip) {
-                    bindChip(
-                        label = capLabel,
-                        bgColor = capsBg,
-                        fgColor = textPrimary,
-                        bold = true,
-                        strokeColor = keyBorderColor,
-                        padH = dp(10),
-                        compact = true,
-                    ) {
-                        listener?.onCapitalizeActiveWord(curActive, boundGen)
-                    }
-                }
-                val isAutoTop = idx == 0 && sug.autoCommit
-                val bg = if (isAutoTop) swipeCandidateBg else btnSurface
-                val border = if (!isAutoTop) keyBorderColor else null
-                bindChip(
-                    label = sug.word,
-                    bgColor = bg,
-                    fgColor = textPrimary,
-                    bold = (idx == 0),
-                    highlighted = isAutoTop,
-                    strokeColor = border,
-                ) {
-                    listener?.onActiveSuggestionClicked(sug, boundGen)
-                }
-            }
-            if (capLabel != null && showCapChip && activeSuggestions.size <= suggestionsBeforeCap) {
-                bindChip(
-                    label = capLabel,
-                    bgColor = capsBg,
-                    fgColor = textPrimary,
-                    bold = true,
-                    strokeColor = keyBorderColor,
-                    padH = dp(10),
-                    compact = true,
-                ) {
-                    listener?.onCapitalizeActiveWord(curActive, boundGen)
+                    listener?.onPhraseShortcutClicked(phrase, boundGen)
                 }
             }
 
@@ -371,31 +340,69 @@ class ActiveWordStripView(context: Context) : LinearLayout(context) {
                 }
             }
 
-            for (phrase in matchingPhrases.take(2)) {
+            // Explicit 1-tap personal snippets (never auto-inserted; private snippets filtered by FieldPolicy).
+            for (snippet in matchingSnippets.take(2)) {
+                val prefixIcon = if (snippet.isPrivate) "\uD83D\uDD12 " else "\u21b3 "
                 bindChip(
-                    label = "\u21b3 ${phrase.preview(22)}",
+                    label = prefixIcon + snippet.chipDisplayLabel(),
                     bgColor = swipeCandidateBg,
                     fgColor = textPrimary,
-                    bold = false,
+                    bold = snippet.pinned,
                     strokeColor = accentColor,
                 ) {
-                    listener?.onPhraseShortcutClicked(phrase, boundGen)
+                    listener?.onPersonalSnippetClicked(snippet, boundGen)
                 }
             }
 
-            if (
-                activeWordIsUnknown &&
-                curActive.length >= 3 &&
-                curActive.all { it.isLetter() || it == '\'' || it == '\u2019' }
-            ) {
+            val capLabel = if (activeWordIsUnknown) TextEditPlanner.capitalizeChipLabel(curActive) else null
+            val titledWord = if (capLabel != null) curActive.replaceFirstChar { it.titlecase(Locale.US) } else null
+            val showCapChip = capLabel != null &&
+                activeSuggestions.take(2).none { it.word == titledWord }
+
+            // Reversed order: [rank N-1 ... rank 2] [↑X] [rank 1] [rank 0 (best, far right)]
+            val revIndices = activeSuggestions.indices.reversed().toList()
+            var capEmitted = false
+            for (idx in revIndices) {
+                if (showCapChip && !capEmitted && idx <= 1) {
+                    capEmitted = true
+                    bindChip(
+                        label = capLabel,
+                        bgColor = capsBg,
+                        fgColor = textPrimary,
+                        bold = true,
+                        strokeColor = keyBorderColor,
+                        padH = dp(10),
+                        compact = true,
+                    ) {
+                        listener?.onCapitalizeActiveWord(curActive, boundGen)
+                    }
+                }
+                val sug = activeSuggestions[idx]
+                val isAutoTop = idx == 0 && sug.autoCommit
+                val bg = if (isAutoTop) swipeCandidateBg else btnSurface
+                val border = if (!isAutoTop) keyBorderColor else null
                 bindChip(
-                    label = "+ $curActive",
-                    bgColor = unknownBg,
+                    label = sug.word,
+                    bgColor = bg,
                     fgColor = textPrimary,
-                    bold = false,
-                    strokeColor = keyBorderColor,
+                    bold = (idx == 0),
+                    highlighted = isAutoTop,
+                    strokeColor = border,
                 ) {
-                    listener?.onAddActiveWordToDict(curActive, boundGen)
+                    listener?.onActiveSuggestionClicked(sug, boundGen)
+                }
+            }
+            if (showCapChip && !capEmitted) {
+                bindChip(
+                    label = capLabel,
+                    bgColor = capsBg,
+                    fgColor = textPrimary,
+                    bold = true,
+                    strokeColor = keyBorderColor,
+                    padH = dp(10),
+                    compact = true,
+                ) {
+                    listener?.onCapitalizeActiveWord(curActive, boundGen)
                 }
             }
         } else if (!selectedWordForSynonyms.isNullOrBlank()) {
@@ -409,12 +416,13 @@ class ActiveWordStripView(context: Context) : LinearLayout(context) {
                 listener?.onOpenSynonymsForWord(selectedWordForSynonyms)
             }
         } else if (nextWordPredictions.isNotEmpty()) {
-            for (nextWord in nextWordPredictions.take(3)) {
+            // Rank-0 next-word prediction sits on the far right for right-thumb reach.
+            for (nextWord in nextWordPredictions.take(3).asReversed()) {
                 bindChip(
                     label = nextWord,
                     bgColor = btnSurface,
                     fgColor = textPrimary,
-                    bold = false,
+                    bold = (nextWord == nextWordPredictions.first()),
                     strokeColor = keyBorderColor,
                 ) {
                     listener?.onNextWordClicked(nextWord, boundGen)
@@ -446,8 +454,8 @@ class ActiveWordStripView(context: Context) : LinearLayout(context) {
         }
 
         finishSlots()
-        if (shouldResetScroll && chipScroll.scrollX != 0) {
-            chipScroll.scrollTo(0, 0)
+        if (shouldResetScroll) {
+            chipScroll.post { chipScroll.fullScroll(View.FOCUS_RIGHT) }
         }
     }
 
