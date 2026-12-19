@@ -46,6 +46,15 @@ class KeyboardView @JvmOverloads constructor(
         val downY: Float,
         val upX: Float,
         val upY: Float,
+        val keyRow: Int? = null,
+        val keyCol: Int? = null,
+        val keyCenterX: Float? = null,
+        val keyCenterY: Float? = null,
+        val keyWidthPx: Float? = null,
+        val keyHeightPx: Float? = null,
+        val mergedChars: String? = null,
+        val kbWidthPx: Int? = null,
+        val kbHeightPx: Int? = null,
     )
 
     interface KeyboardActionListener {
@@ -55,7 +64,11 @@ class KeyboardView @JvmOverloads constructor(
             canonicalTap: SwipePoint? = null,
             tapMetrics: KeyTapMetrics? = null,
         )
-        fun onKeyLongPressCommit(charText: String)
+        fun onKeyLongPressCommit(
+            charText: String,
+            canonicalTap: SwipePoint? = null,
+            tapMetrics: KeyTapMetrics? = null,
+        )
         fun onSwipeGesture(points: List<SwipePoint>)
         fun onCursorStep(deltaChars: Int)
         fun onBackspaceSwipeDeleteWord()
@@ -112,7 +125,15 @@ class KeyboardView @JvmOverloads constructor(
             var didFlick: Boolean = false,
         ) : PointerGestureState()
 
-        object LongPressPopupActive : PointerGestureState()
+        data class LongPressPopupActive(
+            val row: Int,
+            val col: Int,
+            val downX: Float,
+            val downY: Float,
+            val downTimeMs: Long,
+            val rect: RectF,
+            val mergedChars: String?,
+        ) : PointerGestureState()
 
         data class SwipeActive(
             val downX: Float,
@@ -874,7 +895,7 @@ class KeyboardView @JvmOverloads constructor(
                 when (val st = gestureState) {
                     PointerGestureState.Idle -> return true
 
-                    PointerGestureState.LongPressPopupActive -> {
+                    is PointerGestureState.LongPressPopupActive -> {
                         updateLongPressSelection(x)
                         return true
                     }
@@ -1149,11 +1170,11 @@ class KeyboardView @JvmOverloads constructor(
     ) {
         val keyDef = keyDefs.getOrNull(row)?.getOrNull(col) ?: return
         if (keyDef.isSpacer) return
+        val rect = keyRects.getOrNull(row)?.getOrNull(col)
         val mapper = coordMapper
         val canonicalTap = if (
             currentLayout == KeyboardLayout.QWERTY &&
-            mapper != null &&
-            isSwipeLetterKey(keyDef)
+            mapper != null
         ) {
             mapper.toCanonical(downX, downY)
         } else {
@@ -1167,6 +1188,15 @@ class KeyboardView @JvmOverloads constructor(
             downY = downY,
             upX = upX,
             upY = upY,
+            keyRow = row,
+            keyCol = col,
+            keyCenterX = rect?.centerX(),
+            keyCenterY = rect?.centerY(),
+            keyWidthPx = rect?.width(),
+            keyHeightPx = rect?.height(),
+            mergedChars = keyDef.mergedChars.ifEmpty { null },
+            kbWidthPx = width.takeIf { it > 0 },
+            kbHeightPx = height.takeIf { it > 0 },
         )
         val emitLabel = if (keyDef.mergedChars.isNotEmpty()) {
             keyDef.primaryLetter?.toString() ?: keyDef.label
@@ -1232,12 +1262,36 @@ class KeyboardView @JvmOverloads constructor(
                 return true
             }
 
-            PointerGestureState.LongPressPopupActive -> {
+            is PointerGestureState.LongPressPopupActive -> {
                 val chosen = longPressChars.getOrNull(longPressSelectedIndex)
+                val mapper = coordMapper
+                val canonicalTap = if (currentLayout == KeyboardLayout.QWERTY && mapper != null) {
+                    mapper.toCanonical(st.downX, st.downY)
+                } else {
+                    null
+                }
+                val metrics = KeyTapMetrics(
+                    downTsMs = st.downTimeMs,
+                    upTsMs = upTimeMs,
+                    durationMs = (upTimeMs - st.downTimeMs).coerceAtLeast(0L),
+                    downX = st.downX,
+                    downY = st.downY,
+                    upX = upX,
+                    upY = upY,
+                    keyRow = st.row,
+                    keyCol = st.col,
+                    keyCenterX = st.rect.centerX(),
+                    keyCenterY = st.rect.centerY(),
+                    keyWidthPx = st.rect.width(),
+                    keyHeightPx = st.rect.height(),
+                    mergedChars = st.mergedChars,
+                    kbWidthPx = width.takeIf { it > 0 },
+                    kbHeightPx = height.takeIf { it > 0 },
+                )
                 dismissLongPressPopup()
                 clearTouchState()
                 if (!chosen.isNullOrEmpty()) {
-                    listener?.onKeyLongPressCommit(chosen)
+                    listener?.onKeyLongPressCommit(chosen, canonicalTap, metrics)
                 }
                 return true
             }
@@ -1440,23 +1494,41 @@ class KeyboardView @JvmOverloads constructor(
             val repeatLabel = keyDef.label
             val repeater = object : Runnable {
                 override fun run() {
-                    val active = when (val st = gestureState) {
+                    val repeatMetrics = when (val st = gestureState) {
                         is PointerGestureState.KeyPressed -> {
                             st.didRepeat = true
-                            st.row >= 0 && st.col >= 0
+                            if (st.row >= 0 && st.col >= 0) {
+                                buildRepeatTapMetrics(st.row, st.col, st.downX, st.downY, st.downTimeMs)
+                            } else {
+                                null
+                            }
                         }
                         is PointerGestureState.BackspaceSwipe -> {
                             st.didRepeat = true
-                            !st.didWordDelete
+                            if (!st.didWordDelete) {
+                                buildRepeatTapMetrics(st.row, st.col, st.downX, st.downY, st.downTimeMs)
+                            } else {
+                                null
+                            }
                         }
                         is PointerGestureState.ArrowFlick -> {
                             st.didRepeat = true
-                            !st.didFlick
+                            if (!st.didFlick) {
+                                buildRepeatTapMetrics(st.row, st.col, st.downX, st.downY, st.downTimeMs)
+                            } else {
+                                null
+                            }
                         }
-                        else -> false
+                        else -> null
                     }
-                    if (active) {
-                        listener?.onKeyPress(repeatCode, repeatLabel)
+                    if (repeatMetrics != null) {
+                        val mapper = coordMapper
+                        val canonicalTap = if (currentLayout == KeyboardLayout.QWERTY && mapper != null) {
+                            mapper.toCanonical(repeatMetrics.downX, repeatMetrics.downY)
+                        } else {
+                            null
+                        }
+                        listener?.onKeyPress(repeatCode, repeatLabel, canonicalTap, repeatMetrics)
                         postDelayed(this, DELETE_REPEAT_MS)
                     }
                 }
@@ -1465,13 +1537,51 @@ class KeyboardView @JvmOverloads constructor(
             postDelayed(repeater, HOLD_DELAY_MS)
         } else if (keyDef.longPressChars.isNotEmpty() && !keyDef.isSpecial) {
             val runner = Runnable {
+                val kp = gestureState as? PointerGestureState.KeyPressed
                 dismissKeyPreview()
-                gestureState = PointerGestureState.LongPressPopupActive
+                gestureState = PointerGestureState.LongPressPopupActive(
+                    row = kp?.row ?: pressedRow,
+                    col = kp?.col ?: pressedCol,
+                    downX = kp?.downX ?: rect.centerX(),
+                    downY = kp?.downY ?: rect.centerY(),
+                    downTimeMs = kp?.downTimeMs ?: android.os.SystemClock.uptimeMillis(),
+                    rect = RectF(rect),
+                    mergedChars = keyDef.mergedChars.ifEmpty { null },
+                )
                 showLongPressPopup(keyDef, rect)
             }
             longPressRunnable = runner
             postDelayed(runner, HOLD_DELAY_MS)
         }
+    }
+
+    private fun buildRepeatTapMetrics(
+        row: Int,
+        col: Int,
+        downX: Float,
+        downY: Float,
+        downTimeMs: Long,
+    ): KeyTapMetrics {
+        val rect = keyRects.getOrNull(row)?.getOrNull(col)
+        val nowMs = android.os.SystemClock.uptimeMillis()
+        return KeyTapMetrics(
+            downTsMs = downTimeMs,
+            upTsMs = nowMs,
+            durationMs = (nowMs - downTimeMs).coerceAtLeast(0L),
+            downX = downX,
+            downY = downY,
+            upX = lastX,
+            upY = lastY,
+            keyRow = row,
+            keyCol = col,
+            keyCenterX = rect?.centerX(),
+            keyCenterY = rect?.centerY(),
+            keyWidthPx = rect?.width(),
+            keyHeightPx = rect?.height(),
+            mergedChars = null,
+            kbWidthPx = width.takeIf { it > 0 },
+            kbHeightPx = height.takeIf { it > 0 },
+        )
     }
 
     private fun cancelHoldRunnables() {

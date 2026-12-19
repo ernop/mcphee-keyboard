@@ -20,18 +20,21 @@ data class TelemetryStats(
 )
 
 /**
- * Local-only SQLite diagnostic telemetry store (`mcphee_telemetry.db`, schema v2).
+ * Local-only SQLite diagnostic telemetry store (`mcphee_telemetry.db`, schema v3).
  *
  * Stores raw Layer-A interaction telemetry cleanly decoupled from durable user knowledge:
- * - `typing_sessions`: per-focus session metadata and border-scrubbed final text
+ * - `typing_sessions`: per-focus session metadata, full active keyboard configuration
+ *   (`qwerty_design`, `height_preset`, `touch_adapt_mode`, `number_row`, `slide_enabled`,
+ *   `auto_correct_enabled`, `auto_cap_enabled`, viewport size, orientation), and border-scrubbed final text
  * - `key_events`: full press/release timestamps, hold durations, touch down/up coordinates,
- *   active physical geometry (`qwerty_design`, `height_preset`, `touch_adapt_mode`),
- *   per-word sequence, causal `operation_id`, and tap `survived` status
+ *   rendered key box (`key_row`, `key_col`, `key_center_x/y`, `key_width/height_px`, `merged_chars`,
+ *   `kb_width/height_px`), active physical geometry (`qwerty_design`, `height_preset`, `touch_adapt_mode`,
+ *   `number_row`), per-word sequence, causal `operation_id`, and tap `survived` status
  * - `correction_events`: every auto-correct, suggestion accept, swipe, voice commit,
  *   fix, and revert/undo linked causally via `operation_id` and `target_operation_id`,
- *   plus honest `outcome` (`applied`, `no_op`, `aborted_*`) and `error_code`
+ *   stamped directly with active layout/config plus honest `outcome` and `error_code`
  * - `ui_events`: every button click, chip tap, drawer tab switch, and dismiss with
- *   exact shown state and effect/non-effect
+ *   active `qwerty_design`, exact shown state, and effect/non-effect
  * - `draft_commits`: border-scrubbed committed drafts per message send / clear / AI apply
  */
 class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
@@ -63,6 +66,13 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 height_preset TEXT NOT NULL,
                 qwerty_design TEXT,
                 touch_adapt_mode TEXT,
+                number_row INTEGER,
+                slide_enabled INTEGER,
+                auto_correct_enabled INTEGER,
+                auto_cap_enabled INTEGER,
+                kb_width_px INTEGER,
+                kb_height_px INTEGER,
+                orientation TEXT,
                 final_text TEXT,
                 final_issue_count INTEGER
             )
@@ -95,6 +105,16 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 qwerty_design TEXT,
                 height_preset TEXT,
                 touch_adapt_mode TEXT,
+                number_row INTEGER,
+                key_row INTEGER,
+                key_col INTEGER,
+                key_center_x REAL,
+                key_center_y REAL,
+                key_width_px REAL,
+                key_height_px REAL,
+                merged_chars TEXT,
+                kb_width_px INTEGER,
+                kb_height_px INTEGER,
                 word_seq INTEGER,
                 operation_id TEXT,
                 survived INTEGER
@@ -119,11 +139,16 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 target_operation_id TEXT,
                 modality TEXT DEFAULT 'android_ime',
                 outcome TEXT DEFAULT 'applied',
-                error_code TEXT
+                error_code TEXT,
+                qwerty_design TEXT,
+                height_preset TEXT,
+                touch_adapt_mode TEXT,
+                number_row INTEGER
             )
             """.trimIndent(),
         )
         createV2TablesAndIndexes(db)
+        createV3Indexes(db)
         db.execSQL("CREATE INDEX idx_key_events_session_ts ON $TABLE_KEY_EVENTS(session_id, ts_ms)")
         db.execSQL("CREATE INDEX idx_corr_events_session_ts ON $TABLE_CORRECTION_EVENTS(session_id, ts_ms)")
         db.execSQL("CREATE INDEX idx_corr_events_kind ON $TABLE_CORRECTION_EVENTS(kind)")
@@ -156,6 +181,40 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
             createV2TablesAndIndexes(db)
         }
+        if (oldVersion < 3) {
+            addColumnIfMissing(db, TABLE_SESSIONS, "number_row INTEGER")
+            addColumnIfMissing(db, TABLE_SESSIONS, "slide_enabled INTEGER")
+            addColumnIfMissing(db, TABLE_SESSIONS, "auto_correct_enabled INTEGER")
+            addColumnIfMissing(db, TABLE_SESSIONS, "auto_cap_enabled INTEGER")
+            addColumnIfMissing(db, TABLE_SESSIONS, "kb_width_px INTEGER")
+            addColumnIfMissing(db, TABLE_SESSIONS, "kb_height_px INTEGER")
+            addColumnIfMissing(db, TABLE_SESSIONS, "orientation TEXT")
+
+            addColumnIfMissing(db, TABLE_KEY_EVENTS, "number_row INTEGER")
+            addColumnIfMissing(db, TABLE_KEY_EVENTS, "key_row INTEGER")
+            addColumnIfMissing(db, TABLE_KEY_EVENTS, "key_col INTEGER")
+            addColumnIfMissing(db, TABLE_KEY_EVENTS, "key_center_x REAL")
+            addColumnIfMissing(db, TABLE_KEY_EVENTS, "key_center_y REAL")
+            addColumnIfMissing(db, TABLE_KEY_EVENTS, "key_width_px REAL")
+            addColumnIfMissing(db, TABLE_KEY_EVENTS, "key_height_px REAL")
+            addColumnIfMissing(db, TABLE_KEY_EVENTS, "merged_chars TEXT")
+            addColumnIfMissing(db, TABLE_KEY_EVENTS, "kb_width_px INTEGER")
+            addColumnIfMissing(db, TABLE_KEY_EVENTS, "kb_height_px INTEGER")
+
+            addColumnIfMissing(db, TABLE_CORRECTION_EVENTS, "qwerty_design TEXT")
+            addColumnIfMissing(db, TABLE_CORRECTION_EVENTS, "height_preset TEXT")
+            addColumnIfMissing(db, TABLE_CORRECTION_EVENTS, "touch_adapt_mode TEXT")
+            addColumnIfMissing(db, TABLE_CORRECTION_EVENTS, "number_row INTEGER")
+
+            addColumnIfMissing(db, TABLE_UI_EVENTS, "qwerty_design TEXT")
+
+            createV3Indexes(db)
+        }
+    }
+
+    private fun createV3Indexes(db: SQLiteDatabase) {
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_corr_events_design ON $TABLE_CORRECTION_EVENTS(qwerty_design, kind)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_ui_events_design ON $TABLE_UI_EVENTS(qwerty_design, control_id)")
     }
 
     private fun createV2TablesAndIndexes(db: SQLiteDatabase) {
@@ -174,7 +233,8 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 outcome TEXT NOT NULL,
                 error_code TEXT,
                 operation_id TEXT,
-                target_operation_id TEXT
+                target_operation_id TEXT,
+                qwerty_design TEXT
             )
             """.trimIndent(),
         )
@@ -226,6 +286,13 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         heightPreset: String,
         qwertyDesign: String? = null,
         touchAdaptMode: String? = null,
+        numberRow: Boolean? = null,
+        slideEnabled: Boolean? = null,
+        autoCorrectEnabled: Boolean? = null,
+        autoCapEnabled: Boolean? = null,
+        kbWidthPx: Int? = null,
+        kbHeightPx: Int? = null,
+        orientation: String? = null,
     ): Long {
         val values = ContentValues().apply {
             put("started_at_ms", startedAtMs)
@@ -238,6 +305,13 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             put("height_preset", heightPreset)
             if (qwertyDesign != null) put("qwerty_design", qwertyDesign)
             if (touchAdaptMode != null) put("touch_adapt_mode", touchAdaptMode)
+            if (numberRow != null) put("number_row", if (numberRow) 1 else 0)
+            if (slideEnabled != null) put("slide_enabled", if (slideEnabled) 1 else 0)
+            if (autoCorrectEnabled != null) put("auto_correct_enabled", if (autoCorrectEnabled) 1 else 0)
+            if (autoCapEnabled != null) put("auto_cap_enabled", if (autoCapEnabled) 1 else 0)
+            if (kbWidthPx != null && kbWidthPx > 0) put("kb_width_px", kbWidthPx)
+            if (kbHeightPx != null && kbHeightPx > 0) put("kb_height_px", kbHeightPx)
+            if (orientation != null) put("orientation", orientation)
         }
         return writableDatabase.insertOrThrow(TABLE_SESSIONS, null, values)
     }
@@ -283,6 +357,16 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         qwertyDesign: String? = null,
         heightPreset: String? = null,
         touchAdaptMode: String? = null,
+        numberRow: Boolean? = null,
+        keyRow: Int? = null,
+        keyCol: Int? = null,
+        keyCenterX: Float? = null,
+        keyCenterY: Float? = null,
+        keyWidthPx: Float? = null,
+        keyHeightPx: Float? = null,
+        mergedChars: String? = null,
+        kbWidthPx: Int? = null,
+        kbHeightPx: Int? = null,
         wordSeq: Int? = null,
         operationId: String? = null,
         survived: Int? = null,
@@ -311,6 +395,16 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             if (qwertyDesign != null) put("qwerty_design", qwertyDesign)
             if (heightPreset != null) put("height_preset", heightPreset)
             if (touchAdaptMode != null) put("touch_adapt_mode", touchAdaptMode)
+            if (numberRow != null) put("number_row", if (numberRow) 1 else 0)
+            if (keyRow != null) put("key_row", keyRow)
+            if (keyCol != null) put("key_col", keyCol)
+            if (keyCenterX != null) put("key_center_x", keyCenterX)
+            if (keyCenterY != null) put("key_center_y", keyCenterY)
+            if (keyWidthPx != null) put("key_width_px", keyWidthPx)
+            if (keyHeightPx != null) put("key_height_px", keyHeightPx)
+            if (!mergedChars.isNullOrEmpty()) put("merged_chars", mergedChars)
+            if (kbWidthPx != null && kbWidthPx > 0) put("kb_width_px", kbWidthPx)
+            if (kbHeightPx != null && kbHeightPx > 0) put("kb_height_px", kbHeightPx)
             if (wordSeq != null) put("word_seq", wordSeq)
             if (operationId != null) put("operation_id", operationId)
             if (survived != null) put("survived", survived)
@@ -349,6 +443,10 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         modality: String = "android_ime",
         outcome: String = "applied",
         errorCode: String? = null,
+        qwertyDesign: String? = null,
+        heightPreset: String? = null,
+        touchAdaptMode: String? = null,
+        numberRow: Boolean? = null,
     ): Long {
         val values = ContentValues().apply {
             put("session_id", sessionId)
@@ -366,6 +464,10 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             put("modality", modality)
             put("outcome", outcome)
             if (errorCode != null) put("error_code", errorCode)
+            if (qwertyDesign != null) put("qwerty_design", qwertyDesign)
+            if (heightPreset != null) put("height_preset", heightPreset)
+            if (touchAdaptMode != null) put("touch_adapt_mode", touchAdaptMode)
+            if (numberRow != null) put("number_row", if (numberRow) 1 else 0)
         }
         return writableDatabase.insertOrThrow(TABLE_CORRECTION_EVENTS, null, values)
     }
@@ -384,6 +486,7 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         errorCode: String?,
         operationId: String?,
         targetOperationId: String?,
+        qwertyDesign: String? = null,
     ): Long {
         val values = ContentValues().apply {
             if (sessionId != null && sessionId > 0L) put("session_id", sessionId)
@@ -398,6 +501,7 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             if (errorCode != null) put("error_code", errorCode)
             if (operationId != null) put("operation_id", operationId)
             if (targetOperationId != null) put("target_operation_id", targetOperationId)
+            if (qwertyDesign != null) put("qwerty_design", qwertyDesign)
         }
         return writableDatabase.insertOrThrow(TABLE_UI_EVENTS, null, values)
     }
@@ -613,7 +717,7 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
     companion object {
         const val DB_NAME = "mcphee_telemetry.db"
-        const val DB_VERSION = 2
+        const val DB_VERSION = 3
         private const val TABLE_SESSIONS = "typing_sessions"
         private const val TABLE_KEY_EVENTS = "key_events"
         private const val TABLE_CORRECTION_EVENTS = "correction_events"

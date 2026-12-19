@@ -45,6 +45,13 @@ class TelemetryRepository private constructor(context: Context) {
         heightPreset: String,
         qwertyDesign: String? = null,
         touchAdaptMode: String? = null,
+        numberRow: Boolean? = null,
+        slideEnabled: Boolean? = null,
+        autoCorrectEnabled: Boolean? = null,
+        autoCapEnabled: Boolean? = null,
+        kbWidthPx: Int? = null,
+        kbHeightPx: Int? = null,
+        orientation: String? = null,
     ) {
         executor.execute {
             runCatching {
@@ -63,6 +70,13 @@ class TelemetryRepository private constructor(context: Context) {
                     heightPreset = heightPreset,
                     qwertyDesign = qwertyDesign,
                     touchAdaptMode = touchAdaptMode,
+                    numberRow = numberRow,
+                    slideEnabled = slideEnabled,
+                    autoCorrectEnabled = autoCorrectEnabled,
+                    autoCapEnabled = autoCapEnabled,
+                    kbWidthPx = kbWidthPx,
+                    kbHeightPx = kbHeightPx,
+                    orientation = orientation,
                 )
             }.onFailure { err ->
                 logger.error("TELEMETRY_SESSION_START_FAILED err=${err.javaClass.simpleName}", err)
@@ -110,6 +124,16 @@ class TelemetryRepository private constructor(context: Context) {
         qwertyDesign: String? = null,
         heightPreset: String? = null,
         touchAdaptMode: String? = null,
+        numberRow: Boolean? = null,
+        keyRow: Int? = null,
+        keyCol: Int? = null,
+        keyCenterX: Float? = null,
+        keyCenterY: Float? = null,
+        keyWidthPx: Float? = null,
+        keyHeightPx: Float? = null,
+        mergedChars: String? = null,
+        kbWidthPx: Int? = null,
+        kbHeightPx: Int? = null,
         wordSeq: Int? = null,
         operationId: String? = null,
         survived: Int? = null,
@@ -149,6 +173,16 @@ class TelemetryRepository private constructor(context: Context) {
                     qwertyDesign = qwertyDesign,
                     heightPreset = heightPreset,
                     touchAdaptMode = touchAdaptMode,
+                    numberRow = numberRow,
+                    keyRow = keyRow,
+                    keyCol = keyCol,
+                    keyCenterX = keyCenterX,
+                    keyCenterY = keyCenterY,
+                    keyWidthPx = keyWidthPx,
+                    keyHeightPx = keyHeightPx,
+                    mergedChars = mergedChars,
+                    kbWidthPx = kbWidthPx,
+                    kbHeightPx = kbHeightPx,
                     wordSeq = wordSeq,
                     operationId = operationId,
                     survived = survived,
@@ -188,6 +222,10 @@ class TelemetryRepository private constructor(context: Context) {
         modality: String = "android_ime",
         outcome: String = "applied",
         errorCode: String? = null,
+        qwertyDesign: String? = null,
+        heightPreset: String? = null,
+        touchAdaptMode: String? = null,
+        numberRow: Boolean? = null,
     ) {
         val offeredSnap = if (offered.isEmpty()) emptyList() else ArrayList(offered)
         val trimmedBefore = contextBefore?.takeLast(MAX_CONTEXT_CHARS)
@@ -216,6 +254,10 @@ class TelemetryRepository private constructor(context: Context) {
                     modality = modality,
                     outcome = outcome,
                     errorCode = errorCode,
+                    qwertyDesign = qwertyDesign,
+                    heightPreset = heightPreset,
+                    touchAdaptMode = touchAdaptMode,
+                    numberRow = numberRow,
                 )
             }.onFailure { err ->
                 logger.error("TELEMETRY_CORR_FAILED err=${err.javaClass.simpleName}", err)
@@ -235,6 +277,7 @@ class TelemetryRepository private constructor(context: Context) {
         errorCode: String? = null,
         operationId: String? = null,
         targetOperationId: String? = null,
+        qwertyDesign: String? = null,
     ) {
         val safeSummary = shownSummary?.take(MAX_SHOWN_SUMMARY_CHARS)
         val safeActive = activeWord?.take(MAX_ACTIVE_WORD_CHARS)
@@ -254,6 +297,7 @@ class TelemetryRepository private constructor(context: Context) {
                     errorCode = errorCode,
                     operationId = operationId,
                     targetOperationId = targetOperationId,
+                    qwertyDesign = qwertyDesign,
                 )
             }.onFailure { err ->
                 logger.error("TELEMETRY_UI_EVENT_FAILED err=${err.javaClass.simpleName}", err)

@@ -295,28 +295,56 @@ class KeyboardService :
     private var inputGeneration: Long = 0L
     private var selectMode = false
     private var suppressNextSelectionAnalyze: Boolean = false
-    private var lastAppliedDesign: PrefsStore.QwertyDesign? = null
+    private data class TelemetryConfigSnapshot(
+        val qwertyDesign: PrefsStore.QwertyDesign,
+        val heightPreset: PrefsStore.HeightPreset,
+        val numberRowEnabled: Boolean,
+        val touchAdaptMode: PrefsStore.TouchAdaptMode,
+        val slideTypingEnabled: Boolean,
+        val autoCorrectEnabled: Boolean,
+        val autoCapEnabled: Boolean,
+    )
+
+    private var lastAppliedTelemetryConfig: TelemetryConfigSnapshot? = null
     private val prefsChangeListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
-        val nextDesign = prefsStore.qwertyDesign
-        val designChanged = lastAppliedDesign != null && lastAppliedDesign != nextDesign
+        val prevConfig = lastAppliedTelemetryConfig
+        val nextConfig = snapshotTelemetryConfig()
+        val configChanged = prevConfig != null && prevConfig != nextConfig
+        val geometryChanged = prevConfig != null && (
+            prevConfig.qwertyDesign != nextConfig.qwertyDesign ||
+                prevConfig.heightPreset != nextConfig.heightPreset ||
+                prevConfig.numberRowEnabled != nextConfig.numberRowEnabled
+            )
         layoutChangerOpen = prefsStore.layoutChangerOpen
         applyPrefsToViews()
         syncDrawerVisibility()
         renderUtilityBar()
-        if (designChanged) {
-            // Keep telemetry sessions and touch calibration cleanly isolated per physical layout.
+        if (configChanged) {
+            // Keep telemetry sessions cleanly isolated whenever layout, geometry, or typing behavior changes.
             closeTelemetrySession(ic = currentInputConnection)
             openTelemetrySessionIfNeeded()
+        }
+        if (geometryChanged) {
             latestTouchCalibration = TouchCalibration.EMPTY
             refreshTouchCalibrationAsync(force = true)
         }
         renderUi()
     }
 
+    private fun snapshotTelemetryConfig(): TelemetryConfigSnapshot = TelemetryConfigSnapshot(
+        qwertyDesign = prefsStore.qwertyDesign,
+        heightPreset = prefsStore.heightPreset,
+        numberRowEnabled = prefsStore.numberRowEnabled,
+        touchAdaptMode = prefsStore.touchAdaptMode,
+        slideTypingEnabled = prefsStore.slideTypingEnabled,
+        autoCorrectEnabled = prefsStore.autoCorrectEnabled,
+        autoCapEnabled = prefsStore.autoCapEnabled,
+    )
+
     override fun onCreate() {
         super.onCreate()
         prefsStore = PrefsStore(this)
-        lastAppliedDesign = prefsStore.qwertyDesign
+        lastAppliedTelemetryConfig = snapshotTelemetryConfig()
         layoutChangerOpen = prefsStore.layoutChangerOpen
         prefsStore.registerChangeListener(prefsChangeListener)
         SwipeEngineHolder.updateLayoutGeometry(KeyboardLayout.computeKeyGeometry(prefsStore.qwertyDesign))
@@ -816,6 +844,13 @@ class KeyboardService :
         currentWordSeq = 1
         lastNonEmptySessionText = null
         lastNonEmptySessionIssueCount = null
+        val kbW = keyboardView?.width?.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+        val kbH = keyboardView?.height?.takeIf { it > 0 } ?: keyboardView?.currentKeyboardHeightPx()
+        val orient = if (resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE) {
+            "landscape"
+        } else {
+            "portrait"
+        }
         repo.beginSession(
             startedAtMs = System.currentTimeMillis(),
             appPackage = currentPackageName,
@@ -827,6 +862,13 @@ class KeyboardService :
             heightPreset = prefsStore.heightPreset.id,
             qwertyDesign = prefsStore.qwertyDesign.id,
             touchAdaptMode = prefsStore.touchAdaptMode.id,
+            numberRow = prefsStore.numberRowEnabled,
+            slideEnabled = prefsStore.slideTypingEnabled && prefsStore.qwertyDesign.supportsQwertySwipe,
+            autoCorrectEnabled = prefsStore.autoCorrectEnabled,
+            autoCapEnabled = prefsStore.autoCapEnabled,
+            kbWidthPx = kbW,
+            kbHeightPx = kbH,
+            orientation = orient,
         )
     }
 
@@ -916,6 +958,16 @@ class KeyboardService :
             qwertyDesign = prefsStore.qwertyDesign.id,
             heightPreset = prefsStore.heightPreset.id,
             touchAdaptMode = prefsStore.touchAdaptMode.id,
+            numberRow = prefsStore.numberRowEnabled,
+            keyRow = tapMetrics?.keyRow,
+            keyCol = tapMetrics?.keyCol,
+            keyCenterX = tapMetrics?.keyCenterX,
+            keyCenterY = tapMetrics?.keyCenterY,
+            keyWidthPx = tapMetrics?.keyWidthPx,
+            keyHeightPx = tapMetrics?.keyHeightPx,
+            mergedChars = tapMetrics?.mergedChars,
+            kbWidthPx = tapMetrics?.kbWidthPx ?: keyboardView?.width?.takeIf { it > 0 },
+            kbHeightPx = tapMetrics?.kbHeightPx ?: keyboardView?.height?.takeIf { it > 0 },
             wordSeq = wordSeq,
             operationId = operationId,
         )
@@ -951,6 +1003,10 @@ class KeyboardService :
             targetOperationId = targetOperationId,
             outcome = outcome,
             errorCode = errorCode,
+            qwertyDesign = prefsStore.qwertyDesign.id,
+            heightPreset = prefsStore.heightPreset.id,
+            touchAdaptMode = prefsStore.touchAdaptMode.id,
+            numberRow = prefsStore.numberRowEnabled,
         )
     }
 
@@ -976,6 +1032,7 @@ class KeyboardService :
             errorCode = errorCode,
             operationId = operationId,
             targetOperationId = targetOperationId,
+            qwertyDesign = prefsStore.qwertyDesign.id,
         )
     }
 
@@ -1067,30 +1124,30 @@ class KeyboardService :
         if (!isNonMutatingUiKey) {
             inputGeneration++
         }
-        if (handleNavKey(ic, keyCode)) return
+        if (handleNavKey(ic, keyCode, canonicalTap, tapMetrics)) return
         when (keyCode) {
             KeyCode.DELETE -> {
                 clearAutoInsertedSpace()
                 suppressedReSuggest = null
-                handleDelete(ic)
+                handleDelete(ic, canonicalTap, tapMetrics)
             }
             KeyCode.FORWARD_DELETE -> {
                 clearAutoInsertedSpace()
                 suppressedReSuggest = null
-                handleForwardDelete(ic)
+                handleForwardDelete(ic, canonicalTap, tapMetrics)
             }
             KeyCode.ENTER -> {
                 clearAutoInsertedSpace()
                 suppressedReSuggest = null
-                handleEnter(ic)
+                handleEnter(ic, canonicalTap, tapMetrics)
             }
             KeyCode.SPACE -> {
                 suppressedReSuggest = null
-                if (tryAbsorbRedundantAutoSpace(ic)) {
+                if (tryAbsorbRedundantAutoSpace(ic, canonicalTap, tapMetrics)) {
                     return
                 }
                 clearAutoInsertedSpace()
-                handleBoundaryCommit(ic, " ")
+                handleBoundaryCommit(ic, " ", canonicalTap, tapMetrics)
             }
             KeyCode.SHIFT -> {
                 shiftState.onShiftTap(System.currentTimeMillis())
@@ -1099,6 +1156,7 @@ class KeyboardService :
                     eventType = "modifier",
                     keyCode = KeyCode.SHIFT,
                     keyLabel = shiftState.mode.name,
+                    canonicalTap = canonicalTap,
                     tapMetrics = tapMetrics,
                 )
             }
@@ -1108,6 +1166,7 @@ class KeyboardService :
                     eventType = "modifier",
                     keyCode = KeyCode.SYMBOLS,
                     keyLabel = keyboardView?.currentLayout?.name ?: "SYMBOLS",
+                    canonicalTap = canonicalTap,
                     tapMetrics = tapMetrics,
                 )
             }
@@ -1119,6 +1178,7 @@ class KeyboardService :
                     eventType = "modifier",
                     keyCode = KeyCode.LETTERS,
                     keyLabel = "QWERTY",
+                    canonicalTap = canonicalTap,
                     tapMetrics = tapMetrics,
                 )
             }
@@ -1138,14 +1198,14 @@ class KeyboardService :
                 } else {
                     null
                 }
-                if (tryCommitPunctuationWithAutoSpaceRetract(ic, text, keyCode)) {
+                if (tryCommitPunctuationWithAutoSpaceRetract(ic, text, keyCode, canonicalTap, tapMetrics)) {
                     maybeAutoReturnFromSymbols(text, charBeforeSymbolCommit)
                     return
                 }
                 clearAutoInsertedSpace()
                 if (text.length == 1 && text[0] in AUTO_CORRECT_PUNCTUATION) {
                     shiftState.onCharacterCommitted()
-                    handleBoundaryCommit(ic, text)
+                    handleBoundaryCommit(ic, text, canonicalTap, tapMetrics)
                     return
                 }
                 lastAutoCorrectState = null
@@ -1206,13 +1266,17 @@ class KeyboardService :
         }
     }
 
-    override fun onKeyLongPressCommit(charText: String) {
+    override fun onKeyLongPressCommit(
+        charText: String,
+        canonicalTap: SwipePoint?,
+        tapMetrics: KeyboardView.KeyTapMetrics?,
+    ) {
         val ic = currentInputConnection ?: return
         inputGeneration++
         refreshJob?.cancel()
         refreshJob = null
         suppressedReSuggest = null
-        if (tryCommitPunctuationWithAutoSpaceRetract(ic, charText, charText.firstOrNull()?.code ?: 0)) {
+        if (tryCommitPunctuationWithAutoSpaceRetract(ic, charText, charText.firstOrNull()?.code ?: 0, canonicalTap, tapMetrics)) {
             return
         }
         clearAutoInsertedSpace()
@@ -1225,7 +1289,9 @@ class KeyboardService :
             eventType = "long_press",
             keyCode = charText.firstOrNull()?.code ?: 0,
             keyLabel = charText,
+            canonicalTap = canonicalTap,
             activeWordBefore = activeBefore,
+            tapMetrics = tapMetrics,
         )
         shiftState.onCharacterCommitted()
         updateShiftDisplay()
@@ -4038,7 +4104,7 @@ class KeyboardService :
 
     private fun applyPrefsToViews() {
         val design = prefsStore.qwertyDesign
-        lastAppliedDesign = design
+        lastAppliedTelemetryConfig = snapshotTelemetryConfig()
         SwipeEngineHolder.updateLayoutGeometry(KeyboardLayout.computeKeyGeometry(design))
         keyboardView?.apply {
             setHapticsEnabled(prefsStore.hapticsEnabled)
@@ -4126,7 +4192,11 @@ class KeyboardService :
         clipboardPanelView?.visibility = if (drawerMode == DrawerMode.CLIPBOARD) View.VISIBLE else View.GONE
     }
 
-    private fun handleDelete(ic: InputConnection) {
+    private fun handleDelete(
+        ic: InputConnection,
+        canonicalTap: SwipePoint? = null,
+        tapMetrics: KeyboardView.KeyTapMetrics? = null,
+    ) {
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
@@ -4140,6 +4210,14 @@ class KeyboardService :
                 hasSelection
             if (autoState != null && !selectionNonEmpty) {
                 if (revertAutoCorrectState(ic, autoState, extracted)) {
+                    recordKeyTelemetry(
+                        eventType = "backspace",
+                        keyCode = KeyCode.DELETE,
+                        keyLabel = "\u232b",
+                        canonicalTap = canonicalTap,
+                        activeWordBefore = autoState.correctedWord,
+                        tapMetrics = tapMetrics,
+                    )
                     return
                 }
                 lastAutoCorrectState = null
@@ -4157,7 +4235,9 @@ class KeyboardService :
                         eventType = "backspace",
                         keyCode = KeyCode.DELETE,
                         keyLabel = "\u232b",
+                        canonicalTap = canonicalTap,
                         activeWordBefore = swipeState.committedWord,
+                        tapMetrics = tapMetrics,
                     )
                     val revOpId = TelemetryIds.newOperationId("sr")
                     recordCorrectionTelemetry(
@@ -4200,7 +4280,9 @@ class KeyboardService :
             eventType = "backspace",
             keyCode = KeyCode.DELETE,
             keyLabel = "\u232b",
+            canonicalTap = canonicalTap,
             activeWordBefore = activeBefore,
+            tapMetrics = tapMetrics,
         )
         if (!deletedSelection && localTypingSynced && localWordBuf.isNotEmpty()) {
             localWordBuf.setLength(localWordBuf.length - 1)
@@ -4219,7 +4301,11 @@ class KeyboardService :
         finishDeleteUpdateAsync(hadTransientStripState)
     }
 
-    private fun handleForwardDelete(ic: InputConnection) {
+    private fun handleForwardDelete(
+        ic: InputConnection,
+        canonicalTap: SwipePoint? = null,
+        tapMetrics: KeyboardView.KeyTapMetrics? = null,
+    ) {
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
@@ -4240,7 +4326,9 @@ class KeyboardService :
             eventType = "forward_delete",
             keyCode = KeyCode.FORWARD_DELETE,
             keyLabel = "Del",
+            canonicalTap = canonicalTap,
             activeWordBefore = activeBefore,
+            tapMetrics = tapMetrics,
         )
         finishDeleteUpdateAsync(hadTransientStripState)
     }
@@ -4254,7 +4342,11 @@ class KeyboardService :
         scheduleAnalyze(delayMs = ANALYZE_DEBOUNCE_MS)
     }
 
-    private fun handleEnter(ic: InputConnection) {
+    private fun handleEnter(
+        ic: InputConnection,
+        canonicalTap: SwipePoint? = null,
+        tapMetrics: KeyboardView.KeyTapMetrics? = null,
+    ) {
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
@@ -4270,7 +4362,9 @@ class KeyboardService :
             eventType = "enter",
             keyCode = KeyCode.ENTER,
             keyLabel = "\n",
+            canonicalTap = canonicalTap,
             activeWordBefore = activeBefore,
+            tapMetrics = tapMetrics,
         )
         val info = currentInputEditorInfo
         val imeOptions = info?.imeOptions ?: 0
@@ -4326,7 +4420,12 @@ class KeyboardService :
         scheduleAnalyze(delayMs = BOUNDARY_ANALYZE_DEBOUNCE_MS)
     }
 
-    private fun handleBoundaryCommit(ic: InputConnection, boundaryText: String) {
+    private fun handleBoundaryCommit(
+        ic: InputConnection,
+        boundaryText: String,
+        canonicalTap: SwipePoint? = null,
+        tapMetrics: KeyboardView.KeyTapMetrics? = null,
+    ) {
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
@@ -4416,8 +4515,10 @@ class KeyboardService :
                 eventType = "boundary",
                 keyCode = boundaryKeyCode,
                 keyLabel = boundaryText,
+                canonicalTap = canonicalTap,
                 activeWordBefore = currentWord ?: prevActiveWord,
                 suggestions = offeredWords,
+                tapMetrics = tapMetrics,
             )
         }
 
@@ -4954,7 +5055,11 @@ class KeyboardService :
      * auto-inserted a trailing space, preventing accidental double spaces (`"word  |"`).
      * A second consecutive Space inserts normally.
      */
-    private fun tryAbsorbRedundantAutoSpace(ic: InputConnection): Boolean {
+    private fun tryAbsorbRedundantAutoSpace(
+        ic: InputConnection,
+        canonicalTap: SwipePoint? = null,
+        tapMetrics: KeyboardView.KeyTapMetrics? = null,
+    ): Boolean {
         val anchor = autoInsertedSpaceAnchor ?: return false
         clearAutoInsertedSpace()
         val checkLen = anchor.expectedPrecedingText.length.coerceAtLeast(1)
@@ -4970,6 +5075,14 @@ class KeyboardService :
         ) {
             return false
         }
+        recordKeyTelemetry(
+            eventType = "boundary_absorbed",
+            keyCode = KeyCode.SPACE,
+            keyLabel = " ",
+            canonicalTap = canonicalTap,
+            activeWordBefore = null,
+            tapMetrics = tapMetrics,
+        )
         maybeAutoReturnFromSymbols(" ", null)
         renderStrip()
         return true
@@ -4988,6 +5101,8 @@ class KeyboardService :
         ic: InputConnection,
         text: String,
         keyCode: Int,
+        canonicalTap: SwipePoint? = null,
+        tapMetrics: KeyboardView.KeyTapMetrics? = null,
     ): Boolean {
         val anchor = autoInsertedSpaceAnchor ?: return false
         if (text.length != 1) return false
@@ -5034,7 +5149,9 @@ class KeyboardService :
             eventType = "boundary",
             keyCode = keyCode,
             keyLabel = text,
+            canonicalTap = canonicalTap,
             activeWordBefore = null,
+            tapMetrics = tapMetrics,
         )
         shiftState.onCharacterCommitted()
         updateShiftDisplay()
@@ -5547,7 +5664,12 @@ class KeyboardService :
         return ok
     }
 
-    private fun handleNavKey(ic: InputConnection, keyCode: Int): Boolean {
+    private fun handleNavKey(
+        ic: InputConnection,
+        keyCode: Int,
+        canonicalTap: SwipePoint? = null,
+        tapMetrics: KeyboardView.KeyTapMetrics? = null,
+    ): Boolean {
         val dpad = when (keyCode) {
             KeyCode.LEFT, KeyCode.WORD_LEFT -> KeyEvent.KEYCODE_DPAD_LEFT
             KeyCode.RIGHT, KeyCode.WORD_RIGHT -> KeyEvent.KEYCODE_DPAD_RIGHT
@@ -5576,23 +5698,40 @@ class KeyboardService :
                 )
                 showTransientNotice("Field rejected cursor move")
             }
-            recordKeyTelemetry("nav", keyCode, dpad.toString())
+            recordKeyTelemetry("nav", keyCode, dpad.toString(), canonicalTap = canonicalTap, tapMetrics = tapMetrics)
             return true
         }
         when (keyCode) {
             KeyCode.NAV -> {
                 keyboardView?.setLayout(KeyboardLayout.NAV)
                 renderUtilityBar()
+                recordKeyTelemetry("nav", keyCode, "Nav", canonicalTap = canonicalTap, tapMetrics = tapMetrics)
             }
             KeyCode.SELECT_TOGGLE -> {
                 selectMode = !selectMode
                 keyboardView?.setSelectMode(selectMode)
+                recordKeyTelemetry("nav", keyCode, "Sel", canonicalTap = canonicalTap, tapMetrics = tapMetrics)
             }
-            KeyCode.ERR_PREV -> jumpToAdjacentIssue(direction = -1)
-            KeyCode.ERR_NEXT -> jumpToAdjacentIssue(direction = +1)
-            KeyCode.DEL_WORD_BEFORE -> onDeleteWordBeforeCursor()
-            KeyCode.DEL_WORD -> onDeleteWholeWord()
-            KeyCode.DEL_WORD_AFTER -> onDeleteWordAfterCursor()
+            KeyCode.ERR_PREV -> {
+                jumpToAdjacentIssue(direction = -1)
+                recordKeyTelemetry("nav", keyCode, "ErrPrev", canonicalTap = canonicalTap, tapMetrics = tapMetrics)
+            }
+            KeyCode.ERR_NEXT -> {
+                jumpToAdjacentIssue(direction = +1)
+                recordKeyTelemetry("nav", keyCode, "ErrNext", canonicalTap = canonicalTap, tapMetrics = tapMetrics)
+            }
+            KeyCode.DEL_WORD_BEFORE -> {
+                recordKeyTelemetry("nav", keyCode, "DelWordBefore", canonicalTap = canonicalTap, tapMetrics = tapMetrics)
+                onDeleteWordBeforeCursor()
+            }
+            KeyCode.DEL_WORD -> {
+                recordKeyTelemetry("nav", keyCode, "\u2715w", canonicalTap = canonicalTap, tapMetrics = tapMetrics)
+                onDeleteWholeWord()
+            }
+            KeyCode.DEL_WORD_AFTER -> {
+                recordKeyTelemetry("nav", keyCode, "DelWordAfter", canonicalTap = canonicalTap, tapMetrics = tapMetrics)
+                onDeleteWordAfterCursor()
+            }
             KeyCode.SELECT_ALL -> {
                 invalidateLocalTypingState()
                 if (performContextActionOrReport(ic, android.R.id.selectAll, "Select all")) {
@@ -5600,16 +5739,16 @@ class KeyboardService :
                     refreshCursorWordContext(ic)
                     renderUtilityBar()
                 }
-                recordKeyTelemetry("nav", keyCode, "All")
+                recordKeyTelemetry("nav", keyCode, "All", canonicalTap = canonicalTap, tapMetrics = tapMetrics)
             }
             KeyCode.CUT -> {
                 invalidateLocalTypingState()
                 performContextActionOrReport(ic, android.R.id.cut, "Cut")
-                recordKeyTelemetry("nav", keyCode, "Cut")
+                recordKeyTelemetry("nav", keyCode, "Cut", canonicalTap = canonicalTap, tapMetrics = tapMetrics)
             }
             KeyCode.COPY -> {
                 performContextActionOrReport(ic, android.R.id.copy, "Copy")
-                recordKeyTelemetry("nav", keyCode, "Copy")
+                recordKeyTelemetry("nav", keyCode, "Copy", canonicalTap = canonicalTap, tapMetrics = tapMetrics)
             }
             KeyCode.PASTE -> {
                 if (clipboardRepository?.hasSensitivePrimaryClip() == true) {
@@ -5617,7 +5756,7 @@ class KeyboardService :
                 }
                 invalidateLocalTypingState()
                 performContextActionOrReport(ic, android.R.id.paste, "Paste")
-                recordKeyTelemetry("nav", keyCode, "Paste")
+                recordKeyTelemetry("nav", keyCode, "Paste", canonicalTap = canonicalTap, tapMetrics = tapMetrics)
             }
             else -> return false
         }
