@@ -49,6 +49,14 @@ object KeyboardChangerState {
         return experimental to standard
     }
 
+    /** 3-tier grouping for the chooser pill strip: Combinable QWERTY ladder | Experimental | Standard. */
+    fun designTiers(): Triple<List<PrefsStore.QwertyDesign>, List<PrefsStore.QwertyDesign>, List<PrefsStore.QwertyDesign>> {
+        val combinable = PrefsStore.QwertyDesign.entries.filter { it.isCombinableSeries }
+        val experimental = PrefsStore.QwertyDesign.entries.filter { it.isExperimental && !it.isCombinableSeries }
+        val standard = PrefsStore.QwertyDesign.entries.filterNot { it.isExperimental }
+        return Triple(combinable, experimental, standard)
+    }
+
     fun stepDesign(current: PrefsStore.QwertyDesign, delta: Int): PrefsStore.QwertyDesign {
         val all = orderedDesigns()
         val idx = all.indexOf(current).coerceAtLeast(0)

@@ -80,6 +80,7 @@ class TapWordSuggester private constructor(
         var score: Float,
         var autoEligible: Boolean,
         var isCurated: Boolean,
+        var isMergedExact: Boolean = false,
     )
 
     private class OsaScratch {
@@ -309,6 +310,10 @@ class TapWordSuggester private constructor(
             return false
         }
         if (CURATED_AUTO_MAP.containsKey(lower)) return true
+        val geom = currentLayoutGeometry
+        if (geom.hasMergedKeys && lower.length in 2..MAX_SPATIAL_LEN && lower.any { geom.isMergedChar(it) }) {
+            return true
+        }
         if (entryByLower.containsKey(lower) || isExtendedHunspellWord(lower)) return false
         return lower.length >= 2
     }
@@ -398,17 +403,18 @@ class TapWordSuggester private constructor(
         )
 
         val cands = LinkedHashMap<String, ScoredCand>(24)
-        fun push(
+        fun pushWithFlags(
             display: String,
             kind: TapSuggestion.Kind,
             score: Float,
             autoEligible: Boolean,
-            isCurated: Boolean = false,
+            isCurated: Boolean,
+            isMergedExact: Boolean,
         ) {
             val norm = display.replace('\u2019', '\'').lowercase(Locale.US)
             val existing = cands[norm]
             if (existing == null) {
-                cands[norm] = ScoredCand(display, norm, kind, score, autoEligible, isCurated)
+                cands[norm] = ScoredCand(display, norm, kind, score, autoEligible, isCurated, isMergedExact)
             } else {
                 val preserveCorrectionKind =
                     kind == TapSuggestion.Kind.COMPLETION && existing.kind != TapSuggestion.Kind.COMPLETION
@@ -421,8 +427,24 @@ class TapWordSuggester private constructor(
                 }
                 existing.autoEligible = existing.autoEligible || autoEligible
                 existing.isCurated = existing.isCurated || isCurated
+                existing.isMergedExact = existing.isMergedExact || isMergedExact
             }
         }
+
+        fun push(
+            display: String,
+            kind: TapSuggestion.Kind,
+            score: Float,
+            autoEligible: Boolean,
+            isCurated: Boolean = false,
+        ) = pushWithFlags(display, kind, score, autoEligible, isCurated, isMergedExact = false)
+
+        fun pushMerged(
+            display: String,
+            kind: TapSuggestion.Kind,
+            score: Float,
+            autoEligible: Boolean,
+        ) = pushWithFlags(display, kind, score, autoEligible, isCurated = false, isMergedExact = true)
 
         // 1. Standalone lowercase "i" and boundary standalone "s" -> "a" (Issue 10)
         if (lower == "i") {
@@ -473,7 +495,7 @@ class TapWordSuggester private constructor(
             }
         }
 
-        // 2c. Merged-key zero-cost exact disambiguation (e.g. q·w, z·x, j·k, q·z -> "wuick"->"quick", "xero"->"zero")
+        // 2c. Merged-key & k-way superkey zero-cost exact disambiguation (q·w, w·e, a·q, i·j, o·k, y·u, z·x, y·u·h, j·q·x·z)
         if (ctx.cal.geometry.hasMergedKeys && lower.length in 2..MAX_SPATIAL_LEN && lower.all { it in 'a'..'z' }) {
             addMergedKeyExactCandidates(
                 rawWord = rawWord,
@@ -481,7 +503,7 @@ class TapWordSuggester private constructor(
                 ctx = ctx,
                 overlay = overlay,
                 isUserWord = isUserWord,
-                push = ::push,
+                pushMerged = ::pushMerged,
             )
         }
 
@@ -657,6 +679,16 @@ class TapWordSuggester private constructor(
             false
         } else if (top.isCurated) {
             !top.normLower.equals(lower, ignoreCase = false)
+        } else if (top.isMergedExact) {
+            // Exact physical keystroke match on merged/superkey boards: auto-commit whenever a different
+            // word clearly wins under LM + sentence context (e.g., "mu" -> "my", "wuick" -> "quick",
+            // "juestion" -> "question"), while leaving exact optimal words like "exit" / "just" intact.
+            !top.normLower.equals(lower, ignoreCase = false) && (
+                !isKnownWord ||
+                    second == null ||
+                    second.kind == TapSuggestion.Kind.COMPLETION ||
+                    (second.score - top.score) >= 0.45f
+                )
         } else if (!isKnownWord && lower.length == 2) {
             // Allow 2-letter unknown typos (e.g. "ir"->"it", "ia"->"is", "ti"->"to", "ar"->"are") to auto-commit
             // only onto top-250 everyday single words with a clear lead over #2.
@@ -692,68 +724,101 @@ class TapWordSuggester private constructor(
         return out
     }
 
+    /**
+     * Unlimited zero-edit exact disambiguation across 2-way, 3-way, and 4-way merged/superkeys.
+     * Indexes directly into [byFirstTwoLetters] (`|group(c0)| × |group(c1)|` small buckets), so even
+     * 12-letter words hitting 8+ merged keys resolve in <0.02ms with zero `maxSlots` truncation.
+     */
     private fun addMergedKeyExactCandidates(
         rawWord: String,
         lower: String,
         ctx: ScoreCtx,
         overlay: UserOverlay,
         isUserWord: Boolean,
-        push: (String, TapSuggestion.Kind, Float, Boolean, Boolean) -> Unit,
+        pushMerged: (String, TapSuggestion.Kind, Float, Boolean) -> Unit,
     ) {
-        val variants = enumerateMergedVariants(lower, ctx.cal.geometry, maxSlots = 4)
-        if (variants.isEmpty()) return
-        for (cand in variants) {
-            overlay.customLowerToDisplay[cand]?.let { customDisp ->
-                push(styleCandidate(rawWord, customDisp), TapSuggestion.Kind.CORRECTION, -2.5f, !isUserWord, false)
+        val geom = ctx.cal.geometry
+        if (!lower.any { geom.isMergedChar(it) }) return
+        val len = lower.length
+
+        // 1. Personal custom dictionary words (e.g., "jing", "shaq", "zram", "mcphee", "fuseki")
+        for ((cLow, cDisp) in overlay.customLowerToDisplay) {
+            if (cLow.length == len && matchesMergedWord(cLow, lower, geom)) {
+                pushMerged(styleCandidate(rawWord, cDisp), TapSuggestion.Kind.CORRECTION, -2.5f, !isUserWord)
             }
-            val entry = entryByLower[cand]
-            if (entry != null && !entry.isNoSuggest) {
-                val score = lmBits(entry.rank, entry.wordId, cand, ctx) - 2.6f
-                push(styleCandidate(rawWord, entry.display), TapSuggestion.Kind.CORRECTION, score, !isUserWord, false)
-                continue
+        }
+
+        // 2. Full 25k lexicon via (group[c0] x group[c1]) two-letter buckets — zero slot cap!
+        val g0 = geom.mergedGroupOf(lower[0])
+        val g1 = geom.mergedGroupOf(lower[1])
+        for (a in g0) {
+            if (a !in 'a'..'z') continue
+            val rowOff = (a - 'a') * 26
+            for (b in g1) {
+                if (b !in 'a'..'z') continue
+                val bucket = byFirstTwoLetters[rowOff + (b - 'a')]
+                for (entry in bucket) {
+                    val w = entry.lower
+                    if (w.length != len || entry.isNoSuggest) continue
+                    if (!matchesMergedRest(w, lower, geom)) continue
+                    val score = lmBits(entry.rank, entry.wordId, w, ctx) - 2.6f
+                    val kind = if (w == lower) TapSuggestion.Kind.LITERAL else TapSuggestion.Kind.CORRECTION
+                    pushMerged(styleCandidate(rawWord, entry.display), kind, score, !isUserWord && w != lower)
+                }
             }
-            val curated = CURATED_AUTO_MAP[cand]
-            if (curated != null && !isUserWord) {
-                val targetLow = curated.lowercase(Locale.US)
+        }
+
+        // 3. Curated contractions ("dont"->"don't", "wont"->"won't", "cant"->"can't", etc.)
+        if (!isUserWord) {
+            for ((kLow, targetDisp) in CURATED_AUTO_MAP) {
+                if (kLow.length != len || !matchesMergedWord(kLow, lower, geom)) continue
+                val targetLow = targetDisp.lowercase(Locale.US)
                 val targetEntry = entryByLower[targetLow]
                 val score = lmBits(targetEntry?.rank ?: 250, targetEntry?.wordId ?: -1, targetLow, ctx) - 2.6f
-                val styled = styleCandidate(rawWord, curated)
+                val styled = styleCandidate(rawWord, targetDisp)
                 val kind = if ('\'' in styled) TapSuggestion.Kind.CONTRACTION else TapSuggestion.Kind.CORRECTION
-                push(styled, kind, score, true, false)
-                continue
+                pushMerged(styled, kind, score, true)
             }
-            if (isExtendedHunspellWord(cand)) {
-                val score = lmBits(EXTENDED_HUNSPELL_RANK, -1, cand, ctx) - 2.2f
-                push(styleCandidate(rawWord, cand), TapSuggestion.Kind.CORRECTION, score, !isUserWord, false)
+        }
+
+        // 4. Extended Hunspell words outside en-30k when combinatorial size is small (<= 64)
+        var combos = 1
+        for (ch in lower) {
+            combos *= geom.mergedGroupOf(ch).length
+            if (combos > 64) break
+        }
+        if (combos in 2..64 && len >= 5) {
+            val buf = CharArray(len)
+            fun dfs(pos: Int) {
+                if (pos == len) {
+                    val cand = String(buf)
+                    if (cand != lower && !entryByLower.containsKey(cand) && isExtendedHunspellWord(cand)) {
+                        val score = lmBits(EXTENDED_HUNSPELL_RANK, -1, cand, ctx) - 2.2f
+                        pushMerged(styleCandidate(rawWord, cand), TapSuggestion.Kind.CORRECTION, score, !isUserWord)
+                    }
+                    return
+                }
+                for (ch in geom.mergedGroupOf(lower[pos])) {
+                    buf[pos] = ch
+                    dfs(pos + 1)
+                }
             }
+            dfs(0)
         }
     }
 
-    private fun enumerateMergedVariants(
-        lower: String,
-        geometry: KeyGeometry,
-        maxSlots: Int,
-    ): List<String> {
-        val slots = ArrayList<Int>(maxSlots)
-        for (i in lower.indices) {
-            if (geometry.partnerOf(lower[i]) != null) {
-                slots.add(i)
-                if (slots.size >= maxSlots) break
-            }
+    private fun matchesMergedWord(cand: String, typed: String, geom: KeyGeometry): Boolean {
+        for (i in typed.indices) {
+            if (!geom.areMerged(cand[i], typed[i])) return false
         }
-        if (slots.isEmpty()) return emptyList()
-        val totalMasks = 1 shl slots.size
-        val out = ArrayList<String>(totalMasks - 1)
-        val chars = lower.toCharArray()
-        for (mask in 1 until totalMasks) {
-            for (bit in slots.indices) {
-                val pos = slots[bit]
-                val orig = lower[pos]
-                chars[pos] = if ((mask and (1 shl bit)) != 0) geometry.partnerOf(orig) ?: orig else orig
-            }
-            out.add(String(chars))
+        return true
+    }
+
+    private fun matchesMergedRest(cand: String, typed: String, geom: KeyGeometry): Boolean {
+        for (i in 2 until typed.length) {
+            if (!geom.areMerged(cand[i], typed[i])) return false
         }
-        return out
+        return true
     }
 
     private fun buildTapDistSqTable(
@@ -1745,10 +1810,38 @@ class TapWordSuggester private constructor(
 
         collectPrefix(lower, extraPenalty = 0f)
 
-        // Merged-key prefix expansions (zero-cost dual-letter prefixes, e.g. "[z·x]er" -> "zero", "[q·w]ui" -> "quick").
-        if (ctx.cal.geometry.hasMergedKeys && lower.length in 2..10) {
-            for (variant in enumerateMergedVariants(lower, ctx.cal.geometry, maxSlots = 3)) {
-                collectPrefix(variant, extraPenalty = 0.05f)
+        // Unlimited merged/superkey prefix completions via (group[c0] x group[c1]) buckets
+        // (e.g. "[z·x]er" -> "zero", "[j·q·x·z]ui" -> "quick", "[w·e][g·v][w·e]r" -> "everything").
+        val geom = ctx.cal.geometry
+        if (geom.hasMergedKeys && lower.length in 2..12 && lower.any { geom.isMergedChar(it) }) {
+            val mergedMaxRank = when {
+                lower.length <= 2 -> 4_000
+                lower.length == 3 -> 12_000
+                else -> 25_000
+            }
+            val g0 = geom.mergedGroupOf(lower[0])
+            val g1 = geom.mergedGroupOf(lower[1])
+            for (a in g0) {
+                if (a !in 'a'..'z') continue
+                val rowOff = (a - 'a') * 26
+                for (b in g1) {
+                    if (b !in 'a'..'z') continue
+                    val bucket = byFirstTwoLetters[rowOff + (b - 'a')]
+                    var matched = 0
+                    for (entry in bucket) {
+                        if (entry.rank > mergedMaxRank) break
+                        val w = entry.lower
+                        if (w.length <= lower.length || entry.isNoSuggest) continue
+                        if (!matchesMergedRest(w, lower, geom)) continue
+                        matched++
+                        val extraLen = (w.length - lower.length).coerceAtLeast(1)
+                        val cacheBonus = if (w in recentContextWords) CONTEXT_CACHE_BONUS else 0f
+                        val score = lmBits(entry.rank, entry.wordId, w, ctx) + 0.22f * extraLen + 1.65f - cacheBonus
+                        push(styleCandidate(rawWord, entry.display), TapSuggestion.Kind.COMPLETION, score, false, false)
+                        hits++
+                        if (matched >= 32) break
+                    }
+                }
             }
         }
 

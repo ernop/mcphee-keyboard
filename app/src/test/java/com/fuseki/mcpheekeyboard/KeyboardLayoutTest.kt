@@ -275,8 +275,18 @@ class KeyboardLayoutTest {
                 else -> 4
             }
             val expectedRowWeight = when (design) {
-                PrefsStore.QwertyDesign.R1_BIG8_QUASI -> 8.0
-                PrefsStore.QwertyDesign.R2_MERGED_QWERTY -> 9.0
+                PrefsStore.QwertyDesign.C1_COMB_1,
+                PrefsStore.QwertyDesign.C2_COMB_2,
+                PrefsStore.QwertyDesign.C3_COMB_3,
+                PrefsStore.QwertyDesign.C3S_RARE_SUPER,
+                PrefsStore.QwertyDesign.R2_MERGED_QWERTY,
+                -> 9.0
+                PrefsStore.QwertyDesign.C4_COMB_4,
+                PrefsStore.QwertyDesign.R1_BIG8_QUASI,
+                -> 8.0
+                PrefsStore.QwertyDesign.C6_COMB_6,
+                PrefsStore.QwertyDesign.C8_COMB_8,
+                -> 7.0
                 PrefsStore.QwertyDesign.R3_SPLIT_QWERTY -> 9.6
                 PrefsStore.QwertyDesign.R4_KALQ -> 8.5
                 PrefsStore.QwertyDesign.R5_ERNEST_SPLIT -> 8.4

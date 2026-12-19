@@ -140,39 +140,35 @@ class LayoutSwitcherBarView(context: Context) : LinearLayout(context) {
         headerRow.addView(doneBtn.view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)))
         addView(headerRow, LayoutParams(LayoutParams.MATCH_PARENT, dp(36)))
 
-        // Band 2 (40dp): Horizontal scrollable stateful layout chips (R1..R5 | A1..A3, Classic)
+        // Band 2 (40dp): Horizontal scrollable stateful layout chips (C1..C8 Combinables | R1..R5 | A1..A3, Classic)
         val designRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(4), dp(3), dp(4), dp(3))
         }
-        val (experimental, standard) = KeyboardChangerState.designGroups()
-        experimental.forEachIndexed { idx, design ->
-            val pill = makePill(design.shortLabel, minW = dp(66), padH = dp(10), heightPx = dp(34), textSp = 13f) {
-                listener?.onSelectQwertyDesign(design)
+        val (combinable, experimental, standard) = KeyboardChangerState.designTiers()
+        val groups = listOf(combinable, experimental, standard).filter { it.isNotEmpty() }
+        groups.forEachIndexed { gIdx, group ->
+            group.forEachIndexed { idx, design ->
+                val pill = makePill(design.shortLabel, minW = dp(64), padH = dp(10), heightPx = dp(34), textSp = 13f) {
+                    listener?.onSelectQwertyDesign(design)
+                }
+                designPills[design] = pill
+                val isVeryLast = gIdx == groups.lastIndex && idx == group.lastIndex
+                designRow.addView(
+                    pill.view,
+                    LayoutParams(LayoutParams.WRAP_CONTENT, dp(34)).apply {
+                        marginEnd = when {
+                            isVeryLast -> 0
+                            idx == group.lastIndex -> dp(4)
+                            else -> dp(5)
+                        }
+                    },
+                )
             }
-            designPills[design] = pill
-            designRow.addView(
-                pill.view,
-                LayoutParams(LayoutParams.WRAP_CONTENT, dp(34)).apply {
-                    marginEnd = if (idx == experimental.lastIndex) dp(4) else dp(5)
-                },
-            )
-        }
-        if (experimental.isNotEmpty() && standard.isNotEmpty()) {
-            designRow.addView(makeVerticalDivider(dp(22)))
-        }
-        standard.forEachIndexed { idx, design ->
-            val pill = makePill(design.shortLabel, minW = dp(64), padH = dp(10), heightPx = dp(34), textSp = 13f) {
-                listener?.onSelectQwertyDesign(design)
+            if (gIdx < groups.lastIndex) {
+                designRow.addView(makeVerticalDivider(dp(22)))
             }
-            designPills[design] = pill
-            designRow.addView(
-                pill.view,
-                LayoutParams(LayoutParams.WRAP_CONTENT, dp(34)).apply {
-                    marginEnd = if (idx == standard.lastIndex) 0 else dp(5)
-                },
-            )
         }
         designScroll = HorizontalScrollView(context).apply {
             isHorizontalScrollBarEnabled = false

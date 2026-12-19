@@ -14,18 +14,19 @@ data class SwipeCandidate(
 )
 
 /**
- * Layout-specific canonical 2D letter geometry and optional merged-key partner mapping.
+ * Layout-specific canonical 2D letter geometry and optional k-way merged/superkey mapping
+ * (supports 2-letter pairs like `q·w`, `a·q`, `w·e`, 3-letter `y·u·h`, and 4-letter `j·q·x·z`).
  * Coordinates are expressed in average single-letter horizontal pitch units (`1.0` = one key width)
  * and `SwipeGeometry.ROW_ASPECT` vertical row units so spatial thresholds transfer uniformly across
- * QWERTY, 8-column, 9-column, split, and KALQ layouts.
+ * QWERTY, 8-column, 7-column, split, and KALQ layouts.
  */
 class KeyGeometry(
     val keyX: FloatArray,
     val keyY: FloatArray,
-    val mergedPartner: CharArray = CharArray(26),
+    val mergedGroups: Array<String> = Array(26) { "" },
     val maxLetterRowY: Float = SwipeGeometry.ROW_ASPECT * 2f,
 ) {
-    val hasMergedKeys: Boolean = mergedPartner.any { it != '\u0000' }
+    val hasMergedKeys: Boolean = mergedGroups.any { it.length >= 2 }
 
     /** Spacebar-band cutoff halfway below the lowest letter row. */
     val spacebarOutlierY: Float = maxLetterRowY + SwipeGeometry.ROW_ASPECT * 0.5f
@@ -34,17 +35,38 @@ class KeyGeometry(
 
     fun keyY(index: Int): Float = keyY[index]
 
+    /** Returns all letters sharing the physical key with [ch] (length >= 2 when merged, else single char). */
+    fun mergedGroupOf(ch: Char): String {
+        val low = ch.lowercaseChar()
+        if (low !in 'a'..'z') return low.toString()
+        val grp = mergedGroups[low - 'a']
+        return if (grp.length >= 2) grp else low.toString()
+    }
+
+    fun isMergedChar(ch: Char): Boolean {
+        val low = ch.lowercaseChar()
+        return low in 'a'..'z' && mergedGroups[low - 'a'].length >= 2
+    }
+
+    /** Convenience partner lookup for 2-letter merged keys (returns first alternate char on a superkey). */
     fun partnerOf(ch: Char): Char? {
         val low = ch.lowercaseChar()
         if (low !in 'a'..'z') return null
-        val p = mergedPartner[low - 'a']
-        return if (p != '\u0000') p else null
+        val grp = mergedGroups[low - 'a']
+        if (grp.length < 2) return null
+        for (c in grp) {
+            if (c != low) return c
+        }
+        return null
     }
 
     fun areMerged(a: Char, b: Char): Boolean {
         val la = a.lowercaseChar()
         val lb = b.lowercaseChar()
-        return la in 'a'..'z' && lb in 'a'..'z' && mergedPartner[la - 'a'] == lb
+        if (la == lb) return true
+        if (la !in 'a'..'z' || lb !in 'a'..'z') return false
+        val grp = mergedGroups[la - 'a']
+        return grp.length >= 2 && lb in grp
     }
 
     fun distance(a: Char, b: Char): Float {
@@ -52,7 +74,7 @@ class KeyGeometry(
         val lb = b.lowercaseChar()
         if (la == lb) return 0f
         if (la !in 'a'..'z' || lb !in 'a'..'z') return 4.0f
-        if (mergedPartner[la - 'a'] == lb) return 0f
+        if (areMerged(la, lb)) return 0f
         val ia = la - 'a'
         val ib = lb - 'a'
         return hypot(keyX[ia] - keyX[ib], keyY[ia] - keyY[ib])

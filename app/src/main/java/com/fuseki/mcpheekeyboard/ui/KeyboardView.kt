@@ -698,15 +698,29 @@ class KeyboardView @JvmOverloads constructor(
             else -> {
                 val displayLabel = displayLabelFor(keyDef)
                 textPaint.color = fgColor
-                textPaint.textSize = when {
-                    keyDef.mergedChars.isNotEmpty() -> keyTextSize * 0.78f
-                    displayLabel.length > 3 -> keyTextSizeSmall * 0.90f
-                    displayLabel.length > 1 -> keyTextSizeSmall
-                    else -> keyTextSize
+                if (keyDef.mergedChars.length >= 4 && displayLabel.length >= 7) {
+                    // Render 4-letter superkeys (e.g., j·q·x·z) as two crisp stacked pairs so every letter stays large.
+                    val chars = keyDef.mergedChars.let { if (shiftMode != ShiftMode.OFF) it.uppercase() else it.lowercase() }
+                    val topLine = "${chars[0]}\u00b7${chars[1]}"
+                    val botLine = "${chars[2]}\u00b7${chars[3]}"
+                    textPaint.textSize = keyTextSize * 0.58f
+                    textPaint.isFakeBoldText = false
+                    val lineOffset = textPaint.textSize * 0.56f
+                    val baseY = labelCenterY - (textPaint.descent() + textPaint.ascent()) / 2f
+                    canvas.drawText(topLine, labelCenterX, baseY - lineOffset, textPaint)
+                    canvas.drawText(botLine, labelCenterX, baseY + lineOffset, textPaint)
+                } else {
+                    textPaint.textSize = when {
+                        keyDef.mergedChars.length == 3 -> keyTextSize * 0.62f
+                        keyDef.mergedChars.isNotEmpty() -> keyTextSize * 0.78f
+                        displayLabel.length > 3 -> keyTextSizeSmall * 0.90f
+                        displayLabel.length > 1 -> keyTextSizeSmall
+                        else -> keyTextSize
+                    }
+                    textPaint.isFakeBoldText = keyDef.code == KeyCode.ENTER || keyDef.code == KeyCode.SYMBOLS || keyDef.code == KeyCode.LETTERS
+                    val textY = labelCenterY - (textPaint.descent() + textPaint.ascent()) / 2f
+                    canvas.drawText(displayLabel, labelCenterX, textY, textPaint)
                 }
-                textPaint.isFakeBoldText = keyDef.code == KeyCode.ENTER || keyDef.code == KeyCode.SYMBOLS || keyDef.code == KeyCode.LETTERS
-                val textY = labelCenterY - (textPaint.descent() + textPaint.ascent()) / 2f
-                canvas.drawText(displayLabel, labelCenterX, textY, textPaint)
             }
         }
 

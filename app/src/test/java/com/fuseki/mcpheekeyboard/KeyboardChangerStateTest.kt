@@ -11,11 +11,11 @@ class KeyboardChangerStateTest {
     @Test
     fun everyDesignHasUniqueCompactChipCodeAndSummary() {
         val all = KeyboardChangerState.orderedDesigns()
-        assertEquals(9, all.size)
+        assertEquals(16, all.size)
         val codes = all.map { it.chipCode }
         assertEquals("chipCode must be unique per layout", all.size, codes.toSet().size)
         for (d in all) {
-            assertTrue("chipCode too wide for Row 2: ${d.chipCode}", d.chipCode.length in 2..3)
+            assertTrue("chipCode too wide for side toggle: ${d.chipCode}", d.chipCode.length in 2..3)
             assertTrue("shortLabel blank for ${d.id}", d.shortLabel.isNotBlank())
             assertTrue("summary blank for ${d.id}", d.summary.isNotBlank())
         }
@@ -23,7 +23,19 @@ class KeyboardChangerStateTest {
 
     @Test
     fun designGroupsPartitionAllEntriesWithoutOverlap() {
-        val (experimental, standard) = KeyboardChangerState.designGroups()
+        val (combinable, experimental, standard) = KeyboardChangerState.designTiers()
+        assertEquals(
+            listOf(
+                PrefsStore.QwertyDesign.C1_COMB_1,
+                PrefsStore.QwertyDesign.C2_COMB_2,
+                PrefsStore.QwertyDesign.C3_COMB_3,
+                PrefsStore.QwertyDesign.C3S_RARE_SUPER,
+                PrefsStore.QwertyDesign.C4_COMB_4,
+                PrefsStore.QwertyDesign.C6_COMB_6,
+                PrefsStore.QwertyDesign.C8_COMB_8,
+            ),
+            combinable,
+        )
         assertEquals(
             listOf(
                 PrefsStore.QwertyDesign.R1_BIG8_QUASI,
@@ -43,7 +55,7 @@ class KeyboardChangerStateTest {
             ),
             standard,
         )
-        assertEquals(PrefsStore.QwertyDesign.entries.size, experimental.size + standard.size)
+        assertEquals(PrefsStore.QwertyDesign.entries.size, combinable.size + experimental.size + standard.size)
     }
 
     @Test
@@ -95,7 +107,7 @@ class KeyboardChangerStateTest {
             slideTypingEnabled = true,
         )
         assertTrue("Expected Tap-only on R5, got: $r5", r5.contains("Tap-only"))
-        assertTrue("Expected position 5/9, got: $r5", r5.contains("(5/9)"))
+        assertTrue("Expected position 12/16, got: $r5", r5.contains("(12/16)"))
 
         val r2On = KeyboardChangerState.headerSummary(
             PrefsStore.QwertyDesign.R2_MERGED_QWERTY,

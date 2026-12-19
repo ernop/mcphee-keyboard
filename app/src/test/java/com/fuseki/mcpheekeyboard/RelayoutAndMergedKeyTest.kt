@@ -81,7 +81,7 @@ class RelayoutAndMergedKeyTest {
             )
             assertNotNull("${design.name} must produce a valid VoronoiLayout", layout)
             layout!!
-            assertTrue("${design.name} should have >=22 letter cells, got ${layout.cells.size}", layout.cells.size >= 22)
+            assertTrue("${design.name} should have >=18 letter cells, got ${layout.cells.size}", layout.cells.size >= 18)
 
             for (cell in layout.cells) {
                 assertTrue("${design.name} cell ${cell.ch} >=3 vertices", cell.polygon.size >= 3)
@@ -215,5 +215,73 @@ class RelayoutAndMergedKeyTest {
         val thireSugs = suggester.suggestForBoundary("thire", tapPoints = thirePts)
         assertEquals("KALQ spatial slip 'thire' -> 'there'", "there", thireSugs.firstOrNull()?.word)
         assertTrue("Expected 'thire' -> 'there' to auto-commit on KALQ", thireSugs.first().autoCommit)
+    }
+
+    @Test
+    fun progressiveCombinableSeriesDisambiguatesAllPairsAndKWaySuperkeys() {
+        val suggester = TapWordSuggester.fromAssets(
+            TestLexiconAssets.en30kText,
+            TestLexiconAssets.bigramsText,
+            TestLexiconAssets.lexiconFilter,
+        )
+        suggester.updateUserLists(customWords = listOf("zram", "jing", "shaq"), ignoredWords = emptyList())
+
+        // C1 (1 pair: q·w -> emits 'w')
+        suggester.updateLayoutGeometry(KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.C1_COMB_1))
+        assertEquals("quick", suggester.suggestForBoundary("wuick").firstOrNull()?.word)
+        assertTrue(suggester.suggestForBoundary("wuick").first().autoCommit)
+        assertFalse(suggester.suggestForBoundary("work").firstOrNull()?.autoCommit == true)
+
+        // C3 (3 pairs: q·w, i·j, z·x -> emits 'w', 'i', 'x')
+        suggester.updateLayoutGeometry(KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.C3_COMB_3))
+        assertEquals("just", suggester.suggestForBoundary("iust").firstOrNull()?.word)
+        assertTrue(suggester.suggestForBoundary("iust").first().autoCommit)
+        assertEquals("zero", suggester.suggestForBoundary("xero").firstOrNull()?.word)
+
+        // C3S (4-way Rare Superkey j·q·x·z -> emits 'j', keeping all 22 other letters pure)
+        val c3sGeom = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.C3S_RARE_SUPER)
+        assertEquals("jqxz", c3sGeom.mergedGroupOf('q'))
+        assertEquals(0f, c3sGeom.distance('j', 'z'), 1e-5f)
+        assertEquals(0f, c3sGeom.distance('q', 'x'), 1e-5f)
+        suggester.updateLayoutGeometry(c3sGeom)
+        assertEquals("question", suggester.suggestForBoundary("juestion").firstOrNull()?.word)
+        assertTrue(suggester.suggestForBoundary("juestion").first().autoCommit)
+        assertEquals("zero", suggester.suggestForBoundary("jero").firstOrNull()?.word)
+        assertTrue(suggester.suggestForBoundary("jero").first().autoCommit)
+        assertEquals("exit", suggester.suggestForBoundary("ejit").firstOrNull()?.word)
+        assertTrue(suggester.suggestForBoundary("ejit").first().autoCommit)
+        assertFalse("Exact valid word 'just' must not auto-replace", suggester.suggestForBoundary("just").firstOrNull()?.autoCommit == true)
+        assertEquals("zram", suggester.suggestForBoundary("jram").firstOrNull()?.word)
+        assertTrue("Prefix 'jues' on C3S should suggest 'question'", suggester.suggest("jues").any { it.word == "question" })
+
+        // C4 (8-col 4 pairs: a·q, i·j, y·u, z·x -> "mu" must auto-commit to "my" even though "mu" is in dictionary!)
+        suggester.updateLayoutGeometry(KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.C4_COMB_4))
+        assertTrue("needsBoundaryAutoCorrectCheck must allow merged 'mu'", suggester.needsBoundaryAutoCorrectCheck("mu"))
+        val mySugs = suggester.suggestForBoundary("mu")
+        assertEquals("my", mySugs.firstOrNull()?.word)
+        assertTrue("Expected 'mu' -> 'my' to auto-commit on C4", mySugs.first().autoCommit)
+        assertEquals("quick", suggester.suggestForBoundary("auick").firstOrNull()?.word)
+        assertEquals("you", suggester.suggestForBoundary("uou").firstOrNull()?.word)
+
+        // C6 (7-col 6 pairs: a·q, w·e, i·j, o·k, y·u, z·x)
+        suggester.updateLayoutGeometry(KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.C6_COMB_6))
+        assertEquals("we", suggester.suggestForBoundary("ee").firstOrNull()?.word)
+        assertTrue(suggester.suggestForBoundary("ee").first().autoCommit)
+        assertEquals("work", suggester.suggestForBoundary("eoro").firstOrNull()?.word)
+        assertTrue(suggester.suggestForBoundary("eoro").first().autoCommit)
+        assertEquals("question", suggester.suggestForBoundary("auestion").firstOrNull()?.word)
+        assertEquals("knowledge", suggester.suggestForBoundary("onoeledge").firstOrNull()?.word)
+
+        // C8 (18-key Super-QWERTY with 3-way y·u·h + a·q, w·e, g·v, i·j, o·k, z·x)
+        val c8Geom = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.C8_COMB_8)
+        assertEquals("yuh", c8Geom.mergedGroupOf('u'))
+        suggester.updateLayoutGeometry(c8Geom)
+        assertEquals("very", suggester.suggestForBoundary("gerh").firstOrNull()?.word)
+        assertTrue(suggester.suggestForBoundary("gerh").first().autoCommit)
+        // "everything" hits 7 merged/superkey taps in one 10-letter word (proving zero maxSlots cliff!)
+        val everythingSugs = suggester.suggestForBoundary("egerhthing")
+        assertEquals("everything", everythingSugs.firstOrNull()?.word)
+        assertTrue("Expected 7-merge 'everything' to auto-commit on C8", everythingSugs.first().autoCommit)
+        assertFalse("Valid word 'good' must stay exact on C8", suggester.suggestForBoundary("good").firstOrNull()?.autoCommit == true)
     }
 }

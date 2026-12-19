@@ -38,6 +38,7 @@ organization, product requirements, UI architecture, issue tracking, and telemet
 - [PLAN.md](PLAN.md) — long-term cross-device personalization north star, completed Phases 1–3 and 5, and upcoming Phases 4, 6, and 7.
 - [docs/MCPHEE-INTEGRATION.md](docs/MCPHEE-INTEGRATION.md) — active native Kotlin + `spec/rules.json` integration contract (`CrossPlatformParityTest`, `--data-only` sync) and archived historical QuickJS notes.
 - [docs/TOUCH-CALIBRATION-WORK-ORDER.md](docs/TOUCH-CALIBRATION-WORK-ORDER.md) — work order to replace hardcoded touch-calibration heuristics with an empirical per-geometry 2D model using causal v2 verified taps.
+- [docs/COMBINABLE-LETTERS-RESEARCH.md](docs/COMBINABLE-LETTERS-RESEARCH.md) — empirical & literature research on combinable letters and k-way superkeys across Ernest's 34,280-word corpus (`V+C` complementarity law, 0%-error QWERTY merges, biomechanics × ambiguity sweet spot) driving the `C1`–`C8` progressive ladder.
 - [../mcphee/docs/ARCHITECTURE-PRINCIPLES.md](../mcphee/docs/ARCHITECTURE-PRINCIPLES.md) — shared cross-platform engineering principles (internal honesty, border quarantine, causal telemetry, Layer A/B/C separation, no fake loading placeholders, mandatory workaround call-out).
 - [docs/SETUP.md](docs/SETUP.md) — PC toolchain (JDK 21, Android SDK, Gradle 9.8.0 / AGP 9.4.1), Pixel 9 Pro XL ADB workflow, and debugging commands.
 - [docs/EXISTING-PROJECTS.md](docs/EXISTING-PROJECTS.md) — prior-art survey comparing FlorisBoard, HeliBoard, LeanType, FUTO, and Simple Keyboard.

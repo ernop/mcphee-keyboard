@@ -88,6 +88,90 @@ class LayoutScreenshotTest {
 
         val specs = listOf(
             Spec(
+                fileName = "c1_comb_1.png",
+                design = PrefsStore.QwertyDesign.C1_COMB_1,
+                touchAdaptMode = PrefsStore.TouchAdaptMode.OFF,
+                profile = TouchCalibration.EMPTY,
+                numberRow = false,
+                activeWord = "wuick",
+                suggestions = listOf(
+                    TapSuggestion("quick", autoCommit = true, kind = TapSuggestion.Kind.CORRECTION),
+                    TapSuggestion("wick", autoCommit = false, kind = TapSuggestion.Kind.CORRECTION),
+                ),
+            ),
+            Spec(
+                fileName = "c2_comb_2.png",
+                design = PrefsStore.QwertyDesign.C2_COMB_2,
+                touchAdaptMode = PrefsStore.TouchAdaptMode.OFF,
+                profile = TouchCalibration.EMPTY,
+                numberRow = false,
+                activeWord = "xero",
+                suggestions = listOf(
+                    TapSuggestion("zero", autoCommit = true, kind = TapSuggestion.Kind.CORRECTION),
+                    TapSuggestion("xerox", autoCommit = false, kind = TapSuggestion.Kind.COMPLETION),
+                ),
+            ),
+            Spec(
+                fileName = "c3_comb_3.png",
+                design = PrefsStore.QwertyDesign.C3_COMB_3,
+                touchAdaptMode = PrefsStore.TouchAdaptMode.OFF,
+                profile = TouchCalibration.EMPTY,
+                numberRow = false,
+                activeWord = "iust",
+                suggestions = listOf(
+                    TapSuggestion("just", autoCommit = true, kind = TapSuggestion.Kind.CORRECTION),
+                    TapSuggestion("must", autoCommit = false, kind = TapSuggestion.Kind.CORRECTION),
+                ),
+            ),
+            Spec(
+                fileName = "c3s_rare_super.png",
+                design = PrefsStore.QwertyDesign.C3S_RARE_SUPER,
+                touchAdaptMode = PrefsStore.TouchAdaptMode.OFF,
+                profile = TouchCalibration.EMPTY,
+                numberRow = false,
+                activeWord = "juestion",
+                suggestions = listOf(
+                    TapSuggestion("question", autoCommit = true, kind = TapSuggestion.Kind.CORRECTION),
+                    TapSuggestion("questions", autoCommit = false, kind = TapSuggestion.Kind.COMPLETION),
+                ),
+            ),
+            Spec(
+                fileName = "c4_comb_4.png",
+                design = PrefsStore.QwertyDesign.C4_COMB_4,
+                touchAdaptMode = PrefsStore.TouchAdaptMode.OFF,
+                profile = TouchCalibration.EMPTY,
+                numberRow = false,
+                activeWord = "mu",
+                suggestions = listOf(
+                    TapSuggestion("my", autoCommit = true, kind = TapSuggestion.Kind.CORRECTION),
+                    TapSuggestion("much", autoCommit = false, kind = TapSuggestion.Kind.COMPLETION),
+                ),
+            ),
+            Spec(
+                fileName = "c6_comb_6.png",
+                design = PrefsStore.QwertyDesign.C6_COMB_6,
+                touchAdaptMode = PrefsStore.TouchAdaptMode.OFF,
+                profile = TouchCalibration.EMPTY,
+                numberRow = false,
+                activeWord = "auestion",
+                suggestions = listOf(
+                    TapSuggestion("question", autoCommit = true, kind = TapSuggestion.Kind.CORRECTION),
+                    TapSuggestion("questions", autoCommit = false, kind = TapSuggestion.Kind.COMPLETION),
+                ),
+            ),
+            Spec(
+                fileName = "c8_comb_8.png",
+                design = PrefsStore.QwertyDesign.C8_COMB_8,
+                touchAdaptMode = PrefsStore.TouchAdaptMode.OFF,
+                profile = TouchCalibration.EMPTY,
+                numberRow = false,
+                activeWord = "egerhthing",
+                suggestions = listOf(
+                    TapSuggestion("everything", autoCommit = true, kind = TapSuggestion.Kind.CORRECTION),
+                    TapSuggestion("everyday", autoCommit = false, kind = TapSuggestion.Kind.COMPLETION),
+                ),
+            ),
+            Spec(
                 fileName = "a2_voronoi_fixed.png",
                 design = PrefsStore.QwertyDesign.A2_NAV_STRIP,
                 touchAdaptMode = PrefsStore.TouchAdaptMode.VISIBLE,

@@ -114,12 +114,12 @@ class UnifiedToolAndWriterTest {
             assertTrue("${design.name} must have positive Del", spec.delWidthU >= 0.85f)
             if (design != PrefsStore.QwertyDesign.A3_ONE_HANDED) {
                 assertTrue(
-                    "${design.name} enlarged Backspace should be >= 1.45u, got ${spec.bkspWidthU}",
-                    spec.bkspWidthU >= 1.45f,
+                    "${design.name} enlarged Backspace should be >= 14% of row width, got ${spec.bkspRowPct}% (${spec.bkspWidthU}u)",
+                    spec.bkspRowPct >= 14,
                 )
                 assertTrue(
-                    "${design.name} enlarged Del should be >= 1.45u, got ${spec.delWidthU}",
-                    spec.delWidthU >= 1.45f,
+                    "${design.name} enlarged Del should be >= 14% of row width, got ${spec.delRowPct}% (${spec.delWidthU}u)",
+                    spec.delRowPct >= 14,
                 )
             }
             val details = KeyboardChangerState.detailsLine(design)

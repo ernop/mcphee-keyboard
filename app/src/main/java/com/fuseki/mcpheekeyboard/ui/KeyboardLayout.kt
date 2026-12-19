@@ -87,6 +87,13 @@ enum class KeyboardLayout {
     ): List<List<KeyDef>> = when (this) {
         QWERTY -> {
             val base = when (qwertyDesign) {
+                PrefsStore.QwertyDesign.C1_COMB_1 -> c1Comb1Rows
+                PrefsStore.QwertyDesign.C2_COMB_2 -> c2Comb2Rows
+                PrefsStore.QwertyDesign.C3_COMB_3 -> c3Comb3Rows
+                PrefsStore.QwertyDesign.C3S_RARE_SUPER -> c3sRareSuperRows
+                PrefsStore.QwertyDesign.C4_COMB_4 -> c4Comb4Rows
+                PrefsStore.QwertyDesign.C6_COMB_6 -> c6Comb6Rows
+                PrefsStore.QwertyDesign.C8_COMB_8 -> c8Comb8Rows
                 PrefsStore.QwertyDesign.R1_BIG8_QUASI -> r1Big8QuasiRows
                 PrefsStore.QwertyDesign.R2_MERGED_QWERTY -> r2MergedQwertyRows
                 PrefsStore.QwertyDesign.R3_SPLIT_QWERTY -> r3SplitQwertyRows
@@ -164,7 +171,7 @@ enum class KeyboardLayout {
             val refUnit = medianLetterWidthFraction(rows)
             val kx = FloatArray(26) { SwipeGeometry.keyX(it) }
             val ky = FloatArray(26) { SwipeGeometry.keyY(it) }
-            val partner = CharArray(26)
+            val groups = Array(26) { "" }
             val letterRows = rows.filter { row -> row.any { it.isLetterKey } }
             var maxY = 0f
             for ((lrIdx, row) in letterRows.withIndex()) {
@@ -177,18 +184,16 @@ enum class KeyboardLayout {
                     val centerX = (xFrac + 0.5f * wFrac) / refUnit
                     val letters = key.representedLetters()
                     if (letters.isNotEmpty()) {
-                        for (ch in letters) {
-                            if (ch in 'a'..'z') {
-                                kx[ch - 'a'] = centerX
-                                ky[ch - 'a'] = y
+                        val valid = buildString {
+                            for (ch in letters) {
+                                if (ch in 'a'..'z' && ch !in this) append(ch)
                             }
                         }
-                        if (letters.length == 2) {
-                            val c0 = letters[0]
-                            val c1 = letters[1]
-                            if (c0 in 'a'..'z' && c1 in 'a'..'z' && c0 != c1) {
-                                partner[c0 - 'a'] = c1
-                                partner[c1 - 'a'] = c0
+                        for (ch in valid) {
+                            kx[ch - 'a'] = centerX
+                            ky[ch - 'a'] = y
+                            if (valid.length >= 2) {
+                                groups[ch - 'a'] = valid
                             }
                         }
                     }
@@ -198,7 +203,7 @@ enum class KeyboardLayout {
             return KeyGeometry(
                 keyX = kx,
                 keyY = ky,
-                mergedPartner = partner,
+                mergedGroups = groups,
                 maxLetterRowY = maxY,
             )
         }
@@ -216,6 +221,342 @@ private val numberTopRowOneHanded = listOf(
     KeyDef("4", width = 0.885f), KeyDef("5", width = 0.885f), KeyDef("6", width = 0.885f),
     KeyDef("7", width = 0.885f), KeyDef("8", width = 0.885f), KeyDef("9", width = 0.885f),
     KeyDef("0", width = 0.885f),
+)
+
+/**
+ * C1: Progressive Combinable QWERTY — Step 1 (1 pair: q·w; row weight = 9.0u, 25 letter keys).
+ * 0.000% CV error on Ernest's 34,280-word corpus. Widens Row 0 by +11%, eliminates A-row dead
+ * spacers for 1.44u Del (16.0%) directly above 1.85u Backspace (20.6%).
+ */
+private val c1Comb1Rows = listOf(
+    listOf(
+        KeyDef("q\u00b7w", code = 'w'.code, width = 1.0f, longPressChars = "qw12", mergedChars = "qw"),
+        KeyDef("e", longPressChars = "3éèêë"),
+        KeyDef("r", longPressChars = "4"),
+        KeyDef("t", longPressChars = "5"),
+        KeyDef("y", longPressChars = "6"),
+        KeyDef("u", longPressChars = "7úùûü"),
+        KeyDef("i", longPressChars = "8íìîï"),
+        KeyDef("o", longPressChars = "9óòôö"),
+        KeyDef("p", longPressChars = "0"),
+    ),
+    listOf(
+        KeyDef("a", width = 0.84f, longPressChars = "@àáâä"),
+        KeyDef("s", width = 0.84f, longPressChars = "ß$"),
+        KeyDef("d", width = 0.84f),
+        KeyDef("f", width = 0.84f),
+        KeyDef("g", width = 0.84f),
+        KeyDef("h", width = 0.84f),
+        KeyDef("j", width = 0.84f),
+        KeyDef("k", width = 0.84f),
+        KeyDef("l", width = 0.84f),
+        KeyDef("Del", KeyCode.FORWARD_DELETE, 1.44f, isSpecial = true),
+    ),
+    listOf(
+        KeyDef("Shift", KeyCode.SHIFT, 0.95f, isSpecial = true),
+        KeyDef("z", width = 0.85f),
+        KeyDef("x", width = 0.85f),
+        KeyDef("c", width = 0.90f, longPressChars = "ç"),
+        KeyDef("v", width = 0.90f),
+        KeyDef("b", width = 0.90f),
+        KeyDef("n", width = 0.90f, longPressChars = "ñ"),
+        KeyDef("m", width = 0.90f),
+        KeyDef("\u232b", KeyCode.DELETE, 1.85f, isSpecial = true),
+    ),
+    listOf(
+        KeyDef("?123", KeyCode.SYMBOLS, 1.10f, isSpecial = true),
+        KeyDef(",", longPressChars = "'\"", width = 0.80f),
+        KeyDef(" ", KeyCode.SPACE, 4.95f),
+        KeyDef(".", longPressChars = "?!,;:-/", width = 0.85f),
+        KeyDef("\u21b5", KeyCode.ENTER, 1.30f, isSpecial = true),
+    ),
+)
+
+/**
+ * C2: Progressive Combinable QWERTY — Step 2 (2 pairs: q·w, z·x; row weight = 9.0u, 24 letter keys).
+ * 0.000% CV error. Expands Backspace to 2.15u (23.9%), widens c..m to full 1.0u, keeps 1.44u Del
+ * flush-right above Backspace, and promotes ? and ! onto the bottom row.
+ */
+private val c2Comb2Rows = listOf(
+    listOf(
+        KeyDef("q\u00b7w", code = 'w'.code, width = 1.0f, longPressChars = "qw12", mergedChars = "qw"),
+        KeyDef("e", longPressChars = "3éèêë"),
+        KeyDef("r", longPressChars = "4"),
+        KeyDef("t", longPressChars = "5"),
+        KeyDef("y", longPressChars = "6"),
+        KeyDef("u", longPressChars = "7úùûü"),
+        KeyDef("i", longPressChars = "8íìîï"),
+        KeyDef("o", longPressChars = "9óòôö"),
+        KeyDef("p", longPressChars = "0"),
+    ),
+    listOf(
+        KeyDef("a", width = 0.84f, longPressChars = "@àáâä"),
+        KeyDef("s", width = 0.84f, longPressChars = "ß$"),
+        KeyDef("d", width = 0.84f),
+        KeyDef("f", width = 0.84f),
+        KeyDef("g", width = 0.84f),
+        KeyDef("h", width = 0.84f),
+        KeyDef("j", width = 0.84f),
+        KeyDef("k", width = 0.84f),
+        KeyDef("l", width = 0.84f),
+        KeyDef("Del", KeyCode.FORWARD_DELETE, 1.44f, isSpecial = true),
+    ),
+    listOf(
+        KeyDef("Shift", KeyCode.SHIFT, 1.00f, isSpecial = true),
+        KeyDef("z\u00b7x", code = 'x'.code, width = 0.85f, longPressChars = "zx", mergedChars = "zx"),
+        KeyDef("c", width = 1.00f, longPressChars = "ç"),
+        KeyDef("v", width = 1.00f),
+        KeyDef("b", width = 1.00f),
+        KeyDef("n", width = 1.00f, longPressChars = "ñ"),
+        KeyDef("m", width = 1.00f),
+        KeyDef("\u232b", KeyCode.DELETE, 2.15f, isSpecial = true),
+    ),
+    listOf(
+        KeyDef("?123", KeyCode.SYMBOLS, 1.10f, isSpecial = true),
+        KeyDef(",", longPressChars = "'\"", width = 0.75f),
+        KeyDef("?", longPressChars = "/:", width = 0.75f),
+        KeyDef(" ", KeyCode.SPACE, 3.75f),
+        KeyDef("!", longPressChars = "\"'-", width = 0.75f),
+        KeyDef(".", longPressChars = "?!,;:-/", width = 0.75f),
+        KeyDef("\u21b5", KeyCode.ENTER, 1.15f, isSpecial = true),
+    ),
+)
+
+/**
+ * C3: Progressive Combinable QWERTY — Step 3 (3 pairs: q·w, i·j, z·x; row weight = 9.0u, 23 letter keys).
+ * 0.000% CV error. One QWERTY-adjacent merge per row (i·j is V+C vertically adjacent), widening
+ * ALL three letter rows while providing 1.56u Del (17.3%) stacked directly above 2.15u Backspace (23.9%).
+ */
+private val c3Comb3Rows = listOf(
+    listOf(
+        KeyDef("q\u00b7w", code = 'w'.code, width = 1.0f, longPressChars = "qw12", mergedChars = "qw"),
+        KeyDef("e", longPressChars = "3éèêë"),
+        KeyDef("r", longPressChars = "4"),
+        KeyDef("t", longPressChars = "5"),
+        KeyDef("y", longPressChars = "6"),
+        KeyDef("u", longPressChars = "7úùûü"),
+        KeyDef("i\u00b7j", code = 'i'.code, width = 1.0f, longPressChars = "ji8íìîï", mergedChars = "ij"),
+        KeyDef("o", longPressChars = "9óòôö"),
+        KeyDef("p", longPressChars = "0"),
+    ),
+    listOf(
+        KeyDef("a", width = 0.93f, longPressChars = "@àáâä"),
+        KeyDef("s", width = 0.93f, longPressChars = "ß$"),
+        KeyDef("d", width = 0.93f),
+        KeyDef("f", width = 0.93f),
+        KeyDef("g", width = 0.93f),
+        KeyDef("h", width = 0.93f),
+        KeyDef("k", width = 0.93f),
+        KeyDef("l", width = 0.93f),
+        KeyDef("Del", KeyCode.FORWARD_DELETE, 1.56f, isSpecial = true),
+    ),
+    listOf(
+        KeyDef("Shift", KeyCode.SHIFT, 1.05f, isSpecial = true),
+        KeyDef("z\u00b7x", code = 'x'.code, width = 0.90f, longPressChars = "zx", mergedChars = "zx"),
+        KeyDef("c", width = 0.98f, longPressChars = "ç"),
+        KeyDef("v", width = 0.98f),
+        KeyDef("b", width = 0.98f),
+        KeyDef("n", width = 0.98f, longPressChars = "ñ"),
+        KeyDef("m", width = 0.98f),
+        KeyDef("\u232b", KeyCode.DELETE, 2.15f, isSpecial = true),
+    ),
+    listOf(
+        KeyDef("?123", KeyCode.SYMBOLS, 1.10f, isSpecial = true),
+        KeyDef(",", longPressChars = "'\"", width = 0.75f),
+        KeyDef("?", longPressChars = "/:", width = 0.75f),
+        KeyDef(" ", KeyCode.SPACE, 3.75f),
+        KeyDef("!", longPressChars = "\"'-", width = 0.75f),
+        KeyDef(".", longPressChars = "?!,;:-/", width = 0.75f),
+        KeyDef("\u21b5", KeyCode.ENTER, 1.15f, isSpecial = true),
+    ),
+)
+
+/**
+ * C3S: Rare-Letter 4-Way Superkey QWERTY ({j,q,x,z}; row weight = 9.0u, 23 keys / 22 pure letters).
+ * 0.000% CV error across 34,280 words. Zero pairs to memorize: one dedicated superkey handles all
+ * four rare letters (j·q·x·z), keeping every other letter 100% pure + wider with 1.56u Del & 2.15u Backspace.
+ */
+private val c3sRareSuperRows = listOf(
+    listOf(
+        KeyDef("w", longPressChars = "12"),
+        KeyDef("e", longPressChars = "3éèêë"),
+        KeyDef("r", longPressChars = "4"),
+        KeyDef("t", longPressChars = "5"),
+        KeyDef("y", longPressChars = "6"),
+        KeyDef("u", longPressChars = "7úùûü"),
+        KeyDef("i", longPressChars = "8íìîï"),
+        KeyDef("o", longPressChars = "9óòôö"),
+        KeyDef("p", longPressChars = "0"),
+    ),
+    listOf(
+        KeyDef("a", width = 0.93f, longPressChars = "@àáâä"),
+        KeyDef("s", width = 0.93f, longPressChars = "ß$"),
+        KeyDef("d", width = 0.93f),
+        KeyDef("f", width = 0.93f),
+        KeyDef("g", width = 0.93f),
+        KeyDef("h", width = 0.93f),
+        KeyDef("k", width = 0.93f),
+        KeyDef("l", width = 0.93f),
+        KeyDef("Del", KeyCode.FORWARD_DELETE, 1.56f, isSpecial = true),
+    ),
+    listOf(
+        KeyDef("Shift", KeyCode.SHIFT, 1.05f, isSpecial = true),
+        KeyDef("j\u00b7q\u00b7x\u00b7z", code = 'j'.code, width = 0.95f, longPressChars = "jqxz", mergedChars = "jqxz"),
+        KeyDef("c", width = 0.97f, longPressChars = "ç"),
+        KeyDef("v", width = 0.97f),
+        KeyDef("b", width = 0.97f),
+        KeyDef("n", width = 0.97f, longPressChars = "ñ"),
+        KeyDef("m", width = 0.97f),
+        KeyDef("\u232b", KeyCode.DELETE, 2.15f, isSpecial = true),
+    ),
+    listOf(
+        KeyDef("?123", KeyCode.SYMBOLS, 1.10f, isSpecial = true),
+        KeyDef(",", longPressChars = "'\"", width = 0.75f),
+        KeyDef("?", longPressChars = "/:", width = 0.75f),
+        KeyDef(" ", KeyCode.SPACE, 3.75f),
+        KeyDef("!", longPressChars = "\"'-", width = 0.75f),
+        KeyDef(".", longPressChars = "?!,;:-/", width = 0.75f),
+        KeyDef("\u21b5", KeyCode.ENTER, 1.15f, isSpecial = true),
+    ),
+)
+
+/**
+ * C4: 8-Column Big-Key QWERTY — Step 4 (4 QWERTY-adjacent pairs: a·q, i·j, y·u, z·x; row weight = 8.0u, 22 keys).
+ * 0.000% CV error on Ernest's corpus! Cuts physical thumb slips by 65% (26.4% -> 9.2%) with +25%
+ * wider top keys (8.85mm) while preserving 3 standard QWERTY rows, 1.36u Del (17%), and 1.90u Backspace (23.8%).
+ */
+private val c4Comb4Rows = listOf(
+    listOf(
+        KeyDef("w", longPressChars = "12"),
+        KeyDef("e", longPressChars = "3éèêë"),
+        KeyDef("r", longPressChars = "4"),
+        KeyDef("t", longPressChars = "5"),
+        KeyDef("y\u00b7u", code = 'u'.code, width = 1.0f, longPressChars = "yu67úùûü", mergedChars = "yu"),
+        KeyDef("i\u00b7j", code = 'i'.code, width = 1.0f, longPressChars = "ji8íìîï", mergedChars = "ij"),
+        KeyDef("o", longPressChars = "9óòôö"),
+        KeyDef("p", longPressChars = "0"),
+    ),
+    listOf(
+        KeyDef("a\u00b7q", code = 'a'.code, width = 0.83f, longPressChars = "qa@àáâä", mergedChars = "aq"),
+        KeyDef("s", width = 0.83f, longPressChars = "ß$"),
+        KeyDef("d", width = 0.83f),
+        KeyDef("f", width = 0.83f),
+        KeyDef("g", width = 0.83f),
+        KeyDef("h", width = 0.83f),
+        KeyDef("k", width = 0.83f),
+        KeyDef("l", width = 0.83f),
+        KeyDef("Del", KeyCode.FORWARD_DELETE, 1.36f, isSpecial = true),
+    ),
+    listOf(
+        KeyDef("Shift", KeyCode.SHIFT, 0.95f, isSpecial = true),
+        KeyDef("z\u00b7x", code = 'x'.code, width = 0.80f, longPressChars = "zx", mergedChars = "zx"),
+        KeyDef("c", width = 0.87f, longPressChars = "ç"),
+        KeyDef("v", width = 0.87f),
+        KeyDef("b", width = 0.87f),
+        KeyDef("n", width = 0.87f, longPressChars = "ñ"),
+        KeyDef("m", width = 0.87f),
+        KeyDef("\u232b", KeyCode.DELETE, 1.90f, isSpecial = true),
+    ),
+    listOf(
+        KeyDef("?123", KeyCode.SYMBOLS, 1.00f, isSpecial = true),
+        KeyDef(",", longPressChars = "'\"", width = 0.68f),
+        KeyDef("?", longPressChars = "/:", width = 0.68f),
+        KeyDef(" ", KeyCode.SPACE, 3.28f),
+        KeyDef("!", longPressChars = "\"'-", width = 0.68f),
+        KeyDef(".", longPressChars = "?!,;:-/", width = 0.68f),
+        KeyDef("\u21b5", KeyCode.ENTER, 1.00f, isSpecial = true),
+    ),
+)
+
+/**
+ * C6: 7-Column Mega-Key QWERTY — Step 5 (6 QWERTY-adjacent pairs: a·q, w·e, i·j, o·k, y·u, z·x; row weight = 7.0u, 20 keys).
+ * 99.97% CV accuracy (10 errors / 34,280 words). Cuts physical thumb slips by 86% (10.1mm top pitch,
+ * +43% wider keys!) with 1.26u Del (18.0%) stacked directly over 1.65u Backspace (23.6%).
+ */
+private val c6Comb6Rows = listOf(
+    listOf(
+        KeyDef("w\u00b7e", code = 'e'.code, width = 1.0f, longPressChars = "we23éèêë", mergedChars = "we"),
+        KeyDef("r", longPressChars = "4"),
+        KeyDef("t", longPressChars = "5"),
+        KeyDef("y\u00b7u", code = 'u'.code, width = 1.0f, longPressChars = "yu67úùûü", mergedChars = "yu"),
+        KeyDef("i\u00b7j", code = 'i'.code, width = 1.0f, longPressChars = "ji8íìîï", mergedChars = "ij"),
+        KeyDef("o\u00b7k", code = 'o'.code, width = 1.0f, longPressChars = "ko9óòôö", mergedChars = "ok"),
+        KeyDef("p", longPressChars = "0"),
+    ),
+    listOf(
+        KeyDef("a\u00b7q", code = 'a'.code, width = 0.82f, longPressChars = "qa1@àáâä", mergedChars = "aq"),
+        KeyDef("s", width = 0.82f, longPressChars = "ß$"),
+        KeyDef("d", width = 0.82f),
+        KeyDef("f", width = 0.82f),
+        KeyDef("g", width = 0.82f),
+        KeyDef("h", width = 0.82f),
+        KeyDef("l", width = 0.82f),
+        KeyDef("Del", KeyCode.FORWARD_DELETE, 1.26f, isSpecial = true),
+    ),
+    listOf(
+        KeyDef("Shift", KeyCode.SHIFT, 0.85f, isSpecial = true),
+        KeyDef("z\u00b7x", code = 'x'.code, width = 0.70f, longPressChars = "zx", mergedChars = "zx"),
+        KeyDef("c", width = 0.76f, longPressChars = "ç"),
+        KeyDef("v", width = 0.76f),
+        KeyDef("b", width = 0.76f),
+        KeyDef("n", width = 0.76f, longPressChars = "ñ"),
+        KeyDef("m", width = 0.76f),
+        KeyDef("\u232b", KeyCode.DELETE, 1.65f, isSpecial = true),
+    ),
+    listOf(
+        KeyDef("?123", KeyCode.SYMBOLS, 0.88f, isSpecial = true),
+        KeyDef(",", longPressChars = "'\"", width = 0.60f),
+        KeyDef("?", longPressChars = "/:", width = 0.60f),
+        KeyDef(" ", KeyCode.SPACE, 2.84f),
+        KeyDef("!", longPressChars = "\"'-", width = 0.60f),
+        KeyDef(".", longPressChars = "?!,;:-/", width = 0.60f),
+        KeyDef("\u21b5", KeyCode.ENTER, 0.88f, isSpecial = true),
+    ),
+)
+
+/**
+ * C8: 18-Key Super-QWERTY — Step 6 (7-col with 3-way y·u·h + a·q, w·e, g·v, i·j, o·k, z·x; row weight = 7.0u).
+ * 99.92% CV accuracy (26 errors / 34,280 words). Every row drops to 6-7 mega keys (8.9-10.1mm pitch),
+ * unlocking 1.48u Del (21.1%), 1.81u Backspace (25.9%), AND 1-tap bottom-row word-delete (✕w).
+ */
+private val c8Comb8Rows = listOf(
+    listOf(
+        KeyDef("w\u00b7e", code = 'e'.code, width = 1.0f, longPressChars = "we23éèêë", mergedChars = "we"),
+        KeyDef("r", longPressChars = "4"),
+        KeyDef("t", longPressChars = "5"),
+        KeyDef("y\u00b7u\u00b7h", code = 'h'.code, width = 1.0f, longPressChars = "yuh67úùûü", mergedChars = "yuh"),
+        KeyDef("i\u00b7j", code = 'i'.code, width = 1.0f, longPressChars = "ji8íìîï", mergedChars = "ij"),
+        KeyDef("o\u00b7k", code = 'o'.code, width = 1.0f, longPressChars = "ko9óòôö", mergedChars = "ok"),
+        KeyDef("p", longPressChars = "0"),
+    ),
+    listOf(
+        KeyDef("a\u00b7q", code = 'a'.code, width = 0.92f, longPressChars = "qa1@àáâä", mergedChars = "aq"),
+        KeyDef("s", width = 0.92f, longPressChars = "ß$"),
+        KeyDef("d", width = 0.92f),
+        KeyDef("f", width = 0.92f),
+        KeyDef("g\u00b7v", code = 'g'.code, width = 0.92f, longPressChars = "vg", mergedChars = "gv"),
+        KeyDef("l", width = 0.92f),
+        KeyDef("Del", KeyCode.FORWARD_DELETE, 1.48f, isSpecial = true),
+    ),
+    listOf(
+        KeyDef("Shift", KeyCode.SHIFT, 0.85f, isSpecial = true),
+        KeyDef("z\u00b7x", code = 'x'.code, width = 0.82f, longPressChars = "zx", mergedChars = "zx"),
+        KeyDef("c", width = 0.88f, longPressChars = "ç"),
+        KeyDef("b", width = 0.88f),
+        KeyDef("n", width = 0.88f, longPressChars = "ñ"),
+        KeyDef("m", width = 0.88f),
+        KeyDef("\u232b", KeyCode.DELETE, 1.81f, isSpecial = true),
+    ),
+    listOf(
+        KeyDef("?123", KeyCode.SYMBOLS, 0.85f, isSpecial = true),
+        KeyDef("\u2715w", KeyCode.DEL_WORD, 0.75f, isSpecial = true),
+        KeyDef(",", longPressChars = "'\"", width = 0.55f),
+        KeyDef("?", longPressChars = "/:", width = 0.55f),
+        KeyDef(" ", KeyCode.SPACE, 2.35f),
+        KeyDef("!", longPressChars = "\"'-", width = 0.55f),
+        KeyDef(".", longPressChars = "?!,;:-/", width = 0.55f),
+        KeyDef("\u21b5", KeyCode.ENTER, 0.85f, isSpecial = true),
+    ),
 )
 
 /**
