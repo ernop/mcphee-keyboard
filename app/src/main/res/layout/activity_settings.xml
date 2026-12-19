@@ -92,6 +92,46 @@
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:text="McPhee Writer &amp; Digital Archive"
+            android:textColor="@color/text_primary"
+            android:textSize="16sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/textWritingArchiveStatus"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/spacing_small"
+            android:textColor="@color/text_secondary"
+            android:textSize="13sp" />
+
+        <CheckBox
+            android:id="@+id/checkWritingArchive"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/spacing_small"
+            android:buttonTint="@color/secondary"
+            android:text="Save and archive my writing locally (opt-in)"
+            android:textColor="@color/text_primary" />
+
+        <Button
+            android:id="@+id/buttonOpenWriter"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/spacing_small"
+            android:backgroundTint="@color/secondary"
+            android:text="Open Full-Screen McPhee Writer"
+            android:textColor="@color/text_on_accent" />
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:layout_marginVertical="@dimen/spacing_large"
+            android:background="@color/key_border" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
             android:text="McPhee Test Playground"
             android:textColor="@color/text_primary"
             android:textSize="16sp"

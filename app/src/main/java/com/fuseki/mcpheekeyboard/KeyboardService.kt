@@ -64,10 +64,10 @@ import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
 import com.fuseki.mcpheekeyboard.swipe.SwipeEngineHolder
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
 import com.fuseki.mcpheekeyboard.swipe.SwipeTextHelper
+import com.fuseki.mcpheekeyboard.telemetry.LayoutTelemetryStats
 import com.fuseki.mcpheekeyboard.telemetry.TelemetryIds
 import com.fuseki.mcpheekeyboard.telemetry.TelemetryRepository
 import com.fuseki.mcpheekeyboard.ui.ActionUtilityBarView
-import com.fuseki.mcpheekeyboard.ui.ActiveWordStripView
 import com.fuseki.mcpheekeyboard.ui.ClipboardPanelView
 import com.fuseki.mcpheekeyboard.ui.KeyCode
 import com.fuseki.mcpheekeyboard.ui.KeyboardChangerState
@@ -75,10 +75,14 @@ import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
 import com.fuseki.mcpheekeyboard.ui.KeyboardView
 import com.fuseki.mcpheekeyboard.ui.LayoutSwitcherBarView
 import com.fuseki.mcpheekeyboard.ui.McpheePanelView
-import com.fuseki.mcpheekeyboard.ui.McpheeStripView
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
+import com.fuseki.mcpheekeyboard.ui.UnifiedToolAreaView
 import com.fuseki.mcpheekeyboard.voice.VoiceDictationController
 import com.fuseki.mcpheekeyboard.voice.VoiceTextFormatter
+import com.fuseki.mcpheekeyboard.writing.WriterHandoff
+import com.fuseki.mcpheekeyboard.writing.WritingArchiveHelper
+import com.fuseki.mcpheekeyboard.writing.WritingArchiveStore
+import com.fuseki.mcpheekeyboard.writing.WritingComposerActivity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -102,9 +106,8 @@ class KeyboardService :
     InputMethodService(),
     KeyboardView.KeyboardActionListener,
     ActionUtilityBarView.Listener,
-    McpheeStripView.Listener,
+    UnifiedToolAreaView.Listener,
     LayoutSwitcherBarView.Listener,
-    ActiveWordStripView.Listener,
     McpheePanelView.Listener,
     ClipboardPanelView.Listener {
 
@@ -179,12 +182,13 @@ class KeyboardService :
 
     private var rootContainer: FrameLayout? = null
     private var utilityBarView: ActionUtilityBarView? = null
-    private var stripView: McpheeStripView? = null
+    private var unifiedToolAreaView: UnifiedToolAreaView? = null
     private var layoutSwitcherBarView: LayoutSwitcherBarView? = null
-    private var activeWordStripView: ActiveWordStripView? = null
     private var keyboardView: KeyboardView? = null
     private var mcpheePanelView: McpheePanelView? = null
     private var clipboardPanelView: ClipboardPanelView? = null
+    private var latestLayoutStats: Map<String, LayoutTelemetryStats> = emptyMap()
+    private var layoutStatsJob: Job? = null
 
     private var drawerMode: DrawerMode = DrawerMode.KEYS
     private var layoutChangerOpen: Boolean = false
@@ -426,15 +430,12 @@ class KeyboardService :
         val utilityBar = ActionUtilityBarView(this).apply {
             listener = this@KeyboardService
         }
-        val strip = McpheeStripView(this).apply {
+        val toolArea = UnifiedToolAreaView(this).apply {
             listener = this@KeyboardService
         }
         val layoutSwitcher = LayoutSwitcherBarView(this).apply {
             listener = this@KeyboardService
             visibility = View.GONE
-        }
-        val activeWordStrip = ActiveWordStripView(this).apply {
-            listener = this@KeyboardService
         }
         val kb = KeyboardView(this).apply {
             setKeyboardActionListener(this@KeyboardService)
@@ -458,9 +459,8 @@ class KeyboardService :
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(ContextCompat.getColor(this@KeyboardService, R.color.keyboard_background))
             addView(utilityBar)
-            addView(strip)
+            addView(toolArea)
             addView(layoutSwitcher)
-            addView(activeWordStrip)
             addView(kb)
             addView(mPanel)
             addView(cPanel)
@@ -507,9 +507,8 @@ class KeyboardService :
         }
 
         utilityBarView = utilityBar
-        stripView = strip
+        unifiedToolAreaView = toolArea
         layoutSwitcherBarView = layoutSwitcher
-        activeWordStripView = activeWordStrip
         keyboardView = kb
         mcpheePanelView = mPanel
         clipboardPanelView = cPanel
@@ -656,6 +655,10 @@ class KeyboardService :
         activeTapTrace.clear()
         tapStream.clear()
         invalidateLocalTypingState()
+        maybeApplyPendingWriterReturn()
+        if (layoutChangerOpen) {
+            refreshLayoutStatsAsync()
+        }
         renderStrip()
         maybeAutoShiftAsync()
         scheduleSuggestionRefresh(delayMs = 0L)
@@ -914,11 +917,32 @@ class KeyboardService :
                 issueCount = finalIssueCount,
             )
         }
+        if (
+            prefsStore.writingArchiveEnabled &&
+            !finalText.isNullOrBlank() &&
+            !isSensitiveFieldSession() &&
+            isUserUnlocked() &&
+            currentPackageName != packageName
+        ) {
+            val archivedText = finalText
+            val archivedPkg = currentPackageName
+            serviceScope.launch(Dispatchers.IO) {
+                runCatching {
+                    WritingArchiveStore.getInstance(this@KeyboardService)
+                        .archiveImeTextIfNew(archivedText, archivedPkg)
+                }.onFailure { err ->
+                    Log.w(TAG, "WRITING_ARCHIVE_IME_FAILED err=${err.javaClass.simpleName}")
+                }
+            }
+        }
         repo.finishSession(
             endedAtMs = System.currentTimeMillis(),
             finalText = finalText,
             finalIssueCount = finalIssueCount,
         )
+        if (layoutChangerOpen) {
+            refreshLayoutStatsAsync()
+        }
     }
 
     private fun recordKeyTelemetry(
@@ -1070,9 +1094,9 @@ class KeyboardService :
             repo.recentClips.collectLatest { clips ->
                 recentClips = clips
                 clipboardPanelView?.updateClips(clips)
-                renderStrip()
             }
         }
+        refreshLayoutStatsAsync()
         serviceScope.launch {
             repo.phrases.collectLatest { phrases ->
                 savedPhrases = phrases
@@ -2270,8 +2294,89 @@ class KeyboardService :
         renderUi()
     }
 
-    override fun onClipChipClicked(clip: ClipItem) {
-        pasteClipContent(clip)
+    override fun onOpenFullScreenWriter() {
+        if (!isUserUnlocked()) return
+        cancelVoiceDictation()
+        val ic = currentInputConnection
+        val extracted = if (!currentFieldIsPassword && ic != null) readExtractedText(ic) else null
+        val rawText = extracted?.text?.toString().orEmpty()
+        val cleanText = InputBufferBorder.scrub(rawText, currentPackageName)
+        val selStart = extracted?.selectionStart?.coerceIn(0, cleanText.length) ?: cleanText.length
+        val selEnd = extracted?.selectionEnd?.coerceIn(0, cleanText.length) ?: cleanText.length
+        if (currentPackageName != packageName) {
+            WriterHandoff.setLaunchContext(
+                WriterHandoff.LaunchContext(
+                    hostPackage = currentPackageName,
+                    hostFieldId = currentFieldId,
+                    originalText = cleanText,
+                    caretStart = selStart,
+                    caretEnd = selEnd,
+                    profile = currentProfile,
+                ),
+            )
+        }
+        recordUiTelemetry("strip_writer", "open", shownSummary = "${WritingArchiveHelper.countWords(cleanText)}w")
+        val intent = Intent(this, WritingComposerActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        startActivity(intent)
+    }
+
+    override fun onApplyPendingWriterDraft() {
+        val pending = WriterHandoff.peekPendingReturn() ?: return
+        val ic = currentInputConnection ?: return
+        val extracted = readExtractedText(ic)
+        val currentText = extracted?.text?.toString().orEmpty()
+        if (extracted != null) {
+            applyFullRewrite(
+                ic = ic,
+                beforeText = currentText,
+                caretStart = extracted.selectionStart.coerceIn(0, currentText.length),
+                caretEnd = extracted.selectionEnd.coerceIn(0, currentText.length),
+                afterText = pending.editedText,
+            )
+        } else {
+            ic.commitText(pending.editedText, 1)
+        }
+        WriterHandoff.clearPendingReturn()
+        recordUiTelemetry("strip_writer_return", "insert_manual")
+        refreshCursorAndSuggestions(ic)
+        renderStrip()
+        scheduleAnalyze(delayMs = 0L)
+    }
+
+    private fun maybeApplyPendingWriterReturn() {
+        val pending = WriterHandoff.peekPendingReturn() ?: return
+        if (currentPackageName == packageName) return
+        if (pending.hostPackage != currentPackageName || pending.hostFieldId != currentFieldId) return
+        val ic = currentInputConnection ?: return
+        val extracted = readExtractedText(ic) ?: return
+        val liveText = InputBufferBorder.scrub(extracted.text?.toString().orEmpty(), currentPackageName)
+        // Fail closed: auto-replace only when the host field still matches the exact original text.
+        if (liveText == pending.originalText) {
+            val rawLive = extracted.text?.toString().orEmpty()
+            applyFullRewrite(
+                ic = ic,
+                beforeText = rawLive,
+                caretStart = extracted.selectionStart.coerceIn(0, rawLive.length),
+                caretEnd = extracted.selectionEnd.coerceIn(0, rawLive.length),
+                afterText = pending.editedText,
+            )
+            WriterHandoff.clearPendingReturn()
+            recordUiTelemetry("strip_writer_return", "auto_apply")
+            showTransientNotice("Updated from McPhee Writer")
+        }
+    }
+
+    private fun refreshLayoutStatsAsync() {
+        val repo = telemetryRepository ?: return
+        if (!isUserUnlocked()) return
+        layoutStatsJob?.cancel()
+        layoutStatsJob = serviceScope.launch {
+            val loaded = runCatching { repo.loadLayoutTelemetryStats() }.getOrNull() ?: return@launch
+            latestLayoutStats = loaded
+            renderLayoutSwitcher()
+        }
     }
 
     override fun onToggleClipboardPanel() {
@@ -2302,6 +2407,7 @@ class KeyboardService :
         if (opening) {
             drawerMode = DrawerMode.KEYS
             layoutChangerOpen = true
+            refreshLayoutStatsAsync()
         } else {
             layoutChangerOpen = false
         }
@@ -6115,6 +6221,7 @@ class KeyboardService :
                 autoCorrectEnabled = prefsStore.autoCorrectEnabled,
                 autoCapEnabled = prefsStore.autoCapEnabled,
                 hapticsEnabled = prefsStore.hapticsEnabled,
+                layoutStats = latestLayoutStats,
             ),
         )
     }
@@ -6156,26 +6263,6 @@ class KeyboardService :
         } else {
             emptyList()
         }
-        val allowStripClips = !currentFieldIsPassword &&
-            isUserUnlocked() &&
-            curWord == null &&
-            cursorWordContext == null &&
-            currentFieldLooksEmpty
-        stripView?.render(
-            runtimeState = runtimeState,
-            analysis = latestAnalysis,
-            backwardFix = latestBackwardFix,
-            activeWordIsUnknown = activeUnknown,
-            fieldDisabledReason = currentFieldDisabledReason,
-            activeMcpheePanel = drawerMode == DrawerMode.MCPHEE_ISSUES,
-            activeAiPanel = drawerMode == DrawerMode.MCPHEE_AI,
-            activeClipPanel = drawerMode == DrawerMode.CLIPBOARD,
-            transientNotice = transientNotice,
-            voiceListening = voiceListening,
-            voicePartialText = voicePartialText,
-            activeLayoutChanger = drawerMode == DrawerMode.KEYS && layoutChangerOpen,
-            activeLayoutCode = prefsStore.qwertyDesign.chipCode,
-        )
         val selectedSynWord = if (
             hasSelection &&
             !currentFieldIsPassword &&
@@ -6194,8 +6281,23 @@ class KeyboardService :
         } else {
             null
         }
-        activeWordStripView?.render(
+        val pendingDraftWords = WriterHandoff.peekPendingReturn()
+            ?.takeIf { !currentFieldIsPassword && currentPackageName != packageName }
+            ?.let { WritingArchiveHelper.countWords(it.editedText) }
+            ?: 0
+        unifiedToolAreaView?.render(
+            runtimeState = runtimeState,
+            analysis = latestAnalysis,
+            backwardFix = latestBackwardFix,
             fieldDisabledReason = currentFieldDisabledReason,
+            activeMcpheePanel = drawerMode == DrawerMode.MCPHEE_ISSUES,
+            activeAiPanel = drawerMode == DrawerMode.MCPHEE_AI,
+            activeClipPanel = drawerMode == DrawerMode.CLIPBOARD,
+            activeLayoutChanger = drawerMode == DrawerMode.KEYS && layoutChangerOpen,
+            activeLayoutCode = prefsStore.qwertyDesign.chipCode,
+            transientNotice = transientNotice,
+            voiceListening = voiceListening,
+            voicePartialText = voicePartialText,
             swipeAlternatives = lastSwipeState?.alternatives.orEmpty(),
             activeSuggestions = activeSuggestions,
             activeWord = curWord,
@@ -6203,11 +6305,10 @@ class KeyboardService :
             suggestionGeneration = activeSuggestionBinding?.generation ?: inputGeneration,
             nextWordPredictions = nextWordPredictions,
             matchingPhrases = matchingPhrases,
-            crossSpaceMerge = activeCrossSpaceMerge,
-            allowClipStripChips = allowStripClips,
-            recentClips = recentClips,
             matchingSnippets = matchingSnippets,
+            crossSpaceMerge = activeCrossSpaceMerge,
             selectedWordForSynonyms = selectedSynWord,
+            pendingWriterDraftWords = pendingDraftWords,
         )
     }
 

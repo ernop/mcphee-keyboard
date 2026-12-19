@@ -61,6 +61,8 @@ class LayoutSwitcherBarView(context: Context) : LinearLayout(context) {
     private val cornerPx = dp(7).toFloat()
 
     private val summaryText: TextView
+    private val detailsText: TextView
+    private val statsText: TextView
     private val swapBtn: StyledPill
     private val designScroll: HorizontalScrollView
     private val designPills = LinkedHashMap<PrefsStore.QwertyDesign, StyledPill>()
@@ -179,6 +181,40 @@ class LayoutSwitcherBarView(context: Context) : LinearLayout(context) {
         }
         addView(designScroll, LayoutParams(LayoutParams.MATCH_PARENT, dp(40)))
 
+        // Band 2b: Authoritative selected-layout info, details, and real live telemetry stats card
+        val infoCardBg = GradientDrawable().apply {
+            setColor(cardColor)
+            setStroke(strokePx, borderColor)
+            cornerRadius = cornerPx
+        }
+        val infoCard = LinearLayout(context).apply {
+            orientation = VERTICAL
+            background = infoCardBg
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+        }
+        detailsText = TextView(context).apply {
+            textSize = 11.5f
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            setTextColor(textPrimary)
+        }
+        statsText = TextView(context).apply {
+            textSize = 11f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setTextColor(textSecondary)
+            typeface = Typeface.MONOSPACE
+        }
+        infoCard.addView(detailsText, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        infoCard.addView(statsText, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(2)
+        })
+        addView(infoCard, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            marginStart = dp(4)
+            marginEnd = dp(4)
+            bottomMargin = dp(3)
+        })
+
         // Band 3 (36dp): Live geometry & typing feel toggles (Height | Num Row | Touch Adapt | Swipe | Auto | Caps | Vib)
         val optionsRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
@@ -263,6 +299,8 @@ class LayoutSwitcherBarView(context: Context) : LinearLayout(context) {
         lastSnapshot = snapshot
 
         summaryText.text = KeyboardChangerState.headerSummary(snapshot.design, snapshot.slideTypingEnabled)
+        detailsText.text = KeyboardChangerState.detailsLine(snapshot.design)
+        statsText.text = KeyboardChangerState.statsLine(snapshot.selectedStats)
 
         val swapTarget = snapshot.swapTarget
         if (swapTarget != null) {

@@ -67,6 +67,19 @@
             android:label="@string/clipboard_history_title"
             android:theme="@style/Theme.McPheeKeyboard" />
 
+        <activity
+            android:name=".writing.WritingComposerActivity"
+            android:exported="true"
+            android:label="McPhee Writer"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/Theme.McPheeKeyboard">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

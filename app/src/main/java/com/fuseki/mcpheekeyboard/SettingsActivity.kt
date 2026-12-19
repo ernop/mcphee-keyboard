@@ -39,13 +39,17 @@ import com.fuseki.mcpheekeyboard.mcphee.McPheeRuntimeHolder
 import com.fuseki.mcpheekeyboard.swipe.SwipeEngineHolder
 import com.fuseki.mcpheekeyboard.telemetry.TelemetryRepository
 import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
+import com.fuseki.mcpheekeyboard.writing.WritingArchiveStore
+import com.fuseki.mcpheekeyboard.writing.WritingComposerActivity
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Companion launcher & settings UI with IME activation helpers, McPhee runtime diagnostics,
@@ -67,6 +71,8 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var checkAutoCorrect: CheckBox
     private lateinit var checkSlideTyping: CheckBox
     private lateinit var checkTelemetry: CheckBox
+    private lateinit var checkWritingArchive: CheckBox
+    private lateinit var textWritingArchiveStatus: TextView
     private lateinit var designGroup: RadioGroup
     private lateinit var heightGroup: RadioGroup
     private lateinit var touchAdaptGroup: RadioGroup
@@ -119,12 +125,14 @@ class SettingsActivity : AppCompatActivity() {
 
         updateBuildInfo()
         setupEnableButtons()
+        setupWriterArchiveSection()
         setupMcpheeSection()
         setupPreferencesSection()
         setupAiSection()
         setupPlaygroundSection()
         setupClipboardSection()
         updateTelemetryStatus()
+        updateWritingArchiveStatus()
 
         if (intent?.getBooleanExtra(EXTRA_FOCUS_AI, false) == true) {
             scrollSettings.post {
@@ -155,6 +163,7 @@ class SettingsActivity : AppCompatActivity() {
         updateSpellCheckerStatus()
         syncPreferencesFromStore()
         updateTelemetryStatus()
+        updateWritingArchiveStatus()
         renderRuntimeStates(McPheeRuntimeHolder.state.value, SwipeEngineHolder.state.value)
     }
 
@@ -305,6 +314,32 @@ class SettingsActivity : AppCompatActivity() {
         textKeyboardStatus.setTextColor(ContextCompat.getColor(this, colorRes))
     }
 
+    private fun setupWriterArchiveSection() {
+        textWritingArchiveStatus = findViewById(R.id.textWritingArchiveStatus)
+        checkWritingArchive = findViewById(R.id.checkWritingArchive)
+        checkWritingArchive.isChecked = prefsStore.writingArchiveEnabled
+        checkWritingArchive.setOnCheckedChangeListener { _, isChecked ->
+            if (isSyncingPrefViews) return@setOnCheckedChangeListener
+            prefsStore.writingArchiveEnabled = isChecked
+            updateWritingArchiveStatus()
+        }
+        findViewById<Button>(R.id.buttonOpenWriter).setOnClickListener {
+            startActivity(Intent(this, WritingComposerActivity::class.java))
+        }
+    }
+
+    private fun updateWritingArchiveStatus() {
+        if (!::textWritingArchiveStatus.isInitialized) return
+        val enabled = prefsStore.writingArchiveEnabled
+        lifecycleScope.launch {
+            val count = withContext(Dispatchers.IO) {
+                runCatching { WritingArchiveStore.getInstance(this@SettingsActivity).countEntries() }.getOrDefault(0L)
+            }
+            val mode = if (enabled) "Auto-archive ON" else "Auto-archive OFF"
+            textWritingArchiveStatus.text = "$mode · $count saved entry${if (count == 1L) "" else "s"} in local SQLite (exportable to Markdown)"
+        }
+    }
+
     private fun setupMcpheeSection() {
         buttonRetryMcphee.setOnClickListener {
             if (McPheeRuntimeHolder.state.value.status == McPheeRuntimeHolder.Status.ERROR) {
@@ -436,6 +471,9 @@ class SettingsActivity : AppCompatActivity() {
             checkAutoCorrect.isChecked = prefsStore.autoCorrectEnabled
             checkSlideTyping.isChecked = prefsStore.slideTypingEnabled
             checkTelemetry.isChecked = prefsStore.telemetryEnabled
+            if (::checkWritingArchive.isInitialized) {
+                checkWritingArchive.isChecked = prefsStore.writingArchiveEnabled
+            }
 
             designEnumToRadioId[prefsStore.qwertyDesign]?.let { radioId ->
                 if (designGroup.checkedRadioButtonId != radioId) {

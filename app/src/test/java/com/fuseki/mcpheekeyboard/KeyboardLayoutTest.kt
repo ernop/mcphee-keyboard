@@ -48,7 +48,7 @@ class KeyboardLayoutTest {
 
         for (mainLayout in listOf(KeyboardLayout.QWERTY, KeyboardLayout.SYMBOLS_1, KeyboardLayout.SYMBOLS_2)) {
             val spaceKey = mainLayout.getRows(false).flatten().first { it.code == KeyCode.SPACE }
-            val expected = if (mainLayout == KeyboardLayout.QWERTY) 4.9f else 4.5f
+            val expected = if (mainLayout == KeyboardLayout.QWERTY) 4.55f else 4.5f
             assertEquals("${mainLayout.name} spacebar width", expected, spaceKey.width, 1e-4f)
         }
         assertEquals("QWERTY bottom row should have 6 spacious keys", 6, qwerty.last().size)

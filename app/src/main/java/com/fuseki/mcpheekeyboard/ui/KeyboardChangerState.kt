@@ -1,10 +1,14 @@
 package com.fuseki.mcpheekeyboard.ui
 
 import com.fuseki.mcpheekeyboard.PrefsStore
+import com.fuseki.mcpheekeyboard.telemetry.LayoutTelemetryStats
+import java.util.Locale
+import kotlin.math.roundToInt
 
 /**
- * Pure-Kotlin state & navigation helpers for the live stateful [LayoutSwitcherBarView].
- * Keeps design stepping, A/B swap resolution, grouping, and summary copy deterministic and unit-tested.
+ * Pure-Kotlin state, geometry spec derivation, and telemetry formatting for the live stateful
+ * [LayoutSwitcherBarView]. All key-size specs (`⌫`, `Del`, columns, merged pairs) derive from
+ * [KeyboardLayout] directly so displayed layout info never drifts from runtime geometry.
  */
 object KeyboardChangerState {
 
@@ -18,10 +22,24 @@ object KeyboardChangerState {
         val autoCorrectEnabled: Boolean,
         val autoCapEnabled: Boolean,
         val hapticsEnabled: Boolean,
+        val layoutStats: Map<String, LayoutTelemetryStats> = emptyMap(),
     ) {
         val swapTarget: PrefsStore.QwertyDesign?
             get() = swapTargetFor(design, previousDesign)
+
+        val selectedStats: LayoutTelemetryStats?
+            get() = layoutStats[design.id]
     }
+
+    data class DesignGeometrySpec(
+        val rowCount: Int,
+        val bkspWidthU: Float,
+        val bkspRowPct: Int,
+        val delWidthU: Float,
+        val delRowPct: Int,
+        val mergedPairs: List<String>,
+        val hasTopLevelNav: Boolean,
+    )
 
     fun orderedDesigns(): List<PrefsStore.QwertyDesign> = PrefsStore.QwertyDesign.entries
 
@@ -50,12 +68,105 @@ object KeyboardChangerState {
         return "$idx/${all.size}"
     }
 
+    /** Derives authoritative key-width and merged-key specs directly from [KeyboardLayout]. */
+    fun geometrySpec(design: PrefsStore.QwertyDesign): DesignGeometrySpec {
+        val rows = KeyboardLayout.QWERTY.getRows(includeNumberRow = false, qwertyDesign = design)
+        var bkspU = 0f
+        var bkspPct = 0
+        var delU = 0f
+        var delPct = 0
+        val merged = ArrayList<String>(4)
+        for (row in rows) {
+            val rowSum = row.sumOf { it.width.toDouble() }.toFloat().coerceAtLeast(1f)
+            for (k in row) {
+                when (k.code) {
+                    KeyCode.DELETE -> {
+                        bkspU = k.width
+                        bkspPct = ((k.width / rowSum) * 100f).roundToInt()
+                    }
+                    KeyCode.FORWARD_DELETE -> {
+                        delU = k.width
+                        delPct = ((k.width / rowSum) * 100f).roundToInt()
+                    }
+                }
+                if (k.mergedChars.length >= 2) {
+                    merged.add(k.label)
+                }
+            }
+        }
+        return DesignGeometrySpec(
+            rowCount = rows.size,
+            bkspWidthU = bkspU,
+            bkspRowPct = bkspPct,
+            delWidthU = delU,
+            delRowPct = delPct,
+            mergedPairs = merged,
+            hasTopLevelNav = design.hasTopLevelNav,
+        )
+    }
+
     fun headerSummary(design: PrefsStore.QwertyDesign, slideTypingEnabled: Boolean): String {
         val swipeHint = when {
             !design.supportsQwertySwipe -> "Tap-only"
             slideTypingEnabled -> "Swipe ON"
             else -> "Swipe OFF"
         }
-        return "${design.shortLabel} (${positionLabel(design)}) \u00b7 ${design.summary} \u00b7 $swipeHint"
+        return "${design.shortLabel} (${positionLabel(design)}) \u00b7 $swipeHint"
+    }
+
+    /** Line 1 of the Chooser details card: authoritative geometry & design details. */
+    fun detailsLine(design: PrefsStore.QwertyDesign): String {
+        val spec = geometrySpec(design)
+        val bkspFmt = formatUnits(spec.bkspWidthU)
+        val delFmt = formatUnits(spec.delWidthU)
+        val parts = ArrayList<String>(5)
+        parts.add(design.summary)
+        parts.add("${spec.rowCount} rows")
+        parts.add("\u232b ${bkspFmt}u (${spec.bkspRowPct}%)")
+        parts.add("Del ${delFmt}u (${spec.delRowPct}%)")
+        if (spec.mergedPairs.isNotEmpty()) {
+            parts.add("Merged: ${spec.mergedPairs.joinToString(" ")}")
+        }
+        return parts.joinToString(" \u00b7 ")
+    }
+
+    /** Line 2 of the Chooser details card: real per-layout telemetry stats (never fabricated). */
+    fun statsLine(stats: LayoutTelemetryStats?): String {
+        if (stats == null || (stats.taps == 0 && stats.swipes == 0 && stats.sessions == 0)) {
+            return "Stats: no recorded sessions yet on this layout"
+        }
+        val parts = ArrayList<String>(6)
+        parts.add("${stats.taps} taps")
+        val bkspPct = stats.backspaceRatePct
+        if (bkspPct != null) {
+            parts.add(String.format(Locale.US, "\u232b %.1f%% (%d)", bkspPct, stats.backspaces))
+        } else if (stats.backspaces > 0) {
+            parts.add("\u232b ${stats.backspaces}")
+        }
+        if (stats.forwardDeletes > 0) {
+            parts.add("Del ${stats.forwardDeletes}")
+        }
+        val acSurv = stats.autoCorrectSurvivalPct
+        if (acSurv != null && stats.autoCorrects > 0) {
+            parts.add(String.format(Locale.US, "AC %.0f%% (%d)", acSurv, stats.autoCorrects))
+        }
+        if (stats.mergedTaps > 0) {
+            parts.add("${stats.mergedTaps} merged")
+        }
+        if (stats.avgHoldMs != null) {
+            parts.add("${stats.avgHoldMs}ms hold")
+        }
+        parts.add("${stats.sessions} sess")
+        return "Stats: " + parts.joinToString(" \u00b7 ")
+    }
+
+    private fun formatUnits(u: Float): String {
+        val rounded10 = (u * 10f).roundToInt()
+        val rounded100 = (u * 100f).roundToInt()
+        return if (rounded100 % 10 == 0) {
+            String.format(Locale.US, "%.1f", rounded10 / 10f)
+        } else {
+            String.format(Locale.US, "%.2f", rounded100 / 100f)
+        }
     }
 }

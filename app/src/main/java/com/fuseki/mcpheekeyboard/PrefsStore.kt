@@ -50,6 +50,11 @@ class PrefsStore(context: Context) {
         get() = prefs.getBoolean(KEY_TELEMETRY, true)
         set(value) = prefs.edit().putBoolean(KEY_TELEMETRY, value).apply()
 
+    /** Strictly opt-in local digital archive of Ernest's writing (default OFF). */
+    var writingArchiveEnabled: Boolean
+        get() = prefs.getBoolean(KEY_WRITING_ARCHIVE, false)
+        set(value) = prefs.edit().putBoolean(KEY_WRITING_ARCHIVE, value).apply()
+
     var heightPreset: HeightPreset
         get() = HeightPreset.fromId(prefs.getString(KEY_HEIGHT_PRESET, HeightPreset.NORMAL.id))
         set(value) = prefs.edit().putString(KEY_HEIGHT_PRESET, value.id).apply()
@@ -195,10 +200,10 @@ class PrefsStore(context: Context) {
         ),
         A2_NAV_STRIP(
             id = "a2_nav_strip",
-            label = "A2: Top Nav Strip + side-by-side \u232b Del",
+            label = "A2: Top Nav Strip + enlarged Del over \u232b",
             shortLabel = "A2 Nav",
             chipCode = "A2",
-            summary = "Top nav strip \u00b7 side-by-side \u232b Del",
+            summary = "Top nav strip \u00b7 large Del over \u232b",
             hasTopLevelNav = true,
             supportsQwertySwipe = true,
             isExperimental = false,
@@ -253,6 +258,7 @@ class PrefsStore(context: Context) {
         private const val KEY_AUTO_CORRECT = "auto_correct_enabled"
         private const val KEY_SLIDE_TYPING = "slide_typing_enabled"
         private const val KEY_TELEMETRY = "telemetry_enabled"
+        private const val KEY_WRITING_ARCHIVE = "writing_archive_enabled"
         private const val KEY_HEIGHT_PRESET = "height_preset"
         private const val KEY_QWERTY_DESIGN = "qwerty_design"
         private const val KEY_PREVIOUS_QWERTY_DESIGN = "previous_qwerty_design"

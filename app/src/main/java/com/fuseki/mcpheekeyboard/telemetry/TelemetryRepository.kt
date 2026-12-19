@@ -348,6 +348,17 @@ class TelemetryRepository private constructor(context: Context) {
         }
     }
 
+    suspend fun loadLayoutTelemetryStats(): Map<String, LayoutTelemetryStats> = withContext(Dispatchers.IO) {
+        try {
+            store.queryLayoutTelemetryStats()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Throwable) {
+            logger.error("TELEMETRY_LAYOUT_STATS_FAILED err=${err.javaClass.simpleName}", err)
+            throw err
+        }
+    }
+
     suspend fun loadTouchCalibration(
         qwertyDesign: String? = null,
         heightPreset: String? = null,

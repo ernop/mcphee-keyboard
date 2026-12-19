@@ -6,16 +6,19 @@ import android.view.View
 import android.widget.LinearLayout
 import androidx.core.content.ContextCompat
 import androidx.test.platform.app.InstrumentationRegistry
+import com.fuseki.mcpheekeyboard.mcphee.McPheeAnalysis
+import com.fuseki.mcpheekeyboard.mcphee.McPheeBackwardFix
+import com.fuseki.mcpheekeyboard.mcphee.McPheeFix
+import com.fuseki.mcpheekeyboard.mcphee.McPheeIssue
 import com.fuseki.mcpheekeyboard.mcphee.McPheeRuntimeHolder
 import com.fuseki.mcpheekeyboard.suggest.TapSuggestion
 import com.fuseki.mcpheekeyboard.telemetry.TelemetryStore
-import com.fuseki.mcpheekeyboard.ui.ActiveWordStripView
 import com.fuseki.mcpheekeyboard.ui.KeyboardChangerState
 import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
 import com.fuseki.mcpheekeyboard.ui.KeyboardView
 import com.fuseki.mcpheekeyboard.ui.LayoutSwitcherBarView
-import com.fuseki.mcpheekeyboard.ui.McpheeStripView
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
+import com.fuseki.mcpheekeyboard.ui.UnifiedToolAreaView
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -23,7 +26,8 @@ import java.io.FileOutputStream
 
 /**
  * Renders the real production IME view hierarchy directly on-device via Android's measure/layout/draw
- * pipeline and saves lossless PNG screenshots of each layout design to `files/layout_screenshots/`.
+ * pipeline and saves lossless PNG screenshots of each layout design and the live Keyboard Chooser
+ * (with real telemetry stats) to `files/layout_screenshots/`.
  */
 class LayoutScreenshotTest {
 
@@ -35,7 +39,6 @@ class LayoutScreenshotTest {
         val density = ctx.resources.displayMetrics.density
         val outDir = File(ctx.filesDir, "layout_screenshots").apply { mkdirs() }
 
-        // Load real on-device touch calibration for A2 so we visually verify the A/L/K Voronoi fix.
         val store = TelemetryStore(ctx)
         val a2Geom = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.A2_NAV_STRIP)
         val realA2Profile = store.computeTouchCalibration(
@@ -43,6 +46,31 @@ class LayoutScreenshotTest {
             heightPreset = null,
             geometry = a2Geom,
         )
+        val realLayoutStats = store.queryLayoutTelemetryStats()
+
+        val sampleGlobalAnalysis = McPheeAnalysis(
+            issues = listOf(
+                McPheeIssue(
+                    id = "demo1",
+                    kind = "word",
+                    classification = "misspelled",
+                    value = "wrld",
+                    start = 0,
+                    end = 4,
+                    bestFix = McPheeFix(0, 4, "world"),
+                ),
+                McPheeIssue(
+                    id = "demo2",
+                    kind = "grammar",
+                    classification = "grammar",
+                    value = "is are",
+                    start = 10,
+                    end = 16,
+                    bestFix = McPheeFix(10, 16, "are"),
+                ),
+            ),
+        )
+        val sampleBackward = McPheeBackwardFix(found = true, from = "teh", to = "the")
 
         data class Spec(
             val fileName: String,
@@ -50,8 +78,11 @@ class LayoutScreenshotTest {
             val touchAdaptMode: PrefsStore.TouchAdaptMode,
             val profile: TouchCalibration.Profile,
             val numberRow: Boolean,
-            val activeWord: String,
+            val activeWord: String?,
             val suggestions: List<TapSuggestion>,
+            val nextWords: List<String> = emptyList(),
+            val analysis: McPheeAnalysis? = sampleGlobalAnalysis,
+            val backwardFix: McPheeBackwardFix? = sampleBackward,
             val openLayoutChanger: Boolean = false,
         )
 
@@ -66,7 +97,6 @@ class LayoutScreenshotTest {
                 suggestions = listOf(
                     TapSuggestion("the", autoCommit = true, kind = TapSuggestion.Kind.CORRECTION),
                     TapSuggestion("ten", autoCommit = false, kind = TapSuggestion.Kind.CORRECTION),
-                    TapSuggestion("tea", autoCommit = false, kind = TapSuggestion.Kind.CORRECTION),
                 ),
             ),
             Spec(
@@ -101,12 +131,9 @@ class LayoutScreenshotTest {
                 touchAdaptMode = PrefsStore.TouchAdaptMode.OFF,
                 profile = TouchCalibration.EMPTY,
                 numberRow = false,
-                activeWord = "realy",
-                suggestions = listOf(
-                    TapSuggestion("really", autoCommit = true, kind = TapSuggestion.Kind.CORRECTION),
-                    TapSuggestion("ready", autoCommit = false, kind = TapSuggestion.Kind.CORRECTION),
-                    TapSuggestion("realm", autoCommit = false, kind = TapSuggestion.Kind.CORRECTION),
-                ),
+                activeWord = null,
+                suggestions = emptyList(),
+                nextWords = listOf("the", "to"),
             ),
             Spec(
                 fileName = "r4_kalq.png",
@@ -136,33 +163,35 @@ class LayoutScreenshotTest {
             ),
             Spec(
                 fileName = "layout_changer_bar.png",
-                design = PrefsStore.QwertyDesign.R2_MERGED_QWERTY,
-                touchAdaptMode = PrefsStore.TouchAdaptMode.INVISIBLE,
-                profile = TouchCalibration.EMPTY,
+                design = PrefsStore.QwertyDesign.A2_NAV_STRIP,
+                touchAdaptMode = PrefsStore.TouchAdaptMode.VISIBLE,
+                profile = realA2Profile,
                 numberRow = false,
-                activeWord = "wuick",
-                suggestions = listOf(
-                    TapSuggestion("quick", autoCommit = true, kind = TapSuggestion.Kind.CORRECTION),
-                    TapSuggestion("wick", autoCommit = false, kind = TapSuggestion.Kind.CORRECTION),
-                ),
+                activeWord = null,
+                suggestions = emptyList(),
+                nextWords = listOf("with", "that"),
                 openLayoutChanger = true,
             ),
         )
 
         inst.runOnMainSync {
             for (spec in specs) {
-                val strip = McpheeStripView(ctx)
-                strip.render(
+                val toolArea = UnifiedToolAreaView(ctx)
+                toolArea.render(
                     runtimeState = McPheeRuntimeHolder.RuntimeState(status = McPheeRuntimeHolder.Status.READY),
-                    analysis = null,
-                    backwardFix = null,
-                    activeWordIsUnknown = false,
+                    analysis = spec.analysis,
+                    backwardFix = spec.backwardFix,
                     fieldDisabledReason = null,
                     activeMcpheePanel = false,
                     activeAiPanel = false,
                     activeClipPanel = false,
                     activeLayoutChanger = spec.openLayoutChanger,
                     activeLayoutCode = spec.design.chipCode,
+                    activeSuggestions = spec.suggestions,
+                    activeWord = spec.activeWord,
+                    activeWordIsUnknown = spec.activeWord != null,
+                    suggestionGeneration = 1L,
+                    nextWordPredictions = spec.nextWords,
                 )
 
                 val layoutSwitcher = LayoutSwitcherBarView(ctx).apply {
@@ -170,32 +199,18 @@ class LayoutScreenshotTest {
                     render(
                         KeyboardChangerState.Snapshot(
                             design = spec.design,
-                            previousDesign = PrefsStore.QwertyDesign.A1_INVERTED_T,
+                            previousDesign = PrefsStore.QwertyDesign.R2_MERGED_QWERTY,
                             heightPreset = PrefsStore.HeightPreset.TALL,
                             numberRowEnabled = spec.numberRow,
                             touchAdaptMode = spec.touchAdaptMode,
                             slideTypingEnabled = true,
                             autoCorrectEnabled = true,
                             autoCapEnabled = true,
-                            hapticsEnabled = true,
+                            hapticsEnabled = false,
+                            layoutStats = realLayoutStats,
                         ),
                     )
                 }
-
-                val activeStrip = ActiveWordStripView(ctx)
-                activeStrip.render(
-                    fieldDisabledReason = null,
-                    swipeAlternatives = emptyList(),
-                    activeSuggestions = spec.suggestions,
-                    activeWord = spec.activeWord,
-                    activeWordIsUnknown = true,
-                    suggestionGeneration = 1L,
-                    nextWordPredictions = emptyList(),
-                    matchingPhrases = emptyList(),
-                    crossSpaceMerge = null,
-                    allowClipStripChips = false,
-                    recentClips = emptyList(),
-                )
 
                 val kb = KeyboardView(ctx).apply {
                     setLayout(KeyboardLayout.QWERTY)
@@ -210,9 +225,8 @@ class LayoutScreenshotTest {
                 val root = LinearLayout(ctx).apply {
                     orientation = LinearLayout.VERTICAL
                     setBackgroundColor(ContextCompat.getColor(ctx, R.color.keyboard_background))
-                    addView(strip)
+                    addView(toolArea)
                     addView(layoutSwitcher)
-                    addView(activeStrip)
                     addView(kb)
                 }
 
@@ -222,7 +236,6 @@ class LayoutScreenshotTest {
                 val measuredH = root.measuredHeight
                 assertTrue("${spec.fileName} measured height must be > 0", measuredH > 0)
                 root.layout(0, 0, widthPx, measuredH)
-                // Re-measure/layout once more so HorizontalScrollView / fillViewport settles cleanly.
                 root.measure(wSpec, View.MeasureSpec.makeMeasureSpec(measuredH, View.MeasureSpec.EXACTLY))
                 root.layout(0, 0, widthPx, measuredH)
 

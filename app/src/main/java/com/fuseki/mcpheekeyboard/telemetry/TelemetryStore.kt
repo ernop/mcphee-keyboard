@@ -20,6 +20,34 @@ data class TelemetryStats(
 )
 
 /**
+ * Aggregated real per-layout typing statistics from local `mcphee_telemetry.db` (schema v3),
+ * displayed live inside the Keyboard Chooser as Ernest switches between layouts.
+ */
+data class LayoutTelemetryStats(
+    val designId: String,
+    val sessions: Int = 0,
+    val taps: Int = 0,
+    val backspaces: Int = 0,
+    val forwardDeletes: Int = 0,
+    val swipes: Int = 0,
+    val mergedTaps: Int = 0,
+    val autoCorrects: Int = 0,
+    val autoCorrectReverts: Int = 0,
+    val suggestionsAccepted: Int = 0,
+    val avgHoldMs: Int? = null,
+    val lastUsedMs: Long = 0L,
+) {
+    val backspaceRatePct: Double?
+        get() = if (taps > 0) (backspaces * 100.0) / taps else null
+
+    val deleteTotalRatePct: Double?
+        get() = if (taps > 0) ((backspaces + forwardDeletes) * 100.0) / taps else null
+
+    val autoCorrectSurvivalPct: Double?
+        get() = if (autoCorrects > 0) ((autoCorrects - autoCorrectReverts).coerceAtLeast(0) * 100.0) / autoCorrects else null
+}
+
+/**
  * Local-only SQLite diagnostic telemetry store (`mcphee_telemetry.db`, schema v3).
  *
  * Stores raw Layer-A interaction telemetry cleanly decoupled from durable user knowledge:
@@ -538,6 +566,77 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             uiEventCount = DatabaseUtils.queryNumEntries(db, TABLE_UI_EVENTS),
             draftCommitCount = DatabaseUtils.queryNumEntries(db, TABLE_DRAFT_COMMITS),
         )
+    }
+
+    /**
+     * Aggregates real per-layout usage, delete rates, auto-correct survival, and tap hold durations
+     * directly from `key_events` and `correction_events` (ignoring untagged legacy rows).
+     */
+    @Synchronized
+    fun queryLayoutTelemetryStats(): Map<String, LayoutTelemetryStats> {
+        val db = readableDatabase
+        val acc = LinkedHashMap<String, LayoutTelemetryStats>()
+
+        db.rawQuery(
+            """
+            SELECT COALESCE(k.qwerty_design, s.qwerty_design) AS design_id,
+                   COUNT(DISTINCT k.session_id),
+                   SUM(CASE WHEN k.event_type = 'tap' THEN 1 ELSE 0 END),
+                   SUM(CASE WHEN k.event_type = 'backspace' THEN 1 ELSE 0 END),
+                   SUM(CASE WHEN k.event_type = 'forward_delete' THEN 1 ELSE 0 END),
+                   SUM(CASE WHEN k.event_type = 'swipe' THEN 1 ELSE 0 END),
+                   SUM(CASE WHEN k.event_type = 'tap' AND k.merged_chars IS NOT NULL AND length(k.merged_chars) > 0 THEN 1 ELSE 0 END),
+                   AVG(CASE WHEN k.event_type = 'tap' AND k.duration_ms BETWEEN 10 AND 800 THEN k.duration_ms ELSE NULL END),
+                   MAX(k.ts_ms)
+            FROM $TABLE_KEY_EVENTS k
+            LEFT JOIN $TABLE_SESSIONS s ON s.id = k.session_id
+            WHERE COALESCE(k.qwerty_design, s.qwerty_design) IS NOT NULL
+            GROUP BY design_id
+            """.trimIndent(),
+            null,
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val id = cursor.getString(0)?.takeIf { it.isNotBlank() } ?: continue
+                val avgHold = if (cursor.isNull(7)) null else cursor.getDouble(7).toInt()
+                acc[id] = LayoutTelemetryStats(
+                    designId = id,
+                    sessions = cursor.getInt(1),
+                    taps = cursor.getInt(2),
+                    backspaces = cursor.getInt(3),
+                    forwardDeletes = cursor.getInt(4),
+                    swipes = cursor.getInt(5),
+                    mergedTaps = cursor.getInt(6),
+                    avgHoldMs = avgHold,
+                    lastUsedMs = if (cursor.isNull(8)) 0L else cursor.getLong(8),
+                )
+            }
+        }
+
+        db.rawQuery(
+            """
+            SELECT COALESCE(c.qwerty_design, s.qwerty_design) AS design_id,
+                   SUM(CASE WHEN c.kind = 'auto_correct' AND c.outcome = 'applied' THEN 1 ELSE 0 END),
+                   SUM(CASE WHEN c.kind = 'auto_correct_reverted' AND c.outcome = 'applied' THEN 1 ELSE 0 END),
+                   SUM(CASE WHEN c.kind = 'tap_suggestion_accepted' AND c.outcome = 'applied' THEN 1 ELSE 0 END)
+            FROM $TABLE_CORRECTION_EVENTS c
+            LEFT JOIN $TABLE_SESSIONS s ON s.id = c.session_id
+            WHERE COALESCE(c.qwerty_design, s.qwerty_design) IS NOT NULL
+            GROUP BY design_id
+            """.trimIndent(),
+            null,
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val id = cursor.getString(0)?.takeIf { it.isNotBlank() } ?: continue
+                val prev = acc[id] ?: LayoutTelemetryStats(designId = id)
+                acc[id] = prev.copy(
+                    autoCorrects = cursor.getInt(1),
+                    autoCorrectReverts = cursor.getInt(2),
+                    suggestionsAccepted = cursor.getInt(3),
+                )
+            }
+        }
+
+        return acc
     }
 
     /**
