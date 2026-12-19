@@ -1,6 +1,12 @@
 package com.fuseki.mcpheekeyboard.telemetry
 
+import android.app.Activity
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.UserManager
+import androidx.core.content.ContextCompat
 import com.fuseki.mcpheekeyboard.mcphee.AndroidMcPheeLogger
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
 import com.fuseki.mcpheekeyboard.swipe.KeyGeometry
@@ -43,6 +49,54 @@ class TelemetryRepository private constructor(context: Context) {
     private var activeSessionToken: Long = 0L
     private var lastOpenImpressionId: Long = -1L
     private var lastOpenImpressionRenderedMonoMs: Long = 0L
+
+    init {
+        registerSnapshotReceiver()
+    }
+
+    private fun registerSnapshotReceiver() {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent?.action != ACTION_EXPORT_TELEMETRY_SNAPSHOT) return
+                val pending = goAsync()
+                executor.execute {
+                    try {
+                        val unlocked = appContext.getSystemService(UserManager::class.java)?.isUserUnlocked ?: false
+                        if (!unlocked) {
+                            pending.setResultCode(Activity.RESULT_CANCELED)
+                            pending.setResultData("SNAPSHOT_ERROR locked")
+                            return@execute
+                        }
+                        val target = File(appContext.filesDir, TelemetryStore.SNAPSHOT_FILE_NAME)
+                        val res = store.exportConsistentSnapshot(target)
+                        pending.setResultCode(Activity.RESULT_OK)
+                        pending.setResultData(
+                            "SNAPSHOT_OK v=${res.userVersion} sessions=${res.stats.sessionCount} " +
+                                "keys=${res.stats.keyEventCount} bytes=${res.sizeBytes}",
+                        )
+                    } catch (t: Throwable) {
+                        logger.error("TELEMETRY_SNAPSHOT_EXPORT_FAILED err=${t.javaClass.simpleName}", t)
+                        pending.setResultCode(Activity.RESULT_CANCELED)
+                        pending.setResultData("SNAPSHOT_ERROR ${t.javaClass.simpleName}")
+                    } finally {
+                        pending.finish()
+                    }
+                }
+            }
+        }
+        runCatching {
+            ContextCompat.registerReceiver(
+                appContext,
+                receiver,
+                IntentFilter(ACTION_EXPORT_TELEMETRY_SNAPSHOT),
+                android.Manifest.permission.DUMP,
+                null,
+                ContextCompat.RECEIVER_EXPORTED,
+            )
+        }.onFailure { err ->
+            logger.error("TELEMETRY_SNAPSHOT_RECEIVER_REGISTER_FAILED err=${err.javaClass.simpleName}", err)
+        }
+    }
 
     fun beginSession(
         startedAtMs: Long,
@@ -661,6 +715,8 @@ class TelemetryRepository private constructor(context: Context) {
     }
 
     companion object {
+        const val ACTION_EXPORT_TELEMETRY_SNAPSHOT =
+            "com.fuseki.mcpheekeyboard.ACTION_EXPORT_TELEMETRY_SNAPSHOT"
         private const val MAX_CONTEXT_CHARS = 128
         private const val MAX_SHOWN_SUMMARY_CHARS = 160
         private const val MAX_ACTIVE_WORD_CHARS = 64

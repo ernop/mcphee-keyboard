@@ -1,6 +1,5 @@
 package com.fuseki.mcpheekeyboard
 
-import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.ClipDescription
 import android.content.Context
@@ -196,7 +195,6 @@ class KeyboardService :
     private var currentWordSeq: Int = 1
     private val tapSurvivalTracker = TapSurvivalTracker()
     private lateinit var postureTracker: DevicePostureTracker
-    private var telemetrySnapshotReceiver: BroadcastReceiver? = null
     private var lastInputTriggerMonoMs: Long = 0L
     private var lastSuggestionComputedMonoMs: Long = 0L
     private var lastRenderedFeedbackMonoMs: Long = 0L
@@ -402,7 +400,6 @@ class KeyboardService :
         super.onCreate()
         prefsStore = PrefsStore(this)
         postureTracker = DevicePostureTracker(this)
-        registerTelemetrySnapshotReceiver()
         lastAppliedTelemetryConfig = snapshotTelemetryConfig()
         layoutChangerOpen = prefsStore.layoutChangerOpen
         prefsStore.registerChangeListener(prefsChangeListener)
@@ -874,7 +871,6 @@ class KeyboardService :
         if (::postureTracker.isInitialized) {
             postureTracker.stop()
         }
-        unregisterTelemetrySnapshotReceiver()
         activeVoiceAnchor = null
         voiceController?.destroy()
         voiceController = null
@@ -913,53 +909,6 @@ class KeyboardService :
             runCatching { getSystemService(WindowManager::class.java)?.defaultDisplay?.rotation }
                 .getOrNull() ?: Surface.ROTATION_0
         }
-    }
-
-    private fun registerTelemetrySnapshotReceiver() {
-        if (telemetrySnapshotReceiver != null) return
-        val receiver = object : BroadcastReceiver() {
-            override fun onReceive(context: Context?, intent: Intent?) {
-                if (intent?.action != ACTION_EXPORT_TELEMETRY_SNAPSHOT) return
-                val pending = goAsync()
-                serviceScope.launch(Dispatchers.IO) {
-                    try {
-                        if (!isUserUnlocked()) {
-                            pending.setResultCode(Activity.RESULT_CANCELED)
-                            pending.setResultData("SNAPSHOT_ERROR locked")
-                            return@launch
-                        }
-                        val repo = telemetryRepository ?: TelemetryRepository.getInstance(this@KeyboardService)
-                        val res = repo.exportConsistentSnapshotBlocking()
-                        pending.setResultCode(Activity.RESULT_OK)
-                        pending.setResultData(
-                            "SNAPSHOT_OK v=${res.userVersion} sessions=${res.stats.sessionCount} " +
-                                "keys=${res.stats.keyEventCount} bytes=${res.sizeBytes}",
-                        )
-                    } catch (t: Throwable) {
-                        Log.e(TAG, "TELEMETRY_SNAPSHOT_EXPORT_FAILED err=${t.javaClass.simpleName}", t)
-                        pending.setResultCode(Activity.RESULT_CANCELED)
-                        pending.setResultData("SNAPSHOT_ERROR ${t.javaClass.simpleName}")
-                    } finally {
-                        pending.finish()
-                    }
-                }
-            }
-        }
-        telemetrySnapshotReceiver = receiver
-        ContextCompat.registerReceiver(
-            this,
-            receiver,
-            IntentFilter(ACTION_EXPORT_TELEMETRY_SNAPSHOT),
-            android.Manifest.permission.DUMP,
-            null,
-            ContextCompat.RECEIVER_EXPORTED,
-        )
-    }
-
-    private fun unregisterTelemetrySnapshotReceiver() {
-        val receiver = telemetrySnapshotReceiver ?: return
-        telemetrySnapshotReceiver = null
-        runCatching { unregisterReceiver(receiver) }
     }
 
     private fun isSensitiveFieldSession(): Boolean =
@@ -7381,8 +7330,6 @@ class KeyboardService :
     }
 
     companion object {
-        const val ACTION_EXPORT_TELEMETRY_SNAPSHOT =
-            "com.fuseki.mcpheekeyboard.ACTION_EXPORT_TELEMETRY_SNAPSHOT"
         private const val TAG = "KeyboardService"
         private const val ANALYZE_DEBOUNCE_MS = 450L
         private const val BOUNDARY_ANALYZE_DEBOUNCE_MS = 280L
