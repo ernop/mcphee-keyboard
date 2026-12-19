@@ -195,8 +195,8 @@ class LayoutSwitcherBarView(context: Context) : LinearLayout(context) {
             setTextColor(textPrimary)
         }
         statsText = TextView(context).apply {
-            textSize = 11f
-            maxLines = 1
+            textSize = 10.5f
+            maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
             setTextColor(textSecondary)
             typeface = Typeface.MONOSPACE

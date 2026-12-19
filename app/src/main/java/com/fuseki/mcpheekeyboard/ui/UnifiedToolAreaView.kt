@@ -240,6 +240,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
 
     private var runtimeStatus: McPheeRuntimeHolder.Status = McPheeRuntimeHolder.Status.IDLE
     private var lastScrollKey: Pair<String?, String?>? = null
+    private var pendingScrollToRight: Boolean = false
     private var lastRenderSignature: RenderSignature? = null
 
     private data class RenderSignature(
@@ -376,7 +377,16 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             gravity = Gravity.CENTER_VERTICAL or Gravity.END
             setPadding(dp(4), dp(3), dp(4), dp(3))
         }
-        lowerChipScroll = HorizontalScrollView(context).apply {
+        lowerChipScroll = object : HorizontalScrollView(context) {
+            override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+                super.onLayout(changed, l, t, r, b)
+                if (pendingScrollToRight) {
+                    pendingScrollToRight = false
+                    val targetX = (lowerChipRow.width - width).coerceAtLeast(0)
+                    scrollTo(targetX, 0)
+                }
+            }
+        }.apply {
             isHorizontalScrollBarEnabled = false
             isFillViewport = true
             overScrollMode = View.OVER_SCROLL_NEVER
@@ -836,9 +846,14 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
 
         finishLowerSlots(lowerUsed, compactFlags)
         if (shouldResetScroll) {
+            pendingScrollToRight = true
+            lowerChipScroll.requestLayout()
             lowerChipScroll.post {
-                val targetX = (lowerChipRow.width - lowerChipScroll.width).coerceAtLeast(0)
-                lowerChipScroll.scrollTo(targetX, 0)
+                if (pendingScrollToRight) {
+                    pendingScrollToRight = false
+                    val targetX = (lowerChipRow.width - lowerChipScroll.width).coerceAtLeast(0)
+                    lowerChipScroll.scrollTo(targetX, 0)
+                }
             }
         }
     }
