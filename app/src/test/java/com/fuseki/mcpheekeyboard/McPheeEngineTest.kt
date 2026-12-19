@@ -399,6 +399,34 @@ class McPheeEngineTest {
             "Benign 'you guys' must not be flagged",
             doubleDet.issues.any { it.value.equals("guys", ignoreCase = true) },
         )
+
+        // Audit #989 regressions:
+        // 1. Unpaired UTF-16 surrogate before a grammar issue must preserve exact UTF-16 offsets.
+        val unpairedInput = "\uD800 could of gone home."
+        val unpairedAnalysis = engine.analyze(unpairedInput, profile = "standard")
+        val couldOf = unpairedAnalysis.issues.firstOrNull { it.bestFix?.to == "could have" }
+        assertNotNull("Expected Harper to catch 'could of' after unpaired surrogate", couldOf)
+        assertEquals("could of", unpairedInput.substring(couldOf!!.start, couldOf.end))
+        assertEquals(2, couldOf.start)
+        assertEquals(10, couldOf.end)
+
+        // 2. Attributive possessive "its already impressive record" must NOT become "it's",
+        // while predicative "Its already late." and double-determiner "Its already a problem." DO catch "It's".
+        val possessive = engine.analyze("I admired its already impressive record.", profile = "standard")
+        assertFalse(
+            "Possessive 'its already impressive record' must not be rewritten to contraction",
+            possessive.issues.any { it.value.equals("its", ignoreCase = true) && it.bestFix?.to?.equals("it's", ignoreCase = true) == true },
+        )
+        val predLate = engine.analyze("Its already late.", profile = "standard")
+        assertTrue(
+            "Predicative 'Its already late.' should flag It's",
+            predLate.issues.any { it.bestFix?.to == "It's" },
+        )
+        val predDet = engine.analyze("Its already a problem.", profile = "standard")
+        assertTrue(
+            "Double-determiner 'Its already a problem.' should flag It's",
+            predDet.issues.any { it.bestFix?.to == "It's" },
+        )
     }
 
     private fun createEngine(store: McPheeStorage): McPheeEngine {

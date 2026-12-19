@@ -14,8 +14,9 @@ settings.json
 *.local
 signing/
 
-# Pulled device telemetry databases & Python cache
+# Pulled device telemetry databases, generated layout screenshots & Python cache
 eval/data/
+eval/screenshots/
 __pycache__/
 *.pyc
 

@@ -202,9 +202,7 @@ object SwipeEngineHolder {
 
     fun ensureStarted(context: Context) {
         val appContext = context.applicationContext
-        if (knowledgeSubscribed.compareAndSet(false, true)) {
-            PersonalKnowledgeStore.getInstance(appContext).addListener(knowledgeListener)
-        }
+        subscribePersonalKnowledgeIfUnlocked(appContext)
         val gen = coordinator.beginStart {
             _state.value = RuntimeState(status = Status.LOADING)
         } ?: return
@@ -213,13 +211,20 @@ object SwipeEngineHolder {
 
     fun retry(context: Context) {
         val appContext = context.applicationContext
-        if (knowledgeSubscribed.compareAndSet(false, true)) {
-            PersonalKnowledgeStore.getInstance(appContext).addListener(knowledgeListener)
-        }
+        subscribePersonalKnowledgeIfUnlocked(appContext)
         val gen = coordinator.beginRetry {
             _state.value = RuntimeState(status = Status.LOADING)
         }
         startInternal(appContext, gen)
+    }
+
+    fun subscribePersonalKnowledgeIfUnlocked(context: Context) {
+        val appContext = context.applicationContext
+        val unlocked = appContext.getSystemService(android.os.UserManager::class.java)?.isUserUnlocked ?: false
+        if (!unlocked) return
+        if (knowledgeSubscribed.compareAndSet(false, true)) {
+            PersonalKnowledgeStore.getInstance(appContext).addListener(knowledgeListener)
+        }
     }
 
     fun updateCustomWords(words: Collection<String>) {
@@ -246,6 +251,8 @@ object SwipeEngineHolder {
             val t0 = SystemClock.elapsedRealtime()
             try {
                 val loader = AndroidMcPheeAssetLoader(appContext)
+                // Ensure spec/rules.json is loaded before LexiconFilter/SwipeDecoder/TapWordSuggester read it.
+                com.fuseki.mcpheekeyboard.mcphee.McPheeSpec.load(loader)
                 val (rawWords, bigrams, lexiconFilter) = coroutineScope {
                     val wordsDef = async { LexiconConstants.parseWordList(loader.readText("vendor/wordfreq/en-30k.txt")) }
                     val bigramsDef = async { SwipeBigramTable.parse(loader.readText("vendor/wordfreq/en-bigrams.txt")) }

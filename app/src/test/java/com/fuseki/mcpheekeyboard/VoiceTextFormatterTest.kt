@@ -1,6 +1,7 @@
 package com.fuseki.mcpheekeyboard
 
 import android.speech.SpeechRecognizer
+import com.fuseki.mcpheekeyboard.mcphee.TextEditPlanner
 import com.fuseki.mcpheekeyboard.voice.VoiceDictationController
 import com.fuseki.mcpheekeyboard.voice.VoiceEngineFactory
 import com.fuseki.mcpheekeyboard.voice.VoiceRecognizerAdapter
@@ -8,6 +9,7 @@ import com.fuseki.mcpheekeyboard.voice.VoiceRecognizerListener
 import com.fuseki.mcpheekeyboard.voice.VoiceTextFormatter
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -256,5 +258,162 @@ class VoiceTextFormatterTest {
         assertEquals(1, errors.size)
         assertEquals("VOICE_STOP_FAILED", errors.single().first)
         assertTrue(errorLogs.any { it.contains("VOICE_STOP_FAILED err=IllegalStateException") })
+    }
+
+    @Test
+    fun voiceTargetSnapshotsFailClosedOnMissingOrInvalidEvidence() {
+        // Missing/negative/out-of-bounds offsets or selection coordinates must be rejected at build time.
+        assertNull(TextEditPlanner.buildVoiceTargetFromExtracted(null, 0, 0, 0))
+        assertNull(TextEditPlanner.buildVoiceTargetFromExtracted("hello", -1, 0, 0))
+        assertNull(TextEditPlanner.buildVoiceTargetFromExtracted("hello", 0, -1, 0))
+        assertNull(TextEditPlanner.buildVoiceTargetFromExtracted("hello", 0, 0, 6))
+        assertNull(TextEditPlanner.buildVoiceTargetFromSurrounding(null, 0, 0, 0))
+        assertNull(TextEditPlanner.buildVoiceTargetFromSurrounding("hello", -1, 0, 0))
+        assertNull(TextEditPlanner.buildVoiceTargetFromSurrounding("hello", 0, -1, 2))
+        assertNull(TextEditPlanner.buildVoiceTargetFromSurrounding("hello", 0, 0, 9))
+
+        // Split UTF-16 surrogate pair boundary must be rejected.
+        val emoji = "\uD83D\uDE00"
+        assertNull(TextEditPlanner.buildVoiceTargetFromExtracted(emoji, 0, 1, 1))
+        assertNull(TextEditPlanner.buildVoiceTargetFromSurrounding(emoji, 0, 1, 1))
+
+        // Start verification rejects null targets, non-empty selections without ExtractedText, and empty before at offset > 0.
+        assertTrue(TextEditPlanner.verifyVoiceStartTarget(null) is TextEditPlanner.VoiceTargetVerification.Rejected)
+        val surroundingWithSel = TextEditPlanner.buildVoiceTargetFromSurrounding("hello world", 0, 6, 11)!!
+        val startSelCheck = TextEditPlanner.verifyVoiceStartTarget(surroundingWithSel)
+        assertTrue(startSelCheck is TextEditPlanner.VoiceTargetVerification.Rejected)
+        assertEquals("selection_without_extracted", (startSelCheck as TextEditPlanner.VoiceTargetVerification.Rejected).reason)
+
+        val windowAtCaret = TextEditPlanner.buildVoiceTargetFromExtracted("tail", startOffset = 50, selectionStart = 0, selectionEnd = 0)!!
+        val startWindowCheck = TextEditPlanner.verifyVoiceStartTarget(windowAtCaret)
+        assertTrue(startWindowCheck is TextEditPlanner.VoiceTargetVerification.Rejected)
+        assertEquals("missing_before_context", (startWindowCheck as TextEditPlanner.VoiceTargetVerification.Rejected).reason)
+    }
+
+    @Test
+    fun voiceCommitVerificationRejectsDriftAndUnavailableSnapshots() {
+        val anchor = TextEditPlanner.buildVoiceTargetFromSurrounding("foo bar", offset = 0, selectionStart = 3, selectionEnd = 3)!!
+        assertEquals(TextEditPlanner.VoiceTargetVerification.Verified, TextEditPlanner.verifyVoiceStartTarget(anchor))
+
+        // Unavailable live snapshot fails closed (never treats null selection/context as safe).
+        val nullLive = TextEditPlanner.verifyVoiceCommitTarget(anchor, null)
+        assertTrue(nullLive is TextEditPlanner.VoiceTargetVerification.Rejected)
+        assertEquals("unverified_target", (nullLive as TextEditPlanner.VoiceTargetVerification.Rejected).reason)
+
+        // Matching preceding text at another occurrence fails on cursor coordinate and trailing text.
+        val secondOccurrence = TextEditPlanner.buildVoiceTargetFromSurrounding("foo bar foo", offset = 0, selectionStart = 11, selectionEnd = 11)!!
+        val moved = TextEditPlanner.verifyVoiceCommitTarget(anchor, secondOccurrence)
+        assertTrue(moved is TextEditPlanner.VoiceTargetVerification.Rejected)
+        assertEquals("cursor_moved", (moved as TextEditPlanner.VoiceTargetVerification.Rejected).reason)
+
+        // Same cursor offset + same before text, but trailing text changed: must reject.
+        val changedAfter = TextEditPlanner.buildVoiceTargetFromSurrounding("foo baz", offset = 0, selectionStart = 3, selectionEnd = 3)!!
+        val afterMismatch = TextEditPlanner.verifyVoiceCommitTarget(anchor, changedAfter)
+        assertTrue(afterMismatch is TextEditPlanner.VoiceTargetVerification.Rejected)
+        assertEquals("unverified_live_after", (afterMismatch as TextEditPlanner.VoiceTargetVerification.Rejected).reason)
+
+        // Trailing text appended beyond a complete ExtractedText anchor snippet: must reject.
+        val extractedAnchor = TextEditPlanner.buildVoiceTargetFromExtracted("foo bar", startOffset = 0, selectionStart = 3, selectionEnd = 3)!!
+        val appendedAfter = TextEditPlanner.buildVoiceTargetFromSurrounding(
+            "foo bar and much more trailing text",
+            offset = 0,
+            selectionStart = 3,
+            selectionEnd = 3,
+        )!!
+        assertTrue(TextEditPlanner.verifyVoiceCommitTarget(extractedAnchor, appendedAfter) is TextEditPlanner.VoiceTargetVerification.Rejected)
+
+        // Shorter/longer SurroundingText windows of the same unchanged document must not falsely reject.
+        val shorterWindow = TextEditPlanner.buildVoiceTargetFromSurrounding("foo b", offset = 0, selectionStart = 3, selectionEnd = 3)!!
+        assertEquals(TextEditPlanner.VoiceTargetVerification.Verified, TextEditPlanner.verifyVoiceCommitTarget(shorterWindow, anchor))
+        assertEquals(TextEditPlanner.VoiceTargetVerification.Verified, TextEditPlanner.verifyVoiceCommitTarget(anchor, shorterWindow))
+
+        // Truncated live beforeSnippet must fail closed so an earlier edit ("hello" -> "xello") cannot slip past.
+        val fullPrefixAnchor = TextEditPlanner.buildVoiceTargetFromExtracted("hello world", startOffset = 0, selectionStart = 5, selectionEnd = 5)!!
+        val truncatedLiveWindow = TextEditPlanner.buildVoiceTargetFromSurrounding("o world", offset = 4, selectionStart = 1, selectionEnd = 1)!!
+        val truncatedPrefixCheck = TextEditPlanner.verifyVoiceCommitTarget(fullPrefixAnchor, truncatedLiveWindow)
+        assertTrue(truncatedPrefixCheck is TextEditPlanner.VoiceTargetVerification.Rejected)
+        assertEquals("unverified_live_before", (truncatedPrefixCheck as TextEditPlanner.VoiceTargetVerification.Rejected).reason)
+
+        // Same cursor offset + same after text, but preceding text replaced with equal length: must reject.
+        val changedBefore = TextEditPlanner.buildVoiceTargetFromSurrounding("qux bar", offset = 0, selectionStart = 3, selectionEnd = 3)!!
+        val beforeMismatch = TextEditPlanner.verifyVoiceCommitTarget(anchor, changedBefore)
+        assertTrue(beforeMismatch is TextEditPlanner.VoiceTargetVerification.Rejected)
+        assertEquals("unverified_live_before", (beforeMismatch as TextEditPlanner.VoiceTargetVerification.Rejected).reason)
+
+        // Selected text replaced in place with equal length: must reject.
+        val selAnchor = TextEditPlanner.buildVoiceTargetFromExtracted("hello world!", 0, 6, 11)!!
+        val selMutated = TextEditPlanner.buildVoiceTargetFromExtracted("hello earth!", 0, 6, 11)!!
+        val selMismatch = TextEditPlanner.verifyVoiceCommitTarget(selAnchor, selMutated)
+        assertTrue(selMismatch is TextEditPlanner.VoiceTargetVerification.Rejected)
+        assertEquals("selection_changed", (selMismatch as TextEditPlanner.VoiceTargetVerification.Rejected).reason)
+
+        // Anchor had ExtractedText selection, live only has SurroundingText: must reject.
+        val liveSurroundingSel = TextEditPlanner.buildVoiceTargetFromSurrounding("hello world!", 0, 6, 11)!!
+        val degradedSel = TextEditPlanner.verifyVoiceCommitTarget(selAnchor, liveSurroundingSel)
+        assertTrue(degradedSel is TextEditPlanner.VoiceTargetVerification.Rejected)
+        assertEquals("selection_without_extracted", (degradedSel as TextEditPlanner.VoiceTargetVerification.Rejected).reason)
+
+        // Exact matches pass: empty field, collapsed SurroundingText, ExtractedText selection, and long truncated document.
+        val emptyA = TextEditPlanner.buildVoiceTargetFromSurrounding("", 0, 0, 0)!!
+        val emptyB = TextEditPlanner.buildVoiceTargetFromSurrounding("", 0, 0, 0)!!
+        assertEquals(TextEditPlanner.VoiceTargetVerification.Verified, TextEditPlanner.verifyVoiceCommitTarget(emptyA, emptyB))
+
+        val exactSurrounding = TextEditPlanner.buildVoiceTargetFromSurrounding("foo bar", 0, 3, 3)!!
+        assertEquals(TextEditPlanner.VoiceTargetVerification.Verified, TextEditPlanner.verifyVoiceCommitTarget(anchor, exactSurrounding))
+
+        val exactExtracted = TextEditPlanner.buildVoiceTargetFromExtracted("hello world!", 0, 6, 11)!!
+        assertEquals(TextEditPlanner.VoiceTargetVerification.Verified, TextEditPlanner.verifyVoiceCommitTarget(selAnchor, exactExtracted))
+
+        val longDoc = "a".repeat(90) + "target" + "b".repeat(40)
+        val longAnchor = TextEditPlanner.buildVoiceTargetFromExtracted(longDoc, 0, 96, 96)!!
+        val longLive = TextEditPlanner.buildVoiceTargetFromSurrounding(
+            text = longDoc.substring(32, 112),
+            offset = 32,
+            selectionStart = 64,
+            selectionEnd = 64,
+        )!!
+        assertEquals(TextEditPlanner.VoiceTargetVerification.Verified, TextEditPlanner.verifyVoiceCommitTarget(longAnchor, longLive))
+    }
+
+    @Test
+    fun errorCodes10Through15MapToOfficialAndroidSpeechConstants() {
+        assertEquals("VOICE_TOO_MANY_REQUESTS", VoiceTextFormatter.describeError(10).first)
+        assertEquals("VOICE_SERVER_DISCONNECTED", VoiceTextFormatter.describeError(11).first)
+        assertEquals("VOICE_LANGUAGE_NOT_SUPPORTED", VoiceTextFormatter.describeError(12).first)
+        assertEquals("VOICE_LANGUAGE_UNAVAILABLE", VoiceTextFormatter.describeError(13).first)
+        assertEquals("VOICE_CANNOT_CHECK_SUPPORT", VoiceTextFormatter.describeError(14).first)
+        assertEquals("VOICE_DOWNLOAD_EVENTS_UNAVAILABLE", VoiceTextFormatter.describeError(15).first)
+    }
+
+    @Test
+    fun stopFinalizationTimeoutResetsStuckListeningState() {
+        val factory = FakeVoiceFactory()
+        val errors = mutableListOf<String>()
+        var scheduled: Runnable? = null
+        val controller = VoiceDictationController(
+            factory = factory,
+            callback = object : VoiceDictationController.Callback {
+                override fun onVoiceStateChanged(listening: Boolean, partialText: String?) {}
+                override fun onVoiceFinalText(sessionId: Long, spokenText: String) {}
+                override fun onVoiceError(errorCode: String, userMessage: String) {
+                    errors.add(errorCode)
+                }
+            },
+            logInfo = {},
+            logWarn = {},
+            logError = {},
+            scheduleDelay = { _, r -> scheduled = r },
+            cancelDelay = { r -> if (scheduled === r) scheduled = null },
+        )
+
+        assertTrue(controller.start())
+        controller.stop()
+        assertTrue(controller.isListening)
+        assertTrue(scheduled != null)
+
+        // Simulate recognizer never firing onResults/onError after stopListening().
+        scheduled!!.run()
+        assertFalse(controller.isListening)
+        assertEquals(listOf("VOICE_STOP_TIMEOUT"), errors)
     }
 }

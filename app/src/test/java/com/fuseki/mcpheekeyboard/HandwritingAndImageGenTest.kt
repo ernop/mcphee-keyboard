@@ -561,4 +561,40 @@ class HandwritingAndImageGenTest {
             server.stop(0)
         }
     }
+
+    @Test
+    fun imageProviderApiKeysBindToEndpointOriginAndClearOnOriginChange() {
+        val initial = ImageGenConfig().withProviderSettings(
+            provider = ImageProvider.OPENAI_GPT_IMAGE,
+            model = "gpt-image-2.6-sunburst",
+            endpointUrl = ImageProvider.OPENAI_GPT_IMAGE.defaultEndpointUrl,
+            apiKey = "sk-real-prod-secret",
+        )
+        assertEquals("sk-real-prod-secret", initial.effectiveApiKey(ImageProvider.OPENAI_GPT_IMAGE))
+
+        // Saving the pre-populated old API key against a different endpoint origin (e.g. LAN HTTP)
+        // must clear the inherited key so secrets never leak to replacement servers.
+        val movedToLan = initial.withProviderSettings(
+            provider = ImageProvider.OPENAI_GPT_IMAGE,
+            model = "gpt-image-2.6-sunburst",
+            endpointUrl = "http://192.168.1.50:8080/v1/images/generations",
+            apiKey = "sk-real-prod-secret",
+        )
+        assertEquals("", movedToLan.effectiveApiKey(ImageProvider.OPENAI_GPT_IMAGE))
+
+        // Explicitly typing a NEW key for the new origin is accepted and bound to the new origin.
+        val newLanKey = movedToLan.withProviderSettings(
+            provider = ImageProvider.OPENAI_GPT_IMAGE,
+            model = "gpt-image-2.6-sunburst",
+            endpointUrl = "http://192.168.1.50:8080/v1/images/generations",
+            apiKey = "lan-token-42",
+        )
+        assertEquals("lan-token-42", newLanKey.effectiveApiKey(ImageProvider.OPENAI_GPT_IMAGE))
+
+        // Direct endpoint tamper in settings without updating apiKeyOriginsByProvider also refuses key reuse.
+        val tampered = initial.copy(
+            endpointsByProvider = mapOf(ImageProvider.OPENAI_GPT_IMAGE.id to "https://evil.example/v1/images"),
+        )
+        assertEquals("", tampered.effectiveApiKey(ImageProvider.OPENAI_GPT_IMAGE))
+    }
 }

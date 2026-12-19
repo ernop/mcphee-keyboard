@@ -102,18 +102,20 @@ class ClipboardRepository private constructor(context: Context) {
         } catch (_: Throwable) {
             null
         }
-        val text = try {
+        val fingerprintText = try {
             val clip = systemClipboard.primaryClip
             if (clip == null || isSensitiveDescription(clip.description) || clip.itemCount == 0) {
                 null
             } else {
-                clip.getItemAt(0).coerceToText(appContext)?.toString()
+                val item = clip.getItemAt(0)
+                item.uri?.toString()?.takeIf { it.isNotBlank() }
+                    ?: item.coerceToText(appContext)?.toString()
             }
         } catch (_: Throwable) {
             null
         }
-        if (descTimestamp != null || !text.isNullOrBlank()) {
-            suppressionTracker.suppressClip(timestampMs = descTimestamp, text = text)
+        if (descTimestamp != null || !fingerprintText.isNullOrBlank()) {
+            suppressionTracker.suppressClip(timestampMs = descTimestamp, text = fingerprintText)
         }
     }
 
@@ -141,21 +143,25 @@ class ClipboardRepository private constructor(context: Context) {
         if (isSensitiveDescription(clip.description) || clip.itemCount == 0) return
         val clipTimestamp = clip.description.timestamp.takeIf { it > 0L }
         val item = clip.getItemAt(0)
-
-        val imageCapture = openPrimaryImageStream(clip.description, item)
-        if (imageCapture != null) {
-            val (stream, mime, uriKey) = imageCapture
-            val dedupeKey = "${clipTimestamp ?: 0L}:$uriKey"
-            if (dedupeKey == lastCapturedImageKey) {
-                runCatching { stream.close() }
-                return
-            }
-            lastCapturedImageKey = dedupeKey
-            scope.launch {
-                runCatching {
-                    persistImageStream(stream, mime, sourceApp)
-                }.onFailure { err ->
-                    Log.e(TAG, "CLIP_IMAGE_SAVE_FAILED err=${err.javaClass.simpleName}")
+        val itemUriStr = item.uri?.toString()
+        if (detectImageMime(clip.description, item.uri) != null) {
+            if (suppressionTracker.shouldSuppress(clipTimestamp, itemUriStr)) return
+            val imageCapture = openPrimaryImageStream(clip.description, item)
+            if (imageCapture != null) {
+                suppressionTracker.onNormalClipObserved(clipTimestamp, itemUriStr)
+                val (stream, mime, uriKey) = imageCapture
+                val dedupeKey = "${clipTimestamp ?: 0L}:$uriKey"
+                if (dedupeKey == lastCapturedImageKey) {
+                    runCatching { stream.close() }
+                    return
+                }
+                lastCapturedImageKey = dedupeKey
+                scope.launch {
+                    runCatching {
+                        persistImageStream(stream, mime, sourceApp)
+                    }.onFailure { err ->
+                        Log.e(TAG, "CLIP_IMAGE_SAVE_FAILED err=${err.javaClass.simpleName}")
+                    }
                 }
             }
             return
@@ -189,12 +195,15 @@ class ClipboardRepository private constructor(context: Context) {
         }
     }
 
-    /** Returns true when the current OS primary clip holds a non-sensitive image URI. */
+    /** Returns true when the current OS primary clip holds a non-sensitive, non-suppressed image URI. */
     fun hasImagePrimaryClip(): Boolean {
         return try {
             val clip = systemClipboard.primaryClip ?: return false
             if (isSensitiveDescription(clip.description) || clip.itemCount == 0) return false
-            detectImageMime(clip.description, clip.getItemAt(0).uri) != null
+            val clipTimestamp = clip.description.timestamp.takeIf { it > 0L }
+            val item = clip.getItemAt(0)
+            if (suppressionTracker.shouldSuppress(clipTimestamp, item.uri?.toString())) return false
+            detectImageMime(clip.description, item.uri) != null
         } catch (_: Throwable) {
             false
         }
@@ -209,7 +218,11 @@ class ClipboardRepository private constructor(context: Context) {
         val clip = runCatching { systemClipboard.primaryClip }.getOrNull() ?: return null
         if (isSensitiveDescription(clip.description) || clip.itemCount == 0) return null
         val clipTimestamp = clip.description.timestamp.takeIf { it > 0L }
-        val capture = openPrimaryImageStream(clip.description, clip.getItemAt(0)) ?: return null
+        val item = clip.getItemAt(0)
+        val itemUriStr = item.uri?.toString()
+        if (suppressionTracker.shouldSuppress(clipTimestamp, itemUriStr)) return null
+        val capture = openPrimaryImageStream(clip.description, item) ?: return null
+        suppressionTracker.onNormalClipObserved(clipTimestamp, itemUriStr)
         val (stream, mime, uriKey) = capture
         lastCapturedImageKey = "${clipTimestamp ?: 0L}:$uriKey"
         return withContext(Dispatchers.IO) {

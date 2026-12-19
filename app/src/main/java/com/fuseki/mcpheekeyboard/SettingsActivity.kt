@@ -6,6 +6,7 @@ import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -34,6 +35,7 @@ import com.fuseki.mcpheekeyboard.image.ImageGenConfig
 import com.fuseki.mcpheekeyboard.image.ImagePromptDialogs
 import com.fuseki.mcpheekeyboard.image.ImageProvider
 import com.fuseki.mcpheekeyboard.image.ImageProviderClient
+import com.fuseki.mcpheekeyboard.knowledge.PersonalKnowledgeStore
 import com.fuseki.mcpheekeyboard.llm.LlmAction
 import com.fuseki.mcpheekeyboard.llm.LlmClient
 import com.fuseki.mcpheekeyboard.llm.LlmConfig
@@ -684,7 +686,9 @@ class SettingsActivity : AppCompatActivity() {
             val model = editImgModel.text?.toString()?.trim().orEmpty()
                 .ifEmpty { selectedImgProvider.defaultModel }
             val key = editImgApiKey.text?.toString()?.trim().orEmpty()
-            val updatedImg = currentLlmConfig.effectiveImageGen().withProviderSettings(
+            val prevImg = currentLlmConfig.effectiveImageGen()
+            val prevHadKey = prevImg.effectiveApiKey(selectedImgProvider).isNotEmpty()
+            val updatedImg = prevImg.withProviderSettings(
                 provider = selectedImgProvider,
                 model = model,
                 endpointUrl = url,
@@ -693,7 +697,13 @@ class SettingsActivity : AppCompatActivity() {
             currentLlmConfig = currentLlmConfig.copy(imageGen = updatedImg)
             llmConfigStore.save(currentLlmConfig)
             populateImageGenFields(updatedImg, selectedImgProvider)
-            Toast.makeText(this, "Saved ${selectedImgProvider.displayName} image settings", Toast.LENGTH_SHORT).show()
+            val clearedForOrigin = prevHadKey && key.isNotEmpty() && updatedImg.effectiveApiKey(selectedImgProvider).isEmpty()
+            val notice = if (clearedForOrigin) {
+                "Saved ${selectedImgProvider.displayName} (previous API key cleared on endpoint change)"
+            } else {
+                "Saved ${selectedImgProvider.displayName} image settings"
+            }
+            Toast.makeText(this, notice, Toast.LENGTH_SHORT).show()
         }
 
         findViewById<Button>(R.id.buttonEditImagePrompts).setOnClickListener {
@@ -1053,7 +1063,9 @@ class SettingsActivity : AppCompatActivity() {
                     if (summary.ignoredWords.isNotEmpty()) {
                         setNeutralButton("Unignore All") { _, _ ->
                             lifecycleScope.launch {
-                                engine.unignoreAll()
+                                withContext(Dispatchers.IO) {
+                                    PersonalKnowledgeStore.getInstance(this@SettingsActivity).unignoreAll()
+                                }
                                 renderRuntimeStates(McPheeRuntimeHolder.state.value, SwipeEngineHolder.state.value)
                             }
                         }
@@ -1074,8 +1086,11 @@ class SettingsActivity : AppCompatActivity() {
         val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
         if (granted) {
-            Toast.makeText(this, "Mic permission already granted", Toast.LENGTH_SHORT).show()
-            finish()
+            Toast.makeText(
+                this,
+                "Mic permission already granted — check Speech Recognition & Synthesis if voice fails",
+                Toast.LENGTH_LONG,
+            ).show()
             return
         }
         ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), REQ_RECORD_AUDIO)
@@ -1089,14 +1104,28 @@ class SettingsActivity : AppCompatActivity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == REQ_RECORD_AUDIO) {
             val granted = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
-            val msg = if (granted) {
-                "Voice typing enabled — tap Mic on keyboard"
+            if (granted) {
+                Toast.makeText(this, "Voice typing enabled — tap Mic on keyboard", Toast.LENGTH_LONG).show()
+                if (intent?.getBooleanExtra(EXTRA_REQUEST_MIC_PERMISSION, false) == true) {
+                    finish()
+                }
             } else {
-                "Mic permission denied — enable Microphone in App Settings for voice typing"
-            }
-            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
-            if (intent?.getBooleanExtra(EXTRA_REQUEST_MIC_PERMISSION, false) == true) {
-                finish()
+                val permanentlyDenied = !ActivityCompat.shouldShowRequestPermissionRationale(
+                    this,
+                    Manifest.permission.RECORD_AUDIO,
+                )
+                Toast.makeText(
+                    this,
+                    "Mic permission denied — enable Microphone in App Settings for voice typing",
+                    Toast.LENGTH_LONG,
+                ).show()
+                if (permanentlyDenied) {
+                    val appSettings = Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.fromParts("package", packageName, null),
+                    )
+                    runCatching { startActivity(appSettings) }
+                }
             }
         }
     }

@@ -1,6 +1,8 @@
 package com.fuseki.mcpheekeyboard.image
 
 import kotlinx.serialization.Serializable
+import java.net.URI
+import java.util.Locale
 
 /**
  * Supported first-class AI image generation providers modeled directly on MultiImageClient's
@@ -137,6 +139,7 @@ data class ImageGenConfig(
     val modelsByProvider: Map<String, String> = emptyMap(),
     val endpointsByProvider: Map<String, String> = emptyMap(),
     val apiKeysByProvider: Map<String, String> = emptyMap(),
+    val apiKeyOriginsByProvider: Map<String, String> = emptyMap(),
     val aspectRatio: String = "3:4",
     val quality: String = "high",
     val googleImageSize: String = "2K",
@@ -153,8 +156,16 @@ data class ImageGenConfig(
         endpointsByProvider[provider.id]?.trim().takeUnless { it.isNullOrEmpty() }
             ?: provider.defaultEndpointUrl
 
-    fun effectiveApiKey(provider: ImageProvider = activeProvider): String =
-        apiKeysByProvider[provider.id]?.trim().orEmpty()
+    fun effectiveApiKey(provider: ImageProvider = activeProvider): String {
+        val key = apiKeysByProvider[provider.id]?.trim().orEmpty()
+        if (key.isEmpty()) return ""
+        val boundOrigin = apiKeyOriginsByProvider[provider.id]?.trim().orEmpty()
+        if (boundOrigin.isNotEmpty()) {
+            val currentOrigin = endpointOrigin(effectiveEndpoint(provider))
+            if (currentOrigin == null || currentOrigin != boundOrigin) return ""
+        }
+        return key
+    }
 
     fun effectiveTimeoutMs(): Int = timeoutSeconds.coerceIn(15, 300) * 1000
 
@@ -181,20 +192,35 @@ data class ImageGenConfig(
             nextModels[provider.id] = trimmedModel
         }
 
+        val prevOrigin = endpointOrigin(effectiveEndpoint(provider))
+        val prevKey = effectiveApiKey(provider)
+
         val nextEndpoints = LinkedHashMap(endpointsByProvider)
         val trimmedUrl = endpointUrl.trim()
+        val resolvedNextUrl = trimmedUrl.ifEmpty { provider.defaultEndpointUrl }
         if (trimmedUrl.isEmpty() || trimmedUrl == provider.defaultEndpointUrl) {
             nextEndpoints.remove(provider.id)
         } else {
             nextEndpoints[provider.id] = trimmedUrl
         }
+        val nextOrigin = endpointOrigin(resolvedNextUrl)
+        val originChanged = prevOrigin != null && nextOrigin != prevOrigin
 
         val nextKeys = LinkedHashMap(apiKeysByProvider)
+        val nextKeyOrigins = LinkedHashMap(apiKeyOriginsByProvider)
         val trimmedKey = apiKey.trim()
-        if (trimmedKey.isEmpty()) {
+        // Never carry a previously saved provider API key across an endpoint origin change (e.g. to LAN HTTP).
+        val dropInheritedKey = originChanged && prevKey.isNotEmpty() && trimmedKey == prevKey
+        if (trimmedKey.isEmpty() || dropInheritedKey) {
             nextKeys.remove(provider.id)
+            nextKeyOrigins.remove(provider.id)
         } else {
             nextKeys[provider.id] = trimmedKey
+            if (nextOrigin != null) {
+                nextKeyOrigins[provider.id] = nextOrigin
+            } else {
+                nextKeyOrigins.remove(provider.id)
+            }
         }
 
         return copy(
@@ -202,6 +228,7 @@ data class ImageGenConfig(
             modelsByProvider = nextModels,
             endpointsByProvider = nextEndpoints,
             apiKeysByProvider = nextKeys,
+            apiKeyOriginsByProvider = nextKeyOrigins,
         )
     }
 
@@ -213,6 +240,20 @@ data class ImageGenConfig(
     companion object {
         const val DEFAULT_TIMEOUT_SECONDS = 180
         const val INPUT_PLACEHOLDER = "{{input}}"
+
+        fun endpointOrigin(rawUrl: String): String? {
+            val trimmed = rawUrl.trim()
+            if (trimmed.isEmpty()) return null
+            val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
+            val scheme = uri.scheme?.lowercase(Locale.US)?.takeIf { it == "http" || it == "https" } ?: return null
+            val host = uri.host?.lowercase(Locale.US)?.takeIf { it.isNotBlank() } ?: return null
+            val port = when {
+                uri.port > 0 -> uri.port
+                scheme == "https" -> 443
+                else -> 80
+            }
+            return "$scheme://$host:$port"
+        }
 
         val SUPPORTED_ASPECT_RATIOS: List<String> = listOf(
             "auto", "3:4", "4:3", "1:1", "2:3", "3:2", "9:16", "16:9",

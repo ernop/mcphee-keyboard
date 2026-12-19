@@ -92,6 +92,206 @@ object TextEditPlanner {
         val restoreCaretEnd: Int,
     )
 
+    const val VOICE_BEFORE_CAPTURE_CHARS = 64
+    const val VOICE_AFTER_CAPTURE_CHARS = 16
+
+    enum class VoiceTargetSource {
+        EXTRACTED,
+        SURROUNDING,
+    }
+
+    /**
+     * Complete, atomic editor snapshot for fail-closed voice dictation anchoring and commit
+     * verification. Requires valid in-bounds selection coordinates and non-null surrounding text
+     * so voice insertion never proceeds on partial evidence or ambiguous null selection reads.
+     */
+    data class VoiceTargetSnapshot(
+        val source: VoiceTargetSource,
+        val selStart: Int,
+        val selEnd: Int,
+        val beforeSnippet: String,
+        val beforeComplete: Boolean,
+        val afterSnippet: String,
+        val afterComplete: Boolean,
+        val selectedText: String,
+        val fullText: String? = null,
+        val baseOffset: Int = 0,
+        val localSelStart: Int = 0,
+        val localSelEnd: Int = 0,
+    ) {
+        val hasSelection: Boolean get() = selStart != selEnd
+    }
+
+    sealed class VoiceTargetVerification {
+        data object Verified : VoiceTargetVerification()
+        data class Rejected(val reason: String, val userMessage: String) : VoiceTargetVerification()
+    }
+
+    fun buildVoiceTargetFromExtracted(
+        text: String?,
+        startOffset: Int,
+        selectionStart: Int,
+        selectionEnd: Int,
+        isPartialWindow: Boolean = false,
+    ): VoiceTargetSnapshot? {
+        if (text == null || startOffset < 0 || selectionStart < 0 || selectionEnd < 0) return null
+        if (selectionStart > text.length || selectionEnd > text.length) return null
+        val lo = minOf(selectionStart, selectionEnd)
+        val hi = maxOf(selectionStart, selectionEnd)
+        if (!isValidUtf16Boundary(text, lo) || !isValidUtf16Boundary(text, hi)) return null
+        val beforeStart = (lo - VOICE_BEFORE_CAPTURE_CHARS).coerceAtLeast(0)
+        val afterEnd = (hi + VOICE_AFTER_CAPTURE_CHARS).coerceAtMost(text.length)
+        return VoiceTargetSnapshot(
+            source = VoiceTargetSource.EXTRACTED,
+            selStart = startOffset + lo,
+            selEnd = startOffset + hi,
+            beforeSnippet = text.substring(beforeStart, lo),
+            beforeComplete = !isPartialWindow && startOffset == 0 && lo <= VOICE_BEFORE_CAPTURE_CHARS,
+            afterSnippet = text.substring(hi, afterEnd),
+            afterComplete = !isPartialWindow && (text.length - hi) < VOICE_AFTER_CAPTURE_CHARS,
+            selectedText = text.substring(lo, hi),
+            fullText = text,
+            baseOffset = startOffset,
+            localSelStart = lo,
+            localSelEnd = hi,
+        )
+    }
+
+    fun buildVoiceTargetFromSurrounding(
+        text: String?,
+        offset: Int,
+        selectionStart: Int,
+        selectionEnd: Int,
+    ): VoiceTargetSnapshot? {
+        if (text == null || offset < 0 || selectionStart < 0 || selectionEnd < 0) return null
+        if (selectionStart > text.length || selectionEnd > text.length) return null
+        val lo = minOf(selectionStart, selectionEnd)
+        val hi = maxOf(selectionStart, selectionEnd)
+        if (!isValidUtf16Boundary(text, lo) || !isValidUtf16Boundary(text, hi)) return null
+        val beforeStart = (lo - VOICE_BEFORE_CAPTURE_CHARS).coerceAtLeast(0)
+        val afterEnd = (hi + VOICE_AFTER_CAPTURE_CHARS).coerceAtMost(text.length)
+        return VoiceTargetSnapshot(
+            source = VoiceTargetSource.SURROUNDING,
+            selStart = offset + lo,
+            selEnd = offset + hi,
+            beforeSnippet = text.substring(beforeStart, lo),
+            beforeComplete = offset == 0 && lo <= VOICE_BEFORE_CAPTURE_CHARS,
+            afterSnippet = text.substring(hi, afterEnd),
+            // A short SurroundingText window can still be host-truncated; treat only an empty tail
+            // (after cursor == EOF for a full capture) or full ExtractedText as strictly complete.
+            afterComplete = false,
+            selectedText = text.substring(lo, hi),
+        )
+    }
+
+    fun verifyVoiceStartTarget(start: VoiceTargetSnapshot?): VoiceTargetVerification {
+        if (start == null) {
+            return VoiceTargetVerification.Rejected(
+                reason = "unverified_target",
+                userMessage = "Voice edit unavailable in this field",
+            )
+        }
+        if (start.selStart > 0 && start.beforeSnippet.isEmpty()) {
+            return VoiceTargetVerification.Rejected(
+                reason = "missing_before_context",
+                userMessage = "Voice edit unavailable in this field",
+            )
+        }
+        if (start.hasSelection && start.source != VoiceTargetSource.EXTRACTED) {
+            return VoiceTargetVerification.Rejected(
+                reason = "selection_without_extracted",
+                userMessage = "Clear selection before voice input",
+            )
+        }
+        return VoiceTargetVerification.Verified
+    }
+
+    fun verifyVoiceCommitTarget(
+        anchor: VoiceTargetSnapshot?,
+        live: VoiceTargetSnapshot?,
+    ): VoiceTargetVerification {
+        if (anchor == null) {
+            return VoiceTargetVerification.Rejected(
+                reason = "missing_anchor",
+                userMessage = "Voice not inserted: target unverified",
+            )
+        }
+        if (live == null) {
+            return VoiceTargetVerification.Rejected(
+                reason = "unverified_target",
+                userMessage = "Voice not inserted: target unverified",
+            )
+        }
+        if (live.selStart != anchor.selStart || live.selEnd != anchor.selEnd) {
+            return VoiceTargetVerification.Rejected(
+                reason = "cursor_moved",
+                userMessage = "Voice not inserted: cursor moved",
+            )
+        }
+        if (live.hasSelection != anchor.hasSelection || live.selectedText != anchor.selectedText) {
+            return VoiceTargetVerification.Rejected(
+                reason = "selection_changed",
+                userMessage = "Voice not inserted: selection changed",
+            )
+        }
+        if (live.hasSelection && live.source != VoiceTargetSource.EXTRACTED) {
+            return VoiceTargetVerification.Rejected(
+                reason = "selection_without_extracted",
+                userMessage = "Voice edit failed; try again",
+            )
+        }
+        if (!voiceBeforeMatches(anchor, live)) {
+            return VoiceTargetVerification.Rejected(
+                reason = "unverified_live_before",
+                userMessage = "Voice not inserted: target changed",
+            )
+        }
+        if (!voiceAfterMatches(anchor, live)) {
+            return VoiceTargetVerification.Rejected(
+                reason = "unverified_live_after",
+                userMessage = "Voice not inserted: target changed",
+            )
+        }
+        return VoiceTargetVerification.Verified
+    }
+
+    private fun voiceBeforeMatches(anchor: VoiceTargetSnapshot, live: VoiceTargetSnapshot): Boolean {
+        if (anchor.selStart == 0) {
+            return anchor.beforeSnippet.isEmpty() && live.beforeSnippet.isEmpty()
+        }
+        if (anchor.beforeSnippet.isEmpty() || live.beforeSnippet.isEmpty()) return false
+        // Require the live snapshot to provide at least as much preceding context as the anchor
+        // so a truncated live window (e.g. "o world" at offset 4) can never mask edits earlier in
+        // the anchored prefix (e.g. "hello world" -> "xello world").
+        if (live.beforeSnippet.length < anchor.beforeSnippet.length) return false
+        if (anchor.beforeComplete && live.beforeComplete) {
+            return anchor.beforeSnippet == live.beforeSnippet
+        }
+        return live.beforeSnippet.endsWith(anchor.beforeSnippet)
+    }
+
+    private fun voiceAfterMatches(anchor: VoiceTargetSnapshot, live: VoiceTargetSnapshot): Boolean {
+        if (anchor.afterSnippet.isEmpty() || live.afterSnippet.isEmpty()) {
+            return anchor.afterSnippet.isEmpty() && live.afterSnippet.isEmpty()
+        }
+        if (anchor.afterComplete && live.afterComplete) {
+            return anchor.afterSnippet == live.afterSnippet
+        }
+        if (anchor.afterComplete) {
+            // Anchor captured the full trailing text through EOF; any extra live trailing text means
+            // the document grew after the cursor.
+            return live.afterSnippet == anchor.afterSnippet
+        }
+        if (live.afterComplete) {
+            // Live captured the full trailing text through EOF; anchor must not exceed it and must
+            // match from the cursor forward.
+            return anchor.afterSnippet.length <= live.afterSnippet.length &&
+                live.afterSnippet.startsWith(anchor.afterSnippet)
+        }
+        val overlap = minOf(anchor.afterSnippet.length, live.afterSnippet.length)
+        return overlap > 0 && anchor.afterSnippet.regionMatches(0, live.afterSnippet, 0, overlap)
+    }
+
     /**
      * Location-bound anchor for post-edit state (1-tap auto-correct revert, auto-inserted space)
      * so cursor jumps to another occurrence or unrelated separator invalidate immediately while

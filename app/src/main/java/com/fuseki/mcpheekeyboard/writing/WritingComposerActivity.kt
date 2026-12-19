@@ -7,6 +7,7 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Bundle
 import android.text.Editable
 import android.text.Spannable
@@ -17,6 +18,7 @@ import android.text.style.UnderlineSpan
 import android.util.Log
 import android.view.Gravity
 import android.view.View
+import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.HorizontalScrollView
@@ -42,6 +44,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -72,11 +76,14 @@ class WritingComposerActivity : AppCompatActivity() {
 
     private var launchCtx: WriterHandoff.LaunchContext? = null
     private var activeDraftId: Long? = null
+    private var draftSessionGen: Long = 0L
+    private val archiveSaveMutex = Mutex()
     private var activeProfile: String = PrefsStore.PROFILE_STANDARD
     private var highlightMode: WritingHighlightMode = WritingHighlightMode.ISSUES
     private var showingArchive: Boolean = false
 
     private var latestAnalysis: McPheeAnalysis? = null
+    private var latestAnalysisText: String = ""
     private var latestOrigins: McPheeOriginReport? = null
     private var analyzeJob: Job? = null
     private var autoArchiveJob: Job? = null
@@ -155,24 +162,63 @@ class WritingComposerActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            setRecentsScreenshotEnabled(false)
+        }
         prefsStore = PrefsStore(this)
         archiveStore = WritingArchiveStore.getInstance(this)
 
-        launchCtx = WriterHandoff.consumeLaunchContext()
-        activeProfile = launchCtx?.profile ?: prefsStore.defaultProfile
+        val restored = savedInstanceState != null
+        if (restored) {
+            if (savedInstanceState.getBoolean(STATE_HAS_HOST, false)) {
+                launchCtx = WriterHandoff.LaunchContext(
+                    hostPackage = savedInstanceState.getString(STATE_HOST_PACKAGE),
+                    hostFieldId = savedInstanceState.getInt(STATE_HOST_FIELD_ID, 0),
+                    originalText = savedInstanceState.getString(STATE_ORIGINAL_TEXT).orEmpty(),
+                    caretStart = savedInstanceState.getInt(STATE_CARET_START, 0),
+                    caretEnd = savedInstanceState.getInt(STATE_CARET_END, 0),
+                    profile = savedInstanceState.getString(STATE_PROFILE) ?: prefsStore.defaultProfile,
+                )
+            }
+            val savedDraftId = savedInstanceState.getLong(STATE_DRAFT_ID, -1L)
+            activeDraftId = if (savedDraftId > 0L) savedDraftId else null
+            activeProfile = savedInstanceState.getString(STATE_PROFILE) ?: prefsStore.defaultProfile
+            highlightMode = runCatching {
+                WritingHighlightMode.valueOf(savedInstanceState.getString(STATE_HIGHLIGHT_MODE).orEmpty())
+            }.getOrDefault(WritingHighlightMode.ISSUES)
+            showingArchive = savedInstanceState.getBoolean(STATE_SHOWING_ARCHIVE, false)
+            lastUndoText = savedInstanceState.getString(STATE_UNDO_TEXT)
+        } else {
+            launchCtx = WriterHandoff.consumeLaunchContext()
+            activeProfile = launchCtx?.profile ?: prefsStore.defaultProfile
+        }
         McPheeRuntimeHolder.ensureStarted(this, activeProfile)
 
         val root = buildUi()
         setContentView(root)
 
-        val initialText = launchCtx?.originalText
-            ?: intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+        val initialText = if (restored) {
+            savedInstanceState.getString(STATE_EDITOR_TEXT).orEmpty()
+        } else {
+            launchCtx?.originalText ?: intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+        }
         if (initialText.isNotEmpty()) {
             suppressTextWatcher = true
             editor.setText(initialText)
-            val endCaret = (launchCtx?.caretEnd ?: initialText.length).coerceIn(0, initialText.length)
+            val endCaret = if (restored) {
+                savedInstanceState.getInt(STATE_SEL_END, initialText.length).coerceIn(0, initialText.length)
+            } else {
+                (launchCtx?.caretEnd ?: initialText.length).coerceIn(0, initialText.length)
+            }
             editor.setSelection(endCaret)
             suppressTextWatcher = false
+        }
+        if (lastUndoText != null) {
+            undoBtn.visibility = View.VISIBLE
+        }
+        if (showingArchive) {
+            toggleArchiveView(true)
         }
 
         updateModePills()
@@ -188,22 +234,32 @@ class WritingComposerActivity : AppCompatActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        val txt = editor.text?.toString().orEmpty()
+        outState.putString(STATE_EDITOR_TEXT, txt)
+        outState.putInt(STATE_SEL_END, editor.selectionEnd.coerceIn(0, txt.length))
+        outState.putLong(STATE_DRAFT_ID, activeDraftId ?: -1L)
+        outState.putString(STATE_PROFILE, activeProfile)
+        outState.putString(STATE_HIGHLIGHT_MODE, highlightMode.name)
+        outState.putBoolean(STATE_SHOWING_ARCHIVE, showingArchive)
+        if (lastUndoText != null) outState.putString(STATE_UNDO_TEXT, lastUndoText)
+        val ctx = launchCtx
+        outState.putBoolean(STATE_HAS_HOST, ctx != null)
+        if (ctx != null) {
+            outState.putString(STATE_HOST_PACKAGE, ctx.hostPackage)
+            outState.putInt(STATE_HOST_FIELD_ID, ctx.hostFieldId)
+            outState.putString(STATE_ORIGINAL_TEXT, ctx.originalText)
+            outState.putInt(STATE_CARET_START, ctx.caretStart)
+            outState.putInt(STATE_CARET_END, ctx.caretEnd)
+        }
+    }
+
     override fun onPause() {
         super.onPause()
+        autoArchiveJob?.cancel()
         if (prefsStore.writingArchiveEnabled) {
-            val txt = editor.text?.toString().orEmpty().trim()
-            if (txt.isNotEmpty()) {
-                val id = activeDraftId
-                val pkg = launchCtx?.hostPackage
-                lifecycleScope.launch(Dispatchers.IO) {
-                    activeDraftId = archiveStore.saveOrUpdateDraft(
-                        existingId = id,
-                        body = txt,
-                        source = "writer",
-                        appPackage = pkg,
-                    )
-                }
-            }
+            saveDraftNow(showToast = false, requireAutoEnabled = true)
         }
     }
 
@@ -326,9 +382,11 @@ class WritingComposerActivity : AppCompatActivity() {
             prefsStore.writingArchiveEnabled = next
             updateArchiveTogglePill()
             if (next) {
-                saveDraftNow(showToast = false)
+                saveDraftNow(showToast = false, requireAutoEnabled = true)
                 Toast.makeText(this, "Writing auto-archive ON", Toast.LENGTH_SHORT).show()
             } else {
+                autoArchiveJob?.cancel()
+                autoArchiveJob = null
                 Toast.makeText(this, "Writing auto-archive OFF", Toast.LENGTH_SHORT).show()
             }
         }
@@ -600,6 +658,9 @@ class WritingComposerActivity : AppCompatActivity() {
             gravity = Gravity.END
         }
         val (openBtn, _) = makePill("Open", accentColor, textOnAccent, bold = true, stroke = null) {
+            autoArchiveJob?.cancel()
+            autoArchiveJob = null
+            draftSessionGen++
             activeDraftId = entry.id
             lastUndoText = editor.text?.toString()
             suppressTextWatcher = true
@@ -657,6 +718,7 @@ class WritingComposerActivity : AppCompatActivity() {
                 }
                 if (editor.text?.toString() != text) return@launch
                 latestAnalysis = analysis
+                latestAnalysisText = text
                 if (origins != null) latestOrigins = origins
                 applyHighlightsToEditor()
                 updateStatsBadge()
@@ -724,9 +786,15 @@ class WritingComposerActivity : AppCompatActivity() {
             }
         }.take(4)
 
+        val snapshotText = latestAnalysisText
         for (fix in fixes) {
+            val expectedOrig = if (fix.start in 0..snapshotText.length && fix.end in fix.start..snapshotText.length) {
+                snapshotText.substring(fix.start, fix.end)
+            } else {
+                ""
+            }
             val (btn, _) = makePill(fix.to, accentColor, textOnAccent, bold = true, stroke = null) {
-                applySingleFix(fix.start, fix.end, fix.to)
+                applySingleFix(fix.start, fix.end, fix.to, snapshotText, expectedOrig)
             }
             inspectorChipsRow.addView(btn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(30)).apply {
                 marginEnd = dp(4)
@@ -757,10 +825,25 @@ class WritingComposerActivity : AppCompatActivity() {
         }
     }
 
-    private fun applySingleFix(start: Int, end: Int, replacement: String) {
+    private fun applySingleFix(
+        start: Int,
+        end: Int,
+        replacement: String,
+        expectedText: String,
+        expectedOriginal: String,
+    ) {
         val editable = editor.text ?: return
+        val liveText = editable.toString()
+        if (liveText != expectedText) {
+            scheduleAnalysis(delayMs = 0L)
+            return
+        }
         if (start < 0 || end > editable.length || start > end) return
-        recordUndo(editable.toString())
+        if (liveText.substring(start, end) != expectedOriginal) {
+            scheduleAnalysis(delayMs = 0L)
+            return
+        }
+        recordUndo(liveText)
         editable.replace(start, end, replacement)
         editor.setSelection((start + replacement.length).coerceIn(0, editable.length))
         scheduleAnalysis(delayMs = 0L)
@@ -782,6 +865,10 @@ class WritingComposerActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val engine = McPheeRuntimeHolder.engineOrNull() ?: return@launch
             val plan = engine.planLocalFix(text, profile = activeProfile)
+            if (editor.text?.toString() != text) {
+                scheduleAnalysis(delayMs = 0L)
+                return@launch
+            }
             if (plan.text == text) {
                 Toast.makeText(this@WritingComposerActivity, "No automatic fixes pending", Toast.LENGTH_SHORT).show()
                 return@launch
@@ -897,25 +984,36 @@ class WritingComposerActivity : AppCompatActivity() {
 
     private fun scheduleAutoArchive() {
         autoArchiveJob?.cancel()
+        if (!prefsStore.writingArchiveEnabled) return
         autoArchiveJob = lifecycleScope.launch {
             delay(1_800L)
-            saveDraftNow(showToast = false)
+            if (!prefsStore.writingArchiveEnabled) return@launch
+            saveDraftNow(showToast = false, requireAutoEnabled = true)
         }
     }
 
-    private fun saveDraftNow(showToast: Boolean) {
+    private fun saveDraftNow(showToast: Boolean, requireAutoEnabled: Boolean = false) {
+        if (requireAutoEnabled && !prefsStore.writingArchiveEnabled) return
         val text = editor.text?.toString().orEmpty().trim()
         if (text.isEmpty()) return
+        val capturedDraftId = activeDraftId
+        val capturedGen = draftSessionGen
+        val capturedPkg = launchCtx?.hostPackage
         lifecycleScope.launch {
-            val savedId = withContext(Dispatchers.IO) {
-                archiveStore.saveOrUpdateDraft(
-                    existingId = activeDraftId,
-                    body = text,
-                    source = "writer",
-                    appPackage = launchCtx?.hostPackage,
-                )
+            val savedId = archiveSaveMutex.withLock {
+                if (requireAutoEnabled && !prefsStore.writingArchiveEnabled) return@withLock null
+                withContext(Dispatchers.IO) {
+                    archiveStore.saveOrUpdateDraft(
+                        existingId = capturedDraftId,
+                        body = text,
+                        source = "writer",
+                        appPackage = capturedPkg,
+                    )
+                }
+            } ?: return@launch
+            if (draftSessionGen == capturedGen) {
+                activeDraftId = savedId
             }
-            activeDraftId = savedId
             refreshArchiveBadgeAsync()
             if (showingArchive) reloadArchiveList(archiveSearchInput.text?.toString().orEmpty())
             if (showToast) Toast.makeText(this@WritingComposerActivity, "Saved to Writing Archive", Toast.LENGTH_SHORT).show()
@@ -1001,5 +1099,18 @@ class WritingComposerActivity : AppCompatActivity() {
 
     companion object {
         private const val TAG = "WritingComposer"
+        private const val STATE_EDITOR_TEXT = "writer_editor_text"
+        private const val STATE_SEL_END = "writer_sel_end"
+        private const val STATE_DRAFT_ID = "writer_draft_id"
+        private const val STATE_PROFILE = "writer_profile"
+        private const val STATE_HIGHLIGHT_MODE = "writer_highlight_mode"
+        private const val STATE_SHOWING_ARCHIVE = "writer_showing_archive"
+        private const val STATE_UNDO_TEXT = "writer_undo_text"
+        private const val STATE_HAS_HOST = "writer_has_host"
+        private const val STATE_HOST_PACKAGE = "writer_host_pkg"
+        private const val STATE_HOST_FIELD_ID = "writer_host_field_id"
+        private const val STATE_ORIGINAL_TEXT = "writer_orig_text"
+        private const val STATE_CARET_START = "writer_caret_start"
+        private const val STATE_CARET_END = "writer_caret_end"
     }
 }

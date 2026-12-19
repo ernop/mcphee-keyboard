@@ -17,7 +17,7 @@ import com.fuseki.mcpheekeyboard.R
  * Live, stateful keyboard-changing dock positioned directly above the active typing keys.
  *
  * Unlike full-height drawers ([McpheePanelView], [ClipboardPanelView]), this dock keeps
- * [KeyboardView] and [ActiveWordStripView] visible and typable underneath so Ernest can tap
+ * [KeyboardView] and [UnifiedToolAreaView] visible and typable underneath so Ernest can tap
  * through layouts (`R1`-`R5`, `A1`-`A3`, `Classic`), step `◀`/`▶`, A/B swap `⇄`, and toggle
  * height, number row, Voronoi adaptation, swipe, and autocorrect while seeing and testing the
  * real keyboard live in place. Stays open across switches until explicitly dismissed with `Done`.

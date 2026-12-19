@@ -15,11 +15,13 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.w3c.dom.Element
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import javax.xml.parsers.DocumentBuilderFactory
 
 class McPheeRuntimeControllerTest {
 
@@ -95,6 +97,9 @@ class McPheeRuntimeControllerTest {
             // Release obsolete attempt 1: its stale engine must be closed and never replace engine 2.
             releaseFirst.countDown()
             withTimeout(2_000L) { firstClosed.await() }
+            withTimeout(2_000L) {
+                scope.coroutineContext[kotlinx.coroutines.Job]?.children?.toList()?.forEach { it.join() }
+            }
             assertEquals(2, controller.engineOrNull()?.id)
             assertEquals("new", controller.state.value.info?.version)
             assertTrue(1 in closedIds)
@@ -108,7 +113,7 @@ class McPheeRuntimeControllerTest {
     fun overlappingRetryIgnoresObsoleteFailureAfterNewerReady() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val firstEntered = CompletableDeferred<Unit>()
-        val releaseFirst = CompletableDeferred<Unit>()
+        val releaseFirst = CountDownLatch(1)
         val firstThrew = CompletableDeferred<Unit>()
         val callCount = AtomicInteger(0)
         val loggedErrors = AtomicInteger(0)
@@ -120,8 +125,10 @@ class McPheeRuntimeControllerTest {
                     val attempt = callCount.incrementAndGet()
                     if (attempt == 1) {
                         firstEntered.complete(Unit)
-                        while (!releaseFirst.isCompleted) {
-                            java.util.concurrent.locks.LockSupport.parkNanos(1_000_000L)
+                        try {
+                            releaseFirst.await(2, TimeUnit.SECONDS)
+                        } catch (_: InterruptedException) {
+                            Thread.currentThread().interrupt()
                         }
                         firstThrew.complete(Unit)
                         throw RuntimeException("stale failure")
@@ -143,39 +150,69 @@ class McPheeRuntimeControllerTest {
             }
             assertEquals("ok", ready.info?.version)
 
-            releaseFirst.complete(Unit)
+            releaseFirst.countDown()
             withTimeout(2_000L) { firstThrew.await() }
-            // Wait until the cancelled attempt's coroutine finishes its catch block cleanly by scheduling a follow-up check.
-            val settle = CompletableDeferred<Unit>()
-            scope.coroutineContext[kotlinx.coroutines.Job]?.children?.forEach { it.join() }
-            settle.complete(Unit)
+            withTimeout(2_000L) {
+                scope.coroutineContext[kotlinx.coroutines.Job]?.children?.toList()?.forEach { it.join() }
+            }
             assertEquals(McPheeRuntimeHolder.Status.READY, controller.state.value.status)
             assertEquals(2, controller.engineOrNull()?.id)
             assertEquals(0, loggedErrors.get())
         } finally {
+            releaseFirst.countDown()
             scope.cancel()
         }
     }
 
     @Test
-    fun backupRulesExcludeSharedPrefsAndDeviceProtectedStorage() {
-        val resXmlDir = listOf(
-            File("src/main/res/xml"),
-            File("app/src/main/res/xml"),
+    fun backupRulesExcludeAllPrivateStorageIncludingClipboardImages() {
+        val mainDir = listOf(
+            File("src/main"),
+            File("app/src/main"),
         ).first { it.isDirectory }
+        val resXmlDir = File(mainDir, "res/xml")
+        val manifestText = File(mainDir, "AndroidManifest.xml").readText()
+        assertTrue(
+            "AndroidManifest.xml must disable allowBackup",
+            manifestText.contains("""android:allowBackup="false""""),
+        )
 
-        val backupRules = File(resXmlDir, "backup_rules.xml").readText()
-        val dataExtraction = File(resXmlDir, "data_extraction_rules.xml").readText()
+        val requiredExcludes = setOf(
+            "root" to ".",
+            "device_root" to ".",
+            "file" to ".",
+            "device_file" to ".",
+            "database" to ".",
+            "device_database" to ".",
+            "sharedpref" to ".",
+            "device_sharedpref" to ".",
+            "external" to ".",
+        )
 
-        for (required in listOf(
-            """domain="database" path="." """,
-            """domain="device_database" path="." """,
-            """domain="sharedpref" path="." """,
-            """domain="device_sharedpref" path="." """,
-            """domain="file" path="settings.json" """,
-        ).map { it.trim() }) {
-            assertTrue("backup_rules.xml missing $required", backupRules.contains(required))
-            assertTrue("data_extraction_rules.xml missing $required", dataExtraction.contains(required))
+        fun parseExcludes(parent: Element): Set<Pair<String, String>> {
+            val nodes = parent.getElementsByTagName("exclude")
+            val out = LinkedHashSet<Pair<String, String>>()
+            for (i in 0 until nodes.length) {
+                val el = nodes.item(i) as Element
+                out.add(el.getAttribute("domain") to el.getAttribute("path"))
+            }
+            return out
+        }
+
+        val dbf = DocumentBuilderFactory.newInstance()
+        val backupDoc = dbf.newDocumentBuilder().parse(File(resXmlDir, "backup_rules.xml"))
+        val backupExcludes = parseExcludes(backupDoc.documentElement)
+        for (req in requiredExcludes) {
+            assertTrue("backup_rules.xml missing exclude $req", req in backupExcludes)
+        }
+
+        val extractionDoc = dbf.newDocumentBuilder().parse(File(resXmlDir, "data_extraction_rules.xml"))
+        for (section in listOf("cloud-backup", "device-transfer")) {
+            val sectionEl = extractionDoc.getElementsByTagName(section).item(0) as Element
+            val sectionExcludes = parseExcludes(sectionEl)
+            for (req in requiredExcludes) {
+                assertTrue("data_extraction_rules.xml <$section> missing exclude $req", req in sectionExcludes)
+            }
         }
     }
 }

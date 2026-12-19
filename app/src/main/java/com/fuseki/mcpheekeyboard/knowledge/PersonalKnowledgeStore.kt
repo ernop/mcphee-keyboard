@@ -53,7 +53,7 @@ data class PersonalSnippet(
 
 /**
  * Immutable snapshot of durable Layer-B personal knowledge shared across McPheeEngine,
- * SwipeDecoder, TapWordSuggester, ActiveWordStripView, and SettingsActivity.
+ * SwipeDecoder, TapWordSuggester, UnifiedToolAreaView, and SettingsActivity.
  */
 data class PersonalKnowledgeSnapshot(
     val customWords: Map<String, String> = emptyMap(), // word_lower -> canonical display

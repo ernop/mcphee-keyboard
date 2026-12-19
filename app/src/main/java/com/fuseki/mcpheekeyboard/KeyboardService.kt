@@ -281,12 +281,7 @@ class KeyboardService :
         val packageName: String?,
         val fieldId: Int,
         val inputGeneration: Long,
-        val selStart: Int?,
-        val selEnd: Int?,
-        val hadExtractedSelection: Boolean,
-        val hadLiveSelection: Boolean,
-        val beforeSnippet: String?,
-        val afterSnippet: String?,
+        val target: TextEditPlanner.VoiceTargetSnapshot,
     )
 
     private var voiceController: VoiceDictationController? = null
@@ -403,6 +398,13 @@ class KeyboardService :
         lastAppliedTelemetryConfig = snapshotTelemetryConfig()
         layoutChangerOpen = prefsStore.layoutChangerOpen
         prefsStore.registerChangeListener(prefsChangeListener)
+        runCatching {
+            com.fuseki.mcpheekeyboard.mcphee.McPheeSpec.load(
+                com.fuseki.mcpheekeyboard.mcphee.AndroidMcPheeAssetLoader(this),
+            )
+        }.onFailure { err ->
+            Log.e(TAG, "MCPHEE_SPEC_PRELOAD_FAILED err=${err.javaClass.simpleName}", err)
+        }
         SwipeEngineHolder.updateLayoutGeometry(KeyboardLayout.computeKeyGeometry(prefsStore.qwertyDesign))
         SwipeEngineHolder.ensureStarted(this)
         voiceController = VoiceDictationController(
@@ -420,6 +422,7 @@ class KeyboardService :
 
                 override fun onVoiceError(errorCode: String, userMessage: String) {
                     activeVoiceAnchor = null
+                    recordUiTelemetry("voice_dictation", "error", outcome = "error", errorCode = errorCode)
                     if (errorCode == "VOICE_PERMISSION") {
                         launchMicPermissionRequest()
                     }
@@ -778,8 +781,7 @@ class KeyboardService :
         if (selectionChanged && voiceAnchor != null) {
             val newLo = minOf(newSelStart, newSelEnd)
             val newHi = maxOf(newSelStart, newSelEnd)
-            val matchesAnchor = voiceAnchor.selStart != null && voiceAnchor.selEnd != null &&
-                newLo == voiceAnchor.selStart && newHi == voiceAnchor.selEnd
+            val matchesAnchor = newLo == voiceAnchor.target.selStart && newHi == voiceAnchor.target.selEnd
             if (!matchesAnchor) {
                 cancelVoiceDictation()
                 showTransientNotice("Voice canceled: cursor moved")
@@ -808,7 +810,7 @@ class KeyboardService :
             inputGeneration++
             lastInputTriggerMonoMs = SystemClock.uptimeMillis()
             advanceWordBoundary()
-            clearActiveSuggestions(clearNextWords = hasSelection)
+            clearActiveSuggestions(clearNextWords = true)
             activeTapTrace.clear()
             tapStream.clear()
             invalidateLocalTypingState()
@@ -1312,6 +1314,7 @@ class KeyboardService :
         unlockedServicesStarted = true
 
         telemetryRepository = TelemetryRepository.getInstance(this)
+        SwipeEngineHolder.subscribePersonalKnowledgeIfUnlocked(this)
         val pkStore = PersonalKnowledgeStore.getInstance(this)
         personalKnowledgeStore = pkStore
         latestPersonalKnowledge = pkStore.snapshot()
@@ -1743,7 +1746,7 @@ class KeyboardService :
         scheduleAnalyze(delayMs = 120L)
     }
 
-    // ---- McpheeStripView.Listener ----
+    // ---- UnifiedToolAreaView.Listener ----
 
     override fun onToggleMcpheePanel() {
         lastSwipeState = null
@@ -2274,7 +2277,8 @@ class KeyboardService :
     }
 
     override fun onAddActiveWordToDict(word: String, generation: Long) {
-        if (generation != (activeSuggestionBinding?.generation ?: inputGeneration)) {
+        val bindingGen = activeSuggestionBinding?.generation
+        if (generation != inputGeneration || (bindingGen != null && generation != bindingGen)) {
             recordUiTelemetry("active_strip_dict_add", "add", outcome = "aborted_stale", errorCode = "STALE_GENERATION")
             return
         }
@@ -2668,9 +2672,14 @@ class KeyboardService :
 
     override fun onOpenFullScreenWriter() {
         if (!isUserUnlocked()) return
+        if (isSensitiveFieldSession()) {
+            recordUiTelemetry("strip_writer", "blocked_sensitive", outcome = "aborted", errorCode = "SENSITIVE_FIELD")
+            showTransientNotice("McPhee Writer is disabled in private/password fields")
+            return
+        }
         cancelVoiceDictation()
         val ic = currentInputConnection
-        val extracted = if (!currentFieldIsPassword && ic != null) readExtractedText(ic) else null
+        val extracted = if (ic != null) readExtractedText(ic) else null
         val rawText = extracted?.text?.toString().orEmpty()
         val cleanText = InputBufferBorder.scrub(rawText, currentPackageName)
         val selStart = extracted?.selectionStart?.coerceIn(0, cleanText.length) ?: cleanText.length
@@ -2695,20 +2704,31 @@ class KeyboardService :
     }
 
     override fun onApplyPendingWriterDraft() {
+        if (!isUserUnlocked() || isSensitiveFieldSession()) {
+            showTransientNotice("Writer draft blocked in private/password field")
+            return
+        }
         val pending = WriterHandoff.peekPendingReturn() ?: return
         val ic = currentInputConnection ?: return
         val extracted = readExtractedText(ic)
-        val currentText = extracted?.text?.toString().orEmpty()
-        if (extracted != null) {
-            applyFullRewrite(
-                ic = ic,
-                beforeText = currentText,
-                caretStart = extracted.selectionStart.coerceIn(0, currentText.length),
-                caretEnd = extracted.selectionEnd.coerceIn(0, currentText.length),
-                afterText = pending.editedText,
-            )
-        } else {
-            ic.commitText(pending.editedText, 1)
+        if (extracted == null) {
+            recordUiTelemetry("strip_writer_return", "insert_manual", outcome = "aborted", errorCode = "EXTRACTED_UNAVAILABLE")
+            showTransientNotice("Could not verify field text — copy from Writer instead")
+            return
+        }
+        val currentText = extracted.text?.toString().orEmpty()
+        val alreadyMatches = InputBufferBorder.scrub(currentText, currentPackageName) == pending.editedText
+        val applied = alreadyMatches || applyFullRewrite(
+            ic = ic,
+            beforeText = currentText,
+            caretStart = extracted.selectionStart.coerceIn(0, currentText.length),
+            caretEnd = extracted.selectionEnd.coerceIn(0, currentText.length),
+            afterText = pending.editedText,
+        )
+        if (!applied) {
+            recordUiTelemetry("strip_writer_return", "insert_manual", outcome = "failed", errorCode = "REWRITE_REJECTED")
+            showTransientNotice("Could not apply Writer draft; tap to retry")
+            return
         }
         WriterHandoff.clearPendingReturn()
         recordUiTelemetry("strip_writer_return", "insert_manual")
@@ -2718,25 +2738,31 @@ class KeyboardService :
     }
 
     private fun maybeApplyPendingWriterReturn() {
+        if (!isUserUnlocked() || isSensitiveFieldSession()) return
         val pending = WriterHandoff.peekPendingReturn() ?: return
         if (currentPackageName == packageName) return
         if (pending.hostPackage != currentPackageName || pending.hostFieldId != currentFieldId) return
         val ic = currentInputConnection ?: return
         val extracted = readExtractedText(ic) ?: return
-        val liveText = InputBufferBorder.scrub(extracted.text?.toString().orEmpty(), currentPackageName)
+        val rawLive = extracted.text?.toString().orEmpty()
+        val liveText = InputBufferBorder.scrub(rawLive, currentPackageName)
         // Fail closed: auto-replace only when the host field still matches the exact original text.
         if (liveText == pending.originalText) {
-            val rawLive = extracted.text?.toString().orEmpty()
-            applyFullRewrite(
+            val alreadyMatches = liveText == pending.editedText
+            val applied = alreadyMatches || applyFullRewrite(
                 ic = ic,
                 beforeText = rawLive,
                 caretStart = extracted.selectionStart.coerceIn(0, rawLive.length),
                 caretEnd = extracted.selectionEnd.coerceIn(0, rawLive.length),
                 afterText = pending.editedText,
             )
-            WriterHandoff.clearPendingReturn()
-            recordUiTelemetry("strip_writer_return", "auto_apply")
-            showTransientNotice("Updated from McPhee Writer")
+            if (applied) {
+                WriterHandoff.clearPendingReturn()
+                recordUiTelemetry("strip_writer_return", "auto_apply")
+                showTransientNotice("Updated from McPhee Writer")
+            } else {
+                recordUiTelemetry("strip_writer_return", "auto_apply", outcome = "failed", errorCode = "REWRITE_REJECTED")
+            }
         }
     }
 
@@ -2903,28 +2929,34 @@ class KeyboardService :
 
     override fun onToggleVoiceInput() {
         if (!isUserUnlocked()) {
+            recordUiTelemetry("voice_dictation", "toggle", outcome = "aborted", errorCode = "DEVICE_LOCKED")
             showTransientNotice("Unlock phone to use voice")
             return
         }
         if (currentFieldIsPassword) {
+            recordUiTelemetry("voice_dictation", "toggle", outcome = "aborted", errorCode = "PASSWORD_FIELD")
             showTransientNotice("Voice disabled in password field")
             return
         }
         if (currentFieldIsIncognito || currentFieldSawSensitivePaste) {
+            recordUiTelemetry("voice_dictation", "toggle", outcome = "aborted", errorCode = "PRIVATE_FIELD")
             showTransientNotice("Voice disabled in private field")
             return
         }
         val vc = voiceController ?: return
         if (vc.isListening) {
+            recordUiTelemetry("voice_dictation", "stop")
             vc.stop()
             return
         }
         if (!vc.hasRecordAudioPermission()) {
+            recordUiTelemetry("voice_dictation", "toggle", outcome = "aborted", errorCode = "VOICE_PERMISSION")
             showTransientNotice("Grant mic permission for voice")
             launchMicPermissionRequest()
             return
         }
         val ic = currentInputConnection ?: run {
+            recordUiTelemetry("voice_dictation", "toggle", outcome = "aborted", errorCode = "NO_INPUT_CONNECTION")
             showTransientNotice("No active text field")
             return
         }
@@ -2933,39 +2965,26 @@ class KeyboardService :
             syncDrawerVisibility()
         }
         clearTransientNotice(render = false)
-        val startExtracted = readExtractedText(ic)
-        val selStart: Int?
-        val selEnd: Int?
-        val hadExtractedSelection: Boolean
-        if (startExtracted != null && startExtracted.selectionStart >= 0 && startExtracted.selectionEnd >= 0) {
-            selStart = startExtracted.startOffset + minOf(startExtracted.selectionStart, startExtracted.selectionEnd)
-            selEnd = startExtracted.startOffset + maxOf(startExtracted.selectionStart, startExtracted.selectionEnd)
-            hadExtractedSelection = true
-        } else if (lastSelectionStart >= 0 && lastSelectionEnd >= 0) {
-            selStart = minOf(lastSelectionStart, lastSelectionEnd)
-            selEnd = maxOf(lastSelectionStart, lastSelectionEnd)
-            hadExtractedSelection = false
-        } else {
-            selStart = null
-            selEnd = null
-            hadExtractedSelection = false
+        val startTarget = readVoiceTargetSnapshot(ic)
+        when (val check = TextEditPlanner.verifyVoiceStartTarget(startTarget)) {
+            is TextEditPlanner.VoiceTargetVerification.Rejected -> {
+                Log.w(TAG, "VOICE_START_ABORTED reason=${check.reason}")
+                recordUiTelemetry("voice_dictation", "start", outcome = "aborted", errorCode = check.reason)
+                showTransientNotice(check.userMessage)
+                return
+            }
+            TextEditPlanner.VoiceTargetVerification.Verified -> Unit
         }
-        val startBeforeSnippet = runCatching { ic.getTextBeforeCursor(32, 0)?.toString() }.getOrNull()
-        val startAfterSnippet = runCatching { ic.getTextAfterCursor(16, 0)?.toString() }.getOrNull()
-        val startHadLiveSelection = runCatching { !ic.getSelectedText(0).isNullOrEmpty() }.getOrDefault(false)
+        val verifiedStart = startTarget!!
         if (vc.start()) {
+            recordUiTelemetry("voice_dictation", "start")
             activeVoiceAnchor = VoiceSessionAnchor(
                 sessionId = vc.activeSessionId,
                 inputConnection = ic,
                 packageName = currentPackageName,
                 fieldId = currentFieldId,
                 inputGeneration = inputGeneration,
-                selStart = selStart,
-                selEnd = selEnd,
-                hadExtractedSelection = hadExtractedSelection,
-                hadLiveSelection = startHadLiveSelection,
-                beforeSnippet = startBeforeSnippet,
-                afterSnippet = startAfterSnippet,
+                target = verifiedStart,
             )
         }
     }
@@ -2977,7 +2996,11 @@ class KeyboardService :
     private fun launchMicPermissionRequest() {
         if (!isUserUnlocked()) return
         val intent = Intent(this, SettingsActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP,
+            )
             putExtra(SettingsActivity.EXTRA_REQUEST_MIC_PERMISSION, true)
         }
         runCatching { startActivity(intent) }
@@ -3008,12 +3031,18 @@ class KeyboardService :
             return
         }
 
-        val extracted = readExtractedText(ic)
-        val currentText = extracted?.text?.toString()
-        val liveBeforeRaw = runCatching { ic.getTextBeforeCursor(64, 0)?.toString() }.getOrNull()
-        val liveAfterRaw = runCatching { ic.getTextAfterCursor(16, 0)?.toString() }.getOrNull()
-        val before = liveBeforeRaw.orEmpty()
-        val after = liveAfterRaw.orEmpty()
+        val liveTarget = readVoiceTargetSnapshot(ic)
+        when (val check = TextEditPlanner.verifyVoiceCommitTarget(anchor.target, liveTarget)) {
+            is TextEditPlanner.VoiceTargetVerification.Rejected -> {
+                Log.w(TAG, "VOICE_COMMIT_ABORTED reason=${check.reason}")
+                showTransientNotice(check.userMessage)
+                return
+            }
+            TextEditPlanner.VoiceTargetVerification.Verified -> Unit
+        }
+        val verifiedLive = liveTarget!!
+        val before = verifiedLive.beforeSnippet
+        val after = verifiedLive.afterSnippet
         val addTrailingSpace = TextEditPlanner.shouldAppendTrailingSpace(after)
         val formatted = VoiceTextFormatter.formatDictationInsertion(
             spokenText = spokenText,
@@ -3024,35 +3053,26 @@ class KeyboardService :
 
         var voicePostCaret: Int? = null
         var voiceExtraTransients: Set<Int> = pendingExpectedSelections.toSet()
-        val preCaret = currentKnownCollapsedCaret()
+        val preCaret = verifiedLive.selStart
         val inFlightCarets = voiceExtraTransients
 
-        if (extracted != null && currentText != null) {
-            if (extracted.selectionStart < 0 || extracted.selectionEnd < 0) {
-                Log.w(TAG, "VOICE_COMMIT_ABORTED reason=missing_selection")
+        if (verifiedLive.source == TextEditPlanner.VoiceTargetSource.EXTRACTED) {
+            val currentText = verifiedLive.fullText ?: run {
+                Log.w(TAG, "VOICE_COMMIT_ABORTED reason=missing_extracted_text")
                 showTransientNotice("Voice edit failed; try again")
                 return
             }
-            val selLo = minOf(extracted.selectionStart, extracted.selectionEnd).coerceIn(0, currentText.length)
-            val selHi = maxOf(extracted.selectionStart, extracted.selectionEnd).coerceIn(0, currentText.length)
-            val absLo = extracted.startOffset + selLo
-            val absHi = extracted.startOffset + selHi
-            if (anchor.selStart != null && anchor.selEnd != null &&
-                (absLo != anchor.selStart || absHi != anchor.selEnd)
-            ) {
-                Log.w(TAG, "VOICE_COMMIT_ABORTED reason=cursor_moved")
-                showTransientNotice("Voice not inserted: cursor moved")
-                return
-            }
+            val selLo = verifiedLive.localSelStart
+            val selHi = verifiedLive.localSelEnd
             val plan = TextEditPlanner.planReplacement(
                 currentText = currentText,
                 caretStart = selLo,
                 caretEnd = selHi,
                 start = selLo,
                 end = selHi,
-                expectedOriginal = currentText.substring(selLo, selHi),
+                expectedOriginal = verifiedLive.selectedText,
                 replacement = formatted,
-                baseOffset = extracted.startOffset,
+                baseOffset = verifiedLive.baseOffset,
             )
             if (plan == null) {
                 Log.w(TAG, "VOICE_COMMIT_ABORTED reason=plan_rejected")
@@ -3070,62 +3090,19 @@ class KeyboardService :
             activeTapTrace.clear()
             tapStream.clear()
             invalidateLocalTypingState()
-            if (!commitPlannedReplacement(ic, extracted.startOffset, plan)) {
+            if (!commitPlannedReplacement(ic, verifiedLive.baseOffset, plan)) {
                 Log.w(TAG, "VOICE_COMMIT_ABORTED reason=planned_commit_failed")
                 showTransientNotice("Voice edit failed; try again")
                 return
             }
             currentFieldLooksEmpty = false
             lastUndoRecord = plan.undoRecord
-            voicePostCaret = extracted.startOffset + plan.newCaretEnd
+            voicePostCaret = verifiedLive.baseOffset + plan.newCaretEnd
             voiceExtraTransients = inFlightCarets + setOf(
-                extracted.startOffset + selLo,
-                extracted.startOffset + selHi,
+                verifiedLive.selStart,
+                verifiedLive.selEnd,
             )
         } else {
-            if (anchor.hadExtractedSelection || anchor.hadLiveSelection) {
-                Log.w(TAG, "VOICE_COMMIT_ABORTED reason=extracted_unavailable")
-                showTransientNotice("Voice edit failed; try again")
-                return
-            }
-            val liveSelected = runCatching { ic.getSelectedText(0) }.getOrNull()
-            if (!liveSelected.isNullOrEmpty()) {
-                Log.w(TAG, "VOICE_COMMIT_ABORTED reason=unverified_live_selection")
-                showTransientNotice("Voice not inserted: selection changed")
-                return
-            }
-            val anchorBefore = anchor.beforeSnippet
-            if (anchorBefore == null || liveBeforeRaw == null ||
-                (anchorBefore.isEmpty() && liveBeforeRaw.isNotEmpty()) ||
-                (anchorBefore.isNotEmpty() && !liveBeforeRaw.endsWith(anchorBefore))
-            ) {
-                Log.w(TAG, "VOICE_COMMIT_ABORTED reason=unverified_live_before")
-                showTransientNotice("Voice not inserted: target changed")
-                return
-            }
-            val anchorAfter = anchor.afterSnippet
-            if (anchorAfter != null && (liveAfterRaw == null ||
-                (anchorAfter.isEmpty() && liveAfterRaw.isNotEmpty()) ||
-                (anchorAfter.isNotEmpty() && !liveAfterRaw.startsWith(anchorAfter)))
-            ) {
-                Log.w(TAG, "VOICE_COMMIT_ABORTED reason=unverified_live_after")
-                showTransientNotice("Voice not inserted: target changed")
-                return
-            }
-            if (anchor.selStart != null && anchor.selEnd != null) {
-                if (lastSelectionStart < 0 || lastSelectionEnd < 0) {
-                    Log.w(TAG, "VOICE_COMMIT_ABORTED reason=missing_cached_selection")
-                    showTransientNotice("Voice not inserted: cursor changed")
-                    return
-                }
-                val curLo = minOf(lastSelectionStart, lastSelectionEnd)
-                val curHi = maxOf(lastSelectionStart, lastSelectionEnd)
-                if (curLo != anchor.selStart || curHi != anchor.selEnd) {
-                    Log.w(TAG, "VOICE_COMMIT_ABORTED reason=cursor_moved_cached")
-                    showTransientNotice("Voice not inserted: cursor moved")
-                    return
-                }
-            }
             refreshJob?.cancel()
             refreshJob = null
             inputGeneration++
@@ -4264,6 +4241,7 @@ class KeyboardService :
     }
 
     private fun maybeCommitPendingHandwritingPng() {
+        if (!isUserUnlocked() || isSensitiveFieldSession()) return
         val pending = HandwritingHandoff.peekPendingPngReturn() ?: return
         val ageMs = System.currentTimeMillis() - pending.returnedAtMs
         if (ageMs > 5 * 60_000L) {
@@ -4272,13 +4250,15 @@ class KeyboardService :
         }
         if (pending.hostPackage != null && pending.hostPackage != currentPackageName) return
         if (pending.hostFieldId != 0 && pending.hostFieldId != currentFieldId) return
-        HandwritingHandoff.clearPendingPngReturn()
         val file = java.io.File(pending.pngFilePath)
         if (!file.isFile) {
+            HandwritingHandoff.clearPendingPngReturn()
             showTransientNotice("Handwritten PNG file no longer exists")
             return
         }
-        commitPngFile(file, pending.label)
+        if (commitPngFile(file, pending.label)) {
+            HandwritingHandoff.clearPendingPngReturn()
+        }
     }
 
     private fun commitPngFile(file: java.io.File, descriptionLabel: String): Boolean {
@@ -4338,10 +4318,14 @@ class KeyboardService :
 
         // Host editor (e.g. mobile browser) did not advertise commitContent MIME types;
         // place the FileProvider URI on the clipboard and invoke Paste so DOM paste listeners fire.
-        PngStorageHelper.copyPngToClipboard(this, file, clipboardRepository)
+        val copied = PngStorageHelper.copyPngToClipboard(this, file, clipboardRepository)
+        if (!copied) {
+            showTransientNotice("Could not copy PNG to clipboard")
+            return false
+        }
         val pasted = runCatching { ic.performContextMenuAction(android.R.id.paste) }.getOrDefault(false)
         if (pasted) {
-            showTransientNotice("Pasted PNG ($descriptionLabel)")
+            showTransientNotice("Sent PNG via clipboard paste ($descriptionLabel)")
             recordKeyTelemetry("png_paste_menu", KeyCode.PASTE, mime)
             return true
         }
@@ -4574,13 +4558,27 @@ class KeyboardService :
         }
         if (!isSensitiveFieldSession()) {
             if (repo?.hasImagePrimaryClip() == true) {
+                val anchorIc = ic
+                val anchorPkg = currentPackageName
+                val anchorFieldId = currentFieldId
+                val anchorGen = inputGeneration
                 serviceScope.launch {
-                    val savedImg = runCatching { repo.capturePrimaryImageNow(currentPackageName) }.getOrNull()
+                    val savedImg = runCatching { repo.capturePrimaryImageNow(anchorPkg) }.getOrNull()
+                    val stillSameTarget = currentInputConnection === anchorIc &&
+                        currentPackageName == anchorPkg &&
+                        currentFieldId == anchorFieldId &&
+                        inputGeneration == anchorGen &&
+                        !isSensitiveFieldSession() &&
+                        isUserUnlocked()
+                    if (!stillSameTarget) {
+                        Log.w(TAG, "IMAGE_PASTE_ABORTED reason=target_changed")
+                        return@launch
+                    }
                     if (savedImg != null && savedImg.isImage) {
                         pasteImageClip(savedImg)
                     } else {
                         invalidateLocalTypingState()
-                        performContextActionOrReport(ic, android.R.id.paste, "Paste")
+                        performContextActionOrReport(anchorIc, android.R.id.paste, "Paste")
                     }
                 }
                 return
@@ -7269,6 +7267,40 @@ class KeyboardService :
 
     private fun readExtractedText(ic: InputConnection): ExtractedText? {
         return runCatching { ic.getExtractedText(ExtractedTextRequest(), 0) }.getOrNull()
+    }
+
+    /**
+     * Reads a complete, atomic editor target snapshot for voice dictation without ever treating
+     * a null/failed `getSelectedText(0)` or cached selection as proof of an empty selection.
+     */
+    private fun readVoiceTargetSnapshot(ic: InputConnection): TextEditPlanner.VoiceTargetSnapshot? {
+        val extracted = readExtractedText(ic)
+        if (extracted != null) {
+            val isPartial = extracted.partialStartOffset >= 0 || extracted.partialEndOffset >= 0
+            TextEditPlanner.buildVoiceTargetFromExtracted(
+                text = extracted.text?.toString(),
+                startOffset = extracted.startOffset,
+                selectionStart = extracted.selectionStart,
+                selectionEnd = extracted.selectionEnd,
+                isPartialWindow = isPartial,
+            )?.let { return it }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val st = runCatching {
+                ic.getSurroundingText(
+                    TextEditPlanner.VOICE_BEFORE_CAPTURE_CHARS,
+                    TextEditPlanner.VOICE_AFTER_CAPTURE_CHARS,
+                    0,
+                )
+            }.getOrNull() ?: return null
+            return TextEditPlanner.buildVoiceTargetFromSurrounding(
+                text = st.text.toString(),
+                offset = st.offset,
+                selectionStart = st.selectionStart,
+                selectionEnd = st.selectionEnd,
+            )
+        }
+        return null
     }
 
     private fun isIncognitoField(attribute: EditorInfo?): Boolean {

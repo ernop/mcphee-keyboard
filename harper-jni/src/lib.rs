@@ -236,20 +236,22 @@ fn add_pos_its_predicate_lints(doc: &Document, u16_map: &[usize], out: &mut Vec<
             "all" | "about" | "around" | "like" | "ok" | "okay" | "alright"
         );
 
-        // Scan optional leading adverbs ("not", "actually", "less", "pretty", "very", "just", "so", "too")
-        // followed by a predicative adjective/adverb/participle NOT modifying an immediately following noun!
+        // Scan optional leading adverbs ("not", "already", "less", "pretty", "very", "just", "so", "too")
+        // followed by a predicative complement NOT modifying an immediately following noun.
         let mut idx = 0usize;
         let mut saw_adv = false;
-        let mut saw_neg_or_strict_adv = direct_non_possessive;
-        while !saw_neg_or_strict_adv && idx < clause_words.len() && idx < 2 {
+        while !direct_non_possessive && idx < clause_words.len() && idx < 2 {
             let t = &tokens[clause_words[idx]];
             let low = t.get_str(source).to_ascii_lowercase();
             let pos = t.kind.as_word().and_then(|m| m.as_ref()?.pos_tag);
-            if matches!(low.as_str(), "not" | "never" | "already" | "always" | "still" | "just" | "actually" | "basically" | "probably" | "definitely" | "literally" | "almost" | "really" | "quite" | "kinda" | "sorta") {
-                saw_adv = true;
-                saw_neg_or_strict_adv = true;
-                idx += 1;
-            } else if matches!(pos, Some(UPOS::ADV | UPOS::PART)) || matches!(low.as_str(), "less" | "more" | "pretty" | "so" | "too" | "very" | "much" | "way" | "super") {
+            if matches!(
+                low.as_str(),
+                "not" | "never" | "already" | "always" | "still" | "just" | "actually"
+                    | "basically" | "probably" | "definitely" | "literally" | "almost"
+                    | "really" | "quite" | "kinda" | "sorta"
+                    | "less" | "more" | "pretty" | "so" | "too" | "very" | "much" | "way" | "super"
+            ) || matches!(pos, Some(UPOS::ADV | UPOS::PART))
+            {
                 saw_adv = true;
                 idx += 1;
             } else {
@@ -257,30 +259,44 @@ fn add_pos_its_predicate_lints(doc: &Document, u16_map: &[usize], out: &mut Vec<
             }
         }
 
-        let matches_predicate = if saw_neg_or_strict_adv {
+        let matches_predicate = if direct_non_possessive {
             true
         } else if idx < clause_words.len() {
             let head = &tokens[clause_words[idx]];
+            let head_low = head.get_str(source).to_ascii_lowercase();
             let head_pos = head.kind.as_word().and_then(|m| m.as_ref()?.pos_tag);
-            // After a transitive verb ("know its worth", "lost its cool"), a word that can be a noun
-            // is the direct object of that verb unless an adverb precedes it ("think its very cool").
-            let ambiguous_noun_head = head.kind.is_noun() && !saw_adv && prev_is_verb;
-            let head_is_adj_or_pred = !ambiguous_noun_head
-                && (matches!(head_pos, Some(UPOS::ADJ | UPOS::VERB | UPOS::AUX))
-                    || (head.kind.is_adjective() && !head.kind.is_noun()));
-            if !head_is_adj_or_pred {
-                false
+            // English forbids a possessive determiner before another determiner/pronoun
+            // ("its already a problem", "its not the issue", "its just my luck").
+            let head_is_det_or_pron = saw_adv
+                && (matches!(head_pos, Some(UPOS::DET | UPOS::PRON))
+                    || matches!(
+                        head_low.as_str(),
+                        "a" | "an" | "the" | "my" | "your" | "our" | "their" | "this" | "that" | "these" | "those" | "no"
+                    ));
+            if head_is_det_or_pron {
+                true
             } else {
-                // Ensure the adjective is predicative (end of clause, or followed by conjunction/prep/infinitive/verb),
-                // NOT an attributive adjective modifying a noun ("its less dense foam", "its high correctness").
-                match clause_words.get(idx + 1) {
-                    None => true,
-                    Some(&next_ti) => {
-                        let nt = &tokens[next_ti];
-                        let npos = nt.kind.as_word().and_then(|m| m.as_ref()?.pos_tag);
-                        let next_is_noun = matches!(npos, Some(UPOS::NOUN | UPOS::PROPN))
-                            || (nt.kind.is_noun() && !nt.kind.is_conjunction() && !nt.kind.is_preposition() && !nt.kind.is_verb());
-                        !next_is_noun
+                // After a transitive verb ("know its worth", "lost its cool"), a word that can be a noun
+                // is the direct object of that verb unless an adverb precedes it ("think its very cool").
+                let ambiguous_noun_head = head.kind.is_noun() && !saw_adv && prev_is_verb;
+                let head_is_adj_or_pred = !ambiguous_noun_head
+                    && (matches!(head_pos, Some(UPOS::ADJ | UPOS::VERB | UPOS::AUX))
+                        || (head.kind.is_adjective() && !head.kind.is_noun()));
+                if !head_is_adj_or_pred {
+                    false
+                } else {
+                    // Ensure the adjective/participle is predicative (end of clause, or followed by
+                    // conjunction/prep/infinitive/verb), NOT an attributive modifier before a noun
+                    // ("its less dense foam", "its already impressive record", "its high correctness").
+                    match clause_words.get(idx + 1) {
+                        None => true,
+                        Some(&next_ti) => {
+                            let nt = &tokens[next_ti];
+                            let npos = nt.kind.as_word().and_then(|m| m.as_ref()?.pos_tag);
+                            let next_is_noun = matches!(npos, Some(UPOS::NOUN | UPOS::PROPN))
+                                || (nt.kind.is_noun() && !nt.kind.is_conjunction() && !nt.kind.is_preposition() && !nt.kind.is_verb());
+                            !next_is_noun
+                        }
                     }
                 }
             }
@@ -302,9 +318,9 @@ fn add_pos_its_predicate_lints(doc: &Document, u16_map: &[usize], out: &mut Vec<
     }
 }
 
-pub fn lint_text(text: &str, profile: &str) -> Vec<HarperIssueDto> {
+pub fn lint_text(text: &str, profile: &str) -> Result<Vec<HarperIssueDto>, &'static str> {
     if text.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let parser = PlainEnglish;
     let doc = Document::new(text, &parser, shared_dict().as_ref());
@@ -312,63 +328,65 @@ pub fn lint_text(text: &str, profile: &str) -> Vec<HarperIssueDto> {
     let source = doc.get_source();
     let mut out = Vec::new();
 
-    if let Ok(mut linter) = linter_for_profile(profile).lock() {
-        let organized = linter.organized_lints(&doc);
-        for (rule_name, lints) in organized {
-            for lint in lints {
-                if lint.lint_kind == LintKind::Spelling {
-                    continue;
-                }
-                let s_char = lint.span.start.min(source.len());
-                let e_char = lint.span.end.min(source.len());
-                if s_char >= e_char {
-                    continue;
-                }
-                let orig = &source[s_char..e_char];
-                let orig_str: String = orig.iter().collect();
-                // Skip known benign idioms/syntax operators surfaced in corpus audit:
-                // - "you guys" misparsed by PronounVerbAgreement as verb "guy"
-                // - uppercase option label "A is right" misparsed by AnA as article
-                // - search operator tokens like "to:me" or "from:me"
-                if rule_name == "PronounVerbAgreement" && orig_str.eq_ignore_ascii_case("guys") {
-                    continue;
-                }
-                if rule_name == "AnA" && orig_str == "A" {
-                    let tail: String = source[e_char..source.len().min(e_char + 6)].iter().collect();
-                    let next_w = tail.trim_start().split_whitespace().next().unwrap_or("");
-                    if matches!(next_w, "is" | "are" | "was" | "were" | "or" | "and" | "=") {
-                        continue;
-                    }
-                }
-                if source.get(e_char) == Some(&':') || (s_char > 0 && source.get(s_char - 1) == Some(&':')) {
-                    continue;
-                }
-                let mut suggs = Vec::with_capacity(lint.suggestions.len());
-                for sug in &lint.suggestions {
-                    if let Some(rep) = apply_suggestion_text(orig, sug) {
-                        if !suggs.contains(&rep) {
-                            suggs.push(rep);
-                        }
-                    }
-                }
-                if suggs.is_empty() {
-                    continue;
-                }
-                out.push(HarperIssueDto {
-                    start: u16_map[s_char],
-                    end: u16_map[e_char],
-                    rule: rule_name.clone(),
-                    kind: format!("{:?}", lint.lint_kind),
-                    message: lint.message,
-                    suggestions: suggs,
-                });
+    let mut linter = linter_for_profile(profile)
+        .lock()
+        .map_err(|_| "HARPER_LINTER_MUTEX_POISONED")?;
+    let organized = linter.organized_lints(&doc);
+    for (rule_name, lints) in organized {
+        for lint in lints {
+            if lint.lint_kind == LintKind::Spelling {
+                continue;
             }
+            let s_char = lint.span.start.min(source.len());
+            let e_char = lint.span.end.min(source.len());
+            if s_char >= e_char {
+                continue;
+            }
+            let orig = &source[s_char..e_char];
+            let orig_str: String = orig.iter().collect();
+            // Skip known benign idioms/syntax operators surfaced in corpus audit:
+            // - "you guys" misparsed by PronounVerbAgreement as verb "guy"
+            // - uppercase option label "A is right" misparsed by AnA as article
+            // - search operator tokens like "to:me" or "from:me"
+            if rule_name == "PronounVerbAgreement" && orig_str.eq_ignore_ascii_case("guys") {
+                continue;
+            }
+            if rule_name == "AnA" && orig_str == "A" {
+                let tail: String = source[e_char..source.len().min(e_char + 6)].iter().collect();
+                let next_w = tail.trim_start().split_whitespace().next().unwrap_or("");
+                if matches!(next_w, "is" | "are" | "was" | "were" | "or" | "and" | "=") {
+                    continue;
+                }
+            }
+            if source.get(e_char) == Some(&':') || (s_char > 0 && source.get(s_char - 1) == Some(&':')) {
+                continue;
+            }
+            let mut suggs = Vec::with_capacity(lint.suggestions.len());
+            for sug in &lint.suggestions {
+                if let Some(rep) = apply_suggestion_text(orig, sug) {
+                    if !suggs.contains(&rep) {
+                        suggs.push(rep);
+                    }
+                }
+            }
+            if suggs.is_empty() {
+                continue;
+            }
+            out.push(HarperIssueDto {
+                start: u16_map[s_char],
+                end: u16_map[e_char],
+                rule: rule_name.clone(),
+                kind: format!("{:?}", lint.lint_kind),
+                message: lint.message,
+                suggestions: suggs,
+            });
         }
     }
+    drop(linter);
 
     add_pos_its_predicate_lints(&doc, &u16_map, &mut out);
     out.sort_by_key(|i| (i.start, i.end));
-    out
+    Ok(out)
 }
 
 #[no_mangle]
@@ -378,18 +396,30 @@ pub extern "system" fn Java_com_fuseki_mcpheekeyboard_mcphee_HarperGrammarBridge
     input: JString,
     profile: JString,
 ) -> jstring {
-    let text: String = match env.get_string(&input) {
-        Ok(s) => s.into(),
-        Err(_) => return std::ptr::null_mut(),
-    };
-    let prof: String = match env.get_string(&profile) {
-        Ok(s) => s.into(),
-        Err(_) => "standard".to_string(),
-    };
-    let issues = lint_text(&text, &prof);
-    let json = serde_json::to_string(&issues).unwrap_or_else(|_| "[]".to_string());
-    match env.new_string(json) {
-        Ok(js) => js.into_raw(),
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let text: String = match env.get_string(&input) {
+            Ok(s) => s.into(),
+            Err(_) => return std::ptr::null_mut(),
+        };
+        let prof: String = match env.get_string(&profile) {
+            Ok(s) => s.into(),
+            Err(_) => "standard".to_string(),
+        };
+        let issues = match lint_text(&text, &prof) {
+            Ok(list) => list,
+            Err(_) => return std::ptr::null_mut(),
+        };
+        let json = match serde_json::to_string(&issues) {
+            Ok(j) => j,
+            Err(_) => return std::ptr::null_mut(),
+        };
+        match env.new_string(json) {
+            Ok(js) => js.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        }
+    }));
+    match result {
+        Ok(ptr) => ptr,
         Err(_) => std::ptr::null_mut(),
     }
 }
@@ -399,8 +429,14 @@ pub extern "system" fn Java_com_fuseki_mcpheekeyboard_mcphee_HarperGrammarBridge
     env: JNIEnv,
     _class: JClass,
 ) -> jstring {
-    match env.new_string("harper-core-3.2") {
-        Ok(js) => js.into_raw(),
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        match env.new_string("harper-core-3.2") {
+            Ok(js) => js.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        }
+    }));
+    match result {
+        Ok(ptr) => ptr,
         Err(_) => std::ptr::null_mut(),
     }
 }

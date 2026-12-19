@@ -158,12 +158,12 @@ class LlmClientTest {
         assertTrue(plainErr is LlmResult.Error)
         assertFalse((plainErr as LlmResult.Error).userMessage.contains("sk-secret-token-123"))
 
-        // Verify Android backup exclusion rules exist and exclude both SQLite DBs and settings.json.
+        // Verify Android backup exclusion rules exist and exclude all SQLite DBs and app files (including settings.json & clipboard_images).
         val backupXml = Files.readString(Path.of("src/main/res/xml/backup_rules.xml"))
         val extractXml = Files.readString(Path.of("src/main/res/xml/data_extraction_rules.xml"))
-        assertTrue(backupXml.contains("""domain="database""""))
-        assertTrue(backupXml.contains("""path="settings.json""""))
-        assertTrue(extractXml.contains("""domain="database""""))
-        assertTrue(extractXml.contains("""path="settings.json""""))
+        assertTrue(backupXml.contains("""domain="database" path="." """))
+        assertTrue(backupXml.contains("""domain="file" path="." """))
+        assertTrue(extractXml.contains("""domain="database" path="." """))
+        assertTrue(extractXml.contains("""domain="file" path="." """))
     }
 }

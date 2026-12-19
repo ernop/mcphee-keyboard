@@ -17,11 +17,13 @@ if [[ -n "$PID" ]]; then
   echo "Streaming logcat for PID $PID..."
   exec adb logcat --pid="$PID" -v time
 else
-  echo "Streaming KeyboardService, McPheeEngine & SwipeEngine tags..."
+  echo "Streaming KeyboardService, McPheeEngine, SwipeEngine & VoiceDictation tags..."
   exec adb logcat -v time \
     "KeyboardService:$LEVEL" \
     "McPheeEngine:$LEVEL" \
     "SwipeEngine:$LEVEL" \
+    "VoiceDictation:$LEVEL" \
+    "SpeechRecognizer:$LEVEL" \
     "AndroidRuntime:E" \
     "*:S"
 fi

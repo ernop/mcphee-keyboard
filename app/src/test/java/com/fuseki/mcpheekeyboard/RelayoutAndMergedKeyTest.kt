@@ -284,4 +284,22 @@ class RelayoutAndMergedKeyTest {
         assertTrue("Expected 7-merge 'everything' to auto-commit on C8", everythingSugs.first().autoCommit)
         assertFalse("Valid word 'good' must stay exact on C8", suggester.suggestForBoundary("good").firstOrNull()?.autoCommit == true)
     }
+
+    @Test
+    fun tiedMergedCandidatesDoNotAutoCommitWithoutMargin() {
+        val suggester = TapWordSuggester.fromAssets(
+            TestLexiconAssets.en30kText,
+            TestLexiconAssets.bigramsText,
+            TestLexiconAssets.lexiconFilter,
+        )
+        suggester.updateLayoutGeometry(KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.C6_COMB_6))
+        // Two equally scored custom words ("ewe" and "wee") share the exact C6 tap key sequence "eee".
+        suggester.updateUserLists(customWords = listOf("ewe", "wee"), ignoredWords = emptyList())
+        val sugs = suggester.suggestForBoundary("eee")
+        assertTrue("Expected both tied custom candidates visible", sugs.any { it.word == "ewe" } && sugs.any { it.word == "wee" })
+        assertFalse(
+            "Tied merged custom candidates with zero score margin must never auto-commit arbitrarily",
+            sugs.first().autoCommit,
+        )
+    }
 }

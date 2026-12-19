@@ -71,9 +71,29 @@ object LexiconConstants {
 
     val ALLOW_VOWELLESS: Set<String> = hashSetOf("mrs", "hmm", "nth", "shh", "psst")
 
-    /** Canonical contraction table derived directly from `spec/rules.json`. */
+    @Volatile
+    private var cachedSpecForContractions: McPheeSpec? = null
+    @Volatile
+    private var cachedContractions: List<ContractionSpec> = emptyList()
+    @Volatile
+    private var cachedContractionByLetters: Map<String, ContractionSpec> = emptyMap()
+
+    private fun ensureContractionsCache(): Pair<List<ContractionSpec>, Map<String, ContractionSpec>> {
+        val spec = McPheeSpec.get()
+        if (cachedSpecForContractions === spec) {
+            return cachedContractions to cachedContractionByLetters
+        }
+        val list = spec.contractions.map { ContractionSpec(it.display, it.letters, it.rank) }
+        val byLetters = list.associateBy { it.letters }
+        cachedContractions = list
+        cachedContractionByLetters = byLetters
+        cachedSpecForContractions = spec
+        return list to byLetters
+    }
+
+    /** Canonical contraction table derived once per loaded `spec/rules.json` (zero per-call allocation). */
     val CONTRACTIONS: List<ContractionSpec>
-        get() = McPheeSpec.get().contractions.map { ContractionSpec(it.display, it.letters, it.rank) }
+        get() = ensureContractionsCache().first
 
     val SKIP_STRIPPED: Set<String> = hashSetOf(
         "dont", "im", "didnt", "youre", "ive", "doesnt", "isnt", "theres",
@@ -86,7 +106,7 @@ object LexiconConstants {
     )
 
     val CONTRACTION_BY_LETTERS: Map<String, ContractionSpec>
-        get() = CONTRACTIONS.associateBy { it.letters }
+        get() = ensureContractionsCache().second
 
     // Non-word typos and concatenated run-ons present in raw web n-grams (en-30k.txt)
     // that must never masquerade as valid English words.

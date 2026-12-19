@@ -193,6 +193,15 @@ class TapWordSuggester private constructor(
         return tier == LexiconWordTier.STANDARD || tier == LexiconWordTier.NO_SUGGEST
     }
 
+    private fun isSuggestableExtendedHunspellWord(lower: String): Boolean {
+        if (lexiconFilter === LexiconFilter.UNFILTERED) return false
+        if (lower.length < EXTENDED_HUNSPELL_MIN_LEN) return false
+        for (i in lower.indices) {
+            if (lower[i] !in 'a'..'z') return false
+        }
+        return lexiconFilter.classify(lower) == LexiconWordTier.STANDARD
+    }
+
     fun isKnownWord(rawWord: String): Boolean {
         if (rawWord.isEmpty()) return false
         val lower = rawWord.replace('\u2019', '\'').lowercase(Locale.US)
@@ -680,12 +689,11 @@ class TapWordSuggester private constructor(
         } else if (top.isCurated) {
             !top.normLower.equals(lower, ignoreCase = false)
         } else if (top.isMergedExact) {
-            // Exact physical keystroke match on merged/superkey boards: auto-commit whenever a different
-            // word clearly wins under LM + sentence context (e.g., "mu" -> "my", "wuick" -> "quick",
-            // "juestion" -> "question"), while leaving exact optimal words like "exit" / "just" intact.
+            // Exact physical keystroke match on merged/superkey boards: auto-commit only when a
+            // different word clearly wins under LM + sentence context (e.g., "mu" -> "my",
+            // "wuick" -> "quick", "juestion" -> "question"), never flipping a coin on tied candidates.
             !top.normLower.equals(lower, ignoreCase = false) && (
-                !isKnownWord ||
-                    second == null ||
+                second == null ||
                     second.kind == TapSuggestion.Kind.COMPLETION ||
                     (second.score - top.score) >= 0.45f
                 )
@@ -768,12 +776,17 @@ class TapWordSuggester private constructor(
             }
         }
 
-        // 3. Curated contractions ("dont"->"don't", "wont"->"won't", "cant"->"can't", etc.)
+        // 3. Curated contractions ("dont"->"don't", "wont"->"won't", "cant"->"can't", etc.) —
+        // only when the target word's own letters physically match the merged key sequence (never
+        // giving typo repairs like "woudl"->"would" exact merged-key auto-commit privileges).
         if (!isUserWord) {
             for ((kLow, targetDisp) in CURATED_AUTO_MAP) {
                 if (kLow.length != len || !matchesMergedWord(kLow, lower, geom)) continue
                 val targetLow = targetDisp.lowercase(Locale.US)
+                val targetLetters = targetLow.replace("'", "")
+                if (targetLetters.length != len || !matchesMergedWord(targetLetters, lower, geom)) continue
                 val targetEntry = entryByLower[targetLow]
+                if (targetEntry?.isNoSuggest == true) continue
                 val score = lmBits(targetEntry?.rank ?: 250, targetEntry?.wordId ?: -1, targetLow, ctx) - 2.6f
                 val styled = styleCandidate(rawWord, targetDisp)
                 val kind = if ('\'' in styled) TapSuggestion.Kind.CONTRACTION else TapSuggestion.Kind.CORRECTION
@@ -792,7 +805,7 @@ class TapWordSuggester private constructor(
             fun dfs(pos: Int) {
                 if (pos == len) {
                     val cand = String(buf)
-                    if (cand != lower && !entryByLower.containsKey(cand) && isExtendedHunspellWord(cand)) {
+                    if (cand != lower && !entryByLower.containsKey(cand) && isSuggestableExtendedHunspellWord(cand)) {
                         val score = lmBits(EXTENDED_HUNSPELL_RANK, -1, cand, ctx) - 2.2f
                         pushMerged(styleCandidate(rawWord, cand), TapSuggestion.Kind.CORRECTION, score, !isUserWord)
                     }
@@ -1415,9 +1428,9 @@ class TapWordSuggester private constructor(
         if (contr != null && raw in LexiconConstants.SKIP_STRIPPED && contr.rank <= maxRank) {
             entryByLower[contr.display.lowercase(Locale.US)]?.let { return listOf(it to 0.15f) }
         }
-        // Always accept exact lexicon words (e.g. "rude" in "sayvrude", "naive" in "mynaive") before trying fuzzy edits.
+        // Always accept exact suggestable lexicon words (e.g. "rude" in "sayvrude", "naive" in "mynaive") before trying fuzzy edits.
         entryByLower[raw]?.takeIf {
-            it.rank <= maxRank || (raw.length >= 3 && it.rank <= EXACT_SPLIT_MAX_RANK)
+            !it.isNoSuggest && (it.rank <= maxRank || (raw.length >= 3 && it.rank <= EXACT_SPLIT_MAX_RANK))
         }?.let { return listOf(it to 0f) }
         if (raw.length < 2 || raw.length > 12) return emptyList()
 
@@ -2108,22 +2121,25 @@ class TapWordSuggester private constructor(
             "under", "as", "very", "quite", "felt", "feeling", "user", "photo", "your",
         )
 
-        private val AMBIGUOUS_CONTRACTIONS: Map<String, ContractionSpec> = listOf(
-            "its", "ill", "id", "were", "well", "lets", "wheres", "shed", "wed", "hell",
-        ).mapNotNull { key ->
-            LexiconConstants.CONTRACTION_BY_LETTERS[key]?.let { key to it }
-        }.toMap()
+        private val AMBIGUOUS_CONTRACTIONS: Map<String, ContractionSpec> by lazy {
+            listOf(
+                "its", "ill", "id", "were", "well", "lets", "wheres", "shed", "wed", "hell",
+            ).mapNotNull { key ->
+                LexiconConstants.CONTRACTION_BY_LETTERS[key]?.let { key to it }
+            }.toMap()
+        }
 
-        private val CURATED_AUTO_MAP: Map<String, String> = buildMap {
-            for (spec in LexiconConstants.CONTRACTIONS) {
-                if (spec.letters in LexiconConstants.SKIP_STRIPPED ||
-                    spec.letters == "cant" ||
-                    spec.letters == "wont"
-                ) {
-                    put(spec.letters, spec.display)
+        private val CURATED_AUTO_MAP: Map<String, String> by lazy {
+            buildMap {
+                for (spec in LexiconConstants.CONTRACTIONS) {
+                    if (spec.letters in LexiconConstants.SKIP_STRIPPED ||
+                        spec.letters == "cant" ||
+                        spec.letters == "wont"
+                    ) {
+                        put(spec.letters, spec.display)
+                    }
                 }
-            }
-            // Classic McPhee COMMON_TYPOS
+                // Classic McPhee COMMON_TYPOS
             put("teh", "the")
             put("hte", "the")
             put("taht", "that")
@@ -2172,6 +2188,7 @@ class TapWordSuggester private constructor(
             put("knwo", "know")
             put("lkie", "like")
             put("tme", "time")
+            }
         }
 
         private fun isWordChar(ch: Char): Boolean =

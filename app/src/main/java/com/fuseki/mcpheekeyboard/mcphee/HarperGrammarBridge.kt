@@ -42,16 +42,59 @@ object HarperGrammarBridge {
             val ver = nativeVersion()?.takeIf { it.isNotBlank() }
                 ?: throw IllegalStateException("HARPER_JNI_VERSION_EMPTY: nativeVersion returned null/blank")
             // Warm up Harper's curated FST dictionary & Brill POS tagger off the Main thread during init.
-            nativeLint("Warmup check.", "standard")
+            val warmup = nativeLint("Warmup check.", "standard")
+                ?: throw IllegalStateException("HARPER_JNI_WARMUP_NULL: nativeLint warmup returned null")
+            if (warmup.isEmpty()) {
+                throw IllegalStateException("HARPER_JNI_WARMUP_EMPTY: nativeLint warmup returned empty string")
+            }
             loadedVersion = ver
             return ver
         }
     }
 
+    /**
+     * Replaces any unpaired UTF-16 surrogate with U+FFFD (1 UTF-16 code unit -> 1 UTF-16 code unit)
+     * before JNI CESU-8 conversion so valid surrogate pairs stay intact and every subsequent UTF-16
+     * offset returned by Rust maps 1:1 onto the original Java/Kotlin [String].
+     */
+    internal fun sanitizeUnpairedSurrogatesPreservingOffsets(text: String): String {
+        var sb: StringBuilder? = null
+        var i = 0
+        val n = text.length
+        while (i < n) {
+            val ch = text[i]
+            if (Character.isHighSurrogate(ch)) {
+                if (i + 1 < n && Character.isLowSurrogate(text[i + 1])) {
+                    sb?.append(ch)?.append(text[i + 1])
+                    i += 2
+                } else {
+                    if (sb == null) {
+                        sb = StringBuilder(n)
+                        sb.append(text, 0, i)
+                    }
+                    sb.append('\uFFFD')
+                    i += 1
+                }
+            } else if (Character.isLowSurrogate(ch)) {
+                if (sb == null) {
+                    sb = StringBuilder(n)
+                    sb.append(text, 0, i)
+                }
+                sb.append('\uFFFD')
+                i += 1
+            } else {
+                sb?.append(ch)
+                i += 1
+            }
+        }
+        return sb?.toString() ?: text
+    }
+
     fun lint(text: String, profile: String = "standard"): List<HarperIssue> {
         if (text.isBlank()) return emptyList()
         ensureLoaded()
-        val rawJson = nativeLint(text, profile)
+        val safeText = sanitizeUnpairedSurrogatesPreservingOffsets(text)
+        val rawJson = nativeLint(safeText, profile)
             ?: throw IllegalStateException("HARPER_JNI_LINT_NULL: nativeLint returned null")
         if (rawJson == "[]" || rawJson.isEmpty()) return emptyList()
         return json.decodeFromString(rawJson)

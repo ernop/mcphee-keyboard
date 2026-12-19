@@ -12,7 +12,7 @@ fn main() {
     let profile = args.get(1).map(|s| s.as_str()).unwrap_or("standard");
     let stdin = io::stdin();
     for line in stdin.lock().lines().flatten() {
-        let issues = lint_text(&line, profile);
+        let issues = lint_text(&line, profile).unwrap_or_default();
         println!("{}", serde_json::to_string(&issues).unwrap_or_else(|_| "[]".to_string()));
     }
 }

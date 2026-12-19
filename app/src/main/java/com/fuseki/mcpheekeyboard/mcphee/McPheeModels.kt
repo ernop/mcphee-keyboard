@@ -22,7 +22,7 @@ enum class McPheeFixSource {
 
 /**
  * Exhaustive typed diagnostic category replacing ad-hoc string switches across
- * SpellCheckerMapper, McpheePanelView, McpheeStripView, and SettingsActivity.
+ * SpellCheckerMapper, McpheePanelView, UnifiedToolAreaView, and SettingsActivity.
  */
 @Serializable
 enum class McPheeIssueCategory {

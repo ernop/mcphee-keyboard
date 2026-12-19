@@ -1,11 +1,15 @@
 package com.fuseki.mcpheekeyboard.voice
 
 import android.Manifest
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -61,10 +65,12 @@ object VoiceTextFormatter {
         SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "VOICE_BUSY" to "Speech recognizer busy"
         SpeechRecognizer.ERROR_SERVER -> "VOICE_SERVER" to "Speech service error"
         SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "VOICE_TIMEOUT" to "No speech heard"
+        10 -> "VOICE_TOO_MANY_REQUESTS" to "Too many voice requests"
+        11 -> "VOICE_SERVER_DISCONNECTED" to "Speech service disconnected"
         12 -> "VOICE_LANGUAGE_NOT_SUPPORTED" to "Voice language not supported"
         13 -> "VOICE_LANGUAGE_UNAVAILABLE" to "Offline voice pack unavailable"
-        14 -> "VOICE_SERVER_DISCONNECTED" to "Speech service disconnected"
-        15 -> "VOICE_TOO_MANY_REQUESTS" to "Too many voice requests"
+        14 -> "VOICE_CANNOT_CHECK_SUPPORT" to "Speech service cannot check language support"
+        15 -> "VOICE_DOWNLOAD_EVENTS_UNAVAILABLE" to "Speech model download events unavailable"
         else -> "VOICE_ERR_$errorCode" to "Voice input error ($errorCode)"
     }
 }
@@ -100,11 +106,15 @@ class VoiceDictationController internal constructor(
     private val logInfo: (String) -> Unit = { msg -> Log.i(TAG, msg) },
     private val logWarn: (String) -> Unit = { msg -> Log.w(TAG, msg) },
     private val logError: (String) -> Unit = { msg -> Log.e(TAG, msg) },
+    private val scheduleDelay: (Long, Runnable) -> Unit = { _, _ -> },
+    private val cancelDelay: (Runnable) -> Unit = {},
 ) {
 
     constructor(context: Context, callback: Callback) : this(
         factory = AndroidVoiceEngineFactory(context),
         callback = callback,
+        scheduleDelay = mainLooperScheduleDelay(),
+        cancelDelay = mainLooperCancelDelay(),
     )
 
     interface Callback {
@@ -118,6 +128,7 @@ class VoiceDictationController internal constructor(
     private var stopping: Boolean = false
     private var latestPartial: String? = null
     private var currentSessionId: Long = 0L
+    private var stopTimeoutRunnable: Runnable? = null
 
     val isListening: Boolean get() = listening
     val activeSessionId: Long get() = currentSessionId
@@ -231,6 +242,18 @@ class VoiceDictationController internal constructor(
             return
         }
         stopping = true
+        val stopSid = currentSessionId
+        clearStopTimeout()
+        val timeout = Runnable {
+            if (stopSid == currentSessionId && stopping && listening) {
+                logWarn("VOICE_STOP_TIMEOUT sid=$stopSid")
+                destroyRecognizer()
+                callback.onVoiceStateChanged(listening = false, partialText = null)
+                callback.onVoiceError("VOICE_STOP_TIMEOUT", "Voice finalization timed out")
+            }
+        }
+        stopTimeoutRunnable = timeout
+        scheduleDelay(STOP_FINALIZATION_TIMEOUT_MS, timeout)
         runCatching { rec.stopListening() }.onFailure { err ->
             logError("VOICE_STOP_FAILED err=${err.javaClass.simpleName}")
             cancel()
@@ -251,9 +274,16 @@ class VoiceDictationController internal constructor(
         destroyRecognizer()
     }
 
+    private fun clearStopTimeout() {
+        val r = stopTimeoutRunnable ?: return
+        stopTimeoutRunnable = null
+        runCatching { cancelDelay(r) }
+    }
+
     private fun destroyRecognizer() {
         // Bump session ID first so any callbacks triggered during cancel/destroy are ignored.
         currentSessionId++
+        clearStopTimeout()
         listening = false
         stopping = false
         latestPartial = null
@@ -267,6 +297,17 @@ class VoiceDictationController internal constructor(
 
     companion object {
         private const val TAG = "VoiceDictation"
+        internal const val STOP_FINALIZATION_TIMEOUT_MS = 4_000L
+
+        private fun mainLooperScheduleDelay(): (Long, Runnable) -> Unit {
+            val handler = Handler(Looper.getMainLooper())
+            return { delayMs, r -> handler.postDelayed(r, delayMs) }
+        }
+
+        private fun mainLooperCancelDelay(): (Runnable) -> Unit {
+            val handler = Handler(Looper.getMainLooper())
+            return { r -> handler.removeCallbacks(r) }
+        }
     }
 }
 
@@ -278,25 +319,49 @@ private class AndroidVoiceEngineFactory(
         ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
 
+    private fun resolveConfiguredRecognitionComponent(): ComponentName? {
+        val flat = runCatching {
+            Settings.Secure.getString(context.contentResolver, "voice_recognition_service")
+        }.getOrNull()?.trim().orEmpty()
+        if (flat.isEmpty()) return null
+        val component = ComponentName.unflattenFromString(flat) ?: return null
+        val queryIntent = Intent("android.speech.RecognitionService").setComponent(component)
+        val resolved = runCatching {
+            context.packageManager.resolveService(queryIntent, 0)
+        }.getOrNull() ?: return null
+        return if (resolved.serviceInfo?.enabled == true) component else null
+    }
+
     override fun isServiceAvailable(): Boolean {
         val onDevice = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
-        return onDevice || SpeechRecognizer.isRecognitionAvailable(context)
+        return onDevice || resolveConfiguredRecognitionComponent() != null
     }
 
     override fun create(listener: VoiceRecognizerListener): VoiceRecognizerAdapter? {
         val useOnDevice = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+        val configuredComponent = if (!useOnDevice) resolveConfiguredRecognitionComponent() else null
         val rec = when {
-            useOnDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
+            useOnDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
+                Log.i("VoiceDictation", "VOICE_ENGINE_MODE mode=on_device")
                 SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
-            SpeechRecognizer.isRecognitionAvailable(context) ->
-                SpeechRecognizer.createSpeechRecognizer(context)
-            else -> null
+            }
+            configuredComponent != null -> {
+                Log.i("VoiceDictation", "VOICE_ENGINE_MODE mode=configured_offline component=${configuredComponent.flattenToShortString()}")
+                SpeechRecognizer.createSpeechRecognizer(context, configuredComponent)
+            }
+            else -> {
+                Log.w("VoiceDictation", "VOICE_ENGINE_UNAVAILABLE onDevice=false configuredComponent=null")
+                null
+            }
         } ?: return null
 
+        val langTag = Locale.getDefault().toLanguageTag().ifBlank { "en-US" }
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, langTag)
+            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)

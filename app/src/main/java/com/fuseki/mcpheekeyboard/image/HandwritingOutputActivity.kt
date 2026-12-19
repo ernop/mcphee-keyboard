@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Bundle
 import android.text.Editable
 import android.text.TextUtils
@@ -13,6 +14,7 @@ import android.text.TextWatcher
 import android.util.Log
 import android.view.Gravity
 import android.view.View
+import android.view.WindowManager
 import android.widget.EditText
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
@@ -107,25 +109,62 @@ class HandwritingOutputActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            setRecentsScreenshotEnabled(false)
+        }
         configStore = LlmConfigStore(this)
         reloadConfig()
 
-        launchCtx = HandwritingHandoff.consumeLaunchContext()
-        activeMode = when (launchCtx?.initialMode) {
-            HandwritingHandoff.InitialMode.AI -> OutputMode.AI
-            else -> OutputMode.LOCAL
+        val restored = savedInstanceState != null
+        if (restored) {
+            if (savedInstanceState.getBoolean(STATE_HAS_HOST, false)) {
+                val initMode = runCatching {
+                    HandwritingHandoff.InitialMode.valueOf(savedInstanceState.getString(STATE_HOST_INIT_MODE).orEmpty())
+                }.getOrDefault(HandwritingHandoff.InitialMode.LOCAL)
+                launchCtx = HandwritingHandoff.LaunchContext(
+                    hostPackage = savedInstanceState.getString(STATE_HOST_PACKAGE),
+                    hostFieldId = savedInstanceState.getInt(STATE_HOST_FIELD_ID, 0),
+                    text = savedInstanceState.getString(STATE_SOURCE_TEXT).orEmpty(),
+                    initialMode = initMode,
+                )
+            }
+            activeMode = runCatching {
+                OutputMode.valueOf(savedInstanceState.getString(STATE_ACTIVE_MODE).orEmpty())
+            }.getOrDefault(OutputMode.LOCAL)
+            localStyle = imageConfig.localStyle
+            selectedProvider = runCatching {
+                ImageProvider.valueOf(savedInstanceState.getString(STATE_PROVIDER).orEmpty())
+            }.getOrDefault(imageConfig.activeProvider)
+            selectedAspectRatio = savedInstanceState.getString(STATE_ASPECT_RATIO) ?: imageConfig.aspectRatio
+            val savedPromptId = savedInstanceState.getString(STATE_PROMPT_ID)
+            selectedPromptId = if (savedPromptId != null && imageConfig.effectivePrompts().any { it.id == savedPromptId }) {
+                savedPromptId
+            } else {
+                imageConfig.effectivePrompts().first().id
+            }
+        } else {
+            launchCtx = HandwritingHandoff.consumeLaunchContext()
+            activeMode = when (launchCtx?.initialMode) {
+                HandwritingHandoff.InitialMode.AI -> OutputMode.AI
+                else -> OutputMode.LOCAL
+            }
+            localStyle = imageConfig.localStyle
+            selectedProvider = imageConfig.activeProvider
+            selectedAspectRatio = imageConfig.aspectRatio
+            selectedPromptId = imageConfig.effectivePrompts().first().id
         }
-        localStyle = imageConfig.localStyle
-        selectedProvider = imageConfig.activeProvider
-        selectedAspectRatio = imageConfig.aspectRatio
-        selectedPromptId = imageConfig.effectivePrompts().first().id
 
         setContentView(buildUi())
 
-        val initialText = launchCtx?.text
-            ?: intent.getStringExtra(EXTRA_INITIAL_TEXT)
-            ?: intent.getStringExtra(Intent.EXTRA_TEXT)
-            ?: DEFAULT_SAMPLE_TEXT
+        val initialText = if (restored) {
+            savedInstanceState.getString(STATE_SOURCE_TEXT).orEmpty()
+        } else {
+            launchCtx?.text
+                ?: intent.getStringExtra(EXTRA_INITIAL_TEXT)
+                ?: intent.getStringExtra(Intent.EXTRA_TEXT)
+                ?: DEFAULT_SAMPLE_TEXT
+        }
         sourceEdit.setText(initialText)
 
         syncModeUi()
@@ -133,6 +172,22 @@ class HandwritingOutputActivity : AppCompatActivity() {
         rebuildAiControls()
         if (activeMode == OutputMode.LOCAL) {
             scheduleLocalRender(delayMs = 0L)
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STATE_SOURCE_TEXT, sourceEdit.text?.toString().orEmpty())
+        outState.putString(STATE_ACTIVE_MODE, activeMode.name)
+        outState.putString(STATE_PROVIDER, selectedProvider.name)
+        outState.putString(STATE_ASPECT_RATIO, selectedAspectRatio)
+        outState.putString(STATE_PROMPT_ID, selectedPromptId)
+        val ctx = launchCtx
+        outState.putBoolean(STATE_HAS_HOST, ctx != null)
+        if (ctx != null) {
+            outState.putString(STATE_HOST_PACKAGE, ctx.hostPackage)
+            outState.putInt(STATE_HOST_FIELD_ID, ctx.hostFieldId)
+            outState.putString(STATE_HOST_INIT_MODE, ctx.initialMode.name)
         }
     }
 
@@ -1084,6 +1139,15 @@ class HandwritingOutputActivity : AppCompatActivity() {
     companion object {
         private const val TAG = "HandwritingOutput"
         const val EXTRA_INITIAL_TEXT = "initial_text"
+        private const val STATE_SOURCE_TEXT = "png_source_text"
+        private const val STATE_ACTIVE_MODE = "png_active_mode"
+        private const val STATE_PROVIDER = "png_provider"
+        private const val STATE_ASPECT_RATIO = "png_aspect_ratio"
+        private const val STATE_PROMPT_ID = "png_prompt_id"
+        private const val STATE_HAS_HOST = "png_has_host"
+        private const val STATE_HOST_PACKAGE = "png_host_pkg"
+        private const val STATE_HOST_FIELD_ID = "png_host_field_id"
+        private const val STATE_HOST_INIT_MODE = "png_host_init_mode"
         private const val DEFAULT_SAMPLE_TEXT =
             "Thank you for the afternoon walk along the ridge. Let's meet again next Saturday at 4:30."
     }
