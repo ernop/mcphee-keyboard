@@ -769,15 +769,11 @@ class SettingsActivity : AppCompatActivity() {
                 logger.error("TOUCH_CALIBRATION_STATUS_FAILED", err)
                 null
             }
-            textTouchAdaptStatus.text = when {
-                profile == null -> "Calibration: failed to read local tap history."
-                profile.isReady ->
-                    "Calibration ready [${prefsStore.qwertyDesign.label}]: ${profile.calibratedKeys}/26 letters from %,d clean taps (${prefsStore.touchAdaptMode.label}).".format(
-                        profile.totalSamples,
-                    )
-                else ->
-                    "Collecting taps [${prefsStore.qwertyDesign.label}]: ${profile.totalSamples} / ${TouchCalibration.MIN_TOTAL_SAMPLES} clean taps needed before adaptation activates."
-            }
+            textTouchAdaptStatus.text = formatCalibrationStatus(
+                design = prefsStore.qwertyDesign,
+                adaptMode = prefsStore.touchAdaptMode,
+                profile = profile,
+            )
         }
     }
 
@@ -938,5 +934,19 @@ class SettingsActivity : AppCompatActivity() {
         private const val REQ_RECORD_AUDIO = 4101
         private const val SAMPLE_TEXT =
             "teh obstreperous cat went to thequick store in japanese and was obstreperous  today to commence."
+
+        internal fun formatCalibrationStatus(
+            design: PrefsStore.QwertyDesign,
+            adaptMode: PrefsStore.TouchAdaptMode,
+            profile: TouchCalibration.Profile?,
+        ): String = when {
+            profile == null -> "Calibration: failed to read local tap history."
+            profile.isReady -> {
+                val formattedSamples = "%,d".format(profile.totalSamples)
+                "Calibration ready [${design.label}]: ${profile.calibratedKeys}/26 letters from $formattedSamples clean taps (${adaptMode.label})."
+            }
+            else ->
+                "Collecting taps [${design.label}]: ${profile.totalSamples} / ${TouchCalibration.MIN_TOTAL_SAMPLES} clean taps needed before adaptation activates."
+        }
     }
 }

@@ -79,4 +79,25 @@ class TelemetrySchemaV3Test {
             }
         }
     }
+
+    @Test
+    fun calibrationStatusFormattingHandlesPercentSignsInDesignLabels() {
+        val readyProfile = com.fuseki.mcpheekeyboard.ui.TouchCalibration.Profile(
+            totalSamples = 1234,
+            calibratedKeys = 24,
+            dx = FloatArray(26),
+            dy = FloatArray(26),
+            sd = FloatArray(26) { 0.25f },
+            sampleCounts = IntArray(26) { 50 },
+        )
+        for (design in PrefsStore.QwertyDesign.entries) {
+            val status = SettingsActivity.formatCalibrationStatus(
+                design = design,
+                adaptMode = PrefsStore.TouchAdaptMode.VISIBLE,
+                profile = readyProfile,
+            )
+            assertTrue("Missing label for ${design.id}: $status", status.contains(design.label))
+            assertTrue("Missing formatted sample count for ${design.id}: $status", status.contains("1,234"))
+        }
+    }
 }
