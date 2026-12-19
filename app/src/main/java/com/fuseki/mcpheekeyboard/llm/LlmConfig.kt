@@ -2,6 +2,7 @@ package com.fuseki.mcpheekeyboard.llm
 
 import android.content.Context
 import android.util.Log
+import com.fuseki.mcpheekeyboard.image.ImageGenConfig
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -41,7 +42,9 @@ data class LlmConfig(
     val wireFormat: LlmWireFormat = LlmWireFormat.OPENAI_CHAT,
     val timeoutSeconds: Int = DEFAULT_TIMEOUT_SECONDS,
     val actions: List<LlmAction>? = null,
+    val imageGen: ImageGenConfig? = null,
 ) {
+    fun effectiveImageGen(): ImageGenConfig = imageGen ?: ImageGenConfig()
     val isConfigured: Boolean
         get() = endpointUrl.trim().isNotEmpty() && model.trim().isNotEmpty()
 
@@ -255,7 +258,11 @@ class LlmConfigStore(context: Context) {
     @Synchronized
     fun save(config: LlmConfig) {
         val cleanedActions = if (config.actions == LlmConfig.DEFAULT_ACTIONS) null else config.actions
-        val normalized = config.copy(actions = cleanedActions)
+        val cleanedImg = config.imageGen?.let { ig ->
+            val cleanedPrompts = if (ig.prompts == ImageGenConfig.DEFAULT_PROMPTS) null else ig.prompts
+            ig.copy(prompts = cleanedPrompts)
+        }
+        val normalized = config.copy(actions = cleanedActions, imageGen = cleanedImg)
         val toPersist = normalized.boundToCurrentOrigin()
         val parent = file.parentFile
         if (parent != null && !parent.exists()) {

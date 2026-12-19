@@ -1,16 +1,23 @@
 package com.fuseki.mcpheekeyboard.ui
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.View
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import com.fuseki.mcpheekeyboard.PrefsStore
 import com.fuseki.mcpheekeyboard.R
+import com.fuseki.mcpheekeyboard.image.ImageGenConfig
+import com.fuseki.mcpheekeyboard.image.ImagePromptPreset
+import com.fuseki.mcpheekeyboard.image.LocalHandwritingPreset
+import com.fuseki.mcpheekeyboard.image.LocalHandwritingPresets
 import com.fuseki.mcpheekeyboard.llm.LlmAction
 import com.fuseki.mcpheekeyboard.llm.LlmConfig
 import com.fuseki.mcpheekeyboard.mcphee.McPheeAnalysis
@@ -69,13 +76,50 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
         fun onAiRetry()
         fun onAiDiscardResult()
         fun onAiOpenSettings()
+        fun onPngSelectMode(mode: PngMode) {}
+        fun onPngSelectScope(scope: AiScope) {}
+        fun onPngCycleProvider() {}
+        fun onPngRunLocalPreset(preset: LocalHandwritingPreset) {}
+        fun onPngRunAiPrompt(preset: ImagePromptPreset) {}
+        fun onPngCancel() {}
+        fun onPngInsertResult() {}
+        fun onPngCopyResult() {}
+        fun onPngShareResult() {}
+        fun onPngSaveResult() {}
+        fun onPngRetry() {}
+        fun onPngDiscardResult() {}
+        fun onPngOpenStudio() {}
+        fun onPngOpenSettings() {}
         fun onOpenSettings() {}
         fun onTabChanged(tab: Tab) {}
     }
 
-    enum class Tab { ISSUES, AI, CAPS, ORIGINS, DICT }
+    enum class Tab { ISSUES, AI, PNG, CAPS, ORIGINS, DICT }
 
     enum class AiScope { SELECTION, FULL_FIELD }
+
+    enum class PngMode { LOCAL, AI }
+
+    data class PngUiState(
+        val mode: PngMode = PngMode.LOCAL,
+        val config: ImageGenConfig = ImageGenConfig(),
+        val scope: AiScope = AiScope.FULL_FIELD,
+        val hasSelection: Boolean = false,
+        val selectionWords: Int = 0,
+        val fieldWords: Int = 0,
+        val isPasswordField: Boolean = false,
+        val isIncognitoField: Boolean = false,
+        val runningLabel: String? = null,
+        val previewFilePath: String? = null,
+        val previewWidthPx: Int = 0,
+        val previewHeightPx: Int = 0,
+        val previewEngineLabel: String? = null,
+        val previewStyleLabel: String? = null,
+        val previewLatencyMs: Long = 0L,
+        val errorCode: String? = null,
+        val errorMessage: String? = null,
+        val errorRetryable: Boolean = false,
+    )
 
     data class AiUiState(
         val config: LlmConfig = LlmConfig(),
@@ -137,7 +181,10 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
     private var currentOriginReport: McPheeOriginReport? = null
     private var currentDictSummary: McPheeDictSummary = McPheeDictSummary()
     private var currentAiState: AiUiState = AiUiState()
+    private var currentPngState: PngUiState = PngUiState()
     private var currentWordChooser: WordChooserState = WordChooserState()
+    private var cachedPngPreviewPath: String? = null
+    private var cachedPngPreviewBitmap: Bitmap? = null
     private var focusedIssueId: String? = null
     private var targetHeightPx: Int = dp(220)
     private var dirty: Boolean = true
@@ -188,6 +235,7 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
         listOf(
             Tab.ISSUES to "Issues",
             Tab.AI to "AI",
+            Tab.PNG to "PNG",
             Tab.CAPS to "Caps",
             Tab.ORIGINS to "Origins",
             Tab.DICT to "Dict",
@@ -270,6 +318,7 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
         dictSummary: McPheeDictSummary,
         aiState: AiUiState = currentAiState,
         wordChooser: WordChooserState = currentWordChooser,
+        pngState: PngUiState = currentPngState,
     ) {
         if (
             profile == currentProfile &&
@@ -277,7 +326,8 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
             originReport == currentOriginReport &&
             dictSummary == currentDictSummary &&
             aiState == currentAiState &&
-            wordChooser == currentWordChooser
+            wordChooser == currentWordChooser &&
+            pngState == currentPngState
         ) {
             return
         }
@@ -287,6 +337,7 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
         currentDictSummary = dictSummary
         currentAiState = aiState
         currentWordChooser = wordChooser
+        currentPngState = pngState
         dirty = true
         if (visibility == View.VISIBLE) {
             renderBody()
@@ -316,6 +367,7 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
         when (activeTab) {
             Tab.ISSUES -> renderIssuesTab()
             Tab.AI -> renderAiTab()
+            Tab.PNG -> renderPngTab()
             Tab.CAPS -> renderCapsTab()
             Tab.ORIGINS -> renderOriginsTab()
             Tab.DICT -> renderDictTab()
@@ -577,6 +629,325 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
             )
             idx += perRow
         }
+    }
+
+    private fun renderPngTab() {
+        val png = currentPngState
+        if (png.isPasswordField) {
+            contentContainer.addView(makeEmptyNote("Handwritten PNG output is disabled in password fields."))
+            return
+        }
+        if (png.isIncognitoField) {
+            contentContainer.addView(makeEmptyNote("Handwritten PNG output is disabled in private/incognito fields."))
+            return
+        }
+
+        // Top mode + scope + Studio row
+        val headerRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(2), 0, dp(6))
+        }
+        val localActive = png.mode == PngMode.LOCAL
+        headerRow.addView(
+            makeMiniBtn(
+                "Local",
+                if (localActive) accentColor else cardColor,
+                if (localActive) textOnAccent else textPrimary,
+            ) { listener?.onPngSelectMode(PngMode.LOCAL) },
+            pillParams(marginEnd = dp(4)),
+        )
+        headerRow.addView(
+            makeMiniBtn(
+                "AI Image",
+                if (!localActive) accentColor else cardColor,
+                if (!localActive) textOnAccent else textPrimary,
+            ) { listener?.onPngSelectMode(PngMode.AI) },
+            pillParams(marginEnd = dp(6)),
+        )
+
+        val selActive = png.scope == AiScope.SELECTION && png.hasSelection
+        val scopeLabel = if (selActive) "Sel (${png.selectionWords}w)" else "Full (${png.fieldWords}w)"
+        headerRow.addView(
+            makeMiniBtn(scopeLabel, specialColor) {
+                if (png.hasSelection) {
+                    val next = if (selActive) AiScope.FULL_FIELD else AiScope.SELECTION
+                    listener?.onPngSelectScope(next)
+                }
+            }.apply {
+                alpha = if (png.hasSelection) 1f else 0.72f
+            },
+            pillParams(marginEnd = dp(4)),
+        )
+
+        headerRow.addView(View(context), LayoutParams(0, 1, 1f))
+
+        headerRow.addView(
+            makeMiniBtn("Studio \u2922", specialColor) { listener?.onPngOpenStudio() },
+            pillParams(marginEnd = dp(4)),
+        )
+        headerRow.addView(
+            makeMiniBtn("\u2699", cardColor) { listener?.onPngOpenSettings() },
+            LayoutParams(LayoutParams.WRAP_CONTENT, dp(32)),
+        )
+        contentContainer.addView(headerRow)
+
+        // Running state (honest text + Cancel, zero fake placeholders)
+        if (png.runningLabel != null) {
+            val runCard = LinearLayout(context).apply {
+                orientation = HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+                background = GradientDrawable().apply {
+                    setColor(previewBgColor)
+                    cornerRadius = dp(6).toFloat()
+                }
+            }
+            runCard.addView(
+                TextView(context).apply {
+                    text = "Rendering ${png.runningLabel}\u2026"
+                    setTextColor(textPrimary)
+                    textSize = 12.5f
+                    typeface = Typeface.DEFAULT_BOLD
+                },
+                LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f),
+            )
+            runCard.addView(
+                makeMiniBtn("Cancel", errColor, textOnAccent) { listener?.onPngCancel() },
+                LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT),
+            )
+            contentContainer.addView(
+                runCard,
+                LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) },
+            )
+        }
+
+        // Error banner with Retry + API Settings
+        if (png.errorMessage != null) {
+            val errCard = LinearLayout(context).apply {
+                orientation = VERTICAL
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+                background = GradientDrawable().apply {
+                    setColor(errBgColor)
+                    cornerRadius = dp(6).toFloat()
+                }
+            }
+            errCard.addView(TextView(context).apply {
+                text = "${png.errorCode ?: "PNG_ERROR"}: ${png.errorMessage}"
+                setTextColor(textPrimary)
+                textSize = 12f
+            })
+            val errBtns = LinearLayout(context).apply {
+                orientation = HORIZONTAL
+                setPadding(0, dp(6), 0, 0)
+            }
+            if (png.errorRetryable) {
+                errBtns.addView(
+                    makeMiniBtn("Retry", accentColor, textOnAccent) { listener?.onPngRetry() },
+                    pillParams(marginEnd = dp(5)),
+                )
+            }
+            errBtns.addView(
+                makeMiniBtn("API Setup", cardColor) { listener?.onPngOpenSettings() },
+                pillParams(marginEnd = dp(5)),
+            )
+            errBtns.addView(
+                makeMiniBtn("Dismiss", specialColor) { listener?.onPngDiscardResult() },
+                pillParams(marginEnd = 0),
+            )
+            errCard.addView(errBtns)
+            contentContainer.addView(
+                errCard,
+                LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) },
+            )
+        }
+
+        // Generated PNG preview card with 1-tap Insert PNG / Copy / Share / Save / Studio / Discard
+        if (png.previewFilePath != null) {
+            val prevCard = LinearLayout(context).apply {
+                orientation = VERTICAL
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+                background = GradientDrawable().apply {
+                    setColor(previewBgColor)
+                    cornerRadius = dp(6).toFloat()
+                }
+            }
+            val durStr = if (png.previewLatencyMs >= 1000L) {
+                "%.1fs".format(png.previewLatencyMs / 1000.0)
+            } else {
+                "${png.previewLatencyMs}ms"
+            }
+            prevCard.addView(TextView(context).apply {
+                text = "${png.previewStyleLabel ?: "PNG"} \u00b7 ${png.previewEngineLabel ?: ""} \u00b7 ${png.previewWidthPx}\u00d7${png.previewHeightPx} \u00b7 $durStr"
+                setTextColor(textSecondary)
+                textSize = 11.5f
+                typeface = Typeface.DEFAULT_BOLD
+            })
+
+            val bmp = loadCachedPngPreview(png.previewFilePath)
+            if (bmp != null) {
+                val imgView = ImageView(context).apply {
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    adjustViewBounds = true
+                    setImageBitmap(bmp)
+                    setOnClickListener { listener?.onPngOpenStudio() }
+                }
+                prevCard.addView(
+                    imgView,
+                    LayoutParams(LayoutParams.MATCH_PARENT, dp(126)).apply {
+                        topMargin = dp(5)
+                        bottomMargin = dp(6)
+                    },
+                )
+            }
+
+            val actScroll = android.widget.HorizontalScrollView(context).apply {
+                isHorizontalScrollBarEnabled = false
+            }
+            val actRow = LinearLayout(context).apply { orientation = HORIZONTAL }
+            actRow.addView(
+                makeMiniBtn("Insert PNG", accentColor, textOnAccent) { listener?.onPngInsertResult() },
+                pillParams(marginEnd = dp(5)),
+            )
+            actRow.addView(
+                makeMiniBtn("Copy", cardColor) { listener?.onPngCopyResult() },
+                pillParams(marginEnd = dp(5)),
+            )
+            actRow.addView(
+                makeMiniBtn("Share", cardColor) { listener?.onPngShareResult() },
+                pillParams(marginEnd = dp(5)),
+            )
+            actRow.addView(
+                makeMiniBtn("Save", cardColor) { listener?.onPngSaveResult() },
+                pillParams(marginEnd = dp(5)),
+            )
+            actRow.addView(
+                makeMiniBtn("Retry", cardColor) { listener?.onPngRetry() },
+                pillParams(marginEnd = dp(5)),
+            )
+            actRow.addView(
+                makeMiniBtn("Discard", specialColor) { listener?.onPngDiscardResult() },
+                pillParams(marginEnd = 0),
+            )
+            actScroll.addView(actRow)
+            prevCard.addView(actScroll)
+            contentContainer.addView(
+                prevCard,
+                LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) },
+            )
+        }
+
+        if (localActive) {
+            val presets = LocalHandwritingPresets.ALL
+            renderThreeColumnButtons(
+                items = presets,
+                enabled = png.runningLabel == null,
+                labelOf = { it.label },
+                onClick = { listener?.onPngRunLocalPreset(it) },
+            )
+        } else {
+            val prov = png.config.activeProvider
+            val model = png.config.effectiveModel(prov)
+            val configured = png.config.isProviderConfigured(prov)
+            val provBar = LinearLayout(context).apply {
+                orientation = HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, 0, 0, dp(5))
+            }
+            provBar.addView(
+                makeMiniBtn("${prov.shortLabel} \u21c4", cardColor) { listener?.onPngCycleProvider() },
+                pillParams(marginEnd = dp(6)),
+            )
+            provBar.addView(
+                TextView(context).apply {
+                    text = if (configured) {
+                        "$model \u00b7 ${png.config.aspectRatio}"
+                    } else {
+                        "$model (set ${prov.authHeaderHint} key)"
+                    }
+                    setTextColor(if (configured) textSecondary else errColor)
+                    textSize = 11.5f
+                    maxLines = 1
+                },
+                LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f),
+            )
+            if (!configured) {
+                provBar.addView(
+                    makeMiniBtn("Setup", accentColor, textOnAccent) { listener?.onPngOpenSettings() },
+                    LayoutParams(LayoutParams.WRAP_CONTENT, dp(28)),
+                )
+            }
+            contentContainer.addView(provBar)
+
+            val prompts = png.config.effectivePrompts()
+            renderThreeColumnButtons(
+                items = prompts,
+                enabled = png.runningLabel == null,
+                labelOf = { it.label },
+                onClick = { listener?.onPngRunAiPrompt(it) },
+            )
+        }
+    }
+
+    private fun <T> renderThreeColumnButtons(
+        items: List<T>,
+        enabled: Boolean,
+        labelOf: (T) -> String,
+        onClick: (T) -> Unit,
+    ) {
+        val perRow = 3
+        var idx = 0
+        while (idx < items.size) {
+            val row = LinearLayout(context).apply {
+                orientation = HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            for (c in 0 until perRow) {
+                val item = items.getOrNull(idx + c)
+                if (item != null) {
+                    val btn = makeMiniBtn(labelOf(item), cardColor) { onClick(item) }.apply {
+                        typeface = Typeface.DEFAULT_BOLD
+                        maxLines = 1
+                        isEnabled = enabled
+                        alpha = if (enabled) 1f else 0.5f
+                    }
+                    row.addView(
+                        btn,
+                        LayoutParams(0, dp(38), 1f).apply {
+                            if (c < perRow - 1) marginEnd = dp(5)
+                        },
+                    )
+                } else {
+                    row.addView(View(context), LayoutParams(0, dp(38), 1f))
+                }
+            }
+            contentContainer.addView(
+                row,
+                LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(5) },
+            )
+            idx += perRow
+        }
+    }
+
+    private fun loadCachedPngPreview(path: String): Bitmap? {
+        if (path == cachedPngPreviewPath) {
+            val existing = cachedPngPreviewBitmap
+            if (existing != null && !existing.isRecycled) return existing
+        }
+        val file = java.io.File(path)
+        if (!file.isFile) return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, bounds)
+        val maxSide = maxOf(bounds.outWidth, bounds.outHeight)
+        var sample = 1
+        while (maxSide / sample > 900) sample *= 2
+        val bmp = BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
+        if (bmp != null) {
+            cachedPngPreviewBitmap?.let { old -> if (old !== bmp && !old.isRecycled) old.recycle() }
+            cachedPngPreviewBitmap = bmp
+            cachedPngPreviewPath = path
+        }
+        return bmp
     }
 
     private fun renderIssuesTab() {

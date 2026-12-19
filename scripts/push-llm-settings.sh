@@ -21,9 +21,17 @@ with open(sys.argv[1], 'r', encoding='utf-8') as f:
 url = (data.get('endpointUrl') or '').strip()
 model = (data.get('model') or '').strip()
 actions = data.get('actions') or []
-if not url or not model:
-    raise SystemExit("ERROR: settings.json must set non-empty 'endpointUrl' and 'model'")
-print(f"Validated config: model={model} actions={len(actions)} hasKey={'yes' if bool(data.get('apiKey')) else 'no'}")
+img = data.get('imageGen') or {}
+img_provider = img.get('activeProvider') or ''
+img_keys = [k for k, v in (img.get('apiKeysByProvider') or {}).items() if (v or '').strip()]
+img_prompts = img.get('prompts') or []
+if (not url or not model) and not img:
+    raise SystemExit("ERROR: settings.json must set text LLM ('endpointUrl' + 'model') and/or 'imageGen'")
+print(
+    f"Validated config: text_model={model or '(unset)'} actions={len(actions)} "
+    f"hasTextKey={'yes' if bool(data.get('apiKey')) else 'no'} "
+    f"imageProvider={img_provider or '(default)'} imageKeys={len(img_keys)} imagePrompts={len(img_prompts)}"
+)
 PY
 
 # shellcheck source=scripts/toolchain-env.sh

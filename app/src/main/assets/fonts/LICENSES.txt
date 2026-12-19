@@ -1,0 +1,21 @@
+Bundled Handwriting Fonts — License Attributions
+================================================
+
+All five fonts bundled in this directory are licensed under the
+SIL Open Font License, Version 1.1 (https://scripts.sil.org/OFL):
+
+1. DancingScript-Regular.otf ("Dancing Script")
+   Copyright (c) 2011 Pablo Impallari (www.impallari.com)
+   License: SIL Open Font License 1.1
+
+2. KaushanScript-Regular.otf ("Kaushan Script")
+   Copyright (c) 2011 Pablo Impallari & Igino Marini
+   License: SIL Open Font License 1.1
+
+3. ComicNeue-Regular.otf & ComicNeue-Italic.otf ("Comic Neue")
+   Copyright (c) 2014 The Comic Neue Project Authors (Craig Rozynski)
+   License: SIL Open Font License 1.1
+
+4. EBGaramond12-Italic.otf ("EB Garamond 12")
+   Copyright (c) 2010-2013 Georg A. Duffner
+   License: SIL Open Font License 1.1

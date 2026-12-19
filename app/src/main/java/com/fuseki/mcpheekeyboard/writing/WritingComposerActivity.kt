@@ -30,6 +30,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.fuseki.mcpheekeyboard.PrefsStore
 import com.fuseki.mcpheekeyboard.R
+import com.fuseki.mcpheekeyboard.image.HandwritingHandoff
+import com.fuseki.mcpheekeyboard.image.HandwritingOutputActivity
 import com.fuseki.mcpheekeyboard.knowledge.PersonalKnowledgeStore
 import com.fuseki.mcpheekeyboard.mcphee.McPheeAnalysis
 import com.fuseki.mcpheekeyboard.mcphee.McPheeIssue
@@ -259,6 +261,13 @@ class WritingComposerActivity : AppCompatActivity() {
         archiveTabBtn = archView
         archiveTabBg = archBg
         topBar.addView(archiveTabBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(34)).apply {
+            marginEnd = dp(4)
+        })
+
+        val (pngView, _) = makePill("PNG", specialColor, textPrimary, bold = true, stroke = borderColor) {
+            openHandwritingStudio()
+        }
+        topBar.addView(pngView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(34)).apply {
             marginEnd = dp(4)
         })
 
@@ -837,6 +846,29 @@ class WritingComposerActivity : AppCompatActivity() {
             ),
         )
         finish()
+    }
+
+    private fun openHandwritingStudio() {
+        val text = editor.text?.toString().orEmpty()
+        if (text.isBlank()) {
+            Toast.makeText(this, "Write something first before rendering a PNG", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (prefsStore.writingArchiveEnabled) saveDraftNow(showToast = false)
+        val ctx = launchCtx
+        HandwritingHandoff.setLaunchContext(
+            HandwritingHandoff.LaunchContext(
+                hostPackage = ctx?.hostPackage,
+                hostFieldId = ctx?.hostFieldId ?: 0,
+                text = text,
+                initialMode = HandwritingHandoff.InitialMode.LOCAL,
+            ),
+        )
+        startActivity(Intent(this, HandwritingOutputActivity::class.java))
+        if (ctx != null) {
+            // Closing Writer lets Send PNG inside the Studio return straight to the original host app.
+            finish()
+        }
     }
 
     private fun copyCurrentText() {

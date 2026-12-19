@@ -33,6 +33,16 @@ import com.fuseki.mcpheekeyboard.clipboard.ClipItem
 import com.fuseki.mcpheekeyboard.clipboard.ClipboardHistoryActivity
 import com.fuseki.mcpheekeyboard.clipboard.ClipboardRepository
 import com.fuseki.mcpheekeyboard.clipboard.PhraseItem
+import com.fuseki.mcpheekeyboard.image.HandwritingHandoff
+import com.fuseki.mcpheekeyboard.image.HandwritingOutputActivity
+import com.fuseki.mcpheekeyboard.image.ImageGenConfig
+import com.fuseki.mcpheekeyboard.image.ImageGenResult
+import com.fuseki.mcpheekeyboard.image.ImagePromptPreset
+import com.fuseki.mcpheekeyboard.image.ImageProvider
+import com.fuseki.mcpheekeyboard.image.ImageProviderClient
+import com.fuseki.mcpheekeyboard.image.LocalHandwritingPreset
+import com.fuseki.mcpheekeyboard.image.LocalHandwritingRenderer
+import com.fuseki.mcpheekeyboard.image.PngStorageHelper
 import com.fuseki.mcpheekeyboard.knowledge.PersonalKnowledgeSnapshot
 import com.fuseki.mcpheekeyboard.knowledge.PersonalKnowledgeStore
 import com.fuseki.mcpheekeyboard.knowledge.PersonalSnippet
@@ -224,6 +234,10 @@ class KeyboardService :
     private var aiJob: Job? = null
     private var lastAiAction: LlmAction? = null
     private var lastAiTargetSnapshot: AiTargetSnapshot? = null
+    private var pngUiState: McpheePanelView.PngUiState = McpheePanelView.PngUiState()
+    private var pngJob: Job? = null
+    private var lastPngLocalPreset: LocalHandwritingPreset? = null
+    private var lastPngAiPrompt: ImagePromptPreset? = null
     private var touchCalibrationLoadedAtMs: Long = 0L
     private var touchCalibrationJob: Job? = null
     private var recentClips: List<ClipItem> = emptyList()
@@ -602,6 +616,16 @@ class KeyboardService :
                 isPasswordField = currentFieldIsPassword,
                 isIncognitoField = currentFieldIsIncognito || currentFieldSawSensitivePaste,
             )
+            pngJob?.cancel()
+            pngJob = null
+            pngUiState = pngUiState.copy(
+                runningLabel = null,
+                previewFilePath = null,
+                errorCode = null,
+                errorMessage = null,
+                isPasswordField = currentFieldIsPassword,
+                isIncognitoField = currentFieldIsIncognito || currentFieldSawSensitivePaste,
+            )
             resetAnalysisDedupe()
             serviceScope.launch {
                 runCatching { McPheeRuntimeHolder.engineOrNull()?.clearSessionRepeats() }
@@ -656,6 +680,7 @@ class KeyboardService :
         tapStream.clear()
         invalidateLocalTypingState()
         maybeApplyPendingWriterReturn()
+        maybeCommitPendingHandwritingPng()
         if (layoutChangerOpen) {
             refreshLayoutStatsAsync()
         }
@@ -799,6 +824,7 @@ class KeyboardService :
         capsJob?.cancel()
         touchCalibrationJob?.cancel()
         aiJob?.cancel()
+        pngJob?.cancel()
         serviceScope.cancel()
         icReadDispatcher.close()
         super.onDestroy()
@@ -830,6 +856,13 @@ class KeyboardService :
             runningActionLabel = null,
             resultText = null,
             resultActionLabel = null,
+        )
+        pngJob?.cancel()
+        pngJob = null
+        pngUiState = pngUiState.copy(
+            isIncognitoField = true,
+            runningLabel = null,
+            previewFilePath = null,
         )
         closeTelemetrySession(ic = null)
     }
@@ -1489,10 +1522,10 @@ class KeyboardService :
         val nextMode = if (tab == McpheePanelView.Tab.AI) DrawerMode.MCPHEE_AI else DrawerMode.MCPHEE_ISSUES
         if (drawerMode != nextMode) {
             drawerMode = nextMode
-            if (nextMode == DrawerMode.MCPHEE_AI) {
-                reloadLlmConfig()
-                refreshAiContextSnapshot()
-            }
+        }
+        if (tab == McpheePanelView.Tab.AI || tab == McpheePanelView.Tab.PNG) {
+            reloadLlmConfig()
+            refreshAiContextSnapshot()
         }
         recordUiTelemetry("panel_tab", tab.name)
         renderUi()
@@ -3575,6 +3608,11 @@ class KeyboardService :
             isPasswordField = currentFieldIsPassword,
             isIncognitoField = currentFieldIsIncognito || currentFieldSawSensitivePaste,
         )
+        pngUiState = pngUiState.copy(
+            config = latestLlmConfig.effectiveImageGen(),
+            isPasswordField = currentFieldIsPassword,
+            isIncognitoField = currentFieldIsIncognito || currentFieldSawSensitivePaste,
+        )
     }
 
     private fun refreshAiContextSnapshot() {
@@ -3600,6 +3638,372 @@ class KeyboardService :
             isPasswordField = currentFieldIsPassword,
             isIncognitoField = currentFieldIsIncognito || currentFieldSawSensitivePaste,
         )
+        pngUiState = pngUiState.copy(
+            config = latestLlmConfig.effectiveImageGen(),
+            scope = scope,
+            hasSelection = hasSel,
+            selectionWords = selWords,
+            fieldWords = fieldWords,
+            isPasswordField = currentFieldIsPassword,
+            isIncognitoField = currentFieldIsIncognito || currentFieldSawSensitivePaste,
+        )
+    }
+
+    override fun onPngSelectMode(mode: McpheePanelView.PngMode) {
+        if (pngUiState.mode == mode) return
+        pngUiState = pngUiState.copy(
+            mode = mode,
+            errorCode = null,
+            errorMessage = null,
+        )
+        renderUi()
+    }
+
+    override fun onPngSelectScope(scope: McpheePanelView.AiScope) {
+        pngUiState = pngUiState.copy(scope = scope)
+        renderUi()
+    }
+
+    override fun onPngCycleProvider() {
+        if (!isUserUnlocked()) return
+        reloadLlmConfig()
+        val imgCfg = latestLlmConfig.effectiveImageGen()
+        val all = ImageProvider.entries
+        val next = all[(all.indexOf(imgCfg.activeProvider) + 1) % all.size]
+        val updatedImg = imgCfg.copy(activeProvider = next)
+        val updatedFull = latestLlmConfig.copy(imageGen = updatedImg)
+        (llmConfigStore ?: LlmConfigStore(this).also { llmConfigStore = it }).save(updatedFull)
+        latestLlmConfig = updatedFull
+        pngUiState = pngUiState.copy(config = updatedImg, errorCode = null, errorMessage = null)
+        renderUi()
+    }
+
+    override fun onPngRunLocalPreset(preset: LocalHandwritingPreset) {
+        if (isSensitiveFieldSession() || !isUserUnlocked()) return
+        val snapshot = captureAiTargetSnapshot(pngUiState.scope)
+        if (snapshot == null || snapshot.targetText.isBlank()) {
+            pngUiState = pngUiState.copy(
+                errorCode = "PNG_EMPTY_INPUT",
+                errorMessage = "Type or select text first before rendering ${preset.label}.",
+                errorRetryable = false,
+            )
+            renderUi()
+            return
+        }
+        lastPngLocalPreset = preset
+        lastPngAiPrompt = null
+        pngJob?.cancel()
+        pngUiState = pngUiState.copy(
+            mode = McpheePanelView.PngMode.LOCAL,
+            runningLabel = "${preset.label} (Local Phone)",
+            errorCode = null,
+            errorMessage = null,
+        )
+        renderUi()
+
+        pngJob = serviceScope.launch {
+            val res = withContext(Dispatchers.Default) {
+                runCatching {
+                    LocalHandwritingRenderer.renderToPng(
+                        context = this@KeyboardService,
+                        text = snapshot.targetText,
+                        style = preset.style,
+                        presetLabel = preset.label,
+                    )
+                }
+            }
+            pngJob = null
+            res.onSuccess { out ->
+                Log.i(TAG, "PNG_LOCAL_OK preset=${preset.id} dims=${out.widthPx}x${out.heightPx} ms=${out.durationMs}")
+                pngUiState = pngUiState.copy(
+                    runningLabel = null,
+                    previewFilePath = out.file.absolutePath,
+                    previewWidthPx = out.widthPx,
+                    previewHeightPx = out.heightPx,
+                    previewEngineLabel = out.engineLabel,
+                    previewStyleLabel = out.styleLabel,
+                    previewLatencyMs = out.durationMs,
+                    errorCode = null,
+                    errorMessage = null,
+                )
+            }.onFailure { err ->
+                Log.e(TAG, "PNG_LOCAL_FAILED err=${err.javaClass.simpleName}")
+                pngUiState = pngUiState.copy(
+                    runningLabel = null,
+                    errorCode = "PNG_LOCAL_ERROR",
+                    errorMessage = err.message ?: "Local PNG render failed (${err.javaClass.simpleName})",
+                    errorRetryable = true,
+                )
+            }
+            renderUi()
+        }
+    }
+
+    override fun onPngRunAiPrompt(preset: ImagePromptPreset) {
+        if (isSensitiveFieldSession() || !isUserUnlocked()) return
+        reloadLlmConfig()
+        val imgCfg = latestLlmConfig.effectiveImageGen()
+        val provider = preset.preferredProvider ?: imgCfg.activeProvider
+        if (!imgCfg.isProviderConfigured(provider)) {
+            pngUiState = pngUiState.copy(
+                config = imgCfg,
+                errorCode = "IMG_MISSING_API_KEY",
+                errorMessage = "Configure ${provider.displayName} (${provider.authHeaderHint} key) in Settings first.",
+                errorRetryable = false,
+            )
+            renderUi()
+            return
+        }
+        val snapshot = captureAiTargetSnapshot(pngUiState.scope)
+        if (snapshot == null || snapshot.targetText.isBlank()) {
+            pngUiState = pngUiState.copy(
+                config = imgCfg,
+                errorCode = "PNG_EMPTY_INPUT",
+                errorMessage = "Type or select text first before generating ${preset.label}.",
+                errorRetryable = false,
+            )
+            renderUi()
+            return
+        }
+        lastPngAiPrompt = preset
+        lastPngLocalPreset = null
+        val model = imgCfg.effectiveModel(provider)
+        val renderedPrompt = ImageGenConfig.renderOuterPrompt(preset.promptTemplate, snapshot.targetText)
+        pngJob?.cancel()
+        pngUiState = pngUiState.copy(
+            mode = McpheePanelView.PngMode.AI,
+            config = imgCfg,
+            runningLabel = "${preset.label} via ${provider.shortLabel} ($model)",
+            errorCode = null,
+            errorMessage = null,
+        )
+        renderUi()
+
+        pngJob = serviceScope.launch {
+            val result = ImageProviderClient.generateImage(
+                config = imgCfg,
+                renderedPrompt = renderedPrompt,
+                aspectRatioOverride = preset.aspectRatio,
+                providerOverride = provider,
+            )
+            pngJob = null
+            when (result) {
+                is ImageGenResult.Success -> {
+                    val file = withContext(Dispatchers.IO) {
+                        PngStorageHelper.savePngBytes(
+                            context = this@KeyboardService,
+                            pngBytes = result.pngBytes,
+                            stem = "ai_${result.provider.id}_${preset.id}",
+                        )
+                    }
+                    Log.i(
+                        TAG,
+                        "PNG_AI_OK provider=${result.provider.id} model=${result.model} dims=${result.widthPx}x${result.heightPx} ms=${result.latencyMs}",
+                    )
+                    pngUiState = pngUiState.copy(
+                        runningLabel = null,
+                        previewFilePath = file.absolutePath,
+                        previewWidthPx = result.widthPx,
+                        previewHeightPx = result.heightPx,
+                        previewEngineLabel = "${result.provider.shortLabel} \u00b7 ${result.model}",
+                        previewStyleLabel = preset.label,
+                        previewLatencyMs = result.latencyMs,
+                        errorCode = null,
+                        errorMessage = null,
+                    )
+                }
+                is ImageGenResult.Error -> {
+                    Log.w(
+                        TAG,
+                        "PNG_AI_FAILED code=${result.code} status=${result.httpStatus ?: 0} provider=${provider.id}",
+                    )
+                    pngUiState = pngUiState.copy(
+                        runningLabel = null,
+                        errorCode = result.code,
+                        errorMessage = result.userMessage,
+                        errorRetryable = result.retryable,
+                    )
+                }
+            }
+            renderUi()
+        }
+    }
+
+    override fun onPngCancel() {
+        pngJob?.cancel()
+        pngJob = null
+        pngUiState = pngUiState.copy(runningLabel = null)
+        renderUi()
+    }
+
+    override fun onPngInsertResult() {
+        val path = pngUiState.previewFilePath ?: return
+        val file = java.io.File(path)
+        val ok = commitPngFile(file, pngUiState.previewStyleLabel ?: "Handwritten PNG")
+        if (ok) {
+            drawerMode = DrawerMode.KEYS
+            syncDrawerVisibility()
+            renderUi()
+        }
+    }
+
+    override fun onPngCopyResult() {
+        val path = pngUiState.previewFilePath ?: return
+        val ok = PngStorageHelper.copyPngToClipboard(this, java.io.File(path), clipboardRepository)
+        showTransientNotice(if (ok) "Copied PNG to clipboard" else "Failed to copy PNG")
+    }
+
+    override fun onPngShareResult() {
+        val path = pngUiState.previewFilePath ?: return
+        val chooser = PngStorageHelper.buildShareIntent(this, java.io.File(path)) ?: run {
+            showTransientNotice("Could not prepare PNG share")
+            return
+        }
+        chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        startActivity(chooser)
+    }
+
+    override fun onPngSaveResult() {
+        val path = pngUiState.previewFilePath ?: return
+        serviceScope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                PngStorageHelper.saveToPicturesGallery(this@KeyboardService, java.io.File(path))
+            }
+            showTransientNotice(if (saved != null) "Saved PNG to Pictures/McPheeNotes" else "Failed to save PNG")
+        }
+    }
+
+    override fun onPngRetry() {
+        val ai = lastPngAiPrompt
+        val local = lastPngLocalPreset
+        when {
+            pngUiState.mode == McpheePanelView.PngMode.AI && ai != null -> onPngRunAiPrompt(ai)
+            local != null -> onPngRunLocalPreset(local)
+        }
+    }
+
+    override fun onPngDiscardResult() {
+        pngUiState = pngUiState.copy(
+            previewFilePath = null,
+            errorCode = null,
+            errorMessage = null,
+        )
+        renderUi()
+    }
+
+    override fun onPngOpenStudio() {
+        if (isSensitiveFieldSession() || !isUserUnlocked()) return
+        val snapshot = captureAiTargetSnapshot(pngUiState.scope)
+        HandwritingHandoff.setLaunchContext(
+            HandwritingHandoff.LaunchContext(
+                hostPackage = currentPackageName,
+                hostFieldId = currentFieldId,
+                text = snapshot?.targetText.orEmpty(),
+                initialMode = if (pngUiState.mode == McpheePanelView.PngMode.AI) {
+                    HandwritingHandoff.InitialMode.AI
+                } else {
+                    HandwritingHandoff.InitialMode.LOCAL
+                },
+            ),
+        )
+        val intent = Intent(this, HandwritingOutputActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        startActivity(intent)
+    }
+
+    override fun onPngOpenSettings() {
+        val intent = Intent(this, SettingsActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            putExtra(SettingsActivity.EXTRA_FOCUS_IMAGE_GEN, true)
+        }
+        startActivity(intent)
+    }
+
+    private fun maybeCommitPendingHandwritingPng() {
+        val pending = HandwritingHandoff.peekPendingPngReturn() ?: return
+        val ageMs = System.currentTimeMillis() - pending.returnedAtMs
+        if (ageMs > 5 * 60_000L) {
+            HandwritingHandoff.clearPendingPngReturn()
+            return
+        }
+        if (pending.hostPackage != null && pending.hostPackage != currentPackageName) return
+        if (pending.hostFieldId != 0 && pending.hostFieldId != currentFieldId) return
+        HandwritingHandoff.clearPendingPngReturn()
+        val file = java.io.File(pending.pngFilePath)
+        if (!file.isFile) {
+            showTransientNotice("Handwritten PNG file no longer exists")
+            return
+        }
+        commitPngFile(file, pending.label)
+    }
+
+    private fun commitPngFile(file: java.io.File, descriptionLabel: String): Boolean {
+        val ic = currentInputConnection ?: return false
+        val editorInfo = currentInputEditorInfo ?: run {
+            showTransientNotice("No active field for PNG output")
+            return false
+        }
+        val contentUri = PngStorageHelper.getFileProviderUri(this, file) ?: run {
+            showTransientNotice("PNG file could not be shared with host app")
+            return false
+        }
+        val mime = "image/png"
+        val targetPkg = editorInfo.packageName?.trim().orEmpty()
+        if (targetPkg.isNotEmpty()) {
+            runCatching {
+                grantUriPermission(targetPkg, contentUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }.onFailure { err ->
+                Log.w(TAG, "PNG_URI_GRANT_FAILED pkg=$targetPkg err=${err.javaClass.simpleName}")
+            }
+        }
+        val acceptedMimes = EditorInfoCompat.getContentMimeTypes(editorInfo)
+        val acceptsCommitContent = acceptedMimes.any { accepted ->
+            ClipDescription.compareMimeTypes(mime, accepted) ||
+                ClipDescription.compareMimeTypes("image/*", accepted)
+        }
+
+        clearAutoInsertedSpace()
+        invalidateLocalTypingState()
+
+        if (acceptsCommitContent) {
+            val contentInfo = InputContentInfoCompat(
+                contentUri,
+                ClipDescription(descriptionLabel, arrayOf(mime)),
+                null,
+            )
+            val ok = runCatching {
+                InputConnectionCompat.commitContent(
+                    ic,
+                    editorInfo,
+                    contentInfo,
+                    InputConnectionCompat.INPUT_CONTENT_GRANT_READ_URI_PERMISSION,
+                    null,
+                )
+            }.onFailure { err ->
+                Log.e(TAG, "PNG_COMMIT_CONTENT_ERROR pkg=$targetPkg err=${err.javaClass.simpleName}")
+            }.getOrDefault(false)
+            if (ok) {
+                showTransientNotice("Inserted PNG ($descriptionLabel)")
+                recordKeyTelemetry("png_commit", KeyCode.PASTE, mime)
+                return true
+            }
+            Log.w(TAG, "PNG_COMMIT_CONTENT_REJECTED pkg=$targetPkg")
+            showTransientNotice("This field rejected PNG insertion — tap Copy or Share instead")
+            return false
+        }
+
+        // Host editor (e.g. mobile browser) did not advertise commitContent MIME types;
+        // place the FileProvider URI on the clipboard and invoke Paste so DOM paste listeners fire.
+        PngStorageHelper.copyPngToClipboard(this, file, clipboardRepository)
+        val pasted = runCatching { ic.performContextMenuAction(android.R.id.paste) }.getOrDefault(false)
+        if (pasted) {
+            showTransientNotice("Pasted PNG ($descriptionLabel)")
+            recordKeyTelemetry("png_paste_menu", KeyCode.PASTE, mime)
+            return true
+        }
+        showTransientNotice("PNG copied to clipboard — this app doesn't accept direct image paste")
+        return false
     }
 
     private fun captureAiTargetSnapshot(preferredScope: McpheePanelView.AiScope): AiTargetSnapshot? {
@@ -6204,6 +6608,7 @@ class KeyboardService :
             dictSummary = latestDictSummary,
             aiState = aiUiState,
             wordChooser = wordChooserState,
+            pngState = pngUiState,
         )
         clipboardPanelView?.updateClips(recentClips)
         clipboardPanelView?.updatePhrases(savedPhrases)

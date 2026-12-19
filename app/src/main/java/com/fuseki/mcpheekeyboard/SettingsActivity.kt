@@ -29,6 +29,11 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.fuseki.mcpheekeyboard.clipboard.ClipboardHistoryActivity
+import com.fuseki.mcpheekeyboard.image.HandwritingOutputActivity
+import com.fuseki.mcpheekeyboard.image.ImageGenConfig
+import com.fuseki.mcpheekeyboard.image.ImagePromptDialogs
+import com.fuseki.mcpheekeyboard.image.ImageProvider
+import com.fuseki.mcpheekeyboard.image.ImageProviderClient
 import com.fuseki.mcpheekeyboard.llm.LlmAction
 import com.fuseki.mcpheekeyboard.llm.LlmClient
 import com.fuseki.mcpheekeyboard.llm.LlmConfig
@@ -89,6 +94,12 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var editAiEndpoint: EditText
     private lateinit var editAiModel: EditText
     private lateinit var editAiApiKey: EditText
+    private lateinit var textImageGenStatus: TextView
+    private lateinit var editImgModel: EditText
+    private lateinit var editImgEndpoint: EditText
+    private lateinit var editImgApiKey: EditText
+    private var selectedImgProvider: ImageProvider = ImageProvider.GOOGLE_GEMINI
+    private val imgProviderButtons = LinkedHashMap<ImageProvider, Button>()
     private lateinit var buttonRetryMcphee: Button
     private lateinit var editPlayground: EditText
     private lateinit var textPlaygroundSummary: TextView
@@ -119,6 +130,10 @@ class SettingsActivity : AppCompatActivity() {
         editAiEndpoint = findViewById(R.id.editAiEndpoint)
         editAiModel = findViewById(R.id.editAiModel)
         editAiApiKey = findViewById(R.id.editAiApiKey)
+        textImageGenStatus = findViewById(R.id.textImageGenStatus)
+        editImgModel = findViewById(R.id.editImgModel)
+        editImgEndpoint = findViewById(R.id.editImgEndpoint)
+        editImgApiKey = findViewById(R.id.editImgApiKey)
         buttonRetryMcphee = findViewById(R.id.buttonRetryMcphee)
         editPlayground = findViewById(R.id.editPlayground)
         textPlaygroundSummary = findViewById(R.id.textPlaygroundSummary)
@@ -129,12 +144,18 @@ class SettingsActivity : AppCompatActivity() {
         setupMcpheeSection()
         setupPreferencesSection()
         setupAiSection()
+        setupImageGenSection()
         setupPlaygroundSection()
         setupClipboardSection()
         updateTelemetryStatus()
         updateWritingArchiveStatus()
 
-        if (intent?.getBooleanExtra(EXTRA_FOCUS_AI, false) == true) {
+        if (intent?.getBooleanExtra(EXTRA_FOCUS_IMAGE_GEN, false) == true) {
+            scrollSettings.post {
+                val imgHeader = findViewById<View>(R.id.textImageGenSectionHeader)
+                scrollSettings.smoothScrollTo(0, imgHeader.top)
+            }
+        } else if (intent?.getBooleanExtra(EXTRA_FOCUS_AI, false) == true) {
             scrollSettings.post {
                 val aiHeader = findViewById<View>(R.id.textAiSectionHeader)
                 scrollSettings.smoothScrollTo(0, aiHeader.top)
@@ -158,6 +179,8 @@ class SettingsActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        currentLlmConfig = llmConfigStore.load()
+        populateImageGenFields(currentLlmConfig.effectiveImageGen(), selectedImgProvider)
         updateBuildInfo()
         updateKeyboardStatus()
         updateSpellCheckerStatus()
@@ -617,6 +640,117 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
 
+    private fun setupImageGenSection() {
+        imgProviderButtons.clear()
+        imgProviderButtons[ImageProvider.GOOGLE_GEMINI] = findViewById(R.id.buttonImgProvGoogle)
+        imgProviderButtons[ImageProvider.OPENAI_GPT_IMAGE] = findViewById(R.id.buttonImgProvOpenAi)
+        imgProviderButtons[ImageProvider.XAI_GROK] = findViewById(R.id.buttonImgProvXai)
+        imgProviderButtons[ImageProvider.IDEOGRAM] = findViewById(R.id.buttonImgProvIdeogram)
+        imgProviderButtons[ImageProvider.RECRAFT] = findViewById(R.id.buttonImgProvRecraft)
+        imgProviderButtons[ImageProvider.BFL_FLUX] = findViewById(R.id.buttonImgProvBfl)
+
+        val imgCfg = currentLlmConfig.effectiveImageGen()
+        selectedImgProvider = imgCfg.activeProvider
+        populateImageGenFields(imgCfg, selectedImgProvider)
+
+        imgProviderButtons.forEach { (provider, btn) ->
+            btn.setOnClickListener {
+                selectedImgProvider = provider
+                val latestImg = currentLlmConfig.effectiveImageGen()
+                populateImageGenFields(latestImg, provider)
+            }
+        }
+
+        findViewById<Button>(R.id.buttonPickImgModel).setOnClickListener {
+            val models = selectedImgProvider.knownModels.toTypedArray()
+            AlertDialog.Builder(this)
+                .setTitle("${selectedImgProvider.displayName} Models")
+                .setItems(models) { _, which ->
+                    editImgModel.setText(models[which])
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+
+        findViewById<Button>(R.id.buttonSaveImageGen).setOnClickListener {
+            val url = editImgEndpoint.text?.toString()?.trim().orEmpty()
+                .ifEmpty { selectedImgProvider.defaultEndpointUrl }
+            val urlErr = ImageProviderClient.validateEndpointUrl(url)
+            if (urlErr != null) {
+                textImageGenStatus.text = "${urlErr.code}: ${urlErr.userMessage}"
+                textImageGenStatus.setTextColor(ContextCompat.getColor(this, R.color.error))
+                return@setOnClickListener
+            }
+            val model = editImgModel.text?.toString()?.trim().orEmpty()
+                .ifEmpty { selectedImgProvider.defaultModel }
+            val key = editImgApiKey.text?.toString()?.trim().orEmpty()
+            val updatedImg = currentLlmConfig.effectiveImageGen().withProviderSettings(
+                provider = selectedImgProvider,
+                model = model,
+                endpointUrl = url,
+                apiKey = key,
+            )
+            currentLlmConfig = currentLlmConfig.copy(imageGen = updatedImg)
+            llmConfigStore.save(currentLlmConfig)
+            populateImageGenFields(updatedImg, selectedImgProvider)
+            Toast.makeText(this, "Saved ${selectedImgProvider.displayName} image settings", Toast.LENGTH_SHORT).show()
+        }
+
+        findViewById<Button>(R.id.buttonEditImagePrompts).setOnClickListener {
+            val imgNow = currentLlmConfig.effectiveImageGen()
+            ImagePromptDialogs.showManagePromptsDialog(this, imgNow) { updatedImg ->
+                currentLlmConfig = currentLlmConfig.copy(imageGen = updatedImg)
+                llmConfigStore.save(currentLlmConfig)
+                renderImageGenStatus(updatedImg, selectedImgProvider)
+            }
+        }
+
+        findViewById<Button>(R.id.buttonOpenPngStudio).setOnClickListener {
+            val sample = editPlayground.text?.toString()?.trim().orEmpty()
+            val intent = Intent(this, HandwritingOutputActivity::class.java).apply {
+                if (sample.isNotEmpty()) putExtra(HandwritingOutputActivity.EXTRA_INITIAL_TEXT, sample)
+            }
+            startActivity(intent)
+        }
+    }
+
+    private fun populateImageGenFields(imgCfg: ImageGenConfig, provider: ImageProvider) {
+        editImgModel.setText(imgCfg.effectiveModel(provider))
+        editImgEndpoint.setText(imgCfg.effectiveEndpoint(provider))
+        editImgApiKey.setText(imgCfg.effectiveApiKey(provider))
+        editImgApiKey.hint = "${provider.displayName} API Key (${provider.authHeaderHint}; stored per provider)"
+        imgProviderButtons.forEach { (p, btn) ->
+            val selected = p == provider
+            val hasKey = imgCfg.effectiveApiKey(p).isNotEmpty()
+            btn.text = if (hasKey) "${p.shortLabel} \u2713" else p.shortLabel
+            btn.backgroundTintList = ContextCompat.getColorStateList(
+                this,
+                if (selected) R.color.secondary else R.color.key_special_background,
+            )
+            btn.setTextColor(
+                ContextCompat.getColor(
+                    this,
+                    if (selected) R.color.text_on_accent else R.color.text_primary,
+                ),
+            )
+        }
+        renderImageGenStatus(imgCfg, provider)
+    }
+
+    private fun renderImageGenStatus(imgCfg: ImageGenConfig, provider: ImageProvider) {
+        val model = imgCfg.effectiveModel(provider)
+        val configured = imgCfg.isProviderConfigured(provider)
+        val configuredCount = ImageProvider.entries.count { imgCfg.isProviderConfigured(it) }
+        val promptCount = imgCfg.effectivePrompts().size
+        if (configured) {
+            textImageGenStatus.text = "Ready: ${provider.displayName} ($model) · $configuredCount/6 providers keyed · $promptCount outer prompts · Local offline PNG always ready."
+            textImageGenStatus.setTextColor(ContextCompat.getColor(this, R.color.success))
+        } else {
+            textImageGenStatus.text = "Local offline PNG ready. Enter ${provider.displayName} ${provider.authHeaderHint} key (or push settings.json) for AI image output · $promptCount outer prompts."
+            textImageGenStatus.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
+        }
+    }
+
     private fun clearMismatchedApiKeyIfNeeded(targetUrl: String, actionLabel: String): Boolean {
         val enteredKey = editAiApiKey.text?.toString()?.trim().orEmpty()
         if (!LlmConfig.hasCredentialOriginMismatch(targetUrl, enteredKey, apiKeyBoundOrigin)) {
@@ -968,6 +1102,7 @@ class SettingsActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_FOCUS_AI = "focus_ai_section"
+        const val EXTRA_FOCUS_IMAGE_GEN = "focus_image_gen_section"
         const val EXTRA_REQUEST_MIC_PERMISSION = "request_mic_permission"
         private const val REQ_RECORD_AUDIO = 4101
         private const val SAMPLE_TEXT =

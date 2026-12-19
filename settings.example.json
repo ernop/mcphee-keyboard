@@ -46,5 +46,43 @@
       "promptTemplate": "Summarize this text into concise bullet points. Return only the summary.\n\n{{input}}",
       "defaultMode": "replace"
     }
-  ]
+  ],
+  "imageGen": {
+    "activeProvider": "GOOGLE_GEMINI",
+    "modelsByProvider": {
+      "google_gemini": "gemini-nano-banana-3",
+      "openai_gpt_image": "gpt-image-2.6-sunburst",
+      "xai_grok": "grok-imagine-image-2.0",
+      "ideogram": "ideogram-4-6",
+      "recraft": "recraftv4_1_pro",
+      "bfl_flux": "flux-3-image"
+    },
+    "apiKeysByProvider": {
+      "google_gemini": "",
+      "openai_gpt_image": "",
+      "xai_grok": "",
+      "ideogram": "",
+      "recraft": "",
+      "bfl_flux": ""
+    },
+    "aspectRatio": "3:4",
+    "quality": "high",
+    "googleImageSize": "2K",
+    "googleThinkingLevel": "MEDIUM",
+    "timeoutSeconds": 180,
+    "prompts": [
+      {
+        "id": "fountain_letter",
+        "label": "Fountain Letter",
+        "aspectRatio": "3:4",
+        "promptTemplate": "Top-down flat-lay studio photograph of a clean sheet of warm ivory cotton stationery in bright, even natural daylight, with no clutter, no desk objects, and no shadows across the page. Written neatly across the sheet in super clear, highly legible, graceful midnight-blue fountain pen cursive handwriting with natural subtle ink shading and generous margins, transcribe the following exact text verbatim without changing, adding, or omitting a single character or punctuation mark:\n\n{{input}}"
+      },
+      {
+        "id": "neat_index_card",
+        "label": "Index Card",
+        "aspectRatio": "4:3",
+        "promptTemplate": "Direct overhead flat photograph of a crisp cream unruled 4x6 cotton index card in clean, even daylight, filling the frame with narrow neutral borders. Written in super clear, tidy architectural hand-printed black gel-pen lettering with comfortable line spacing and effortless legibility. Transcribe this exact text verbatim without altering, adding, or omitting any letters or punctuation:\n\n{{input}}"
+      }
+    ]
+  }
 }
