@@ -85,10 +85,6 @@ class TelemetrySchemaV3Test {
         val readyProfile = com.fuseki.mcpheekeyboard.ui.TouchCalibration.Profile(
             totalSamples = 1234,
             calibratedKeys = 24,
-            dx = FloatArray(26),
-            dy = FloatArray(26),
-            sd = FloatArray(26) { 0.25f },
-            sampleCounts = IntArray(26) { 50 },
         )
         for (design in PrefsStore.QwertyDesign.entries) {
             val status = SettingsActivity.formatCalibrationStatus(
