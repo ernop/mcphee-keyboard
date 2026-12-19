@@ -9,6 +9,7 @@ import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
 import com.fuseki.mcpheekeyboard.swipe.KeyGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
+import java.io.File
 import kotlin.math.abs
 
 data class TelemetryStats(
@@ -17,10 +18,19 @@ data class TelemetryStats(
     val correctionCount: Long = 0L,
     val uiEventCount: Long = 0L,
     val draftCommitCount: Long = 0L,
+    val feedbackImpressionCount: Long = 0L,
+    val messageRevisionCount: Long = 0L,
+)
+
+data class SnapshotExportResult(
+    val filePath: String,
+    val sizeBytes: Long,
+    val userVersion: Int,
+    val stats: TelemetryStats,
 )
 
 /**
- * Aggregated real per-layout typing statistics from local `mcphee_telemetry.db` (schema v3),
+ * Aggregated real per-layout typing statistics from local `mcphee_telemetry.db` (schema v4),
  * displayed live inside the Keyboard Chooser as Ernest switches between layouts.
  */
 data class LayoutTelemetryStats(
@@ -48,22 +58,29 @@ data class LayoutTelemetryStats(
 }
 
 /**
- * Local-only SQLite diagnostic telemetry store (`mcphee_telemetry.db`, schema v3).
+ * Local-only SQLite diagnostic telemetry store (`mcphee_telemetry.db`, schema v4).
  *
  * Stores raw Layer-A interaction telemetry cleanly decoupled from durable user knowledge:
- * - `typing_sessions`: per-focus session metadata, full active keyboard configuration
- *   (`qwerty_design`, `height_preset`, `touch_adapt_mode`, `number_row`, `slide_enabled`,
- *   `auto_correct_enabled`, `auto_cap_enabled`, viewport size, orientation), and border-scrubbed final text
- * - `key_events`: full press/release timestamps, hold durations, touch down/up coordinates,
- *   rendered key box (`key_row`, `key_col`, `key_center_x/y`, `key_width/height_px`, `merged_chars`,
- *   `kb_width/height_px`), active physical geometry (`qwerty_design`, `height_preset`, `touch_adapt_mode`,
- *   `number_row`), per-word sequence, causal `operation_id`, and tap `survived` status
- * - `correction_events`: every auto-correct, suggestion accept, swipe, voice commit,
- *   fix, and revert/undo linked causally via `operation_id` and `target_operation_id`,
- *   stamped directly with active layout/config plus honest `outcome` and `error_code`
- * - `ui_events`: every button click, chip tap, drawer tab switch, and dismiss with
- *   active `qwerty_design`, exact shown state, and effect/non-effect
- * - `draft_commits`: border-scrubbed committed drafts per message send / clear / AI apply
+ * - `typing_sessions`: per-focus/per-config session metadata, stable `message_id`, full active
+ *   keyboard configuration (layout, height, number row, touch adaptation, calibration readiness,
+ *   haptics, slide, autocorrect, autocap, viewport, orientation, phone tilt), open/close reasons,
+ *   and border-scrubbed final text
+ * - `key_events`: full press/release timestamps (`event_mono_ms`, `down_ts_ms`, `up_ts_ms`,
+ *   `duration_ms`), touch coordinates, contact ellipse (`touch_angle_rad`, `touch_major_px`,
+ *   `touch_minor_px`, `touch_pressure`), `pointer_id`, `gesture_id`, `repeat_index`,
+ *   `rollover_release`, active phone tilt (`pitch_deg`, `roll_deg`, `rotation_deg`), rendered key
+ *   box (`key_row`, `key_col`, `key_center_x/y`, `key_width/height_px`, `merged_chars`,
+ *   `kb_width/height_px`), `adapted_active`, `layer_before`, `tap_token`, `word_seq`, causal
+ *   `operation_id`, and non-resurrectable tap `survived` status
+ * - `correction_events`: every auto-correct, suggestion accept, swipe, voice commit, McPhee fix,
+ *   and revert/undo linked causally via `operation_id` and `target_operation_id` with monotonic
+ *   timing, real `latency_ms`, active layout/config, and verified `outcome` / `error_code`
+ * - `ui_events`: every button click, chip tap, drawer tab switch, and dismiss with monotonic timing
+ * - `draft_commits`: border-scrubbed committed drafts per send / clear / session close
+ * - `feedback_impressions`: confirmed rendered UI feedback state (visible vs clipped lower/upper
+ *   chips, exact compute and render latency, visible dwell duration, and resolution outcome)
+ * - `message_revisions`: confirmed border-scrubbed textarea snapshots across message progression,
+ *   caret/selection offsets, issue count, and shadow-buffer divergence detection
  */
 class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
 
@@ -102,7 +119,16 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 kb_height_px INTEGER,
                 orientation TEXT,
                 final_text TEXT,
-                final_issue_count INTEGER
+                final_issue_count INTEGER,
+                message_id TEXT,
+                haptics_enabled INTEGER,
+                calibration_ready INTEGER,
+                calibration_samples INTEGER,
+                pitch_deg REAL,
+                roll_deg REAL,
+                rotation_deg INTEGER,
+                open_reason TEXT,
+                close_reason TEXT
             )
             """.trimIndent(),
         )
@@ -145,7 +171,22 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 kb_height_px INTEGER,
                 word_seq INTEGER,
                 operation_id TEXT,
-                survived INTEGER
+                survived INTEGER,
+                event_mono_ms INTEGER,
+                gesture_id TEXT,
+                pointer_id INTEGER,
+                repeat_index INTEGER,
+                rollover_release INTEGER,
+                touch_angle_rad REAL,
+                touch_major_px REAL,
+                touch_minor_px REAL,
+                touch_pressure REAL,
+                pitch_deg REAL,
+                roll_deg REAL,
+                rotation_deg INTEGER,
+                adapted_active INTEGER,
+                layer_before TEXT,
+                tap_token INTEGER
             )
             """.trimIndent(),
         )
@@ -171,12 +212,15 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 qwerty_design TEXT,
                 height_preset TEXT,
                 touch_adapt_mode TEXT,
-                number_row INTEGER
+                number_row INTEGER,
+                event_mono_ms INTEGER,
+                message_id TEXT
             )
             """.trimIndent(),
         )
         createV2TablesAndIndexes(db)
         createV3Indexes(db)
+        createV4TablesAndIndexes(db)
         db.execSQL("CREATE INDEX idx_key_events_session_ts ON $TABLE_KEY_EVENTS(session_id, ts_ms)")
         db.execSQL("CREATE INDEX idx_corr_events_session_ts ON $TABLE_CORRECTION_EVENTS(session_id, ts_ms)")
         db.execSQL("CREATE INDEX idx_corr_events_kind ON $TABLE_CORRECTION_EVENTS(kind)")
@@ -238,11 +282,96 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
             createV3Indexes(db)
         }
+        if (oldVersion < 4) {
+            addColumnIfMissing(db, TABLE_SESSIONS, "message_id TEXT")
+            addColumnIfMissing(db, TABLE_SESSIONS, "haptics_enabled INTEGER")
+            addColumnIfMissing(db, TABLE_SESSIONS, "calibration_ready INTEGER")
+            addColumnIfMissing(db, TABLE_SESSIONS, "calibration_samples INTEGER")
+            addColumnIfMissing(db, TABLE_SESSIONS, "pitch_deg REAL")
+            addColumnIfMissing(db, TABLE_SESSIONS, "roll_deg REAL")
+            addColumnIfMissing(db, TABLE_SESSIONS, "rotation_deg INTEGER")
+            addColumnIfMissing(db, TABLE_SESSIONS, "open_reason TEXT")
+            addColumnIfMissing(db, TABLE_SESSIONS, "close_reason TEXT")
+
+            addColumnIfMissing(db, TABLE_KEY_EVENTS, "event_mono_ms INTEGER")
+            addColumnIfMissing(db, TABLE_KEY_EVENTS, "gesture_id TEXT")
+            addColumnIfMissing(db, TABLE_KEY_EVENTS, "pointer_id INTEGER")
+            addColumnIfMissing(db, TABLE_KEY_EVENTS, "repeat_index INTEGER")
+            addColumnIfMissing(db, TABLE_KEY_EVENTS, "rollover_release INTEGER")
+            addColumnIfMissing(db, TABLE_KEY_EVENTS, "touch_angle_rad REAL")
+            addColumnIfMissing(db, TABLE_KEY_EVENTS, "touch_major_px REAL")
+            addColumnIfMissing(db, TABLE_KEY_EVENTS, "touch_minor_px REAL")
+            addColumnIfMissing(db, TABLE_KEY_EVENTS, "touch_pressure REAL")
+            addColumnIfMissing(db, TABLE_KEY_EVENTS, "pitch_deg REAL")
+            addColumnIfMissing(db, TABLE_KEY_EVENTS, "roll_deg REAL")
+            addColumnIfMissing(db, TABLE_KEY_EVENTS, "rotation_deg INTEGER")
+            addColumnIfMissing(db, TABLE_KEY_EVENTS, "adapted_active INTEGER")
+            addColumnIfMissing(db, TABLE_KEY_EVENTS, "layer_before TEXT")
+            addColumnIfMissing(db, TABLE_KEY_EVENTS, "tap_token INTEGER")
+
+            addColumnIfMissing(db, TABLE_CORRECTION_EVENTS, "event_mono_ms INTEGER")
+            addColumnIfMissing(db, TABLE_CORRECTION_EVENTS, "message_id TEXT")
+
+            addColumnIfMissing(db, TABLE_UI_EVENTS, "event_mono_ms INTEGER")
+            addColumnIfMissing(db, TABLE_UI_EVENTS, "message_id TEXT")
+
+            createV4TablesAndIndexes(db)
+        }
     }
 
     private fun createV3Indexes(db: SQLiteDatabase) {
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_corr_events_design ON $TABLE_CORRECTION_EVENTS(qwerty_design, kind)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_ui_events_design ON $TABLE_UI_EVENTS(qwerty_design, control_id)")
+    }
+
+    private fun createV4TablesAndIndexes(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $TABLE_FEEDBACK_IMPRESSIONS (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id INTEGER NOT NULL,
+                message_id TEXT,
+                ts_ms INTEGER NOT NULL,
+                input_generation INTEGER NOT NULL,
+                trigger_mono_ms INTEGER,
+                computed_mono_ms INTEGER,
+                rendered_mono_ms INTEGER NOT NULL,
+                compute_ms INTEGER,
+                render_latency_ms INTEGER,
+                dwell_ms INTEGER,
+                qwerty_design TEXT,
+                active_word TEXT,
+                visible_lower_json TEXT,
+                all_lower_json TEXT,
+                visible_upper_json TEXT,
+                issue_count INTEGER,
+                lower_viewport_px INTEGER,
+                outcome TEXT DEFAULT 'shown'
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $TABLE_MESSAGE_REVISIONS (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id INTEGER NOT NULL,
+                message_id TEXT NOT NULL,
+                ts_ms INTEGER NOT NULL,
+                event_mono_ms INTEGER NOT NULL,
+                reason TEXT NOT NULL,
+                caret_start INTEGER,
+                caret_end INTEGER,
+                text_len INTEGER NOT NULL,
+                text TEXT NOT NULL,
+                issue_count INTEGER,
+                shadow_diverged INTEGER,
+                qwerty_design TEXT
+            )
+            """.trimIndent(),
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_feedback_impressions_session ON $TABLE_FEEDBACK_IMPRESSIONS(session_id, rendered_mono_ms)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_message_revisions_msg ON $TABLE_MESSAGE_REVISIONS(message_id, id)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_key_events_tap_token ON $TABLE_KEY_EVENTS(session_id, tap_token)")
     }
 
     private fun createV2TablesAndIndexes(db: SQLiteDatabase) {
@@ -262,7 +391,9 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 error_code TEXT,
                 operation_id TEXT,
                 target_operation_id TEXT,
-                qwerty_design TEXT
+                qwerty_design TEXT,
+                event_mono_ms INTEGER,
+                message_id TEXT
             )
             """.trimIndent(),
         )
@@ -321,6 +452,14 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         kbWidthPx: Int? = null,
         kbHeightPx: Int? = null,
         orientation: String? = null,
+        messageId: String? = null,
+        hapticsEnabled: Boolean? = null,
+        calibrationReady: Boolean? = null,
+        calibrationSamples: Int? = null,
+        pitchDeg: Float? = null,
+        rollDeg: Float? = null,
+        rotationDeg: Int? = null,
+        openReason: String? = null,
     ): Long {
         val values = ContentValues().apply {
             put("started_at_ms", startedAtMs)
@@ -340,6 +479,14 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             if (kbWidthPx != null && kbWidthPx > 0) put("kb_width_px", kbWidthPx)
             if (kbHeightPx != null && kbHeightPx > 0) put("kb_height_px", kbHeightPx)
             if (orientation != null) put("orientation", orientation)
+            if (messageId != null) put("message_id", messageId)
+            if (hapticsEnabled != null) put("haptics_enabled", if (hapticsEnabled) 1 else 0)
+            if (calibrationReady != null) put("calibration_ready", if (calibrationReady) 1 else 0)
+            if (calibrationSamples != null) put("calibration_samples", calibrationSamples)
+            if (pitchDeg != null && pitchDeg.isFinite()) put("pitch_deg", pitchDeg)
+            if (rollDeg != null && rollDeg.isFinite()) put("roll_deg", rollDeg)
+            if (rotationDeg != null) put("rotation_deg", rotationDeg)
+            if (openReason != null) put("open_reason", openReason)
         }
         return writableDatabase.insertOrThrow(TABLE_SESSIONS, null, values)
     }
@@ -350,12 +497,14 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         endedAtMs: Long,
         finalText: String?,
         finalIssueCount: Int?,
+        closeReason: String? = null,
     ) {
         if (sessionId <= 0L) return
         val values = ContentValues().apply {
             put("ended_at_ms", endedAtMs)
             if (finalText != null) put("final_text", finalText)
             if (finalIssueCount != null) put("final_issue_count", finalIssueCount)
+            if (closeReason != null) put("close_reason", closeReason)
         }
         writableDatabase.update(TABLE_SESSIONS, values, "id = ?", arrayOf(sessionId.toString()))
     }
@@ -398,6 +547,21 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         wordSeq: Int? = null,
         operationId: String? = null,
         survived: Int? = null,
+        eventMonoMs: Long? = null,
+        gestureId: String? = null,
+        pointerId: Int? = null,
+        repeatIndex: Int? = null,
+        rolloverRelease: Boolean? = null,
+        touchAngleRad: Float? = null,
+        touchMajorPx: Float? = null,
+        touchMinorPx: Float? = null,
+        touchPressure: Float? = null,
+        pitchDeg: Float? = null,
+        rollDeg: Float? = null,
+        rotationDeg: Int? = null,
+        adaptedActive: Boolean? = null,
+        layerBefore: String? = null,
+        tapToken: Int? = null,
     ): Long {
         val values = ContentValues().apply {
             put("session_id", sessionId)
@@ -436,22 +600,53 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             if (wordSeq != null) put("word_seq", wordSeq)
             if (operationId != null) put("operation_id", operationId)
             if (survived != null) put("survived", survived)
+            if (eventMonoMs != null) put("event_mono_ms", eventMonoMs)
+            if (gestureId != null) put("gesture_id", gestureId)
+            if (pointerId != null) put("pointer_id", pointerId)
+            if (repeatIndex != null) put("repeat_index", repeatIndex)
+            if (rolloverRelease != null) put("rollover_release", if (rolloverRelease) 1 else 0)
+            if (touchAngleRad != null && touchAngleRad.isFinite()) put("touch_angle_rad", touchAngleRad)
+            if (touchMajorPx != null && touchMajorPx.isFinite()) put("touch_major_px", touchMajorPx)
+            if (touchMinorPx != null && touchMinorPx.isFinite()) put("touch_minor_px", touchMinorPx)
+            if (touchPressure != null && touchPressure.isFinite()) put("touch_pressure", touchPressure)
+            if (pitchDeg != null && pitchDeg.isFinite()) put("pitch_deg", pitchDeg)
+            if (rollDeg != null && rollDeg.isFinite()) put("roll_deg", rollDeg)
+            if (rotationDeg != null) put("rotation_deg", rotationDeg)
+            if (adaptedActive != null) put("adapted_active", if (adaptedActive) 1 else 0)
+            if (layerBefore != null) put("layer_before", layerBefore)
+            if (tapToken != null) put("tap_token", tapToken)
         }
         return writableDatabase.insertOrThrow(TABLE_KEY_EVENTS, null, values)
     }
 
+    /**
+     * Marks exact physical taps identified by [tapTokens] as surviving (`1`) or failed (`0`),
+     * strictly preserving `survived IS NULL` so backspaced/failed taps can NEVER be resurrected.
+     */
     @Synchronized
-    fun markWordKeyEventsOutcome(sessionId: Long, wordSeq: Int, survived: Boolean) {
-        if (sessionId <= 0L || wordSeq <= 0) return
+    fun markTapTokensOutcome(sessionId: Long, tapTokens: List<Int>, survived: Boolean) {
+        if (sessionId <= 0L || tapTokens.isEmpty()) return
         val values = ContentValues().apply {
             put("survived", if (survived) 1 else 0)
         }
-        writableDatabase.update(
-            TABLE_KEY_EVENTS,
-            values,
-            "session_id = ? AND word_seq = ? AND event_type = 'tap'",
-            arrayOf(sessionId.toString(), wordSeq.toString()),
-        )
+        val db = writableDatabase
+        val chunkSize = 200
+        var offset = 0
+        while (offset < tapTokens.size) {
+            val end = minOf(offset + chunkSize, tapTokens.size)
+            val slice = tapTokens.subList(offset, end)
+            val placeholders = slice.joinToString(",") { "?" }
+            val args = Array(slice.size + 1) { idx ->
+                if (idx == 0) sessionId.toString() else slice[idx - 1].toString()
+            }
+            db.update(
+                TABLE_KEY_EVENTS,
+                values,
+                "session_id = ? AND event_type = 'tap' AND survived IS NULL AND tap_token IN ($placeholders)",
+                args,
+            )
+            offset = end
+        }
     }
 
     @Synchronized
@@ -475,6 +670,8 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         heightPreset: String? = null,
         touchAdaptMode: String? = null,
         numberRow: Boolean? = null,
+        eventMonoMs: Long? = null,
+        messageId: String? = null,
     ): Long {
         val values = ContentValues().apply {
             put("session_id", sessionId)
@@ -496,6 +693,8 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             if (heightPreset != null) put("height_preset", heightPreset)
             if (touchAdaptMode != null) put("touch_adapt_mode", touchAdaptMode)
             if (numberRow != null) put("number_row", if (numberRow) 1 else 0)
+            if (eventMonoMs != null) put("event_mono_ms", eventMonoMs)
+            if (messageId != null) put("message_id", messageId)
         }
         return writableDatabase.insertOrThrow(TABLE_CORRECTION_EVENTS, null, values)
     }
@@ -515,6 +714,8 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         operationId: String?,
         targetOperationId: String?,
         qwertyDesign: String? = null,
+        eventMonoMs: Long? = null,
+        messageId: String? = null,
     ): Long {
         val values = ContentValues().apply {
             if (sessionId != null && sessionId > 0L) put("session_id", sessionId)
@@ -530,6 +731,8 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             if (operationId != null) put("operation_id", operationId)
             if (targetOperationId != null) put("target_operation_id", targetOperationId)
             if (qwertyDesign != null) put("qwerty_design", qwertyDesign)
+            if (eventMonoMs != null) put("event_mono_ms", eventMonoMs)
+            if (messageId != null) put("message_id", messageId)
         }
         return writableDatabase.insertOrThrow(TABLE_UI_EVENTS, null, values)
     }
@@ -557,6 +760,97 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
     }
 
     @Synchronized
+    fun insertFeedbackImpression(
+        sessionId: Long,
+        messageId: String?,
+        tsMs: Long,
+        inputGeneration: Long,
+        triggerMonoMs: Long?,
+        computedMonoMs: Long?,
+        renderedMonoMs: Long,
+        computeMs: Long?,
+        renderLatencyMs: Long?,
+        qwertyDesign: String?,
+        activeWord: String?,
+        visibleLowerJson: String?,
+        allLowerJson: String?,
+        visibleUpperJson: String?,
+        issueCount: Int?,
+        lowerViewportPx: Int?,
+    ): Long {
+        val values = ContentValues().apply {
+            put("session_id", sessionId)
+            if (messageId != null) put("message_id", messageId)
+            put("ts_ms", tsMs)
+            put("input_generation", inputGeneration)
+            if (triggerMonoMs != null) put("trigger_mono_ms", triggerMonoMs)
+            if (computedMonoMs != null) put("computed_mono_ms", computedMonoMs)
+            put("rendered_mono_ms", renderedMonoMs)
+            if (computeMs != null) put("compute_ms", computeMs)
+            if (renderLatencyMs != null) put("render_latency_ms", renderLatencyMs)
+            if (qwertyDesign != null) put("qwerty_design", qwertyDesign)
+            if (activeWord != null) put("active_word", activeWord)
+            if (visibleLowerJson != null) put("visible_lower_json", visibleLowerJson)
+            if (allLowerJson != null) put("all_lower_json", allLowerJson)
+            if (visibleUpperJson != null) put("visible_upper_json", visibleUpperJson)
+            if (issueCount != null) put("issue_count", issueCount)
+            if (lowerViewportPx != null) put("lower_viewport_px", lowerViewportPx)
+            put("outcome", "shown")
+        }
+        return writableDatabase.insertOrThrow(TABLE_FEEDBACK_IMPRESSIONS, null, values)
+    }
+
+    @Synchronized
+    fun updateFeedbackImpressionOutcome(
+        impressionId: Long,
+        dwellMs: Long,
+        outcome: String,
+    ) {
+        if (impressionId <= 0L) return
+        val values = ContentValues().apply {
+            put("dwell_ms", dwellMs.coerceAtLeast(0L))
+            put("outcome", outcome)
+        }
+        writableDatabase.update(
+            TABLE_FEEDBACK_IMPRESSIONS,
+            values,
+            "id = ? AND outcome = 'shown'",
+            arrayOf(impressionId.toString()),
+        )
+    }
+
+    @Synchronized
+    fun insertMessageRevision(
+        sessionId: Long,
+        messageId: String,
+        tsMs: Long,
+        eventMonoMs: Long,
+        reason: String,
+        caretStart: Int?,
+        caretEnd: Int?,
+        text: String,
+        issueCount: Int?,
+        shadowDiverged: Boolean?,
+        qwertyDesign: String?,
+    ): Long {
+        val values = ContentValues().apply {
+            put("session_id", sessionId)
+            put("message_id", messageId)
+            put("ts_ms", tsMs)
+            put("event_mono_ms", eventMonoMs)
+            put("reason", reason)
+            if (caretStart != null) put("caret_start", caretStart)
+            if (caretEnd != null) put("caret_end", caretEnd)
+            put("text_len", text.length)
+            put("text", text)
+            if (issueCount != null) put("issue_count", issueCount)
+            if (shadowDiverged != null) put("shadow_diverged", if (shadowDiverged) 1 else 0)
+            if (qwertyDesign != null) put("qwerty_design", qwertyDesign)
+        }
+        return writableDatabase.insertOrThrow(TABLE_MESSAGE_REVISIONS, null, values)
+    }
+
+    @Synchronized
     fun getStats(): TelemetryStats {
         val db = readableDatabase
         return TelemetryStats(
@@ -565,12 +859,14 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             correctionCount = DatabaseUtils.queryNumEntries(db, TABLE_CORRECTION_EVENTS),
             uiEventCount = DatabaseUtils.queryNumEntries(db, TABLE_UI_EVENTS),
             draftCommitCount = DatabaseUtils.queryNumEntries(db, TABLE_DRAFT_COMMITS),
+            feedbackImpressionCount = DatabaseUtils.queryNumEntries(db, TABLE_FEEDBACK_IMPRESSIONS),
+            messageRevisionCount = DatabaseUtils.queryNumEntries(db, TABLE_MESSAGE_REVISIONS),
         )
     }
 
     /**
-     * Aggregates real per-layout usage, delete rates, auto-correct survival, and tap hold durations
-     * directly from `key_events` and `correction_events` (ignoring untagged legacy rows).
+     * Aggregates real per-layout usage, delete rates, causal auto-correct survival, and tap hold
+     * durations directly from `key_events` and `correction_events` (ignoring untagged legacy rows).
      */
     @Synchronized
     fun queryLayoutTelemetryStats(): Map<String, LayoutTelemetryStats> {
@@ -586,7 +882,7 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                    SUM(CASE WHEN k.event_type = 'forward_delete' THEN 1 ELSE 0 END),
                    SUM(CASE WHEN k.event_type = 'swipe' THEN 1 ELSE 0 END),
                    SUM(CASE WHEN k.event_type = 'tap' AND k.merged_chars IS NOT NULL AND length(k.merged_chars) > 0 THEN 1 ELSE 0 END),
-                   AVG(CASE WHEN k.event_type = 'tap' AND k.duration_ms BETWEEN 10 AND 800 THEN k.duration_ms ELSE NULL END),
+                   AVG(CASE WHEN k.event_type = 'tap' AND k.duration_ms BETWEEN 10 AND 800 AND COALESCE(k.repeat_index, 0) = 0 THEN k.duration_ms ELSE NULL END),
                    MAX(k.ts_ms)
             FROM $TABLE_KEY_EVENTS k
             LEFT JOIN $TABLE_SESSIONS s ON s.id = k.session_id
@@ -612,14 +908,17 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             }
         }
 
+        // Count only true auto-correct reverts (causally linked to an `auto_correct`, or unlinked legacy v1).
         db.rawQuery(
             """
             SELECT COALESCE(c.qwerty_design, s.qwerty_design) AS design_id,
-                   SUM(CASE WHEN c.kind = 'auto_correct' AND c.outcome = 'applied' THEN 1 ELSE 0 END),
-                   SUM(CASE WHEN c.kind = 'auto_correct_reverted' AND c.outcome = 'applied' THEN 1 ELSE 0 END),
-                   SUM(CASE WHEN c.kind = 'tap_suggestion_accepted' AND c.outcome = 'applied' THEN 1 ELSE 0 END)
+                   SUM(CASE WHEN c.kind = 'auto_correct' AND COALESCE(c.outcome, 'applied') = 'applied' THEN 1 ELSE 0 END),
+                   SUM(CASE WHEN c.kind = 'auto_correct_reverted' AND COALESCE(c.outcome, 'applied') = 'applied'
+                             AND (c.target_operation_id IS NULL OR orig.kind = 'auto_correct') THEN 1 ELSE 0 END),
+                   SUM(CASE WHEN c.kind = 'tap_suggestion_accepted' AND COALESCE(c.outcome, 'applied') = 'applied' THEN 1 ELSE 0 END)
             FROM $TABLE_CORRECTION_EVENTS c
             LEFT JOIN $TABLE_SESSIONS s ON s.id = c.session_id
+            LEFT JOIN $TABLE_CORRECTION_EVENTS orig ON orig.operation_id = c.target_operation_id
             WHERE COALESCE(c.qwerty_design, s.qwerty_design) IS NOT NULL
             GROUP BY design_id
             """.trimIndent(),
@@ -640,18 +939,17 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
     }
 
     /**
-     * Computes per-key touch bias and scatter from recent tap telemetry (`key_events`).
+     * Computes per-key touch bias and scatter from surviving tap telemetry (`key_events`).
      *
-     * When [qwertyDesign] and [heightPreset] are supplied, queries ONLY taps captured under
-     * that exact physical layout geometry and skips taps known to have been backspaced/corrected
-     * (`survived = 0`), preventing cross-layout contamination across QWERTY/Wide/Big-Space/Gboard-Gap.
+     * Queries ALL taps matching the exact physical `(qwertyDesign, heightPreset)` without arbitrary
+     * row cutoffs, using verified surviving taps (`survived = 1`) on v4+ rows (`tap_token IS NOT NULL`)
+     * while remaining compatible with pre-v4 historical rows (`tap_token IS NULL AND survived IS NULL`).
      */
     @Synchronized
     fun computeTouchCalibration(
         qwertyDesign: String? = null,
         heightPreset: String? = null,
         geometry: KeyGeometry = SwipeGeometry.DEFAULT_GEOMETRY,
-        maxRecentTaps: Int = 12_000,
     ): TouchCalibration.Profile {
         val db = readableDatabase
         val count = IntArray(26)
@@ -660,6 +958,7 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         val sumDxSq = DoubleArray(26)
         val sumDySq = DoubleArray(26)
         val outlierY = geometry.spacebarOutlierY
+        val geomKey = "${qwertyDesign.orEmpty()}:${heightPreset.orEmpty()}"
 
         val whereClauses = ArrayList<String>(8)
         val args = ArrayList<String>(4)
@@ -667,7 +966,7 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         whereClauses.add("length(key_label) = 1")
         whereClauses.add("canonical_x IS NOT NULL")
         whereClauses.add("canonical_y IS NOT NULL")
-        whereClauses.add("(survived IS NULL OR survived = 1)")
+        whereClauses.add("(survived = 1 OR (survived IS NULL AND tap_token IS NULL))")
         if (!qwertyDesign.isNullOrBlank()) {
             whereClauses.add("qwerty_design = ?")
             args.add(qwertyDesign)
@@ -676,14 +975,12 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             whereClauses.add("height_preset = ?")
             args.add(heightPreset)
         }
-        args.add(maxRecentTaps.toString())
 
         val sql = """
             SELECT lower(key_label), canonical_x, canonical_y
             FROM $TABLE_KEY_EVENTS
             WHERE ${whereClauses.joinToString(" AND ")}
-            ORDER BY id DESC
-            LIMIT ?
+            ORDER BY id ASC
         """.trimIndent()
 
         db.rawQuery(sql, args.toTypedArray()).use { cursor ->
@@ -722,57 +1019,53 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 )
             }
         }
-        return TouchCalibration.buildProfile(aggregates)
+        return TouchCalibration.buildProfile(aggregates, geometryKey = geomKey)
     }
 
     /**
-     * Trains a local-only [PersonalTypingModel] from border-scrubbed session drafts,
-     * committed messages (`draft_commits`), and causally linked `correction_events`.
+     * Trains a local-only [PersonalTypingModel] from ALL border-scrubbed committed drafts,
+     * session-end `final_text` snapshots (deduplicated per real `session_id` so one session never
+     * double-counts), and ALL causally linked `correction_events` (no silent row cap).
      */
     @Synchronized
     fun computePersonalTypingModel(
         isVerifiedWord: (String) -> Boolean,
-        maxSessions: Int = 2_000,
-        maxCorrections: Int = 5_000,
     ): PersonalTypingModel {
         val db = readableDatabase
         val builder = PersonalTypingModel.Builder(isVerifiedWord)
 
-        // Read border-scrubbed committed drafts (covers multi-message chat sessions where
-        // pressing Send clears the input box before onFinishInputView).
         db.rawQuery(
             """
-            SELECT text
+            SELECT session_id, text
             FROM $TABLE_DRAFT_COMMITS
             WHERE length(text) > 0
-            ORDER BY id DESC
-            LIMIT ?
+            ORDER BY id ASC
             """.trimIndent(),
-            arrayOf(maxSessions.toString()),
+            null,
         ).use { cursor ->
             while (cursor.moveToNext()) {
-                val clean = cursor.getString(0)
+                val sid = cursor.getLong(0)
+                val clean = cursor.getString(1)
                 if (!clean.isNullOrBlank()) {
-                    builder.addSessionText(clean)
+                    builder.addSessionText(clean, sessionId = sid)
                 }
             }
         }
 
-        // Also include session-end final_text (already border-scrubbed at write time).
         db.rawQuery(
             """
-            SELECT final_text
+            SELECT id, final_text
             FROM $TABLE_SESSIONS
             WHERE final_text IS NOT NULL AND length(final_text) > 0
-            ORDER BY id DESC
-            LIMIT ?
+            ORDER BY id ASC
             """.trimIndent(),
-            arrayOf(maxSessions.toString()),
+            null,
         ).use { cursor ->
             while (cursor.moveToNext()) {
-                val clean = cursor.getString(0)
+                val sid = cursor.getLong(0)
+                val clean = cursor.getString(1)
                 if (!clean.isNullOrBlank()) {
-                    builder.addSessionText(clean)
+                    builder.addSessionText(clean, sessionId = sid)
                 }
             }
         }
@@ -783,10 +1076,9 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             FROM $TABLE_CORRECTION_EVENTS
             WHERE (before_word IS NOT NULL AND after_word IS NOT NULL)
                OR target_operation_id IS NOT NULL
-            ORDER BY id DESC
-            LIMIT ?
+            ORDER BY id ASC
             """.trimIndent(),
-            arrayOf(maxCorrections.toString()),
+            null,
         ).use { cursor ->
             while (cursor.moveToNext()) {
                 builder.addCorrection(
@@ -814,13 +1106,81 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         }
     }
 
+    /**
+     * Produces a verified, standalone, WAL-free SQLite snapshot at [targetFile].
+     *
+     * Must be invoked on `TelemetryRepository`'s single-writer executor so no concurrent write
+     * can race with checkpointing or `VACUUM INTO`.
+     */
+    @Synchronized
+    fun exportConsistentSnapshot(targetFile: File): SnapshotExportResult {
+        val db = writableDatabase
+        targetFile.parentFile?.mkdirs()
+        val tmpFile = File(targetFile.parentFile, "${targetFile.name}.tmp")
+        if (tmpFile.exists()) tmpFile.delete()
+
+        checkpoint()
+
+        val sqliteVer = db.rawQuery("SELECT sqlite_version()", null).use { c ->
+            if (c.moveToFirst()) c.getString(0) else "0.0.0"
+        }
+        if (supportsVacuumInto(sqliteVer)) {
+            val escaped = tmpFile.absolutePath.replace("'", "''")
+            db.execSQL("VACUUM INTO '$escaped'")
+        } else {
+            val srcFile = File(db.path)
+            srcFile.copyTo(tmpFile, overwrite = true)
+        }
+
+        val (quickCheck, userVersion) = SQLiteDatabase.openDatabase(
+            tmpFile.absolutePath,
+            null,
+            SQLiteDatabase.OPEN_READONLY,
+        ).use { snapDb ->
+            val qc = snapDb.rawQuery("PRAGMA quick_check", null).use { c ->
+                if (c.moveToFirst()) c.getString(0) else "empty"
+            }
+            val uv = snapDb.rawQuery("PRAGMA user_version", null).use { c ->
+                if (c.moveToFirst()) c.getInt(0) else 0
+            }
+            qc to uv
+        }
+        if (!quickCheck.equals("ok", ignoreCase = true) || userVersion != DB_VERSION) {
+            tmpFile.delete()
+            error("Snapshot integrity failed: quick_check=$quickCheck user_version=$userVersion")
+        }
+
+        if (targetFile.exists()) targetFile.delete()
+        if (!tmpFile.renameTo(targetFile)) {
+            tmpFile.delete()
+            error("Failed to atomically move snapshot into ${targetFile.absolutePath}")
+        }
+
+        return SnapshotExportResult(
+            filePath = targetFile.absolutePath,
+            sizeBytes = targetFile.length(),
+            userVersion = userVersion,
+            stats = getStats(),
+        )
+    }
+
     companion object {
         const val DB_NAME = "mcphee_telemetry.db"
-        const val DB_VERSION = 3
+        const val DB_VERSION = 4
+        const val SNAPSHOT_FILE_NAME = "telemetry_snapshot.db"
         private const val TABLE_SESSIONS = "typing_sessions"
         private const val TABLE_KEY_EVENTS = "key_events"
         private const val TABLE_CORRECTION_EVENTS = "correction_events"
         private const val TABLE_UI_EVENTS = "ui_events"
         private const val TABLE_DRAFT_COMMITS = "draft_commits"
+        private const val TABLE_FEEDBACK_IMPRESSIONS = "feedback_impressions"
+        private const val TABLE_MESSAGE_REVISIONS = "message_revisions"
+
+        internal fun supportsVacuumInto(sqliteVersion: String): Boolean {
+            val parts = sqliteVersion.trim().split('.')
+            val major = parts.getOrNull(0)?.toIntOrNull() ?: return false
+            val minor = parts.getOrNull(1)?.toIntOrNull() ?: return false
+            return major > 3 || (major == 3 && minor >= 27)
+        }
     }
 }

@@ -1,13 +1,19 @@
 #!/usr/bin/env python3
-"""Offline analyzer for pulled McPhee Keyboard telemetry SQLite databases (schema v1, v2, and v3).
+"""Offline analyzer for pulled McPhee Keyboard telemetry SQLite databases (schema v1..v4).
 
-Reads `mcphee_telemetry.db` in read-only URI mode, computes exact causal correction survival
-rates (via `operation_id` / `target_operation_id`), outcome/error distributions, UI button/chip
-interaction stats, committed draft counts, per-layout comparison scorecards (speed/IKI, backspace,
-forward-delete, tap survival, auto-correct survival, rank-0 suggestion rate), per-layout native
-touch bias/scatter across all 9 keyboard designs (`R1`..`R5`, `A1`..`A3`, `Classic`), Spacebar
-split/thumb-zone balance, non-letter key physics (`Space`, `⌫`, `Del`, `✕w`, `Enter`, `Nav`),
-merged-key disambiguation stats (`q·w`, `j·k`, `z·x`, `q·z`), and mines failure/undo/ignore cases.
+Reads `mcphee_telemetry.db` in read-only URI mode and loads canonical 2D letter coordinates for
+ALL keyboard designs from the single authoritative manifest `eval/layout-geometry.json` (verified
+against `KeyboardLayout.kt` by `LayoutGeometryParityTest`).
+
+Key guarantees:
+- Aggregate-only stdout by default (raw typed strings, chip summaries, and context snippets are
+  NEVER printed unless `--show-samples` is explicitly passed).
+- Strict same-clock timing (`event_mono_ms` > `down_ts_ms` > `ts_ms`): never subtracts timestamps
+  from mixed clock domains, and reports exact exclusion counts alongside every aggregate.
+- Never pools rendered key-box fractions (`dx/w`) with canonical key-unit offsets (`cx - kx`).
+- Reports v4 UI feedback impressions & latency (`feedback_impressions`), physical touch contact
+  ellipse / posture (`touch_angle_rad`, `touch_major_px`, `pitch_deg`, `roll_deg`), net throughput
+  and repair-time share, and message progression / shadow-buffer integrity (`message_revisions`).
 """
 
 import argparse
@@ -18,20 +24,8 @@ import sqlite3
 import sys
 from collections import Counter, defaultdict
 
-# Matches SwipeGeometry.kt & KeyboardLayout.kt exactly.
-ROW_ASPECT = 1.25
-QWERTY_ROWS = (
-    ("qwertyuiop", 0.5, 0.0),
-    ("asdfghjkl", 1.0, ROW_ASPECT),
-    ("zxcvbnm", 2.0, ROW_ASPECT * 2.0),
-)
-KEY_CENTER: dict[str, tuple[float, float]] = {}
-for _row_chars, _x_off, _y_off in QWERTY_ROWS:
-    for _col, _ch in enumerate(_row_chars):
-        KEY_CENTER[_ch] = (_x_off + _col, _y_off)
-
-# Midpoint between bottom letter row (y=2.50) and spacebar row (y=3.75) on legacy 3-letter-row QWERTY.
-SPACEBAR_BAND_Y = ROW_ASPECT * 2.5
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_MANIFEST_PATH = os.path.normpath(os.path.join(SCRIPT_DIR, "..", "eval", "layout-geometry.json"))
 
 LEGACY_QWERTY_DESIGNS = {
     "<legacy_untagged>",
@@ -42,72 +36,27 @@ LEGACY_QWERTY_DESIGNS = {
     "a3_one_handed",
 }
 
-# Exact letter-row specs mirroring KeyboardLayout.kt (`R1`..`R5`) so canonical coordinates map to
-# true layout-native centers even on v2 databases without rendered `key_center_x`/`key_width_px`.
-# Each row is a list of (letters_str_or_empty, width_units).
-RELAYOUT_LETTER_ROWS: dict[str, list[list[tuple[str, float]]]] = {
-    "r1_big8_quasi": [
-        [("w", 1.0), ("e", 1.0), ("r", 1.0), ("t", 1.0), ("y", 1.0), ("u", 1.0), ("i", 1.0), ("o", 1.0)],
-        [("a", 1.0), ("s", 1.0), ("d", 1.0), ("f", 1.0), ("g", 1.0), ("h", 1.0), ("k", 1.0), ("l", 1.0)],
-        [("c", 1.0), ("v", 1.0), ("b", 1.0), ("n", 1.0), ("m", 1.0), ("p", 1.0), ("", 2.0)],
-        [("", 1.45), ("", 1.05), ("q", 0.75), ("z", 0.75), ("x", 0.75), ("j", 0.85), ("", 1.20), ("", 1.20)],
-    ],
-    "r2_merged_qwerty": [
-        [("qw", 1.0), ("e", 1.0), ("r", 1.0), ("t", 1.0), ("y", 1.0), ("u", 1.0), ("i", 1.0), ("o", 1.0), ("p", 1.0)],
-        [("", 1.20), ("a", 0.975), ("s", 0.975), ("d", 0.975), ("f", 0.975), ("g", 0.975), ("h", 0.975), ("jk", 0.975), ("l", 0.975)],
-        [("", 1.15), ("zx", 0.95), ("c", 0.98), ("v", 0.98), ("b", 0.98), ("n", 0.98), ("m", 0.98), ("", 2.00)],
-    ],
-    "r3_split_qwerty": [
-        [("w", 1.0), ("e", 1.0), ("r", 1.0), ("t", 1.0), ("", 1.6), ("y", 1.0), ("u", 1.0), ("i", 1.0), ("o", 1.0)],
-        [("a", 1.0), ("s", 1.0), ("d", 1.0), ("f", 1.0), ("", 1.6), ("h", 1.0), ("j", 1.0), ("k", 1.0), ("l", 1.0)],
-        [("g", 1.0), ("c", 1.0), ("v", 1.0), ("b", 1.0), ("", 1.6), ("n", 1.0), ("m", 1.0), ("p", 1.0), ("", 1.0)],
-        [("", 1.05), ("qz", 0.85), ("x", 0.80), ("", 0.70), ("", 3.00), ("", 0.75), ("", 0.70), ("", 0.85), ("", 0.90)],
-    ],
-    "r4_kalq": [
-        [("m", 1.0), ("b", 1.0), ("w", 1.0), ("h", 1.0), ("", 0.5), ("g", 1.0), ("t", 1.0), ("o", 1.0), ("j", 1.0)],
-        [("p", 1.0), ("", 1.0), ("x", 1.0), ("c", 1.0), ("", 0.5), ("i", 1.0), ("e", 1.0), ("", 1.0), ("u", 1.0)],
-        [("r", 1.0), ("y", 1.0), ("s", 1.0), ("z", 1.0), ("", 0.5), ("k", 1.0), ("a", 1.0), ("l", 1.0), ("q", 1.0)],
-        [("d", 1.0), ("n", 1.0), ("f", 1.0), ("v", 1.0), ("", 0.5), ("", 2.4), ("", 1.6)],
-    ],
-    "r5_ernest_split": [
-        [("j", 1.0), ("b", 1.0), ("m", 1.0), ("w", 1.0), ("", 0.4), ("p", 1.0), ("o", 1.0), ("u", 1.0), ("qz", 1.0)],
-        [("x", 1.0), ("l", 1.0), ("t", 1.0), ("s", 1.0), ("", 0.4), ("a", 1.0), ("e", 1.0), ("i", 1.0), ("", 1.0)],
-        [("v", 1.0), ("c", 1.0), ("n", 1.0), ("r", 1.0), ("", 0.4), ("y", 1.0), ("h", 1.0), ("g", 1.0), ("", 1.0)],
-        [("", 1.0), ("k", 1.0), ("d", 1.0), ("f", 1.0), ("", 0.4), ("", 2.3), ("", 1.7)],
-    ],
-}
 
-
-def build_design_key_centers() -> dict[str, dict[str, tuple[float, float]]]:
-    """Reproduces KeyboardLayout.buildGeometryFromRows() for every relayout design."""
-    out: dict[str, dict[str, tuple[float, float]]] = {}
-    for d in LEGACY_QWERTY_DESIGNS:
-        out[d] = dict(KEY_CENTER)
-    for design_id, rows in RELAYOUT_LETTER_ROWS.items():
-        fracs: list[float] = []
-        for row in rows:
-            total_w = max(1.0, sum(w for _, w in row))
-            for letters, w in row:
-                if letters:
-                    fracs.append(w / total_w)
-        fracs.sort()
-        ref_unit = max(0.05, fracs[len(fracs) // 2]) if fracs else 0.1
-        centers: dict[str, tuple[float, float]] = {}
-        for lr_idx, row in enumerate(rows):
-            total_w = max(1.0, sum(w for _, w in row))
-            y = lr_idx * ROW_ASPECT
-            x_frac = 0.0
-            for letters, w in row:
-                w_frac = w / total_w
-                cx = (x_frac + 0.5 * w_frac) / ref_unit
-                for ch in letters:
-                    centers[ch] = (cx, y)
-                x_frac += w_frac
-        out[design_id] = centers
-    return out
-
-
-DESIGN_KEY_CENTERS = build_design_key_centers()
+def load_geometry_manifest(manifest_path: str = DEFAULT_MANIFEST_PATH) -> tuple[float, dict[str, dict[str, tuple[float, float]]], dict[str, float]]:
+    """Loads authoritative per-design canonical letter centers and spacebar cutoffs from JSON."""
+    if not os.path.exists(manifest_path):
+        raise FileNotFoundError(
+            f"Authoritative layout geometry manifest not found at {manifest_path}. "
+            "Run LayoutGeometryParityTest with -Dmcphee.update.geometry=true to generate it."
+        )
+    with open(manifest_path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    row_aspect = float(data["rowAspect"])
+    centers: dict[str, dict[str, tuple[float, float]]] = {}
+    spacebar_cutoffs: dict[str, float] = {}
+    for design_id, spec in data["designs"].items():
+        centers[design_id] = {ch: (float(xy[0]), float(xy[1])) for ch, xy in spec["keys"].items()}
+        spacebar_cutoffs[design_id] = float(spec["spacebarOutlierY"])
+    classic = centers.get("classic", {})
+    for legacy in ("<legacy_untagged>", "<legacy_v1>"):
+        centers[legacy] = classic
+        spacebar_cutoffs[legacy] = spacebar_cutoffs.get("classic", row_aspect * 2.5)
+    return row_aspect, centers, spacebar_cutoffs
 
 
 def connect_ro(db_path: str) -> sqlite3.Connection:
@@ -135,51 +84,93 @@ def pct(num: int, den: int) -> str:
     return f"{num}/{den} ({100.0 * num / den:.1f}%)"
 
 
-def median(values: list[float | int]) -> float | None:
+def percentile(values: list[float | int], q: float) -> float | None:
     if not values:
         return None
     s = sorted(values)
-    m = len(s) // 2
-    if len(s) % 2 == 1:
-        return float(s[m])
-    return 0.5 * (float(s[m - 1]) + float(s[m]))
+    idx = (len(s) - 1) * q
+    lo = int(math.floor(idx))
+    hi = int(math.ceil(idx))
+    if lo == hi:
+        return float(s[lo])
+    return float(s[lo]) + (idx - lo) * (float(s[hi]) - float(s[lo]))
 
 
-def analyze(db_path: str, export_cases_path: str | None) -> int:
+def median(values: list[float | int]) -> float | None:
+    return percentile(values, 0.50)
+
+
+def key_event_clock_and_ts(row: sqlite3.Row, key_cols: set[str]) -> tuple[str, int] | None:
+    """Returns `(clock_domain, ts_ms)` strictly preserving clock-domain separation."""
+    if "down_ts_ms" in key_cols and row["down_ts_ms"] is not None:
+        return ("mono", int(row["down_ts_ms"]))
+    if "event_mono_ms" in key_cols and row["event_mono_ms"] is not None:
+        return ("mono", int(row["event_mono_ms"]))
+    if row["ts_ms"] is not None:
+        return ("wall", int(row["ts_ms"]))
+    return None
+
+
+def analyze(
+    db_path: str,
+    export_cases_path: str | None,
+    show_samples: bool = False,
+    manifest_path: str = DEFAULT_MANIFEST_PATH,
+) -> int:
     if not os.path.exists(db_path):
         print(f"ERROR: Telemetry database not found: {db_path}", file=sys.stderr)
         return 1
 
+    _, design_key_centers, design_spacebar_y = load_geometry_manifest(manifest_path)
+
     conn = connect_ro(db_path)
     conn.row_factory = sqlite3.Row
 
+    pragma_user_version = int(conn.execute("PRAGMA user_version").fetchone()[0])
     sess_cols = table_columns(conn, "typing_sessions")
     key_cols = table_columns(conn, "key_events")
     corr_cols = table_columns(conn, "correction_events")
     has_ui_events = table_exists(conn, "ui_events")
     has_draft_commits = table_exists(conn, "draft_commits")
+    has_feedback_impressions = table_exists(conn, "feedback_impressions")
+    has_message_revisions = table_exists(conn, "message_revisions")
 
     sessions = conn.execute("SELECT * FROM typing_sessions ORDER BY id ASC").fetchall()
     key_events = conn.execute("SELECT * FROM key_events ORDER BY id ASC").fetchall()
     corr_events = conn.execute("SELECT * FROM correction_events ORDER BY id ASC").fetchall()
     ui_events = conn.execute("SELECT * FROM ui_events ORDER BY id ASC").fetchall() if has_ui_events else []
     draft_commits = conn.execute("SELECT * FROM draft_commits ORDER BY id ASC").fetchall() if has_draft_commits else []
+    impressions = (
+        conn.execute("SELECT * FROM feedback_impressions ORDER BY id ASC").fetchall()
+        if has_feedback_impressions
+        else []
+    )
+    revisions = (
+        conn.execute("SELECT * FROM message_revisions ORDER BY id ASC").fetchall()
+        if has_message_revisions
+        else []
+    )
 
     session_by_id = {r["id"]: r for r in sessions}
     sessions_with_keys = len({r["session_id"] for r in key_events})
     sessions_with_text = sum(1 for r in sessions if r["final_text"] and r["final_text"].strip())
-    if "key_center_x" in key_cols and "number_row" in sess_cols:
+    if has_feedback_impressions and "event_mono_ms" in key_cols:
+        schema_ver = 4
+    elif "key_center_x" in key_cols and "number_row" in sess_cols:
         schema_ver = 3
     elif "operation_id" in corr_cols and has_ui_events:
         schema_ver = 2
     else:
         schema_ver = 1
 
-    print(f"=== McPhee Telemetry Evaluation (schema v{schema_ver}): {db_path} ===")
+    print(
+        f"=== McPhee Telemetry Evaluation (schema v{schema_ver}, PRAGMA user_version={pragma_user_version}): {db_path} ==="
+    )
     print(
         f"Sessions: {len(sessions)} (with_keys={sessions_with_keys}, with_final_text={sessions_with_text}) "
-        f"| Key events: {len(key_events)} | Correction events: {len(corr_events)} "
-        f"| UI events: {len(ui_events)} | Draft commits: {len(draft_commits)}"
+        f"| Key events: {len(key_events)} | Corrections: {len(corr_events)} "
+        f"| UI events: {len(ui_events)} | Drafts: {len(draft_commits)} "
+        f"| Impressions: {len(impressions)} | Revisions: {len(revisions)}"
     )
 
     pkg_counts = Counter((r["app_package"] or "<unknown>") for r in sessions)
@@ -195,12 +186,20 @@ def analyze(db_path: str, export_cases_path: str | None) -> int:
         if taps > 0:
             print(f"Backspace-to-tap ratio: {bks}/{taps} ({100.0 * bks / taps:.1f}%)")
 
+    has_repeat = "repeat_index" in key_cols
     if "duration_ms" in key_cols:
-        durations = [r["duration_ms"] for r in key_events if r["event_type"] == "tap" and r["duration_ms"] is not None]
+        durations = [
+            r["duration_ms"]
+            for r in key_events
+            if r["event_type"] == "tap"
+            and r["duration_ms"] is not None
+            and (not has_repeat or (r["repeat_index"] or 0) == 0)
+        ]
         if durations:
             med = median(durations)
+            p95 = percentile(durations, 0.95)
             avg = sum(durations) / len(durations)
-            print(f"Tap hold duration: n={len(durations)}, avg={avg:.1f}ms, median={med:.0f}ms")
+            print(f"Tap hold duration (non-repeat): n={len(durations)}, avg={avg:.1f}ms, med={med:.0f}ms, p95={p95:.0f}ms")
 
     corr_kinds = Counter(r["kind"] for r in corr_events)
     if corr_kinds:
@@ -210,25 +209,35 @@ def analyze(db_path: str, export_cases_path: str | None) -> int:
         outcomes = Counter((r["outcome"] or "applied") for r in corr_events)
         print("Correction outcomes:", ", ".join(f"{k}={v}" for k, v in outcomes.most_common()))
 
-    # Exact causal auto-correct survival using operation_id -> target_operation_id when available.
+    # Exact causal auto-correct survival using operation_id -> target_operation_id.
     has_causal = "operation_id" in corr_cols and "target_operation_id" in corr_cols
     reverted_op_ids: set[str] = set()
+    corr_kind_by_op: dict[str, str] = {}
     if has_causal:
         for r in corr_events:
-            if r["kind"] in ("auto_correct_reverted", "edit_undone", "swipe_reverted"):
+            op_id = r["operation_id"]
+            if op_id:
+                corr_kind_by_op[op_id] = r["kind"]
+        for r in corr_events:
+            outcome = (r["outcome"] or "applied") if "outcome" in corr_cols else "applied"
+            if outcome != "applied":
+                continue
+            if r["kind"] in ("auto_correct_reverted", "suggestion_reverted", "capitalize_reverted", "edit_undone", "swipe_reverted"):
                 tid = r["target_operation_id"]
                 if tid:
                     reverted_op_ids.add(tid)
 
     linked_auto = [
-        r for r in corr_events
+        r
+        for r in corr_events
         if r["kind"] == "auto_correct"
         and (not ("outcome" in corr_cols) or (r["outcome"] or "applied") == "applied")
         and has_causal
         and r["operation_id"]
     ]
     unlinked_auto = [
-        r for r in corr_events
+        r
+        for r in corr_events
         if r["kind"] == "auto_correct"
         and (not ("outcome" in corr_cols) or (r["outcome"] or "applied") == "applied")
         and (not has_causal or not r["operation_id"])
@@ -241,7 +250,8 @@ def analyze(db_path: str, export_cases_path: str | None) -> int:
         )
     if unlinked_auto:
         unlinked_rev = sum(
-            1 for r in corr_events
+            1
+            for r in corr_events
             if r["kind"] == "auto_correct_reverted" and (not has_causal or not r["target_operation_id"])
         )
         print(
@@ -249,7 +259,12 @@ def analyze(db_path: str, export_cases_path: str | None) -> int:
             f"applied={len(unlinked_auto)}, unlinked_reverts={unlinked_rev}"
         )
 
-    tap_accepts = [r for r in corr_events if r["kind"] == "tap_suggestion_accepted"]
+    tap_accepts = [
+        r
+        for r in corr_events
+        if r["kind"] == "tap_suggestion_accepted"
+        and (not ("outcome" in corr_cols) or (r["outcome"] or "applied") == "applied")
+    ]
     ignored = corr_kinds.get("suggestion_ignored", 0)
     rank_counts = Counter(r["chosen_rank"] for r in tap_accepts)
     rank_summary = ", ".join(
@@ -258,10 +273,23 @@ def analyze(db_path: str, export_cases_path: str | None) -> int:
     )
     print(f"Tap suggestions: accepted={len(tap_accepts)} ({rank_summary or 'none'}) | ignored={ignored}")
 
+    if "latency_ms" in corr_cols:
+        corr_lats_by_kind: dict[str, list[int]] = defaultdict(list)
+        for r in corr_events:
+            lat = r["latency_ms"]
+            if lat is not None and lat >= 0:
+                corr_lats_by_kind[r["kind"]].append(int(lat))
+        if corr_lats_by_kind:
+            lat_parts = []
+            for k, vals in sorted(corr_lats_by_kind.items(), key=lambda kv: -len(kv[1])):
+                lat_parts.append(f"{k}(n={len(vals)}, med={median(vals):.0f}ms, p95={percentile(vals, 0.95):.0f}ms)")
+            print("Correction latencies:", ", ".join(lat_parts))
+
     swipe_ok = corr_kinds.get("swipe_commit", 0)
     swipe_alt = corr_kinds.get("swipe_alt_accepted", 0)
     swipe_rev = corr_kinds.get("swipe_reverted", 0)
-    print(f"Swipe outcomes: commits={swipe_ok}, alt_swaps={swipe_alt}, reverts={swipe_rev}")
+    swipe_fail = key_types.get("swipe_failed", 0)
+    print(f"Swipe outcomes: commits={swipe_ok}, alt_swaps={swipe_alt}, reverts={swipe_rev}, empty_failed={swipe_fail}")
     print(
         f"McPhee fixes: backward={corr_kinds.get('backward_fix_accepted', 0)}, "
         f"backward_alt={corr_kinds.get('backward_alt_accepted', 0)}, "
@@ -286,12 +314,17 @@ def analyze(db_path: str, export_cases_path: str | None) -> int:
         print("Top controls:", ", ".join(f"{k}={v}" for k, v in ui_controls.most_common(12)))
         failed_ui = [r for r in ui_events if r["outcome"] != "applied"]
         if failed_ui:
-            print(f"Non-applied UI events ({len(failed_ui)} total, showing up to 10):")
-            for r in failed_ui[:10]:
-                print(
-                    f"  [{r['control_id']}:{r['action']}] outcome={r['outcome']} "
-                    f"err={r['error_code']} drawer={r['drawer_mode']} shown={r['shown_summary']!r}"
-                )
+            fail_counts = Counter(f"{r['control_id']}:{r['action']}:{r['outcome']}:{r['error_code']}" for r in failed_ui)
+            print(
+                f"Non-applied UI events ({len(failed_ui)} total): "
+                + ", ".join(f"{k}={v}" for k, v in fail_counts.most_common(10))
+            )
+            if show_samples:
+                for r in failed_ui[:10]:
+                    print(
+                        f"  [{r['control_id']}:{r['action']}] outcome={r['outcome']} "
+                        f"err={r['error_code']} drawer={r['drawer_mode']} shown={r['shown_summary']!r}"
+                    )
 
     if draft_commits:
         trig_counts = Counter(r["trigger"] for r in draft_commits)
@@ -300,6 +333,106 @@ def analyze(db_path: str, export_cases_path: str | None) -> int:
             f"\n--- Draft Commits ({len(draft_commits)}, total_words={total_words}) ---\n  "
             + ", ".join(f"{k}={v}" for k, v in trig_counts.most_common())
         )
+
+    # --- UI Feedback Effectiveness (v4) ---
+    if impressions:
+        imp_outcomes = Counter((r["outcome"] or "shown") for r in impressions)
+        comp_ms = [int(r["compute_ms"]) for r in impressions if r["compute_ms"] is not None and r["compute_ms"] >= 0]
+        rend_ms = [int(r["render_latency_ms"]) for r in impressions if r["render_latency_ms"] is not None and r["render_latency_ms"] >= 0]
+        dwell_ms = [int(r["dwell_ms"]) for r in impressions if r["dwell_ms"] is not None and r["dwell_ms"] >= 0]
+        clipped_count = 0
+        total_with_lower = 0
+        for r in impressions:
+            try:
+                all_l = json.loads(r["all_lower_json"]) if r["all_lower_json"] else []
+                vis_l = json.loads(r["visible_lower_json"]) if r["visible_lower_json"] else []
+            except Exception:
+                continue
+            if all_l:
+                total_with_lower += 1
+                if len(vis_l) < len(all_l):
+                    clipped_count += 1
+        print("\n--- UI Feedback Effectiveness (v4) ---")
+        print(
+            f"Impressions: {len(impressions)} | outcomes: "
+            + ", ".join(f"{k}={v}" for k, v in imp_outcomes.most_common())
+        )
+        if comp_ms:
+            print(f"  Compute latency : n={len(comp_ms)}, med={median(comp_ms):.0f}ms, p95={percentile(comp_ms, 0.95):.0f}ms")
+        if rend_ms:
+            print(f"  Render latency  : n={len(rend_ms)}, med={median(rend_ms):.0f}ms, p95={percentile(rend_ms, 0.95):.0f}ms")
+        if dwell_ms:
+            print(f"  Visible dwell   : n={len(dwell_ms)}, med={median(dwell_ms):.0f}ms, p95={percentile(dwell_ms, 0.95):.0f}ms")
+        if total_with_lower > 0:
+            print(f"  Viewport clipped: {pct(clipped_count, total_with_lower)} lower-band renders had off-screen chips")
+
+    # --- Message Progression & Shadow Integrity (v4) ---
+    if revisions:
+        msg_ids = {r["message_id"] for r in revisions}
+        rev_reasons = Counter(r["reason"] for r in revisions)
+        shadow_checked = [r for r in revisions if r["shadow_diverged"] is not None]
+        shadow_div = sum(1 for r in shadow_checked if r["shadow_diverged"] == 1)
+        print("\n--- Message Progression & Shadow Integrity (v4) ---")
+        print(
+            f"Messages: {len(msg_ids)} | Revisions: {len(revisions)} "
+            f"(avg {len(revisions) / max(1, len(msg_ids)):.1f}/msg) | "
+            f"shadow_diverged={pct(shadow_div, len(shadow_checked))}"
+        )
+        print("  Reasons:", ", ".join(f"{k}={v}" for k, v in rev_reasons.most_common()))
+
+    # --- Physical Touch Contact & Phone Posture Summary (v4) ---
+    if "touch_angle_rad" in key_cols or "pitch_deg" in key_cols:
+        angles_deg = [
+            math.degrees(float(r["touch_angle_rad"]))
+            for r in key_events
+            if "touch_angle_rad" in key_cols and r["touch_angle_rad"] is not None
+        ]
+        majors = [
+            float(r["touch_major_px"])
+            for r in key_events
+            if "touch_major_px" in key_cols and r["touch_major_px"] is not None and r["touch_major_px"] > 0
+        ]
+        minors = [
+            float(r["touch_minor_px"])
+            for r in key_events
+            if "touch_minor_px" in key_cols and r["touch_minor_px"] is not None and r["touch_minor_px"] > 0
+        ]
+        pressures = [
+            float(r["touch_pressure"])
+            for r in key_events
+            if "touch_pressure" in key_cols and r["touch_pressure"] is not None
+        ]
+        pitches = [
+            float(r["pitch_deg"])
+            for r in key_events
+            if "pitch_deg" in key_cols and r["pitch_deg"] is not None
+        ]
+        rolls = [
+            float(r["roll_deg"])
+            for r in key_events
+            if "roll_deg" in key_cols and r["roll_deg"] is not None
+        ]
+        rollover_rows = [r for r in key_events if "rollover_release" in key_cols and r["rollover_release"] is not None]
+        rollover_n = sum(1 for r in rollover_rows if r["rollover_release"] == 1)
+        repeat_rows = [r for r in key_events if has_repeat and r["repeat_index"] is not None]
+        repeat_n = sum(1 for r in repeat_rows if r["repeat_index"] > 0)
+        if angles_deg or majors or pitches or rollover_rows:
+            print("\n--- Physical Touch & Phone Posture (v4) ---")
+            if angles_deg:
+                print(
+                    f"  Touch angle  : n={len(angles_deg)}, med={median(angles_deg):+.1f}deg, "
+                    f"p95={percentile([abs(a) for a in angles_deg], 0.95):.1f}deg"
+                )
+            if majors:
+                minor_str = f", minor_med={median(minors):.1f}px" if minors else ""
+                print(f"  Touch pad px : n={len(majors)}, major_med={median(majors):.1f}px{minor_str}")
+            if pressures:
+                print(f"  Touch press  : n={len(pressures)}, med={median(pressures):.2f}")
+            if rollover_rows:
+                print(f"  Rollover rel : {pct(rollover_n, len(rollover_rows))} | Hold repeats: {pct(repeat_n, len(repeat_rows))}")
+            if pitches:
+                roll_str = f" | roll med={median(rolls):+.1f}deg" if rolls else ""
+                print(f"  Phone tilt   : n={len(pitches)}, pitch med={median(pitches):+.1f}deg{roll_str}")
 
     has_geom = "qwerty_design" in key_cols and "height_preset" in key_cols
     has_survived = "survived" in key_cols
@@ -316,31 +449,59 @@ def analyze(db_path: str, export_cases_path: str | None) -> int:
             return (sess["qwerty_design"] or "<legacy_untagged>", sess["height_preset"] or "<unknown>")
         return ("<legacy_untagged>", "<unknown>")
 
-    # --- Per-Layout Comparison Scorecard ---
+    # --- Per-Layout Comparison Scorecard (Strict Same-Clock Timing + Net Throughput + Repair Share) ---
     if has_geom:
         geom_counts: dict[tuple[str, str], Counter[str]] = defaultdict(Counter)
         geom_sessions: dict[tuple[str, str], set[int]] = defaultdict(set)
         geom_survived: dict[tuple[str, str], list[int]] = defaultdict(lambda: [0, 0])  # [kept, known]
         geom_ikis: dict[tuple[str, str], list[int]] = defaultdict(list)
-        last_tap_by_sess: dict[int, tuple[tuple[str, str], int]] = {}
+        geom_clock_skips: Counter[tuple[str, str]] = Counter()
+        geom_active_ms: Counter[tuple[str, str]] = Counter()
+        geom_repair_ms: Counter[tuple[str, str]] = Counter()
+        geom_net_chars: Counter[tuple[str, str]] = Counter()
+
+        last_tap_by_sess: dict[int, tuple[tuple[str, str], str, int]] = {}
+        last_any_by_sess: dict[int, tuple[tuple[str, str], str, int]] = {}
 
         for row in key_events:
             g = (row["qwerty_design"] or "<legacy_untagged>", row["height_preset"] or "<unknown>")
             et = row["event_type"]
+            sid = row["session_id"]
             geom_counts[g][et] += 1
-            geom_sessions[g].add(row["session_id"])
+            geom_sessions[g].add(sid)
             if et == "tap" and has_survived and row["survived"] is not None:
                 geom_survived[g][1] += 1
                 if row["survived"] == 1:
                     geom_survived[g][0] += 1
-            if et in ("tap", "boundary"):
-                ts = row["down_ts_ms"] if ("down_ts_ms" in key_cols and row["down_ts_ms"] is not None) else row["ts_ms"]
-                prev = last_tap_by_sess.get(row["session_id"])
-                if prev is not None and prev[0] == g:
-                    dt = ts - prev[1]
-                    if 25 <= dt <= 1500:
-                        geom_ikis[g].append(dt)
-                last_tap_by_sess[row["session_id"]] = (g, ts)
+            if et == "tap" and (not has_survived or row["survived"] != 0):
+                geom_net_chars[g] += len(row["key_label"] or "")
+            elif et == "boundary":
+                geom_net_chars[g] += len(row["key_label"] or " ")
+            elif et == "swipe" and row["key_label"]:
+                geom_net_chars[g] += len(row["key_label"]) + 1
+
+            clk_ts = key_event_clock_and_ts(row, key_cols)
+            if clk_ts is not None:
+                domain, ts = clk_ts
+                prev_any = last_any_by_sess.get(sid)
+                if prev_any is not None and prev_any[0] == g and prev_any[1] == domain:
+                    dt_any = ts - prev_any[2]
+                    if 0 <= dt_any <= 5000:
+                        geom_active_ms[g] += dt_any
+                        if et in ("backspace", "forward_delete", "backspace_swipe"):
+                            geom_repair_ms[g] += dt_any
+                last_any_by_sess[sid] = (g, domain, ts)
+
+                if et in ("tap", "boundary"):
+                    prev_tap = last_tap_by_sess.get(sid)
+                    if prev_tap is not None and prev_tap[0] == g:
+                        if prev_tap[1] != domain:
+                            geom_clock_skips[g] += 1
+                        else:
+                            dt = ts - prev_tap[2]
+                            if 25 <= dt <= 1500:
+                                geom_ikis[g].append(dt)
+                    last_tap_by_sess[sid] = (g, domain, ts)
 
         geom_auto: dict[tuple[str, str], list[int]] = defaultdict(lambda: [0, 0])  # [survived, total]
         geom_sugg: dict[tuple[str, str], list[int]] = defaultdict(lambda: [0, 0])  # [rank0, total_accept]
@@ -351,12 +512,12 @@ def analyze(db_path: str, export_cases_path: str | None) -> int:
                 geom_auto[g][1] += 1
                 if r["operation_id"] not in reverted_op_ids:
                     geom_auto[g][0] += 1
-            elif r["kind"] == "tap_suggestion_accepted":
+            elif r["kind"] == "tap_suggestion_accepted" and outcome == "applied":
                 geom_sugg[g][1] += 1
                 if r["chosen_rank"] == 0:
                     geom_sugg[g][0] += 1
 
-        print("\n--- Per-Layout Comparison Scorecard ---")
+        print("\n--- Per-Layout Comparison Scorecard (same-clock timing) ---")
         for g, c in sorted(geom_counts.items(), key=lambda kv: -sum(kv[1].values())):
             t = c.get("tap", 0)
             b = c.get("backspace", 0)
@@ -365,22 +526,31 @@ def analyze(db_path: str, export_cases_path: str | None) -> int:
             tp = c.get("trackpad", 0)
             surv_kept, surv_known = geom_survived[g]
             med_iki = median(geom_ikis[g])
+            skips = geom_clock_skips[g]
+            skip_note = f", clk_skip={skips}" if skips > 0 else ""
             if med_iki and med_iki > 0:
                 burst_wpm = 60000.0 / (5.0 * med_iki)
-                speed_str = f"iki={med_iki:.0f}ms (~{burst_wpm:.0f}wpm, n={len(geom_ikis[g])})"
+                speed_str = f"iki={med_iki:.0f}ms (~{burst_wpm:.0f}wpm, n={len(geom_ikis[g])}{skip_note})"
             else:
-                speed_str = "iki=n/a"
+                speed_str = f"iki=n/a{skip_note}"
+            active_ms = geom_active_ms[g]
+            if active_ms >= 5000:
+                net_wpm = (geom_net_chars[g] / 5.0) / (active_ms / 60000.0)
+                repair_pct = 100.0 * geom_repair_ms[g] / active_ms
+                net_str = f" | net={net_wpm:.1f}wpm, repair_time={repair_pct:.1f}%"
+            else:
+                net_str = ""
             a_ok, a_tot = geom_auto[g]
             s_r0, s_tot = geom_sugg[g]
             print(
-                f"  [{g[0]} / {g[1]}] sess={len(geom_sessions[g])} taps={t} {speed_str}\n"
+                f"  [{g[0]} / {g[1]}] sess={len(geom_sessions[g])} taps={t} {speed_str}{net_str}\n"
                 f"    bksp={pct(b, t)} | fdel={fd} | tap_surv={pct(surv_kept, surv_known)} "
                 f"| auto_surv={pct(a_ok, a_tot)} | sugg_r0={pct(s_r0, s_tot)}\n"
                 f"    boundary={c.get('boundary', 0)} (abs={c.get('boundary_absorbed', 0)}) "
                 f"| long={c.get('long_press', 0)} | mod={mod} | trackpad={tp} | nav={c.get('nav', 0)}"
             )
 
-    # --- Session Config Breakdown (v3) ---
+    # --- Session Config Breakdown (v3+) ---
     if "number_row" in sess_cols and "slide_enabled" in sess_cols:
         keys_per_sess: Counter[int] = Counter()
         taps_per_sess: Counter[int] = Counter()
@@ -412,11 +582,11 @@ def analyze(db_path: str, export_cases_path: str | None) -> int:
             cfg_stats[cfg][1] += taps_per_sess[sid]
             cfg_stats[cfg][2] += bksp_per_sess[sid]
         if cfg_stats:
-            print("\n--- Session Config Breakdown (v3) ---")
+            print("\n--- Session Config Breakdown (v3+) ---")
             for cfg, (ns, nt, nb) in sorted(cfg_stats.items(), key=lambda kv: -kv[1][1]):
                 print(f"  {' | '.join(cfg)}: sess={ns}, taps={nt}, bksp={pct(nb, nt)}")
 
-    # --- Spacebar Thumb-Zone Balance & Non-Letter Key Physics (v3) ---
+    # --- Spacebar Thumb-Zone Balance & Non-Letter Key Physics (v3+) ---
     if has_key_box and has_kb_dim:
         space_sides: dict[str, list[int]] = defaultdict(lambda: [0, 0])  # [left, right]
         space_cols: dict[str, Counter[int]] = defaultdict(Counter)
@@ -436,7 +606,13 @@ def analyze(db_path: str, export_cases_path: str | None) -> int:
                     space_sides[design][1] += 1
                 if row["key_col"] is not None:
                     space_cols[design][row["key_col"]] += 1
-            if et in ("boundary", "backspace", "forward_delete", "enter", "nav") and None not in (dx_px, dy_px, cx_px, cy_px, kw, kh) and kw > 1 and kh > 1:
+            if (
+                et in ("boundary", "backspace", "forward_delete", "enter", "nav")
+                and (not has_repeat or (row["repeat_index"] or 0) == 0)
+                and None not in (dx_px, dy_px, cx_px, cy_px, kw, kh)
+                and kw > 1
+                and kh > 1
+            ):
                 bucket = "Space" if (et == "boundary" and row["key_code"] == -3) else (
                     "Punct" if et == "boundary" else et
                 )
@@ -445,7 +621,7 @@ def analyze(db_path: str, export_cases_path: str | None) -> int:
                 non_letter_hits[(design, bucket)].append((norm_dx, norm_dy, row["duration_ms"]))
 
         if space_sides:
-            print("\n--- Spacebar Thumb-Zone Balance (v3) ---")
+            print("\n--- Spacebar Thumb-Zone Balance (v3+) ---")
             for design, (left_n, right_n) in sorted(space_sides.items(), key=lambda kv: -(kv[1][0] + kv[1][1])):
                 tot = left_n + right_n
                 col_str = ", ".join(f"col{c}={n}" for c, n in sorted(space_cols[design].items()))
@@ -455,7 +631,7 @@ def analyze(db_path: str, export_cases_path: str | None) -> int:
                 )
 
         if non_letter_hits:
-            print("\n--- Non-Letter Key Physics (normalized to rendered key box, v3) ---")
+            print("\n--- Non-Letter Key Physics (rendered key-box fraction, non-repeat) ---")
             for (design, bucket), pts in sorted(non_letter_hits.items(), key=lambda kv: (kv[0][0], -len(kv[1]))):
                 n = len(pts)
                 mx = sum(p[0] for p in pts) / n
@@ -469,7 +645,7 @@ def analyze(db_path: str, export_cases_path: str | None) -> int:
                     f"edge(>35%)={pct(edge_hits, n)}  {dur_str}"
                 )
 
-    # --- Merged-Key Performance (q·w, j·k, z·x, q·z) ---
+    # --- Merged-Key Performance (q·w, j·k, z·x, q·z, i·j, y·u, j·q·x·z, y·u·h, etc.) ---
     if has_merged_col:
         merged_stats: dict[tuple[str, str], dict[str, int]] = defaultdict(
             lambda: {"taps": 0, "long_press": 0, "surv_ok": 0, "surv_known": 0}
@@ -489,23 +665,23 @@ def analyze(db_path: str, export_cases_path: str | None) -> int:
             elif row["event_type"] == "long_press":
                 st["long_press"] += 1
         if merged_stats:
-            print("\n--- Merged-Key Usage & Survival (v3) ---")
+            print("\n--- Merged-Key Usage & Survival (v3+) ---")
             for (design, mc), st in sorted(merged_stats.items()):
                 print(
                     f"  [{design}] '{mc}': taps={st['taps']}, explicit_long_press={st['long_press']}, "
                     f"tap_survival={pct(st['surv_ok'], st['surv_known'])}"
                 )
 
-    # --- Spatial Touch Bias Grouped Strictly by Physical Geometry ---
-    # Uses exact layout-native centers for ALL 9 designs (and rendered key-box offsets when available on v3).
-    deltas_by_geom: dict[tuple[str, str], dict[str, list[tuple[float, float]]]] = defaultdict(lambda: defaultdict(list))
+    # --- Spatial Touch Bias Grouped Strictly by Physical Geometry & Coordinate System (NEVER pooled!) ---
+    box_deltas_by_geom: dict[tuple[str, str], dict[str, list[tuple[float, float]]]] = defaultdict(lambda: defaultdict(list))
+    canon_deltas_by_geom: dict[tuple[str, str], dict[str, list[tuple[float, float]]]] = defaultdict(lambda: defaultdict(list))
+    excluded_failed_taps: Counter[tuple[str, str]] = Counter()
+    unknown_design_taps: Counter[str] = Counter()
     space_leaks: Counter[str] = Counter()
     bottom_counts: Counter[str] = Counter()
 
     for row in key_events:
         if row["event_type"] != "tap":
-            continue
-        if has_survived and row["survived"] == 0:
             continue
         label = (row["key_label"] or "").lower()
         if len(label) != 1 or not ("a" <= label <= "z"):
@@ -514,49 +690,77 @@ def analyze(db_path: str, export_cases_path: str | None) -> int:
             (row["qwerty_design"] or "<legacy_untagged>") if has_geom else "<legacy_v1>",
             (row["height_preset"] or "<unknown>") if has_geom else "<unknown>",
         )
-        # Prefer exact rendered key-box relative offsets on v3 when present; else use exact layout-native canonical center.
-        used_box = False
+        if has_survived and row["survived"] == 0:
+            excluded_failed_taps[geom] += 1
+            continue
+
         if has_key_box:
             dx_px, dy_px = row["down_x"], row["down_y"]
             cx_px, cy_px = row["key_center_x"], row["key_center_y"]
             kw, kh = row["key_width_px"], row["key_height_px"]
             if None not in (dx_px, dy_px, cx_px, cy_px, kw, kh) and kw > 1 and kh > 1:
-                deltas_by_geom[geom][label].append(((dx_px - cx_px) / kw, (dy_px - cy_px) / kh))
-                used_box = True
+                box_deltas_by_geom[geom][label].append(((dx_px - cx_px) / kw, (dy_px - cy_px) / kh))
 
         cx, cy = row["canonical_x"], row["canonical_y"]
-        if not used_box and cx is not None and cy is not None:
-            centers = DESIGN_KEY_CENTERS.get(geom[0], KEY_CENTER)
-            if label in centers:
+        if cx is not None and cy is not None:
+            centers = design_key_centers.get(geom[0])
+            if centers is None:
+                unknown_design_taps[geom[0]] += 1
+            elif label in centers:
                 kx, ky = centers[label]
-                deltas_by_geom[geom][label].append((cx - kx, cy - ky))
+                canon_deltas_by_geom[geom][label].append((cx - kx, cy - ky))
 
         if geom[0] in LEGACY_QWERTY_DESIGNS and label in "zxcvbnm" and cy is not None:
             bottom_counts[label] += 1
-            if cy > SPACEBAR_BAND_Y:
+            cutoff = design_spacebar_y.get(geom[0], 3.125)
+            if cy > cutoff:
                 space_leaks[label] += 1
 
+    if unknown_design_taps:
+        print(
+            "\nWARNING: Designs missing from layout-geometry.json: "
+            + ", ".join(f"{k}={v}" for k, v in unknown_design_taps.items())
+        )
+
     if any(space_leaks.values()):
-        print("\n--- Spacebar-Band Leakage into Bottom Letters (legacy QWERTY, downY > 3.125) ---")
+        print("\n--- Spacebar-Band Leakage into Bottom Letters (legacy QWERTY) ---")
         for ch in "zxcvbnm":
             if bottom_counts[ch] > 0 and space_leaks[ch] > 0:
                 print(f"  '{ch}': {pct(space_leaks[ch], bottom_counts[ch])} started in Spacebar band")
 
-    for geom, deltas in sorted(deltas_by_geom.items()):
-        biased_keys = [(ch, pts) for ch, pts in deltas.items() if len(pts) >= 5]
-        if biased_keys:
-            print(f"\n--- Per-Key Touch Bias [{geom[0]} / {geom[1]}] (layout-native key units, n >= 5) ---")
-            biased_keys.sort(key=lambda item: -len(item[1]))
-            for ch, pts in biased_keys[:26]:
+    all_spatial_geoms = sorted(set(box_deltas_by_geom.keys()) | set(canon_deltas_by_geom.keys()))
+    for geom in all_spatial_geoms:
+        box_keys = [(ch, pts) for ch, pts in box_deltas_by_geom.get(geom, {}).items() if len(pts) >= 5]
+        canon_keys = [(ch, pts) for ch, pts in canon_deltas_by_geom.get(geom, {}).items() if len(pts) >= 5]
+        excl = excluded_failed_taps[geom]
+        if box_keys:
+            print(
+                f"\n--- Per-Key Touch Bias [{geom[0]} / {geom[1]}] (rendered key-box dx/w, dy/h, n >= 5; excluded_failed={excl}) ---"
+            )
+            box_keys.sort(key=lambda item: -len(item[1]))
+            for ch, pts in box_keys[:26]:
+                n = len(pts)
+                mx = sum(p[0] for p in pts) / n
+                my = sum(p[1] for p in pts) / n
+                std_r = math.sqrt(sum((p[0] - mx) ** 2 + (p[1] - my) ** 2 for p in pts) / n)
+                print(f"  '{ch}': n={n:3d}  dx/w={mx:+.3f}  dy/h={my:+.3f}  radius_sd={std_r:.3f}")
+        elif canon_keys:
+            print(
+                f"\n--- Per-Key Touch Bias [{geom[0]} / {geom[1]}] (canonical key units, n >= 5; excluded_failed={excl}) ---"
+            )
+            canon_keys.sort(key=lambda item: -len(item[1]))
+            for ch, pts in canon_keys[:26]:
                 n = len(pts)
                 mx = sum(p[0] for p in pts) / n
                 my = sum(p[1] for p in pts) / n
                 std_r = math.sqrt(sum((p[0] - mx) ** 2 + (p[1] - my) ** 2 for p in pts) / n)
                 print(f"  '{ch}': n={n:3d}  mean_dx={mx:+.3f}  mean_dy={my:+.3f}  radius_sd={std_r:.3f}")
 
-    # High-value failure / learning samples
+    # Mined learning / failure cases (aggregate counts always; raw samples ONLY with --show-samples)
     interesting_kinds = {
         "auto_correct_reverted",
+        "suggestion_reverted",
+        "capitalize_reverted",
         "swipe_reverted",
         "swipe_alt_accepted",
         "backward_alt_accepted",
@@ -568,6 +772,7 @@ def analyze(db_path: str, export_cases_path: str | None) -> int:
         "cross_space_merge",
     }
     cases = []
+    case_kind_counts: Counter[str] = Counter()
     for r in corr_events:
         outcome = (r["outcome"] or "applied") if "outcome" in corr_cols else "applied"
         if (
@@ -576,6 +781,7 @@ def analyze(db_path: str, export_cases_path: str | None) -> int:
             or (r["kind"] == "tap_suggestion_accepted" and r["chosen_rank"] is not None and r["chosen_rank"] > 0)
             or r["kind"] == "suggestion_ignored"
         ):
+            case_kind_counts[f"{r['kind']}:{outcome}"] += 1
             offered = []
             if r["offered_json"]:
                 try:
@@ -600,15 +806,19 @@ def analyze(db_path: str, export_cases_path: str | None) -> int:
             })
 
     if cases:
-        print(f"\n--- Sample Mined Learning / Failure Cases (showing up to 20 of {len(cases)}) ---")
-        for item in cases[:20]:
-            op_info = f" op={item['operation_id']}" if item["operation_id"] else ""
-            tgt_info = f" target={item['target_operation_id']}" if item["target_operation_id"] else ""
-            out_info = f" outcome={item['outcome']}" if item["outcome"] != "applied" else ""
-            print(
-                f"  [{item['kind']}{out_info}] ({item['qwerty_design']}) {item['before']!r} -> {item['after']!r} "
-                f"rank={item['chosen_rank']}{op_info}{tgt_info} offered={item['offered']} ctx={item['context_before']!r}"
-            )
+        print(
+            f"\n--- Mined Learning / Failure Cases ({len(cases)} total; pass --show-samples to inspect raw text) ---\n  "
+            + ", ".join(f"{k}={v}" for k, v in case_kind_counts.most_common(12))
+        )
+        if show_samples:
+            for item in cases[:20]:
+                op_info = f" op={item['operation_id']}" if item["operation_id"] else ""
+                tgt_info = f" target={item['target_operation_id']}" if item["target_operation_id"] else ""
+                out_info = f" outcome={item['outcome']}" if item["outcome"] != "applied" else ""
+                print(
+                    f"  [{item['kind']}{out_info}] ({item['qwerty_design']}) {item['before']!r} -> {item['after']!r} "
+                    f"rank={item['chosen_rank']}{op_info}{tgt_info} offered={item['offered']} ctx={item['context_before']!r}"
+                )
 
     if export_cases_path:
         os.makedirs(os.path.dirname(os.path.abspath(export_cases_path)), exist_ok=True)
@@ -624,8 +834,18 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Evaluate pulled McPhee Keyboard telemetry SQLite data.")
     parser.add_argument("db_path", nargs="?", default="eval/data/latest.db", help="Path to telemetry SQLite file")
     parser.add_argument("--export-cases", default=None, help="Optional JSON path to write mined failure/accept cases")
+    parser.add_argument(
+        "--show-samples",
+        action="store_true",
+        help="Include raw typed words/context samples in stdout (aggregate-only by default for privacy)",
+    )
+    parser.add_argument(
+        "--manifest",
+        default=DEFAULT_MANIFEST_PATH,
+        help="Path to authoritative layout-geometry.json manifest",
+    )
     args = parser.parse_args()
-    return analyze(args.db_path, args.export_cases)
+    return analyze(args.db_path, args.export_cases, show_samples=args.show_samples, manifest_path=args.manifest)
 
 
 if __name__ == "__main__":

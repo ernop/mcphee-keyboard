@@ -13,16 +13,21 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
+import java.io.File
+import java.util.concurrent.Callable
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
 
 /**
  * Single-writer async facade around [TelemetryStore] preserving strict per-session event ordering
- * without blocking IME key dispatch threads.
+ * via monotonic session tokens without blocking IME key dispatch threads.
  */
 class TelemetryRepository private constructor(context: Context) {
 
-    private val store = TelemetryStore(context.applicationContext)
+    private val appContext = context.applicationContext
+    private val store = TelemetryStore(appContext)
     private val logger = AndroidMcPheeLogger()
     private val executor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "mcphee-telemetry").apply {
@@ -31,8 +36,13 @@ class TelemetryRepository private constructor(context: Context) {
         }
     }
 
+    private val sessionTokenSeq = AtomicLong(0L)
+
     // Owned strictly on [executor] so session open -> event -> close order is race-free.
     private var activeSessionId: Long = -1L
+    private var activeSessionToken: Long = 0L
+    private var lastOpenImpressionId: Long = -1L
+    private var lastOpenImpressionRenderedMonoMs: Long = 0L
 
     fun beginSession(
         startedAtMs: Long,
@@ -52,12 +62,23 @@ class TelemetryRepository private constructor(context: Context) {
         kbWidthPx: Int? = null,
         kbHeightPx: Int? = null,
         orientation: String? = null,
-    ) {
+        messageId: String? = null,
+        hapticsEnabled: Boolean? = null,
+        calibrationReady: Boolean? = null,
+        calibrationSamples: Int? = null,
+        pitchDeg: Float? = null,
+        rollDeg: Float? = null,
+        rotationDeg: Int? = null,
+        openReason: String? = null,
+    ): Long {
+        val token = sessionTokenSeq.incrementAndGet()
         executor.execute {
             runCatching {
                 if (activeSessionId > 0L) {
-                    store.endSession(activeSessionId, startedAtMs, null, null)
+                    store.endSession(activeSessionId, startedAtMs, null, null, closeReason = "superseded")
                     activeSessionId = -1L
+                    activeSessionToken = 0L
+                    lastOpenImpressionId = -1L
                 }
                 activeSessionId = store.startSession(
                     startedAtMs = startedAtMs,
@@ -77,25 +98,46 @@ class TelemetryRepository private constructor(context: Context) {
                     kbWidthPx = kbWidthPx,
                     kbHeightPx = kbHeightPx,
                     orientation = orientation,
+                    messageId = messageId,
+                    hapticsEnabled = hapticsEnabled,
+                    calibrationReady = calibrationReady,
+                    calibrationSamples = calibrationSamples,
+                    pitchDeg = pitchDeg,
+                    rollDeg = rollDeg,
+                    rotationDeg = rotationDeg,
+                    openReason = openReason,
                 )
+                activeSessionToken = token
             }.onFailure { err ->
                 logger.error("TELEMETRY_SESSION_START_FAILED err=${err.javaClass.simpleName}", err)
             }
         }
+        return token
     }
 
     fun finishSession(
+        sessionToken: Long,
         endedAtMs: Long,
         finalText: String?,
         finalIssueCount: Int?,
+        closeReason: String? = null,
+        endMonoMs: Long? = null,
     ) {
+        if (sessionToken <= 0L) return
         executor.execute {
             runCatching {
-                val sid = activeSessionId
-                if (sid > 0L) {
-                    store.endSession(sid, endedAtMs, finalText, finalIssueCount)
-                    activeSessionId = -1L
+                if (sessionToken != activeSessionToken || activeSessionId <= 0L) return@runCatching
+                if (lastOpenImpressionId > 0L && endMonoMs != null) {
+                    store.updateFeedbackImpressionOutcome(
+                        impressionId = lastOpenImpressionId,
+                        dwellMs = (endMonoMs - lastOpenImpressionRenderedMonoMs).coerceAtLeast(0L),
+                        outcome = "dismissed",
+                    )
+                    lastOpenImpressionId = -1L
                 }
+                store.endSession(activeSessionId, endedAtMs, finalText, finalIssueCount, closeReason = closeReason)
+                activeSessionId = -1L
+                activeSessionToken = 0L
             }.onFailure { err ->
                 logger.error("TELEMETRY_SESSION_END_FAILED err=${err.javaClass.simpleName}", err)
             }
@@ -103,7 +145,9 @@ class TelemetryRepository private constructor(context: Context) {
     }
 
     fun recordKeyEvent(
+        sessionToken: Long,
         tsMs: Long,
+        eventMonoMs: Long,
         eventType: String,
         keyCode: Int,
         keyLabel: String?,
@@ -114,6 +158,7 @@ class TelemetryRepository private constructor(context: Context) {
         prevWord: String? = null,
         suggestions: List<String> = emptyList(),
         swipePoints: List<SwipePoint>? = null,
+        swipePointTimesMs: List<Long>? = null,
         downTsMs: Long? = null,
         upTsMs: Long? = null,
         durationMs: Long? = null,
@@ -137,18 +182,34 @@ class TelemetryRepository private constructor(context: Context) {
         wordSeq: Int? = null,
         operationId: String? = null,
         survived: Int? = null,
+        gestureId: String? = null,
+        pointerId: Int? = null,
+        repeatIndex: Int? = null,
+        rolloverRelease: Boolean? = null,
+        touchAngleRad: Float? = null,
+        touchMajorPx: Float? = null,
+        touchMinorPx: Float? = null,
+        touchPressure: Float? = null,
+        pitchDeg: Float? = null,
+        rollDeg: Float? = null,
+        rotationDeg: Int? = null,
+        adaptedActive: Boolean? = null,
+        layerBefore: String? = null,
+        tapToken: Int? = null,
     ) {
+        if (sessionToken <= 0L) return
         val suggSnap = if (suggestions.isEmpty()) emptyList() else ArrayList(suggestions)
         val swipeSnap = if (swipePoints.isNullOrEmpty()) null else ArrayList(swipePoints)
+        val swipeTimesSnap = if (swipePointTimesMs.isNullOrEmpty()) null else ArrayList(swipePointTimesMs)
         executor.execute {
             runCatching {
                 val sid = activeSessionId
-                if (sid <= 0L) {
-                    logger.error("TELEMETRY_DROPPED_NO_SESSION type=$eventType")
+                if (sid <= 0L || sessionToken != activeSessionToken) {
+                    logger.error("TELEMETRY_DROPPED_SESSION_MISMATCH type=$eventType")
                     return@runCatching
                 }
                 val suggJson = encodeStringArrayOrNull(suggSnap)
-                val swipeJson = encodeSwipePointsOrNull(swipeSnap)
+                val swipeJson = encodeSwipePointsOrNull(swipeSnap, swipeTimesSnap)
                 store.insertKeyEvent(
                     sessionId = sid,
                     tsMs = tsMs,
@@ -186,6 +247,21 @@ class TelemetryRepository private constructor(context: Context) {
                     wordSeq = wordSeq,
                     operationId = operationId,
                     survived = survived,
+                    eventMonoMs = eventMonoMs,
+                    gestureId = gestureId,
+                    pointerId = pointerId,
+                    repeatIndex = repeatIndex,
+                    rolloverRelease = rolloverRelease,
+                    touchAngleRad = touchAngleRad,
+                    touchMajorPx = touchMajorPx,
+                    touchMinorPx = touchMinorPx,
+                    touchPressure = touchPressure,
+                    pitchDeg = pitchDeg,
+                    rollDeg = rollDeg,
+                    rotationDeg = rotationDeg,
+                    adaptedActive = adaptedActive,
+                    layerBefore = layerBefore,
+                    tapToken = tapToken,
                 )
             }.onFailure { err ->
                 logger.error("TELEMETRY_KEY_FAILED err=${err.javaClass.simpleName}", err)
@@ -193,22 +269,26 @@ class TelemetryRepository private constructor(context: Context) {
         }
     }
 
-    fun markWordTapOutcome(wordSeq: Int, survived: Boolean) {
-        if (wordSeq <= 0) return
+    fun markTapTokensOutcome(sessionToken: Long, tapTokens: List<Int>, survived: Boolean) {
+        if (sessionToken <= 0L || tapTokens.isEmpty()) return
+        val snap = ArrayList(tapTokens)
         executor.execute {
             runCatching {
                 val sid = activeSessionId
-                if (sid > 0L) {
-                    store.markWordKeyEventsOutcome(sid, wordSeq, survived)
+                if (sid > 0L && sessionToken == activeSessionToken) {
+                    store.markTapTokensOutcome(sid, snap, survived)
                 }
             }.onFailure { err ->
-                logger.error("TELEMETRY_WORD_OUTCOME_FAILED err=${err.javaClass.simpleName}", err)
+                logger.error("TELEMETRY_TAP_OUTCOME_FAILED err=${err.javaClass.simpleName}", err)
             }
         }
     }
 
     fun recordCorrectionEvent(
+        sessionToken: Long,
         tsMs: Long,
+        eventMonoMs: Long,
+        messageId: String?,
         kind: String,
         beforeWord: String?,
         afterWord: String?,
@@ -227,14 +307,15 @@ class TelemetryRepository private constructor(context: Context) {
         touchAdaptMode: String? = null,
         numberRow: Boolean? = null,
     ) {
+        if (sessionToken <= 0L) return
         val offeredSnap = if (offered.isEmpty()) emptyList() else ArrayList(offered)
         val trimmedBefore = contextBefore?.takeLast(MAX_CONTEXT_CHARS)
         val trimmedAfter = contextAfter?.take(MAX_CONTEXT_CHARS)
         executor.execute {
             runCatching {
                 val sid = activeSessionId
-                if (sid <= 0L) {
-                    logger.error("TELEMETRY_DROPPED_NO_SESSION kind=$kind")
+                if (sid <= 0L || sessionToken != activeSessionToken) {
+                    logger.error("TELEMETRY_DROPPED_SESSION_MISMATCH kind=$kind")
                     return@runCatching
                 }
                 val offeredJson = encodeStringArrayOrNull(offeredSnap)
@@ -258,6 +339,8 @@ class TelemetryRepository private constructor(context: Context) {
                     heightPreset = heightPreset,
                     touchAdaptMode = touchAdaptMode,
                     numberRow = numberRow,
+                    eventMonoMs = eventMonoMs,
+                    messageId = messageId,
                 )
             }.onFailure { err ->
                 logger.error("TELEMETRY_CORR_FAILED err=${err.javaClass.simpleName}", err)
@@ -266,7 +349,10 @@ class TelemetryRepository private constructor(context: Context) {
     }
 
     fun recordUiEvent(
+        sessionToken: Long?,
         tsMs: Long,
+        eventMonoMs: Long,
+        messageId: String?,
         controlId: String,
         action: String,
         drawerMode: String? = null,
@@ -283,7 +369,11 @@ class TelemetryRepository private constructor(context: Context) {
         val safeActive = activeWord?.take(MAX_ACTIVE_WORD_CHARS)
         executor.execute {
             runCatching {
-                val sid = activeSessionId.takeIf { it > 0L }
+                val sid = if (sessionToken != null && sessionToken > 0L && sessionToken == activeSessionToken) {
+                    activeSessionId.takeIf { it > 0L }
+                } else {
+                    null
+                }
                 store.insertUiEvent(
                     sessionId = sid,
                     tsMs = tsMs,
@@ -298,6 +388,8 @@ class TelemetryRepository private constructor(context: Context) {
                     operationId = operationId,
                     targetOperationId = targetOperationId,
                     qwertyDesign = qwertyDesign,
+                    eventMonoMs = eventMonoMs,
+                    messageId = messageId,
                 )
             }.onFailure { err ->
                 logger.error("TELEMETRY_UI_EVENT_FAILED err=${err.javaClass.simpleName}", err)
@@ -306,20 +398,22 @@ class TelemetryRepository private constructor(context: Context) {
     }
 
     fun recordDraftCommit(
+        sessionToken: Long,
         tsMs: Long,
         appPackage: String?,
         trigger: String,
         text: String,
         issueCount: Int? = null,
     ) {
+        if (sessionToken <= 0L) return
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return
         val wordCount = trimmed.split(WHITESPACE_RE).count { it.isNotEmpty() }
         executor.execute {
             runCatching {
                 val sid = activeSessionId
-                if (sid <= 0L) {
-                    logger.error("TELEMETRY_DROPPED_NO_SESSION trigger=$trigger")
+                if (sid <= 0L || sessionToken != activeSessionToken) {
+                    logger.error("TELEMETRY_DROPPED_SESSION_MISMATCH trigger=$trigger")
                     return@runCatching
                 }
                 store.insertDraftCommit(
@@ -335,6 +429,141 @@ class TelemetryRepository private constructor(context: Context) {
                 logger.error("TELEMETRY_DRAFT_COMMIT_FAILED err=${err.javaClass.simpleName}", err)
             }
         }
+    }
+
+    fun recordFeedbackImpression(
+        sessionToken: Long,
+        messageId: String?,
+        tsMs: Long,
+        inputGeneration: Long,
+        triggerMonoMs: Long?,
+        computedMonoMs: Long?,
+        renderedMonoMs: Long,
+        qwertyDesign: String?,
+        activeWord: String?,
+        visibleLowerChips: List<String>,
+        allLowerChips: List<String>,
+        visibleUpperChips: List<String>,
+        issueCount: Int,
+        lowerViewportPx: Int,
+    ) {
+        if (sessionToken <= 0L) return
+        val visLowSnap = ArrayList(visibleLowerChips)
+        val allLowSnap = ArrayList(allLowerChips)
+        val visUpSnap = ArrayList(visibleUpperChips)
+        val computeMs = if (triggerMonoMs != null && computedMonoMs != null && computedMonoMs >= triggerMonoMs) {
+            computedMonoMs - triggerMonoMs
+        } else {
+            null
+        }
+        val renderLatencyMs = if (triggerMonoMs != null && renderedMonoMs >= triggerMonoMs) {
+            renderedMonoMs - triggerMonoMs
+        } else {
+            null
+        }
+        executor.execute {
+            runCatching {
+                val sid = activeSessionId
+                if (sid <= 0L || sessionToken != activeSessionToken) return@runCatching
+                if (lastOpenImpressionId > 0L) {
+                    store.updateFeedbackImpressionOutcome(
+                        impressionId = lastOpenImpressionId,
+                        dwellMs = (renderedMonoMs - lastOpenImpressionRenderedMonoMs).coerceAtLeast(0L),
+                        outcome = "superseded",
+                    )
+                }
+                lastOpenImpressionId = store.insertFeedbackImpression(
+                    sessionId = sid,
+                    messageId = messageId,
+                    tsMs = tsMs,
+                    inputGeneration = inputGeneration,
+                    triggerMonoMs = triggerMonoMs,
+                    computedMonoMs = computedMonoMs,
+                    renderedMonoMs = renderedMonoMs,
+                    computeMs = computeMs,
+                    renderLatencyMs = renderLatencyMs,
+                    qwertyDesign = qwertyDesign,
+                    activeWord = activeWord?.take(MAX_ACTIVE_WORD_CHARS),
+                    visibleLowerJson = encodeStringArrayOrNull(visLowSnap),
+                    allLowerJson = encodeStringArrayOrNull(allLowSnap),
+                    visibleUpperJson = encodeStringArrayOrNull(visUpSnap),
+                    issueCount = issueCount,
+                    lowerViewportPx = lowerViewportPx,
+                )
+                lastOpenImpressionRenderedMonoMs = renderedMonoMs
+            }.onFailure { err ->
+                logger.error("TELEMETRY_IMPRESSION_FAILED err=${err.javaClass.simpleName}", err)
+            }
+        }
+    }
+
+    fun resolveCurrentFeedbackImpression(
+        sessionToken: Long,
+        actionMonoMs: Long,
+        outcome: String,
+    ) {
+        if (sessionToken <= 0L) return
+        executor.execute {
+            runCatching {
+                if (sessionToken != activeSessionToken || lastOpenImpressionId <= 0L) return@runCatching
+                store.updateFeedbackImpressionOutcome(
+                    impressionId = lastOpenImpressionId,
+                    dwellMs = (actionMonoMs - lastOpenImpressionRenderedMonoMs).coerceAtLeast(0L),
+                    outcome = outcome,
+                )
+                lastOpenImpressionId = -1L
+            }.onFailure { err ->
+                logger.error("TELEMETRY_IMPRESSION_RESOLVE_FAILED err=${err.javaClass.simpleName}", err)
+            }
+        }
+    }
+
+    fun recordMessageRevision(
+        sessionToken: Long,
+        messageId: String,
+        tsMs: Long,
+        eventMonoMs: Long,
+        reason: String,
+        caretStart: Int?,
+        caretEnd: Int?,
+        text: String,
+        issueCount: Int?,
+        shadowDiverged: Boolean?,
+        qwertyDesign: String?,
+    ) {
+        if (sessionToken <= 0L || messageId.isBlank()) return
+        val safeText = text.take(MAX_DRAFT_COMMIT_CHARS)
+        executor.execute {
+            runCatching {
+                val sid = activeSessionId
+                if (sid <= 0L || sessionToken != activeSessionToken) return@runCatching
+                store.insertMessageRevision(
+                    sessionId = sid,
+                    messageId = messageId,
+                    tsMs = tsMs,
+                    eventMonoMs = eventMonoMs,
+                    reason = reason,
+                    caretStart = caretStart,
+                    caretEnd = caretEnd,
+                    text = safeText,
+                    issueCount = issueCount,
+                    shadowDiverged = shadowDiverged,
+                    qwertyDesign = qwertyDesign,
+                )
+            }.onFailure { err ->
+                logger.error("TELEMETRY_REVISION_FAILED err=${err.javaClass.simpleName}", err)
+            }
+        }
+    }
+
+    /**
+     * Drains all queued telemetry writes on the single-writer executor and produces a verified,
+     * standalone, WAL-free snapshot file at `files/telemetry_snapshot.db` for safe ADB pulling.
+     */
+    fun exportConsistentSnapshotBlocking(timeoutMs: Long = 10_000L): SnapshotExportResult {
+        val target = File(appContext.filesDir, TelemetryStore.SNAPSHOT_FILE_NAME)
+        val future = executor.submit(Callable { store.exportConsistentSnapshot(target) })
+        return future.get(timeoutMs, TimeUnit.MILLISECONDS)
     }
 
     suspend fun getStats(): TelemetryStats = withContext(Dispatchers.IO) {
@@ -400,37 +629,39 @@ class TelemetryRepository private constructor(context: Context) {
         }.toString()
     }
 
-    private fun encodeSwipePointsOrNull(points: List<SwipePoint>?): String? {
+    /**
+     * Encodes the full swipe trajectory without artificial point truncation.
+     * When per-sample monotonic offsets (`dt_ms` from gesture down) are available, emits
+     * `[x, y, dt_ms]` tuples (backward-compatible with `[x, y]` readers checking `len >= 2`).
+     */
+    private fun encodeSwipePointsOrNull(
+        points: List<SwipePoint>?,
+        pointTimesMs: List<Long>?,
+    ): String? {
         if (points.isNullOrEmpty()) return null
-        val sampled = downsamplePoints(points, MAX_STORED_SWIPE_POINTS)
+        val hasTimes = pointTimesMs != null && pointTimesMs.size == points.size
         return buildJsonArray {
-            for (pt in sampled) {
-                add(
-                    JsonArray(
-                        listOf(
-                            JsonPrimitive((pt.x * 1000f).roundToInt() / 1000.0),
-                            JsonPrimitive((pt.y * 1000f).roundToInt() / 1000.0),
-                        ),
-                    ),
-                )
+            for (i in points.indices) {
+                val pt = points[i]
+                val elems = if (hasTimes) {
+                    listOf(
+                        JsonPrimitive((pt.x * 1000f).roundToInt() / 1000.0),
+                        JsonPrimitive((pt.y * 1000f).roundToInt() / 1000.0),
+                        JsonPrimitive(pointTimesMs[i].coerceAtLeast(0L)),
+                    )
+                } else {
+                    listOf(
+                        JsonPrimitive((pt.x * 1000f).roundToInt() / 1000.0),
+                        JsonPrimitive((pt.y * 1000f).roundToInt() / 1000.0),
+                    )
+                }
+                add(JsonArray(elems))
             }
         }.toString()
     }
 
-    private fun downsamplePoints(points: List<SwipePoint>, limit: Int): List<SwipePoint> {
-        if (points.size <= limit) return points
-        val out = ArrayList<SwipePoint>(limit)
-        val last = points.size - 1
-        for (i in 0 until limit) {
-            val idx = (i.toLong() * last / (limit - 1)).toInt()
-            out.add(points[idx])
-        }
-        return out
-    }
-
     companion object {
         private const val MAX_CONTEXT_CHARS = 128
-        private const val MAX_STORED_SWIPE_POINTS = 32
         private const val MAX_SHOWN_SUMMARY_CHARS = 160
         private const val MAX_ACTIVE_WORD_CHARS = 64
         private const val MAX_DRAFT_COMMIT_CHARS = 8_192

@@ -23,15 +23,25 @@ import sqlite3, sys, os
 db_path, out_dir = sys.argv[1], sys.argv[2]
 con = sqlite3.connect(f'file:{db_path}?mode=ro', uri=True)
 
-# 1. Export chronological letter taps (char, canonical_x, canonical_y)
+# 1. Export chronological surviving letter taps on legacy/standard QWERTY geometries only
+# (prevents non-QWERTY relayouts like R1-R5 or C1-C8 from contaminating classic Voronoi replay).
 taps_path = os.path.join(out_dir, 'taps.tsv')
-rows = con.execute('''
+key_cols = {r[1] for r in con.execute('PRAGMA table_info(key_events)').fetchall()}
+surv_clause = 'AND (survived IS NULL OR survived = 1)' if 'survived' in key_cols else ''
+geom_clause = (
+    "AND (qwerty_design IS NULL OR qwerty_design IN ('classic', 'a1_inverted_t', 'a2_nav_strip', 'a3_one_handed'))"
+    if 'qwerty_design' in key_cols
+    else ''
+)
+rows = con.execute(f'''
     SELECT lower(key_label), canonical_x, canonical_y
     FROM key_events
     WHERE event_type = 'tap'
       AND length(key_label) = 1
       AND canonical_x IS NOT NULL
       AND canonical_y IS NOT NULL
+      {surv_clause}
+      {geom_clause}
     ORDER BY id ASC
 ''').fetchall()
 with open(taps_path, 'w') as f:
@@ -39,7 +49,7 @@ with open(taps_path, 'w') as f:
         if 'a' <= ch <= 'z':
             f.write(f'{ch}\t{cx:.4f}\t{cy:.4f}\n')
 
-# 2. Export chronological sessions (session_id, final_text) and correction_events for strict causal PersonalTypingModel training
+# 2. Export chronological sessions (session_id, final_text) and causal correction_events
 sessions_path = os.path.join(out_dir, 'sessions.tsv')
 sess_rows = con.execute('''
     SELECT id, coalesce(app_package, ''), final_text
@@ -52,18 +62,23 @@ with open(sessions_path, 'w') as f:
         clean = txt.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ')
         f.write(f'{sid}\t{pkg}\t{clean}\n')
 
+corr_cols = {r[1] for r in con.execute('PRAGMA table_info(correction_events)').fetchall()}
+op_expr = "coalesce(operation_id, '')" if 'operation_id' in corr_cols else "''"
+tgt_expr = "coalesce(target_operation_id, '')" if 'target_operation_id' in corr_cols else "''"
+out_expr = "coalesce(outcome, 'applied')" if 'outcome' in corr_cols else "'applied'"
 corr_path = os.path.join(out_dir, 'corrections.tsv')
-corr_rows = con.execute('''
-    SELECT session_id, kind, coalesce(before_word, ''), coalesce(after_word, '')
+corr_rows = con.execute(f'''
+    SELECT session_id, kind, coalesce(before_word, ''), coalesce(after_word, ''), {op_expr}, {tgt_expr}, {out_expr}
     FROM correction_events
-    WHERE before_word IS NOT NULL AND after_word IS NOT NULL
+    WHERE (before_word IS NOT NULL AND after_word IS NOT NULL)
+       OR {tgt_expr} != ''
     ORDER BY session_id ASC, id ASC
 ''').fetchall()
 with open(corr_path, 'w') as f:
-    for sid, kind, bw, aw in corr_rows:
+    for sid, kind, bw, aw, op_id, tgt_id, outcome in corr_rows:
         b = bw.replace('\t', ' ').replace('\n', ' ')
         a = aw.replace('\t', ' ').replace('\n', ' ')
-        f.write(f'{sid}\t{kind}\t{b}\t{a}\n')
+        f.write(f'{sid}\t{kind}\t{b}\t{a}\t{op_id}\t{tgt_id}\t{outcome}\n')
 
 # 3. Mine real erased_word -> retyped_word episodes from key_events within each session (including session_id + earlier session words)
 episodes_path = os.path.join(out_dir, 'episodes.tsv')
@@ -270,7 +285,18 @@ source "$ROOT/scripts/toolchain-env.sh"
 init_android_toolchain
 
 cd "$ROOT"
+GRADLE_LOG="$TMP_DIR/gradle-replay.log"
+set +e
 MCPHEE_REPLAY_DIR="$TMP_DIR" ./gradlew :app:testDebugUnitTest \
   --tests "com.fuseki.mcpheekeyboard.TelemetryReplayBenchTest" \
   --rerun-tasks \
-  --info 2>&1 | grep -E "=== Offline Replay|Uniform QWERTY|2D Voronoi|Baseline|Personalized|Accepted|Reverted|Top-1|Top-4|Auto-commit|Sample remaining|Recovered|Regressed|BUILD " || true
+  --info >"$GRADLE_LOG" 2>&1
+GRADLE_RC=$?
+set -e
+
+grep -E "=== Offline Replay|Uniform QWERTY|2D Voronoi|Baseline|Personalized|Accepted|Reverted|Top-1|Top-4|Auto-commit|Sample remaining|Recovered|Regressed|BUILD " "$GRADLE_LOG" || true
+if [[ "$GRADLE_RC" -ne 0 ]]; then
+  echo "ERROR: TelemetryReplayBenchTest failed (exit $GRADLE_RC). Tail of log:" >&2
+  tail -n 60 "$GRADLE_LOG" >&2
+  exit "$GRADLE_RC"
+fi

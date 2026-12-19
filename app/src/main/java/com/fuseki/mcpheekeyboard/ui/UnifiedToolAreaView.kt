@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.SystemClock
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
@@ -141,6 +142,17 @@ object UnifiedToolAreaPlanner {
  */
 class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
 
+    data class RenderedFeedbackSnapshot(
+        val inputGeneration: Long,
+        val activeWord: String?,
+        val allLowerChips: List<String>,
+        val visibleLowerChips: List<String>,
+        val visibleUpperChips: List<String>,
+        val issueCount: Int,
+        val lowerViewportPx: Int,
+        val renderedMonoMs: Long,
+    )
+
     interface Listener {
         // McPhee overall corrections & global issue actions
         fun onToggleMcpheePanel()
@@ -170,6 +182,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         fun onCrossSpaceMergeClicked(prevWord: String, currentWord: String, merged: String, generation: Long)
         fun onOpenSynonymsForWord(word: String) {}
         fun onApplyPendingWriterDraft() {}
+        fun onFeedbackRendered(snapshot: RenderedFeedbackSnapshot) {}
     }
 
     var listener: Listener? = null
@@ -242,6 +255,14 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
     private var lastScrollKey: Pair<String?, String?>? = null
     private var pendingScrollToRight: Boolean = false
     private var lastRenderSignature: RenderSignature? = null
+    private var pendingFeedbackReport: Boolean = false
+    private var currentUpperUsed: Int = 0
+    private var currentLowerUsed: Int = 0
+    private var currentFeedbackGeneration: Long = 0L
+    private var currentFeedbackActiveWord: String? = null
+    private var currentFeedbackIssueCount: Int = 0
+    private var currentFeedbackDisabled: Boolean = false
+    private var lastReportedFeedbackKey: String? = null
 
     private data class RenderSignature(
         val status: McPheeRuntimeHolder.Status,
@@ -384,6 +405,9 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
                     pendingScrollToRight = false
                     val targetX = (lowerChipRow.width - width).coerceAtLeast(0)
                     scrollTo(targetX, 0)
+                }
+                if (pendingFeedbackReport) {
+                    emitRenderedFeedbackIfChanged()
                 }
             }
         }.apply {
@@ -845,6 +869,13 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         }
 
         finishLowerSlots(lowerUsed, compactFlags)
+        currentUpperUsed = upperUsed
+        currentLowerUsed = lowerUsed
+        currentFeedbackGeneration = suggestionGeneration
+        currentFeedbackActiveWord = curActive
+        currentFeedbackIssueCount = analysis?.issues?.size ?: 0
+        currentFeedbackDisabled = fieldDisabledReason != null
+        pendingFeedbackReport = true
         if (shouldResetScroll) {
             pendingScrollToRight = true
             lowerChipScroll.requestLayout()
@@ -854,8 +885,66 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
                     val targetX = (lowerChipRow.width - lowerChipScroll.width).coerceAtLeast(0)
                     lowerChipScroll.scrollTo(targetX, 0)
                 }
+                if (pendingFeedbackReport) {
+                    emitRenderedFeedbackIfChanged()
+                }
+            }
+        } else {
+            lowerChipScroll.post {
+                if (pendingFeedbackReport) {
+                    emitRenderedFeedbackIfChanged()
+                }
             }
         }
+    }
+
+    private fun emitRenderedFeedbackIfChanged() {
+        pendingFeedbackReport = false
+        if (currentFeedbackDisabled) return
+        val lowerViewport = lowerChipScroll.width
+        val upperViewport = upperChipScroll.width
+        val lowerScrollX = lowerChipScroll.scrollX
+        val upperScrollX = upperChipScroll.scrollX
+        val minVisPx = dp(4)
+
+        val allLower = ArrayList<String>(currentLowerUsed)
+        val visibleLower = ArrayList<String>(currentLowerUsed)
+        for (i in 0 until currentLowerUsed) {
+            val v = lowerPool[i].view
+            val label = v.text?.toString()?.takeIf { it.isNotEmpty() } ?: continue
+            allLower.add(label)
+            if (lowerViewport <= 0 || (v.right > lowerScrollX + minVisPx && v.left < lowerScrollX + lowerViewport - minVisPx)) {
+                visibleLower.add(label)
+            }
+        }
+
+        val visibleUpper = ArrayList<String>(currentUpperUsed)
+        for (i in 0 until currentUpperUsed) {
+            val v = upperPool[i].view
+            val label = v.text?.toString()?.takeIf { it.isNotEmpty() } ?: continue
+            if (upperViewport <= 0 || (v.right > upperScrollX + minVisPx && v.left < upperScrollX + upperViewport - minVisPx)) {
+                visibleUpper.add(label)
+            }
+        }
+
+        if (allLower.isEmpty() && visibleUpper.isEmpty() && currentFeedbackIssueCount == 0) return
+
+        val key = "$currentFeedbackGeneration|${currentFeedbackActiveWord.orEmpty()}|$currentFeedbackIssueCount|${visibleLower.joinToString(",")}|${visibleUpper.joinToString(",")}"
+        if (key == lastReportedFeedbackKey) return
+        lastReportedFeedbackKey = key
+
+        listener?.onFeedbackRendered(
+            RenderedFeedbackSnapshot(
+                inputGeneration = currentFeedbackGeneration,
+                activeWord = currentFeedbackActiveWord,
+                allLowerChips = allLower,
+                visibleLowerChips = visibleLower,
+                visibleUpperChips = visibleUpper,
+                issueCount = currentFeedbackIssueCount,
+                lowerViewportPx = lowerViewport,
+                renderedMonoMs = SystemClock.uptimeMillis(),
+            ),
+        )
     }
 
     private fun renderFixedButtons(

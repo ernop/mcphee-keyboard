@@ -1,0 +1,79 @@
+package com.fuseki.mcpheekeyboard.telemetry
+
+import com.fuseki.mcpheekeyboard.PrefsStore
+import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
+import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlin.math.roundToInt
+
+/**
+ * Single authoritative exporter of canonical 2D letter geometry for every [PrefsStore.QwertyDesign].
+ *
+ * Verified against `eval/layout-geometry.json` by `LayoutGeometryParityTest` so Python offline
+ * evaluators (`scripts/eval-telemetry.py`) never drift from `KeyboardLayout.kt`.
+ */
+object LayoutGeometryManifest {
+
+    private val prettyJson = Json { prettyPrint = true }
+
+    fun buildManifestJson(): String {
+        val root: JsonObject = buildJsonObject {
+            put("version", JsonPrimitive(1))
+            put("rowAspect", JsonPrimitive(round4(SwipeGeometry.ROW_ASPECT)))
+            put(
+                "designs",
+                buildJsonObject {
+                    for (design in PrefsStore.QwertyDesign.entries) {
+                        val geom = KeyboardLayout.computeKeyGeometry(design)
+                        put(
+                            design.id,
+                            buildJsonObject {
+                                put("chipCode", JsonPrimitive(design.chipCode))
+                                put("supportsQwertySwipe", JsonPrimitive(design.supportsQwertySwipe))
+                                put("hasMergedKeys", JsonPrimitive(geom.hasMergedKeys))
+                                put("maxLetterRowY", JsonPrimitive(round4(geom.maxLetterRowY)))
+                                put("spacebarOutlierY", JsonPrimitive(round4(geom.spacebarOutlierY)))
+                                put(
+                                    "keys",
+                                    buildJsonObject {
+                                        for (i in 0 until 26) {
+                                            val ch = ('a'.code + i).toChar().toString()
+                                            put(
+                                                ch,
+                                                JsonArray(
+                                                    listOf(
+                                                        JsonPrimitive(round4(geom.keyX(i))),
+                                                        JsonPrimitive(round4(geom.keyY(i))),
+                                                    ),
+                                                ),
+                                            )
+                                        }
+                                    },
+                                )
+                                put(
+                                    "mergedGroups",
+                                    buildJsonObject {
+                                        for (i in 0 until 26) {
+                                            val grp = geom.mergedGroups[i]
+                                            if (grp.length >= 2) {
+                                                val ch = ('a'.code + i).toChar().toString()
+                                                put(ch, JsonPrimitive(grp))
+                                            }
+                                        }
+                                    },
+                                )
+                            },
+                        )
+                    }
+                },
+            )
+        }
+        return prettyJson.encodeToString(JsonObject.serializer(), root) + "\n"
+    }
+
+    private fun round4(v: Float): Double = (v.toDouble() * 10_000.0).roundToInt() / 10_000.0
+}

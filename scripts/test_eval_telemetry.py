@@ -1,0 +1,390 @@
+#!/usr/bin/env python3
+"""Automated SQLite schema and evaluator tests for scripts/eval-telemetry.py."""
+
+import contextlib
+import io
+import json
+import os
+import sqlite3
+import tempfile
+import unittest
+
+import importlib.util
+
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+EVAL_PATH = os.path.join(SCRIPT_DIR, "eval-telemetry.py")
+MANIFEST_PATH = os.path.normpath(os.path.join(SCRIPT_DIR, "..", "eval", "layout-geometry.json"))
+
+_spec = importlib.util.spec_from_file_location("eval_telemetry", EVAL_PATH)
+eval_telemetry = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(eval_telemetry)
+
+
+def create_v4_fixture_db(path: str) -> None:
+    conn = sqlite3.connect(path)
+    conn.execute("PRAGMA user_version = 4")
+    conn.executescript(
+        """
+        CREATE TABLE typing_sessions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            started_at_ms INTEGER NOT NULL,
+            ended_at_ms INTEGER,
+            app_package TEXT,
+            field_id INTEGER NOT NULL DEFAULT 0,
+            input_type INTEGER NOT NULL DEFAULT 0,
+            profile TEXT NOT NULL,
+            version_code INTEGER NOT NULL,
+            git_ref TEXT NOT NULL,
+            height_preset TEXT NOT NULL,
+            qwerty_design TEXT,
+            touch_adapt_mode TEXT,
+            number_row INTEGER,
+            slide_enabled INTEGER,
+            auto_correct_enabled INTEGER,
+            auto_cap_enabled INTEGER,
+            kb_width_px INTEGER,
+            kb_height_px INTEGER,
+            orientation TEXT,
+            final_text TEXT,
+            final_issue_count INTEGER,
+            message_id TEXT,
+            haptics_enabled INTEGER,
+            calibration_ready INTEGER,
+            calibration_samples INTEGER,
+            pitch_deg REAL,
+            roll_deg REAL,
+            rotation_deg INTEGER,
+            open_reason TEXT,
+            close_reason TEXT
+        );
+        CREATE TABLE key_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id INTEGER NOT NULL,
+            ts_ms INTEGER NOT NULL,
+            event_type TEXT NOT NULL,
+            key_code INTEGER NOT NULL,
+            key_label TEXT,
+            canonical_x REAL,
+            canonical_y REAL,
+            shift_mode TEXT,
+            layout TEXT,
+            active_word_before TEXT,
+            prev_word TEXT,
+            suggestions_json TEXT,
+            swipe_points_json TEXT,
+            down_ts_ms INTEGER,
+            up_ts_ms INTEGER,
+            duration_ms INTEGER,
+            down_x REAL,
+            down_y REAL,
+            up_x REAL,
+            up_y REAL,
+            qwerty_design TEXT,
+            height_preset TEXT,
+            touch_adapt_mode TEXT,
+            number_row INTEGER,
+            key_row INTEGER,
+            key_col INTEGER,
+            key_center_x REAL,
+            key_center_y REAL,
+            key_width_px REAL,
+            key_height_px REAL,
+            merged_chars TEXT,
+            kb_width_px INTEGER,
+            kb_height_px INTEGER,
+            word_seq INTEGER,
+            operation_id TEXT,
+            survived INTEGER,
+            event_mono_ms INTEGER,
+            gesture_id TEXT,
+            pointer_id INTEGER,
+            repeat_index INTEGER,
+            rollover_release INTEGER,
+            touch_angle_rad REAL,
+            touch_major_px REAL,
+            touch_minor_px REAL,
+            touch_pressure REAL,
+            pitch_deg REAL,
+            roll_deg REAL,
+            rotation_deg INTEGER,
+            adapted_active INTEGER,
+            layer_before TEXT,
+            tap_token INTEGER
+        );
+        CREATE TABLE correction_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id INTEGER NOT NULL,
+            ts_ms INTEGER NOT NULL,
+            kind TEXT NOT NULL,
+            before_word TEXT,
+            after_word TEXT,
+            context_before TEXT,
+            context_after TEXT,
+            offered_json TEXT,
+            chosen_rank INTEGER,
+            latency_ms INTEGER,
+            operation_id TEXT,
+            target_operation_id TEXT,
+            modality TEXT DEFAULT 'android_ime',
+            outcome TEXT DEFAULT 'applied',
+            error_code TEXT,
+            qwerty_design TEXT,
+            height_preset TEXT,
+            touch_adapt_mode TEXT,
+            number_row INTEGER,
+            event_mono_ms INTEGER,
+            message_id TEXT
+        );
+        CREATE TABLE ui_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id INTEGER,
+            ts_ms INTEGER NOT NULL,
+            control_id TEXT NOT NULL,
+            action TEXT NOT NULL,
+            drawer_mode TEXT,
+            shown_summary TEXT,
+            issue_count INTEGER,
+            active_word TEXT,
+            outcome TEXT NOT NULL,
+            error_code TEXT,
+            operation_id TEXT,
+            target_operation_id TEXT,
+            qwerty_design TEXT,
+            event_mono_ms INTEGER,
+            message_id TEXT
+        );
+        CREATE TABLE draft_commits (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id INTEGER NOT NULL,
+            ts_ms INTEGER NOT NULL,
+            app_package TEXT,
+            trigger TEXT NOT NULL,
+            text TEXT NOT NULL,
+            word_count INTEGER NOT NULL,
+            issue_count INTEGER
+        );
+        CREATE TABLE feedback_impressions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id INTEGER NOT NULL,
+            message_id TEXT,
+            ts_ms INTEGER NOT NULL,
+            input_generation INTEGER NOT NULL,
+            trigger_mono_ms INTEGER,
+            computed_mono_ms INTEGER,
+            rendered_mono_ms INTEGER NOT NULL,
+            compute_ms INTEGER,
+            render_latency_ms INTEGER,
+            dwell_ms INTEGER,
+            qwerty_design TEXT,
+            active_word TEXT,
+            visible_lower_json TEXT,
+            all_lower_json TEXT,
+            visible_upper_json TEXT,
+            issue_count INTEGER,
+            lower_viewport_px INTEGER,
+            outcome TEXT DEFAULT 'shown'
+        );
+        CREATE TABLE message_revisions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id INTEGER NOT NULL,
+            message_id TEXT NOT NULL,
+            ts_ms INTEGER NOT NULL,
+            event_mono_ms INTEGER NOT NULL,
+            reason TEXT NOT NULL,
+            caret_start INTEGER,
+            caret_end INTEGER,
+            text_len INTEGER NOT NULL,
+            text TEXT NOT NULL,
+            issue_count INTEGER,
+            shadow_diverged INTEGER,
+            qwerty_design TEXT
+        );
+        """
+    )
+
+    conn.execute(
+        """
+        INSERT INTO typing_sessions (
+            id, started_at_ms, ended_at_ms, app_package, profile, version_code, git_ref,
+            height_preset, qwerty_design, touch_adapt_mode, number_row, slide_enabled,
+            auto_correct_enabled, auto_cap_enabled, kb_width_px, kb_height_px, orientation,
+            final_text, final_issue_count, message_id, haptics_enabled, calibration_ready,
+            calibration_samples, pitch_deg, roll_deg, rotation_deg, open_reason, close_reason
+        ) VALUES (
+            1, 1700000000000, 1700000010000, 'com.test.app', 'standard', 99, 'abc1234',
+            'normal', 'c3_comb_3', 'off', 0, 1, 1, 1, 1080, 720, 'portrait',
+            'hello SECRET_SAMPLE_WORD', 0, 'msg_1', 1, 0, 0, 48.0, -3.5, 0, 'field_start', 'view_finish'
+        )
+        """
+    )
+
+    # 6 surviving taps on c3_comb_3 with consistent monotonic clock, plus 1 wall-only boundary to verify clk_skip!
+    mono = 50_000
+    for i in range(6):
+        conn.execute(
+            """
+            INSERT INTO key_events (
+                session_id, ts_ms, event_type, key_code, key_label, canonical_x, canonical_y,
+                down_ts_ms, up_ts_ms, duration_ms, down_x, down_y, up_x, up_y,
+                qwerty_design, height_preset, key_row, key_col, key_center_x, key_center_y,
+                key_width_px, key_height_px, merged_chars, kb_width_px, kb_height_px,
+                word_seq, survived, event_mono_ms, gesture_id, pointer_id, repeat_index,
+                rollover_release, touch_angle_rad, touch_major_px, touch_minor_px,
+                touch_pressure, pitch_deg, roll_deg, rotation_deg, adapted_active, layer_before, tap_token
+            ) VALUES (
+                1, ?, 'tap', 119, 'w', 0.55, 0.02,
+                ?, ?, 65, 65.0, 45.0, 66.0, 45.0,
+                'c3_comb_3', 'normal', 0, 0, 60.0, 45.0,
+                120.0, 140.0, 'qw', 1080, 720,
+                1, 1, ?, 'g_1', 0, 0,
+                ?, -0.25, 48.0, 36.0,
+                0.65, 48.0, -3.5, 0, 0, 'QWERTY', ?
+            )
+            """,
+            (1700000000000 + i * 200, mono + i * 200, mono + i * 200 + 65, mono + i * 200 + 65, 1 if i == 2 else 0, i + 1),
+        )
+    # Wall-only boundary (missing down_ts_ms and event_mono_ms) right after a mono tap -> must increment clk_skip!
+    conn.execute(
+        """
+        INSERT INTO key_events (
+            session_id, ts_ms, event_type, key_code, key_label, qwerty_design, height_preset
+        ) VALUES (1, 1700000001500, 'boundary', -3, ' ', 'c3_comb_3', 'normal')
+        """
+    )
+
+    # Auto-correct (applied, kept) + manual suggestion accept & revert (must NOT count as auto-correct revert!).
+    conn.execute(
+        """
+        INSERT INTO correction_events (
+            session_id, ts_ms, kind, before_word, after_word, context_before, offered_json,
+            chosen_rank, latency_ms, operation_id, outcome, qwerty_design, height_preset, event_mono_ms, message_id
+        ) VALUES (
+            1, 1700000002000, 'auto_correct', 'teh', 'the', 'SECRET_CTX_SNIPPET', '["the"]',
+            0, 4, 'ac_1', 'applied', 'c3_comb_3', 'normal', 52000, 'msg_1'
+        )
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO correction_events (
+            session_id, ts_ms, kind, before_word, after_word, context_before, offered_json,
+            chosen_rank, latency_ms, operation_id, outcome, qwerty_design, height_preset, event_mono_ms, message_id
+        ) VALUES (
+            1, 1700000003000, 'tap_suggestion_accepted', 'SECRET_BEFORE', 'SECRET_AFTER', 'SECRET_CTX_2', '["SECRET_AFTER"]',
+            1, 410, 'ts_1', 'applied', 'c3_comb_3', 'normal', 53000, 'msg_1'
+        )
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO correction_events (
+            session_id, ts_ms, kind, before_word, after_word, operation_id, target_operation_id,
+            outcome, qwerty_design, height_preset, event_mono_ms, message_id
+        ) VALUES (
+            1, 1700000003500, 'suggestion_reverted', 'SECRET_AFTER', 'SECRET_BEFORE', 'rv_1', 'ts_1',
+            'applied', 'c3_comb_3', 'normal', 53500, 'msg_1'
+        )
+        """
+    )
+
+    # Feedback impression with viewport clipping (2 visible out of 3 rendered)
+    conn.execute(
+        """
+        INSERT INTO feedback_impressions (
+            session_id, message_id, ts_ms, input_generation, trigger_mono_ms, computed_mono_ms,
+            rendered_mono_ms, compute_ms, render_latency_ms, dwell_ms, qwerty_design, active_word,
+            visible_lower_json, all_lower_json, visible_upper_json, issue_count, lower_viewport_px, outcome
+        ) VALUES (
+            1, 'msg_1', 1700000002500, 7, 52000, 52008, 52020, 8, 20, 410, 'c3_comb_3', 'hel',
+            '["help","hello"]', '["held","help","hello"]', '["teh->the"]', 1, 900, 'accepted'
+        )
+        """
+    )
+
+    # Message revisions with 1 clean and 1 shadow-diverged check
+    conn.execute(
+        """
+        INSERT INTO message_revisions (
+            session_id, message_id, ts_ms, event_mono_ms, reason, caret_start, caret_end,
+            text_len, text, issue_count, shadow_diverged, qwerty_design
+        ) VALUES (
+            1, 'msg_1', 1700000004000, 54000, 'analyze', 5, 5, 5, 'hello', 0, 0, 'c3_comb_3'
+        )
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO message_revisions (
+            session_id, message_id, ts_ms, event_mono_ms, reason, caret_start, caret_end,
+            text_len, text, issue_count, shadow_diverged, qwerty_design
+        ) VALUES (
+            1, 'msg_1', 1700000005000, 55000, 'analyze', 10, 10, 10, 'hello test', 0, 1, 'c3_comb_3'
+        )
+        """
+    )
+
+    conn.commit()
+    conn.close()
+
+
+class EvalTelemetryTests(unittest.TestCase):
+    def test_geometry_manifest_covers_all_16_designs(self):
+        self.assertTrue(os.path.exists(MANIFEST_PATH), f"Missing {MANIFEST_PATH}")
+        _, centers, _ = eval_telemetry.load_geometry_manifest(MANIFEST_PATH)
+        for required in (
+            "c1_comb_1",
+            "c2_comb_2",
+            "c3_comb_3",
+            "c3s_rare_super",
+            "c4_comb_4",
+            "c6_comb_6",
+            "c8_comb_8",
+            "r1_big8_quasi",
+            "r2_merged_qwerty",
+            "r3_split_qwerty",
+            "r4_kalq",
+            "r5_ernest_split",
+            "a1_inverted_t",
+            "a2_nav_strip",
+            "a3_one_handed",
+            "classic",
+        ):
+            self.assertIn(required, centers)
+            self.assertEqual(26, len(centers[required]), f"{required} missing letters")
+
+    def test_v4_evaluator_aggregate_privacy_clocks_and_new_sections(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "v4.db")
+            create_v4_fixture_db(db_path)
+
+            # 1. Default run MUST be aggregate-only (zero leaked raw strings!)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = eval_telemetry.analyze(db_path, None, show_samples=False, manifest_path=MANIFEST_PATH)
+            self.assertEqual(0, rc)
+            out = buf.getvalue()
+            self.assertIn("schema v4, PRAGMA user_version=4", out)
+            self.assertIn("Auto-correct causal survival (linked v2+): 1/1 (100.0%)", out)
+            self.assertIn("clk_skip=1", out)
+            self.assertIn("UI Feedback Effectiveness (v4)", out)
+            self.assertIn("Viewport clipped: 1/1 (100.0%)", out)
+            self.assertIn("Message Progression & Shadow Integrity (v4)", out)
+            self.assertIn("shadow_diverged=1/2 (50.0%)", out)
+            self.assertIn("Physical Touch & Phone Posture (v4)", out)
+            self.assertIn("pitch med=+48.0deg", out)
+            self.assertNotIn("SECRET_BEFORE", out)
+            self.assertNotIn("SECRET_AFTER", out)
+            self.assertNotIn("SECRET_CTX_2", out)
+
+            # 2. Explicit --show-samples prints raw mined cases when requested.
+            buf_samples = io.StringIO()
+            with contextlib.redirect_stdout(buf_samples):
+                rc2 = eval_telemetry.analyze(db_path, None, show_samples=True, manifest_path=MANIFEST_PATH)
+            self.assertEqual(0, rc2)
+            out2 = buf_samples.getvalue()
+            self.assertIn("SECRET_BEFORE", out2)
+            self.assertIn("SECRET_AFTER", out2)
+
+
+if __name__ == "__main__":
+    unittest.main()

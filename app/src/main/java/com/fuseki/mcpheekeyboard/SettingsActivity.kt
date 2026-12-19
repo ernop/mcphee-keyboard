@@ -922,7 +922,8 @@ class SettingsActivity : AppCompatActivity() {
                     null
                 }
                 textTelemetryStatus.text = if (stats != null) {
-                    "Telemetry: ${stats.sessionCount} sessions \u00b7 ${stats.keyEventCount} keys \u00b7 ${stats.correctionCount} corr \u00b7 ${stats.uiEventCount} UI"
+                    "Telemetry: ${stats.sessionCount} sess \u00b7 ${stats.keyEventCount} keys \u00b7 " +
+                        "${stats.correctionCount} corr \u00b7 ${stats.feedbackImpressionCount} imp \u00b7 ${stats.messageRevisionCount} rev"
                 } else {
                     "Telemetry: failed to read local stats"
                 }

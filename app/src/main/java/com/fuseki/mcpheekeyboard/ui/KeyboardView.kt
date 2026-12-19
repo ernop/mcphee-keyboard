@@ -23,6 +23,7 @@ import com.fuseki.mcpheekeyboard.R
 import com.fuseki.mcpheekeyboard.mcphee.ShiftMode
 import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
+import com.fuseki.mcpheekeyboard.telemetry.TelemetryIds
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.min
@@ -55,6 +56,17 @@ class KeyboardView @JvmOverloads constructor(
         val mergedChars: String? = null,
         val kbWidthPx: Int? = null,
         val kbHeightPx: Int? = null,
+        val eventMonoMs: Long = upTsMs,
+        val gestureId: String? = null,
+        val pointerId: Int? = null,
+        val repeatIndex: Int = 0,
+        val rolloverRelease: Boolean = false,
+        val touchAngleRad: Float? = null,
+        val touchMajorPx: Float? = null,
+        val touchMinorPx: Float? = null,
+        val touchPressure: Float? = null,
+        val adaptedActive: Boolean = false,
+        val layerBefore: String? = null,
     )
 
     interface KeyboardActionListener {
@@ -69,10 +81,24 @@ class KeyboardView @JvmOverloads constructor(
             canonicalTap: SwipePoint? = null,
             tapMetrics: KeyTapMetrics? = null,
         )
-        fun onSwipeGesture(points: List<SwipePoint>)
-        fun onCursorStep(deltaChars: Int)
-        fun onBackspaceSwipeDeleteWord()
+        fun onSwipeGesture(
+            points: List<SwipePoint>,
+            pointTimesMs: List<Long> = emptyList(),
+            tapMetrics: KeyTapMetrics? = null,
+        )
+        fun onCursorStep(deltaChars: Int, tapMetrics: KeyTapMetrics? = null)
+        fun onBackspaceSwipeDeleteWord(tapMetrics: KeyTapMetrics? = null)
     }
+
+    private data class TouchContactInfo(
+        val gestureId: String,
+        val pointerId: Int,
+        val orientationRad: Float,
+        val touchMajorPx: Float,
+        val touchMinorPx: Float,
+        val pressure: Float,
+        val layerBefore: String,
+    )
 
     private sealed class PointerGestureState {
         object Idle : PointerGestureState()
@@ -84,7 +110,9 @@ class KeyboardView @JvmOverloads constructor(
             val downX: Float,
             val downY: Float,
             val downTimeMs: Long,
+            val contact: TouchContactInfo,
             var didRepeat: Boolean = false,
+            var repeatCount: Int = 0,
             val swipeEligible: Boolean = false,
             var swipeTotalGridDist: Float = 0f,
             var swipeLastVisitedKeyCode: Int = startKeyCode,
@@ -97,11 +125,19 @@ class KeyboardView @JvmOverloads constructor(
             val downX: Float,
             val downY: Float,
             val downTimeMs: Long,
+            val contact: TouchContactInfo,
         ) : PointerGestureState()
 
         data class SpaceTrackpad(
+            val row: Int,
+            val col: Int,
+            val downX: Float,
+            val downY: Float,
+            val downTimeMs: Long,
+            val contact: TouchContactInfo,
             var lastX: Float,
             var accumX: Float = 0f,
+            var stepCount: Int = 0,
         ) : PointerGestureState()
 
         data class BackspaceSwipe(
@@ -110,7 +146,9 @@ class KeyboardView @JvmOverloads constructor(
             val downX: Float,
             val downY: Float,
             val downTimeMs: Long,
+            val contact: TouchContactInfo,
             var didRepeat: Boolean = false,
+            var repeatCount: Int = 0,
             var didWordDelete: Boolean = false,
         ) : PointerGestureState()
 
@@ -121,7 +159,9 @@ class KeyboardView @JvmOverloads constructor(
             val downX: Float,
             val downY: Float,
             val downTimeMs: Long,
+            val contact: TouchContactInfo,
             var didRepeat: Boolean = false,
+            var repeatCount: Int = 0,
             var didFlick: Boolean = false,
         ) : PointerGestureState()
 
@@ -133,12 +173,14 @@ class KeyboardView @JvmOverloads constructor(
             val downTimeMs: Long,
             val rect: RectF,
             val mergedChars: String?,
+            val contact: TouchContactInfo,
         ) : PointerGestureState()
 
         data class SwipeActive(
             val downX: Float,
             val downY: Float,
             val downTimeMs: Long,
+            val contact: TouchContactInfo,
         ) : PointerGestureState()
     }
 
@@ -173,6 +215,7 @@ class KeyboardView @JvmOverloads constructor(
     private var inActiveTapWord: Boolean = false
     private val swipePointsX = ArrayList<Float>(128)
     private val swipePointsY = ArrayList<Float>(128)
+    private val swipePointTimesMs = ArrayList<Long>(128)
 
     private val pressedRow: Int
         get() = when (val st = gestureState) {
@@ -850,12 +893,28 @@ class KeyboardView @JvmOverloads constructor(
         else -> keyDef.label
     }
 
+    private fun captureContact(event: MotionEvent, pIdx: Int): TouchContactInfo = TouchContactInfo(
+        gestureId = TelemetryIds.newOperationId("g"),
+        pointerId = event.getPointerId(pIdx),
+        orientationRad = event.getOrientation(pIdx),
+        touchMajorPx = event.getTouchMajor(pIdx),
+        touchMinorPx = event.getTouchMinor(pIdx),
+        pressure = event.getPressure(pIdx),
+        layerBefore = currentLayout.name,
+    )
+
+    private fun isVoronoiAdaptationActive(): Boolean =
+        currentLayout == KeyboardLayout.QWERTY &&
+            touchAdaptMode != PrefsStore.TouchAdaptMode.OFF &&
+            ((touchAdaptMode == PrefsStore.TouchAdaptMode.VISIBLE && visualVoronoiLayout != null) ||
+                (touchAdaptMode == PrefsStore.TouchAdaptMode.INVISIBLE && voronoiLayout != null))
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 clearTouchState()
                 activePointerId = event.getPointerId(0)
-                startPointerPress(event.x, event.y, event.eventTime)
+                startPointerPress(event.x, event.y, event.eventTime, captureContact(event, 0))
                 return true
             }
 
@@ -866,7 +925,10 @@ class KeyboardView @JvmOverloads constructor(
                     is PointerGestureState.BackspaceSwipe -> {
                         val st = gestureState as PointerGestureState.BackspaceSwipe
                         if (!st.didWordDelete && !st.didRepeat) {
-                            commitPressedKey(st.row, st.col, st.downX, st.downY, lastX, lastY, st.downTimeMs, event.eventTime)
+                            commitPressedKey(
+                                st.row, st.col, st.downX, st.downY, lastX, lastY, st.downTimeMs, event.eventTime,
+                                contact = st.contact, rolloverRelease = true,
+                            )
                         }
                         clearTouchState()
                     }
@@ -874,19 +936,28 @@ class KeyboardView @JvmOverloads constructor(
                     is PointerGestureState.ArrowFlick -> {
                         val st = gestureState as PointerGestureState.ArrowFlick
                         if (!st.didFlick && !st.didRepeat) {
-                            commitPressedKey(st.row, st.col, st.downX, st.downY, lastX, lastY, st.downTimeMs, event.eventTime)
+                            commitPressedKey(
+                                st.row, st.col, st.downX, st.downY, lastX, lastY, st.downTimeMs, event.eventTime,
+                                contact = st.contact, rolloverRelease = true,
+                            )
                         }
                         clearTouchState()
                     }
                     is PointerGestureState.SpaceLocked -> {
                         val st = gestureState as PointerGestureState.SpaceLocked
-                        commitPressedKey(st.row, st.col, st.downX, st.downY, lastX, lastY, st.downTimeMs, event.eventTime)
+                        commitPressedKey(
+                            st.row, st.col, st.downX, st.downY, lastX, lastY, st.downTimeMs, event.eventTime,
+                            contact = st.contact, rolloverRelease = true,
+                        )
                         clearTouchState()
                     }
                     is PointerGestureState.KeyPressed -> {
                         val st = gestureState as PointerGestureState.KeyPressed
                         if (!st.didRepeat) {
-                            commitPressedKey(st.row, st.col, st.downX, st.downY, lastX, lastY, st.downTimeMs, event.eventTime)
+                            commitPressedKey(
+                                st.row, st.col, st.downX, st.downY, lastX, lastY, st.downTimeMs, event.eventTime,
+                                contact = st.contact, rolloverRelease = true,
+                            )
                         }
                         clearTouchState()
                     }
@@ -894,7 +965,7 @@ class KeyboardView @JvmOverloads constructor(
                 }
                 val pIdx = event.actionIndex
                 activePointerId = event.getPointerId(pIdx)
-                startPointerPress(event.getX(pIdx), event.getY(pIdx), event.eventTime)
+                startPointerPress(event.getX(pIdx), event.getY(pIdx), event.eventTime, captureContact(event, pIdx))
                 return true
             }
 
@@ -917,9 +988,14 @@ class KeyboardView @JvmOverloads constructor(
                     is PointerGestureState.SwipeActive -> {
                         val stepPx = TRAIL_SAMPLE_STEP_DP * density
                         for (h in 0 until event.historySize) {
-                            recordSwipeSample(event.getHistoricalX(idx, h), event.getHistoricalY(idx, h), stepPx)
+                            recordSwipeSample(
+                                event.getHistoricalX(idx, h),
+                                event.getHistoricalY(idx, h),
+                                stepPx,
+                                (event.getHistoricalEventTime(h) - st.downTimeMs).coerceAtLeast(0L),
+                            )
                         }
-                        recordSwipeSample(x, y, stepPx)
+                        recordSwipeSample(x, y, stepPx, (event.eventTime - st.downTimeMs).coerceAtLeast(0L))
                         invalidate()
                         return true
                     }
@@ -929,7 +1005,16 @@ class KeyboardView @JvmOverloads constructor(
                         val dyFromDown = y - st.downY
                         val trackpadActivatePx = SPACE_TRACKPAD_ACTIVATE_DP * density
                         if (abs(dxFromDown) >= trackpadActivatePx && abs(dxFromDown) > abs(dyFromDown) * 1.5f) {
-                            gestureState = PointerGestureState.SpaceTrackpad(lastX = x, accumX = 0f)
+                            gestureState = PointerGestureState.SpaceTrackpad(
+                                row = st.row,
+                                col = st.col,
+                                downX = st.downX,
+                                downY = st.downY,
+                                downTimeMs = st.downTimeMs,
+                                contact = st.contact,
+                                lastX = x,
+                                accumX = 0f,
+                            )
                             cancelHoldRunnables()
                             dismissKeyPreview()
                             if (hapticsEnabled) {
@@ -954,10 +1039,27 @@ class KeyboardView @JvmOverloads constructor(
                             steps--
                         }
                         if (steps != 0) {
+                            st.stepCount++
                             if (hapticsEnabled) {
                                 performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                             }
-                            listener?.onCursorStep(steps)
+                            val rect = keyRects.getOrNull(st.row)?.getOrNull(st.col)
+                            val metrics = buildGestureMetrics(
+                                row = st.row,
+                                col = st.col,
+                                downX = st.downX,
+                                downY = st.downY,
+                                upX = x,
+                                upY = y,
+                                downTimeMs = st.downTimeMs,
+                                upTimeMs = event.eventTime,
+                                rect = rect,
+                                mergedChars = null,
+                                contact = st.contact,
+                                repeatIndex = st.stepCount,
+                                rolloverRelease = false,
+                            )
+                            listener?.onCursorStep(steps, metrics)
                         }
                         return true
                     }
@@ -974,7 +1076,23 @@ class KeyboardView @JvmOverloads constructor(
                                 if (hapticsEnabled) {
                                     performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                                 }
-                                listener?.onBackspaceSwipeDeleteWord()
+                                val rect = keyRects.getOrNull(st.row)?.getOrNull(st.col)
+                                val metrics = buildGestureMetrics(
+                                    row = st.row,
+                                    col = st.col,
+                                    downX = st.downX,
+                                    downY = st.downY,
+                                    upX = x,
+                                    upY = y,
+                                    downTimeMs = st.downTimeMs,
+                                    upTimeMs = event.eventTime,
+                                    rect = rect,
+                                    mergedChars = null,
+                                    contact = st.contact,
+                                    repeatIndex = 0,
+                                    rolloverRelease = false,
+                                )
+                                listener?.onBackspaceSwipeDeleteWord(metrics)
                             }
                         }
                         return true
@@ -999,7 +1117,29 @@ class KeyboardView @JvmOverloads constructor(
                                 if (hapticsEnabled) {
                                     performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                                 }
-                                listener?.onKeyPress(flickAction, "")
+                                val rect = keyRects.getOrNull(st.row)?.getOrNull(st.col)
+                                val mapper = coordMapper
+                                val canonicalTap = if (currentLayout == KeyboardLayout.QWERTY && mapper != null) {
+                                    mapper.toCanonical(st.downX, st.downY)
+                                } else {
+                                    null
+                                }
+                                val metrics = buildGestureMetrics(
+                                    row = st.row,
+                                    col = st.col,
+                                    downX = st.downX,
+                                    downY = st.downY,
+                                    upX = x,
+                                    upY = y,
+                                    downTimeMs = st.downTimeMs,
+                                    upTimeMs = event.eventTime,
+                                    rect = rect,
+                                    mergedChars = null,
+                                    contact = st.contact,
+                                    repeatIndex = 0,
+                                    rolloverRelease = false,
+                                )
+                                listener?.onKeyPress(flickAction, "", canonicalTap, metrics)
                             }
                         }
                         return true
@@ -1026,10 +1166,11 @@ class KeyboardView @JvmOverloads constructor(
                             for (h in 0 until event.historySize) {
                                 val hx = event.getHistoricalX(idx, h)
                                 val hy = event.getHistoricalY(idx, h)
-                                st.swipeTotalGridDist += recordSwipeSample(hx, hy, stepPx)
+                                val hDt = (event.getHistoricalEventTime(h) - st.downTimeMs).coerceAtLeast(0L)
+                                st.swipeTotalGridDist += recordSwipeSample(hx, hy, stepPx, hDt)
                                 recordVisitedKey(hx, hy)
                             }
-                            st.swipeTotalGridDist += recordSwipeSample(x, y, stepPx)
+                            st.swipeTotalGridDist += recordSwipeSample(x, y, stepPx, (event.eventTime - st.downTimeMs).coerceAtLeast(0L))
                             val (row, col) = recordVisitedKey(x, y)
                             if (mapper != null && y >= mapper.letterBandTop && y <= mapper.letterBandBottom) {
                                 val leftStartKey = row != st.row || col != st.col
@@ -1045,7 +1186,7 @@ class KeyboardView @JvmOverloads constructor(
                                         durationMs = durationMs,
                                     )
                                 ) {
-                                    gestureState = PointerGestureState.SwipeActive(st.downX, st.downY, st.downTimeMs)
+                                    gestureState = PointerGestureState.SwipeActive(st.downX, st.downY, st.downTimeMs, st.contact)
                                     cancelHoldRunnables()
                                     dismissKeyPreview()
                                     invalidate()
@@ -1110,7 +1251,7 @@ class KeyboardView @JvmOverloads constructor(
         return super.onTouchEvent(event)
     }
 
-    private fun startPointerPress(x: Float, y: Float, eventTimeMs: Long) {
+    private fun startPointerPress(x: Float, y: Float, eventTimeMs: Long, contact: TouchContactInfo) {
         lastX = x
         lastY = y
         val (row, col) = findKeyAt(x, y)
@@ -1126,6 +1267,7 @@ class KeyboardView @JvmOverloads constructor(
                 downX = x,
                 downY = y,
                 downTimeMs = eventTimeMs,
+                contact = contact,
             )
             keyDef.code == KeyCode.DELETE -> PointerGestureState.BackspaceSwipe(
                 row = row,
@@ -1133,6 +1275,7 @@ class KeyboardView @JvmOverloads constructor(
                 downX = x,
                 downY = y,
                 downTimeMs = eventTimeMs,
+                contact = contact,
             )
             keyDef.code in KeyCode.ARROWS && keyDef.flickHint.isNotEmpty() -> PointerGestureState.ArrowFlick(
                 row = row,
@@ -1141,6 +1284,7 @@ class KeyboardView @JvmOverloads constructor(
                 downX = x,
                 downY = y,
                 downTimeMs = eventTimeMs,
+                contact = contact,
             )
             else -> {
                 val swipeOk = slideTypingEnabled &&
@@ -1151,6 +1295,7 @@ class KeyboardView @JvmOverloads constructor(
                 if (swipeOk) {
                     swipePointsX.add(x)
                     swipePointsY.add(y)
+                    swipePointTimesMs.add(0L)
                 }
                 PointerGestureState.KeyPressed(
                     row = row,
@@ -1159,6 +1304,7 @@ class KeyboardView @JvmOverloads constructor(
                     downX = x,
                     downY = y,
                     downTimeMs = eventTimeMs,
+                    contact = contact,
                     swipeEligible = swipeOk,
                 )
             }
@@ -1172,6 +1318,50 @@ class KeyboardView @JvmOverloads constructor(
         invalidate()
     }
 
+    private fun buildGestureMetrics(
+        row: Int?,
+        col: Int?,
+        downX: Float,
+        downY: Float,
+        upX: Float,
+        upY: Float,
+        downTimeMs: Long,
+        upTimeMs: Long,
+        rect: RectF?,
+        mergedChars: String?,
+        contact: TouchContactInfo?,
+        repeatIndex: Int,
+        rolloverRelease: Boolean,
+    ): KeyTapMetrics = KeyTapMetrics(
+        downTsMs = downTimeMs,
+        upTsMs = upTimeMs,
+        durationMs = (upTimeMs - downTimeMs).coerceAtLeast(0L),
+        downX = downX,
+        downY = downY,
+        upX = upX,
+        upY = upY,
+        keyRow = row,
+        keyCol = col,
+        keyCenterX = rect?.centerX(),
+        keyCenterY = rect?.centerY(),
+        keyWidthPx = rect?.width(),
+        keyHeightPx = rect?.height(),
+        mergedChars = mergedChars,
+        kbWidthPx = width.takeIf { it > 0 },
+        kbHeightPx = height.takeIf { it > 0 },
+        eventMonoMs = upTimeMs,
+        gestureId = contact?.gestureId,
+        pointerId = contact?.pointerId,
+        repeatIndex = repeatIndex,
+        rolloverRelease = rolloverRelease,
+        touchAngleRad = contact?.orientationRad,
+        touchMajorPx = contact?.touchMajorPx,
+        touchMinorPx = contact?.touchMinorPx,
+        touchPressure = contact?.pressure,
+        adaptedActive = isVoronoiAdaptationActive(),
+        layerBefore = contact?.layerBefore ?: currentLayout.name,
+    )
+
     private fun commitPressedKey(
         row: Int,
         col: Int,
@@ -1181,6 +1371,8 @@ class KeyboardView @JvmOverloads constructor(
         upY: Float,
         downTimeMs: Long,
         upTimeMs: Long,
+        contact: TouchContactInfo?,
+        rolloverRelease: Boolean = false,
     ) {
         val keyDef = keyDefs.getOrNull(row)?.getOrNull(col) ?: return
         if (keyDef.isSpacer) return
@@ -1194,23 +1386,20 @@ class KeyboardView @JvmOverloads constructor(
         } else {
             null
         }
-        val metrics = KeyTapMetrics(
-            downTsMs = downTimeMs,
-            upTsMs = upTimeMs,
-            durationMs = (upTimeMs - downTimeMs).coerceAtLeast(0L),
+        val metrics = buildGestureMetrics(
+            row = row,
+            col = col,
             downX = downX,
             downY = downY,
             upX = upX,
             upY = upY,
-            keyRow = row,
-            keyCol = col,
-            keyCenterX = rect?.centerX(),
-            keyCenterY = rect?.centerY(),
-            keyWidthPx = rect?.width(),
-            keyHeightPx = rect?.height(),
+            downTimeMs = downTimeMs,
+            upTimeMs = upTimeMs,
+            rect = rect,
             mergedChars = keyDef.mergedChars.ifEmpty { null },
-            kbWidthPx = width.takeIf { it > 0 },
-            kbHeightPx = height.takeIf { it > 0 },
+            contact = contact,
+            repeatIndex = 0,
+            rolloverRelease = rolloverRelease,
         )
         val emitLabel = if (keyDef.mergedChars.isNotEmpty()) {
             keyDef.primaryLetter?.toString() ?: keyDef.label
@@ -1231,7 +1420,7 @@ class KeyboardView @JvmOverloads constructor(
             }
 
             is PointerGestureState.SwipeActive -> {
-                recordSwipeSample(upX, upY, minStepPx = 0.5f)
+                recordSwipeSample(upX, upY, minStepPx = 0.5f, dtMs = (upTimeMs - st.downTimeMs).coerceAtLeast(0L))
                 val mapper = coordMapper
                 val canonicalPoints = if (mapper != null && swipePointsX.size >= 2) {
                     List(swipePointsX.size) { i ->
@@ -1240,9 +1429,29 @@ class KeyboardView @JvmOverloads constructor(
                 } else {
                     null
                 }
+                val timesSnapshot = if (canonicalPoints != null && swipePointTimesMs.size == canonicalPoints.size) {
+                    ArrayList(swipePointTimesMs)
+                } else {
+                    emptyList()
+                }
+                val swipeMetrics = buildGestureMetrics(
+                    row = null,
+                    col = null,
+                    downX = st.downX,
+                    downY = st.downY,
+                    upX = upX,
+                    upY = upY,
+                    downTimeMs = st.downTimeMs,
+                    upTimeMs = upTimeMs,
+                    rect = null,
+                    mergedChars = null,
+                    contact = st.contact,
+                    repeatIndex = 0,
+                    rolloverRelease = false,
+                )
                 clearTouchState()
                 if (canonicalPoints != null) {
-                    listener?.onSwipeGesture(canonicalPoints)
+                    listener?.onSwipeGesture(canonicalPoints, timesSnapshot, swipeMetrics)
                 }
                 return true
             }
@@ -1254,7 +1463,7 @@ class KeyboardView @JvmOverloads constructor(
 
             is PointerGestureState.SpaceLocked -> {
                 clearTouchState()
-                commitPressedKey(st.row, st.col, st.downX, st.downY, upX, upY, st.downTimeMs, upTimeMs)
+                commitPressedKey(st.row, st.col, st.downX, st.downY, upX, upY, st.downTimeMs, upTimeMs, st.contact)
                 return true
             }
 
@@ -1262,7 +1471,7 @@ class KeyboardView @JvmOverloads constructor(
                 val shouldCommit = !st.didWordDelete && !st.didRepeat
                 clearTouchState()
                 if (shouldCommit) {
-                    commitPressedKey(st.row, st.col, st.downX, st.downY, upX, upY, st.downTimeMs, upTimeMs)
+                    commitPressedKey(st.row, st.col, st.downX, st.downY, upX, upY, st.downTimeMs, upTimeMs, st.contact)
                 }
                 return true
             }
@@ -1271,7 +1480,7 @@ class KeyboardView @JvmOverloads constructor(
                 val shouldCommit = !st.didFlick && !st.didRepeat
                 clearTouchState()
                 if (shouldCommit) {
-                    commitPressedKey(st.row, st.col, st.downX, st.downY, upX, upY, st.downTimeMs, upTimeMs)
+                    commitPressedKey(st.row, st.col, st.downX, st.downY, upX, upY, st.downTimeMs, upTimeMs, st.contact)
                 }
                 return true
             }
@@ -1284,23 +1493,20 @@ class KeyboardView @JvmOverloads constructor(
                 } else {
                     null
                 }
-                val metrics = KeyTapMetrics(
-                    downTsMs = st.downTimeMs,
-                    upTsMs = upTimeMs,
-                    durationMs = (upTimeMs - st.downTimeMs).coerceAtLeast(0L),
+                val metrics = buildGestureMetrics(
+                    row = st.row,
+                    col = st.col,
                     downX = st.downX,
                     downY = st.downY,
                     upX = upX,
                     upY = upY,
-                    keyRow = st.row,
-                    keyCol = st.col,
-                    keyCenterX = st.rect.centerX(),
-                    keyCenterY = st.rect.centerY(),
-                    keyWidthPx = st.rect.width(),
-                    keyHeightPx = st.rect.height(),
+                    downTimeMs = st.downTimeMs,
+                    upTimeMs = upTimeMs,
+                    rect = st.rect,
                     mergedChars = st.mergedChars,
-                    kbWidthPx = width.takeIf { it > 0 },
-                    kbHeightPx = height.takeIf { it > 0 },
+                    contact = st.contact,
+                    repeatIndex = 0,
+                    rolloverRelease = false,
                 )
                 dismissLongPressPopup()
                 clearTouchState()
@@ -1318,9 +1524,10 @@ class KeyboardView @JvmOverloads constructor(
                 val downX = st.downX
                 val downY = st.downY
                 val downTimeMs = st.downTimeMs
+                val contact = st.contact
                 clearTouchState()
                 if (!skipDueToRepeat) {
-                    commitPressedKey(row, col, downX, downY, upX, upY, downTimeMs, upTimeMs)
+                    commitPressedKey(row, col, downX, downY, upX, upY, downTimeMs, upTimeMs, contact)
                 }
                 return true
             }
@@ -1350,13 +1557,15 @@ class KeyboardView @JvmOverloads constructor(
         lastY = 0f
         swipePointsX.clear()
         swipePointsY.clear()
+        swipePointTimesMs.clear()
         invalidate()
     }
 
-    private fun recordSwipeSample(x: Float, y: Float, minStepPx: Float): Float {
+    private fun recordSwipeSample(x: Float, y: Float, minStepPx: Float, dtMs: Long): Float {
         if (swipePointsX.isEmpty()) {
             swipePointsX.add(x)
             swipePointsY.add(y)
+            swipePointTimesMs.add(dtMs)
             return 0f
         }
         val prevX = swipePointsX[swipePointsX.size - 1]
@@ -1373,6 +1582,7 @@ class KeyboardView @JvmOverloads constructor(
         if (swipePointsX.size < MAX_SWIPE_SAMPLES) {
             swipePointsX.add(x)
             swipePointsY.add(y)
+            swipePointTimesMs.add(dtMs)
         }
         return gridDelta
     }
@@ -1511,24 +1721,27 @@ class KeyboardView @JvmOverloads constructor(
                     val repeatMetrics = when (val st = gestureState) {
                         is PointerGestureState.KeyPressed -> {
                             st.didRepeat = true
+                            st.repeatCount++
                             if (st.row >= 0 && st.col >= 0) {
-                                buildRepeatTapMetrics(st.row, st.col, st.downX, st.downY, st.downTimeMs)
+                                buildRepeatTapMetrics(st.row, st.col, st.downX, st.downY, st.downTimeMs, st.contact, st.repeatCount)
                             } else {
                                 null
                             }
                         }
                         is PointerGestureState.BackspaceSwipe -> {
                             st.didRepeat = true
+                            st.repeatCount++
                             if (!st.didWordDelete) {
-                                buildRepeatTapMetrics(st.row, st.col, st.downX, st.downY, st.downTimeMs)
+                                buildRepeatTapMetrics(st.row, st.col, st.downX, st.downY, st.downTimeMs, st.contact, st.repeatCount)
                             } else {
                                 null
                             }
                         }
                         is PointerGestureState.ArrowFlick -> {
                             st.didRepeat = true
+                            st.repeatCount++
                             if (!st.didFlick) {
-                                buildRepeatTapMetrics(st.row, st.col, st.downX, st.downY, st.downTimeMs)
+                                buildRepeatTapMetrics(st.row, st.col, st.downX, st.downY, st.downTimeMs, st.contact, st.repeatCount)
                             } else {
                                 null
                             }
@@ -1553,6 +1766,15 @@ class KeyboardView @JvmOverloads constructor(
             val runner = Runnable {
                 val kp = gestureState as? PointerGestureState.KeyPressed
                 dismissKeyPreview()
+                val fallbackContact = kp?.contact ?: TouchContactInfo(
+                    gestureId = TelemetryIds.newOperationId("g"),
+                    pointerId = activePointerId,
+                    orientationRad = 0f,
+                    touchMajorPx = 0f,
+                    touchMinorPx = 0f,
+                    pressure = 0f,
+                    layerBefore = currentLayout.name,
+                )
                 gestureState = PointerGestureState.LongPressPopupActive(
                     row = kp?.row ?: pressedRow,
                     col = kp?.col ?: pressedCol,
@@ -1561,6 +1783,7 @@ class KeyboardView @JvmOverloads constructor(
                     downTimeMs = kp?.downTimeMs ?: android.os.SystemClock.uptimeMillis(),
                     rect = RectF(rect),
                     mergedChars = keyDef.mergedChars.ifEmpty { null },
+                    contact = fallbackContact,
                 )
                 showLongPressPopup(keyDef, rect)
             }
@@ -1575,26 +1798,25 @@ class KeyboardView @JvmOverloads constructor(
         downX: Float,
         downY: Float,
         downTimeMs: Long,
+        contact: TouchContactInfo,
+        repeatIndex: Int,
     ): KeyTapMetrics {
         val rect = keyRects.getOrNull(row)?.getOrNull(col)
         val nowMs = android.os.SystemClock.uptimeMillis()
-        return KeyTapMetrics(
-            downTsMs = downTimeMs,
-            upTsMs = nowMs,
-            durationMs = (nowMs - downTimeMs).coerceAtLeast(0L),
+        return buildGestureMetrics(
+            row = row,
+            col = col,
             downX = downX,
             downY = downY,
             upX = lastX,
             upY = lastY,
-            keyRow = row,
-            keyCol = col,
-            keyCenterX = rect?.centerX(),
-            keyCenterY = rect?.centerY(),
-            keyWidthPx = rect?.width(),
-            keyHeightPx = rect?.height(),
+            downTimeMs = downTimeMs,
+            upTimeMs = nowMs,
+            rect = rect,
             mergedChars = null,
-            kbWidthPx = width.takeIf { it > 0 },
-            kbHeightPx = height.takeIf { it > 0 },
+            contact = contact,
+            repeatIndex = repeatIndex,
+            rolloverRelease = false,
         )
     }
 

@@ -105,10 +105,14 @@ python3 ../mybrowser/utilities/pc-typing-telemetry/eval_pc_telemetry.py
   top of it.
 - **No fake loading placeholders.** Never use blurred, pulsing, or skeleton placeholder shapes for
   unloaded content in any UI panel or strip.
-- **Causal telemetry and decoupled personal knowledge.** Every correction, revert, undo, and UI
-  click carries a causal `operation_id` (and `target_operation_id` on reverts/undos) with honest
-  `outcome` (`applied`, `no_op`, `aborted_*`). Keep durable user knowledge (`PersonalKnowledgeStore`)
-  strictly separate from diagnostic telemetry (`TelemetryStore`).
+- **Causal telemetry, schema/geometry parity, and decoupled personal knowledge.** Every
+  correction, revert, undo, and UI click carries a causal `operation_id` (and `target_operation_id`
+  on reverts/undos) with verified post-commit `outcome` (`applied`, `no_op`, `editor_rejected`,
+  `aborted_*`) and monotonic `event_mono_ms`. Whenever adding/editing a `QwertyDesign`, regenerate
+  `eval/layout-geometry.json` (`LayoutGeometryParityTest` enforces Kotlin↔Python parity). Keep
+  durable user knowledge (`PersonalKnowledgeStore`) strictly separate from diagnostic telemetry
+  (`TelemetryStore`), and pull device DBs exclusively via `./scripts/pull-telemetry.sh` (atomic
+  on-device snapshot + `PRAGMA integrity_check`).
 - **Never auto-fix repetitions.** `echo` and `obscure` chips jump between
   occurrences and open dismissal/dictionary actions; choosing a replacement word
   stays the author's job.

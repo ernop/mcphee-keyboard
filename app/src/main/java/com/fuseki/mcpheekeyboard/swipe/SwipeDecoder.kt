@@ -21,12 +21,31 @@ class SwipeDecoder private constructor(
     private val ranks: IntArray,
     private val wordIds: IntArray,
     private val isProperNoun: BooleanArray,
-    private val templateLens: FloatArray,
-    private val templatesXY: FloatArray,
+    defaultTemplateLens: FloatArray,
+    defaultTemplatesXY: FloatArray,
     private val buckets: Array<IntArray>,
     private val wordToId: HashMap<String, Int>,
     private val bigrams: SwipeBigramTable,
 ) {
+
+    private class GeometryState(
+        val geometry: KeyGeometry,
+        val templateLens: FloatArray,
+        val templatesXY: FloatArray,
+    )
+
+    private val geometryLock = Any()
+    private val geometryCache = HashMap<KeyGeometry, GeometryState>(4).apply {
+        put(
+            SwipeGeometry.DEFAULT_GEOMETRY,
+            GeometryState(SwipeGeometry.DEFAULT_GEOMETRY, defaultTemplateLens, defaultTemplatesXY),
+        )
+    }
+
+    @Volatile
+    private var activeGeometryState: GeometryState = geometryCache.getValue(SwipeGeometry.DEFAULT_GEOMETRY)
+
+    private var lastCustomWords: List<String> = emptyList()
 
     private class CustomEntry(
         val display: String,
@@ -97,6 +116,49 @@ class SwipeDecoder private constructor(
         personalModel = model
     }
 
+    /**
+     * Switches swipe template coordinates, endpoint lookups, alignment DP, and turn penalties
+     * to [newGeometry] (e.g. `R2`, `C1`–`C3S` merged QWERTY layouts) with per-geometry caching.
+     */
+    fun updateLayoutGeometry(newGeometry: KeyGeometry) {
+        if (activeGeometryState.geometry === newGeometry) return
+        val builtState: GeometryState
+        val wordsToRebuild: List<String>
+        synchronized(geometryLock) {
+            if (activeGeometryState.geometry === newGeometry) return
+            builtState = geometryCache.getOrPut(newGeometry) { buildGeometryState(newGeometry) }
+            activeGeometryState = builtState
+            wordsToRebuild = lastCustomWords
+        }
+        if (wordsToRebuild.isNotEmpty()) {
+            rebuildCustomOverlay(wordsToRebuild, builtState.geometry)
+        }
+    }
+
+    private fun buildGeometryState(geom: KeyGeometry): GeometryState {
+        val total = collapsedWords.size
+        val lens = FloatArray(total)
+        val templates = FloatArray(total * STRIDE)
+        var xs = FloatArray(24)
+        var ys = FloatArray(24)
+        for (i in 0 until total) {
+            val collapsed = collapsedWords[i]
+            val m = collapsed.length
+            if (m > xs.size) {
+                xs = FloatArray(m)
+                ys = FloatArray(m)
+            }
+            for (j in 0 until m) {
+                val idx = collapsed[j] - 'a'
+                xs[j] = geom.keyX(idx)
+                ys[j] = geom.keyY(idx)
+            }
+            lens[i] = SwipeGeometry.pathLength(xs, ys, m)
+            SwipeGeometry.resamplePolyline(xs, ys, m, templates, outOffset = i * STRIDE)
+        }
+        return GeometryState(geom, lens, templates)
+    }
+
     val wordCount: Int
         get() = displayWords.size
 
@@ -107,6 +169,15 @@ class SwipeDecoder private constructor(
         get() = customOverlay.entries.size
 
     fun updateCustomWords(words: Collection<String>) {
+        val snap = words.toList()
+        val geom = synchronized(geometryLock) {
+            lastCustomWords = snap
+            activeGeometryState.geometry
+        }
+        rebuildCustomOverlay(snap, geom)
+    }
+
+    private fun rebuildCustomOverlay(words: List<String>, geom: KeyGeometry) {
         val list = ArrayList<CustomEntry>(words.size)
         val bucketLists = arrayOfNulls<ArrayList<CustomEntry>>(BUCKET_COUNT)
         val seen = HashSet<String>(words.size)
@@ -123,8 +194,8 @@ class SwipeDecoder private constructor(
             val ys = FloatArray(collapsed.length)
             for (i in collapsed.indices) {
                 val idx = collapsed[i] - 'a'
-                xs[i] = SwipeGeometry.keyX(idx)
-                ys[i] = SwipeGeometry.keyY(idx)
+                xs[i] = geom.keyX(idx)
+                ys[i] = geom.keyY(idx)
             }
             val tLen = SwipeGeometry.pathLength(xs, ys, collapsed.length)
             val tXY = FloatArray(SAMPLE_COUNT * 2)
@@ -220,8 +291,13 @@ class SwipeDecoder private constructor(
         val ex = uXY[(SAMPLE_COUNT - 1) * 2]
         val ey = uXY[(SAMPLE_COUNT - 1) * 2 + 1]
 
-        val startKeys = SwipeGeometry.nearestKeyIndices(sx, sy, ENDPOINT_RADIUS, ENDPOINT_TOP_K)
-        val endKeys = SwipeGeometry.nearestKeyIndices(ex, ey, ENDPOINT_RADIUS, ENDPOINT_TOP_K)
+        val geomState = activeGeometryState
+        val geom = geomState.geometry
+        val templateLens = geomState.templateLens
+        val templatesXY = geomState.templatesXY
+
+        val startKeys = geom.nearestKeyIndices(sx, sy, ENDPOINT_RADIUS, ENDPOINT_TOP_K)
+        val endKeys = geom.nearestKeyIndices(ex, ey, ENDPOINT_RADIUS, ENDPOINT_TOP_K)
 
         val stage1Pool = ArrayList<Stage1Hit>(96)
         val maxTemplateLen = userLen * 2.4f + 1.2f
@@ -229,10 +305,10 @@ class SwipeDecoder private constructor(
         val overlay = customOverlay
 
         for (sk in startKeys) {
-            val sd = hypot(SwipeGeometry.keyX(sk) - sx, SwipeGeometry.keyY(sk) - sy)
+            val sd = hypot(geom.keyX(sk) - sx, geom.keyY(sk) - sy)
             val rowBase = sk * 26
             for (ek in endKeys) {
-                val ed = hypot(SwipeGeometry.keyX(ek) - ex, SwipeGeometry.keyY(ek) - ey)
+                val ed = hypot(geom.keyX(ek) - ex, geom.keyY(ek) - ey)
                 val endDist = sd + ed
                 val bucketKey = rowBase + ek
 
@@ -334,16 +410,16 @@ class SwipeDecoder private constructor(
             val m = collapsed.length
             prevDp.fill(INF_DIST)
             val k0 = collapsed[0] - 'a'
-            val kx0 = SwipeGeometry.keyX(k0)
-            val ky0 = SwipeGeometry.keyY(k0)
+            val kx0 = geom.keyX(k0)
+            val ky0 = geom.keyY(k0)
             for (t in 0 until 3) {
                 val d = hypot(kx0 - uXY[t * 2], ky0 - uXY[t * 2 + 1])
                 prevDp[t] = d + 0.35f * d * d
             }
             for (j in 1 until m) {
                 val kj = collapsed[j] - 'a'
-                val kx = SwipeGeometry.keyX(kj)
-                val ky = SwipeGeometry.keyY(kj)
+                val kx = geom.keyX(kj)
+                val ky = geom.keyY(kj)
                 var best = INF_DIST
                 for (t in 0 until SAMPLE_COUNT) {
                     if (prevDp[t] < best) best = prevDp[t]
@@ -364,7 +440,7 @@ class SwipeDecoder private constructor(
             }
             val align = endAlignBest / m.toFloat()
 
-            val turnPen = computeTurnPenalty(userTurnsXY, collapsed)
+            val turnPen = computeTurnPenalty(userTurnsXY, collapsed, geom)
             val uni = ln((rank + cfg.uniRankOffset).toDouble()).toFloat()
             val rareTailPen = if (rank > cfg.rareTailRank && cfg.rareTailWeight > 0f) {
                 cfg.rareTailWeight * ln((rank.toDouble() / cfg.rareTailRank.toDouble())).toFloat()
@@ -472,7 +548,7 @@ class SwipeDecoder private constructor(
         return turnsXY
     }
 
-    private fun computeTurnPenalty(userTurnsXY: FloatArray, collapsed: String): Float {
+    private fun computeTurnPenalty(userTurnsXY: FloatArray, collapsed: String, geom: KeyGeometry): Float {
         val turnCount = userTurnsXY.size / 2
         if (turnCount == 0) return 0f
         var sumMin = 0f
@@ -482,7 +558,7 @@ class SwipeDecoder private constructor(
             var best = Float.POSITIVE_INFINITY
             for (j in collapsed.indices) {
                 val k = collapsed[j] - 'a'
-                val d = hypot(tx - SwipeGeometry.keyX(k), ty - SwipeGeometry.keyY(k))
+                val d = hypot(tx - geom.keyX(k), ty - geom.keyY(k))
                 if (d < best) best = d
             }
             sumMin += best
@@ -613,8 +689,8 @@ class SwipeDecoder private constructor(
                 ranks = rankList.toIntArray(),
                 wordIds = widList.toIntArray(),
                 isProperNoun = pnList.toBooleanArray(),
-                templateLens = lenList.toFloatArray(),
-                templatesXY = templatesXY,
+                defaultTemplateLens = lenList.toFloatArray(),
+                defaultTemplatesXY = templatesXY,
                 buckets = buckets,
                 wordToId = wordToId,
                 bigrams = bigrams,

@@ -94,19 +94,37 @@ class PersonalTypingModel private constructor(
         )
 
         private val sessionUnigramCounts = HashMap<String, Int>(1024)
-        private val unknownSessionSeen = HashMap<String, HashSet<Int>>()
+        private val unknownSessionSeen = HashMap<String, HashSet<Long>>()
+        private val seenSessionTexts = HashSet<Pair<Long, String>>()
+        private val distinctSessions = HashSet<Long>()
         private val bigramCounts = HashMap<String, HashMap<String, Int>>(1024)
         private val pendingAccepts = ArrayList<PendingCorrection>()
         private val revertedOperationIds = HashSet<String>()
         private val legacyRevertPairCounts = HashMap<Pair<String, String>, Int>()
-        private var sessionSeq = 0
+        private var syntheticSessionSeq = 0L
         private var sessionTotalTokens = 0
 
-        fun addSessionText(finalText: String?) {
+        /**
+         * Adds a session's committed text. When [sessionId] is provided (the real SQLite session
+         * ID), duplicate text across `draft_commits` and `typing_sessions.final_text` for the same
+         * session is deduplicated and multiple drafts in one session count as ONE distinct session
+         * toward the 3-session unknown-word promotion threshold.
+         */
+        fun addSessionText(finalText: String?, sessionId: Long? = null) {
             if (finalText.isNullOrBlank()) return
-            val sid = ++sessionSeq
-            val tokens = extractCleanTokens(finalText)
+            val trimmed = finalText.trim()
+            if (trimmed.isEmpty()) return
+            val sidKey = if (sessionId != null && sessionId > 0L) {
+                sessionId
+            } else {
+                --syntheticSessionSeq
+            }
+            if (sessionId != null && sessionId > 0L && !seenSessionTexts.add(sidKey to trimmed)) {
+                return
+            }
+            val tokens = extractCleanTokens(trimmed)
             if (tokens.isEmpty()) return
+            distinctSessions.add(sidKey)
             var prevVerified: String? = null
             for (tok in tokens) {
                 val verified = isVerifiedWord(tok)
@@ -120,7 +138,7 @@ class PersonalTypingModel private constructor(
                     prevVerified = tok
                 } else {
                     if (tok.length in 3..24 && tok.all { it in 'a'..'z' }) {
-                        unknownSessionSeen.getOrPut(tok) { HashSet() }.add(sid)
+                        unknownSessionSeen.getOrPut(tok) { HashSet() }.add(sidKey)
                     }
                     prevVerified = null
                 }
@@ -267,7 +285,7 @@ class PersonalTypingModel private constructor(
                 bigramCounts = bigramCounts.mapValues { HashMap(it.value) },
                 charConfusions = charConfusions,
                 verifiedCorrections = verifiedPairs,
-                sessionCount = sessionSeq,
+                sessionCount = distinctSessions.size,
                 totalTokens = totalTokens,
             )
         }
@@ -286,7 +304,13 @@ class PersonalTypingModel private constructor(
         private const val MAX_UNIGRAM_BOOST = 2.4f
         private const val MAX_BIGRAM_BOOST = 2.6f
         private const val MAX_CONFUSION_DISCOUNT = 0.65f
-        private val REVERT_KINDS = setOf("auto_correct_reverted", "edit_undone", "swipe_reverted")
+        private val REVERT_KINDS = setOf(
+            "auto_correct_reverted",
+            "suggestion_reverted",
+            "capitalize_reverted",
+            "edit_undone",
+            "swipe_reverted",
+        )
 
         internal fun extractCleanTokens(text: String): List<String> {
             val out = ArrayList<String>(16)

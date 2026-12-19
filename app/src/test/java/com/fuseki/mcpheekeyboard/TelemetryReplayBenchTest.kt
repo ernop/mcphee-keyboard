@@ -174,10 +174,17 @@ class TelemetryReplayBenchTest {
         }
         val corrections = if (Files.isRegularFile(correctionsFile)) {
             Files.readAllLines(correctionsFile).mapNotNull { line ->
-                val p = line.split('\t', limit = 4)
+                val p = line.split('\t', limit = 7)
                 val sid = p.getOrNull(0)?.toLongOrNull() ?: return@mapNotNull null
                 val kind = p.getOrNull(1)?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-                sid to PersonalTypingModel.CorrectionSample(kind, p.getOrNull(2), p.getOrNull(3))
+                sid to PersonalTypingModel.CorrectionSample(
+                    kind = kind,
+                    beforeWord = p.getOrNull(2),
+                    afterWord = p.getOrNull(3),
+                    operationId = p.getOrNull(4)?.takeIf { it.isNotEmpty() },
+                    targetOperationId = p.getOrNull(5)?.takeIf { it.isNotEmpty() },
+                    outcome = p.getOrNull(6)?.takeIf { it.isNotEmpty() } ?: "applied",
+                )
             }
         } else {
             emptyList()
@@ -211,7 +218,7 @@ class TelemetryReplayBenchTest {
             // Strictly causal training: feed only sessions & corrections from EARLIER sessions (< sid).
             var modelUpdated = false
             while (sessCursor < sessions.size && sessions[sessCursor].first < sid) {
-                personalBuilder.addSessionText(sessions[sessCursor].second)
+                personalBuilder.addSessionText(sessions[sessCursor].second, sessionId = sessions[sessCursor].first)
                 sessCursor++
                 modelUpdated = true
             }
@@ -317,10 +324,17 @@ class TelemetryReplayBenchTest {
         }
         val corrections = if (Files.isRegularFile(correctionsFile)) {
             Files.readAllLines(correctionsFile).mapNotNull { line ->
-                val p = line.split('\t', limit = 4)
+                val p = line.split('\t', limit = 7)
                 val sid = p.getOrNull(0)?.toLongOrNull() ?: return@mapNotNull null
                 val kind = p.getOrNull(1)?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-                sid to PersonalTypingModel.CorrectionSample(kind, p.getOrNull(2), p.getOrNull(3))
+                sid to PersonalTypingModel.CorrectionSample(
+                    kind = kind,
+                    beforeWord = p.getOrNull(2),
+                    afterWord = p.getOrNull(3),
+                    operationId = p.getOrNull(4)?.takeIf { it.isNotEmpty() },
+                    targetOperationId = p.getOrNull(5)?.takeIf { it.isNotEmpty() },
+                    outcome = p.getOrNull(6)?.takeIf { it.isNotEmpty() } ?: "applied",
+                )
             }
         } else {
             emptyList()
@@ -358,7 +372,7 @@ class TelemetryReplayBenchTest {
 
             var modelUpdated = false
             while (sessCursor < sessions.size && sessions[sessCursor].first < sid) {
-                personalBuilder.addSessionText(sessions[sessCursor].second)
+                personalBuilder.addSessionText(sessions[sessCursor].second, sessionId = sessions[sessCursor].first)
                 sessCursor++
                 modelUpdated = true
             }

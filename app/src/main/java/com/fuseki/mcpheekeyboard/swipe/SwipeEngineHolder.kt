@@ -31,7 +31,7 @@ import kotlinx.coroutines.launch
 internal class SwipeEngineCoordinator<D, S>(
     private val applyUserLists: (D, S, List<String>, List<String>) -> Unit,
     private val applyPersonalization: (D, S, TouchCalibration.Profile, PersonalTypingModel) -> Unit,
-    private val applyGeometry: (S, KeyGeometry) -> Unit = { _, _ -> },
+    private val applyGeometry: (D, S, KeyGeometry) -> Unit = { _, _, _ -> },
 ) {
     private val lock = Any()
 
@@ -115,9 +115,10 @@ internal class SwipeEngineCoordinator<D, S>(
     fun updateLayoutGeometry(geometry: KeyGeometry) {
         synchronized(lock) {
             pendingGeometry = geometry
+            val d = decoder
             val s = suggester
-            if (s != null) {
-                applyGeometry(s, geometry)
+            if (d != null && s != null) {
+                applyGeometry(d, s, geometry)
             }
         }
     }
@@ -132,7 +133,7 @@ internal class SwipeEngineCoordinator<D, S>(
         if (pendingCustomWords.isNotEmpty() || pendingIgnoredWords.isNotEmpty()) {
             applyUserLists(builtDecoder, builtSuggester, pendingCustomWords, pendingIgnoredWords)
         }
-        applyGeometry(builtSuggester, pendingGeometry)
+        applyGeometry(builtDecoder, builtSuggester, pendingGeometry)
         if (pendingTouchProfile.isReady || pendingPersonalModel.isReady) {
             applyPersonalization(builtDecoder, builtSuggester, pendingTouchProfile, pendingPersonalModel)
         }
@@ -189,7 +190,8 @@ object SwipeEngineHolder {
             sug.updateTouchCalibration(touch)
             sug.updatePersonalModel(personal)
         },
-        applyGeometry = { sug, geom ->
+        applyGeometry = { dec, sug, geom ->
+            dec.updateLayoutGeometry(geom)
             sug.updateLayoutGeometry(geom)
         },
     )

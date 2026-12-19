@@ -186,4 +186,55 @@ class PersonalTypingModelTest {
         assertEquals("Only op_2 should be cancelled, leaving op_1 and op_4 intact", 2, learned?.second)
         assertNull("Aborted event must not train personal model", model.verifiedCorrection("zzfake"))
     }
+
+    @Test
+    fun deduplicatesSameSessionDraftAndFinalTextAndHonorsSuggestionReverts() {
+        val suggester = loadSuggester()
+        val builder = PersonalTypingModel.Builder(isVerifiedWord = { w -> suggester.isKnownWord(w) })
+
+        // Same text logged both as draft_commits(enter_send), draft_commits(session_close), and
+        // typing_sessions.final_text inside session 42 MUST count as ONE session, never promoting
+        // an unknown token (`zxqvty`) past the 3-distinct-session threshold!
+        builder.addSessionText("Checking zxqvty route now.", sessionId = 42L)
+        builder.addSessionText("Checking zxqvty route now.", sessionId = 42L)
+        builder.addSessionText("Checking zxqvty route now.", sessionId = 42L)
+        // Even a second distinct draft in the SAME session 42 is still only 1 distinct session.
+        builder.addSessionText("Another zxqvty note.", sessionId = 42L)
+
+        // Manual suggestion revert (`suggestion_reverted`) cancels its target operation_id cleanly.
+        builder.addCorrection(
+            PersonalTypingModel.CorrectionSample(
+                kind = "tap_suggestion_accepted",
+                beforeWord = "florb",
+                afterWord = "floor",
+                operationId = "ts_1",
+            ),
+        )
+        builder.addCorrection(
+            PersonalTypingModel.CorrectionSample(
+                kind = "suggestion_reverted",
+                beforeWord = "floor",
+                afterWord = "florb",
+                operationId = "rv_1",
+                targetOperationId = "ts_1",
+            ),
+        )
+
+        val model = builder.build()
+        assertEquals("Multiple drafts in session 42 must count as 1 session", 1, model.sessionCount)
+        assertEquals(
+            "Single-session unknown word must NOT promote via draft+final_text duplication",
+            0f,
+            model.unigramBoostBits("zxqvty"),
+            1e-6f,
+        )
+        assertNull("Reverted manual suggestion must not become a verified correction", model.verifiedCorrection("florb"))
+
+        // Adding genuinely distinct sessions 43 and 44 DOES promote the repeated word cleanly.
+        builder.addSessionText("Talking about zxqvty today.", sessionId = 43L)
+        builder.addSessionText("More zxqvty details.", sessionId = 44L)
+        val promoted = builder.build()
+        assertEquals(3, promoted.sessionCount)
+        assertTrue("Word repeated cleanly across 3 distinct sessions should promote", promoted.unigramBoostBits("zxqvty") > 0f)
+    }
 }

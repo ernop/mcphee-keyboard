@@ -47,6 +47,7 @@ object TouchCalibration {
         val byLetter: Map<Char, KeyCalibration> = emptyMap(),
         val totalSamples: Int = 0,
         val calibratedKeys: Int = 0,
+        val geometryKey: String = "",
     ) {
         val isReady: Boolean get() = totalSamples >= MIN_TOTAL_SAMPLES && calibratedKeys > 0
 
@@ -134,22 +135,25 @@ object TouchCalibration {
     private fun isFiniteBox(box: Box): Boolean =
         box.left.isFinite() && box.top.isFinite() && box.right.isFinite() && box.bottom.isFinite()
 
-    fun buildProfile(aggregates: List<RawKeyAggregate>): Profile {
-        if (aggregates.isEmpty()) return EMPTY
+    fun buildProfile(
+        aggregates: List<RawKeyAggregate>,
+        geometryKey: String = "",
+    ): Profile {
+        if (aggregates.isEmpty()) return Profile(geometryKey = geometryKey)
         val finiteAggs = aggregates.filter(::isFiniteAggregate)
-        if (finiteAggs.isEmpty()) return EMPTY
+        if (finiteAggs.isEmpty()) return Profile(geometryKey = geometryKey)
 
         var total = 0
         for (a in finiteAggs) {
             total += a.count
         }
-        if (total < MIN_TOTAL_SAMPLES) return Profile(totalSamples = total)
+        if (total < MIN_TOTAL_SAMPLES) return Profile(totalSamples = total, geometryKey = geometryKey)
 
         val validAggs = finiteAggs.filter { it.count >= MIN_KEY_SAMPLES }
-        if (validAggs.isEmpty()) return Profile(totalSamples = total)
+        if (validAggs.isEmpty()) return Profile(totalSamples = total, geometryKey = geometryKey)
 
         val meanLogN = validAggs.map { ln(1.0 + it.count) }.average()
-        if (!meanLogN.isFinite()) return Profile(totalSamples = total)
+        if (!meanLogN.isFinite()) return Profile(totalSamples = total, geometryKey = geometryKey)
         val out = HashMap<Char, KeyCalibration>(26)
 
         for (agg in validAggs) {
@@ -188,7 +192,7 @@ object TouchCalibration {
                 widthWeight = widthWeight,
             )
         }
-        return Profile(byLetter = out, totalSamples = total, calibratedKeys = out.size)
+        return Profile(byLetter = out, totalSamples = total, calibratedKeys = out.size, geometryKey = geometryKey)
     }
 
     /**
@@ -198,6 +202,7 @@ object TouchCalibration {
     fun buildFromSamples(
         samples: Iterable<Triple<Char, Float, Float>>,
         geometry: KeyGeometry = SwipeGeometry.DEFAULT_GEOMETRY,
+        geometryKey: String = "",
     ): Profile {
         val count = IntArray(26)
         val sumDx = DoubleArray(26)
@@ -238,7 +243,7 @@ object TouchCalibration {
                 )
             }
         }
-        return buildProfile(aggs)
+        return buildProfile(aggs, geometryKey = geometryKey)
     }
 
     /**

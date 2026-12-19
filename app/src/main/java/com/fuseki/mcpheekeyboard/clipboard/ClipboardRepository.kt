@@ -329,12 +329,16 @@ class ClipboardRepository private constructor(context: Context) {
         systemClipboard.setPrimaryClip(clip)
     }
 
-    /** Returns true when the current OS primary clip carries Android's sensitive flag (password/OTP). */
+    /**
+     * Returns true when the current OS primary clip carries Android's sensitive flag (password/OTP),
+     * or fails closed (returns true) when clipboard metadata cannot be inspected.
+     */
     fun hasSensitivePrimaryClip(): Boolean {
         return try {
             isSensitiveDescription(systemClipboard.primaryClipDescription)
-        } catch (_: Throwable) {
-            false
+        } catch (t: Throwable) {
+            Log.w(TAG, "CLIP_SENSITIVE_CHECK_FAIL_CLOSED err=${t.javaClass.simpleName}")
+            true
         }
     }
 

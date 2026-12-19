@@ -27,6 +27,9 @@ class SwipeEngineCoordinatorTest {
 
         @Volatile
         var personalModel: PersonalTypingModel = PersonalTypingModel.EMPTY
+
+        @Volatile
+        var geometry: com.fuseki.mcpheekeyboard.swipe.KeyGeometry? = null
     }
 
     private fun buildTouchProfile(dx: Float): TouchCalibration.Profile =
@@ -192,5 +195,33 @@ class SwipeEngineCoordinatorTest {
         } finally {
             pool.shutdownNow()
         }
+    }
+
+    @Test
+    fun updateLayoutGeometryAppliesToBothDecoderAndSuggesterBeforeAndAfterPublish() {
+        val coord = SwipeEngineCoordinator<FakeEngine, FakeEngine>(
+            applyUserLists = { _, _, _, _ -> },
+            applyPersonalization = { _, _, _, _ -> },
+            applyGeometry = { dec, sug, geom ->
+                dec.geometry = geom
+                sug.geometry = geom
+            },
+        )
+        val gen = coord.beginStart {}!!
+        val r2Geom = com.fuseki.mcpheekeyboard.ui.KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.R2_MERGED_QWERTY)
+        val c3Geom = com.fuseki.mcpheekeyboard.ui.KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.C3_COMB_3)
+
+        // Geometry set before startup completes must be applied to BOTH engines at publish time.
+        coord.updateLayoutGeometry(r2Geom)
+        val dec = FakeEngine("dec")
+        val sug = FakeEngine("sug")
+        assertTrue(coord.publishIfCurrent(gen, dec, sug) {})
+        assertSame(r2Geom, dec.geometry)
+        assertSame(r2Geom, sug.geometry)
+
+        // Live layout switch must update BOTH engines immediately.
+        coord.updateLayoutGeometry(c3Geom)
+        assertSame(c3Geom, dec.geometry)
+        assertSame(c3Geom, sug.geometry)
     }
 }
