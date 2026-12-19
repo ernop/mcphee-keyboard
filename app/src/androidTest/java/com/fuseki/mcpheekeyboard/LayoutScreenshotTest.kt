@@ -6,14 +6,14 @@ import android.view.View
 import android.widget.LinearLayout
 import androidx.core.content.ContextCompat
 import androidx.test.platform.app.InstrumentationRegistry
-import com.fuseki.mcpheekeyboard.mcphee.McPheeDictSummary
 import com.fuseki.mcpheekeyboard.mcphee.McPheeRuntimeHolder
 import com.fuseki.mcpheekeyboard.suggest.TapSuggestion
 import com.fuseki.mcpheekeyboard.telemetry.TelemetryStore
 import com.fuseki.mcpheekeyboard.ui.ActiveWordStripView
+import com.fuseki.mcpheekeyboard.ui.KeyboardChangerState
 import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
 import com.fuseki.mcpheekeyboard.ui.KeyboardView
-import com.fuseki.mcpheekeyboard.ui.McpheePanelView
+import com.fuseki.mcpheekeyboard.ui.LayoutSwitcherBarView
 import com.fuseki.mcpheekeyboard.ui.McpheeStripView
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
 import org.junit.Assert.assertTrue
@@ -52,7 +52,7 @@ class LayoutScreenshotTest {
             val numberRow: Boolean,
             val activeWord: String,
             val suggestions: List<TapSuggestion>,
-            val openLayoutsPanel: Boolean = false,
+            val openLayoutChanger: Boolean = false,
         )
 
         val specs = listOf(
@@ -135,7 +135,7 @@ class LayoutScreenshotTest {
                 ),
             ),
             Spec(
-                fileName = "panel_layouts_tab.png",
+                fileName = "layout_changer_bar.png",
                 design = PrefsStore.QwertyDesign.R2_MERGED_QWERTY,
                 touchAdaptMode = PrefsStore.TouchAdaptMode.INVISIBLE,
                 profile = TouchCalibration.EMPTY,
@@ -145,7 +145,7 @@ class LayoutScreenshotTest {
                     TapSuggestion("quick", autoCommit = true, kind = TapSuggestion.Kind.CORRECTION),
                     TapSuggestion("wick", autoCommit = false, kind = TapSuggestion.Kind.CORRECTION),
                 ),
-                openLayoutsPanel = true,
+                openLayoutChanger = true,
             ),
         )
 
@@ -158,10 +158,29 @@ class LayoutScreenshotTest {
                     backwardFix = null,
                     activeWordIsUnknown = false,
                     fieldDisabledReason = null,
-                    activeMcpheePanel = spec.openLayoutsPanel,
+                    activeMcpheePanel = false,
                     activeAiPanel = false,
                     activeClipPanel = false,
+                    activeLayoutChanger = spec.openLayoutChanger,
+                    activeLayoutCode = spec.design.chipCode,
                 )
+
+                val layoutSwitcher = LayoutSwitcherBarView(ctx).apply {
+                    visibility = if (spec.openLayoutChanger) View.VISIBLE else View.GONE
+                    render(
+                        KeyboardChangerState.Snapshot(
+                            design = spec.design,
+                            previousDesign = PrefsStore.QwertyDesign.A1_INVERTED_T,
+                            heightPreset = PrefsStore.HeightPreset.TALL,
+                            numberRowEnabled = spec.numberRow,
+                            touchAdaptMode = spec.touchAdaptMode,
+                            slideTypingEnabled = true,
+                            autoCorrectEnabled = true,
+                            autoCapEnabled = true,
+                            hapticsEnabled = true,
+                        ),
+                    )
+                }
 
                 val activeStrip = ActiveWordStripView(ctx)
                 activeStrip.render(
@@ -188,33 +207,13 @@ class LayoutScreenshotTest {
                     setExtraBottomTouchPaddingPx((14 * density).toInt())
                 }
 
-                val panel = McpheePanelView(ctx).apply {
-                    visibility = if (spec.openLayoutsPanel) View.VISIBLE else View.GONE
-                    setPanelHeightPx((310 * density).toInt())
-                    updateState(
-                        profile = "standard",
-                        analysis = null,
-                        originReport = null,
-                        dictSummary = McPheeDictSummary(),
-                        qwertyDesign = spec.design,
-                        touchAdaptMode = spec.touchAdaptMode,
-                        numberRowEnabled = spec.numberRow,
-                    )
-                    if (spec.openLayoutsPanel) {
-                        openTab(McpheePanelView.Tab.LAYOUTS)
-                    }
-                }
-                if (spec.openLayoutsPanel) {
-                    kb.visibility = View.GONE
-                }
-
                 val root = LinearLayout(ctx).apply {
                     orientation = LinearLayout.VERTICAL
                     setBackgroundColor(ContextCompat.getColor(ctx, R.color.keyboard_background))
                     addView(strip)
+                    addView(layoutSwitcher)
                     addView(activeStrip)
                     addView(kb)
-                    addView(panel)
                 }
 
                 val wSpec = View.MeasureSpec.makeMeasureSpec(widthPx, View.MeasureSpec.EXACTLY)

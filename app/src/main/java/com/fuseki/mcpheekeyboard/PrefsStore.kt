@@ -56,7 +56,29 @@ class PrefsStore(context: Context) {
 
     var qwertyDesign: QwertyDesign
         get() = QwertyDesign.fromId(prefs.getString(KEY_QWERTY_DESIGN, QwertyDesign.A1_INVERTED_T.id))
-        set(value) = prefs.edit().putString(KEY_QWERTY_DESIGN, value.id).apply()
+        set(value) {
+            val current = qwertyDesign
+            val editor = prefs.edit().putString(KEY_QWERTY_DESIGN, value.id)
+            if (current != value) {
+                editor.putString(KEY_PREVIOUS_QWERTY_DESIGN, current.id)
+            }
+            editor.apply()
+        }
+
+    var previousQwertyDesign: QwertyDesign?
+        get() = prefs.getString(KEY_PREVIOUS_QWERTY_DESIGN, null)?.let { savedId ->
+            QwertyDesign.entries.firstOrNull { it.id == savedId }
+        }
+        set(value) {
+            val editor = prefs.edit()
+            if (value == null) editor.remove(KEY_PREVIOUS_QWERTY_DESIGN)
+            else editor.putString(KEY_PREVIOUS_QWERTY_DESIGN, value.id)
+            editor.apply()
+        }
+
+    var layoutChangerOpen: Boolean
+        get() = prefs.getBoolean(KEY_LAYOUT_CHANGER_OPEN, false)
+        set(value) = prefs.edit().putBoolean(KEY_LAYOUT_CHANGER_OPEN, value).apply()
 
     var touchAdaptMode: TouchAdaptMode
         get() = TouchAdaptMode.fromId(prefs.getString(KEY_TOUCH_ADAPT_MODE, TouchAdaptMode.OFF.id))
@@ -105,48 +127,102 @@ class PrefsStore(context: Context) {
         val id: String,
         val label: String,
         val shortLabel: String,
+        val chipCode: String,
+        val summary: String,
         val hasTopLevelNav: Boolean,
         val supportsQwertySwipe: Boolean = true,
+        val isExperimental: Boolean = false,
     ) {
         R1_BIG8_QUASI(
             id = "r1_big8_quasi",
             label = "R1: Big-Key 8-Col Quasi-QWERTY (4 rows, 2u \u232b right, left Del)",
             shortLabel = "R1 Big-8",
+            chipCode = "R1",
+            summary = "8-col big keys \u00b7 2u \u232b + left Del",
             hasTopLevelNav = false,
             supportsQwertySwipe = false,
+            isExperimental = true,
         ),
         R2_MERGED_QWERTY(
             id = "r2_merged_qwerty",
             label = "R2: Smart-Merged QWERTY (q\u00b7w, z\u00b7x, j\u00b7k auto-choose, 2u \u232b + left Del)",
             shortLabel = "R2 Merged",
+            chipCode = "R2",
+            summary = "q\u00b7w z\u00b7x j\u00b7k merged \u00b7 2u \u232b + Del",
             hasTopLevelNav = false,
             supportsQwertySwipe = true,
+            isExperimental = true,
         ),
         R3_SPLIT_QWERTY(
             id = "r3_split_qwerty",
             label = "R3: Split-Center QWERTY (center Del / \u232b / \u2715w + q\u00b7z merged)",
             shortLabel = "R3 Split-Q",
+            chipCode = "R3",
+            summary = "Center Del/\u232b/\u2715w \u00b7 q\u00b7z merged",
             hasTopLevelNav = false,
             supportsQwertySwipe = false,
+            isExperimental = true,
         ),
         R4_KALQ(
             id = "r4_kalq",
             label = "R4: KALQ Split Two-Thumb (CHI 2013 authentic + 2.4u \u232b + left Del)",
             shortLabel = "R4 KALQ",
+            chipCode = "R4",
+            summary = "CHI 2013 split \u00b7 2.4u \u232b + Del",
             hasTopLevelNav = false,
             supportsQwertySwipe = false,
+            isExperimental = true,
         ),
         R5_ERNEST_SPLIT(
             id = "r5_ernest_split",
             label = "R5: Personal Split Two-Thumb (195k bigrams: 71% alt, 50/50 thumbs, q\u00b7z)",
             shortLabel = "R5 Personal",
+            chipCode = "R5",
+            summary = "195k bigrams \u00b7 71% alt \u00b7 q\u00b7z",
             hasTopLevelNav = false,
             supportsQwertySwipe = false,
+            isExperimental = true,
         ),
-        A1_INVERTED_T("a1_inverted_t", "A1: Inverted-T (Del over \u232b, 0 extra height)", "A1 Inv-T", true, true),
-        A2_NAV_STRIP("a2_nav_strip", "A2: Top Nav Strip + side-by-side \u232b Del", "A2 Nav", true, true),
-        A3_ONE_HANDED("a3_one_handed", "A3: 1-Handed Right + Inverted-T + word rail", "A3 1-Hand", true, true),
-        CLASSIC("classic", "Classic QWERTY (original layout)", "Classic", false, true);
+        A1_INVERTED_T(
+            id = "a1_inverted_t",
+            label = "A1: Inverted-T (Del over \u232b, 0 extra height)",
+            shortLabel = "A1 Inv-T",
+            chipCode = "A1",
+            summary = "Del over \u232b \u00b7 top-level nav",
+            hasTopLevelNav = true,
+            supportsQwertySwipe = true,
+            isExperimental = false,
+        ),
+        A2_NAV_STRIP(
+            id = "a2_nav_strip",
+            label = "A2: Top Nav Strip + side-by-side \u232b Del",
+            shortLabel = "A2 Nav",
+            chipCode = "A2",
+            summary = "Top nav strip \u00b7 side-by-side \u232b Del",
+            hasTopLevelNav = true,
+            supportsQwertySwipe = true,
+            isExperimental = false,
+        ),
+        A3_ONE_HANDED(
+            id = "a3_one_handed",
+            label = "A3: 1-Handed Right + Inverted-T + word rail",
+            shortLabel = "A3 1-Hand",
+            chipCode = "A3",
+            summary = "1-handed right \u00b7 word rail",
+            hasTopLevelNav = true,
+            supportsQwertySwipe = true,
+            isExperimental = false,
+        ),
+        CLASSIC(
+            id = "classic",
+            label = "Classic QWERTY (original layout)",
+            shortLabel = "Classic",
+            chipCode = "QW",
+            summary = "Original 10-col QWERTY",
+            hasTopLevelNav = false,
+            supportsQwertySwipe = true,
+            isExperimental = false,
+        );
 
         companion object {
             fun fromId(id: String?): QwertyDesign =
@@ -179,6 +255,8 @@ class PrefsStore(context: Context) {
         private const val KEY_TELEMETRY = "telemetry_enabled"
         private const val KEY_HEIGHT_PRESET = "height_preset"
         private const val KEY_QWERTY_DESIGN = "qwerty_design"
+        private const val KEY_PREVIOUS_QWERTY_DESIGN = "previous_qwerty_design"
+        private const val KEY_LAYOUT_CHANGER_OPEN = "layout_changer_open"
         private const val KEY_TOUCH_ADAPT_MODE = "touch_adapt_mode"
         private const val KEY_DEFAULT_PROFILE = "default_profile"
         private const val KEY_PKG_PROFILE_PREFIX = "pkg_profile_"

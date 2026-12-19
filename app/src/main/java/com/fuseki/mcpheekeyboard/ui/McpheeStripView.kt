@@ -38,6 +38,8 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         fun onIssueChipClicked(issue: McPheeIssue)
         fun onToggleAiPanel()
         fun onToggleClipboardPanel()
+        fun onToggleLayoutChanger() {}
+        fun onQuickSwapPreviousLayout() {}
         fun onOpenSettings()
         fun onToggleVoiceInput() {}
         fun onCancelVoiceInput() {}
@@ -64,6 +66,8 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
     private val backwardFixBg: GradientDrawable
     private val chipScroll: HorizontalScrollView
     private val chipRow: LinearLayout
+    private val layoutBtn: TextView
+    private val layoutBg: GradientDrawable
     private val aiBtn: TextView
     private val aiBg: GradientDrawable
     private val clipboardBtn: TextView
@@ -108,6 +112,8 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
     private var activeMcpheePanel: Boolean = false
     private var activeAiPanel: Boolean = false
     private var activeClipPanel: Boolean = false
+    private var activeLayoutChanger: Boolean = false
+    private var activeLayoutCode: String = "A1"
     private var voiceListening: Boolean = false
     private var voicePartialText: String? = null
 
@@ -121,6 +127,8 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         val activeMcpheePanel: Boolean,
         val activeAiPanel: Boolean,
         val activeClipPanel: Boolean,
+        val activeLayoutChanger: Boolean,
+        val activeLayoutCode: String,
         val voiceListening: Boolean,
         val voicePartialText: String?,
     )
@@ -178,6 +186,20 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         }
         barRow.addView(chipScroll, LayoutParams(0, chipHeightPx, 1f))
 
+        layoutBg = makeDrawable()
+        layoutBtn = makeActionChip("A1", layoutBg, padH = dp(8), minW = dp(38)) {
+            listener?.onToggleLayoutChanger()
+        }.apply {
+            contentDescription = "Keyboard layout changer"
+            setOnLongClickListener {
+                listener?.onQuickSwapPreviousLayout()
+                true
+            }
+        }
+        barRow.addView(layoutBtn, LayoutParams(LayoutParams.WRAP_CONTENT, chipHeightPx).apply {
+            marginStart = dp(4)
+        })
+
         aiBg = makeDrawable()
         aiBtn = makeActionChip("AI", aiBg, padH = dp(9), minW = dp(38)) {
             listener?.onToggleAiPanel()
@@ -225,13 +247,14 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
                 !transientNotice.isNullOrBlank()
             val collapseSecondary = urgentRecovery && totalW < dp(280)
             val secondaryVis = if (collapseSecondary) View.GONE else View.VISIBLE
+            if (layoutBtn.visibility != secondaryVis) layoutBtn.visibility = secondaryVis
             if (aiBtn.visibility != secondaryVis) aiBtn.visibility = secondaryVis
             if (clipboardBtn.visibility != secondaryVis) clipboardBtn.visibility = secondaryVis
-            // Keep room for status/AI/Clip/Mic controls (gear moved to McP panel) and a visible center recovery strip.
+            // Keep room for status/Layout/AI/Clip/Mic controls and a visible center recovery strip.
             val reservedControlsW = if (collapseSecondary) {
                 dp(40 + 38 + 16)
             } else {
-                dp(40 + 38 + 44 + 38 + 28)
+                dp(40 + 38 + 38 + 44 + 38 + 32)
             }
             val minCenterStripW = dp(76)
             val allowedFixW = (totalW - reservedControlsW - minCenterStripW).coerceIn(dp(44), dp(184))
@@ -254,6 +277,8 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         transientNotice: String? = null,
         voiceListening: Boolean = false,
         voicePartialText: String? = null,
+        activeLayoutChanger: Boolean = false,
+        activeLayoutCode: String = "A1",
     ) {
         val signature = RenderSignature(
             status = runtimeState.status,
@@ -265,6 +290,8 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
             activeMcpheePanel = activeMcpheePanel,
             activeAiPanel = activeAiPanel,
             activeClipPanel = activeClipPanel,
+            activeLayoutChanger = activeLayoutChanger,
+            activeLayoutCode = activeLayoutCode,
             voiceListening = voiceListening,
             voicePartialText = voicePartialText,
         )
@@ -280,6 +307,8 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
         this.activeMcpheePanel = activeMcpheePanel
         this.activeAiPanel = activeAiPanel
         this.activeClipPanel = activeClipPanel
+        this.activeLayoutChanger = activeLayoutChanger
+        this.activeLayoutCode = activeLayoutCode
         this.voiceListening = voiceListening
         this.voicePartialText = voicePartialText
 
@@ -364,6 +393,17 @@ class McpheeStripView(context: Context) : LinearLayout(context) {
     }
 
     private fun renderPanelToggles() {
+        setTextIfChanged(layoutBtn, activeLayoutCode)
+        layoutBtn.contentDescription = if (activeLayoutChanger) {
+            "Close keyboard layout changer ($activeLayoutCode)"
+        } else {
+            "Open keyboard layout changer ($activeLayoutCode)"
+        }
+        if (activeLayoutChanger) {
+            styleReusableChip(layoutBtn, layoutBg, accentColor, textOnAccent, highlighted = true)
+        } else {
+            styleReusableChip(layoutBtn, layoutBg, btnSurface, textPrimary, highlighted = false)
+        }
         styleReusableChip(aiBtn, aiBg, btnSurface, textPrimary, activeAiPanel)
         styleReusableChip(clipboardBtn, clipboardBg, btnSurface, textPrimary, activeClipPanel)
         if (voiceListening) {

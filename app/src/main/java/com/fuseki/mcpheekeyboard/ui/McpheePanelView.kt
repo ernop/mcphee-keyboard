@@ -70,13 +70,10 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
         fun onAiDiscardResult()
         fun onAiOpenSettings()
         fun onOpenSettings() {}
-        fun onSelectQwertyDesign(design: PrefsStore.QwertyDesign) {}
-        fun onSelectTouchAdaptMode(mode: PrefsStore.TouchAdaptMode) {}
-        fun onToggleNumberRow() {}
         fun onTabChanged(tab: Tab) {}
     }
 
-    enum class Tab { ISSUES, LAYOUTS, AI, CAPS, ORIGINS, DICT }
+    enum class Tab { ISSUES, AI, CAPS, ORIGINS, DICT }
 
     enum class AiScope { SELECTION, FULL_FIELD }
 
@@ -136,9 +133,6 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
 
     private var activeTab: Tab = Tab.ISSUES
     private var currentProfile: String = PrefsStore.PROFILE_STANDARD
-    private var currentQwertyDesign: PrefsStore.QwertyDesign = PrefsStore.QwertyDesign.A1_INVERTED_T
-    private var currentTouchAdaptMode: PrefsStore.TouchAdaptMode = PrefsStore.TouchAdaptMode.OFF
-    private var currentNumberRowEnabled: Boolean = false
     private var currentAnalysis: McPheeAnalysis? = null
     private var currentOriginReport: McPheeOriginReport? = null
     private var currentDictSummary: McPheeDictSummary = McPheeDictSummary()
@@ -185,7 +179,7 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
         topRow.addView(settingsBtn, pillParams(marginEnd = 0))
         addView(topRow, LayoutParams(LayoutParams.MATCH_PARENT, dp(36)))
 
-        // Sub-tabs & full-text quick actions row: Issues | Layouts | AI | Caps | Origins | Dict | Spaces | ◀ | ▶
+        // Sub-tabs & full-text quick actions row: Issues | AI | Caps | Origins | Dict | Spaces | ◀ | ▶
         val tabRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -193,7 +187,6 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
         }
         listOf(
             Tab.ISSUES to "Issues",
-            Tab.LAYOUTS to "Layouts",
             Tab.AI to "AI",
             Tab.CAPS to "Caps",
             Tab.ORIGINS to "Origins",
@@ -277,9 +270,6 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
         dictSummary: McPheeDictSummary,
         aiState: AiUiState = currentAiState,
         wordChooser: WordChooserState = currentWordChooser,
-        qwertyDesign: PrefsStore.QwertyDesign = currentQwertyDesign,
-        touchAdaptMode: PrefsStore.TouchAdaptMode = currentTouchAdaptMode,
-        numberRowEnabled: Boolean = currentNumberRowEnabled,
     ) {
         if (
             profile == currentProfile &&
@@ -287,10 +277,7 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
             originReport == currentOriginReport &&
             dictSummary == currentDictSummary &&
             aiState == currentAiState &&
-            wordChooser == currentWordChooser &&
-            qwertyDesign == currentQwertyDesign &&
-            touchAdaptMode == currentTouchAdaptMode &&
-            numberRowEnabled == currentNumberRowEnabled
+            wordChooser == currentWordChooser
         ) {
             return
         }
@@ -300,9 +287,6 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
         currentDictSummary = dictSummary
         currentAiState = aiState
         currentWordChooser = wordChooser
-        currentQwertyDesign = qwertyDesign
-        currentTouchAdaptMode = touchAdaptMode
-        currentNumberRowEnabled = numberRowEnabled
         dirty = true
         if (visibility == View.VISIBLE) {
             renderBody()
@@ -331,77 +315,10 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
         contentContainer.removeAllViews()
         when (activeTab) {
             Tab.ISSUES -> renderIssuesTab()
-            Tab.LAYOUTS -> renderLayoutsTab()
             Tab.AI -> renderAiTab()
             Tab.CAPS -> renderCapsTab()
             Tab.ORIGINS -> renderOriginsTab()
             Tab.DICT -> renderDictTab()
-        }
-    }
-
-    private fun renderLayoutsTab() {
-        val quickRow = LinearLayout(context).apply {
-            orientation = HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, dp(6))
-        }
-        val numLabel = if (currentNumberRowEnabled) "Num Row: ON" else "Num Row: OFF"
-        quickRow.addView(
-            makeMiniBtn(
-                numLabel,
-                if (currentNumberRowEnabled) accentColor else cardColor,
-                if (currentNumberRowEnabled) textOnAccent else textPrimary,
-            ) { listener?.onToggleNumberRow() },
-            LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) },
-        )
-        PrefsStore.TouchAdaptMode.entries.forEach { mode ->
-            val selected = mode == currentTouchAdaptMode
-            val short = when (mode) {
-                PrefsStore.TouchAdaptMode.OFF -> "Uniform"
-                PrefsStore.TouchAdaptMode.INVISIBLE -> "Invis Adapt"
-                PrefsStore.TouchAdaptMode.VISIBLE -> "Vis Adapt"
-            }
-            quickRow.addView(
-                makeMiniBtn(
-                    short,
-                    if (selected) accentColor else cardColor,
-                    if (selected) textOnAccent else textPrimary,
-                ) { listener?.onSelectTouchAdaptMode(mode) },
-                LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(4) },
-            )
-        }
-        contentContainer.addView(quickRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-
-        for (design in PrefsStore.QwertyDesign.entries) {
-            val selected = design == currentQwertyDesign
-            val row = LinearLayout(context).apply {
-                orientation = HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(10), dp(7), dp(10), dp(7))
-                background = GradientDrawable().apply {
-                    setColor(if (selected) accentColor else cardColor)
-                    cornerRadius = dp(6).toFloat()
-                }
-                setOnClickListener {
-                    listener?.onSelectQwertyDesign(design)
-                    listener?.onClosePanel()
-                }
-            }
-            row.addView(
-                TextView(context).apply {
-                    text = if (selected) "\u2713 ${design.label}" else design.label
-                    setTextColor(if (selected) textOnAccent else textPrimary)
-                    textSize = 12.5f
-                    typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-                },
-                LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT),
-            )
-            contentContainer.addView(
-                row,
-                LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = dp(4)
-                },
-            )
         }
     }
 

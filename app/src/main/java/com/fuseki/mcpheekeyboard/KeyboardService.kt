@@ -70,8 +70,10 @@ import com.fuseki.mcpheekeyboard.ui.ActionUtilityBarView
 import com.fuseki.mcpheekeyboard.ui.ActiveWordStripView
 import com.fuseki.mcpheekeyboard.ui.ClipboardPanelView
 import com.fuseki.mcpheekeyboard.ui.KeyCode
+import com.fuseki.mcpheekeyboard.ui.KeyboardChangerState
 import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
 import com.fuseki.mcpheekeyboard.ui.KeyboardView
+import com.fuseki.mcpheekeyboard.ui.LayoutSwitcherBarView
 import com.fuseki.mcpheekeyboard.ui.McpheePanelView
 import com.fuseki.mcpheekeyboard.ui.McpheeStripView
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
@@ -101,6 +103,7 @@ class KeyboardService :
     KeyboardView.KeyboardActionListener,
     ActionUtilityBarView.Listener,
     McpheeStripView.Listener,
+    LayoutSwitcherBarView.Listener,
     ActiveWordStripView.Listener,
     McpheePanelView.Listener,
     ClipboardPanelView.Listener {
@@ -177,12 +180,14 @@ class KeyboardService :
     private var rootContainer: FrameLayout? = null
     private var utilityBarView: ActionUtilityBarView? = null
     private var stripView: McpheeStripView? = null
+    private var layoutSwitcherBarView: LayoutSwitcherBarView? = null
     private var activeWordStripView: ActiveWordStripView? = null
     private var keyboardView: KeyboardView? = null
     private var mcpheePanelView: McpheePanelView? = null
     private var clipboardPanelView: ClipboardPanelView? = null
 
     private var drawerMode: DrawerMode = DrawerMode.KEYS
+    private var layoutChangerOpen: Boolean = false
     private var pendingLayout: KeyboardLayout = KeyboardLayout.QWERTY
     private var pendingEnterLabel: String = "\u21b5"
     private var currentPackageName: String? = null
@@ -294,7 +299,9 @@ class KeyboardService :
     private val prefsChangeListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
         val nextDesign = prefsStore.qwertyDesign
         val designChanged = lastAppliedDesign != null && lastAppliedDesign != nextDesign
+        layoutChangerOpen = prefsStore.layoutChangerOpen
         applyPrefsToViews()
+        syncDrawerVisibility()
         renderUtilityBar()
         if (designChanged) {
             // Keep telemetry sessions and touch calibration cleanly isolated per physical layout.
@@ -310,6 +317,7 @@ class KeyboardService :
         super.onCreate()
         prefsStore = PrefsStore(this)
         lastAppliedDesign = prefsStore.qwertyDesign
+        layoutChangerOpen = prefsStore.layoutChangerOpen
         prefsStore.registerChangeListener(prefsChangeListener)
         SwipeEngineHolder.updateLayoutGeometry(KeyboardLayout.computeKeyGeometry(prefsStore.qwertyDesign))
         SwipeEngineHolder.ensureStarted(this)
@@ -393,6 +401,10 @@ class KeyboardService :
         val strip = McpheeStripView(this).apply {
             listener = this@KeyboardService
         }
+        val layoutSwitcher = LayoutSwitcherBarView(this).apply {
+            listener = this@KeyboardService
+            visibility = View.GONE
+        }
         val activeWordStrip = ActiveWordStripView(this).apply {
             listener = this@KeyboardService
         }
@@ -419,6 +431,7 @@ class KeyboardService :
             setBackgroundColor(ContextCompat.getColor(this@KeyboardService, R.color.keyboard_background))
             addView(utilityBar)
             addView(strip)
+            addView(layoutSwitcher)
             addView(activeWordStrip)
             addView(kb)
             addView(mPanel)
@@ -467,6 +480,7 @@ class KeyboardService :
 
         utilityBarView = utilityBar
         stripView = strip
+        layoutSwitcherBarView = layoutSwitcher
         activeWordStripView = activeWordStrip
         keyboardView = kb
         mcpheePanelView = mPanel
@@ -588,10 +602,12 @@ class KeyboardService :
         if (!telemetrySessionOpen) {
             openTelemetrySessionIfNeeded()
         }
+        layoutChangerOpen = prefsStore.layoutChangerOpen
         applyPrefsToViews()
         refreshTouchCalibrationAsync(force = false)
         applyLightNavigationBar()
         drawerMode = DrawerMode.KEYS
+        renderLayoutSwitcher()
         syncDrawerVisibility()
         clipboardRepository?.setAutomaticCaptureSuppressed(isSensitiveFieldSession())
         if (!isSensitiveFieldSession()) {
@@ -2214,22 +2230,126 @@ class KeyboardService :
         startActivity(intent)
     }
 
+    override fun onToggleLayoutChanger() {
+        lastSwipeState = null
+        val opening = drawerMode != DrawerMode.KEYS || !layoutChangerOpen
+        if (opening) {
+            drawerMode = DrawerMode.KEYS
+            layoutChangerOpen = true
+        } else {
+            layoutChangerOpen = false
+        }
+        prefsStore.layoutChangerOpen = layoutChangerOpen
+        recordUiTelemetry(
+            "strip_layout_changer",
+            if (opening) "open" else "close",
+            shownSummary = prefsStore.qwertyDesign.id,
+        )
+        syncDrawerVisibility()
+        renderUi()
+    }
+
+    override fun onQuickSwapPreviousLayout() {
+        val target = KeyboardChangerState.swapTargetFor(
+            current = prefsStore.qwertyDesign,
+            previous = prefsStore.previousQwertyDesign,
+        ) ?: return
+        switchQwertyDesignLive(target, controlName = "strip_layout_quick_swap", action = "swap_prev")
+    }
+
     override fun onSelectQwertyDesign(design: PrefsStore.QwertyDesign) {
-        if (prefsStore.qwertyDesign == design) return
-        prefsStore.qwertyDesign = design
-        recordUiTelemetry("panel_layout", "select", shownSummary = design.id)
+        if (prefsStore.qwertyDesign == design) {
+            ensureQwertyVisibleIfNeeded()
+            return
+        }
+        switchQwertyDesignLive(design, controlName = "layout_changer_design", action = "select")
+    }
+
+    override fun onStepQwertyDesign(delta: Int) {
+        val next = KeyboardChangerState.stepDesign(prefsStore.qwertyDesign, delta)
+        switchQwertyDesignLive(
+            next,
+            controlName = "layout_changer_step",
+            action = if (delta >= 0) "next" else "prev",
+        )
+    }
+
+    override fun onSwapPreviousDesign() {
+        val target = KeyboardChangerState.swapTargetFor(
+            current = prefsStore.qwertyDesign,
+            previous = prefsStore.previousQwertyDesign,
+        ) ?: return
+        switchQwertyDesignLive(target, controlName = "layout_changer_swap_prev", action = "swap_prev")
+    }
+
+    override fun onSelectHeightPreset(preset: PrefsStore.HeightPreset) {
+        if (prefsStore.heightPreset == preset) return
+        prefsStore.heightPreset = preset
+        recordUiTelemetry("layout_changer_height", "select", shownSummary = preset.id)
     }
 
     override fun onSelectTouchAdaptMode(mode: PrefsStore.TouchAdaptMode) {
         if (prefsStore.touchAdaptMode == mode) return
         prefsStore.touchAdaptMode = mode
-        recordUiTelemetry("panel_touch_adapt", "select", shownSummary = mode.id)
+        recordUiTelemetry("layout_changer_touch_adapt", "select", shownSummary = mode.id)
     }
 
     override fun onToggleNumberRow() {
         val next = !prefsStore.numberRowEnabled
         prefsStore.numberRowEnabled = next
-        recordUiTelemetry("panel_number_row", if (next) "enable" else "disable")
+        recordUiTelemetry("layout_changer_number_row", if (next) "enable" else "disable")
+    }
+
+    override fun onToggleSlideTyping() {
+        val next = !prefsStore.slideTypingEnabled
+        prefsStore.slideTypingEnabled = next
+        recordUiTelemetry("layout_changer_slide", if (next) "enable" else "disable")
+    }
+
+    override fun onToggleAutoCorrect() {
+        val next = !prefsStore.autoCorrectEnabled
+        prefsStore.autoCorrectEnabled = next
+        recordUiTelemetry("layout_changer_autocorrect", if (next) "enable" else "disable")
+    }
+
+    override fun onToggleAutoCap() {
+        val next = !prefsStore.autoCapEnabled
+        prefsStore.autoCapEnabled = next
+        recordUiTelemetry("layout_changer_autocap", if (next) "enable" else "disable")
+    }
+
+    override fun onToggleHaptics() {
+        val next = !prefsStore.hapticsEnabled
+        prefsStore.hapticsEnabled = next
+        recordUiTelemetry("layout_changer_haptics", if (next) "enable" else "disable")
+    }
+
+    override fun onCloseLayoutChanger() {
+        if (!layoutChangerOpen) return
+        layoutChangerOpen = false
+        prefsStore.layoutChangerOpen = false
+        recordUiTelemetry("layout_changer_done", "close", shownSummary = prefsStore.qwertyDesign.id)
+        syncDrawerVisibility()
+        renderUi()
+    }
+
+    private fun switchQwertyDesignLive(
+        design: PrefsStore.QwertyDesign,
+        controlName: String,
+        action: String,
+    ) {
+        lastSwipeState = null
+        prefsStore.qwertyDesign = design
+        ensureQwertyVisibleIfNeeded()
+        recordUiTelemetry(controlName, action, shownSummary = design.id)
+    }
+
+    private fun ensureQwertyVisibleIfNeeded() {
+        val kb = keyboardView ?: return
+        if (kb.currentLayout != KeyboardLayout.QWERTY) {
+            kb.setLayout(KeyboardLayout.QWERTY)
+            pendingLayout = KeyboardLayout.QWERTY
+        }
     }
 
     private fun cancelVoiceDictation() {
@@ -3999,6 +4119,8 @@ class KeyboardService :
     }
 
     private fun syncDrawerVisibility() {
+        layoutSwitcherBarView?.visibility =
+            if (drawerMode == DrawerMode.KEYS && layoutChangerOpen) View.VISIBLE else View.GONE
         keyboardView?.visibility = if (drawerMode == DrawerMode.KEYS) View.VISIBLE else View.GONE
         mcpheePanelView?.visibility = if (drawerMode.isMcpheePanelOpen) View.VISIBLE else View.GONE
         clipboardPanelView?.visibility = if (drawerMode == DrawerMode.CLIPBOARD) View.VISIBLE else View.GONE
@@ -5829,6 +5951,7 @@ class KeyboardService :
 
     private fun renderUi() {
         renderStrip()
+        renderLayoutSwitcher()
         mcpheePanelView?.updateState(
             profile = currentProfile,
             analysis = latestAnalysis,
@@ -5836,12 +5959,25 @@ class KeyboardService :
             dictSummary = latestDictSummary,
             aiState = aiUiState,
             wordChooser = wordChooserState,
-            qwertyDesign = prefsStore.qwertyDesign,
-            touchAdaptMode = prefsStore.touchAdaptMode,
-            numberRowEnabled = prefsStore.numberRowEnabled,
         )
         clipboardPanelView?.updateClips(recentClips)
         clipboardPanelView?.updatePhrases(savedPhrases)
+    }
+
+    private fun renderLayoutSwitcher() {
+        layoutSwitcherBarView?.render(
+            KeyboardChangerState.Snapshot(
+                design = prefsStore.qwertyDesign,
+                previousDesign = prefsStore.previousQwertyDesign,
+                heightPreset = prefsStore.heightPreset,
+                numberRowEnabled = prefsStore.numberRowEnabled,
+                touchAdaptMode = prefsStore.touchAdaptMode,
+                slideTypingEnabled = prefsStore.slideTypingEnabled,
+                autoCorrectEnabled = prefsStore.autoCorrectEnabled,
+                autoCapEnabled = prefsStore.autoCapEnabled,
+                hapticsEnabled = prefsStore.hapticsEnabled,
+            ),
+        )
     }
 
     private fun renderUtilityBar() {
@@ -5898,6 +6034,8 @@ class KeyboardService :
             transientNotice = transientNotice,
             voiceListening = voiceListening,
             voicePartialText = voicePartialText,
+            activeLayoutChanger = drawerMode == DrawerMode.KEYS && layoutChangerOpen,
+            activeLayoutCode = prefsStore.qwertyDesign.chipCode,
         )
         val selectedSynWord = if (
             hasSelection &&

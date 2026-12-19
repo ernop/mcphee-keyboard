@@ -1,0 +1,112 @@
+package com.fuseki.mcpheekeyboard
+
+import com.fuseki.mcpheekeyboard.ui.KeyboardChangerState
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class KeyboardChangerStateTest {
+
+    @Test
+    fun everyDesignHasUniqueCompactChipCodeAndSummary() {
+        val all = KeyboardChangerState.orderedDesigns()
+        assertEquals(9, all.size)
+        val codes = all.map { it.chipCode }
+        assertEquals("chipCode must be unique per layout", all.size, codes.toSet().size)
+        for (d in all) {
+            assertTrue("chipCode too wide for Row 2: ${d.chipCode}", d.chipCode.length in 2..3)
+            assertTrue("shortLabel blank for ${d.id}", d.shortLabel.isNotBlank())
+            assertTrue("summary blank for ${d.id}", d.summary.isNotBlank())
+        }
+    }
+
+    @Test
+    fun designGroupsPartitionAllEntriesWithoutOverlap() {
+        val (experimental, standard) = KeyboardChangerState.designGroups()
+        assertEquals(
+            listOf(
+                PrefsStore.QwertyDesign.R1_BIG8_QUASI,
+                PrefsStore.QwertyDesign.R2_MERGED_QWERTY,
+                PrefsStore.QwertyDesign.R3_SPLIT_QWERTY,
+                PrefsStore.QwertyDesign.R4_KALQ,
+                PrefsStore.QwertyDesign.R5_ERNEST_SPLIT,
+            ),
+            experimental,
+        )
+        assertEquals(
+            listOf(
+                PrefsStore.QwertyDesign.A1_INVERTED_T,
+                PrefsStore.QwertyDesign.A2_NAV_STRIP,
+                PrefsStore.QwertyDesign.A3_ONE_HANDED,
+                PrefsStore.QwertyDesign.CLASSIC,
+            ),
+            standard,
+        )
+        assertEquals(PrefsStore.QwertyDesign.entries.size, experimental.size + standard.size)
+    }
+
+    @Test
+    fun stepDesignWrapsCleanlyForwardAndBackward() {
+        val all = KeyboardChangerState.orderedDesigns()
+        assertEquals(all.last(), KeyboardChangerState.stepDesign(all.first(), -1))
+        assertEquals(all.first(), KeyboardChangerState.stepDesign(all.last(), +1))
+        assertEquals(PrefsStore.QwertyDesign.R2_MERGED_QWERTY, KeyboardChangerState.stepDesign(PrefsStore.QwertyDesign.R1_BIG8_QUASI, +1))
+        assertEquals(PrefsStore.QwertyDesign.R4_KALQ, KeyboardChangerState.stepDesign(PrefsStore.QwertyDesign.R5_ERNEST_SPLIT, -1))
+        assertEquals(all.first(), KeyboardChangerState.stepDesign(all.first(), all.size))
+        assertEquals(all.first(), KeyboardChangerState.stepDesign(all.first(), -all.size))
+    }
+
+    @Test
+    fun swapTargetOnlyEnabledWhenPreviousDiffersFromCurrent() {
+        assertNull(KeyboardChangerState.swapTargetFor(PrefsStore.QwertyDesign.A1_INVERTED_T, null))
+        assertNull(
+            KeyboardChangerState.swapTargetFor(
+                PrefsStore.QwertyDesign.R2_MERGED_QWERTY,
+                PrefsStore.QwertyDesign.R2_MERGED_QWERTY,
+            ),
+        )
+        assertEquals(
+            PrefsStore.QwertyDesign.A1_INVERTED_T,
+            KeyboardChangerState.swapTargetFor(
+                PrefsStore.QwertyDesign.R5_ERNEST_SPLIT,
+                PrefsStore.QwertyDesign.A1_INVERTED_T,
+            ),
+        )
+
+        val snap = KeyboardChangerState.Snapshot(
+            design = PrefsStore.QwertyDesign.R5_ERNEST_SPLIT,
+            previousDesign = PrefsStore.QwertyDesign.R2_MERGED_QWERTY,
+            heightPreset = PrefsStore.HeightPreset.TALL,
+            numberRowEnabled = true,
+            touchAdaptMode = PrefsStore.TouchAdaptMode.VISIBLE,
+            slideTypingEnabled = true,
+            autoCorrectEnabled = true,
+            autoCapEnabled = true,
+            hapticsEnabled = true,
+        )
+        assertEquals(PrefsStore.QwertyDesign.R2_MERGED_QWERTY, snap.swapTarget)
+    }
+
+    @Test
+    fun headerSummaryReflectsSwipeCapabilityHonestly() {
+        val r5 = KeyboardChangerState.headerSummary(
+            PrefsStore.QwertyDesign.R5_ERNEST_SPLIT,
+            slideTypingEnabled = true,
+        )
+        assertTrue("Expected Tap-only on R5, got: $r5", r5.contains("Tap-only"))
+        assertTrue("Expected position 5/9, got: $r5", r5.contains("(5/9)"))
+
+        val r2On = KeyboardChangerState.headerSummary(
+            PrefsStore.QwertyDesign.R2_MERGED_QWERTY,
+            slideTypingEnabled = true,
+        )
+        assertTrue("Expected Swipe ON on R2, got: $r2On", r2On.contains("Swipe ON"))
+
+        val r2Off = KeyboardChangerState.headerSummary(
+            PrefsStore.QwertyDesign.R2_MERGED_QWERTY,
+            slideTypingEnabled = false,
+        )
+        assertTrue("Expected Swipe OFF on R2, got: $r2Off", r2Off.contains("Swipe OFF"))
+    }
+}

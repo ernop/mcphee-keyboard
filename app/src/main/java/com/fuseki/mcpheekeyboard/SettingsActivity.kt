@@ -59,6 +59,18 @@ class SettingsActivity : AppCompatActivity() {
     private var currentLlmConfig: LlmConfig = LlmConfig()
     private var apiKeyBoundOrigin: String? = null
     private var isUpdatingAiFields: Boolean = false
+    private var isSyncingPrefViews: Boolean = false
+
+    private lateinit var checkHaptics: CheckBox
+    private lateinit var checkNumberRow: CheckBox
+    private lateinit var checkAutoCap: CheckBox
+    private lateinit var checkAutoCorrect: CheckBox
+    private lateinit var checkSlideTyping: CheckBox
+    private lateinit var checkTelemetry: CheckBox
+    private lateinit var designGroup: RadioGroup
+    private lateinit var heightGroup: RadioGroup
+    private lateinit var touchAdaptGroup: RadioGroup
+    private val designEnumToRadioId = HashMap<PrefsStore.QwertyDesign, Int>()
 
     private lateinit var scrollSettings: ScrollView
     private lateinit var textBuildInfo: TextView
@@ -141,6 +153,7 @@ class SettingsActivity : AppCompatActivity() {
         updateBuildInfo()
         updateKeyboardStatus()
         updateSpellCheckerStatus()
+        syncPreferencesFromStore()
         updateTelemetryStatus()
         renderRuntimeStates(McPheeRuntimeHolder.state.value, SwipeEngineHolder.state.value)
     }
@@ -324,48 +337,21 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun setupPreferencesSection() {
-        val checkHaptics = findViewById<CheckBox>(R.id.checkHaptics)
-        val checkNumberRow = findViewById<CheckBox>(R.id.checkNumberRow)
-        val checkAutoCap = findViewById<CheckBox>(R.id.checkAutoCap)
-        val checkAutoCorrect = findViewById<CheckBox>(R.id.checkAutoCorrect)
-        val checkSlideTyping = findViewById<CheckBox>(R.id.checkSlideTyping)
-        val checkTelemetry = findViewById<CheckBox>(R.id.checkTelemetry)
-        val designGroup = findViewById<RadioGroup>(R.id.radioGroupQwertyDesign)
-        val heightGroup = findViewById<RadioGroup>(R.id.radioGroupHeight)
-        val touchAdaptGroup = findViewById<RadioGroup>(R.id.radioGroupTouchAdapt)
-
-        checkHaptics.isChecked = prefsStore.hapticsEnabled
-        checkNumberRow.isChecked = prefsStore.numberRowEnabled
-        checkAutoCap.isChecked = prefsStore.autoCapEnabled
-        checkAutoCorrect.isChecked = prefsStore.autoCorrectEnabled
-        checkSlideTyping.isChecked = prefsStore.slideTypingEnabled
-        checkTelemetry.isChecked = prefsStore.telemetryEnabled
-
-        checkHaptics.setOnCheckedChangeListener { _, isChecked ->
-            prefsStore.hapticsEnabled = isChecked
-        }
-        checkNumberRow.setOnCheckedChangeListener { _, isChecked ->
-            prefsStore.numberRowEnabled = isChecked
-        }
-        checkAutoCap.setOnCheckedChangeListener { _, isChecked ->
-            prefsStore.autoCapEnabled = isChecked
-        }
-        checkAutoCorrect.setOnCheckedChangeListener { _, isChecked ->
-            prefsStore.autoCorrectEnabled = isChecked
-        }
-        checkSlideTyping.setOnCheckedChangeListener { _, isChecked ->
-            prefsStore.slideTypingEnabled = isChecked
-        }
-        checkTelemetry.setOnCheckedChangeListener { _, isChecked ->
-            prefsStore.telemetryEnabled = isChecked
-            updateTelemetryStatus()
-        }
+        checkHaptics = findViewById(R.id.checkHaptics)
+        checkNumberRow = findViewById(R.id.checkNumberRow)
+        checkAutoCap = findViewById(R.id.checkAutoCap)
+        checkAutoCorrect = findViewById(R.id.checkAutoCorrect)
+        checkSlideTyping = findViewById(R.id.checkSlideTyping)
+        checkTelemetry = findViewById(R.id.checkTelemetry)
+        designGroup = findViewById(R.id.radioGroupQwertyDesign)
+        heightGroup = findViewById(R.id.radioGroupHeight)
+        touchAdaptGroup = findViewById(R.id.radioGroupTouchAdapt)
 
         val secondaryTint = ContextCompat.getColorStateList(this, R.color.secondary)
         val primaryTextColor = ContextCompat.getColor(this, R.color.text_primary)
         val designIdToEnum = HashMap<Int, PrefsStore.QwertyDesign>(PrefsStore.QwertyDesign.entries.size)
         designGroup.removeAllViews()
-        var selectedDesignRadioId = View.NO_ID
+        designEnumToRadioId.clear()
         for (design in PrefsStore.QwertyDesign.entries) {
             val rb = RadioButton(this).apply {
                 id = View.generateViewId()
@@ -375,6 +361,7 @@ class SettingsActivity : AppCompatActivity() {
                 textSize = 13.5f
             }
             designIdToEnum[rb.id] = design
+            designEnumToRadioId[design] = rb.id
             designGroup.addView(
                 rb,
                 LinearLayout.LayoutParams(
@@ -382,26 +369,45 @@ class SettingsActivity : AppCompatActivity() {
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                 ),
             )
-            if (design == prefsStore.qwertyDesign) {
-                selectedDesignRadioId = rb.id
-            }
         }
-        if (selectedDesignRadioId != View.NO_ID) {
-            designGroup.check(selectedDesignRadioId)
+
+        syncPreferencesFromStore()
+
+        checkHaptics.setOnCheckedChangeListener { _, isChecked ->
+            if (isSyncingPrefViews) return@setOnCheckedChangeListener
+            prefsStore.hapticsEnabled = isChecked
         }
+        checkNumberRow.setOnCheckedChangeListener { _, isChecked ->
+            if (isSyncingPrefViews) return@setOnCheckedChangeListener
+            prefsStore.numberRowEnabled = isChecked
+        }
+        checkAutoCap.setOnCheckedChangeListener { _, isChecked ->
+            if (isSyncingPrefViews) return@setOnCheckedChangeListener
+            prefsStore.autoCapEnabled = isChecked
+        }
+        checkAutoCorrect.setOnCheckedChangeListener { _, isChecked ->
+            if (isSyncingPrefViews) return@setOnCheckedChangeListener
+            prefsStore.autoCorrectEnabled = isChecked
+        }
+        checkSlideTyping.setOnCheckedChangeListener { _, isChecked ->
+            if (isSyncingPrefViews) return@setOnCheckedChangeListener
+            prefsStore.slideTypingEnabled = isChecked
+        }
+        checkTelemetry.setOnCheckedChangeListener { _, isChecked ->
+            if (isSyncingPrefViews) return@setOnCheckedChangeListener
+            prefsStore.telemetryEnabled = isChecked
+            updateTelemetryStatus()
+        }
+
         designGroup.setOnCheckedChangeListener { _, checkedId ->
+            if (isSyncingPrefViews) return@setOnCheckedChangeListener
             val picked = designIdToEnum[checkedId] ?: return@setOnCheckedChangeListener
             prefsStore.qwertyDesign = picked
             updateTelemetryStatus()
         }
 
-        val heightId = when (prefsStore.heightPreset) {
-            PrefsStore.HeightPreset.COMPACT -> R.id.radioHeightCompact
-            PrefsStore.HeightPreset.TALL -> R.id.radioHeightTall
-            PrefsStore.HeightPreset.NORMAL -> R.id.radioHeightNormal
-        }
-        heightGroup.check(heightId)
         heightGroup.setOnCheckedChangeListener { _, checkedId ->
+            if (isSyncingPrefViews) return@setOnCheckedChangeListener
             prefsStore.heightPreset = when (checkedId) {
                 R.id.radioHeightCompact -> PrefsStore.HeightPreset.COMPACT
                 R.id.radioHeightTall -> PrefsStore.HeightPreset.TALL
@@ -409,19 +415,53 @@ class SettingsActivity : AppCompatActivity() {
             }
         }
 
-        val adaptId = when (prefsStore.touchAdaptMode) {
-            PrefsStore.TouchAdaptMode.OFF -> R.id.radioTouchAdaptOff
-            PrefsStore.TouchAdaptMode.INVISIBLE -> R.id.radioTouchAdaptInvisible
-            PrefsStore.TouchAdaptMode.VISIBLE -> R.id.radioTouchAdaptVisible
-        }
-        touchAdaptGroup.check(adaptId)
         touchAdaptGroup.setOnCheckedChangeListener { _, checkedId ->
+            if (isSyncingPrefViews) return@setOnCheckedChangeListener
             prefsStore.touchAdaptMode = when (checkedId) {
                 R.id.radioTouchAdaptInvisible -> PrefsStore.TouchAdaptMode.INVISIBLE
                 R.id.radioTouchAdaptVisible -> PrefsStore.TouchAdaptMode.VISIBLE
                 else -> PrefsStore.TouchAdaptMode.OFF
             }
             updateTelemetryStatus()
+        }
+    }
+
+    private fun syncPreferencesFromStore() {
+        if (!::designGroup.isInitialized) return
+        isSyncingPrefViews = true
+        try {
+            checkHaptics.isChecked = prefsStore.hapticsEnabled
+            checkNumberRow.isChecked = prefsStore.numberRowEnabled
+            checkAutoCap.isChecked = prefsStore.autoCapEnabled
+            checkAutoCorrect.isChecked = prefsStore.autoCorrectEnabled
+            checkSlideTyping.isChecked = prefsStore.slideTypingEnabled
+            checkTelemetry.isChecked = prefsStore.telemetryEnabled
+
+            designEnumToRadioId[prefsStore.qwertyDesign]?.let { radioId ->
+                if (designGroup.checkedRadioButtonId != radioId) {
+                    designGroup.check(radioId)
+                }
+            }
+
+            val heightId = when (prefsStore.heightPreset) {
+                PrefsStore.HeightPreset.COMPACT -> R.id.radioHeightCompact
+                PrefsStore.HeightPreset.TALL -> R.id.radioHeightTall
+                PrefsStore.HeightPreset.NORMAL -> R.id.radioHeightNormal
+            }
+            if (heightGroup.checkedRadioButtonId != heightId) {
+                heightGroup.check(heightId)
+            }
+
+            val adaptId = when (prefsStore.touchAdaptMode) {
+                PrefsStore.TouchAdaptMode.OFF -> R.id.radioTouchAdaptOff
+                PrefsStore.TouchAdaptMode.INVISIBLE -> R.id.radioTouchAdaptInvisible
+                PrefsStore.TouchAdaptMode.VISIBLE -> R.id.radioTouchAdaptVisible
+            }
+            if (touchAdaptGroup.checkedRadioButtonId != adaptId) {
+                touchAdaptGroup.check(adaptId)
+            }
+        } finally {
+            isSyncingPrefViews = false
         }
     }
 
