@@ -2035,7 +2035,7 @@ class KeyboardService :
         } else {
             null
         }
-        if (addSpace) {
+        if (applied && addSpace) {
             markAutoInsertedSpace(
                 buildPostEditAnchor(
                     preCaret = preCaret,
@@ -5843,13 +5843,6 @@ class KeyboardService :
             operationId = revOpId,
             targetOperationId = state.operationId,
         )
-        if (!revertEdit.editorAccepted) {
-            // Nothing changed in the field: keep the correction's revert state (and do not suppress
-            // the original word) so the same Backspace or Undo can try again.
-            showTransientNotice("Revert skipped: editor rejected edit")
-            renderStrip()
-            return RevertResult.NOT_APPLIED
-        }
         if (revertEdit == TextEditPlanner.ReplacementOutcome.MISMATCH) {
             // The original word is not back, so it is not suppressed. The recovery path is an undo
             // record built from two reads proven to cover the whole field (before and after this
@@ -5875,6 +5868,13 @@ class KeyboardService :
             showTransientNotice(if (restore != null) "Revert left unexpected text; Undo restores it" else "Revert left unexpected text")
             renderStrip()
             return RevertResult.PARTIAL
+        }
+        if (!revertEdit.editorAccepted) {
+            // Nothing changed in the field: keep the correction's revert state (and do not suppress
+            // the original word) so the same Backspace or Undo can try again.
+            showTransientNotice("Revert skipped: editor rejected edit")
+            renderStrip()
+            return RevertResult.NOT_APPLIED
         }
         sessionRevertedWords.add(state.originalWord.replace('\u2019', '\'').lowercase(Locale.US))
         lastAutoCorrectState = null
@@ -7145,6 +7145,12 @@ class KeyboardService :
         )
         if (outcome != TextEditPlanner.ReplacementOutcome.APPLIED) {
             Log.w(TAG, "REPLACEMENT_NOT_VERIFIED outcome=${outcome.name}")
+        }
+        if (outcome == TextEditPlanner.ReplacementOutcome.MISMATCH) {
+            // The field no longer matches what local typing state assumes; callers skip every
+            // acceptance effect (editorAccepted is false).
+            invalidateLocalTypingState()
+            showTransientNotice("Edit left unexpected text")
         }
         return outcome
     }

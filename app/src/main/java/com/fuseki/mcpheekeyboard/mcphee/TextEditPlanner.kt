@@ -656,8 +656,11 @@ object TextEditPlanner {
         MISMATCH("unverified", "READBACK_MISMATCH"),
         ;
 
-        /** Applied, or accepted by the editor without proof either way; never a proven no-op. */
-        val editorAccepted: Boolean get() = this != NO_OP && this != EDITOR_REJECTED
+        /**
+         * Applied, or accepted without proof either way. Never a proven no-op, a refusal, or a
+         * visibly wrong result ([MISMATCH]): no acceptance effect may follow those.
+         */
+        val editorAccepted: Boolean get() = this == APPLIED || this == UNREADABLE || this == AMBIGUOUS
     }
 
     /**

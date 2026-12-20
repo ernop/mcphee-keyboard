@@ -162,6 +162,7 @@ class ReplacementOutcomeTest {
         // deleteSurroundingText removed "helo", then commitText returned false: the word is gone.
         val deletedOnly = classify("say ", endOfWord("say "), committedOk = false)
         assertEquals(ReplacementOutcome.MISMATCH, deletedOnly)
+        assertFalse("no acceptance effect may follow a visibly wrong edit", deletedOnly.editorAccepted)
         // The same refusal with the field unchanged is a plain rejection.
         assertEquals(ReplacementOutcome.EDITOR_REJECTED, classify("say helo", endOfWord("say "), committedOk = false))
         assertEquals(ReplacementOutcome.EDITOR_REJECTED, classify("say helo", endOfWord("say "), deletedOk = false, committedOk = false))

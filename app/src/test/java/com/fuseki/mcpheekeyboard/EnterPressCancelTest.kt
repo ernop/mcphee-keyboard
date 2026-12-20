@@ -19,6 +19,14 @@ class EnterPressCancelTest {
     }
 
     @Test
+    fun onlyEnterNeedsEveryBatchedSampleChecked() {
+        assertTrue(KeyboardHitTester.holdsOnlyOnItsKey(KeyCode.ENTER))
+        for (code in listOf('a'.code, KeyCode.SPACE, KeyCode.DELETE, KeyCode.RIGHT, KeyCode.SHIFT)) {
+            assertFalse(KeyboardHitTester.holdsOnlyOnItsKey(code))
+        }
+    }
+
+    @Test
     fun otherKeysKeepTheirMovementAllowance() {
         // Letters, Space, Backspace, and arrows still retarget or keep their key under the
         // letter-width movement threshold, so leaving the key alone never cancels them.

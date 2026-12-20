@@ -180,7 +180,13 @@ object KeyboardHitTester {
         pressCol: Int,
         pointerRow: Int,
         pointerCol: Int,
-    ): Boolean = startKeyCode != KeyCode.ENTER || (pointerRow == pressRow && pointerCol == pressCol)
+    ): Boolean = !holdsOnlyOnItsKey(startKeyCode) || (pointerRow == pressRow && pointerCol == pressCol)
+
+    /**
+     * True for keys whose press ends the moment any pointer sample is off the key (see
+     * [pressStillOnKey]); callers check every batched sample for these, not only the latest.
+     */
+    fun holdsOnlyOnItsKey(startKeyCode: Int): Boolean = startKeyCode == KeyCode.ENTER
 
     fun resolveMoveRetarget(
         startKeyCode: Int,
