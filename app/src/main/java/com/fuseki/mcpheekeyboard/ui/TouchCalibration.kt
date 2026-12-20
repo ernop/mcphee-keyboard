@@ -309,7 +309,7 @@ object TouchCalibration {
                 rowLetterBounds[r] = rowMinL to rowMaxR
             }
         }
-        if (letterRowIndices.isEmpty() || letterWidths.size < 16) return null
+        if (letterRowIndices.isEmpty() || letterWidths.size < 8) return null
 
         letterWidths.sort()
         letterHeights.sort()
@@ -379,7 +379,7 @@ object TouchCalibration {
                 )
             }
         }
-        if (sites.size < 16) return null
+        if (sites.size < 8) return null
 
         val ay2 = Y_ANISOTROPY * Y_ANISOTROPY
         val halfGapX = marginPx * 0.5f

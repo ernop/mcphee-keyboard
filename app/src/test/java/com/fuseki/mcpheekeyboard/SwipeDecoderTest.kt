@@ -275,6 +275,103 @@ class SwipeDecoderTest {
     }
 
     @Test
+    fun decodesSwipesAcrossDeeperC9FamilyC10ToC15() {
+        val localDecoder = SwipeDecoder.fromAssets(en30kText, bigramsText, TestLexiconAssets.lexiconFilter)
+        val expectedBySwipe = mapOf(
+            "dont" to "don't",
+            "im" to "I'm",
+            "youre" to "you're",
+            "cant" to "can't",
+            "thats" to "that's",
+        )
+        val words = listOf(
+            "the" to null,
+            "and" to null,
+            "hello" to null,
+            "world" to null,
+            "word" to null,
+            "quick" to null,
+            "keyboard" to null,
+            "people" to null,
+            "because" to null,
+            "running" to null,
+            "apple" to null,
+            "there" to null,
+            "to" to "want",
+            "good" to "a",
+            "this" to null,
+            "that" to null,
+            "with" to null,
+            "from" to null,
+            "about" to null,
+            "would" to null,
+            "should" to null,
+            "could" to null,
+            "think" to null,
+            "right" to null,
+            "going" to null,
+            "something" to null,
+            "important" to null,
+            "different" to null,
+            "tomorrow" to null,
+            "actually" to null,
+            "have" to null,
+            "everything" to null,
+            "very" to null,
+            "zero" to null,
+            "box" to null,
+            "dont" to null,
+            "youre" to null,
+            "cant" to null,
+            "thats" to null,
+        )
+        val specs = listOf(
+            PrefsStore.QwertyDesign.C10_SUPER_6COL to 75.0,
+            PrefsStore.QwertyDesign.C11_SUPER_DEL to 70.0,
+            PrefsStore.QwertyDesign.C12_GIANT_5COL to 65.0,
+            PrefsStore.QwertyDesign.C13_TWO_ROW to 65.0,
+            PrefsStore.QwertyDesign.C14_TWO_ROW_6X2 to 60.0,
+            PrefsStore.QwertyDesign.C15_TWO_ROW_5X2 to 50.0,
+        )
+        for ((design, minCleanTop1Pct) in specs) {
+            val geom = KeyboardLayout.computeKeyGeometry(design)
+            localDecoder.updateLayoutGeometry(geom)
+            var cleanTop1 = 0
+            var cleanTop3 = 0
+            var noisyTop1 = 0
+            var noisyTop3 = 0
+            var tested = 0
+            for ((idx, pair) in words.withIndex()) {
+                val (letters, prev) = pair
+                // Skip any word whose collapsed letters all sit on a single physical key (0 swipe distance).
+                val uniquePts = letters.map { ch -> geom.keyX(ch - 'a') to geom.keyY(ch - 'a') }.toSet()
+                if (uniquePts.size < 2) continue
+                tested++
+                val expected = expectedBySwipe[letters] ?: letters
+                val cleanPts = simulateHumanSwipeOnGeometry(geom, letters, 0.08f, 0.15f, 0f, 0f, 10L + idx)
+                val cleanOut = localDecoder.decode(cleanPts, previousWord = prev, maxResults = 5).map { it.word }
+                if (cleanOut.firstOrNull() == expected) cleanTop1++
+                if (expected in cleanOut.take(3)) cleanTop3++
+
+                val noisyPts = simulateHumanSwipeOnGeometry(geom, letters, 0.18f, 0.22f, 0.10f, 0.08f, 100L + idx)
+                val noisyOut = localDecoder.decode(noisyPts, previousWord = prev, maxResults = 5).map { it.word }
+                if (noisyOut.firstOrNull() == expected) noisyTop1++
+                if (expected in noisyOut.take(3)) noisyTop3++
+            }
+            val cleanPct = 100.0 * cleanTop1 / tested
+            val cleanT3Pct = 100.0 * cleanTop3 / tested
+            val noisyPct = 100.0 * noisyTop1 / tested
+            val noisyT3Pct = 100.0 * noisyTop3 / tested
+            println(
+                "SwipeDecoder ${design.chipCode}: clean=$cleanTop1/$tested (${cleanPct.toInt()}%)/top3=${cleanT3Pct.toInt()}% " +
+                    "noisy=$noisyTop1/$tested (${noisyPct.toInt()}%)/top3=${noisyT3Pct.toInt()}%",
+            )
+            assertTrue("${design.chipCode} clean top-1 $cleanPct% < $minCleanTop1Pct%", cleanPct >= minCleanTop1Pct)
+            assertTrue("${design.chipCode} clean top-3 $cleanT3Pct% < 80%", cleanT3Pct >= 80.0)
+        }
+    }
+
+    @Test
     fun filtersJunkTwoLetterCodesAndSupportsBigramBoost() {
         assertEquals(100_000, bigramTable.size)
 

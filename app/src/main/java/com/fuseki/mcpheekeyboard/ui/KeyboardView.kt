@@ -742,11 +742,12 @@ class KeyboardView @JvmOverloads constructor(
                 val displayLabel = displayLabelFor(keyDef)
                 textPaint.color = fgColor
                 if (keyDef.mergedChars.length >= 4 && displayLabel.length >= 7) {
-                    // Render 4-letter superkeys (e.g., j·q·x·z) as two crisp stacked pairs so every letter stays large.
+                    // Render 4+ letter superkeys (e.g., i·j·g·v, o·k·p·z·x) as two crisp stacked lines so every letter stays legible.
                     val chars = keyDef.mergedChars.let { if (shiftMode != ShiftMode.OFF) it.uppercase() else it.lowercase() }
-                    val topLine = "${chars[0]}\u00b7${chars[1]}"
-                    val botLine = "${chars[2]}\u00b7${chars[3]}"
-                    textPaint.textSize = keyTextSize * 0.58f
+                    val splitAt = (chars.length + 1) / 2
+                    val topLine = chars.substring(0, splitAt).toCharArray().joinToString("\u00b7")
+                    val botLine = chars.substring(splitAt).toCharArray().joinToString("\u00b7")
+                    textPaint.textSize = keyTextSize * if (splitAt >= 3) 0.52f else 0.58f
                     textPaint.isFakeBoldText = false
                     val lineOffset = textPaint.textSize * 0.56f
                     val baseY = labelCenterY - (textPaint.descent() + textPaint.ascent()) / 2f

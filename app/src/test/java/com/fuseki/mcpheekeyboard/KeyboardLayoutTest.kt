@@ -287,7 +287,15 @@ class KeyboardLayoutTest {
                 PrefsStore.QwertyDesign.C6_COMB_6,
                 PrefsStore.QwertyDesign.C8_COMB_8,
                 PrefsStore.QwertyDesign.C9_SUPER_NAV,
+                PrefsStore.QwertyDesign.C13_TWO_ROW,
                 -> 7.0
+                PrefsStore.QwertyDesign.C10_SUPER_6COL,
+                PrefsStore.QwertyDesign.C11_SUPER_DEL,
+                PrefsStore.QwertyDesign.C14_TWO_ROW_6X2,
+                -> 6.0
+                PrefsStore.QwertyDesign.C12_GIANT_5COL,
+                PrefsStore.QwertyDesign.C15_TWO_ROW_5X2,
+                -> 5.0
                 PrefsStore.QwertyDesign.R3_SPLIT_QWERTY -> 9.6
                 PrefsStore.QwertyDesign.R4_KALQ -> 8.5
                 PrefsStore.QwertyDesign.R5_ERNEST_SPLIT -> 8.4
@@ -376,6 +384,51 @@ class KeyboardLayoutTest {
         assertTrue("C9 ? must sit immediately left of .", qIdx >= 0 && dotIdx == qIdx + 1)
         assertTrue("C9 ! must be moved off main face into submenu/long-press", c9Flat.none { it.label == "!" })
         assertTrue("C9 ✕w lives on suggestion strip, not bottom row", row3.none { it.code == KeyCode.DEL_WORD })
+
+        // C10-C15 deeper C9 family invariants: equal-width Del immediately left of ⌫ on Row 2,
+        // contiguous ← →, ? immediately left of ., no ↑/↓ or ! on main face, and strictly 2 letter rows on C13-C15.
+        val expectedLetterKeyCounts = mapOf(
+            PrefsStore.QwertyDesign.C10_SUPER_6COL to 16,
+            PrefsStore.QwertyDesign.C11_SUPER_DEL to 14,
+            PrefsStore.QwertyDesign.C12_GIANT_5COL to 13,
+            PrefsStore.QwertyDesign.C13_TWO_ROW to 13,
+            PrefsStore.QwertyDesign.C14_TWO_ROW_6X2 to 12,
+            PrefsStore.QwertyDesign.C15_TWO_ROW_5X2 to 10,
+        )
+        for ((design, expectedCount) in expectedLetterKeyCounts) {
+            val rows = KeyboardLayout.QWERTY.getRows(false, design)
+            val flat = rows.flatten()
+            assertEquals("$design letter key count", expectedCount, flat.count { it.isLetterKey })
+            assertTrue("$design must omit ↑/↓", flat.none { it.code == KeyCode.UP || it.code == KeyCode.DOWN })
+            assertTrue("$design must omit ! from main face", flat.none { it.label == "!" })
+            assertTrue("$design ✕w lives on suggestion strip", flat.none { it.code == KeyCode.DEL_WORD })
+            val r2 = rows[2]
+            val dIdx = r2.indexOfFirst { it.code == KeyCode.FORWARD_DELETE }
+            val bIdx = r2.indexOfFirst { it.code == KeyCode.DELETE }
+            assertTrue("$design Del immediately left of ⌫ on Row 2", dIdx >= 0 && bIdx == dIdx + 1)
+            assertEquals("$design equal-width Del and ⌫", r2[dIdx].width, r2[bIdx].width, 1e-4f)
+            val arrowRow = rows.firstOrNull { row -> row.any { it.code == KeyCode.LEFT } }
+            assertTrue(
+                "$design must place ← → contiguously",
+                arrowRow != null && arrowRow.indexOfFirst { it.code == KeyCode.LEFT }.let { i ->
+                    i >= 0 && arrowRow.getOrNull(i + 1)?.code == KeyCode.RIGHT
+                },
+            )
+            val r3 = rows[3]
+            val qI = r3.indexOfFirst { it.label == "?" }
+            val dotI = r3.indexOfFirst { it.label == "." }
+            assertTrue("$design ? must sit immediately left of .", qI >= 0 && dotI == qI + 1)
+            if (design in setOf(
+                    PrefsStore.QwertyDesign.C13_TWO_ROW,
+                    PrefsStore.QwertyDesign.C14_TWO_ROW_6X2,
+                    PrefsStore.QwertyDesign.C15_TWO_ROW_5X2,
+                )
+            ) {
+                val letterRowCount = rows.count { r -> r.any { it.isLetterKey } }
+                assertEquals("$design must pack all 26 letters into 2 letter rows", 2, letterRowCount)
+                assertTrue("$design Row 2 must hold no letter keys", r2.none { it.isLetterKey })
+            }
+        }
 
         // Arrow keys never slide-retarget onto Enter or Delete
         assertEquals(

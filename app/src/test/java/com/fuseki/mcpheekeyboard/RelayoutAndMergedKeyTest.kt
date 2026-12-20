@@ -81,7 +81,12 @@ class RelayoutAndMergedKeyTest {
             )
             assertNotNull("${design.name} must produce a valid VoronoiLayout", layout)
             layout!!
-            assertTrue("${design.name} should have >=18 letter cells, got ${layout.cells.size}", layout.cells.size >= 18)
+            val expectedLetterCells = rows.flatten().count { it.isLetterKey }
+            assertEquals(
+                "${design.name} Voronoi cell count must match letter keys",
+                expectedLetterCells,
+                layout.cells.size,
+            )
 
             for (cell in layout.cells) {
                 assertTrue("${design.name} cell ${cell.ch} >=3 vertices", cell.polygon.size >= 3)
@@ -284,6 +289,40 @@ class RelayoutAndMergedKeyTest {
             assertEquals("everything", everythingSugs.firstOrNull()?.word)
             assertTrue("Expected 7-merge 'everything' to auto-commit on $design", everythingSugs.first().autoCommit)
             assertFalse("Valid word 'good' must stay exact on $design", suggester.suggestForBoundary("good").firstOrNull()?.autoCommit == true)
+        }
+
+        // C10-C15 deeper C9 superkey family (16k -> 14k -> 13k 5-col -> 13k 2-row -> 12k 6x2 -> 10k 5x2)
+        val deeperC9Designs = listOf(
+            PrefsStore.QwertyDesign.C10_SUPER_6COL,
+            PrefsStore.QwertyDesign.C11_SUPER_DEL,
+            PrefsStore.QwertyDesign.C12_GIANT_5COL,
+            PrefsStore.QwertyDesign.C13_TWO_ROW,
+            PrefsStore.QwertyDesign.C14_TWO_ROW_6X2,
+            PrefsStore.QwertyDesign.C15_TWO_ROW_5X2,
+        )
+        for (design in deeperC9Designs) {
+            val geom = KeyboardLayout.computeKeyGeometry(design)
+            assertEquals("$design must include 4-way i·j·g·v", "ijgv", geom.mergedGroupOf('g'))
+            suggester.updateLayoutGeometry(geom)
+            // Build the primary-key tap string for each real word using this layout's exact primary key codes
+            val rows = KeyboardLayout.QWERTY.getRows(false, design)
+            val charToPrimary = HashMap<Char, Char>(26)
+            for (k in rows.flatten()) {
+                val p = k.primaryLetter ?: continue
+                for (ch in k.representedLetters()) {
+                    charToPrimary[ch] = p
+                }
+            }
+            fun tapFor(word: String): String = word.map { charToPrimary.getValue(it) }.joinToString("")
+            for (target in listOf("everything", "question", "keyboard", "people", "because", "different", "important")) {
+                val tapped = tapFor(target)
+                val sugs = suggester.suggestForBoundary(tapped)
+                assertEquals("$design failed to decode '$target' from '$tapped' (got ${sugs.take(3).map { it.word }})", target, sugs.firstOrNull()?.word)
+                assertTrue("$design should auto-commit '$target' from '$tapped'", sugs.first().autoCommit || tapped == target)
+            }
+            // Single-letter words "a" and "I" must always stay accessible via their primary superkey codes
+            assertEquals('a', charToPrimary['a'])
+            assertEquals('i', charToPrimary['i'])
         }
     }
 
