@@ -332,6 +332,17 @@ class PrefsStore(context: Context) {
             isExperimental = true,
             isCombinableSeries = true,
         ),
+        C16_ASTRA_C(
+            id = "c16_astra_c",
+            label = "C16 Astra: 10-Key Balanced (Shift 12.5%, \u25c0W/W\u25b6 on R2, 5 large R3 · 96.6%)",
+            shortLabel = "C16 Astra",
+            chipCode = "16A",
+            summary = "10k Astra C \u00b7 Shift 12.5% \u00b7 \u25c0W/W\u25b6 R2 \u00b7 5 large R3",
+            hasTopLevelNav = false,
+            supportsQwertySwipe = true,
+            isExperimental = true,
+            isCombinableSeries = true,
+        ),
         C17_C9_9K(
             id = "c17_c9_9k",
             label = "C17: 9-Key Uniform 5/5/5 (all 15 keys equal 14.3mm, max 4/key · 95.2%)",

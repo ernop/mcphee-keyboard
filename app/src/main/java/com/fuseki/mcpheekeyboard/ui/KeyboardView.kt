@@ -157,6 +157,7 @@ class KeyboardView @JvmOverloads constructor(
             val row: Int,
             val col: Int,
             val arrowCode: Int,
+            val flickActionCode: Int,
             val downX: Float,
             val downY: Float,
             val downTimeMs: Long,
@@ -325,6 +326,7 @@ class KeyboardView @JvmOverloads constructor(
 
     private val baseKeyHeight = resources.getDimension(R.dimen.key_height)
     private val keyMarginH = resources.getDimension(R.dimen.key_margin_h)
+    private val bottomRowMarginH = BOTTOM_ROW_MARGIN_H_DP * density
     private val keyMarginV = resources.getDimension(R.dimen.key_margin_v)
     private val keyCornerRadius = resources.getDimension(R.dimen.key_corner_radius)
     private val keyTextSize = resources.getDimension(R.dimen.key_text_size)
@@ -462,7 +464,11 @@ class KeyboardView @JvmOverloads constructor(
         val coerced = px.coerceAtLeast(0)
         if (extraBottomTouchPadPx == coerced) return
         extraBottomTouchPadPx = coerced
-        staticBitmapDirty = true
+        if (width > 0) {
+            calculateKeyPositions()
+        } else {
+            staticBitmapDirty = true
+        }
         requestLayout()
         invalidate()
     }
@@ -478,6 +484,9 @@ class KeyboardView @JvmOverloads constructor(
         staticKeysCanvas = null
         staticBitmapDirty = true
     }
+
+    private fun bottomRowExtraPaintPx(): Float =
+        min(BOTTOM_ROW_EXTRA_PAINT_DP * density, extraBottomTouchPadPx.toFloat()).coerceAtLeast(0f)
 
     private fun rowHeightPx(rowIndex: Int, rowCount: Int, scaledKeyH: Float): Float {
         val row = keyDefs.getOrNull(rowIndex)
@@ -495,7 +504,11 @@ class KeyboardView @JvmOverloads constructor(
             1.0f
         }
         val baseH = scaledKeyH * fiveRowScale
-        return if (rowIndex == rowCount - 1) baseH * BOTTOM_ROW_HEIGHT_MULT else baseH
+        return if (rowIndex == rowCount - 1) {
+            baseH * BOTTOM_ROW_HEIGHT_MULT + bottomRowExtraPaintPx()
+        } else {
+            baseH
+        }
     }
 
     fun currentKeyboardHeightPx(): Int {
@@ -508,7 +521,8 @@ class KeyboardView @JvmOverloads constructor(
             total += rowHeightPx(i, rowCount, scaledKeyH)
             if (i < rowCount - 1) total += keyMarginV
         }
-        return total.toInt() + extraBottomTouchPadPx
+        val remainingBottomPad = (extraBottomTouchPadPx - bottomRowExtraPaintPx().toInt()).coerceAtLeast(0)
+        return total.toInt() + remainingBottomPad
     }
 
     private fun refreshRows() {
@@ -551,20 +565,22 @@ class KeyboardView @JvmOverloads constructor(
         var y = keyMarginV * 0.72f
         for ((rowIdx, row) in keyDefs.withIndex()) {
             val rowH = rowHeightPx(rowIdx, rowCount, scaledKeyH)
-            val rowBaseRects = mutableListOf<RectF>()
-            val rowBaseBoxes = ArrayList<TouchCalibration.Box>(row.size)
-            val rowHitBoxes = ArrayList<KeyHitBox>(row.size)
-            val totalWeight = row.sumOf { it.width.toDouble() }.toFloat().coerceAtLeast(1f)
-            val nonSpacerCount = row.count { !it.isSpacer }
-            val availableWidth = (totalWidth - keyMarginH * (nonSpacerCount + 1)).coerceAtLeast(1f)
-            var x = keyMarginH
-            for (keyDef in row) {
-                val keyWidth = (keyDef.width / totalWeight) * availableWidth
-                val rect = RectF(x, y, x + keyWidth, y + rowH)
-                rowBaseRects.add(rect)
-                rowBaseBoxes.add(TouchCalibration.Box(rect.left, rect.top, rect.right, rect.bottom))
-                rowHitBoxes.add(KeyHitBox(rect.left, rect.top, rect.right, rect.bottom, keyDef.isSpacer))
-                x += if (keyDef.isSpacer) keyWidth else keyWidth + keyMarginH
+            val rowGapH = if (rowIdx == rowCount - 1) bottomRowMarginH else keyMarginH
+            val rowWidths = FloatArray(row.size) { row[it].width }
+            val rowSpacers = BooleanArray(row.size) { row[it].isSpacer }
+            val rowHitBoxes = KeyboardHitTester.computeRowKeyRects(
+                widths = rowWidths,
+                isSpacers = rowSpacers,
+                totalWidth = totalWidth,
+                rowTop = y,
+                rowHeight = rowH,
+                gapPx = rowGapH,
+            )
+            val rowBaseRects = ArrayList<RectF>(rowHitBoxes.size)
+            val rowBaseBoxes = ArrayList<TouchCalibration.Box>(rowHitBoxes.size)
+            for (box in rowHitBoxes) {
+                rowBaseRects.add(RectF(box.left, box.top, box.right, box.bottom))
+                rowBaseBoxes.add(TouchCalibration.Box(box.left, box.top, box.right, box.bottom))
             }
             baseKeyRects.add(rowBaseRects)
             keyRects.add(rowBaseRects.mapTo(mutableListOf()) { RectF(it) })
@@ -833,9 +849,8 @@ class KeyboardView @JvmOverloads constructor(
             else -> keyBgColor
         }
 
-        val isBottomPill = rowIndex == keyDefs.lastIndex &&
-            (keyDef.code == KeyCode.SYMBOLS || keyDef.code == KeyCode.LETTERS || keyDef.code == KeyCode.ENTER)
-        val radius = if (isBottomPill) rect.height() * 0.5f else keyCornerRadius
+        // Consistent 8dp corner radius across every row (avoids pinched circular end-pills on Row 3).
+        val radius = keyCornerRadius
 
         if (voronoiCell != null && voronoiPath != null) {
             if (!isPressed) {
@@ -1297,7 +1312,8 @@ class KeyboardView @JvmOverloads constructor(
                             val swipeLeftPx = st.downX - x
                             val unitW = coordMapper?.unitW ?: (40f * density)
                             val unitH = coordMapper?.unitH ?: (baseKeyHeight * heightScale)
-                            if (swipeLeftPx >= unitW * 1.15f && abs(y - st.downY) <= unitH * 0.9f) {
+                            val minSwipePx = KeyboardHitTester.resolveBackspaceWordDeleteThresholdPx(unitW, density)
+                            if (swipeLeftPx >= minSwipePx && abs(y - st.downY) <= unitH * 0.9f) {
                                 st.didWordDelete = true
                                 cancelHoldRunnables()
                                 dismissKeyPreview()
@@ -1331,13 +1347,14 @@ class KeyboardView @JvmOverloads constructor(
                             val dx = x - st.downX
                             val dy = y - st.downY
                             val flickPx = ARROW_FLICK_DP * density
-                            val flickAction = when (st.arrowCode) {
-                                KeyCode.LEFT -> if (dx <= -flickPx && abs(dx) > abs(dy) * 1.2f) KeyCode.WORD_LEFT else 0
-                                KeyCode.RIGHT -> if (dx >= flickPx && abs(dx) > abs(dy) * 1.2f) KeyCode.WORD_RIGHT else 0
-                                KeyCode.UP -> if (dy <= -flickPx && abs(dy) > abs(dx) * 1.2f) KeyCode.HOME else 0
-                                KeyCode.DOWN -> if (dy >= flickPx && abs(dy) > abs(dx) * 1.2f) KeyCode.END else 0
-                                else -> 0
+                            val flickTriggered = when (st.arrowCode) {
+                                KeyCode.LEFT -> dx <= -flickPx && abs(dx) > abs(dy) * 1.2f
+                                KeyCode.RIGHT -> dx >= flickPx && abs(dx) > abs(dy) * 1.2f
+                                KeyCode.UP -> dy <= -flickPx && abs(dy) > abs(dx) * 1.2f
+                                KeyCode.DOWN -> dy >= flickPx && abs(dy) > abs(dx) * 1.2f
+                                else -> false
                             }
+                            val flickAction = if (flickTriggered) st.flickActionCode else 0
                             if (flickAction != 0) {
                                 st.didFlick = true
                                 cancelHoldRunnables()
@@ -1505,10 +1522,11 @@ class KeyboardView @JvmOverloads constructor(
                 downTimeMs = eventTimeMs,
                 contact = contact,
             )
-            keyDef.code in KeyCode.ARROWS && keyDef.flickHint.isNotEmpty() -> PointerGestureState.ArrowFlick(
+            keyDef.code in KeyCode.ARROWS && keyDef.flickActionCode != 0 -> PointerGestureState.ArrowFlick(
                 row = row,
                 col = col,
                 arrowCode = keyDef.code,
+                flickActionCode = keyDef.flickActionCode,
                 downX = x,
                 downY = y,
                 downTimeMs = eventTimeMs,
@@ -1992,26 +2010,17 @@ class KeyboardView @JvmOverloads constructor(
             postDelayed(repeater, HOLD_DELAY_MS)
         } else if (keyDef.effectiveLongPressChars(alphabeticalWithinKey).isNotEmpty() && !keyDef.isSpecial) {
             val runner = Runnable {
-                val kp = gestureState as? PointerGestureState.KeyPressed
+                val kp = gestureState as? PointerGestureState.KeyPressed ?: return@Runnable
                 dismissKeyPreview()
-                val fallbackContact = kp?.contact ?: TouchContactInfo(
-                    gestureId = TelemetryIds.newOperationId("g"),
-                    pointerId = activePointerId,
-                    orientationRad = 0f,
-                    touchMajorPx = 0f,
-                    touchMinorPx = 0f,
-                    pressure = 0f,
-                    layerBefore = currentLayout.name,
-                )
                 gestureState = PointerGestureState.LongPressPopupActive(
-                    row = kp?.row ?: pressedRow,
-                    col = kp?.col ?: pressedCol,
-                    downX = kp?.downX ?: rect.centerX(),
-                    downY = kp?.downY ?: rect.centerY(),
-                    downTimeMs = kp?.downTimeMs ?: android.os.SystemClock.uptimeMillis(),
+                    row = kp.row,
+                    col = kp.col,
+                    downX = kp.downX,
+                    downY = kp.downY,
+                    downTimeMs = kp.downTimeMs,
                     rect = RectF(rect),
                     mergedChars = keyDef.mergedChars.ifEmpty { null },
-                    contact = fallbackContact,
+                    contact = kp.contact,
                 )
                 showLongPressPopup(keyDef, rect)
             }
@@ -2228,6 +2237,8 @@ class KeyboardView @JvmOverloads constructor(
         private const val TRAIL_MAX_SEGMENTS = 26
         private const val MAX_SWIPE_SAMPLES = 512
         private const val BOTTOM_ROW_HEIGHT_MULT = 1.08f
+        private const val BOTTOM_ROW_EXTRA_PAINT_DP = 8f
+        private const val BOTTOM_ROW_MARGIN_H_DP = 3f
         private const val NAV_STRIP_HEIGHT_MULT = 0.76f
         private const val ARROW_FLICK_DP = 20f
         private const val SPACE_TRACKPAD_ACTIVATE_DP = 30f

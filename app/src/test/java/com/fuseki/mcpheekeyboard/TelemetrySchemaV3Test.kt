@@ -193,7 +193,7 @@ class TelemetrySchemaV3Test {
 
     @Test
     fun allDesignsProvideComplete26LetterGeometryForTelemetry() {
-        assertEquals(29, PrefsStore.QwertyDesign.entries.size)
+        assertEquals(30, PrefsStore.QwertyDesign.entries.size)
         for (design in PrefsStore.QwertyDesign.entries) {
             val geom = KeyboardLayout.computeKeyGeometry(design)
             for (ch in 'a'..'z') {

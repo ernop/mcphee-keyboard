@@ -304,6 +304,7 @@ class KeyboardLayoutTest {
                 PrefsStore.QwertyDesign.C20_C9_6K,
                 PrefsStore.QwertyDesign.C21_C9_5K,
                 -> 4.0
+                PrefsStore.QwertyDesign.C16_ASTRA_C -> 100.0
                 PrefsStore.QwertyDesign.R3_SPLIT_QWERTY -> 9.6
                 PrefsStore.QwertyDesign.R4_KALQ -> 8.5
                 PrefsStore.QwertyDesign.R5_ERNEST_SPLIT -> 8.4
@@ -468,6 +469,62 @@ class KeyboardLayoutTest {
             assertEquals("$design Row 3 W▶ right of →", KeyCode.WORD_RIGHT, r3[5].code)
             assertEquals("$design Row 3 ends with Enter", KeyCode.ENTER, r3[6].code)
         }
+
+        // C16 Astra (Proposal C) invariants: exact percentage touch intervals, 5 large R3 keys (15/15/40/15/15),
+        // ◀W/W▶ flanking lower letters on R2, compact 12.5% Shift, 13% ?, 14% Del, 14% ,, 13% ., and 18% ⌫.
+        val astraRows = KeyboardLayout.QWERTY.getRows(false, PrefsStore.QwertyDesign.C16_ASTRA_C)
+        assertEquals(4, astraRows.size)
+        assertEquals(10, astraRows.flatten().count { it.isLetterKey })
+        assertEquals(18.0f, astraRows[0].last().width, 1e-4f)
+        assertEquals(13.0f, astraRows[1][4].width, 1e-4f)
+        assertEquals(14.0f, astraRows[1].last().width, 1e-4f)
+        assertEquals(KeyCode.SHIFT, astraRows[2][0].code)
+        assertEquals(12.5f, astraRows[2][0].width, 1e-4f)
+        assertEquals(KeyCode.WORD_LEFT, astraRows[2][1].code)
+        assertEquals(11.0f, astraRows[2][1].width, 1e-4f)
+        assertEquals(KeyCode.WORD_RIGHT, astraRows[2][4].code)
+        assertEquals(11.0f, astraRows[2][4].width, 1e-4f)
+        assertEquals(5, astraRows[3].size)
+        assertEquals(listOf(15.0f, 15.0f, 40.0f, 15.0f, 15.0f), astraRows[3].map { it.width })
+
+        // Authoritative touch-interval rect placement: seams match exact interval fractions, outer edges keep full gap.
+        val r3Rects = KeyboardHitTester.computeRowKeyRects(
+            widths = floatArrayOf(15f, 15f, 40f, 15f, 15f),
+            isSpacers = booleanArrayOf(false, false, false, false, false),
+            totalWidth = 448f,
+            rowTop = 200f,
+            rowHeight = 74f,
+            gapPx = 3f,
+        )
+        assertEquals(5, r3Rects.size)
+        assertEquals(3f, r3Rects[0].left, 1e-4f)
+        assertEquals(445f, r3Rects[4].right, 1e-4f)
+        // Shared seam between ?123 and ← is exact 15% of 448 = 67.2dp, and Space spans exact 30%..70% (134.4..313.6).
+        assertEquals(67.2f, (r3Rects[0].right + r3Rects[1].left) * 0.5f, 1e-4f)
+        assertEquals(134.4f, (r3Rects[1].right + r3Rects[2].left) * 0.5f, 1e-4f)
+        assertEquals(313.6f, (r3Rects[2].right + r3Rects[3].left) * 0.5f, 1e-4f)
+        assertEquals(3f, r3Rects[2].left - r3Rects[1].right, 1e-4f)
+
+        // Backspace swipe-left threshold stays sensible on 10-col QWERTY and caps cleanly on wide superkey boards.
+        val classicThr = KeyboardHitTester.resolveBackspaceWordDeleteThresholdPx(unitWidthPx = 44.8f * 2.25f, density = 2.25f)
+        val c16Thr = KeyboardHitTester.resolveBackspaceWordDeleteThresholdPx(unitWidthPx = 90f * 2.25f, density = 2.25f)
+        assertEquals(44.8f * 2.25f * 1.15f, classicThr, 1e-2f)
+        assertEquals(62f * 2.25f, c16Thr, 1e-2f)
+
+        // Letters and commas never slide-retarget onto adjacent word-jump / nav keys.
+        assertEquals(
+            KeyboardHitTester.MoveRetargetAction.KEEP_CURRENT,
+            KeyboardHitTester.resolveMoveRetarget('n'.code, 'n'.code, KeyCode.WORD_LEFT),
+        )
+        assertEquals(
+            KeyboardHitTester.MoveRetargetAction.KEEP_CURRENT,
+            KeyboardHitTester.resolveMoveRetarget(','.code, ','.code, KeyCode.WORD_RIGHT),
+        )
+
+        // Flick actions are explicitly declared via flickActionCode on A1/A3 arrows, never only via flickHint.
+        val a1Arrows = KeyboardLayout.QWERTY.getRows(false, PrefsStore.QwertyDesign.A1_INVERTED_T)
+            .flatten().filter { it.code in KeyCode.ARROWS }
+        assertTrue("A1 arrows must declare explicit flickActionCode", a1Arrows.all { it.flickActionCode != 0 })
 
         // Arrow keys never slide-retarget onto Enter or Delete
         assertEquals(

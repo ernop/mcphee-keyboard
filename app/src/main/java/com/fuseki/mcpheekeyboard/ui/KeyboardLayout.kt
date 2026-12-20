@@ -45,6 +45,8 @@ data class KeyDef(
     val longPressChars: String = "",
     val isSpacer: Boolean = false,
     val flickHint: String = "",
+    /** Explicit key code emitted when an arrow key is flicked outward (0 = flick disabled, independent of [flickHint]). */
+    val flickActionCode: Int = 0,
     /**
      * When non-empty (e.g. `"qw"`, `"zx"`, `"jk"`, `"qz"`), this key represents a dual-letter
      * merged key that emits its primary character (`code.toChar()`) and lets `TapWordSuggester`
@@ -159,6 +161,7 @@ enum class KeyboardLayout {
                 PrefsStore.QwertyDesign.C14_C9_5COL_12K -> c14C9FiveCol12kRows
                 PrefsStore.QwertyDesign.C15_C9_4COL_10K -> c15C9FourCol10kRows
                 PrefsStore.QwertyDesign.C16_C9_10K -> c16C9TenKeyRows
+                PrefsStore.QwertyDesign.C16_ASTRA_C -> c16AstraCRows
                 PrefsStore.QwertyDesign.C17_C9_9K -> c17C9NineKeyRows
                 PrefsStore.QwertyDesign.C18_C9_8K -> c18C9EightKeyRows
                 PrefsStore.QwertyDesign.C19_C9_7K -> c19C9SevenKeyRows
@@ -918,6 +921,51 @@ private val c16C9TenKeyRows = listOf(
 )
 
 /**
+ * C16 Astra (Proposal C): 10-Key Balanced Super-QWERTY with exact percentage touch intervals
+ * (row weight = 100.0u; 1% = 0.708 mm on Pixel 9 Pro XL).
+ *
+ * Calibrated from telemetry:
+ * - R0: 4 letters (20.5% / 14.51 mm each) + ⌫ (18% / 12.74 mm)
+ * - R1: 4 letters (18.25% / 12.92 mm each) + ? (13% / 9.20 mm) + Del (14% / 9.91 mm)
+ * - R2: Shift (12.5% / 8.85 mm) + ◀W (11% / 7.79 mm) + n/ml (19.25% / 13.63 mm each) + W▶ (11%) + , (14%) + . (13%)
+ * - R3: 5 large targets — ?123 (15%) | ← (15% / 10.62 mm) | Space (40% / 28.32 mm) | → (15%) | ↵ (15%)
+ * All 10 letter targets sit within 12.92–14.51 mm (1.123x ratio), preserving all C16 letter rows.
+ */
+private val c16AstraCRows = listOf(
+    listOf(
+        KeyDef("qwer", code = 'e'.code, width = 20.5f, mergedChars = "qwer"),
+        KeyDef("t", width = 20.5f, longPressChars = "5"),
+        KeyDef("yuh", code = 'h'.code, width = 20.5f, mergedChars = "yuh"),
+        KeyDef("okp", code = 'o'.code, width = 20.5f, mergedChars = "okp"),
+        KeyDef("\u232b", KeyCode.DELETE, 18.0f, isSpecial = true),
+    ),
+    listOf(
+        KeyDef("aczx", code = 'a'.code, width = 18.25f, mergedChars = "aczx"),
+        KeyDef("s", width = 18.25f, longPressChars = "ß$"),
+        KeyDef("dfb", code = 'd'.code, width = 18.25f, mergedChars = "dfb"),
+        KeyDef("ijgv", code = 'i'.code, width = 18.25f, mergedChars = "ijgv"),
+        KeyDef("?", longPressChars = "!/:;", width = 13.0f),
+        KeyDef("Del", KeyCode.FORWARD_DELETE, 14.0f, isSpecial = true),
+    ),
+    listOf(
+        KeyDef("Shift", KeyCode.SHIFT, 12.5f, isSpecial = true),
+        KeyDef("\u25c0W", KeyCode.WORD_LEFT, 11.0f, isSpecial = true),
+        KeyDef("n", width = 19.25f, longPressChars = "ñ"),
+        KeyDef("ml", code = 'l'.code, width = 19.25f, mergedChars = "ml"),
+        KeyDef("W\u25b6", KeyCode.WORD_RIGHT, 11.0f, isSpecial = true),
+        KeyDef(",", longPressChars = "'\"-", width = 14.0f),
+        KeyDef(".", longPressChars = "!?,-;:/", width = 13.0f),
+    ),
+    listOf(
+        KeyDef("?123", KeyCode.SYMBOLS, 15.0f, isSpecial = true),
+        KeyDef("\u2190", KeyCode.LEFT, 15.0f, isSpecial = true),
+        KeyDef(" ", KeyCode.SPACE, 40.0f),
+        KeyDef("\u2192", KeyCode.RIGHT, 15.0f, isSpecial = true),
+        KeyDef("\u21b5", KeyCode.ENTER, 15.0f, isSpecial = true),
+    ),
+)
+
+/**
  * C17: 9-Key Uniform 5/5/5 Giant Super-QWERTY (row weight = 5.0u; ALL 15 tiles identical 14.3mm!).
  * Balanced max 4 letters/key across a completely uniform 5-5-5 grid (95.22% clean top-1 / 99.38% top-3).
  */
@@ -1361,7 +1409,7 @@ private val qwertyA1Rows = listOf(
         KeyDef("b", width = 0.95f),
         KeyDef("n", width = 1.00f, longPressChars = "ñ"),
         KeyDef("m", width = 1.05f),
-        KeyDef("\u2191", KeyCode.UP, 0.95f, isSpecial = true, flickHint = "\u21e4"),
+        KeyDef("\u2191", KeyCode.UP, 0.95f, isSpecial = true, flickHint = "\u21e4", flickActionCode = KeyCode.HOME),
         KeyDef("\u232b", KeyCode.DELETE, 1.45f, isSpecial = true),
     ),
     listOf(
@@ -1369,9 +1417,9 @@ private val qwertyA1Rows = listOf(
         KeyDef(",", longPressChars = "'\"", width = 0.70f),
         KeyDef(" ", KeyCode.SPACE, 3.55f),
         KeyDef(".", longPressChars = "?!,;:-/", width = 0.70f),
-        KeyDef("\u2190", KeyCode.LEFT, 0.90f, isSpecial = true, flickHint = "\u00ab"),
-        KeyDef("\u2193", KeyCode.DOWN, 0.90f, isSpecial = true, flickHint = "\u21e5"),
-        KeyDef("\u2192", KeyCode.RIGHT, 0.90f, isSpecial = true, flickHint = "\u00bb"),
+        KeyDef("\u2190", KeyCode.LEFT, 0.90f, isSpecial = true, flickHint = "\u00ab", flickActionCode = KeyCode.WORD_LEFT),
+        KeyDef("\u2193", KeyCode.DOWN, 0.90f, isSpecial = true, flickHint = "\u21e5", flickActionCode = KeyCode.END),
+        KeyDef("\u2192", KeyCode.RIGHT, 0.90f, isSpecial = true, flickHint = "\u00bb", flickActionCode = KeyCode.WORD_RIGHT),
         KeyDef("\u21b5", KeyCode.ENTER, 1.30f, isSpecial = true),
     ),
 )
@@ -1468,7 +1516,7 @@ private val qwertyA3Rows = listOf(
         KeyDef("b", width = 0.885f),
         KeyDef("n", width = 0.885f, longPressChars = "ñ"),
         KeyDef("m", width = 0.885f),
-        KeyDef("\u2191", KeyCode.UP, 0.885f, isSpecial = true, flickHint = "\u21e4"),
+        KeyDef("\u2191", KeyCode.UP, 0.885f, isSpecial = true, flickHint = "\u21e4", flickActionCode = KeyCode.HOME),
         KeyDef("\u232b", KeyCode.DELETE, 0.885f, isSpecial = true),
     ),
     listOf(
@@ -1476,9 +1524,9 @@ private val qwertyA3Rows = listOf(
         KeyDef(",", longPressChars = "'\"", width = 0.65f),
         KeyDef(" ", KeyCode.SPACE, 3.55f),
         KeyDef(".", longPressChars = "?!,;:-/", width = 0.65f),
-        KeyDef("\u2190", KeyCode.LEFT, 0.90f, isSpecial = true, flickHint = "\u00ab"),
-        KeyDef("\u2193", KeyCode.DOWN, 0.90f, isSpecial = true, flickHint = "\u21e5"),
-        KeyDef("\u2192", KeyCode.RIGHT, 0.90f, isSpecial = true, flickHint = "\u00bb"),
+        KeyDef("\u2190", KeyCode.LEFT, 0.90f, isSpecial = true, flickHint = "\u00ab", flickActionCode = KeyCode.WORD_LEFT),
+        KeyDef("\u2193", KeyCode.DOWN, 0.90f, isSpecial = true, flickHint = "\u21e5", flickActionCode = KeyCode.END),
+        KeyDef("\u2192", KeyCode.RIGHT, 0.90f, isSpecial = true, flickHint = "\u00bb", flickActionCode = KeyCode.WORD_RIGHT),
         KeyDef("\u21b5", KeyCode.ENTER, 1.30f, isSpecial = true),
     ),
 )

@@ -15,6 +15,55 @@ data class KeyHitBox(
  */
 object KeyboardHitTester {
 
+    /**
+     * Computes authoritative painted key rectangles from normalized horizontal touch intervals.
+     *
+     * Each key occupies touch interval `[touchLeft, touchRight]` proportional to its weight across
+     * `[0, totalWidth]`. Internal painted seams sit `gapPx / 2` inside each side of the shared
+     * touch seam so the visual gutter is exactly `gapPx` and [findNearestKey]'s midpoint bisector
+     * equals the touch seam identically. Outer screen edges receive a full `gapPx` margin (when not
+     * preceded/followed by a spacer key).
+     */
+    fun computeRowKeyRects(
+        widths: FloatArray,
+        isSpacers: BooleanArray,
+        totalWidth: Float,
+        rowTop: Float,
+        rowHeight: Float,
+        gapPx: Float,
+    ): List<KeyHitBox> {
+        if (widths.isEmpty() || totalWidth <= 0f) return emptyList()
+        val totalWeight = widths.sumOf { it.toDouble() }.toFloat().coerceAtLeast(1f)
+        val result = ArrayList<KeyHitBox>(widths.size)
+        var cumWeight = 0f
+        for (i in widths.indices) {
+            val w = widths[i]
+            val touchLeft = (cumWeight / totalWeight) * totalWidth
+            val touchRight = ((cumWeight + w) / totalWeight) * totalWidth
+            cumWeight += w
+            if (isSpacers[i]) {
+                result.add(KeyHitBox(touchLeft, rowTop, touchRight, rowTop + rowHeight, isSpacer = true))
+            } else {
+                val leftInset = if (i == 0) gapPx else gapPx * 0.5f
+                val rightInset = if (i == widths.lastIndex) gapPx else gapPx * 0.5f
+                val left = touchLeft + leftInset
+                val right = (touchRight - rightInset).coerceAtLeast(left + 1f)
+                result.add(KeyHitBox(left, rowTop, right, rowTop + rowHeight, isSpacer = false))
+            }
+        }
+        return result
+    }
+
+    /**
+     * Physical horizontal drag threshold (in px) for Backspace swipe-left whole-word delete.
+     * Tracks `1.15 * unitWidthPx` on 10-column QWERTY while capping at `62dp` (~9.8 mm) so wide
+     * superkey boards (`C14`–`C21`) never require an overly long drag.
+     */
+    fun resolveBackspaceWordDeleteThresholdPx(unitWidthPx: Float, density: Float): Float {
+        val d = density.coerceAtLeast(0.5f)
+        return (unitWidthPx * 1.15f).coerceIn(44f * d, 62f * d)
+    }
+
     fun findNearestKey(
         rows: List<List<KeyHitBox>>,
         x: Float,
@@ -127,6 +176,7 @@ object KeyboardHitTester {
         if (startKeyCode in KeyCode.NAV_STRIP_CODES) return MoveRetargetAction.KEEP_CURRENT
         if (startKeyCode == KeyCode.ENTER) return MoveRetargetAction.CANCEL_PRESS
         if (targetKeyCode == KeyCode.ENTER) return MoveRetargetAction.KEEP_CURRENT
+        if (targetKeyCode in KeyCode.NAV_STRIP_CODES) return MoveRetargetAction.KEEP_CURRENT
         return MoveRetargetAction.SWITCH_TO_TARGET
     }
 
