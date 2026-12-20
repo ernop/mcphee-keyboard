@@ -162,6 +162,8 @@ class KeyboardService :
         val after: String,
         val hasSelection: Boolean,
         val caret: Int? = null,
+        /** True when the editor returned fewer characters after the caret than requested. */
+        val afterIsFieldEnd: Boolean = false,
     )
 
     private data class AiTargetSnapshot(
@@ -1063,6 +1065,8 @@ class KeyboardService :
         // if finalText came solely from cachedPreSendText, that message was already committed via
         // `enter_send` and must not be echoed as a duplicate draft_commits row.
         if (!liveText.isNullOrBlank() && allowCapture) {
+            // Unsent text that differs from a pending earlier send is a new message.
+            messageIdentity.onFieldTextObserved(liveText)
             repo.recordDraftCommit(
                 sessionToken = closingToken,
                 tsMs = nowMs,
@@ -1961,11 +1965,15 @@ class KeyboardService :
         invalidateLocalTypingState()
 
         val editOutcome = replaceAroundCaretVerified(
-            ic = ic,
-            precedingText = liveBeforePrefix,
-            deleteBefore = beforePart,
-            deleteAfter = afterPart,
-            inserted = inserted,
+            ic,
+            TextEditPlanner.ReplacementExpectation(
+                precedingText = liveBeforePrefix,
+                deletedBefore = beforePart,
+                deletedAfter = afterPart,
+                inserted = inserted,
+                followingText = afterRemainder,
+                followingIsFieldEnd = snap.afterIsFieldEnd,
+            ),
         )
         val applied = editOutcome.editorAccepted
         val outcome = editOutcome.code
@@ -2104,11 +2112,15 @@ class KeyboardService :
         val beforePart = slice.word.substring(0, slice.charsBeforeCursor)
         val afterPart = slice.word.substring(slice.charsBeforeCursor)
         val capEdit = replaceAroundCaretVerified(
-            ic = ic,
-            precedingText = liveBeforePrefix,
-            deleteBefore = beforePart,
-            deleteAfter = afterPart,
-            inserted = capitalized,
+            ic,
+            TextEditPlanner.ReplacementExpectation(
+                precedingText = liveBeforePrefix,
+                deletedBefore = beforePart,
+                deletedAfter = afterPart,
+                inserted = capitalized,
+                followingText = effectiveAfter.substring(slice.charsAfterCursor.coerceAtMost(effectiveAfter.length)),
+                followingIsFieldEnd = snap.afterIsFieldEnd,
+            ),
         )
         val capApplied = capEdit.editorAccepted
         advanceWordBoundary()
@@ -2263,11 +2275,15 @@ class KeyboardService :
                 return
             }
             val altEdit = replaceAroundCaretVerified(
-                ic = ic,
-                precedingText = null,
-                deleteBefore = state.committedWord,
-                deleteAfter = "",
-                inserted = word,
+                ic,
+                TextEditPlanner.ReplacementExpectation(
+                    precedingText = null,
+                    deletedBefore = state.committedWord,
+                    deletedAfter = "",
+                    inserted = word,
+                    followingText = null,
+                    followingIsFieldEnd = false,
+                ),
             )
             altOutcome = altEdit.code
             altErr = altEdit.errorCode
@@ -2485,11 +2501,15 @@ class KeyboardService :
             markSensitivePasteForCurrentField(reason = "private_snippet")
         }
         val snippetEdit = replaceAroundCaretVerified(
-            ic = ic,
-            precedingText = liveBeforePrefix,
-            deleteBefore = slice.word.substring(0, slice.charsBeforeCursor),
-            deleteAfter = slice.word.substring(slice.charsBeforeCursor),
-            inserted = snippet.expansion,
+            ic,
+            TextEditPlanner.ReplacementExpectation(
+                precedingText = liveBeforePrefix,
+                deletedBefore = slice.word.substring(0, slice.charsBeforeCursor),
+                deletedAfter = slice.word.substring(slice.charsBeforeCursor),
+                inserted = snippet.expansion,
+                followingText = snap.after.substring(slice.charsAfterCursor.coerceAtMost(snap.after.length)),
+                followingIsFieldEnd = snap.afterIsFieldEnd,
+            ),
         )
         if (!snippet.isPrivate) {
             recordUiTelemetry(
@@ -2552,11 +2572,15 @@ class KeyboardService :
         tapStream.clear()
         invalidateLocalTypingState()
         replaceAroundCaretVerified(
-            ic = ic,
-            precedingText = liveBeforePrefix,
-            deleteBefore = slice.word.substring(0, slice.charsBeforeCursor),
-            deleteAfter = slice.word.substring(slice.charsBeforeCursor),
-            inserted = phrase.body,
+            ic,
+            TextEditPlanner.ReplacementExpectation(
+                precedingText = liveBeforePrefix,
+                deletedBefore = slice.word.substring(0, slice.charsBeforeCursor),
+                deletedAfter = slice.word.substring(slice.charsBeforeCursor),
+                inserted = phrase.body,
+                followingText = effectiveAfter.substring(slice.charsAfterCursor.coerceAtMost(effectiveAfter.length)),
+                followingIsFieldEnd = snap.afterIsFieldEnd,
+            ),
         )
         currentFieldLooksEmpty = false
         refreshCursorAndSuggestions(ic)
@@ -2619,11 +2643,15 @@ class KeyboardService :
         invalidateLocalTypingState()
         advanceWordBoundary()
         val mergeEdit = replaceAroundCaretVerified(
-            ic = ic,
-            precedingText = before.dropLast(expectedTail.length),
-            deleteBefore = expectedTail,
-            deleteAfter = "",
-            inserted = inserted,
+            ic,
+            TextEditPlanner.ReplacementExpectation(
+                precedingText = before.dropLast(expectedTail.length),
+                deletedBefore = expectedTail,
+                deletedAfter = "",
+                inserted = inserted,
+                followingText = null,
+                followingIsFieldEnd = false,
+            ),
         )
         val mergedApplied = mergeEdit.editorAccepted
         if (mergedApplied && addSpace) {
@@ -5182,18 +5210,23 @@ class KeyboardService :
             val selectionNonEmpty = (extracted != null && extracted.selectionStart != extracted.selectionEnd) ||
                 hasSelection
             if (autoState != null && !selectionNonEmpty) {
-                if (revertAutoCorrectState(ic, autoState, extracted)) {
-                    recordKeyTelemetry(
-                        eventType = "backspace",
-                        keyCode = KeyCode.DELETE,
-                        keyLabel = "\u232b",
-                        canonicalTap = canonicalTap,
-                        activeWordBefore = autoState.correctedWord,
-                        tapMetrics = tapMetrics,
-                    )
-                    return
+                when (revertAutoCorrectState(ic, autoState, extracted)) {
+                    RevertResult.REVERTED -> {
+                        recordKeyTelemetry(
+                            eventType = "backspace",
+                            keyCode = KeyCode.DELETE,
+                            keyLabel = "\u232b",
+                            canonicalTap = canonicalTap,
+                            activeWordBefore = autoState.correctedWord,
+                            tapMetrics = tapMetrics,
+                        )
+                        return
+                    }
+                    // The press was spent on the revert attempt; deleting a character instead would
+                    // edit a word the user asked to restore.
+                    RevertResult.NOT_APPLIED -> return
+                    RevertResult.STALE -> lastAutoCorrectState = null
                 }
-                lastAutoCorrectState = null
             }
 
             if (swipeState != null && !selectionNonEmpty) {
@@ -5368,6 +5401,8 @@ class KeyboardService :
                 if (!telemetrySessionOpen) openTelemetrySessionIfNeeded()
                 lastNonEmptySessionText = sentDraft
                 lastNonEmptySessionIssueCount = sendIssueCount
+                // Text that differs from a pending earlier send is a new message.
+                if (messageIdentity.onFieldTextObserved(sentDraft)) lastRecordedRevisionKey = null
             }
             invalidateLocalTypingState()
             enterApplied = ic.performEditorAction(action)
@@ -5602,11 +5637,15 @@ class KeyboardService :
 
             val inserted = candidate.word + boundaryText
             val autoEdit = replaceAroundCaretVerified(
-                ic = ic,
-                precedingText = null,
-                deleteBefore = currentWord,
-                deleteAfter = "",
-                inserted = inserted,
+                ic,
+                TextEditPlanner.ReplacementExpectation(
+                    precedingText = null,
+                    deletedBefore = currentWord,
+                    deletedAfter = "",
+                    inserted = inserted,
+                    followingText = null,
+                    followingIsFieldEnd = false,
+                ),
             )
             val autoApplied = autoEdit.editorAccepted
             val acOpId = TelemetryIds.newOperationId("ac")
@@ -5739,11 +5778,20 @@ class KeyboardService :
         updateShiftDisplay()
     }
 
+    private enum class RevertResult {
+        /** The original word is back (or the editor accepted the edit without proof either way). */
+        REVERTED,
+        /** The text around the caret no longer matches the correction; its revert state is spent. */
+        STALE,
+        /** The editor refused the edit or left the text unchanged; the revert state is kept for a retry. */
+        NOT_APPLIED,
+    }
+
     private fun revertAutoCorrectState(
         ic: InputConnection,
         state: LastAutoCorrectState,
         extracted: ExtractedText?,
-    ): Boolean {
+    ): RevertResult {
         val full = state.correctedWord + state.trailingText
         val textBefore = runCatching { ic.getTextBeforeCursor(full.length, 0)?.toString() }.getOrNull()
         val (liveCaret, caretIsLive) = resolveAnchorCaret(extracted)
@@ -5754,14 +5802,18 @@ class KeyboardService :
             nowMs = SystemClock.uptimeMillis(),
         )
         if (!verified) {
-            return false
+            return RevertResult.STALE
         }
         val revertEdit = replaceAroundCaretVerified(
-            ic = ic,
-            precedingText = null,
-            deleteBefore = full,
-            deleteAfter = "",
-            inserted = state.originalWord,
+            ic,
+            TextEditPlanner.ReplacementExpectation(
+                precedingText = null,
+                deletedBefore = full,
+                deletedAfter = "",
+                inserted = state.originalWord,
+                followingText = null,
+                followingIsFieldEnd = false,
+            ),
         )
         val revOpId = TelemetryIds.newOperationId("rv")
         val revOutcome = revertEdit.code
@@ -5784,6 +5836,13 @@ class KeyboardService :
             operationId = revOpId,
             targetOperationId = state.operationId,
         )
+        if (!revertEdit.editorAccepted) {
+            // Nothing changed in the field: keep the correction's revert state (and do not suppress
+            // the original word) so the same Backspace or Undo can try again.
+            showTransientNotice("Revert skipped: editor rejected edit")
+            renderStrip()
+            return RevertResult.NOT_APPLIED
+        }
         sessionRevertedWords.add(state.originalWord.replace('\u2019', '\'').lowercase(Locale.US))
         lastAutoCorrectState = null
         lastUndoRecord = null
@@ -5793,7 +5852,7 @@ class KeyboardService :
         renderStrip()
         maybeAutoShift()
         scheduleAnalyze(delayMs = ANALYZE_DEBOUNCE_MS)
-        return true
+        return RevertResult.REVERTED
     }
 
     private fun updateActiveSuggestionsFromText(
@@ -7013,18 +7072,13 @@ class KeyboardService :
     }
 
     /**
-     * Deletes [deleteBefore]/[deleteAfter] around the caret and inserts [inserted] as one batch
-     * edit, never inserting when the editor refused the deletion, then reads back the text before
-     * the caret to classify what the editor actually did ([TextEditPlanner.classifyReplacementReadback]).
-     *
-     * @param precedingText text expected immediately before [deleteBefore], or null when unknown
+     * Deletes the expected spans around the caret and inserts the replacement as one batch edit,
+     * never inserting when the editor refused the deletion, then reads back both sides of the
+     * caret to classify what the editor actually did ([TextEditPlanner.classifyReplacementReadback]).
      */
     private fun replaceAroundCaretVerified(
         ic: InputConnection,
-        precedingText: String?,
-        deleteBefore: String,
-        deleteAfter: String,
-        inserted: String,
+        expect: TextEditPlanner.ReplacementExpectation,
     ): TextEditPlanner.ReplacementOutcome {
         var deletedOk = false
         var committedOk = false
@@ -7032,26 +7086,31 @@ class KeyboardService :
         try {
             ic.finishComposingText()
             deletedOk = ic.deleteSurroundingTextInCodePoints(
-                deleteBefore.codePointCount(0, deleteBefore.length),
-                deleteAfter.codePointCount(0, deleteAfter.length),
+                expect.deletedBefore.codePointCount(0, expect.deletedBefore.length),
+                expect.deletedAfter.codePointCount(0, expect.deletedAfter.length),
             )
-            if (deletedOk) committedOk = ic.commitText(inserted, 1)
+            if (deletedOk) committedOk = ic.commitText(expect.inserted, 1)
         } finally {
             ic.endBatchEdit()
         }
-        val readBack = if (deletedOk && committedOk) {
-            val window = TextEditPlanner.replacementReadbackWindow(precedingText, deleteBefore, inserted)
-            ic.getTextBeforeCursor(window, 0)?.toString()
+        val edited = deletedOk && committedOk
+        // Read-backs pass the same border scrub as the windows the expectation was built from.
+        val readBefore = if (edited) {
+            ic.getTextBeforeCursor(expect.beforeWindow, 0)?.toString()?.let { InputBufferBorder.scrub(it, currentPackageName) }
+        } else {
+            null
+        }
+        val readAfter = if (edited && expect.afterWindow > 0) {
+            ic.getTextAfterCursor(expect.afterWindow, 0)?.toString()?.let { InputBufferBorder.scrub(it, currentPackageName) }
         } else {
             null
         }
         val outcome = TextEditPlanner.classifyReplacementReadback(
             deletedOk = deletedOk,
             committedOk = committedOk,
-            readBack = readBack,
-            precedingText = precedingText,
-            original = deleteBefore,
-            inserted = inserted,
+            readBefore = readBefore,
+            readAfter = readAfter,
+            expect = expect,
         )
         if (outcome != TextEditPlanner.ReplacementOutcome.APPLIED) {
             Log.w(TAG, "REPLACEMENT_NOT_VERIFIED outcome=${outcome.name}")
@@ -7436,6 +7495,7 @@ class KeyboardService :
             after = cleanAfter,
             hasSelection = hasSel,
             caret = if (isGhost) 0 else absCaret,
+            afterIsFieldEnd = rawAfter.length < afterChars,
         )
     }
 

@@ -13,9 +13,9 @@ import org.junit.Test
 class TelemetrySnapshotAndFencingTest {
 
     @Test
-    fun everySnapshotFileExceptTheCurrentRequestIsALeftover() {
+    fun otherRequestsSnapshotFilesAreCountedButTheCurrentOnesAreNot() {
         val current = TelemetryStore.snapshotFileNameForRequest("abcdef0123456789")
-        val leftovers = TelemetryStore.leftoverSnapshotFileNames(
+        val others = TelemetryStore.otherSnapshotFileNames(
             existingNames = listOf(
                 "telemetry_snapshot_old11111111.db",
                 current,
@@ -24,12 +24,9 @@ class TelemetrySnapshotAndFencingTest {
             ),
             currentFileName = current,
         )
-        assertEquals(
-            listOf("$current.tmp", "telemetry_snapshot_old11111111.db", "telemetry_snapshot_old22222222.db.tmp"),
-            leftovers,
-        )
-        assertTrue(TelemetryStore.leftoverSnapshotFileNames(listOf(current), current).isEmpty())
-        assertTrue(TelemetryStore.leftoverSnapshotFileNames(emptyList(), current).isEmpty())
+        assertEquals(listOf("telemetry_snapshot_old11111111.db", "telemetry_snapshot_old22222222.db.tmp"), others)
+        assertTrue(TelemetryStore.otherSnapshotFileNames(listOf(current, "$current.tmp"), current).isEmpty())
+        assertTrue(TelemetryStore.otherSnapshotFileNames(emptyList(), current).isEmpty())
     }
 
     @Test
@@ -43,13 +40,13 @@ class TelemetrySnapshotAndFencingTest {
                 sha256Hex = "a".repeat(64),
                 userVersion = TelemetryStore.DB_VERSION,
                 stats = TelemetryStats(sessionCount = 3L, keyEventCount = 40L),
-                leftoverFilesRemoved = 2,
+                otherSnapshotFiles = 2,
             ),
         )
         assertEquals(
             "SNAPSHOT_OK request_id=abcdef0123456789 " +
                 "file=telemetry_snapshots/telemetry_snapshot_abcdef0123456789.db " +
-                "v=${TelemetryStore.DB_VERSION} sessions=3 keys=40 bytes=4096 sha256=${"a".repeat(64)} leftovers_removed=2",
+                "v=${TelemetryStore.DB_VERSION} sessions=3 keys=40 bytes=4096 sha256=${"a".repeat(64)} other_snapshots=2",
             line,
         )
         // The pull script finds the line inside `Result: Bundle[{result=...}]` by excluding braces.

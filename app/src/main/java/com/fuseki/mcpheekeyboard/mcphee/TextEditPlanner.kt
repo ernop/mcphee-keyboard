@@ -612,31 +612,70 @@ object TextEditPlanner {
         val editorAccepted: Boolean get() = this == APPLIED || this == UNREADABLE || this == MISMATCH
     }
 
-    /** How many characters before the caret [classifyReplacementReadback] needs to see. */
-    fun replacementReadbackWindow(precedingText: String?, original: String, inserted: String): Int =
-        (precedingText?.length ?: 1) + maxOf(original.length, inserted.length)
+    /**
+     * What a replacement around the caret is expected to leave behind.
+     *
+     * @param precedingText text known to sit immediately before [deletedBefore], or null when
+     *   unknown; then only a word boundary before the span is required
+     * @param deletedAfter text deleted after the caret (the rest of a word the caret sat inside)
+     * @param followingText text expected immediately after the caret once the edit lands; required
+     *   when [deletedAfter] is non-empty, because that half of the edit must be checked too
+     * @param followingIsFieldEnd true when [followingText] is everything after the caret in the field
+     */
+    data class ReplacementExpectation(
+        val precedingText: String?,
+        val deletedBefore: String,
+        val deletedAfter: String,
+        val inserted: String,
+        val followingText: String?,
+        val followingIsFieldEnd: Boolean,
+    ) {
+        init {
+            require(deletedAfter.isEmpty() || followingText != null) {
+                "A replacement that deletes after the caret needs the expected following text"
+            }
+        }
+
+        /** Characters before the caret the read-back needs. */
+        val beforeWindow: Int get() = (precedingText?.length ?: 1) + maxOf(deletedBefore.length, inserted.length)
+
+        /** Characters after the caret the read-back needs (0 when nothing after the caret was deleted). */
+        val afterWindow: Int get() = if (deletedAfter.isEmpty()) 0 else followingText.orEmpty().length + deletedAfter.length
+    }
 
     /**
-     * Classifies a replacement of [original] (the text deleted before the caret) by [inserted].
+     * Classifies a delete-then-insert replacement from the editor's return values and the text
+     * read back on both sides of the caret afterwards.
      *
-     * @param precedingText text known to sit immediately before the replaced span, or null when
-     *   unknown; then only a word boundary before the span is required
-     * @param readBack text before the caret read after the edit (null when unreadable)
+     * @param readBefore text before the caret after the edit (null when unreadable)
+     * @param readAfter text after the caret after the edit; only consulted when the edit deleted
+     *   after the caret (null when unreadable)
      */
     fun classifyReplacementReadback(
         deletedOk: Boolean,
         committedOk: Boolean,
-        readBack: String?,
-        precedingText: String?,
-        original: String,
-        inserted: String,
+        readBefore: String?,
+        readAfter: String?,
+        expect: ReplacementExpectation,
     ): ReplacementOutcome {
         if (!deletedOk || !committedOk) return ReplacementOutcome.EDITOR_REJECTED
-        if (readBack == null) return ReplacementOutcome.UNREADABLE
-        if (spanEndsReadback(readBack, precedingText, inserted)) return ReplacementOutcome.APPLIED
-        if (spanEndsReadback(readBack, precedingText, original)) return ReplacementOutcome.NO_OP
+        val checksAfter = expect.deletedAfter.isNotEmpty()
+        if (readBefore == null || (checksAfter && readAfter == null)) return ReplacementOutcome.UNREADABLE
+        val following = expect.followingText.orEmpty()
+        val afterApplied = !checksAfter || followingMatches(readAfter!!, following, expect.followingIsFieldEnd)
+        val afterUnchanged = !checksAfter ||
+            followingMatches(readAfter!!, expect.deletedAfter + following, expect.followingIsFieldEnd)
+        if (spanEndsReadback(readBefore, expect.precedingText, expect.inserted) && afterApplied) {
+            return ReplacementOutcome.APPLIED
+        }
+        if (spanEndsReadback(readBefore, expect.precedingText, expect.deletedBefore) && afterUnchanged) {
+            return ReplacementOutcome.NO_OP
+        }
         return ReplacementOutcome.MISMATCH
     }
+
+    private fun followingMatches(readAfter: String, expected: String, isFieldEnd: Boolean): Boolean =
+        if (isFieldEnd) readAfter == expected else readAfter.startsWith(expected)
 
     private fun spanEndsReadback(readBack: String, precedingText: String?, span: String): Boolean {
         if (precedingText != null) return readBack.endsWith(precedingText + span)

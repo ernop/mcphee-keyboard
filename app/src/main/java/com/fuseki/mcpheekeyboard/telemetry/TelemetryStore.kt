@@ -32,8 +32,8 @@ data class SnapshotExportResult(
     val sha256Hex: String = "",
     val userVersion: Int,
     val stats: TelemetryStats,
-    /** Snapshot files from earlier interrupted pulls that this export removed first. */
-    val leftoverFilesRemoved: Int = 0,
+    /** Snapshot files of other requests present during this export (interrupted or still-running pulls). */
+    val otherSnapshotFiles: Int = 0,
 )
 
 data class CheckpointResult(
@@ -1178,7 +1178,7 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             return writeVerifiedSnapshot(db, targetFile, tmpFile, requestId, relativePath)
         } finally {
             // After a successful rename the temp file is gone; after a failure it must not linger.
-            // A temp file that cannot be deleted here is removed (or reported) by the next export's sweep.
+            // One that cannot be deleted here is counted in the next export's other_snapshots.
             if (tmpFile.exists()) tmpFile.delete()
         }
     }
@@ -1273,19 +1273,18 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         }
 
         /**
-         * Every file in the snapshot directory other than [currentFileName] is a leftover from an
-         * earlier pull that was interrupted before its cleanup ran (or an export that failed).
-         * The directory holds nothing but snapshots, so all of them are removable.
+         * Files in the snapshot directory that belong to other requests: either a pull that was
+         * interrupted before its cleanup ran, or one still reading its file right now.
          */
-        fun leftoverSnapshotFileNames(existingNames: List<String>, currentFileName: String): List<String> =
-            existingNames.filter { it != currentFileName }.sorted()
+        fun otherSnapshotFileNames(existingNames: List<String>, currentFileName: String): List<String> =
+            existingNames.filter { it != currentFileName && it != "$currentFileName.tmp" }.sorted()
 
         /** The single status line `scripts/pull-telemetry.sh` parses from the provider result. */
         fun formatSnapshotOkLine(res: SnapshotExportResult): String =
             "SNAPSHOT_OK request_id=${res.requestId} file=${res.relativePath} " +
                 "v=${res.userVersion} sessions=${res.stats.sessionCount} " +
                 "keys=${res.stats.keyEventCount} bytes=${res.sizeBytes} sha256=${res.sha256Hex} " +
-                "leftovers_removed=${res.leftoverFilesRemoved}"
+                "other_snapshots=${res.otherSnapshotFiles}"
 
         internal fun requireCompleteCheckpointForCopy(
             result: CheckpointResult?,

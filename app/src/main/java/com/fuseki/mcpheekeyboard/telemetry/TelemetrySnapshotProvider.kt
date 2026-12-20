@@ -28,25 +28,34 @@ class TelemetrySnapshotProvider : ContentProvider() {
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
         val ctx = context ?: error("TelemetrySnapshotProvider has no context")
         ctx.enforceCallingPermission(Manifest.permission.DUMP, "Telemetry snapshot export requires DUMP")
-        val line = when {
-            method != METHOD_EXPORT_SNAPSHOT -> "SNAPSHOT_ERROR unknown_method"
-            !TelemetryStore.isValidSnapshotRequestId(arg?.trim()) -> "SNAPSHOT_ERROR invalid_request_id"
-            ctx.getSystemService(UserManager::class.java)?.isUserUnlocked != true -> "SNAPSHOT_ERROR locked"
-            else -> export(ctx, arg!!.trim())
+        val unlocked = ctx.getSystemService(UserManager::class.java)?.isUserUnlocked == true
+        val line = when (method) {
+            METHOD_EXPORT_SNAPSHOT -> when {
+                !TelemetryStore.isValidSnapshotRequestId(arg?.trim()) -> "SNAPSHOT_ERROR invalid_request_id"
+                !unlocked -> "SNAPSHOT_ERROR locked"
+                else -> reportingFailure("EXPORT") {
+                    TelemetryStore.formatSnapshotOkLine(repo(ctx).exportConsistentSnapshot(arg!!.trim()))
+                }
+            }
+            METHOD_REMOVE_SNAPSHOTS -> when {
+                !unlocked -> "SNAPSHOT_ERROR locked"
+                else -> reportingFailure("REMOVE") { "SNAPSHOTS_REMOVED count=${repo(ctx).removeAllSnapshots()}" }
+            }
+            else -> "SNAPSHOT_ERROR unknown_method"
         }
         return Bundle().apply { putString(KEY_RESULT, line) }
     }
 
-    private fun export(ctx: Context, requestId: String): String {
-        val repo = TelemetryRepository.getInstance(ctx.applicationContext)
-        return try {
-            TelemetryStore.formatSnapshotOkLine(repo.exportConsistentSnapshot(requestId))
+    private fun repo(ctx: Context) = TelemetryRepository.getInstance(ctx.applicationContext)
+
+    private fun reportingFailure(op: String, block: () -> String): String =
+        try {
+            block()
         } catch (t: Throwable) {
             // Protocol boundary: report the failure to the ADB caller instead of an empty binder reply.
-            AndroidMcPheeLogger().error("TELEMETRY_SNAPSHOT_EXPORT_FAILED err=${t.javaClass.simpleName}", t)
+            AndroidMcPheeLogger().error("TELEMETRY_SNAPSHOT_${op}_FAILED err=${t.javaClass.simpleName}", t)
             "SNAPSHOT_ERROR ${t.javaClass.simpleName}"
         }
-    }
 
     override fun query(
         uri: Uri,
@@ -73,6 +82,7 @@ class TelemetrySnapshotProvider : ContentProvider() {
 
     companion object {
         const val METHOD_EXPORT_SNAPSHOT = "export_snapshot"
+        const val METHOD_REMOVE_SNAPSHOTS = "remove_snapshots"
         const val KEY_RESULT = "result"
     }
 }

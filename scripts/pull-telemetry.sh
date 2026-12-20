@@ -14,6 +14,7 @@ source "$SCRIPT_DIR/toolchain-env.sh"
 init_android_toolchain --no-jdk
 
 DEVICE=""
+REMOVE_LEFTOVERS=0
 EXTRA_EVAL_ARGS=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -23,6 +24,11 @@ while [[ $# -gt 0 ]]; do
       ;;
     --show-samples)
       EXTRA_EVAL_ARGS+=("--show-samples")
+      shift
+      ;;
+    --remove-leftover-snapshots)
+      # Deletes every snapshot file on the phone; run only when no other pull is in progress.
+      REMOVE_LEFTOVERS=1
       shift
       ;;
     *)
@@ -49,6 +55,20 @@ fi
 
 PKG="com.fuseki.mcpheekeyboard"
 AUTHORITY="$PKG.telemetry"
+
+if [[ $REMOVE_LEFTOVERS -eq 1 ]]; then
+  REMOVE_OUT="$(adb "${DEVICE_ARG[@]}" shell content call --uri "content://$AUTHORITY" --method remove_snapshots 2>&1)" || {
+    echo "ERROR: Snapshot removal call failed:" >&2
+    echo "$REMOVE_OUT" >&2
+    exit 1
+  }
+  if [[ "$REMOVE_OUT" != *"result=SNAPSHOTS_REMOVED count="* ]]; then
+    echo "ERROR: On-device snapshot removal failed: $REMOVE_OUT" >&2
+    exit 1
+  fi
+  echo "$REMOVE_OUT"
+  exit 0
+fi
 STAMP="$(date +%Y%m%d-%H%M%S)"
 REQ_ID="$(python3 -c 'import secrets; print(secrets.token_hex(12))')"
 DATA_DIR="$ROOT/eval/data"
@@ -65,7 +85,7 @@ cleanup() {
   local status=$?
   rm -f "$TMP_OUT_DB" "$TMP_LATEST_DB"
   if ! adb "${DEVICE_ARG[@]}" shell "run-as $PKG rm -f files/$REMOTE_REL files/${REMOTE_REL}.tmp" >/dev/null; then
-    echo "ERROR: Could not remove on-device snapshot files/$REMOTE_REL (the next pull removes leftover snapshots)." >&2
+    echo "ERROR: Could not remove on-device snapshot files/$REMOTE_REL; later pulls will report it, and --remove-leftover-snapshots deletes it." >&2
     if [[ $status -eq 0 ]]; then status=1; fi
   fi
   exit "$status"
@@ -74,7 +94,7 @@ trap cleanup EXIT
 
 # 1. Single synchronous export call: `content call` reaches TelemetrySnapshotProvider (DUMP-gated,
 # starting the app process if it is cold), which drains TelemetryRepository's single-writer queue,
-# removes leftover snapshots from interrupted pulls, and writes this request's verified snapshot.
+# counts other requests' snapshot files (never deleting them), and writes this request's snapshot.
 CALL_OUT="$(adb "${DEVICE_ARG[@]}" shell content call \
   --uri "content://$AUTHORITY" \
   --method export_snapshot \
@@ -112,19 +132,20 @@ sha = kv.get("sha256", "")
 if not re.fullmatch(r"[0-9a-f]{64}", sha):
     print(f"ERROR: Invalid snapshot sha256 metadata: {sha!r}", file=sys.stderr)
     sys.exit(1)
-for key in ("v", "sessions", "keys", "bytes", "leftovers_removed"):
+for key in ("v", "sessions", "keys", "bytes", "other_snapshots"):
     if not kv.get(key, "").isdigit():
         print(f"ERROR: Missing or invalid numeric field {key}={kv.get(key)!r}", file=sys.stderr)
         sys.exit(1)
 
-print(f"{kv['v']}\t{kv['sessions']}\t{kv['keys']}\t{kv['bytes']}\t{sha}\t{kv['leftovers_removed']}")
+print(f"{kv['v']}\t{kv['sessions']}\t{kv['keys']}\t{kv['bytes']}\t{sha}\t{kv['other_snapshots']}")
 PY
 )"
 
-IFS=$'\t' read -r EXPECT_UV EXPECT_SESSIONS EXPECT_KEYS EXPECT_BYTES EXPECT_SHA256 LEFTOVERS_REMOVED <<< "$PARSED_META"
+IFS=$'\t' read -r EXPECT_UV EXPECT_SESSIONS EXPECT_KEYS EXPECT_BYTES EXPECT_SHA256 OTHER_SNAPSHOTS <<< "$PARSED_META"
 echo "On-device atomic snapshot ready: request_id=$REQ_ID v=$EXPECT_UV sessions=$EXPECT_SESSIONS keys=$EXPECT_KEYS bytes=$EXPECT_BYTES"
-if [[ "$LEFTOVERS_REMOVED" -gt 0 ]]; then
-  echo "Removed $LEFTOVERS_REMOVED leftover on-device snapshot file(s) from earlier interrupted pulls."
+if [[ "$OTHER_SNAPSHOTS" -gt 0 ]]; then
+  echo "WARNING: $OTHER_SNAPSHOTS other snapshot file(s) are on the phone, from interrupted or still-running pulls." >&2
+  echo "  When no other pull is running: ./scripts/pull-telemetry.sh --remove-leftover-snapshots" >&2
 fi
 
 MSYS_NO_PATHCONV=1 adb "${DEVICE_ARG[@]}" exec-out \

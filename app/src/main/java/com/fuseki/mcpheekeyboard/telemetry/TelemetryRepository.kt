@@ -573,37 +573,45 @@ class TelemetryRepository private constructor(context: Context) {
      * standalone, WAL-free snapshot file for [requestId] inside `files/telemetry_snapshots/`.
      *
      * Blocks the calling thread (the [TelemetrySnapshotProvider] binder thread) until the export
-     * finishes, with no deadline: the ADB caller owns the wait and can cancel it. Leftover snapshot
-     * files from earlier interrupted pulls are removed first and counted in the result.
+     * finishes, with no deadline: the ADB caller owns the wait and can cancel it. Other requests'
+     * snapshot files are counted, never deleted: a pull still reading its file cannot be told apart
+     * from an abandoned one, so removing them is the explicit [removeAllSnapshots] action.
      */
-    fun exportConsistentSnapshot(requestId: String): SnapshotExportResult {
-        check(Looper.myLooper() != Looper.getMainLooper()) { "Snapshot export must not run on the main thread" }
-        val future = executor.submit(Callable { exportSnapshotOnExecutor(requestId) })
+    fun exportConsistentSnapshot(requestId: String): SnapshotExportResult = runOnExecutorAndWait {
+        val fileName = TelemetryStore.snapshotFileNameForRequest(requestId)
+        val snapDir = File(appContext.filesDir, TelemetryStore.SNAPSHOT_DIR_NAME)
+        val others = TelemetryStore.otherSnapshotFileNames(
+            existingNames = snapDir.list()?.toList().orEmpty(),
+            currentFileName = fileName,
+        )
+        store.exportConsistentSnapshot(
+            targetFile = File(snapDir, fileName),
+            requestId = requestId,
+            relativePath = "${TelemetryStore.SNAPSHOT_DIR_NAME}/$fileName",
+        ).copy(otherSnapshotFiles = others.size)
+    }
+
+    /**
+     * Deletes every file in `files/telemetry_snapshots/` (run only when no pull is in progress).
+     * @return how many files were removed
+     */
+    fun removeAllSnapshots(): Int = runOnExecutorAndWait {
+        val snapDir = File(appContext.filesDir, TelemetryStore.SNAPSHOT_DIR_NAME)
+        val names = snapDir.list()?.sorted().orEmpty()
+        for (name in names) {
+            if (!File(snapDir, name).delete()) error("Failed to remove telemetry snapshot file ($name)")
+        }
+        names.size
+    }
+
+    private fun <T> runOnExecutorAndWait(block: () -> T): T {
+        check(Looper.myLooper() != Looper.getMainLooper()) { "Telemetry snapshot work must not run on the main thread" }
+        val future = executor.submit(Callable { block() })
         try {
             return future.get()
         } catch (e: ExecutionException) {
             throw e.cause ?: e
         }
-    }
-
-    private fun exportSnapshotOnExecutor(requestId: String): SnapshotExportResult {
-        val fileName = TelemetryStore.snapshotFileNameForRequest(requestId)
-        val snapDir = File(appContext.filesDir, TelemetryStore.SNAPSHOT_DIR_NAME)
-        val leftovers = TelemetryStore.leftoverSnapshotFileNames(
-            existingNames = snapDir.list()?.toList().orEmpty(),
-            currentFileName = fileName,
-        )
-        for (name in leftovers) {
-            val f = File(snapDir, name)
-            if (!f.delete()) error("Failed to remove leftover telemetry snapshot file ($name)")
-        }
-        val target = File(snapDir, fileName)
-        val relPath = "${TelemetryStore.SNAPSHOT_DIR_NAME}/$fileName"
-        return store.exportConsistentSnapshot(
-            targetFile = target,
-            requestId = requestId,
-            relativePath = relPath,
-        ).copy(leftoverFilesRemoved = leftovers.size)
     }
 
     suspend fun getStats(): TelemetryStats = withContext(Dispatchers.IO) {

@@ -53,14 +53,27 @@ class MessageIdentityTest {
     }
 
     @Test
-    fun appliedSendWithoutCapturedTextOrReadbackStartsANewMessage() {
+    fun appliedSendWithoutCapturedTextStartsANewMessage() {
         val ids = identity()
         val first = ids.currentId
         assertTrue(ids.onSendResult(applied = true, sentText = null, fieldTextAfter = null))
         assertNotEquals(first, ids.currentId)
-        val second = ids.currentId
-        assertTrue(ids.onSendResult(applied = true, sentText = "hi", fieldTextAfter = null))
-        assertNotEquals(second, ids.currentId)
+    }
+
+    @Test
+    fun unreadableFieldAfterSendKeepsTheMessagePendingUntilTextIsSeen() {
+        val ids = identity()
+        val first = ids.currentId
+        // The read-back right after the send failed: no proof the text left the field.
+        assertFalse(ids.onSendResult(applied = true, sentText = "see you soon", fieldTextAfter = null))
+        assertEquals(first, ids.currentId)
+        assertTrue(ids.awaitingFieldChange)
+        // A later read shows the same draft still there (e.g. at session close): same message.
+        assertFalse(ids.onFieldTextObserved("see you soon"))
+        assertEquals(first, ids.currentId)
+        // New text at the next send is a new message.
+        assertTrue(ids.onFieldTextObserved("next message"))
+        assertNotEquals(first, ids.currentId)
     }
 
     @Test
