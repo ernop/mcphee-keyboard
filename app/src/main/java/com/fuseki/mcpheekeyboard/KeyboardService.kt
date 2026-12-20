@@ -4026,12 +4026,18 @@ class KeyboardService :
             renderUi()
             return
         }
+        val updatedImg = imgCfg.copy(localStyle = style)
+        val updatedFull = latestLlmConfig.copy(imageGen = updatedImg)
+        (llmConfigStore ?: LlmConfigStore(this).also { llmConfigStore = it }).save(updatedFull)
+        latestLlmConfig = updatedFull
+
         lastPngLocalPreset = preset
         lastPngAiPrompt = null
         pngJob?.cancel()
         pngUiState = pngUiState.copy(
             mode = McpheePanelView.PngMode.LOCAL,
-            runningLabel = "${preset.label} (Local Phone)",
+            config = updatedImg,
+            runningLabel = "${preset.label} (${style.cardSize.shortLabel})",
             errorCode = null,
             errorMessage = null,
         )
@@ -4043,7 +4049,7 @@ class KeyboardService :
                     LocalHandwritingRenderer.renderToPng(
                         context = this@KeyboardService,
                         text = snapshot.targetText,
-                        style = preset.style,
+                        style = style,
                         presetLabel = preset.label,
                     )
                 }
