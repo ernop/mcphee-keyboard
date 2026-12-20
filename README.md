@@ -4,57 +4,42 @@
 
 # McPhee Keyboard
 
-An Android keyboard focused on larger keys, direct editing controls, offline spelling and grammar checking, and fast text navigation. Built to work with [McPhee](https://github.com/ernop/mcphee) completely offline on the phone.
+An offline Android keyboard with larger keys, direct editing controls, and built-in spelling, grammar, and repetition checking (paired with [McPhee](https://github.com/ernop/mcphee)). Everything runs locally on the phone with no account, cloud sync, or password-field logging.
 
-## Screenshots
+<img src="docs/screenshots/keyboard-c10.png" width="420" alt="McPhee Keyboard showing the C10 layout with larger keys, dedicated Backspace and Delete, cursor arrows, and the tools and suggestions rows">
 
-All screenshots below were captured directly from the Android app.
+*One of the built-in combined-letter layouts (`C10`): familiar QWERTY positions with a few compatible letters sharing wider keys, dedicated Backspace (`⌫`) and forward Delete (`Del`), bottom-row cursor arrows, and the top tool and suggestion rows.*
 
-### Larger Keys Through Combined Letters
+## Appearance & Layouts
 
-Standard phone keyboards fit 26 narrow letters across the screen while leaving small Backspace and Delete keys. McPhee Keyboard includes a progression of layouts that combine compatible letters onto shared keys—from 1 combined pair down to 5 large keys (keeping all five vowels on separate keys)—while predicting the intended word as you type. Every layout in this series uses one uniform letter size across the whole board, omits dot separators, gives generous space to Backspace (`⌫`) and forward Delete (`Del`), and places word-jumping arrows (`◀W` / `W▶`) beside the spacebar.
+On first install, the keyboard starts on a standard QWERTY layout so you can type immediately. When you want to adjust how it looks or behaves, `KB ▾` opens a live switcher directly above the keys so you can test changes in place:
 
-![Combined-letter layouts across 12-key, 10-key, 8-key, and 5-key boards](docs/screenshots/combinable-ladder-overview.png)
+<img src="docs/screenshots/layout-chooser.png" width="420" alt="Live layout switcher dock open above the keyboard">
 
-### Visual Aids for Faster Letter Recognition
+- **Choice of layouts:** Stay on classic QWERTY, use a navigation-strip or split thumb layout, or try combined-letter layouts (`C1` through `C21`) that trade extra keys for wider targets while keeping vowels separate and predicting the intended word as you type.
+- **Adjustable header and height:** Choose `Compact`, `Normal`, or `Tall` key height, and hide or show the tools row, suggestions row, or number row independently. Hiding both top rows leaves only a slim `KB ▾` strip.
+- **Readable combined keys:** Every letter on a board renders at one uniform size without dot separators. Long-pressing a combined key shows only the letters printed on that key in the exact same order. Optional visual aids let you space letters out inside each key, highlight vowels in blue, dim rare letters, use uppercase keycaps, or sort letters alphabetically inside each key.
 
-When multiple letters share a key, small visual adjustments can make each letter faster to spot. Each option can be turned on or off independently while typing:
+<img src="docs/screenshots/keyboard-minimal-styled.png" width="420" alt="Minimal 10-letter-key layout with extra header rows hidden and optional letter spacing, blue vowels, dimmed rare letters, and uppercase keycaps enabled">
 
-- **Spread** — spaces letters evenly across each key instead of clustering them in the center.
-- **Vowels** — highlights the five vowels (`a e i o u`) in blue so every key has a clear visual landmark.
-- **Dim Rare** — dims the six rarest letters (`q z x j v k`) to lighter gray so common letters stand out immediately.
-- **CAPS** — shows uppercase letters on the keys even when Shift is off (without changing lowercase typing).
+*The same keyboard configured minimally: extra header rows hidden, fewer and wider letter keys (`C16`), and optional keycap styling turned on (even spacing, blue vowels, dimmed rare letters, and uppercase labels).*
 
-![Comparison of Spread, Vowels, Dim Rare, CAPS, and all four combined](docs/screenshots/recognition-options.png)
+## Typing, Navigation & Editing
 
-### Optional Extra Rows & Alphabetical Keys
+- **Typing and touch adaptation:** Offline word prediction and autocorrect, optional glide typing across keys, and optional touch calibration that adapts tap targets to where your thumbs actually land over time.
+- **Direct cursor and delete controls:** Character (`←` / `→`) and word-jumping (`◀W` / `W▶`) arrows, horizontal Spacebar drag to move the cursor, swipe left from Backspace (or `✕w`) to delete a whole word, plus a dedicated navigation pad with sticky text selection.
+- **Voice dictation:** Built-in speech input (`🎤`) displays live spoken text across the suggestions bar before inserting it.
 
-The tools row, autocomplete suggestions row, and number row can each be turned off separately. Hiding both top rows leaves only a slim strip with the layout menu (`KB ▾`). Turning on **A–Z Keys** sorts the letters alphabetically inside every combined key and keeps long-press popups in the exact same order.
+## Proofreading & Writing Tools
 
-![Comparison of default layout with alphabetical keys and hidden header rows](docs/screenshots/c16-default-vs-minimal.png)
-
-### Live Layout Switcher
-
-The `KB ▾` menu switches between combined-letter layouts, split thumb layouts, navigation-strip layouts, and standard QWERTY, changes keyboard height, and toggles options while keeping the keyboard active underneath for immediate testing.
-
-![Live keyboard switcher showing layout buttons and option toggles](docs/screenshots/layout-chooser.png)
-
-## What It Does
-
-- **Combined-letter and standard layouts:** Switch freely between classic QWERTY, navigation-strip layouts, split thumb layouts, and progressive combined-letter boards (`C1`–`C21`). Long-pressing a combined key offers only the letters shown on that key, in the same order.
-- **Direct cursor and deletion controls:**
-  - Dedicated character (`←` / `→`) and word-jumping (`◀W` / `W▶`) arrows on the bottom row.
-  - Drag horizontally across the spacebar to move the cursor.
-  - Swipe left from Backspace (`⌫`) to delete a whole word, or use `✕w` on the suggestions bar.
-  - Dedicated navigation pad with Home/End, sticky text selection, and error jumping.
-- **Offline spelling, grammar, and repetition checks:** Catches typos, missing or extra spaces, capitalization errors, and grammar mistakes directly on the phone, with one-tap fixes and undo. Flags repeated words so you can jump between occurrences without automatic rewriting. Supports a personal dictionary and three formality levels (`casual`, `normal`, `formal`), plus system-wide underline checking.
-- **Glide typing and personalized touch targets:** Optional slide typing across keys, plus optional touch calibration that adapts tap targets to where your thumbs actually land over time.
-- **Tools bar and clipboard history:** One-tap access to full-text review, full-screen Writer mode, voice dictation, paste, and a searchable clipboard history (text and images) with pinning and reusable saved phrases.
-- **Writer mode and handwritten cards:** Expand into a full-screen editor to review longer drafts with issue highlighting and an optional local writing archive (exportable to Markdown), or render text as offline handwritten-style image cards.
+- **Offline spelling, grammar, and repetition checks:** Catches typos, missing or extra spaces, capitalization mistakes, and grammar issues in any app, with one-tap fixes, undo, and a personal dictionary. Repeated words are highlighted so you can jump between them rather than rewritten automatically. Uses casual rules in messaging apps and normal or formal rules elsewhere (configurable per app), and can also serve as Android's system spell checker for inline underlines.
+- **Full-screen Writer mode:** A toolbar button (or Android's Share menu) opens a full-screen review editor with issue and word-origin highlighting, plus an optional local writing archive (off by default, exportable to Markdown).
+- **Clipboard history and saved phrases:** Local searchable history for copied text and images with pinning, plus reusable saved phrases with shortcut triggers.
+- **Handwritten cards and optional AI tools:** Converts text offline into handwritten-style PNG cards for chats or notes. Optional AI rewrite and cloud image tools stay off unless you add your own API key in Settings.
 
 ## Building From Source
 
-For toolchain requirements, build scripts, and architecture notes, see [docs/SETUP.md](docs/SETUP.md) and [AGENTS.md](AGENTS.md).
+For toolchain details and architecture notes, see [docs/SETUP.md](docs/SETUP.md) and [AGENTS.md](AGENTS.md).
 
 ```bash
 # Run tests and build the app
