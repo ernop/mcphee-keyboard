@@ -561,13 +561,13 @@ private val c8Comb8Rows = listOf(
 )
 
 /**
- * C9: 18-Key Super-QWERTY + Left Inverted-T Arrows (row weight = 7.0u).
- * Same 18 superkeys as C8 (y·u·h + a·q, w·e, g·v, i·j, o·k, z·x), refined per Ernest's ergonomics:
- * - Del (1.06u, 15.1%) sits directly to the left of Backspace (1.26u, 18.0%) on Row 1.
- * - Full inverted-T arrows (← ↑ ↓ → with Home/End/Word flick hints) sit on the left with ↑
- *   directly left of z·x and pixel-aligned above ↓ (Row 2 Shift=1.35u, ↑=0.61u over Row 3 ?123=0.68u, ←=0.62u, ↓=0.62u).
- * - ! moved to ?123 submenu (and long-press of ?/.); ? sits right beside . on the right; ✕w lives
- *   tall and letter-sized on the left of the suggestion line.
+ * C9: 18-Key Super-QWERTY (row weight = 7.0u).
+ * Same 18 superkeys as C8 (y·u·h + a·q, w·e, g·v, i·j, o·k, z·x), tuned per Ernest's ergonomics:
+ * - Rows 0 and 1 are both pure 7 × 1.0u mega-letter grids (`z·x` sits at the right end of Row 1).
+ * - Row 2 shrinks Shift by half (0.68u, aligned with ?123), drops ↑, and places equal-width giant
+ *   Del (1.40u, 20.0%) directly left of Backspace (1.40u, 20.0%) beside c b n m.
+ * - Row 3 drops ↓, keeps ←/→ (with word-jump flick hints), widens Space (2.44u), keeps ? beside .,
+ *   and keeps ! on ?123 + long-press of ?/. (✕w lives tall and letter-sized on the suggestion strip).
  */
 private val c9SuperNavRows = listOf(
     listOf(
@@ -580,34 +580,32 @@ private val c9SuperNavRows = listOf(
         KeyDef("p", longPressChars = "0"),
     ),
     listOf(
-        KeyDef("a\u00b7q", code = 'a'.code, width = 0.78f, longPressChars = "qa1@àáâä", mergedChars = "aq"),
-        KeyDef("s", width = 0.78f, longPressChars = "ß$"),
-        KeyDef("d", width = 0.78f),
-        KeyDef("f", width = 0.78f),
-        KeyDef("g\u00b7v", code = 'g'.code, width = 0.78f, longPressChars = "vg", mergedChars = "gv"),
-        KeyDef("l", width = 0.78f),
-        KeyDef("Del", KeyCode.FORWARD_DELETE, 1.06f, isSpecial = true),
-        KeyDef("\u232b", KeyCode.DELETE, 1.26f, isSpecial = true),
+        KeyDef("a\u00b7q", code = 'a'.code, width = 1.0f, longPressChars = "qa1@àáâä", mergedChars = "aq"),
+        KeyDef("s", width = 1.0f, longPressChars = "ß$"),
+        KeyDef("d", width = 1.0f),
+        KeyDef("f", width = 1.0f),
+        KeyDef("g\u00b7v", code = 'g'.code, width = 1.0f, longPressChars = "vg", mergedChars = "gv"),
+        KeyDef("l", width = 1.0f),
+        KeyDef("z\u00b7x", code = 'x'.code, width = 1.0f, longPressChars = "zx", mergedChars = "zx"),
     ),
     listOf(
-        KeyDef("Shift", KeyCode.SHIFT, 1.35f, isSpecial = true),
-        KeyDef("\u2191", KeyCode.UP, 0.61f, isSpecial = true, flickHint = "\u21e4"),
-        KeyDef("z\u00b7x", code = 'x'.code, width = 0.96f, longPressChars = "zx", mergedChars = "zx"),
-        KeyDef("c", width = 1.02f, longPressChars = "ç"),
-        KeyDef("b", width = 1.02f),
-        KeyDef("n", width = 1.02f, longPressChars = "ñ"),
-        KeyDef("m", width = 1.02f),
+        KeyDef("Shift", KeyCode.SHIFT, 0.68f, isSpecial = true),
+        KeyDef("c", width = 0.88f, longPressChars = "ç"),
+        KeyDef("b", width = 0.88f),
+        KeyDef("n", width = 0.88f, longPressChars = "ñ"),
+        KeyDef("m", width = 0.88f),
+        KeyDef("Del", KeyCode.FORWARD_DELETE, 1.40f, isSpecial = true),
+        KeyDef("\u232b", KeyCode.DELETE, 1.40f, isSpecial = true),
     ),
     listOf(
         KeyDef("?123", KeyCode.SYMBOLS, 0.68f, isSpecial = true),
-        KeyDef("\u2190", KeyCode.LEFT, 0.62f, isSpecial = true, flickHint = "\u00ab"),
-        KeyDef("\u2193", KeyCode.DOWN, 0.62f, isSpecial = true, flickHint = "\u21e5"),
-        KeyDef("\u2192", KeyCode.RIGHT, 0.62f, isSpecial = true, flickHint = "\u00bb"),
-        KeyDef(",", longPressChars = "'\"-", width = 0.52f),
-        KeyDef(" ", KeyCode.SPACE, 2.06f),
-        KeyDef("?", longPressChars = "!/:;", width = 0.54f),
-        KeyDef(".", longPressChars = "!?,-;:/", width = 0.54f),
-        KeyDef("\u21b5", KeyCode.ENTER, 0.80f, isSpecial = true),
+        KeyDef("\u2190", KeyCode.LEFT, 0.68f, isSpecial = true, flickHint = "\u00ab"),
+        KeyDef("\u2192", KeyCode.RIGHT, 0.68f, isSpecial = true, flickHint = "\u00bb"),
+        KeyDef(",", longPressChars = "'\"-", width = 0.56f),
+        KeyDef(" ", KeyCode.SPACE, 2.44f),
+        KeyDef("?", longPressChars = "!/:;", width = 0.56f),
+        KeyDef(".", longPressChars = "!?,-;:/", width = 0.56f),
+        KeyDef("\u21b5", KeyCode.ENTER, 0.84f, isSpecial = true),
     ),
 )
 

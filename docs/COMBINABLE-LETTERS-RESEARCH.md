@@ -48,7 +48,7 @@ All seven boards keep standard **4-row height**, zero dead spacers, consistent m
 5. **`C4` (4 pairs, 22 keys, 8-col):** `a·q | i·j | y·u | z·x` — `0.000%` CV err; `+25%` wider top keys (`8.85 mm`, `-65%` physical slips), `1.36u Del` (`17%`), `1.90u ⌫` (`24%`).
 6. **`C6` (6 pairs, 20 keys, 7-col):** `a·q | w·e | i·j | o·k | y·u | z·x` — `99.97%` CV acc; `+43%` wider top keys (`10.1 mm`, `-86%` physical slips), `1.26u Del` (`18%`), `1.65u ⌫` (`24%`).
 7. **`C8` (18 keys, 7-col super):** `a·q | w·e | g·v | y·u·h | i·j | o·k | z·x` — `99.92%` CV acc; `8.9–10.1 mm` mega keys across all 3 rows, `1.48u Del` (`21%`), `1.81u ⌫` (`26%`), plus 1-tap bottom-row `✕w` word delete.
-8. **`C9` (18 keys + left arrows):** Same 18 superkeys as `C8`, placing `Del` (`15%`) immediately left of `⌫` (`18%`) on Row 1, adding a pixel-aligned left inverted-T (`↑` left of `z·x` above `← ↓ →`), moving `?` beside `.` and `!` to `?123` / long-press, with `✕w` on the left of the tall suggestion strip.
+8. **`C9` (18 keys, 7×1u top 2 rows):** Same 18 superkeys as `C8`, with `z·x` at the right end of Row 1 (`a·q s d f g·v l z·x` all `1.0u`), half-width `Shift` (`0.68u`), equal-width `Del` (`20%`) immediately left of `⌫` (`20%`) on Row 2, `←`/`→` on Row 3 (`↑`/`↓` removed), `?` beside `.`, `!` on `?123` / long-press, and `✕w` on the left of the tall suggestion strip.
 
 ### Remaining Next Merges Beyond `C8`/`C9` (18 → 17 keys)
 Measured on Ernest's 20,064 real-word telemetry tokens (Hunspell-filtered 12,799-word lexicon + `en-bigrams` Viterbi; `C8`/`C9` base error `0.100%` / `20` errors):
