@@ -71,6 +71,52 @@ data class KeyDef(
                 label[0].lowercaseChar()
             else -> null
         }
+
+    /**
+     * Authoritative long-press popup options for this key:
+     * - Merged keys expose ONLY the letters printed on the keycap, in exact keycap left-to-right
+     *   reading order (no hidden digits or diacritics).
+     * - Single keys expose their declared [longPressChars].
+     */
+    fun effectiveLongPressChars(): String = when {
+        mergedChars.length >= 2 -> mergedChars.lowercase()
+        else -> longPressChars
+    }
+
+    /**
+     * Preferred under-thumb default index when the long-press popup opens:
+     * - Merged keys default to the highest-frequency non-primary letter on the key (since plain
+     *   tap already emits [primaryLetter]), keeping popup cell order strictly aligned with the keycap.
+     * - Single keys default to index 0 (the corner hint character).
+     */
+    fun defaultLongPressIndex(): Int {
+        val options = effectiveLongPressChars()
+        if (options.length <= 1 || mergedChars.length < 2) return 0
+        val primary = primaryLetter
+        var bestIdx = 0
+        var bestRank = -1
+        for (i in options.indices) {
+            val ch = options[i]
+            if (ch == primary) continue
+            val rank = MERGED_LETTER_FREQ_RANK[ch] ?: 0
+            if (rank > bestRank) {
+                bestRank = rank
+                bestIdx = i
+            }
+        }
+        return bestIdx
+    }
+
+    companion object {
+        // Corpus letter frequency ranking (higher = more frequent in Ernest's real typing telemetry)
+        // used to pick the most-needed non-primary letter as the zero-slide long-press default.
+        private val MERGED_LETTER_FREQ_RANK: Map<Char, Int> = mapOf(
+            'e' to 26, 't' to 25, 'a' to 24, 'o' to 23, 'i' to 22, 's' to 21, 'n' to 20,
+            'h' to 19, 'r' to 18, 'l' to 17, 'd' to 16, 'u' to 15, 'w' to 14, 'm' to 13,
+            'c' to 12, 'g' to 11, 'b' to 10, 'y' to 9, 'f' to 8, 'k' to 7, 'p' to 6,
+            'v' to 5, 'j' to 4, 'x' to 3, 'z' to 2, 'q' to 1,
+        )
+    }
 }
 
 enum class KeyboardLayout {
@@ -237,7 +283,7 @@ private val numberTopRowOneHanded = listOf(
  */
 private val c1Comb1Rows = listOf(
     listOf(
-        KeyDef("q\u00b7w", code = 'w'.code, width = 1.0f, longPressChars = "qw12", mergedChars = "qw"),
+        KeyDef("q\u00b7w", code = 'w'.code, width = 1.0f, mergedChars = "qw"),
         KeyDef("e", longPressChars = "3éèêë"),
         KeyDef("r", longPressChars = "4"),
         KeyDef("t", longPressChars = "5"),
@@ -286,7 +332,7 @@ private val c1Comb1Rows = listOf(
  */
 private val c2Comb2Rows = listOf(
     listOf(
-        KeyDef("q\u00b7w", code = 'w'.code, width = 1.0f, longPressChars = "qw12", mergedChars = "qw"),
+        KeyDef("q\u00b7w", code = 'w'.code, width = 1.0f, mergedChars = "qw"),
         KeyDef("e", longPressChars = "3éèêë"),
         KeyDef("r", longPressChars = "4"),
         KeyDef("t", longPressChars = "5"),
@@ -310,7 +356,7 @@ private val c2Comb2Rows = listOf(
     ),
     listOf(
         KeyDef("Shift", KeyCode.SHIFT, 1.00f, isSpecial = true),
-        KeyDef("z\u00b7x", code = 'x'.code, width = 0.85f, longPressChars = "zx", mergedChars = "zx"),
+        KeyDef("z\u00b7x", code = 'x'.code, width = 0.85f, mergedChars = "zx"),
         KeyDef("c", width = 1.00f, longPressChars = "ç"),
         KeyDef("v", width = 1.00f),
         KeyDef("b", width = 1.00f),
@@ -336,13 +382,13 @@ private val c2Comb2Rows = listOf(
  */
 private val c3Comb3Rows = listOf(
     listOf(
-        KeyDef("q\u00b7w", code = 'w'.code, width = 1.0f, longPressChars = "qw12", mergedChars = "qw"),
+        KeyDef("q\u00b7w", code = 'w'.code, width = 1.0f, mergedChars = "qw"),
         KeyDef("e", longPressChars = "3éèêë"),
         KeyDef("r", longPressChars = "4"),
         KeyDef("t", longPressChars = "5"),
         KeyDef("y", longPressChars = "6"),
         KeyDef("u", longPressChars = "7úùûü"),
-        KeyDef("i\u00b7j", code = 'i'.code, width = 1.0f, longPressChars = "ji8íìîï", mergedChars = "ij"),
+        KeyDef("i\u00b7j", code = 'i'.code, width = 1.0f, mergedChars = "ij"),
         KeyDef("o", longPressChars = "9óòôö"),
         KeyDef("p", longPressChars = "0"),
     ),
@@ -359,7 +405,7 @@ private val c3Comb3Rows = listOf(
     ),
     listOf(
         KeyDef("Shift", KeyCode.SHIFT, 1.05f, isSpecial = true),
-        KeyDef("z\u00b7x", code = 'x'.code, width = 0.90f, longPressChars = "zx", mergedChars = "zx"),
+        KeyDef("z\u00b7x", code = 'x'.code, width = 0.90f, mergedChars = "zx"),
         KeyDef("c", width = 0.98f, longPressChars = "ç"),
         KeyDef("v", width = 0.98f),
         KeyDef("b", width = 0.98f),
@@ -408,7 +454,7 @@ private val c3sRareSuperRows = listOf(
     ),
     listOf(
         KeyDef("Shift", KeyCode.SHIFT, 1.05f, isSpecial = true),
-        KeyDef("j\u00b7q\u00b7x\u00b7z", code = 'j'.code, width = 0.95f, longPressChars = "jqxz", mergedChars = "jqxz"),
+        KeyDef("j\u00b7q\u00b7x\u00b7z", code = 'j'.code, width = 0.95f, mergedChars = "jqxz"),
         KeyDef("c", width = 0.97f, longPressChars = "ç"),
         KeyDef("v", width = 0.97f),
         KeyDef("b", width = 0.97f),
@@ -438,13 +484,13 @@ private val c4Comb4Rows = listOf(
         KeyDef("e", longPressChars = "3éèêë"),
         KeyDef("r", longPressChars = "4"),
         KeyDef("t", longPressChars = "5"),
-        KeyDef("y\u00b7u", code = 'u'.code, width = 1.0f, longPressChars = "yu67úùûü", mergedChars = "yu"),
-        KeyDef("i\u00b7j", code = 'i'.code, width = 1.0f, longPressChars = "ji8íìîï", mergedChars = "ij"),
+        KeyDef("y\u00b7u", code = 'u'.code, width = 1.0f, mergedChars = "yu"),
+        KeyDef("i\u00b7j", code = 'i'.code, width = 1.0f, mergedChars = "ij"),
         KeyDef("o", longPressChars = "9óòôö"),
         KeyDef("p", longPressChars = "0"),
     ),
     listOf(
-        KeyDef("a\u00b7q", code = 'a'.code, width = 0.83f, longPressChars = "qa@àáâä", mergedChars = "aq"),
+        KeyDef("a\u00b7q", code = 'a'.code, width = 0.83f, mergedChars = "aq"),
         KeyDef("s", width = 0.83f, longPressChars = "ß$"),
         KeyDef("d", width = 0.83f),
         KeyDef("f", width = 0.83f),
@@ -456,7 +502,7 @@ private val c4Comb4Rows = listOf(
     ),
     listOf(
         KeyDef("Shift", KeyCode.SHIFT, 0.95f, isSpecial = true),
-        KeyDef("z\u00b7x", code = 'x'.code, width = 0.80f, longPressChars = "zx", mergedChars = "zx"),
+        KeyDef("z\u00b7x", code = 'x'.code, width = 0.80f, mergedChars = "zx"),
         KeyDef("c", width = 0.87f, longPressChars = "ç"),
         KeyDef("v", width = 0.87f),
         KeyDef("b", width = 0.87f),
@@ -482,16 +528,16 @@ private val c4Comb4Rows = listOf(
  */
 private val c6Comb6Rows = listOf(
     listOf(
-        KeyDef("w\u00b7e", code = 'e'.code, width = 1.0f, longPressChars = "we23éèêë", mergedChars = "we"),
+        KeyDef("w\u00b7e", code = 'e'.code, width = 1.0f, mergedChars = "we"),
         KeyDef("r", longPressChars = "4"),
         KeyDef("t", longPressChars = "5"),
-        KeyDef("y\u00b7u", code = 'u'.code, width = 1.0f, longPressChars = "yu67úùûü", mergedChars = "yu"),
-        KeyDef("i\u00b7j", code = 'i'.code, width = 1.0f, longPressChars = "ji8íìîï", mergedChars = "ij"),
-        KeyDef("o\u00b7k", code = 'o'.code, width = 1.0f, longPressChars = "ko9óòôö", mergedChars = "ok"),
+        KeyDef("y\u00b7u", code = 'u'.code, width = 1.0f, mergedChars = "yu"),
+        KeyDef("i\u00b7j", code = 'i'.code, width = 1.0f, mergedChars = "ij"),
+        KeyDef("o\u00b7k", code = 'o'.code, width = 1.0f, mergedChars = "ok"),
         KeyDef("p", longPressChars = "0"),
     ),
     listOf(
-        KeyDef("a\u00b7q", code = 'a'.code, width = 0.82f, longPressChars = "qa1@àáâä", mergedChars = "aq"),
+        KeyDef("a\u00b7q", code = 'a'.code, width = 0.82f, mergedChars = "aq"),
         KeyDef("s", width = 0.82f, longPressChars = "ß$"),
         KeyDef("d", width = 0.82f),
         KeyDef("f", width = 0.82f),
@@ -502,7 +548,7 @@ private val c6Comb6Rows = listOf(
     ),
     listOf(
         KeyDef("Shift", KeyCode.SHIFT, 0.85f, isSpecial = true),
-        KeyDef("z\u00b7x", code = 'x'.code, width = 0.70f, longPressChars = "zx", mergedChars = "zx"),
+        KeyDef("z\u00b7x", code = 'x'.code, width = 0.70f, mergedChars = "zx"),
         KeyDef("c", width = 0.76f, longPressChars = "ç"),
         KeyDef("v", width = 0.76f),
         KeyDef("b", width = 0.76f),
@@ -528,26 +574,26 @@ private val c6Comb6Rows = listOf(
  */
 private val c8Comb8Rows = listOf(
     listOf(
-        KeyDef("w\u00b7e", code = 'e'.code, width = 1.0f, longPressChars = "we23éèêë", mergedChars = "we"),
+        KeyDef("w\u00b7e", code = 'e'.code, width = 1.0f, mergedChars = "we"),
         KeyDef("r", longPressChars = "4"),
         KeyDef("t", longPressChars = "5"),
-        KeyDef("y\u00b7u\u00b7h", code = 'h'.code, width = 1.0f, longPressChars = "yuh67úùûü", mergedChars = "yuh"),
-        KeyDef("i\u00b7j", code = 'i'.code, width = 1.0f, longPressChars = "ji8íìîï", mergedChars = "ij"),
-        KeyDef("o\u00b7k", code = 'o'.code, width = 1.0f, longPressChars = "ko9óòôö", mergedChars = "ok"),
+        KeyDef("y\u00b7u\u00b7h", code = 'h'.code, width = 1.0f, mergedChars = "yuh"),
+        KeyDef("i\u00b7j", code = 'i'.code, width = 1.0f, mergedChars = "ij"),
+        KeyDef("o\u00b7k", code = 'o'.code, width = 1.0f, mergedChars = "ok"),
         KeyDef("p", longPressChars = "0"),
     ),
     listOf(
-        KeyDef("a\u00b7q", code = 'a'.code, width = 0.92f, longPressChars = "qa1@àáâä", mergedChars = "aq"),
+        KeyDef("a\u00b7q", code = 'a'.code, width = 0.92f, mergedChars = "aq"),
         KeyDef("s", width = 0.92f, longPressChars = "ß$"),
         KeyDef("d", width = 0.92f),
         KeyDef("f", width = 0.92f),
-        KeyDef("g\u00b7v", code = 'g'.code, width = 0.92f, longPressChars = "vg", mergedChars = "gv"),
+        KeyDef("g\u00b7v", code = 'g'.code, width = 0.92f, mergedChars = "gv"),
         KeyDef("l", width = 0.92f),
         KeyDef("Del", KeyCode.FORWARD_DELETE, 1.48f, isSpecial = true),
     ),
     listOf(
         KeyDef("Shift", KeyCode.SHIFT, 0.85f, isSpecial = true),
-        KeyDef("z\u00b7x", code = 'x'.code, width = 0.82f, longPressChars = "zx", mergedChars = "zx"),
+        KeyDef("z\u00b7x", code = 'x'.code, width = 0.82f, mergedChars = "zx"),
         KeyDef("c", width = 0.88f, longPressChars = "ç"),
         KeyDef("b", width = 0.88f),
         KeyDef("n", width = 0.88f, longPressChars = "ñ"),
@@ -577,12 +623,12 @@ private val c8Comb8Rows = listOf(
  */
 private val c9SuperNavRows = listOf(
     listOf(
-        KeyDef("q\u00b7z\u00b7x", code = 'x'.code, width = 0.85f, longPressChars = "qzx1", mergedChars = "qzx"),
-        KeyDef("w\u00b7e", code = 'e'.code, width = 1.00f, longPressChars = "we23éèêë", mergedChars = "we"),
+        KeyDef("q\u00b7z\u00b7x", code = 'x'.code, width = 0.85f, mergedChars = "qzx"),
+        KeyDef("w\u00b7e", code = 'e'.code, width = 1.00f, mergedChars = "we"),
         KeyDef("r", width = 0.92f, longPressChars = "4"),
         KeyDef("t", width = 0.92f, longPressChars = "5"),
-        KeyDef("y\u00b7u\u00b7h", code = 'h'.code, width = 0.95f, longPressChars = "yuh67úùûü", mergedChars = "yuh"),
-        KeyDef("o\u00b7k", code = 'o'.code, width = 0.92f, longPressChars = "ko9óòôö", mergedChars = "ok"),
+        KeyDef("y\u00b7u\u00b7h", code = 'h'.code, width = 0.95f, mergedChars = "yuh"),
+        KeyDef("o\u00b7k", code = 'o'.code, width = 0.92f, mergedChars = "ok"),
         KeyDef("p", width = 0.88f, longPressChars = "0"),
         KeyDef("\u232b", KeyCode.DELETE, 1.56f, isSpecial = true),
     ),
@@ -591,8 +637,8 @@ private val c9SuperNavRows = listOf(
         KeyDef("s", width = 1.0f, longPressChars = "ß$"),
         KeyDef("d", width = 1.0f),
         KeyDef("f", width = 1.0f),
-        KeyDef("g\u00b7v", code = 'g'.code, width = 1.0f, longPressChars = "vg", mergedChars = "gv"),
-        KeyDef("i\u00b7j", code = 'i'.code, width = 1.0f, longPressChars = "ji8íìîï", mergedChars = "ij"),
+        KeyDef("g\u00b7v", code = 'g'.code, width = 1.0f, mergedChars = "gv"),
+        KeyDef("i\u00b7j", code = 'i'.code, width = 1.0f, mergedChars = "ij"),
         KeyDef("?", longPressChars = "!/:;", width = 1.0f),
         KeyDef("Del", KeyCode.FORWARD_DELETE, 1.0f, isSpecial = true),
     ),
@@ -622,12 +668,12 @@ private val c9SuperNavRows = listOf(
  */
 private val c10C9SixColRows = listOf(
     listOf(
-        KeyDef("q\u00b7z\u00b7x", code = 'x'.code, width = 0.85f, longPressChars = "qzx1", mergedChars = "qzx"),
-        KeyDef("w\u00b7e", code = 'e'.code, width = 1.00f, longPressChars = "we23éèêë", mergedChars = "we"),
+        KeyDef("q\u00b7z\u00b7x", code = 'x'.code, width = 0.85f, mergedChars = "qzx"),
+        KeyDef("w\u00b7e", code = 'e'.code, width = 1.00f, mergedChars = "we"),
         KeyDef("r", width = 0.92f, longPressChars = "4"),
         KeyDef("t", width = 0.92f, longPressChars = "5"),
-        KeyDef("y\u00b7u\u00b7h", code = 'h'.code, width = 0.95f, longPressChars = "yuh67úùûü", mergedChars = "yuh"),
-        KeyDef("o\u00b7k", code = 'o'.code, width = 0.92f, longPressChars = "ko9óòôö", mergedChars = "ok"),
+        KeyDef("y\u00b7u\u00b7h", code = 'h'.code, width = 0.95f, mergedChars = "yuh"),
+        KeyDef("o\u00b7k", code = 'o'.code, width = 0.92f, mergedChars = "ok"),
         KeyDef("p", width = 0.88f, longPressChars = "0"),
         KeyDef("\u232b", KeyCode.DELETE, 1.56f, isSpecial = true),
     ),
@@ -636,7 +682,7 @@ private val c10C9SixColRows = listOf(
         KeyDef("s", width = 1.15f, longPressChars = "ß$"),
         KeyDef("d", width = 1.15f),
         KeyDef("f", width = 1.15f),
-        KeyDef("i\u00b7j\u00b7g\u00b7v", code = 'i'.code, width = 1.20f, longPressChars = "ijgv8íìîï", mergedChars = "ijgv"),
+        KeyDef("i\u00b7j\u00b7g\u00b7v", code = 'i'.code, width = 1.20f, mergedChars = "ijgv"),
         KeyDef("?", longPressChars = "!/:;", width = 1.10f),
         KeyDef("Del", KeyCode.FORWARD_DELETE, 1.10f, isSpecial = true),
     ),
@@ -645,7 +691,7 @@ private val c10C9SixColRows = listOf(
         KeyDef("c", width = 1.24f, longPressChars = "ç"),
         KeyDef("b", width = 1.24f),
         KeyDef("n", width = 1.24f, longPressChars = "ñ"),
-        KeyDef("m\u00b7l", code = 'l'.code, width = 1.28f, longPressChars = "ml", mergedChars = "ml"),
+        KeyDef("m\u00b7l", code = 'l'.code, width = 1.28f, mergedChars = "ml"),
         KeyDef(",", longPressChars = "'\"-", width = 1.14f),
         KeyDef(".", longPressChars = "!?,-;:/", width = 1.14f),
     ),
@@ -665,11 +711,11 @@ private val c10C9SixColRows = listOf(
  */
 private val c11C9SixCol15kRows = listOf(
     listOf(
-        KeyDef("q\u00b7z\u00b7x", code = 'x'.code, width = 0.78f, longPressChars = "qzx1", mergedChars = "qzx"),
-        KeyDef("w\u00b7e", code = 'e'.code, width = 0.95f, longPressChars = "we23éèêë", mergedChars = "we"),
+        KeyDef("q\u00b7z\u00b7x", code = 'x'.code, width = 0.78f, mergedChars = "qzx"),
+        KeyDef("w\u00b7e", code = 'e'.code, width = 0.95f, mergedChars = "we"),
         KeyDef("r", width = 0.90f, longPressChars = "4"),
         KeyDef("t", width = 0.90f, longPressChars = "5"),
-        KeyDef("y\u00b7u\u00b7h", code = 'h'.code, width = 0.92f, longPressChars = "yuh67úùûü", mergedChars = "yuh"),
+        KeyDef("y\u00b7u\u00b7h", code = 'h'.code, width = 0.92f, mergedChars = "yuh"),
         KeyDef("p", width = 0.90f, longPressChars = "0"),
         KeyDef("\u232b", KeyCode.DELETE, 1.65f, isSpecial = true),
     ),
@@ -678,16 +724,16 @@ private val c11C9SixCol15kRows = listOf(
         KeyDef("s", width = 1.0f, longPressChars = "ß$"),
         KeyDef("d", width = 1.0f),
         KeyDef("f", width = 1.0f),
-        KeyDef("i\u00b7j\u00b7g\u00b7v", code = 'i'.code, width = 1.0f, longPressChars = "ijgv8íìîï", mergedChars = "ijgv"),
+        KeyDef("i\u00b7j\u00b7g\u00b7v", code = 'i'.code, width = 1.0f, mergedChars = "ijgv"),
         KeyDef("?", longPressChars = "!/:;", width = 1.0f),
         KeyDef("Del", KeyCode.FORWARD_DELETE, 1.0f, isSpecial = true),
     ),
     listOf(
         KeyDef("Shift", KeyCode.SHIFT, 0.64f, isSpecial = true),
-        KeyDef("c\u00b7b", code = 'c'.code, width = 1.10f, longPressChars = "cbç", mergedChars = "cb"),
+        KeyDef("c\u00b7b", code = 'c'.code, width = 1.10f, mergedChars = "cb"),
         KeyDef("n", width = 1.10f, longPressChars = "ñ"),
         KeyDef("m", width = 1.10f),
-        KeyDef("o\u00b7k\u00b7l", code = 'o'.code, width = 1.10f, longPressChars = "okl9óòôö", mergedChars = "okl"),
+        KeyDef("o\u00b7k\u00b7l", code = 'o'.code, width = 1.10f, mergedChars = "okl"),
         KeyDef(",", longPressChars = "'\"-", width = 0.98f),
         KeyDef(".", longPressChars = "!?,-;:/", width = 0.98f),
     ),
@@ -707,20 +753,20 @@ private val c11C9SixCol15kRows = listOf(
  */
 private val c12C9SixCol14kRows = listOf(
     listOf(
-        KeyDef("q\u00b7z\u00b7x", code = 'x'.code, width = 0.78f, longPressChars = "qzx1", mergedChars = "qzx"),
-        KeyDef("w\u00b7e", code = 'e'.code, width = 0.95f, longPressChars = "we23éèêë", mergedChars = "we"),
+        KeyDef("q\u00b7z\u00b7x", code = 'x'.code, width = 0.78f, mergedChars = "qzx"),
+        KeyDef("w\u00b7e", code = 'e'.code, width = 0.95f, mergedChars = "we"),
         KeyDef("r", width = 0.90f, longPressChars = "4"),
         KeyDef("t", width = 0.90f, longPressChars = "5"),
-        KeyDef("y\u00b7u\u00b7h", code = 'h'.code, width = 0.92f, longPressChars = "yuh67úùûü", mergedChars = "yuh"),
+        KeyDef("y\u00b7u\u00b7h", code = 'h'.code, width = 0.92f, mergedChars = "yuh"),
         KeyDef("p", width = 0.90f, longPressChars = "0"),
         KeyDef("\u232b", KeyCode.DELETE, 1.65f, isSpecial = true),
     ),
     listOf(
-        KeyDef("a\u00b7c", code = 'a'.code, width = 1.0f, longPressChars = "ac@àáâäç", mergedChars = "ac"),
+        KeyDef("a\u00b7c", code = 'a'.code, width = 1.0f, mergedChars = "ac"),
         KeyDef("s", width = 1.0f, longPressChars = "ß$"),
         KeyDef("d", width = 1.0f),
-        KeyDef("f\u00b7b", code = 'f'.code, width = 1.0f, longPressChars = "fb", mergedChars = "fb"),
-        KeyDef("i\u00b7j\u00b7g\u00b7v", code = 'i'.code, width = 1.0f, longPressChars = "ijgv8íìîï", mergedChars = "ijgv"),
+        KeyDef("f\u00b7b", code = 'f'.code, width = 1.0f, mergedChars = "fb"),
+        KeyDef("i\u00b7j\u00b7g\u00b7v", code = 'i'.code, width = 1.0f, mergedChars = "ijgv"),
         KeyDef("?", longPressChars = "!/:;", width = 1.0f),
         KeyDef("Del", KeyCode.FORWARD_DELETE, 1.0f, isSpecial = true),
     ),
@@ -728,7 +774,7 @@ private val c12C9SixCol14kRows = listOf(
         KeyDef("Shift", KeyCode.SHIFT, 0.64f, isSpecial = true),
         KeyDef("n", width = 1.42f, longPressChars = "ñ"),
         KeyDef("m", width = 1.42f),
-        KeyDef("o\u00b7k\u00b7l", code = 'o'.code, width = 1.42f, longPressChars = "okl9óòôö", mergedChars = "okl"),
+        KeyDef("o\u00b7k\u00b7l", code = 'o'.code, width = 1.42f, mergedChars = "okl"),
         KeyDef(",", longPressChars = "'\"-", width = 1.05f),
         KeyDef(".", longPressChars = "!?,-;:/", width = 1.05f),
     ),
@@ -747,19 +793,19 @@ private val c12C9SixCol14kRows = listOf(
  */
 private val c13C9FiveCol13kRows = listOf(
     listOf(
-        KeyDef("q\u00b7z\u00b7x", code = 'x'.code, width = 0.68f, longPressChars = "qzx1", mergedChars = "qzx"),
-        KeyDef("w\u00b7e", code = 'e'.code, width = 0.82f, longPressChars = "we23éèêë", mergedChars = "we"),
+        KeyDef("q\u00b7z\u00b7x", code = 'x'.code, width = 0.68f, mergedChars = "qzx"),
+        KeyDef("w\u00b7e", code = 'e'.code, width = 0.82f, mergedChars = "we"),
         KeyDef("r", width = 0.78f, longPressChars = "4"),
         KeyDef("t", width = 0.78f, longPressChars = "5"),
-        KeyDef("y\u00b7u\u00b7h", code = 'h'.code, width = 0.80f, longPressChars = "yuh67úùûü", mergedChars = "yuh"),
+        KeyDef("y\u00b7u\u00b7h", code = 'h'.code, width = 0.80f, mergedChars = "yuh"),
         KeyDef("p", width = 0.74f, longPressChars = "0"),
         KeyDef("\u232b", KeyCode.DELETE, 1.40f, isSpecial = true),
     ),
     listOf(
-        KeyDef("a\u00b7c", code = 'a'.code, width = 1.0f, longPressChars = "ac@àáâäç", mergedChars = "ac"),
+        KeyDef("a\u00b7c", code = 'a'.code, width = 1.0f, mergedChars = "ac"),
         KeyDef("s", width = 1.0f, longPressChars = "ß$"),
-        KeyDef("d\u00b7f\u00b7b", code = 'd'.code, width = 1.0f, longPressChars = "dfb", mergedChars = "dfb"),
-        KeyDef("i\u00b7j\u00b7g\u00b7v", code = 'i'.code, width = 1.0f, longPressChars = "ijgv8íìîï", mergedChars = "ijgv"),
+        KeyDef("d\u00b7f\u00b7b", code = 'd'.code, width = 1.0f, mergedChars = "dfb"),
+        KeyDef("i\u00b7j\u00b7g\u00b7v", code = 'i'.code, width = 1.0f, mergedChars = "ijgv"),
         KeyDef("?", longPressChars = "!/:;", width = 1.0f),
         KeyDef("Del", KeyCode.FORWARD_DELETE, 1.0f, isSpecial = true),
     ),
@@ -767,7 +813,7 @@ private val c13C9FiveCol13kRows = listOf(
         KeyDef("Shift", KeyCode.SHIFT, 0.56f, isSpecial = true),
         KeyDef("n", width = 1.20f, longPressChars = "ñ"),
         KeyDef("m", width = 1.20f),
-        KeyDef("o\u00b7k\u00b7l", code = 'o'.code, width = 1.20f, longPressChars = "okl9óòôö", mergedChars = "okl"),
+        KeyDef("o\u00b7k\u00b7l", code = 'o'.code, width = 1.20f, mergedChars = "okl"),
         KeyDef(",", longPressChars = "'\"-", width = 0.92f),
         KeyDef(".", longPressChars = "!?,-;:/", width = 0.92f),
     ),
@@ -787,18 +833,18 @@ private val c13C9FiveCol13kRows = listOf(
  */
 private val c14C9FiveCol12kRows = listOf(
     listOf(
-        KeyDef("q\u00b7z\u00b7x", code = 'x'.code, width = 0.76f, longPressChars = "qzx1", mergedChars = "qzx"),
-        KeyDef("w\u00b7e\u00b7r", code = 'e'.code, width = 1.00f, longPressChars = "wer234éèêë", mergedChars = "wer"),
+        KeyDef("q\u00b7z\u00b7x", code = 'x'.code, width = 0.76f, mergedChars = "qzx"),
+        KeyDef("w\u00b7e\u00b7r", code = 'e'.code, width = 1.00f, mergedChars = "wer"),
         KeyDef("t", width = 0.94f, longPressChars = "5"),
-        KeyDef("y\u00b7u\u00b7h", code = 'h'.code, width = 0.96f, longPressChars = "yuh67úùûü", mergedChars = "yuh"),
+        KeyDef("y\u00b7u\u00b7h", code = 'h'.code, width = 0.96f, mergedChars = "yuh"),
         KeyDef("p", width = 0.90f, longPressChars = "0"),
         KeyDef("\u232b", KeyCode.DELETE, 1.44f, isSpecial = true),
     ),
     listOf(
-        KeyDef("a\u00b7c", code = 'a'.code, width = 1.0f, longPressChars = "ac@àáâäç", mergedChars = "ac"),
+        KeyDef("a\u00b7c", code = 'a'.code, width = 1.0f, mergedChars = "ac"),
         KeyDef("s", width = 1.0f, longPressChars = "ß$"),
-        KeyDef("d\u00b7f\u00b7b", code = 'd'.code, width = 1.0f, longPressChars = "dfb", mergedChars = "dfb"),
-        KeyDef("i\u00b7j\u00b7g\u00b7v", code = 'i'.code, width = 1.0f, longPressChars = "ijgv8íìîï", mergedChars = "ijgv"),
+        KeyDef("d\u00b7f\u00b7b", code = 'd'.code, width = 1.0f, mergedChars = "dfb"),
+        KeyDef("i\u00b7j\u00b7g\u00b7v", code = 'i'.code, width = 1.0f, mergedChars = "ijgv"),
         KeyDef("?", longPressChars = "!/:;", width = 1.0f),
         KeyDef("Del", KeyCode.FORWARD_DELETE, 1.0f, isSpecial = true),
     ),
@@ -806,7 +852,7 @@ private val c14C9FiveCol12kRows = listOf(
         KeyDef("Shift", KeyCode.SHIFT, 0.56f, isSpecial = true),
         KeyDef("n", width = 1.20f, longPressChars = "ñ"),
         KeyDef("m", width = 1.20f),
-        KeyDef("o\u00b7k\u00b7l", code = 'o'.code, width = 1.20f, longPressChars = "okl9óòôö", mergedChars = "okl"),
+        KeyDef("o\u00b7k\u00b7l", code = 'o'.code, width = 1.20f, mergedChars = "okl"),
         KeyDef(",", longPressChars = "'\"-", width = 0.92f),
         KeyDef(".", longPressChars = "!?,-;:/", width = 0.92f),
     ),
@@ -826,25 +872,25 @@ private val c14C9FiveCol12kRows = listOf(
  */
 private val c15C9FourCol10kRows = listOf(
     listOf(
-        KeyDef("q\u00b7z\u00b7x", code = 'x'.code, width = 0.76f, longPressChars = "qzx1", mergedChars = "qzx"),
-        KeyDef("w\u00b7e\u00b7r", code = 'e'.code, width = 1.00f, longPressChars = "wer234éèêë", mergedChars = "wer"),
+        KeyDef("q\u00b7z\u00b7x", code = 'x'.code, width = 0.76f, mergedChars = "qzx"),
+        KeyDef("w\u00b7e\u00b7r", code = 'e'.code, width = 1.00f, mergedChars = "wer"),
         KeyDef("t", width = 0.94f, longPressChars = "5"),
-        KeyDef("y\u00b7u\u00b7h", code = 'h'.code, width = 0.96f, longPressChars = "yuh67úùûü", mergedChars = "yuh"),
-        KeyDef("o\u00b7k\u00b7p", code = 'o'.code, width = 0.90f, longPressChars = "okp90óòôö", mergedChars = "okp"),
+        KeyDef("y\u00b7u\u00b7h", code = 'h'.code, width = 0.96f, mergedChars = "yuh"),
+        KeyDef("o\u00b7k\u00b7p", code = 'o'.code, width = 0.90f, mergedChars = "okp"),
         KeyDef("\u232b", KeyCode.DELETE, 1.44f, isSpecial = true),
     ),
     listOf(
-        KeyDef("a\u00b7c", code = 'a'.code, width = 1.0f, longPressChars = "ac@àáâäç", mergedChars = "ac"),
+        KeyDef("a\u00b7c", code = 'a'.code, width = 1.0f, mergedChars = "ac"),
         KeyDef("s", width = 1.0f, longPressChars = "ß$"),
         KeyDef("d", width = 1.0f),
-        KeyDef("i\u00b7j\u00b7g\u00b7v\u00b7f\u00b7b", code = 'i'.code, width = 1.0f, longPressChars = "ijgvfb8íìîï", mergedChars = "ijgvfb"),
+        KeyDef("i\u00b7j\u00b7g\u00b7v\u00b7f\u00b7b", code = 'i'.code, width = 1.0f, mergedChars = "ijgvfb"),
         KeyDef("?", longPressChars = "!/:;", width = 1.0f),
         KeyDef("Del", KeyCode.FORWARD_DELETE, 1.0f, isSpecial = true),
     ),
     listOf(
         KeyDef("Shift", KeyCode.SHIFT, 0.56f, isSpecial = true),
         KeyDef("n", width = 1.76f, longPressChars = "ñ"),
-        KeyDef("m\u00b7l", code = 'l'.code, width = 1.76f, longPressChars = "ml", mergedChars = "ml"),
+        KeyDef("m\u00b7l", code = 'l'.code, width = 1.76f, mergedChars = "ml"),
         KeyDef(",", longPressChars = "'\"-", width = 0.96f),
         KeyDef(".", longPressChars = "!?,-;:/", width = 0.96f),
     ),
@@ -918,7 +964,7 @@ private val r1Big8QuasiRows = listOf(
  */
 private val r2MergedQwertyRows = listOf(
     listOf(
-        KeyDef("q\u00b7w", code = 'w'.code, width = 1.0f, longPressChars = "qw12", mergedChars = "qw"),
+        KeyDef("q\u00b7w", code = 'w'.code, width = 1.0f, mergedChars = "qw"),
         KeyDef("e", longPressChars = "3éèêë"),
         KeyDef("r", longPressChars = "4"),
         KeyDef("t", longPressChars = "5"),
@@ -936,12 +982,12 @@ private val r2MergedQwertyRows = listOf(
         KeyDef("f", width = 0.94f),
         KeyDef("g", width = 0.94f),
         KeyDef("h", width = 0.94f),
-        KeyDef("j\u00b7k", code = 'k'.code, width = 0.94f, longPressChars = "jk", mergedChars = "jk"),
+        KeyDef("j\u00b7k", code = 'k'.code, width = 0.94f, mergedChars = "jk"),
         KeyDef("l", width = 0.94f),
     ),
     listOf(
         KeyDef("Shift", KeyCode.SHIFT, 1.05f, isSpecial = true),
-        KeyDef("z\u00b7x", code = 'x'.code, width = 0.90f, longPressChars = "zx", mergedChars = "zx"),
+        KeyDef("z\u00b7x", code = 'x'.code, width = 0.90f, mergedChars = "zx"),
         KeyDef("c", width = 0.98f, longPressChars = "ç"),
         KeyDef("v", width = 0.98f),
         KeyDef("b", width = 0.98f),
@@ -1001,7 +1047,7 @@ private val r3SplitQwertyRows = listOf(
     ),
     listOf(
         KeyDef("Shift", KeyCode.SHIFT, 1.05f, isSpecial = true),
-        KeyDef("q\u00b7z", code = 'z'.code, width = 0.85f, longPressChars = "qz1", mergedChars = "qz"),
+        KeyDef("q\u00b7z", code = 'z'.code, width = 0.85f, mergedChars = "qz"),
         KeyDef("x", width = 0.80f),
         KeyDef(",", longPressChars = "'\"", width = 0.70f),
         KeyDef(" ", KeyCode.SPACE, 3.00f),
@@ -1087,7 +1133,7 @@ private val r5ErnestSplitRows = listOf(
         KeyDef("p", longPressChars = "5"),
         KeyDef("o", longPressChars = "6óòôö"),
         KeyDef("u", longPressChars = "7úùûü"),
-        KeyDef("q\u00b7z", code = 'z'.code, width = 1.0f, longPressChars = "qz8", mergedChars = "qz"),
+        KeyDef("q\u00b7z", code = 'z'.code, width = 1.0f, mergedChars = "qz"),
     ),
     listOf(
         KeyDef("x"),

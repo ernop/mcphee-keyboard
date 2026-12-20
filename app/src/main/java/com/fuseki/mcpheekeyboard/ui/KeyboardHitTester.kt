@@ -134,12 +134,15 @@ object KeyboardHitTester {
         val cellWidthPx: Int,
         val totalWidthPx: Int,
         val xInViewPx: Int,
+        val initialSelectedIndex: Int = 0,
     )
 
     /**
      * Computes horizontal geometry for an alternate-character long-press popup within [viewWidthPx].
-     * Constrains per-character cell width on narrow/split-screen windows and guarantees ordered
-     * clamp bounds so `coerceIn` can never throw [IllegalArgumentException].
+     * Centers [preferredDefaultIndex] directly above [anchorCenterXInView] (clamping safely inside
+     * [edgeMarginPx]), shrinks cells on narrow/split-screen windows without inverted bounds, and
+     * returns [PopupHorizontalLayout.initialSelectedIndex] matching the cell actually above
+     * [anchorCenterXInView] so minor thumb jitter never teleports the selection.
      */
     fun layoutPopupHorizontal(
         viewWidthPx: Int,
@@ -148,15 +151,23 @@ object KeyboardHitTester {
         preferredCellWidthPx: Int,
         horizontalPaddingPx: Int,
         edgeMarginPx: Int,
+        preferredDefaultIndex: Int = 0,
     ): PopupHorizontalLayout {
         if (itemCount <= 0) {
-            return PopupHorizontalLayout(cellWidthPx = 0, totalWidthPx = 0, xInViewPx = 0)
+            return PopupHorizontalLayout(cellWidthPx = 0, totalWidthPx = 0, xInViewPx = 0, initialSelectedIndex = 0)
         }
         val pad = horizontalPaddingPx.coerceAtLeast(0)
+        val padLeft = pad / 2
         val prefCellW = preferredCellWidthPx.coerceAtLeast(1)
+        val clampedDefault = preferredDefaultIndex.coerceIn(0, itemCount - 1)
         if (viewWidthPx <= 0) {
             val totalW = itemCount * prefCellW + pad
-            return PopupHorizontalLayout(cellWidthPx = prefCellW, totalWidthPx = totalW, xInViewPx = 0)
+            return PopupHorizontalLayout(
+                cellWidthPx = prefCellW,
+                totalWidthPx = totalW,
+                xInViewPx = 0,
+                initialSelectedIndex = clampedDefault,
+            )
         }
         val margin = edgeMarginPx.coerceAtLeast(0).coerceAtMost(viewWidthPx / 2)
         val maxPopupW = (viewWidthPx - 2 * margin).coerceAtLeast(1)
@@ -182,12 +193,22 @@ object KeyboardHitTester {
                 maxX = 0
             }
         }
-        val rawX = if (anchorCenterXInView.isFinite()) (anchorCenterXInView - totalW / 2f).toInt() else minX
+        val rawX = if (anchorCenterXInView.isFinite()) {
+            (anchorCenterXInView - padLeft - (clampedDefault + 0.5f) * cellW).toInt()
+        } else {
+            minX
+        }
         val xInView = rawX.coerceIn(minX, maxX)
+        val initialSelected = if (anchorCenterXInView.isFinite() && cellW > 0) {
+            ((anchorCenterXInView - (xInView + padLeft)) / cellW).toInt().coerceIn(0, itemCount - 1)
+        } else {
+            clampedDefault
+        }
         return PopupHorizontalLayout(
             cellWidthPx = cellW,
             totalWidthPx = totalW,
             xInViewPx = xInView,
+            initialSelectedIndex = initialSelected,
         )
     }
 

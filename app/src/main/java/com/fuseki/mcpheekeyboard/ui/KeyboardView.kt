@@ -776,7 +776,7 @@ class KeyboardView @JvmOverloads constructor(
         if (keyDef.flickHint.isNotEmpty()) {
             val inset = density * 3.5f
             canvas.drawText(keyDef.flickHint, rect.right - inset, rect.top - hintPaint.ascent() + inset * 0.35f, hintPaint)
-        } else if (keyDef.longPressChars.isNotEmpty() && !keyDef.isSpecial) {
+        } else if (keyDef.mergedChars.isEmpty() && keyDef.longPressChars.isNotEmpty() && !keyDef.isSpecial) {
             val hint = keyDef.longPressChars.first().toString()
             val inset = density * 4.5f
             if (voronoiCell != null) {
@@ -1768,7 +1768,7 @@ class KeyboardView @JvmOverloads constructor(
             }
             deleteRepeatRunnable = repeater
             postDelayed(repeater, HOLD_DELAY_MS)
-        } else if (keyDef.longPressChars.isNotEmpty() && !keyDef.isSpecial) {
+        } else if (keyDef.effectiveLongPressChars().isNotEmpty() && !keyDef.isSpecial) {
             val runner = Runnable {
                 val kp = gestureState as? PointerGestureState.KeyPressed
                 dismissKeyPreview()
@@ -1867,7 +1867,7 @@ class KeyboardView @JvmOverloads constructor(
 
     private fun showLongPressPopup(keyDef: KeyDef, rect: RectF) {
         dismissLongPressPopup()
-        val chars = keyDef.longPressChars.map { c ->
+        val chars = keyDef.effectiveLongPressChars().map { c ->
             val s = c.toString()
             if (shiftMode != ShiftMode.OFF && s.length == 1 && s[0].isLetter()) s.uppercase() else s
         }
@@ -1876,13 +1876,15 @@ class KeyboardView @JvmOverloads constructor(
         val density = resources.displayMetrics.density
         val padH = (4 * density).toInt()
         val edgeMargin = (4 * density).toInt()
+        val anchorX = lastX.coerceIn(rect.left, rect.right)
         val popupLayout = KeyboardHitTester.layoutPopupHorizontal(
             viewWidthPx = width,
-            anchorCenterXInView = rect.centerX(),
+            anchorCenterXInView = anchorX,
             itemCount = chars.size,
             preferredCellWidthPx = (38 * density).toInt(),
             horizontalPaddingPx = padH * 2,
             edgeMarginPx = edgeMargin,
+            preferredDefaultIndex = keyDef.defaultLongPressIndex(),
         )
         val cellW = popupLayout.cellWidthPx
         val cellH = (44 * density).toInt()
@@ -1915,7 +1917,7 @@ class KeyboardView @JvmOverloads constructor(
         longPressCells = cells
         longPressPopupX = popupLayout.xInViewPx + padH
         longPressCellWidthPx = cellW.toFloat()
-        selectLongPressIndex(0)
+        selectLongPressIndex(popupLayout.initialSelectedIndex)
 
         longPressPopup = PopupWindow(
             container,

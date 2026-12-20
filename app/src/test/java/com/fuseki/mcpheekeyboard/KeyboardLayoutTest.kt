@@ -7,6 +7,7 @@ import com.fuseki.mcpheekeyboard.ui.KeyboardHitTester
 import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -409,5 +410,86 @@ class KeyboardLayoutTest {
             KeyboardHitTester.MoveRetargetAction.KEEP_CURRENT,
             KeyboardHitTester.resolveMoveRetarget(KeyCode.UP, KeyCode.UP, KeyCode.DELETE),
         )
+    }
+
+    @Test
+    fun mergedKeysExposeOnlyKeycapLettersInVisualOrderWithSmartUnderThumbDefault() {
+        for (design in PrefsStore.QwertyDesign.entries) {
+            val mergedKeys = KeyboardLayout.QWERTY.getRows(false, design).flatten().filter { it.mergedChars.length >= 2 }
+            for (k in mergedKeys) {
+                assertEquals(
+                    "$design ${k.label}: merged keys must not carry redundant/extra longPressChars",
+                    "",
+                    k.longPressChars,
+                )
+                val opts = k.effectiveLongPressChars()
+                assertEquals(
+                    "$design ${k.label}: long-press options must match keycap letters in exact visual order",
+                    k.mergedChars.lowercase(),
+                    opts,
+                )
+                val defIdx = k.defaultLongPressIndex()
+                assertTrue("$design ${k.label}: defaultLongPressIndex in bounds", defIdx in opts.indices)
+                assertNotEquals(
+                    "$design ${k.label}: merged default long-press should target a non-primary letter",
+                    k.primaryLetter,
+                    opts[defIdx],
+                )
+            }
+        }
+
+        // Verify concrete C9 & C10-C15 thoughtful defaults (highest-freq non-primary letter in visual order)
+        val c9ByMerged = KeyboardLayout.QWERTY.getRows(false, PrefsStore.QwertyDesign.C9_SUPER_NAV)
+            .flatten().filter { it.mergedChars.length >= 2 }.associateBy { it.mergedChars }
+        assertEquals("we", c9ByMerged.getValue("we").effectiveLongPressChars())
+        assertEquals('w', c9ByMerged.getValue("we").let { it.effectiveLongPressChars()[it.defaultLongPressIndex()] })
+        assertEquals("gv", c9ByMerged.getValue("gv").effectiveLongPressChars())
+        assertEquals('v', c9ByMerged.getValue("gv").let { it.effectiveLongPressChars()[it.defaultLongPressIndex()] })
+        assertEquals("ij", c9ByMerged.getValue("ij").effectiveLongPressChars())
+        assertEquals('j', c9ByMerged.getValue("ij").let { it.effectiveLongPressChars()[it.defaultLongPressIndex()] })
+        assertEquals("ok", c9ByMerged.getValue("ok").effectiveLongPressChars())
+        assertEquals('k', c9ByMerged.getValue("ok").let { it.effectiveLongPressChars()[it.defaultLongPressIndex()] })
+        assertEquals("yuh", c9ByMerged.getValue("yuh").effectiveLongPressChars())
+        assertEquals('u', c9ByMerged.getValue("yuh").let { it.effectiveLongPressChars()[it.defaultLongPressIndex()] })
+        assertEquals("qzx", c9ByMerged.getValue("qzx").effectiveLongPressChars())
+
+        val c10ByMerged = KeyboardLayout.QWERTY.getRows(false, PrefsStore.QwertyDesign.C10_C9_6COL)
+            .flatten().filter { it.mergedChars.length >= 2 }.associateBy { it.mergedChars }
+        assertEquals("ijgv", c10ByMerged.getValue("ijgv").effectiveLongPressChars())
+        assertEquals('g', c10ByMerged.getValue("ijgv").let { it.effectiveLongPressChars()[it.defaultLongPressIndex()] })
+        assertEquals("ml", c10ByMerged.getValue("ml").effectiveLongPressChars())
+        assertEquals('m', c10ByMerged.getValue("ml").let { it.effectiveLongPressChars()[it.defaultLongPressIndex()] })
+
+        // Popup horizontal layout centers preferredDefaultIndex directly over the thumb and stays stable on jitter.
+        val gvPopup = KeyboardHitTester.layoutPopupHorizontal(
+            viewWidthPx = 1008,
+            anchorCenterXInView = 566f,
+            itemCount = 2,
+            preferredCellWidthPx = 86,
+            horizontalPaddingPx = 18,
+            edgeMarginPx = 9,
+            preferredDefaultIndex = 1, // 'v' in [g | v]
+        )
+        assertEquals(1, gvPopup.initialSelectedIndex)
+        val gvPopupContentX = gvPopup.xInViewPx + 9
+        val gvIndexAfterSmallLeftJitter = ((566f - 10f - gvPopupContentX) / gvPopup.cellWidthPx).toInt().coerceIn(0, 1)
+        val gvIndexAfterSmallRightJitter = ((566f + 10f - gvPopupContentX) / gvPopup.cellWidthPx).toInt().coerceIn(0, 1)
+        assertEquals("Small thumb jitter must not teleport selection away from default", 1, gvIndexAfterSmallLeftJitter)
+        assertEquals("Small thumb jitter must not teleport selection away from default", 1, gvIndexAfterSmallRightJitter)
+        val gvIndexSlideLeft = ((566f - 86f - gvPopupContentX) / gvPopup.cellWidthPx).toInt().coerceIn(0, 1)
+        assertEquals("Sliding left onto g in [g | v] must select g", 0, gvIndexSlideLeft)
+
+        // Left-edge key (q·z·x at x=60px): clamps to edgeMargin and sets initialSelectedIndex to cell 0 ('q') under thumb.
+        val qzxPopup = KeyboardHitTester.layoutPopupHorizontal(
+            viewWidthPx = 1008,
+            anchorCenterXInView = 60f,
+            itemCount = 3,
+            preferredCellWidthPx = 86,
+            horizontalPaddingPx = 18,
+            edgeMarginPx = 9,
+            preferredDefaultIndex = 1,
+        )
+        assertEquals(9, qzxPopup.xInViewPx)
+        assertEquals(0, qzxPopup.initialSelectedIndex)
     }
 }
