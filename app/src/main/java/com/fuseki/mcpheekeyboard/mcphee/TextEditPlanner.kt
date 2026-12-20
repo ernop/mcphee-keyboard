@@ -705,6 +705,11 @@ object TextEditPlanner {
      * Classifies a delete-then-insert replacement from the editor's return values and the text
      * read back on both sides of the caret afterwards.
      *
+     * The read-back decides; the editor's return values only settle what an unreadable or
+     * unchanged field means ([ReplacementOutcome.EDITOR_REJECTED] when a call was refused). A
+     * refused call after a partial change, such as a deletion that landed before the insertion was
+     * refused, is therefore a [ReplacementOutcome.MISMATCH], not a rejection.
+     *
      * Each side is judged on its own: [ReplacementOutcome.APPLIED] needs both sides to show the
      * replacement and neither to also fit the unchanged text (an empty expected remainder in a
      * truncated window fits anything, so it proves nothing). One side replaced and the other
@@ -721,7 +726,7 @@ object TextEditPlanner {
         readAfter: String?,
         expect: ReplacementExpectation,
     ): ReplacementOutcome {
-        if (!deletedOk || !committedOk) return ReplacementOutcome.EDITOR_REJECTED
+        val callsOk = deletedOk && committedOk
         val before = readBefore?.let {
             sideReadback(
                 replaced = spanEndsReadback(it, expect.precedingText, expect.inserted),
@@ -748,10 +753,11 @@ object TextEditPlanner {
         return when {
             SideReadback.NEITHER in sides -> ReplacementOutcome.MISMATCH
             SideReadback.REPLACED in sides && SideReadback.UNCHANGED in sides -> ReplacementOutcome.MISMATCH
-            before == null || afterUnread -> ReplacementOutcome.UNREADABLE
+            before == null || afterUnread ->
+                if (callsOk) ReplacementOutcome.UNREADABLE else ReplacementOutcome.EDITOR_REJECTED
             SideReadback.EITHER in sides -> ReplacementOutcome.AMBIGUOUS
             SideReadback.REPLACED in sides -> ReplacementOutcome.APPLIED
-            else -> ReplacementOutcome.NO_OP
+            else -> if (callsOk) ReplacementOutcome.NO_OP else ReplacementOutcome.EDITOR_REJECTED
         }
     }
 

@@ -51,6 +51,25 @@ class SnapshotStreamTest(unittest.TestCase):
         with self.assertRaisesRegex(snapshot_stream.SnapshotStreamError, "SecurityException"):
             snapshot_stream.split_snapshot_stream(REQ, self.stream, self.db)
 
+    def test_a_diagnostic_ahead_of_the_header_never_prints_snapshot_bytes(self):
+        secret = b"typed words that must stay private"
+        self.write_stream(b"WARNING: linker: something\n" + OK_HEADER.encode("ascii") + b"SQLite format 3\x00" + secret)
+        with self.assertRaises(snapshot_stream.SnapshotStreamError) as cm:
+            snapshot_stream.split_snapshot_stream(REQ, self.stream, self.db)
+        message = str(cm.exception)
+        self.assertIn("WARNING: linker", message)
+        self.assertIn("SNAPSHOT_OK", message)
+        self.assertNotIn("SQLite format", message)
+        self.assertNotIn("private", message)
+        self.assertFalse(os.path.exists(self.db))
+
+    def test_raw_snapshot_bytes_without_a_header_are_withheld(self):
+        self.write_stream(b"SQLite format 3\x00typed words\nmore")
+        with self.assertRaises(snapshot_stream.SnapshotStreamError) as cm:
+            snapshot_stream.split_snapshot_stream(REQ, self.stream, self.db)
+        self.assertNotIn("typed words", str(cm.exception))
+        self.assertIn("not shown", str(cm.exception))
+
     def test_empty_stream_is_a_failure(self):
         self.write_stream(b"")
         with self.assertRaisesRegex(snapshot_stream.SnapshotStreamError, "empty stream"):

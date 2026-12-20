@@ -5809,6 +5809,8 @@ class KeyboardService :
         if (!verified) {
             return RevertResult.STALE
         }
+        // A complete field read taken before the edit, so a partial revert can be undone exactly.
+        val fieldBeforeRevert = if (currentFieldIsPassword) null else readVerifiedClearSnapshot(ic)
         val revertEdit = replaceAroundCaretVerified(
             ic,
             TextEditPlanner.ReplacementExpectation(
@@ -5850,21 +5852,16 @@ class KeyboardService :
         }
         if (revertEdit == TextEditPlanner.ReplacementOutcome.MISMATCH) {
             // The original word is not back, so it is not suppressed. The recovery path is an undo
-            // record built from full reads before and after this edit; planUndo applies it only
-            // while the field still reads exactly what this edit left.
-            val afterExtracted = readExtractedText(ic)
-            val beforeText = extracted?.text?.toString()
-            val afterText = afterExtracted?.text?.toString()
-            val restore = if (
-                !currentFieldIsPassword && beforeText != null && afterText != null &&
-                extracted.startOffset == afterExtracted.startOffset
-            ) {
+            // record built from two reads proven to cover the whole field (before and after this
+            // edit); planUndo applies it only while the field still reads exactly what this edit left.
+            val fieldAfterRevert = if (fieldBeforeRevert != null) readVerifiedClearSnapshot(ic) else null
+            val restore = if (fieldBeforeRevert != null && fieldAfterRevert != null) {
                 TextEditPlanner.undoRecordRestoring(
-                    beforeText = beforeText,
-                    afterText = afterText,
-                    restoreCaretStart = extracted.selectionStart,
-                    restoreCaretEnd = extracted.selectionEnd,
-                    baseOffset = extracted.startOffset,
+                    beforeText = fieldBeforeRevert.fullText,
+                    afterText = fieldAfterRevert.fullText,
+                    restoreCaretStart = fieldBeforeRevert.restoreCaretStart,
+                    restoreCaretEnd = fieldBeforeRevert.restoreCaretEnd,
+                    baseOffset = 0,
                 )
             } else {
                 null
@@ -7129,14 +7126,12 @@ class KeyboardService :
         } finally {
             ic.endBatchEdit()
         }
-        val edited = deletedOk && committedOk
-        // Read-backs pass the same border scrub as the windows the expectation was built from.
-        val readBefore = if (edited) {
+        // Read back after every attempt: a refused call can still follow a partial change (for
+        // example a deletion that landed before the insertion was refused). Read-backs pass the
+        // same border scrub as the windows the expectation was built from.
+        val readBefore =
             ic.getTextBeforeCursor(expect.beforeWindow, 0)?.toString()?.let { InputBufferBorder.scrub(it, currentPackageName) }
-        } else {
-            null
-        }
-        val readAfter = if (edited && expect.afterWindow > 0) {
+        val readAfter = if (expect.afterWindow > 0) {
             ic.getTextAfterCursor(expect.afterWindow, 0)?.toString()?.let { InputBufferBorder.scrub(it, currentPackageName) }
         } else {
             null

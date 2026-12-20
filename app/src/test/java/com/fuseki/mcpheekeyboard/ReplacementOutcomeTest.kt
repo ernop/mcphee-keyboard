@@ -158,6 +158,18 @@ class ReplacementOutcomeTest {
     }
 
     @Test
+    fun aRefusedInsertionAfterALandedDeletionIsAMismatchNotARejection() {
+        // deleteSurroundingText removed "helo", then commitText returned false: the word is gone.
+        val deletedOnly = classify("say ", endOfWord("say "), committedOk = false)
+        assertEquals(ReplacementOutcome.MISMATCH, deletedOnly)
+        // The same refusal with the field unchanged is a plain rejection.
+        assertEquals(ReplacementOutcome.EDITOR_REJECTED, classify("say helo", endOfWord("say "), committedOk = false))
+        assertEquals(ReplacementOutcome.EDITOR_REJECTED, classify("say helo", endOfWord("say "), deletedOk = false, committedOk = false))
+        // A false return whose edit landed anyway is applied: the field shows it.
+        assertEquals(ReplacementOutcome.APPLIED, classify("say hello ", endOfWord("say "), committedOk = false))
+    }
+
+    @Test
     fun readbackWindowsCoverThePrefixTheLongerSpanAndTheRemainder() {
         assertEquals(4 + 6, endOfWord("say ").beforeWindow)
         assertEquals(1 + 9, endOfWord(null, original = "something", inserted = "some").beforeWindow)

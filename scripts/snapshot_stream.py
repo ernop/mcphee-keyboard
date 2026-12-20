@@ -20,11 +20,36 @@ class SnapshotStreamError(Exception):
     pass
 
 
+def _leading_text(first_line: bytes, stream) -> str:
+    """Text lines up to the first status line, never snapshot bytes.
+
+    `exec-out` carries the device command's stderr in the same stream, so a diagnostic can sit
+    ahead of the header (and ahead of snapshot data). Reading stops at the first `SNAPSHOT_`
+    line, which is ASCII metadata and is included, or at the first line that is not text.
+    """
+    shown = []
+    line = first_line
+    while line:
+        if line.startswith(b"SNAPSHOT_"):
+            shown.append(line.decode("ascii", errors="replace").strip())
+            break
+        try:
+            text = line.decode("utf-8")
+        except UnicodeDecodeError:
+            text = None
+        if text is None or "\x00" in text:
+            shown.append("(binary data follows; not shown)")
+            break
+        shown.append(text.rstrip("\r\n"))
+        line = stream.readline()
+    return "\n".join(shown).strip()
+
+
 def split_snapshot_stream(req_id: str, stream_path: str, out_db: str) -> dict:
     with open(stream_path, "rb") as stream:
         header = stream.readline()
         if not header.startswith(b"SNAPSHOT_OK "):
-            text = (header + stream.read()).decode("utf-8", errors="backslashreplace").strip()
+            text = _leading_text(header, stream)
             raise SnapshotStreamError(f"On-device snapshot export failed: {text or '(empty stream)'}")
         kv = {}
         for token in header.decode("ascii").split()[1:]:
