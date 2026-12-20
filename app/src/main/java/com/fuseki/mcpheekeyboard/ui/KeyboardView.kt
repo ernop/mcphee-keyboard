@@ -1196,7 +1196,8 @@ class KeyboardView @JvmOverloads constructor(
                     }
                     is PointerGestureState.KeyPressed -> {
                         val st = gestureState as PointerGestureState.KeyPressed
-                        if (!st.didRepeat) {
+                        val (lastRow, lastCol) = findKeyAt(lastX, lastY)
+                        if (!st.didRepeat && KeyboardHitTester.pressStillOnKey(st.startKeyCode, st.row, st.col, lastRow, lastCol)) {
                             commitPressedKey(
                                 st.row, st.col, st.downX, st.downY, lastX, lastY, st.downTimeMs, event.eventTime,
                                 contact = st.contact, rolloverRelease = true,
@@ -1440,9 +1441,17 @@ class KeyboardView @JvmOverloads constructor(
                             return true
                         }
 
+                        val (row, col) = findKeyAt(x, y)
+                        if (st.row >= 0 && !KeyboardHitTester.pressStillOnKey(st.startKeyCode, st.row, st.col, row, col)) {
+                            cancelHoldRunnables()
+                            dismissKeyPreview()
+                            st.row = -1
+                            st.col = -1
+                            invalidate()
+                            return true
+                        }
                         val moveThreshold = (coordMapper?.unitW ?: (40f * density)) * 0.45f
                         if (hypot(x - st.downX, y - st.downY) >= moveThreshold) {
-                            val (row, col) = findKeyAt(x, y)
                             if (row >= 0 && col >= 0 && (row != st.row || col != st.col)) {
                                 val currentKeyCode = keyDefs.getOrNull(st.row)?.getOrNull(st.col)?.code ?: 0
                                 val nextKey = keyDefs[row][col]
@@ -1771,8 +1780,10 @@ class KeyboardView @JvmOverloads constructor(
                 val downY = st.downY
                 val downTimeMs = st.downTimeMs
                 val contact = st.contact
+                val (upRow, upCol) = findKeyAt(upX, upY)
+                val releasedOnKey = KeyboardHitTester.pressStillOnKey(st.startKeyCode, row, col, upRow, upCol)
                 clearTouchState()
-                if (!skipDueToRepeat) {
+                if (!skipDueToRepeat && releasedOnKey) {
                     commitPressedKey(row, col, downX, downY, upX, upY, downTimeMs, upTimeMs, contact)
                 }
                 return true

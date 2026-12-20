@@ -165,6 +165,23 @@ object KeyboardHitTester {
      * - Returning onto the starting key after visiting another key (e.g. `A -> Del -> A`) switches back cleanly
      *   by comparing against [currentKeyCode] instead of [startKeyCode].
      */
+    /**
+     * Whether a press that began on key ([pressRow], [pressCol]) still counts with the pointer now
+     * over key ([pointerRow], [pointerCol]) (`-1` when over no key).
+     *
+     * Enter sends or submits, so its press holds only while the pointer stays on the Enter key
+     * itself: moving onto any other key, a spacer, or off the keyboard cancels it at once, and a
+     * release anywhere but Enter commits nothing. The letter-width movement allowance that steadies
+     * retargeting between letters does not apply. Every other key keeps that allowance.
+     */
+    fun pressStillOnKey(
+        startKeyCode: Int,
+        pressRow: Int,
+        pressCol: Int,
+        pointerRow: Int,
+        pointerCol: Int,
+    ): Boolean = startKeyCode != KeyCode.ENTER || (pointerRow == pressRow && pointerCol == pressCol)
+
     fun resolveMoveRetarget(
         startKeyCode: Int,
         currentKeyCode: Int,
