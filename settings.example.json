@@ -65,7 +65,7 @@
       "recraft": "",
       "bfl_flux": ""
     },
-    "aspectRatio": "3:4",
+    "aspectRatio": "4:3",
     "quality": "high",
     "googleImageSize": "2K",
     "googleThinkingLevel": "MEDIUM",
@@ -74,14 +74,14 @@
       {
         "id": "fountain_letter",
         "label": "Fountain Letter",
-        "aspectRatio": "3:4",
-        "promptTemplate": "Top-down flat-lay studio photograph of a clean sheet of warm ivory cotton stationery in bright, even natural daylight, with no clutter, no desk objects, and no shadows across the page. Written neatly across the sheet in super clear, highly legible, graceful midnight-blue fountain pen cursive handwriting with natural subtle ink shading and generous margins, transcribe the following exact text verbatim without changing, adding, or omitting a single character or punctuation mark:\n\n{{input}}"
+        "aspectRatio": "4:3",
+        "promptTemplate": "Direct overhead sunlit studio photograph of a thick warm ivory cotton stationery card resting on a subtle linen desk surface, filling nearly the entire frame. Written in large, strong, bold, deeply inked midnight-blue fountain pen natural handwriting with genuine wet-ink shading and tactile paper grain. Scale the handwriting large enough so the words fill almost the entire paper card from edge to edge with tight, balanced margins and zero wasted empty space. Transcribe the following exact text verbatim without changing, adding, or omitting a single character or punctuation mark:\n\n{{input}}"
       },
       {
         "id": "neat_index_card",
         "label": "Index Card",
         "aspectRatio": "4:3",
-        "promptTemplate": "Direct overhead flat photograph of a crisp cream unruled 4x6 cotton index card in clean, even daylight, filling the frame with narrow neutral borders. Written in super clear, tidy architectural hand-printed black gel-pen lettering with comfortable line spacing and effortless legibility. Transcribe this exact text verbatim without altering, adding, or omitting any letters or punctuation:\n\n{{input}}"
+        "promptTemplate": "Direct overhead flat daylight photograph of a crisp heavy cream cotton 4x6 index card filling the frame. Written in large, strong, bold black felt-tip and gel-pen natural handwriting with confident thick strokes and effortless legibility. Scale the writing large so the text fills almost the entire card from margin to margin with no big blank empty areas. Transcribe this exact text verbatim without altering, adding, or omitting any letters or punctuation:\n\n{{input}}"
       }
     ]
   }

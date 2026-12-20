@@ -92,9 +92,16 @@ class HandwritingAndImageGenTest {
         val prose = "Thank you for the afternoon walk along the ridge.\n\nMeet at 4:30? Check https://fuseki.net/very-long-unbroken-path-for-wrap-check — don't forget!"
         val fixedMeasure: (String, Float) -> Float = { s, sz -> s.length * sz * 0.52f }
 
+        // Default font must be strong realistic Natural Pen and default card size must be Note 4:3
+        val defaultStyle = LocalHandwritingStyle()
+        assertEquals(HandwritingFont.NATURAL_PEN, defaultStyle.font)
+        assertEquals(CardSizePreset.LANDSCAPE_4_3, defaultStyle.cardSize)
+
         for (preset in LocalHandwritingPresets.ALL) {
-            val plan1 = HandwritingLayoutPlanner.planLayout(prose, preset.style, fixedMeasure)
-            val plan2 = HandwritingLayoutPlanner.planLayout(prose, preset.style, fixedMeasure)
+            val style = preset.applyTo(CardSizePreset.PORTRAIT_3_4)
+            assertEquals("Preset must preserve user's chosen card size", CardSizePreset.PORTRAIT_3_4, style.cardSize)
+            val plan1 = HandwritingLayoutPlanner.planLayout(prose, style, fixedMeasure)
+            val plan2 = HandwritingLayoutPlanner.planLayout(prose, style, fixedMeasure)
             assertEquals("Deterministic layout required for ${preset.id}", plan1, plan2)
             assertTrue(plan1.widthPx >= 1080)
             assertTrue(plan1.heightPx in 600..4096)
@@ -113,20 +120,35 @@ class HandwritingAndImageGenTest {
     }
 
     @Test
-    fun fixedCardSizesFitShortNotesAndExpandGracefullyForLongEssays() {
+    fun fixedCardSizesFillWholeCardForShortNotesAndExpandGracefullyForLongEssays() {
         val fixedMeasure: (String, Float) -> Float = { s, sz -> s.length * sz * 0.50f }
-        val shortStyle = LocalHandwritingStyle(
-            font = HandwritingFont.NEAT_SLANT,
-            paper = PaperStyle.CLEAN_WHITE,
-            ink = InkColor.CHARCOAL_SUMI,
-            cardSize = CardSizePreset.POSTCARD_4X6,
+        val cardStyle = LocalHandwritingStyle(
+            font = HandwritingFont.NATURAL_PEN,
+            paper = PaperStyle.CREAM_COTTON,
+            ink = InkColor.IRON_GALL,
+            cardSize = CardSizePreset.LANDSCAPE_4_3,
         )
-        val shortPlan = HandwritingLayoutPlanner.planLayout("See you at 5pm on the ridge.", shortStyle, fixedMeasure)
-        assertEquals(1800, shortPlan.widthPx)
-        assertEquals(1200, shortPlan.heightPx)
+        val shortPlan = HandwritingLayoutPlanner.planLayout("See you at 5pm on the ridge!", cardStyle, fixedMeasure)
+        assertEquals(1440, shortPlan.widthPx)
+        assertEquals(1080, shortPlan.heightPx)
+        assertTrue(
+            "Short note must scale up large to fill the whole card (got ${shortPlan.fontSizePx}px)",
+            shortPlan.fontSizePx >= 110f,
+        )
+        // Must never split normal words mid-word just to inflate font size
+        val renderedTokens = shortPlan.words.map { it.text }
+        assertEquals(listOf("See", "you", "at", "5pm", "on", "the", "ridge!"), renderedTokens)
+
+        val mediumPlan = HandwritingLayoutPlanner.planLayout(
+            "Thank you for the afternoon walk along the ridge. Let's meet again next Saturday at 4:30 if the weather stays clear.",
+            cardStyle,
+            fixedMeasure,
+        )
+        assertTrue("Short note font must be larger than medium paragraph font", shortPlan.fontSizePx > mediumPlan.fontSizePx)
+        assertTrue("Medium paragraph must still render strong and large (got ${mediumPlan.fontSizePx}px)", mediumPlan.fontSizePx >= 64f)
 
         val longText = List(120) { "Clear handwriting keeps every single word legible on paper." }.joinToString(" ")
-        val squareStyle = shortStyle.copy(cardSize = CardSizePreset.SQUARE_1080)
+        val squareStyle = cardStyle.copy(cardSize = CardSizePreset.SQUARE_1080)
         val longPlan = HandwritingLayoutPlanner.planLayout(longText, squareStyle, fixedMeasure)
         assertEquals(1080, longPlan.widthPx)
         assertTrue("Long text should expand height cleanly rather than drop words", longPlan.heightPx >= 1080)

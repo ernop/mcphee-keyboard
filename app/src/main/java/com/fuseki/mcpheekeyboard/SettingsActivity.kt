@@ -30,6 +30,7 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.fuseki.mcpheekeyboard.clipboard.ClipboardHistoryActivity
+import com.fuseki.mcpheekeyboard.image.CardSizePreset
 import com.fuseki.mcpheekeyboard.image.HandwritingOutputActivity
 import com.fuseki.mcpheekeyboard.image.ImageGenConfig
 import com.fuseki.mcpheekeyboard.image.ImagePromptDialogs
@@ -100,6 +101,7 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var editImgModel: EditText
     private lateinit var editImgEndpoint: EditText
     private lateinit var editImgApiKey: EditText
+    private lateinit var buttonDefaultCardSize: Button
     private var selectedImgProvider: ImageProvider = ImageProvider.GOOGLE_GEMINI
     private val imgProviderButtons = LinkedHashMap<ImageProvider, Button>()
     private lateinit var buttonRetryMcphee: Button
@@ -136,6 +138,7 @@ class SettingsActivity : AppCompatActivity() {
         editImgModel = findViewById(R.id.editImgModel)
         editImgEndpoint = findViewById(R.id.editImgEndpoint)
         editImgApiKey = findViewById(R.id.editImgApiKey)
+        buttonDefaultCardSize = findViewById(R.id.buttonDefaultCardSize)
         buttonRetryMcphee = findViewById(R.id.buttonRetryMcphee)
         editPlayground = findViewById(R.id.editPlayground)
         textPlaygroundSummary = findViewById(R.id.textPlaygroundSummary)
@@ -722,9 +725,42 @@ class SettingsActivity : AppCompatActivity() {
             }
             startActivity(intent)
         }
+
+        buttonDefaultCardSize.setOnClickListener {
+            val choices = CardSizePreset.entries
+            val labels = choices.map { sz ->
+                if (sz.fixedWidthPx != null && sz.fixedHeightPx != null) {
+                    "${sz.label} (${sz.fixedWidthPx}\u00d7${sz.fixedHeightPx})"
+                } else {
+                    "${sz.label} (snug fit)"
+                }
+            }.toTypedArray()
+            AlertDialog.Builder(this)
+                .setTitle("Default PNG Card Size")
+                .setItems(labels) { _, which ->
+                    val chosen = choices[which]
+                    val imgNow = currentLlmConfig.effectiveImageGen()
+                    val updatedImg = imgNow.copy(
+                        localStyle = imgNow.localStyle.copy(cardSize = chosen),
+                        aspectRatio = chosen.aiAspectRatio,
+                    )
+                    currentLlmConfig = currentLlmConfig.copy(imageGen = updatedImg)
+                    llmConfigStore.save(currentLlmConfig)
+                    populateImageGenFields(updatedImg, selectedImgProvider)
+                    Toast.makeText(this, "Default card size: ${chosen.label}", Toast.LENGTH_SHORT).show()
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
     }
 
     private fun populateImageGenFields(imgCfg: ImageGenConfig, provider: ImageProvider) {
+        val sz = imgCfg.localStyle.cardSize
+        buttonDefaultCardSize.text = if (sz.fixedWidthPx != null && sz.fixedHeightPx != null) {
+            "Default Card Size: ${sz.label} (${sz.fixedWidthPx}\u00d7${sz.fixedHeightPx})"
+        } else {
+            "Default Card Size: ${sz.label}"
+        }
         editImgModel.setText(imgCfg.effectiveModel(provider))
         editImgEndpoint.setText(imgCfg.effectiveEndpoint(provider))
         editImgApiKey.setText(imgCfg.effectiveApiKey(provider))

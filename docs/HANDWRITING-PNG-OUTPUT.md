@@ -4,14 +4,18 @@ McPhee Keyboard provides two explicit, first-class output methods for turning Mc
 
 ## 1. Local On-Device Phone Output (`LocalHandwritingRenderer`)
 
-- **100% offline, deterministic, zero-typo rendering:** Uses Android `Canvas` over bundled SIL Open Font License 1.1 handwriting typefaces in `app/src/main/assets/fonts/` (`LICENSES.txt`):
-  - `Fountain Cursive` (`DancingScript-Regular.otf`)
-  - `Neat Slant` (`ComicNeue-Italic.otf`)
-  - `Index Print` (`ComicNeue-Regular.otf`)
+- **100% offline, deterministic, card-filling photorealistic rendering:** Uses exact binary-search font scaling (`HandwritingLayoutPlanner`) so short, medium, and long notes all scale up cleanly to fill the chosen output card without dropping or splitting normal words. Bundles eight open-source (SIL OFL 1.1 / Apache 2.0) handwriting typefaces in `app/src/main/assets/fonts/` (`LICENSES.txt`):
+  - `Natural Pen` (default, strong `Caveat-Variable.ttf` at `wght=680` with OpenType contextual alternates and live pressure buckets)
+  - `Fountain Script` (`DancingScript-Bold.otf`)
+  - `Vintage Cursive` (`Satisfy-Regular.ttf`)
+  - `Notebook Pen` (`EduTASBeginner.ttf` at `wght=640`)
+  - `Bold Marker` (`Kalam-Bold.ttf`)
   - `Brush Pen` (`KaushanScript-Regular.otf`)
+  - `Hand Print` (`PatrickHand-Regular.ttf`)
   - `Book Italic` (`EBGaramond12-Italic.otf`)
-- **Paper & ink craft:** Six procedural paper surfaces (`Cream Cotton`, `Ruled Notebook`, `Index Card`, `Dot Grid`, `Literary Cream`, `Clean White`), five authentic inks (`Iron-Gall`, `Charcoal`, `Oxford Blue`, `Sepia`, `Forest Ink`), deterministic paper grain and subtle ink-absorption / word baseline micro-physics (`HandwritingLayoutPlanner`), and five card size presets (`Auto Fit`, `Square 1:1`, `Card 3:4`, `4x6 Print` 1800×1200 @ 300 DPI, `Note 4:3`).
-- **Six 1-tap presets:** `Fountain Letter`, `Notebook Pen`, `Index Card`, `Brush Note`, `Literary Cream`, and `Clean 4x6`.
+- **Photorealistic paper, lighting & ink:** Multi-octave procedural cotton-rag paper texture, natural upper-left daylight wash, optical `BlurMaskFilter` drop shadows on tactile studio surfaces (`Sunlit Cotton`, `Ruled Notebook`, `Index Card`, `Dot Grid`, `Warm Parchment`, plus full-bleed `Clean White` for printing), vertical fountain-pen ink-pooling gradients (`Iron-Gall`, `Sumi Black`, `Oxford Blue`, `Walnut Sepia`, `Forest Ink`), and strong `FILL_AND_STROKE` nib richness.
+- **Persistent Default Card Size:** Six selectable card sizes (`Note 4:3` default at 1440×1080, `Square 1:1`, `Card 3:4`, `4x6 Print` 1800×1200 @ 300 DPI, `Tall 9:16`, and snug `Auto Fit`), persisted in `settings.json` and preserved across style presets in the keyboard `PNG` tab, PNG Studio, and Settings.
+- **Six 1-tap presets:** `Fountain Letter`, `Vintage Cursive`, `Notebook Pen`, `Bold Script`, `Marker Card`, and `Brush Washi`.
 
 ## 2. Multi-Provider AI Image Clients (`ImageProviderClient`)
 

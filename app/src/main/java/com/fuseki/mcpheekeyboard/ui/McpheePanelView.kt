@@ -14,6 +14,7 @@ import android.widget.TextView
 import androidx.core.content.ContextCompat
 import com.fuseki.mcpheekeyboard.PrefsStore
 import com.fuseki.mcpheekeyboard.R
+import com.fuseki.mcpheekeyboard.image.CardSizePreset
 import com.fuseki.mcpheekeyboard.image.ImageGenConfig
 import com.fuseki.mcpheekeyboard.image.ImagePromptPreset
 import com.fuseki.mcpheekeyboard.image.LocalHandwritingPreset
@@ -78,6 +79,7 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
         fun onAiOpenSettings()
         fun onPngSelectMode(mode: PngMode) {}
         fun onPngSelectScope(scope: AiScope) {}
+        fun onPngSelectCardSize(cardSize: CardSizePreset) {}
         fun onPngCycleProvider() {}
         fun onPngRunLocalPreset(preset: LocalHandwritingPreset) {}
         fun onPngRunAiPrompt(preset: ImagePromptPreset) {}
@@ -691,6 +693,31 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
             LayoutParams(LayoutParams.WRAP_CONTENT, dp(32)),
         )
         contentContainer.addView(headerRow)
+
+        // Default Card Size row (applies to both Local card dimensions & AI aspect ratio, saved as default)
+        val sizeRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(5))
+        }
+        val activeCardSize = png.config.localStyle.cardSize
+        for ((idx, sz) in CardSizePreset.entries.withIndex()) {
+            val selected = sz == activeCardSize
+            sizeRow.addView(
+                makeMiniBtn(
+                    sz.shortLabel,
+                    if (selected) accentColor else cardColor,
+                    if (selected) textOnAccent else textPrimary,
+                ) { listener?.onPngSelectCardSize(sz) }.apply {
+                    textSize = 11.5f
+                    if (selected) typeface = Typeface.DEFAULT_BOLD
+                },
+                LayoutParams(0, dp(28), 1f).apply {
+                    if (idx < CardSizePreset.entries.lastIndex) marginEnd = dp(4)
+                },
+            )
+        }
+        contentContainer.addView(sizeRow)
 
         // Running state (honest text + Cancel, zero fake placeholders)
         if (png.runningLabel != null) {

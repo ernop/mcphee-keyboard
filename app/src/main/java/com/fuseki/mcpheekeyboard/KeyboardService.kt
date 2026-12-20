@@ -36,6 +36,7 @@ import com.fuseki.mcpheekeyboard.clipboard.ClipItem
 import com.fuseki.mcpheekeyboard.clipboard.ClipboardHistoryActivity
 import com.fuseki.mcpheekeyboard.clipboard.ClipboardRepository
 import com.fuseki.mcpheekeyboard.clipboard.PhraseItem
+import com.fuseki.mcpheekeyboard.image.CardSizePreset
 import com.fuseki.mcpheekeyboard.image.HandwritingHandoff
 import com.fuseki.mcpheekeyboard.image.HandwritingOutputActivity
 import com.fuseki.mcpheekeyboard.image.ImageGenConfig
@@ -3976,6 +3977,25 @@ class KeyboardService :
         renderUi()
     }
 
+    override fun onPngSelectCardSize(cardSize: CardSizePreset) {
+        if (!isUserUnlocked()) return
+        reloadLlmConfig()
+        val imgCfg = latestLlmConfig.effectiveImageGen()
+        val updatedImg = imgCfg.copy(
+            localStyle = imgCfg.localStyle.copy(cardSize = cardSize),
+            aspectRatio = cardSize.aiAspectRatio,
+        )
+        val updatedFull = latestLlmConfig.copy(imageGen = updatedImg)
+        (llmConfigStore ?: LlmConfigStore(this).also { llmConfigStore = it }).save(updatedFull)
+        latestLlmConfig = updatedFull
+        pngUiState = pngUiState.copy(config = updatedImg, errorCode = null, errorMessage = null)
+        renderUi()
+        if (pngUiState.mode == McpheePanelView.PngMode.LOCAL && pngUiState.previewFilePath != null) {
+            val activePreset = lastPngLocalPreset ?: com.fuseki.mcpheekeyboard.image.LocalHandwritingPresets.ALL.first()
+            onPngRunLocalPreset(activePreset)
+        }
+    }
+
     override fun onPngCycleProvider() {
         if (!isUserUnlocked()) return
         reloadLlmConfig()
@@ -3992,9 +4012,13 @@ class KeyboardService :
 
     override fun onPngRunLocalPreset(preset: LocalHandwritingPreset) {
         if (isSensitiveFieldSession() || !isUserUnlocked()) return
+        reloadLlmConfig()
+        val imgCfg = latestLlmConfig.effectiveImageGen()
+        val style = preset.applyTo(imgCfg.localStyle.cardSize)
         val snapshot = captureAiTargetSnapshot(pngUiState.scope)
         if (snapshot == null || snapshot.targetText.isBlank()) {
             pngUiState = pngUiState.copy(
+                config = imgCfg,
                 errorCode = "PNG_EMPTY_INPUT",
                 errorMessage = "Type or select text first before rendering ${preset.label}.",
                 errorRetryable = false,
@@ -4092,10 +4116,12 @@ class KeyboardService :
         renderUi()
 
         pngJob = serviceScope.launch {
+            val effectiveAr = imgCfg.localStyle.cardSize.aiAspectRatio
+                .takeIf { it != "auto" } ?: preset.aspectRatio
             val result = ImageProviderClient.generateImage(
                 config = imgCfg,
                 renderedPrompt = renderedPrompt,
-                aspectRatioOverride = preset.aspectRatio,
+                aspectRatioOverride = effectiveAr,
                 providerOverride = provider,
             )
             pngJob = null

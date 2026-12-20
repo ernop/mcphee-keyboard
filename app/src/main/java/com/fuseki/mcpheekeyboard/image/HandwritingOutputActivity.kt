@@ -476,16 +476,37 @@ class HandwritingOutputActivity : AppCompatActivity() {
     private fun rebuildLocalControls() {
         localControlsContainer.removeAllViews()
 
-        localControlsContainer.addView(sectionLabel("Quick Local Presets"))
+        localControlsContainer.addView(sectionLabel("Card Size (saved as default · fills whole card)"))
+        localControlsContainer.addView(
+            chipRow(
+                CardSizePreset.entries.map { sz ->
+                    ChipSpec(label = sz.label, selected = localStyle.cardSize == sz) {
+                        localStyle = localStyle.copy(cardSize = sz)
+                        selectedAspectRatio = sz.aiAspectRatio
+                        saveImageConfig(
+                            imageConfig.copy(
+                                localStyle = localStyle,
+                                aspectRatio = sz.aiAspectRatio,
+                            ),
+                        )
+                        rebuildLocalControls()
+                        rebuildAiControls()
+                        scheduleLocalRender(0L)
+                    }
+                },
+            ),
+        )
+
+        localControlsContainer.addView(sectionLabel("Realistic Handwriting Presets"))
         localControlsContainer.addView(
             chipRow(
                 LocalHandwritingPresets.ALL.map { preset ->
                     ChipSpec(
                         label = preset.label,
-                        selected = activeLocalPresetId == preset.id || localStyle == preset.style,
+                        selected = activeLocalPresetId == preset.id || preset.matchesLook(localStyle),
                     ) {
                         activeLocalPresetId = preset.id
-                        localStyle = preset.style
+                        localStyle = preset.applyTo(localStyle.cardSize)
                         saveImageConfig(imageConfig.copy(localStyle = localStyle))
                         rebuildLocalControls()
                         scheduleLocalRender(0L)
@@ -494,10 +515,10 @@ class HandwritingOutputActivity : AppCompatActivity() {
             ),
         )
 
-        localControlsContainer.addView(sectionLabel("Handwriting Font"))
+        localControlsContainer.addView(sectionLabel("Handwriting Style"))
         localControlsContainer.addView(
             chipRow(
-                HandwritingFont.entries.map { font ->
+                HandwritingFont.PICKER_ENTRIES.map { font ->
                     ChipSpec(label = font.label, selected = localStyle.font == font) {
                         activeLocalPresetId = null
                         localStyle = localStyle.copy(font = font)
@@ -531,21 +552,6 @@ class HandwritingOutputActivity : AppCompatActivity() {
                     ChipSpec(label = ink.label, selected = localStyle.ink == ink) {
                         activeLocalPresetId = null
                         localStyle = localStyle.copy(ink = ink)
-                        saveImageConfig(imageConfig.copy(localStyle = localStyle))
-                        rebuildLocalControls()
-                        scheduleLocalRender(0L)
-                    }
-                },
-            ),
-        )
-
-        localControlsContainer.addView(sectionLabel("Card Size"))
-        localControlsContainer.addView(
-            chipRow(
-                CardSizePreset.entries.map { sz ->
-                    ChipSpec(label = sz.label, selected = localStyle.cardSize == sz) {
-                        activeLocalPresetId = null
-                        localStyle = localStyle.copy(cardSize = sz)
                         saveImageConfig(imageConfig.copy(localStyle = localStyle))
                         rebuildLocalControls()
                         scheduleLocalRender(0L)
@@ -818,7 +824,7 @@ class HandwritingOutputActivity : AppCompatActivity() {
             return
         }
         val styleSnapshot = localStyle
-        val presetLabel = LocalHandwritingPresets.ALL.firstOrNull { it.style == styleSnapshot }?.label
+        val presetLabel = LocalHandwritingPresets.ALL.firstOrNull { it.matchesLook(styleSnapshot) }?.label
         localRenderJob = lifecycleScope.launch {
             if (delayMs > 0L) delay(delayMs)
             val result = withContext(Dispatchers.Default) {
