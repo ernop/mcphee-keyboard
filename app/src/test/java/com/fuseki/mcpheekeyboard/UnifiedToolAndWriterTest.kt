@@ -54,7 +54,7 @@ class UnifiedToolAndWriterTest {
         )
         val analysis = McPheeAnalysis(issues = issues)
 
-        // When predictions fill the lower bar (4 chips), global fixes stay in upper band only.
+        // When predictions fill the lower bar (4 chips), global fixes stay out of the way.
         val busyPlan = UnifiedToolAreaPlanner.planGlobalCorrectionFill(
             predictionChipCount = 4,
             backwardFix = bf,
@@ -62,11 +62,10 @@ class UnifiedToolAndWriterTest {
             urgentNoticeActive = false,
             fieldDisabled = false,
         )
-        assertEquals("teh", busyPlan.upperGlobalFix?.from)
-        assertEquals(listOf("i2"), busyPlan.upperGlobalIssues.map { it.id })
+        assertNull(busyPlan.lowerOverflowFix)
         assertTrue("Lower band must stay clear for predictions when full", busyPlan.lowerOverflowIssues.isEmpty())
 
-        // When predictions are sparse (1 chip), remaining non-duplicate global issues fill unused lower space.
+        // When predictions are sparse (1 chip), backward fix + non-duplicate global issues fill unused lower space.
         val sparsePlan = UnifiedToolAreaPlanner.planGlobalCorrectionFill(
             predictionChipCount = 1,
             backwardFix = bf,
@@ -74,12 +73,14 @@ class UnifiedToolAndWriterTest {
             urgentNoticeActive = false,
             fieldDisabled = false,
         )
-        assertEquals(listOf("i2"), sparsePlan.upperGlobalIssues.map { it.id })
-        assertEquals(listOf("i3", "i4"), sparsePlan.lowerOverflowIssues.map { it.id })
-        val allIds = (sparsePlan.upperGlobalIssues + sparsePlan.lowerOverflowIssues).map { it.id }
-        assertEquals("No duplicate issue chips across upper & lower bands", allIds.size, allIds.toSet().size)
+        assertEquals("teh", sparsePlan.lowerOverflowFix?.from)
+        assertEquals(listOf("i2", "i3"), sparsePlan.lowerOverflowIssues.map { it.id })
+        assertTrue(
+            "Backward fix word must not duplicate an issue chip",
+            sparsePlan.lowerOverflowIssues.none { it.value.equals("teh", ignoreCase = true) },
+        )
 
-        // When urgent voice/error notice owns upper center, unused lower slots still surface backward fix + issues.
+        // When an urgent notice occupies 1 lower slot alongside 1 prediction, 2 slots remain for fix + top issue.
         val urgentPlan = UnifiedToolAreaPlanner.planGlobalCorrectionFill(
             predictionChipCount = 1,
             backwardFix = bf,
@@ -87,10 +88,8 @@ class UnifiedToolAndWriterTest {
             urgentNoticeActive = true,
             fieldDisabled = false,
         )
-        assertNull(urgentPlan.upperGlobalFix)
-        assertTrue(urgentPlan.upperGlobalIssues.isEmpty())
         assertEquals("teh", urgentPlan.lowerOverflowFix?.from)
-        assertEquals(listOf("i2", "i3"), urgentPlan.lowerOverflowIssues.map { it.id })
+        assertEquals(listOf("i2"), urgentPlan.lowerOverflowIssues.map { it.id })
 
         // Password / disabled field emits zero global corrections.
         val disabledPlan = UnifiedToolAreaPlanner.planGlobalCorrectionFill(
@@ -100,8 +99,7 @@ class UnifiedToolAndWriterTest {
             urgentNoticeActive = false,
             fieldDisabled = true,
         )
-        assertNull(disabledPlan.upperGlobalFix)
-        assertTrue(disabledPlan.upperGlobalIssues.isEmpty())
+        assertNull(disabledPlan.lowerOverflowFix)
         assertTrue(disabledPlan.lowerOverflowIssues.isEmpty())
     }
 

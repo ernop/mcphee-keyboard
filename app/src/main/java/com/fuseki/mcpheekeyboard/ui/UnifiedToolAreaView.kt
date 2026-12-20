@@ -28,28 +28,26 @@ import com.fuseki.mcpheekeyboard.suggest.TapSuggestion
 import java.util.Locale
 
 /**
- * Pure-Kotlin priority planner for [UnifiedToolAreaView].
+ * Pure-Kotlin priority planner for the 2-row [UnifiedToolAreaView].
  *
  * Guarantees Ernest's tool-area invariants:
- * 1. Clipboard items NEVER appear in the tool area (only the single `Clip` button hooks into it).
+ * 1. Clipboard items NEVER appear in the tool area (only the `Clip` button opens clipboard history,
+ *    and `Paste` performs 1-tap paste of the active clip).
  * 2. Predicted continuations (active-word suggestions, swipe alts, next-word predictions) have top
- *    priority on the lower band closest to the thumbs, with rank-0 anchored at the far right.
- * 3. Unused room in BOTH the upper action bar and the lower prediction band fills dynamically with
- *    global correction ideas (backward fixes + McPhee full-text issues) without duplicating chips.
+ *    priority on Row 2 (closest to the thumbs), with rank-0 anchored at the far right beside `KB`.
+ * 3. Unused room on Row 2 (between stationary `✕w` on the left and predictions on the right) fills
+ *    dynamically with deduplicated global correction ideas (backward fix + McPhee full-text issues).
  */
 object UnifiedToolAreaPlanner {
 
     data class GlobalFillPlan(
-        val upperGlobalFix: McPheeBackwardFix?,
-        val upperGlobalIssues: List<McPheeIssue>,
-        val lowerOverflowIssues: List<McPheeIssue>,
         val lowerOverflowFix: McPheeBackwardFix?,
+        val lowerOverflowIssues: List<McPheeIssue>,
     )
 
     /**
-     * Distributes global correction ideas across unused space in the upper action band and lower
-     * prediction band based on how many high-priority prediction chips are currently occupying the
-     * lower band (`predictionChipCount`).
+     * Allocates remaining lower-band capacity (left of high-priority predictions) to global
+     * correction ideas without duplicating backward-fix words or exceeding viewport budgets.
      */
     fun planGlobalCorrectionFill(
         predictionChipCount: Int,
@@ -59,58 +57,27 @@ object UnifiedToolAreaPlanner {
         fieldDisabled: Boolean,
     ): GlobalFillPlan {
         if (fieldDisabled) {
-            return GlobalFillPlan(null, emptyList(), emptyList(), null)
+            return GlobalFillPlan(null, emptyList())
         }
         val activeBackward = backwardFix?.takeIf { it.found }
         val allIssues = analysis?.issues.orEmpty()
-        // Prioritize actionable issues (typos/grammar/spaces) ahead of informational echoes.
         val prioritizedIssues = allIssues.sortedBy { issuePriority(it.category) }
 
-        if (urgentNoticeActive) {
-            // Upper center shows urgent voice/error notice; any free space in the lower band still
-            // carries global correction ideas when predictions leave room.
-            val lowerSlots = (4 - predictionChipCount).coerceAtLeast(0)
-            if (lowerSlots == 0) {
-                return GlobalFillPlan(null, emptyList(), emptyList(), null)
-            }
-            val overflowFix = activeBackward
-            val remainingForIssues = (lowerSlots - if (overflowFix != null) 1 else 0).coerceAtLeast(0)
-            val overflowIssues = prioritizedIssues
-                .filterNot { overflowFix != null && it.value.equals(overflowFix.from, ignoreCase = true) }
-                .take(remainingForIssues)
-            return GlobalFillPlan(
-                upperGlobalFix = null,
-                upperGlobalIssues = emptyList(),
-                lowerOverflowIssues = overflowIssues,
-                lowerOverflowFix = overflowFix,
-            )
+        val noticePenalty = if (urgentNoticeActive) 1 else 0
+        val lowerFreeSlots = (4 - predictionChipCount - noticePenalty).coerceAtLeast(0)
+        if (lowerFreeSlots == 0) {
+            return GlobalFillPlan(null, emptyList())
         }
 
-        // Upper center always has room for 1 backward fix + up to 2 global issues when not urgent.
-        val upperIssues = prioritizedIssues
-            .filterNot { activeBackward != null && it.value.equals(activeBackward.from, ignoreCase = true) }
-            .take(if (activeBackward != null) 1 else 2)
-        val upperUsedIds = HashSet<String>(4).apply {
-            for (iss in upperIssues) add(iss.id)
-        }
-
-        // Lower band holds predicted continuations first; only unused slots (up to 4 total chips
-        // when predictions are sparse or empty) fill with remaining global correction ideas.
-        val lowerFreeSlots = (4 - predictionChipCount).coerceAtLeast(0)
-        val lowerIssues = if (lowerFreeSlots > 0) {
-            prioritizedIssues
-                .filterNot { it.id in upperUsedIds }
-                .filterNot { activeBackward != null && it.value.equals(activeBackward.from, ignoreCase = true) }
-                .take(lowerFreeSlots.coerceAtMost(3))
-        } else {
-            emptyList()
-        }
+        val overflowFix = activeBackward
+        val remainingForIssues = (lowerFreeSlots - if (overflowFix != null) 1 else 0).coerceAtLeast(0)
+        val overflowIssues = prioritizedIssues
+            .filterNot { overflowFix != null && it.value.equals(overflowFix.from, ignoreCase = true) }
+            .take(remainingForIssues.coerceAtMost(3))
 
         return GlobalFillPlan(
-            upperGlobalFix = activeBackward,
-            upperGlobalIssues = upperIssues,
-            lowerOverflowIssues = lowerIssues,
-            lowerOverflowFix = null,
+            lowerOverflowFix = overflowFix,
+            lowerOverflowIssues = overflowIssues,
         )
     }
 
@@ -129,15 +96,19 @@ object UnifiedToolAreaPlanner {
 }
 
 /**
- * Large combined & shared tool area above the keyboard (replaces separate McPhee and Active-Word bars).
+ * Combined 2-row tall tool workspace above the keyboard (`130dp` total: two `64dp` rows with
+ * `58dp`-tall letter-sized tiles matching the lower-level tall keys).
  *
- * Layout (`88dp` total height):
- * - Left/Main shared workspace (`weight = 1f`):
- *   - Top row (`38dp`): `[McP]` overall-corrections hook + dynamic global correction center fill +
- *     `[⤢]` Full-Screen Writer, `[AI]`, `[Clip]` (sole clipboard hook; items never appear here), `[🎤]`.
- *   - Bottom row (`48dp`, right-aligned): high-priority predicted continuations (rank-0 at far right
- *     under right thumb), with any unused left room dynamically filled by remaining global corrections.
- * - Right side rail (`48dp` × full height): dedicated toggle button opening/closing the live
+ * Layout:
+ * - Left/Main workspace (`weight = 1f`):
+ *   - **Row 1 (`64dp`):** Horizontally scrollable letter-sized tool buttons. The 6 primary buttons
+ *     (`McP`, `⤢`, `AI`, `Clip`, `🎤`, `Paste`) fill the visible viewport edge-to-edge at full
+ *     letter width (`~59dp × 58dp`), followed to the right by secondary edit controls (`↶`, `Clear`,
+ *     `CopyAll`, `All`, `Cut`, optional `Nav`) and contextual mid-word controls (`←✕`, `✕→`, `→|`).
+ *   - **Row 2 (`64dp`):** Stationary letter-sized `✕w` anchored at the far left (same width/height
+ *     as Row 1's `McP` and the letters below), plus a right-pinned scrollable prediction/global-fix
+ *     band (rank-0 prediction flush-right beside `KB`, global corrections filling unused left room).
+ * - Right side rail (`56dp` × full 2-row height): dedicated toggle button opening/closing the live
  *   Keyboard Chooser (`LayoutSwitcherBarView`) with layout info, details, and real telemetry stats.
  */
 class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
@@ -161,7 +132,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         fun onApplyBackwardAlternative(fix: McPheeFix)
         fun onIssueChipClicked(issue: McPheeIssue)
 
-        // Tool hooks
+        // Primary & secondary tool hooks
         fun onOpenFullScreenWriter()
         fun onToggleAiPanel()
         fun onToggleClipboardPanel()
@@ -170,6 +141,19 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         fun onDismissTransientNotice()
         fun onToggleLayoutChanger()
         fun onQuickSwapPreviousLayout()
+
+        // Edit & utility actions (unified from former ActionUtilityBarView)
+        fun onUndoLastEdit()
+        fun onToggleNavPad()
+        fun onPasteCurrent()
+        fun onJumpWordEnd()
+        fun onDeleteWholeWord()
+        fun onDeleteWordBeforeCursor()
+        fun onDeleteWordAfterCursor()
+        fun onSelectAll()
+        fun onCutAll()
+        fun onCopyAll()
+        fun onClearAll()
 
         // High-priority prediction & active-word actions
         fun onSwipeAlternativeClicked(word: String, generation: Long)
@@ -218,17 +202,19 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
     private val obscureBg = ContextCompat.getColor(context, R.color.mcphee_obscure_bg)
     private val capsBg = ContextCompat.getColor(context, R.color.mcphee_caps_bg)
 
-    private val cornerPx = dp(7).toFloat()
+    private val cornerPx = dp(8).toFloat()
     private val strokeThinPx = dp(1).coerceAtLeast(1)
     private val strokeHighlightPx = dp(1.5f).coerceAtLeast(1)
-    private val upperChipHeightPx = dp(32)
-    private val lowerChipHeightPx = dp(40)
+    private val rowHeightPx = dp(64)
+    private val tileHeightPx = dp(58)
+    private val gapPx = dp(4)
+    private val rowPadH = dp(4)
 
-    // Upper band controls
+    // Row 1: letter-sized scrollable tool buttons (6 primary visible + secondary edit tools)
+    private val upperToolScroll: HorizontalScrollView
+    private val upperToolRow: LinearLayout
     private val statusBtn: TextView
     private val statusBg: GradientDrawable
-    private val upperChipScroll: HorizontalScrollView
-    private val upperChipRow: LinearLayout
     private val writerBtn: TextView
     private val writerBg: GradientDrawable
     private val aiBtn: TextView
@@ -237,18 +223,43 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
     private val clipBg: GradientDrawable
     private val micBtn: ImageView
     private val micBg: GradientDrawable
+    private val pasteBtn: TextView
+    private val pasteBg: GradientDrawable
 
-    // Lower high-priority prediction + global-fill band
+    private val primaryToolViews: List<View>
+
+    private val secondaryDiv: View
+    private val undoBtn: TextView
+    private val undoBg: GradientDrawable
+    private val clearBtn: TextView
+    private val clearBg: GradientDrawable
+    private val copyBtn: TextView
+    private val copyBg: GradientDrawable
+    private val allBtn: TextView
+    private val allBg: GradientDrawable
+    private val cutBtn: TextView
+    private val cutBg: GradientDrawable
+    private val navBtn: TextView
+    private val navBg: GradientDrawable
+
+    // Contextual mid-word controls strictly to the right of secondary tools
+    private val midWordDiv: View
+    private val delBeforeBtn: TextView
+    private val delAfterBtn: TextView
+    private val jumpEndBtn: TextView
+
+    // Row 2: stationary far-left letter-sized ✕w + right-aligned tall predictions/global fixes
+    private val delWordBtn: TextView
+    private val delWordBg: GradientDrawable
     private val lowerChipScroll: HorizontalScrollView
     private val lowerChipRow: LinearLayout
 
-    // Dedicated right-side Keyboard Chooser toggle rail
+    // Dedicated right-side Keyboard Chooser toggle rail (spans both tall rows)
     private val sideChooserBtn: LinearLayout
     private val sideChooserBg: GradientDrawable
     private val sideChooserCodeText: TextView
     private val sideChooserChevronText: TextView
 
-    private val upperPool = ArrayList<PooledSlot>(6)
     private val lowerPool = ArrayList<PooledSlot>(12)
 
     private var runtimeStatus: McPheeRuntimeHolder.Status = McPheeRuntimeHolder.Status.IDLE
@@ -256,13 +267,23 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
     private var pendingScrollToRight: Boolean = false
     private var lastRenderSignature: RenderSignature? = null
     private var pendingFeedbackReport: Boolean = false
-    private var currentUpperUsed: Int = 0
     private var currentLowerUsed: Int = 0
     private var currentFeedbackGeneration: Long = 0L
     private var currentFeedbackActiveWord: String? = null
     private var currentFeedbackIssueCount: Int = 0
     private var currentFeedbackDisabled: Boolean = false
     private var lastReportedFeedbackKey: String? = null
+    private var currentTileWidthPx: Int = dp(58)
+
+    // Utility state tracking (fast O(1) renderUtilityControls path)
+    private var lastWordStateKey: Int = -1
+    private var lastAllowClipboardActions: Boolean? = null
+    private var lastShowCopiedFeedback: Boolean? = null
+    private var lastHasUndo: Boolean? = null
+    private var lastUndoLabel: String? = null
+    private var lastNavActive: Boolean? = null
+    private var lastShowNavButton: Boolean? = null
+    private var hasActiveWordForDelete: Boolean = false
 
     private data class RenderSignature(
         val status: McPheeRuntimeHolder.Status,
@@ -293,7 +314,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
     init {
         orientation = VERTICAL
         setBackgroundColor(bgStrip)
-        layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(88))
+        layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, rowHeightPx * 2 + strokeThinPx * 2)
 
         val bodyRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
@@ -301,102 +322,260 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         }
         addView(bodyRow, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
 
-        // Left/Main shared workspace (upper action+global band + lower high-priority predictions band)
+        // Left/Main shared workspace (2 tall letter-sized rows)
         val mainColumn = LinearLayout(context).apply {
             orientation = VERTICAL
         }
         bodyRow.addView(mainColumn, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
 
-        // --- Upper Band (38dp): [McP] [dynamic global fixes / voice] [⤢] [AI] [Clip] [🎤] ---
-        val upperRow = LinearLayout(context).apply {
+        // --- Row 1 (64dp): 6 letter-sized primary buttons + scrollable secondary edit tools ---
+        upperToolRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(4), dp(3), dp(4), dp(2))
+            setPadding(rowPadH, dp(3), rowPadH, dp(3))
         }
-        mainColumn.addView(upperRow, LayoutParams(LayoutParams.MATCH_PARENT, dp(38)))
+        upperToolScroll = object : HorizontalScrollView(context) {
+            override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+                super.onSizeChanged(w, h, oldw, oldh)
+                if (w > 0 && w != oldw) {
+                    applyLetterSizedTileWidths(w)
+                }
+            }
+        }.apply {
+            isHorizontalScrollBarEnabled = false
+            isFillViewport = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            addView(upperToolRow, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
+        }
+        mainColumn.addView(upperToolScroll, LayoutParams(LayoutParams.MATCH_PARENT, rowHeightPx))
 
         statusBg = makeDrawable()
-        statusBtn = makeActionBtn("McP", statusBg, padH = dp(8), minW = dp(40)) {
+        statusBtn = makeTileBtn("McP", statusBg, textPrimary, textSp = 15f, bold = true) {
             if (runtimeStatus == McPheeRuntimeHolder.Status.ERROR) {
                 listener?.onRetryMcpheeInit()
             } else {
                 listener?.onToggleMcpheePanel()
             }
+        }.apply {
+            contentDescription = "McPhee overall corrections"
         }
-        upperRow.addView(statusBtn, LayoutParams(LayoutParams.WRAP_CONTENT, upperChipHeightPx).apply {
-            marginEnd = dp(4)
-        })
-
-        upperChipRow = LinearLayout(context).apply {
-            orientation = HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        upperChipScroll = HorizontalScrollView(context).apply {
-            isHorizontalScrollBarEnabled = false
-            overScrollMode = View.OVER_SCROLL_NEVER
-            addView(upperChipRow, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
-        }
-        upperRow.addView(upperChipScroll, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply {
-            marginEnd = dp(4)
-        })
 
         writerBg = makeDrawable()
-        writerBtn = makeActionBtn("\u2922", writerBg, padH = dp(7), minW = dp(32), textSp = 14f) {
+        writerBtn = makeTileBtn("\u2922", writerBg, textPrimary, textSp = 21f, bold = true) {
             listener?.onOpenFullScreenWriter()
         }.apply {
             contentDescription = "Open full-screen writing and review mode"
         }
-        upperRow.addView(writerBtn, LayoutParams(LayoutParams.WRAP_CONTENT, upperChipHeightPx).apply {
-            marginEnd = dp(3)
-        })
 
         aiBg = makeDrawable()
-        aiBtn = makeActionBtn("AI", aiBg, padH = dp(7), minW = dp(32)) {
+        aiBtn = makeTileBtn("AI", aiBg, textPrimary, textSp = 16f, bold = true) {
             listener?.onToggleAiPanel()
         }.apply {
             contentDescription = "AI writing tools"
         }
-        upperRow.addView(aiBtn, LayoutParams(LayoutParams.WRAP_CONTENT, upperChipHeightPx).apply {
-            marginEnd = dp(3)
-        })
 
         clipBg = makeDrawable()
-        clipBtn = makeActionBtn("Clip", clipBg, padH = dp(8), minW = dp(38)) {
+        clipBtn = makeTileBtn("Clip", clipBg, textPrimary, textSp = 15f, bold = true) {
             listener?.onToggleClipboardPanel()
         }.apply {
             contentDescription = "Open clipboard history"
         }
-        upperRow.addView(clipBtn, LayoutParams(LayoutParams.WRAP_CONTENT, upperChipHeightPx).apply {
-            marginEnd = dp(3)
-        })
 
-        micBg = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = (upperChipHeightPx / 2f)
-        }
+        micBg = makeDrawable()
         micBtn = ImageView(context).apply {
             setImageResource(R.drawable.ic_mic)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             contentDescription = "Voice dictation"
-            val p = dp(6)
+            val p = dp(15)
             setPadding(p, p, p, p)
             background = micBg
             setOnClickListener { listener?.onToggleVoiceInput() }
         }
-        upperRow.addView(micBtn, LayoutParams(dp(34), upperChipHeightPx))
 
-        // Subtle separator between upper tools and lower prediction priority band
+        pasteBg = makeDrawable()
+        pasteBtn = makeTileBtn("Paste", pasteBg, textPrimary, textSp = 14f, bold = true) {
+            listener?.onPasteCurrent()
+        }.apply {
+            contentDescription = "Paste current clipboard item"
+        }
+
+        primaryToolViews = listOf(statusBtn, writerBtn, aiBtn, clipBtn, micBtn, pasteBtn)
+        primaryToolViews.forEachIndexed { idx, view ->
+            upperToolRow.addView(
+                view,
+                LayoutParams(currentTileWidthPx, tileHeightPx).apply {
+                    marginEnd = if (idx == primaryToolViews.lastIndex) 0 else gapPx
+                },
+            )
+        }
+
+        // Scrollable secondary edit controls to the right of the primary 6
+        secondaryDiv = makeVerticalDivider(dp(36))
+        upperToolRow.addView(secondaryDiv)
+
+        undoBg = makeDrawable()
+        undoBtn = makeTileBtn("\u21b6", undoBg, textPrimary, textSp = 19f, bold = false) {
+            listener?.onUndoLastEdit()
+        }.apply {
+            contentDescription = "Undo last edit"
+            setPadding(dp(8), 0, dp(8), 0)
+        }
+        upperToolRow.addView(
+            undoBtn,
+            LayoutParams(LayoutParams.WRAP_CONTENT, tileHeightPx).apply {
+                marginEnd = gapPx
+            },
+        )
+
+        clearBg = makeDrawable()
+        clearBtn = makeTileBtn("Clear", clearBg, errColor, textSp = 14f, bold = true) {
+            listener?.onClearAll()
+        }.apply {
+            contentDescription = "Clear field without changing clipboard"
+        }
+        upperToolRow.addView(
+            clearBtn,
+            LayoutParams(currentTileWidthPx, tileHeightPx).apply { marginEnd = gapPx },
+        )
+
+        copyBg = makeDrawable()
+        copyBtn = makeTileBtn("CopyAll", copyBg, textPrimary, textSp = 13f, bold = true) {
+            listener?.onCopyAll()
+        }.apply {
+            contentDescription = "Copy all"
+            setPadding(dp(6), 0, dp(6), 0)
+        }
+        upperToolRow.addView(
+            copyBtn,
+            LayoutParams(currentTileWidthPx + dp(10), tileHeightPx).apply { marginEnd = gapPx },
+        )
+
+        allBg = makeDrawable()
+        allBtn = makeTileBtn("All", allBg, textPrimary, textSp = 14.5f, bold = true) {
+            listener?.onSelectAll()
+        }.apply {
+            contentDescription = "Select all"
+        }
+        upperToolRow.addView(
+            allBtn,
+            LayoutParams(currentTileWidthPx, tileHeightPx).apply { marginEnd = gapPx },
+        )
+
+        cutBg = makeDrawable()
+        cutBtn = makeTileBtn("Cut", cutBg, errColor, textSp = 14.5f, bold = true) {
+            listener?.onCutAll()
+        }.apply {
+            contentDescription = "Cut all"
+        }
+        upperToolRow.addView(
+            cutBtn,
+            LayoutParams(currentTileWidthPx, tileHeightPx).apply { marginEnd = gapPx },
+        )
+
+        navBg = makeDrawable()
+        navBtn = makeTileBtn("Nav", navBg, textPrimary, textSp = 14.5f, bold = true) {
+            listener?.onToggleNavPad()
+        }.apply {
+            contentDescription = "Toggle navigation pad"
+        }
+        upperToolRow.addView(
+            navBtn,
+            LayoutParams(currentTileWidthPx, tileHeightPx),
+        )
+
+        // Contextual mid-word actions strictly to the right (zero shift of stationary controls)
+        midWordDiv = makeVerticalDivider(dp(36)).apply { visibility = View.GONE }
+        upperToolRow.addView(midWordDiv)
+
+        val delBeforeBg = makeDrawable().apply {
+            setColor(btnSurface)
+            setStroke(strokeThinPx, keyBorderColor)
+        }
+        delBeforeBtn = makeTileBtn("\u2190\u2715", delBeforeBg, errColor, textSp = 16f, bold = true) {
+            listener?.onDeleteWordBeforeCursor()
+        }.apply {
+            contentDescription = "Delete before cursor in word"
+            visibility = View.GONE
+        }
+        upperToolRow.addView(
+            delBeforeBtn,
+            LayoutParams(currentTileWidthPx, tileHeightPx).apply { marginEnd = gapPx },
+        )
+
+        val delAfterBg = makeDrawable().apply {
+            setColor(btnSurface)
+            setStroke(strokeThinPx, keyBorderColor)
+        }
+        delAfterBtn = makeTileBtn("\u2715\u2192", delAfterBg, errColor, textSp = 16f, bold = true) {
+            listener?.onDeleteWordAfterCursor()
+        }.apply {
+            contentDescription = "Delete after cursor in word"
+            visibility = View.GONE
+        }
+        upperToolRow.addView(
+            delAfterBtn,
+            LayoutParams(currentTileWidthPx, tileHeightPx).apply { marginEnd = gapPx },
+        )
+
+        val jumpEndBg = makeDrawable().apply {
+            setColor(btnSurface)
+            setStroke(strokeThinPx, keyBorderColor)
+        }
+        jumpEndBtn = makeTileBtn("\u2192|", jumpEndBg, textPrimary, textSp = 16f, bold = true) {
+            listener?.onJumpWordEnd()
+        }.apply {
+            contentDescription = "Move cursor to end of word"
+            visibility = View.GONE
+        }
+        upperToolRow.addView(
+            jumpEndBtn,
+            LayoutParams(currentTileWidthPx, tileHeightPx),
+        )
+
+        // Subtle separator between Row 1 tools and Row 2 suggestions
         val midDivider = View(context).apply {
             setBackgroundColor(keyBorderColor)
             alpha = 0.45f
         }
         mainColumn.addView(midDivider, LayoutParams(LayoutParams.MATCH_PARENT, strokeThinPx))
 
-        // --- Lower Band (48dp): High-Priority Predictions (right-aligned) + Global Fill (left) ---
+        // --- Row 2 (64dp): Stationary letter-sized ✕w (left) + High-Priority Predictions & Global Fill (right) ---
+        val lowerBand = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(rowPadH, dp(3), 0, dp(3))
+        }
+        mainColumn.addView(lowerBand, LayoutParams(LayoutParams.MATCH_PARENT, rowHeightPx))
+
+        delWordBg = makeDrawable().apply {
+            setColor(btnSurface)
+            setStroke(strokeThinPx, keyBorderColor)
+        }
+        delWordBtn = makeTileBtn("\u2715w", delWordBg, errColor, textSp = 18f, bold = true) {
+            listener?.onDeleteWholeWord()
+        }.apply {
+            contentDescription = "Delete whole word"
+        }
+        lowerBand.addView(
+            delWordBtn,
+            LayoutParams(currentTileWidthPx, tileHeightPx).apply {
+                marginEnd = gapPx
+            },
+        )
+
+        val lowerLeftDiv = View(context).apply {
+            setBackgroundColor(keyBorderColor)
+            alpha = 0.55f
+        }
+        lowerBand.addView(
+            lowerLeftDiv,
+            LayoutParams(strokeThinPx, dp(38)),
+        )
+
         lowerChipRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL or Gravity.END
-            setPadding(dp(4), dp(3), dp(4), dp(3))
+            setPadding(dp(4), 0, dp(4), 0)
         }
         lowerChipScroll = object : HorizontalScrollView(context) {
             override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
@@ -416,7 +595,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             overScrollMode = View.OVER_SCROLL_NEVER
             addView(lowerChipRow, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
         }
-        mainColumn.addView(lowerChipScroll, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+        lowerBand.addView(lowerChipScroll, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
 
         // Vertical rail divider
         val sideDivider = View(context).apply {
@@ -424,20 +603,20 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         }
         bodyRow.addView(sideDivider, LayoutParams(strokeThinPx, LayoutParams.MATCH_PARENT))
 
-        // --- Dedicated Right-Side Keyboard Chooser Toggle Rail (48dp × full height) ---
+        // --- Dedicated Right-Side Keyboard Chooser Toggle Rail (56dp × full 2-row height) ---
         sideChooserBg = GradientDrawable().apply {
             cornerRadius = cornerPx
         }
         sideChooserCodeText = TextView(context).apply {
             text = "A2"
-            textSize = 13.5f
+            textSize = 15.5f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             maxLines = 1
         }
         sideChooserChevronText = TextView(context).apply {
             text = "KB \u25be"
-            textSize = 10f
+            textSize = 11f
             gravity = Gravity.CENTER
             maxLines = 1
         }
@@ -445,11 +624,11 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             orientation = VERTICAL
             gravity = Gravity.CENTER
             background = sideChooserBg
-            setPadding(dp(2), dp(4), dp(2), dp(4))
+            setPadding(dp(2), dp(6), dp(2), dp(6))
             contentDescription = "Toggle keyboard chooser (long-press to swap previous layout)"
             addView(sideChooserCodeText, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
             addView(sideChooserChevronText, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(2)
+                topMargin = dp(3)
             })
             setOnClickListener { listener?.onToggleLayoutChanger() }
             setOnLongClickListener {
@@ -459,8 +638,8 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         }
         bodyRow.addView(
             sideChooserBtn,
-            LayoutParams(dp(48), LayoutParams.MATCH_PARENT).apply {
-                setMargins(dp(3), dp(4), dp(4), dp(4))
+            LayoutParams(dp(56), LayoutParams.MATCH_PARENT).apply {
+                setMargins(dp(3), dp(3), dp(4), dp(3))
             },
         )
 
@@ -469,8 +648,180 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         }
         addView(bottomDivider, LayoutParams(LayoutParams.MATCH_PARENT, strokeThinPx))
 
-        repeat(4) { createPooledSlot(upperPool, upperChipRow, upperChipHeightPx, 12.5f) }
-        repeat(8) { createPooledSlot(lowerPool, lowerChipRow, lowerChipHeightPx, 14f) }
+        // Initialize base borders for static utility tiles
+        styleChip(clearBtn, clearBg, btnSurface, errColor, bold = true, stroke = keyBorderColor)
+        styleChip(copyBtn, copyBg, btnSurface, textPrimary, bold = true, stroke = keyBorderColor)
+        styleChip(allBtn, allBg, btnSurface, textPrimary, bold = true, stroke = keyBorderColor)
+        styleChip(cutBtn, cutBg, btnSurface, errColor, bold = true, stroke = keyBorderColor)
+        styleChip(navBtn, navBg, btnSurface, textPrimary, bold = true, stroke = keyBorderColor)
+        styleChip(pasteBtn, pasteBg, btnSurface, textPrimary, bold = true, stroke = keyBorderColor)
+        styleChip(undoBtn, undoBg, btnSurface, textPrimary, bold = false, stroke = keyBorderColor)
+        undoBtn.alpha = 0.34f
+        undoBtn.isEnabled = false
+        delWordBtn.alpha = 0.36f
+        delWordBtn.isEnabled = false
+
+        repeat(8) { createPooledSlot(lowerPool, lowerChipRow, tileHeightPx, 15.5f) }
+    }
+
+    private fun applyLetterSizedTileWidths(viewportW: Int) {
+        if (viewportW <= 0) return
+        val count = primaryToolViews.size
+        val avail = (viewportW - rowPadH * 2 - gapPx * (count - 1)).coerceAtLeast(dp(240))
+        val baseW = (avail / count).coerceAtLeast(dp(44))
+        val rem = avail - baseW * count
+        currentTileWidthPx = baseW
+
+        // Fit the 6 primary buttons edge-to-edge cleanly across the Row 1 viewport.
+        primaryToolViews.forEachIndexed { idx, v ->
+            val targetW = baseW + if (idx < rem) 1 else 0
+            val lp = v.layoutParams as LayoutParams
+            if (lp.width != targetW) {
+                lp.width = targetW
+                v.layoutParams = lp
+            }
+        }
+
+        // Match Row 2 far-left ✕w width to Row 1's McP tile directly above it.
+        val delLp = delWordBtn.layoutParams as LayoutParams
+        val firstTileW = baseW + if (rem > 0) 1 else 0
+        if (delLp.width != firstTileW) {
+            delLp.width = firstTileW
+            delWordBtn.layoutParams = delLp
+        }
+
+        // Match scrollable secondary edit tiles to full letter size too.
+        undoBtn.minWidth = baseW
+        for (btn in listOf(clearBtn, allBtn, cutBtn, navBtn, delBeforeBtn, delAfterBtn, jumpEndBtn)) {
+            val lp = btn.layoutParams as LayoutParams
+            if (lp.width != baseW) {
+                lp.width = baseW
+                btn.layoutParams = lp
+            }
+        }
+        val copyLp = copyBtn.layoutParams as LayoutParams
+        val copyW = (baseW + dp(12)).coerceAtLeast(dp(66))
+        if (copyLp.width != copyW) {
+            copyLp.width = copyW
+            copyBtn.layoutParams = copyLp
+        }
+    }
+
+    /**
+     * Fast O(1) update of edit/utility controls (Paste, ↶, Clear, CopyAll, All, Cut, Nav, ✕w, and
+     * mid-word contextual tools) without rebuilding suggestion chips.
+     */
+    fun renderUtilityControls(
+        cursorWord: TextEditPlanner.CursorWordContext?,
+        allowClipboardActions: Boolean,
+        showCopiedFeedback: Boolean,
+        hasUndo: Boolean = false,
+        undoLabel: String? = null,
+        navActive: Boolean = false,
+        showNavButton: Boolean = true,
+    ) {
+        val wordStateKey = when {
+            cursorWord == null -> WORD_NONE
+            cursorWord.isInsideWord -> WORD_INSIDE
+            cursorWord.isAtWordStart -> WORD_START
+            else -> WORD_END
+        }
+        if (
+            wordStateKey == lastWordStateKey &&
+            allowClipboardActions == lastAllowClipboardActions &&
+            showCopiedFeedback == lastShowCopiedFeedback &&
+            hasUndo == lastHasUndo &&
+            undoLabel == lastUndoLabel &&
+            navActive == lastNavActive &&
+            showNavButton == lastShowNavButton
+        ) {
+            return
+        }
+        val copyChanged = allowClipboardActions != lastAllowClipboardActions || showCopiedFeedback != lastShowCopiedFeedback
+        val undoChanged = hasUndo != lastHasUndo || undoLabel != lastUndoLabel
+        val wordChanged = wordStateKey != lastWordStateKey
+        val navChanged = navActive != lastNavActive
+        val showNavChanged = showNavButton != lastShowNavButton
+
+        lastWordStateKey = wordStateKey
+        lastAllowClipboardActions = allowClipboardActions
+        lastShowCopiedFeedback = showCopiedFeedback
+        lastHasUndo = hasUndo
+        lastUndoLabel = undoLabel
+        lastNavActive = navActive
+        lastShowNavButton = showNavButton
+
+        if (showNavChanged) {
+            setVis(navBtn, if (showNavButton) View.VISIBLE else View.GONE)
+            val cutLp = cutBtn.layoutParams as LayoutParams
+            val targetMargin = if (showNavButton) gapPx else 0
+            if (cutLp.marginEnd != targetMargin) {
+                cutLp.marginEnd = targetMargin
+                cutBtn.layoutParams = cutLp
+            }
+        }
+
+        if (navChanged) {
+            styleChip(
+                navBtn,
+                navBg,
+                if (navActive) accentColor else btnSurface,
+                if (navActive) textOnAccent else textPrimary,
+                bold = true,
+                stroke = if (navActive) null else keyBorderColor,
+            )
+        }
+
+        if (undoChanged) {
+            val targetLabel = if (hasUndo) (undoLabel ?: "\u21b6") else "\u21b6"
+            if (undoBtn.text?.toString() != targetLabel) {
+                undoBtn.text = targetLabel
+            }
+            undoBtn.textSize = if (targetLabel.length > 2) 13.5f else 19f
+            if (hasUndo) {
+                undoBtn.alpha = 1f
+                undoBtn.isEnabled = true
+                styleChip(undoBtn, undoBg, swipeCandidateBg, accentColor, bold = true, stroke = accentColor)
+            } else {
+                undoBtn.alpha = 0.34f
+                undoBtn.isEnabled = false
+                styleChip(undoBtn, undoBg, btnSurface, textPrimary, bold = false, stroke = keyBorderColor)
+            }
+        }
+
+        if (wordChanged) {
+            updateDelWordEnabledState()
+            val showMid = wordStateKey == WORD_INSIDE || wordStateKey == WORD_START
+            setVis(midWordDiv, if (showMid) View.VISIBLE else View.GONE)
+            setVis(delBeforeBtn, if (wordStateKey == WORD_INSIDE) View.VISIBLE else View.GONE)
+            setVis(delAfterBtn, if (wordStateKey == WORD_INSIDE) View.VISIBLE else View.GONE)
+            setVis(jumpEndBtn, if (showMid) View.VISIBLE else View.GONE)
+        }
+
+        if (copyChanged) {
+            pasteBtn.alpha = if (allowClipboardActions) 1f else 0.34f
+            pasteBtn.isEnabled = allowClipboardActions
+            copyBtn.alpha = if (allowClipboardActions) 1f else 0.34f
+            copyBtn.isEnabled = allowClipboardActions
+            cutBtn.alpha = if (allowClipboardActions) 1f else 0.34f
+            cutBtn.isEnabled = allowClipboardActions
+
+            if (allowClipboardActions && showCopiedFeedback) {
+                copyBtn.text = "Copied"
+                copyBtn.contentDescription = "Copied all text"
+                styleChip(copyBtn, copyBg, swipeCandidateBg, okColor, bold = true, stroke = accentColor)
+            } else {
+                copyBtn.text = "CopyAll"
+                copyBtn.contentDescription = "Copy all"
+                styleChip(copyBtn, copyBg, btnSurface, textPrimary, bold = true, stroke = keyBorderColor)
+            }
+        }
+    }
+
+    private fun updateDelWordEnabledState() {
+        val enabled = lastWordStateKey != WORD_NONE || hasActiveWordForDelete
+        delWordBtn.alpha = if (enabled) 1f else 0.36f
+        delWordBtn.isEnabled = enabled
     }
 
     fun render(
@@ -527,7 +878,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         lastRenderSignature = signature
         runtimeStatus = runtimeState.status
 
-        // 1. Style fixed buttons (McP, ⤢, AI, Clip, Mic, Side Chooser toggle)
+        // 1. Style fixed primary Row 1 buttons + Right KB chooser rail
         renderFixedButtons(
             runtimeStatus = runtimeState.status,
             analysis = analysis,
@@ -540,10 +891,14 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             voiceListening = voiceListening,
         )
 
-        // 2. Compute high-priority prediction count so unused space fills cleanly with global fixes
         val curActive = activeWord?.takeIf { it.isNotEmpty() }
+        hasActiveWordForDelete = curActive != null
+        updateDelWordEnabledState()
+
+        // 2. Compute high-priority prediction count so unused Row 2 room fills cleanly with global fixes
         val predictionCount = when {
             fieldDisabledReason != null -> 0
+            voiceListening -> 4
             swipeAlternatives.isNotEmpty() -> swipeAlternatives.size.coerceAtMost(4)
             curActive != null -> {
                 var c = activeSuggestions.size.coerceAtMost(4)
@@ -571,82 +926,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             fieldDisabled = fieldDisabledReason != null,
         )
 
-        // 3. Populate Upper Band center (urgent voice/error OR global correction ideas)
-        var upperUsed = 0
-        fun bindUpper(
-            label: String,
-            bgColor: Int,
-            fgColor: Int,
-            bold: Boolean = false,
-            highlighted: Boolean = false,
-            strokeColor: Int? = null,
-            onClick: (() -> Unit)? = null,
-        ) {
-            if (upperUsed >= MAX_UPPER_CHIPS) return
-            bindPooledChip(
-                pool = upperPool,
-                container = upperChipRow,
-                index = upperUsed++,
-                heightPx = upperChipHeightPx,
-                textSp = 12f,
-                label = label,
-                bgColor = bgColor,
-                fgColor = fgColor,
-                bold = bold,
-                highlighted = highlighted,
-                strokeColor = strokeColor,
-                padH = dp(8),
-                onClick = onClick,
-            )
-        }
-
-        when {
-            voiceListening -> {
-                val preview = voicePartialText?.trim().orEmpty()
-                val text = if (preview.isEmpty()) "Listening\u2026" else "\u201c${preview.takeLast(28)}\u201d"
-                bindUpper(text, swipeCandidateBg, textPrimary, bold = true, highlighted = true) {
-                    listener?.onToggleVoiceInput()
-                }
-                bindUpper("\u2715", specialSurface, errColor, bold = true, strokeColor = keyBorderColor) {
-                    listener?.onCancelVoiceInput()
-                }
-            }
-            !transientNotice.isNullOrBlank() -> {
-                bindUpper(transientNotice, capsBg, textPrimary, bold = false, strokeColor = keyBorderColor) {
-                    listener?.onDismissTransientNotice()
-                }
-            }
-            runtimeState.status == McPheeRuntimeHolder.Status.ERROR -> {
-                bindUpper("Engine error \u00b7 Retry", misspelledBg, errColor, bold = true, strokeColor = errColor) {
-                    listener?.onRetryMcpheeInit()
-                }
-            }
-            fieldDisabledReason != null -> {
-                bindUpper(fieldDisabledReason, specialSurface, textSecondary, bold = false, strokeColor = null)
-            }
-            else -> {
-                globalPlan.upperGlobalFix?.let { bf ->
-                    val label = "${bf.from.take(10)}\u2192${bf.to.take(12)}"
-                    bindUpper(label, swipeCandidateBg, textPrimary, bold = true, highlighted = true) {
-                        listener?.onApplyBackwardFix()
-                    }
-                }
-                for (iss in globalPlan.upperGlobalIssues) {
-                    bindUpper(
-                        label = compactIssueLabel(iss),
-                        bgColor = issueBgColor(iss.category),
-                        fgColor = textPrimary,
-                        bold = iss.category == McPheeIssueCategory.SPELLING,
-                        strokeColor = keyBorderColor,
-                    ) {
-                        listener?.onIssueChipClicked(iss)
-                    }
-                }
-            }
-        }
-        hideUnused(upperPool, upperUsed)
-
-        // 4. Populate Lower High-Priority Prediction Band (overflow global fixes on LEFT, best predictions on FAR RIGHT)
+        // 3. Populate Row 2 (overflow global corrections / notices on LEFT, best predictions on FAR RIGHT)
         val scrollKey = curActive to swipeAlternatives.firstOrNull()
         val shouldResetScroll = scrollKey != lastScrollKey
         lastScrollKey = scrollKey
@@ -661,7 +941,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             bold: Boolean = false,
             highlighted: Boolean = false,
             strokeColor: Int? = null,
-            padH: Int = dp(10),
+            padH: Int = dp(12),
             compact: Boolean = false,
             onClick: (() -> Unit)? = null,
         ) {
@@ -671,8 +951,8 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
                 pool = lowerPool,
                 container = lowerChipRow,
                 index = lowerUsed++,
-                heightPx = lowerChipHeightPx,
-                textSp = 14f,
+                heightPx = tileHeightPx,
+                textSp = 15.5f,
                 label = label,
                 bgColor = bgColor,
                 fgColor = fgColor,
@@ -686,16 +966,60 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
 
         if (fieldDisabledReason != null) {
             bindLower(fieldDisabledReason, btnSurface, textSecondary, bold = false, strokeColor = null)
+        } else if (voiceListening) {
+            val statusLabel = voicePartialText?.takeIf { it.isNotBlank() }?.let { "\"${it.takeLast(28)}\"" }
+                ?: "Listening\u2026"
+            bindLower(
+                label = statusLabel,
+                bgColor = swipeCandidateBg,
+                fgColor = textPrimary,
+                bold = true,
+                strokeColor = accentColor,
+                onClick = null,
+            )
+            bindLower(
+                label = "Stop",
+                bgColor = misspelledBg,
+                fgColor = errColor,
+                bold = true,
+                strokeColor = errColor,
+                compact = true,
+            ) {
+                listener?.onCancelVoiceInput()
+            }
         } else {
-            // Priority 2 (LEFT side): overflow global corrections fill unused room first so they sit
-            // to the left while Priority 1 predictions stay anchored on the far right under right thumb.
+            // Urgent transient notice or engine error notice on left of Row 2
+            if (!transientNotice.isNullOrBlank()) {
+                bindLower(
+                    label = transientNotice,
+                    bgColor = misspelledBg,
+                    fgColor = errColor,
+                    bold = true,
+                    strokeColor = errColor,
+                ) {
+                    listener?.onDismissTransientNotice()
+                }
+            } else if (runtimeState.status == McPheeRuntimeHolder.Status.ERROR) {
+                bindLower(
+                    label = runtimeState.errorMessage?.take(34) ?: "McPhee init error (tap Retry)",
+                    bgColor = misspelledBg,
+                    fgColor = errColor,
+                    bold = false,
+                    strokeColor = errColor,
+                ) {
+                    listener?.onRetryMcpheeInit()
+                }
+            }
+
+            // Priority 2 (LEFT side): global corrections fill unused room first so they sit to the
+            // left while Priority 1 predictions stay anchored on the far right under right thumb.
             globalPlan.lowerOverflowFix?.let { bf ->
                 bindLower(
                     label = "${bf.from.take(10)}\u2192${bf.to.take(12)}",
                     bgColor = swipeCandidateBg,
                     fgColor = textPrimary,
                     bold = true,
-                    strokeColor = accentColor,
+                    highlighted = true,
                 ) {
                     listener?.onApplyBackwardFix()
                 }
@@ -705,19 +1029,18 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
                     label = compactIssueLabel(iss),
                     bgColor = issueBgColor(iss.category),
                     fgColor = textPrimary,
-                    bold = false,
+                    bold = iss.category == McPheeIssueCategory.SPELLING,
                     strokeColor = keyBorderColor,
                 ) {
                     listener?.onIssueChipClicked(iss)
                 }
             }
 
-            // Pending Writer draft recovery chip if returning from Writer to a changed host box
             if (pendingWriterDraftWords > 0 && curActive == null && swipeAlternatives.isEmpty()) {
                 bindLower(
-                    label = "\u2922 Insert Writer draft (${pendingWriterDraftWords}w)",
+                    label = "Apply Writer (${pendingWriterDraftWords}w)",
                     bgColor = swipeCandidateBg,
-                    fgColor = textPrimary,
+                    fgColor = accentColor,
                     bold = true,
                     highlighted = true,
                 ) {
@@ -725,7 +1048,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
                 }
             }
 
-            // Priority 1 (RIGHT-ALIGNED — best prediction on far right under right thumb):
+            // Priority 1 (FAR RIGHT under right thumb): predicted continuations & active-word chips.
             val boundGen = suggestionGeneration
             if (swipeAlternatives.isNotEmpty()) {
                 val alts = swipeAlternatives.take(4)
@@ -733,26 +1056,26 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
                     val alt = alts[i]
                     bindLower(
                         label = alt,
-                        bgColor = if (i == 0) swipeCandidateBg else btnSurface,
+                        bgColor = swipeCandidateBg,
                         fgColor = textPrimary,
                         bold = (i == 0),
                         highlighted = (i == 0),
-                        strokeColor = if (i == 0) null else keyBorderColor,
+                        strokeColor = if (i != 0) keyBorderColor else null,
                     ) {
                         listener?.onSwipeAlternativeClicked(alt, boundGen)
                     }
                 }
             } else if (curActive != null) {
-                if (activeWordIsUnknown && curActive.length >= 2) {
+                for (snippet in matchingSnippets.take(2)) {
+                    val icon = if (snippet.isPrivate) "\uD83D\uDD12 " else "\u21b3 "
                     bindLower(
-                        label = "+ ${curActive.take(14)}",
-                        bgColor = unknownBg,
+                        label = icon + snippet.chipDisplayLabel(),
+                        bgColor = swipeCandidateBg,
                         fgColor = textPrimary,
-                        bold = false,
-                        strokeColor = keyBorderColor,
-                        compact = true,
+                        bold = snippet.pinned,
+                        strokeColor = accentColor,
                     ) {
-                        listener?.onAddActiveWordToDict(curActive, boundGen)
+                        listener?.onPersonalSnippetClicked(snippet, boundGen)
                     }
                 }
                 for (phrase in matchingPhrases.take(2)) {
@@ -766,31 +1089,29 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
                     }
                 }
                 if (crossSpaceMerge != null) {
+                    val (prevWord, currentWord, merged) = crossSpaceMerge
                     bindLower(
-                        label = "${crossSpaceMerge.first} ${crossSpaceMerge.second}\u2192${crossSpaceMerge.third}",
+                        label = "\u2192 $merged",
                         bgColor = swipeCandidateBg,
                         fgColor = textPrimary,
                         bold = true,
                         highlighted = true,
                     ) {
-                        listener?.onCrossSpaceMergeClicked(
-                            crossSpaceMerge.first,
-                            crossSpaceMerge.second,
-                            crossSpaceMerge.third,
-                            boundGen,
-                        )
+                        listener?.onCrossSpaceMergeClicked(prevWord, currentWord, merged, boundGen)
                     }
                 }
-                for (snippet in matchingSnippets.take(2)) {
-                    val icon = if (snippet.isPrivate) "\uD83D\uDD12 " else "\u21b3 "
-                    bindLower(
-                        label = icon + snippet.chipDisplayLabel(),
-                        bgColor = swipeCandidateBg,
-                        fgColor = textPrimary,
-                        bold = snippet.pinned,
-                        strokeColor = accentColor,
-                    ) {
-                        listener?.onPersonalSnippetClicked(snippet, boundGen)
+                if (activeWordIsUnknown) {
+                    val alreadyQuoted = activeSuggestions.any { it.word == "\"$curActive\"" }
+                    if (!alreadyQuoted) {
+                        bindLower(
+                            label = "+ $curActive",
+                            bgColor = unknownBg,
+                            fgColor = textPrimary,
+                            bold = false,
+                            strokeColor = keyBorderColor,
+                        ) {
+                            listener?.onAddActiveWordToDict(curActive, boundGen)
+                        }
                     }
                 }
 
@@ -809,7 +1130,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
                             fgColor = textPrimary,
                             bold = true,
                             strokeColor = keyBorderColor,
-                            padH = dp(9),
+                            padH = dp(10),
                             compact = true,
                         ) {
                             listener?.onCapitalizeActiveWord(curActive, boundGen)
@@ -835,7 +1156,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
                         fgColor = textPrimary,
                         bold = true,
                         strokeColor = keyBorderColor,
-                        padH = dp(9),
+                        padH = dp(10),
                         compact = true,
                     ) {
                         listener?.onCapitalizeActiveWord(curActive, boundGen)
@@ -869,7 +1190,6 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         }
 
         finishLowerSlots(lowerUsed, compactFlags)
-        currentUpperUsed = upperUsed
         currentLowerUsed = lowerUsed
         currentFeedbackGeneration = suggestionGeneration
         currentFeedbackActiveWord = curActive
@@ -902,9 +1222,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         pendingFeedbackReport = false
         if (currentFeedbackDisabled) return
         val lowerViewport = lowerChipScroll.width
-        val upperViewport = upperChipScroll.width
         val lowerScrollX = lowerChipScroll.scrollX
-        val upperScrollX = upperChipScroll.scrollX
         val minVisPx = dp(4)
 
         val allLower = ArrayList<String>(currentLowerUsed)
@@ -918,18 +1236,9 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             }
         }
 
-        val visibleUpper = ArrayList<String>(currentUpperUsed)
-        for (i in 0 until currentUpperUsed) {
-            val v = upperPool[i].view
-            val label = v.text?.toString()?.takeIf { it.isNotEmpty() } ?: continue
-            if (upperViewport <= 0 || (v.right > upperScrollX + minVisPx && v.left < upperScrollX + upperViewport - minVisPx)) {
-                visibleUpper.add(label)
-            }
-        }
+        if (allLower.isEmpty() && currentFeedbackIssueCount == 0) return
 
-        if (allLower.isEmpty() && visibleUpper.isEmpty() && currentFeedbackIssueCount == 0) return
-
-        val key = "$currentFeedbackGeneration|${currentFeedbackActiveWord.orEmpty()}|$currentFeedbackIssueCount|${visibleLower.joinToString(",")}|${visibleUpper.joinToString(",")}"
+        val key = "$currentFeedbackGeneration|${currentFeedbackActiveWord.orEmpty()}|$currentFeedbackIssueCount|${visibleLower.joinToString(",")}"
         if (key == lastReportedFeedbackKey) return
         lastReportedFeedbackKey = key
 
@@ -939,7 +1248,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
                 activeWord = currentFeedbackActiveWord,
                 allLowerChips = allLower,
                 visibleLowerChips = visibleLower,
-                visibleUpperChips = visibleUpper,
+                visibleUpperChips = emptyList(),
                 issueCount = currentFeedbackIssueCount,
                 lowerViewportPx = lowerViewport,
                 renderedMonoMs = SystemClock.uptimeMillis(),
@@ -1002,7 +1311,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             aiBg,
             if (activeAiPanel) accentColor else btnSurface,
             if (activeAiPanel) textOnAccent else textPrimary,
-            bold = activeAiPanel,
+            bold = true,
             stroke = if (activeAiPanel) null else keyBorderColor,
         )
         styleChip(
@@ -1010,7 +1319,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             clipBg,
             if (activeClipPanel) accentColor else btnSurface,
             if (activeClipPanel) textOnAccent else textPrimary,
-            bold = activeClipPanel,
+            bold = true,
             stroke = if (activeClipPanel) null else keyBorderColor,
         )
 
@@ -1139,25 +1448,8 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         if (tv.visibility != View.VISIBLE) tv.visibility = View.VISIBLE
     }
 
-    private fun hideUnused(pool: ArrayList<PooledSlot>, used: Int) {
-        for (i in 0 until pool.size) {
-            val slot = pool[i]
-            if (i < used) {
-                val lp = slot.view.layoutParams as LayoutParams
-                val endM = if (i == used - 1) 0 else dp(4)
-                if (lp.marginEnd != endM) {
-                    lp.marginEnd = endM
-                    slot.view.layoutParams = lp
-                }
-            } else if (slot.view.visibility != View.GONE) {
-                slot.onClick = null
-                slot.view.visibility = View.GONE
-            }
-        }
-    }
-
     private fun finishLowerSlots(used: Int, compactFlags: BooleanArray) {
-        val stretchToFill = used in 1..4
+        val stretchToFill = used in 1..3
         for (i in 0 until used) {
             val tv = lowerPool[i].view
             val lp = tv.layoutParams as LayoutParams
@@ -1181,22 +1473,37 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         }
     }
 
-    private fun makeActionBtn(
+    private fun makeTileBtn(
         label: String,
         bg: GradientDrawable,
-        padH: Int,
-        minW: Int,
-        textSp: Float = 12.5f,
+        fgColor: Int,
+        textSp: Float,
+        bold: Boolean,
         onClick: () -> Unit,
     ): TextView = TextView(context).apply {
         text = label
         textSize = textSp
+        setTextColor(fgColor)
+        typeface = if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
         gravity = Gravity.CENTER
         maxLines = 1
-        minWidth = minW
-        setPadding(padH, 0, padH, 0)
+        ellipsize = TextUtils.TruncateAt.END
+        setPadding(dp(3), 0, dp(3), 0)
         background = bg
         setOnClickListener { onClick() }
+    }
+
+    private fun makeVerticalDivider(heightPx: Int): View = View(context).apply {
+        setBackgroundColor(keyBorderColor)
+        alpha = 0.55f
+        layoutParams = LayoutParams(strokeThinPx, heightPx).apply {
+            marginStart = dp(6)
+            marginEnd = dp(6)
+        }
+    }
+
+    private fun setVis(v: View, target: Int) {
+        if (v.visibility != target) v.visibility = target
     }
 
     private fun styleChip(
@@ -1223,7 +1530,10 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
     private fun dp(v: Float): Int = (v * density).toInt()
 
     companion object {
-        private const val MAX_UPPER_CHIPS = 6
         private const val MAX_LOWER_CHIPS = 12
+        private const val WORD_NONE = 0
+        private const val WORD_START = 1
+        private const val WORD_INSIDE = 2
+        private const val WORD_END = 3
     }
 }

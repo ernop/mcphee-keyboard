@@ -172,6 +172,18 @@ class LayoutScreenshotTest {
                 ),
             ),
             Spec(
+                fileName = "c9_super_nav.png",
+                design = PrefsStore.QwertyDesign.C9_SUPER_NAV,
+                touchAdaptMode = PrefsStore.TouchAdaptMode.OFF,
+                profile = TouchCalibration.EMPTY,
+                numberRow = false,
+                activeWord = "egerhthing",
+                suggestions = listOf(
+                    TapSuggestion("everything", autoCommit = true, kind = TapSuggestion.Kind.CORRECTION),
+                    TapSuggestion("everyday", autoCommit = false, kind = TapSuggestion.Kind.COMPLETION),
+                ),
+            ),
+            Spec(
                 fileName = "a2_voronoi_fixed.png",
                 design = PrefsStore.QwertyDesign.A2_NAV_STRIP,
                 touchAdaptMode = PrefsStore.TouchAdaptMode.VISIBLE,
@@ -261,6 +273,15 @@ class LayoutScreenshotTest {
         inst.runOnMainSync {
             for (spec in specs) {
                 val toolArea = UnifiedToolAreaView(ctx)
+                toolArea.renderUtilityControls(
+                    cursorWord = null,
+                    allowClipboardActions = true,
+                    showCopiedFeedback = false,
+                    hasUndo = false,
+                    undoLabel = null,
+                    navActive = false,
+                    showNavButton = !spec.design.hasTopLevelNav,
+                )
                 toolArea.render(
                     runtimeState = McPheeRuntimeHolder.RuntimeState(status = McPheeRuntimeHolder.Status.READY),
                     analysis = spec.analysis,

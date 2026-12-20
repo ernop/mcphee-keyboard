@@ -286,6 +286,7 @@ class KeyboardLayoutTest {
                 -> 8.0
                 PrefsStore.QwertyDesign.C6_COMB_6,
                 PrefsStore.QwertyDesign.C8_COMB_8,
+                PrefsStore.QwertyDesign.C9_SUPER_NAV,
                 -> 7.0
                 PrefsStore.QwertyDesign.R3_SPLIT_QWERTY -> 9.6
                 PrefsStore.QwertyDesign.R4_KALQ -> 8.5
@@ -316,9 +317,11 @@ class KeyboardLayoutTest {
                     for (arrow in listOf(KeyCode.LEFT, KeyCode.RIGHT, KeyCode.UP, KeyCode.DOWN)) {
                         assertTrue("${design.name} must expose $arrow top-level", flat.any { it.code == arrow })
                     }
-                    // Shift shrunk to <= 1.0u in A1/A2/A3 nav designs
-                    val shiftKey = flat.first { it.code == KeyCode.SHIFT }
-                    assertTrue("${design.name} Shift should be <= 1.0u, got ${shiftKey.width}", shiftKey.width <= 1.0f + 1e-4f)
+                    // Shift shrunk to <= 1.0u in A1/A2/A3 10-col nav designs; C9 uses 1.35u to align ↑ over ↓.
+                    if (!design.isCombinableSeries) {
+                        val shiftKey = flat.first { it.code == KeyCode.SHIFT }
+                        assertTrue("${design.name} Shift should be <= 1.0u, got ${shiftKey.width}", shiftKey.width <= 1.0f + 1e-4f)
+                    }
                 }
             }
 
@@ -341,6 +344,30 @@ class KeyboardLayoutTest {
         assertTrue(a3Flat.any { it.code == KeyCode.WORD_LEFT })
         assertTrue(a3Flat.any { it.code == KeyCode.WORD_RIGHT })
         assertTrue(a3Flat.any { it.code == KeyCode.SELECT_TOGGLE })
+
+        // C9 invariants: Del immediately left of Backspace on Row 1, ↑ immediately left of z·x on Row 2,
+        // ← ↓ → on Row 3 with ↓ aligned under ↑, ? immediately left of ., ! off main face, no bottom-row ✕w.
+        val c9Rows = KeyboardLayout.QWERTY.getRows(false, PrefsStore.QwertyDesign.C9_SUPER_NAV)
+        val row1Codes = c9Rows[1].map { it.code }
+        val delIdx = row1Codes.indexOf(KeyCode.FORWARD_DELETE)
+        val bkspIdx = row1Codes.indexOf(KeyCode.DELETE)
+        assertTrue("C9 Del must sit on Row 1 immediately left of Backspace", delIdx >= 0 && bkspIdx == delIdx + 1)
+
+        val row2 = c9Rows[2]
+        val upIdx = row2.indexOfFirst { it.code == KeyCode.UP }
+        assertTrue("C9 ↑ must sit immediately left of z·x on Row 2", upIdx >= 0 && row2[upIdx + 1].mergedChars == "zx")
+
+        val row3 = c9Rows[3]
+        val leftIdx = row3.indexOfFirst { it.code == KeyCode.LEFT }
+        assertTrue(
+            "C9 Row 3 must place ← ↓ → contiguously",
+            leftIdx >= 0 && row3[leftIdx + 1].code == KeyCode.DOWN && row3[leftIdx + 2].code == KeyCode.RIGHT,
+        )
+        val qIdx = row3.indexOfFirst { it.label == "?" }
+        val dotIdx = row3.indexOfFirst { it.label == "." }
+        assertTrue("C9 ? must sit immediately left of .", qIdx >= 0 && dotIdx == qIdx + 1)
+        assertTrue("C9 ! must be moved off main face into submenu/long-press", c9Rows.flatten().none { it.label == "!" })
+        assertTrue("C9 ✕w lives on suggestion strip, not bottom row", row3.none { it.code == KeyCode.DEL_WORD })
 
         // Arrow keys never slide-retarget onto Enter or Delete
         assertEquals(

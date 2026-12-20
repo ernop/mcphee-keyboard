@@ -216,6 +216,17 @@ class PrefsStore(context: Context) {
             isExperimental = true,
             isCombinableSeries = true,
         ),
+        C9_SUPER_NAV(
+            id = "c9_super_nav",
+            label = "C9: 18-Key Super-QWERTY + Arrows (Del+\u232b row 2, left \u2190\u2191\u2193\u2192, ? beside .)",
+            shortLabel = "C9 (18k+)",
+            chipCode = "C9",
+            summary = "18k super \u00b7 Del+\u232b same row \u00b7 left \u2190\u2191\u2193\u2192 \u00b7 ?.",
+            hasTopLevelNav = true,
+            supportsQwertySwipe = false,
+            isExperimental = true,
+            isCombinableSeries = true,
+        ),
         R1_BIG8_QUASI(
             id = "r1_big8_quasi",
             label = "R1: Big-Key 8-Col Quasi-QWERTY (4 rows, 2u \u232b right, left Del)",

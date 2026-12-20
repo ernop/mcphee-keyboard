@@ -272,17 +272,19 @@ class RelayoutAndMergedKeyTest {
         assertEquals("question", suggester.suggestForBoundary("auestion").firstOrNull()?.word)
         assertEquals("knowledge", suggester.suggestForBoundary("onoeledge").firstOrNull()?.word)
 
-        // C8 (18-key Super-QWERTY with 3-way y·u·h + a·q, w·e, g·v, i·j, o·k, z·x)
-        val c8Geom = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.C8_COMB_8)
-        assertEquals("yuh", c8Geom.mergedGroupOf('u'))
-        suggester.updateLayoutGeometry(c8Geom)
-        assertEquals("very", suggester.suggestForBoundary("gerh").firstOrNull()?.word)
-        assertTrue(suggester.suggestForBoundary("gerh").first().autoCommit)
-        // "everything" hits 7 merged/superkey taps in one 10-letter word (proving zero maxSlots cliff!)
-        val everythingSugs = suggester.suggestForBoundary("egerhthing")
-        assertEquals("everything", everythingSugs.firstOrNull()?.word)
-        assertTrue("Expected 7-merge 'everything' to auto-commit on C8", everythingSugs.first().autoCommit)
-        assertFalse("Valid word 'good' must stay exact on C8", suggester.suggestForBoundary("good").firstOrNull()?.autoCommit == true)
+        // C8 & C9 (18-key Super-QWERTY with 3-way y·u·h + a·q, w·e, g·v, i·j, o·k, z·x)
+        for (design in listOf(PrefsStore.QwertyDesign.C8_COMB_8, PrefsStore.QwertyDesign.C9_SUPER_NAV)) {
+            val geom = KeyboardLayout.computeKeyGeometry(design)
+            assertEquals("yuh", geom.mergedGroupOf('u'))
+            suggester.updateLayoutGeometry(geom)
+            assertEquals("very", suggester.suggestForBoundary("gerh").firstOrNull()?.word)
+            assertTrue(suggester.suggestForBoundary("gerh").first().autoCommit)
+            // "everything" hits 7 merged/superkey taps in one 10-letter word (proving zero maxSlots cliff!)
+            val everythingSugs = suggester.suggestForBoundary("egerhthing")
+            assertEquals("everything", everythingSugs.firstOrNull()?.word)
+            assertTrue("Expected 7-merge 'everything' to auto-commit on $design", everythingSugs.first().autoCommit)
+            assertFalse("Valid word 'good' must stay exact on $design", suggester.suggestForBoundary("good").firstOrNull()?.autoCommit == true)
+        }
     }
 
     @Test

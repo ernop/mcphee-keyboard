@@ -11,7 +11,7 @@ class KeyboardChangerStateTest {
     @Test
     fun everyDesignHasUniqueCompactChipCodeAndSummary() {
         val all = KeyboardChangerState.orderedDesigns()
-        assertEquals(16, all.size)
+        assertEquals(17, all.size)
         val codes = all.map { it.chipCode }
         assertEquals("chipCode must be unique per layout", all.size, codes.toSet().size)
         for (d in all) {
@@ -33,6 +33,7 @@ class KeyboardChangerStateTest {
                 PrefsStore.QwertyDesign.C4_COMB_4,
                 PrefsStore.QwertyDesign.C6_COMB_6,
                 PrefsStore.QwertyDesign.C8_COMB_8,
+                PrefsStore.QwertyDesign.C9_SUPER_NAV,
             ),
             combinable,
         )
@@ -107,7 +108,7 @@ class KeyboardChangerStateTest {
             slideTypingEnabled = true,
         )
         assertTrue("Expected Tap-only on R5, got: $r5", r5.contains("Tap-only"))
-        assertTrue("Expected position 12/16, got: $r5", r5.contains("(12/16)"))
+        assertTrue("Expected position 13/17, got: $r5", r5.contains("(13/17)"))
 
         val r2On = KeyboardChangerState.headerSummary(
             PrefsStore.QwertyDesign.R2_MERGED_QWERTY,

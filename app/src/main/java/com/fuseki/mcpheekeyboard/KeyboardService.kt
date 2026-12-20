@@ -82,7 +82,6 @@ import com.fuseki.mcpheekeyboard.telemetry.LayoutTelemetryStats
 import com.fuseki.mcpheekeyboard.telemetry.TapSurvivalTracker
 import com.fuseki.mcpheekeyboard.telemetry.TelemetryIds
 import com.fuseki.mcpheekeyboard.telemetry.TelemetryRepository
-import com.fuseki.mcpheekeyboard.ui.ActionUtilityBarView
 import com.fuseki.mcpheekeyboard.ui.ClipboardPanelView
 import com.fuseki.mcpheekeyboard.ui.KeyCode
 import com.fuseki.mcpheekeyboard.ui.KeyboardChangerState
@@ -120,7 +119,6 @@ import java.util.concurrent.Executors
 class KeyboardService :
     InputMethodService(),
     KeyboardView.KeyboardActionListener,
-    ActionUtilityBarView.Listener,
     UnifiedToolAreaView.Listener,
     LayoutSwitcherBarView.Listener,
     McpheePanelView.Listener,
@@ -205,7 +203,6 @@ class KeyboardService :
     private val shiftState = ShiftStateMachine()
 
     private var rootContainer: FrameLayout? = null
-    private var utilityBarView: ActionUtilityBarView? = null
     private var unifiedToolAreaView: UnifiedToolAreaView? = null
     private var layoutSwitcherBarView: LayoutSwitcherBarView? = null
     private var keyboardView: KeyboardView? = null
@@ -482,9 +479,6 @@ class KeyboardService :
     }
 
     override fun onCreateInputView(): View {
-        val utilityBar = ActionUtilityBarView(this).apply {
-            listener = this@KeyboardService
-        }
         val toolArea = UnifiedToolAreaView(this).apply {
             listener = this@KeyboardService
         }
@@ -513,7 +507,6 @@ class KeyboardService :
         val contentColumn = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(ContextCompat.getColor(this@KeyboardService, R.color.keyboard_background))
-            addView(utilityBar)
             addView(toolArea)
             addView(layoutSwitcher)
             addView(kb)
@@ -561,7 +554,6 @@ class KeyboardService :
             insets
         }
 
-        utilityBarView = utilityBar
         unifiedToolAreaView = toolArea
         layoutSwitcherBarView = layoutSwitcher
         keyboardView = kb
@@ -4522,7 +4514,7 @@ class KeyboardService :
         }
     }
 
-    // ---- ActionUtilityBarView.Listener ----
+    // ---- UnifiedToolAreaView.Listener (edit & utility actions) ----
 
     override fun onToggleNavPad() {
         val kb = keyboardView ?: return
@@ -7119,7 +7111,7 @@ class KeyboardService :
         } else {
             null
         }
-        utilityBarView?.render(
+        unifiedToolAreaView?.renderUtilityControls(
             cursorWord = cursorWordContext,
             allowClipboardActions = !currentFieldIsPassword && isUserUnlocked(),
             showCopiedFeedback = showCopiedFeedback,
