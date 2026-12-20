@@ -175,7 +175,6 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         val view: TextView,
         val bg: GradientDrawable,
         var onClick: (() -> Unit)? = null,
-        var autoScrollBottom: Boolean = false,
         var isBold: Boolean = false,
         var lastBgColor: Int = 0,
         var lastFgColor: Int = 0,
@@ -250,10 +249,15 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
     private val jumpEndBtn: TextView
 
     // Row 2: stationary far-left letter-sized ✕w + right-aligned tall predictions/global fixes
+    // (or full-width bounded multi-line live voice banner while actively dictating)
     private val delWordBtn: TextView
     private val delWordBg: GradientDrawable
+    private val lowerLeftDiv: View
     private val lowerChipScroll: HorizontalScrollView
     private val lowerChipRow: LinearLayout
+    private val voiceBannerRow: LinearLayout
+    private val voiceTranscriptView: TextView
+    private val voiceCancelBtn: TextView
 
     // Dedicated right-side Keyboard Chooser toggle rail (spans both tall rows)
     private val sideChooserBtn: LinearLayout
@@ -564,7 +568,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             },
         )
 
-        val lowerLeftDiv = View(context).apply {
+        lowerLeftDiv = View(context).apply {
             setBackgroundColor(keyBorderColor)
             alpha = 0.55f
         }
@@ -597,6 +601,57 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             addView(lowerChipRow, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
         }
         lowerBand.addView(lowerChipScroll, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+
+        // Full-width bounded multi-line live voice banner (replaces Row 2 chips + ✕w while listening)
+        val voiceTranscriptBg = makeDrawable().apply {
+            setColor(swipeCandidateBg)
+            setStroke(strokeHighlightPx, accentColor)
+        }
+        voiceTranscriptView = object : TextView(context) {
+            override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+                super.onLayout(changed, left, top, right, bottom)
+                val l = layout ?: return
+                val visibleH = (height - paddingTop - paddingBottom).coerceAtLeast(1)
+                val overflow = (l.height - visibleH).coerceAtLeast(0)
+                scrollTo(0, overflow)
+            }
+        }.apply {
+            text = "Listening\u2026"
+            textSize = 13.5f
+            setTextColor(textPrimary)
+            gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            maxLines = Int.MAX_VALUE
+            ellipsize = null
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            background = voiceTranscriptBg
+            contentDescription = "Live voice dictation transcript (tap to finish and insert)"
+            setOnClickListener { listener?.onToggleVoiceInput() }
+        }
+        val voiceCancelBg = makeDrawable().apply {
+            setColor(misspelledBg)
+            setStroke(strokeThinPx, errColor)
+        }
+        voiceCancelBtn = makeTileBtn("Cancel", voiceCancelBg, errColor, textSp = 14f, bold = true) {
+            listener?.onCancelVoiceInput()
+        }.apply {
+            contentDescription = "Cancel voice dictation without inserting"
+            setPadding(dp(10), 0, dp(10), 0)
+        }
+        voiceBannerRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, dp(4), 0)
+            visibility = View.GONE
+            addView(
+                voiceTranscriptView,
+                LayoutParams(0, tileHeightPx, 1f).apply { marginEnd = dp(5) },
+            )
+            addView(
+                voiceCancelBtn,
+                LayoutParams(LayoutParams.WRAP_CONTENT, tileHeightPx),
+            )
+        }
+        lowerBand.addView(voiceBannerRow, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
 
         // Vertical rail divider
         val sideDivider = View(context).apply {
@@ -943,11 +998,6 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             highlighted: Boolean = false,
             strokeColor: Int? = null,
             padH: Int = dp(12),
-            textSp: Float = 15.5f,
-            maxLines: Int = 1,
-            ellipsize: TextUtils.TruncateAt? = TextUtils.TruncateAt.END,
-            gravity: Int = Gravity.CENTER,
-            autoScrollBottom: Boolean = false,
             compact: Boolean = false,
             onClick: (() -> Unit)? = null,
         ) {
@@ -958,7 +1008,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
                 container = lowerChipRow,
                 index = lowerUsed++,
                 heightPx = tileHeightPx,
-                textSp = textSp,
+                textSp = 15.5f,
                 label = label,
                 bgColor = bgColor,
                 fgColor = fgColor,
@@ -966,46 +1016,34 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
                 highlighted = highlighted,
                 strokeColor = strokeColor,
                 padH = padH,
-                maxLines = maxLines,
-                ellipsize = ellipsize,
-                gravity = gravity,
-                autoScrollBottom = autoScrollBottom,
                 onClick = onClick,
             )
         }
+
+        val showVoiceBanner = fieldDisabledReason == null && voiceListening
+        setVis(voiceBannerRow, if (showVoiceBanner) View.VISIBLE else View.GONE)
+        setVis(delWordBtn, if (showVoiceBanner) View.GONE else View.VISIBLE)
+        setVis(lowerLeftDiv, if (showVoiceBanner) View.GONE else View.VISIBLE)
+        setVis(lowerChipScroll, if (showVoiceBanner) View.GONE else View.VISIBLE)
 
         if (fieldDisabledReason != null) {
             bindLower(fieldDisabledReason, btnSurface, textSecondary, bold = false, strokeColor = null)
         } else if (voiceListening) {
             val partial = voicePartialText?.trim().orEmpty()
             val hasSpeech = partial.isNotEmpty()
-            val multiLine = partial.length > 22
-            bindLower(
-                label = if (hasSpeech) partial else "Listening\u2026",
-                bgColor = swipeCandidateBg,
-                fgColor = textPrimary,
-                bold = !multiLine,
-                strokeColor = accentColor,
-                padH = dp(10),
-                textSp = if (multiLine) 13.5f else 15.5f,
-                maxLines = if (multiLine) Int.MAX_VALUE else 1,
-                ellipsize = if (multiLine) null else TextUtils.TruncateAt.END,
-                gravity = if (multiLine) (Gravity.TOP or Gravity.START) else Gravity.CENTER,
-                autoScrollBottom = multiLine,
-            ) {
-                // Tap live transcript to finish & insert spoken text (same as tapping active mic).
-                listener?.onToggleVoiceInput()
+            val targetText = if (hasSpeech) partial else "Listening\u2026"
+            voiceTranscriptView.textSize = if (hasSpeech) 13.5f else 15.5f
+            voiceTranscriptView.typeface = if (hasSpeech) Typeface.DEFAULT else Typeface.DEFAULT_BOLD
+            voiceTranscriptView.gravity = if (hasSpeech) (Gravity.TOP or Gravity.START) else Gravity.CENTER
+            if (voiceTranscriptView.text?.toString() != targetText) {
+                voiceTranscriptView.text = targetText
             }
-            bindLower(
-                label = "Cancel",
-                bgColor = misspelledBg,
-                fgColor = errColor,
-                bold = true,
-                strokeColor = errColor,
-                padH = dp(10),
-                compact = true,
-            ) {
-                listener?.onCancelVoiceInput()
+            voiceTranscriptView.requestLayout()
+            voiceTranscriptView.post {
+                val l = voiceTranscriptView.layout ?: return@post
+                val visibleH = (voiceTranscriptView.height - voiceTranscriptView.paddingTop - voiceTranscriptView.paddingBottom).coerceAtLeast(1)
+                val overflow = (l.height - visibleH).coerceAtLeast(0)
+                voiceTranscriptView.scrollTo(0, overflow)
             }
         } else {
             // Urgent transient notice or engine error notice on left of Row 2
@@ -1394,18 +1432,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         textSp: Float,
     ): PooledSlot {
         val bg = makeDrawable()
-        lateinit var slot: PooledSlot
-        val tv = object : TextView(context) {
-            override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
-                super.onLayout(changed, left, top, right, bottom)
-                if (slot.autoScrollBottom) {
-                    val l = layout ?: return
-                    val visibleH = (height - paddingTop - paddingBottom).coerceAtLeast(1)
-                    val overflow = (l.height - visibleH).coerceAtLeast(0)
-                    scrollTo(0, overflow)
-                }
-            }
-        }.apply {
+        val tv = TextView(context).apply {
             textSize = textSp
             gravity = Gravity.CENTER
             maxLines = 1
@@ -1413,7 +1440,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             background = bg
             visibility = View.GONE
         }
-        slot = PooledSlot(tv, bg)
+        val slot = PooledSlot(tv, bg)
         tv.setOnClickListener { slot.onClick?.invoke() }
         pool.add(slot)
         container.addView(
@@ -1438,10 +1465,6 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         highlighted: Boolean,
         strokeColor: Int?,
         padH: Int,
-        maxLines: Int = 1,
-        ellipsize: TextUtils.TruncateAt? = TextUtils.TruncateAt.END,
-        gravity: Int = Gravity.CENTER,
-        autoScrollBottom: Boolean = false,
         onClick: (() -> Unit)?,
     ) {
         while (pool.size <= index) {
@@ -1449,26 +1472,8 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         }
         val slot = pool[index]
         val tv = slot.view
-        slot.autoScrollBottom = autoScrollBottom
-        val padV = if (maxLines > 1) dp(4) else 0
-        tv.setPadding(padH, padV, padH, padV)
-        tv.textSize = textSp
-        tv.maxLines = maxLines
-        tv.ellipsize = ellipsize
-        tv.gravity = gravity
+        tv.setPadding(padH, 0, padH, 0)
         if (tv.text?.toString() != label) tv.text = label
-        if (autoScrollBottom) {
-            tv.requestLayout()
-            tv.post {
-                if (!slot.autoScrollBottom) return@post
-                val layout = tv.layout ?: return@post
-                val visibleH = (tv.height - tv.paddingTop - tv.paddingBottom).coerceAtLeast(1)
-                val overflow = (layout.height - visibleH).coerceAtLeast(0)
-                tv.scrollTo(0, overflow)
-            }
-        } else if (tv.scrollY != 0) {
-            tv.scrollTo(0, 0)
-        }
         if (slot.isBold != bold) {
             slot.isBold = bold
             tv.typeface = if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
