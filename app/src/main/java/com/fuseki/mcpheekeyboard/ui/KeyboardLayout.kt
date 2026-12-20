@@ -147,6 +147,12 @@ enum class KeyboardLayout {
                 PrefsStore.QwertyDesign.C13_C9_5COL_13K -> c13C9FiveCol13kRows
                 PrefsStore.QwertyDesign.C14_C9_5COL_12K -> c14C9FiveCol12kRows
                 PrefsStore.QwertyDesign.C15_C9_4COL_10K -> c15C9FourCol10kRows
+                PrefsStore.QwertyDesign.C16_C9_10K -> c16C9TenKeyRows
+                PrefsStore.QwertyDesign.C17_C9_9K -> c17C9NineKeyRows
+                PrefsStore.QwertyDesign.C18_C9_8K -> c18C9EightKeyRows
+                PrefsStore.QwertyDesign.C19_C9_7K -> c19C9SevenKeyRows
+                PrefsStore.QwertyDesign.C20_C9_6K -> c20C9SixKeyRows
+                PrefsStore.QwertyDesign.C21_C9_5K -> c21C9FiveKeyRows
                 PrefsStore.QwertyDesign.R1_BIG8_QUASI -> r1Big8QuasiRows
                 PrefsStore.QwertyDesign.R2_MERGED_QWERTY -> r2MergedQwertyRows
                 PrefsStore.QwertyDesign.R3_SPLIT_QWERTY -> r3SplitQwertyRows
@@ -900,6 +906,214 @@ private val c15C9FourCol10kRows = listOf(
         KeyDef(" ", KeyCode.SPACE, 3.00f),
         KeyDef("\u2192", KeyCode.RIGHT, 0.72f, isSpecial = true, flickHint = "\u00bb"),
         KeyDef("\u21b5", KeyCode.ENTER, 0.78f, isSpecial = true),
+    ),
+)
+
+/**
+ * C16: 10-Key 5/6/5 Giant C9 (row weight = 5.0u; 14mm Row 0 + 24% ⌫, 12mm Row 1, 21mm Row 2).
+ * Folds rare q·z·x down into Row 1 Col 0 (`q·z·x·a·c`) for only -0.15% vs C15 (96.73% clean top-1 / 99.49% top-3),
+ * widening Row 0 into 4 giant 14mm letter tiles while preserving all 5 vowels on separate keys.
+ */
+private val c16C9TenKeyRows = listOf(
+    listOf(
+        KeyDef("w\u00b7e\u00b7r", code = 'e'.code, width = 0.98f, mergedChars = "wer"),
+        KeyDef("t", width = 0.92f, longPressChars = "5"),
+        KeyDef("y\u00b7u\u00b7h", code = 'h'.code, width = 0.95f, mergedChars = "yuh"),
+        KeyDef("o\u00b7k\u00b7p", code = 'o'.code, width = 0.95f, mergedChars = "okp"),
+        KeyDef("\u232b", KeyCode.DELETE, 1.20f, isSpecial = true),
+    ),
+    listOf(
+        KeyDef("q\u00b7z\u00b7x\u00b7a\u00b7c", code = 'a'.code, width = 0.84f, mergedChars = "qzxac"),
+        KeyDef("s", width = 0.84f, longPressChars = "ß$"),
+        KeyDef("d", width = 0.84f),
+        KeyDef("i\u00b7j\u00b7g\u00b7v\u00b7f\u00b7b", code = 'i'.code, width = 0.88f, mergedChars = "ijgvfb"),
+        KeyDef("?", longPressChars = "!/:;", width = 0.80f),
+        KeyDef("Del", KeyCode.FORWARD_DELETE, 0.80f, isSpecial = true),
+    ),
+    listOf(
+        KeyDef("Shift", KeyCode.SHIFT, 0.48f, isSpecial = true),
+        KeyDef("n", width = 1.46f, longPressChars = "ñ"),
+        KeyDef("m\u00b7l", code = 'l'.code, width = 1.46f, mergedChars = "ml"),
+        KeyDef(",", longPressChars = "'\"-", width = 0.80f),
+        KeyDef(".", longPressChars = "!?,-;:/", width = 0.80f),
+    ),
+    listOf(
+        KeyDef("?123", KeyCode.SYMBOLS, 0.65f, isSpecial = true),
+        KeyDef("\u2190", KeyCode.LEFT, 0.60f, isSpecial = true, flickHint = "\u00ab"),
+        KeyDef(" ", KeyCode.SPACE, 2.50f),
+        KeyDef("\u2192", KeyCode.RIGHT, 0.60f, isSpecial = true, flickHint = "\u00bb"),
+        KeyDef("\u21b5", KeyCode.ENTER, 0.65f, isSpecial = true),
+    ),
+)
+
+/**
+ * C17: 9-Key Symmetric 5/5/5 Giant C9 (row weight = 5.0u; 14-21mm giant keys across ALL 3 rows!).
+ * Drops `d` into `d·m·l` on Row 2 directly beneath it (95.61% clean top-1 / 99.43% top-3; max 6 letters/key),
+ * creating a clean 5-5-5 grid with 24% top ⌫ and 17.6% Del.
+ */
+private val c17C9NineKeyRows = listOf(
+    listOf(
+        KeyDef("w\u00b7e\u00b7r", code = 'e'.code, width = 0.98f, mergedChars = "wer"),
+        KeyDef("t", width = 0.92f, longPressChars = "5"),
+        KeyDef("y\u00b7u\u00b7h", code = 'h'.code, width = 0.95f, mergedChars = "yuh"),
+        KeyDef("o\u00b7k\u00b7p", code = 'o'.code, width = 0.95f, mergedChars = "okp"),
+        KeyDef("\u232b", KeyCode.DELETE, 1.20f, isSpecial = true),
+    ),
+    listOf(
+        KeyDef("q\u00b7z\u00b7x\u00b7a\u00b7c", code = 'a'.code, width = 1.10f, mergedChars = "qzxac"),
+        KeyDef("s", width = 1.00f, longPressChars = "ß$"),
+        KeyDef("i\u00b7j\u00b7g\u00b7v\u00b7f\u00b7b", code = 'i'.code, width = 1.14f, mergedChars = "ijgvfb"),
+        KeyDef("?", longPressChars = "!/:;", width = 0.88f),
+        KeyDef("Del", KeyCode.FORWARD_DELETE, 0.88f, isSpecial = true),
+    ),
+    listOf(
+        KeyDef("Shift", KeyCode.SHIFT, 0.48f, isSpecial = true),
+        KeyDef("n", width = 1.46f, longPressChars = "ñ"),
+        KeyDef("d\u00b7m\u00b7l", code = 'l'.code, width = 1.46f, mergedChars = "dml"),
+        KeyDef(",", longPressChars = "'\"-", width = 0.80f),
+        KeyDef(".", longPressChars = "!?,-;:/", width = 0.80f),
+    ),
+    listOf(
+        KeyDef("?123", KeyCode.SYMBOLS, 0.65f, isSpecial = true),
+        KeyDef("\u2190", KeyCode.LEFT, 0.60f, isSpecial = true, flickHint = "\u00ab"),
+        KeyDef(" ", KeyCode.SPACE, 2.50f),
+        KeyDef("\u2192", KeyCode.RIGHT, 0.60f, isSpecial = true, flickHint = "\u00bb"),
+        KeyDef("\u21b5", KeyCode.ENTER, 0.65f, isSpecial = true),
+    ),
+)
+
+/**
+ * C18: 8-Key 5/4/5 T9-Killer QWERTY (row weight = 5.0u; 23mm Row 1 + 21mm Row 2 mega tiles!).
+ * Same 8-letter-key budget as classic T9, but QWERTY-ordered with all 5 vowels on separate keys and max 6 letters/key:
+ * folds `s` into `q·z·x·a·c·s` (94.18% clean top-1 / 99.02% top-3 — beats classic 8-key T9 by +2.18%!).
+ */
+private val c18C9EightKeyRows = listOf(
+    listOf(
+        KeyDef("w\u00b7e\u00b7r", code = 'e'.code, width = 0.98f, mergedChars = "wer"),
+        KeyDef("t", width = 0.92f, longPressChars = "5"),
+        KeyDef("y\u00b7u\u00b7h", code = 'h'.code, width = 0.95f, mergedChars = "yuh"),
+        KeyDef("o\u00b7k\u00b7p", code = 'o'.code, width = 0.95f, mergedChars = "okp"),
+        KeyDef("\u232b", KeyCode.DELETE, 1.20f, isSpecial = true),
+    ),
+    listOf(
+        KeyDef("q\u00b7z\u00b7x\u00b7a\u00b7c\u00b7s", code = 'a'.code, width = 1.62f, mergedChars = "qzxacs"),
+        KeyDef("i\u00b7j\u00b7g\u00b7v\u00b7f\u00b7b", code = 'i'.code, width = 1.62f, mergedChars = "ijgvfb"),
+        KeyDef("?", longPressChars = "!/:;", width = 0.88f),
+        KeyDef("Del", KeyCode.FORWARD_DELETE, 0.88f, isSpecial = true),
+    ),
+    listOf(
+        KeyDef("Shift", KeyCode.SHIFT, 0.48f, isSpecial = true),
+        KeyDef("n", width = 1.46f, longPressChars = "ñ"),
+        KeyDef("d\u00b7m\u00b7l", code = 'l'.code, width = 1.46f, mergedChars = "dml"),
+        KeyDef(",", longPressChars = "'\"-", width = 0.80f),
+        KeyDef(".", longPressChars = "!?,-;:/", width = 0.80f),
+    ),
+    listOf(
+        KeyDef("?123", KeyCode.SYMBOLS, 0.65f, isSpecial = true),
+        KeyDef("\u2190", KeyCode.LEFT, 0.60f, isSpecial = true, flickHint = "\u00ab"),
+        KeyDef(" ", KeyCode.SPACE, 2.50f),
+        KeyDef("\u2192", KeyCode.RIGHT, 0.60f, isSpecial = true, flickHint = "\u00bb"),
+        KeyDef("\u21b5", KeyCode.ENTER, 0.65f, isSpecial = true),
+    ),
+)
+
+/**
+ * C19: 7-Key 5/4/4 Ultra Giant C9 (row weight = 5.0u; 23mm Row 1 + 42mm single Row 2 `n·m·l` paddle!).
+ * Places `d` onto `d·i·j·g·v·f·b` so `d` stays separate from `n·m·l` (avoiding all/and collisions):
+ * reaches 91.97% clean top-1 / 98.35% top-3 — virtually tying 8-key T9 with only 7 letter keys.
+ */
+private val c19C9SevenKeyRows = listOf(
+    listOf(
+        KeyDef("w\u00b7e\u00b7r", code = 'e'.code, width = 0.98f, mergedChars = "wer"),
+        KeyDef("t", width = 0.92f, longPressChars = "5"),
+        KeyDef("y\u00b7u\u00b7h", code = 'h'.code, width = 0.95f, mergedChars = "yuh"),
+        KeyDef("o\u00b7k\u00b7p", code = 'o'.code, width = 0.95f, mergedChars = "okp"),
+        KeyDef("\u232b", KeyCode.DELETE, 1.20f, isSpecial = true),
+    ),
+    listOf(
+        KeyDef("q\u00b7z\u00b7x\u00b7a\u00b7c\u00b7s", code = 'a'.code, width = 1.62f, mergedChars = "qzxacs"),
+        KeyDef("d\u00b7i\u00b7j\u00b7g\u00b7v\u00b7f\u00b7b", code = 'i'.code, width = 1.62f, mergedChars = "dijgvfb"),
+        KeyDef("?", longPressChars = "!/:;", width = 0.88f),
+        KeyDef("Del", KeyCode.FORWARD_DELETE, 0.88f, isSpecial = true),
+    ),
+    listOf(
+        KeyDef("Shift", KeyCode.SHIFT, 0.48f, isSpecial = true),
+        KeyDef("n\u00b7m\u00b7l", code = 'n'.code, width = 2.92f, mergedChars = "nml"),
+        KeyDef(",", longPressChars = "'\"-", width = 0.80f),
+        KeyDef(".", longPressChars = "!?,-;:/", width = 0.80f),
+    ),
+    listOf(
+        KeyDef("?123", KeyCode.SYMBOLS, 0.65f, isSpecial = true),
+        KeyDef("\u2190", KeyCode.LEFT, 0.60f, isSpecial = true, flickHint = "\u00ab"),
+        KeyDef(" ", KeyCode.SPACE, 2.50f),
+        KeyDef("\u2192", KeyCode.RIGHT, 0.60f, isSpecial = true, flickHint = "\u00bb"),
+        KeyDef("\u21b5", KeyCode.ENTER, 0.65f, isSpecial = true),
+    ),
+)
+
+/**
+ * C20: 6-Key Symmetric 4/4/4 Mega C9 (row weight = 4.0u; 18-42mm giant keys across ALL 3 rows!).
+ * Merges `t` into adjacent `t·y·u·h` from C19 while keeping all 5 vowels on separate keys
+ * (87.70% clean top-1 / 97.41% top-3) in a completely symmetric 4-4-4 layout.
+ */
+private val c20C9SixKeyRows = listOf(
+    listOf(
+        KeyDef("w\u00b7e\u00b7r", code = 'e'.code, width = 1.00f, mergedChars = "wer"),
+        KeyDef("t\u00b7y\u00b7u\u00b7h", code = 't'.code, width = 1.04f, mergedChars = "tyuh"),
+        KeyDef("o\u00b7k\u00b7p", code = 'o'.code, width = 1.00f, mergedChars = "okp"),
+        KeyDef("\u232b", KeyCode.DELETE, 0.96f, isSpecial = true),
+    ),
+    listOf(
+        KeyDef("q\u00b7z\u00b7x\u00b7a\u00b7c\u00b7s", code = 'a'.code, width = 1.30f, mergedChars = "qzxacs"),
+        KeyDef("d\u00b7i\u00b7j\u00b7g\u00b7v\u00b7f\u00b7b", code = 'i'.code, width = 1.30f, mergedChars = "dijgvfb"),
+        KeyDef("?", longPressChars = "!/:;", width = 0.70f),
+        KeyDef("Del", KeyCode.FORWARD_DELETE, 0.70f, isSpecial = true),
+    ),
+    listOf(
+        KeyDef("Shift", KeyCode.SHIFT, 0.38f, isSpecial = true),
+        KeyDef("n\u00b7m\u00b7l", code = 'n'.code, width = 2.34f, mergedChars = "nml"),
+        KeyDef(",", longPressChars = "'\"-", width = 0.64f),
+        KeyDef(".", longPressChars = "!?,-;:/", width = 0.64f),
+    ),
+    listOf(
+        KeyDef("?123", KeyCode.SYMBOLS, 0.52f, isSpecial = true),
+        KeyDef("\u2190", KeyCode.LEFT, 0.48f, isSpecial = true, flickHint = "\u00ab"),
+        KeyDef(" ", KeyCode.SPACE, 2.00f),
+        KeyDef("\u2192", KeyCode.RIGHT, 0.48f, isSpecial = true, flickHint = "\u00bb"),
+        KeyDef("\u21b5", KeyCode.ENTER, 0.52f, isSpecial = true),
+    ),
+)
+
+/**
+ * C21: 5-Key 4/3/4 Five-Vowel Paddle (row weight = 4.0u; ONE giant key per vowel E / U / O / A / I!).
+ * Extreme experimental frontier: packs all 26 letters into 5 massive 18-46mm paddles keeping every
+ * vowel strictly isolated (`w·e·r`, `t·y·u·h`, `o·k·p·m·l`, `q·z·x·a·c·s`, `d·i·j·g·v·f·b·n`;
+ * 81.91% clean top-1 / 96.21% top-3).
+ */
+private val c21C9FiveKeyRows = listOf(
+    listOf(
+        KeyDef("w\u00b7e\u00b7r", code = 'e'.code, width = 1.00f, mergedChars = "wer"),
+        KeyDef("t\u00b7y\u00b7u\u00b7h", code = 't'.code, width = 1.02f, mergedChars = "tyuh"),
+        KeyDef("o\u00b7k\u00b7p\u00b7m\u00b7l", code = 'o'.code, width = 1.02f, mergedChars = "okpml"),
+        KeyDef("\u232b", KeyCode.DELETE, 0.96f, isSpecial = true),
+    ),
+    listOf(
+        KeyDef("q\u00b7z\u00b7x\u00b7a\u00b7c\u00b7s", code = 'a'.code, width = 2.60f, mergedChars = "qzxacs"),
+        KeyDef("?", longPressChars = "!/:;", width = 0.70f),
+        KeyDef("Del", KeyCode.FORWARD_DELETE, 0.70f, isSpecial = true),
+    ),
+    listOf(
+        KeyDef("Shift", KeyCode.SHIFT, 0.38f, isSpecial = true),
+        KeyDef("d\u00b7i\u00b7j\u00b7g\u00b7v\u00b7f\u00b7b\u00b7n", code = 'i'.code, width = 2.34f, mergedChars = "dijgvfbn"),
+        KeyDef(",", longPressChars = "'\"-", width = 0.64f),
+        KeyDef(".", longPressChars = "!?,-;:/", width = 0.64f),
+    ),
+    listOf(
+        KeyDef("?123", KeyCode.SYMBOLS, 0.52f, isSpecial = true),
+        KeyDef("\u2190", KeyCode.LEFT, 0.48f, isSpecial = true, flickHint = "\u00ab"),
+        KeyDef(" ", KeyCode.SPACE, 2.00f),
+        KeyDef("\u2192", KeyCode.RIGHT, 0.48f, isSpecial = true, flickHint = "\u00bb"),
+        KeyDef("\u21b5", KeyCode.ENTER, 0.52f, isSpecial = true),
     ),
 )
 

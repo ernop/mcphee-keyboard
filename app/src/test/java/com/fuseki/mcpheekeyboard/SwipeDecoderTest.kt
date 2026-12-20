@@ -332,6 +332,12 @@ class SwipeDecoderTest {
             PrefsStore.QwertyDesign.C13_C9_5COL_13K to 65.0,
             PrefsStore.QwertyDesign.C14_C9_5COL_12K to 60.0,
             PrefsStore.QwertyDesign.C15_C9_4COL_10K to 50.0,
+            PrefsStore.QwertyDesign.C16_C9_10K to 50.0,
+            PrefsStore.QwertyDesign.C17_C9_9K to 45.0,
+            PrefsStore.QwertyDesign.C18_C9_8K to 45.0,
+            PrefsStore.QwertyDesign.C19_C9_7K to 40.0,
+            PrefsStore.QwertyDesign.C20_C9_6K to 35.0,
+            PrefsStore.QwertyDesign.C21_C9_5K to 25.0,
         )
         for ((design, minCleanTop1Pct) in specs) {
             val geom = KeyboardLayout.computeKeyGeometry(design)

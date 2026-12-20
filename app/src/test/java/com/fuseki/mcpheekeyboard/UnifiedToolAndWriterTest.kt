@@ -108,8 +108,8 @@ class UnifiedToolAndWriterTest {
         for (design in PrefsStore.QwertyDesign.entries) {
             val spec = KeyboardChangerState.geometrySpec(design)
             assertTrue("${design.name} must have positive rowCount", spec.rowCount in 4..5)
-            assertTrue("${design.name} must have positive Backspace", spec.bkspWidthU >= 0.85f)
-            assertTrue("${design.name} must have positive Del", spec.delWidthU >= 0.85f)
+            assertTrue("${design.name} must have positive Backspace", spec.bkspWidthU > 0f && spec.bkspRowPct >= 8)
+            assertTrue("${design.name} must have positive Del", spec.delWidthU > 0f && spec.delRowPct >= 8)
             if (design != PrefsStore.QwertyDesign.A3_ONE_HANDED) {
                 assertTrue(
                     "${design.name} enlarged Backspace should be >= 14% of row width, got ${spec.bkspRowPct}% (${spec.bkspWidthU}u)",

@@ -291,7 +291,7 @@ class RelayoutAndMergedKeyTest {
             assertFalse("Valid word 'good' must stay exact on $design", suggester.suggestForBoundary("good").firstOrNull()?.autoCommit == true)
         }
 
-        // C10-C15 strictly C9-structured superkey family (16k -> 15k -> 14k -> 13k 5-col -> 12k 5-col -> 10k 4-col)
+        // C10-C21 strictly C9-structured superkey family (16k down to 5-vowel 5k)
         val deeperC9Designs = listOf(
             PrefsStore.QwertyDesign.C10_C9_6COL,
             PrefsStore.QwertyDesign.C11_C9_6COL_15K,
@@ -299,6 +299,12 @@ class RelayoutAndMergedKeyTest {
             PrefsStore.QwertyDesign.C13_C9_5COL_13K,
             PrefsStore.QwertyDesign.C14_C9_5COL_12K,
             PrefsStore.QwertyDesign.C15_C9_4COL_10K,
+            PrefsStore.QwertyDesign.C16_C9_10K,
+            PrefsStore.QwertyDesign.C17_C9_9K,
+            PrefsStore.QwertyDesign.C18_C9_8K,
+            PrefsStore.QwertyDesign.C19_C9_7K,
+            PrefsStore.QwertyDesign.C20_C9_6K,
+            PrefsStore.QwertyDesign.C21_C9_5K,
         )
         for (design in deeperC9Designs) {
             val geom = KeyboardLayout.computeKeyGeometry(design)

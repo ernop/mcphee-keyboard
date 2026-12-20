@@ -54,7 +54,13 @@ All seven boards keep standard **4-row height**, zero dead spacers, consistent m
 11. **`C12` (14 keys, `7/7/6` `C9`):** Folds `c → a·c` and `b → f·b`, widening Row 2 letters (`n`, `m`, `o·k·l`) to `14.4 mm` (`99.44%` online top-1 / `100.00%` top-3).
 12. **`C13` (13 keys, `7/6/6` `C9`):** Merges `d + f·b → d·f·b` for an `11.8 mm` Row 1 + `14.2 mm` Row 2 (`99.18%` online top-1 / `99.99%` top-3; max 4 letters/key).
 13. **`C14` (12 keys, Symmetric `6/6/6` Mega `C9`):** Adds `w·e·r` on Row 0 for `11.8 mm+` keys across all 3 rows and `24%` top `⌫` (`98.73%` online top-1 / `99.98%` top-3; max 4 letters/key).
-14. **`C15` (11 keys, `6/6/5` Giant `C9`):** Keeps `q·z·x` protecting `e` while merging `o·k·p`, `i·j·g·v·f·b`, and `m·l` for `20.8 mm` `n`/`m·l` keys (`98.51%` online top-1 / `99.94%` top-3).
+14. **`C15` (11 keys, `6/6/5` Giant `C9`):** Keeps `q·z·x` protecting `e` while merging `o·k·p`, `i·j·g·v·f·b`, and `m·l` for `20.8 mm` `n`/`m·l` keys (`96.88%` clean top-1 / `99.51%` top-3; `93.90%` unfiltered).
+15. **`C16` (10 keys, `5/6/5` Giant `C9`):** Folds `q·z·x` down into `q·z·x·a·c` on Row 1, dropping Row 0 to 4 giant `14 mm` letter tiles + `24% ⌫` (`96.73%` clean top-1 / `99.49%` top-3; only `-0.15%` below `C15`).
+16. **`C17` (9 keys, Symmetric `5/5/5` Giant `C9`):** Drops `d` into `d·m·l` directly beneath it for a symmetric `5-5-5` grid of `14–21 mm` tiles (`95.61%` clean top-1 / `99.43%` top-3; max 6 letters/key).
+17. **`C18` (8 keys, `5/4/5` T9-Killer QWERTY):** Folds `s` into `q·z·x·a·c·s` for `23 mm` Row 1 tiles and max 6 letters/key (`94.18%` clean top-1 / `99.02%` top-3 — **beats classic 8-key alphabetical T9's `92.00%` by `+2.18%`** while keeping all 5 vowels separate).
+18. **`C19` (7 keys, `5/4/4` Ultra Giant):** Places `d` onto `d·i·j·g·v·f·b` and merges `n·m·l` into a single `42 mm` Row 2 paddle (`91.97%` clean top-1 / `98.35%` top-3 — virtually ties 8-key T9 with only 7 letter keys).
+19. **`C20` (6 keys, Symmetric `4/4/4` Mega):** Merges `t` into `t·y·u·h` for a completely symmetric `4-4-4` grid of `18–42 mm` giant tiles with all 5 vowels still separated (`87.70%` clean top-1 / `97.41%` top-3).
+20. **`C21` (5 keys, `4/3/4` Five-Vowel Paddle):** Experimental 5-letter-key frontier giving **one giant `18–46 mm` paddle per vowel** (`w·e·r`, `t·y·u·h`, `o·k·p·m·l`, `q·z·x·a·c·s`, `d·i·j·g·v·f·b·n`; `81.91%` clean top-1 / `96.21%` top-3).
 
 ### Remaining Next Merges Beyond `C8`/`C9` (18 → 17 keys)
 Measured on Ernest's 20,064 real-word telemetry tokens (Hunspell-filtered 12,799-word lexicon + `en-bigrams` Viterbi; `C8`/`C9` base error `0.100%` / `20` errors):

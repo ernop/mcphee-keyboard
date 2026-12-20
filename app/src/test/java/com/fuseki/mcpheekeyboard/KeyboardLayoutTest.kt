@@ -296,6 +296,14 @@ class KeyboardLayoutTest {
                 PrefsStore.QwertyDesign.C14_C9_5COL_12K,
                 PrefsStore.QwertyDesign.C15_C9_4COL_10K,
                 -> 6.0
+                PrefsStore.QwertyDesign.C16_C9_10K,
+                PrefsStore.QwertyDesign.C17_C9_9K,
+                PrefsStore.QwertyDesign.C18_C9_8K,
+                PrefsStore.QwertyDesign.C19_C9_7K,
+                -> 5.0
+                PrefsStore.QwertyDesign.C20_C9_6K,
+                PrefsStore.QwertyDesign.C21_C9_5K,
+                -> 4.0
                 PrefsStore.QwertyDesign.R3_SPLIT_QWERTY -> 9.6
                 PrefsStore.QwertyDesign.R4_KALQ -> 8.5
                 PrefsStore.QwertyDesign.R5_ERNEST_SPLIT -> 8.4
@@ -393,6 +401,36 @@ class KeyboardLayoutTest {
             val r2Sum = r2.sumOf { it.width.toDouble() }.toFloat()
             assertTrue("$design Row 2 must start with shrunk Shift (<=10.5% row)", r2.first().code == KeyCode.SHIFT && r2.first().width / r2Sum <= 0.105f)
             assertTrue("$design Row 2 must hold l", r2.any { 'l' in it.representedLetters() })
+            assertTrue("$design Row 2 must end with , then .", r2[r2.lastIndex - 1].label == "," && r2.last().label == ".")
+            val r3 = rows[3]
+            assertEquals("$design Row 3 must be symmetric 5-key ?123 ← Space → ↵", 5, r3.size)
+            assertEquals("$design Row 3 ← left of Space", KeyCode.LEFT, r3[1].code)
+            assertEquals("$design Row 3 centered Space", KeyCode.SPACE, r3[2].code)
+            assertEquals("$design Row 3 → right of Space", KeyCode.RIGHT, r3[3].code)
+        }
+
+        // C16-C21 deeper Option A giant-key frontier (10k -> 9k 5/5/5 -> 8k T9-killer -> 7k -> 6k 4/4/4 -> 5k 5-vowel)
+        val ultraC9Counts = mapOf(
+            PrefsStore.QwertyDesign.C16_C9_10K to 10,
+            PrefsStore.QwertyDesign.C17_C9_9K to 9,
+            PrefsStore.QwertyDesign.C18_C9_8K to 8,
+            PrefsStore.QwertyDesign.C19_C9_7K to 7,
+            PrefsStore.QwertyDesign.C20_C9_6K to 6,
+            PrefsStore.QwertyDesign.C21_C9_5K to 5,
+        )
+        for ((design, expectedCount) in ultraC9Counts) {
+            val rows = KeyboardLayout.QWERTY.getRows(false, design)
+            val flat = rows.flatten()
+            assertEquals("$design letter key count", expectedCount, flat.count { it.isLetterKey })
+            assertEquals("$design must preserve 3 letter rows", 3, rows.count { r -> r.any { it.isLetterKey } })
+            // All 5 vowels (a, e, i, o, u) must remain on 5 strictly distinct keys even down to 5-key C21!
+            val vowelKeys = listOf('a', 'e', 'i', 'o', 'u').map { v -> flat.indexOfFirst { v in it.representedLetters() } }
+            assertEquals("$design must keep all 5 vowels on 5 distinct keys", 5, vowelKeys.toSet().size)
+            assertEquals("$design Row 0 must end with wide ⌫", KeyCode.DELETE, rows[0].last().code)
+            assertTrue("$design Row 1 must end with ? then Del", rows[1][rows[1].lastIndex - 1].label == "?" && rows[1].last().code == KeyCode.FORWARD_DELETE)
+            val r2 = rows[2]
+            val r2Sum = r2.sumOf { it.width.toDouble() }.toFloat()
+            assertTrue("$design Row 2 must start with shrunk Shift (<=10.5% row)", r2.first().code == KeyCode.SHIFT && r2.first().width / r2Sum <= 0.105f)
             assertTrue("$design Row 2 must end with , then .", r2[r2.lastIndex - 1].label == "," && r2.last().label == ".")
             val r3 = rows[3]
             assertEquals("$design Row 3 must be symmetric 5-key ?123 ← Space → ↵", 5, r3.size)
