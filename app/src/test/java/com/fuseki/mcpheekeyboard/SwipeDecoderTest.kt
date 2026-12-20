@@ -1,12 +1,14 @@
 package com.fuseki.mcpheekeyboard
 
 import com.fuseki.mcpheekeyboard.mcphee.ShiftMode
+import com.fuseki.mcpheekeyboard.swipe.KeyGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipeBigramTable
 import com.fuseki.mcpheekeyboard.swipe.SwipeCandidate
 import com.fuseki.mcpheekeyboard.swipe.SwipeDecoder
 import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
 import com.fuseki.mcpheekeyboard.swipe.SwipeTextHelper
+import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -137,6 +139,139 @@ class SwipeDecoderTest {
         assertTrue("Expected noisy top-1 >= 80%, got $noisyTop1/${cases.size}", noisyTop1Pct >= 80.0)
         assertTrue("Expected noisy top-3 >= 93%, got $noisyTop3/${cases.size}", noisyTop3Pct >= 93.0)
         assertTrue("Expected avg JVM decode < 15ms, got $avgMs", avgMs < 15.0)
+    }
+
+    @Test
+    fun decodesCleanAndNoisySwipesOnC9SuperQwertyWithPhysicalKeyEndpoints() {
+        val c9Geom = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.C9_SUPER_NAV)
+        // Verify nearestKeyIndices counts distinct physical keys so superkeys (y·u·h, i·j, o·k)
+        // never starve out nearby vertical/horizontal neighbors like f/t/g·v.
+        val nearYuh = c9Geom.nearestKeyIndices(
+            c9Geom.keyX('u' - 'a'),
+            c9Geom.keyY('u' - 'a'),
+            maxRadius = 1.85f,
+            maxCount = 6,
+        ).map { ('a' + it) }.toSet()
+        assertTrue("Expected all 3 y·u·h letters", setOf('y', 'u', 'h').all { it in nearYuh })
+        assertTrue("Expected neighbors t, i, j, f, g, v within 6 physical keys, got $nearYuh", setOf('t', 'i', 'j', 'f', 'g', 'v').all { it in nearYuh })
+
+        val localDecoder = SwipeDecoder.fromAssets(en30kText, bigramsText, TestLexiconAssets.lexiconFilter)
+        localDecoder.updateLayoutGeometry(c9Geom)
+
+        val expectedBySwipe = mapOf(
+            "dont" to "don't",
+            "im" to "I'm",
+            "youre" to "you're",
+            "cant" to "can't",
+            "thats" to "that's",
+        )
+        // Multi-key benchmark words on C9 (excluding single-key "we" whose letters share w·e).
+        val cases: List<Pair<String, String?>> = listOf(
+            "the" to null,
+            "and" to null,
+            "hello" to null,
+            "world" to null,
+            "word" to null,
+            "quick" to null,
+            "keyboard" to null,
+            "people" to null,
+            "because" to null,
+            "coffee" to null,
+            "running" to null,
+            "apple" to null,
+            "there" to null,
+            "three" to null,
+            "to" to "want",
+            "too" to "me",
+            "good" to "a",
+            "this" to null,
+            "that" to null,
+            "with" to null,
+            "from" to null,
+            "about" to null,
+            "would" to null,
+            "should" to null,
+            "could" to null,
+            "think" to null,
+            "right" to null,
+            "going" to null,
+            "something" to null,
+            "important" to null,
+            "different" to null,
+            "tomorrow" to null,
+            "actually" to null,
+            "in" to null,
+            "on" to null,
+            "all" to null,
+            "see" to null,
+            "have" to null,
+            "everything" to null,
+            "very" to null,
+            "zero" to null,
+            "box" to null,
+            "dont" to null,
+            "im" to null,
+            "youre" to null,
+            "cant" to null,
+            "thats" to null,
+        )
+
+        var cleanTop1 = 0
+        var cleanTop3 = 0
+        val cleanMisses = ArrayList<String>()
+        for ((idx, pair) in cases.withIndex()) {
+            val (letters, prev) = pair
+            val expected = expectedBySwipe[letters] ?: letters
+            val pts = simulateHumanSwipeOnGeometry(
+                geom = c9Geom,
+                word = letters,
+                jitter = 0.08f,
+                cornerRadius = 0.15f,
+                driftX = 0f,
+                driftY = 0f,
+                seed = 10L + idx,
+            )
+            val words = localDecoder.decode(pts, previousWord = prev, maxResults = 5).map { it.word }
+            if (words.firstOrNull() == expected) cleanTop1++ else cleanMisses.add("$expected->${words.take(3)}")
+            if (expected in words.take(3)) cleanTop3++
+        }
+
+        // Warm JIT then measure noisy accuracy + latency on C9
+        localDecoder.decode(simulateHumanSwipeOnGeometry(c9Geom, "keyboard", 0.20f, 0.25f, 0.12f, 0.10f, 1L), null)
+        var noisyTop1 = 0
+        var noisyTop3 = 0
+        val totalNanos = measureNanoTime {
+            for ((idx, pair) in cases.withIndex()) {
+                val (letters, prev) = pair
+                val expected = expectedBySwipe[letters] ?: letters
+                val pts = simulateHumanSwipeOnGeometry(
+                    geom = c9Geom,
+                    word = letters,
+                    jitter = 0.20f,
+                    cornerRadius = 0.25f,
+                    driftX = 0.12f,
+                    driftY = 0.10f,
+                    seed = 100L + idx,
+                )
+                val words = localDecoder.decode(pts, previousWord = prev, maxResults = 5).map { it.word }
+                if (words.firstOrNull() == expected) noisyTop1++
+                if (expected in words.take(3)) noisyTop3++
+            }
+        }
+        val avgMs = (totalNanos / cases.size) / 1_000_000.0
+        val cleanTop1Pct = 100.0 * cleanTop1 / cases.size
+        val cleanTop3Pct = 100.0 * cleanTop3 / cases.size
+        val noisyTop1Pct = 100.0 * noisyTop1 / cases.size
+        val noisyTop3Pct = 100.0 * noisyTop3 / cases.size
+        println(
+            "SwipeDecoder C9 clean=$cleanTop1/${cases.size} (${cleanTop1Pct.toInt()}%)/top3=$cleanTop3/${cases.size} " +
+                "noisy=$noisyTop1/${cases.size} (${noisyTop1Pct.toInt()}%)/top3=$noisyTop3/${cases.size} " +
+                "avg=${"%.2f".format(avgMs)}ms misses=$cleanMisses",
+        )
+        assertTrue("Expected C9 clean top-1 >= 80%, got $cleanTop1/${cases.size} ($cleanMisses)", cleanTop1Pct >= 80.0)
+        assertTrue("Expected C9 clean top-3 >= 93%, got $cleanTop3/${cases.size} ($cleanMisses)", cleanTop3Pct >= 93.0)
+        assertTrue("Expected C9 noisy top-1 >= 70%, got $noisyTop1/${cases.size}", noisyTop1Pct >= 70.0)
+        assertTrue("Expected C9 avg JVM decode < 15ms, got $avgMs", avgMs < 15.0)
     }
 
     @Test
@@ -292,12 +427,35 @@ class SwipeDecoderTest {
         driftX: Float,
         driftY: Float,
         seed: Long,
+    ): List<SwipePoint> = simulateHumanSwipeOnGeometry(
+        geom = SwipeGeometry.DEFAULT_GEOMETRY,
+        word = word,
+        jitter = jitter,
+        cornerRadius = cornerRadius,
+        driftX = driftX,
+        driftY = driftY,
+        seed = seed,
+    )
+
+    private fun simulateHumanSwipeOnGeometry(
+        geom: KeyGeometry,
+        word: String,
+        jitter: Float,
+        cornerRadius: Float,
+        driftX: Float,
+        driftY: Float,
+        seed: Long,
     ): List<SwipePoint> {
         val rng = Random(seed)
         val col = SwipeGeometry.collapseLetters(word)
-        val raw = col.map { ch ->
+        // Collapse consecutive letters that land on the same physical superkey (e.g. w·e, y·u·h).
+        val raw = ArrayList<Pair<Float, Float>>(col.length)
+        for (ch in col) {
             val idx = ch - 'a'
-            SwipeGeometry.keyX(idx) to SwipeGeometry.keyY(idx)
+            val pt = geom.keyX(idx) to geom.keyY(idx)
+            if (raw.isEmpty() || raw.last() != pt) {
+                raw.add(pt)
+            }
         }
         val noisy = raw.mapIndexed { i, (baseX, baseY) ->
             var x = baseX

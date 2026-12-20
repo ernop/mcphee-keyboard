@@ -80,6 +80,12 @@ class KeyGeometry(
         return hypot(keyX[ia] - keyX[ib], keyY[ia] - keyY[ib])
     }
 
+    /**
+     * Returns indices of all letters belonging to up to [maxCount] nearest distinct physical keys
+     * within [maxRadius] (always returning at least the closest physical key). Counting physical
+     * keys instead of individual letters prevents 2-way/3-way/4-way superkeys (e.g. `y·u·h`,
+     * `i·j`, `o·k` on C8/C9) from crowding out nearby keys during swipe endpoint lookup.
+     */
     fun nearestKeyIndices(
         x: Float,
         y: Float,
@@ -91,32 +97,42 @@ class KeyGeometry(
         for (i in 0 until 26) {
             dists[i] = hypot(keyX[i] - x, keyY[i] - y)
         }
+        // Full ascending insertion sort over 26 letters (O(26^2) trivial, zero allocations).
+        for (i in 1 until 26) {
+            val idx = order[i]
+            val d = dists[idx]
+            var j = i - 1
+            while (j >= 0 && dists[order[j]] > d) {
+                order[j + 1] = order[j]
+                j--
+            }
+            order[j + 1] = idx
+        }
         val limit = maxCount.coerceIn(1, 26)
-        for (i in 0 until limit) {
-            var bestPos = i
-            var bestDist = dists[order[i]]
-            for (j in i + 1 until 26) {
-                val candDist = dists[order[j]]
-                if (candDist < bestDist) {
-                    bestDist = candDist
-                    bestPos = j
+        val result = IntArray(26)
+        var outCount = 0
+        var distinctKeys = 0
+        for (i in 0 until 26) {
+            val idx = order[i]
+            val d = dists[idx]
+            if (outCount > 0 && d > maxRadius) break
+            val gx = keyX[idx]
+            val gy = keyY[idx]
+            var samePhysical = false
+            for (p in 0 until outCount) {
+                val prev = result[p]
+                if (keyX[prev] == gx && keyY[prev] == gy) {
+                    samePhysical = true
+                    break
                 }
             }
-            if (bestPos != i) {
-                val tmp = order[i]
-                order[i] = order[bestPos]
-                order[bestPos] = tmp
+            if (!samePhysical) {
+                if (distinctKeys >= limit) break
+                distinctKeys++
             }
+            result[outCount++] = idx
         }
-        var count = 0
-        for (i in 0 until limit) {
-            if (i == 0 || dists[order[i]] <= maxRadius) {
-                count++
-            } else {
-                break
-            }
-        }
-        return order.copyOf(count)
+        return result.copyOf(outCount)
     }
 }
 

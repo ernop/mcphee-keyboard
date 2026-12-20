@@ -480,7 +480,7 @@
         },
         "c4_comb_4": {
             "chipCode": "C4",
-            "supportsQwertySwipe": false,
+            "supportsQwertySwipe": true,
             "hasMergedKeys": true,
             "maxLetterRowY": 2.5,
             "spacebarOutlierY": 3.125,
@@ -603,7 +603,7 @@
         },
         "c6_comb_6": {
             "chipCode": "C6",
-            "supportsQwertySwipe": false,
+            "supportsQwertySwipe": true,
             "hasMergedKeys": true,
             "maxLetterRowY": 2.5,
             "spacebarOutlierY": 3.125,
@@ -730,7 +730,7 @@
         },
         "c8_comb_8": {
             "chipCode": "C8",
-            "supportsQwertySwipe": false,
+            "supportsQwertySwipe": true,
             "hasMergedKeys": true,
             "maxLetterRowY": 2.5,
             "spacebarOutlierY": 3.125,
@@ -860,7 +860,7 @@
         },
         "c9_super_nav": {
             "chipCode": "C9",
-            "supportsQwertySwipe": false,
+            "supportsQwertySwipe": true,
             "hasMergedKeys": true,
             "maxLetterRowY": 2.5,
             "spacebarOutlierY": 3.125,
