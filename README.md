@@ -4,56 +4,62 @@
 
 # McPhee Keyboard
 
-Personal Android keyboard (`InputMethodService`) built in native Kotlin and Rust (`harper-core` JNI) for precision tapping, combinable-key QWERTY experiments, offline slide typing, persistent clipboard history, and on-device [McPhee](https://github.com/ernop/mcphee) spelling, grammar, and repetition checking.
+An Android keyboard focused on larger keys, direct editing controls, offline spelling and grammar checking, and fast text navigation. Built to work with [McPhee](https://github.com/ernop/mcphee) completely offline on the phone.
 
 ## Screenshots
 
-All screenshots below are captured directly from the compiled Android IME (`LayoutScreenshotTest`, Pixel 9 Pro XL `448dp` width, `Tall` height preset).
+All screenshots below were captured directly from the Android app.
 
-### Combinable-QWERTY Ladder (`C1`–`C21`)
+### Larger Keys Through Combined Letters
 
-Uniform board-wide letter sizing, dot-free merged keys, equal-width rows, enlarged Backspace (`⌫`) and forward `Del`, and symmetric word-jumping arrows (`◀W ← Space → W▶`), scaling from 25-key single-merge QWERTY down to 5-key 5-vowel paddles while keeping all five vowels on distinct keys:
+Standard phone keyboards fit 26 narrow letters across the screen while leaving small Backspace and Delete keys. McPhee Keyboard includes a progression of layouts that combine compatible letters onto shared keys—from 1 combined pair down to 5 large keys (keeping all five vowels on separate keys)—while predicting the intended word as you type. Every layout in this series uses one uniform letter size across the whole board, omits dot separators, gives generous space to Backspace (`⌫`) and forward Delete (`Del`), and places word-jumping arrows (`◀W` / `W▶`) beside the spacebar.
 
-![Combinable-QWERTY progression across C14, C16, C18, and C21](docs/screenshots/combinable-ladder-overview.png)
+![Combined-letter layouts across 12-key, 10-key, 8-key, and 5-key boards](docs/screenshots/combinable-ladder-overview.png)
 
-### Keycap Recognition Options (`Spread`, `Vowels`, `Dim Rare`, `CAPS`)
+### Visual Aids for Faster Letter Recognition
 
-Each visual recognition aid toggles independently in the live Keyboard Chooser (`KB ▾`) and Settings:
+When multiple letters share a key, small visual adjustments can make each letter faster to spot. Each option can be turned on or off independently while typing:
 
-![Comparison of Spread, Vowels, Dim Rare, CAPS, and combined on C16 and C18](docs/screenshots/recognition-options.png)
+- **Spread** — spaces letters evenly across each key instead of clustering them in the center.
+- **Vowels** — highlights the five vowels (`a e i o u`) in blue so every key has a clear visual landmark.
+- **Dim Rare** — dims the six rarest letters (`q z x j v k`) to lighter gray so common letters stand out immediately.
+- **CAPS** — shows uppercase letters on the keys even when Shift is off (without changing lowercase typing).
 
-### Independent Header Rows & Alphabetical Key Order
+![Comparison of Spread, Vowels, Dim Rare, CAPS, and all four combined](docs/screenshots/recognition-options.png)
 
-The tools row, autocomplete/suggestions row, and number row each toggle independently; hiding both header rows collapses the top chrome to a slim `KB ▾` strip. Enabling `A–Z Keys` sorts letters alphabetically inside each combined key (synchronized 1:1 with long-press popups):
+### Optional Extra Rows & Alphabetical Keys
 
-![C16 default mode compared with A-Z Keys enabled and extra header rows hidden](docs/screenshots/c16-default-vs-minimal.png)
+The tools row, autocomplete suggestions row, and number row can each be turned off separately. Hiding both top rows leaves only a slim strip with the layout menu (`KB ▾`). Turning on **A–Z Keys** sorts the letters alphabetically inside every combined key and keeps long-press popups in the exact same order.
 
-### Live Keyboard Chooser
+![Comparison of default layout with alphabetical keys and hidden header rows](docs/screenshots/c16-default-vs-minimal.png)
 
-Switches layouts (`C1`–`C21`, split/experimental `R1`–`R5`, nav layouts `A1`–`A3`, and `Classic`), height presets, header rows, keycap options, and per-layout telemetry stats directly above the active keyboard:
+### Live Layout Switcher
 
-![Live Keyboard Chooser dock showing layout selector and live toggle pills](docs/screenshots/layout-chooser.png)
+The `KB ▾` menu switches between combined-letter layouts, split thumb layouts, navigation-strip layouts, and standard QWERTY, changes keyboard height, and toggles options while keeping the keyboard active underneath for immediate testing.
 
-## Features
+![Live keyboard switcher showing layout buttons and option toggles](docs/screenshots/layout-chooser.png)
 
-- **Native Kotlin + Rust `harper-core` Engine** — Runs McPhee's Hunspell dictionaries (`en_US` + `en_US_2026`), 30k frequency lexicon, 100k bigram model (Viterbi split-word and contextual fixes), word-origin data, and Rust `harper-core` grammar checks natively on-device with zero JavaScript runtime.
-- **Progressive Combinable-QWERTY Ladder (`C1`–`C21`) & Experimental Layouts (`R1`–`R5`, `A1`–`A3`)** — Unlimited k-way superkey disambiguation in `TapWordSuggester` and `SwipeDecoder`, 1:1 keycap-to-long-press popup ordering, uniform board-wide letter sizing, and optional 2D Voronoi touch-hitbox adaptation learned from local typing history.
-- **Unified 2-Row Tool & Suggestion Area** — Top row (`McP` full-text review, Writer mode expand, `AI` tools, `Clip` history, voice dictation, `Paste`) and bottom row (`✕w` word delete, active-word predictions, live voice preview, and global-fix overflow), with a right-aligned `KB ▾` chooser toggle and independent visibility toggles for each row.
-- **Navigation & Word-Jumping Arrows** — Dedicated `◀W` / `W▶` word-jump and `←` / `→` character arrows on `C9`–`C21`, Spacebar horizontal cursor trackpad, Backspace swipe-left whole-word delete, plus full `Nav` layer (`Home`/`End`, sticky `Select`, `◀ Err`/`Err ▶`).
-- **McPhee Panel & System Spell Checker** — Color-coded issue chips (`misspelled`, `unknown`, `culture`, `doublespace`, `echo`, `obscure`, `caps`), one-tap fixes with single-step `Undo`, occurrence stepping for repetitions (never auto-replaced), per-app formality profiles (`casual`, `normal`, `formal`), personal dictionary management, and an Android `SpellCheckerService`.
-- **Persistent Clipboard, Personal Phrases, Writer Mode & Handwriting PNGs** — Local SQLite clipboard history (text and images) with pinning and search, reusable text snippets/phrases, full-screen Writer mode with optional local Markdown-exportable writing archive, and offline handwritten PNG card rendering.
+## What It Does
 
-## Quick Start
+- **Combined-letter and standard layouts:** Switch freely between classic QWERTY, navigation-strip layouts, split thumb layouts, and progressive combined-letter boards (`C1`–`C21`). Long-pressing a combined key offers only the letters shown on that key, in the same order.
+- **Direct cursor and deletion controls:**
+  - Dedicated character (`←` / `→`) and word-jumping (`◀W` / `W▶`) arrows on the bottom row.
+  - Drag horizontally across the spacebar to move the cursor.
+  - Swipe left from Backspace (`⌫`) to delete a whole word, or use `✕w` on the suggestions bar.
+  - Dedicated navigation pad with Home/End, sticky text selection, and error jumping.
+- **Offline spelling, grammar, and repetition checks:** Catches typos, missing or extra spaces, capitalization errors, and grammar mistakes directly on the phone, with one-tap fixes and undo. Flags repeated words so you can jump between occurrences without automatic rewriting. Supports a personal dictionary and three formality levels (`casual`, `normal`, `formal`), plus system-wide underline checking.
+- **Glide typing and personalized touch targets:** Optional slide typing across keys, plus optional touch calibration that adapts tap targets to where your thumbs actually land over time.
+- **Tools bar and clipboard history:** One-tap access to full-text review, full-screen Writer mode, voice dictation, paste, and a searchable clipboard history (text and images) with pinning and reusable saved phrases.
+- **Writer mode and handwritten cards:** Expand into a full-screen editor to review longer drafts with issue highlighting and an optional local writing archive (exportable to Markdown), or render text as offline handwritten-style image cards.
 
-Requires JDK 21, Rust toolchain (if rebuilding `harper-jni`), and Android SDK (platform 37.2, build-tools, platform-tools). See [docs/SETUP.md](docs/SETUP.md) for toolchain details and [AGENTS.md](AGENTS.md) for architecture and engineering notes.
+## Building From Source
+
+For toolchain requirements, build scripts, and architecture notes, see [docs/SETUP.md](docs/SETUP.md) and [AGENTS.md](AGENTS.md).
 
 ```bash
-# Run JVM unit tests (native Kotlin McPhee, Harper JNI, TapWordSuggester, SwipeDecoder) and build app-debug.apk
+# Run tests and build the app
 ./scripts/build.sh
 
-# Build, install, enable, select McPhee Keyboard, and open the test playground
+# Build, install, enable, and select McPhee Keyboard on a connected phone
 ./scripts/deploy.sh --full
-
-# Capture real on-device screenshots safely without uninstalling the app or wiping user data
-./scripts/capture-layout-screenshots.sh
 ```
