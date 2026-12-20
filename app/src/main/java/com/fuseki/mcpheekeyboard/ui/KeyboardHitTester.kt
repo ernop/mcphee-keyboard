@@ -213,6 +213,33 @@ object KeyboardHitTester {
     }
 
     /**
+     * Computes target keycap font size (in px) scaled to the key's actual [keyWidthPx] x [keyHeightPx]
+     * tile space, before final `Paint.measureText` width clamping.
+     *
+     * Larger tiles on reduced-column boards (C6-C15) get generously scaled single and superkey
+     * glyphs while keeping uniform height across rows and staying compact on 10-column QWERTY.
+     */
+    fun resolveKeyTextSizePx(
+        keyWidthPx: Float,
+        keyHeightPx: Float,
+        baseTextSizePx: Float,
+        smallTextSizePx: Float,
+        mergedCharCount: Int,
+        displayLabelLength: Int,
+        isTwoLineStacked: Boolean,
+    ): Float {
+        if (keyWidthPx <= 0f || keyHeightPx <= 0f) return baseTextSizePx
+        return when {
+            isTwoLineStacked -> maxOf(baseTextSizePx * 0.62f, keyHeightPx * 0.39f)
+            mergedCharCount == 3 -> maxOf(baseTextSizePx * 0.74f, keyHeightPx * 0.48f)
+            mergedCharCount >= 2 -> maxOf(baseTextSizePx * 0.86f, keyHeightPx * 0.53f)
+            displayLabelLength > 3 -> maxOf(smallTextSizePx, keyHeightPx * 0.28f)
+            displayLabelLength > 1 -> maxOf(smallTextSizePx * 1.12f, keyHeightPx * 0.31f)
+            else -> maxOf(baseTextSizePx, minOf(keyHeightPx * 0.58f, keyWidthPx * 0.66f))
+        }
+    }
+
+    /**
      * Classifies whether pointer movement from a letter key has crossed from a tap (or brief thumb
      * roll) into an intentional glide-typing gesture.
      *

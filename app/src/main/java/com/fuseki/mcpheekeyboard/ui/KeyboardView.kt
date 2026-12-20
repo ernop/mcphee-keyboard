@@ -26,6 +26,7 @@ import com.fuseki.mcpheekeyboard.swipe.SwipePoint
 import com.fuseki.mcpheekeyboard.telemetry.TelemetryIds
 import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -741,28 +742,45 @@ class KeyboardView @JvmOverloads constructor(
             else -> {
                 val displayLabel = displayLabelFor(keyDef)
                 textPaint.color = fgColor
+                val fitWidth = if (voronoiCell != null) min(rect.width(), baseRect.width()) else rect.width()
+                val fitHeight = if (voronoiCell != null) min(rect.height(), baseRect.height()) else rect.height()
+                val hPad = (if (keyDef.mergedChars.isNotEmpty() || displayLabel.length > 1) 6f else 8f) * density
+                val maxLabelWidth = (fitWidth - hPad).coerceAtLeast(12f * density)
                 if (keyDef.mergedChars.length >= 4 && displayLabel.length >= 7) {
-                    // Render 4+ letter superkeys (e.g., i·j·g·v, o·k·p·z·x) as two crisp stacked lines so every letter stays legible.
+                    // Render 4+ letter superkeys (e.g., i·j·g·v, i·j·g·v·f·b) as two generously sized stacked lines fitted to the tile.
                     val chars = keyDef.mergedChars.let { if (shiftMode != ShiftMode.OFF) it.uppercase() else it.lowercase() }
                     val splitAt = (chars.length + 1) / 2
                     val topLine = chars.substring(0, splitAt).toCharArray().joinToString("\u00b7")
                     val botLine = chars.substring(splitAt).toCharArray().joinToString("\u00b7")
-                    textPaint.textSize = keyTextSize * if (splitAt >= 3) 0.52f else 0.58f
                     textPaint.isFakeBoldText = false
+                    textPaint.textSize = KeyboardHitTester.resolveKeyTextSizePx(
+                        keyWidthPx = fitWidth,
+                        keyHeightPx = fitHeight,
+                        baseTextSizePx = keyTextSize,
+                        smallTextSizePx = keyTextSizeSmall,
+                        mergedCharCount = keyDef.mergedChars.length,
+                        displayLabelLength = displayLabel.length,
+                        isTwoLineStacked = true,
+                    )
+                    val widestLine = max(textPaint.measureText(topLine), textPaint.measureText(botLine))
+                    if (widestLine > maxLabelWidth) {
+                        textPaint.textSize *= maxLabelWidth / widestLine
+                    }
                     val lineOffset = textPaint.textSize * 0.56f
                     val baseY = labelCenterY - (textPaint.descent() + textPaint.ascent()) / 2f
                     canvas.drawText(topLine, labelCenterX, baseY - lineOffset, textPaint)
                     canvas.drawText(botLine, labelCenterX, baseY + lineOffset, textPaint)
                 } else {
-                    textPaint.textSize = when {
-                        keyDef.mergedChars.length == 3 -> keyTextSize * 0.62f
-                        keyDef.mergedChars.isNotEmpty() -> keyTextSize * 0.78f
-                        displayLabel.length > 3 -> keyTextSizeSmall * 0.90f
-                        displayLabel.length > 1 -> keyTextSizeSmall
-                        else -> keyTextSize
-                    }
                     textPaint.isFakeBoldText = keyDef.code == KeyCode.ENTER || keyDef.code == KeyCode.SYMBOLS || keyDef.code == KeyCode.LETTERS
-                    val maxLabelWidth = (rect.width() - 6f * density).coerceAtLeast(12f * density)
+                    textPaint.textSize = KeyboardHitTester.resolveKeyTextSizePx(
+                        keyWidthPx = fitWidth,
+                        keyHeightPx = fitHeight,
+                        baseTextSizePx = keyTextSize,
+                        smallTextSizePx = keyTextSizeSmall,
+                        mergedCharCount = keyDef.mergedChars.length,
+                        displayLabelLength = displayLabel.length,
+                        isTwoLineStacked = false,
+                    )
                     val measuredWidth = textPaint.measureText(displayLabel)
                     if (measuredWidth > maxLabelWidth) {
                         textPaint.textSize *= maxLabelWidth / measuredWidth

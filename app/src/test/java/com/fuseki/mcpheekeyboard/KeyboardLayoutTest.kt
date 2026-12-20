@@ -492,4 +492,33 @@ class KeyboardLayoutTest {
         assertEquals(9, qzxPopup.xInViewPx)
         assertEquals(0, qzxPopup.initialSelectedIndex)
     }
+
+    @Test
+    fun adaptiveKeyTextSizingScalesGenerouslyForWideC9ToC15TilesWhileKeeping10ColCompact() {
+        val base = 24f
+        val small = 15.5f
+        val tallH = 57.8f
+
+        // 10-col CLASSIC single key (~39.3dp x 57.8dp) stays close to base size without overcrowding.
+        val classicSingle = KeyboardHitTester.resolveKeyTextSizePx(39.3f, tallH, base, small, 0, 1, false)
+        assertTrue("10-col single should stay moderate (~25-27dp), got $classicSingle", classicSingle in 24f..27.5f)
+
+        // Wide C9-C15 single keys (50-124dp x 57.8dp) scale boldly up to uniform ~58% height ceiling.
+        val c9Single = KeyboardHitTester.resolveKeyTextSizePx(50.5f, tallH, base, small, 0, 1, false)
+        val c15SingleN = KeyboardHitTester.resolveKeyTextSizePx(124f, tallH, base, small, 0, 1, false)
+        assertTrue("C9 single should scale clearly above 24sp, got $c9Single", c9Single >= 32f)
+        assertTrue("Giant C15 N should cap uniformly at ~58% height (~33.5dp), got $c15SingleN", c15SingleN in 33f..34.5f)
+
+        // Merged 2-key, 3-key, and 2-line 4-6 key superkeys scale well above old cramped 0.52-0.78x constants.
+        val twoKey = KeyboardHitTester.resolveKeyTextSizePx(69f, tallH, base, small, 2, 3, false)
+        val threeKey = KeyboardHitTester.resolveKeyTextSizePx(69f, tallH, base, small, 3, 5, false)
+        val sixKeyTwoLine = KeyboardHitTester.resolveKeyTextSizePx(69f, tallH, base, small, 6, 11, true)
+        assertTrue("2-key merged target should be >= 29dp, got $twoKey", twoKey >= 29f)
+        assertTrue("3-key merged target should be >= 26dp, got $threeKey", threeKey >= 26f)
+        assertTrue("2-line 6-key target should be >= 22dp (nearly 2x old 12.5dp), got $sixKeyTwoLine", sixKeyTwoLine >= 22f)
+
+        // COMPACT height preset scales proportionally without clipping.
+        val compactTwoLine = KeyboardHitTester.resolveKeyTextSizePx(69f, 46f, base, small, 6, 11, true)
+        assertTrue("Compact 2-line scales down proportionally vs tall", compactTwoLine < sixKeyTwoLine && compactTwoLine >= 17f)
+    }
 }
