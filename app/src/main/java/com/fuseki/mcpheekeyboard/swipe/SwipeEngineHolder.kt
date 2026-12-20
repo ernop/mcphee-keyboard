@@ -112,13 +112,31 @@ internal class SwipeEngineCoordinator<D, S>(
         }
     }
 
+    fun updateTouchCalibration(touchProfile: TouchCalibration.Profile) {
+        synchronized(lock) {
+            pendingTouchProfile = touchProfile
+            val d = decoder
+            val s = suggester
+            if (d != null && s != null) {
+                applyPersonalization(d, s, touchProfile, pendingPersonalModel)
+            }
+        }
+    }
+
     fun updateLayoutGeometry(geometry: KeyGeometry) {
         synchronized(lock) {
+            val geomChanged = pendingGeometry != geometry
             pendingGeometry = geometry
+            if (geomChanged) {
+                pendingTouchProfile = TouchCalibration.EMPTY
+            }
             val d = decoder
             val s = suggester
             if (d != null && s != null) {
                 applyGeometry(d, s, geometry)
+                if (geomChanged) {
+                    applyPersonalization(d, s, TouchCalibration.EMPTY, pendingPersonalModel)
+                }
             }
         }
     }
@@ -240,6 +258,10 @@ object SwipeEngineHolder {
         personalModel: PersonalTypingModel,
     ) {
         coordinator.updatePersonalization(touchProfile, personalModel)
+    }
+
+    fun updateTouchCalibration(touchProfile: TouchCalibration.Profile) {
+        coordinator.updateTouchCalibration(touchProfile)
     }
 
     fun updateLayoutGeometry(geometry: KeyGeometry) {

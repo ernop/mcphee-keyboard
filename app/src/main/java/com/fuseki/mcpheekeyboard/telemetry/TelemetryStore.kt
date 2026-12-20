@@ -10,6 +10,8 @@ import com.fuseki.mcpheekeyboard.swipe.KeyGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
 import java.io.File
+import java.io.FileInputStream
+import java.security.MessageDigest
 import kotlin.math.abs
 
 data class TelemetryStats(
@@ -24,10 +26,30 @@ data class TelemetryStats(
 
 data class SnapshotExportResult(
     val filePath: String,
+    val relativePath: String = "",
+    val requestId: String = "",
     val sizeBytes: Long,
+    val sha256Hex: String = "",
     val userVersion: Int,
     val stats: TelemetryStats,
 )
+
+data class CheckpointResult(
+    val busy: Int,
+    val logFrames: Int,
+    val checkpointedFrames: Int,
+) {
+    /**
+     * True iff SQLite reported zero busy readers AND either the database is not in WAL mode
+     * (`logFrames == -1 && checkpointedFrames == -1`) or every WAL frame was checkpointed
+     * (`logFrames >= 0 && checkpointedFrames == logFrames`).
+     */
+    val isComplete: Boolean
+        get() = busy == 0 && (
+            (logFrames == -1 && checkpointedFrames == -1) ||
+                (logFrames >= 0 && checkpointedFrames == logFrames)
+            )
+}
 
 /**
  * Aggregated real per-layout typing statistics from local `mcphee_telemetry.db` (schema v4),
@@ -1036,7 +1058,7 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
         db.rawQuery(
             """
-            SELECT session_id, text
+            SELECT session_id, trigger, text
             FROM $TABLE_DRAFT_COMMITS
             WHERE length(text) > 0
             ORDER BY id ASC
@@ -1045,9 +1067,15 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         ).use { cursor ->
             while (cursor.moveToNext()) {
                 val sid = cursor.getLong(0)
-                val clean = cursor.getString(1)
+                val trigger = cursor.getString(1)
+                val clean = cursor.getString(2)
                 if (!clean.isNullOrBlank()) {
-                    builder.addSessionText(clean, sessionId = sid)
+                    val source = if (trigger == "session_close") {
+                        PersonalTypingModel.TextSource.LEGACY_SESSION_CLOSE_DRAFT
+                    } else {
+                        PersonalTypingModel.TextSource.DRAFT_COMMIT
+                    }
+                    builder.addSessionText(clean, sessionId = sid, source = source)
                 }
             }
         }
@@ -1065,7 +1093,11 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 val sid = cursor.getLong(0)
                 val clean = cursor.getString(1)
                 if (!clean.isNullOrBlank()) {
-                    builder.addSessionText(clean, sessionId = sid)
+                    builder.addSessionText(
+                        clean,
+                        sessionId = sid,
+                        source = PersonalTypingModel.TextSource.SESSION_FINAL_TEXT,
+                    )
                 }
             }
         }
@@ -1098,11 +1130,16 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
     }
 
     @Synchronized
-    fun checkpoint() {
+    fun checkpoint(): CheckpointResult {
         writableDatabase.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { cursor ->
-            while (cursor.moveToNext()) {
-                // Drain checkpoint cursor so SQLite completes WAL truncation cleanly.
+            if (!cursor.moveToFirst()) {
+                error("PRAGMA wal_checkpoint(TRUNCATE) returned no status row")
             }
+            return CheckpointResult(
+                busy = cursor.getInt(0),
+                logFrames = cursor.getInt(1),
+                checkpointedFrames = cursor.getInt(2),
+            )
         }
     }
 
@@ -1113,13 +1150,17 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
      * can race with checkpointing or `VACUUM INTO`.
      */
     @Synchronized
-    fun exportConsistentSnapshot(targetFile: File): SnapshotExportResult {
+    fun exportConsistentSnapshot(
+        targetFile: File,
+        requestId: String = "",
+        relativePath: String = targetFile.name,
+    ): SnapshotExportResult {
         val db = writableDatabase
         targetFile.parentFile?.mkdirs()
         val tmpFile = File(targetFile.parentFile, "${targetFile.name}.tmp")
         if (tmpFile.exists()) tmpFile.delete()
 
-        checkpoint()
+        val cp = checkpoint()
 
         val sqliteVer = db.rawQuery("SELECT sqlite_version()", null).use { c ->
             if (c.moveToFirst()) c.getString(0) else "0.0.0"
@@ -1129,10 +1170,13 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             db.execSQL("VACUUM INTO '$escaped'")
         } else {
             val srcFile = File(db.path)
+            val walFile = File("${db.path}-wal")
+            val walBytes = if (walFile.exists()) walFile.length() else 0L
+            requireCompleteCheckpointForCopy(cp, walBytes)
             srcFile.copyTo(tmpFile, overwrite = true)
         }
 
-        val (quickCheck, userVersion) = SQLiteDatabase.openDatabase(
+        val (quickCheck, userVersion, snapStats) = SQLiteDatabase.openDatabase(
             tmpFile.absolutePath,
             null,
             SQLiteDatabase.OPEN_READONLY,
@@ -1143,12 +1187,24 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             val uv = snapDb.rawQuery("PRAGMA user_version", null).use { c ->
                 if (c.moveToFirst()) c.getInt(0) else 0
             }
-            qc to uv
+            val stats = TelemetryStats(
+                sessionCount = DatabaseUtils.queryNumEntries(snapDb, TABLE_SESSIONS),
+                keyEventCount = DatabaseUtils.queryNumEntries(snapDb, TABLE_KEY_EVENTS),
+                correctionCount = DatabaseUtils.queryNumEntries(snapDb, TABLE_CORRECTION_EVENTS),
+                uiEventCount = DatabaseUtils.queryNumEntries(snapDb, TABLE_UI_EVENTS),
+                draftCommitCount = DatabaseUtils.queryNumEntries(snapDb, TABLE_DRAFT_COMMITS),
+                feedbackImpressionCount = DatabaseUtils.queryNumEntries(snapDb, TABLE_FEEDBACK_IMPRESSIONS),
+                messageRevisionCount = DatabaseUtils.queryNumEntries(snapDb, TABLE_MESSAGE_REVISIONS),
+            )
+            Triple(qc, uv, stats)
         }
         if (!quickCheck.equals("ok", ignoreCase = true) || userVersion != DB_VERSION) {
             tmpFile.delete()
             error("Snapshot integrity failed: quick_check=$quickCheck user_version=$userVersion")
         }
+
+        val sha256Hex = sha256HexOfFile(tmpFile)
+        val sizeBytes = tmpFile.length()
 
         if (targetFile.exists()) targetFile.delete()
         if (!tmpFile.renameTo(targetFile)) {
@@ -1158,16 +1214,20 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
         return SnapshotExportResult(
             filePath = targetFile.absolutePath,
-            sizeBytes = targetFile.length(),
+            relativePath = relativePath,
+            requestId = requestId,
+            sizeBytes = sizeBytes,
+            sha256Hex = sha256Hex,
             userVersion = userVersion,
-            stats = getStats(),
+            stats = snapStats,
         )
     }
 
     companion object {
         const val DB_NAME = "mcphee_telemetry.db"
         const val DB_VERSION = 4
-        const val SNAPSHOT_FILE_NAME = "telemetry_snapshot.db"
+        const val SNAPSHOT_DIR_NAME = "telemetry_snapshots"
+        private val SNAPSHOT_REQUEST_ID_RE = Regex("^[A-Za-z0-9_-]{8,64}$")
         private const val TABLE_SESSIONS = "typing_sessions"
         private const val TABLE_KEY_EVENTS = "key_events"
         private const val TABLE_CORRECTION_EVENTS = "correction_events"
@@ -1175,6 +1235,45 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         private const val TABLE_DRAFT_COMMITS = "draft_commits"
         private const val TABLE_FEEDBACK_IMPRESSIONS = "feedback_impressions"
         private const val TABLE_MESSAGE_REVISIONS = "message_revisions"
+
+        fun isValidSnapshotRequestId(requestId: String?): Boolean =
+            requestId != null && SNAPSHOT_REQUEST_ID_RE.matches(requestId)
+
+        fun snapshotFileNameForRequest(requestId: String): String {
+            require(isValidSnapshotRequestId(requestId)) { "Invalid snapshot request_id" }
+            return "telemetry_snapshot_$requestId.db"
+        }
+
+        internal fun requireCompleteCheckpointForCopy(
+            result: CheckpointResult?,
+            walFileLengthBytes: Long,
+        ) {
+            if (result == null) {
+                error("Cannot copy pre-3.27 SQLite snapshot: missing WAL checkpoint status")
+            }
+            if (!result.isComplete) {
+                error(
+                    "Cannot copy pre-3.27 SQLite snapshot: incomplete WAL checkpoint " +
+                        "busy=${result.busy} log=${result.logFrames} checkpointed=${result.checkpointedFrames}",
+                )
+            }
+            if (walFileLengthBytes > 0L) {
+                error("Cannot copy pre-3.27 SQLite snapshot: WAL file still holds $walFileLengthBytes uncheckpointed bytes")
+            }
+        }
+
+        internal fun sha256HexOfFile(file: File): String {
+            val md = MessageDigest.getInstance("SHA-256")
+            val buf = ByteArray(16 * 1024)
+            FileInputStream(file).use { input ->
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    md.update(buf, 0, n)
+                }
+            }
+            return md.digest().joinToString("") { "%02x".format(it) }
+        }
 
         internal fun supportsVacuumInto(sqliteVersion: String): Boolean {
             val parts = sqliteVersion.trim().split('.')

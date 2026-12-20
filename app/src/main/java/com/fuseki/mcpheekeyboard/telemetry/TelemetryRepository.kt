@@ -1,12 +1,6 @@
 package com.fuseki.mcpheekeyboard.telemetry
 
-import android.app.Activity
-import android.content.BroadcastReceiver
 import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
-import android.os.UserManager
-import androidx.core.content.ContextCompat
 import com.fuseki.mcpheekeyboard.mcphee.AndroidMcPheeLogger
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
 import com.fuseki.mcpheekeyboard.swipe.KeyGeometry
@@ -49,54 +43,6 @@ class TelemetryRepository private constructor(context: Context) {
     private var activeSessionToken: Long = 0L
     private var lastOpenImpressionId: Long = -1L
     private var lastOpenImpressionRenderedMonoMs: Long = 0L
-
-    init {
-        registerSnapshotReceiver()
-    }
-
-    private fun registerSnapshotReceiver() {
-        val receiver = object : BroadcastReceiver() {
-            override fun onReceive(context: Context?, intent: Intent?) {
-                if (intent?.action != ACTION_EXPORT_TELEMETRY_SNAPSHOT) return
-                val pending = goAsync()
-                executor.execute {
-                    try {
-                        val unlocked = appContext.getSystemService(UserManager::class.java)?.isUserUnlocked ?: false
-                        if (!unlocked) {
-                            pending.setResultCode(Activity.RESULT_CANCELED)
-                            pending.setResultData("SNAPSHOT_ERROR locked")
-                            return@execute
-                        }
-                        val target = File(appContext.filesDir, TelemetryStore.SNAPSHOT_FILE_NAME)
-                        val res = store.exportConsistentSnapshot(target)
-                        pending.setResultCode(Activity.RESULT_OK)
-                        pending.setResultData(
-                            "SNAPSHOT_OK v=${res.userVersion} sessions=${res.stats.sessionCount} " +
-                                "keys=${res.stats.keyEventCount} bytes=${res.sizeBytes}",
-                        )
-                    } catch (t: Throwable) {
-                        logger.error("TELEMETRY_SNAPSHOT_EXPORT_FAILED err=${t.javaClass.simpleName}", t)
-                        pending.setResultCode(Activity.RESULT_CANCELED)
-                        pending.setResultData("SNAPSHOT_ERROR ${t.javaClass.simpleName}")
-                    } finally {
-                        pending.finish()
-                    }
-                }
-            }
-        }
-        runCatching {
-            ContextCompat.registerReceiver(
-                appContext,
-                receiver,
-                IntentFilter(ACTION_EXPORT_TELEMETRY_SNAPSHOT),
-                android.Manifest.permission.DUMP,
-                null,
-                ContextCompat.RECEIVER_EXPORTED,
-            )
-        }.onFailure { err ->
-            logger.error("TELEMETRY_SNAPSHOT_RECEIVER_REGISTER_FAILED err=${err.javaClass.simpleName}", err)
-        }
-    }
 
     fun beginSession(
         startedAtMs: Long,
@@ -423,10 +369,13 @@ class TelemetryRepository private constructor(context: Context) {
         val safeActive = activeWord?.take(MAX_ACTIVE_WORD_CHARS)
         executor.execute {
             runCatching {
-                val sid = if (sessionToken != null && sessionToken > 0L && sessionToken == activeSessionToken) {
-                    activeSessionId.takeIf { it > 0L }
-                } else {
-                    null
+                val sid = when (val res = resolveUiEventSession(sessionToken, activeSessionToken, activeSessionId)) {
+                    is UiEventSessionResolution.Active -> res.sessionId
+                    UiEventSessionResolution.Sessionless -> null
+                    UiEventSessionResolution.RejectedStale -> {
+                        logger.error("TELEMETRY_DROPPED_STALE_UI_EVENT control=$controlId action=$action")
+                        return@runCatching
+                    }
                 }
                 store.insertUiEvent(
                     sessionId = sid,
@@ -612,12 +561,42 @@ class TelemetryRepository private constructor(context: Context) {
 
     /**
      * Drains all queued telemetry writes on the single-writer executor and produces a verified,
-     * standalone, WAL-free snapshot file at `files/telemetry_snapshot.db` for safe ADB pulling.
+     * standalone, WAL-free snapshot file for [requestId] inside `files/telemetry_snapshots/`.
      */
-    fun exportConsistentSnapshotBlocking(timeoutMs: Long = 10_000L): SnapshotExportResult {
-        val target = File(appContext.filesDir, TelemetryStore.SNAPSHOT_FILE_NAME)
-        val future = executor.submit(Callable { store.exportConsistentSnapshot(target) })
+    fun exportConsistentSnapshotAsync(
+        requestId: String,
+        onSuccess: (SnapshotExportResult) -> Unit,
+        onError: (Throwable) -> Unit,
+    ) {
+        executor.execute {
+            try {
+                val res = exportSnapshotOnExecutor(requestId)
+                onSuccess(res)
+            } catch (t: Throwable) {
+                onError(t)
+            }
+        }
+    }
+
+    /** Blocking variant of [exportConsistentSnapshotAsync] for callers already off the main thread. */
+    fun exportConsistentSnapshotBlocking(
+        requestId: String,
+        timeoutMs: Long = 10_000L,
+    ): SnapshotExportResult {
+        val future = executor.submit(Callable { exportSnapshotOnExecutor(requestId) })
         return future.get(timeoutMs, TimeUnit.MILLISECONDS)
+    }
+
+    private fun exportSnapshotOnExecutor(requestId: String): SnapshotExportResult {
+        val fileName = TelemetryStore.snapshotFileNameForRequest(requestId)
+        val snapDir = File(appContext.filesDir, TelemetryStore.SNAPSHOT_DIR_NAME)
+        val target = File(snapDir, fileName)
+        val relPath = "${TelemetryStore.SNAPSHOT_DIR_NAME}/$fileName"
+        return store.exportConsistentSnapshot(
+            targetFile = target,
+            requestId = requestId,
+            relativePath = relPath,
+        )
     }
 
     suspend fun getStats(): TelemetryStats = withContext(Dispatchers.IO) {
@@ -714,14 +693,40 @@ class TelemetryRepository private constructor(context: Context) {
         }.toString()
     }
 
+    sealed interface UiEventSessionResolution {
+        data class Active(val sessionId: Long) : UiEventSessionResolution
+        data object Sessionless : UiEventSessionResolution
+        data object RejectedStale : UiEventSessionResolution
+    }
+
     companion object {
         const val ACTION_EXPORT_TELEMETRY_SNAPSHOT =
             "com.fuseki.mcpheekeyboard.ACTION_EXPORT_TELEMETRY_SNAPSHOT"
+        const val EXTRA_REQUEST_ID = "request_id"
         private const val MAX_CONTEXT_CHARS = 128
         private const val MAX_SHOWN_SUMMARY_CHARS = 160
         private const val MAX_ACTIVE_WORD_CHARS = 64
         private const val MAX_DRAFT_COMMIT_CHARS = 8_192
         private val WHITESPACE_RE = Regex("\\s+")
+
+        /**
+         * Enforces strict session-token fencing for UI events:
+         * - `sessionToken == null`: intentionally sessionless UI interaction (`session_id = NULL`).
+         * - `sessionToken != null`: must match the currently open `activeSessionToken` (> 0) with
+         *   a valid `activeSessionId` (> 0); otherwise the event is stale and MUST be rejected so
+         *   summaries or active words from a closed/paused/private session are never persisted.
+         */
+        internal fun resolveUiEventSession(
+            sessionToken: Long?,
+            activeSessionToken: Long,
+            activeSessionId: Long,
+        ): UiEventSessionResolution {
+            if (sessionToken == null) return UiEventSessionResolution.Sessionless
+            if (sessionToken <= 0L || sessionToken != activeSessionToken || activeSessionId <= 0L) {
+                return UiEventSessionResolution.RejectedStale
+            }
+            return UiEventSessionResolution.Active(activeSessionId)
+        }
 
         @Volatile
         private var instance: TelemetryRepository? = null

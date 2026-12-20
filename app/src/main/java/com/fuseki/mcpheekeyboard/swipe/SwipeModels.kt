@@ -134,6 +134,23 @@ class KeyGeometry(
         }
         return result.copyOf(outCount)
     }
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is KeyGeometry) return false
+        return maxLetterRowY == other.maxLetterRowY &&
+            keyX.contentEquals(other.keyX) &&
+            keyY.contentEquals(other.keyY) &&
+            mergedGroups.contentEquals(other.mergedGroups)
+    }
+
+    override fun hashCode(): Int {
+        var result = keyX.contentHashCode()
+        result = 31 * result + keyY.contentHashCode()
+        result = 31 * result + mergedGroups.contentHashCode()
+        result = 31 * result + maxLetterRowY.hashCode()
+        return result
+    }
 }
 
 /** Canonical QWERTY geometry and polyline math used by both SwipeDecoder and KeyboardView. */

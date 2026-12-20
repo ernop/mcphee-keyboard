@@ -135,6 +135,8 @@ class TapWordSuggester private constructor(
     @Volatile
     private var userOverlay: UserOverlay = UserOverlay.EMPTY
 
+    private val geometryCalibrationLock = Any()
+
     @Volatile
     private var currentTouchProfile: TouchCalibration.Profile = TouchCalibration.EMPTY
 
@@ -148,14 +150,37 @@ class TapWordSuggester private constructor(
     private var personalModel: PersonalTypingModel = PersonalTypingModel.EMPTY
 
     fun updateTouchCalibration(profile: TouchCalibration.Profile) {
-        currentTouchProfile = profile
-        calibratedCenters = CalibratedKeyCenters.fromProfile(profile, currentLayoutGeometry)
+        synchronized(geometryCalibrationLock) {
+            currentTouchProfile = profile
+            calibratedCenters = CalibratedKeyCenters.fromProfile(profile, currentLayoutGeometry)
+        }
     }
 
-    fun updateLayoutGeometry(geometry: KeyGeometry) {
-        currentLayoutGeometry = geometry
-        calibratedCenters = CalibratedKeyCenters.fromProfile(currentTouchProfile, geometry)
+    /**
+     * Switches spatial tap geometry synchronously. Whenever [geometry] differs from the previous
+     * layout geometry, any retained [currentTouchProfile] from the old layout is cleared atomically
+     * (unless an explicit replacement [touchProfile] is provided) so stale offsets are never
+     * combined with the new physical key layout while async calibration loads.
+     */
+    fun updateLayoutGeometry(
+        geometry: KeyGeometry,
+        touchProfile: TouchCalibration.Profile? = null,
+    ) {
+        synchronized(geometryCalibrationLock) {
+            val nextProfile = when {
+                touchProfile != null -> touchProfile
+                geometry != currentLayoutGeometry -> TouchCalibration.EMPTY
+                else -> currentTouchProfile
+            }
+            currentLayoutGeometry = geometry
+            currentTouchProfile = nextProfile
+            calibratedCenters = CalibratedKeyCenters.fromProfile(nextProfile, geometry)
+        }
     }
+
+    internal fun activeTouchCalibrationForTest(): TouchCalibration.Profile = currentTouchProfile
+
+    internal fun activeLayoutGeometryForTest(): KeyGeometry = currentLayoutGeometry
 
     fun updatePersonalModel(model: PersonalTypingModel) {
         personalModel = model

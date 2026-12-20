@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Pulls a verified, atomic local typing telemetry SQLite snapshot from an ADB-connected device
-# into eval/data/ and runs offline evaluation summary. Works on Linux, macOS, and Windows Git Bash.
+# Pulls a verified, atomic, request-scoped local typing telemetry SQLite snapshot from an
+# ADB-connected device into eval/data/ and runs offline evaluation summary.
+# Uses one coordinated broadcast export protocol (no PID-check / raw WAL copy races).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -46,67 +47,111 @@ if ! command -v python3 >/dev/null 2>&1; then
 fi
 
 PKG="com.fuseki.mcpheekeyboard"
+RECEIVER="$PKG/.telemetry.TelemetrySnapshotReceiver"
 ACTION_SNAPSHOT="com.fuseki.mcpheekeyboard.ACTION_EXPORT_TELEMETRY_SNAPSHOT"
 STAMP="$(date +%Y%m%d-%H%M%S)"
+REQ_ID="$(python3 -c 'import secrets; print(secrets.token_hex(12))')"
 DATA_DIR="$ROOT/eval/data"
-STAGE_DIR="$DATA_DIR/raw-$STAMP"
-OUT_DB="$DATA_DIR/telemetry-$STAMP.db"
-TMP_OUT_DB="$DATA_DIR/.telemetry-$STAMP.db.tmp"
-TMP_LATEST_DB="$DATA_DIR/.latest-$STAMP.db.tmp"
+OUT_DB="$DATA_DIR/telemetry-${STAMP}-${REQ_ID:0:8}.db"
+TMP_OUT_DB="$DATA_DIR/.telemetry-${STAMP}-${REQ_ID}.db.tmp"
+TMP_LATEST_DB="$DATA_DIR/.latest-${STAMP}-${REQ_ID}.db.tmp"
 LATEST_DB="$DATA_DIR/latest.db"
-mkdir -p "$STAGE_DIR"
+REMOTE_REL=""
+mkdir -p "$DATA_DIR"
+
 cleanup() {
-  rm -rf "$STAGE_DIR" "$TMP_OUT_DB" "$TMP_LATEST_DB"
+  rm -f "$TMP_OUT_DB" "$TMP_LATEST_DB"
+  if [[ -n "$REMOTE_REL" ]]; then
+    adb "${DEVICE_ARG[@]}" shell "run-as $PKG rm -f files/$REMOTE_REL files/${REMOTE_REL}.tmp" >/dev/null 2>&1 || true
+  fi
 }
 trap cleanup EXIT
 
-# 1. Primary path: ask the running KeyboardService (via DUMP-gated ordered broadcast) to flush its
-# single-writer queue and emit a verified standalone VACUUM INTO snapshot at files/telemetry_snapshot.db.
-BCAST_OUT="$(adb "${DEVICE_ARG[@]}" shell am broadcast -a "$ACTION_SNAPSHOT" -p "$PKG" 2>&1 || true)"
+# 1. Single coordinated export protocol: send a DUMP-gated explicit broadcast with a unique
+# request_id so Android wakes TelemetrySnapshotReceiver (even when the app process is cold),
+# drains TelemetryRepository's single-writer queue, and writes a request-specific verified snapshot.
+# Flag 0x00000020 (FLAG_INCLUDE_STOPPED_PACKAGES) lets ADB reach a stopped debuggable package too.
+BCAST_OUT="$(adb "${DEVICE_ARG[@]}" shell am broadcast \
+  -a "$ACTION_SNAPSHOT" \
+  -n "$RECEIVER" \
+  -f 0x00000020 \
+  --es request_id "$REQ_ID" 2>&1)" || {
+  echo "ERROR: Snapshot export broadcast command failed:" >&2
+  echo "$BCAST_OUT" >&2
+  exit 1
+}
 
-if [[ "$BCAST_OUT" == *"SNAPSHOT_OK"* ]]; then
-  echo "On-device atomic snapshot ready: $(echo "$BCAST_OUT" | grep -o 'SNAPSHOT_OK[^"]*')"
-  MSYS_NO_PATHCONV=1 adb "${DEVICE_ARG[@]}" exec-out \
-    "run-as $PKG cat files/telemetry_snapshot.db" > "$TMP_OUT_DB"
-  adb "${DEVICE_ARG[@]}" shell "run-as $PKG rm -f files/telemetry_snapshot.db" >/dev/null 2>&1 || true
-else
-  # Process not running (quiescent) -> safe to pull databases/mcphee_telemetry.db* and consolidate WAL.
-  PID_OUT="$(adb "${DEVICE_ARG[@]}" shell "pidof $PKG || true" | tr -d '\r\n ')"
-  if [[ -n "$PID_OUT" ]]; then
-    echo "ERROR: $PKG is running (pid=$PID_OUT) but did not respond with SNAPSHOT_OK to $ACTION_SNAPSHOT." >&2
-    echo "Broadcast output: $BCAST_OUT" >&2
-    echo "Refusing unsafe live WAL copy. Focus a text field so KeyboardService is bound (or force-stop the app), then retry." >&2
-    exit 1
-  fi
+PARSED_META="$(python3 - "$REQ_ID" "$BCAST_OUT" <<'PY'
+import re, sys
 
-  MSYS_NO_PATHCONV=1 adb "${DEVICE_ARG[@]}" exec-out \
-    "run-as $PKG sh -c 'cd databases && tar cf - mcphee_telemetry.db*'" \
-    | tar xf - -C "$STAGE_DIR"
+req_id, out = sys.argv[1], sys.argv[2]
+m = re.search(r'result=(-?\d+)', out)
+result_code = int(m.group(1)) if m else None
+data_m = re.search(r'data="([^"]*)"', out)
+data_str = data_m.group(1) if data_m else ""
 
-  if [[ ! -f "$STAGE_DIR/mcphee_telemetry.db" ]]; then
-    echo "ERROR: mcphee_telemetry.db not found inside $PKG (type at least once first)." >&2
-    exit 1
-  fi
+if result_code != -1 or not data_str.startswith("SNAPSHOT_OK "):
+    print(f"ERROR: On-device snapshot export failed (result={result_code}): {data_str or out.strip()}", file=sys.stderr)
+    sys.exit(1)
 
-  PY_STAGE="$(adb_host_path "$STAGE_DIR/mcphee_telemetry.db")"
-  PY_TMP_OUT="$(adb_host_path "$TMP_OUT_DB")"
-  python3 -c '
-import sqlite3, sys
-src_db, out_db = sys.argv[1], sys.argv[2]
-conn = sqlite3.connect(src_db)
-conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-dst = sqlite3.connect(out_db)
-conn.backup(dst)
-dst.close()
-conn.close()
-' "$PY_STAGE" "$PY_TMP_OUT"
-fi
+kv = {}
+for token in data_str.split()[1:]:
+    if "=" in token:
+        k, v = token.split("=", 1)
+        kv[k] = v
 
-# 2. Mandatory integrity & schema verification BEFORE publishing to OUT_DB / latest.db.
+expected_rel = f"telemetry_snapshots/telemetry_snapshot_{req_id}.db"
+if kv.get("request_id") != req_id:
+    print(f"ERROR: Snapshot request_id mismatch: expected={req_id} got={kv.get('request_id')}", file=sys.stderr)
+    sys.exit(1)
+if kv.get("file") != expected_rel:
+    print(f"ERROR: Unexpected snapshot path: expected={expected_rel} got={kv.get('file')}", file=sys.stderr)
+    sys.exit(1)
+sha = kv.get("sha256", "")
+if not re.fullmatch(r"[0-9a-f]{64}", sha):
+    print(f"ERROR: Invalid snapshot sha256 metadata: {sha!r}", file=sys.stderr)
+    sys.exit(1)
+for key in ("v", "sessions", "keys", "bytes"):
+    if not kv.get(key, "").isdigit():
+        print(f"ERROR: Missing or invalid numeric field {key}={kv.get(key)!r}", file=sys.stderr)
+        sys.exit(1)
+
+print(f"{expected_rel}\t{kv['v']}\t{kv['sessions']}\t{kv['keys']}\t{kv['bytes']}\t{sha}")
+PY
+)"
+
+IFS=$'\t' read -r REMOTE_REL EXPECT_UV EXPECT_SESSIONS EXPECT_KEYS EXPECT_BYTES EXPECT_SHA256 <<< "$PARSED_META"
+echo "On-device atomic snapshot ready: request_id=$REQ_ID v=$EXPECT_UV sessions=$EXPECT_SESSIONS keys=$EXPECT_KEYS bytes=$EXPECT_BYTES"
+
+MSYS_NO_PATHCONV=1 adb "${DEVICE_ARG[@]}" exec-out \
+  "run-as $PKG cat files/$REMOTE_REL" > "$TMP_OUT_DB"
+
+# 2. Mandatory byte-size, SHA-256 identity/freshness, SQLite integrity, and row-count verification
+# BEFORE publishing to OUT_DB / latest.db.
 PY_VERIFY="$(adb_host_path "$TMP_OUT_DB")"
-python3 -c '
-import sqlite3, sys
-db_path = sys.argv[1]
+python3 - "$PY_VERIFY" "$EXPECT_BYTES" "$EXPECT_SHA256" "$EXPECT_UV" "$EXPECT_SESSIONS" "$EXPECT_KEYS" <<'PY'
+import hashlib, os, sqlite3, sys
+
+db_path, exp_bytes, exp_sha, exp_uv, exp_sessions, exp_keys = sys.argv[1:7]
+exp_bytes = int(exp_bytes)
+exp_uv = int(exp_uv)
+exp_sessions = int(exp_sessions)
+exp_keys = int(exp_keys)
+
+actual_bytes = os.path.getsize(db_path)
+if actual_bytes != exp_bytes:
+    print(f"ERROR: Pulled snapshot size mismatch: expected={exp_bytes} got={actual_bytes}", file=sys.stderr)
+    sys.exit(1)
+
+h = hashlib.sha256()
+with open(db_path, "rb") as f:
+    for chunk in iter(lambda: f.read(65536), b""):
+        h.update(chunk)
+actual_sha = h.hexdigest()
+if actual_sha != exp_sha:
+    print(f"ERROR: Pulled snapshot SHA-256 mismatch: expected={exp_sha} got={actual_sha}", file=sys.stderr)
+    sys.exit(1)
+
 conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
 check = conn.execute("PRAGMA integrity_check").fetchall()
 if check != [("ok",)]:
@@ -116,8 +161,17 @@ uv = conn.execute("PRAGMA user_version").fetchone()[0]
 sessions = conn.execute("SELECT COUNT(*) FROM typing_sessions").fetchone()[0]
 keys = conn.execute("SELECT COUNT(*) FROM key_events").fetchone()[0]
 conn.close()
-print(f"Verified SQLite integrity_check=ok (user_version={uv}, sessions={sessions}, key_events={keys})")
-' "$PY_VERIFY"
+
+if uv != exp_uv or sessions != exp_sessions or keys != exp_keys:
+    print(
+        f"ERROR: Snapshot metadata mismatch: expected=(v={exp_uv}, sessions={exp_sessions}, keys={exp_keys}) "
+        f"got=(v={uv}, sessions={sessions}, keys={keys})",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+
+print(f"Verified SQLite integrity_check=ok sha256={actual_sha[:12]}.. (user_version={uv}, sessions={sessions}, key_events={keys})")
+PY
 
 # 3. Atomic publish so eval/data/latest.db is never half-written or corrupt.
 cp "$TMP_OUT_DB" "$TMP_LATEST_DB"

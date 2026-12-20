@@ -82,6 +82,15 @@ class PersonalTypingModel private constructor(
         val outcome: String = "applied",
     )
 
+    enum class TextSource {
+        /** Distinct user-authored draft (`enter_send`, `clear_all`, or unsent live text at close). */
+        DRAFT_COMMIT,
+        /** Pre-fix `draft_commits(trigger='session_close')` row that may echo a prior `enter_send`. */
+        LEGACY_SESSION_CLOSE_DRAFT,
+        /** Session-end `typing_sessions.final_text` mirror (only counted when not already in drafts). */
+        SESSION_FINAL_TEXT,
+    }
+
     class Builder(
         private val isVerifiedWord: (String) -> Boolean,
     ) {
@@ -95,7 +104,7 @@ class PersonalTypingModel private constructor(
 
         private val sessionUnigramCounts = HashMap<String, Int>(1024)
         private val unknownSessionSeen = HashMap<String, HashSet<Long>>()
-        private val seenSessionTexts = HashSet<Pair<Long, String>>()
+        private val lastDraftBySession = HashMap<Long, String>()
         private val distinctSessions = HashSet<Long>()
         private val bigramCounts = HashMap<String, HashMap<String, Int>>(1024)
         private val pendingAccepts = ArrayList<PendingCorrection>()
@@ -105,22 +114,45 @@ class PersonalTypingModel private constructor(
         private var sessionTotalTokens = 0
 
         /**
-         * Adds a session's committed text. When [sessionId] is provided (the real SQLite session
-         * ID), duplicate text across `draft_commits` and `typing_sessions.final_text` for the same
-         * session is deduplicated and multiple drafts in one session count as ONE distinct session
-         * toward the 3-session unknown-word promotion threshold.
+         * Adds a session's committed text.
+         *
+         * - Distinct [TextSource.DRAFT_COMMIT] entries within one [sessionId] are ALL counted so
+         *   legitimate repeated messages (e.g. sending "sounds good" twice in one chat session)
+         *   preserve their real unigram/bigram counts, while still counting as ONE distinct session
+         *   toward the 3-session unknown-word promotion threshold.
+         * - [TextSource.LEGACY_SESSION_CLOSE_DRAFT] and [TextSource.SESSION_FINAL_TEXT] skip only
+         *   when they mirror the session's immediately preceding recorded draft, preventing
+         *   double-counting across `draft_commits` and `typing_sessions.final_text`.
          */
-        fun addSessionText(finalText: String?, sessionId: Long? = null) {
+        fun addSessionText(
+            finalText: String?,
+            sessionId: Long? = null,
+            source: TextSource = TextSource.DRAFT_COMMIT,
+        ) {
             if (finalText.isNullOrBlank()) return
             val trimmed = finalText.trim()
             if (trimmed.isEmpty()) return
-            val sidKey = if (sessionId != null && sessionId > 0L) {
-                sessionId
+            val realSid = sessionId != null && sessionId > 0L
+            val sidKey = if (realSid) {
+                sessionId!!
             } else {
                 --syntheticSessionSeq
             }
-            if (sessionId != null && sessionId > 0L && !seenSessionTexts.add(sidKey to trimmed)) {
-                return
+            if (realSid) {
+                val prevDraft = lastDraftBySession[sidKey]
+                when (source) {
+                    TextSource.DRAFT_COMMIT -> {
+                        lastDraftBySession[sidKey] = trimmed
+                    }
+                    TextSource.LEGACY_SESSION_CLOSE_DRAFT -> {
+                        if (prevDraft == trimmed) return
+                        lastDraftBySession[sidKey] = trimmed
+                    }
+                    TextSource.SESSION_FINAL_TEXT -> {
+                        if (prevDraft == trimmed) return
+                        lastDraftBySession[sidKey] = trimmed
+                    }
+                }
             }
             val tokens = extractCleanTokens(trimmed)
             if (tokens.isEmpty()) return

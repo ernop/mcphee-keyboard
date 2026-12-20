@@ -34,19 +34,6 @@ class SwipeDecoder private constructor(
         val templatesXY: FloatArray,
     )
 
-    private val geometryLock = Any()
-    private val geometryCache = HashMap<KeyGeometry, GeometryState>(4).apply {
-        put(
-            SwipeGeometry.DEFAULT_GEOMETRY,
-            GeometryState(SwipeGeometry.DEFAULT_GEOMETRY, defaultTemplateLens, defaultTemplatesXY),
-        )
-    }
-
-    @Volatile
-    private var activeGeometryState: GeometryState = geometryCache.getValue(SwipeGeometry.DEFAULT_GEOMETRY)
-
-    private var lastCustomWords: List<String> = emptyList()
-
     private class CustomEntry(
         val display: String,
         val collapsed: String,
@@ -58,13 +45,40 @@ class SwipeDecoder private constructor(
     )
 
     private class CustomOverlay(
+        val geometry: KeyGeometry,
         val entries: Array<CustomEntry>,
         val bucketEntries: Array<Array<CustomEntry>?>,
     ) {
         companion object {
-            val EMPTY = CustomOverlay(emptyArray(), arrayOfNulls(BUCKET_COUNT))
+            fun emptyFor(geometry: KeyGeometry): CustomOverlay =
+                CustomOverlay(geometry, emptyArray(), arrayOfNulls(BUCKET_COUNT))
         }
     }
+
+    /**
+     * Immutable publication snapshot pairing base templates and custom-word templates built for
+     * the exact same [KeyGeometry] so concurrent [decode] calls never mix layouts.
+     */
+    private class DecoderSnapshot(
+        val base: GeometryState,
+        val custom: CustomOverlay,
+    )
+
+    private val stateLock = Any()
+    private val geometryCache = HashMap<KeyGeometry, GeometryState>(4).apply {
+        put(
+            SwipeGeometry.DEFAULT_GEOMETRY,
+            GeometryState(SwipeGeometry.DEFAULT_GEOMETRY, defaultTemplateLens, defaultTemplatesXY),
+        )
+    }
+
+    private var lastCustomWords: List<String> = emptyList()
+
+    @Volatile
+    private var activeSnapshot: DecoderSnapshot = DecoderSnapshot(
+        base = geometryCache.getValue(SwipeGeometry.DEFAULT_GEOMETRY),
+        custom = CustomOverlay.emptyFor(SwipeGeometry.DEFAULT_GEOMETRY),
+    )
 
     data class ScoringConfig(
         val stage1EndDistWeight: Float = 0.55f,
@@ -100,9 +114,6 @@ class SwipeDecoder private constructor(
     }
 
     @Volatile
-    private var customOverlay: CustomOverlay = CustomOverlay.EMPTY
-
-    @Volatile
     private var scoringConfig: ScoringConfig = ScoringConfig.DEFAULT
 
     @Volatile
@@ -117,22 +128,26 @@ class SwipeDecoder private constructor(
     }
 
     /**
-     * Switches swipe template coordinates, endpoint lookups, alignment DP, and turn penalties
-     * to [newGeometry] (e.g. `R2`, `C1`–`C3S` merged QWERTY layouts) with per-geometry caching.
+     * Switches swipe template coordinates, endpoint lookups, alignment DP, and custom-word
+     * templates to [newGeometry] as one immutable [DecoderSnapshot] publication.
      */
     fun updateLayoutGeometry(newGeometry: KeyGeometry) {
-        if (activeGeometryState.geometry === newGeometry) return
-        val builtState: GeometryState
-        val wordsToRebuild: List<String>
-        synchronized(geometryLock) {
-            if (activeGeometryState.geometry === newGeometry) return
-            builtState = geometryCache.getOrPut(newGeometry) { buildGeometryState(newGeometry) }
-            activeGeometryState = builtState
-            wordsToRebuild = lastCustomWords
+        if (activeSnapshot.base.geometry == newGeometry) return
+        synchronized(stateLock) {
+            if (activeSnapshot.base.geometry == newGeometry) return
+            val builtState = geometryCache.getOrPut(newGeometry) { buildGeometryState(newGeometry) }
+            val rebuiltCustom = if (lastCustomWords.isEmpty()) {
+                CustomOverlay.emptyFor(builtState.geometry)
+            } else {
+                buildCustomOverlay(lastCustomWords, builtState.geometry)
+            }
+            activeSnapshot = DecoderSnapshot(builtState, rebuiltCustom)
         }
-        if (wordsToRebuild.isNotEmpty()) {
-            rebuildCustomOverlay(wordsToRebuild, builtState.geometry)
-        }
+    }
+
+    internal fun activeSnapshotGeometriesForTest(): Pair<KeyGeometry, KeyGeometry> {
+        val snap = activeSnapshot
+        return snap.base.geometry to snap.custom.geometry
     }
 
     private fun buildGeometryState(geom: KeyGeometry): GeometryState {
@@ -166,18 +181,23 @@ class SwipeDecoder private constructor(
         get() = bigrams.size
 
     val customWordCount: Int
-        get() = customOverlay.entries.size
+        get() = activeSnapshot.custom.entries.size
 
     fun updateCustomWords(words: Collection<String>) {
         val snap = words.toList()
-        val geom = synchronized(geometryLock) {
+        synchronized(stateLock) {
             lastCustomWords = snap
-            activeGeometryState.geometry
+            val base = activeSnapshot.base
+            val rebuiltCustom = if (snap.isEmpty()) {
+                CustomOverlay.emptyFor(base.geometry)
+            } else {
+                buildCustomOverlay(snap, base.geometry)
+            }
+            activeSnapshot = DecoderSnapshot(base, rebuiltCustom)
         }
-        rebuildCustomOverlay(snap, geom)
     }
 
-    private fun rebuildCustomOverlay(words: List<String>, geom: KeyGeometry) {
+    private fun buildCustomOverlay(words: List<String>, geom: KeyGeometry): CustomOverlay {
         val list = ArrayList<CustomEntry>(words.size)
         val bucketLists = arrayOfNulls<ArrayList<CustomEntry>>(BUCKET_COUNT)
         val seen = HashSet<String>(words.size)
@@ -232,7 +252,7 @@ class SwipeDecoder private constructor(
                 frozenBuckets[i] = b.toTypedArray()
             }
         }
-        customOverlay = CustomOverlay(list.toTypedArray(), frozenBuckets)
+        return CustomOverlay(geom, list.toTypedArray(), frozenBuckets)
     }
 
     fun decode(
@@ -291,7 +311,8 @@ class SwipeDecoder private constructor(
         val ex = uXY[(SAMPLE_COUNT - 1) * 2]
         val ey = uXY[(SAMPLE_COUNT - 1) * 2 + 1]
 
-        val geomState = activeGeometryState
+        val snapshot = activeSnapshot
+        val geomState = snapshot.base
         val geom = geomState.geometry
         val templateLens = geomState.templateLens
         val templatesXY = geomState.templatesXY
@@ -302,7 +323,7 @@ class SwipeDecoder private constructor(
         val stage1Pool = ArrayList<Stage1Hit>(96)
         val maxTemplateLen = userLen * 2.4f + 1.2f
         val minTemplateLen = userLen * 0.42f
-        val overlay = customOverlay
+        val overlay = snapshot.custom
 
         for (sk in startKeys) {
             val sd = hypot(geom.keyX(sk) - sx, geom.keyY(sk) - sy)

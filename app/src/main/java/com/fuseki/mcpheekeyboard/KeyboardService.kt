@@ -356,9 +356,11 @@ class KeyboardService :
                 prevConfig.numberRowEnabled != nextConfig.numberRowEnabled
             )
         if (geometryChanged) {
-            // Clear stale layout calibration BEFORE applyPrefsToViews() so the old layout's profile
-            // is never installed onto the new physical layout geometry.
+            // Clear stale layout calibration synchronously in BOTH KeyboardService and
+            // SwipeEngineHolder/TapWordSuggester BEFORE applyPrefsToViews() so the old layout's
+            // profile is never combined with the new physical layout geometry.
             latestTouchCalibration = TouchCalibration.EMPTY
+            SwipeEngineHolder.updateTouchCalibration(TouchCalibration.EMPTY)
         }
         layoutChangerOpen = prefsStore.layoutChangerOpen
         applyPrefsToViews()
@@ -1050,14 +1052,17 @@ class KeyboardService :
         }
         val nowMs = System.currentTimeMillis()
         val nowMonoMs = SystemClock.uptimeMillis()
-        if (!finalText.isNullOrBlank() && allowCapture) {
+        // Only record a closing draft commit when genuinely unsent text remains in the live field;
+        // if finalText came solely from cachedPreSendText, that message was already committed via
+        // `enter_send` and must not be echoed as a duplicate draft_commits row.
+        if (!liveText.isNullOrBlank() && allowCapture) {
             repo.recordDraftCommit(
                 sessionToken = closingToken,
                 tsMs = nowMs,
                 appPackage = currentPackageName,
-                trigger = "session_close",
-                text = finalText,
-                issueCount = finalIssueCount,
+                trigger = "session_close_unsent",
+                text = liveText,
+                issueCount = latestAnalysis?.counts?.total,
             )
             repo.recordMessageRevision(
                 sessionToken = closingToken,
@@ -1067,8 +1072,8 @@ class KeyboardService :
                 reason = "session_close",
                 caretStart = lastSelectionStart.takeIf { it >= 0 },
                 caretEnd = lastSelectionEnd.takeIf { it >= 0 },
-                text = finalText,
-                issueCount = finalIssueCount,
+                text = liveText,
+                issueCount = latestAnalysis?.counts?.total,
                 shadowDiverged = null,
                 qwertyDesign = prefsStore.qwertyDesign.id,
             )
@@ -1226,17 +1231,18 @@ class KeyboardService :
         targetOperationId: String? = null,
     ) {
         if (!shouldRecordTelemetry()) return
+        val sessionToken = telemetrySessionToken.takeIf { telemetrySessionOpen && it > 0L }
         telemetryRepository?.recordUiEvent(
-            sessionToken = telemetrySessionToken.takeIf { telemetrySessionOpen && it > 0L },
+            sessionToken = sessionToken,
             tsMs = System.currentTimeMillis(),
             eventMonoMs = SystemClock.uptimeMillis(),
-            messageId = currentMessageId,
+            messageId = if (sessionToken != null) currentMessageId else null,
             controlId = controlId,
             action = action,
             drawerMode = drawerMode.name,
             shownSummary = shownSummary,
             issueCount = latestAnalysis?.counts?.total,
-            activeWord = activeWord,
+            activeWord = if (sessionToken != null) activeWord else null,
             outcome = outcome,
             errorCode = errorCode,
             operationId = operationId,
@@ -1901,13 +1907,6 @@ class KeyboardService :
         } else {
             null
         }
-        val survivalUpdate = tapSurvivalTracker.onWordFinalized(
-            typedWord = slice.word,
-            finalWord = suggestion.word,
-            isAutoCorrect = false,
-        )
-        applyTapSurvival(survivalUpdate)
-        currentWordSeq++
         val afterRemainder = effectiveAfter.substring(slice.charsAfterCursor.coerceAtMost(effectiveAfter.length))
         val addSpace = TextEditPlanner.shouldAppendTrailingSpace(afterRemainder)
         val trailing = if (addSpace) " " else ""
@@ -1955,7 +1954,20 @@ class KeyboardService :
         val applied = deletedOk && committedOk
         val outcome = if (applied) "applied" else "editor_rejected"
         val errCode = if (applied) null else "IC_COMMIT_FALSE"
-        if (shouldRecordTelemetry() && telemetrySessionOpen) {
+        // Resolve tap survival and feedback impression ONLY after verified editor acceptance;
+        // preserve uncertainty (survived = NULL) when the host editor rejects the edit.
+        applyTapSurvival(
+            tapSurvivalTracker.onWordFinalizedIfApplied(
+                applied = applied,
+                typedWord = slice.word,
+                finalWord = suggestion.word,
+                isAutoCorrect = false,
+            ),
+        )
+        if (applied) {
+            currentWordSeq++
+        }
+        if (applied && shouldRecordTelemetry() && telemetrySessionOpen) {
             telemetryRepository?.resolveCurrentFeedbackImpression(telemetrySessionToken, clickMonoMs, "accepted")
         }
         recordCorrectionTelemetry(
@@ -5216,11 +5228,8 @@ class KeyboardService :
             ic.commitText("", 1)
         } else {
             tapStream.popLast()
-            val deletedToken = tapSurvivalTracker.onSingleBackspace()
-            if (deletedToken != null) {
-                applyTapSurvival(TapSurvivalTracker.SurvivalUpdate(failedTokens = listOf(deletedToken)))
-            }
-            ic.deleteSurroundingTextInCodePoints(1, 0)
+            val deletedOk = ic.deleteSurroundingTextInCodePoints(1, 0)
+            applyTapSurvival(tapSurvivalTracker.onSingleBackspaceIfApplied(deletedOk))
         }
         recordKeyTelemetry(
             eventType = "backspace",
@@ -5304,12 +5313,6 @@ class KeyboardService :
         suppressedReSuggest = null
         clearActiveSuggestions(clearNextWords = true)
         activeTapTrace.clear()
-        if (activeBefore != null) {
-            applyTapSurvival(TapSurvivalTracker.SurvivalUpdate(keptTokens = tapSurvivalTracker.onWordCommittedUnchanged()))
-        } else {
-            tapSurvivalTracker.clearActiveWord()
-        }
-        currentWordSeq++
         cursorWordContext = null
         recordKeyTelemetry(
             eventType = "enter",
@@ -5330,6 +5333,7 @@ class KeyboardService :
             action == EditorInfo.IME_ACTION_NEXT ||
             action == EditorInfo.IME_ACTION_PREVIOUS
 
+        val enterApplied: Boolean
         if (
             !noEnterAction &&
             (explicitSearchOrNavAction || (!multiLine && action != EditorInfo.IME_ACTION_NONE && action != EditorInfo.IME_ACTION_UNSPECIFIED))
@@ -5363,11 +5367,12 @@ class KeyboardService :
             currentMessageId = TelemetryIds.newOperationId("msg")
             lastRecordedRevisionKey = null
             invalidateLocalTypingState()
-            ic.performEditorAction(action)
+            enterApplied = ic.performEditorAction(action)
         } else if (!multiLine && noEnterAction) {
             invalidateLocalTypingState()
-            ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
-            ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
+            val downOk = ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
+            val upOk = ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
+            enterApplied = downOk && upOk
         } else {
             if (localTypingSynced && !hasSelection) {
                 localPrevWord = null
@@ -5377,7 +5382,18 @@ class KeyboardService :
             } else {
                 invalidateLocalTypingState()
             }
-            ic.commitText("\n", 1)
+            enterApplied = ic.commitText("\n", 1)
+        }
+        if (activeBefore != null) {
+            applyTapSurvival(tapSurvivalTracker.onWordCommittedUnchangedIfApplied(enterApplied))
+            if (enterApplied) {
+                currentWordSeq++
+            }
+        } else {
+            tapSurvivalTracker.clearActiveWord()
+            if (enterApplied) {
+                currentWordSeq++
+            }
         }
         renderStrip()
         applyLocalAutoShiftAfterBoundary("\n", '\n')
@@ -5566,13 +5582,16 @@ class KeyboardService :
             }
             val acOpId = TelemetryIds.newOperationId("ac")
             applyTapSurvival(
-                tapSurvivalTracker.onWordFinalized(
+                tapSurvivalTracker.onWordFinalizedIfApplied(
+                    applied = autoApplied,
                     typedWord = currentWord,
                     finalWord = candidate.word,
                     isAutoCorrect = true,
                 ),
             )
-            currentWordSeq++
+            if (autoApplied) {
+                currentWordSeq++
+            }
             if (recordTelem) {
                 if (autoApplied && telemetrySessionOpen) {
                     telemetryRepository?.resolveCurrentFeedbackImpression(
@@ -5621,14 +5640,6 @@ class KeyboardService :
             return
         }
 
-        if (currentWord != null) {
-            applyTapSurvival(
-                TapSurvivalTracker.SurvivalUpdate(keptTokens = tapSurvivalTracker.onWordCommittedUnchanged()),
-            )
-            currentWordSeq++
-        } else {
-            tapSurvivalTracker.clearActiveWord()
-        }
         if (recordTelem && currentWord != null && offeredWords.isNotEmpty() && !offeredWords.first().equals(currentWord, ignoreCase = false)) {
             recordCorrectionTelemetry(
                 kind = "suggestion_ignored",
@@ -5664,7 +5675,15 @@ class KeyboardService :
         } else {
             invalidateLocalTypingState()
         }
-        commitTextWithUndoClear(ic, boundaryText)
+        val boundaryCommitted = commitTextWithUndoClear(ic, boundaryText)
+        if (currentWord != null) {
+            applyTapSurvival(tapSurvivalTracker.onWordCommittedUnchangedIfApplied(boundaryCommitted))
+            if (boundaryCommitted) {
+                currentWordSeq++
+            }
+        } else {
+            tapSurvivalTracker.clearActiveWord()
+        }
         renderStrip()
         applyLocalAutoShiftAfterBoundary(boundaryText, lastCharBeforeBoundary)
         maybeAutoReturnFromSymbols(boundaryText, lastCharBeforeBoundary)
@@ -5874,25 +5893,32 @@ class KeyboardService :
         lastSwipeState = null
         lastAutoCorrectState = null
         activeTapTrace.clear()
-        applyTapSurvival(TapSurvivalTracker.SurvivalUpdate(failedTokens = tapSurvivalTracker.onWordDeleted()))
-        currentWordSeq++
         invalidateLocalTypingState()
 
         val extracted = readExtractedText(ic)
         val currentText = extracted?.text?.toString()
         if (extracted != null && currentText != null) {
-            if (extracted.selectionStart != extracted.selectionEnd) return
+            if (extracted.selectionStart != extracted.selectionEnd) {
+                tapSurvivalTracker.clearActiveWord()
+                return
+            }
             val caret = extracted.selectionStart.coerceIn(0, currentText.length)
             val ctx = TextEditPlanner.findCursorWord(
                 currentText.substring(0, caret),
                 currentText.substring(caret),
-            ) ?: return
+            ) ?: run {
+                tapSurvivalTracker.clearActiveWord()
+                return
+            }
             val (delStart, delEnd) = when (mode) {
                 WordDeleteMode.WHOLE -> (caret - ctx.charsBefore) to (caret + ctx.charsAfter)
                 WordDeleteMode.BEFORE_CURSOR -> (caret - ctx.charsBefore) to caret
                 WordDeleteMode.AFTER_CURSOR -> caret to (caret + ctx.charsAfter)
             }
-            if (delStart >= delEnd) return
+            if (delStart >= delEnd) {
+                tapSurvivalTracker.clearActiveWord()
+                return
+            }
             val deletedSlice = currentText.substring(delStart, delEnd)
             val plan = TextEditPlanner.planReplacement(
                 currentText = currentText,
@@ -5903,11 +5929,17 @@ class KeyboardService :
                 expectedOriginal = deletedSlice,
                 replacement = "",
                 baseOffset = extracted.startOffset,
-            ) ?: return
+            ) ?: run {
+                tapSurvivalTracker.clearActiveWord()
+                return
+            }
             if (!commitPlannedReplacement(ic, extracted.startOffset, plan)) {
+                tapSurvivalTracker.clearActiveWord()
                 showTransientNotice("Delete skipped: editor rejected selection")
                 return
             }
+            applyTapSurvival(tapSurvivalTracker.onWordDeletedIfApplied(true))
+            currentWordSeq++
             hasSelection = false
             val delOpId = TelemetryIds.newOperationId("wd")
             setUndoRecord(if (currentFieldIsPassword) null else plan.undoRecord, delOpId)
@@ -5928,15 +5960,24 @@ class KeyboardService :
                 operationId = delOpId,
             )
         } else {
-            if (hasSelection || !runCatching { ic.getSelectedText(0) }.getOrNull().isNullOrEmpty()) return
+            if (hasSelection || !runCatching { ic.getSelectedText(0) }.getOrNull().isNullOrEmpty()) {
+                tapSurvivalTracker.clearActiveWord()
+                return
+            }
             val before = runCatching { ic.getTextBeforeCursor(64, 0)?.toString() }.getOrNull().orEmpty()
             val after = runCatching { ic.getTextAfterCursor(64, 0)?.toString() }.getOrNull().orEmpty()
-            val ctx = TextEditPlanner.findCursorWord(before, after) ?: return
+            val ctx = TextEditPlanner.findCursorWord(before, after) ?: run {
+                tapSurvivalTracker.clearActiveWord()
+                return
+            }
             val beforeSlice = before.substring((before.length - ctx.charsBefore).coerceIn(0, before.length))
             val afterSlice = after.substring(0, ctx.charsAfter.coerceIn(0, after.length))
             val beforeCp = if (mode != WordDeleteMode.AFTER_CURSOR) beforeSlice.codePointCount(0, beforeSlice.length) else 0
             val afterCp = if (mode != WordDeleteMode.BEFORE_CURSOR) afterSlice.codePointCount(0, afterSlice.length) else 0
-            if (beforeCp == 0 && afterCp == 0) return
+            if (beforeCp == 0 && afterCp == 0) {
+                tapSurvivalTracker.clearActiveWord()
+                return
+            }
 
             var delOk = false
             ic.beginBatchEdit()
@@ -5945,6 +5986,10 @@ class KeyboardService :
                 delOk = ic.deleteSurroundingTextInCodePoints(beforeCp, afterCp)
             } finally {
                 ic.endBatchEdit()
+            }
+            applyTapSurvival(tapSurvivalTracker.onWordDeletedIfApplied(delOk))
+            if (delOk) {
+                currentWordSeq++
             }
             val deletedSlice = when (mode) {
                 WordDeleteMode.WHOLE -> beforeSlice + afterSlice
@@ -6218,13 +6263,13 @@ class KeyboardService :
     private fun isTapWordChar(ch: Char): Boolean =
         (ch in 'a'..'z') || (ch in 'A'..'Z') || ch == '\'' || ch == '\u2019'
 
-    private fun commitTextWithUndoClear(ic: InputConnection, text: String) {
+    private fun commitTextWithUndoClear(ic: InputConnection, text: String): Boolean {
         lastUndoRecord = null
         if (lastSwipeState != null) {
             lastSwipeState = null
             renderStrip()
         }
-        ic.commitText(text, 1)
+        return ic.commitText(text, 1)
     }
 
     private fun pasteClipContent(clip: ClipItem) {
