@@ -213,29 +213,50 @@ object KeyboardHitTester {
     }
 
     /**
-     * Computes target keycap font size (in px) scaled to the key's actual [keyWidthPx] x [keyHeightPx]
-     * tile space, before final `Paint.measureText` width clamping.
-     *
-     * Larger tiles on reduced-column boards (C6-C15) get generously scaled single and superkey
-     * glyphs while keeping uniform height across rows and staying compact on 10-column QWERTY.
+     * Formats a merged key's letters without middle dots:
+     * - 1..3 letters render on a single crisp line (e.g., `wer`, `yuh`, `ml`).
+     * - 4+ letters split evenly across two stacked lines (e.g., `qw`/`er`, `qzx`/`ac`, `ijg`/`vfb`).
      */
-    fun resolveKeyTextSizePx(
-        keyWidthPx: Float,
-        keyHeightPx: Float,
+    fun formatMergedKeyLines(orderedChars: String, uppercase: Boolean): Pair<String, String?> {
+        val text = if (uppercase) orderedChars.uppercase() else orderedChars.lowercase()
+        if (text.length < 4) return text to null
+        val splitAt = (text.length + 1) / 2
+        return text.substring(0, splitAt) to text.substring(splitAt)
+    }
+
+    /**
+     * Computes the uniform board-wide target font size (in px) shared by EVERY letter key across
+     * the board (before measuring the widest key line to guarantee zero clipping).
+     *
+     * Boards with 2-line superkeys cap uniformly at `41%` of key height per line so both 2-line and
+     * 1-line letters render at the exact same crisp size; 1-line-only boards scale up to `56%` of
+     * height (capped smoothly by narrowest key width on 10-column QWERTY).
+     */
+    fun resolveBoardLetterCeilingPx(
+        minLetterWidthPx: Float,
+        minLetterHeightPx: Float,
         baseTextSizePx: Float,
-        smallTextSizePx: Float,
-        mergedCharCount: Int,
-        displayLabelLength: Int,
-        isTwoLineStacked: Boolean,
+        hasTwoLineKeys: Boolean,
     ): Float {
-        if (keyWidthPx <= 0f || keyHeightPx <= 0f) return baseTextSizePx
+        if (minLetterWidthPx <= 0f || minLetterHeightPx <= 0f) return baseTextSizePx
+        return if (hasTwoLineKeys) {
+            maxOf(baseTextSizePx * 0.68f, minLetterHeightPx * 0.41f)
+        } else {
+            maxOf(baseTextSizePx, minOf(minLetterHeightPx * 0.56f, minLetterWidthPx * 0.66f))
+        }
+    }
+
+    /** Computes target font size (in px) for non-letter special labels (`Del`, `?123`, `◀W`, `Go`). */
+    fun resolveSpecialKeyTextSizePx(
+        keyHeightPx: Float,
+        smallTextSizePx: Float,
+        labelLength: Int,
+    ): Float {
+        if (keyHeightPx <= 0f) return smallTextSizePx
         return when {
-            isTwoLineStacked -> maxOf(baseTextSizePx * 0.62f, keyHeightPx * 0.39f)
-            mergedCharCount == 3 -> maxOf(baseTextSizePx * 0.74f, keyHeightPx * 0.48f)
-            mergedCharCount >= 2 -> maxOf(baseTextSizePx * 0.86f, keyHeightPx * 0.53f)
-            displayLabelLength > 3 -> maxOf(smallTextSizePx, keyHeightPx * 0.28f)
-            displayLabelLength > 1 -> maxOf(smallTextSizePx * 1.12f, keyHeightPx * 0.31f)
-            else -> maxOf(baseTextSizePx, minOf(keyHeightPx * 0.58f, keyWidthPx * 0.66f))
+            labelLength > 3 -> maxOf(smallTextSizePx, keyHeightPx * 0.28f)
+            labelLength > 1 -> maxOf(smallTextSizePx * 1.08f, keyHeightPx * 0.30f)
+            else -> maxOf(smallTextSizePx * 1.35f, keyHeightPx * 0.42f)
         }
     }
 

@@ -75,6 +75,9 @@ class SettingsActivity : AppCompatActivity() {
 
     private lateinit var checkHaptics: CheckBox
     private lateinit var checkNumberRow: CheckBox
+    private lateinit var checkShowToolRow: CheckBox
+    private lateinit var checkShowSuggestionRow: CheckBox
+    private lateinit var checkAlphabeticalWithinKey: CheckBox
     private lateinit var checkAutoCap: CheckBox
     private lateinit var checkAutoCorrect: CheckBox
     private lateinit var checkSlideTyping: CheckBox
@@ -402,6 +405,9 @@ class SettingsActivity : AppCompatActivity() {
     private fun setupPreferencesSection() {
         checkHaptics = findViewById(R.id.checkHaptics)
         checkNumberRow = findViewById(R.id.checkNumberRow)
+        checkShowToolRow = findViewById(R.id.checkShowToolRow)
+        checkShowSuggestionRow = findViewById(R.id.checkShowSuggestionRow)
+        checkAlphabeticalWithinKey = findViewById(R.id.checkAlphabeticalWithinKey)
         checkAutoCap = findViewById(R.id.checkAutoCap)
         checkAutoCorrect = findViewById(R.id.checkAutoCorrect)
         checkSlideTyping = findViewById(R.id.checkSlideTyping)
@@ -443,6 +449,18 @@ class SettingsActivity : AppCompatActivity() {
         checkNumberRow.setOnCheckedChangeListener { _, isChecked ->
             if (isSyncingPrefViews) return@setOnCheckedChangeListener
             prefsStore.numberRowEnabled = isChecked
+        }
+        checkShowToolRow.setOnCheckedChangeListener { _, isChecked ->
+            if (isSyncingPrefViews) return@setOnCheckedChangeListener
+            prefsStore.showToolRow = isChecked
+        }
+        checkShowSuggestionRow.setOnCheckedChangeListener { _, isChecked ->
+            if (isSyncingPrefViews) return@setOnCheckedChangeListener
+            prefsStore.showSuggestionRow = isChecked
+        }
+        checkAlphabeticalWithinKey.setOnCheckedChangeListener { _, isChecked ->
+            if (isSyncingPrefViews) return@setOnCheckedChangeListener
+            prefsStore.alphabeticalWithinKey = isChecked
         }
         checkAutoCap.setOnCheckedChangeListener { _, isChecked ->
             if (isSyncingPrefViews) return@setOnCheckedChangeListener
@@ -495,6 +513,9 @@ class SettingsActivity : AppCompatActivity() {
         try {
             checkHaptics.isChecked = prefsStore.hapticsEnabled
             checkNumberRow.isChecked = prefsStore.numberRowEnabled
+            checkShowToolRow.isChecked = prefsStore.showToolRow
+            checkShowSuggestionRow.isChecked = prefsStore.showSuggestionRow
+            checkAlphabeticalWithinKey.isChecked = prefsStore.alphabeticalWithinKey
             checkAutoCap.isChecked = prefsStore.autoCapEnabled
             checkAutoCorrect.isChecked = prefsStore.autoCorrectEnabled
             checkSlideTyping.isChecked = prefsStore.slideTypingEnabled

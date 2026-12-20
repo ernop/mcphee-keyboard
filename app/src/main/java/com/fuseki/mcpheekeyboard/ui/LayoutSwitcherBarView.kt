@@ -30,6 +30,9 @@ class LayoutSwitcherBarView(context: Context) : LinearLayout(context) {
         fun onSwapPreviousDesign()
         fun onSelectHeightPreset(preset: PrefsStore.HeightPreset)
         fun onToggleNumberRow()
+        fun onToggleToolRow() {}
+        fun onToggleSuggestionRow() {}
+        fun onToggleAlphabeticalWithinKey() {}
         fun onSelectTouchAdaptMode(mode: PrefsStore.TouchAdaptMode)
         fun onToggleSlideTyping()
         fun onToggleAutoCorrect()
@@ -68,6 +71,9 @@ class LayoutSwitcherBarView(context: Context) : LinearLayout(context) {
     private val designPills = LinkedHashMap<PrefsStore.QwertyDesign, StyledPill>()
     private val heightPills = LinkedHashMap<PrefsStore.HeightPreset, StyledPill>()
     private val numRowPill: StyledPill
+    private val toolRowPill: StyledPill
+    private val suggestRowPill: StyledPill
+    private val alphaKeysPill: StyledPill
     private val adaptPills = LinkedHashMap<PrefsStore.TouchAdaptMode, StyledPill>()
     private val swipePill: StyledPill
     private val autoCorrectPill: StyledPill
@@ -234,7 +240,22 @@ class LayoutSwitcherBarView(context: Context) : LinearLayout(context) {
         numRowPill = makePill("Num Row", minW = dp(62), padH = dp(8), heightPx = dp(30), textSp = 12f) {
             listener?.onToggleNumberRow()
         }
-        optionsRow.addView(numRowPill.view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply { marginEnd = dp(3) })
+        optionsRow.addView(numRowPill.view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply { marginEnd = dp(4) })
+
+        toolRowPill = makePill("Tools Row", minW = dp(68), padH = dp(8), heightPx = dp(30), textSp = 12f) {
+            listener?.onToggleToolRow()
+        }
+        optionsRow.addView(toolRowPill.view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply { marginEnd = dp(4) })
+
+        suggestRowPill = makePill("Suggest Row", minW = dp(78), padH = dp(8), heightPx = dp(30), textSp = 12f) {
+            listener?.onToggleSuggestionRow()
+        }
+        optionsRow.addView(suggestRowPill.view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply { marginEnd = dp(4) })
+
+        alphaKeysPill = makePill("A-Z Keys", minW = dp(64), padH = dp(8), heightPx = dp(30), textSp = 12f) {
+            listener?.onToggleAlphabeticalWithinKey()
+        }
+        optionsRow.addView(alphaKeysPill.view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply { marginEnd = dp(3) })
         optionsRow.addView(makeVerticalDivider(dp(18)))
 
         PrefsStore.TouchAdaptMode.entries.forEachIndexed { idx, mode ->
@@ -339,6 +360,30 @@ class LayoutSwitcherBarView(context: Context) : LinearLayout(context) {
             fg = if (snapshot.numberRowEnabled) textOnAccent else textPrimary,
             bold = snapshot.numberRowEnabled,
             stroke = if (snapshot.numberRowEnabled) null else borderColor,
+        )
+
+        applyStyle(
+            pill = toolRowPill,
+            bg = if (snapshot.showToolRow) accentColor else cardColor,
+            fg = if (snapshot.showToolRow) textOnAccent else textPrimary,
+            bold = snapshot.showToolRow,
+            stroke = if (snapshot.showToolRow) null else borderColor,
+        )
+
+        applyStyle(
+            pill = suggestRowPill,
+            bg = if (snapshot.showSuggestionRow) accentColor else cardColor,
+            fg = if (snapshot.showSuggestionRow) textOnAccent else textPrimary,
+            bold = snapshot.showSuggestionRow,
+            stroke = if (snapshot.showSuggestionRow) null else borderColor,
+        )
+
+        applyStyle(
+            pill = alphaKeysPill,
+            bg = if (snapshot.alphabeticalWithinKey) accentColor else cardColor,
+            fg = if (snapshot.alphabeticalWithinKey) textOnAccent else textPrimary,
+            bold = snapshot.alphabeticalWithinKey,
+            stroke = if (snapshot.alphabeticalWithinKey) null else borderColor,
         )
 
         adaptPills.forEach { (mode, pill) ->

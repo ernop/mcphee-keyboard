@@ -34,6 +34,18 @@ class PrefsStore(context: Context) {
         get() = prefs.getBoolean(KEY_NUMBER_ROW, false)
         set(value) = prefs.edit().putBoolean(KEY_NUMBER_ROW, value).apply()
 
+    var showToolRow: Boolean
+        get() = prefs.getBoolean(KEY_SHOW_TOOL_ROW, true)
+        set(value) = prefs.edit().putBoolean(KEY_SHOW_TOOL_ROW, value).apply()
+
+    var showSuggestionRow: Boolean
+        get() = prefs.getBoolean(KEY_SHOW_SUGGESTION_ROW, true)
+        set(value) = prefs.edit().putBoolean(KEY_SHOW_SUGGESTION_ROW, value).apply()
+
+    var alphabeticalWithinKey: Boolean
+        get() = prefs.getBoolean(KEY_ALPHABETICAL_WITHIN_KEY, false)
+        set(value) = prefs.edit().putBoolean(KEY_ALPHABETICAL_WITHIN_KEY, value).apply()
+
     var autoCapEnabled: Boolean
         get() = prefs.getBoolean(KEY_AUTO_CAP, true)
         set(value) = prefs.edit().putBoolean(KEY_AUTO_CAP, value).apply()
@@ -218,10 +230,10 @@ class PrefsStore(context: Context) {
         ),
         C9_SUPER_NAV(
             id = "c9_super_nav",
-            label = "C9: 18-Key Balanced 8/8/8 (q\u00b7z\u00b7x corner, e inward, top 20% \u232b, R2 ?+Del, R3 l,., \u2190 Space \u2192)",
+            label = "C9: 18-Key Uniform 8/8/8 (qzx corner, equal keys, \u25c0W \u2190 Space \u2192 W\u25b6)",
             shortLabel = "C9 (18k+)",
             chipCode = "C9",
-            summary = "18k 8/8/8 \u00b7 q\u00b7z\u00b7x corner \u00b7 R2 ?+Del \u00b7 R3 l,. \u00b7 \u2190 Space \u2192",
+            summary = "18k 8/8/8 equal keys \u00b7 \u25c0W \u2190 Space \u2192 W\u25b6",
             hasTopLevelNav = false,
             supportsQwertySwipe = true,
             isExperimental = true,
@@ -229,10 +241,10 @@ class PrefsStore(context: Context) {
         ),
         C10_C9_6COL(
             id = "c10_c9_6col",
-            label = "C10: 16-Key 8/7/7 C9 (q\u00b7z\u00b7x corner, i\u00b7j\u00b7g\u00b7v + m\u00b7l · 99.71%)",
+            label = "C10: 16-Key Uniform 8/7/7 (equal keys, ijgv + ml · 99.7%)",
             shortLabel = "C10 (16k)",
             chipCode = "C10",
-            summary = "16k 8/7/7 \u00b7 i\u00b7j\u00b7g\u00b7v m\u00b7l \u00b7 R2 ?+Del \u00b7 99.71%",
+            summary = "16k 8/7/7 equal keys \u00b7 ijgv ml \u00b7 99.7%",
             hasTopLevelNav = false,
             supportsQwertySwipe = true,
             isExperimental = true,
@@ -240,10 +252,10 @@ class PrefsStore(context: Context) {
         ),
         C11_C9_6COL_15K(
             id = "c11_c9_6col_15k",
-            label = "C11: 15-Key 7/7/7 C9 (10.1mm all rows, 24% \u232b, o\u00b7k\u00b7l + c\u00b7b · 99.60%)",
+            label = "C11: 15-Key Uniform 7/7/7 (all 21 keys equal 10.2mm, max 3/key · 97.9%/100% t3)",
             shortLabel = "C11 (15k)",
             chipCode = "C11",
-            summary = "15k 7/7/7 10.1mm \u00b7 24% \u232b \u00b7 o\u00b7k\u00b7l c\u00b7b \u00b7 99.60%",
+            summary = "15k 7/7/7 equal 10.2mm \u00b7 max 3/key \u00b7 97.9%",
             hasTopLevelNav = false,
             supportsQwertySwipe = true,
             isExperimental = true,
@@ -251,10 +263,10 @@ class PrefsStore(context: Context) {
         ),
         C12_C9_6COL_14K(
             id = "c12_c9_6col_14k",
-            label = "C12: 14-Key 7/7/6 C9 (24% \u232b, a\u00b7c + f\u00b7b, 14.4mm R3 letters · 99.44%)",
+            label = "C12: 14-Key Uniform 7/7/6 (equal keys, ac + fb + okl · 99.4%)",
             shortLabel = "C12 (14k)",
             chipCode = "C12",
-            summary = "14k 7/7/6 \u00b7 a\u00b7c f\u00b7b \u00b7 14.4mm R3 \u00b7 99.44%",
+            summary = "14k 7/7/6 equal keys \u00b7 ac fb okl \u00b7 99.4%",
             hasTopLevelNav = false,
             supportsQwertySwipe = true,
             isExperimental = true,
@@ -262,10 +274,10 @@ class PrefsStore(context: Context) {
         ),
         C13_C9_5COL_13K(
             id = "c13_c9_5col_13k",
-            label = "C13: 13-Key 7/6/6 C9 (11.8mm home row d\u00b7f\u00b7b, 14.2mm R3 · 99.18%)",
+            label = "C13: 13-Key Uniform 7/6/6 (equal keys, dfb + ijgv + okl · 99.2%)",
             shortLabel = "C13 (13k)",
             chipCode = "C13",
-            summary = "13k 7/6/6 11.8mm \u00b7 d\u00b7f\u00b7b o\u00b7k\u00b7l \u00b7 99.18%",
+            summary = "13k 7/6/6 equal keys \u00b7 dfb ijgv okl \u00b7 99.2%",
             hasTopLevelNav = false,
             supportsQwertySwipe = true,
             isExperimental = true,
@@ -273,10 +285,10 @@ class PrefsStore(context: Context) {
         ),
         C14_C9_5COL_12K(
             id = "c14_c9_5col_12k",
-            label = "C14: 12-Key 6/6/6 Mega C9 (11.8mm all rows, 24% \u232b, w\u00b7e\u00b7r · 98.73%)",
+            label = "C14: 12-Key Uniform 6/6/6 (all 18 keys equal 11.9mm, max 3/key 1-line · 97.3%)",
             shortLabel = "C14 (12k)",
             chipCode = "C14",
-            summary = "12k 6/6/6 11.8mm \u00b7 24% \u232b \u00b7 w\u00b7e\u00b7r \u00b7 98.73%",
+            summary = "12k 6/6/6 equal 11.9mm \u00b7 max 3/key 1-line \u00b7 97.3%",
             hasTopLevelNav = false,
             supportsQwertySwipe = true,
             isExperimental = true,
@@ -284,10 +296,10 @@ class PrefsStore(context: Context) {
         ),
         C15_C9_4COL_10K(
             id = "c15_c9_4col_10k",
-            label = "C15: 11-Key 6/6/5 Giant C9 (24% \u232b, o\u00b7k\u00b7p + i\u00b7j\u00b7g\u00b7v\u00b7f\u00b7b, 20.8mm n/m\u00b7l · 98.51%)",
+            label = "C15: 11-Key Uniform 6/6/5 (equal keys, max 4/key, qzx wer okp dfb ijgv · 96.8%)",
             shortLabel = "C15 (11k)",
             chipCode = "C15",
-            summary = "11k 6/6/5 \u00b7 24% \u232b \u00b7 o\u00b7k\u00b7p 21mm n/m\u00b7l \u00b7 98.51%",
+            summary = "11k 6/6/5 equal keys \u00b7 max 4/key \u00b7 96.8%",
             hasTopLevelNav = false,
             supportsQwertySwipe = true,
             isExperimental = true,
@@ -295,10 +307,10 @@ class PrefsStore(context: Context) {
         ),
         C16_C9_10K(
             id = "c16_c9_10k",
-            label = "C16: 10-Key 5/6/5 Giant C9 (14mm R0, q\u00b7z\u00b7x\u00b7a\u00b7c, 21mm R2 · 96.7% clean)",
+            label = "C16: 10-Key Uniform 5/6/5 (equal 12-14mm keys, max 4/key · 96.6%)",
             shortLabel = "C16 (10k)",
             chipCode = "C16",
-            summary = "10k 5/6/5 \u00b7 14mm R0 \u00b7 q\u00b7z\u00b7x\u00b7a\u00b7c \u00b7 96.7%",
+            summary = "10k 5/6/5 equal 12-14mm \u00b7 max 4/key \u00b7 96.6%",
             hasTopLevelNav = false,
             supportsQwertySwipe = true,
             isExperimental = true,
@@ -306,10 +318,10 @@ class PrefsStore(context: Context) {
         ),
         C17_C9_9K(
             id = "c17_c9_9k",
-            label = "C17: 9-Key 5/5/5 Symmetric Giant (14-21mm all rows, d\u00b7m\u00b7l · 95.6% clean)",
+            label = "C17: 9-Key Uniform 5/5/5 (all 15 keys equal 14.3mm, max 4/key · 95.2%)",
             shortLabel = "C17 (9k)",
             chipCode = "C17",
-            summary = "9k 5/5/5 \u00b7 14-21mm all rows \u00b7 d\u00b7m\u00b7l \u00b7 95.6%",
+            summary = "9k 5/5/5 equal 14.3mm \u00b7 max 4/key \u00b7 95.2%",
             hasTopLevelNav = false,
             supportsQwertySwipe = true,
             isExperimental = true,
@@ -317,10 +329,10 @@ class PrefsStore(context: Context) {
         ),
         C18_C9_8K(
             id = "c18_c9_8k",
-            label = "C18: 8-Key 5/4/5 T9-Killer QWERTY (23mm R1, beats 8-key T9 by +2.2% · 94.2%)",
+            label = "C18: 8-Key Uniform 5/4/5 T9-Killer (14-18mm equal keys, max 5/key, beats T9 +2% · 93.9%)",
             shortLabel = "C18 (8k)",
             chipCode = "C18",
-            summary = "8k 5/4/5 \u00b7 23mm R1 \u00b7 beats T9 +2.2% \u00b7 94.2%",
+            summary = "8k 5/4/5 equal 14-18mm \u00b7 beats T9 +2% \u00b7 93.9%",
             hasTopLevelNav = false,
             supportsQwertySwipe = true,
             isExperimental = true,
@@ -328,10 +340,10 @@ class PrefsStore(context: Context) {
         ),
         C19_C9_7K(
             id = "c19_c9_7k",
-            label = "C19: 7-Key 5/4/4 Ultra Giant (42mm n\u00b7m\u00b7l paddle, ties 8-key T9 · 92.0%)",
+            label = "C19: 7-Key Uniform 5/4/4 (14-18mm equal keys, max 5/key · 90.2%/98.7% t3)",
             shortLabel = "C19 (7k)",
             chipCode = "C19",
-            summary = "7k 5/4/4 \u00b7 42mm n\u00b7m\u00b7l \u00b7 ties 8k T9 \u00b7 92.0%",
+            summary = "7k 5/4/4 equal 14-18mm \u00b7 max 5/key \u00b7 90.2%",
             hasTopLevelNav = false,
             supportsQwertySwipe = true,
             isExperimental = true,
@@ -339,10 +351,10 @@ class PrefsStore(context: Context) {
         ),
         C20_C9_6K(
             id = "c20_c9_6k",
-            label = "C20: 6-Key 4/4/4 Symmetric Mega (18-42mm all rows, 5 vowels split · 87.7%)",
+            label = "C20: 6-Key Uniform 4/4/4 (all 12 keys equal 17.8mm, 4-5/key, 5 vowels split · 87.3%)",
             shortLabel = "C20 (6k)",
             chipCode = "C20",
-            summary = "6k 4/4/4 \u00b7 18-42mm \u00b7 5 vowels split \u00b7 87.7%",
+            summary = "6k 4/4/4 equal 17.8mm \u00b7 4-5/key \u00b7 87.3%",
             hasTopLevelNav = false,
             supportsQwertySwipe = true,
             isExperimental = true,
@@ -350,10 +362,10 @@ class PrefsStore(context: Context) {
         ),
         C21_C9_5K(
             id = "c21_c9_5k",
-            label = "C21: 5-Key 4/3/4 Five-Vowel Paddle (1 giant key per vowel E/U/O/A/I · 81.9%/96.2% top3)",
+            label = "C21: 5-Key Uniform 3/4/4 Five-Vowel (18-24mm equal keys, 4-6/key, 1/vowel · 82.5%/96.1% t3)",
             shortLabel = "C21 (5k)",
             chipCode = "C21",
-            summary = "5k 4/3/4 \u00b7 1 key/vowel E U O A I \u00b7 96.2% top3",
+            summary = "5k 3/4/4 equal 18-24mm \u00b7 1/vowel \u00b7 82.5%",
             hasTopLevelNav = false,
             supportsQwertySwipe = true,
             isExperimental = true,
@@ -475,6 +487,9 @@ class PrefsStore(context: Context) {
         private const val PREFS_NAME = "mcphee_keyboard_prefs"
         private const val KEY_HAPTICS = "haptics_enabled"
         private const val KEY_NUMBER_ROW = "number_row_enabled"
+        private const val KEY_SHOW_TOOL_ROW = "show_tool_row"
+        private const val KEY_SHOW_SUGGESTION_ROW = "show_suggestion_row"
+        private const val KEY_ALPHABETICAL_WITHIN_KEY = "alphabetical_within_key"
         private const val KEY_AUTO_CAP = "auto_cap_enabled"
         private const val KEY_AUTO_CORRECT = "auto_correct_enabled"
         private const val KEY_SLIDE_TYPING = "slide_typing_enabled"

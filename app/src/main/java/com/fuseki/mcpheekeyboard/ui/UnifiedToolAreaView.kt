@@ -250,6 +250,10 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
 
     // Row 2: stationary far-left letter-sized ✕w + right-aligned tall predictions/global fixes
     // (or full-width bounded multi-line live voice banner while actively dictating)
+    private val mainColumn: LinearLayout
+    private val midDivider: View
+    private val lowerBand: LinearLayout
+    private val sideDivider: View
     private val delWordBtn: TextView
     private val delWordBg: GradientDrawable
     private val lowerLeftDiv: View
@@ -259,11 +263,15 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
     private val voiceTranscriptView: TextView
     private val voiceCancelBtn: TextView
 
-    // Dedicated right-side Keyboard Chooser toggle rail (spans both tall rows)
+    // Dedicated right-side Keyboard Chooser toggle rail (spans active tall rows; compacts when both rows hidden)
     private val sideChooserBtn: LinearLayout
     private val sideChooserBg: GradientDrawable
     private val sideChooserCodeText: TextView
     private val sideChooserChevronText: TextView
+
+    private var showToolRowPref: Boolean = true
+    private var showSuggestionRowPref: Boolean = true
+    private var voiceBannerActiveForVisibility: Boolean = false
 
     private val lowerPool = ArrayList<PooledSlot>(12)
 
@@ -327,8 +335,8 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         }
         addView(bodyRow, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
 
-        // Left/Main shared workspace (2 tall letter-sized rows)
-        val mainColumn = LinearLayout(context).apply {
+        // Left/Main shared workspace (2 tall letter-sized rows, each independently toggleable)
+        mainColumn = LinearLayout(context).apply {
             orientation = VERTICAL
         }
         bodyRow.addView(mainColumn, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
@@ -538,14 +546,14 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         )
 
         // Subtle separator between Row 1 tools and Row 2 suggestions
-        val midDivider = View(context).apply {
+        midDivider = View(context).apply {
             setBackgroundColor(keyBorderColor)
             alpha = 0.45f
         }
         mainColumn.addView(midDivider, LayoutParams(LayoutParams.MATCH_PARENT, strokeThinPx))
 
         // --- Row 2 (64dp): Stationary letter-sized ✕w (left) + High-Priority Predictions & Global Fill (right) ---
-        val lowerBand = LinearLayout(context).apply {
+        lowerBand = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(rowPadH, dp(3), 0, dp(3))
@@ -654,7 +662,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         lowerBand.addView(voiceBannerRow, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
 
         // Vertical rail divider
-        val sideDivider = View(context).apply {
+        sideDivider = View(context).apply {
             setBackgroundColor(keyBorderColor)
         }
         bodyRow.addView(sideDivider, LayoutParams(strokeThinPx, LayoutParams.MATCH_PARENT))
@@ -718,6 +726,72 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         delWordBtn.isEnabled = false
 
         repeat(8) { createPooledSlot(lowerPool, lowerChipRow, tileHeightPx, 15.5f) }
+    }
+
+    /**
+     * Independently toggles visibility of Row 1 (tools/utilities) and Row 2 (autocomplete/suggestions).
+     * When both are turned off, collapses cleanly to a slim 28dp right-aligned `KB ▾` toggle strip
+     * so Ernest reclaims vertical space without losing access to the Keyboard Chooser or Settings.
+     */
+    fun setRowVisibility(showToolRow: Boolean, showSuggestionRow: Boolean) {
+        if (showToolRowPref == showToolRow && showSuggestionRowPref == showSuggestionRow) return
+        showToolRowPref = showToolRow
+        showSuggestionRowPref = showSuggestionRow
+        applyRowVisibilityLayout()
+    }
+
+    private fun applyRowVisibilityLayout() {
+        val showUpper = showToolRowPref
+        val showLower = showSuggestionRowPref || voiceBannerActiveForVisibility
+        setVis(upperToolScroll, if (showUpper) View.VISIBLE else View.GONE)
+        setVis(lowerBand, if (showLower) View.VISIBLE else View.GONE)
+        setVis(midDivider, if (showUpper && showLower) View.VISIBLE else View.GONE)
+        val bothHidden = !showUpper && !showLower
+        setVis(sideDivider, if (bothHidden) View.GONE else View.VISIBLE)
+
+        val targetHeight = when {
+            showUpper && showLower -> rowHeightPx * 2 + strokeThinPx * 2
+            showUpper || showLower -> rowHeightPx + strokeThinPx
+            else -> dp(28) + strokeThinPx
+        }
+        val lp = layoutParams
+        if (lp != null && lp.height != targetHeight) {
+            lp.height = targetHeight
+            layoutParams = lp
+        }
+
+        val targetOrientation = if (bothHidden) HORIZONTAL else VERTICAL
+        if (sideChooserBtn.orientation != targetOrientation) {
+            sideChooserBtn.orientation = targetOrientation
+            val chooserLp = sideChooserBtn.layoutParams as LayoutParams
+            val codeLp = sideChooserCodeText.layoutParams as LayoutParams
+            val chevLp = sideChooserChevronText.layoutParams as LayoutParams
+            if (bothHidden) {
+                chooserLp.width = LayoutParams.WRAP_CONTENT
+                chooserLp.setMargins(dp(4), dp(2), dp(6), dp(2))
+                sideChooserBtn.setPadding(dp(10), dp(1), dp(10), dp(1))
+                sideChooserCodeText.textSize = 12f
+                sideChooserChevronText.textSize = 11f
+                codeLp.width = LayoutParams.WRAP_CONTENT
+                chevLp.width = LayoutParams.WRAP_CONTENT
+                chevLp.topMargin = 0
+                chevLp.marginStart = dp(6)
+            } else {
+                chooserLp.width = dp(56)
+                chooserLp.setMargins(dp(3), dp(3), dp(4), dp(3))
+                sideChooserBtn.setPadding(dp(2), dp(6), dp(2), dp(6))
+                sideChooserCodeText.textSize = 15.5f
+                sideChooserChevronText.textSize = 11f
+                codeLp.width = LayoutParams.MATCH_PARENT
+                chevLp.width = LayoutParams.MATCH_PARENT
+                chevLp.topMargin = dp(3)
+                chevLp.marginStart = 0
+            }
+            sideChooserBtn.layoutParams = chooserLp
+            sideChooserCodeText.layoutParams = codeLp
+            sideChooserChevronText.layoutParams = chevLp
+        }
+        requestLayout()
     }
 
     private fun applyLetterSizedTileWidths(viewportW: Int) {
@@ -1021,6 +1095,10 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         }
 
         val showVoiceBanner = fieldDisabledReason == null && voiceListening
+        if (voiceBannerActiveForVisibility != showVoiceBanner) {
+            voiceBannerActiveForVisibility = showVoiceBanner
+            applyRowVisibilityLayout()
+        }
         setVis(voiceBannerRow, if (showVoiceBanner) View.VISIBLE else View.GONE)
         setVis(delWordBtn, if (showVoiceBanner) View.GONE else View.VISIBLE)
         setVis(lowerLeftDiv, if (showVoiceBanner) View.GONE else View.VISIBLE)

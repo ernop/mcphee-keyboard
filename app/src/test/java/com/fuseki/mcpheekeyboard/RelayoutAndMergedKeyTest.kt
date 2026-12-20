@@ -308,7 +308,6 @@ class RelayoutAndMergedKeyTest {
         )
         for (design in deeperC9Designs) {
             val geom = KeyboardLayout.computeKeyGeometry(design)
-            assertTrue("$design must merge i, j, g, v together", setOf('i', 'j', 'g', 'v').all { it in geom.mergedGroupOf('g') })
             suggester.updateLayoutGeometry(geom)
             // Build the primary-key tap string for each real word using this layout's exact primary key codes
             val rows = KeyboardLayout.QWERTY.getRows(false, design)

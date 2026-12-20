@@ -2863,6 +2863,24 @@ class KeyboardService :
         recordUiTelemetry("layout_changer_number_row", if (next) "enable" else "disable")
     }
 
+    override fun onToggleToolRow() {
+        val next = !prefsStore.showToolRow
+        prefsStore.showToolRow = next
+        recordUiTelemetry("layout_changer_tool_row", if (next) "enable" else "disable")
+    }
+
+    override fun onToggleSuggestionRow() {
+        val next = !prefsStore.showSuggestionRow
+        prefsStore.showSuggestionRow = next
+        recordUiTelemetry("layout_changer_suggestion_row", if (next) "enable" else "disable")
+    }
+
+    override fun onToggleAlphabeticalWithinKey() {
+        val next = !prefsStore.alphabeticalWithinKey
+        prefsStore.alphabeticalWithinKey = next
+        recordUiTelemetry("layout_changer_alphabetical_keys", if (next) "enable" else "disable")
+    }
+
     override fun onToggleSlideTyping() {
         val next = !prefsStore.slideTypingEnabled
         prefsStore.slideTypingEnabled = next
@@ -4999,6 +5017,7 @@ class KeyboardService :
             setHapticsEnabled(prefsStore.hapticsEnabled)
             setQwertyDesign(design)
             setNumberRowEnabled(prefsStore.numberRowEnabled)
+            setAlphabeticalWithinKey(prefsStore.alphabeticalWithinKey)
             setHeightScale(prefsStore.heightPreset.scale)
             setSlideTypingEnabled(prefsStore.slideTypingEnabled && !currentFieldIsPassword)
             setTouchAdaptation(prefsStore.touchAdaptMode, latestTouchCalibration)
@@ -5006,6 +5025,10 @@ class KeyboardService :
             mcpheePanelView?.setPanelHeightPx(kbH)
             clipboardPanelView?.setPanelHeightPx(kbH)
         }
+        unifiedToolAreaView?.setRowVisibility(
+            showToolRow = prefsStore.showToolRow,
+            showSuggestionRow = prefsStore.showSuggestionRow,
+        )
     }
 
     private fun refreshTouchCalibrationAsync(force: Boolean) {
@@ -7127,6 +7150,9 @@ class KeyboardService :
                 previousDesign = prefsStore.previousQwertyDesign,
                 heightPreset = prefsStore.heightPreset,
                 numberRowEnabled = prefsStore.numberRowEnabled,
+                showToolRow = prefsStore.showToolRow,
+                showSuggestionRow = prefsStore.showSuggestionRow,
+                alphabeticalWithinKey = prefsStore.alphabeticalWithinKey,
                 touchAdaptMode = prefsStore.touchAdaptMode,
                 slideTypingEnabled = prefsStore.slideTypingEnabled,
                 autoCorrectEnabled = prefsStore.autoCorrectEnabled,

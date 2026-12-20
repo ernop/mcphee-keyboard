@@ -296,6 +296,30 @@
             android:textColor="@color/text_primary" />
 
         <CheckBox
+            android:id="@+id/checkShowToolRow"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:buttonTint="@color/secondary"
+            android:text="Show top tools row (McP, AI, Clip, Mic, Paste)"
+            android:textColor="@color/text_primary" />
+
+        <CheckBox
+            android:id="@+id/checkShowSuggestionRow"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:buttonTint="@color/secondary"
+            android:text="Show autocomplete &amp; suggestions row"
+            android:textColor="@color/text_primary" />
+
+        <CheckBox
+            android:id="@+id/checkAlphabeticalWithinKey"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:buttonTint="@color/secondary"
+            android:text="Sort letters alphabetically within each combined key"
+            android:textColor="@color/text_primary" />
+
+        <CheckBox
             android:id="@+id/checkAutoCap"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

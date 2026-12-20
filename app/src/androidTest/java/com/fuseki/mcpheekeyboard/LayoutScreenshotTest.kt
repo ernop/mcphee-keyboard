@@ -86,6 +86,9 @@ class LayoutScreenshotTest {
             val openLayoutChanger: Boolean = false,
             val voiceListening: Boolean = false,
             val voicePartialText: String? = null,
+            val showToolRow: Boolean = true,
+            val showSuggestionRow: Boolean = true,
+            val alphabeticalWithinKey: Boolean = false,
         )
 
         val specs = listOf(
@@ -415,6 +418,18 @@ class LayoutScreenshotTest {
                 ),
             ),
             Spec(
+                fileName = "c16_alphabetical_minimal.png",
+                design = PrefsStore.QwertyDesign.C16_C9_10K,
+                touchAdaptMode = PrefsStore.TouchAdaptMode.OFF,
+                profile = TouchCalibration.EMPTY,
+                numberRow = false,
+                activeWord = null,
+                suggestions = emptyList(),
+                showToolRow = false,
+                showSuggestionRow = false,
+                alphabeticalWithinKey = true,
+            ),
+            Spec(
                 fileName = "layout_changer_bar.png",
                 design = PrefsStore.QwertyDesign.A2_NAV_STRIP,
                 touchAdaptMode = PrefsStore.TouchAdaptMode.VISIBLE,
@@ -430,6 +445,10 @@ class LayoutScreenshotTest {
         inst.runOnMainSync {
             for (spec in specs) {
                 val toolArea = UnifiedToolAreaView(ctx)
+                toolArea.setRowVisibility(
+                    showToolRow = spec.showToolRow,
+                    showSuggestionRow = spec.showSuggestionRow,
+                )
                 toolArea.renderUtilityControls(
                     cursorWord = null,
                     allowClipboardActions = true,
@@ -466,6 +485,9 @@ class LayoutScreenshotTest {
                             previousDesign = PrefsStore.QwertyDesign.R2_MERGED_QWERTY,
                             heightPreset = PrefsStore.HeightPreset.TALL,
                             numberRowEnabled = spec.numberRow,
+                            showToolRow = spec.showToolRow,
+                            showSuggestionRow = spec.showSuggestionRow,
+                            alphabeticalWithinKey = spec.alphabeticalWithinKey,
                             touchAdaptMode = spec.touchAdaptMode,
                             slideTypingEnabled = true,
                             autoCorrectEnabled = true,
@@ -480,6 +502,7 @@ class LayoutScreenshotTest {
                     setLayout(KeyboardLayout.QWERTY)
                     setQwertyDesign(spec.design)
                     setNumberRowEnabled(spec.numberRow)
+                    setAlphabeticalWithinKey(spec.alphabeticalWithinKey)
                     setHeightScale(PrefsStore.HeightPreset.TALL.scale)
                     setEnterLabel("Go")
                     setTouchAdaptation(spec.touchAdaptMode, spec.profile)

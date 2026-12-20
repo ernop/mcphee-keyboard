@@ -192,6 +192,8 @@ class KeyboardView @JvmOverloads constructor(
     private var qwertyDesign: PrefsStore.QwertyDesign = PrefsStore.QwertyDesign.A1_INVERTED_T
     private var shiftMode: ShiftMode = ShiftMode.OFF
     private var includeNumberRow: Boolean = false
+    private var alphabeticalWithinKey: Boolean = false
+    private var uniformBoardLetterTextSizePx: Float = 0f
     private var heightScale: Float = 1.0f
     private var hapticsEnabled: Boolean = true
     private var slideTypingEnabled: Boolean = true
@@ -351,6 +353,14 @@ class KeyboardView @JvmOverloads constructor(
         if (includeNumberRow == enabled) return
         includeNumberRow = enabled
         refreshRows()
+    }
+
+    fun setAlphabeticalWithinKey(enabled: Boolean) {
+        if (alphabeticalWithinKey == enabled) return
+        alphabeticalWithinKey = enabled
+        recomputeUniformBoardLetterSize()
+        staticBitmapDirty = true
+        invalidate()
     }
 
     fun setHeightScale(scale: Float) {
@@ -580,7 +590,76 @@ class KeyboardView @JvmOverloads constructor(
 
         // Always anchor canonical coordinate mapping to uniform unadapted rects so telemetry never drifts recursively.
         coordMapper = buildCoordMapper(baseKeyRects)
+        recomputeUniformBoardLetterSize()
         staticBitmapDirty = true
+    }
+
+    /**
+     * Computes ONE uniform font size shared by every letter key across the entire board so single
+     * letters, 2-letter keys, 3-letter keys, and 2-line superkeys all render at identical glyph size
+     * with zero horizontal clipping in either lowercase or Shift/uppercase.
+     */
+    private fun recomputeUniformBoardLetterSize() {
+        var minW = Float.POSITIVE_INFINITY
+        var minH = Float.POSITIVE_INFINITY
+        var hasTwoLine = false
+        for (r in keyDefs.indices) {
+            val row = keyDefs[r]
+            val rectRow = keyRects.getOrNull(r) ?: continue
+            val baseRow = baseKeyRects.getOrNull(r) ?: continue
+            for (c in row.indices) {
+                val kd = row[c]
+                if (!kd.isLetterKey) continue
+                val rect = rectRow.getOrNull(c) ?: continue
+                val base = baseRow.getOrNull(c) ?: continue
+                val fitW = min(rect.width(), base.width())
+                val fitH = min(rect.height(), base.height())
+                if (fitW < minW) minW = fitW
+                if (fitH < minH) minH = fitH
+                if (kd.mergedChars.length >= 4) hasTwoLine = true
+            }
+        }
+        if (!minW.isFinite() || !minH.isFinite()) {
+            uniformBoardLetterTextSizePx = keyTextSize
+            return
+        }
+        var sz = KeyboardHitTester.resolveBoardLetterCeilingPx(
+            minLetterWidthPx = minW,
+            minLetterHeightPx = minH,
+            baseTextSizePx = keyTextSize,
+            hasTwoLineKeys = hasTwoLine,
+        )
+        textPaint.isFakeBoldText = false
+        val hPad = 6f * density
+        for (r in keyDefs.indices) {
+            val row = keyDefs[r]
+            val rectRow = keyRects.getOrNull(r) ?: continue
+            val baseRow = baseKeyRects.getOrNull(r) ?: continue
+            for (c in row.indices) {
+                val kd = row[c]
+                if (!kd.isLetterKey) continue
+                val rect = rectRow.getOrNull(c) ?: continue
+                val base = baseRow.getOrNull(c) ?: continue
+                val maxLabelW = (min(rect.width(), base.width()) - hPad).coerceAtLeast(12f * density)
+                textPaint.textSize = sz
+                textPaint.letterSpacing = if (kd.mergedChars.length >= 2) MERGED_LETTER_SPACING else 0f
+                val widest = if (kd.mergedChars.length >= 2) {
+                    val (topL, botL) = KeyboardHitTester.formatMergedKeyLines(
+                        kd.orderedMergedChars(alphabeticalWithinKey),
+                        uppercase = true,
+                    )
+                    if (botL != null) max(textPaint.measureText(topL), textPaint.measureText(botL))
+                    else textPaint.measureText(topL)
+                } else {
+                    textPaint.measureText(kd.label.uppercase())
+                }
+                if (widest > maxLabelW && widest > 0f) {
+                    sz *= maxLabelW / widest
+                }
+            }
+        }
+        textPaint.letterSpacing = 0f
+        uniformBoardLetterTextSizePx = sz.coerceAtLeast(10f * density)
     }
 
     private fun buildRoundedPolygonPath(poly: List<TouchCalibration.Point2D>, cornerRadius: Float): Path {
@@ -746,41 +825,42 @@ class KeyboardView @JvmOverloads constructor(
                 val fitHeight = if (voronoiCell != null) min(rect.height(), baseRect.height()) else rect.height()
                 val hPad = (if (keyDef.mergedChars.isNotEmpty() || displayLabel.length > 1) 6f else 8f) * density
                 val maxLabelWidth = (fitWidth - hPad).coerceAtLeast(12f * density)
-                if (keyDef.mergedChars.length >= 4 && displayLabel.length >= 7) {
-                    // Render 4+ letter superkeys (e.g., i·j·g·v, i·j·g·v·f·b) as two generously sized stacked lines fitted to the tile.
-                    val chars = keyDef.mergedChars.let { if (shiftMode != ShiftMode.OFF) it.uppercase() else it.lowercase() }
-                    val splitAt = (chars.length + 1) / 2
-                    val topLine = chars.substring(0, splitAt).toCharArray().joinToString("\u00b7")
-                    val botLine = chars.substring(splitAt).toCharArray().joinToString("\u00b7")
+                val boardLetterSz = if (uniformBoardLetterTextSizePx > 0f) uniformBoardLetterTextSizePx else keyTextSize
+                if (keyDef.isLetterKey) {
                     textPaint.isFakeBoldText = false
-                    textPaint.textSize = KeyboardHitTester.resolveKeyTextSizePx(
-                        keyWidthPx = fitWidth,
-                        keyHeightPx = fitHeight,
-                        baseTextSizePx = keyTextSize,
-                        smallTextSizePx = keyTextSizeSmall,
-                        mergedCharCount = keyDef.mergedChars.length,
-                        displayLabelLength = displayLabel.length,
-                        isTwoLineStacked = true,
-                    )
-                    val widestLine = max(textPaint.measureText(topLine), textPaint.measureText(botLine))
-                    if (widestLine > maxLabelWidth) {
-                        textPaint.textSize *= maxLabelWidth / widestLine
+                    textPaint.textSize = boardLetterSz
+                    textPaint.letterSpacing = if (keyDef.mergedChars.length >= 2) MERGED_LETTER_SPACING else 0f
+                    if (keyDef.mergedChars.length >= 2) {
+                        val (topLine, botLine) = KeyboardHitTester.formatMergedKeyLines(
+                            orderedChars = keyDef.orderedMergedChars(alphabeticalWithinKey),
+                            uppercase = shiftMode != ShiftMode.OFF,
+                        )
+                        if (botLine != null) {
+                            val lineOffset = textPaint.textSize * 0.56f
+                            val baseY = labelCenterY - (textPaint.descent() + textPaint.ascent()) / 2f
+                            canvas.drawText(topLine, labelCenterX, baseY - lineOffset, textPaint)
+                            canvas.drawText(botLine, labelCenterX, baseY + lineOffset, textPaint)
+                        } else {
+                            val textY = labelCenterY - (textPaint.descent() + textPaint.ascent()) / 2f
+                            canvas.drawText(topLine, labelCenterX, textY, textPaint)
+                        }
+                    } else {
+                        val textY = labelCenterY - (textPaint.descent() + textPaint.ascent()) / 2f
+                        canvas.drawText(displayLabel, labelCenterX, textY, textPaint)
                     }
-                    val lineOffset = textPaint.textSize * 0.56f
-                    val baseY = labelCenterY - (textPaint.descent() + textPaint.ascent()) / 2f
-                    canvas.drawText(topLine, labelCenterX, baseY - lineOffset, textPaint)
-                    canvas.drawText(botLine, labelCenterX, baseY + lineOffset, textPaint)
+                    textPaint.letterSpacing = 0f
                 } else {
+                    textPaint.letterSpacing = 0f
                     textPaint.isFakeBoldText = keyDef.code == KeyCode.ENTER || keyDef.code == KeyCode.SYMBOLS || keyDef.code == KeyCode.LETTERS
-                    textPaint.textSize = KeyboardHitTester.resolveKeyTextSizePx(
-                        keyWidthPx = fitWidth,
-                        keyHeightPx = fitHeight,
-                        baseTextSizePx = keyTextSize,
-                        smallTextSizePx = keyTextSizeSmall,
-                        mergedCharCount = keyDef.mergedChars.length,
-                        displayLabelLength = displayLabel.length,
-                        isTwoLineStacked = false,
-                    )
+                    textPaint.textSize = if (!keyDef.isSpecial && displayLabel.length == 1) {
+                        boardLetterSz
+                    } else {
+                        KeyboardHitTester.resolveSpecialKeyTextSizePx(
+                            keyHeightPx = fitHeight,
+                            smallTextSizePx = keyTextSizeSmall,
+                            labelLength = displayLabel.length,
+                        )
+                    }
                     val measuredWidth = textPaint.measureText(displayLabel)
                     if (measuredWidth > maxLabelWidth) {
                         textPaint.textSize *= maxLabelWidth / measuredWidth
@@ -909,7 +989,8 @@ class KeyboardView @JvmOverloads constructor(
         }
         keyDef.code == KeyCode.ENTER -> enterLabel
         keyDef.mergedChars.isNotEmpty() -> {
-            if (shiftMode != ShiftMode.OFF) keyDef.label.uppercase() else keyDef.label.lowercase()
+            val ordered = keyDef.orderedMergedChars(alphabeticalWithinKey)
+            if (shiftMode != ShiftMode.OFF) ordered.uppercase() else ordered
         }
         keyDef.label.length == 1 && keyDef.label[0].isLetter() -> {
             if (shiftMode != ShiftMode.OFF) keyDef.label.uppercase() else keyDef.label.lowercase()
@@ -1786,7 +1867,7 @@ class KeyboardView @JvmOverloads constructor(
             }
             deleteRepeatRunnable = repeater
             postDelayed(repeater, HOLD_DELAY_MS)
-        } else if (keyDef.effectiveLongPressChars().isNotEmpty() && !keyDef.isSpecial) {
+        } else if (keyDef.effectiveLongPressChars(alphabeticalWithinKey).isNotEmpty() && !keyDef.isSpecial) {
             val runner = Runnable {
                 val kp = gestureState as? PointerGestureState.KeyPressed
                 dismissKeyPreview()
@@ -1885,7 +1966,7 @@ class KeyboardView @JvmOverloads constructor(
 
     private fun showLongPressPopup(keyDef: KeyDef, rect: RectF) {
         dismissLongPressPopup()
-        val chars = keyDef.effectiveLongPressChars().map { c ->
+        val chars = keyDef.effectiveLongPressChars(alphabeticalWithinKey).map { c ->
             val s = c.toString()
             if (shiftMode != ShiftMode.OFF && s.length == 1 && s[0].isLetter()) s.uppercase() else s
         }
@@ -1902,7 +1983,7 @@ class KeyboardView @JvmOverloads constructor(
             preferredCellWidthPx = (38 * density).toInt(),
             horizontalPaddingPx = padH * 2,
             edgeMarginPx = edgeMargin,
-            preferredDefaultIndex = keyDef.defaultLongPressIndex(),
+            preferredDefaultIndex = keyDef.defaultLongPressIndex(alphabeticalWithinKey),
         )
         val cellW = popupLayout.cellWidthPx
         val cellH = (44 * density).toInt()
@@ -2030,5 +2111,6 @@ class KeyboardView @JvmOverloads constructor(
         private const val SPACE_TRACKPAD_STEP_DP = 13f
         private const val VISIBLE_BORDER_SHIFT_SCALE = 0.45f
         private const val VISIBLE_LABEL_SHIFT_BLEND = 0.35f
+        private const val MERGED_LETTER_SPACING = 0.05f
     }
 }
