@@ -33,6 +33,10 @@ class LayoutSwitcherBarView(context: Context) : LinearLayout(context) {
         fun onToggleToolRow() {}
         fun onToggleSuggestionRow() {}
         fun onToggleAlphabeticalWithinKey() {}
+        fun onToggleSpreadKeyLetters() {}
+        fun onToggleVowelAccent() {}
+        fun onToggleMuteRareLetters() {}
+        fun onToggleAlwaysUppercaseKeys() {}
         fun onSelectTouchAdaptMode(mode: PrefsStore.TouchAdaptMode)
         fun onToggleSlideTyping()
         fun onToggleAutoCorrect()
@@ -74,6 +78,10 @@ class LayoutSwitcherBarView(context: Context) : LinearLayout(context) {
     private val toolRowPill: StyledPill
     private val suggestRowPill: StyledPill
     private val alphaKeysPill: StyledPill
+    private val spreadPill: StyledPill
+    private val vowelAccentPill: StyledPill
+    private val dimRarePill: StyledPill
+    private val capsKeysPill: StyledPill
     private val adaptPills = LinkedHashMap<PrefsStore.TouchAdaptMode, StyledPill>()
     private val swipePill: StyledPill
     private val autoCorrectPill: StyledPill
@@ -255,7 +263,27 @@ class LayoutSwitcherBarView(context: Context) : LinearLayout(context) {
         alphaKeysPill = makePill("A-Z Keys", minW = dp(64), padH = dp(8), heightPx = dp(30), textSp = 12f) {
             listener?.onToggleAlphabeticalWithinKey()
         }
-        optionsRow.addView(alphaKeysPill.view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply { marginEnd = dp(3) })
+        optionsRow.addView(alphaKeysPill.view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply { marginEnd = dp(4) })
+
+        spreadPill = makePill("Spread", minW = dp(56), padH = dp(8), heightPx = dp(30), textSp = 12f) {
+            listener?.onToggleSpreadKeyLetters()
+        }
+        optionsRow.addView(spreadPill.view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply { marginEnd = dp(4) })
+
+        vowelAccentPill = makePill("Vowels", minW = dp(56), padH = dp(8), heightPx = dp(30), textSp = 12f) {
+            listener?.onToggleVowelAccent()
+        }
+        optionsRow.addView(vowelAccentPill.view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply { marginEnd = dp(4) })
+
+        dimRarePill = makePill("Dim Rare", minW = dp(66), padH = dp(8), heightPx = dp(30), textSp = 12f) {
+            listener?.onToggleMuteRareLetters()
+        }
+        optionsRow.addView(dimRarePill.view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply { marginEnd = dp(4) })
+
+        capsKeysPill = makePill("CAPS", minW = dp(48), padH = dp(8), heightPx = dp(30), textSp = 12f) {
+            listener?.onToggleAlwaysUppercaseKeys()
+        }
+        optionsRow.addView(capsKeysPill.view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply { marginEnd = dp(3) })
         optionsRow.addView(makeVerticalDivider(dp(18)))
 
         PrefsStore.TouchAdaptMode.entries.forEachIndexed { idx, mode ->
@@ -384,6 +412,38 @@ class LayoutSwitcherBarView(context: Context) : LinearLayout(context) {
             fg = if (snapshot.alphabeticalWithinKey) textOnAccent else textPrimary,
             bold = snapshot.alphabeticalWithinKey,
             stroke = if (snapshot.alphabeticalWithinKey) null else borderColor,
+        )
+
+        applyStyle(
+            pill = spreadPill,
+            bg = if (snapshot.spreadKeyLetters) accentColor else cardColor,
+            fg = if (snapshot.spreadKeyLetters) textOnAccent else textPrimary,
+            bold = snapshot.spreadKeyLetters,
+            stroke = if (snapshot.spreadKeyLetters) null else borderColor,
+        )
+
+        applyStyle(
+            pill = vowelAccentPill,
+            bg = if (snapshot.vowelAccentEnabled) accentColor else cardColor,
+            fg = if (snapshot.vowelAccentEnabled) textOnAccent else textPrimary,
+            bold = snapshot.vowelAccentEnabled,
+            stroke = if (snapshot.vowelAccentEnabled) null else borderColor,
+        )
+
+        applyStyle(
+            pill = dimRarePill,
+            bg = if (snapshot.muteRareLetters) accentColor else cardColor,
+            fg = if (snapshot.muteRareLetters) textOnAccent else textPrimary,
+            bold = snapshot.muteRareLetters,
+            stroke = if (snapshot.muteRareLetters) null else borderColor,
+        )
+
+        applyStyle(
+            pill = capsKeysPill,
+            bg = if (snapshot.alwaysUppercaseKeys) accentColor else cardColor,
+            fg = if (snapshot.alwaysUppercaseKeys) textOnAccent else textPrimary,
+            bold = snapshot.alwaysUppercaseKeys,
+            stroke = if (snapshot.alwaysUppercaseKeys) null else borderColor,
         )
 
         adaptPills.forEach { (mode, pill) ->

@@ -46,6 +46,22 @@ class PrefsStore(context: Context) {
         get() = prefs.getBoolean(KEY_ALPHABETICAL_WITHIN_KEY, false)
         set(value) = prefs.edit().putBoolean(KEY_ALPHABETICAL_WITHIN_KEY, value).apply()
 
+    var spreadKeyLetters: Boolean
+        get() = prefs.getBoolean(KEY_SPREAD_KEY_LETTERS, false)
+        set(value) = prefs.edit().putBoolean(KEY_SPREAD_KEY_LETTERS, value).apply()
+
+    var vowelAccentEnabled: Boolean
+        get() = prefs.getBoolean(KEY_VOWEL_ACCENT, false)
+        set(value) = prefs.edit().putBoolean(KEY_VOWEL_ACCENT, value).apply()
+
+    var muteRareLetters: Boolean
+        get() = prefs.getBoolean(KEY_MUTE_RARE_LETTERS, false)
+        set(value) = prefs.edit().putBoolean(KEY_MUTE_RARE_LETTERS, value).apply()
+
+    var alwaysUppercaseKeys: Boolean
+        get() = prefs.getBoolean(KEY_ALWAYS_UPPERCASE_KEYS, false)
+        set(value) = prefs.edit().putBoolean(KEY_ALWAYS_UPPERCASE_KEYS, value).apply()
+
     var autoCapEnabled: Boolean
         get() = prefs.getBoolean(KEY_AUTO_CAP, true)
         set(value) = prefs.edit().putBoolean(KEY_AUTO_CAP, value).apply()
@@ -490,6 +506,10 @@ class PrefsStore(context: Context) {
         private const val KEY_SHOW_TOOL_ROW = "show_tool_row"
         private const val KEY_SHOW_SUGGESTION_ROW = "show_suggestion_row"
         private const val KEY_ALPHABETICAL_WITHIN_KEY = "alphabetical_within_key"
+        private const val KEY_SPREAD_KEY_LETTERS = "spread_key_letters"
+        private const val KEY_VOWEL_ACCENT = "vowel_accent_enabled"
+        private const val KEY_MUTE_RARE_LETTERS = "mute_rare_letters"
+        private const val KEY_ALWAYS_UPPERCASE_KEYS = "always_uppercase_keys"
         private const val KEY_AUTO_CAP = "auto_cap_enabled"
         private const val KEY_AUTO_CORRECT = "auto_correct_enabled"
         private const val KEY_SLIDE_TYPING = "slide_typing_enabled"

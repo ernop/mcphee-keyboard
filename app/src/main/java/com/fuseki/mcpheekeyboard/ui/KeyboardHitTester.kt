@@ -212,6 +212,51 @@ object KeyboardHitTester {
         )
     }
 
+    /** Semantic visual role for optional pre-attentive ink differentiation on keycaps. */
+    enum class LetterVisualRole {
+        NORMAL,
+        VOWEL,
+        RARE,
+    }
+
+    /** Classifies an ASCII letter for optional vowel-accent and rare-letter dimming modes. */
+    fun classifyLetterVisualRole(ch: Char): LetterVisualRole = when (ch.lowercaseChar()) {
+        'a', 'e', 'i', 'o', 'u' -> LetterVisualRole.VOWEL
+        'q', 'z', 'x', 'j', 'v', 'k' -> LetterVisualRole.RARE
+        else -> LetterVisualRole.NORMAL
+    }
+
+    /**
+     * Computes evenly spread horizontal glyph centers inside a merged key while respecting Gestalt
+     * proximity grouping: letters occupy at most the inner `78%` of the tile (leaving `>= 11%`
+     * outer buffer on each edge, so inter-key gaps always exceed intra-key steps) and step size
+     * caps at `1.48 * textSizePx` so letters on ultra-wide paddles stay cleanly grouped.
+     */
+    fun resolveSpreadCharCentersX(
+        keyCenterX: Float,
+        keyWidthPx: Float,
+        charCount: Int,
+        textSizePx: Float,
+    ): FloatArray {
+        if (charCount <= 1) return floatArrayOf(keyCenterX)
+        val innerSpan = (keyWidthPx * 0.78f).coerceAtLeast(1f)
+        val rawStep = innerSpan / charCount.toFloat()
+        val step = minOf(rawStep, textSizePx * 1.48f)
+        val startX = keyCenterX - step * (charCount - 1) * 0.5f
+        return FloatArray(charCount) { i -> startX + i * step }
+    }
+
+    /** Vertical half-distance between baselines on 2-line merged keys (compact vs spread). */
+    fun resolveTwoLineHalfOffsetPx(
+        keyHeightPx: Float,
+        textSizePx: Float,
+        spread: Boolean,
+    ): Float = if (spread) {
+        minOf(keyHeightPx * 0.245f, textSizePx * 0.67f)
+    } else {
+        textSizePx * 0.56f
+    }
+
     /**
      * Formats a merged key's letters without middle dots:
      * - 1..3 letters render on a single crisp line (e.g., `wer`, `yuh`, `ml`).

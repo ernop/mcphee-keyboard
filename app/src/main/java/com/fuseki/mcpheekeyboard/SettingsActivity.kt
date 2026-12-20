@@ -78,6 +78,10 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var checkShowToolRow: CheckBox
     private lateinit var checkShowSuggestionRow: CheckBox
     private lateinit var checkAlphabeticalWithinKey: CheckBox
+    private lateinit var checkSpreadKeyLetters: CheckBox
+    private lateinit var checkVowelAccent: CheckBox
+    private lateinit var checkMuteRareLetters: CheckBox
+    private lateinit var checkAlwaysUppercaseKeys: CheckBox
     private lateinit var checkAutoCap: CheckBox
     private lateinit var checkAutoCorrect: CheckBox
     private lateinit var checkSlideTyping: CheckBox
@@ -408,6 +412,10 @@ class SettingsActivity : AppCompatActivity() {
         checkShowToolRow = findViewById(R.id.checkShowToolRow)
         checkShowSuggestionRow = findViewById(R.id.checkShowSuggestionRow)
         checkAlphabeticalWithinKey = findViewById(R.id.checkAlphabeticalWithinKey)
+        checkSpreadKeyLetters = findViewById(R.id.checkSpreadKeyLetters)
+        checkVowelAccent = findViewById(R.id.checkVowelAccent)
+        checkMuteRareLetters = findViewById(R.id.checkMuteRareLetters)
+        checkAlwaysUppercaseKeys = findViewById(R.id.checkAlwaysUppercaseKeys)
         checkAutoCap = findViewById(R.id.checkAutoCap)
         checkAutoCorrect = findViewById(R.id.checkAutoCorrect)
         checkSlideTyping = findViewById(R.id.checkSlideTyping)
@@ -461,6 +469,22 @@ class SettingsActivity : AppCompatActivity() {
         checkAlphabeticalWithinKey.setOnCheckedChangeListener { _, isChecked ->
             if (isSyncingPrefViews) return@setOnCheckedChangeListener
             prefsStore.alphabeticalWithinKey = isChecked
+        }
+        checkSpreadKeyLetters.setOnCheckedChangeListener { _, isChecked ->
+            if (isSyncingPrefViews) return@setOnCheckedChangeListener
+            prefsStore.spreadKeyLetters = isChecked
+        }
+        checkVowelAccent.setOnCheckedChangeListener { _, isChecked ->
+            if (isSyncingPrefViews) return@setOnCheckedChangeListener
+            prefsStore.vowelAccentEnabled = isChecked
+        }
+        checkMuteRareLetters.setOnCheckedChangeListener { _, isChecked ->
+            if (isSyncingPrefViews) return@setOnCheckedChangeListener
+            prefsStore.muteRareLetters = isChecked
+        }
+        checkAlwaysUppercaseKeys.setOnCheckedChangeListener { _, isChecked ->
+            if (isSyncingPrefViews) return@setOnCheckedChangeListener
+            prefsStore.alwaysUppercaseKeys = isChecked
         }
         checkAutoCap.setOnCheckedChangeListener { _, isChecked ->
             if (isSyncingPrefViews) return@setOnCheckedChangeListener
@@ -516,6 +540,10 @@ class SettingsActivity : AppCompatActivity() {
             checkShowToolRow.isChecked = prefsStore.showToolRow
             checkShowSuggestionRow.isChecked = prefsStore.showSuggestionRow
             checkAlphabeticalWithinKey.isChecked = prefsStore.alphabeticalWithinKey
+            checkSpreadKeyLetters.isChecked = prefsStore.spreadKeyLetters
+            checkVowelAccent.isChecked = prefsStore.vowelAccentEnabled
+            checkMuteRareLetters.isChecked = prefsStore.muteRareLetters
+            checkAlwaysUppercaseKeys.isChecked = prefsStore.alwaysUppercaseKeys
             checkAutoCap.isChecked = prefsStore.autoCapEnabled
             checkAutoCorrect.isChecked = prefsStore.autoCorrectEnabled
             checkSlideTyping.isChecked = prefsStore.slideTypingEnabled

@@ -2881,6 +2881,30 @@ class KeyboardService :
         recordUiTelemetry("layout_changer_alphabetical_keys", if (next) "enable" else "disable")
     }
 
+    override fun onToggleSpreadKeyLetters() {
+        val next = !prefsStore.spreadKeyLetters
+        prefsStore.spreadKeyLetters = next
+        recordUiTelemetry("layout_changer_spread_keys", if (next) "enable" else "disable")
+    }
+
+    override fun onToggleVowelAccent() {
+        val next = !prefsStore.vowelAccentEnabled
+        prefsStore.vowelAccentEnabled = next
+        recordUiTelemetry("layout_changer_vowel_accent", if (next) "enable" else "disable")
+    }
+
+    override fun onToggleMuteRareLetters() {
+        val next = !prefsStore.muteRareLetters
+        prefsStore.muteRareLetters = next
+        recordUiTelemetry("layout_changer_mute_rare", if (next) "enable" else "disable")
+    }
+
+    override fun onToggleAlwaysUppercaseKeys() {
+        val next = !prefsStore.alwaysUppercaseKeys
+        prefsStore.alwaysUppercaseKeys = next
+        recordUiTelemetry("layout_changer_always_caps", if (next) "enable" else "disable")
+    }
+
     override fun onToggleSlideTyping() {
         val next = !prefsStore.slideTypingEnabled
         prefsStore.slideTypingEnabled = next
@@ -5018,6 +5042,10 @@ class KeyboardService :
             setQwertyDesign(design)
             setNumberRowEnabled(prefsStore.numberRowEnabled)
             setAlphabeticalWithinKey(prefsStore.alphabeticalWithinKey)
+            setSpreadKeyLetters(prefsStore.spreadKeyLetters)
+            setVowelAccentEnabled(prefsStore.vowelAccentEnabled)
+            setMuteRareLetters(prefsStore.muteRareLetters)
+            setAlwaysUppercaseKeys(prefsStore.alwaysUppercaseKeys)
             setHeightScale(prefsStore.heightPreset.scale)
             setSlideTypingEnabled(prefsStore.slideTypingEnabled && !currentFieldIsPassword)
             setTouchAdaptation(prefsStore.touchAdaptMode, latestTouchCalibration)
@@ -7153,6 +7181,10 @@ class KeyboardService :
                 showToolRow = prefsStore.showToolRow,
                 showSuggestionRow = prefsStore.showSuggestionRow,
                 alphabeticalWithinKey = prefsStore.alphabeticalWithinKey,
+                spreadKeyLetters = prefsStore.spreadKeyLetters,
+                vowelAccentEnabled = prefsStore.vowelAccentEnabled,
+                muteRareLetters = prefsStore.muteRareLetters,
+                alwaysUppercaseKeys = prefsStore.alwaysUppercaseKeys,
                 touchAdaptMode = prefsStore.touchAdaptMode,
                 slideTypingEnabled = prefsStore.slideTypingEnabled,
                 autoCorrectEnabled = prefsStore.autoCorrectEnabled,

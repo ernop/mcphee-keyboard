@@ -89,6 +89,10 @@ class LayoutScreenshotTest {
             val showToolRow: Boolean = true,
             val showSuggestionRow: Boolean = true,
             val alphabeticalWithinKey: Boolean = false,
+            val spreadKeyLetters: Boolean = false,
+            val vowelAccentEnabled: Boolean = false,
+            val muteRareLetters: Boolean = false,
+            val alwaysUppercaseKeys: Boolean = false,
         )
 
         val specs = listOf(
@@ -430,6 +434,84 @@ class LayoutScreenshotTest {
                 alphabeticalWithinKey = true,
             ),
             Spec(
+                fileName = "c16_opt_spread.png",
+                design = PrefsStore.QwertyDesign.C16_C9_10K,
+                touchAdaptMode = PrefsStore.TouchAdaptMode.OFF,
+                profile = TouchCalibration.EMPTY,
+                numberRow = false,
+                activeWord = null,
+                suggestions = emptyList(),
+                showToolRow = false,
+                showSuggestionRow = false,
+                spreadKeyLetters = true,
+            ),
+            Spec(
+                fileName = "c16_opt_vowels.png",
+                design = PrefsStore.QwertyDesign.C16_C9_10K,
+                touchAdaptMode = PrefsStore.TouchAdaptMode.OFF,
+                profile = TouchCalibration.EMPTY,
+                numberRow = false,
+                activeWord = null,
+                suggestions = emptyList(),
+                showToolRow = false,
+                showSuggestionRow = false,
+                vowelAccentEnabled = true,
+            ),
+            Spec(
+                fileName = "c16_opt_dimrare.png",
+                design = PrefsStore.QwertyDesign.C16_C9_10K,
+                touchAdaptMode = PrefsStore.TouchAdaptMode.OFF,
+                profile = TouchCalibration.EMPTY,
+                numberRow = false,
+                activeWord = null,
+                suggestions = emptyList(),
+                showToolRow = false,
+                showSuggestionRow = false,
+                muteRareLetters = true,
+            ),
+            Spec(
+                fileName = "c16_opt_caps.png",
+                design = PrefsStore.QwertyDesign.C16_C9_10K,
+                touchAdaptMode = PrefsStore.TouchAdaptMode.OFF,
+                profile = TouchCalibration.EMPTY,
+                numberRow = false,
+                activeWord = null,
+                suggestions = emptyList(),
+                showToolRow = false,
+                showSuggestionRow = false,
+                alwaysUppercaseKeys = true,
+            ),
+            Spec(
+                fileName = "c16_opt_all.png",
+                design = PrefsStore.QwertyDesign.C16_C9_10K,
+                touchAdaptMode = PrefsStore.TouchAdaptMode.OFF,
+                profile = TouchCalibration.EMPTY,
+                numberRow = false,
+                activeWord = null,
+                suggestions = emptyList(),
+                showToolRow = false,
+                showSuggestionRow = false,
+                spreadKeyLetters = true,
+                vowelAccentEnabled = true,
+                muteRareLetters = true,
+                alwaysUppercaseKeys = true,
+            ),
+            Spec(
+                fileName = "c18_opt_all.png",
+                design = PrefsStore.QwertyDesign.C18_C9_8K,
+                touchAdaptMode = PrefsStore.TouchAdaptMode.OFF,
+                profile = TouchCalibration.EMPTY,
+                numberRow = false,
+                activeWord = null,
+                suggestions = emptyList(),
+                showToolRow = false,
+                showSuggestionRow = false,
+                spreadKeyLetters = true,
+                vowelAccentEnabled = true,
+                muteRareLetters = true,
+                alwaysUppercaseKeys = true,
+            ),
+            Spec(
                 fileName = "layout_changer_bar.png",
                 design = PrefsStore.QwertyDesign.A2_NAV_STRIP,
                 touchAdaptMode = PrefsStore.TouchAdaptMode.VISIBLE,
@@ -488,6 +570,10 @@ class LayoutScreenshotTest {
                             showToolRow = spec.showToolRow,
                             showSuggestionRow = spec.showSuggestionRow,
                             alphabeticalWithinKey = spec.alphabeticalWithinKey,
+                            spreadKeyLetters = spec.spreadKeyLetters,
+                            vowelAccentEnabled = spec.vowelAccentEnabled,
+                            muteRareLetters = spec.muteRareLetters,
+                            alwaysUppercaseKeys = spec.alwaysUppercaseKeys,
                             touchAdaptMode = spec.touchAdaptMode,
                             slideTypingEnabled = true,
                             autoCorrectEnabled = true,
@@ -503,6 +589,10 @@ class LayoutScreenshotTest {
                     setQwertyDesign(spec.design)
                     setNumberRowEnabled(spec.numberRow)
                     setAlphabeticalWithinKey(spec.alphabeticalWithinKey)
+                    setSpreadKeyLetters(spec.spreadKeyLetters)
+                    setVowelAccentEnabled(spec.vowelAccentEnabled)
+                    setMuteRareLetters(spec.muteRareLetters)
+                    setAlwaysUppercaseKeys(spec.alwaysUppercaseKeys)
                     setHeightScale(PrefsStore.HeightPreset.TALL.scale)
                     setEnterLabel("Go")
                     setTouchAdaptation(spec.touchAdaptMode, spec.profile)

@@ -900,7 +900,7 @@ private val c16C9TenKeyRows = listOf(
         KeyDef("\u232b", KeyCode.DELETE, 1.0f, isSpecial = true),
     ),
     listOf(
-        KeyDef("zxac", code = 'a'.code, width = 5f / 6f, mergedChars = "zxac"),
+        KeyDef("aczx", code = 'a'.code, width = 5f / 6f, mergedChars = "aczx"),
         KeyDef("s", width = 5f / 6f, longPressChars = "ß$"),
         KeyDef("dfb", code = 'd'.code, width = 5f / 6f, mergedChars = "dfb"),
         KeyDef("ijgv", code = 'i'.code, width = 5f / 6f, mergedChars = "ijgv"),
@@ -930,7 +930,7 @@ private val c17C9NineKeyRows = listOf(
         KeyDef("\u232b", KeyCode.DELETE, 1.0f, isSpecial = true),
     ),
     listOf(
-        KeyDef("zxac", code = 'a'.code, width = 1.0f, mergedChars = "zxac"),
+        KeyDef("aczx", code = 'a'.code, width = 1.0f, mergedChars = "aczx"),
         KeyDef("s", width = 1.0f, longPressChars = "ß$"),
         KeyDef("ijgv", code = 'i'.code, width = 1.0f, mergedChars = "ijgv"),
         KeyDef("?", longPressChars = "!/:;", width = 1.0f),
@@ -960,8 +960,8 @@ private val c18C9EightKeyRows = listOf(
         KeyDef("\u232b", KeyCode.DELETE, 1.0f, isSpecial = true),
     ),
     listOf(
-        KeyDef("zxacs", code = 'a'.code, width = 5f / 4f, mergedChars = "zxacs"),
-        KeyDef("fijgv", code = 'i'.code, width = 5f / 4f, mergedChars = "fijgv"),
+        KeyDef("asczx", code = 'a'.code, width = 5f / 4f, mergedChars = "asczx"),
+        KeyDef("ijfgv", code = 'i'.code, width = 5f / 4f, mergedChars = "ijfgv"),
         KeyDef("?", longPressChars = "!/:;", width = 5f / 4f),
         KeyDef("Del", KeyCode.FORWARD_DELETE, 5f / 4f, isSpecial = true),
     ),
@@ -988,8 +988,8 @@ private val c19C9SevenKeyRows = listOf(
         KeyDef("\u232b", KeyCode.DELETE, 1.0f, isSpecial = true),
     ),
     listOf(
-        KeyDef("zxacs", code = 'a'.code, width = 5f / 4f, mergedChars = "zxacs"),
-        KeyDef("fijgv", code = 'i'.code, width = 5f / 4f, mergedChars = "fijgv"),
+        KeyDef("asczx", code = 'a'.code, width = 5f / 4f, mergedChars = "asczx"),
+        KeyDef("ijfgv", code = 'i'.code, width = 5f / 4f, mergedChars = "ijfgv"),
         KeyDef("?", longPressChars = "!/:;", width = 5f / 4f),
         KeyDef("Del", KeyCode.FORWARD_DELETE, 5f / 4f, isSpecial = true),
     ),
@@ -1015,8 +1015,8 @@ private val c20C9SixKeyRows = listOf(
         KeyDef("\u232b", KeyCode.DELETE, 1.0f, isSpecial = true),
     ),
     listOf(
-        KeyDef("zxacs", code = 'a'.code, width = 1.0f, mergedChars = "zxacs"),
-        KeyDef("fijgv", code = 'i'.code, width = 1.0f, mergedChars = "fijgv"),
+        KeyDef("asczx", code = 'a'.code, width = 1.0f, mergedChars = "asczx"),
+        KeyDef("ijfgv", code = 'i'.code, width = 1.0f, mergedChars = "ijfgv"),
         KeyDef("?", longPressChars = "!/:;", width = 1.0f),
         KeyDef("Del", KeyCode.FORWARD_DELETE, 1.0f, isSpecial = true),
     ),
@@ -1036,19 +1036,19 @@ private val c20C9SixKeyRows = listOf(
  */
 private val c21C9FiveKeyRows = listOf(
     listOf(
-        KeyDef("qzxwer", code = 'e'.code, width = 4f / 3f, mergedChars = "qzxwer"),
+        KeyDef("werqzx", code = 'e'.code, width = 4f / 3f, mergedChars = "werqzx"),
         KeyDef("tyuh", code = 't'.code, width = 4f / 3f, mergedChars = "tyuh"),
         KeyDef("\u232b", KeyCode.DELETE, 4f / 3f, isSpecial = true),
     ),
     listOf(
-        KeyDef("acsvb", code = 'a'.code, width = 1.0f, mergedChars = "acsvb"),
+        KeyDef("ascvb", code = 'a'.code, width = 1.0f, mergedChars = "ascvb"),
         KeyDef("okpml", code = 'o'.code, width = 1.0f, mergedChars = "okpml"),
         KeyDef("?", longPressChars = "!/:;", width = 1.0f),
         KeyDef("Del", KeyCode.FORWARD_DELETE, 1.0f, isSpecial = true),
     ),
     listOf(
         KeyDef("Shift", KeyCode.SHIFT, 1.0f, isSpecial = true),
-        KeyDef("dijgfn", code = 'i'.code, width = 1.0f, mergedChars = "dijgfn"),
+        KeyDef("ijdfgn", code = 'i'.code, width = 1.0f, mergedChars = "ijdfgn"),
         KeyDef(",", longPressChars = "'\"-", width = 1.0f),
         KeyDef(".", longPressChars = "!?,-;:/", width = 1.0f),
     ),

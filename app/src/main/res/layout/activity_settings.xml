@@ -320,6 +320,38 @@
             android:textColor="@color/text_primary" />
 
         <CheckBox
+            android:id="@+id/checkSpreadKeyLetters"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:buttonTint="@color/secondary"
+            android:text="Spread letters evenly across each combined key"
+            android:textColor="@color/text_primary" />
+
+        <CheckBox
+            android:id="@+id/checkVowelAccent"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:buttonTint="@color/secondary"
+            android:text="Highlight vowel anchors (a e i o u) in accent blue"
+            android:textColor="@color/text_primary" />
+
+        <CheckBox
+            android:id="@+id/checkMuteRareLetters"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:buttonTint="@color/secondary"
+            android:text="Dim rare letters (q z x j v k) on keycaps"
+            android:textColor="@color/text_primary" />
+
+        <CheckBox
+            android:id="@+id/checkAlwaysUppercaseKeys"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:buttonTint="@color/secondary"
+            android:text="Always show uppercase letters on keycaps"
+            android:textColor="@color/text_primary" />
+
+        <CheckBox
             android:id="@+id/checkAutoCap"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

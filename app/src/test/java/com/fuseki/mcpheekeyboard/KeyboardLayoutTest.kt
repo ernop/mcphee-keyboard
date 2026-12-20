@@ -605,5 +605,36 @@ class KeyboardLayoutTest {
         assertTrue("Single arrow symbol >= 23dp, got $arrowSz", arrowSz >= 23f)
         assertTrue("2-char ◀W / Del >= 16.5dp, got $wordJumpSz", wordJumpSz >= 16.5f)
         assertTrue("4-char ?123 >= 15.5dp, got $symSz", symSz >= 15.5f)
+
+        // Visual recognition options: vowel/rare classification, Gestalt-safe spread centers, and 2-line offset.
+        for (v in listOf('a', 'e', 'i', 'o', 'u', 'A', 'E')) {
+            assertEquals(KeyboardHitTester.LetterVisualRole.VOWEL, KeyboardHitTester.classifyLetterVisualRole(v))
+        }
+        for (r in listOf('q', 'z', 'x', 'j', 'v', 'k', 'Q', 'Z')) {
+            assertEquals(KeyboardHitTester.LetterVisualRole.RARE, KeyboardHitTester.classifyLetterVisualRole(r))
+        }
+        for (n in listOf('t', 'n', 's', 'r', 'd', 'l', 'm')) {
+            assertEquals(KeyboardHitTester.LetterVisualRole.NORMAL, KeyboardHitTester.classifyLetterVisualRole(n))
+        }
+
+        val spread2 = KeyboardHitTester.resolveSpreadCharCentersX(keyCenterX = 50f, keyWidthPx = 80f, charCount = 2, textSizePx = 24f)
+        assertEquals(2, spread2.size)
+        val intraStep2 = spread2[1] - spread2[0]
+        val edgeMargin2 = spread2[0] - (50f - 40f)
+        assertTrue("2-char spread must keep border-to-border gap > intra-key step", edgeMargin2 * 2f > intraStep2)
+
+        val spread3 = KeyboardHitTester.resolveSpreadCharCentersX(keyCenterX = 50f, keyWidthPx = 80f, charCount = 3, textSizePx = 24f)
+        assertEquals(3, spread3.size)
+        assertEquals(50f, spread3[1], 1e-4f)
+        val intraStep3 = spread3[1] - spread3[0]
+        val edgeMargin3 = spread3[0] - (50f - 40f)
+        assertTrue("3-char spread must keep border-to-border gap > intra-key step", edgeMargin3 * 2f > intraStep3)
+
+        val paddleSpread = KeyboardHitTester.resolveSpreadCharCentersX(keyCenterX = 100f, keyWidthPx = 200f, charCount = 2, textSizePx = 24f)
+        assertTrue("Wide paddle spread caps step cleanly", (paddleSpread[1] - paddleSpread[0]) <= 24f * 1.49f)
+
+        val compactOff = KeyboardHitTester.resolveTwoLineHalfOffsetPx(tallH, 23.7f, spread = false)
+        val spreadOff = KeyboardHitTester.resolveTwoLineHalfOffsetPx(tallH, 23.7f, spread = true)
+        assertTrue("Spread 2-line vertical offset exceeds compact without clipping", spreadOff > compactOff && spreadOff <= tallH * 0.25f)
     }
 }
