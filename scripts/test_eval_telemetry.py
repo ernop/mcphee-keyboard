@@ -467,6 +467,51 @@ class EvalTelemetryTests(unittest.TestCase):
             self.assertIn("ended on: RIGHT=1, no key=1", out)
             self.assertIn("next key event typed the same key: 1/2 (50.0%), median gap 300ms (n=1)", out)
 
+    def test_v6_cancel_shares_count_held_keys_once_and_match_gesture_populations(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "v6_pop.db")
+            create_v4_fixture_db(db_path)
+            conn = sqlite3.connect(db_path)
+            conn.execute("PRAGMA user_version = 6")
+            conn.execute("ALTER TABLE draft_commits ADD COLUMN message_id TEXT")
+            conn.execute("ALTER TABLE draft_commits ADD COLUMN outcome TEXT")
+            conn.execute("ALTER TABLE typing_sessions ADD COLUMN schema_version INTEGER")
+            conn.execute("ALTER TABLE key_events ADD COLUMN cancel_reason TEXT")
+            conn.execute("ALTER TABLE key_events ADD COLUMN cancel_target_code INTEGER")
+            conn.execute("UPDATE typing_sessions SET schema_version = 6 WHERE id = 1")
+            rows = [
+                # (event_type, key_code, label, gesture_id, repeat_index, reason)
+                ("press_cancel", -1, "\u232b", "g_bk_cancel", 0, "system_cancel"),
+                # A held Backspace writes only repeats 1..3 under one gesture: one typed press.
+                ("backspace", -1, "", "g_bk_held", 1, None),
+                ("backspace", -1, "", "g_bk_held", 2, None),
+                ("backspace", -1, "", "g_bk_held", 3, None),
+                ("press_cancel", 0, "", "g_slide_cancel", 0, "system_cancel_swipe"),
+            ]
+            rows += [("swipe", 0, "word", f"g_slide_{i}", 0, None) for i in range(9)]
+            rows += [
+                ("press_cancel", 101, "e", "g_lp_cancel", 0, "system_cancel_long_press"),
+                ("long_press", 233, "\u00e9", "g_lp_ok", 0, None),
+            ]
+            conn.executemany(
+                "INSERT INTO key_events (session_id, ts_ms, event_type, key_code, key_label, gesture_id, repeat_index, "
+                "cancel_reason) VALUES (1, 1700000006000, ?, ?, ?, ?, ?, ?)",
+                rows,
+            )
+            conn.commit()
+            conn.close()
+
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = eval_telemetry.analyze(db_path, None, show_samples=False, manifest_path=MANIFEST_PATH)
+            self.assertEqual(0, rc)
+            out = buf.getvalue()
+            self.assertIn("DELETE: cancelled=1, typed=1 -> cancelled share 1/2 (50.0%)", out)
+            self.assertIn("slide trace: cancelled=1, completed traces=9 -> cancelled share 1/10 (10.0%)", out)
+            self.assertIn("next key event was a slide trace: 1/1 (100.0%)", out)
+            self.assertIn("long-press popup on 'e': cancelled=1, cancelled share n/a", out)
+            self.assertIn("next key event was a long press: 1/1 (100.0%)", out)
+
     def test_key_code_names_come_from_the_kotlin_manifest(self):
         names = eval_telemetry.load_key_code_names(MANIFEST_PATH)
         self.assertEqual("ENTER", names[-2])

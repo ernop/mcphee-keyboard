@@ -83,6 +83,8 @@ def key_code_name(code: int | None, names: dict[int, str]) -> str:
 # Rows that are not one completed press of their key_code: long_press stores the chosen
 # character, swipe/trackpad/backspace_swipe are drags, and press_cancel typed nothing.
 NOT_A_COMPLETED_PRESS = {"press_cancel", "long_press", "swipe", "swipe_failed", "trackpad", "backspace_swipe"}
+# Slide-typing traces that reached release (decoded or not).
+COMPLETED_SLIDE = {"swipe", "swipe_failed"}
 
 
 def press_key(code: int) -> int:
@@ -91,6 +93,16 @@ def press_key(code: int) -> int:
         return code
     lower = chr(code).lower()
     return ord(lower) if len(lower) == 1 else code
+
+
+def cancel_kind(row: sqlite3.Row) -> str:
+    """Which population a cancel belongs to: a key press, a slide trace, or a long-press popup."""
+    reason = row["cancel_reason"]
+    if reason == "system_cancel_swipe":
+        return "slide"
+    if reason == "system_cancel_long_press":
+        return "long_press"
+    return "press"
 
 
 def report_press_cancels(
@@ -115,13 +127,21 @@ def report_press_cancels(
     reasons = Counter(r["cancel_reason"] or "<none>" for r in cancels)
     print(f"  press_cancel rows: {len(cancels)} | reasons: " + ", ".join(f"{k}={v}" for k, v in reasons.most_common()))
 
-    completed: Counter[int] = Counter()
+    # One completed press per gesture: a held Backspace writes only its repeats (index 1..n),
+    # all under one gesture_id. Rows without a gesture_id count once at repeat_index 0.
+    typed_presses: dict[int, set[tuple[str, object]]] = defaultdict(set)
+    completed_slides = 0
     for r in key_events:
-        if r["session_id"] not in covered or r["event_type"] in NOT_A_COMPLETED_PRESS:
+        if r["session_id"] not in covered:
             continue
-        if (r["repeat_index"] or 0) > 0:
+        if r["event_type"] in COMPLETED_SLIDE:
+            completed_slides += 1
+        if r["event_type"] in NOT_A_COMPLETED_PRESS:
             continue
-        completed[press_key(r["key_code"])] += 1
+        if r["gesture_id"]:
+            typed_presses[press_key(r["key_code"])].add(("gesture", r["gesture_id"]))
+        elif (r["repeat_index"] or 0) == 0:
+            typed_presses[press_key(r["key_code"])].add(("row", r["id"]))
 
     rows_by_session: dict[int, list[sqlite3.Row]] = defaultdict(list)
     for r in key_events:
@@ -132,21 +152,48 @@ def report_press_cancels(
             if r["event_type"] == "press_cancel":
                 next_row[r["id"]] = rows[i + 1] if i + 1 < len(rows) else None
 
-    by_key: dict[int, list[sqlite3.Row]] = defaultdict(list)
+    def retried(kind: str, code: int, nxt: sqlite3.Row | None) -> bool:
+        if nxt is None:
+            return False
+        if kind == "slide":
+            return nxt["event_type"] in COMPLETED_SLIDE
+        if kind == "long_press":
+            return nxt["event_type"] == "long_press"
+        return nxt["event_type"] not in NOT_A_COMPLETED_PRESS and press_key(nxt["key_code"]) == code
+
+    retry_label = {
+        "press": "next key event typed the same key",
+        "slide": "next key event was a slide trace",
+        "long_press": "next key event was a long press",
+    }
+
+    groups: dict[tuple[str, int], list[sqlite3.Row]] = defaultdict(list)
     for r in cancels:
-        by_key[press_key(r["key_code"])].append(r)
-    for code, rows in sorted(by_key.items(), key=lambda kv: -len(kv[1])):
+        groups[(cancel_kind(r), press_key(r["key_code"]))].append(r)
+    for (kind, code), rows in sorted(groups.items(), key=lambda kv: -len(kv[1])):
         uncovered = sum(1 for r in rows if r["session_id"] not in covered)
         in_covered = len(rows) - uncovered
-        share = pct(in_covered, in_covered + completed[code])
+        if kind == "press":
+            title = key_code_name(code, names)
+            typed = len(typed_presses[code])
+            share_str = f"typed={typed} -> cancelled share {pct(in_covered, in_covered + typed)}"
+        elif kind == "slide":
+            title = "slide trace"
+            share_str = (
+                f"completed traces={completed_slides} -> cancelled share "
+                f"{pct(in_covered, in_covered + completed_slides)}"
+            )
+        else:
+            title = f"long-press popup on {key_code_name(code, names)}"
+            share_str = "cancelled share n/a (a completed long press records the chosen character, not the key)"
         targets = Counter(key_code_name(r["cancel_target_code"], names) for r in rows)
-        same_next = 0
+        retries = 0
         gaps = []
         for r in rows:
             nxt = next_row[r["id"]]
-            if nxt is None or nxt["event_type"] in NOT_A_COMPLETED_PRESS or press_key(nxt["key_code"]) != code:
+            if not retried(kind, code, nxt):
                 continue
-            same_next += 1
+            retries += 1
             if nxt["down_ts_ms"] is not None and r["up_ts_ms"] is not None:
                 gaps.append(nxt["down_ts_ms"] - r["up_ts_ms"])
         held = [r["duration_ms"] for r in rows if r["duration_ms"] is not None]
@@ -154,10 +201,9 @@ def report_press_cancels(
         held_str = f"{median(held):.0f}ms" if held else "n/a"
         uncovered_str = f" (+{uncovered} in sessions without schema_version)" if uncovered else ""
         print(
-            f"  {key_code_name(code, names)}: cancelled={len(rows)}{uncovered_str}, typed={completed[code]} "
-            f"-> cancelled share {share} | held until cancel med={held_str}\n"
+            f"  {title}: cancelled={len(rows)}{uncovered_str}, {share_str} | held until cancel med={held_str}\n"
             f"    ended on: " + ", ".join(f"{k}={v}" for k, v in targets.most_common()) + "\n"
-            f"    next key event typed the same key: {pct(same_next, len(rows))}{gap_str}"
+            f"    {retry_label[kind]}: {pct(retries, len(rows))}{gap_str}"
         )
 
 
