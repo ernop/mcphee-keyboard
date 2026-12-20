@@ -291,18 +291,18 @@ class RelayoutAndMergedKeyTest {
             assertFalse("Valid word 'good' must stay exact on $design", suggester.suggestForBoundary("good").firstOrNull()?.autoCommit == true)
         }
 
-        // C10-C15 deeper C9 superkey family (16k -> 14k -> 13k 5-col -> 13k 2-row -> 12k 6x2 -> 10k 5x2)
+        // C10-C15 strictly C9-structured superkey family (16k -> 15k -> 14k -> 13k 5-col -> 12k 5-col -> 10k 4-col)
         val deeperC9Designs = listOf(
-            PrefsStore.QwertyDesign.C10_SUPER_6COL,
-            PrefsStore.QwertyDesign.C11_SUPER_DEL,
-            PrefsStore.QwertyDesign.C12_GIANT_5COL,
-            PrefsStore.QwertyDesign.C13_TWO_ROW,
-            PrefsStore.QwertyDesign.C14_TWO_ROW_6X2,
-            PrefsStore.QwertyDesign.C15_TWO_ROW_5X2,
+            PrefsStore.QwertyDesign.C10_C9_6COL,
+            PrefsStore.QwertyDesign.C11_C9_6COL_15K,
+            PrefsStore.QwertyDesign.C12_C9_6COL_14K,
+            PrefsStore.QwertyDesign.C13_C9_5COL_13K,
+            PrefsStore.QwertyDesign.C14_C9_5COL_12K,
+            PrefsStore.QwertyDesign.C15_C9_4COL_10K,
         )
         for (design in deeperC9Designs) {
             val geom = KeyboardLayout.computeKeyGeometry(design)
-            assertEquals("$design must include 4-way i·j·g·v", "ijgv", geom.mergedGroupOf('g'))
+            assertTrue("$design must merge i, j, g, v together", setOf('i', 'j', 'g', 'v').all { it in geom.mergedGroupOf('g') })
             suggester.updateLayoutGeometry(geom)
             // Build the primary-key tap string for each real word using this layout's exact primary key codes
             val rows = KeyboardLayout.QWERTY.getRows(false, design)
