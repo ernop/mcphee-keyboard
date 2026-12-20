@@ -84,6 +84,8 @@ class LayoutScreenshotTest {
             val analysis: McPheeAnalysis? = sampleGlobalAnalysis,
             val backwardFix: McPheeBackwardFix? = sampleBackward,
             val openLayoutChanger: Boolean = false,
+            val voiceListening: Boolean = false,
+            val voicePartialText: String? = null,
         )
 
         val specs = listOf(
@@ -182,6 +184,17 @@ class LayoutScreenshotTest {
                     TapSuggestion("everything", autoCommit = true, kind = TapSuggestion.Kind.CORRECTION),
                     TapSuggestion("everyday", autoCommit = false, kind = TapSuggestion.Kind.COMPLETION),
                 ),
+            ),
+            Spec(
+                fileName = "c9_voice_listening.png",
+                design = PrefsStore.QwertyDesign.C9_SUPER_NAV,
+                touchAdaptMode = PrefsStore.TouchAdaptMode.OFF,
+                profile = TouchCalibration.EMPTY,
+                numberRow = false,
+                activeWord = null,
+                suggestions = emptyList(),
+                voiceListening = true,
+                voicePartialText = "okay it works and now live voice fills the entire tall predictions bar cleanly",
             ),
             Spec(
                 fileName = "a2_voronoi_fixed.png",
@@ -292,6 +305,8 @@ class LayoutScreenshotTest {
                     activeClipPanel = false,
                     activeLayoutChanger = spec.openLayoutChanger,
                     activeLayoutCode = spec.design.chipCode,
+                    voiceListening = spec.voiceListening,
+                    voicePartialText = spec.voicePartialText,
                     activeSuggestions = spec.suggestions,
                     activeWord = spec.activeWord,
                     activeWordIsUnknown = spec.activeWord != null,

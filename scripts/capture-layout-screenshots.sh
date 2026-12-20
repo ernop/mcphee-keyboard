@@ -31,7 +31,7 @@ adb shell am instrument -w \
   -e class com.fuseki.mcpheekeyboard.LayoutScreenshotTest \
   "$TEST_PKG/androidx.test.runner.AndroidJUnitRunner"
 
-for f in c1_comb_1.png c2_comb_2.png c3_comb_3.png c3s_rare_super.png c4_comb_4.png c6_comb_6.png c8_comb_8.png c9_super_nav.png a2_voronoi_fixed.png r1_big8_quasi.png r2_merged_qwerty.png r3_split_qwerty.png r4_kalq.png r5_ernest_split.png layout_changer_bar.png; do
+for f in c1_comb_1.png c2_comb_2.png c3_comb_3.png c3s_rare_super.png c4_comb_4.png c6_comb_6.png c8_comb_8.png c9_super_nav.png c9_voice_listening.png a2_voronoi_fixed.png r1_big8_quasi.png r2_merged_qwerty.png r3_split_qwerty.png r4_kalq.png r5_ernest_split.png layout_changer_bar.png; do
   adb exec-out "run-as $PKG cat files/layout_screenshots/$f" > "$OUT_DIR/$f"
 done
 
