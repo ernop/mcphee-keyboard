@@ -5224,7 +5224,7 @@ class KeyboardService :
                     }
                     // The press was spent on the revert attempt; deleting a character instead would
                     // edit a word the user asked to restore.
-                    RevertResult.NOT_APPLIED -> return
+                    RevertResult.NOT_APPLIED, RevertResult.PARTIAL -> return
                     RevertResult.STALE -> lastAutoCorrectState = null
                 }
             }
@@ -5785,6 +5785,11 @@ class KeyboardService :
         STALE,
         /** The editor refused the edit or left the text unchanged; the revert state is kept for a retry. */
         NOT_APPLIED,
+        /**
+         * The field shows neither the correction nor the original word. The correction's anchor no
+         * longer describes the field, so it is not retried; Undo restores the pre-revert text instead.
+         */
+        PARTIAL,
     }
 
     private fun revertAutoCorrectState(
@@ -5842,6 +5847,37 @@ class KeyboardService :
             showTransientNotice("Revert skipped: editor rejected edit")
             renderStrip()
             return RevertResult.NOT_APPLIED
+        }
+        if (revertEdit == TextEditPlanner.ReplacementOutcome.MISMATCH) {
+            // The original word is not back, so it is not suppressed. The recovery path is an undo
+            // record built from full reads before and after this edit; planUndo applies it only
+            // while the field still reads exactly what this edit left.
+            val afterExtracted = readExtractedText(ic)
+            val beforeText = extracted?.text?.toString()
+            val afterText = afterExtracted?.text?.toString()
+            val restore = if (
+                !currentFieldIsPassword && beforeText != null && afterText != null &&
+                extracted.startOffset == afterExtracted.startOffset
+            ) {
+                TextEditPlanner.undoRecordRestoring(
+                    beforeText = beforeText,
+                    afterText = afterText,
+                    restoreCaretStart = extracted.selectionStart,
+                    restoreCaretEnd = extracted.selectionEnd,
+                    baseOffset = extracted.startOffset,
+                )
+            } else {
+                null
+            }
+            lastAutoCorrectState = null
+            setUndoRecord(restore, revOpId)
+            if (restore != null) recordUndoMetadata()
+            activeTapTrace.clear()
+            invalidateLocalTypingState()
+            refreshCursorAndSuggestions(ic)
+            showTransientNotice(if (restore != null) "Revert left unexpected text; Undo restores it" else "Revert left unexpected text")
+            renderStrip()
+            return RevertResult.PARTIAL
         }
         sessionRevertedWords.add(state.originalWord.replace('\u2019', '\'').lowercase(Locale.US))
         lastAutoCorrectState = null

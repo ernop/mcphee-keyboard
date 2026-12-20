@@ -83,6 +83,58 @@ class ReplacementOutcomeTest {
     }
 
     @Test
+    fun anEmptyExpectedRemainderInACutOffWindowProvesNothing() {
+        // The word's remainder "lo" filled the whole after-caret window, so nothing past it is known.
+        val blind = ReplacementExpectation(
+            precedingText = "say ",
+            deletedBefore = "he",
+            deletedAfter = "lo",
+            inserted = "hello",
+            followingText = "",
+            followingIsFieldEnd = false,
+        )
+        // Left side replaced but "lo" still after the caret: must not be APPLIED.
+        assertEquals(ReplacementOutcome.AMBIGUOUS, classify("say hello", blind, readAfter = "lo"))
+        // "lo" gone, but an over-deletion cannot be ruled out either.
+        assertEquals(ReplacementOutcome.AMBIGUOUS, classify("say hello", blind, readAfter = "xy"))
+        assertEquals(ReplacementOutcome.AMBIGUOUS, classify("say he", blind, readAfter = "lo"))
+        assertTrue(ReplacementOutcome.AMBIGUOUS.editorAccepted)
+        assertEquals("READBACK_AMBIGUOUS", ReplacementOutcome.AMBIGUOUS.errorCode)
+        // A visibly wrong left side is still a mismatch.
+        assertEquals(ReplacementOutcome.MISMATCH, classify("say hxllo", blind, readAfter = "lo"))
+    }
+
+    @Test
+    fun aReadbackThatFitsBothStatesIsAmbiguousNotApplied() {
+        // Following text "lo" repeats the deleted remainder "lo": "lolo" fits both outcomes.
+        val repeating = ReplacementExpectation(
+            precedingText = "say ",
+            deletedBefore = "he",
+            deletedAfter = "lo",
+            inserted = "hello",
+            followingText = "lo",
+            followingIsFieldEnd = false,
+        )
+        assertEquals(ReplacementOutcome.AMBIGUOUS, classify("say hello", repeating, readAfter = "lolo"))
+        assertEquals(ReplacementOutcome.APPLIED, classify("say hello", repeating, readAfter = "lo x"))
+        assertEquals(ReplacementOutcome.MISMATCH, classify("say he", repeating, readAfter = "lo x"))
+    }
+
+    @Test
+    fun aVisiblyWrongSideIsAMismatchEvenWhenTheOtherSideIsUnreadable() {
+        val midWord = ReplacementExpectation(
+            precedingText = "say ",
+            deletedBefore = "he",
+            deletedAfter = "lo",
+            inserted = "hello",
+            followingText = " world",
+            followingIsFieldEnd = true,
+        )
+        assertEquals(ReplacementOutcome.MISMATCH, classify("say hxllo", midWord, readAfter = null))
+        assertEquals(ReplacementOutcome.UNREADABLE, classify("say hello", midWord, readAfter = null))
+    }
+
+    @Test
     fun unknownPrecedingTextRequiresAWordBoundaryBeforeTheSpan() {
         assertEquals(ReplacementOutcome.APPLIED, classify("say hello ", endOfWord(null)))
         assertEquals(ReplacementOutcome.APPLIED, classify("hello ", endOfWord(null)))

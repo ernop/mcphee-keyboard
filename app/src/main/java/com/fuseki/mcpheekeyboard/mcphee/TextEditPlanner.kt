@@ -484,6 +484,51 @@ object TextEditPlanner {
     /**
      * Returns false when [index] lands between a UTF-16 high/low surrogate pair so edits never split emoji.
      */
+    /**
+     * An undo record that puts back [beforeText] after an edit left [afterText] instead: the part
+     * between the two reads' common prefix and suffix is swapped back, cut only at UTF-16
+     * boundaries. Both texts must come from full reads with the same window base ([baseOffset]);
+     * [planUndo] later applies it only while the field still reads exactly [afterText].
+     *
+     * @return null when the reads are identical (nothing to restore)
+     */
+    fun undoRecordRestoring(
+        beforeText: String,
+        afterText: String,
+        restoreCaretStart: Int,
+        restoreCaretEnd: Int,
+        baseOffset: Int,
+    ): UndoRecord? {
+        if (beforeText == afterText) return null
+        val shorter = minOf(beforeText.length, afterText.length)
+        var prefix = 0
+        while (prefix < shorter && beforeText[prefix] == afterText[prefix]) prefix++
+        while (prefix > 0 && !(isValidUtf16Boundary(beforeText, prefix) && isValidUtf16Boundary(afterText, prefix))) prefix--
+        var suffix = 0
+        while (
+            suffix < shorter - prefix &&
+            beforeText[beforeText.length - 1 - suffix] == afterText[afterText.length - 1 - suffix]
+        ) {
+            suffix++
+        }
+        while (
+            suffix > 0 &&
+            !(isValidUtf16Boundary(beforeText, beforeText.length - suffix) &&
+                isValidUtf16Boundary(afterText, afterText.length - suffix))
+        ) {
+            suffix--
+        }
+        return UndoRecord(
+            expectedAfterText = afterText,
+            beforeSlice = beforeText.substring(prefix, beforeText.length - suffix),
+            afterStart = prefix,
+            afterEnd = afterText.length - suffix,
+            restoreCaretStart = restoreCaretStart.coerceIn(0, beforeText.length),
+            restoreCaretEnd = restoreCaretEnd.coerceIn(0, beforeText.length),
+            baseOffset = baseOffset,
+        )
+    }
+
     fun isValidUtf16Boundary(text: String, index: Int): Boolean {
         if (index < 0 || index > text.length) return false
         if (index == 0 || index == text.length) return true
@@ -605,11 +650,14 @@ object TextEditPlanner {
         NO_OP("no_op", "READBACK_UNCHANGED"),
         EDITOR_REJECTED("editor_rejected", "IC_COMMIT_FALSE"),
         UNREADABLE("unverified", "READBACK_UNAVAILABLE"),
+        /** The read-back fits both the replaced and the unchanged text, so it proves neither. */
+        AMBIGUOUS("unverified", "READBACK_AMBIGUOUS"),
+        /** The read-back shows neither the replacement nor the original (a partial or foreign edit). */
         MISMATCH("unverified", "READBACK_MISMATCH"),
         ;
 
         /** Applied, or accepted by the editor without proof either way; never a proven no-op. */
-        val editorAccepted: Boolean get() = this == APPLIED || this == UNREADABLE || this == MISMATCH
+        val editorAccepted: Boolean get() = this != NO_OP && this != EDITOR_REJECTED
     }
 
     /**
@@ -643,9 +691,24 @@ object TextEditPlanner {
         val afterWindow: Int get() = if (deletedAfter.isEmpty()) 0 else followingText.orEmpty().length + deletedAfter.length
     }
 
+    /** What one side of the caret shows after a replacement. */
+    private enum class SideReadback { REPLACED, UNCHANGED, EITHER, NEITHER }
+
+    private fun sideReadback(replaced: Boolean, unchanged: Boolean): SideReadback = when {
+        replaced && unchanged -> SideReadback.EITHER
+        replaced -> SideReadback.REPLACED
+        unchanged -> SideReadback.UNCHANGED
+        else -> SideReadback.NEITHER
+    }
+
     /**
      * Classifies a delete-then-insert replacement from the editor's return values and the text
      * read back on both sides of the caret afterwards.
+     *
+     * Each side is judged on its own: [ReplacementOutcome.APPLIED] needs both sides to show the
+     * replacement and neither to also fit the unchanged text (an empty expected remainder in a
+     * truncated window fits anything, so it proves nothing). One side replaced and the other
+     * unchanged is a partial edit ([ReplacementOutcome.MISMATCH]).
      *
      * @param readBefore text before the caret after the edit (null when unreadable)
      * @param readAfter text after the caret after the edit; only consulted when the edit deleted
@@ -659,19 +722,37 @@ object TextEditPlanner {
         expect: ReplacementExpectation,
     ): ReplacementOutcome {
         if (!deletedOk || !committedOk) return ReplacementOutcome.EDITOR_REJECTED
-        val checksAfter = expect.deletedAfter.isNotEmpty()
-        if (readBefore == null || (checksAfter && readAfter == null)) return ReplacementOutcome.UNREADABLE
-        val following = expect.followingText.orEmpty()
-        val afterApplied = !checksAfter || followingMatches(readAfter!!, following, expect.followingIsFieldEnd)
-        val afterUnchanged = !checksAfter ||
-            followingMatches(readAfter!!, expect.deletedAfter + following, expect.followingIsFieldEnd)
-        if (spanEndsReadback(readBefore, expect.precedingText, expect.inserted) && afterApplied) {
-            return ReplacementOutcome.APPLIED
+        val before = readBefore?.let {
+            sideReadback(
+                replaced = spanEndsReadback(it, expect.precedingText, expect.inserted),
+                unchanged = spanEndsReadback(it, expect.precedingText, expect.deletedBefore),
+            )
         }
-        if (spanEndsReadback(readBefore, expect.precedingText, expect.deletedBefore) && afterUnchanged) {
-            return ReplacementOutcome.NO_OP
+        val after = if (expect.deletedAfter.isEmpty()) {
+            null
+        } else {
+            readAfter?.let {
+                val following = expect.followingText.orEmpty()
+                // No known following text in a cut-off window: the read can rule out neither the
+                // old remainder nor an over-deletion, so it proves nothing either way.
+                val knowsFollowing = expect.followingIsFieldEnd || following.isNotEmpty()
+                sideReadback(
+                    replaced = followingMatches(it, following, expect.followingIsFieldEnd),
+                    unchanged = !knowsFollowing ||
+                        followingMatches(it, expect.deletedAfter + following, expect.followingIsFieldEnd),
+                )
+            }
         }
-        return ReplacementOutcome.MISMATCH
+        val afterUnread = expect.deletedAfter.isNotEmpty() && readAfter == null
+        val sides = listOfNotNull(before, after)
+        return when {
+            SideReadback.NEITHER in sides -> ReplacementOutcome.MISMATCH
+            SideReadback.REPLACED in sides && SideReadback.UNCHANGED in sides -> ReplacementOutcome.MISMATCH
+            before == null || afterUnread -> ReplacementOutcome.UNREADABLE
+            SideReadback.EITHER in sides -> ReplacementOutcome.AMBIGUOUS
+            SideReadback.REPLACED in sides -> ReplacementOutcome.APPLIED
+            else -> ReplacementOutcome.NO_OP
+        }
     }
 
     private fun followingMatches(readAfter: String, expected: String, isFieldEnd: Boolean): Boolean =

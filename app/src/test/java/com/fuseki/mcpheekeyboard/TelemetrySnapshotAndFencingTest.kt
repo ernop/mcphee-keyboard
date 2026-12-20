@@ -13,44 +13,25 @@ import org.junit.Test
 class TelemetrySnapshotAndFencingTest {
 
     @Test
-    fun otherRequestsSnapshotFilesAreCountedButTheCurrentOnesAreNot() {
-        val current = TelemetryStore.snapshotFileNameForRequest("abcdef0123456789")
-        val others = TelemetryStore.otherSnapshotFileNames(
-            existingNames = listOf(
-                "telemetry_snapshot_old11111111.db",
-                current,
-                "$current.tmp",
-                "telemetry_snapshot_old22222222.db.tmp",
-            ),
-            currentFileName = current,
-        )
-        assertEquals(listOf("telemetry_snapshot_old11111111.db", "telemetry_snapshot_old22222222.db.tmp"), others)
-        assertTrue(TelemetryStore.otherSnapshotFileNames(listOf(current, "$current.tmp"), current).isEmpty())
-        assertTrue(TelemetryStore.otherSnapshotFileNames(emptyList(), current).isEmpty())
-    }
-
-    @Test
-    fun okStatusLineCarriesEveryFieldThePullScriptVerifies() {
+    fun streamHeaderCarriesEveryFieldThePullScriptVerifies() {
         val line = TelemetryStore.formatSnapshotOkLine(
             SnapshotExportResult(
-                filePath = "/data/x.db",
-                relativePath = "telemetry_snapshots/telemetry_snapshot_abcdef0123456789.db",
                 requestId = "abcdef0123456789",
                 sizeBytes = 4096L,
                 sha256Hex = "a".repeat(64),
                 userVersion = TelemetryStore.DB_VERSION,
                 stats = TelemetryStats(sessionCount = 3L, keyEventCount = 40L),
-                otherSnapshotFiles = 2,
+                staleFilesRemoved = 1,
             ),
         )
+        // Same field order as OK_HEADER in scripts/test_snapshot_stream.py.
         assertEquals(
             "SNAPSHOT_OK request_id=abcdef0123456789 " +
-                "file=telemetry_snapshots/telemetry_snapshot_abcdef0123456789.db " +
-                "v=${TelemetryStore.DB_VERSION} sessions=3 keys=40 bytes=4096 sha256=${"a".repeat(64)} other_snapshots=2",
+                "v=${TelemetryStore.DB_VERSION} sessions=3 keys=40 bytes=4096 sha256=${"a".repeat(64)} stale_removed=1",
             line,
         )
-        // The pull script finds the line inside `Result: Bundle[{result=...}]` by excluding braces.
-        assertTrue(line.none { it == '{' || it == '}' })
+        // The header is one ASCII line ahead of the binary snapshot bytes.
+        assertTrue(line.none { it == '\n' || it.code > 0x7f })
     }
 
     @Test

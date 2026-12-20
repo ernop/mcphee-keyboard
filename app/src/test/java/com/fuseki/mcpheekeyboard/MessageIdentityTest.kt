@@ -61,6 +61,20 @@ class MessageIdentityTest {
     }
 
     @Test
+    fun aLaterSendWithNoCapturedTextKeepsTheEarlierPendingSend() {
+        val ids = identity()
+        val first = ids.currentId
+        assertFalse(ids.onSendResult(applied = true, sentText = "see you soon", fieldTextAfter = null))
+        // Retry where the pre-send read also failed: no evidence, so the pending send stands.
+        assertFalse(ids.onSendResult(applied = true, sentText = null, fieldTextAfter = null))
+        assertEquals(first, ids.currentId)
+        assertTrue(ids.awaitingFieldChange)
+        // Session close still sees the unchanged draft: it belongs to the same message.
+        assertFalse(ids.onFieldTextObserved("see you soon"))
+        assertEquals(first, ids.currentId)
+    }
+
+    @Test
     fun unreadableFieldAfterSendKeepsTheMessagePendingUntilTextIsSeen() {
         val ids = identity()
         val first = ids.currentId

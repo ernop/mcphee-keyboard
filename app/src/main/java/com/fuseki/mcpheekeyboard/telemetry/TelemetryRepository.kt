@@ -15,11 +15,17 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import java.io.File
+import java.io.FileInputStream
 import java.util.concurrent.Callable
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
+
+/** A finished snapshot export: its status, and the only open stream to its (already unnamed) bytes. */
+class SnapshotTransfer(val result: SnapshotExportResult, val bytes: FileInputStream) : java.io.Closeable {
+    override fun close() = bytes.close()
+}
 
 /**
  * Single-writer async facade around [TelemetryStore] preserving strict per-session event ordering
@@ -569,39 +575,37 @@ class TelemetryRepository private constructor(context: Context) {
     }
 
     /**
-     * Drains all queued telemetry writes on the single-writer executor and produces a verified,
-     * standalone, WAL-free snapshot file for [requestId] inside `files/telemetry_snapshots/`.
+     * Drains all queued telemetry writes on the single-writer executor, writes a verified,
+     * WAL-free snapshot for [requestId], opens it, and removes its name before returning: the
+     * returned stream is the only way to its bytes, and closing it frees them.
      *
-     * Blocks the calling thread (the [TelemetrySnapshotProvider] binder thread) until the export
-     * finishes, with no deadline: the ADB caller owns the wait and can cancel it. Other requests'
-     * snapshot files are counted, never deleted: a pull still reading its file cannot be told apart
-     * from an abandoned one, so removing them is the explicit [removeAllSnapshots] action.
+     * Snapshot files therefore have names only inside one executor task, so any file found in
+     * `files/telemetry_snapshots/` when a task starts was left by a process that died mid-export
+     * and is removed (and counted). No pull can still need it.
+     *
+     * Blocks the calling thread until the export finishes, with no deadline: the ADB caller owns
+     * the wait and can cancel it.
      */
-    fun exportConsistentSnapshot(requestId: String): SnapshotExportResult = runOnExecutorAndWait {
-        val fileName = TelemetryStore.snapshotFileNameForRequest(requestId)
+    fun openSnapshotForTransfer(requestId: String): SnapshotTransfer = runOnExecutorAndWait {
         val snapDir = File(appContext.filesDir, TelemetryStore.SNAPSHOT_DIR_NAME)
-        val others = TelemetryStore.otherSnapshotFileNames(
-            existingNames = snapDir.list()?.toList().orEmpty(),
-            currentFileName = fileName,
-        )
-        store.exportConsistentSnapshot(
-            targetFile = File(snapDir, fileName),
-            requestId = requestId,
-            relativePath = "${TelemetryStore.SNAPSHOT_DIR_NAME}/$fileName",
-        ).copy(otherSnapshotFiles = others.size)
-    }
-
-    /**
-     * Deletes every file in `files/telemetry_snapshots/` (run only when no pull is in progress).
-     * @return how many files were removed
-     */
-    fun removeAllSnapshots(): Int = runOnExecutorAndWait {
-        val snapDir = File(appContext.filesDir, TelemetryStore.SNAPSHOT_DIR_NAME)
-        val names = snapDir.list()?.sorted().orEmpty()
-        for (name in names) {
-            if (!File(snapDir, name).delete()) error("Failed to remove telemetry snapshot file ($name)")
+        val stale = snapDir.listFiles()?.sortedBy { it.name }.orEmpty()
+        for (f in stale) {
+            if (!f.delete()) error("Failed to remove stale telemetry snapshot file (${f.name})")
         }
-        names.size
+        if (!snapDir.isDirectory && !snapDir.mkdirs()) error("Failed to create telemetry snapshot directory")
+        val file = File(snapDir, TelemetryStore.snapshotFileNameForRequest(requestId))
+        val (result, bytes) = try {
+            store.exportConsistentSnapshot(file, requestId).let { it to FileInputStream(file) }
+        } finally {
+            // An open stream keeps the bytes readable once the name is gone. A file that cannot
+            // be removed after a failed export is removed by the next export.
+            file.delete()
+        }
+        if (file.exists()) {
+            bytes.close()
+            error("Failed to remove the telemetry snapshot name after opening it")
+        }
+        SnapshotTransfer(result.copy(staleFilesRemoved = stale.size), bytes)
     }
 
     private fun <T> runOnExecutorAndWait(block: () -> T): T {

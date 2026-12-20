@@ -93,7 +93,7 @@
             </intent-filter>
         </activity>
 
-        <!-- Shell-only (DUMP) synchronous telemetry export for scripts/pull-telemetry.sh. -->
+        <!-- Shell-only (DUMP) streamed telemetry snapshot (`content read`) for scripts/pull-telemetry.sh. -->
         <provider
             android:name=".telemetry.TelemetrySnapshotProvider"
             android:authorities="${applicationId}.telemetry"

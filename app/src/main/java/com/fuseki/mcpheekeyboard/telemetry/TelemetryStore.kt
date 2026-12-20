@@ -25,15 +25,13 @@ data class TelemetryStats(
 )
 
 data class SnapshotExportResult(
-    val filePath: String,
-    val relativePath: String = "",
-    val requestId: String = "",
+    val requestId: String,
     val sizeBytes: Long,
-    val sha256Hex: String = "",
+    val sha256Hex: String,
     val userVersion: Int,
     val stats: TelemetryStats,
-    /** Snapshot files of other requests present during this export (interrupted or still-running pulls). */
-    val otherSnapshotFiles: Int = 0,
+    /** Snapshot files left by an export that died mid-way, removed before this one. */
+    val staleFilesRemoved: Int = 0,
 )
 
 data class CheckpointResult(
@@ -1159,55 +1157,34 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
     }
 
     /**
-     * Produces a verified, standalone, WAL-free SQLite snapshot at [targetFile].
+     * Writes a verified, standalone, WAL-free SQLite snapshot to [snapshotFile], which must not
+     * exist yet. The caller owns the file afterwards (and on failure, whatever was written).
      *
      * Must be invoked on `TelemetryRepository`'s single-writer executor so no concurrent write
      * can race with checkpointing or `VACUUM INTO`.
      */
     @Synchronized
-    fun exportConsistentSnapshot(
-        targetFile: File,
-        requestId: String = "",
-        relativePath: String = targetFile.name,
-    ): SnapshotExportResult {
+    fun exportConsistentSnapshot(snapshotFile: File, requestId: String): SnapshotExportResult {
+        check(!snapshotFile.exists()) { "Snapshot target already exists" }
         val db = writableDatabase
-        targetFile.parentFile?.mkdirs()
-        val tmpFile = File(targetFile.parentFile, "${targetFile.name}.tmp")
-        if (tmpFile.exists() && !tmpFile.delete()) error("Failed to remove stale snapshot temp file")
-        try {
-            return writeVerifiedSnapshot(db, targetFile, tmpFile, requestId, relativePath)
-        } finally {
-            // After a successful rename the temp file is gone; after a failure it must not linger.
-            // One that cannot be deleted here is counted in the next export's other_snapshots.
-            if (tmpFile.exists()) tmpFile.delete()
-        }
-    }
-
-    private fun writeVerifiedSnapshot(
-        db: SQLiteDatabase,
-        targetFile: File,
-        tmpFile: File,
-        requestId: String,
-        relativePath: String,
-    ): SnapshotExportResult {
         val cp = checkpoint()
 
         val sqliteVer = db.rawQuery("SELECT sqlite_version()", null).use { c ->
             if (c.moveToFirst()) c.getString(0) else "0.0.0"
         }
         if (supportsVacuumInto(sqliteVer)) {
-            val escaped = tmpFile.absolutePath.replace("'", "''")
+            val escaped = snapshotFile.absolutePath.replace("'", "''")
             db.execSQL("VACUUM INTO '$escaped'")
         } else {
             val srcFile = File(db.path)
             val walFile = File("${db.path}-wal")
             val walBytes = if (walFile.exists()) walFile.length() else 0L
             requireCompleteCheckpointForCopy(cp, walBytes)
-            srcFile.copyTo(tmpFile, overwrite = true)
+            srcFile.copyTo(snapshotFile)
         }
 
         val (quickCheck, userVersion, snapStats) = SQLiteDatabase.openDatabase(
-            tmpFile.absolutePath,
+            snapshotFile.absolutePath,
             null,
             SQLiteDatabase.OPEN_READONLY,
         ).use { snapDb ->
@@ -1232,20 +1209,10 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             error("Snapshot integrity failed: quick_check=$quickCheck user_version=$userVersion")
         }
 
-        val sha256Hex = sha256HexOfFile(tmpFile)
-        val sizeBytes = tmpFile.length()
-
-        if (targetFile.exists() && !targetFile.delete()) error("Failed to replace existing snapshot file")
-        if (!tmpFile.renameTo(targetFile)) {
-            error("Failed to atomically move snapshot into ${targetFile.absolutePath}")
-        }
-
         return SnapshotExportResult(
-            filePath = targetFile.absolutePath,
-            relativePath = relativePath,
             requestId = requestId,
-            sizeBytes = sizeBytes,
-            sha256Hex = sha256Hex,
+            sizeBytes = snapshotFile.length(),
+            sha256Hex = sha256HexOfFile(snapshotFile),
             userVersion = userVersion,
             stats = snapStats,
         )
@@ -1272,19 +1239,12 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             return "telemetry_snapshot_$requestId.db"
         }
 
-        /**
-         * Files in the snapshot directory that belong to other requests: either a pull that was
-         * interrupted before its cleanup ran, or one still reading its file right now.
-         */
-        fun otherSnapshotFileNames(existingNames: List<String>, currentFileName: String): List<String> =
-            existingNames.filter { it != currentFileName && it != "$currentFileName.tmp" }.sorted()
-
-        /** The single status line `scripts/pull-telemetry.sh` parses from the provider result. */
+        /** The header line that precedes the snapshot bytes in the stream `scripts/pull-telemetry.sh` reads. */
         fun formatSnapshotOkLine(res: SnapshotExportResult): String =
-            "SNAPSHOT_OK request_id=${res.requestId} file=${res.relativePath} " +
+            "SNAPSHOT_OK request_id=${res.requestId} " +
                 "v=${res.userVersion} sessions=${res.stats.sessionCount} " +
                 "keys=${res.stats.keyEventCount} bytes=${res.sizeBytes} sha256=${res.sha256Hex} " +
-                "other_snapshots=${res.otherSnapshotFiles}"
+                "stale_removed=${res.staleFilesRemoved}"
 
         internal fun requireCompleteCheckpointForCopy(
             result: CheckpointResult?,

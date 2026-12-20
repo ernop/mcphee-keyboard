@@ -38,7 +38,14 @@ class MessageIdentity(private val newId: () -> String) {
     fun onSendResult(applied: Boolean, sentText: String?, fieldTextAfter: String?): Boolean {
         if (!applied) return false
         val sent = sentText?.trim()?.takeIf { it.isNotEmpty() }
-        if (sent != null && (fieldTextAfter == null || fieldTextAfter.trim() == sent)) {
+        if (sent == null) {
+            // Nothing captured for this send: an earlier pending send keeps deciding by what the
+            // field shows next. With nothing pending, the applied send ends the message.
+            if (retainedSentText != null) return false
+            startNew()
+            return true
+        }
+        if (fieldTextAfter == null || fieldTextAfter.trim() == sent) {
             retainedSentText = sent
             return false
         }

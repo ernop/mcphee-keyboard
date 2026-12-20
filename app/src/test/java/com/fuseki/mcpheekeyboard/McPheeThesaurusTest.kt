@@ -44,7 +44,8 @@ class McPheeThesaurusTest {
 
     @Test
     fun thesaurusLoadsLazilyAndMatchesInflectionsAndAncestry() = runBlocking {
-        val readPaths = mutableListOf<String>()
+        // initialize() reads assets from several Dispatchers.Default threads at once.
+        val readPaths: MutableList<String> = java.util.Collections.synchronizedList(mutableListOf())
         val engine = makeEngine { readPaths.add(it) }
         try {
             engine.initialize()
