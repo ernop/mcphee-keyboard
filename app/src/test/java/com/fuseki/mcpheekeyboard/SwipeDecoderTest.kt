@@ -153,7 +153,7 @@ class SwipeDecoderTest {
             maxCount = 6,
         ).map { ('a' + it) }.toSet()
         assertTrue("Expected all 3 y·u·h letters", setOf('y', 'u', 'h').all { it in nearYuh })
-        assertTrue("Expected neighbors t, i, j, f, g, v within 6 physical keys, got $nearYuh", setOf('t', 'i', 'j', 'f', 'g', 'v').all { it in nearYuh })
+        assertTrue("Expected neighbors t, o, k, f within 6 physical keys, got $nearYuh", setOf('t', 'o', 'k', 'f').all { it in nearYuh })
 
         val localDecoder = SwipeDecoder.fromAssets(en30kText, bigramsText, TestLexiconAssets.lexiconFilter)
         localDecoder.updateLayoutGeometry(c9Geom)
