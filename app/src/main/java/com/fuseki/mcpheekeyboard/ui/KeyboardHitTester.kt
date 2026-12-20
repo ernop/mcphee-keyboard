@@ -158,14 +158,6 @@ object KeyboardHitTester {
     }
 
     /**
-     * Prevents destructive slide retargeting on bottom-row action keys:
-     * - Touches starting on `FORWARD_DELETE` (`Del`) stay locked on `Del` instead of drifting into `ENTER` (`Send`).
-     * - Sliding from any key onto `ENTER` never fires `Send`/`Enter`.
-     * - Sliding off `ENTER` cancels the press cleanly instead of deleting text on `Del` and never re-arms.
-     * - Returning onto the starting key after visiting another key (e.g. `A -> Del -> A`) switches back cleanly
-     *   by comparing against [currentKeyCode] instead of [startKeyCode].
-     */
-    /**
      * Whether a press that began on key ([pressRow], [pressCol]) still counts with the pointer now
      * over key ([pointerRow], [pointerCol]) (`-1` when over no key).
      *
@@ -188,6 +180,97 @@ object KeyboardHitTester {
      */
     fun holdsOnlyOnItsKey(startKeyCode: Int): Boolean = startKeyCode == KeyCode.ENTER
 
+    /**
+     * Index of the first of [sampleCount] pointer samples, oldest first, at which a press that
+     * began on ([pressRow], [pressCol]) no longer holds (see [pressStillOnKey]), or -1 when every
+     * sample holds it. [keyAt] gives the key under sample `i` (`-1 to -1` when over no key). A
+     * path that leaves the key and comes back within one batch still left it at that sample.
+     */
+    inline fun firstSampleOffKey(
+        startKeyCode: Int,
+        pressRow: Int,
+        pressCol: Int,
+        sampleCount: Int,
+        keyAt: (Int) -> Pair<Int, Int>,
+    ): Int {
+        for (i in 0 until sampleCount) {
+            val (r, c) = keyAt(i)
+            if (!pressStillOnKey(startKeyCode, pressRow, pressCol, r, c)) return i
+        }
+        return -1
+    }
+
+    enum class PressRelease {
+        /** Type the pressed key. */
+        COMMIT,
+
+        /** The press ends here without typing anything; report it as a cancelled press. */
+        CANCEL,
+
+        /** Nothing to type or report: the press was cancelled earlier, or its repeats already typed. */
+        NONE,
+    }
+
+    /**
+     * What a held press does when its pointer lifts or another finger lands. [pressRow] is `-1`
+     * once the press was cancelled (that cancel was reported when it happened). [pointer] is the
+     * key under the held pointer (`-1 to -1` when over no key), or null when the event did not carry
+     * the held pointer's position: a key that must stay on itself is then not typed.
+     */
+    fun resolvePressRelease(
+        startKeyCode: Int,
+        pressRow: Int,
+        pressCol: Int,
+        pointer: Pair<Int, Int>?,
+        repeated: Boolean,
+    ): PressRelease {
+        if (pressRow < 0 || repeated) return PressRelease.NONE
+        val holds = if (pointer != null) {
+            pressStillOnKey(startKeyCode, pressRow, pressCol, pointer.first, pointer.second)
+        } else {
+            !holdsOnlyOnItsKey(startKeyCode)
+        }
+        return if (holds) PressRelease.COMMIT else PressRelease.CANCEL
+    }
+
+    /**
+     * Why a key press ended without typing anything. [wireName] is the `key_events.cancel_reason`
+     * value of its `press_cancel` row.
+     */
+    enum class PressCancelReason(val wireName: String) {
+        /** A press that must stay on its key moved off it; the cancel point is the first sample off the key. */
+        LEFT_KEY("left_key"),
+
+        /** Slide retargeting refused the key under the finger and dropped the press. */
+        RETARGET_CANCEL("retarget_cancel"),
+
+        /** Lifted away from a key that must be released on itself. */
+        RELEASED_OFF_KEY("released_off_key"),
+
+        /** Another finger landed while the held finger was off a key that must stay on itself. */
+        ROLLOVER_OFF_KEY("rollover_off_key"),
+
+        /** Another finger landed and the event did not carry the held finger's position. */
+        ROLLOVER_POINTER_MISSING("rollover_pointer_missing"),
+
+        /** The system cancelled the touch (ACTION_CANCEL) before a key press, Space, Backspace, or arrow typed. */
+        SYSTEM_CANCEL("system_cancel"),
+
+        /** The system cancelled the touch while the long-press character popup was open. */
+        SYSTEM_CANCEL_LONG_PRESS("system_cancel_long_press"),
+
+        /** The system cancelled the touch during a slide-typing trace, before it was decoded. */
+        SYSTEM_CANCEL_SWIPE("system_cancel_swipe"),
+    }
+
+    /**
+     * Prevents destructive slide retargeting on bottom-row action keys:
+     * - Touches starting on `FORWARD_DELETE` (`Del`) stay locked on `Del` instead of drifting into `ENTER` (`Send`).
+     * - Sliding from any key onto `ENTER` never fires `Send`/`Enter`.
+     * - Sliding off `ENTER` cancels the press cleanly instead of deleting text on `Del` and never re-arms.
+     * - Returning onto the starting key after visiting another key (e.g. `A -> Del -> A`) switches back cleanly
+     *   by comparing against [currentKeyCode] instead of [startKeyCode].
+     */
     fun resolveMoveRetarget(
         startKeyCode: Int,
         currentKeyCode: Int,

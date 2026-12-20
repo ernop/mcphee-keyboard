@@ -46,8 +46,9 @@ class KeyboardView @JvmOverloads constructor(
         val durationMs: Long,
         val downX: Float,
         val downY: Float,
-        val upX: Float,
-        val upY: Float,
+        /** Where the press ended; null when the event that ended it did not carry this pointer. */
+        val upX: Float?,
+        val upY: Float?,
         val keyRow: Int? = null,
         val keyCol: Int? = null,
         val keyCenterX: Float? = null,
@@ -70,6 +71,21 @@ class KeyboardView @JvmOverloads constructor(
         val layerBefore: String? = null,
     )
 
+    /**
+     * A key press that ended without typing anything. [metrics] runs from touch-down to the
+     * cancel: its up fields are the point and time the press was cancelled (the first sample off
+     * the key, the lift, the other finger's touch-down, or the system cancel).
+     */
+    data class KeyPressCancel(
+        val reason: KeyboardHitTester.PressCancelReason,
+        /** The key the press would have typed; 0 for a slide-typing trace. */
+        val keyCode: Int,
+        val keyLabel: String,
+        /** The key under the cancel point; null when that point is over no key or unknown. */
+        val targetKeyCode: Int?,
+        val metrics: KeyTapMetrics,
+    )
+
     interface KeyboardActionListener {
         fun onKeyPress(
             keyCode: Int,
@@ -89,6 +105,7 @@ class KeyboardView @JvmOverloads constructor(
         )
         fun onCursorStep(deltaChars: Int, tapMetrics: KeyTapMetrics? = null)
         fun onBackspaceSwipeDeleteWord(tapMetrics: KeyTapMetrics? = null)
+        fun onKeyPressCancelled(cancel: KeyPressCancel)
     }
 
     private data class TouchContactInfo(
@@ -1200,19 +1217,28 @@ class KeyboardView @JvmOverloads constructor(
                         // move. A press that must stay on its key is not committed when that
                         // position is missing.
                         val heldIdx = event.findPointerIndex(activePointerId)
-                        val stillOnKey = if (heldIdx >= 0) {
-                            val (heldRow, heldCol) = findKeyAt(event.getX(heldIdx), event.getY(heldIdx))
-                            KeyboardHitTester.pressStillOnKey(st.startKeyCode, st.row, st.col, heldRow, heldCol)
-                        } else {
-                            !KeyboardHitTester.holdsOnlyOnItsKey(st.startKeyCode)
-                        }
-                        if (!st.didRepeat && stillOnKey) {
-                            val upX = if (heldIdx >= 0) event.getX(heldIdx) else lastX
-                            val upY = if (heldIdx >= 0) event.getY(heldIdx) else lastY
-                            commitPressedKey(
-                                st.row, st.col, st.downX, st.downY, upX, upY, st.downTimeMs, event.eventTime,
+                        val heldX = if (heldIdx >= 0) event.getX(heldIdx) else null
+                        val heldY = if (heldIdx >= 0) event.getY(heldIdx) else null
+                        val heldKey = if (heldX != null && heldY != null) findKeyAt(heldX, heldY) else null
+                        when (
+                            KeyboardHitTester.resolvePressRelease(st.startKeyCode, st.row, st.col, heldKey, st.didRepeat)
+                        ) {
+                            KeyboardHitTester.PressRelease.COMMIT -> commitPressedKey(
+                                st.row, st.col, st.downX, st.downY, heldX, heldY, st.downTimeMs, event.eventTime,
                                 contact = st.contact, rolloverRelease = true,
                             )
+                            KeyboardHitTester.PressRelease.CANCEL -> reportPressCancel(
+                                reason = if (heldKey != null) {
+                                    KeyboardHitTester.PressCancelReason.ROLLOVER_OFF_KEY
+                                } else {
+                                    KeyboardHitTester.PressCancelReason.ROLLOVER_POINTER_MISSING
+                                },
+                                row = st.row, col = st.col,
+                                downX = st.downX, downY = st.downY, downTimeMs = st.downTimeMs, contact = st.contact,
+                                cancelX = heldX, cancelY = heldY, cancelTimeMs = event.eventTime,
+                                target = heldKey,
+                            )
+                            KeyboardHitTester.PressRelease.NONE -> Unit
                         }
                         clearTouchState()
                     }
@@ -1453,21 +1479,19 @@ class KeyboardView @JvmOverloads constructor(
                         }
 
                         if (st.row >= 0 && KeyboardHitTester.holdsOnlyOnItsKey(st.startKeyCode)) {
-                            // Every batched sample counts: a path that leaves the key and comes back
-                            // within one event still left it.
-                            fun onKey(px: Float, py: Float): Boolean {
-                                val (r, c) = findKeyAt(px, py)
-                                return KeyboardHitTester.pressStillOnKey(st.startKeyCode, st.row, st.col, r, c)
+                            // Every batched sample counts, oldest first, then the current one; the
+                            // first sample off the key is where the press was cancelled.
+                            val history = event.historySize
+                            fun sampleX(i: Int) = if (i < history) event.getHistoricalX(idx, i) else x
+                            fun sampleY(i: Int) = if (i < history) event.getHistoricalY(idx, i) else y
+                            val off = KeyboardHitTester.firstSampleOffKey(st.startKeyCode, st.row, st.col, history + 1) { i ->
+                                findKeyAt(sampleX(i), sampleY(i))
                             }
-                            val stayed = (0 until event.historySize).all { h ->
-                                onKey(event.getHistoricalX(idx, h), event.getHistoricalY(idx, h))
-                            } && onKey(x, y)
-                            if (!stayed) {
-                                cancelHoldRunnables()
-                                dismissKeyPreview()
-                                st.row = -1
-                                st.col = -1
-                                invalidate()
+                            if (off >= 0) {
+                                val offX = sampleX(off)
+                                val offY = sampleY(off)
+                                val offTimeMs = if (off < history) event.getHistoricalEventTime(off) else event.eventTime
+                                cancelKeyPress(st, KeyboardHitTester.PressCancelReason.LEFT_KEY, offX, offY, offTimeMs, findKeyAt(offX, offY))
                             }
                             return true
                         }
@@ -1479,12 +1503,13 @@ class KeyboardView @JvmOverloads constructor(
                                 val nextKey = keyDefs[row][col]
                                 when (KeyboardHitTester.resolveMoveRetarget(st.startKeyCode, currentKeyCode, nextKey.code)) {
                                     KeyboardHitTester.MoveRetargetAction.KEEP_CURRENT -> Unit
-                                    KeyboardHitTester.MoveRetargetAction.CANCEL_PRESS -> {
-                                        cancelHoldRunnables()
-                                        dismissKeyPreview()
-                                        st.row = -1
-                                        st.col = -1
-                                        invalidate()
+                                    // A press already cancelled (row -1) keeps resolving here; it
+                                    // was reported when it was cancelled.
+                                    KeyboardHitTester.MoveRetargetAction.CANCEL_PRESS -> if (st.row >= 0) {
+                                        cancelKeyPress(
+                                            st, KeyboardHitTester.PressCancelReason.RETARGET_CANCEL,
+                                            x, y, event.eventTime, row to col,
+                                        )
                                     }
                                     KeyboardHitTester.MoveRetargetAction.SWITCH_TO_TARGET -> {
                                         cancelHoldRunnables()
@@ -1520,6 +1545,7 @@ class KeyboardView @JvmOverloads constructor(
             }
 
             MotionEvent.ACTION_CANCEL -> {
+                reportPressLostToSystemCancel(event)
                 clearTouchState()
                 return true
             }
@@ -1600,8 +1626,8 @@ class KeyboardView @JvmOverloads constructor(
         col: Int?,
         downX: Float,
         downY: Float,
-        upX: Float,
-        upY: Float,
+        upX: Float?,
+        upY: Float?,
         downTimeMs: Long,
         upTimeMs: Long,
         rect: RectF?,
@@ -1644,8 +1670,8 @@ class KeyboardView @JvmOverloads constructor(
         col: Int,
         downX: Float,
         downY: Float,
-        upX: Float,
-        upY: Float,
+        upX: Float?,
+        upY: Float?,
         downTimeMs: Long,
         upTimeMs: Long,
         contact: TouchContactInfo?,
@@ -1678,12 +1704,120 @@ class KeyboardView @JvmOverloads constructor(
             repeatIndex = 0,
             rolloverRelease = rolloverRelease,
         )
-        val emitLabel = if (keyDef.mergedChars.isNotEmpty()) {
-            keyDef.primaryLetter?.toString() ?: keyDef.label
-        } else {
-            keyDef.label
+        listener?.onKeyPress(keyDef.code, emitLabelOf(keyDef), canonicalTap, metrics)
+    }
+
+    private fun emitLabelOf(keyDef: KeyDef): String = if (keyDef.mergedChars.isNotEmpty()) {
+        keyDef.primaryLetter?.toString() ?: keyDef.label
+    } else {
+        keyDef.label
+    }
+
+    /** Ends a live [PointerGestureState.KeyPressed] mid-gesture: reports it, then drops its key. */
+    private fun cancelKeyPress(
+        st: PointerGestureState.KeyPressed,
+        reason: KeyboardHitTester.PressCancelReason,
+        cancelX: Float,
+        cancelY: Float,
+        cancelTimeMs: Long,
+        target: Pair<Int, Int>,
+    ) {
+        reportPressCancel(
+            reason = reason,
+            row = st.row, col = st.col,
+            downX = st.downX, downY = st.downY, downTimeMs = st.downTimeMs, contact = st.contact,
+            cancelX = cancelX, cancelY = cancelY, cancelTimeMs = cancelTimeMs,
+            target = target,
+        )
+        cancelHoldRunnables()
+        dismissKeyPreview()
+        st.row = -1
+        st.col = -1
+        invalidate()
+    }
+
+    /**
+     * Reports a press that ends without typing. [row]/[col] is the key it would have typed (null
+     * for a slide-typing trace); [target] is the key under the cancel point (null when unknown).
+     */
+    private fun reportPressCancel(
+        reason: KeyboardHitTester.PressCancelReason,
+        row: Int?,
+        col: Int?,
+        downX: Float,
+        downY: Float,
+        downTimeMs: Long,
+        contact: TouchContactInfo,
+        cancelX: Float?,
+        cancelY: Float?,
+        cancelTimeMs: Long,
+        target: Pair<Int, Int>?,
+    ) {
+        val keyDef = if (row != null && col != null) keyDefs.getOrNull(row)?.getOrNull(col) else null
+        val rect = if (row != null && col != null) keyRects.getOrNull(row)?.getOrNull(col) else null
+        val targetDef = target?.let { (r, c) -> keyDefs.getOrNull(r)?.getOrNull(c) }?.takeUnless { it.isSpacer }
+        val metrics = buildGestureMetrics(
+            row = row,
+            col = col,
+            downX = downX,
+            downY = downY,
+            upX = cancelX,
+            upY = cancelY,
+            downTimeMs = downTimeMs,
+            upTimeMs = cancelTimeMs,
+            rect = rect,
+            mergedChars = keyDef?.mergedChars?.ifEmpty { null },
+            contact = contact,
+            repeatIndex = 0,
+            rolloverRelease = false,
+        )
+        listener?.onKeyPressCancelled(
+            KeyPressCancel(
+                reason = reason,
+                keyCode = keyDef?.code ?: 0,
+                keyLabel = keyDef?.let { emitLabelOf(it) } ?: "",
+                targetKeyCode = targetDef?.code,
+                metrics = metrics,
+            ),
+        )
+    }
+
+    /**
+     * ACTION_CANCEL ends the touch with no release. Reports the press it drops when that press
+     * would still have typed on release: not one that already flicked, repeated, deleted a word,
+     * moved the cursor, or was cancelled earlier.
+     */
+    private fun reportPressLostToSystemCancel(event: MotionEvent) {
+        val idx = event.findPointerIndex(activePointerId)
+        val cancelX = if (idx >= 0) event.getX(idx) else null
+        val cancelY = if (idx >= 0) event.getY(idx) else null
+        val target = if (cancelX != null && cancelY != null) findKeyAt(cancelX, cancelY) else null
+        val t = event.eventTime
+        val reason = KeyboardHitTester.PressCancelReason.SYSTEM_CANCEL
+        when (val st = gestureState) {
+            PointerGestureState.Idle, is PointerGestureState.SpaceTrackpad -> Unit
+            is PointerGestureState.KeyPressed -> if (st.row >= 0 && !st.didRepeat) {
+                reportPressCancel(reason, st.row, st.col, st.downX, st.downY, st.downTimeMs, st.contact, cancelX, cancelY, t, target)
+            }
+            is PointerGestureState.SpaceLocked ->
+                reportPressCancel(reason, st.row, st.col, st.downX, st.downY, st.downTimeMs, st.contact, cancelX, cancelY, t, target)
+            is PointerGestureState.BackspaceSwipe -> if (!st.didRepeat && !st.didWordDelete) {
+                reportPressCancel(reason, st.row, st.col, st.downX, st.downY, st.downTimeMs, st.contact, cancelX, cancelY, t, target)
+            }
+            is PointerGestureState.ArrowFlick -> if (!st.didFlick && !st.didRepeat) {
+                reportPressCancel(reason, st.row, st.col, st.downX, st.downY, st.downTimeMs, st.contact, cancelX, cancelY, t, target)
+            }
+            is PointerGestureState.LongPressPopupActive -> if (!longPressChars.getOrNull(longPressSelectedIndex).isNullOrEmpty()) {
+                reportPressCancel(
+                    KeyboardHitTester.PressCancelReason.SYSTEM_CANCEL_LONG_PRESS,
+                    st.row, st.col, st.downX, st.downY, st.downTimeMs, st.contact, cancelX, cancelY, t, target,
+                )
+            }
+            is PointerGestureState.SwipeActive -> reportPressCancel(
+                KeyboardHitTester.PressCancelReason.SYSTEM_CANCEL_SWIPE,
+                null, null, st.downX, st.downY, st.downTimeMs, st.contact, cancelX, cancelY, t, target,
+            )
         }
-        listener?.onKeyPress(keyDef.code, emitLabel, canonicalTap, metrics)
     }
 
     private fun finishActivePointer(upX: Float, upY: Float, upTimeMs: Long): Boolean {
@@ -1802,11 +1936,20 @@ class KeyboardView @JvmOverloads constructor(
                 val downY = st.downY
                 val downTimeMs = st.downTimeMs
                 val contact = st.contact
-                val (upRow, upCol) = findKeyAt(upX, upY)
-                val releasedOnKey = KeyboardHitTester.pressStillOnKey(st.startKeyCode, row, col, upRow, upCol)
+                val upKey = findKeyAt(upX, upY)
+                val release = KeyboardHitTester.resolvePressRelease(st.startKeyCode, row, col, upKey, skipDueToRepeat)
                 clearTouchState()
-                if (!skipDueToRepeat && releasedOnKey) {
-                    commitPressedKey(row, col, downX, downY, upX, upY, downTimeMs, upTimeMs, contact)
+                when (release) {
+                    KeyboardHitTester.PressRelease.COMMIT ->
+                        commitPressedKey(row, col, downX, downY, upX, upY, downTimeMs, upTimeMs, contact)
+                    KeyboardHitTester.PressRelease.CANCEL -> reportPressCancel(
+                        reason = KeyboardHitTester.PressCancelReason.RELEASED_OFF_KEY,
+                        row = row, col = col,
+                        downX = downX, downY = downY, downTimeMs = downTimeMs, contact = contact,
+                        cancelX = upX, cancelY = upY, cancelTimeMs = upTimeMs,
+                        target = upKey,
+                    )
+                    KeyboardHitTester.PressRelease.NONE -> Unit
                 }
                 return true
             }

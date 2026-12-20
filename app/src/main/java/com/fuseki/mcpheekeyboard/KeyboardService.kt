@@ -1135,6 +1135,8 @@ class KeyboardService :
         wordSeq: Int? = currentWordSeq,
         operationId: String? = null,
         tapToken: Int? = null,
+        cancelReason: String? = null,
+        cancelTargetCode: Int? = null,
     ) {
         if (!shouldRecordTelemetry()) return
         if (!telemetrySessionOpen) openTelemetrySessionIfNeeded()
@@ -1191,6 +1193,8 @@ class KeyboardService :
             adaptedActive = tapMetrics?.adaptedActive,
             layerBefore = tapMetrics?.layerBefore,
             tapToken = tapToken,
+            cancelReason = cancelReason,
+            cancelTargetCode = cancelTargetCode,
         )
     }
 
@@ -1624,6 +1628,19 @@ class KeyboardService :
 
     override fun onBackspaceSwipeDeleteWord(tapMetrics: KeyboardView.KeyTapMetrics?) {
         handleWordDelete(WordDeleteMode.WHOLE, tapMetrics)
+    }
+
+    /** A press that typed nothing changes no text; it is only recorded. */
+    override fun onKeyPressCancelled(cancel: KeyboardView.KeyPressCancel) {
+        recordKeyTelemetry(
+            eventType = "press_cancel",
+            keyCode = cancel.keyCode,
+            keyLabel = cancel.keyLabel,
+            suggestions = emptyList(),
+            tapMetrics = cancel.metrics,
+            cancelReason = cancel.reason.wireName,
+            cancelTargetCode = cancel.targetKeyCode,
+        )
     }
 
     override fun onSwipeGesture(

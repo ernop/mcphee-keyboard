@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline analyzer for pulled McPhee Keyboard telemetry SQLite databases (schema v1..v4).
+"""Offline analyzer for pulled McPhee Keyboard telemetry SQLite databases (schema v1..v6).
 
 Reads `mcphee_telemetry.db` in read-only URI mode and loads canonical 2D letter coordinates for
 ALL keyboard designs from the single authoritative manifest `eval/layout-geometry.json` (verified
@@ -14,6 +14,8 @@ Key guarantees:
 - Reports v4 UI feedback impressions & latency (`feedback_impressions`), physical touch contact
   ellipse / posture (`touch_angle_rad`, `touch_major_px`, `pitch_deg`, `roll_deg`), net throughput
   and repair-time share, and message progression / shadow-buffer integrity (`message_revisions`).
+- Reports v6 cancelled key presses (`press_cancel` rows): why each press typed nothing, which key
+  the finger ended on, and how often that key's presses end this way in sessions that record them.
 """
 
 import argparse
@@ -57,6 +59,106 @@ def load_geometry_manifest(manifest_path: str = DEFAULT_MANIFEST_PATH) -> tuple[
         centers[legacy] = classic
         spacebar_cutoffs[legacy] = spacebar_cutoffs.get("classic", row_aspect * 2.5)
     return row_aspect, centers, spacebar_cutoffs
+
+
+def load_key_code_names(manifest_path: str = DEFAULT_MANIFEST_PATH) -> dict[int, str]:
+    """Names of the keyboard's special key codes (`-2 -> ENTER`), exported from `KeyCode`."""
+    with open(manifest_path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    return {int(code): name for code, name in data["keyCodes"].items()}
+
+
+def key_code_name(code: int | None, names: dict[int, str]) -> str:
+    if code is None:
+        return "no key"
+    if code == 0:
+        return "slide trace"
+    if code in names:
+        return names[code]
+    if code > 0:
+        return repr(chr(code).lower())
+    return f"code {code}"
+
+
+# Rows that are not one completed press of their key_code: long_press stores the chosen
+# character, swipe/trackpad/backspace_swipe are drags, and press_cancel typed nothing.
+NOT_A_COMPLETED_PRESS = {"press_cancel", "long_press", "swipe", "swipe_failed", "trackpad", "backspace_swipe"}
+
+
+def press_key(code: int) -> int:
+    """Folds letter case so a shifted tap counts as a press of the same key."""
+    if code <= 0:
+        return code
+    lower = chr(code).lower()
+    return ord(lower) if len(lower) == 1 else code
+
+
+def report_press_cancels(
+    key_events: list[sqlite3.Row],
+    sessions: list[sqlite3.Row],
+    sess_cols: set[str],
+    names: dict[int, str],
+) -> None:
+    """v6: presses that typed nothing, by reason, key, and the key the finger ended on."""
+    cancels = [r for r in key_events if r["event_type"] == "press_cancel"]
+    covered = (
+        {s["id"] for s in sessions if s["schema_version"] is not None and s["schema_version"] >= 6}
+        if "schema_version" in sess_cols
+        else set()
+    )
+    print(
+        f"\n--- Cancelled Key Presses (v6; sessions that record them: {len(covered)}/{len(sessions)}) ---"
+    )
+    if not cancels:
+        print("  press_cancel rows: 0")
+        return
+    reasons = Counter(r["cancel_reason"] or "<none>" for r in cancels)
+    print(f"  press_cancel rows: {len(cancels)} | reasons: " + ", ".join(f"{k}={v}" for k, v in reasons.most_common()))
+
+    completed: Counter[int] = Counter()
+    for r in key_events:
+        if r["session_id"] not in covered or r["event_type"] in NOT_A_COMPLETED_PRESS:
+            continue
+        if (r["repeat_index"] or 0) > 0:
+            continue
+        completed[press_key(r["key_code"])] += 1
+
+    rows_by_session: dict[int, list[sqlite3.Row]] = defaultdict(list)
+    for r in key_events:
+        rows_by_session[r["session_id"]].append(r)
+    next_row: dict[int, sqlite3.Row | None] = {}
+    for rows in rows_by_session.values():
+        for i, r in enumerate(rows):
+            if r["event_type"] == "press_cancel":
+                next_row[r["id"]] = rows[i + 1] if i + 1 < len(rows) else None
+
+    by_key: dict[int, list[sqlite3.Row]] = defaultdict(list)
+    for r in cancels:
+        by_key[press_key(r["key_code"])].append(r)
+    for code, rows in sorted(by_key.items(), key=lambda kv: -len(kv[1])):
+        uncovered = sum(1 for r in rows if r["session_id"] not in covered)
+        in_covered = len(rows) - uncovered
+        share = pct(in_covered, in_covered + completed[code])
+        targets = Counter(key_code_name(r["cancel_target_code"], names) for r in rows)
+        same_next = 0
+        gaps = []
+        for r in rows:
+            nxt = next_row[r["id"]]
+            if nxt is None or nxt["event_type"] in NOT_A_COMPLETED_PRESS or press_key(nxt["key_code"]) != code:
+                continue
+            same_next += 1
+            if nxt["down_ts_ms"] is not None and r["up_ts_ms"] is not None:
+                gaps.append(nxt["down_ts_ms"] - r["up_ts_ms"])
+        held = [r["duration_ms"] for r in rows if r["duration_ms"] is not None]
+        gap_str = f", median gap {median(gaps):.0f}ms (n={len(gaps)})" if gaps else ""
+        held_str = f"{median(held):.0f}ms" if held else "n/a"
+        uncovered_str = f" (+{uncovered} in sessions without schema_version)" if uncovered else ""
+        print(
+            f"  {key_code_name(code, names)}: cancelled={len(rows)}{uncovered_str}, typed={completed[code]} "
+            f"-> cancelled share {share} | held until cancel med={held_str}\n"
+            f"    ended on: " + ", ".join(f"{k}={v}" for k, v in targets.most_common()) + "\n"
+            f"    next key event typed the same key: {pct(same_next, len(rows))}{gap_str}"
+        )
 
 
 def connect_ro(db_path: str) -> sqlite3.Connection:
@@ -122,6 +224,7 @@ def analyze(
         return 1
 
     _, design_key_centers, design_spacebar_y = load_geometry_manifest(manifest_path)
+    key_code_names = load_key_code_names(manifest_path)
 
     conn = connect_ro(db_path)
     conn.row_factory = sqlite3.Row
@@ -155,7 +258,9 @@ def analyze(
     session_by_id = {r["id"]: r for r in sessions}
     sessions_with_keys = len({r["session_id"] for r in key_events})
     sessions_with_text = sum(1 for r in sessions if r["final_text"] and r["final_text"].strip())
-    if "message_id" in draft_cols:
+    if "cancel_reason" in key_cols:
+        schema_ver = 6
+    elif "message_id" in draft_cols:
         schema_ver = 5
     elif has_feedback_impressions and "event_mono_ms" in key_cols:
         schema_ver = 4
@@ -447,6 +552,9 @@ def analyze(
             if pitches:
                 roll_str = f" | roll med={median(rolls):+.1f}deg" if rolls else ""
                 print(f"  Phone tilt   : n={len(pitches)}, pitch med={median(pitches):+.1f}deg{roll_str}")
+
+    if "cancel_reason" in key_cols:
+        report_press_cancels(key_events, sessions, sess_cols, key_code_names)
 
     has_geom = "qwerty_design" in key_cols and "height_preset" in key_cols
     has_survived = "survived" in key_cols

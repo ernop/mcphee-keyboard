@@ -417,6 +417,63 @@ class EvalTelemetryTests(unittest.TestCase):
             self.assertIn("enter_send outcomes: editor_rejected=1, applied=1", out)
             self.assertNotIn("SECRET_DRAFT", out)
 
+    def test_v6_press_cancels_report_reason_key_ending_and_share(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "v6.db")
+            create_v4_fixture_db(db_path)
+            conn = sqlite3.connect(db_path)
+            conn.execute("PRAGMA user_version = 6")
+            conn.execute("ALTER TABLE draft_commits ADD COLUMN message_id TEXT")
+            conn.execute("ALTER TABLE draft_commits ADD COLUMN outcome TEXT")
+            conn.execute("ALTER TABLE typing_sessions ADD COLUMN schema_version INTEGER")
+            conn.execute("ALTER TABLE key_events ADD COLUMN cancel_reason TEXT")
+            conn.execute("ALTER TABLE key_events ADD COLUMN cancel_target_code INTEGER")
+            conn.execute("UPDATE typing_sessions SET schema_version = 6 WHERE id = 1")
+            # An older session (no schema_version) whose Enter sends must not count toward the share.
+            conn.execute(
+                "INSERT INTO typing_sessions (id, started_at_ms, profile, version_code, git_ref, height_preset) "
+                "VALUES (2, 1690000000000, 'standard', 90, 'old', 'normal')"
+            )
+            conn.execute(
+                "INSERT INTO key_events (session_id, ts_ms, event_type, key_code, key_label, down_ts_ms, up_ts_ms) "
+                "VALUES (2, 1690000000100, 'enter', -2, '\n', 10, 20)"
+            )
+            rows = [
+                # (event_type, key_code, label, down, up, duration, reason, target)
+                ("press_cancel", -2, "Send", 60_000, 60_090, 90, "left_key", -11),
+                ("enter", -2, "\n", 60_390, 60_450, 60, None, None),
+                ("press_cancel", -2, "Send", 61_000, 61_200, 200, "released_off_key", None),
+                ("tap", 97, "a", 61_500, 61_560, 60, None, None),
+                ("enter", -2, "\n", 62_000, 62_060, 60, None, None),
+                ("enter", -2, "\n", 63_000, 63_060, 60, None, None),
+            ]
+            conn.executemany(
+                "INSERT INTO key_events (session_id, ts_ms, event_type, key_code, key_label, down_ts_ms, up_ts_ms, "
+                "duration_ms, repeat_index, cancel_reason, cancel_target_code) VALUES (1, 1700000006000, ?, ?, ?, ?, ?, ?, 0, ?, ?)",
+                rows,
+            )
+            conn.commit()
+            conn.close()
+
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = eval_telemetry.analyze(db_path, None, show_samples=False, manifest_path=MANIFEST_PATH)
+            self.assertEqual(0, rc)
+            out = buf.getvalue()
+            self.assertIn("schema v6, PRAGMA user_version=6", out)
+            self.assertIn("Cancelled Key Presses (v6; sessions that record them: 1/2)", out)
+            self.assertIn("press_cancel rows: 2 | reasons: left_key=1, released_off_key=1", out)
+            self.assertIn("ENTER: cancelled=2, typed=3 -> cancelled share 2/5 (40.0%)", out)
+            self.assertIn("ended on: RIGHT=1, no key=1", out)
+            self.assertIn("next key event typed the same key: 1/2 (50.0%), median gap 300ms (n=1)", out)
+
+    def test_key_code_names_come_from_the_kotlin_manifest(self):
+        names = eval_telemetry.load_key_code_names(MANIFEST_PATH)
+        self.assertEqual("ENTER", names[-2])
+        self.assertEqual("RIGHT", names[-11])
+        self.assertEqual("'a'", eval_telemetry.key_code_name(ord("A"), names))
+        self.assertEqual("no key", eval_telemetry.key_code_name(None, names))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -80,20 +80,24 @@ data class LayoutTelemetryStats(
 }
 
 /**
- * Local-only SQLite diagnostic telemetry store (`mcphee_telemetry.db`, schema v5).
+ * Local-only SQLite diagnostic telemetry store (`mcphee_telemetry.db`, schema v6).
  *
  * Stores raw Layer-A interaction telemetry cleanly decoupled from durable user knowledge:
  * - `typing_sessions`: per-focus/per-config session metadata, stable `message_id`, full active
  *   keyboard configuration (layout, height, number row, touch adaptation, calibration readiness,
  *   haptics, slide, autocorrect, autocap, viewport, orientation, phone tilt), open/close reasons,
- *   and border-scrubbed final text
+ *   border-scrubbed final text, and the `schema_version` it was recorded under (NULL before v6),
+ *   which says what that session could record (e.g. `press_cancel` rows need 6)
  * - `key_events`: full press/release timestamps (`event_mono_ms`, `down_ts_ms`, `up_ts_ms`,
  *   `duration_ms`), touch coordinates, contact ellipse (`touch_angle_rad`, `touch_major_px`,
  *   `touch_minor_px`, `touch_pressure`), `pointer_id`, `gesture_id`, `repeat_index`,
  *   `rollover_release`, active phone tilt (`pitch_deg`, `roll_deg`, `rotation_deg`), rendered key
  *   box (`key_row`, `key_col`, `key_center_x/y`, `key_width/height_px`, `merged_chars`,
  *   `kb_width/height_px`), `adapted_active`, `layer_before`, `tap_token`, `word_seq`, causal
- *   `operation_id`, and non-resurrectable tap `survived` status
+ *   `operation_id`, and non-resurrectable tap `survived` status. `press_cancel` rows are presses
+ *   that typed nothing: `cancel_reason` says why, `key_code` is the key it would have typed (0 for
+ *   a slide trace), `up_*` is where and when it was cancelled (NULL position when the event lacked
+ *   that pointer), and `cancel_target_code` is the key under that point (NULL when none)
  * - `correction_events`: every auto-correct, suggestion accept, swipe, voice commit, McPhee fix,
  *   and revert/undo linked causally via `operation_id` and `target_operation_id` with monotonic
  *   timing, real `latency_ms`, active layout/config, and verified `outcome` / `error_code`
@@ -152,7 +156,8 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 roll_deg REAL,
                 rotation_deg INTEGER,
                 open_reason TEXT,
-                close_reason TEXT
+                close_reason TEXT,
+                schema_version INTEGER
             )
             """.trimIndent(),
         )
@@ -210,7 +215,9 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 rotation_deg INTEGER,
                 adapted_active INTEGER,
                 layer_before TEXT,
-                tap_token INTEGER
+                tap_token INTEGER,
+                cancel_reason TEXT,
+                cancel_target_code INTEGER
             )
             """.trimIndent(),
         )
@@ -344,6 +351,11 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         if (oldVersion < 5) {
             addColumnIfMissing(db, TABLE_DRAFT_COMMITS, "message_id TEXT")
             addColumnIfMissing(db, TABLE_DRAFT_COMMITS, "outcome TEXT")
+        }
+        if (oldVersion < 6) {
+            addColumnIfMissing(db, TABLE_SESSIONS, "schema_version INTEGER")
+            addColumnIfMissing(db, TABLE_KEY_EVENTS, "cancel_reason TEXT")
+            addColumnIfMissing(db, TABLE_KEY_EVENTS, "cancel_target_code INTEGER")
         }
     }
 
@@ -517,6 +529,7 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             if (rollDeg != null && rollDeg.isFinite()) put("roll_deg", rollDeg)
             if (rotationDeg != null) put("rotation_deg", rotationDeg)
             if (openReason != null) put("open_reason", openReason)
+            put("schema_version", DB_VERSION)
         }
         return writableDatabase.insertOrThrow(TABLE_SESSIONS, null, values)
     }
@@ -592,6 +605,8 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         adaptedActive: Boolean? = null,
         layerBefore: String? = null,
         tapToken: Int? = null,
+        cancelReason: String? = null,
+        cancelTargetCode: Int? = null,
     ): Long {
         val values = ContentValues().apply {
             put("session_id", sessionId)
@@ -645,6 +660,8 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             if (adaptedActive != null) put("adapted_active", if (adaptedActive) 1 else 0)
             if (layerBefore != null) put("layer_before", layerBefore)
             if (tapToken != null) put("tap_token", tapToken)
+            if (cancelReason != null) put("cancel_reason", cancelReason)
+            if (cancelTargetCode != null) put("cancel_target_code", cancelTargetCode)
         }
         return writableDatabase.insertOrThrow(TABLE_KEY_EVENTS, null, values)
     }
@@ -1220,7 +1237,7 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
     companion object {
         const val DB_NAME = "mcphee_telemetry.db"
-        const val DB_VERSION = 5
+        const val DB_VERSION = 6
         const val SNAPSHOT_DIR_NAME = "telemetry_snapshots"
         private val SNAPSHOT_REQUEST_ID_RE = Regex("^[A-Za-z0-9_-]{8,64}$")
         private const val TABLE_SESSIONS = "typing_sessions"

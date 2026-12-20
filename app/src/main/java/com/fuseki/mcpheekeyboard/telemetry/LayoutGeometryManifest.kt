@@ -2,6 +2,7 @@ package com.fuseki.mcpheekeyboard.telemetry
 
 import com.fuseki.mcpheekeyboard.PrefsStore
 import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
+import com.fuseki.mcpheekeyboard.ui.KeyCode
 import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -24,6 +25,12 @@ object LayoutGeometryManifest {
         val root: JsonObject = buildJsonObject {
             put("version", JsonPrimitive(1))
             put("rowAspect", JsonPrimitive(round4(SwipeGeometry.ROW_ASPECT)))
+            put(
+                "keyCodes",
+                buildJsonObject {
+                    for ((code, name) in keyCodeNames()) put(code.toString(), JsonPrimitive(name))
+                },
+            )
             put(
                 "designs",
                 buildJsonObject {
@@ -74,6 +81,12 @@ object LayoutGeometryManifest {
         }
         return prettyJson.encodeToString(JsonObject.serializer(), root) + "\n"
     }
+
+    /** Every `const val` of [KeyCode] (`-2` to `ENTER`, ...), read from the object itself so it cannot drift. */
+    fun keyCodeNames(): List<Pair<Int, String>> = KeyCode::class.java.declaredFields
+        .filter { java.lang.reflect.Modifier.isStatic(it.modifiers) && it.type == Int::class.javaPrimitiveType }
+        .map { it.getInt(null) to it.name }
+        .sortedByDescending { it.first }
 
     private fun round4(v: Float): Double = (v.toDouble() * 10_000.0).roundToInt() / 10_000.0
 }
