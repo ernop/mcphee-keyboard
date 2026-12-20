@@ -32,6 +32,8 @@ data class SnapshotExportResult(
     val sha256Hex: String = "",
     val userVersion: Int,
     val stats: TelemetryStats,
+    /** Snapshot files from earlier interrupted pulls that this export removed first. */
+    val leftoverFilesRemoved: Int = 0,
 )
 
 data class CheckpointResult(
@@ -80,7 +82,7 @@ data class LayoutTelemetryStats(
 }
 
 /**
- * Local-only SQLite diagnostic telemetry store (`mcphee_telemetry.db`, schema v4).
+ * Local-only SQLite diagnostic telemetry store (`mcphee_telemetry.db`, schema v5).
  *
  * Stores raw Layer-A interaction telemetry cleanly decoupled from durable user knowledge:
  * - `typing_sessions`: per-focus/per-config session metadata, stable `message_id`, full active
@@ -98,7 +100,9 @@ data class LayoutTelemetryStats(
  *   and revert/undo linked causally via `operation_id` and `target_operation_id` with monotonic
  *   timing, real `latency_ms`, active layout/config, and verified `outcome` / `error_code`
  * - `ui_events`: every button click, chip tap, drawer tab switch, and dismiss with monotonic timing
- * - `draft_commits`: border-scrubbed committed drafts per send / clear / session close
+ * - `draft_commits`: border-scrubbed committed drafts per send / clear / session close, with the
+ *   `message_id` the text belongs to and, for `enter_send`, the editor action `outcome`
+ *   (`applied` / `editor_rejected`; NULL for triggers that are not editor actions)
  * - `feedback_impressions`: confirmed rendered UI feedback state (visible vs clipped lower/upper
  *   chips, exact compute and render latency, visible dwell duration, and resolution outcome)
  * - `message_revisions`: confirmed border-scrubbed textarea snapshots across message progression,
@@ -339,6 +343,10 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
             createV4TablesAndIndexes(db)
         }
+        if (oldVersion < 5) {
+            addColumnIfMissing(db, TABLE_DRAFT_COMMITS, "message_id TEXT")
+            addColumnIfMissing(db, TABLE_DRAFT_COMMITS, "outcome TEXT")
+        }
     }
 
     private fun createV3Indexes(db: SQLiteDatabase) {
@@ -429,7 +437,9 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 trigger TEXT NOT NULL,
                 text TEXT NOT NULL,
                 word_count INTEGER NOT NULL,
-                issue_count INTEGER
+                issue_count INTEGER,
+                message_id TEXT,
+                outcome TEXT
             )
             """.trimIndent(),
         )
@@ -768,6 +778,8 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         text: String,
         wordCount: Int,
         issueCount: Int?,
+        messageId: String,
+        outcome: String?,
     ): Long {
         val values = ContentValues().apply {
             put("session_id", sessionId)
@@ -777,6 +789,8 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             put("text", text)
             put("word_count", wordCount)
             if (issueCount != null) put("issue_count", issueCount)
+            put("message_id", messageId)
+            if (outcome != null) put("outcome", outcome)
         }
         return writableDatabase.insertOrThrow(TABLE_DRAFT_COMMITS, null, values)
     }
@@ -1058,7 +1072,7 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
         db.rawQuery(
             """
-            SELECT session_id, trigger, text
+            SELECT session_id, trigger, text, message_id
             FROM $TABLE_DRAFT_COMMITS
             WHERE length(text) > 0
             ORDER BY id ASC
@@ -1069,13 +1083,14 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 val sid = cursor.getLong(0)
                 val trigger = cursor.getString(1)
                 val clean = cursor.getString(2)
+                val messageId = if (cursor.isNull(3)) null else cursor.getString(3)
                 if (!clean.isNullOrBlank()) {
                     val source = if (trigger == "session_close") {
                         PersonalTypingModel.TextSource.LEGACY_SESSION_CLOSE_DRAFT
                     } else {
                         PersonalTypingModel.TextSource.DRAFT_COMMIT
                     }
-                    builder.addSessionText(clean, sessionId = sid, source = source)
+                    builder.addSessionText(clean, sessionId = sid, source = source, messageId = messageId)
                 }
             }
         }
@@ -1158,8 +1173,23 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         val db = writableDatabase
         targetFile.parentFile?.mkdirs()
         val tmpFile = File(targetFile.parentFile, "${targetFile.name}.tmp")
-        if (tmpFile.exists()) tmpFile.delete()
+        if (tmpFile.exists() && !tmpFile.delete()) error("Failed to remove stale snapshot temp file")
+        try {
+            return writeVerifiedSnapshot(db, targetFile, tmpFile, requestId, relativePath)
+        } finally {
+            // After a successful rename the temp file is gone; after a failure it must not linger.
+            // A temp file that cannot be deleted here is removed (or reported) by the next export's sweep.
+            if (tmpFile.exists()) tmpFile.delete()
+        }
+    }
 
+    private fun writeVerifiedSnapshot(
+        db: SQLiteDatabase,
+        targetFile: File,
+        tmpFile: File,
+        requestId: String,
+        relativePath: String,
+    ): SnapshotExportResult {
         val cp = checkpoint()
 
         val sqliteVer = db.rawQuery("SELECT sqlite_version()", null).use { c ->
@@ -1199,16 +1229,14 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             Triple(qc, uv, stats)
         }
         if (!quickCheck.equals("ok", ignoreCase = true) || userVersion != DB_VERSION) {
-            tmpFile.delete()
             error("Snapshot integrity failed: quick_check=$quickCheck user_version=$userVersion")
         }
 
         val sha256Hex = sha256HexOfFile(tmpFile)
         val sizeBytes = tmpFile.length()
 
-        if (targetFile.exists()) targetFile.delete()
+        if (targetFile.exists() && !targetFile.delete()) error("Failed to replace existing snapshot file")
         if (!tmpFile.renameTo(targetFile)) {
-            tmpFile.delete()
             error("Failed to atomically move snapshot into ${targetFile.absolutePath}")
         }
 
@@ -1225,7 +1253,7 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
     companion object {
         const val DB_NAME = "mcphee_telemetry.db"
-        const val DB_VERSION = 4
+        const val DB_VERSION = 5
         const val SNAPSHOT_DIR_NAME = "telemetry_snapshots"
         private val SNAPSHOT_REQUEST_ID_RE = Regex("^[A-Za-z0-9_-]{8,64}$")
         private const val TABLE_SESSIONS = "typing_sessions"
@@ -1243,6 +1271,21 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             require(isValidSnapshotRequestId(requestId)) { "Invalid snapshot request_id" }
             return "telemetry_snapshot_$requestId.db"
         }
+
+        /**
+         * Every file in the snapshot directory other than [currentFileName] is a leftover from an
+         * earlier pull that was interrupted before its cleanup ran (or an export that failed).
+         * The directory holds nothing but snapshots, so all of them are removable.
+         */
+        fun leftoverSnapshotFileNames(existingNames: List<String>, currentFileName: String): List<String> =
+            existingNames.filter { it != currentFileName }.sorted()
+
+        /** The single status line `scripts/pull-telemetry.sh` parses from the provider result. */
+        fun formatSnapshotOkLine(res: SnapshotExportResult): String =
+            "SNAPSHOT_OK request_id=${res.requestId} file=${res.relativePath} " +
+                "v=${res.userVersion} sessions=${res.stats.sessionCount} " +
+                "keys=${res.stats.keyEventCount} bytes=${res.sizeBytes} sha256=${res.sha256Hex} " +
+                "leftovers_removed=${res.leftoverFilesRemoved}"
 
         internal fun requireCompleteCheckpointForCopy(
             result: CheckpointResult?,

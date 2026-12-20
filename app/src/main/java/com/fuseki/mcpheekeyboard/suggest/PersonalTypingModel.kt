@@ -83,7 +83,10 @@ class PersonalTypingModel private constructor(
     )
 
     enum class TextSource {
-        /** Distinct user-authored draft (`enter_send`, `clear_all`, or unsent live text at close). */
+        /**
+         * User-authored draft (`enter_send`, `clear_all`, or unsent live text at close). Rows that
+         * share a `message_id` are one message: only its last recorded text counts.
+         */
         DRAFT_COMMIT,
         /** Pre-fix `draft_commits(trigger='session_close')` row that may echo a prior `enter_send`. */
         LEGACY_SESSION_CLOSE_DRAFT,
@@ -105,6 +108,7 @@ class PersonalTypingModel private constructor(
         private val sessionUnigramCounts = HashMap<String, Int>(1024)
         private val unknownSessionSeen = HashMap<String, HashSet<Long>>()
         private val lastDraftBySession = HashMap<Long, String>()
+        private val latestDraftByMessage = LinkedHashMap<String, Pair<Long, String>>()
         private val distinctSessions = HashSet<Long>()
         private val bigramCounts = HashMap<String, HashMap<String, Int>>(1024)
         private val pendingAccepts = ArrayList<PendingCorrection>()
@@ -116,10 +120,14 @@ class PersonalTypingModel private constructor(
         /**
          * Adds a session's committed text.
          *
-         * - Distinct [TextSource.DRAFT_COMMIT] entries within one [sessionId] are ALL counted so
-         *   legitimate repeated messages (e.g. sending "sounds good" twice in one chat session)
-         *   preserve their real unigram/bigram counts, while still counting as ONE distinct session
-         *   toward the 3-session unknown-word promotion threshold.
+         * - [TextSource.DRAFT_COMMIT] entries for separate messages within one [sessionId] are ALL
+         *   counted so legitimate repeated messages (e.g. sending "sounds good" twice in one chat
+         *   session) preserve their real unigram/bigram counts, while still counting as ONE
+         *   distinct session toward the 3-session unknown-word promotion threshold.
+         * - [TextSource.DRAFT_COMMIT] entries sharing a [messageId] are ONE message (a send the
+         *   editor rejected, a Search/Next that kept its text, then the unsent text at close):
+         *   only the last recorded text for that message counts. Rows without a [messageId]
+         *   (pre-v5 telemetry) each count, as before.
          * - [TextSource.LEGACY_SESSION_CLOSE_DRAFT] and [TextSource.SESSION_FINAL_TEXT] skip only
          *   when they mirror the session's immediately preceding recorded draft, preventing
          *   double-counting across `draft_commits` and `typing_sessions.final_text`.
@@ -128,6 +136,7 @@ class PersonalTypingModel private constructor(
             finalText: String?,
             sessionId: Long? = null,
             source: TextSource = TextSource.DRAFT_COMMIT,
+            messageId: String? = null,
         ) {
             if (finalText.isNullOrBlank()) return
             val trimmed = finalText.trim()
@@ -154,6 +163,15 @@ class PersonalTypingModel private constructor(
                     }
                 }
             }
+            val msgKey = messageId?.trim()?.takeIf { it.isNotEmpty() }
+            if (source == TextSource.DRAFT_COMMIT && msgKey != null) {
+                latestDraftByMessage[msgKey] = sidKey to trimmed
+                return
+            }
+            countText(trimmed, sidKey)
+        }
+
+        private fun countText(trimmed: String, sidKey: Long) {
             val tokens = extractCleanTokens(trimmed)
             if (tokens.isEmpty()) return
             distinctSessions.add(sidKey)
@@ -236,6 +254,8 @@ class PersonalTypingModel private constructor(
         }
 
         fun build(): PersonalTypingModel {
+            for ((sidKey, text) in latestDraftByMessage.values) countText(text, sidKey)
+            latestDraftByMessage.clear()
             val unigramCounts = HashMap<String, Int>(sessionUnigramCounts.size + 64)
             unigramCounts.putAll(sessionUnigramCounts)
             var totalTokens = sessionTotalTokens

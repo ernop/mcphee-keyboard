@@ -80,6 +80,7 @@ import com.fuseki.mcpheekeyboard.swipe.SwipePoint
 import com.fuseki.mcpheekeyboard.swipe.SwipeTextHelper
 import com.fuseki.mcpheekeyboard.telemetry.DevicePostureTracker
 import com.fuseki.mcpheekeyboard.telemetry.LayoutTelemetryStats
+import com.fuseki.mcpheekeyboard.telemetry.MessageIdentity
 import com.fuseki.mcpheekeyboard.telemetry.TapSurvivalTracker
 import com.fuseki.mcpheekeyboard.telemetry.TelemetryIds
 import com.fuseki.mcpheekeyboard.telemetry.TelemetryRepository
@@ -190,7 +191,8 @@ class KeyboardService :
     private var latestPersonalKnowledge: PersonalKnowledgeSnapshot = PersonalKnowledgeSnapshot()
     private var telemetrySessionOpen: Boolean = false
     private var telemetrySessionToken: Long = 0L
-    private var currentMessageId: String = TelemetryIds.newOperationId("msg")
+    private val messageIdentity = MessageIdentity { TelemetryIds.newOperationId("msg") }
+    private val currentMessageId: String get() = messageIdentity.currentId
     private var currentWordSeq: Int = 1
     private val tapSurvivalTracker = TapSurvivalTracker()
     private lateinit var postureTracker: DevicePostureTracker
@@ -608,8 +610,7 @@ class KeyboardService :
                 newFieldId == lastUndoFieldId &&
                 (SystemClock.uptimeMillis() - lastUndoSetAtMs) <= CLEAR_UNDO_RESTART_GRACE_MS
             closeTelemetrySession(ic = null, closeReason = "field_change")
-            currentMessageId = TelemetryIds.newOperationId("msg")
-            lastRecordedRevisionKey = null
+            startNewMessage()
             tapSurvivalTracker.resetSession()
             currentFieldSawSensitivePaste = false
             inputGeneration++
@@ -743,6 +744,12 @@ class KeyboardService :
         lastSelectionStart = newSelStart
         lastSelectionEnd = newSelEnd
         hasSelection = newSelStart != newSelEnd
+        if (selectionChanged && messageIdentity.awaitingFieldChange) {
+            // A send left its text in the field; the message ends once the field text changes.
+            val fieldText = currentInputConnection?.let { readExtractedText(it) }?.text?.toString()
+                ?.let { InputBufferBorder.scrub(it, currentPackageName) }
+            if (messageIdentity.onFieldTextObserved(fieldText)) lastRecordedRevisionKey = null
+        }
 
         val activeSwipe = lastSwipeState
         if (selectionChanged && activeSwipe != null) {
@@ -1063,6 +1070,8 @@ class KeyboardService :
                 trigger = "session_close_unsent",
                 text = liveText,
                 issueCount = latestAnalysis?.counts?.total,
+                messageId = currentMessageId,
+                outcome = null,
             )
             repo.recordMessageRevision(
                 sessionToken = closingToken,
@@ -1221,10 +1230,16 @@ class KeyboardService :
         )
     }
 
+    /**
+     * @param proseSummary words from the field (fixes, dictionary words, synonyms): stored only
+     *   inside an open telemetry session
+     * @param settingSummary keyboard setting identifiers or counts, never field text: always stored
+     */
     private fun recordUiTelemetry(
         controlId: String,
         action: String,
-        shownSummary: String? = null,
+        proseSummary: String? = null,
+        settingSummary: String? = null,
         outcome: String = "applied",
         errorCode: String? = null,
         operationId: String? = null,
@@ -1236,19 +1251,25 @@ class KeyboardService :
             sessionToken = sessionToken,
             tsMs = System.currentTimeMillis(),
             eventMonoMs = SystemClock.uptimeMillis(),
-            messageId = if (sessionToken != null) currentMessageId else null,
+            messageId = currentMessageId,
             controlId = controlId,
             action = action,
             drawerMode = drawerMode.name,
-            shownSummary = shownSummary,
+            proseSummary = proseSummary,
+            settingSummary = settingSummary,
             issueCount = latestAnalysis?.counts?.total,
-            activeWord = if (sessionToken != null) activeWord else null,
+            activeWord = activeWord,
             outcome = outcome,
             errorCode = errorCode,
             operationId = operationId,
             targetOperationId = targetOperationId,
             qwertyDesign = prefsStore.qwertyDesign.id,
         )
+    }
+
+    private fun startNewMessage() {
+        messageIdentity.startNew()
+        lastRecordedRevisionKey = null
     }
 
     private fun recordMessageRevisionIfChanged(
@@ -1821,7 +1842,7 @@ class KeyboardService :
             outcome = outcome,
             errorCode = err,
         )
-        recordUiTelemetry("strip_backward_fix", "apply", shownSummary = "${bf.from}->${bf.to}", outcome = outcome, errorCode = err, operationId = opId)
+        recordUiTelemetry("strip_backward_fix", "apply", proseSummary = "${bf.from}->${bf.to}", outcome = outcome, errorCode = err, operationId = opId)
     }
 
     override fun onApplyBackwardAlternative(fix: McPheeFix) {
@@ -1859,7 +1880,7 @@ class KeyboardService :
             outcome = outcome,
             errorCode = err,
         )
-        recordUiTelemetry("strip_backward_alt", "apply", shownSummary = "$expected->${fix.to}", outcome = outcome, errorCode = err, operationId = opId)
+        recordUiTelemetry("strip_backward_alt", "apply", proseSummary = "$expected->${fix.to}", outcome = outcome, errorCode = err, operationId = opId)
     }
 
     override fun onActiveSuggestionClicked(suggestion: TapSuggestion, generation: Long) {
@@ -1939,26 +1960,21 @@ class KeyboardService :
         tapStream.clear()
         invalidateLocalTypingState()
 
-        var deletedOk = true
-        var committedOk = false
-        ic.beginBatchEdit()
-        try {
-            ic.finishComposingText()
-            val cpBefore = beforePart.codePointCount(0, beforePart.length)
-            val cpAfter = afterPart.codePointCount(0, afterPart.length)
-            deletedOk = ic.deleteSurroundingTextInCodePoints(cpBefore, cpAfter)
-            committedOk = ic.commitText(inserted, 1)
-        } finally {
-            ic.endBatchEdit()
-        }
-        val applied = deletedOk && committedOk
-        val outcome = if (applied) "applied" else "editor_rejected"
-        val errCode = if (applied) null else "IC_COMMIT_FALSE"
-        // Resolve tap survival and feedback impression ONLY after verified editor acceptance;
-        // preserve uncertainty (survived = NULL) when the host editor rejects the edit.
+        val editOutcome = replaceAroundCaretVerified(
+            ic = ic,
+            precedingText = liveBeforePrefix,
+            deleteBefore = beforePart,
+            deleteAfter = afterPart,
+            inserted = inserted,
+        )
+        val applied = editOutcome.editorAccepted
+        val outcome = editOutcome.code
+        val errCode = editOutcome.errorCode
+        // Resolve tap survival ONLY when the read-back shows the replacement; a rejected, no-op, or
+        // unverifiable edit leaves the taps unknown (survived = NULL).
         applyTapSurvival(
             tapSurvivalTracker.onWordFinalizedIfApplied(
-                applied = applied,
+                applied = editOutcome == TextEditPlanner.ReplacementOutcome.APPLIED,
                 typedWord = slice.word,
                 finalWord = suggestion.word,
                 isAutoCorrect = false,
@@ -1986,7 +2002,7 @@ class KeyboardService :
         recordUiTelemetry(
             "active_strip_suggestion",
             "accept",
-            shownSummary = "${slice.word}->${suggestion.word}",
+            proseSummary = "${slice.word}->${suggestion.word}",
             outcome = outcome,
             errorCode = errCode,
             operationId = suggOpId,
@@ -2087,19 +2103,14 @@ class KeyboardService :
 
         val beforePart = slice.word.substring(0, slice.charsBeforeCursor)
         val afterPart = slice.word.substring(slice.charsBeforeCursor)
-        var capApplied = false
-        ic.beginBatchEdit()
-        try {
-            ic.finishComposingText()
-            val delOk = ic.deleteSurroundingTextInCodePoints(
-                beforePart.codePointCount(0, beforePart.length),
-                afterPart.codePointCount(0, afterPart.length),
-            )
-            val insOk = ic.commitText(capitalized, 1)
-            capApplied = delOk && insOk
-        } finally {
-            ic.endBatchEdit()
-        }
+        val capEdit = replaceAroundCaretVerified(
+            ic = ic,
+            precedingText = liveBeforePrefix,
+            deleteBefore = beforePart,
+            deleteAfter = afterPart,
+            inserted = capitalized,
+        )
+        val capApplied = capEdit.editorAccepted
         advanceWordBoundary()
 
         val capOpId = TelemetryIds.newOperationId("cap")
@@ -2122,8 +2133,8 @@ class KeyboardService :
         } else {
             null
         }
-        val capOutcome = if (capApplied) "applied" else "editor_rejected"
-        val capErr = if (capApplied) null else "IC_COMMIT_FALSE"
+        val capOutcome = capEdit.code
+        val capErr = capEdit.errorCode
         recordCorrectionTelemetry(
             kind = "word_capitalized",
             beforeWord = slice.word,
@@ -2135,7 +2146,7 @@ class KeyboardService :
         recordUiTelemetry(
             "active_strip_cap",
             "capitalize",
-            shownSummary = "${slice.word}->$capitalized",
+            proseSummary = "${slice.word}->$capitalized",
             outcome = capOutcome,
             errorCode = capErr,
             operationId = capOpId,
@@ -2165,6 +2176,8 @@ class KeyboardService :
         }.take(4)
         val chosenIdx = state.alternatives.indexOfFirst { it.equals(word, ignoreCase = true) }
         val altOpId = TelemetryIds.newOperationId("sa")
+        var altOutcome = "applied"
+        var altErr: String? = null
 
         suppressSwipeClearUntilMs = SystemClock.uptimeMillis() + SWIPE_SELECTION_GRACE_MS
 
@@ -2249,21 +2262,25 @@ class KeyboardService :
                 renderStrip()
                 return
             }
-            ic.beginBatchEdit()
-            try {
-                ic.finishComposingText()
-                val cpCount = state.committedWord.codePointCount(0, state.committedWord.length)
-                ic.deleteSurroundingTextInCodePoints(cpCount, 0)
-                ic.commitText(word, 1)
-            } finally {
-                ic.endBatchEdit()
-            }
-            lastSwipeState = state.copy(
-                committedWord = word,
-                committedFullText = nextFullText,
-                alternatives = rotatedAlts,
-                operationId = altOpId,
+            val altEdit = replaceAroundCaretVerified(
+                ic = ic,
+                precedingText = null,
+                deleteBefore = state.committedWord,
+                deleteAfter = "",
+                inserted = word,
             )
+            altOutcome = altEdit.code
+            altErr = altEdit.errorCode
+            lastSwipeState = if (altEdit.editorAccepted) {
+                state.copy(
+                    committedWord = word,
+                    committedFullText = nextFullText,
+                    alternatives = rotatedAlts,
+                    operationId = altOpId,
+                )
+            } else {
+                null
+            }
         }
 
         recordCorrectionTelemetry(
@@ -2274,8 +2291,18 @@ class KeyboardService :
             chosenRank = if (chosenIdx >= 0) chosenIdx + 1 else null,
             operationId = altOpId,
             targetOperationId = state.operationId,
+            outcome = altOutcome,
+            errorCode = altErr,
         )
-        recordUiTelemetry("active_strip_swipe_alt", "accept", shownSummary = "${state.committedWord}->$word", operationId = altOpId, targetOperationId = state.operationId)
+        recordUiTelemetry(
+            "active_strip_swipe_alt",
+            "accept",
+            proseSummary = "${state.committedWord}->$word",
+            outcome = altOutcome,
+            errorCode = altErr,
+            operationId = altOpId,
+            targetOperationId = state.operationId,
+        )
         refreshCursorWordContext(ic)
         renderStrip()
         scheduleAnalyze(delayMs = 0L)
@@ -2294,7 +2321,7 @@ class KeyboardService :
         if (pk != null) {
             pk.addCustomWord(trimmed)
             recordCorrectionTelemetry(kind = "dict_add", beforeWord = trimmed, afterWord = trimmed, operationId = opId)
-            recordUiTelemetry("active_strip_dict_add", "add", shownSummary = trimmed, operationId = opId)
+            recordUiTelemetry("active_strip_dict_add", "add", proseSummary = trimmed, operationId = opId)
             showTransientNotice("Added \"$trimmed\"")
             scheduleSuggestionRefresh(delayMs = 0L)
             scheduleAnalyze(delayMs = 0L, force = true)
@@ -2393,7 +2420,7 @@ class KeyboardService :
         recordUiTelemetry(
             "active_strip_next_word",
             "accept",
-            shownSummary = word,
+            proseSummary = word,
             outcome = nwOutcome,
             errorCode = nwErr,
             operationId = nwOpId,
@@ -2457,21 +2484,21 @@ class KeyboardService :
         if (snippet.isPrivate) {
             markSensitivePasteForCurrentField(reason = "private_snippet")
         }
-        ic.beginBatchEdit()
-        try {
-            ic.finishComposingText()
-            val beforePart = slice.word.substring(0, slice.charsBeforeCursor)
-            val afterPart = slice.word.substring(slice.charsBeforeCursor)
-            ic.deleteSurroundingTextInCodePoints(
-                beforePart.codePointCount(0, beforePart.length),
-                afterPart.codePointCount(0, afterPart.length),
-            )
-            ic.commitText(snippet.expansion, 1)
-        } finally {
-            ic.endBatchEdit()
-        }
+        val snippetEdit = replaceAroundCaretVerified(
+            ic = ic,
+            precedingText = liveBeforePrefix,
+            deleteBefore = slice.word.substring(0, slice.charsBeforeCursor),
+            deleteAfter = slice.word.substring(slice.charsBeforeCursor),
+            inserted = snippet.expansion,
+        )
         if (!snippet.isPrivate) {
-            recordUiTelemetry("active_strip_snippet", "accept", shownSummary = snippet.trigger)
+            recordUiTelemetry(
+                "active_strip_snippet",
+                "accept",
+                proseSummary = snippet.trigger,
+                outcome = snippetEdit.code,
+                errorCode = snippetEdit.errorCode,
+            )
         }
         currentFieldLooksEmpty = false
         refreshCursorAndSuggestions(ic)
@@ -2524,19 +2551,13 @@ class KeyboardService :
         activeTapTrace.clear()
         tapStream.clear()
         invalidateLocalTypingState()
-        ic.beginBatchEdit()
-        try {
-            ic.finishComposingText()
-            val beforePart = slice.word.substring(0, slice.charsBeforeCursor)
-            val afterPart = slice.word.substring(slice.charsBeforeCursor)
-            ic.deleteSurroundingTextInCodePoints(
-                beforePart.codePointCount(0, beforePart.length),
-                afterPart.codePointCount(0, afterPart.length),
-            )
-            ic.commitText(phrase.body, 1)
-        } finally {
-            ic.endBatchEdit()
-        }
+        replaceAroundCaretVerified(
+            ic = ic,
+            precedingText = liveBeforePrefix,
+            deleteBefore = slice.word.substring(0, slice.charsBeforeCursor),
+            deleteAfter = slice.word.substring(slice.charsBeforeCursor),
+            inserted = phrase.body,
+        )
         currentFieldLooksEmpty = false
         refreshCursorAndSuggestions(ic)
         renderStrip()
@@ -2597,16 +2618,14 @@ class KeyboardService :
         tapStream.clear()
         invalidateLocalTypingState()
         advanceWordBoundary()
-        var mergedApplied = false
-        ic.beginBatchEdit()
-        try {
-            ic.finishComposingText()
-            val delOk = ic.deleteSurroundingTextInCodePoints(expectedTail.codePointCount(0, expectedTail.length), 0)
-            val insOk = ic.commitText(inserted, 1)
-            mergedApplied = delOk && insOk
-        } finally {
-            ic.endBatchEdit()
-        }
+        val mergeEdit = replaceAroundCaretVerified(
+            ic = ic,
+            precedingText = before.dropLast(expectedTail.length),
+            deleteBefore = expectedTail,
+            deleteAfter = "",
+            inserted = inserted,
+        )
+        val mergedApplied = mergeEdit.editorAccepted
         if (mergedApplied && addSpace) {
             markAutoInsertedSpace(
                 buildPostEditAnchor(
@@ -2627,8 +2646,8 @@ class KeyboardService :
             beforeWord = expectedTail,
             afterWord = merged,
             operationId = mergeOpId,
-            outcome = if (mergedApplied) "applied" else "editor_rejected",
-            errorCode = if (mergedApplied) null else "IC_COMMIT_FALSE",
+            outcome = mergeEdit.code,
+            errorCode = mergeEdit.errorCode,
         )
         currentFieldLooksEmpty = false
         refreshCursorAndSuggestions(ic)
@@ -2638,7 +2657,7 @@ class KeyboardService :
 
     override fun onIssueChipClicked(issue: McPheeIssue) {
         if (issue.category.isAuthorAdvisory) {
-            recordUiTelemetry("strip_issue_chip", "jump_advisory", shownSummary = issue.value)
+            recordUiTelemetry("strip_issue_chip", "jump_advisory", proseSummary = issue.value)
             jumpToNextOccurrence(issue)
             return
         }
@@ -2662,11 +2681,11 @@ class KeyboardService :
                 outcome = outcome,
                 errorCode = err,
             )
-            recordUiTelemetry("strip_issue_chip", "apply", shownSummary = "${issue.value}->${fix.to}", outcome = outcome, errorCode = err, operationId = opId)
+            recordUiTelemetry("strip_issue_chip", "apply", proseSummary = "${issue.value}->${fix.to}", outcome = outcome, errorCode = err, operationId = opId)
             return
         }
         drawerMode = DrawerMode.MCPHEE_ISSUES
-        recordUiTelemetry("strip_issue_chip", "open_panel", shownSummary = issue.value)
+        recordUiTelemetry("strip_issue_chip", "open_panel", proseSummary = issue.value)
         syncDrawerVisibility()
         mcpheePanelView?.focusIssue(issue.id)
         if (!lastAnalyzedWithCaps) {
@@ -2701,7 +2720,7 @@ class KeyboardService :
                 ),
             )
         }
-        recordUiTelemetry("strip_writer", "open", shownSummary = "${WritingArchiveHelper.countWords(cleanText)}w")
+        recordUiTelemetry("strip_writer", "open", settingSummary = "${WritingArchiveHelper.countWords(cleanText)}w")
         val intent = Intent(this, WritingComposerActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
@@ -2818,7 +2837,7 @@ class KeyboardService :
         recordUiTelemetry(
             "strip_layout_changer",
             if (opening) "open" else "close",
-            shownSummary = prefsStore.qwertyDesign.id,
+            settingSummary = prefsStore.qwertyDesign.id,
         )
         syncDrawerVisibility()
         renderUi()
@@ -2860,13 +2879,13 @@ class KeyboardService :
     override fun onSelectHeightPreset(preset: PrefsStore.HeightPreset) {
         if (prefsStore.heightPreset == preset) return
         prefsStore.heightPreset = preset
-        recordUiTelemetry("layout_changer_height", "select", shownSummary = preset.id)
+        recordUiTelemetry("layout_changer_height", "select", settingSummary = preset.id)
     }
 
     override fun onSelectTouchAdaptMode(mode: PrefsStore.TouchAdaptMode) {
         if (prefsStore.touchAdaptMode == mode) return
         prefsStore.touchAdaptMode = mode
-        recordUiTelemetry("layout_changer_touch_adapt", "select", shownSummary = mode.id)
+        recordUiTelemetry("layout_changer_touch_adapt", "select", settingSummary = mode.id)
     }
 
     override fun onToggleNumberRow() {
@@ -2945,7 +2964,7 @@ class KeyboardService :
         if (!layoutChangerOpen) return
         layoutChangerOpen = false
         prefsStore.layoutChangerOpen = false
-        recordUiTelemetry("layout_changer_done", "close", shownSummary = prefsStore.qwertyDesign.id)
+        recordUiTelemetry("layout_changer_done", "close", settingSummary = prefsStore.qwertyDesign.id)
         syncDrawerVisibility()
         renderUi()
     }
@@ -2958,7 +2977,7 @@ class KeyboardService :
         lastSwipeState = null
         prefsStore.qwertyDesign = design
         ensureQwertyVisibleIfNeeded()
-        recordUiTelemetry(controlName, action, shownSummary = design.id)
+        recordUiTelemetry(controlName, action, settingSummary = design.id)
     }
 
     private fun ensureQwertyVisibleIfNeeded() {
@@ -3315,7 +3334,7 @@ class KeyboardService :
             outcome = outcome,
             errorCode = err,
         )
-        recordUiTelemetry("panel_issue_fix", "apply", shownSummary = "${issue.value}->${fix.to}", outcome = outcome, errorCode = err, operationId = opId)
+        recordUiTelemetry("panel_issue_fix", "apply", proseSummary = "${issue.value}->${fix.to}", outcome = outcome, errorCode = err, operationId = opId)
     }
 
     override fun onJumpOccurrence(issue: McPheeIssue) {
@@ -3325,7 +3344,7 @@ class KeyboardService :
     override fun onAddCustomWord(word: String) {
         val opId = TelemetryIds.newOperationId("da")
         recordCorrectionTelemetry(kind = "dict_add", beforeWord = word, afterWord = word, operationId = opId)
-        recordUiTelemetry("panel_dict", "add", shownSummary = word, operationId = opId)
+        recordUiTelemetry("panel_dict", "add", proseSummary = word, operationId = opId)
         val pk = personalKnowledgeStore
         if (pk != null) {
             pk.addCustomWord(word)
@@ -3342,7 +3361,7 @@ class KeyboardService :
     }
 
     override fun onRemoveCustomWord(word: String) {
-        recordUiTelemetry("panel_dict", "remove", shownSummary = word)
+        recordUiTelemetry("panel_dict", "remove", proseSummary = word)
         val pk = personalKnowledgeStore
         if (pk != null) {
             pk.removeCustomWord(word)
@@ -3361,7 +3380,7 @@ class KeyboardService :
     override fun onIgnoreWord(word: String) {
         val opId = TelemetryIds.newOperationId("di")
         recordCorrectionTelemetry(kind = "dict_ignore", beforeWord = word, afterWord = word, operationId = opId)
-        recordUiTelemetry("panel_dict", "ignore", shownSummary = word, operationId = opId)
+        recordUiTelemetry("panel_dict", "ignore", proseSummary = word, operationId = opId)
         val pk = personalKnowledgeStore
         if (pk != null) {
             pk.ignoreWord(word)
@@ -3378,7 +3397,7 @@ class KeyboardService :
     }
 
     override fun onUnignoreWord(word: String) {
-        recordUiTelemetry("panel_dict", "unignore", shownSummary = word)
+        recordUiTelemetry("panel_dict", "unignore", proseSummary = word)
         val pk = personalKnowledgeStore
         if (pk != null) {
             pk.unignoreWord(word)
@@ -3413,7 +3432,7 @@ class KeyboardService :
 
     override fun onIgnoreRepeat(norm: String) {
         val engine = McPheeRuntimeHolder.engineOrNull() ?: return
-        recordUiTelemetry("panel_dict", "ignore_repeat", shownSummary = norm)
+        recordUiTelemetry("panel_dict", "ignore_repeat", proseSummary = norm)
         serviceScope.launch {
             runCatching { engine.ignoreRepeat(norm) }
                 .onFailure { Log.e(TAG, "ignoreRepeat failed: ${it.javaClass.simpleName}") }
@@ -3425,7 +3444,7 @@ class KeyboardService :
     override fun onMarkNotRare(word: String) {
         val opId = TelemetryIds.newOperationId("nr")
         recordCorrectionTelemetry(kind = "dict_not_rare", beforeWord = word, afterWord = word, operationId = opId)
-        recordUiTelemetry("panel_dict", "mark_not_rare", shownSummary = word, operationId = opId)
+        recordUiTelemetry("panel_dict", "mark_not_rare", proseSummary = word, operationId = opId)
         val pk = personalKnowledgeStore
         if (pk != null) {
             pk.markNotRare(word)
@@ -3442,7 +3461,7 @@ class KeyboardService :
     }
 
     override fun onUnmarkNotRare(word: String) {
-        recordUiTelemetry("panel_dict", "unmark_not_rare", shownSummary = word)
+        recordUiTelemetry("panel_dict", "unmark_not_rare", proseSummary = word)
         val pk = personalKnowledgeStore
         if (pk != null) {
             pk.unmarkNotRare(word)
@@ -3520,7 +3539,7 @@ class KeyboardService :
         recordUiTelemetry(
             "panel_origins",
             "replace_anglo",
-            shownSummary = "${expected ?: wordKey}->$styledReplacement",
+            proseSummary = "${expected ?: wordKey}->$styledReplacement",
             operationId = opId,
             outcome = if (err == null) "applied" else "aborted",
             errorCode = err,
@@ -3536,7 +3555,7 @@ class KeyboardService :
         drawerMode = DrawerMode.MCPHEE_ISSUES
         mcpheePanelView?.openTab(McpheePanelView.Tab.ORIGINS)
         syncDrawerVisibility()
-        recordUiTelemetry("active_strip_synonyms", "open", shownSummary = word)
+        recordUiTelemetry("active_strip_synonyms", "open", proseSummary = word)
         if (latestOriginReport == null) onRequestOrigins()
         onRequestWordChooser()
     }
@@ -3709,7 +3728,7 @@ class KeyboardService :
         recordUiTelemetry(
             if (fromAi) "word_chooser_ai" else "word_chooser_offline",
             "apply_$stratum",
-            shownSummary = "$word->$replacement",
+            proseSummary = "$word->$replacement",
             operationId = opId,
             outcome = outcome,
             errorCode = err,
@@ -4953,6 +4972,8 @@ class KeyboardService :
                     trigger = "clear_all",
                     text = effectiveText,
                     issueCount = latestAnalysis?.counts?.total,
+                    messageId = currentMessageId,
+                    outcome = null,
                 )
                 recordMessageRevisionIfChanged(
                     reason = "clear_all",
@@ -4983,8 +5004,7 @@ class KeyboardService :
                 record = if (currentFieldIsPassword) null else plan.undoRecord.copy(isFullFieldClear = true).also { recordUndoMetadata() },
                 operationId = clearOpId,
             )
-            currentMessageId = TelemetryIds.newOperationId("msg")
-            lastRecordedRevisionKey = null
+            startNewMessage()
             advanceWordBoundary()
         } else {
             val verifiedSnap = if (currentFieldIsPassword) null else readVerifiedClearSnapshot(ic)
@@ -5338,36 +5358,48 @@ class KeyboardService :
             !noEnterAction &&
             (explicitSearchOrNavAction || (!multiLine && action != EditorInfo.IME_ACTION_NONE && action != EditorInfo.IME_ACTION_UNSPECIFIED))
         ) {
-            if (shouldRecordTelemetry()) {
+            val sendExtracted = if (shouldRecordTelemetry()) readExtractedText(ic) else null
+            val sentDraft = sendExtracted?.text?.toString()
+                ?.let { InputBufferBorder.scrub(it, currentPackageName) }
+                ?.takeIf { it.isNotBlank() }
+            val sendIssueCount = latestAnalysis?.counts?.total
+            if (sentDraft != null) {
+                // Opening a session resets the cached pre-send text, so open it first.
                 if (!telemetrySessionOpen) openTelemetrySessionIfNeeded()
-                val sendExtracted = readExtractedText(ic)
-                sendExtracted?.text?.toString()
-                    ?.let { InputBufferBorder.scrub(it, currentPackageName) }
-                    ?.takeIf { it.isNotBlank() }
-                    ?.let { cleanDraft ->
-                        lastNonEmptySessionText = cleanDraft
-                        lastNonEmptySessionIssueCount = latestAnalysis?.counts?.total
-                        telemetryRepository?.recordDraftCommit(
-                            sessionToken = telemetrySessionToken,
-                            tsMs = System.currentTimeMillis(),
-                            appPackage = currentPackageName,
-                            trigger = "enter_send",
-                            text = cleanDraft,
-                            issueCount = latestAnalysis?.counts?.total,
-                        )
-                        recordMessageRevisionIfChanged(
-                            reason = "enter_send",
-                            text = cleanDraft,
-                            caretStart = sendExtracted.selectionStart.takeIf { it >= 0 },
-                            caretEnd = sendExtracted.selectionEnd.takeIf { it >= 0 },
-                            issueCount = latestAnalysis?.counts?.total,
-                        )
-                    }
+                lastNonEmptySessionText = sentDraft
+                lastNonEmptySessionIssueCount = sendIssueCount
             }
-            currentMessageId = TelemetryIds.newOperationId("msg")
-            lastRecordedRevisionKey = null
             invalidateLocalTypingState()
             enterApplied = ic.performEditorAction(action)
+            if (sentDraft != null) {
+                // Recorded after the action so the row carries the editor's real outcome; the
+                // message id is still the one this text belongs to.
+                telemetryRepository?.recordDraftCommit(
+                    sessionToken = telemetrySessionToken,
+                    tsMs = System.currentTimeMillis(),
+                    appPackage = currentPackageName,
+                    trigger = "enter_send",
+                    text = sentDraft,
+                    issueCount = sendIssueCount,
+                    messageId = currentMessageId,
+                    outcome = if (enterApplied) "applied" else "editor_rejected",
+                )
+                recordMessageRevisionIfChanged(
+                    reason = "enter_send",
+                    text = sentDraft,
+                    caretStart = sendExtracted.selectionStart.takeIf { it >= 0 },
+                    caretEnd = sendExtracted.selectionEnd.takeIf { it >= 0 },
+                    issueCount = sendIssueCount,
+                )
+            }
+            val fieldTextAfterSend = if (enterApplied && sentDraft != null) {
+                readExtractedText(ic)?.text?.toString()?.let { InputBufferBorder.scrub(it, currentPackageName) }
+            } else {
+                null
+            }
+            if (messageIdentity.onSendResult(enterApplied, sentDraft, fieldTextAfterSend)) {
+                lastRecordedRevisionKey = null
+            }
         } else if (!multiLine && noEnterAction) {
             invalidateLocalTypingState()
             val downOk = ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
@@ -5569,21 +5601,18 @@ class KeyboardService :
             }
 
             val inserted = candidate.word + boundaryText
-            var autoApplied = false
-            ic.beginBatchEdit()
-            try {
-                ic.finishComposingText()
-                val cpCount = currentWord.codePointCount(0, currentWord.length)
-                val delOk = ic.deleteSurroundingTextInCodePoints(cpCount, 0)
-                val insOk = ic.commitText(inserted, 1)
-                autoApplied = delOk && insOk
-            } finally {
-                ic.endBatchEdit()
-            }
+            val autoEdit = replaceAroundCaretVerified(
+                ic = ic,
+                precedingText = null,
+                deleteBefore = currentWord,
+                deleteAfter = "",
+                inserted = inserted,
+            )
+            val autoApplied = autoEdit.editorAccepted
             val acOpId = TelemetryIds.newOperationId("ac")
             applyTapSurvival(
                 tapSurvivalTracker.onWordFinalizedIfApplied(
-                    applied = autoApplied,
+                    applied = autoEdit == TextEditPlanner.ReplacementOutcome.APPLIED,
                     typedWord = currentWord,
                     finalWord = candidate.word,
                     isAutoCorrect = true,
@@ -5609,8 +5638,8 @@ class KeyboardService :
                     chosenRank = 0,
                     latencyMs = boundaryScoreLatencyMs,
                     operationId = acOpId,
-                    outcome = if (autoApplied) "applied" else "editor_rejected",
-                    errorCode = if (autoApplied) null else "IC_COMMIT_FALSE",
+                    outcome = autoEdit.code,
+                    errorCode = autoEdit.errorCode,
                 )
             }
 
@@ -5727,20 +5756,16 @@ class KeyboardService :
         if (!verified) {
             return false
         }
-        var revertApplied = false
-        ic.beginBatchEdit()
-        try {
-            ic.finishComposingText()
-            val cpCount = full.codePointCount(0, full.length)
-            val delOk = ic.deleteSurroundingTextInCodePoints(cpCount, 0)
-            val insOk = ic.commitText(state.originalWord, 1)
-            revertApplied = delOk && insOk
-        } finally {
-            ic.endBatchEdit()
-        }
+        val revertEdit = replaceAroundCaretVerified(
+            ic = ic,
+            precedingText = null,
+            deleteBefore = full,
+            deleteAfter = "",
+            inserted = state.originalWord,
+        )
         val revOpId = TelemetryIds.newOperationId("rv")
-        val revOutcome = if (revertApplied) "applied" else "editor_rejected"
-        val revErr = if (revertApplied) null else "IC_COMMIT_FALSE"
+        val revOutcome = revertEdit.code
+        val revErr = revertEdit.errorCode
         recordCorrectionTelemetry(
             kind = state.revertKind,
             beforeWord = state.correctedWord,
@@ -5753,7 +5778,7 @@ class KeyboardService :
         recordUiTelemetry(
             "auto_correct_revert",
             "revert",
-            shownSummary = "${state.correctedWord}->${state.originalWord}",
+            proseSummary = "${state.correctedWord}->${state.originalWord}",
             outcome = revOutcome,
             errorCode = revErr,
             operationId = revOpId,
@@ -6985,6 +7010,53 @@ class KeyboardService :
                 Log.e(TAG, "Analyze error: ${t.javaClass.simpleName}")
             }
         }
+    }
+
+    /**
+     * Deletes [deleteBefore]/[deleteAfter] around the caret and inserts [inserted] as one batch
+     * edit, never inserting when the editor refused the deletion, then reads back the text before
+     * the caret to classify what the editor actually did ([TextEditPlanner.classifyReplacementReadback]).
+     *
+     * @param precedingText text expected immediately before [deleteBefore], or null when unknown
+     */
+    private fun replaceAroundCaretVerified(
+        ic: InputConnection,
+        precedingText: String?,
+        deleteBefore: String,
+        deleteAfter: String,
+        inserted: String,
+    ): TextEditPlanner.ReplacementOutcome {
+        var deletedOk = false
+        var committedOk = false
+        ic.beginBatchEdit()
+        try {
+            ic.finishComposingText()
+            deletedOk = ic.deleteSurroundingTextInCodePoints(
+                deleteBefore.codePointCount(0, deleteBefore.length),
+                deleteAfter.codePointCount(0, deleteAfter.length),
+            )
+            if (deletedOk) committedOk = ic.commitText(inserted, 1)
+        } finally {
+            ic.endBatchEdit()
+        }
+        val readBack = if (deletedOk && committedOk) {
+            val window = TextEditPlanner.replacementReadbackWindow(precedingText, deleteBefore, inserted)
+            ic.getTextBeforeCursor(window, 0)?.toString()
+        } else {
+            null
+        }
+        val outcome = TextEditPlanner.classifyReplacementReadback(
+            deletedOk = deletedOk,
+            committedOk = committedOk,
+            readBack = readBack,
+            precedingText = precedingText,
+            original = deleteBefore,
+            inserted = inserted,
+        )
+        if (outcome != TextEditPlanner.ReplacementOutcome.APPLIED) {
+            Log.w(TAG, "REPLACEMENT_NOT_VERIFIED outcome=${outcome.name}")
+        }
+        return outcome
     }
 
     private fun applySpanEdit(

@@ -386,5 +386,37 @@ class EvalTelemetryTests(unittest.TestCase):
             self.assertIn("SECRET_AFTER", out2)
 
 
+    def test_v5_draft_commits_report_message_identity_and_send_outcomes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "v5.db")
+            create_v4_fixture_db(db_path)
+            conn = sqlite3.connect(db_path)
+            conn.execute("PRAGMA user_version = 5")
+            conn.execute("ALTER TABLE draft_commits ADD COLUMN message_id TEXT")
+            conn.execute("ALTER TABLE draft_commits ADD COLUMN outcome TEXT")
+            rows = [
+                (1, 1000, "enter_send", "SECRET_DRAFT one", 2, "msg_a", "editor_rejected"),
+                (1, 2000, "session_close_unsent", "SECRET_DRAFT one", 2, "msg_a", None),
+                (1, 3000, "enter_send", "SECRET_DRAFT two", 2, "msg_b", "applied"),
+            ]
+            conn.executemany(
+                "INSERT INTO draft_commits (session_id, ts_ms, trigger, text, word_count, message_id, outcome) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                rows,
+            )
+            conn.commit()
+            conn.close()
+
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = eval_telemetry.analyze(db_path, None, show_samples=False, manifest_path=MANIFEST_PATH)
+            self.assertEqual(0, rc)
+            out = buf.getvalue()
+            self.assertIn("schema v5, PRAGMA user_version=5", out)
+            self.assertIn("messages=2 (rows with message_id 3/3;", out)
+            self.assertIn("enter_send outcomes: editor_rejected=1, applied=1", out)
+            self.assertNotIn("SECRET_DRAFT", out)
+
+
 if __name__ == "__main__":
     unittest.main()

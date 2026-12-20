@@ -132,6 +132,7 @@ def analyze(
     corr_cols = table_columns(conn, "correction_events")
     has_ui_events = table_exists(conn, "ui_events")
     has_draft_commits = table_exists(conn, "draft_commits")
+    draft_cols = table_columns(conn, "draft_commits") if has_draft_commits else set()
     has_feedback_impressions = table_exists(conn, "feedback_impressions")
     has_message_revisions = table_exists(conn, "message_revisions")
 
@@ -154,7 +155,9 @@ def analyze(
     session_by_id = {r["id"]: r for r in sessions}
     sessions_with_keys = len({r["session_id"] for r in key_events})
     sessions_with_text = sum(1 for r in sessions if r["final_text"] and r["final_text"].strip())
-    if has_feedback_impressions and "event_mono_ms" in key_cols:
+    if "message_id" in draft_cols:
+        schema_ver = 5
+    elif has_feedback_impressions and "event_mono_ms" in key_cols:
         schema_ver = 4
     elif "key_center_x" in key_cols and "number_row" in sess_cols:
         schema_ver = 3
@@ -333,6 +336,17 @@ def analyze(
             f"\n--- Draft Commits ({len(draft_commits)}, total_words={total_words}) ---\n  "
             + ", ".join(f"{k}={v}" for k, v in trig_counts.most_common())
         )
+        if "message_id" in draft_cols:
+            with_msg = [r for r in draft_commits if r["message_id"]]
+            sends = [r for r in draft_commits if r["trigger"] == "enter_send"]
+            send_outcomes = Counter((r["outcome"] or "unknown") for r in sends)
+            print(
+                f"  messages={len({r['message_id'] for r in with_msg})} "
+                f"(rows with message_id {len(with_msg)}/{len(draft_commits)}; "
+                f"rows sharing a message count once in personal learning)"
+            )
+            if sends:
+                print("  enter_send outcomes: " + ", ".join(f"{k}={v}" for k, v in send_outcomes.most_common()))
 
     # --- UI Feedback Effectiveness (v4) ---
     if impressions:

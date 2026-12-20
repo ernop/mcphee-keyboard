@@ -237,4 +237,54 @@ class PersonalTypingModelTest {
         assertEquals(3, promoted.sessionCount)
         assertTrue("Word repeated cleanly across 3 distinct sessions should promote", promoted.unigramBoostBits("zxqvty") > 0f)
     }
+
+    @Test
+    fun draftRowsSharingAMessageIdCountOnceButSeparateMessagesWithTheSameWordsCountTwice() {
+        val known = setOf("see", "you", "soon", "there")
+        fun tokensFor(build: PersonalTypingModel.Builder.() -> Unit): Int =
+            PersonalTypingModel.Builder(isVerifiedWord = { it in known }).apply(build).build().totalTokens
+
+        // Rejected send, then the unchanged text still in the field at close: one message.
+        assertEquals(
+            3,
+            tokensFor {
+                addSessionText("see you soon", sessionId = 7L, messageId = "msg_a")
+                addSessionText("see you soon", sessionId = 7L, messageId = "msg_a")
+            },
+        )
+        // A retained Search/Next send that is then revised: only the message's last text counts.
+        assertEquals(
+            4,
+            tokensFor {
+                addSessionText("see you soon", sessionId = 7L, messageId = "msg_a")
+                addSessionText("see you there soon", sessionId = 7L, messageId = "msg_a")
+            },
+        )
+        // The same words sent as two separate messages: both count.
+        assertEquals(
+            6,
+            tokensFor {
+                addSessionText("see you soon", sessionId = 7L, messageId = "msg_a")
+                addSessionText("see you soon", sessionId = 7L, messageId = "msg_b")
+            },
+        )
+        // Pre-v5 rows without a message id each count, as before.
+        assertEquals(
+            6,
+            tokensFor {
+                addSessionText("see you soon", sessionId = 7L)
+                addSessionText("see you soon", sessionId = 7L)
+            },
+        )
+        // A message continued in a later session (keyboard hidden and reopened) still counts once,
+        // and the session-end final_text mirror of the last draft is skipped.
+        assertEquals(
+            3,
+            tokensFor {
+                addSessionText("see you soon", sessionId = 7L, messageId = "msg_a")
+                addSessionText("see you soon", sessionId = 8L, messageId = "msg_a")
+                addSessionText("see you soon", sessionId = 8L, source = PersonalTypingModel.TextSource.SESSION_FINAL_TEXT)
+            },
+        )
+    }
 }

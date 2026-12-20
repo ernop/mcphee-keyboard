@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Pulls a verified, atomic, request-scoped local typing telemetry SQLite snapshot from an
 # ADB-connected device into eval/data/ and runs offline evaluation summary.
-# Uses one coordinated broadcast export protocol (no PID-check / raw WAL copy races).
+# Uses one synchronous provider-call export protocol (no PID-check / raw WAL copy races, no
+# broadcast deadline: `content call` waits on a binder thread until the snapshot is verified).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -47,8 +48,7 @@ if ! command -v python3 >/dev/null 2>&1; then
 fi
 
 PKG="com.fuseki.mcpheekeyboard"
-RECEIVER="$PKG/.telemetry.TelemetrySnapshotReceiver"
-ACTION_SNAPSHOT="com.fuseki.mcpheekeyboard.ACTION_EXPORT_TELEMETRY_SNAPSHOT"
+AUTHORITY="$PKG.telemetry"
 STAMP="$(date +%Y%m%d-%H%M%S)"
 REQ_ID="$(python3 -c 'import secrets; print(secrets.token_hex(12))')"
 DATA_DIR="$ROOT/eval/data"
@@ -56,42 +56,44 @@ OUT_DB="$DATA_DIR/telemetry-${STAMP}-${REQ_ID:0:8}.db"
 TMP_OUT_DB="$DATA_DIR/.telemetry-${STAMP}-${REQ_ID}.db.tmp"
 TMP_LATEST_DB="$DATA_DIR/.latest-${STAMP}-${REQ_ID}.db.tmp"
 LATEST_DB="$DATA_DIR/latest.db"
-REMOTE_REL=""
+# Derived from REQ_ID up front (the device must report exactly this path) so cleanup always
+# targets this request's snapshot, even when the export call itself fails.
+REMOTE_REL="telemetry_snapshots/telemetry_snapshot_${REQ_ID}.db"
 mkdir -p "$DATA_DIR"
 
 cleanup() {
+  local status=$?
   rm -f "$TMP_OUT_DB" "$TMP_LATEST_DB"
-  if [[ -n "$REMOTE_REL" ]]; then
-    adb "${DEVICE_ARG[@]}" shell "run-as $PKG rm -f files/$REMOTE_REL files/${REMOTE_REL}.tmp" >/dev/null 2>&1 || true
+  if ! adb "${DEVICE_ARG[@]}" shell "run-as $PKG rm -f files/$REMOTE_REL files/${REMOTE_REL}.tmp" >/dev/null; then
+    echo "ERROR: Could not remove on-device snapshot files/$REMOTE_REL (the next pull removes leftover snapshots)." >&2
+    if [[ $status -eq 0 ]]; then status=1; fi
   fi
+  exit "$status"
 }
 trap cleanup EXIT
 
-# 1. Single coordinated export protocol: send a DUMP-gated explicit broadcast with a unique
-# request_id so Android wakes TelemetrySnapshotReceiver (even when the app process is cold),
-# drains TelemetryRepository's single-writer queue, and writes a request-specific verified snapshot.
-# Flag 0x00000020 (FLAG_INCLUDE_STOPPED_PACKAGES) lets ADB reach a stopped debuggable package too.
-BCAST_OUT="$(adb "${DEVICE_ARG[@]}" shell am broadcast \
-  -a "$ACTION_SNAPSHOT" \
-  -n "$RECEIVER" \
-  -f 0x00000020 \
-  --es request_id "$REQ_ID" 2>&1)" || {
-  echo "ERROR: Snapshot export broadcast command failed:" >&2
-  echo "$BCAST_OUT" >&2
+# 1. Single synchronous export call: `content call` reaches TelemetrySnapshotProvider (DUMP-gated,
+# starting the app process if it is cold), which drains TelemetryRepository's single-writer queue,
+# removes leftover snapshots from interrupted pulls, and writes this request's verified snapshot.
+CALL_OUT="$(adb "${DEVICE_ARG[@]}" shell content call \
+  --uri "content://$AUTHORITY" \
+  --method export_snapshot \
+  --arg "$REQ_ID" 2>&1)" || {
+  echo "ERROR: Snapshot export call failed:" >&2
+  echo "$CALL_OUT" >&2
   exit 1
 }
 
-PARSED_META="$(python3 - "$REQ_ID" "$BCAST_OUT" <<'PY'
+PARSED_META="$(python3 - "$REQ_ID" "$REMOTE_REL" "$CALL_OUT" <<'PY'
 import re, sys
 
-req_id, out = sys.argv[1], sys.argv[2]
-m = re.search(r'result=(-?\d+)', out)
-result_code = int(m.group(1)) if m else None
-data_m = re.search(r'data="([^"]*)"', out)
-data_str = data_m.group(1) if data_m else ""
+req_id, expected_rel, out = sys.argv[1], sys.argv[2], sys.argv[3]
+# `content call` prints `Result: Bundle[{result=SNAPSHOT_OK k=v ...}]`; the status line has no braces.
+m = re.search(r'result=(SNAPSHOT_[A-Z]+[^{}]*)\}\]', out)
+data_str = m.group(1).strip() if m else ""
 
-if result_code != -1 or not data_str.startswith("SNAPSHOT_OK "):
-    print(f"ERROR: On-device snapshot export failed (result={result_code}): {data_str or out.strip()}", file=sys.stderr)
+if not data_str.startswith("SNAPSHOT_OK "):
+    print(f"ERROR: On-device snapshot export failed: {data_str or out.strip()}", file=sys.stderr)
     sys.exit(1)
 
 kv = {}
@@ -100,7 +102,6 @@ for token in data_str.split()[1:]:
         k, v = token.split("=", 1)
         kv[k] = v
 
-expected_rel = f"telemetry_snapshots/telemetry_snapshot_{req_id}.db"
 if kv.get("request_id") != req_id:
     print(f"ERROR: Snapshot request_id mismatch: expected={req_id} got={kv.get('request_id')}", file=sys.stderr)
     sys.exit(1)
@@ -111,17 +112,20 @@ sha = kv.get("sha256", "")
 if not re.fullmatch(r"[0-9a-f]{64}", sha):
     print(f"ERROR: Invalid snapshot sha256 metadata: {sha!r}", file=sys.stderr)
     sys.exit(1)
-for key in ("v", "sessions", "keys", "bytes"):
+for key in ("v", "sessions", "keys", "bytes", "leftovers_removed"):
     if not kv.get(key, "").isdigit():
         print(f"ERROR: Missing or invalid numeric field {key}={kv.get(key)!r}", file=sys.stderr)
         sys.exit(1)
 
-print(f"{expected_rel}\t{kv['v']}\t{kv['sessions']}\t{kv['keys']}\t{kv['bytes']}\t{sha}")
+print(f"{kv['v']}\t{kv['sessions']}\t{kv['keys']}\t{kv['bytes']}\t{sha}\t{kv['leftovers_removed']}")
 PY
 )"
 
-IFS=$'\t' read -r REMOTE_REL EXPECT_UV EXPECT_SESSIONS EXPECT_KEYS EXPECT_BYTES EXPECT_SHA256 <<< "$PARSED_META"
+IFS=$'\t' read -r EXPECT_UV EXPECT_SESSIONS EXPECT_KEYS EXPECT_BYTES EXPECT_SHA256 LEFTOVERS_REMOVED <<< "$PARSED_META"
 echo "On-device atomic snapshot ready: request_id=$REQ_ID v=$EXPECT_UV sessions=$EXPECT_SESSIONS keys=$EXPECT_KEYS bytes=$EXPECT_BYTES"
+if [[ "$LEFTOVERS_REMOVED" -gt 0 ]]; then
+  echo "Removed $LEFTOVERS_REMOVED leftover on-device snapshot file(s) from earlier interrupted pulls."
+fi
 
 MSYS_NO_PATHCONV=1 adb "${DEVICE_ARG[@]}" exec-out \
   "run-as $PKG cat files/$REMOTE_REL" > "$TMP_OUT_DB"

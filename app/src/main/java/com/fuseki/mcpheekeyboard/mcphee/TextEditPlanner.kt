@@ -595,6 +595,58 @@ object TextEditPlanner {
      * Detects host-injected ghost placeholder text inside editable buffers when the field is actually
      * empty — e.g. Gmail's Gemini Compose prompt `"\u200bHelp me writeSwipe ➞"` or WebView ZWSP nodes.
      */
+    /**
+     * What a delete-then-insert replacement observably did, from the editor's return values and a
+     * read-back of the text before the caret. `true` from an InputConnection only means the
+     * connection was alive, so [APPLIED] requires the read-back to show the inserted text.
+     */
+    enum class ReplacementOutcome(val code: String, val errorCode: String?) {
+        APPLIED("applied", null),
+        NO_OP("no_op", "READBACK_UNCHANGED"),
+        EDITOR_REJECTED("editor_rejected", "IC_COMMIT_FALSE"),
+        UNREADABLE("unverified", "READBACK_UNAVAILABLE"),
+        MISMATCH("unverified", "READBACK_MISMATCH"),
+        ;
+
+        /** Applied, or accepted by the editor without proof either way; never a proven no-op. */
+        val editorAccepted: Boolean get() = this == APPLIED || this == UNREADABLE || this == MISMATCH
+    }
+
+    /** How many characters before the caret [classifyReplacementReadback] needs to see. */
+    fun replacementReadbackWindow(precedingText: String?, original: String, inserted: String): Int =
+        (precedingText?.length ?: 1) + maxOf(original.length, inserted.length)
+
+    /**
+     * Classifies a replacement of [original] (the text deleted before the caret) by [inserted].
+     *
+     * @param precedingText text known to sit immediately before the replaced span, or null when
+     *   unknown; then only a word boundary before the span is required
+     * @param readBack text before the caret read after the edit (null when unreadable)
+     */
+    fun classifyReplacementReadback(
+        deletedOk: Boolean,
+        committedOk: Boolean,
+        readBack: String?,
+        precedingText: String?,
+        original: String,
+        inserted: String,
+    ): ReplacementOutcome {
+        if (!deletedOk || !committedOk) return ReplacementOutcome.EDITOR_REJECTED
+        if (readBack == null) return ReplacementOutcome.UNREADABLE
+        if (spanEndsReadback(readBack, precedingText, inserted)) return ReplacementOutcome.APPLIED
+        if (spanEndsReadback(readBack, precedingText, original)) return ReplacementOutcome.NO_OP
+        return ReplacementOutcome.MISMATCH
+    }
+
+    private fun spanEndsReadback(readBack: String, precedingText: String?, span: String): Boolean {
+        if (precedingText != null) return readBack.endsWith(precedingText + span)
+        if (!readBack.endsWith(span)) return false
+        val beforeIdx = readBack.length - span.length - 1
+        if (beforeIdx < 0) return true
+        val c = readBack[beforeIdx]
+        return !(c.isLetterOrDigit() || c == '\'' || c == '\u2019')
+    }
+
     fun isHostGhostPlaceholder(text: String, packageName: String? = null): Boolean {
         if (text.isEmpty()) return false
         val stripped = buildString(text.length) {
