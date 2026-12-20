@@ -762,6 +762,11 @@ class KeyboardView @JvmOverloads constructor(
                         else -> keyTextSize
                     }
                     textPaint.isFakeBoldText = keyDef.code == KeyCode.ENTER || keyDef.code == KeyCode.SYMBOLS || keyDef.code == KeyCode.LETTERS
+                    val maxLabelWidth = (rect.width() - 6f * density).coerceAtLeast(12f * density)
+                    val measuredWidth = textPaint.measureText(displayLabel)
+                    if (measuredWidth > maxLabelWidth) {
+                        textPaint.textSize *= maxLabelWidth / measuredWidth
+                    }
                     val textY = labelCenterY - (textPaint.descent() + textPaint.ascent()) / 2f
                     canvas.drawText(displayLabel, labelCenterX, textY, textPaint)
                 }

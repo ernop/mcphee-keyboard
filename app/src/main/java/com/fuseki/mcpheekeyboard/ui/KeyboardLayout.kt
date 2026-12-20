@@ -567,291 +567,293 @@ private val c8Comb8Rows = listOf(
 )
 
 /**
- * C9: 18-Key Super-QWERTY + Top-Row Equal Del/⌫ + Balanced Row 2 Punctuation (row weight = 7.0u).
- * - Row 0 (6 letters + equal 18.3% Del & ⌫ flush right): w·e r t y·u·h o·k p | Del | ⌫.
- * - Row 1 (7 × 1.0u = 10.1mm home row): a·q s d f g·v i·j l (i·j dropped into its QWERTY j slot).
- * - Row 2 (half-width Shift + z·x c b n m + , . in exact desktop QWERTY order).
- * - Row 3 (spacious bottom row): ?123 ← → Space (40%) ? ↵ (! stays on ?123 + long-press of ?/.).
+ * C9: 18-Key Balanced 8/8/8 Super-QWERTY (row weight = 8.0u; Option A + l down + ? up + ← Space →).
+ * - Row 0 (8 keys): q·z·x rare corner (0.38% freq) shifts w·e inward to x=18% under the natural
+ *   left-thumb arc, ending with wide 19.5% ⌫ flush right.
+ * - Row 1 (8 equal 1.0u keys): pure a s d f g·v i·j + promoted ? + normal-width 1.0u Del right below ⌫.
+ * - Row 2 (8 keys): half-width Shift + c b n m l + , . right below ?/Del.
+ * - Row 3 (symmetric 5 keys): ?123 | ← | centered 50% Space (25%..75%, covering 100% of Ernest's
+ *   measured 0.50..0.63 landing band) | → | ↵ (! stays in ?123 + long-press of ?/.).
  */
 private val c9SuperNavRows = listOf(
     listOf(
-        KeyDef("w\u00b7e", code = 'e'.code, width = 0.74f, longPressChars = "we23éèêë", mergedChars = "we"),
-        KeyDef("r", width = 0.74f, longPressChars = "4"),
-        KeyDef("t", width = 0.74f, longPressChars = "5"),
-        KeyDef("y\u00b7u\u00b7h", code = 'h'.code, width = 0.74f, longPressChars = "yuh67úùûü", mergedChars = "yuh"),
-        KeyDef("o\u00b7k", code = 'o'.code, width = 0.74f, longPressChars = "ko9óòôö", mergedChars = "ok"),
-        KeyDef("p", width = 0.74f, longPressChars = "0"),
-        KeyDef("Del", KeyCode.FORWARD_DELETE, 1.28f, isSpecial = true),
-        KeyDef("\u232b", KeyCode.DELETE, 1.28f, isSpecial = true),
+        KeyDef("q\u00b7z\u00b7x", code = 'x'.code, width = 0.85f, longPressChars = "qzx1", mergedChars = "qzx"),
+        KeyDef("w\u00b7e", code = 'e'.code, width = 1.00f, longPressChars = "we23éèêë", mergedChars = "we"),
+        KeyDef("r", width = 0.92f, longPressChars = "4"),
+        KeyDef("t", width = 0.92f, longPressChars = "5"),
+        KeyDef("y\u00b7u\u00b7h", code = 'h'.code, width = 0.95f, longPressChars = "yuh67úùûü", mergedChars = "yuh"),
+        KeyDef("o\u00b7k", code = 'o'.code, width = 0.92f, longPressChars = "ko9óòôö", mergedChars = "ok"),
+        KeyDef("p", width = 0.88f, longPressChars = "0"),
+        KeyDef("\u232b", KeyCode.DELETE, 1.56f, isSpecial = true),
     ),
     listOf(
-        KeyDef("a\u00b7q", code = 'a'.code, width = 1.0f, longPressChars = "qa1@àáâä", mergedChars = "aq"),
+        KeyDef("a", width = 1.0f, longPressChars = "@àáâä"),
         KeyDef("s", width = 1.0f, longPressChars = "ß$"),
         KeyDef("d", width = 1.0f),
         KeyDef("f", width = 1.0f),
         KeyDef("g\u00b7v", code = 'g'.code, width = 1.0f, longPressChars = "vg", mergedChars = "gv"),
         KeyDef("i\u00b7j", code = 'i'.code, width = 1.0f, longPressChars = "ji8íìîï", mergedChars = "ij"),
-        KeyDef("l", width = 1.0f),
+        KeyDef("?", longPressChars = "!/:;", width = 1.0f),
+        KeyDef("Del", KeyCode.FORWARD_DELETE, 1.0f, isSpecial = true),
     ),
     listOf(
-        KeyDef("Shift", KeyCode.SHIFT, 0.64f, isSpecial = true),
-        KeyDef("z\u00b7x", code = 'x'.code, width = 0.92f, longPressChars = "zx", mergedChars = "zx"),
-        KeyDef("c", width = 0.92f, longPressChars = "ç"),
-        KeyDef("b", width = 0.92f),
-        KeyDef("n", width = 0.92f, longPressChars = "ñ"),
-        KeyDef("m", width = 0.92f),
-        KeyDef(",", longPressChars = "'\"-", width = 0.88f),
-        KeyDef(".", longPressChars = "!?,-;:/", width = 0.88f),
+        KeyDef("Shift", KeyCode.SHIFT, 0.72f, isSpecial = true),
+        KeyDef("c", width = 1.04f, longPressChars = "ç"),
+        KeyDef("b", width = 1.04f),
+        KeyDef("n", width = 1.04f, longPressChars = "ñ"),
+        KeyDef("m", width = 1.04f),
+        KeyDef("l", width = 1.04f),
+        KeyDef(",", longPressChars = "'\"-", width = 1.04f),
+        KeyDef(".", longPressChars = "!?,-;:/", width = 1.04f),
     ),
     listOf(
-        KeyDef("?123", KeyCode.SYMBOLS, 0.85f, isSpecial = true),
-        KeyDef("\u2190", KeyCode.LEFT, 0.85f, isSpecial = true, flickHint = "\u00ab"),
-        KeyDef("\u2192", KeyCode.RIGHT, 0.85f, isSpecial = true, flickHint = "\u00bb"),
-        KeyDef(" ", KeyCode.SPACE, 2.80f),
-        KeyDef("?", longPressChars = "!/:;", width = 0.75f),
-        KeyDef("\u21b5", KeyCode.ENTER, 0.90f, isSpecial = true),
+        KeyDef("?123", KeyCode.SYMBOLS, 1.05f, isSpecial = true),
+        KeyDef("\u2190", KeyCode.LEFT, 0.95f, isSpecial = true, flickHint = "\u00ab"),
+        KeyDef(" ", KeyCode.SPACE, 4.00f),
+        KeyDef("\u2192", KeyCode.RIGHT, 0.95f, isSpecial = true, flickHint = "\u00bb"),
+        KeyDef("\u21b5", KeyCode.ENTER, 1.05f, isSpecial = true),
     ),
 )
 
 /**
- * C10: 16-Key 6-Col C9 (row weight = 6.0u; top-row 20% Del+⌫, 11.8mm home row).
- * Merges `o·k + l -> o·k·l` (widening Row 0 letters to 8.5mm and Del/⌫ to 20% each) and adjacent
- * `g·v + i·j -> i·j·g·v` on Row 1 (99.73% online top-1 / 100.00% top-3 on 24.6k real tokens).
+ * C10: 16-Key 8/7/7 C9 (row weight = 8.0u).
+ * Adds two adjacent horizontal merges to C9 (`g·v + i·j -> i·j·g·v` on Row 1, `m + l -> m·l` on Row 2):
+ * 99.71% online top-1 / 100.00% top-3 on 24.6k real tokens while widening Row 1 to 10.2mm and Row 2 to 11.0mm.
  */
 private val c10C9SixColRows = listOf(
     listOf(
-        KeyDef("w\u00b7e", code = 'e'.code, width = 0.72f, longPressChars = "we23éèêë", mergedChars = "we"),
-        KeyDef("r", width = 0.72f, longPressChars = "4"),
-        KeyDef("t", width = 0.72f, longPressChars = "5"),
-        KeyDef("y\u00b7u\u00b7h", code = 'h'.code, width = 0.72f, longPressChars = "yuh67úùûü", mergedChars = "yuh"),
-        KeyDef("p", width = 0.72f, longPressChars = "0"),
-        KeyDef("Del", KeyCode.FORWARD_DELETE, 1.20f, isSpecial = true),
-        KeyDef("\u232b", KeyCode.DELETE, 1.20f, isSpecial = true),
+        KeyDef("q\u00b7z\u00b7x", code = 'x'.code, width = 0.85f, longPressChars = "qzx1", mergedChars = "qzx"),
+        KeyDef("w\u00b7e", code = 'e'.code, width = 1.00f, longPressChars = "we23éèêë", mergedChars = "we"),
+        KeyDef("r", width = 0.92f, longPressChars = "4"),
+        KeyDef("t", width = 0.92f, longPressChars = "5"),
+        KeyDef("y\u00b7u\u00b7h", code = 'h'.code, width = 0.95f, longPressChars = "yuh67úùûü", mergedChars = "yuh"),
+        KeyDef("o\u00b7k", code = 'o'.code, width = 0.92f, longPressChars = "ko9óòôö", mergedChars = "ok"),
+        KeyDef("p", width = 0.88f, longPressChars = "0"),
+        KeyDef("\u232b", KeyCode.DELETE, 1.56f, isSpecial = true),
     ),
     listOf(
-        KeyDef("a\u00b7q", code = 'a'.code, width = 1.0f, longPressChars = "aq1@àáâä", mergedChars = "aq"),
-        KeyDef("s", width = 1.0f, longPressChars = "ß$"),
-        KeyDef("d", width = 1.0f),
-        KeyDef("f", width = 1.0f),
-        KeyDef("i\u00b7j\u00b7g\u00b7v", code = 'i'.code, width = 1.0f, longPressChars = "ijgv8íìîï", mergedChars = "ijgv"),
-        KeyDef("o\u00b7k\u00b7l", code = 'o'.code, width = 1.0f, longPressChars = "okl9óòôö", mergedChars = "okl"),
+        KeyDef("a", width = 1.15f, longPressChars = "@àáâä"),
+        KeyDef("s", width = 1.15f, longPressChars = "ß$"),
+        KeyDef("d", width = 1.15f),
+        KeyDef("f", width = 1.15f),
+        KeyDef("i\u00b7j\u00b7g\u00b7v", code = 'i'.code, width = 1.20f, longPressChars = "ijgv8íìîï", mergedChars = "ijgv"),
+        KeyDef("?", longPressChars = "!/:;", width = 1.10f),
+        KeyDef("Del", KeyCode.FORWARD_DELETE, 1.10f, isSpecial = true),
     ),
     listOf(
-        KeyDef("Shift", KeyCode.SHIFT, 0.56f, isSpecial = true),
-        KeyDef("z\u00b7x", code = 'x'.code, width = 0.78f, longPressChars = "zx", mergedChars = "zx"),
-        KeyDef("c", width = 0.78f, longPressChars = "ç"),
-        KeyDef("b", width = 0.78f),
-        KeyDef("n", width = 0.78f, longPressChars = "ñ"),
-        KeyDef("m", width = 0.78f),
-        KeyDef(",", longPressChars = "'\"-", width = 0.77f),
-        KeyDef(".", longPressChars = "!?,-;:/", width = 0.77f),
+        KeyDef("Shift", KeyCode.SHIFT, 0.72f, isSpecial = true),
+        KeyDef("c", width = 1.24f, longPressChars = "ç"),
+        KeyDef("b", width = 1.24f),
+        KeyDef("n", width = 1.24f, longPressChars = "ñ"),
+        KeyDef("m\u00b7l", code = 'l'.code, width = 1.28f, longPressChars = "ml", mergedChars = "ml"),
+        KeyDef(",", longPressChars = "'\"-", width = 1.14f),
+        KeyDef(".", longPressChars = "!?,-;:/", width = 1.14f),
     ),
     listOf(
-        KeyDef("?123", KeyCode.SYMBOLS, 0.72f, isSpecial = true),
-        KeyDef("\u2190", KeyCode.LEFT, 0.72f, isSpecial = true, flickHint = "\u00ab"),
-        KeyDef("\u2192", KeyCode.RIGHT, 0.72f, isSpecial = true, flickHint = "\u00bb"),
-        KeyDef(" ", KeyCode.SPACE, 2.40f),
-        KeyDef("?", longPressChars = "!/:;", width = 0.64f),
-        KeyDef("\u21b5", KeyCode.ENTER, 0.80f, isSpecial = true),
+        KeyDef("?123", KeyCode.SYMBOLS, 1.05f, isSpecial = true),
+        KeyDef("\u2190", KeyCode.LEFT, 0.95f, isSpecial = true, flickHint = "\u00ab"),
+        KeyDef(" ", KeyCode.SPACE, 4.00f),
+        KeyDef("\u2192", KeyCode.RIGHT, 0.95f, isSpecial = true, flickHint = "\u00bb"),
+        KeyDef("\u21b5", KeyCode.ENTER, 1.05f, isSpecial = true),
     ),
 )
 
 /**
- * C11: 15-Key 6-Col C9 (row weight = 6.0u; top-row 20% Del+⌫, wider Row 2 via z·x·c).
- * Merges adjacent `z·x + c -> z·x·c` on Row 2 of C10 (99.70% online top-1 / 100.00% top-3),
- * widening Row 2 letters to 11.1mm and `,`/`.` to 9.9mm.
+ * C11: 15-Key Symmetric 7/7/7 C9 (row weight = 7.0u; 10.1mm keys across all 3 rows, 23.6% top ⌫!).
+ * Merges `o·k + l -> o·k·l` (Row 2 beside m), `g·v + i·j -> i·j·g·v` (Row 1), and `c + b -> c·b` (Row 2):
+ * 99.60% online top-1 / 100.00% top-3 on 24.6k real tokens.
  */
 private val c11C9SixCol15kRows = listOf(
     listOf(
-        KeyDef("w\u00b7e", code = 'e'.code, width = 0.72f, longPressChars = "we23éèêë", mergedChars = "we"),
-        KeyDef("r", width = 0.72f, longPressChars = "4"),
-        KeyDef("t", width = 0.72f, longPressChars = "5"),
-        KeyDef("y\u00b7u\u00b7h", code = 'h'.code, width = 0.72f, longPressChars = "yuh67úùûü", mergedChars = "yuh"),
-        KeyDef("p", width = 0.72f, longPressChars = "0"),
-        KeyDef("Del", KeyCode.FORWARD_DELETE, 1.20f, isSpecial = true),
-        KeyDef("\u232b", KeyCode.DELETE, 1.20f, isSpecial = true),
+        KeyDef("q\u00b7z\u00b7x", code = 'x'.code, width = 0.78f, longPressChars = "qzx1", mergedChars = "qzx"),
+        KeyDef("w\u00b7e", code = 'e'.code, width = 0.95f, longPressChars = "we23éèêë", mergedChars = "we"),
+        KeyDef("r", width = 0.90f, longPressChars = "4"),
+        KeyDef("t", width = 0.90f, longPressChars = "5"),
+        KeyDef("y\u00b7u\u00b7h", code = 'h'.code, width = 0.92f, longPressChars = "yuh67úùûü", mergedChars = "yuh"),
+        KeyDef("p", width = 0.90f, longPressChars = "0"),
+        KeyDef("\u232b", KeyCode.DELETE, 1.65f, isSpecial = true),
     ),
     listOf(
-        KeyDef("a\u00b7q", code = 'a'.code, width = 1.0f, longPressChars = "aq1@àáâä", mergedChars = "aq"),
+        KeyDef("a", width = 1.0f, longPressChars = "@àáâä"),
         KeyDef("s", width = 1.0f, longPressChars = "ß$"),
         KeyDef("d", width = 1.0f),
         KeyDef("f", width = 1.0f),
         KeyDef("i\u00b7j\u00b7g\u00b7v", code = 'i'.code, width = 1.0f, longPressChars = "ijgv8íìîï", mergedChars = "ijgv"),
-        KeyDef("o\u00b7k\u00b7l", code = 'o'.code, width = 1.0f, longPressChars = "okl9óòôö", mergedChars = "okl"),
+        KeyDef("?", longPressChars = "!/:;", width = 1.0f),
+        KeyDef("Del", KeyCode.FORWARD_DELETE, 1.0f, isSpecial = true),
     ),
     listOf(
-        KeyDef("Shift", KeyCode.SHIFT, 0.56f, isSpecial = true),
-        KeyDef("z\u00b7x\u00b7c", code = 'c'.code, width = 0.94f, longPressChars = "zxcç", mergedChars = "zxc"),
-        KeyDef("b", width = 0.94f),
-        KeyDef("n", width = 0.94f, longPressChars = "ñ"),
-        KeyDef("m", width = 0.94f),
-        KeyDef(",", longPressChars = "'\"-", width = 0.84f),
-        KeyDef(".", longPressChars = "!?,-;:/", width = 0.84f),
+        KeyDef("Shift", KeyCode.SHIFT, 0.64f, isSpecial = true),
+        KeyDef("c\u00b7b", code = 'c'.code, width = 1.10f, longPressChars = "cbç", mergedChars = "cb"),
+        KeyDef("n", width = 1.10f, longPressChars = "ñ"),
+        KeyDef("m", width = 1.10f),
+        KeyDef("o\u00b7k\u00b7l", code = 'o'.code, width = 1.10f, longPressChars = "okl9óòôö", mergedChars = "okl"),
+        KeyDef(",", longPressChars = "'\"-", width = 0.98f),
+        KeyDef(".", longPressChars = "!?,-;:/", width = 0.98f),
     ),
     listOf(
-        KeyDef("?123", KeyCode.SYMBOLS, 0.72f, isSpecial = true),
-        KeyDef("\u2190", KeyCode.LEFT, 0.72f, isSpecial = true, flickHint = "\u00ab"),
-        KeyDef("\u2192", KeyCode.RIGHT, 0.72f, isSpecial = true, flickHint = "\u00bb"),
-        KeyDef(" ", KeyCode.SPACE, 2.40f),
-        KeyDef("?", longPressChars = "!/:;", width = 0.64f),
-        KeyDef("\u21b5", KeyCode.ENTER, 0.80f, isSpecial = true),
+        KeyDef("?123", KeyCode.SYMBOLS, 0.92f, isSpecial = true),
+        KeyDef("\u2190", KeyCode.LEFT, 0.83f, isSpecial = true, flickHint = "\u00ab"),
+        KeyDef(" ", KeyCode.SPACE, 3.50f),
+        KeyDef("\u2192", KeyCode.RIGHT, 0.83f, isSpecial = true, flickHint = "\u00bb"),
+        KeyDef("\u21b5", KeyCode.ENTER, 0.92f, isSpecial = true),
     ),
 )
 
 /**
- * C12: 14-Key 5-Col C9 (row weight = 5.0u; top-row 20% Del+⌫, 14.2mm 5-col home row!).
- * Folds `z·x` straight up into `a·q·z·x` and merges adjacent `d + f -> d·f` on Row 1
- * (99.59% online top-1 / 99.996% top-3), giving 14.2mm home-row keys (2x QWERTY width).
+ * C12: 14-Key 7/7/6 C9 (row weight = 7.0u; 23.6% top ⌫ + giant 14.4mm Row 2 letters!).
+ * Folds `c` up into `a·c` and `b` up into `f·b` from C11 (99.44% online top-1 / 100.00% top-3),
+ * leaving only n/m/o·k·l on Row 2 beside wide , and .
  */
 private val c12C9SixCol14kRows = listOf(
     listOf(
-        KeyDef("w\u00b7e", code = 'e'.code, width = 0.60f, longPressChars = "we23éèêë", mergedChars = "we"),
-        KeyDef("r", width = 0.60f, longPressChars = "4"),
-        KeyDef("t", width = 0.60f, longPressChars = "5"),
-        KeyDef("y\u00b7u\u00b7h", code = 'h'.code, width = 0.60f, longPressChars = "yuh67úùûü", mergedChars = "yuh"),
-        KeyDef("p", width = 0.60f, longPressChars = "0"),
-        KeyDef("Del", KeyCode.FORWARD_DELETE, 1.00f, isSpecial = true),
-        KeyDef("\u232b", KeyCode.DELETE, 1.00f, isSpecial = true),
+        KeyDef("q\u00b7z\u00b7x", code = 'x'.code, width = 0.78f, longPressChars = "qzx1", mergedChars = "qzx"),
+        KeyDef("w\u00b7e", code = 'e'.code, width = 0.95f, longPressChars = "we23éèêë", mergedChars = "we"),
+        KeyDef("r", width = 0.90f, longPressChars = "4"),
+        KeyDef("t", width = 0.90f, longPressChars = "5"),
+        KeyDef("y\u00b7u\u00b7h", code = 'h'.code, width = 0.92f, longPressChars = "yuh67úùûü", mergedChars = "yuh"),
+        KeyDef("p", width = 0.90f, longPressChars = "0"),
+        KeyDef("\u232b", KeyCode.DELETE, 1.65f, isSpecial = true),
     ),
     listOf(
-        KeyDef("a\u00b7q\u00b7z\u00b7x", code = 'a'.code, width = 1.0f, longPressChars = "aqzx1@àáâä", mergedChars = "aqzx"),
+        KeyDef("a\u00b7c", code = 'a'.code, width = 1.0f, longPressChars = "ac@àáâäç", mergedChars = "ac"),
         KeyDef("s", width = 1.0f, longPressChars = "ß$"),
-        KeyDef("d\u00b7f", code = 'd'.code, width = 1.0f, longPressChars = "df", mergedChars = "df"),
+        KeyDef("d", width = 1.0f),
+        KeyDef("f\u00b7b", code = 'f'.code, width = 1.0f, longPressChars = "fb", mergedChars = "fb"),
         KeyDef("i\u00b7j\u00b7g\u00b7v", code = 'i'.code, width = 1.0f, longPressChars = "ijgv8íìîï", mergedChars = "ijgv"),
-        KeyDef("o\u00b7k\u00b7l", code = 'o'.code, width = 1.0f, longPressChars = "okl9óòôö", mergedChars = "okl"),
+        KeyDef("?", longPressChars = "!/:;", width = 1.0f),
+        KeyDef("Del", KeyCode.FORWARD_DELETE, 1.0f, isSpecial = true),
     ),
     listOf(
-        KeyDef("Shift", KeyCode.SHIFT, 0.48f, isSpecial = true),
-        KeyDef("c", width = 0.78f, longPressChars = "ç"),
-        KeyDef("b", width = 0.78f),
-        KeyDef("n", width = 0.78f, longPressChars = "ñ"),
-        KeyDef("m", width = 0.78f),
-        KeyDef(",", longPressChars = "'\"-", width = 0.70f),
-        KeyDef(".", longPressChars = "!?,-;:/", width = 0.70f),
+        KeyDef("Shift", KeyCode.SHIFT, 0.64f, isSpecial = true),
+        KeyDef("n", width = 1.42f, longPressChars = "ñ"),
+        KeyDef("m", width = 1.42f),
+        KeyDef("o\u00b7k\u00b7l", code = 'o'.code, width = 1.42f, longPressChars = "okl9óòôö", mergedChars = "okl"),
+        KeyDef(",", longPressChars = "'\"-", width = 1.05f),
+        KeyDef(".", longPressChars = "!?,-;:/", width = 1.05f),
     ),
     listOf(
-        KeyDef("?123", KeyCode.SYMBOLS, 0.60f, isSpecial = true),
-        KeyDef("\u2190", KeyCode.LEFT, 0.60f, isSpecial = true, flickHint = "\u00ab"),
-        KeyDef("\u2192", KeyCode.RIGHT, 0.60f, isSpecial = true, flickHint = "\u00bb"),
-        KeyDef(" ", KeyCode.SPACE, 2.00f),
-        KeyDef("?", longPressChars = "!/:;", width = 0.54f),
-        KeyDef("\u21b5", KeyCode.ENTER, 0.66f, isSpecial = true),
+        KeyDef("?123", KeyCode.SYMBOLS, 0.92f, isSpecial = true),
+        KeyDef("\u2190", KeyCode.LEFT, 0.83f, isSpecial = true, flickHint = "\u00ab"),
+        KeyDef(" ", KeyCode.SPACE, 3.50f),
+        KeyDef("\u2192", KeyCode.RIGHT, 0.83f, isSpecial = true, flickHint = "\u00bb"),
+        KeyDef("\u21b5", KeyCode.ENTER, 0.92f, isSpecial = true),
     ),
 )
 
 /**
- * C13: 13-Key 5-Col C9 (row weight = 5.0u; 14.2mm home row + 13.9mm Row 2 letters!).
- * Adds `c + b -> c·b` on Row 2 of C12 (99.45% online top-1 / 99.996% top-3), making Row 2 letters
- * nearly as wide as Row 1 (13.9mm) and widening `,`/`.` to 11.2mm.
+ * C13: 13-Key 7/6/6 C9 (row weight = 6.0u; 11.8mm Row 1 + 14.2mm Row 2 + 23.3% top ⌫!).
+ * Merges adjacent `d + f·b -> d·f·b` on Row 1 of C12 (99.18% online top-1 / 99.99% top-3; max 4 letters/key).
  */
 private val c13C9FiveCol13kRows = listOf(
     listOf(
-        KeyDef("w\u00b7e", code = 'e'.code, width = 0.60f, longPressChars = "we23éèêë", mergedChars = "we"),
-        KeyDef("r", width = 0.60f, longPressChars = "4"),
-        KeyDef("t", width = 0.60f, longPressChars = "5"),
-        KeyDef("y\u00b7u\u00b7h", code = 'h'.code, width = 0.60f, longPressChars = "yuh67úùûü", mergedChars = "yuh"),
-        KeyDef("p", width = 0.60f, longPressChars = "0"),
-        KeyDef("Del", KeyCode.FORWARD_DELETE, 1.00f, isSpecial = true),
-        KeyDef("\u232b", KeyCode.DELETE, 1.00f, isSpecial = true),
+        KeyDef("q\u00b7z\u00b7x", code = 'x'.code, width = 0.68f, longPressChars = "qzx1", mergedChars = "qzx"),
+        KeyDef("w\u00b7e", code = 'e'.code, width = 0.82f, longPressChars = "we23éèêë", mergedChars = "we"),
+        KeyDef("r", width = 0.78f, longPressChars = "4"),
+        KeyDef("t", width = 0.78f, longPressChars = "5"),
+        KeyDef("y\u00b7u\u00b7h", code = 'h'.code, width = 0.80f, longPressChars = "yuh67úùûü", mergedChars = "yuh"),
+        KeyDef("p", width = 0.74f, longPressChars = "0"),
+        KeyDef("\u232b", KeyCode.DELETE, 1.40f, isSpecial = true),
     ),
     listOf(
-        KeyDef("a\u00b7q\u00b7z\u00b7x", code = 'a'.code, width = 1.0f, longPressChars = "aqzx1@àáâä", mergedChars = "aqzx"),
+        KeyDef("a\u00b7c", code = 'a'.code, width = 1.0f, longPressChars = "ac@àáâäç", mergedChars = "ac"),
         KeyDef("s", width = 1.0f, longPressChars = "ß$"),
-        KeyDef("d\u00b7f", code = 'd'.code, width = 1.0f, longPressChars = "df", mergedChars = "df"),
+        KeyDef("d\u00b7f\u00b7b", code = 'd'.code, width = 1.0f, longPressChars = "dfb", mergedChars = "dfb"),
         KeyDef("i\u00b7j\u00b7g\u00b7v", code = 'i'.code, width = 1.0f, longPressChars = "ijgv8íìîï", mergedChars = "ijgv"),
-        KeyDef("o\u00b7k\u00b7l", code = 'o'.code, width = 1.0f, longPressChars = "okl9óòôö", mergedChars = "okl"),
+        KeyDef("?", longPressChars = "!/:;", width = 1.0f),
+        KeyDef("Del", KeyCode.FORWARD_DELETE, 1.0f, isSpecial = true),
     ),
     listOf(
-        KeyDef("Shift", KeyCode.SHIFT, 0.48f, isSpecial = true),
-        KeyDef("c\u00b7b", code = 'c'.code, width = 0.98f, longPressChars = "cbç", mergedChars = "cb"),
-        KeyDef("n", width = 0.98f, longPressChars = "ñ"),
-        KeyDef("m", width = 0.98f),
-        KeyDef(",", longPressChars = "'\"-", width = 0.79f),
-        KeyDef(".", longPressChars = "!?,-;:/", width = 0.79f),
+        KeyDef("Shift", KeyCode.SHIFT, 0.56f, isSpecial = true),
+        KeyDef("n", width = 1.20f, longPressChars = "ñ"),
+        KeyDef("m", width = 1.20f),
+        KeyDef("o\u00b7k\u00b7l", code = 'o'.code, width = 1.20f, longPressChars = "okl9óòôö", mergedChars = "okl"),
+        KeyDef(",", longPressChars = "'\"-", width = 0.92f),
+        KeyDef(".", longPressChars = "!?,-;:/", width = 0.92f),
     ),
     listOf(
-        KeyDef("?123", KeyCode.SYMBOLS, 0.60f, isSpecial = true),
-        KeyDef("\u2190", KeyCode.LEFT, 0.60f, isSpecial = true, flickHint = "\u00ab"),
-        KeyDef("\u2192", KeyCode.RIGHT, 0.60f, isSpecial = true, flickHint = "\u00bb"),
-        KeyDef(" ", KeyCode.SPACE, 2.00f),
-        KeyDef("?", longPressChars = "!/:;", width = 0.54f),
-        KeyDef("\u21b5", KeyCode.ENTER, 0.66f, isSpecial = true),
+        KeyDef("?123", KeyCode.SYMBOLS, 0.78f, isSpecial = true),
+        KeyDef("\u2190", KeyCode.LEFT, 0.72f, isSpecial = true, flickHint = "\u00ab"),
+        KeyDef(" ", KeyCode.SPACE, 3.00f),
+        KeyDef("\u2192", KeyCode.RIGHT, 0.72f, isSpecial = true, flickHint = "\u00bb"),
+        KeyDef("\u21b5", KeyCode.ENTER, 0.78f, isSpecial = true),
     ),
 )
 
 /**
- * C14: 12-Key 5-Col Super-Top C9 (row weight = 5.0u; top-row 22.4% Del+⌫ + 9.8mm top letters!).
- * Adds `w·e + r -> w·e·r` on Row 0 of C13 (99.07% online top-1 / 99.98% top-3; max 4 letters/key),
- * dropping Row 0 to 4 wide letters so top-row Del and ⌫ grow to 22.4% (~16mm) each.
+ * C14: 12-Key Symmetric 6/6/6 Mega C9 (row weight = 6.0u; 11.8mm+ keys across ALL 3 rows, 24% top ⌫!).
+ * Adds `w·e + r -> w·e·r` on Row 0 of C13 (98.73% online top-1 / 99.98% top-3; max 4 letters/key),
+ * creating an ultra-clean 6/6/6 grid with q·z·x still keeping e comfortably inward.
  */
 private val c14C9FiveCol12kRows = listOf(
     listOf(
-        KeyDef("w\u00b7e\u00b7r", code = 'e'.code, width = 0.69f, longPressChars = "wer234éèêë", mergedChars = "wer"),
-        KeyDef("t", width = 0.69f, longPressChars = "5"),
-        KeyDef("y\u00b7u\u00b7h", code = 'h'.code, width = 0.69f, longPressChars = "yuh67úùûü", mergedChars = "yuh"),
-        KeyDef("p", width = 0.69f, longPressChars = "0"),
-        KeyDef("Del", KeyCode.FORWARD_DELETE, 1.12f, isSpecial = true),
-        KeyDef("\u232b", KeyCode.DELETE, 1.12f, isSpecial = true),
+        KeyDef("q\u00b7z\u00b7x", code = 'x'.code, width = 0.76f, longPressChars = "qzx1", mergedChars = "qzx"),
+        KeyDef("w\u00b7e\u00b7r", code = 'e'.code, width = 1.00f, longPressChars = "wer234éèêë", mergedChars = "wer"),
+        KeyDef("t", width = 0.94f, longPressChars = "5"),
+        KeyDef("y\u00b7u\u00b7h", code = 'h'.code, width = 0.96f, longPressChars = "yuh67úùûü", mergedChars = "yuh"),
+        KeyDef("p", width = 0.90f, longPressChars = "0"),
+        KeyDef("\u232b", KeyCode.DELETE, 1.44f, isSpecial = true),
     ),
     listOf(
-        KeyDef("a\u00b7q\u00b7z\u00b7x", code = 'a'.code, width = 1.0f, longPressChars = "aqzx1@àáâä", mergedChars = "aqzx"),
+        KeyDef("a\u00b7c", code = 'a'.code, width = 1.0f, longPressChars = "ac@àáâäç", mergedChars = "ac"),
         KeyDef("s", width = 1.0f, longPressChars = "ß$"),
-        KeyDef("d\u00b7f", code = 'd'.code, width = 1.0f, longPressChars = "df", mergedChars = "df"),
+        KeyDef("d\u00b7f\u00b7b", code = 'd'.code, width = 1.0f, longPressChars = "dfb", mergedChars = "dfb"),
         KeyDef("i\u00b7j\u00b7g\u00b7v", code = 'i'.code, width = 1.0f, longPressChars = "ijgv8íìîï", mergedChars = "ijgv"),
-        KeyDef("o\u00b7k\u00b7l", code = 'o'.code, width = 1.0f, longPressChars = "okl9óòôö", mergedChars = "okl"),
+        KeyDef("?", longPressChars = "!/:;", width = 1.0f),
+        KeyDef("Del", KeyCode.FORWARD_DELETE, 1.0f, isSpecial = true),
     ),
     listOf(
-        KeyDef("Shift", KeyCode.SHIFT, 0.48f, isSpecial = true),
-        KeyDef("c\u00b7b", code = 'c'.code, width = 0.98f, longPressChars = "cbç", mergedChars = "cb"),
-        KeyDef("n", width = 0.98f, longPressChars = "ñ"),
-        KeyDef("m", width = 0.98f),
-        KeyDef(",", longPressChars = "'\"-", width = 0.79f),
-        KeyDef(".", longPressChars = "!?,-;:/", width = 0.79f),
+        KeyDef("Shift", KeyCode.SHIFT, 0.56f, isSpecial = true),
+        KeyDef("n", width = 1.20f, longPressChars = "ñ"),
+        KeyDef("m", width = 1.20f),
+        KeyDef("o\u00b7k\u00b7l", code = 'o'.code, width = 1.20f, longPressChars = "okl9óòôö", mergedChars = "okl"),
+        KeyDef(",", longPressChars = "'\"-", width = 0.92f),
+        KeyDef(".", longPressChars = "!?,-;:/", width = 0.92f),
     ),
     listOf(
-        KeyDef("?123", KeyCode.SYMBOLS, 0.60f, isSpecial = true),
-        KeyDef("\u2190", KeyCode.LEFT, 0.60f, isSpecial = true, flickHint = "\u00ab"),
-        KeyDef("\u2192", KeyCode.RIGHT, 0.60f, isSpecial = true, flickHint = "\u00bb"),
-        KeyDef(" ", KeyCode.SPACE, 2.00f),
-        KeyDef("?", longPressChars = "!/:;", width = 0.54f),
-        KeyDef("\u21b5", KeyCode.ENTER, 0.66f, isSpecial = true),
+        KeyDef("?123", KeyCode.SYMBOLS, 0.78f, isSpecial = true),
+        KeyDef("\u2190", KeyCode.LEFT, 0.72f, isSpecial = true, flickHint = "\u00ab"),
+        KeyDef(" ", KeyCode.SPACE, 3.00f),
+        KeyDef("\u2192", KeyCode.RIGHT, 0.72f, isSpecial = true, flickHint = "\u00bb"),
+        KeyDef("\u21b5", KeyCode.ENTER, 0.78f, isSpecial = true),
     ),
 )
 
 /**
- * C15: 10-Key 4-Col Giant C9 (row weight = 4.0u; top-row 23% Del+⌫, 17.7mm home row, 19.8mm n/l·m!).
- * Extreme 4-col evolution of revised C9 keeping all 5 vowels separate, top-row 23% Del+⌫,
- * 4x17.7mm home row, and giant n/l·m + ,/. on Row 2 (98.28% online top-1 / 99.87% top-3).
+ * C15: 11-Key 6/6/5 Giant C9 (row weight = 6.0u; 24% top ⌫, 11.8mm Rows 0-1, 20.8mm n & m·l!).
+ * Extreme Option A evolution keeping q·z·x in Row 0 Col 0 so e stays inward, merging o·k·p, i·j·g·v·f·b,
+ * and m·l while keeping all 5 vowels separate (98.51% online top-1 / 99.94% top-3).
  */
 private val c15C9FourCol10kRows = listOf(
     listOf(
-        KeyDef("w\u00b7e\u00b7r", code = 'e'.code, width = 0.54f, longPressChars = "wer234éèêë", mergedChars = "wer"),
-        KeyDef("t", width = 0.54f, longPressChars = "5"),
-        KeyDef("y\u00b7u\u00b7h", code = 'h'.code, width = 0.54f, longPressChars = "yuh67úùûü", mergedChars = "yuh"),
-        KeyDef("o\u00b7k\u00b7p\u00b7z\u00b7x", code = 'o'.code, width = 0.54f, longPressChars = "okpzx90óòôö", mergedChars = "okpzx"),
-        KeyDef("Del", KeyCode.FORWARD_DELETE, 0.92f, isSpecial = true),
-        KeyDef("\u232b", KeyCode.DELETE, 0.92f, isSpecial = true),
+        KeyDef("q\u00b7z\u00b7x", code = 'x'.code, width = 0.76f, longPressChars = "qzx1", mergedChars = "qzx"),
+        KeyDef("w\u00b7e\u00b7r", code = 'e'.code, width = 1.00f, longPressChars = "wer234éèêë", mergedChars = "wer"),
+        KeyDef("t", width = 0.94f, longPressChars = "5"),
+        KeyDef("y\u00b7u\u00b7h", code = 'h'.code, width = 0.96f, longPressChars = "yuh67úùûü", mergedChars = "yuh"),
+        KeyDef("o\u00b7k\u00b7p", code = 'o'.code, width = 0.90f, longPressChars = "okp90óòôö", mergedChars = "okp"),
+        KeyDef("\u232b", KeyCode.DELETE, 1.44f, isSpecial = true),
     ),
     listOf(
-        KeyDef("a\u00b7q\u00b7c", code = 'a'.code, width = 1.0f, longPressChars = "aqc1@àáâäç", mergedChars = "aqc"),
+        KeyDef("a\u00b7c", code = 'a'.code, width = 1.0f, longPressChars = "ac@àáâäç", mergedChars = "ac"),
         KeyDef("s", width = 1.0f, longPressChars = "ß$"),
         KeyDef("d", width = 1.0f),
         KeyDef("i\u00b7j\u00b7g\u00b7v\u00b7f\u00b7b", code = 'i'.code, width = 1.0f, longPressChars = "ijgvfb8íìîï", mergedChars = "ijgvfb"),
+        KeyDef("?", longPressChars = "!/:;", width = 1.0f),
+        KeyDef("Del", KeyCode.FORWARD_DELETE, 1.0f, isSpecial = true),
     ),
     listOf(
-        KeyDef("Shift", KeyCode.SHIFT, 0.40f, isSpecial = true),
-        KeyDef("n", width = 1.12f, longPressChars = "ñ"),
-        KeyDef("l\u00b7m", code = 'l'.code, width = 1.12f, longPressChars = "lm", mergedChars = "lm"),
-        KeyDef(",", longPressChars = "'\"-", width = 0.68f),
-        KeyDef(".", longPressChars = "!?,-;:/", width = 0.68f),
+        KeyDef("Shift", KeyCode.SHIFT, 0.56f, isSpecial = true),
+        KeyDef("n", width = 1.76f, longPressChars = "ñ"),
+        KeyDef("m\u00b7l", code = 'l'.code, width = 1.76f, longPressChars = "ml", mergedChars = "ml"),
+        KeyDef(",", longPressChars = "'\"-", width = 0.96f),
+        KeyDef(".", longPressChars = "!?,-;:/", width = 0.96f),
     ),
     listOf(
-        KeyDef("?123", KeyCode.SYMBOLS, 0.48f, isSpecial = true),
-        KeyDef("\u2190", KeyCode.LEFT, 0.48f, isSpecial = true, flickHint = "\u00ab"),
-        KeyDef("\u2192", KeyCode.RIGHT, 0.48f, isSpecial = true, flickHint = "\u00bb"),
-        KeyDef(" ", KeyCode.SPACE, 1.60f),
-        KeyDef("?", longPressChars = "!/:;", width = 0.43f),
-        KeyDef("\u21b5", KeyCode.ENTER, 0.53f, isSpecial = true),
+        KeyDef("?123", KeyCode.SYMBOLS, 0.78f, isSpecial = true),
+        KeyDef("\u2190", KeyCode.LEFT, 0.72f, isSpecial = true, flickHint = "\u00ab"),
+        KeyDef(" ", KeyCode.SPACE, 3.00f),
+        KeyDef("\u2192", KeyCode.RIGHT, 0.72f, isSpecial = true, flickHint = "\u00bb"),
+        KeyDef("\u21b5", KeyCode.ENTER, 0.78f, isSpecial = true),
     ),
 )
 

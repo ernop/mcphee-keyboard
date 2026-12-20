@@ -48,13 +48,13 @@ All seven boards keep standard **4-row height**, zero dead spacers, consistent m
 5. **`C4` (4 pairs, 22 keys, 8-col):** `a·q | i·j | y·u | z·x` — `0.000%` CV err; `+25%` wider top keys (`8.85 mm`, `-65%` physical slips), `1.36u Del` (`17%`), `1.90u ⌫` (`24%`).
 6. **`C6` (6 pairs, 20 keys, 7-col):** `a·q | w·e | i·j | o·k | y·u | z·x` — `99.97%` CV acc; `+43%` wider top keys (`10.1 mm`, `-86%` physical slips), `1.26u Del` (`18%`), `1.65u ⌫` (`24%`).
 7. **`C8` (18 keys, 7-col super):** `a·q | w·e | g·v | y·u·h | i·j | o·k | z·x` — `99.92%` CV acc; `8.9–10.1 mm` mega keys across all 3 rows, `1.48u Del` (`21%`), `1.81u ⌫` (`26%`), plus 1-tap bottom-row `✕w` word delete.
-8. **`C9` (18 keys, top-row equal `Del`+`⌫`, balanced Row 2 `,`/`.`):** Same 18 superkeys as `C8`, with equal `18.3% Del` + `18.3% ⌫` on Row 0 flush-right (`w·e r t y·u·h o·k p | Del | ⌫`), `i·j` dropped into Row 1's QWERTY `j` slot (`a·q s d f g·v i·j l`, `7 × 10.1 mm`), `z·x` dropped back to Row 2 left (`Shift z·x c b n m , .`), and a spacious Row 3 (`?123 ← → Space(40%) ? ↵`).
-9. **`C10` (16 keys, 6-col `C9`, `5+6+5`):** Merges `o·k + l → o·k·l` (widening Row 0 letters to `8.5 mm` and top-row `Del`+`⌫` to `20%` each) and adjacent `g·v + i·j → i·j·g·v` on Row 1 (`11.8 mm` home row; `99.73%` online top-1 / `100.00%` top-3).
-10. **`C11` (15 keys, 6-col `C9`, `5+6+4`):** Adds adjacent `z·x + c → z·x·c` on Row 2 of `C10`, widening Row 2 letters to `11.1 mm` and `,`/`.` to `9.9 mm` (`99.70%` online top-1 / `100.00%` top-3).
-11. **`C12` (14 keys, 5-col `C9`, `5+5+4`):** Folds `z·x` up into `a·q·z·x` and merges `d + f → d·f` so Row 1 becomes `5 × 14.2 mm` (`2×` QWERTY width) while keeping top-row `20% Del`+`⌫` (`99.59%` online top-1 / `99.996%` top-3).
-12. **`C13` (13 keys, 5-col `C9`, `5+5+3`):** Adds `c + b → c·b` on Row 2 of `C12`, widening Row 2 letters (`c·b`, `n`, `m`) to `13.9 mm` (`99.45%` online top-1 / `99.996%` top-3).
-13. **`C14` (12 keys, 5-col Super-Top `C9`, `4+5+3`):** Adds `w·e + r → w·e·r` on Row 0 of `C13`, widening top-row letters to `9.8 mm` and top-row `Del`+`⌫` to `22.4%` each (`99.07%` online top-1 / `99.98%` top-3; max 4 letters/key).
-14. **`C15` (10 keys, 4-col Giant `C9`, `4+4+2`):** Extreme 4-col `C9` (`17.7 mm` home row, `19.8 mm` `n`/`l·m`, top-row `23% Del`+`⌫`, all 5 vowels separate; `98.28%` online top-1 / `99.87%` top-3).
+8. **`C9` (18 keys, Balanced `8/8/8` Option A):** `q·z·x` rare corner (`0.38%` combined) shifts `w·e` inward (`x = 18%`) beside wide `20% ⌫` on Row 0; Row 1 holds `8` equal `1.0u` keys (`a s d f g·v i·j ? Del`, pure `a`, promoted `?`, normal-width `Del`); Row 2 drops `l` beside `m` (`Shift c b n m l , .`); Row 3 centers a `50%` Spacebar (`25%..75%`, matching Ernest's measured `0.50..0.63` landing zone) straddled by `←` and `→` (`?123 ← Space → ↵`).
+9. **`C10` (16 keys, `8/7/7` `C9`):** Adds two adjacent horizontal merges (`i·j·g·v` on Row 1, `m·l` on Row 2; `99.71%` online top-1 / `100.00%` top-3).
+10. **`C11` (15 keys, Symmetric `7/7/7` `C9`):** `10.1 mm` keys across all 3 rows with `24%` top `⌫` via `o·k·l` (Row 2 beside `m`), `i·j·g·v`, and `c·b` (`99.60%` online top-1 / `100.00%` top-3).
+11. **`C12` (14 keys, `7/7/6` `C9`):** Folds `c → a·c` and `b → f·b`, widening Row 2 letters (`n`, `m`, `o·k·l`) to `14.4 mm` (`99.44%` online top-1 / `100.00%` top-3).
+12. **`C13` (13 keys, `7/6/6` `C9`):** Merges `d + f·b → d·f·b` for an `11.8 mm` Row 1 + `14.2 mm` Row 2 (`99.18%` online top-1 / `99.99%` top-3; max 4 letters/key).
+13. **`C14` (12 keys, Symmetric `6/6/6` Mega `C9`):** Adds `w·e·r` on Row 0 for `11.8 mm+` keys across all 3 rows and `24%` top `⌫` (`98.73%` online top-1 / `99.98%` top-3; max 4 letters/key).
+14. **`C15` (11 keys, `6/6/5` Giant `C9`):** Keeps `q·z·x` protecting `e` while merging `o·k·p`, `i·j·g·v·f·b`, and `m·l` for `20.8 mm` `n`/`m·l` keys (`98.51%` online top-1 / `99.94%` top-3).
 
 ### Remaining Next Merges Beyond `C8`/`C9` (18 → 17 keys)
 Measured on Ernest's 20,064 real-word telemetry tokens (Hunspell-filtered 12,799-word lexicon + `en-bigrams` Viterbi; `C8`/`C9` base error `0.100%` / `20` errors):

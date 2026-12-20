@@ -282,21 +282,19 @@ class KeyboardLayoutTest {
                 PrefsStore.QwertyDesign.R2_MERGED_QWERTY,
                 -> 9.0
                 PrefsStore.QwertyDesign.C4_COMB_4,
+                PrefsStore.QwertyDesign.C9_SUPER_NAV,
+                PrefsStore.QwertyDesign.C10_C9_6COL,
                 PrefsStore.QwertyDesign.R1_BIG8_QUASI,
                 -> 8.0
                 PrefsStore.QwertyDesign.C6_COMB_6,
                 PrefsStore.QwertyDesign.C8_COMB_8,
-                PrefsStore.QwertyDesign.C9_SUPER_NAV,
-                -> 7.0
-                PrefsStore.QwertyDesign.C10_C9_6COL,
                 PrefsStore.QwertyDesign.C11_C9_6COL_15K,
-                -> 6.0
                 PrefsStore.QwertyDesign.C12_C9_6COL_14K,
+                -> 7.0
                 PrefsStore.QwertyDesign.C13_C9_5COL_13K,
                 PrefsStore.QwertyDesign.C14_C9_5COL_12K,
-                -> 5.0
                 PrefsStore.QwertyDesign.C15_C9_4COL_10K,
-                -> 4.0
+                -> 6.0
                 PrefsStore.QwertyDesign.R3_SPLIT_QWERTY -> 9.6
                 PrefsStore.QwertyDesign.R4_KALQ -> 8.5
                 PrefsStore.QwertyDesign.R5_ERNEST_SPLIT -> 8.4
@@ -354,13 +352,16 @@ class KeyboardLayoutTest {
         assertTrue(a3Flat.any { it.code == KeyCode.WORD_RIGHT })
         assertTrue(a3Flat.any { it.code == KeyCode.SELECT_TOGGLE })
 
-        // C9-C15 family invariants: top-row equal-width Del immediately left of ⌫, i·j on Row 1,
-        // Row 2 starts with shrunk Shift and ends with , and . (restoring z·x c b n m , . balance),
-        // Row 3 keeps ?123 ← → Space(40%) ? ↵, with ↑/↓ and ! off the main face.
+        // C9-C15 Option A balanced invariants: q·z·x rare corner shifts w·e inward on Row 0 with wide ⌫ flush-right,
+        // Row 1 holds ? beside normal-width Del flush-right (with i·j on Row 1), Row 2 holds shrunk Shift + l + , .
+        // flush-right, and Row 3 symmetrically straddles centered 50% Space with ← and → (?123 ← Space → ↵).
         val c9Rows = KeyboardLayout.QWERTY.getRows(false, PrefsStore.QwertyDesign.C9_SUPER_NAV)
+        assertEquals("qzx", c9Rows[0][0].mergedChars)
+        assertEquals("we", c9Rows[0][1].mergedChars)
+        assertEquals("a", c9Rows[1][0].label)
         assertEquals("ij", c9Rows[1][5].mergedChars)
-        assertEquals("zx", c9Rows[2][1].mergedChars)
-        assertTrue("C9 Row 1 must be 7 full-width 1.0u keys", c9Rows[1].size == 7 && c9Rows[1].all { kotlin.math.abs(it.width - 1.0f) < 1e-4f })
+        assertEquals("l", c9Rows[2][5].label)
+        assertTrue("C9 Row 1 must be 8 equal 1.0u keys", c9Rows[1].size == 8 && c9Rows[1].all { kotlin.math.abs(it.width - 1.0f) < 1e-4f })
 
         val expectedLetterKeyCounts = mapOf(
             PrefsStore.QwertyDesign.C9_SUPER_NAV to 18,
@@ -369,32 +370,34 @@ class KeyboardLayoutTest {
             PrefsStore.QwertyDesign.C12_C9_6COL_14K to 14,
             PrefsStore.QwertyDesign.C13_C9_5COL_13K to 13,
             PrefsStore.QwertyDesign.C14_C9_5COL_12K to 12,
-            PrefsStore.QwertyDesign.C15_C9_4COL_10K to 10,
+            PrefsStore.QwertyDesign.C15_C9_4COL_10K to 11,
         )
         for ((design, expectedCount) in expectedLetterKeyCounts) {
             val rows = KeyboardLayout.QWERTY.getRows(false, design)
             val flat = rows.flatten()
             assertEquals("$design letter key count", expectedCount, flat.count { it.isLetterKey })
-            assertEquals("$design must preserve 3 letter rows like C9", 3, rows.count { r -> r.any { it.isLetterKey } })
+            assertEquals("$design must preserve 3 letter rows", 3, rows.count { r -> r.any { it.isLetterKey } })
             val r0 = rows[0]
-            assertTrue("$design Row 0 must start with w·e group", "we" in r0.first().mergedChars)
-            val dIdx = r0.indexOfFirst { it.code == KeyCode.FORWARD_DELETE }
-            val bIdx = r0.indexOfFirst { it.code == KeyCode.DELETE }
-            assertTrue("$design Del immediately left of ⌫ at Row 0 end", dIdx >= 0 && bIdx == dIdx + 1 && bIdx == r0.lastIndex)
-            assertEquals("$design equal-width Del and ⌫", r0[dIdx].width, r0[bIdx].width, 1e-4f)
-            assertTrue("$design Row 1 must start with a·q group", "aq" in rows[1].first().mergedChars)
-            assertTrue("$design Row 1 must hold i·j", rows[1].any { 'i' in it.representedLetters() && 'j' in it.representedLetters() })
+            assertEquals("$design Row 0 Col 0 must be rare q·z·x buffer so e stays inward", "qzx", r0[0].mergedChars)
+            assertTrue("$design Row 0 Col 1 must hold w·e inward", "we" in r0[1].mergedChars)
+            assertEquals("$design Row 0 must end with wide ⌫", KeyCode.DELETE, r0.last().code)
+            val r1 = rows[1]
+            assertTrue("$design Row 1 must start with a", 'a' in r1.first().representedLetters())
+            assertTrue("$design Row 1 must hold i·j", r1.any { 'i' in it.representedLetters() && 'j' in it.representedLetters() })
+            assertTrue("$design Row 1 must end with ? then Del", r1[r1.lastIndex - 1].label == "?" && r1.last().code == KeyCode.FORWARD_DELETE)
             assertTrue("$design must omit ↑/↓", flat.none { it.code == KeyCode.UP || it.code == KeyCode.DOWN })
             assertTrue("$design must omit ! from main face", flat.none { it.label == "!" })
             assertTrue("$design ✕w lives on suggestion strip", flat.none { it.code == KeyCode.DEL_WORD })
             val r2 = rows[2]
             val r2Sum = r2.sumOf { it.width.toDouble() }.toFloat()
             assertTrue("$design Row 2 must start with shrunk Shift (<=10.5% row)", r2.first().code == KeyCode.SHIFT && r2.first().width / r2Sum <= 0.105f)
+            assertTrue("$design Row 2 must hold l", r2.any { 'l' in it.representedLetters() })
             assertTrue("$design Row 2 must end with , then .", r2[r2.lastIndex - 1].label == "," && r2.last().label == ".")
             val r3 = rows[3]
-            val leftI = r3.indexOfFirst { it.code == KeyCode.LEFT }
-            assertTrue("$design Row 3 must place ← → contiguously", leftI >= 0 && r3.getOrNull(leftI + 1)?.code == KeyCode.RIGHT)
-            assertTrue("$design Row 3 must place ? beside Enter", r3[r3.lastIndex - 1].label == "?" && r3.last().code == KeyCode.ENTER)
+            assertEquals("$design Row 3 must be symmetric 5-key ?123 ← Space → ↵", 5, r3.size)
+            assertEquals("$design Row 3 ← left of Space", KeyCode.LEFT, r3[1].code)
+            assertEquals("$design Row 3 centered Space", KeyCode.SPACE, r3[2].code)
+            assertEquals("$design Row 3 → right of Space", KeyCode.RIGHT, r3[3].code)
         }
 
         // Arrow keys never slide-retarget onto Enter or Delete

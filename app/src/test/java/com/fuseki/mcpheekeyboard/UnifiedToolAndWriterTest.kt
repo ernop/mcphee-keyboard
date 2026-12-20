@@ -115,9 +115,11 @@ class UnifiedToolAndWriterTest {
                     "${design.name} enlarged Backspace should be >= 14% of row width, got ${spec.bkspRowPct}% (${spec.bkspWidthU}u)",
                     spec.bkspRowPct >= 14,
                 )
+                // C9-C15 intentionally place normal-width (1.0u, >=12%) Del on Row 1 beneath wide top-row Backspace.
+                val minDelPct = if (design.isCombinableSeries && design.ordinal >= PrefsStore.QwertyDesign.C9_SUPER_NAV.ordinal) 12 else 14
                 assertTrue(
-                    "${design.name} enlarged Del should be >= 14% of row width, got ${spec.delRowPct}% (${spec.delWidthU}u)",
-                    spec.delRowPct >= 14,
+                    "${design.name} Del should be >= $minDelPct% of row width, got ${spec.delRowPct}% (${spec.delWidthU}u)",
+                    spec.delRowPct >= minDelPct,
                 )
             }
             val details = KeyboardChangerState.detailsLine(design)
