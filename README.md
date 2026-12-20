@@ -4,69 +4,56 @@
 
 # McPhee Keyboard
 
-Personal Android keyboard (`InputMethodService`) built for precision tapping,
-offline slide typing, persistent clipboard history, and
-[personalized-spelling](https://github.com/ernop/mcphee) (`McPhee`) spellcheck
-and repetition detection on-device.
+Personal Android keyboard (`InputMethodService`) built in native Kotlin and Rust (`harper-core` JNI) for precision tapping, combinable-key QWERTY experiments, offline slide typing, persistent clipboard history, and on-device [McPhee](https://github.com/ernop/mcphee) spelling, grammar, and repetition checking.
+
+## Screenshots
+
+All screenshots below are captured directly from the compiled Android IME (`LayoutScreenshotTest`, Pixel 9 Pro XL `448dp` width, `Tall` height preset).
+
+### Combinable-QWERTY Ladder (`C1`–`C21`)
+
+Uniform board-wide letter sizing, dot-free merged keys, equal-width rows, enlarged Backspace (`⌫`) and forward `Del`, and symmetric word-jumping arrows (`◀W ← Space → W▶`), scaling from 25-key single-merge QWERTY down to 5-key 5-vowel paddles while keeping all five vowels on distinct keys:
+
+![Combinable-QWERTY progression across C14, C16, C18, and C21](docs/screenshots/combinable-ladder-overview.png)
+
+### Keycap Recognition Options (`Spread`, `Vowels`, `Dim Rare`, `CAPS`)
+
+Each visual recognition aid toggles independently in the live Keyboard Chooser (`KB ▾`) and Settings:
+
+![Comparison of Spread, Vowels, Dim Rare, CAPS, and combined on C16 and C18](docs/screenshots/recognition-options.png)
+
+### Independent Header Rows & Alphabetical Key Order
+
+The tools row, autocomplete/suggestions row, and number row each toggle independently; hiding both header rows collapses the top chrome to a slim `KB ▾` strip. Enabling `A–Z Keys` sorts letters alphabetically inside each combined key (synchronized 1:1 with long-press popups):
+
+![C16 default mode compared with A-Z Keys enabled and extra header rows hidden](docs/screenshots/c16-default-vs-minimal.png)
+
+### Live Keyboard Chooser
+
+Switches layouts (`C1`–`C21`, split/experimental `R1`–`R5`, nav layouts `A1`–`A3`, and `Classic`), height presets, header rows, keycap options, and per-layout telemetry stats directly above the active keyboard:
+
+![Live Keyboard Chooser dock showing layout selector and live toggle pills](docs/screenshots/layout-chooser.png)
 
 ## Features
 
-- **Nav layout** (`Nav` key on the QWERTY bottom row): arrows, up/down, by-word moves, Home/End, a sticky `Select` toggle that extends the selection while moving, Select all, Cut/Copy/Paste. Arrows send DPAD key events (Ctrl for word, Shift while Select is on), so it works in Firefox. Arrow and word keys repeat on hold.
-
-- **Top Edit & Word Utility Bar** — Always-visible 34dp action strip directly
-  above the McPhee suggestion bar with top-level `Select all`, `Cut all`,
-  `Copy all`, and `Clear` (clears the field without touching the clipboard, with
-  `Undo`), plus word-scoped `→End`, `Del word`, `Del ←w`, and `Del w→` actions
-  whenever the cursor is inside or touching a word.
-
-- **Clean QWERTY Layout & Offline Slide Typing** — Light, high-contrast Canvas
-  keyboard with shift/caps lock, two symbol layers, number/phone layouts,
-  optional top number row, floating key preview, hold-to-pick alternates,
-  dedicated Backspace (`⌫`) and forward `Del` keys with hold-to-repeat, a wider
-  spacebar, and toggleable glide typing across QWERTY letter keys:
-  - Offline SHARK² + key-alignment decoder over McPhee's bundled 30k frequency
-    lexicon (`en-30k.txt`), 100k bigram model (`en-bigrams.txt`), common
-    contractions, and synced personal dictionary words.
-  - Auto-spacing, active shift casing, alternative-candidate chips in the top
-    strip for one-tap replacement, and one-tap Backspace to remove the just-swiped
-    word.
-- **McPhee System Spell Checker** — Bundles an Android `SpellCheckerService`
-  (`McPheeSpellCheckerService`) backed by the same process-wide McPhee engine
-  and personal dictionary, adding live inline red typo underlines, blue
-  grammar/style underlines (extra spaces, culture capitalization, sentence caps),
-  and tap-to-fix suggestions inside Signal, Gmail, and native Android text fields.
-- **McPhee Suggestion Strip & Panel** — Runs canonical `mcphee.js` (v3.14.3) in
-  an embedded QuickJS engine over both English Hunspell dictionaries, 30k word
-  ranks, 100k bigrams (Viterbi split-word and contextual fixes), and word-origin
-  data:
-  - Color-coded issue chips above the keys (`misspelled`, `unknown`, `culture`,
-    `doublespace`, `echo`, `obscure`, `caps`, `capitalization`).
-  - One-tap auto-fixes for clear misspellings, Viterbi phrase splits, culture
-    capitalization, and extra spaces, plus a `Fix` backward-fix chip and single-step
-    `Undo`.
-  - Occurrence cycling (`Jump`) for `echo` and `obscure` repetitions (never
-    auto-fixed).
-  - Expandable McPhee panel with per-app formality profiles (`casual` default for
-    messaging apps, `normal`, `formal`), `+Dict`, `Ignore`, `Not rare`,
-    `Dismiss repeat`, `Caps` style conversion, and `Origins` Anglo-Saxon swaps.
-- **Persistent Paste History** — SQLite-backed clipboard capture on IME open and
-  system clipboard events, quick-access recent clips when no McPhee issues are
-  shown, in-keyboard clipboard drawer with pinning/deletion, and a full
-  searchable history screen.
-- **Interactive Test Playground** — Built into the companion launcher app so
-  spelling, Viterbi splits, repetitions, and dictionary persistence can be
-  tested right after install.
+- **Native Kotlin + Rust `harper-core` Engine** — Runs McPhee's Hunspell dictionaries (`en_US` + `en_US_2026`), 30k frequency lexicon, 100k bigram model (Viterbi split-word and contextual fixes), word-origin data, and Rust `harper-core` grammar checks natively on-device with zero JavaScript runtime.
+- **Progressive Combinable-QWERTY Ladder (`C1`–`C21`) & Experimental Layouts (`R1`–`R5`, `A1`–`A3`)** — Unlimited k-way superkey disambiguation in `TapWordSuggester` and `SwipeDecoder`, 1:1 keycap-to-long-press popup ordering, uniform board-wide letter sizing, and optional 2D Voronoi touch-hitbox adaptation learned from local typing history.
+- **Unified 2-Row Tool & Suggestion Area** — Top row (`McP` full-text review, Writer mode expand, `AI` tools, `Clip` history, voice dictation, `Paste`) and bottom row (`✕w` word delete, active-word predictions, live voice preview, and global-fix overflow), with a right-aligned `KB ▾` chooser toggle and independent visibility toggles for each row.
+- **Navigation & Word-Jumping Arrows** — Dedicated `◀W` / `W▶` word-jump and `←` / `→` character arrows on `C9`–`C21`, Spacebar horizontal cursor trackpad, Backspace swipe-left whole-word delete, plus full `Nav` layer (`Home`/`End`, sticky `Select`, `◀ Err`/`Err ▶`).
+- **McPhee Panel & System Spell Checker** — Color-coded issue chips (`misspelled`, `unknown`, `culture`, `doublespace`, `echo`, `obscure`, `caps`), one-tap fixes with single-step `Undo`, occurrence stepping for repetitions (never auto-replaced), per-app formality profiles (`casual`, `normal`, `formal`), personal dictionary management, and an Android `SpellCheckerService`.
+- **Persistent Clipboard, Personal Phrases, Writer Mode & Handwriting PNGs** — Local SQLite clipboard history (text and images) with pinning and search, reusable text snippets/phrases, full-screen Writer mode with optional local Markdown-exportable writing archive, and offline handwritten PNG card rendering.
 
 ## Quick Start
 
-Requires JDK 21 and Android SDK (platform 37.2, build-tools, platform-tools).
-See [docs/SETUP.md](docs/SETUP.md) for toolchain details and [AGENTS.md](AGENTS.md)
-for technical documentation.
+Requires JDK 21, Rust toolchain (if rebuilding `harper-jni`), and Android SDK (platform 37.2, build-tools, platform-tools). See [docs/SETUP.md](docs/SETUP.md) for toolchain details and [AGENTS.md](AGENTS.md) for architecture and engineering notes.
 
 ```bash
-# Verify McPhee asset sync, run JVM QuickJS tests, and build app-debug.apk
+# Run JVM unit tests (native Kotlin McPhee, Harper JNI, TapWordSuggester, SwipeDecoder) and build app-debug.apk
 ./scripts/build.sh
 
-# Build, install, enable, select McPhee Keyboard, and open the playground
+# Build, install, enable, select McPhee Keyboard, and open the test playground
 ./scripts/deploy.sh --full
+
+# Capture real on-device screenshots safely without uninstalling the app or wiping user data
+./scripts/capture-layout-screenshots.sh
 ```
