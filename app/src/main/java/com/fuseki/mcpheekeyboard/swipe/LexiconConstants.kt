@@ -265,6 +265,9 @@ object LexiconConstants {
         return sb.toString()
     }
 
+    /** Matching key for user lists (saved, ignored, contacts) shared by tap and swipe. */
+    fun userListKey(raw: String): String = raw.trim().replace('\u2019', '\'').lowercase(Locale.US)
+
     fun isFilteredLexiconWord(word: String): Boolean {
         if (word.length < 2) return false
         if (word.length == 2 && !ALLOW_LEN2.contains(word) && !SHORT_ACRONYMS_LOWER.contains(word)) return false

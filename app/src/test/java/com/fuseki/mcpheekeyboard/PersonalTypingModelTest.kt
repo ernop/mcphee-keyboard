@@ -352,4 +352,28 @@ class PersonalTypingModelTest {
         assertNull(model("applied").verifiedCorrection("florpix"))
         assertEquals("word", model("applied").verifiedCorrection("zorbix")?.first)
     }
+
+    @Test
+    fun keptAutomaticCorrectionsMustBeOutnumberedBySentCopies() {
+        fun model(kept: Int, reverted: Int = 0): PersonalTypingModel {
+            val builder = PersonalTypingModel.Builder { it == "word" }
+            for (context in listOf("a", "the", "new")) builder.addSessionText("$context florpix word")
+            repeat(kept + reverted) {
+                builder.addCorrection(PersonalTypingModel.CorrectionSample("auto_correct", "florpix", "word", "ac$it"))
+            }
+            repeat(reverted) {
+                builder.addCorrection(PersonalTypingModel.CorrectionSample("auto_correct_reverted", "word", "florpix",
+                    targetOperationId = "ac$it"))
+            }
+            return builder.build()
+        }
+        // Sent three times, corrected and kept twice: a word the keyboard keeps getting wrong.
+        assertEquals(setOf("florpix"), model(kept = 2).learnedWords)
+        assertNull(model(kept = 2).verifiedCorrection("florpix"))
+        // Corrected and kept as often as it was sent: a typo, which stays correctable.
+        assertTrue(model(kept = 3).learnedWords.isEmpty())
+        assertEquals("word" to 3, model(kept = 3).verifiedCorrection("florpix"))
+        // Undone corrections are not votes for the typo.
+        assertEquals(setOf("florpix"), model(kept = 1, reverted = 4).learnedWords)
+    }
 }

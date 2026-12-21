@@ -23,6 +23,7 @@ import stat
 import string
 import subprocess
 import sys
+import time
 import unicodedata
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Set, Tuple
@@ -33,6 +34,7 @@ DEFAULT_PC_DB = Path.home() / ".local" / "share" / "mcphee-pc-telemetry" / "pc_t
 DEFAULT_PHONE_DB = REPO_ROOT / "eval" / "data" / "latest.db"
 DEFAULT_OUT_DIR = Path.home() / ".local" / "state" / "mcphee-personal-backfill"
 SYNC_URI = "content://com.fuseki.mcpheekeyboard.personal_sync"
+GMAIL_SENT_QUERY = "in:sent"
 
 TOKEN_RE = re.compile(r"\b[A-Za-z][A-Za-z'\u2019]+\b")
 URL_OR_EMAIL_RE = re.compile(
@@ -390,26 +392,53 @@ def parse_gmail_messages(messages: List[dict]) -> Tuple[List[Tuple[str, List[str
     return docs, extract_contact_tokens(raw_names)
 
 
-def mine_gmail_sent(max_messages: int, cache_path: Optional[Path] = None) -> Tuple[List[Tuple[str, List[str]]], List[str]]:
-    """Reads sent emails via `gmail readonly read` (read-only) with private local cache (0600)."""
+def covering_gmail_cache(cache_path: Path, max_messages: int) -> Optional[dict]:
+    """The cached fetch, only when it recorded a request for at least `max_messages` sent messages."""
+    if not cache_path.exists():
+        return None
+    cached = json.loads(cache_path.read_text(encoding="utf-8"))
+    if (not isinstance(cached, dict) or cached.get("query") != GMAIL_SENT_QUERY
+            or cached.get("requested_max", 0) < max_messages):
+        return None
+    return cached
+
+
+def mine_gmail_sent(
+    max_messages: int, cache_path: Path, refresh: bool, now_ms: int,
+) -> Tuple[List[Tuple[str, List[str]]], List[str], Optional[dict]]:
+    """Reads sent emails via `gmail readonly read` (read-only) with private local cache (0600).
+
+    The cache is reused only when it covers the requested count and `refresh` is off, so a dry
+    run and its `--apply` see the same mail. The returned coverage states what was used."""
     if max_messages <= 0:
-        return [], []
-    if cache_path is not None and cache_path.exists():
-        payload = json.loads(cache_path.read_text(encoding="utf-8"))
+        return [], [], None
+    cached = None if refresh else covering_gmail_cache(cache_path, max_messages)
+    if cached is None:
+        cmd = ["gmail", "readonly", "read", GMAIL_SENT_QUERY, "--max", str(max_messages), "--json"]
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if proc.returncode != 0:
+            raise RuntimeError(f"gmail CLI failed (exit {proc.returncode}): {proc.stderr.strip()[:300]}")
+        payload = json.loads(proc.stdout)
         messages = payload if isinstance(payload, list) else payload.get("messages", payload.get("results", []))
-        return parse_gmail_messages(messages[:max_messages])
-    cmd = ["gmail", "readonly", "read", "in:sent", "--max", str(max_messages), "--json"]
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    if proc.returncode != 0:
-        raise RuntimeError(f"gmail CLI failed (exit {proc.returncode}): {proc.stderr.strip()[:300]}")
-    payload = json.loads(proc.stdout)
-    if cache_path is not None:
+        cached = {"query": GMAIL_SENT_QUERY, "requested_max": max_messages,
+                  "fetched_at_ms": now_ms, "messages": messages}
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         os.chmod(cache_path.parent, stat.S_IRWXU)
-        cache_path.write_text(json.dumps(payload), encoding="utf-8")
+        with open(cache_path, "w", encoding="utf-8", opener=lambda path, flags: os.open(path, flags, 0o600)) as f:
+            json.dump(cached, f)
         os.chmod(cache_path, stat.S_IRUSR | stat.S_IWUSR)
-    messages = payload if isinstance(payload, list) else payload.get("messages", payload.get("results", []))
-    return parse_gmail_messages(messages)
+        source = "gmail"
+    else:
+        source = "cache"
+    used = cached["messages"][:max_messages]
+    coverage = {
+        "source": source,
+        "fetched_at": time.strftime("%Y-%m-%d %H:%M", time.localtime(cached["fetched_at_ms"] / 1000)),
+        "fetched_requested_max": cached["requested_max"],
+        "messages_used": len(used),
+    }
+    docs, names = parse_gmail_messages(used)
+    return docs, names, coverage
 
 
 def classify_candidates(
@@ -592,7 +621,9 @@ def adb_content_call(method: str, extras: Optional[List[Tuple[str, str, str]]] =
     return proc.stdout.strip()
 
 
-def apply_to_device(custom_words: List[str], contact_names: List[str], sync_contacts: bool) -> Dict[str, str]:
+def apply_to_device(
+    custom_words: List[str], contact_names: List[str], sync_contacts: bool, excluded: List[str],
+) -> Dict[str, str]:
     results: Dict[str, str] = {}
     batch_size = 150
     for i in range(0, max(1, len(custom_words)), batch_size):
@@ -610,7 +641,10 @@ def apply_to_device(custom_words: List[str], contact_names: List[str], sync_cont
             "import_words", [("contact_names", "s", ",".join(chunk))]
         )
     if sync_contacts:
-        results["sync_contacts"] = adb_content_call("sync_contacts")
+        # The device reads its own Contacts, so private exclusions must travel with the call.
+        results["sync_contacts"] = adb_content_call(
+            "sync_contacts", [("exclude", "s", ",".join(excluded))] if excluded else None
+        )
     results["final_summary"] = adb_content_call("summary")
     return results
 
@@ -620,6 +654,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--pc-db", type=Path, default=DEFAULT_PC_DB, help="PC telemetry SQLite path")
     parser.add_argument("--phone-db", type=Path, default=DEFAULT_PHONE_DB, help="Phone telemetry SQLite path")
     parser.add_argument("--gmail-sent-max", type=int, default=0, help="Read up to N recent sent Gmail messages (0=skip)")
+    parser.add_argument("--gmail-refresh", action="store_true",
+                        help="Fetch sent Gmail again even when the private cache covers --gmail-sent-max")
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR, help="Private staging directory (0600)")
     parser.add_argument("--sync-contacts", action="store_true", help="Also invoke on-device Android Contacts sync")
     parser.add_argument("--apply", action="store_true", help="Import selected entries into connected Android device")
@@ -629,7 +665,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     pc_docs = mine_pc_telemetry(args.pc_db)
     phone_docs = mine_phone_telemetry(args.phone_db)
     gmail_cache = args.out_dir / "gmail-sent-cache.json"
-    gmail_docs, gmail_recipients = mine_gmail_sent(args.gmail_sent_max, cache_path=gmail_cache)
+    gmail_docs, gmail_recipients, gmail_coverage = mine_gmail_sent(
+        args.gmail_sent_max, gmail_cache, refresh=args.gmail_refresh, now_ms=int(time.time() * 1000)
+    )
+    overrides = load_overrides(args.out_dir / "overrides.json")
 
     plan = classify_candidates(
         pc_docs=pc_docs,
@@ -640,8 +679,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         hunspell_lower=hunspell_lower,
         hunspell_cap=hunspell_cap,
         common_names_lower=common_names_lower,
-        overrides=load_overrides(args.out_dir / "overrides.json"),
+        overrides=overrides,
     )
+    plan["summary"]["gmail"] = gmail_coverage
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
     os.chmod(args.out_dir, stat.S_IRWXU)
@@ -657,7 +697,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.apply:
         custom_list = [row["word"] for row in plan["custom_words"]]
         contact_list = [row["display"] for row in plan["contact_names"]]
-        res = apply_to_device(custom_list, contact_list, sync_contacts=args.sync_contacts)
+        excluded = sorted(display for group, display in overrides.values() if group == "exclude")
+        res = apply_to_device(custom_list, contact_list, sync_contacts=args.sync_contacts, excluded=excluded)
         print("DEVICE_SYNC_RESULT:")
         print(json.dumps(res, indent=2))
     else:

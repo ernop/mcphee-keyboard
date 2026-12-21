@@ -44,4 +44,15 @@ class ContactsNameImporterTest {
             assertFalse("Expected '$excluded' to be excluded from $tokens", tokens.any { it.equals(excluded, ignoreCase = true) })
         }
     }
+
+    @Test
+    fun privateExclusionsDropOnlyTheirOwnSpellings() {
+        val tokens = ContactsNameImporter.extractNameTokens(listOf("Glorp O'Brien", "Jean Glorpson"))
+        assertEquals(listOf("Glorp", "Glorpson", "Jean", "O'Brien"), tokens)
+        assertEquals(
+            listOf("Glorpson", "Jean"),
+            ContactsNameImporter.withoutExcluded(tokens, setOf("glorp", "o'brien")),
+        )
+        assertEquals(tokens, ContactsNameImporter.withoutExcluded(tokens, emptySet()))
+    }
 }

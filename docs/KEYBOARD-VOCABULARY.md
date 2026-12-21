@@ -37,11 +37,19 @@ An explicit `+ word` save goes into the persistent personal dictionary. The
 on-device model separately rebuilds temporary candidates from local telemetry.
 It looks for an unknown spelling in at least three sessions with different
 neighboring words or a linked undo of an automatic correction. A retained
-manual correction to a verified spelling counts against promotion. Rebuilding
-the model never treats its own candidates as explicit saves.
+manual correction to a verified spelling blocks promotion. Retained automatic
+corrections of the spelling must be fewer than its sent occurrences: each kept
+correction counts as evidence of a typo. On the pulled phone corpus of
+2026-12-20 this blocks no spelling that would otherwise be learned. For example,
+`jacky` was sent 16 times against 4 kept corrections. Rebuilding the model
+never treats its own candidates as explicit saves. Tap and swipe never offer an
+ignored spelling, including a contact name.
 
 `python3 scripts/backfill-personal-dict.py` previews a private import. The
-optional `--gmail-sent-max` includes sent mail. The script counts the latest
+optional `--gmail-sent-max` includes sent mail. The private cache records how
+many messages it fetched and when. A larger request fetches again, and
+`--gmail-refresh` picks up newly sent mail. The summary states the cache's fetch
+time and the message count used. The script counts the latest
 revision per message, keeps separate sends distinct and ignores duplicate
 closing snapshots. It considers three documents or two sent emails sufficient
 for review. Phone-only evidence also needs different surrounding words.
@@ -63,4 +71,6 @@ spelling may appear in only one array, ignoring case. For example,
 `latest-plan.json` contains every selected word, contact, covered spelling and
 rejection with evidence counts. The plan and overrides belong outside version
 control. Only `--apply` imports words on a connected device. Exclusions prevent
-import and leave existing device entries in place.
+import, including names that `--sync-contacts` reads from the phone's Contacts,
+and leave existing device entries in place. A Contacts read that fails reports
+`CONTACTS_QUERY_FAILED`, and the script exits with an error.

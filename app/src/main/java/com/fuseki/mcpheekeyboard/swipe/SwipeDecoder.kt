@@ -204,17 +204,19 @@ class SwipeDecoder private constructor(
         synchronized(stateLock) {
             lastCustomWords = customWords.toList()
             lastContactNames = contactNames.toList()
-            lastIgnoredWords = ignoredWords.mapTo(HashSet()) { it.lowercase(Locale.US) }
+            lastIgnoredWords = ignoredWords.mapTo(HashSet()) { LexiconConstants.userListKey(it) }
             refreshOverlay(activeSnapshot.base)
         }
     }
 
     private fun refreshOverlay(base: GeometryState) {
+        // Ignored spellings are never offered, as in tap.
         val learned = personalModel.learnedWords - lastIgnoredWords
-        val overlay = if (lastCustomWords.isEmpty() && lastContactNames.isEmpty() && learned.isEmpty()) {
+        val contacts = lastContactNames.filter { LexiconConstants.userListKey(it) !in lastIgnoredWords }
+        val overlay = if (lastCustomWords.isEmpty() && contacts.isEmpty() && learned.isEmpty()) {
             CustomOverlay.emptyFor(base.geometry)
         } else {
-            buildCustomOverlay(lastCustomWords, lastContactNames, learned, base.geometry)
+            buildCustomOverlay(lastCustomWords, contacts, learned, base.geometry)
         }
         activeSnapshot = DecoderSnapshot(base, overlay)
     }

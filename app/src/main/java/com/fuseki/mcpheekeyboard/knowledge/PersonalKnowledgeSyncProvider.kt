@@ -16,7 +16,9 @@ import android.os.UserManager
  * - `summary`: returns current `custom_count`, `contact_count`, `ignored_count`, `typo_count`, `snippet_count`.
  * - `import_words`: merges newline-separated `custom_words` and/or `contact_names` extras into
  *   [PersonalKnowledgeStore] (optional boolean `replace_contacts`).
- * - `sync_contacts`: imports person-name tokens from Android Contacts if `READ_CONTACTS` is granted.
+ * - `sync_contacts`: imports person-name tokens from Android Contacts if `READ_CONTACTS` is granted,
+ *   skipping spellings in the optional comma-separated `exclude` extra. Returns `ok=false` with
+ *   `READ_CONTACTS_DENIED` or `CONTACTS_QUERY_FAILED` when nothing could be read.
  */
 class PersonalKnowledgeSyncProvider : ContentProvider() {
 
@@ -68,13 +70,16 @@ class PersonalKnowledgeSyncProvider : ContentProvider() {
                 }
             }
             METHOD_SYNC_CONTACTS -> {
-                val result = ContactsNameImporter.syncFromDeviceContacts(appContext)
+                val excluded = parseWordLines(extras?.getString(EXTRA_EXCLUDE))
+                    .mapTo(HashSet()) { PersonalKnowledgeNormalizer.spellingKey(it) }
+                val result = ContactsNameImporter.syncFromDeviceContacts(appContext, excluded)
+                val synced = result.status == ContactsNameImporter.SyncStatus.SYNCED
                 Bundle().apply {
-                    putBoolean("ok", result.hasPermission)
-                    if (!result.hasPermission) {
-                        putString("error", "READ_CONTACTS_DENIED")
-                    }
+                    putBoolean("ok", synced)
+                    if (!synced) putString("error", result.status.name)
                     putInt("imported_count", result.importedCount)
+                    putInt("excluded_count", result.excludedCount)
+                    putInt("exclude_submitted", excluded.size)
                     putInt("contact_count", result.totalContactNames)
                 }
             }
@@ -115,6 +120,7 @@ class PersonalKnowledgeSyncProvider : ContentProvider() {
         const val EXTRA_CUSTOM_WORDS = "custom_words"
         const val EXTRA_CONTACT_NAMES = "contact_names"
         const val EXTRA_REPLACE_CONTACTS = "replace_contacts"
+        const val EXTRA_EXCLUDE = "exclude"
 
         internal fun parseWordLines(raw: String?): List<String> {
             if (raw.isNullOrBlank()) return emptyList()

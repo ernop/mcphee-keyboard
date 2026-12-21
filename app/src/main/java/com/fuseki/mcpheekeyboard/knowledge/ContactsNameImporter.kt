@@ -16,10 +16,13 @@ import java.util.Locale
  */
 object ContactsNameImporter {
 
+    enum class SyncStatus { SYNCED, READ_CONTACTS_DENIED, CONTACTS_QUERY_FAILED }
+
     data class SyncResult(
+        val status: SyncStatus,
         val importedCount: Int,
+        val excludedCount: Int,
         val totalContactNames: Int,
-        val hasPermission: Boolean,
     )
 
     fun hasContactsPermission(context: Context): Boolean =
@@ -28,17 +31,14 @@ object ContactsNameImporter {
 
     /**
      * Reads given, middle, family, display, and nickname fields from Android Contacts and merges
-     * the normalized person-name tokens into [PersonalKnowledgeStore].
+     * the normalized person-name tokens into [PersonalKnowledgeStore], skipping [excludedLower]
+     * spellings. Existing entries are never removed.
      */
-    fun syncFromDeviceContacts(context: Context): SyncResult {
+    fun syncFromDeviceContacts(context: Context, excludedLower: Set<String>): SyncResult {
         val appContext = context.applicationContext
+        val store = PersonalKnowledgeStore.getInstance(appContext)
         if (!hasContactsPermission(appContext)) {
-            val snap = PersonalKnowledgeStore.getInstance(appContext).snapshot()
-            return SyncResult(
-                importedCount = 0,
-                totalContactNames = snap.contactNames.size,
-                hasPermission = false,
-            )
+            return SyncResult(SyncStatus.READ_CONTACTS_DENIED, 0, 0, store.snapshot().contactNames.size)
         }
         val rawStrings = ArrayList<String>(256)
         val projection = arrayOf(
@@ -54,13 +54,15 @@ object ContactsNameImporter {
             ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE,
             ContactsContract.CommonDataKinds.Nickname.CONTENT_ITEM_TYPE,
         )
-        appContext.contentResolver.query(
+        // A null cursor means the Contacts provider could not answer, not that it is empty.
+        val queried = appContext.contentResolver.query(
             ContactsContract.Data.CONTENT_URI,
             projection,
             selection,
             selectionArgs,
             null,
-        )?.use { cursor ->
+        ) ?: return SyncResult(SyncStatus.CONTACTS_QUERY_FAILED, 0, 0, store.snapshot().contactNames.size)
+        queried.use { cursor ->
             val mimeIdx = cursor.getColumnIndex(ContactsContract.Data.MIMETYPE)
             val givenIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.StructuredName.GIVEN_NAME)
             val middleIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.StructuredName.MIDDLE_NAME)
@@ -97,14 +99,20 @@ object ContactsNameImporter {
             }
         }
 
-        val tokens = extractNameTokens(rawStrings)
-        val snap = PersonalKnowledgeStore.getInstance(appContext).addContactNames(tokens)
+        val all = extractNameTokens(rawStrings)
+        val tokens = withoutExcluded(all, excludedLower)
+        val snap = store.addContactNames(tokens)
         return SyncResult(
+            status = SyncStatus.SYNCED,
             importedCount = tokens.size,
+            excludedCount = all.size - tokens.size,
             totalContactNames = snap.contactNames.size,
-            hasPermission = true,
         )
     }
+
+    /** Drops tokens whose lowercase spelling is in [excludedLower]. */
+    fun withoutExcluded(tokens: List<String>, excludedLower: Set<String>): List<String> =
+        tokens.filter { PersonalKnowledgeNormalizer.spellingKey(it) !in excludedLower }
 
     /**
      * Extracts clean, ASCII-typable single-word person name tokens from raw contact fields.

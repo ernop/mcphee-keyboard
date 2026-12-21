@@ -321,4 +321,36 @@ class CommonNamesTest {
         val jenniferHits = decoder.decode(synthesizeSwipe("jennifer", SwipeGeometry.DEFAULT_GEOMETRY), maxResults = 4)
         assertEquals("Jennifer", jenniferHits.firstOrNull()?.word)
     }
+
+    @Test
+    fun ignoredContactNameIsOfferedByNeitherTapNorSwipe() {
+        val localSuggester = TapWordSuggester.fromAssets(
+            TestLexiconAssets.en30kText,
+            TestLexiconAssets.bigramsText,
+            TestLexiconAssets.lexiconFilter,
+            TestLexiconAssets.commonNamesText,
+        )
+        val localDecoder = SwipeDecoder.fromAssets(
+            TestLexiconAssets.en30kText,
+            TestLexiconAssets.bigramsText,
+            TestLexiconAssets.lexiconFilter,
+            TestLexiconAssets.commonNamesText,
+        )
+        localSuggester.updateLayoutGeometry(SwipeGeometry.DEFAULT_GEOMETRY)
+        localDecoder.updateLayoutGeometry(SwipeGeometry.DEFAULT_GEOMETRY)
+        val contacts = listOf("Katarzyna", "Zhiwei")
+        val swipe = synthesizeSwipe("katarzyna", SwipeGeometry.DEFAULT_GEOMETRY)
+        localSuggester.updateUserLists(emptyList(), emptyList(), contacts)
+        localDecoder.updateUserLists(emptyList(), contacts, emptyList())
+        assertEquals("Katarzyna", localDecoder.decode(swipe, maxResults = 4).firstOrNull()?.word)
+        assertTrue(localSuggester.suggest("katarzy", maxResults = 4).any { it.word == "Katarzyna" })
+
+        localSuggester.updateUserLists(emptyList(), listOf("katarzyna"), contacts)
+        localDecoder.updateUserLists(emptyList(), contacts, listOf(" Katarzyna"))
+        val swiped = localDecoder.decode(swipe, maxResults = 4)
+        assertFalse("Ignored contact must not be swiped, got $swiped", swiped.any { it.word.equals("katarzyna", true) })
+        val tapped = localSuggester.suggest("katarzy", maxResults = 4)
+        assertFalse("Ignored contact must not be tapped, got $tapped", tapped.any { it.word.equals("katarzyna", true) })
+        assertEquals("Zhiwei", localSuggester.suggestForBoundary("zhiwei", maxResults = 4).firstOrNull()?.word)
+    }
 }

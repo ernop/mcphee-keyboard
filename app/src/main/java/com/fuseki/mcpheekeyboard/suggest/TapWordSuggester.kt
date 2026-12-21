@@ -212,12 +212,11 @@ class TapWordSuggester private constructor(
         for (raw in customWords) {
             val trimmed = raw.trim()
             if (trimmed.isEmpty()) continue
-            val low = trimmed.replace('\u2019', '\'').lowercase(Locale.US)
-            customMap.putIfAbsent(low, trimmed)
+            customMap.putIfAbsent(LexiconConstants.userListKey(trimmed), trimmed)
         }
         val ignoredSet = HashSet<String>(ignoredWords.size)
         for (raw in ignoredWords) {
-            val low = raw.trim().replace('\u2019', '\'').lowercase(Locale.US)
+            val low = LexiconConstants.userListKey(raw)
             if (low.isNotEmpty()) ignoredSet.add(low)
         }
         val contactLowerMap = LinkedHashMap<String, String>(contactNames.size)
@@ -225,7 +224,7 @@ class TapWordSuggester private constructor(
         for (raw in contactNames) {
             val trimmed = raw.trim()
             if (trimmed.length < 2 || trimmed.length > MAX_SPATIAL_LEN) continue
-            val low = trimmed.replace('\u2019', '\'').lowercase(Locale.US)
+            val low = LexiconConstants.userListKey(trimmed)
             if (customMap.containsKey(low) || ignoredSet.contains(low)) continue
             val letters = LexiconConstants.nameLettersKey(trimmed)
             if (letters.length < 2 || letters.length > MAX_SPATIAL_LEN) continue

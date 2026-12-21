@@ -1139,17 +1139,16 @@ class SettingsActivity : AppCompatActivity() {
     private fun runContactsSyncAsync() {
         lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) {
-                ContactsNameImporter.syncFromDeviceContacts(this@SettingsActivity)
+                ContactsNameImporter.syncFromDeviceContacts(this@SettingsActivity, excludedLower = emptySet())
             }
-            if (result.hasPermission) {
-                Toast.makeText(
-                    this@SettingsActivity,
-                    "Contacts synced: ${result.importedCount} names read (${result.totalContactNames} stored)",
-                    Toast.LENGTH_LONG,
-                ).show()
-            } else {
-                Toast.makeText(this@SettingsActivity, "Contacts permission not granted", Toast.LENGTH_LONG).show()
+            val message = when (result.status) {
+                ContactsNameImporter.SyncStatus.SYNCED ->
+                    "Contacts synced: ${result.importedCount} names read (${result.totalContactNames} stored)"
+                ContactsNameImporter.SyncStatus.READ_CONTACTS_DENIED -> "Contacts permission not granted"
+                ContactsNameImporter.SyncStatus.CONTACTS_QUERY_FAILED ->
+                    "Contacts could not be read (${result.totalContactNames} names stored)"
             }
+            Toast.makeText(this@SettingsActivity, message, Toast.LENGTH_LONG).show()
         }
     }
 

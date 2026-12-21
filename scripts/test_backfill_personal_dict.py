@@ -5,9 +5,11 @@ import base64
 import importlib.util
 import json
 import sqlite3
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPT_PATH = Path(__file__).resolve().parent / "backfill-personal-dict.py"
 spec = importlib.util.spec_from_file_location("backfill_personal_dict", SCRIPT_PATH)
@@ -206,6 +208,51 @@ class BackfillPersonalDictTest(unittest.TestCase):
         self.assertEqual(set(noise), {r["word"] for r in plan["rejected"]})
         self.assertEqual(len(noise), plan["summary"]["rejected_count"])
         self.assertFalse(plan["custom_words"])
+
+    def test_gmail_cache_is_reused_only_when_it_covers_the_request(self):
+        fetched = []
+
+        def fake_run(cmd, **_kwargs):
+            count = int(cmd[cmd.index("--max") + 1])
+            fetched.append(count)
+            msgs = [{"id": f"m{i}", "payload": {}, "snippet": f"Note {i} about glimmerbox"} for i in range(count)]
+            return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(msgs), stderr="")
+
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(mod.subprocess, "run", fake_run):
+            cache = Path(temp) / "private" / "gmail-sent-cache.json"
+            # A cache written before coverage was recorded cannot satisfy any request.
+            cache.parent.mkdir()
+            cache.write_text(json.dumps([{"id": "old", "payload": {}, "snippet": "stale"}]))
+            docs, _, cov = mod.mine_gmail_sent(2, cache, refresh=False, now_ms=1_000)
+            self.assertEqual([2], fetched)
+            self.assertEqual(("gmail", 2, 2), (cov["source"], cov["fetched_requested_max"], cov["messages_used"]))
+            self.assertEqual(2, len(docs))
+            self.assertEqual(0o600, cache.stat().st_mode & 0o777)
+            # A smaller or equal request reuses the recorded fetch.
+            docs, _, cov = mod.mine_gmail_sent(1, cache, refresh=False, now_ms=2_000)
+            self.assertEqual([2], fetched)
+            self.assertEqual(("cache", 2, 1), (cov["source"], cov["fetched_requested_max"], cov["messages_used"]))
+            # A larger request fetches again instead of silently using the smaller cache.
+            docs, _, cov = mod.mine_gmail_sent(5, cache, refresh=False, now_ms=3_000)
+            self.assertEqual([2, 5], fetched)
+            self.assertEqual(5, len(docs))
+            # Refresh picks up newly sent mail even when the cache covers the count.
+            mod.mine_gmail_sent(3, cache, refresh=True, now_ms=4_000)
+            self.assertEqual([2, 5, 3], fetched)
+            self.assertEqual(3, json.loads(cache.read_text())["requested_max"])
+
+    def test_contacts_sync_carries_private_exclusions_to_the_device(self):
+        calls = []
+
+        def fake_call(method, extras=None):
+            calls.append((method, extras))
+            return "Result: Bundle[{ok=true}]"
+
+        with mock.patch.object(mod, "adb_content_call", fake_call):
+            mod.apply_to_device([], [], sync_contacts=True, excluded=["Glorp", "O'Example"])
+            mod.apply_to_device([], [], sync_contacts=True, excluded=[])
+        self.assertEqual(("sync_contacts", [("exclude", "s", "Glorp,O'Example")]), calls[0])
+        self.assertEqual(("sync_contacts", None), calls[2])
 
 
 if __name__ == "__main__":
