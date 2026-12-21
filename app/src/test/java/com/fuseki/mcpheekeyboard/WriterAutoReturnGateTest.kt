@@ -14,54 +14,73 @@ class WriterAutoReturnGateTest {
     private fun pending(pkg: String = mail, field: Int = 7) =
         WriterHandoff.PendingReturn(pkg, field, "", "draft", WriterDraftSession.Entry(), returnedAtMs = 1L)
 
+    private fun WriterAutoReturnGate.start(
+        p: WriterHandoff.PendingReturn?,
+        pkg: String,
+        field: Int,
+        isEditor: Boolean = true,
+        sameEditor: Boolean = false,
+    ) = onInputStart(p, pkg, field, isEditor = isEditor, ownApp = pkg == own, sameEditor = sameEditor)
+
     @Test fun theDraftsFieldTakesItBackWhenItIsTheFirstEditorAnotherAppStarts() {
         val gate = WriterAutoReturnGate()
         val p = pending()
         // Writer's own editor, then a window-focus start without an editor, as before a recorded video-app return.
-        assertFalse(gate.onInputStart(p, own, -1, isEditor = true, ownApp = true, session = 1))
-        assertFalse(gate.onInputStart(p, mail, 0, isEditor = false, ownApp = false, session = 2))
-        assertFalse(gate.onInputStart(p, mail, 7, isEditor = true, ownApp = false, session = 3))
-        assertTrue(gate.allows(p, 3))
-        // A restart of the same editor keeps its session.
-        assertFalse(gate.onInputStart(p, mail, 7, isEditor = true, ownApp = false, session = 3))
-        assertTrue(gate.allows(p, 3))
+        assertFalse(gate.start(p, own, -1))
+        assertFalse(gate.start(p, mail, 0, isEditor = false))
+        assertFalse(gate.start(p, mail, 7))
+        assertTrue(gate.allows(p))
+        // A restart of the same editor stays its session.
+        assertFalse(gate.start(p, mail, 7, sameEditor = true))
+        assertTrue(gate.allows(p))
     }
 
     @Test fun anotherEditorFirstEndsTheAutomaticReturnEvenWhenTheIdAndAppMatchLater() {
         val gate = WriterAutoReturnGate()
         val p = pending(field = -1)
-        assertTrue(gate.onInputStart(p, mail, 12, isEditor = true, ownApp = false, session = 1))
-        assertFalse(gate.allows(p, 1))
-        assertFalse(gate.onInputStart(p, mail, -1, isEditor = true, ownApp = false, session = 2))
-        assertFalse(gate.allows(p, 2))
+        assertTrue(gate.start(p, mail, 12))
+        assertFalse(gate.allows(p))
+        assertFalse(gate.start(p, mail, -1))
+        assertFalse(gate.allows(p))
     }
 
     @Test fun aLaterSessionOfTheSameFieldIdIsAnotherEditor() {
         val gate = WriterAutoReturnGate()
         val p = pending()
-        assertFalse(gate.onInputStart(p, mail, 7, isEditor = true, ownApp = false, session = 1))
-        assertTrue(gate.onInputStart(p, mail, 7, isEditor = true, ownApp = false, session = 2))
-        assertFalse(gate.allows(p, 1))
-        assertFalse(gate.allows(p, 2))
+        assertFalse(gate.start(p, mail, 7))
+        assertTrue(gate.start(p, mail, 7))
+        assertFalse(gate.allows(p))
+    }
+
+    @Test fun anyLaterStartEndsTheClaimSoARecreatedKeyboardCannotStartItOver() {
+        val gate = WriterAutoReturnGate()
+        val p = pending()
+        assertFalse(gate.start(p, mail, 7))
+        assertTrue(gate.allows(p))
+        // A recreated keyboard service's first start is never a restart of the editor before it.
+        assertFalse(gate.start(p, mail, 0, isEditor = false))
+        assertFalse(gate.allows(p))
+        assertTrue(gate.start(p, mail, 7))
+        assertFalse(gate.allows(p))
     }
 
     @Test fun aNewSendBackStartsOverAndTheOlderDraftNeverPasses() {
         val gate = WriterAutoReturnGate()
         val older = pending()
-        assertTrue(gate.onInputStart(older, "com.example.chat", 3, isEditor = true, ownApp = false, session = 1))
+        assertTrue(gate.start(older, "com.example.chat", 3))
         val newer = pending(pkg = "com.example.chat", field = 3)
-        assertFalse(gate.onInputStart(newer, own, -1, isEditor = true, ownApp = true, session = 2))
-        assertFalse(gate.onInputStart(newer, "com.example.chat", 3, isEditor = true, ownApp = false, session = 3))
-        assertTrue(gate.allows(newer, 3))
-        assertFalse(gate.allows(older, 3))
+        assertFalse(gate.start(newer, own, -1))
+        assertFalse(gate.start(newer, "com.example.chat", 3))
+        assertTrue(gate.allows(newer))
+        assertFalse(gate.allows(older))
     }
 
     @Test fun aStartBeforeSendBackClaimsNothing() {
         val gate = WriterAutoReturnGate()
-        assertFalse(gate.onInputStart(null, mail, 7, isEditor = true, ownApp = false, session = 1))
+        assertFalse(gate.start(null, mail, 7))
         val p = pending()
-        assertFalse(gate.allows(p, 1))
-        assertFalse(gate.onInputStart(p, mail, 7, isEditor = true, ownApp = false, session = 2))
-        assertTrue(gate.allows(p, 2))
+        assertFalse(gate.allows(p))
+        assertFalse(gate.start(p, mail, 7))
+        assertTrue(gate.allows(p))
     }
 }

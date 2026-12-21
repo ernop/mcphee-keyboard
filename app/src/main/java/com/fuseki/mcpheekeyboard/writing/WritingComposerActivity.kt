@@ -176,12 +176,12 @@ class WritingComposerActivity : AppCompatActivity() {
                     profile = savedInstanceState.getString(STATE_PROFILE) ?: prefsStore.defaultProfile,
                 )
             }
-            draft = WriterDraftSession(savedInstanceState.getLong(STATE_DRAFT_ID, -1L).takeIf { it > 0L })
+            draft = WriterDraftSession(savedInstanceState.draftEntry(STATE_DRAFT_KEY, STATE_DRAFT_ID))
             savedInstanceState.getString(STATE_UNDO_TEXT)?.let {
+                val otherDraft = savedInstanceState.getBoolean(STATE_UNDO_OTHER_DRAFT, false)
                 draft.restoreUndo(
                     text = it,
-                    id = savedInstanceState.getLong(STATE_UNDO_DRAFT_ID, -1L).takeIf { id -> id > 0L },
-                    otherDraft = savedInstanceState.getBoolean(STATE_UNDO_OTHER_DRAFT, false),
+                    owner = if (otherDraft) savedInstanceState.draftEntry(STATE_UNDO_DRAFT_KEY, STATE_UNDO_DRAFT_ID) else null,
                 )
             }
             activeProfile = savedInstanceState.getString(STATE_PROFILE) ?: prefsStore.defaultProfile
@@ -277,6 +277,12 @@ class WritingComposerActivity : AppCompatActivity() {
         scheduleAnalysis(delayMs = 0L)
     }
 
+    /** A saved draft entry; state saved before drafts had keys gets a new key. */
+    private fun Bundle.draftEntry(keyName: String, idName: String): WriterDraftSession.Entry {
+        val id = getLong(idName, -1L).takeIf { it > 0L }
+        return getString(keyName)?.let { WriterDraftSession.Entry(key = it, id = id) } ?: WriterDraftSession.Entry(id = id)
+    }
+
     /** A bound launch keeps a sent-back draft that has not reached its field one Undo away. */
     private fun offerUndeliveredDraft() {
         val pending = WriterHandoff.peekPendingReturn() ?: return
@@ -290,12 +296,16 @@ class WritingComposerActivity : AppCompatActivity() {
         val txt = editor.text?.toString().orEmpty()
         outState.putString(STATE_EDITOR_TEXT, txt)
         outState.putInt(STATE_SEL_END, editor.selectionEnd.coerceIn(0, txt.length))
+        outState.putString(STATE_DRAFT_KEY, draft.entry.key)
         outState.putLong(STATE_DRAFT_ID, draft.draftId ?: -1L)
         outState.putString(STATE_PROFILE, activeProfile)
         outState.putString(STATE_HIGHLIGHT_MODE, highlightMode.name)
         outState.putBoolean(STATE_SHOWING_ARCHIVE, showingArchive)
         draft.undoText?.let { outState.putString(STATE_UNDO_TEXT, it) }
-        outState.putLong(STATE_UNDO_DRAFT_ID, draft.undoDraftId ?: -1L)
+        draft.undoEntry?.let {
+            outState.putString(STATE_UNDO_DRAFT_KEY, it.key)
+            outState.putLong(STATE_UNDO_DRAFT_ID, it.id ?: -1L)
+        }
         outState.putBoolean(STATE_UNDO_OTHER_DRAFT, draft.undoIsOtherDraft)
         val ctx = launchCtx
         outState.putBoolean(STATE_HAS_HOST, ctx != null)
@@ -1048,12 +1058,19 @@ class WritingComposerActivity : AppCompatActivity() {
         val capturedPkg = launchCtx?.hostPackage
         val prefs = prefsStore
         val store = archiveStore
+        val entry = draft.entry
         // Queued outside the activity, so closing Writer cannot cancel it.
-        val saved = WriterArchiveQueue.process.save(draft.entry) { existingId ->
+        val saved = WriterArchiveQueue.process.save(entry) { existingId ->
             if (requireAutoEnabled && !prefs.writingArchiveEnabled) {
                 null
             } else {
-                store.saveOrUpdateDraft(existingId = existingId, body = text, source = "writer", appPackage = capturedPkg)
+                store.saveOrUpdateDraft(
+                    existingId = existingId,
+                    draftKey = entry.key,
+                    body = text,
+                    source = "writer",
+                    appPackage = capturedPkg,
+                )
             }
         }
         lifecycleScope.launch {
@@ -1146,11 +1163,13 @@ class WritingComposerActivity : AppCompatActivity() {
         private const val STATE_EDITOR_TEXT = "writer_editor_text"
         private const val STATE_SEL_END = "writer_sel_end"
         private const val STATE_DRAFT_ID = "writer_draft_id"
+        private const val STATE_DRAFT_KEY = "writer_draft_key"
         private const val STATE_PROFILE = "writer_profile"
         private const val STATE_HIGHLIGHT_MODE = "writer_highlight_mode"
         private const val STATE_SHOWING_ARCHIVE = "writer_showing_archive"
         private const val STATE_UNDO_TEXT = "writer_undo_text"
         private const val STATE_UNDO_DRAFT_ID = "writer_undo_draft_id"
+        private const val STATE_UNDO_DRAFT_KEY = "writer_undo_draft_key"
         private const val STATE_UNDO_OTHER_DRAFT = "writer_undo_other_draft"
         private const val STATE_HAS_HOST = "writer_has_host"
         private const val STATE_HOST_PACKAGE = "writer_host_pkg"

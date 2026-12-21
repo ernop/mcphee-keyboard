@@ -40,6 +40,12 @@ object WriterHandoff {
     @Volatile
     private var pendingReturn: PendingReturn? = null
 
+    /**
+     * Which editor may take [pendingReturn] back without a tap. Kept here, for as long as the
+     * pending draft lives, so a recreated keyboard service cannot start the automatic return over.
+     */
+    internal val autoReturnGate = WriterAutoReturnGate()
+
     fun setLaunchContext(ctx: LaunchContext) {
         launchContext = ctx
     }

@@ -128,16 +128,28 @@ class WritingArchiveStore private constructor(
         )
         db.execSQL("CREATE INDEX idx_writing_pin_updated ON $TABLE_ENTRIES(is_pinned DESC, updated_at_ms DESC)")
         db.execSQL("CREATE INDEX idx_writing_sha ON $TABLE_ENTRIES(content_sha256)")
+        addDraftKey(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // Initial v1 schema.
+        if (oldVersion < 2) addDraftKey(db)
     }
 
-    /** Creates or updates a Writer draft entry, returning its persistent row ID. */
+    /** v2: the Writer draft a row was saved for, so a recreated Writer finds its draft's row. */
+    private fun addDraftKey(db: SQLiteDatabase) {
+        db.execSQL("ALTER TABLE $TABLE_ENTRIES ADD COLUMN draft_key TEXT")
+        db.execSQL("CREATE UNIQUE INDEX idx_writing_draft_key ON $TABLE_ENTRIES(draft_key)")
+    }
+
+    /**
+     * Creates or updates the entry of the Writer draft [draftKey], returning its row ID. The row is
+     * [existingId] while it exists, else the row this draft saved before (a save that finished
+     * after Writer was recreated without its id), else a new row.
+     */
     @Synchronized
     fun saveOrUpdateDraft(
         existingId: Long?,
+        draftKey: String,
         body: String,
         source: String = "writer",
         appPackage: String? = null,
@@ -149,34 +161,53 @@ class WritingArchiveStore private constructor(
         val title = WritingArchiveHelper.deriveTitle(trimmed)
         val words = WritingArchiveHelper.countWords(trimmed)
         val db = writableDatabase
-
-        if (existingId != null && existingId > 0L) {
-            val values = ContentValues().apply {
-                put("updated_at_ms", nowMs)
-                put("title", title)
-                put("body", trimmed)
-                put("word_count", words)
-                put("char_count", trimmed.length)
-                put("content_sha256", sha)
-            }
-            val updated = db.update(TABLE_ENTRIES, values, "id = ?", arrayOf(existingId.toString()))
-            if (updated > 0) return existingId
-        }
-
-        val values = ContentValues().apply {
-            put("created_at_ms", nowMs)
+        val update = ContentValues().apply {
             put("updated_at_ms", nowMs)
-            put("source", source)
-            if (appPackage != null) put("app_package", appPackage)
             put("title", title)
             put("body", trimmed)
             put("word_count", words)
             put("char_count", trimmed.length)
             put("content_sha256", sha)
+        }
+        val updatedId = existingId?.takeIf { it > 0L && updateRow(db, it, update) }
+            ?: rowOfDraft(db, draftKey)?.takeIf { updateRow(db, it, update) }
+        if (updatedId != null) return updatedId
+
+        return insertEntry(db, trimmed, source, appPackage, nowMs, draftKey)
+    }
+
+    /** A new row; [draftKey] is null for text that is not a Writer draft. */
+    private fun insertEntry(
+        db: SQLiteDatabase,
+        trimmed: String,
+        source: String,
+        appPackage: String?,
+        nowMs: Long,
+        draftKey: String?,
+    ): Long {
+        val values = ContentValues().apply {
+            put("created_at_ms", nowMs)
+            put("updated_at_ms", nowMs)
+            put("source", source)
+            if (appPackage != null) put("app_package", appPackage)
+            put("title", WritingArchiveHelper.deriveTitle(trimmed))
+            put("body", trimmed)
+            put("word_count", WritingArchiveHelper.countWords(trimmed))
+            put("char_count", trimmed.length)
+            put("content_sha256", WritingArchiveHelper.contentSha256(trimmed))
             put("is_pinned", 0)
+            if (draftKey != null) put("draft_key", draftKey)
         }
         return db.insertOrThrow(TABLE_ENTRIES, null, values)
     }
+
+    private fun updateRow(db: SQLiteDatabase, id: Long, values: ContentValues): Boolean =
+        db.update(TABLE_ENTRIES, values, "id = ?", arrayOf(id.toString())) > 0
+
+    private fun rowOfDraft(db: SQLiteDatabase, draftKey: String): Long? =
+        db.rawQuery("SELECT id FROM $TABLE_ENTRIES WHERE draft_key = ?", arrayOf(draftKey)).use { c ->
+            if (c.moveToFirst()) c.getLong(0) else null
+        }
 
     /**
      * Archives completed IME prose when opt-in archiving is enabled, deduplicating against the most
@@ -203,13 +234,7 @@ class WritingArchiveStore private constructor(
                 return id
             }
         }
-        return saveOrUpdateDraft(
-            existingId = null,
-            body = trimmed,
-            source = "ime",
-            appPackage = appPackage,
-            nowMs = nowMs,
-        )
+        return insertEntry(db, trimmed, source = "ime", appPackage = appPackage, nowMs = nowMs, draftKey = null)
     }
 
     @Synchronized
@@ -290,7 +315,7 @@ class WritingArchiveStore private constructor(
 
     companion object {
         const val DB_NAME = "mcphee_writing_archive.db"
-        const val DB_VERSION = 1
+        const val DB_VERSION = 2
         private const val TABLE_ENTRIES = "writing_entries"
 
         @Volatile

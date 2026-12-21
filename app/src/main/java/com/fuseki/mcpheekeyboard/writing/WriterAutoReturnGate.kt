@@ -9,12 +9,13 @@ package com.fuseki.mcpheekeyboard.writing
  * return, and the draft waits for Apply Writer.
  */
 internal class WriterAutoReturnGate {
+    private var session = 0L
     private var tracked: WriterHandoff.PendingReturn? = null
     private var claim = UNCLAIMED
 
     /**
-     * Reports an input start. [session] numbers editor sessions; a restart of the same editor keeps
-     * its number. Returns true when this start ends the automatic return of [pending].
+     * Reports an input start; [sameEditor] marks a restart of the editor already started, which
+     * stays the same session. Returns true when this start ends the automatic return of [pending].
      */
     fun onInputStart(
         pending: WriterHandoff.PendingReturn?,
@@ -22,8 +23,9 @@ internal class WriterAutoReturnGate {
         fieldId: Int,
         isEditor: Boolean,
         ownApp: Boolean,
-        session: Long,
+        sameEditor: Boolean,
     ): Boolean {
+        if (!sameEditor) session++
         if (pending !== tracked) {
             tracked = pending
             claim = UNCLAIMED
@@ -37,8 +39,8 @@ internal class WriterAutoReturnGate {
         return true
     }
 
-    /** Whether [pending] may be written back in editor [session] without a tap. */
-    fun allows(pending: WriterHandoff.PendingReturn, session: Long): Boolean =
+    /** Whether [pending] may be written back without a tap in the editor started last. */
+    fun allows(pending: WriterHandoff.PendingReturn): Boolean =
         pending === tracked && claim == session
 
     private companion object {

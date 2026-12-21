@@ -11,7 +11,7 @@ import org.junit.Test
 class WriterDraftSessionTest {
 
     @Test fun undoAfterOpeningAnEntryReturnsTheEarlierTextToItsOwnEntry() {
-        val draft = WriterDraftSession(draftId = 11L)
+        val draft = WriterDraftSession(WriterDraftSession.Entry(id = 11L))
         // Open archived entry 22 over draft 11.
         draft.replace(previousText = "draft A", newText = "entry B", newDraftId = 22L)
         assertEquals(22L, draft.draftId)
@@ -44,19 +44,19 @@ class WriterDraftSessionTest {
         draft.recordUndo("before correction")
         assertFalse(draft.undoIsOtherDraft)
         saving.id = 12L
-        assertEquals(12L, draft.undoDraftId)
+        assertEquals(12L, draft.undoEntry?.id)
         assertEquals("before correction", draft.undo())
         assertEquals(12L, draft.draftId)
     }
 
     @Test fun aSentBackDraftIsKeptOneUndoAwayWhenUndoIsFreeAndItDiffers() {
-        val sent = WriterDraftSession.Entry(40L)
+        val sent = WriterDraftSession.Entry(id = 40L)
         val draft = WriterDraftSession()
         assertFalse(draft.offerOtherDraft(" \n", sent, shownText = "host text"))
         assertFalse(draft.offerOtherDraft("host text", sent, shownText = "host text"))
         assertTrue(draft.offerOtherDraft("unsent reply", sent, shownText = "host text"))
         assertTrue(draft.undoIsOtherDraft)
-        assertEquals(40L, draft.undoDraftId)
+        assertEquals(40L, draft.undoEntry?.id)
         assertFalse(draft.offerOtherDraft("another", WriterDraftSession.Entry(), shownText = "host text"))
         assertEquals("unsent reply", draft.undo())
         // The draft keeps updating its own archive entry.
@@ -69,24 +69,35 @@ class WriterDraftSessionTest {
     }
 
     @Test fun aRestoredUndoKeepsWhetherItBelongsToAnotherDraft() {
-        val other = WriterDraftSession(draftId = 2L)
-        other.restoreUndo("older draft", id = 1L, otherDraft = true)
+        val other = WriterDraftSession(WriterDraftSession.Entry(id = 2L))
+        val saved = WriterDraftSession.Entry(id = 1L)
+        other.restoreUndo("older draft", owner = WriterDraftSession.Entry(key = saved.key, id = saved.id))
         val current = other.entry
         assertTrue(other.undoIsOtherDraft)
         assertEquals("older draft", other.undo())
         assertEquals(1L, other.draftId)
+        // The restored draft keeps its key, so its archive row is found by key as well as by id.
+        assertEquals(saved.key, other.entry.key)
         current.id = 2L
         assertEquals(1L, other.draftId)
 
-        val same = WriterDraftSession(draftId = 2L)
-        same.restoreUndo("before cleanup", id = 2L, otherDraft = false)
+        val same = WriterDraftSession(WriterDraftSession.Entry(id = 2L))
+        same.restoreUndo("before cleanup", owner = null)
         assertFalse(same.undoIsOtherDraft)
         assertEquals("before cleanup", same.undo())
         assertEquals(2L, same.draftId)
     }
 
+    @Test fun eachNewDraftHasItsOwnKey() {
+        val draft = WriterDraftSession()
+        val first = draft.entry.key
+        draft.replace(previousText = "a", newText = "b", newDraftId = null)
+        assertFalse(first == draft.entry.key)
+        assertEquals(first, draft.undoEntry?.key)
+    }
+
     @Test fun blankOrUnchangedTextIsNotKeptAndDeletedEntriesAreForgotten() {
-        val draft = WriterDraftSession(draftId = 3L)
+        val draft = WriterDraftSession(WriterDraftSession.Entry(id = 3L))
         draft.replace(previousText = " \n", newText = "new", newDraftId = null)
         assertNull(draft.undoText)
         draft.replace(previousText = "same", newText = "same", newDraftId = 4L)
@@ -95,7 +106,7 @@ class WriterDraftSessionTest {
         draft.deleted(4L)
         draft.deleted(7L)
         assertNull(draft.draftId)
-        assertNull(draft.undoDraftId)
+        assertNull(draft.undoEntry?.id)
         assertEquals("kept", draft.undo())
         assertNull(draft.draftId)
     }

@@ -1,25 +1,30 @@
 package com.fuseki.mcpheekeyboard.writing
 
+import java.util.UUID
+
 /**
  * Which Writing Archive entry the Writer's text belongs to. Each draft has its own [Entry], and a
  * save reads and records the id of the entry it was started for, so a save still in flight after
  * the draft is replaced reaches only its own draft. The text Undo brings back returns with its own
  * entry, never into the one open when Undo is tapped.
  */
-class WriterDraftSession(draftId: Long? = null) {
-    /** One draft's archive entry; [id] stays null until the draft's first save makes the entry. */
-    class Entry(id: Long? = null) {
+class WriterDraftSession(entry: Entry = Entry()) {
+    /**
+     * One draft's archive entry. [key] names the draft in its archive row, so a Writer recreated
+     * before a save finished still finds the row; [id] stays null until a save makes or finds it.
+     */
+    class Entry(val key: String = UUID.randomUUID().toString(), id: Long? = null) {
         @Volatile
         var id: Long? = id
     }
 
-    var entry = Entry(draftId)
+    var entry = entry
         private set
     val draftId: Long? get() = entry.id
     var undoText: String? = null
         private set
-    private var undoEntry: Entry? = null
-    val undoDraftId: Long? get() = undoEntry?.id
+    var undoEntry: Entry? = null
+        private set
 
     /** Undo would bring back another draft rather than earlier text of this one. */
     val undoIsOtherDraft: Boolean
@@ -33,7 +38,7 @@ class WriterDraftSession(draftId: Long? = null) {
     /** Starts a new draft for [newDraftId]. [previousText] stays one Undo away when it holds writing. */
     fun replace(previousText: String, newText: String, newDraftId: Long?) {
         val previous = entry
-        entry = Entry(newDraftId)
+        entry = Entry(id = newDraftId)
         if (previousText.isNotBlank() && previousText != newText) keepUndo(previousText, previous) else clearUndo()
     }
 
@@ -50,9 +55,8 @@ class WriterDraftSession(draftId: Long? = null) {
         return true
     }
 
-    /** Puts back a saved Undo; text of another draft gets an entry of its own. */
-    fun restoreUndo(text: String, id: Long?, otherDraft: Boolean) =
-        keepUndo(text, if (otherDraft) Entry(id) else entry)
+    /** Puts back a saved Undo; [owner] is null when it is earlier text of this draft. */
+    fun restoreUndo(text: String, owner: Entry?) = keepUndo(text, owner ?: entry)
 
     fun clearUndo() {
         undoText = null
