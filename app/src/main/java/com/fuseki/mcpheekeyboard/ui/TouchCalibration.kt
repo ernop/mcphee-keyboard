@@ -43,11 +43,29 @@ object TouchCalibration {
         val widthWeight: Float,
     )
 
+    /**
+     * Where Space presses land on one layout and keyboard height, in canonical x. Measured from Space
+     * presses alone, apart from letter calibration, and usable once it has as many samples as one
+     * letter key needs ([MIN_KEY_SAMPLES]), whatever the letters' readiness.
+     */
+    data class SpaceReach(
+        val count: Int,
+        val meanX: Float,
+        val stdX: Float,
+    ) {
+        val isReady: Boolean get() = count >= MIN_KEY_SAMPLES
+
+        companion object {
+            val NONE = SpaceReach(count = 0, meanX = 0f, stdX = 0f)
+        }
+    }
+
     data class Profile(
         val byLetter: Map<Char, KeyCalibration> = emptyMap(),
         val totalSamples: Int = 0,
         val calibratedKeys: Int = 0,
         val geometryKey: String = "",
+        val spaceReach: SpaceReach = SpaceReach.NONE,
     ) {
         val isReady: Boolean get() = totalSamples >= MIN_TOTAL_SAMPLES && calibratedKeys > 0
 
@@ -119,6 +137,23 @@ object TouchCalibration {
     const val SPACEBAR_OUTLIER_Y = SwipeGeometry.ROW_ASPECT * 2.5f
     const val MAX_CLEAN_ABS_DX = 0.85f
     const val MAX_CLEAN_ABS_DY = 0.95f
+
+    /** Mean and spread of Space press positions (canonical x); non-finite positions are skipped. */
+    fun buildSpaceReach(xs: Iterable<Float>): SpaceReach {
+        var n = 0
+        var sum = 0.0
+        var sumSq = 0.0
+        for (x in xs) {
+            if (!x.isFinite()) continue
+            n++
+            sum += x
+            sumSq += x.toDouble() * x
+        }
+        if (n == 0) return SpaceReach.NONE
+        val mean = sum / n
+        val variance = (sumSq / n - mean * mean).coerceAtLeast(0.0)
+        return SpaceReach(count = n, meanX = mean.toFloat(), stdX = sqrt(variance).toFloat())
+    }
 
     /**
      * Builds a damped, outlier-safe [Profile] from per-key aggregates collected against fixed

@@ -46,6 +46,18 @@ object LayoutGeometryManifest {
                                 put("spacebarOutlierY", JsonPrimitive(round4(geom.spacebarOutlierY)))
                                 put("spaceNeighbors", JsonPrimitive(geom.spaceNeighbors))
                                 put(
+                                    "spaceBelowX",
+                                    buildJsonObject {
+                                        for (ch in geom.spaceNeighbors) {
+                                            val i = ch - 'a'
+                                            put(
+                                                ch.toString(),
+                                                JsonArray(listOf(JsonPrimitive(round4(geom.spaceBelowX[2 * i])), JsonPrimitive(round4(geom.spaceBelowX[2 * i + 1])))),
+                                            )
+                                        }
+                                    },
+                                )
+                                put(
                                     "keys",
                                     buildJsonObject {
                                         for (i in 0 until 26) {

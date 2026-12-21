@@ -8,6 +8,7 @@ import android.database.sqlite.SQLiteOpenHelper
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
 import com.fuseki.mcpheekeyboard.swipe.KeyGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
+import com.fuseki.mcpheekeyboard.ui.KeyCode
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
 import java.io.File
 import java.io.FileInputStream
@@ -1070,7 +1071,27 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 )
             }
         }
+        // Space presses, selected apart from letter taps and their filters: where this layout's Space is
+        // pressed. Boundary rows are written before the commit, so they give press positions only.
+        val spaceWhere = arrayListOf("event_type = 'boundary'", "key_code = ${KeyCode.SPACE}", "canonical_x IS NOT NULL")
+        val spaceArgs = ArrayList<String>(2)
+        if (!qwertyDesign.isNullOrBlank()) {
+            spaceWhere.add("qwerty_design = ?")
+            spaceArgs.add(qwertyDesign)
+        }
+        if (!heightPreset.isNullOrBlank()) {
+            spaceWhere.add("height_preset = ?")
+            spaceArgs.add(heightPreset)
+        }
+        val spaceXs = ArrayList<Float>()
+        db.rawQuery(
+            "SELECT canonical_x FROM $TABLE_KEY_EVENTS WHERE ${spaceWhere.joinToString(" AND ")}",
+            spaceArgs.toTypedArray(),
+        ).use { cursor ->
+            while (cursor.moveToNext()) spaceXs.add(cursor.getFloat(0))
+        }
         return TouchCalibration.buildProfile(aggregates, geometryKey = geomKey)
+            .copy(spaceReach = TouchCalibration.buildSpaceReach(spaceXs))
     }
 
     /**

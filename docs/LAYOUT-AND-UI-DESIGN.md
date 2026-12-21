@@ -157,11 +157,12 @@ keyboards refuse to ship:
    keeps every layout's cells clear of all control keys.
    Mid-word, a press becomes a swipe only after reaching other letter keys; arrows, Shift, and
    other controls between letters do not count (Q12 places arrows inside a letter row).
-   A press counts as a possible missed Space only in the Space-facing part of the lowest letter
-   row (`KeyGeometry.lowSpaceHitY`). Each layout's letters directly above a Space key are derived
-   from its rows (`KeyGeometry.spaceNeighbors`, exported to `eval/layout-geometry.json`), but the
-   split decoders still check classic's measured `v`, `b`, `n`: using the wider derived sets
-   needs the replaced press to be scored first ([Issue 04](issues/04-multi-word-spacebar-miss-chain.md#layout-aware-space-neighbors-evaluated-2026-12-21)).
+   Each layout's letters directly above a Space key are derived from its rows
+   (`KeyGeometry.spaceNeighbors` and the Space span below each, exported to
+   `eval/layout-geometry.json`). The split decoders treat a press on one as a possible missed Space
+   and score it: low on its key, and within where this layout's Space presses land at this
+   height (measured from Space presses, apart from letter calibration)
+   ([Issue 04](issues/04-multi-word-spacebar-miss-chain.md#press-scoring-for-a-letter-typed-in-place-of-space-2026-12-21)).
 6. **Turn off Android's OS `Add to dictionary` popup (implemented):** `deploy.sh --full` sets
    `spell_checker_enabled 0` and `SettingsActivity` recommends keeping Android's system spell
    checker OFF so Gboard and Android's hardcoded `"Add to dictionary"` popup never interfere.

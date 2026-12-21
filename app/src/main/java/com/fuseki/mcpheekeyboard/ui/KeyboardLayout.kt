@@ -226,7 +226,7 @@ enum class KeyboardLayout {
                 PrefsStore.QwertyDesign.A1_INVERTED_T,
                 PrefsStore.QwertyDesign.A2_NAV_STRIP,
                 PrefsStore.QwertyDesign.A3_ONE_HANDED,
-                -> SwipeGeometry.classicLetterGeometry(spaceNeighborLetters(rows))
+                -> SwipeGeometry.classicLetterGeometry(spaceBelowSpans(rows, legacyCanonicalX(rows)))
                 else -> buildGeometryFromRows(rows)
             }
             geometryCache[qwertyDesign] = built
@@ -253,27 +253,58 @@ enum class KeyboardLayout {
         }
 
         /**
-         * Letters on keys whose horizontal span overlaps a Space key in the row directly below,
-         * including every letter a merged key represents. Covers one, shifted, or split Space keys,
-         * in their own row (classic, C16) or inside a letter row (R3, KALQ). Spans are fractions of
-         * each row's total key width; keys that only share an edge do not overlap.
+         * For each letter on a key whose horizontal span overlaps a Space key in the row directly
+         * below, that Space key's span in canonical x ([toCanonicalX] maps a row fraction), the most
+         * overlapped one if several (`KeyGeometry.spaceBelowX` layout). Covers one, shifted, or
+         * split Space keys, in their own row (classic, C16) or inside a letter row (R3, KALQ), and
+         * every letter a merged key represents. Keys that only share an edge do not overlap.
          */
-        internal fun spaceNeighborLetters(rows: List<List<KeyDef>>): String {
-            val letters = java.util.TreeSet<Char>()
+        internal fun spaceBelowSpans(rows: List<List<KeyDef>>, toCanonicalX: (Float) -> Float): FloatArray {
+            val out = FloatArray(52) { Float.NaN }
+            val bestOverlap = FloatArray(26)
             for (r in 1 until rows.size) {
                 val spaces = rowSpans(rows[r]).filter { it.first.code == KeyCode.SPACE }.map { it.second }
                 if (spaces.isEmpty()) continue
                 for ((key, span) in rowSpans(rows[r - 1])) {
                     if (!key.isLetterKey) continue
-                    val overlaps = spaces.any { s -> minOf(span.second, s.second) - maxOf(span.first, s.first) > SPAN_EPSILON }
-                    if (overlaps) for (ch in key.representedLetters()) if (ch in 'a'..'z') letters.add(ch)
+                    for (s in spaces) {
+                        val overlap = minOf(span.second, s.second) - maxOf(span.first, s.first)
+                        if (overlap <= SPAN_EPSILON) continue
+                        for (ch in key.representedLetters()) {
+                            if (ch !in 'a'..'z') continue
+                            val i = ch - 'a'
+                            if (overlap <= bestOverlap[i]) continue
+                            bestOverlap[i] = overlap
+                            out[2 * i] = toCanonicalX(s.first)
+                            out[2 * i + 1] = toCanonicalX(s.second)
+                        }
+                    }
                 }
             }
-            return letters.joinToString("")
+            return out
         }
 
+        /**
+         * Canonical x of a row fraction in the `z` row and the Space row on classic-shaped layouts,
+         * as `KeyboardView`'s legacy mapper places presses there: anchored on `z`, one unit per
+         * top-row key pitch (`q` to `p` over 9).
+         */
+        internal fun legacyCanonicalX(rows: List<List<KeyDef>>): (Float) -> Float {
+            fun center(label: String): Float {
+                for (row in rows) for ((key, span) in rowSpans(row)) if (key.label == label) return (span.first + span.second) / 2f
+                error("classic-shaped layout without a `$label` key")
+            }
+            val q = center("q")
+            val p = center("p")
+            val z = center("z")
+            val unit = (p - q) / 9f
+            val zCanonical = SwipeGeometry.keyX('z' - 'a')
+            return { frac -> (frac - z) / unit + zCanonical }
+        }
+
+        /** Key spans as fractions of the row, with the row total of at least 1 that key centers above use. */
         private fun rowSpans(row: List<KeyDef>): List<Pair<KeyDef, Pair<Float, Float>>> {
-            val total = row.sumOf { it.width.toDouble() }.toFloat()
+            val total = row.sumOf { it.width.toDouble() }.toFloat().coerceAtLeast(1f)
             var left = 0f
             return row.map { key ->
                 val right = left + key.width / total
@@ -322,7 +353,7 @@ enum class KeyboardLayout {
                 keyY = ky,
                 mergedGroups = groups,
                 maxLetterRowY = maxY,
-                spaceNeighbors = spaceNeighborLetters(rows),
+                spaceBelowX = spaceBelowSpans(rows) { frac -> frac / refUnit },
             )
         }
     }

@@ -159,7 +159,7 @@ internal class SwipeEngineCoordinator<D, S>(
             applyUserLists(builtDecoder, builtSuggester, pendingCustomWords, pendingIgnoredWords, pendingContactNames)
         }
         applyGeometry(builtDecoder, builtSuggester, pendingGeometry)
-        if (pendingTouchProfile.isReady || pendingPersonalModel.isReady) {
+        if (pendingTouchProfile.isReady || pendingTouchProfile.spaceReach.isReady || pendingPersonalModel.isReady) {
             applyPersonalization(builtDecoder, builtSuggester, pendingTouchProfile, pendingPersonalModel)
         }
         decoder = builtDecoder

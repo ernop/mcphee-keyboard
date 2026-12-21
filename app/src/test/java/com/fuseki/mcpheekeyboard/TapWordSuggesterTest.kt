@@ -6,6 +6,7 @@ import com.fuseki.mcpheekeyboard.swipe.LexiconConstants
 import com.fuseki.mcpheekeyboard.swipe.SwipeBigramTable
 import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
+import com.fuseki.mcpheekeyboard.ui.TouchCalibration
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -20,11 +21,11 @@ import kotlin.system.measureNanoTime
 class TapWordSuggesterTest {
 
     @Test
-    fun aLowPressCountsAsASpacePressOnlyInTheLetterRowAboveSpace() {
+    fun aLowPressCountsAsASpacePressOnlyOnAKeyAboveSpace() {
         fun geometry(design: PrefsStore.QwertyDesign) = com.fuseki.mcpheekeyboard.ui.KeyboardLayout.computeKeyGeometry(design)
-        assertEquals(2.75f, geometry(PrefsStore.QwertyDesign.CLASSIC).lowSpaceHitY)
-        assertEquals(1.5f, geometry(PrefsStore.QwertyDesign.C16R_RAISED).lowSpaceHitY)
-        assertEquals(4.0f, geometry(PrefsStore.QwertyDesign.R1_BIG8_QUASI).lowSpaceHitY)
+        assertTrue(geometry(PrefsStore.QwertyDesign.CLASSIC).isLowOnKey('v', 2.75f))
+        assertFalse(geometry(PrefsStore.QwertyDesign.CLASSIC).isLowOnKey('v', 2.70f))
+        assertTrue(geometry(PrefsStore.QwertyDesign.C16R_RAISED).isLowOnKey('n', 1.50f))
 
         val local = TapWordSuggester.fromAssets(TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter)
         fun inTheAutoCommits(design: PrefsStore.QwertyDesign, nDrop: Float): Boolean {
@@ -36,8 +37,8 @@ class TapWordSuggesterTest {
             return out.first().autoCommit
         }
         // On 3-row QWERTY and on 16R, `n` sits directly above Space: a press low on it may be a missed
-        // Space, so "in the" waits for a choice. On R1, `n` is two rows above Space; a low press is
-        // just a low `n`, and "in the" commits as it does for a centered press.
+        // Space, so "in the" waits for a choice. On R1, `n` is two rows above Space and not a Space
+        // neighbor; a low press is just a low `n`, and "in the" commits as for a centered press.
         assertTrue(inTheAutoCommits(PrefsStore.QwertyDesign.CLASSIC, 0f))
         assertFalse(inTheAutoCommits(PrefsStore.QwertyDesign.CLASSIC, 0.35f))
         assertFalse(inTheAutoCommits(PrefsStore.QwertyDesign.C16R_RAISED, 0.35f))
@@ -450,7 +451,7 @@ class TapWordSuggesterTest {
         assertEquals("ehats=$ehats", "What's", ehats.firstOrNull()?.word)
         assertTrue("Expected 'Ehats' -> 'What's' auto-commit, got $ehats", ehats.firstOrNull()?.autoCommit == true)
 
-        // 3. Non-bigram v/b/n split ("can age") must not outrank 1-key neighbor typo ("cabbage").
+        // 3. Non-bigram letter-for-Space split ("can age") must not outrank 1-key neighbor typo ("cabbage").
         val canbage = suggester.suggest("canbage")
         assertEquals("cabbage", canbage.firstOrNull()?.word)
 
@@ -502,6 +503,9 @@ class TapWordSuggesterTest {
         private lateinit var suggester: TapWordSuggester
         private var initMs: Long = 0L
 
+        /** Where Space presses landed on classic QWERTY at normal height (405 presses, pulled 2026-12-21). */
+        internal val MEASURED_CLASSIC_SPACE_REACH = TouchCalibration.SpaceReach(count = 405, meanX = 5.89f, stdX = 0.42f)
+
         @JvmStatic
         @BeforeClass
         fun setUpClass() {
@@ -511,6 +515,7 @@ class TapWordSuggesterTest {
             val nanos = measureNanoTime {
                 suggester = TapWordSuggester.fromAssets(en30kText, bigramsText, filter)
             }
+            suggester.updateTouchCalibration(TouchCalibration.Profile(spaceReach = MEASURED_CLASSIC_SPACE_REACH))
             initMs = nanos / 1_000_000L
             rawWords = LexiconConstants.parseWordList(en30kText)
             bigrams = SwipeBigramTable.parse(bigramsText)

@@ -28,19 +28,21 @@ class KeyGeometry(
     val mergedGroups: Array<String> = Array(26) { "" },
     val maxLetterRowY: Float = SwipeGeometry.ROW_ASPECT * 2f,
     /**
-     * Letters on keys that overlap a Space key in the row directly below (every letter a merged key
-     * represents), sorted. A press on one may be a missed Space. Empty when no letter key sits
-     * directly above a Space key.
+     * For each letter on a key directly above a Space key, that Space key's span in canonical x:
+     * `[2i]` left and `[2i + 1]` right, NaN when letter `i`'s key is not above a Space key. Every
+     * letter a merged key represents gets its key's Space.
      */
-    val spaceNeighbors: String,
+    val spaceBelowX: FloatArray,
 ) {
+    /** Letters on keys directly above a Space key, sorted: the presses that may be a missed Space. */
+    val spaceNeighbors: String = buildString {
+        for (i in 0 until 26) if (!spaceBelowX[2 * i].isNaN()) append('a' + i)
+    }
+
     val hasMergedKeys: Boolean = mergedGroups.any { it.length >= 2 }
 
     /** Spacebar-band cutoff halfway below the lowest letter row. */
     val spacebarOutlierY: Float = maxLetterRowY + SwipeGeometry.ROW_ASPECT * 0.5f
-
-    /** A letter press at or below this lands in the lowest letter row's Space-facing part (2.75 on 3-row QWERTY). */
-    val lowSpaceHitY: Float = maxLetterRowY + SwipeGeometry.ROW_ASPECT / 5f
 
     fun keyX(index: Int): Float = keyX[index]
 
@@ -163,13 +165,16 @@ class KeyGeometry(
         return result
     }
 
+    /** Whether a press at [y] on [letter]'s key lands in its lower, Space-facing part (2.75 on classic `v`). */
+    fun isLowOnKey(letter: Char, y: Float): Boolean = y >= keyY[letter - 'a'] + SwipeGeometry.ROW_ASPECT / 5f
+
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is KeyGeometry) return false
-        return samePositions(other) && spaceNeighbors == other.spaceNeighbors
+        return samePositions(other) && spaceBelowX.contentEquals(other.spaceBelowX)
     }
 
-    override fun hashCode(): Int = 31 * positionsHashCode() + spaceNeighbors.hashCode()
+    override fun hashCode(): Int = 31 * positionsHashCode() + spaceBelowX.contentHashCode()
 }
 
 /** Canonical QWERTY geometry and polyline math used by both SwipeDecoder and KeyboardView. */
@@ -198,12 +203,12 @@ object SwipeGeometry {
         }
     }
 
-    /** Classic QWERTY letter positions, with the Space neighbors of the design that uses them. */
-    fun classicLetterGeometry(spaceNeighbors: String): KeyGeometry = KeyGeometry(
+    /** Classic QWERTY letter positions, with the Space keys below letters of the design that uses them. */
+    fun classicLetterGeometry(spaceBelowX: FloatArray): KeyGeometry = KeyGeometry(
         keyX = KEY_X.copyOf(),
         keyY = KEY_Y.copyOf(),
         maxLetterRowY = ROW_ASPECT * 2f,
-        spaceNeighbors = spaceNeighbors,
+        spaceBelowX = spaceBelowX,
     )
 
     /** The classic layout's geometry, the same instance `computeKeyGeometry(CLASSIC)` returns; engines start on it. */

@@ -16,6 +16,7 @@ import java.util.Arrays
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ln
+import kotlin.math.sqrt
 
 data class TapSuggestion(
     val word: String,
@@ -112,6 +113,7 @@ class TapWordSuggester private constructor(
         val keyY: FloatArray,
         val xWeight: FloatArray,
         val geometry: KeyGeometry = SwipeGeometry.DEFAULT_GEOMETRY,
+        val spaceReach: TouchCalibration.SpaceReach = TouchCalibration.SpaceReach.NONE,
     ) {
         companion object {
             val DEFAULT: CalibratedKeyCenters = fromProfile(TouchCalibration.EMPTY, SwipeGeometry.DEFAULT_GEOMETRY)
@@ -128,13 +130,13 @@ class TapWordSuggester private constructor(
                         val cal = profile.forChar(('a'.code + i).toChar()) ?: continue
                         kx[i] += cal.biasX
                         ky[i] += cal.biasY * SwipeGeometry.ROW_ASPECT
-                        // Gentle Gaussian inverse-variance weighting around typical ~0.30u thumb scatter.
+                        // Gentle Gaussian inverse-variance weighting around typical thumb scatter.
                         val sigma = cal.stdX.coerceIn(0.22f, 0.48f)
-                        val ratio = 0.30f / sigma
+                        val ratio = TYPICAL_PRESS_STD_X / sigma
                         xw[i] = (0.75f + 0.25f * ratio * ratio).coerceIn(0.75f, 1.35f)
                     }
                 }
-                return CalibratedKeyCenters(kx, ky, xw, geometry)
+                return CalibratedKeyCenters(kx, ky, xw, geometry, profile.spaceReach)
             }
         }
     }
@@ -776,6 +778,7 @@ class TapWordSuggester private constructor(
                 addMultiWordChainSplits(
                     rawWord = rawWord,
                     lower = lower,
+                    tapPoints = if (hasTapPoints) tapPoints else null,
                     ctx = ctx,
                     includeCompletions = includeCompletions,
                     push = ::push,
@@ -1840,12 +1843,13 @@ class TapWordSuggester private constructor(
 
     /**
      * Multi-word spacebar-miss chain beam decoder (Issue 04: e.g. `"Ibjustvjee"` -> `"I just need"`).
-     * Treats bottom-row `v/b/n/m` hits as low-cost noisy Spacebar boundaries and supports fuzzy
+     * Treats presses on letters above Space ([missedSpaceEvidence]) as noisy Space boundaries and supports fuzzy
      * 1-key neighbor words (plus prefix completion on the trailing unfinished word).
      */
     private fun addMultiWordChainSplits(
         rawWord: String,
         lower: String,
+        tapPoints: List<SwipePoint?>?,
         ctx: ScoreCtx,
         includeCompletions: Boolean,
         push: (String, TapSuggestion.Kind, Float, Boolean, Boolean) -> Unit,
@@ -1871,7 +1875,7 @@ class TapWordSuggester private constructor(
                 val lastWordId = lastWord?.wordId ?: ctx.prevId
                 val lastWordNorm = lastWord?.lower ?: ctx.prevNorm
 
-                // Try word ending before end of string (followed by missed space or v/b/n/m hit)
+                // Try word ending before end of string (followed by a missed Space, or a letter above Space pressed instead)
                 val maxSegLen = minOf(9, remaining)
                 for (segLen in 1..maxSegLen) {
                     val endPos = pos + segLen
@@ -1913,10 +1917,11 @@ class TapWordSuggester private constructor(
                     if (nextFuzzy > 2) continue
                     val lm = lmBitsForPrev(entry.rank, entry.wordId, entry.lower, lastWordId, lastWordNorm, ctx) * 0.55f
 
-                    // Transition A: bottom-row v/b/n char hit instead of Spacebar
+                    // Transition A: a letter above Space pressed instead of Space, charged for its press
                     val boundaryChar = lower[endPos]
-                    if (boundaryChar in BOTTOM_SPACE_NEIGHBORS && endPos + 1 < len) {
-                        nextBeam.add(BeamState(endPos + 1, st.words + entry, st.cost + editCost + lm + 0.85f, nextFuzzy))
+                    if (boundaryChar in ctx.cal.geometry.spaceNeighbors && endPos + 1 < len) {
+                        val evidence = missedSpaceEvidence(boundaryChar, tapPoints?.getOrNull(endPos), ctx.cal)
+                        nextBeam.add(BeamState(endPos + 1, st.words + entry, st.cost + editCost + lm + 0.85f + evidence.cost, nextFuzzy))
                     }
                     // Transition B: pure missed Spacebar (only when exact or short common word to limit branching)
                     if (editCost <= 0.2f && entry.rank <= 1_500) {
@@ -2006,18 +2011,18 @@ class TapWordSuggester private constructor(
             }
         }
 
-        // Bottom-row v/b/n key hit instead of spacebar + compound 1-key slip ("inbthe" -> "in the", "oiecebof" -> "piece of", "sayvrude" -> "say rude")
+        // A letter above Space pressed instead of Space + compound 1-key slip ("inbthe" -> "in the", "oiecebof" -> "piece of", "sayvrude" -> "say rude")
+        val spaceNeighbors = ctx.cal.geometry.spaceNeighbors
         for (i in 1 until lower.length - 1) {
             val mid = lower[i]
-            if (mid !in BOTTOM_SPACE_NEIGHBORS) continue
+            if (mid !in spaceNeighbors) continue
             val leftMatches = fuzzyWords(lower.substring(0, i), maxRank = 3_000, limit = 2)
             if (leftMatches.isEmpty()) continue
             val rightMatches = fuzzyWords(lower.substring(i + 1), maxRank = 3_000, limit = 3)
             if (rightMatches.isEmpty()) continue
-            // Only a press in the lowest letter row's Space-facing part counts, whatever the row count.
-            // The centers' own geometry, so a concurrent layout switch cannot mix two layouts.
-            val isLowSpaceHit = hasTapPoints && (tapPoints!![i]?.y ?: 0f) >= ctx.cal.geometry.lowSpaceHitY
-            val yBonus = if (isLowSpaceHit) 1.0f else 0f
+            // Scored against the centers' own geometry and Space reach, so a concurrent layout switch cannot mix two layouts.
+            val evidence = missedSpaceEvidence(mid, if (hasTapPoints) tapPoints!![i] else null, ctx.cal)
+            val isLowSpaceHit = evidence.isLow
             for ((left, leftEdit) in leftMatches) {
                 for ((right, rightEdit) in rightMatches) {
                     if (leftEdit > 0.2f && rightEdit > 0.2f) continue
@@ -2034,29 +2039,69 @@ class TapWordSuggester private constructor(
                         ctx.personal.bigramBoostBits(left.lower, right.lower) > 0f
                     val fuzzySplitOverhead = if (hasFuzzy) 1.0f else 0f
                     val ungrammaticalFuzzyPenalty = if (hasFuzzy && !hasBigram) 1.35f else 0f
-                    val ungrammaticalVbnPenalty = if (!hasBigram && !isLowSpaceHit) 1.45f else 0f
+                    val ungrammaticalNeighborPenalty = if (!hasBigram && !isLowSpaceHit) 1.45f else 0f
                     val rareUngrammaticalPenalty = if (!hasBigram && maxOf(left.rank, right.rank) > 12_000) 2.2f else 0f
                     val spatialCost = splitSpatialCost(left.lower, right.lower, i + 1)
                     val exactSpaceSplit = !hasFuzzy &&
                         left.rank <= 8_000 &&
                         right.rank <= 8_000 &&
                         (isLowSpaceHit || (left.lower.length >= 3 && right.lower.length >= 3))
-                    val autoOk = exactSpaceSplit || (
-                        left.rank <= 2_500 &&
-                            right.rank <= 2_500 &&
-                            editExtra <= 2.4f &&
-                            (!hasFuzzy || hasBigram)
+                    // Replacing a typed letter commits on its own only when the press itself supports Space.
+                    val autoOk = evidence.supportsAutoCommit && (
+                        exactSpaceSplit || (
+                            left.rank <= 2_500 &&
+                                right.rank <= 2_500 &&
+                                editExtra <= 2.4f &&
+                                (!hasFuzzy || hasBigram)
+                            )
                         )
                     push(
                         styleCandidate(rawWord, phrase),
                         TapSuggestion.Kind.SPLIT,
-                        3.8f + spatialCost - yBonus + fuzzySplitOverhead + editExtra + ungrammaticalFuzzyPenalty + ungrammaticalVbnPenalty + rareUngrammaticalPenalty + pairCost,
+                        3.8f + spatialCost + evidence.cost + fuzzySplitOverhead + editExtra + ungrammaticalFuzzyPenalty + ungrammaticalNeighborPenalty + rareUngrammaticalPenalty + pairCost,
                         autoOk,
                         false,
                     )
                 }
             }
         }
+    }
+
+    /**
+     * How a press on a letter above Space reads as a missed Space, as a cost added to the split.
+     * [isLow]: it landed in the lower, Space-facing part of its key ([LOW_PRESS_BONUS] off).
+     * [reachCost]: zero within [SPACE_REACH_FREE_SIGMAS] of where Space presses land on this layout
+     * and height, then the Gaussian log-likelihood beyond; [reachMeasured] when that comes from this
+     * layout's measured [TouchCalibration.SpaceReach], otherwise from the Space key's own span (the
+     * presses' place on it unknown, so taken as spread evenly over it).
+     */
+    private class MissedSpaceEvidence(val isLow: Boolean, val reachCost: Float, val reachMeasured: Boolean) {
+        val cost: Float get() = reachCost - if (isLow) LOW_PRESS_BONUS else 0f
+
+        // An unmeasured reach cannot tell which letters Space presses reach, so only a low press commits.
+        val supportsAutoCommit: Boolean get() = reachCost == 0f && (reachMeasured || isLow)
+    }
+
+    private fun missedSpaceEvidence(letter: Char, press: SwipePoint?, cal: CalibratedKeyCenters): MissedSpaceEvidence {
+        val idx = letter - 'a'
+        val g = cal.geometry
+        val measured = cal.spaceReach.isReady
+        val (meanX, stdX) = if (measured) {
+            cal.spaceReach.meanX to cal.spaceReach.stdX
+        } else {
+            val left = g.spaceBelowX[2 * idx]
+            val right = g.spaceBelowX[2 * idx + 1]
+            (left + right) / 2f to (right - left) / sqrt(12f)
+        }
+        // Without a press position, the key's center stands in for it.
+        val x = press?.x ?: cal.keyX[idx]
+        val z = abs(x - meanX) / maxOf(stdX, TYPICAL_PRESS_STD_X)
+        val reachCost = if (z > SPACE_REACH_FREE_SIGMAS) 0.5f * (z * z - SPACE_REACH_FREE_SIGMAS * SPACE_REACH_FREE_SIGMAS) else 0f
+        return MissedSpaceEvidence(
+            isLow = press != null && g.isLowOnKey(letter, press.y),
+            reachCost = reachCost,
+            reachMeasured = measured,
+        )
     }
 
     private fun pairPhraseScore(left: LexEntry, right: LexEntry, ctx: ScoreCtx): Float {
@@ -2354,10 +2399,12 @@ class TapWordSuggester private constructor(
         private const val REAL_WORD_COMMON_RANK = 4_000
         private const val EXACT_SPLIT_MAX_RANK = 30_000
         private const val CONTACT_NAME_RANK = 1_500
-        // Letters measured in telemetry as pressed instead of Space on classic QWERTY. Not yet each layout's
-        // KeyGeometry.spaceNeighbors: widening it lets a centered `c` auto-split "outcone" into "out one"
-        // until the split decoders score the replaced press itself (docs/issues/04).
-        private const val BOTTOM_SPACE_NEIGHBORS = "vbn"
+        // One thumb press's horizontal scatter, in canonical key widths; narrower measured spreads count as this.
+        private const val TYPICAL_PRESS_STD_X = 0.30f
+        // Every accepted letter-for-Space fix on a measured layout (20, the farthest at 3.05) landed within
+        // 3.5 standard deviations of that layout's Space presses (docs/issues/04).
+        private const val SPACE_REACH_FREE_SIGMAS = 3.5f
+        private const val LOW_PRESS_BONUS = 1.0f
         private const val CONTEXT_CACHE_BONUS = 4.2f
         private const val DOCUMENT_CONTEXT_CORR_BONUS = 1.45f
         private const val PROPER_NOUN_PRIOR_PENALTY = 1.1f

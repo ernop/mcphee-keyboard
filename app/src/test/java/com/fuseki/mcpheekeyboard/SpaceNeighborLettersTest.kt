@@ -42,6 +42,12 @@ class SpaceNeighborLettersTest {
         assertEquals("bcnvxz", SwipeGeometry.DEFAULT_GEOMETRY.spaceNeighbors)
     }
 
+    /** Letters with a Space key below, from row fractions as they are. */
+    private fun letters(rows: List<List<KeyDef>>): String {
+        val spans = KeyboardLayout.spaceBelowSpans(rows) { it }
+        return (0 until 26).filter { !spans[2 * it].isNaN() }.joinToString("") { ('a' + it).toString() }
+    }
+
     @Test
     fun splitShiftedAndMissingSpaceKeysAndSharedEdges() {
         val letters = listOf(KeyDef("a"), KeyDef("b"), KeyDef("c"), KeyDef("d"))
@@ -49,13 +55,13 @@ class SpaceNeighborLettersTest {
         fun space(width: Float) = KeyDef(" ", KeyCode.SPACE, width)
 
         // Split Space: one under `a`, one under `d`.
-        assertEquals("ad", KeyboardLayout.spaceNeighborLetters(listOf(letters, listOf(space(1f), special(2f), space(1f)))))
+        assertEquals("ad", letters(listOf(letters, listOf(space(1f), special(2f), space(1f)))))
         // Shifted Space under `b` and `c`; `a` and `d` only share an edge with it.
-        assertEquals("bc", KeyboardLayout.spaceNeighborLetters(listOf(letters, listOf(special(1f), space(2f), special(1f)))))
+        assertEquals("bc", letters(listOf(letters, listOf(special(1f), space(2f), special(1f)))))
         // No Space row below the letters.
-        assertEquals("", KeyboardLayout.spaceNeighborLetters(listOf(letters, listOf(special(4f)))))
+        assertEquals("", letters(listOf(letters, listOf(special(4f)))))
         // Every letter a merged key represents counts, not only the one it types.
         val merged = listOf(KeyDef("qz", code = 'z'.code, mergedChars = "qz"), KeyDef("e"))
-        assertEquals("qz", KeyboardLayout.spaceNeighborLetters(listOf(merged, listOf(space(1f), special(1f)))))
+        assertEquals("qz", letters(listOf(merged, listOf(space(1f), special(1f)))))
     }
 }
