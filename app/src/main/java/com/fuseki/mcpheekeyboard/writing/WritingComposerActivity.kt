@@ -944,7 +944,8 @@ class WritingComposerActivity : AppCompatActivity() {
     }
 
     private fun performUndo() {
-        flushWaitingArchiveSave()
+        // A waiting save of another draft runs in that draft's session; the restored text is saved next.
+        if (draft.undoIsOtherDraft) flushWaitingArchiveSave()
         val prev = draft.undo() ?: return
         undoBtn.visibility = View.GONE
         suppressTextWatcher = true
@@ -952,6 +953,7 @@ class WritingComposerActivity : AppCompatActivity() {
         editor.setSelection(prev.length)
         suppressTextWatcher = false
         scheduleAnalysis(delayMs = 0L)
+        scheduleAutoArchive()
     }
 
     private fun sendBackToHostApp() {
