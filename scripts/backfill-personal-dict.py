@@ -2,9 +2,8 @@
 """Backfill McPhee Keyboard's on-device personal dictionary and contact names from local typing corpora.
 
 Reads local typing sources (PC telemetry SQLite, phone telemetry SQLite, and optionally sent Gmail
-via the `gmail` CLI), filters out words already covered natively by bundled en-30k + Hunspell
-en_US_2026 + common-names-en.txt, rejects likely typos via OSA-1 proximity and multi-session
-corroboration, writes a private audit report under ~/.local/state/mcphee-personal-backfill/ (0600),
+via the `gmail` CLI), accounts for the keyboard vocabulary, scores independent evidence of usage,
+applies private overrides, writes a private audit report under ~/.local/state/mcphee-personal-backfill/ (0600),
 and with --apply imports accepted entries into the connected Android device via
 PersonalKnowledgeSyncProvider (`adb shell content call`).
 """
@@ -18,8 +17,10 @@ import email.utils
 import json
 import os
 import re
+import shlex
 import sqlite3
 import stat
+import string
 import subprocess
 import sys
 import unicodedata
@@ -33,7 +34,7 @@ DEFAULT_PHONE_DB = REPO_ROOT / "eval" / "data" / "latest.db"
 DEFAULT_OUT_DIR = Path.home() / ".local" / "state" / "mcphee-personal-backfill"
 SYNC_URI = "content://com.fuseki.mcpheekeyboard.personal_sync"
 
-TOKEN_RE = re.compile(r"\b[A-Za-z][A-Za-z'\u2019]{1,23}\b")
+TOKEN_RE = re.compile(r"\b[A-Za-z][A-Za-z'\u2019]+\b")
 URL_OR_EMAIL_RE = re.compile(
     r"https?://\S+|www\.\S+|\S+@\S+\.\S+|/[A-Za-z0-9_./-]{2,}|[A-Za-z0-9_]+(?:_[A-Za-z0-9_]+)+"
 )
@@ -62,73 +63,46 @@ CONTACT_NOISE_TOKENS = frozenset({
     "news", "press", "media", "jobs", "careers", "hr", "legal", "privacy",
 })
 
-# Keyboard-mash and common chat typos that should never be imported as custom words.
-BLOCKED_NONWORDS = frozenset({
-    "asdf", "asdfg", "qwer", "qwert", "hjkl", "zxcv", "wasd", "hhhh", "haha",
-    "hahaha", "ahahaha", "hehe", "hehehe", "lmao", "lmfao", "rofl", "omg",
-    "idk", "imo", "imho", "tbh", "fyi", "btw", "brb", "afk", "ttyl",
-    "teh", "taht", "thsi", "wiht", "adn", "jsut", "waht", "thier", "woudl",
-    "coudl", "shoudl", "becuase", "definately", "realy", "probaly", "acutally",
-    "keybaord", "dont", "cant", "wont", "didnt", "doesnt",
-    "isnt", "arent", "wasnt", "werent", "havent", "hasnt", "hadnt", "wouldnt",
-    "couldnt", "shouldnt", "thats", "whats", "heres", "theres", "youre",
-    "theyre", "weve", "youve", "theyve", "ive", "youll", "theyll",
-    "http", "https", "html", "json", "yaml", "toml", "null", "true", "false",
-    "const", "println", "printf", "stdout", "stderr", "argv", "argc", "chmod",
-    "mkdir", "rmdir", "grep", "rsync", "sudo", "bash", "zsh", "localhost",
-})
 
-# Common short ALL-CAPS acronyms allowed if genuinely used across sessions.
-VOWELLESS_ACRONYMS_OK = frozenset({
-    "adb", "apk", "api", "app", "aws", "cli", "cpu", "css", "csv", "db", "dns",
-    "dpi", "dpx", "env", "fps", "git", "gpu", "gui", "http", "https", "ide",
-    "ime", "ios", "ipc", "jpg", "jpeg", "jwt", "kb", "kbs", "lan", "llm",
-    "llms", "mac", "mcp", "nas", "nvme", "ocr", "os", "pdf", "pdfs", "png",
-    "pngs", "pr", "prs", "ram", "rgb", "rpc", "rss", "rtx", "sdk", "sgf",
-    "sms", "sql", "ssd", "ssh", "ssl", "svg", "tcp", "tls", "tnas", "tts",
-    "udp", "ui", "url", "urls", "usb", "ux", "vm", "vms", "vpn", "vps",
-    "wal", "wav", "xml", "zram",
-})
+def load_overrides(path: Path) -> Dict[str, Tuple[str, str]]:
+    """Optional local decisions. Each spelling has exactly one disposition."""
+    if not path.exists():
+        return {}
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict) or raw.keys() - {"custom_words", "contact_names", "exclude"}:
+        raise ValueError("Expected custom_words, contact_names and/or exclude arrays in overrides.json")
+    decisions = {}
+    for group, words in raw.items():
+        if not isinstance(words, list):
+            raise ValueError(f"{group} must be an array")
+        for index, word in enumerate(words):
+            if not isinstance(word, str) or not re.fullmatch(r"[A-Za-z]+(?:'[A-Za-z]+)*", word):
+                raise ValueError(f"Invalid single spelling at {group}[{index}]")
+            if group == "contact_names" and len(word) < 2:
+                raise ValueError(f"Contact name too short at index {index}")
+            if word.lower() in decisions:
+                raise ValueError(f"Duplicate override at {group}[{index}]")
+            decisions[word.lower()] = group, word
+    return decisions
+
+
+def edit_neighbors(word: str) -> Iterable[str]:
+    """Generate the OSA-1 neighborhood instead of truncating the reference dictionary."""
+    for i in range(len(word) + 1):
+        left, right = word[:i], word[i:]
+        if right:
+            yield left + right[1:]
+        if len(right) > 1 and right[0] != right[1]:
+            yield left + right[1] + right[0] + right[2:]
+        for ch in string.ascii_lowercase:
+            yield left + ch + right
+            if right and ch != right[0]:
+                yield left + ch + right[1:]
 
 
 def fold_ascii(raw: str) -> str:
     norm = unicodedata.normalize("NFKD", raw.replace("\u2019", "'"))
     return "".join(ch for ch in norm if unicodedata.category(ch) not in ("Mn", "Me", "Mc"))
-
-
-def has_vowel(word: str) -> bool:
-    return any(c in "aeiouy" for c in word.lower())
-
-
-def osa_dist_is_1(a: str, b: str) -> bool:
-    """Fast exact check whether Optimal String Alignment distance between a and b is <= 1."""
-    la, lb = len(a), len(b)
-    if abs(la - lb) > 1:
-        return False
-    if a == b:
-        return True
-    if la == lb:
-        diffs = [i for i in range(la) if a[i] != b[i]]
-        if len(diffs) == 1:
-            return True
-        if len(diffs) == 2 and diffs[1] == diffs[0] + 1:
-            i, j = diffs[0], diffs[1]
-            return a[i] == b[j] and a[j] == b[i]
-        return False
-    # Insertion / deletion of 1 char
-    short, long_ = (a, b) if la < lb else (b, a)
-    i = j = 0
-    skipped = False
-    while i < len(short) and j < len(long_):
-        if short[i] == long_[j]:
-            i += 1
-            j += 1
-        elif not skipped:
-            skipped = True
-            j += 1
-        else:
-            return False
-    return True
 
 
 def _compile_hunspell_cond(cond: str, is_prefix: bool) -> Optional[re.Pattern]:
@@ -143,16 +117,16 @@ def load_hunspell_lowercase_words(aff_path: Path, dic_path: Path) -> Tuple[Set[s
     """Expands Hunspell .aff/.dic into (lowercase_words, capitalized_lower_words)."""
     pfx_rules: Dict[str, Tuple[bool, List[Tuple[str, str, Optional[re.Pattern]]]]] = {}
     sfx_rules: Dict[str, Tuple[bool, List[Tuple[str, str, Optional[re.Pattern]]]]] = {}
-    no_suggest_flag = ""
+    compound_only = ""
 
-    with aff_path.open("r", encoding="utf-8", errors="replace") as f:
+    with aff_path.open("r", encoding="utf-8") as f:
         for line in f:
             parts = line.strip().split()
             if not parts:
                 continue
             cmd = parts[0]
-            if cmd == "NOSUGGEST" and len(parts) >= 2:
-                no_suggest_flag = parts[1]
+            if cmd == "ONLYINCOMPOUND" and len(parts) >= 2:
+                compound_only = parts[1]
             elif cmd in ("PFX", "SFX") and len(parts) >= 4:
                 flag = parts[1]
                 target = pfx_rules if cmd == "PFX" else sfx_rules
@@ -172,10 +146,10 @@ def load_hunspell_lowercase_words(aff_path: Path, dic_path: Path) -> Tuple[Set[s
             return
         if w[0].islower() and w.islower():
             lower_words.add(w)
-        elif w[0].isupper():
+        elif any("A" <= ch <= "Z" for ch in w):
             cap_lower_words.add(w.lower())
 
-    with dic_path.open("r", encoding="utf-8", errors="replace") as f:
+    with dic_path.open("r", encoding="utf-8") as f:
         first = True
         for line in f:
             s = line.strip()
@@ -190,8 +164,7 @@ def load_hunspell_lowercase_words(aff_path: Path, dic_path: Path) -> Tuple[Set[s
                 stem, flags = token.split("/", 1)
             else:
                 stem, flags = token, ""
-            if no_suggest_flag and no_suggest_flag in flags:
-                record(stem)
+            if compound_only and compound_only in flags:
                 continue
             record(stem)
             cross_pfx: List[str] = []
@@ -239,20 +212,16 @@ def load_bundled_dictionaries(assets_dir: Path) -> Tuple[List[str], Set[str], Se
 
     aff = vendor_dir / "typo" / "en_US_2026.aff"
     dic = vendor_dir / "typo" / "en_US_2026.dic"
-    if not dic.exists():
-        aff = vendor_dir / "typo" / "en_US.aff"
-        dic = vendor_dir / "typo" / "en_US.dic"
     hunspell_lower, hunspell_cap = load_hunspell_lowercase_words(aff, dic)
 
     names_lower: Set[str] = set()
     names_path = assets_dir / "names" / "common-names-en.txt"
-    if names_path.exists():
-        with names_path.open("r", encoding="utf-8") as f:
-            for line in f:
-                s = line.strip()
-                if s and not s.startswith("#"):
-                    names_lower.add(s.lower())
-                    names_lower.add(re.sub(r"[^a-z]", "", s.lower()))
+    with names_path.open("r", encoding="utf-8") as f:
+        for line in f:
+            s = line.strip()
+            if s and not s.startswith("#"):
+                names_lower.add(s.lower())
+                names_lower.add(re.sub(r"[^a-z]", "", s.lower()))
 
     return en30k, hunspell_lower, hunspell_cap, names_lower
 
@@ -314,8 +283,6 @@ def tokenize_clean_prose(text: str) -> List[str]:
 
 
 def mine_pc_telemetry(db_path: Path) -> List[Tuple[str, List[str]]]:
-    if not db_path.exists():
-        return []
     con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     docs: List[Tuple[str, List[str]]] = []
     try:
@@ -332,45 +299,45 @@ def mine_pc_telemetry(db_path: Path) -> List[Tuple[str, List[str]]]:
 
 
 def mine_phone_telemetry(db_path: Path) -> List[Tuple[str, List[str]]]:
-    """Deduplicates phone texts by message_id so multi-edit sessions of one draft count once."""
-    if not db_path.exists():
-        return []
+    """Keep the latest revision per message and count a legacy close/final mirror once."""
     con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     by_msg: Dict[str, str] = {}
+    last_draft: Dict[int, str] = {}
     try:
-        tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        if "draft_commits" in tables:
-            for cid, mid, text in con.execute(
-                "SELECT id, message_id, text FROM draft_commits WHERE text IS NOT NULL"
-            ):
-                key = f"msg:{mid}" if mid else f"commit:{cid}"
-                if len(text) > len(by_msg.get(key, "")):
-                    by_msg[key] = text
-        if "typing_sessions" in tables:
-            for sid, mid, text in con.execute(
-                "SELECT id, message_id, final_text FROM typing_sessions WHERE final_text IS NOT NULL"
-            ):
-                key = f"msg:{mid}" if mid else f"sess:{sid}"
-                if len(text) > len(by_msg.get(key, "")):
-                    by_msg[key] = text
+        for sid, trigger, text, mid, is_final, row_id in con.execute("""
+            SELECT d.session_id AS sid, d.trigger, d.text,
+                   CASE WHEN d.trigger = 'session_close' THEN s.message_id ELSE d.message_id END,
+                   0 AS is_final, d.id AS row_id
+            FROM draft_commits d LEFT JOIN typing_sessions s ON d.session_id = s.id
+            WHERE length(d.text) > 0
+            UNION ALL
+            SELECT id, NULL, final_text, message_id, 1, id FROM typing_sessions
+            WHERE length(final_text) > 0
+            ORDER BY sid, is_final, row_id
+        """):
+            text = text.strip()
+            if not text:
+                continue
+            previous = last_draft.get(sid)
+            if is_final or trigger == "session_close":
+                if previous == text:
+                    continue
+                # Focus-time identity is only reliable until the first send or clear.
+                if previous is not None:
+                    mid = None
+            key = f"msg:{mid}" if mid else (f"session:{sid}" if is_final else f"commit:{row_id}")
+            by_msg[key] = text
+            last_draft[sid] = text
     finally:
         con.close()
-    docs: List[Tuple[str, List[str]]] = []
-    for key, text in by_msg.items():
-        toks = tokenize_clean_prose(text)
-        if toks:
-            docs.append((f"phone:{key}", toks))
-    return docs
+    return [(f"phone:{key}", toks) for key, text in by_msg.items() if (toks := tokenize_clean_prose(text))]
 
 
 def _decode_gmail_b64(data: str) -> str:
     if not data:
         return ""
     padded = data + "=" * ((4 - len(data) % 4) % 4)
-    try:
-        return base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8", errors="replace")
-    except Exception:
-        return ""
+    return base64.b64decode(padded.encode("ascii"), altchars=b"-_", validate=True).decode("utf-8")
 
 
 def _extract_gmail_plain_body(payload: dict) -> str:
@@ -454,32 +421,46 @@ def classify_candidates(
     hunspell_lower: Set[str],
     hunspell_cap: Set[str],
     common_names_lower: Set[str],
+    overrides: Optional[Dict[str, Tuple[str, str]]] = None,
 ) -> Dict[str, object]:
-    """Classifies mined tokens into clean custom_words, contact_names, and rejected audit records."""
+    """Account for each distinct token, including singletons and already covered words."""
+    decisions = overrides or {}
+    spec = json.loads((ASSETS_DIR / "mcphee/spec/rules.json").read_text(encoding="utf-8"))
+    keyboard = json.loads((ASSETS_DIR / "mcphee/keyboard-vocabulary.json").read_text(encoding="utf-8"))
+    modern = spec["modernSupplement"]
+    reviewed = (set(keyboard["ranked"]) | set(keyboard["shortWords"]) |
+                {item["display"].lower() for item in spec["contractions"]} | set(modern["lowercase"]) | set(modern["cased"]) |
+                {w.lower() for group in keyboard["words"].values() for w in group})
+    blocked = set(spec["commonTypos"]) | set(keyboard["excluded"]) | set(keyboard["extraTypos"])
     en30k_set = set(en30k_list)
-    # Build length-bucketed top-10k English words for fast exact OSA<=1 typo rejection.
-    top_common_by_len: Dict[int, List[str]] = collections.defaultdict(list)
-    for w in en30k_list[:10_000]:
-        if w in hunspell_lower and len(w) >= 3:
-            top_common_by_len[len(w)].append(w)
+    # Proximity to another name or acronym is not evidence of a misspelled English word.
+    known = hunspell_lower | set(keyboard["ranked"]) | set(modern["lowercase"])
+    rank = {w: i for i, w in enumerate(en30k_list)}
 
-    def near_common_word(low: str) -> Optional[str]:
-        n = len(low)
-        for cand_len in (n - 1, n, n + 1):
-            for cw in top_common_by_len.get(cand_len, ()):
-                if cw != low and osa_dist_is_1(low, cw):
-                    return cw
+    def bundled(low: str) -> Optional[str]:
+        if low in reviewed:
+            return "supplement"
+        if low in common_names_lower:
+            return "common_name"
+        if len(low) < 3:
+            return None
+        if low in hunspell_lower:
+            if low in en30k_set or len(low) >= 5:
+                return "dictionary"
+            if len(low) == 4 and low not in keyboard["editorial"] and not re.fullmatch(
+                r"c?(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})", low
+            ):
+                return "short_candidate"
+        if low in hunspell_cap:
+            return "proper_candidate"
         return None
 
     stats: Dict[str, dict] = {}
 
     def ingest(source: str, docs: List[Tuple[str, List[str]]]) -> None:
         for doc_id, toks in docs:
-            seen_in_doc: Set[str] = set()
             for idx, tok in enumerate(toks):
                 low = tok.lower()
-                if len(low) < 2 or len(low) > 22:
-                    continue
                 st = stats.get(low)
                 if st is None:
                     st = {
@@ -488,167 +469,110 @@ def classify_candidates(
                         "phone_docs": set(),
                         "gmail_docs": set(),
                         "forms": collections.Counter(),
-                        "mid_sentence_cap": 0,
-                        "mid_sentence_lower": 0,
+                        "internal_caps": collections.Counter(),
+                        "capitalized_sources": set(),
+                        "phone_contexts": set(),
                     }
                     stats[low] = st
                 st["total"] += 1
                 st["forms"][tok] += 1
-                if idx > 0:
-                    if tok[0].isupper() and not tok.isupper():
-                        st["mid_sentence_cap"] += 1
-                    elif tok.islower():
-                        st["mid_sentence_lower"] += 1
-                if low not in seen_in_doc:
-                    seen_in_doc.add(low)
-                    st[f"{source}_docs"].add(doc_id)
+                if idx > 0 and tok[0].isupper() and not tok.isupper():
+                    st["internal_caps"][tok] += 1
+                    st["capitalized_sources"].add(source)
+                if source == "phone":
+                    left = toks[idx - 1].lower() if idx else None
+                    right = toks[idx + 1].lower() if idx + 1 < len(toks) else None
+                    st["phone_contexts"].add((left, right))
+                st[f"{source}_docs"].add(doc_id)
 
     ingest("pc", pc_docs)
     ingest("phone", phone_docs)
     ingest("gmail", gmail_docs)
 
-    custom_words: List[Tuple[str, dict]] = []
-    contact_names: Dict[str, dict] = {}
-    rejected: List[Tuple[str, str, dict]] = []
-
-    # 1. Seed contact_names from Gmail To/Cc display names (skipping standard lowercase English words
-    #    unless the user explicitly emailed them — TapWordSuggester still guards standard lowercase words).
-    for name in gmail_recipient_names:
-        low = name.lower()
-        if low in hunspell_lower and low not in common_names_lower:
-            continue
-        contact_names[low] = {
-            "display": name,
-            "source": "gmail_recipient",
-            "pc_docs": len(stats.get(low, {}).get("pc_docs", ())),
-            "gmail_docs": len(stats.get(low, {}).get("gmail_docs", ())),
-        }
-
-    # 2. Evaluate prose tokens across PC, phone, and sent Gmail.
-    for low, st in sorted(stats.items()):
-        pc_n = len(st["pc_docs"])
-        ph_n = len(st["phone_docs"])
-        gm_n = len(st["gmail_docs"])
-        clean_n = pc_n + gm_n
-        total_docs = pc_n + ph_n + gm_n
-        top_form, _ = st["forms"].most_common(1)[0]
-        meta = {
-            "display": top_form,
-            "total": st["total"],
-            "pc_docs": pc_n,
-            "phone_docs": ph_n,
-            "gmail_docs": gm_n,
-        }
-
-        if low in BLOCKED_NONWORDS:
-            if total_docs >= 2:
-                rejected.append((low, "blocked_nonword", meta))
+    custom_words = []
+    contact_names = {}
+    rejected = []
+    covered = []
+    recipients = {name.lower(): name for name in gmail_recipient_names}
+    for low in sorted(stats.keys() | decisions.keys() | recipients.keys()):
+        st = stats.get(low)
+        pc, phone, gmail = (len(st[f"{src}_docs"]) if st else 0 for src in ("pc", "phone", "gmail"))
+        contexts = len(st["phone_contexts"]) if st else 0
+        total = pc + phone + gmail
+        meta = {"total": st["total"] if st else 0, "pc_docs": pc, "phone_docs": phone,
+                "gmail_docs": gmail, "phone_contexts": contexts}
+        top = st["forms"].most_common(1)[0][0] if st else recipients.get(low, low)
+        if low in decisions:
+            group, display = decisions[low]
+            if group == "custom_words":
+                custom_words.append(dict(meta, word=display, source="override"))
+            elif group == "contact_names":
+                contact_names[low] = dict(meta, display=display, source="override")
+            else:
+                rejected.append(dict(meta, word=low, reason="excluded_by_user"))
             continue
 
-        # Apostrophe tokens: ignore regular possessives/contractions unless a known name.
-        if "'" in low:
+        caps = st["internal_caps"] if st else {}
+        capped = bool(st) and (len(st["capitalized_sources"]) >= 2 or
+                               (sum(caps.values()) >= 2 and sum(caps.values()) > st["forms"][low]))
+        acronym = bool(st) and top.isupper() and st["forms"][top] >= 2
+        coverage = bundled(low)
+        reason = None
+        if low in blocked or REPEATED_CHAR_RE.search(low):
+            reason = "known_typo_or_noise"
+        elif low in recipients and (low not in hunspell_lower or low in common_names_lower):
+            contact_names[low] = dict(meta, display=recipients[low], source="gmail_recipient")
             continue
-
-        # Already covered natively by bundled en_US_2026 Hunspell (5+ chars) or en-30k (including proper nouns like California, Linux, Tuesday).
-        if low in hunspell_lower and (len(low) >= 5 or low in en30k_set):
+        elif low in common_names_lower and low not in hunspell_lower and (gmail >= 2 or (pc >= 3 and capped)):
+            contact_names[low] = dict(meta, display=top if top[0].isupper() else low.capitalize(),
+                                      source="active_corpus_name")
             continue
-        if low in en30k_set and low in hunspell_cap:
+        elif coverage:
+            covered.append(dict(meta, word=low, source=coverage))
             continue
-
-        # Bundled person names actively used in sent mail or PC typing -> promote to contact_names tier
-        # so Ernest's real people outrank generic Census names (never polluting custom_words).
-        if low in common_names_lower:
-            if (gm_n >= 2 or (pc_n >= 3 and st["mid_sentence_cap"] >= st["mid_sentence_lower"])) and low not in hunspell_lower:
-                canon = top_form if top_form[0].isupper() else low.capitalize()
-                if low not in contact_names:
-                    contact_names[low] = {
-                        "display": canon,
-                        "source": "active_corpus_name",
-                        "pc_docs": pc_n,
-                        "gmail_docs": gm_n,
-                    }
-            continue
-
-        # Require solid multi-session corroboration:
-        # - >= 2 distinct sent emails, OR
-        # - >= 3 distinct PC sessions, OR
-        # - >= 2 across clean sources (PC + Gmail) plus phone presence, OR
-        # - >= 5 distinct phone sessions (strict because phone typing has high experimental typo noise).
-        corroborated = (
-            gm_n >= 2
-            or pc_n >= 3
-            or (clean_n >= 2 and total_docs >= 3)
-            or (ph_n >= 5 and clean_n >= 1)
-        )
-        if not corroborated:
-            if total_docs >= 3:
-                rejected.append((low, "insufficient_clean_corroboration", meta))
-            continue
-
-        # Reject length < 3 unless it is an explicit known tech acronym.
-        if len(low) < 3 and low not in VOWELLESS_ACRONYMS_OK:
-            rejected.append((low, "too_short", meta))
-            continue
-
-        # Reject code-only camelCase identifiers and repeated-char mashing.
-        if CODE_CAMEL_RE.match(top_form):
-            rejected.append((low, "camel_case_identifier", meta))
-            continue
-        if REPEATED_CHAR_RE.search(low):
-            rejected.append((low, "repeated_chars", meta))
-            continue
-
-        # Require vowel unless explicit tech acronym.
-        if not has_vowel(low) and low not in VOWELLESS_ACRONYMS_OK:
-            rejected.append((low, "no_vowel", meta))
-            continue
-
-        # Strong typo guard: reject words edit-1 away from top-10k English words unless strongly
-        # corroborated across clean sources as a deliberate proper/technical term.
-        near = near_common_word(low)
-        is_consistently_capped = st["mid_sentence_cap"] >= 2 and st["mid_sentence_cap"] > st["mid_sentence_lower"] * 2
-        if near is not None:
-            is_known_acronym = low in VOWELLESS_ACRONYMS_OK
-            strong_proper = is_consistently_capped and clean_n >= 3
-            strong_domain = (gm_n >= 3 or pc_n >= 6) and low not in BLOCKED_NONWORDS and len(low) >= 5
-            if not (is_known_acronym or strong_proper or strong_domain):
-                rejected.append((low, f"edit1_near_{near}", meta))
-                continue
-
-        # Choose clean canonical display form:
-        # - All-caps known acronym -> keep uppercase if majority uppercase (e.g. GPU, ADB, NAS, LLM)
-        # - Consistently Title-Cased mid-sentence -> Title Case (or mixed-case brand like McPhee)
-        # - Otherwise lowercase so sentence-start auto-cap and normal casing work naturally.
-        if low in VOWELLESS_ACRONYMS_OK and top_form.isupper():
-            display = top_form
-        elif is_consistently_capped or (low in hunspell_cap and top_form[0].isupper()):
-            display = top_form
+        elif "'" in low:
+            reason = "apostrophe_form"
+        elif len(low) < 3:
+            reason = "short_form"
+        elif CODE_CAMEL_RE.fullmatch(top) and contexts < 2:
+            reason = "identifier"
+        elif total < 3 and gmail < 2:
+            reason = "insufficient_documents"
+        elif pc + gmail == 0 and contexts < 2:
+            reason = "repeated_phone_context"
         else:
-            display = low
+            # Phone snapshots of the same phrase can survive many focus changes. A distinct
+            # context supplies a second witness. Vowels and edit distance alone are not vetoes.
+            near = min((w for w in edit_neighbors(low) if w in known),
+                       key=lambda w: (rank.get(w, len(rank)), w), default=None)
+            sources = sum(n > 0 for n in (pc, phone, gmail))
+            deliberate = acronym or capped or sources >= 2
+            if near and not deliberate:
+                reason = f"edit1_near_{near}"
+            else:
+                display = top if acronym or CODE_CAMEL_RE.fullmatch(top) else (caps.most_common(1)[0][0] if capped else low)
+                custom_words.append(dict(meta, word=display, source="corpus", near=near))
+                continue
+        rejected.append(dict(meta, word=low, display=top, reason=reason))
 
-        # If a token is consistently Title-Cased mid-sentence, absent from Hunspell & acronyms,
-        # and looks like an uncommon personal surname/first name (capitalized in Gmail/PC, not tech),
-        # keep it in custom_words only if lowercase or tech; wait — proper names from Gmail headers
-        # already went to contact_names above, while domain/project/place words go to custom_words.
-        meta["display"] = display
-        custom_words.append((display, meta))
-
-    custom_words.sort(key=lambda item: (-(item[1]["gmail_docs"] * 3 + item[1]["pc_docs"] * 2 + item[1]["phone_docs"]), item[0].lower()))
-    contact_list = sorted(contact_names.values(), key=lambda item: item["display"].lower())
-    rejected.sort(key=lambda item: (-(item[2]["gmail_docs"] + item[2]["pc_docs"] + item[2]["phone_docs"]), item[0]))
+    def order(row: dict):
+        return (-(row["pc_docs"] + row["phone_docs"] + row["gmail_docs"]), row["word"].lower())
 
     return {
-        "custom_words": [{"word": w, **m} for w, m in custom_words],
-        "contact_names": contact_list,
-        "rejected_sample": [{"word": w, "reason": r, **m} for w, r, m in rejected[:200]],
+        "custom_words": sorted(custom_words, key=order),
+        "contact_names": list(contact_names.values()),
+        "rejected": sorted(rejected, key=order),
+        "covered": sorted(covered, key=order),
         "summary": {
             "pc_docs": len(pc_docs),
             "phone_docs": len(phone_docs),
             "gmail_docs": len(gmail_docs),
             "gmail_recipient_names": len(gmail_recipient_names),
             "custom_words_selected": len(custom_words),
-            "contact_names_selected": len(contact_list),
+            "contact_names_selected": len(contact_names),
+            "covered_count": len(covered),
             "rejected_count": len(rejected),
+            "rejection_reasons": dict(collections.Counter(r["reason"].split("_near_")[0] for r in rejected)),
         },
     }
 
@@ -657,10 +581,10 @@ def adb_content_call(method: str, extras: Optional[List[Tuple[str, str, str]]] =
     cmd = ["adb", "shell", "content", "call", "--uri", SYNC_URI, "--method", method]
     if extras:
         for key, typ, val in extras:
-            cmd.extend(["--extra", f"{key}:{typ}:{val}"])
+            cmd.extend(["--extra", shlex.quote(f"{key}:{typ}:{val}")])
     proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    if proc.returncode != 0:
-        raise RuntimeError(f"adb content call {method} failed: {proc.stderr.strip() or proc.stdout.strip()}")
+    if proc.returncode != 0 or not re.search(r"\bok=true\b", proc.stdout):
+        raise RuntimeError(f"Personal dictionary sync failed at {method} (exit {proc.returncode})")
     return proc.stdout.strip()
 
 
@@ -712,12 +636,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         hunspell_lower=hunspell_lower,
         hunspell_cap=hunspell_cap,
         common_names_lower=common_names_lower,
+        overrides=load_overrides(args.out_dir / "overrides.json"),
     )
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
     os.chmod(args.out_dir, stat.S_IRWXU)
     plan_path = args.out_dir / "latest-plan.json"
-    with plan_path.open("w", encoding="utf-8") as f:
+    with open(plan_path, "w", encoding="utf-8", opener=lambda path, flags: os.open(path, flags, 0o600)) as f:
         json.dump(plan, f, indent=2, ensure_ascii=False)
     os.chmod(plan_path, stat.S_IRUSR | stat.S_IWUSR)
 

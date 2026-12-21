@@ -1087,48 +1087,30 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
         db.rawQuery(
             """
-            SELECT session_id, trigger, text, message_id
-            FROM $TABLE_DRAFT_COMMITS
-            WHERE length(text) > 0
-            ORDER BY id ASC
+            SELECT d.session_id AS sid, d.trigger, d.text,
+                   CASE WHEN d.trigger = 'session_close' THEN s.message_id ELSE d.message_id END,
+                   0 AS is_final, d.id AS row_id
+            FROM $TABLE_DRAFT_COMMITS d LEFT JOIN $TABLE_SESSIONS s ON d.session_id = s.id
+            WHERE length(d.text) > 0
+            UNION ALL
+            SELECT id, NULL, final_text, message_id, 1, id FROM $TABLE_SESSIONS
+            WHERE length(final_text) > 0
+            ORDER BY sid, is_final, row_id
             """.trimIndent(),
             null,
         ).use { cursor ->
             while (cursor.moveToNext()) {
-                val sid = cursor.getLong(0)
-                val trigger = cursor.getString(1)
-                val clean = cursor.getString(2)
-                val messageId = if (cursor.isNull(3)) null else cursor.getString(3)
-                if (!clean.isNullOrBlank()) {
-                    val source = if (trigger == "session_close") {
-                        PersonalTypingModel.TextSource.LEGACY_SESSION_CLOSE_DRAFT
-                    } else {
-                        PersonalTypingModel.TextSource.DRAFT_COMMIT
-                    }
-                    builder.addSessionText(clean, sessionId = sid, source = source, messageId = messageId)
+                val source = when {
+                    cursor.getInt(4) != 0 -> PersonalTypingModel.TextSource.SESSION_FINAL_TEXT
+                    cursor.getString(1) == "session_close" -> PersonalTypingModel.TextSource.LEGACY_SESSION_CLOSE_DRAFT
+                    else -> PersonalTypingModel.TextSource.DRAFT_COMMIT
                 }
-            }
-        }
-
-        db.rawQuery(
-            """
-            SELECT id, final_text
-            FROM $TABLE_SESSIONS
-            WHERE final_text IS NOT NULL AND length(final_text) > 0
-            ORDER BY id ASC
-            """.trimIndent(),
-            null,
-        ).use { cursor ->
-            while (cursor.moveToNext()) {
-                val sid = cursor.getLong(0)
-                val clean = cursor.getString(1)
-                if (!clean.isNullOrBlank()) {
-                    builder.addSessionText(
-                        clean,
-                        sessionId = sid,
-                        source = PersonalTypingModel.TextSource.SESSION_FINAL_TEXT,
-                    )
-                }
+                builder.addSessionText(
+                    cursor.getString(2),
+                    sessionId = cursor.getLong(0),
+                    source = source,
+                    messageId = cursor.getString(3),
+                )
             }
         }
 

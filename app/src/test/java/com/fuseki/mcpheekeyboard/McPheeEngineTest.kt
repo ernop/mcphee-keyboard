@@ -33,6 +33,14 @@ class McPheeEngineTest {
     }
 
     @Test
+    fun keyboardVocabularyDoesNotBecomeSpellingErrorsInTheEditor() = runBlocking {
+        engine.initialize()
+        val text = "Cupertino Palo Alto Los Gatos dumpsys nav cron vibecoders ADB pho botlike teh"
+        val report = engine.analyze(text, profile = "standard", caret = null, includeFixes = true)
+        assertEquals(listOf("teh"), report.issues.filter { it.classification == "misspelled" }.map { it.value })
+    }
+
+    @Test
     fun initializesCanonicalMcpheeAndReportsTimings() = runBlocking {
         val info = engine.initialize()
         assertEquals(McPheeEngine.ENGINE_VERSION, info.version)

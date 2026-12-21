@@ -1,5 +1,6 @@
 package com.fuseki.mcpheekeyboard.swipe
 
+import com.fuseki.mcpheekeyboard.mcphee.HunspellDictionary
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
 import java.util.Locale
 import kotlin.math.abs
@@ -77,6 +78,7 @@ class SwipeDecoder private constructor(
 
     private var lastCustomWords: List<String> = emptyList()
     private var lastContactNames: List<String> = emptyList()
+    private var lastIgnoredWords: Set<String> = emptySet()
 
     @Volatile
     private var activeSnapshot: DecoderSnapshot = DecoderSnapshot(
@@ -128,7 +130,11 @@ class SwipeDecoder private constructor(
     }
 
     fun updatePersonalModel(model: PersonalTypingModel) {
-        personalModel = model
+        synchronized(stateLock) {
+            val rebuild = model.learnedWords != personalModel.learnedWords
+            personalModel = model
+            if (rebuild) refreshOverlay(activeSnapshot.base)
+        }
     }
 
     /**
@@ -140,12 +146,7 @@ class SwipeDecoder private constructor(
         synchronized(stateLock) {
             if (activeSnapshot.base.geometry == newGeometry) return
             val builtState = geometryCache.getOrPut(newGeometry) { buildGeometryState(newGeometry) }
-            val rebuiltCustom = if (lastCustomWords.isEmpty() && lastContactNames.isEmpty()) {
-                CustomOverlay.emptyFor(builtState.geometry)
-            } else {
-                buildCustomOverlay(lastCustomWords, lastContactNames, builtState.geometry)
-            }
-            activeSnapshot = DecoderSnapshot(builtState, rebuiltCustom)
+            refreshOverlay(builtState)
         }
     }
 
@@ -185,51 +186,50 @@ class SwipeDecoder private constructor(
         get() = bigrams.size
 
     val customWordCount: Int
-        get() = activeSnapshot.custom.entries.size
+        get() = activeSnapshot.custom.entries.count { it.rank == CUSTOM_WORD_RANK }
 
     fun updateCustomWords(words: Collection<String>) {
         val snap = words.toList()
         synchronized(stateLock) {
             lastCustomWords = snap
-            val base = activeSnapshot.base
-            val rebuiltCustom = if (snap.isEmpty() && lastContactNames.isEmpty()) {
-                CustomOverlay.emptyFor(base.geometry)
-            } else {
-                buildCustomOverlay(snap, lastContactNames, base.geometry)
-            }
-            activeSnapshot = DecoderSnapshot(base, rebuiltCustom)
+            refreshOverlay(activeSnapshot.base)
         }
     }
 
     fun updateUserLists(
         customWords: Collection<String>,
         contactNames: Collection<String> = emptyList(),
+        ignoredWords: Collection<String> = emptyList(),
     ) {
-        val customSnap = customWords.toList()
-        val contactSnap = contactNames.toList()
         synchronized(stateLock) {
-            lastCustomWords = customSnap
-            lastContactNames = contactSnap
-            val base = activeSnapshot.base
-            val rebuiltCustom = if (customSnap.isEmpty() && contactSnap.isEmpty()) {
-                CustomOverlay.emptyFor(base.geometry)
-            } else {
-                buildCustomOverlay(customSnap, contactSnap, base.geometry)
-            }
-            activeSnapshot = DecoderSnapshot(base, rebuiltCustom)
+            lastCustomWords = customWords.toList()
+            lastContactNames = contactNames.toList()
+            lastIgnoredWords = ignoredWords.mapTo(HashSet()) { it.lowercase(Locale.US) }
+            refreshOverlay(activeSnapshot.base)
         }
+    }
+
+    private fun refreshOverlay(base: GeometryState) {
+        val learned = personalModel.learnedWords - lastIgnoredWords
+        val overlay = if (lastCustomWords.isEmpty() && lastContactNames.isEmpty() && learned.isEmpty()) {
+            CustomOverlay.emptyFor(base.geometry)
+        } else {
+            buildCustomOverlay(lastCustomWords, lastContactNames, learned, base.geometry)
+        }
+        activeSnapshot = DecoderSnapshot(base, overlay)
     }
 
     private fun buildCustomOverlay(
         words: List<String>,
         contactNames: List<String>,
+        learned: Set<String>,
         geom: KeyGeometry,
     ): CustomOverlay {
         val list = ArrayList<CustomEntry>(words.size + contactNames.size)
         val bucketLists = arrayOfNulls<ArrayList<CustomEntry>>(BUCKET_COUNT)
         val seen = HashSet<String>(words.size + contactNames.size)
 
-        fun appendEntries(source: List<String>, rank: Int, isPersonName: Boolean) {
+        fun appendEntries(source: Collection<String>, rank: Int, isPersonName: Boolean) {
             for (raw in source) {
                 val trimmed = raw.trim()
                 if (trimmed.isEmpty()) continue
@@ -279,6 +279,7 @@ class SwipeDecoder private constructor(
 
         appendEntries(words, CUSTOM_WORD_RANK, isPersonName = false)
         appendEntries(contactNames, CONTACT_NAME_RANK, isPersonName = true)
+        appendEntries(learned, EXTENDED_HUNSPELL_RANK, isPersonName = false)
 
         val frozenBuckets = arrayOfNulls<Array<CustomEntry>>(BUCKET_COUNT)
         for (i in 0 until BUCKET_COUNT) {
@@ -535,20 +536,18 @@ class SwipeDecoder private constructor(
                     bgBonus -
                     personalBonus
 
-            scored.add(ScoredSwipeCandidate(SwipeCandidate(word = display, score = finalScore), personName))
+            val deferToOrdinaryWord = personName || rank == EXTENDED_HUNSPELL_RANK
+            scored.add(ScoredSwipeCandidate(SwipeCandidate(word = display, score = finalScore), deferToOrdinaryWord))
         }
 
-        // Common person names never beat a plausible regular English swipe match for slot 0;
-        // they stay behind regular words for manual visual picking unless no regular word fits.
-        val bestNonNameScore = scored.filter { !it.personName }.minOfOrNull { it.candidate.score }
-        val bestNameScore = scored.filter { it.personName }.minOfOrNull { it.candidate.score }
-        val allowNamePrimary = bestNonNameScore == null ||
-            (bestNameScore != null && bestNonNameScore > bestNameScore + SWIPE_NAME_FALLBACK_GAP)
-
-        if (allowNamePrimary) {
-            scored.sortWith { a, b -> a.candidate.score.compareTo(b.candidate.score) }
-        } else {
-            scored.sortWith(compareBy<ScoredSwipeCandidate>({ it.personName }, { it.candidate.score }))
+        // Reserve only the winning slot for a plausible ordinary word. Sorting every name
+        // behind every ordinary word used to hide even excellent matches from the strip.
+        scored.sortBy { it.candidate.score }
+        if (scored.firstOrNull()?.deferToOrdinaryWord == true) {
+            val regular = scored.indexOfFirst { !it.deferToOrdinaryWord }
+            if (regular >= 0 && scored[regular].candidate.score <= scored.first().candidate.score + ORDINARY_WORD_MARGIN) {
+                scored.add(0, scored.removeAt(regular))
+            }
         }
         val deduped = ArrayList<SwipeCandidate>(min(maxResults, scored.size))
         val seenLower = HashSet<String>(maxResults * 2)
@@ -648,7 +647,7 @@ class SwipeDecoder private constructor(
 
     private class ScoredSwipeCandidate(
         val candidate: SwipeCandidate,
-        val personName: Boolean,
+        val deferToOrdinaryWord: Boolean,
     )
 
     companion object {
@@ -661,8 +660,7 @@ class SwipeDecoder private constructor(
         private const val STAGE1_TOP_N = 96
         private const val CUSTOM_WORD_RANK = 350
         private const val CONTACT_NAME_RANK = 1_500
-        private const val PERSON_NAME_BASE_RANK = 35_000
-        private const val SWIPE_NAME_FALLBACK_GAP = 1.6f
+        private const val ORDINARY_WORD_MARGIN = 1.6f
         private const val TURN_COS_THRESHOLD = 0.72f
         private const val INF_DIST = 1e9f
         private val EMPTY_FLOAT_ARRAY = FloatArray(0)
@@ -688,15 +686,6 @@ class SwipeDecoder private constructor(
             val wordToId = HashMap<String, Int>(rawWords.size * 3 / 2)
             for (i in rawWords.indices) {
                 wordToId[rawWords[i]] = i
-            }
-
-            val commonNameByLetters = HashMap<String, Pair<String, Int>>(commonNames.size * 2)
-            for (i in commonNames.indices) {
-                val disp = commonNames[i]
-                val letters = LexiconConstants.nameLettersKey(disp)
-                if (letters.length >= 2) {
-                    commonNameByLetters.putIfAbsent(letters, disp to i)
-                }
             }
 
             val capacityEstimate = 28_000
@@ -750,53 +739,11 @@ class SwipeDecoder private constructor(
                 addEntry(spec.display, spec.letters, spec.rank, wordToId[spec.letters] ?: -1, properNoun = false)
             }
 
-            for ((w, rank) in LexiconConstants.CORE_MISSING_WORDS) {
-                if (addedLower.add(w)) {
-                    addEntry(w, w, rank, wordToId[w] ?: -1, properNoun = false)
+            lexiconFilter.forEachIndexedWord(rawWords, wordToId, commonNames, HunspellDictionary.MAX_INDEX_LEN, includeLongLower = false) { word ->
+                if (word.tier != LexiconWordTier.NO_SUGGEST && addedLower.add(word.lower)) {
+                    addEntry(word.display, word.lower, word.rank, word.wordId,
+                        properNoun = word.tier == LexiconWordTier.PROPER_NOUN, personName = word.person)
                 }
-            }
-
-            for (i in rawWords.indices) {
-                val w = rawWords[i]
-                if (!LexiconConstants.isFilteredLexiconWord(w)) continue
-                val tier = lexiconFilter.classify(w)
-                if (tier == LexiconWordTier.REJECTED || tier == LexiconWordTier.NO_SUGGEST) continue
-                if (!addedLower.add(w)) continue
-                val personMeta = if (tier == LexiconWordTier.PROPER_NOUN) commonNameByLetters[w] else null
-                addEntry(
-                    display = personMeta?.first ?: w,
-                    letters = w,
-                    rank = i,
-                    wordId = i,
-                    properNoun = tier == LexiconWordTier.PROPER_NOUN,
-                    personName = personMeta != null,
-                )
-            }
-
-            var modernRank = 6_000
-            for (mw in LexiconConstants.MODERN_WORDS) {
-                if (addedLower.add(mw)) {
-                    addEntry(mw, mw, modernRank++, wordToId[mw] ?: -1, properNoun = false)
-                }
-            }
-
-            for (i in commonNames.indices) {
-                val disp = commonNames[i]
-                val letters = LexiconConstants.nameLettersKey(disp)
-                if (letters.length < 2) continue
-                if (letters in LexiconConstants.WEB_TYPO_TOKENS || letters in LexiconConstants.SKIP_STRIPPED) continue
-                val tier = lexiconFilter.classify(letters)
-                if (tier == LexiconWordTier.NO_SUGGEST) continue
-                if (tier == LexiconWordTier.STANDARD && lexiconFilter !== LexiconFilter.UNFILTERED) continue
-                if (!addedLower.add(letters)) continue
-                addEntry(
-                    display = disp,
-                    letters = letters,
-                    rank = PERSON_NAME_BASE_RANK + i,
-                    wordId = wordToId[letters] ?: -1,
-                    properNoun = true,
-                    personName = true,
-                )
             }
 
             val total = dispList.size

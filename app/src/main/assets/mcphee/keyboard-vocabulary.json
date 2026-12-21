@@ -1,0 +1,104 @@
+{
+  "ranked": {
+    "cannot": 260,
+    "backspace": 3800,
+    "rearrange": 4200,
+    "rearranged": 4800,
+    "rearranging": 5200,
+    "swipe": 3600,
+    "swiped": 4500,
+    "swiping": 4600,
+    "autocorrect": 4400,
+    "qwerty": 4800,
+    "screenshot": 3400,
+    "screenshots": 3900,
+    "unplug": 5000,
+    "dropdown": 5400,
+    "tooltip": 5800,
+    "trackpad": 5600,
+    "chatbot": 5200,
+    "roadmap": 5000,
+    "workflow": 4200,
+    "sidebar": 4600,
+    "checkbox": 5400,
+    "hotkey": 5800,
+    "keycap": 6200,
+    "keycaps": 6400,
+    "superkey": 6600,
+    "relayout": 6800
+  },
+  "shortWords": [
+    "of", "to", "in", "is", "on", "by", "it", "or", "be", "at", "as", "an",
+    "we", "us", "if", "my", "do", "no", "he", "up", "so", "am", "me", "go",
+    "oh", "ok", "hi", "ad", "ah", "eh", "ex", "ha", "id", "ox", "pi", "uh",
+    "um", "ya", "yo", "tv", "pm", "mr", "ms", "dr", "vs"
+  ],
+  "words": {
+    "places": [
+      "Alameda", "Alhambra", "Anaheim", "Aptos", "Arcata", "Berkeley", "Burbank", "Burlingame",
+      "Calabasas", "Campbell", "Capitola", "Carlsbad", "Chico", "Claremont", "Cupertino", "Daly",
+      "Encinitas", "Escondido", "Eureka", "Fremont", "Fresno", "Fullerton", "Gardena", "Gatos",
+      "Glendale", "Hayward", "Irvine", "Jose", "Laguna", "Livermore", "Malibu", "Mateo", "Menlo",
+      "Merced", "Milpitas", "Modesto", "Monterey", "Oakland", "Oceanside", "Palo", "Pasadena",
+      "Petaluma", "Pleasanton", "Pomona", "Redwood", "Reno", "Richmond", "Riverside", "Sacramento",
+      "Salinas", "Saratoga", "Sausalito", "SLC", "SLO", "Sonoma", "Stockton", "Sunnyvale",
+      "Torrance", "Ventura", "Walnut", "Yosemite"
+    ],
+    "computing": [
+      "ADB", "Android", "API", "APK", "autocomplete", "autocompleter", "autocompleters",
+      "autocompletion", "AWS", "backend", "backfill", "backport", "BIOS", "bitmask", "Bluetooth",
+      "boolean", "botlike", "buffer", "bytecode", "calc", "captcha", "CDN", "changelog", "chmod",
+      "Chromecast", "CLI", "clipboard", "codebase", "cooldown", "CPU", "CRM", "cron", "crontab",
+      "CSS", "CSV", "CUDA", "cybersecurity", "dashboard", "datastore", "debugger", "decompile",
+      "deprecate", "desc", "dev", "devs", "DHCP", "dirname", "distro", "Docker", "Dropbox", "DSL",
+      "dumpsys", "ecommerce", "emoji", "emojis", "Ethernet", "FAQ", "filename", "filesystem",
+      "Firefox", "frontend", "FTP", "fullscreen", "GCC", "gitignore", "Gradle",
+      "grep", "GUI", "HDMI", "hostname", "hotfix", "HTML", "httpd", "hyperlink", "IDE", "IME",
+      "installer", "IntelliJ", "IPC", "ISP", "joystick", "JVM", "keypress", "keystroke", "Kotlin",
+      "Kubernetes", "LAN", "laptop", "LCD", "LED", "Linux", "LLM", "LMS", "localhost", "lockin",
+      "logcat", "login", "logout", "MCP", "middleware", "mkdir", "MLX", "multitouch", "NAS", "NAT",
+      "nav", "NFC", "NVIDIA", "NVMe", "OAuth", "OCR", "OEM", "offline", "OLED", "PDF", "permalink",
+      "plugin", "plugins", "PNG", "popup", "PostgreSQL", "proj", "Python", "RAM", "reboot", "regex",
+      "repo", "repos", "retry", "RGB", "rollback", "RPC", "RSS", "rsync", "runtime",
+      "scrollable", "scrollbar", "SDK", "SEO", "signup", "smartphone", "snippet", "SQL", "SQLite",
+      "SSD", "SSH", "SSL", "stderr", "stdout", "sudo", "superuser", "SVG", "sync", "synced",
+      "syncing", "TCP", "telemetry", "thumbnail", "TLS", "touchscreen", "trackball", "Ubuntu",
+      "UDP", "uninstall", "URI", "URL", "USB", "username", "vibe", "vibecoder", "vibecoders",
+      "vibecoding", "viewport", "VPN", "VPS", "webhook", "webpage", "whitelist", "widget", "Xbox",
+      "XML", "YAML", "zram", "zsh"
+    ],
+    "chat": [
+      "AFK", "ASAP", "BRB", "BTW", "convo", "convos", "dems", "DIY", "ETA", "FYI", "gotta", "IDK",
+      "IMHO", "IMO", "IRL", "kinda", "legit", "LMAO", "LOL", "nah", "NVM", "obv", "ofc", "okie",
+      "OTOH", "plz", "ppl", "probs", "ROFL", "RSVP", "sorta", "SOTA", "thx", "TIL", "TLDR", "TTYL",
+      "wanna", "WIP", "yep", "yup"
+    ],
+    "everyday": [
+      "adaptor", "afterschool", "aluminium", "amongst", "behaviour", "behaviours", "cancelled",
+      "cancelling", "catalogue", "centre", "centres", "cheque", "colour", "colours",
+      "combinability", "combinable", "cookware", "defence", "ebook", "ebooks", "favourite",
+      "favourites", "fibre", "flavour", "gifter", "gifters", "harbour", "honour",
+      "jewellery", "labour", "licence", "livestream", "livestreaming", "metre", "metres",
+      "modelling", "neighbour", "neighbourhood", "noodle", "organisation", "organisations",
+      "organised", "personalise", "pho", "playstyle", "playstyles", "podcast", "podcasts",
+      "programme", "programmes", "recognised", "reusable", "shareable", "smoothie", "stackable",
+      "takeout", "theatre", "tofu", "transhumanism", "traveller", "travelling", "vegan",
+      "vegetarian", "vlog", "vlogger"
+    ]
+  },
+  "excluded": [
+    "http", "www", "gif", "href", "nbsp", "src", "mailto", "onclick", "bgcolor", "amphtml",
+    "htmlhead", "asdf", "asdfg", "qwer", "qwert", "hjkl", "zxcv"
+  ],
+  "editorial": [
+    "abbr", "advt", "avdp", "bdrm", "biog", "chge", "conj", "dded", "eccl", "ecol", "elev", "encl",
+    "ency", "foll", "furn", "geog", "geom", "hgwy", "incs", "ital", "masc", "mdse", "meas", "mtge",
+    "neut", "poss", "pron", "ques", "rcpt", "recd", "secy", "shpt", "supt", "terr", "tnpk", "wkly"
+  ],
+  "extraTypos": [
+    "abotu", "acutally", "ahve", "andthe", "aswell", "atthe", "bythe", "cna", "forthe", "fromthe",
+    "helpsearchmemberscalendar", "hvae", "infront", "inthe", "keybaord", "knwo", "lkie", "nad",
+    "ofthe", "onthe", "probaly", "realy", "shoudl", "thankyou", "tht", "tme", "tothe", "withthe",
+    "wnat", "yuo"
+  ]
+}

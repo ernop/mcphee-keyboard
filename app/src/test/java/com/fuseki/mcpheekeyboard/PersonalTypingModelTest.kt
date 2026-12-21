@@ -6,6 +6,7 @@ import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -268,6 +269,23 @@ class PersonalTypingModelTest {
                 addSessionText("see you soon", sessionId = 7L, messageId = "msg_b")
             },
         )
+        // Focus changes can produce several legacy or final snapshots of one message.
+        assertEquals(
+            2,
+            tokensFor {
+                addSessionText("see you soon", 7L, PersonalTypingModel.TextSource.LEGACY_SESSION_CLOSE_DRAFT, "a")
+                addSessionText("see you soon ", 7L, PersonalTypingModel.TextSource.SESSION_FINAL_TEXT, "a")
+                addSessionText("see you", 8L, PersonalTypingModel.TextSource.SESSION_FINAL_TEXT, "a")
+            },
+        )
+        // A new draft after a send cannot replace it using a stale focus-time message ID.
+        assertEquals(
+            4,
+            tokensFor {
+                addSessionText("see you", 7L, messageId = "a")
+                addSessionText("there soon", 7L, PersonalTypingModel.TextSource.SESSION_FINAL_TEXT, "a")
+            },
+        )
         // Pre-v5 rows without a message id each count, as before.
         assertEquals(
             6,
@@ -286,5 +304,52 @@ class PersonalTypingModelTest {
                 addSessionText("see you soon", sessionId = 8L, source = PersonalTypingModel.TextSource.SESSION_FINAL_TEXT)
             },
         )
+    }
+
+    @Test
+    fun inferredVocabularyIsSelectableWithoutBecomingADurableSave() {
+        val tap = loadSuggester()
+        fun train(): PersonalTypingModel {
+            val builder = PersonalTypingModel.Builder(tap::isVerifiedWord)
+            for (context in listOf("new", "a", "the")) {
+                builder.addSessionText("$context glimmerbox test teh dont https://linktoken.test")
+                builder.addSessionText("same garblish context $context")
+            }
+            return builder.build()
+        }
+        val model = train()
+        assertEquals(setOf("glimmerbox"), model.learnedWords)
+        tap.updatePersonalModel(model)
+        assertTrue(tap.isKnownWord("glimmerbox"))
+        assertFalse(tap.isVerifiedWord("glimmerbox"))
+        assertFalse(tap.needsBoundaryAutoCorrectCheck("glimmerbox"))
+        assertTrue(tap.suggest("glimmerbo").any { it.word == "glimmerbox" })
+        assertEquals(model.learnedWords, train().learnedWords)
+        val geom = com.fuseki.mcpheekeyboard.ui.KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.C16_C9_10K)
+        tap.updateLayoutGeometry(geom)
+        val code = "glimmerbox".map { geom.mergedGroupOf(it)[0] }.joinToString("")
+        assertTrue(tap.suggestForBoundary(code).any { it.word == "glimmerbox" && !it.autoCommit })
+        tap.updateUserLists(listOf("GlimmerBox"), emptyList())
+        assertTrue(tap.isVerifiedWord("glimmerbox"))
+        assertEquals("GlimmerBox", tap.suggestForBoundary(code).first().word)
+        assertFalse("glimmerbox" in train().learnedWords)
+    }
+
+    @Test
+    fun appliedUndoCanCorroborateRepeatedTextButAnAcceptedRepairCannot() {
+        fun model(outcome: String): PersonalTypingModel {
+            val builder = PersonalTypingModel.Builder { it == "word" }
+            repeat(3) { builder.addSessionText("word florpix word zorbix word") }
+            builder.addCorrection(PersonalTypingModel.CorrectionSample("auto_correct", "florpix", "word", "op"))
+            builder.addCorrection(PersonalTypingModel.CorrectionSample("auto_correct_reverted", "word", "florpix",
+                targetOperationId = "op", outcome = outcome))
+            builder.addSessionText("zorbix word")
+            builder.addCorrection(PersonalTypingModel.CorrectionSample("tap_suggestion_accepted", "zorbix", "word", "pick"))
+            return builder.build()
+        }
+        assertEquals(setOf("florpix"), model("applied").learnedWords)
+        assertTrue(model("editor_rejected").learnedWords.isEmpty())
+        assertNull(model("applied").verifiedCorrection("florpix"))
+        assertEquals("word", model("applied").verifiedCorrection("zorbix")?.first)
     }
 }

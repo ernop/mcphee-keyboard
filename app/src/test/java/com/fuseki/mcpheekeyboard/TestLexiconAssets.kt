@@ -45,6 +45,6 @@ internal object TestLexiconAssets {
     }
 
     val lexiconFilter: LexiconFilter by lazy {
-        LexiconFilter.fromHunspell(primaryHunspell, dict2026Hunspell)
+        LexiconFilter.fromHunspell(dict2026Hunspell)
     }
 }

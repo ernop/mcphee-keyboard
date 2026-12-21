@@ -18,52 +18,138 @@ enum class LexiconWordTier {
     PROPER_NOUN,
     /** Hunspell NOSUGGEST word (recognized if typed literally, never suggested or swiped). */
     NO_SUGGEST,
-    /** Non-word web-crawl token absent from Hunspell (dropped from tap and swipe). */
+    /** No independent evidence for a raw crawl token. */
     REJECTED,
 }
 
-/**
- * Classifies `en-30k.txt` tokens against the bundled Hunspell dictionaries (`en_US` + `en_US_2026`)
- * so raw 2005 web-crawl noise is stripped while preserving base-36 `en-bigrams.txt` word IDs.
- */
+/** Shared source for tap and swipe. Word IDs always refer to the original frequency file. */
 fun interface LexiconFilter {
     fun classify(wordLower: String): LexiconWordTier
-
-    /**
-     * Enumerates clean lowercase standard English words from the underlying Hunspell dictionary
-     * so tap/merged-key indexing covers the full dictionary rather than only the 2005 `en-30k` slice.
-     */
-    fun forEachStandardWord(minLen: Int, maxLen: Int, action: (String) -> Unit) {}
+    fun properDisplay(lower: String): String? = null
+    fun isDictionaryWord(lower: String): Boolean = false
+    fun isNoSuggest(lower: String): Boolean = false
+    fun forEachExtension(maxLen: Int, includeLongLower: Boolean, emit: (String, String) -> Unit) {}
 
     companion object {
-        /** Legacy unfiltered pass-through retained strictly for offline A/B baseline comparisons. */
+        private val ROMAN_NUMERAL = Regex("c?(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})")
+
+        /** Offline A/B baseline. */
         val UNFILTERED: LexiconFilter = LexiconFilter { LexiconWordTier.STANDARD }
 
-        internal fun fromHunspell(
-            primary: HunspellDictionary,
-            dict2026: HunspellDictionary?,
-        ): LexiconFilter {
-            // Canonical base dictionary is en_US_2026 when loaded (matching Web McPhee and McPheeEngine),
-            // falling back to primary only if en_US_2026 is absent.
-            val active = dict2026 ?: primary
+        internal fun fromHunspell(active: HunspellDictionary): LexiconFilter {
+            val spec = McPheeSpec.get()
+            val reviewed = spec.keyboard.displayByLower
             return object : LexiconFilter {
-                override fun classify(wordLower: String): LexiconWordTier {
-                    val cleanLower = active.isSuggestable(wordLower)
-                    return when {
-                        cleanLower -> LexiconWordTier.STANDARD
-                        active.isNoSuggestLower(wordLower) -> LexiconWordTier.NO_SUGGEST
-                        wordLower in LexiconConstants.MODERN_WORDS || wordLower in LexiconConstants.ALLOW_LEN2 ->
-                            LexiconWordTier.STANDARD
-                        active.hasCapitalizedForm(wordLower) -> LexiconWordTier.PROPER_NOUN
-                        else -> LexiconWordTier.REJECTED
-                    }
+                override fun classify(wordLower: String): LexiconWordTier = when {
+                    wordLower in LexiconConstants.WEB_TYPO_TOKENS -> LexiconWordTier.REJECTED
+                    active.isNoSuggestLower(wordLower) -> LexiconWordTier.NO_SUGGEST
+                    active.isSuggestable(wordLower) || wordLower in LexiconConstants.ALLOW_LEN2 ||
+                        wordLower in spec.modernLowercase || wordLower in spec.keyboard.ranked || reviewed[wordLower] == wordLower ->
+                        LexiconWordTier.STANDARD
+                    properDisplay(wordLower) != null -> LexiconWordTier.PROPER_NOUN
+                    else -> LexiconWordTier.REJECTED
                 }
 
-                override fun forEachStandardWord(minLen: Int, maxLen: Int, action: (String) -> Unit) {
-                    active.forEachSuggestableWord(minLen = minLen, maxLen = maxLen, action = action)
+                override fun isDictionaryWord(lower: String) =
+                    active.isSuggestable(lower) || active.hasCapitalizedForm(lower)
+
+                override fun isNoSuggest(lower: String) = active.isNoSuggestLower(lower)
+
+                override fun properDisplay(lower: String): String? =
+                    spec.modernCasedByLower[lower] ?: reviewed[lower] ?: active.capitalizedDisplay(lower)
+
+                override fun forEachExtension(maxLen: Int, includeLongLower: Boolean, emit: (String, String) -> Unit) {
+                    active.forEachSuggestableWord(4, if (includeLongLower) maxLen else 4) { w ->
+                        if (w.length == 4 && (w in spec.keyboard.editorial || ROMAN_NUMERAL.matches(w))) {
+                            return@forEachSuggestableWord
+                        }
+                        if (w.all { it in 'a'..'z' }) emit(w, w)
+                    }
+                    active.forEachCapitalizedWord { key, display ->
+                        if (key.length in 3..maxLen && key.all { it in 'a'..'z' }) emit(key, display)
+                    }
                 }
             }
         }
+    }
+}
+
+internal const val EXTENDED_HUNSPELL_RANK = 32_000
+
+/** New short words and proper spellings can match exactly without becoming fuzzy repair targets. */
+internal data class IndexedWord(
+    val lower: String,
+    val display: String,
+    val rank: Int,
+    val wordId: Int,
+    val tier: LexiconWordTier,
+    val person: Boolean = false,
+    val alsoName: Boolean = false,
+    val exactOnly: Boolean = false,
+    val ambiguous: Boolean = false,
+)
+
+internal fun LexiconFilter.forEachIndexedWord(
+    rawWords: List<String>,
+    wordToId: Map<String, Int>,
+    commonNames: List<String>,
+    maxLen: Int,
+    includeLongLower: Boolean,
+    emit: (IndexedWord) -> Unit,
+) {
+    val spec = McPheeSpec.get()
+    val names = LinkedHashMap<String, String>()
+    for (name in commonNames) names.putIfAbsent(LexiconConstants.nameLettersKey(name), name)
+    val seen = HashSet<String>()
+    for ((w, rank) in spec.keyboard.ranked) {
+        if (classify(w) != LexiconWordTier.NO_SUGGEST && seen.add(w)) {
+            emit(IndexedWord(w, w, rank, wordToId[w] ?: -1, LexiconWordTier.STANDARD))
+        }
+    }
+
+    fun add(w: String, rank: Int, id: Int, exactOnly: Boolean) {
+        if (!LexiconConstants.isFilteredLexiconWord(w)) return
+        val tier = classify(w)
+        if (tier == LexiconWordTier.REJECTED || !seen.add(w)) return
+        val proper = tier == LexiconWordTier.PROPER_NOUN
+        val name = if (proper) names[w] else null
+        val display = name ?: if (proper) checkNotNull(properDisplay(w)) else w
+        emit(IndexedWord(w, display, rank, id, tier, name != null, w in names, exactOnly = exactOnly))
+    }
+
+    for ((i, w) in rawWords.withIndex()) {
+        // An initialism can be an excellent literal match without a reliable crawl frequency
+        // (file types and markup appear on nearly every page in some parts of the crawl).
+        val initialism = w.length >= 3 && w.none { it in "aeiouy" } && classify(w) == LexiconWordTier.PROPER_NOUN
+        val supplementOnly = w in spec.keyboard.displayByLower && !isDictionaryWord(w)
+        add(w, if (initialism) EXTENDED_HUNSPELL_RANK else i + 1, i, supplementOnly || initialism)
+    }
+    var modernRank = 6_000
+    for (w in spec.modernAllLowercase) add(w, modernRank++, wordToId[w] ?: -1, false)
+    for (w in spec.keyboard.displayByLower.keys) add(w, EXTENDED_HUNSPELL_RANK, wordToId[w] ?: -1, true)
+
+    for ((index, item) in names.entries.withIndex()) {
+        val (key, display) = item
+        if (key.length !in 2..maxLen || key in seen || key in LexiconConstants.WEB_TYPO_TOKENS) continue
+        val tier = classify(key)
+        if (tier == LexiconWordTier.NO_SUGGEST || (tier == LexiconWordTier.STANDARD && this !== LexiconFilter.UNFILTERED)) continue
+        seen.add(key)
+        emit(IndexedWord(key, display, 35_000 + index, wordToId[key] ?: -1, LexiconWordTier.PROPER_NOUN, person = true))
+    }
+
+    // Short unranked forms one substitution or transposition from a function word or stripped contraction
+    // remain visual choices. A literal match alone must not short-circuit typo recovery.
+    val frequent = (spec.stopwords + LexiconConstants.SKIP_STRIPPED).groupBy { it.length }
+    val rows = Array(3) { IntArray(maxLen + 4) }
+    forEachExtension(maxLen, includeLongLower) { key, display ->
+        if (key in seen || key in LexiconConstants.WEB_TYPO_TOKENS) return@forEachExtension
+        val proper = key != display
+        val ambiguous = key.length <= 4 && !display.all { it in 'A'..'Z' } && frequent[key.length].orEmpty().any { common ->
+            HunspellDictionary.osaDistanceMax2(key, common, rows[0], rows[1], rows[2]) == 1
+        }
+        emit(IndexedWord(key, display, EXTENDED_HUNSPELL_RANK, wordToId[key] ?: -1,
+            if (proper) LexiconWordTier.PROPER_NOUN else LexiconWordTier.STANDARD,
+            exactOnly = proper || key.length == 4, ambiguous = ambiguous))
     }
 }
 
@@ -73,15 +159,7 @@ fun interface LexiconFilter {
  */
 object LexiconConstants {
 
-    val ALLOW_LEN2: Set<String> = hashSetOf(
-        "of", "to", "in", "is", "on", "by", "it", "or", "be", "at",
-        "as", "an", "we", "us", "if", "my", "do", "no", "he", "up",
-        "so", "am", "me", "go", "oh", "ok", "hi", "ad", "ah", "eh",
-        "ex", "ha", "id", "ox", "pi", "uh", "um", "ya", "yo", "tv",
-        "pm", "mr", "ms", "dr", "vs",
-    )
-
-    val ALLOW_VOWELLESS: Set<String> = hashSetOf("mrs", "hmm", "nth", "shh", "psst")
+    val ALLOW_LEN2: Set<String> get() = McPheeSpec.get().keyboard.shortWords
 
     @Volatile
     private var cachedSpecForContractions: McPheeSpec? = null
@@ -107,66 +185,17 @@ object LexiconConstants {
     val CONTRACTIONS: List<ContractionSpec>
         get() = ensureContractionsCache().first
 
-    val SKIP_STRIPPED: Set<String> = hashSetOf(
-        "dont", "im", "didnt", "youre", "ive", "doesnt", "isnt", "theres",
-        "theyre", "wasnt", "couldnt", "wouldnt", "shouldnt", "havent", "arent",
-        "whats", "weve", "youve", "youll", "theyve", "hasnt", "hadnt",
-        "werent", "whos", "thats", "hes", "shes", "heres", "youd", "theyll",
-        "theyd", "itll", "thatll", "couldve", "wouldve", "shouldve", "mightve",
-        "mustve", "aint", "yall", "whod", "wholl", "thatd", "therell", "whove",
-        "mustnt", "neednt", "mightnt", "oclock", "maam",
-    )
+    val SKIP_STRIPPED: Set<String> by lazy {
+        McPheeSpec.get().commonTypos.filterValues { '\'' in it }.keys
+    }
 
     val CONTRACTION_BY_LETTERS: Map<String, ContractionSpec>
         get() = ensureContractionsCache().second
 
-    // Non-word typos and concatenated run-ons present in raw web n-grams (en-30k.txt)
-    // that must never masquerade as valid English words.
-    val WEB_TYPO_TOKENS: Set<String> = hashSetOf(
-        "ofthe", "inthe", "tothe", "onthe", "forthe", "andthe", "atthe", "bythe",
-        "fromthe", "withthe", "alot", "thankyou", "infront", "aswell",
-        "teh", "hte", "taht", "thsi", "tihs", "adn", "jsut", "waht", "wiht", "thier",
-        "woudl", "coudl", "shoudl", "beleive", "untill", "wierd", "becuase",
-        "tommorow", "tommorrow", "recieve", "recieved", "recieving", "speling",
-        "writting", "canot", "definately", "goverment", "mispelled", "somthing",
-        "pleae", "yuor", "hteir", "seperate", "occured", "accomodate",
-        "tht", "nad", "yuo", "abotu", "ahve", "hvae", "cna", "wnat", "knwo",
-        "lkie", "tme", "helpsearchmemberscalendar",
-    )
-
-    // High-frequency everyday & modern English words absent from the vendored 2005 en-30k.txt snapshot.
-    val CORE_MISSING_WORDS: List<Pair<String, Int>> = listOf(
-        "cannot" to 260,
-        "backspace" to 3_800,
-        "rearrange" to 4_200,
-        "rearranged" to 4_800,
-        "rearranging" to 5_200,
-        "swipe" to 3_600,
-        "swiped" to 4_500,
-        "swiping" to 4_600,
-        "autocorrect" to 4_400,
-        "qwerty" to 4_800,
-        "screenshot" to 3_400,
-        "screenshots" to 3_900,
-        "unplug" to 5_000,
-        "dropdown" to 5_400,
-        "tooltip" to 5_800,
-        "trackpad" to 5_600,
-        "chatbot" to 5_200,
-        "roadmap" to 5_000,
-        "workflow" to 4_200,
-        "sidebar" to 4_600,
-        "checkbox" to 5_400,
-        "hotkey" to 5_800,
-        "keycap" to 6_200,
-        "keycaps" to 6_400,
-        "superkey" to 6_600,
-        "relayout" to 6_800,
-    )
-
-    /** Trimmed modern supplement derived directly from `spec/rules.json`. */
-    val MODERN_WORDS: Set<String>
-        get() = McPheeSpec.get().modernAllLowercase
+    val WEB_TYPO_TOKENS: Set<String> by lazy {
+        val spec = McPheeSpec.get()
+        spec.commonTypos.keys + spec.keyboard.extraTypos + spec.keyboard.excluded
+    }
 
     fun parseWordList(en30kText: String): List<String> {
         val rawWords = ArrayList<String>(30_000)
@@ -230,20 +259,10 @@ object LexiconConstants {
         return sb.toString()
     }
 
-    fun hasVowel(word: String): Boolean {
-        for (c in word) {
-            if (c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u' || c == 'y') {
-                return true
-            }
-        }
-        return false
-    }
-
     fun isFilteredLexiconWord(word: String): Boolean {
         if (word.length < 2) return false
         if (word.length == 2 && !ALLOW_LEN2.contains(word)) return false
-        if (word.length >= 3 && !hasVowel(word) && !ALLOW_VOWELLESS.contains(word)) return false
-        if (SKIP_STRIPPED.contains(word) || WEB_TYPO_TOKENS.contains(word)) return false
+        if (word in WEB_TYPO_TOKENS || word.any { it !in 'a'..'z' }) return false
         return true
     }
 

@@ -218,7 +218,7 @@ object SwipeEngineHolder {
 
     private val coordinator = SwipeEngineCoordinator<SwipeDecoder, TapWordSuggester>(
         applyUserLists = { dec, sug, custom, ignored, contacts ->
-            dec.updateUserLists(custom, contacts)
+            dec.updateUserLists(custom, contacts, ignored)
             sug.updateUserLists(custom, ignored, contacts)
         },
         applyPersonalization = { dec, sug, touch, personal ->
@@ -310,7 +310,7 @@ object SwipeEngineHolder {
                     LoadedLexiconAssets(
                         rawWords = wordsDef.await(),
                         bigrams = bigramsDef.await(),
-                        lexiconFilter = LexiconFilter.fromHunspell(hunspell.primary, hunspell.dict2026),
+                        lexiconFilter = LexiconFilter.fromHunspell(hunspell.dict2026),
                         commonNames = namesDef.await(),
                     )
                 }

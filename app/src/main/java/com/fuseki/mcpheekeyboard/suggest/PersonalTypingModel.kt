@@ -1,5 +1,7 @@
 package com.fuseki.mcpheekeyboard.suggest
 
+import com.fuseki.mcpheekeyboard.mcphee.McPheeSpec
+import com.fuseki.mcpheekeyboard.swipe.LexiconConstants
 import java.util.Locale
 import kotlin.math.ln
 
@@ -7,19 +9,17 @@ import kotlin.math.ln
  * Pure-Kotlin on-device personal language and error model trained strictly from the user's own
  * local typing telemetry (`typing_sessions.final_text` and `correction_events`).
  *
- * Anti-garbage invariant:
- * - Unigrams and bigrams are learned only from verified words (lexicon/custom words, or tokens
- *   repeated cleanly across >= 2 distinct sessions), never from single-session unresolved typos.
- * - Typo-pair priors are learned only from explicitly accepted corrections and are immediately
- *   suppressed if the user ever reverts or undoes that pair.
- * - Character confusions (`typed -> target`) are learned from edit-1 substitutions in accepted
- *   corrections so personal finger-slip tendencies generalize across the entire vocabulary.
+ * Verified words train unigrams and bigrams. Unknown words need three independent sessions,
+ * plus varied contexts or an applied undo, before becoming actual local candidates.
+ * Reverts cancel the referenced operation, not every occurrence of the same pair.
  */
 class PersonalTypingModel private constructor(
     private val unigramCounts: Map<String, Int>,
     private val bigramCounts: Map<String, Map<String, Int>>,
     private val charConfusions: IntArray, // 26 * 26: [typed * 26 + target]
     private val verifiedCorrections: Map<String, Pair<String, Int>>,
+    /** Recomputed from telemetry, never copied to the persistent user dictionary. */
+    val learnedWords: Set<String>,
     val sessionCount: Int,
     val totalTokens: Int,
 ) {
@@ -106,7 +106,12 @@ class PersonalTypingModel private constructor(
         )
 
         private val sessionUnigramCounts = HashMap<String, Int>(1024)
-        private val unknownSessionSeen = HashMap<String, HashSet<Long>>()
+        private class Evidence {
+            val sessions = HashSet<Long>()
+            val contexts = HashSet<Pair<String?, String?>>()
+        }
+
+        private val unknown = HashMap<String, Evidence>()
         private val lastDraftBySession = HashMap<Long, String>()
         private val latestDraftByMessage = LinkedHashMap<String, Pair<Long, String>>()
         private val distinctSessions = HashSet<Long>()
@@ -143,28 +148,16 @@ class PersonalTypingModel private constructor(
             if (trimmed.isEmpty()) return
             val realSid = sessionId != null && sessionId > 0L
             val sidKey = if (realSid) {
-                sessionId!!
+                sessionId
             } else {
                 --syntheticSessionSeq
             }
-            if (realSid) {
-                val prevDraft = lastDraftBySession[sidKey]
-                when (source) {
-                    TextSource.DRAFT_COMMIT -> {
-                        lastDraftBySession[sidKey] = trimmed
-                    }
-                    TextSource.LEGACY_SESSION_CLOSE_DRAFT -> {
-                        if (prevDraft == trimmed) return
-                        lastDraftBySession[sidKey] = trimmed
-                    }
-                    TextSource.SESSION_FINAL_TEXT -> {
-                        if (prevDraft == trimmed) return
-                        lastDraftBySession[sidKey] = trimmed
-                    }
-                }
-            }
-            val msgKey = messageId?.trim()?.takeIf { it.isNotEmpty() }
-            if (source == TextSource.DRAFT_COMMIT && msgKey != null) {
+            val previous = if (realSid) lastDraftBySession.put(sidKey, trimmed) else null
+            val fromClose = source != TextSource.DRAFT_COMMIT
+            if (fromClose && previous == trimmed) return
+            // A session's focus-time message ID may already belong to an earlier send.
+            val msgKey = messageId?.trim()?.takeIf { it.isNotEmpty() && !(fromClose && previous != null) }
+            if (msgKey != null) {
                 latestDraftByMessage[msgKey] = sidKey to trimmed
                 return
             }
@@ -172,11 +165,11 @@ class PersonalTypingModel private constructor(
         }
 
         private fun countText(trimmed: String, sidKey: Long) {
-            val tokens = extractCleanTokens(trimmed)
+            val tokens = extractCleanTokens(McPheeSpec.get().coreExclusionRegex.replace(trimmed, " "))
             if (tokens.isEmpty()) return
             distinctSessions.add(sidKey)
             var prevVerified: String? = null
-            for (tok in tokens) {
+            for ((i, tok) in tokens.withIndex()) {
                 val verified = isVerifiedWord(tok)
                 if (verified) {
                     sessionUnigramCounts[tok] = (sessionUnigramCounts[tok] ?: 0) + 1
@@ -187,8 +180,12 @@ class PersonalTypingModel private constructor(
                     }
                     prevVerified = tok
                 } else {
-                    if (tok.length in 3..24 && tok.all { it in 'a'..'z' }) {
-                        unknownSessionSeen.getOrPut(tok) { HashSet() }.add(sidKey)
+                    if (tok.length >= 3 && tok.all { it in 'a'..'z' } &&
+                        tok !in LexiconConstants.WEB_TYPO_TOKENS && !MASH.containsMatchIn(tok)
+                    ) {
+                        val evidence = unknown.getOrPut(tok) { Evidence() }
+                        evidence.sessions.add(sidKey)
+                        evidence.contexts.add(tokens.getOrNull(i - 1) to tokens.getOrNull(i + 1))
                     }
                     prevVerified = null
                 }
@@ -262,10 +259,15 @@ class PersonalTypingModel private constructor(
             val charConfusions = IntArray(26 * 26)
             val pairAccepts = HashMap<String, HashMap<String, Int>>()
             val remainingLegacyReverts = HashMap(legacyRevertPairCounts)
+            val restored = HashSet<String>()
+            val manuallyCorrected = HashSet<String>()
 
             for (entry in pendingAccepts) {
                 if (entry.operationId != null) {
-                    if (entry.operationId in revertedOperationIds) continue
+                    if (entry.operationId in revertedOperationIds) {
+                        if (entry.kind == "auto_correct") restored.add(entry.beforeLow)
+                        continue
+                    }
                 } else {
                     // Legacy pre-v2 unlinked rows: cancel 1-for-1 instead of permanently banning a pair.
                     val key = canonicalUnorderedPair(entry.beforeLow, entry.afterLow)
@@ -304,16 +306,21 @@ class PersonalTypingModel private constructor(
                 }
 
                 if (!isVerifiedWord(before) && isVerifiedWord(afterLow)) {
+                    if (entry.kind != "auto_correct") manuallyCorrected.add(before)
                     val targets = pairAccepts.getOrPut(before) { HashMap() }
                     targets[entry.afterDisplay] = (targets[entry.afterDisplay] ?: 0) + 1
                 }
             }
 
-            // Promote repeated unknown tokens only if typed cleanly across >= 3 distinct sessions.
-            for ((tok, sids) in unknownSessionSeen) {
-                if (sids.size >= 3) {
-                    unigramCounts[tok] = sids.size
-                    totalTokens += sids.size
+            val learned = HashSet<String>()
+            for ((tok, evidence) in unknown) {
+                val count = evidence.sessions.size
+                if (count < 3 || tok in manuallyCorrected) continue
+                unigramCounts[tok] = count
+                totalTokens += count
+                if (evidence.contexts.size > 1 || tok in restored) {
+                    learned.add(tok)
+                    pairAccepts.remove(tok)
                 }
             }
 
@@ -337,6 +344,7 @@ class PersonalTypingModel private constructor(
                 bigramCounts = bigramCounts.mapValues { HashMap(it.value) },
                 charConfusions = charConfusions,
                 verifiedCorrections = verifiedPairs,
+                learnedWords = learned,
                 sessionCount = distinctSessions.size,
                 totalTokens = totalTokens,
             )
@@ -349,10 +357,12 @@ class PersonalTypingModel private constructor(
             bigramCounts = emptyMap(),
             charConfusions = IntArray(26 * 26),
             verifiedCorrections = emptyMap(),
+            learnedWords = emptySet(),
             sessionCount = 0,
             totalTokens = 0,
         )
 
+        private val MASH = Regex("""(.)\1\1""")
         private const val MAX_UNIGRAM_BOOST = 2.4f
         private const val MAX_BIGRAM_BOOST = 2.6f
         private const val MAX_CONFUSION_DISCOUNT = 0.65f
@@ -377,7 +387,7 @@ class PersonalTypingModel private constructor(
                         .replace('\u2019', '\'')
                         .trim('\'')
                         .lowercase(Locale.US)
-                    if (raw.isNotEmpty() && raw.length <= 24 && raw.any { it in 'a'..'z' }) {
+                    if (raw.isNotEmpty() && raw.any { it in 'a'..'z' }) {
                         out.add(raw)
                     }
                 }

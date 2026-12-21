@@ -3,6 +3,9 @@
 
 import base64
 import importlib.util
+import json
+import sqlite3
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -128,6 +131,81 @@ class BackfillPersonalDictTest(unittest.TestCase):
         self.assertIn("Brian", contacts)
         self.assertNotIn("brian", custom)
         self.assertNotIn("sarah", custom)
+
+
+    def test_phone_messages_use_latest_revision_and_do_not_duplicate_session_mirrors(self):
+        with tempfile.TemporaryDirectory() as temp:
+            db = Path(temp) / "synthetic.db"
+            con = sqlite3.connect(db)
+            con.executescript("""
+                CREATE TABLE draft_commits(id, session_id, message_id, trigger, text);
+                CREATE TABLE typing_sessions(id, ended_at_ms, final_text, message_id);
+                INSERT INTO draft_commits VALUES
+                (1, 5, 'msg', 'enter_send', 'kept removed'),
+                (2, 6, 'msg', 'session_close_unsent', 'kept'),
+                (3, 7, NULL, 'session_close', 'legacy'),
+                (4, 8, NULL, 'enter_send', 'sent'),
+                (5, 8, NULL, 'session_close', 'sent');
+                INSERT INTO typing_sessions VALUES
+                (5, 10, 'kept removed ', 'msg'), (6, 20, 'kept', 'msg'), (7, 30, 'legacy', NULL),
+                (8, 40, 'sent', NULL), (9, 50, 'continued outdated', 'next'), (10, 60, 'continued', 'next');
+            """)
+            con.close()
+            docs = mod.mine_phone_telemetry(db)
+        self.assertEqual([["kept"], ["legacy"], ["sent"], ["continued"]], [tokens for _, tokens in docs])
+
+    def test_phone_evidence_typos_names_and_acronyms(self):
+        phone = [
+            (str(i), [context, "glimmerbox", "designn", "same", "typoxz", "phrase", "QXZ", "teh"])
+            for i, context in enumerate(["new", "our", "the"])
+        ]
+        pc = [("pc1", ["the", "Norter", "plx"]), ("pc2", ["with", "norter", "plx"])]
+        gmail = [("gm1", ["hello", "Norter", "plx"])]
+        plan = mod.classify_candidates(pc, phone, gmail, [], ["design", "porter"],
+                                       {"design", "porter"}, set(), set())
+        words = {r["word"] for r in plan["custom_words"]}
+        self.assertEqual({"Norter", "plx", "glimmerbox"}, words)
+        reasons = {r["word"]: r["reason"] for r in plan["rejected"]}
+        self.assertEqual("repeated_phone_context", reasons["typoxz"])
+        self.assertEqual("known_typo_or_noise", reasons["teh"])
+        self.assertEqual("repeated_phone_context", reasons["designn"])
+        phone = [(str(i), [ctx, "glimmerbox", ctx, "designn", ctx, "QXZ"])
+                 for i, ctx in enumerate(["new", "our", "the"])]
+        plan = mod.classify_candidates([], phone, [], [], ["design"], {"design"}, set(), set())
+        self.assertEqual({"glimmerbox", "QXZ"}, {r["word"] for r in plan["custom_words"]})
+        reasons = {r["word"]: r["reason"] for r in plan["rejected"]}
+        self.assertEqual("edit1_near_design", reasons["designn"])
+
+    def test_private_overrides_win_without_importing_contacts_twice(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "overrides.json"
+            self.assertEqual({}, mod.load_overrides(path))
+            path.write_text(json.dumps({"custom_words": ["Teh", "QXZ"], "contact_names": ["O'Example"],
+                                        "exclude": ["Glorp"]}))
+            decisions = mod.load_overrides(path)
+            path.write_text(json.dumps({"custom_words": ["one"], "exclude": ["ONE"]}))
+            with self.assertRaises(ValueError):
+                mod.load_overrides(path)
+            path.write_text(json.dumps({"contact_names": ["bad,entry"]}))
+            with self.assertRaises(ValueError):
+                mod.load_overrides(path)
+        plan = mod.classify_candidates([], [], [], ["Glorp", "QXZ"], [], set(), set(), set(), decisions)
+        self.assertEqual({"Teh", "QXZ"}, {r["word"] for r in plan["custom_words"]})
+        self.assertEqual(["O'Example"], [r["display"] for r in plan["contact_names"]])
+        self.assertEqual(["glorp"], [r["word"] for r in plan["rejected"]])
+        self.assertTrue(all(r["total"] == 0 for r in plan["custom_words"]))
+
+    def test_full_rejection_audit_and_keyboard_coverage(self):
+        words = "Cupertino Palo alto Los Gatos SLO ADB SMS dumpsys OEM Tesla GPU grok Anthropic".split()
+        words += "combinable autocompleter vibecoders lockin botlike calc doze slay gunk cron nav desc WIP pho".split()
+        words += "GPT BTW FYI HTML SSH GitHub Kubernetes haha zram".split()
+        noise = ["qzx" + a + b for a in "abcdefghijklmno" for b in "abcdefghijklmno"]
+        plan = mod.classify_candidates([], [("ph", words + noise)], [], [],
+                                       *mod.load_bundled_dictionaries(mod.ASSETS_DIR))
+        self.assertEqual({w.lower() for w in words}, {r["word"] for r in plan["covered"]})
+        self.assertEqual(set(noise), {r["word"] for r in plan["rejected"]})
+        self.assertEqual(len(noise), plan["summary"]["rejected_count"])
+        self.assertFalse(plan["custom_words"])
 
 
 if __name__ == "__main__":

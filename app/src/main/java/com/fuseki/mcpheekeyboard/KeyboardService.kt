@@ -5175,7 +5175,7 @@ class KeyboardService :
             }
             val loadedPersonal = if (suggester != null) {
                 try {
-                    repo.loadPersonalTypingModel(isVerifiedWord = { w -> suggester.isKnownWord(w) })
+                    repo.loadPersonalTypingModel(isVerifiedWord = suggester::isVerifiedWord)
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (err: Throwable) {
@@ -7452,7 +7452,7 @@ class KeyboardService :
             (curWord != null || (localTypingSynced && localWordBuf.isNotEmpty()))
         keyboardView?.setInActiveTapWord(tapWordActive)
         val activeUnknown = curWord != null &&
-            SwipeEngineHolder.suggesterOrNull()?.isKnownWord(curWord) == false
+            SwipeEngineHolder.suggesterOrNull()?.isVerifiedWord(curWord) == false
         val matchingPhrases = if (curWord != null && savedPhrases.isNotEmpty()) {
             val low = curWord.lowercase(Locale.US)
             savedPhrases.filter { it.shortcut.isNotEmpty() && it.shortcut == low }

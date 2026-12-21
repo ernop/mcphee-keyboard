@@ -9,7 +9,7 @@ import java.util.Locale
 internal class HunspellDictionary private constructor(
     private val exactWords: HashSet<String>,
     private val lowerWords: HashSet<String>,
-    private val capitalizedLowerWords: HashSet<String>,
+    private val capitalized: Map<String, String>,
     private val noSuggestLower: HashSet<String>,
     val repRules: List<Pair<String, String>>,
     private val bucketWords: Array<Array<String>>,
@@ -48,7 +48,15 @@ internal class HunspellDictionary private constructor(
 
     fun hasLowercaseWord(lower: String): Boolean = lowerWords.contains(lower)
 
-    fun hasCapitalizedForm(lower: String): Boolean = capitalizedLowerWords.contains(lower)
+    fun hasCapitalizedForm(lower: String): Boolean = lower in capitalized
+
+    fun capitalizedDisplay(lower: String): String? = capitalized[lower]
+
+    fun forEachCapitalizedWord(action: (String, String) -> Unit) {
+        for ((key, display) in capitalized) {
+            if (key !in lowerWords && key !in noSuggestLower) action(key, display)
+        }
+    }
 
     fun isNoSuggestLower(lower: String): Boolean = noSuggestLower.contains(lower)
 
@@ -271,7 +279,7 @@ internal class HunspellDictionary private constructor(
 
             val exactWords = HashSet<String>(131_072)
             val lowerWords = HashSet<String>(131_072)
-            val capitalizedLowerWords = HashSet<String>(32_768)
+            val capitalized = HashMap<String, String>(32_768)
             val suggestableLower = HashSet<String>(131_072)
             val noSuggestLower = HashSet<String>(2_048)
 
@@ -297,7 +305,12 @@ internal class HunspellDictionary private constructor(
                         noSuggestLower.remove(word)
                     }
                 } else {
-                    capitalizedLowerWords.add(word.lowercase(Locale.US))
+                    val key = word.lowercase(Locale.US)
+                    if (!noSuggest) {
+                        capitalized.putIfAbsent(key, word)
+                    } else if (key !in suggestableLower) {
+                        noSuggestLower.add(key)
+                    }
                 }
             }
 
@@ -382,7 +395,7 @@ internal class HunspellDictionary private constructor(
             return HunspellDictionary(
                 exactWords = exactWords,
                 lowerWords = lowerWords,
-                capitalizedLowerWords = capitalizedLowerWords,
+                capitalized = capitalized,
                 noSuggestLower = noSuggestLower,
                 repRules = repRules,
                 bucketWords = bucketWords,

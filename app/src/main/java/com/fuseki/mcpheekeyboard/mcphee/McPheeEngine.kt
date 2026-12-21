@@ -1495,6 +1495,7 @@ class McPheeEngine(
             return "misspelled"
         }
         val plain = normalizePlain(word)
+        if (lower in engineData.spec.keyboard.displayByLower || lower in engineData.spec.keyboard.ranked) return "ok"
         if (dictHas(engineData, plain) || dictHas(engineData, lower)) return "ok"
         if (!isAsciiWord(word)) return "unknown"
         if (isTitleCase(word) && lookupAutofix(lower, snap) != null) return "misspelled"
@@ -1510,6 +1511,7 @@ class McPheeEngine(
         if (lower.length == 1) return lower == "a" || lower == "i"
         if (!isAsciiWord(word)) return false
         if (snap.custom.contains(lower)) return true
+        if (lower in engineData.spec.keyboard.displayByLower || lower in engineData.spec.keyboard.ranked) return true
         val plain = normalizePlain(word)
         if (dictHas(engineData, plain) || dictHas(engineData, lower)) return true
         val pi = pronounIForm(lower)

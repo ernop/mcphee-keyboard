@@ -425,6 +425,28 @@ class SwipeDecoderTest {
     }
 
     @Test
+    fun swipeUsesTheSharedVocabularyAndRefreshesInferredWordsWithGeometry() {
+        val local = SwipeDecoder.fromAssets(en30kText, bigramsText, TestLexiconAssets.lexiconFilter)
+        val builder = com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel.Builder { false }
+        for (word in listOf("this", "new", "the")) builder.addSessionText("$word glimmerbox")
+        local.updatePersonalModel(builder.build())
+        assertEquals(0, local.customWordCount)
+        for (geom in listOf(SwipeGeometry.DEFAULT_GEOMETRY,
+            KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.C16_C9_10K))) {
+            local.updateLayoutGeometry(geom)
+            for (word in listOf("Cupertino", "Anthropic", "GitHub", "dumpsys", "glimmerbox", "slay", "gunk")) {
+                val pts = simulateHumanSwipeOnGeometry(geom, word.lowercase(), 0f, 0f, 0f, 0f, 1L)
+                val results = local.decode(pts)
+                assertTrue("$word: $results", results.any { it.word == word })
+            }
+        }
+        local.updatePersonalModel(com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel.EMPTY)
+        local.updateLayoutGeometry(SwipeGeometry.DEFAULT_GEOMETRY)
+        val pts = simulateHumanSwipe("glimmerbox", 0f, 0f, 0f, 0f, 1L)
+        assertFalse(local.decode(pts).any { it.word == "glimmerbox" })
+    }
+
+    @Test
     fun rejectsShortOrEmptyPaths() {
         assertTrue(decoder.decode(emptyList()).isEmpty())
         assertTrue(decoder.decode(listOf(SwipePoint(1.0f, 0.0f))).isEmpty())

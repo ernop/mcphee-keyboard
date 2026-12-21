@@ -137,7 +137,26 @@ data class TelemetrySchemaSpec(
     val modalities: List<String> = emptyList(),
 )
 
-class McPheeSpec private constructor(val raw: McPheeSpecJson) {
+/** Keyboard-specific vocabulary is versioned separately from the synced cross-platform rules. */
+@Serializable
+class KeyboardVocabulary(
+    val ranked: Map<String, Int>,
+    val shortWords: Set<String>,
+    val words: Map<String, List<String>>,
+    val excluded: Set<String>,
+    val editorial: Set<String>,
+    val extraTypos: Set<String>,
+) {
+    @kotlinx.serialization.Transient
+    val displayByLower = words.values.flatten().associateBy { it.lowercase(Locale.US) }
+
+    init {
+        require(displayByLower.size == words.values.sumOf { it.size })
+        require(displayByLower.keys.all { key -> key.all { it in 'a'..'z' } && key !in excluded })
+    }
+}
+
+class McPheeSpec private constructor(val raw: McPheeSpecJson, val keyboard: KeyboardVocabulary) {
     val version: String = raw.version
     val modernLowercase: Set<String> = raw.modernSupplement.lowercase.toHashSet()
     val modernCasedByLower: Map<String, String> = raw.modernSupplement.cased
@@ -204,8 +223,10 @@ class McPheeSpec private constructor(val raw: McPheeSpecJson) {
         @Volatile
         private var cached: McPheeSpec? = null
 
-        fun parse(rawJson: String): McPheeSpec {
-            val parsed = McPheeSpec(json.decodeFromString<McPheeSpecJson>(rawJson))
+        private const val KEYBOARD_PATH = "keyboard-vocabulary.json"
+
+        private fun parse(read: (String) -> String): McPheeSpec {
+            val parsed = McPheeSpec(json.decodeFromString(read(ASSET_PATH)), Json.decodeFromString(read(KEYBOARD_PATH)))
             cached = parsed
             return parsed
         }
@@ -214,7 +235,7 @@ class McPheeSpec private constructor(val raw: McPheeSpecJson) {
             cached?.let { return it }
             return synchronized(this) {
                 cached?.let { return@synchronized it }
-                parse(assetLoader.readText(ASSET_PATH))
+                parse(assetLoader::readText)
             }
         }
 
@@ -227,12 +248,12 @@ class McPheeSpec private constructor(val raw: McPheeSpecJson) {
             return synchronized(this) {
                 cached?.let { return@synchronized it }
                 val candidates = listOf(
-                    File("src/main/assets/mcphee/$ASSET_PATH"),
-                    File("app/src/main/assets/mcphee/$ASSET_PATH"),
+                    File("src/main/assets/mcphee"),
+                    File("app/src/main/assets/mcphee"),
                 )
-                val file = candidates.firstOrNull { it.isFile }
+                val root = candidates.singleOrNull { it.isDirectory }
                     ?: error("McPheeSpec not initialized: call McPheeSpec.load(assetLoader) first")
-                parse(file.readText(Charsets.UTF_8))
+                parse { root.resolve(it).readText(Charsets.UTF_8) }
             }
         }
     }
