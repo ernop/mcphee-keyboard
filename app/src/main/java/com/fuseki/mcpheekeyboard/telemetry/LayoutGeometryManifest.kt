@@ -44,6 +44,7 @@ object LayoutGeometryManifest {
                                 put("hasMergedKeys", JsonPrimitive(geom.hasMergedKeys))
                                 put("maxLetterRowY", JsonPrimitive(round4(geom.maxLetterRowY)))
                                 put("spacebarOutlierY", JsonPrimitive(round4(geom.spacebarOutlierY)))
+                                put("spaceNeighbors", JsonPrimitive(geom.spaceNeighbors))
                                 put(
                                     "keys",
                                     buildJsonObject {

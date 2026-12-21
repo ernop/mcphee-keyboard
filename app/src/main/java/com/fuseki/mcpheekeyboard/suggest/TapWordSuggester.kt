@@ -1915,7 +1915,7 @@ class TapWordSuggester private constructor(
 
                     // Transition A: bottom-row v/b/n char hit instead of Spacebar
                     val boundaryChar = lower[endPos]
-                    if (boundaryChar in "vbn" && endPos + 1 < len) {
+                    if (boundaryChar in BOTTOM_SPACE_NEIGHBORS && endPos + 1 < len) {
                         nextBeam.add(BeamState(endPos + 1, st.words + entry, st.cost + editCost + lm + 0.85f, nextFuzzy))
                     }
                     // Transition B: pure missed Spacebar (only when exact or short common word to limit branching)
@@ -2354,6 +2354,9 @@ class TapWordSuggester private constructor(
         private const val REAL_WORD_COMMON_RANK = 4_000
         private const val EXACT_SPLIT_MAX_RANK = 30_000
         private const val CONTACT_NAME_RANK = 1_500
+        // Letters measured in telemetry as pressed instead of Space on classic QWERTY. Not yet each layout's
+        // KeyGeometry.spaceNeighbors: widening it lets a centered `c` auto-split "outcone" into "out one"
+        // until the split decoders score the replaced press itself (docs/issues/04).
         private const val BOTTOM_SPACE_NEIGHBORS = "vbn"
         private const val CONTEXT_CACHE_BONUS = 4.2f
         private const val DOCUMENT_CONTEXT_CORR_BONUS = 1.45f

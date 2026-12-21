@@ -1,5 +1,7 @@
 package com.fuseki.mcpheekeyboard.swipe
 
+import com.fuseki.mcpheekeyboard.PrefsStore
+import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
 import kotlin.math.hypot
 import kotlin.math.max
 
@@ -25,6 +27,12 @@ class KeyGeometry(
     val keyY: FloatArray,
     val mergedGroups: Array<String> = Array(26) { "" },
     val maxLetterRowY: Float = SwipeGeometry.ROW_ASPECT * 2f,
+    /**
+     * Letters on keys that overlap a Space key in the row directly below (every letter a merged key
+     * represents), sorted. A press on one may be a missed Space. Empty when no letter key sits
+     * directly above a Space key.
+     */
+    val spaceNeighbors: String,
 ) {
     val hasMergedKeys: Boolean = mergedGroups.any { it.length >= 2 }
 
@@ -142,6 +150,7 @@ class KeyGeometry(
         if (this === other) return true
         if (other !is KeyGeometry) return false
         return maxLetterRowY == other.maxLetterRowY &&
+            spaceNeighbors == other.spaceNeighbors &&
             keyX.contentEquals(other.keyX) &&
             keyY.contentEquals(other.keyY) &&
             mergedGroups.contentEquals(other.mergedGroups)
@@ -152,6 +161,7 @@ class KeyGeometry(
         result = 31 * result + keyY.contentHashCode()
         result = 31 * result + mergedGroups.contentHashCode()
         result = 31 * result + maxLetterRowY.hashCode()
+        result = 31 * result + spaceNeighbors.hashCode()
         return result
     }
 }
@@ -182,11 +192,16 @@ object SwipeGeometry {
         }
     }
 
-    val DEFAULT_GEOMETRY: KeyGeometry = KeyGeometry(
+    /** Classic QWERTY letter positions, with the Space neighbors of the design that uses them. */
+    fun classicLetterGeometry(spaceNeighbors: String): KeyGeometry = KeyGeometry(
         keyX = KEY_X.copyOf(),
         keyY = KEY_Y.copyOf(),
         maxLetterRowY = ROW_ASPECT * 2f,
+        spaceNeighbors = spaceNeighbors,
     )
+
+    /** The classic layout's geometry, the same instance `computeKeyGeometry(CLASSIC)` returns; engines start on it. */
+    val DEFAULT_GEOMETRY: KeyGeometry by lazy { KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.CLASSIC) }
 
     fun keyX(index: Int): Float = KEY_X[index]
 

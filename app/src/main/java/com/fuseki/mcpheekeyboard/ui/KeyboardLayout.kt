@@ -220,13 +220,14 @@ enum class KeyboardLayout {
         @Synchronized
         fun computeKeyGeometry(qwertyDesign: PrefsStore.QwertyDesign): KeyGeometry {
             geometryCache[qwertyDesign]?.let { return it }
+            val rows = QWERTY.getRows(includeNumberRow = false, qwertyDesign = qwertyDesign)
             val built = when (qwertyDesign) {
                 PrefsStore.QwertyDesign.CLASSIC,
                 PrefsStore.QwertyDesign.A1_INVERTED_T,
                 PrefsStore.QwertyDesign.A2_NAV_STRIP,
                 PrefsStore.QwertyDesign.A3_ONE_HANDED,
-                -> SwipeGeometry.DEFAULT_GEOMETRY
-                else -> buildGeometryFromRows(QWERTY.getRows(includeNumberRow = false, qwertyDesign = qwertyDesign))
+                -> SwipeGeometry.classicLetterGeometry(spaceNeighborLetters(rows))
+                else -> buildGeometryFromRows(rows)
             }
             geometryCache[qwertyDesign] = built
             return built
@@ -250,6 +251,38 @@ enum class KeyboardLayout {
             fracs.sort()
             return fracs[fracs.size / 2].coerceAtLeast(0.05f)
         }
+
+        /**
+         * Letters on keys whose horizontal span overlaps a Space key in the row directly below,
+         * including every letter a merged key represents. Covers one, shifted, or split Space keys,
+         * in their own row (classic, C16) or inside a letter row (R3, KALQ). Spans are fractions of
+         * each row's total key width; keys that only share an edge do not overlap.
+         */
+        internal fun spaceNeighborLetters(rows: List<List<KeyDef>>): String {
+            val letters = java.util.TreeSet<Char>()
+            for (r in 1 until rows.size) {
+                val spaces = rowSpans(rows[r]).filter { it.first.code == KeyCode.SPACE }.map { it.second }
+                if (spaces.isEmpty()) continue
+                for ((key, span) in rowSpans(rows[r - 1])) {
+                    if (!key.isLetterKey) continue
+                    val overlaps = spaces.any { s -> minOf(span.second, s.second) - maxOf(span.first, s.first) > SPAN_EPSILON }
+                    if (overlaps) for (ch in key.representedLetters()) if (ch in 'a'..'z') letters.add(ch)
+                }
+            }
+            return letters.joinToString("")
+        }
+
+        private fun rowSpans(row: List<KeyDef>): List<Pair<KeyDef, Pair<Float, Float>>> {
+            val total = row.sumOf { it.width.toDouble() }.toFloat()
+            var left = 0f
+            return row.map { key ->
+                val right = left + key.width / total
+                (key to (left to right)).also { left = right }
+            }
+        }
+
+        // Float tolerance, so a key that only shares an edge with Space does not count as overlapping it.
+        private const val SPAN_EPSILON = 1e-4f
 
         private fun buildGeometryFromRows(rows: List<List<KeyDef>>): KeyGeometry {
             val refUnit = medianLetterWidthFraction(rows)
@@ -289,6 +322,7 @@ enum class KeyboardLayout {
                 keyY = ky,
                 mergedGroups = groups,
                 maxLetterRowY = maxY,
+                spaceNeighbors = spaceNeighborLetters(rows),
             )
         }
     }
