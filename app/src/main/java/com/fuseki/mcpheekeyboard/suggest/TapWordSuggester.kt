@@ -62,6 +62,7 @@ class TapWordSuggester private constructor(
         val mask: Int,
         val isProperNoun: Boolean = false,
         val isNoSuggest: Boolean = false,
+        val isPersonName: Boolean = false,
     )
 
     private class UserOverlay(
@@ -81,6 +82,7 @@ class TapWordSuggester private constructor(
         var autoEligible: Boolean,
         var isCurated: Boolean,
         var isMergedExact: Boolean = false,
+        var isPersonName: Boolean = false,
     )
 
     private class OsaScratch {
@@ -293,14 +295,14 @@ class TapWordSuggester private constructor(
         if (out.size >= maxResults) return out
 
         val prevId = wordToId[prevNorm] ?: wordToId[prevNorm.replace("'", "")] ?: return out
-        val nextIds = bigrams.topNextWordIds(prevId, maxResults + 2)
+        val nextIds = bigrams.topNextWordIds(prevId, maxResults + 4)
         for (id in nextIds) {
             if (out.size >= maxResults) break
             if (id !in idToWord.indices) continue
             val w = idToWord[id]
             if (w.isEmpty() || w in LexiconConstants.WEB_TYPO_TOKENS) continue
             val entry = resolveBigramTargetEntry(w)
-            if (entry == null || entry.isNoSuggest) continue
+            if (entry == null || entry.isNoSuggest || entry.isPersonName) continue
             val disp = if (w == "i") "I" else entry.display
             if (disp !in out) out.add(disp)
         }
@@ -348,7 +350,12 @@ class TapWordSuggester private constructor(
         if (geom.hasMergedKeys && lower.length in 2..MAX_SPATIAL_LEN && lower.any { geom.isMergedChar(it) }) {
             return true
         }
-        if (entryByLower.containsKey(lower) || isExtendedHunspellWord(lower)) return false
+        val entry = entryByLower[lower]
+        if (entry != null) {
+            if (!entry.isPersonName) return false
+            return entry.display != rawWord
+        }
+        if (isExtendedHunspellWord(lower)) return false
         return lower.length >= 2
     }
 
@@ -424,7 +431,8 @@ class TapWordSuggester private constructor(
         } else {
             null
         }
-        val isKnownWord = isUserWord || knownEntry != null
+        val isKnownPersonName = !isUserWord && knownEntry != null && knownEntry.isPersonName
+        val isKnownWord = isUserWord || (knownEntry != null && !knownEntry.isPersonName)
 
         val prevNorm = previousWord?.replace('\u2019', '\'')?.lowercase(Locale.US)
         val prevId = prevNorm?.let { wordToId[it] ?: wordToId[it.replace("'", "")] } ?: -1
@@ -446,9 +454,10 @@ class TapWordSuggester private constructor(
             isMergedExact: Boolean,
         ) {
             val norm = display.replace('\u2019', '\'').lowercase(Locale.US)
+            val isName = !overlay.customLowerToDisplay.containsKey(norm) && entryByLower[norm]?.isPersonName == true
             val existing = cands[norm]
             if (existing == null) {
-                cands[norm] = ScoredCand(display, norm, kind, score, autoEligible, isCurated, isMergedExact)
+                cands[norm] = ScoredCand(display, norm, kind, score, autoEligible, isCurated, isMergedExact, isName)
             } else {
                 val preserveCorrectionKind =
                     kind == TapSuggestion.Kind.COMPLETION && existing.kind != TapSuggestion.Kind.COMPLETION
@@ -462,6 +471,7 @@ class TapWordSuggester private constructor(
                 existing.autoEligible = existing.autoEligible || autoEligible
                 existing.isCurated = existing.isCurated || isCurated
                 existing.isMergedExact = existing.isMergedExact || isMergedExact
+                existing.isPersonName = existing.isPersonName && isName
             }
         }
 
@@ -699,18 +709,116 @@ class TapWordSuggester private constructor(
             push(customMatch, TapSuggestion.Kind.LITERAL, -5.0f, autoEligible = false)
         }
 
+        // Exact literal person name (e.g. "sarah" -> "Sarah", "obrien" -> "O'Brien"): always include
+        // in candidates so it is available for visual picking or fallback when nothing else matches.
+        if (isKnownPersonName) {
+            val personEntry = knownEntry
+            val styledName = styleCandidate(rawWord, personEntry.display)
+            push(
+                styledName,
+                if (styledName == rawWord) TapSuggestion.Kind.LITERAL else TapSuggestion.Kind.CORRECTION,
+                lmBits(personEntry.rank, personEntry.wordId, personEntry.lower, ctx) - 1.0f,
+                autoEligible = styledName != rawWord,
+            )
+        }
+
         if (cands.isEmpty()) return emptyList()
 
-        val sorted = cands.values.sortedWith(
-            compareBy<ScoredCand> { it.score }.thenBy { it.normLower },
+        // Common first/last names never displace or steal auto-commit from real regular English words:
+        // - When no person names are in the candidate pool, preserve the exact score-ordered ranking.
+        // - Exact merged-key regular words always outrank colliding names (e.g. "began" > "Brian"),
+        //   while exact merged-key names sit right behind them as non-auto-commit visual picks.
+        // - Exact merged-key names beat noisy non-exact fallbacks / multi-word splits when no real
+        //   exact merged-key English word matches ("iennidee" -> "Jennifer").
+        // - Fuzzy/prefix names are suppressed whenever regular single-word candidates exist ("mi").
+        val hasAnyName = cands.values.any { it.isPersonName }
+        val hasExactMergedNonName = cands.values.any { !it.isPersonName && it.isMergedExact }
+        val hasNonNamePrefixOrExact = cands.values.any {
+            !it.isPersonName && (
+                it.kind == TapSuggestion.Kind.COMPLETION ||
+                    it.kind == TapSuggestion.Kind.LITERAL ||
+                    it.isMergedExact ||
+                    it.isCurated
+                )
+        }
+        val hasSingleWordNonName = cands.values.any {
+            !it.isPersonName && it.kind != TapSuggestion.Kind.SPLIT
+        }
+        val hasAnyNonName = cands.values.any { !it.isPersonName }
+        fun isExactNameMatch(cand: ScoredCand): Boolean =
+            cand.isPersonName && (
+                cand.isMergedExact ||
+                    cand.normLower == lower ||
+                    cand.normLower.replace("'", "") == lower
+                )
+        fun isUniquePrefixNameMatch(cand: ScoredCand): Boolean =
+            cand.isPersonName &&
+                !hasNonNamePrefixOrExact &&
+                lower.length >= 4 &&
+                (cand.normLower.startsWith(lower) || cand.kind == TapSuggestion.Kind.COMPLETION)
+        val hasExactMergedName = cands.values.any { it.isPersonName && it.isMergedExact }
+
+        val filtered = if (!hasAnyName) {
+            cands.values.toList()
+        } else {
+            cands.values.filter { cand ->
+                when {
+                    !cand.isPersonName -> true
+                    isExactNameMatch(cand) -> true
+                    isUniquePrefixNameMatch(cand) -> true
+                    !hasAnyNonName -> true
+                    else -> false
+                }
+            }
+        }
+        if (filtered.isEmpty()) return emptyList()
+
+        fun candidateTier(cand: ScoredCand): Int = when {
+            !hasAnyName -> 0
+            hasExactMergedNonName && hasExactMergedName -> when {
+                !cand.isPersonName && cand.isMergedExact -> 0
+                cand.isPersonName && cand.isMergedExact -> 1
+                !cand.isPersonName -> 2
+                else -> 3
+            }
+            hasExactMergedName -> when {
+                cand.isPersonName && cand.isMergedExact -> 0
+                !cand.isPersonName -> 1
+                else -> 2
+            }
+            !hasSingleWordNonName -> when {
+                isUniquePrefixNameMatch(cand) || isExactNameMatch(cand) -> 0
+                !cand.isPersonName -> 1
+                else -> 2
+            }
+            else -> if (!cand.isPersonName) 0 else 1
+        }
+
+        val sorted = filtered.sortedWith(
+            compareBy<ScoredCand>(
+                { candidateTier(it) },
+                { it.score },
+                { it.normLower },
+            ),
         )
 
         val top = sorted[0]
         val second = sorted.getOrNull(1)
+        val secondScore = second?.score ?: Float.POSITIVE_INFINITY
+        val secondBlocksMargin = second != null &&
+            second.kind != TapSuggestion.Kind.COMPLETION &&
+            (!second.isPersonName || top.isPersonName)
         val topEntryRank = entryByLower[top.normLower]?.rank ?: Int.MAX_VALUE
         val canAutoCommitBase = !isAllCaps && !isUserWord && !sessionReverted.contains(lower)
         val topAuto = if (!canAutoCommitBase || !top.autoEligible) {
             false
+        } else if (top.isPersonName) {
+            // Only auto-commit an exact/merged-key person name when no real regular English word matched.
+            val noRealEnglishWord = !hasExactMergedNonName && (top.isMergedExact || !hasSingleWordNonName)
+            noRealEnglishWord &&
+                isExactNameMatch(top) &&
+                !top.display.equals(rawWord, ignoreCase = false) &&
+                (!secondBlocksMargin || (secondScore - top.score) >= 0.45f)
         } else if (top.isCurated) {
             !top.normLower.equals(lower, ignoreCase = false)
         } else if (top.isMergedExact) {
@@ -718,9 +826,8 @@ class TapWordSuggester private constructor(
             // different word clearly wins under LM + sentence context (e.g., "mu" -> "my",
             // "wuick" -> "quick", "juestion" -> "question"), never flipping a coin on tied candidates.
             !top.normLower.equals(lower, ignoreCase = false) && (
-                second == null ||
-                    second.kind == TapSuggestion.Kind.COMPLETION ||
-                    (second.score - top.score) >= 0.45f
+                !secondBlocksMargin ||
+                    (secondScore - top.score) >= 0.45f
                 )
         } else if (!isKnownWord && lower.length == 2) {
             // Allow 2-letter unknown typos (e.g. "ir"->"it", "ia"->"is", "ti"->"to", "ar"->"are") to auto-commit
@@ -728,18 +835,22 @@ class TapWordSuggester private constructor(
             val reqMargin = if (topEntryRank <= 80) 0.70f else 1.15f
             (top.kind == TapSuggestion.Kind.CORRECTION || top.kind == TapSuggestion.Kind.CONTRACTION) &&
                 topEntryRank <= 250 &&
-                (second == null || second.kind == TapSuggestion.Kind.COMPLETION || (second.score - top.score) >= reqMargin)
+                (!secondBlocksMargin || (secondScore - top.score) >= reqMargin)
         } else {
             val singleWordLongCommon = (top.kind == TapSuggestion.Kind.CORRECTION || top.kind == TapSuggestion.Kind.CONTRACTION) &&
                 lower.length >= 6 &&
                 topEntryRank <= 3_500
             val reqMargin = if (singleWordLongCommon) 0.85f else 1.15f
+            val blockedByExactTypedName = isKnownPersonName &&
+                !ctx.cal.geometry.hasMergedKeys &&
+                topEntryRank > 500
             !isKnownWord &&
+                !blockedByExactTypedName &&
                 lower.length >= 3 &&
                 (top.kind == TapSuggestion.Kind.CORRECTION ||
                     top.kind == TapSuggestion.Kind.SPLIT ||
                     top.kind == TapSuggestion.Kind.CONTRACTION) &&
-                (second == null || second.kind == TapSuggestion.Kind.COMPLETION || (second.score - top.score) >= reqMargin)
+                (!secondBlocksMargin || (secondScore - top.score) >= reqMargin)
         }
 
         val out = ArrayList<TapSuggestion>(minOf(maxResults, sorted.size))
@@ -753,6 +864,21 @@ class TapWordSuggester private constructor(
                     kind = item.kind,
                 ),
             )
+        }
+        // If an exact/merged-key or unique-prefix person name was pushed past maxResults by
+        // trailing non-name alternatives, keep the top matching name reachable in the last
+        // non-auto-commit visual slot (never displacing slot 0) so the user can pick it visually.
+        if (maxResults >= 3 && sorted.size > maxResults && out.none { s -> sorted.any { it.isPersonName && it.display == s.word } }) {
+            val topVisualName = sorted.drop(maxResults).firstOrNull { cand ->
+                isExactNameMatch(cand) || isUniquePrefixNameMatch(cand)
+            }
+            if (topVisualName != null) {
+                out[maxResults - 1] = TapSuggestion(
+                    word = topVisualName.display,
+                    autoCommit = false,
+                    kind = topVisualName.kind,
+                )
+            }
         }
         return out
     }
@@ -795,8 +921,10 @@ class TapWordSuggester private constructor(
                     if (w.length != len || entry.isNoSuggest) continue
                     if (!matchesMergedRest(w, lower, geom)) continue
                     val score = lmBits(entry.rank, entry.wordId, w, ctx) - 2.6f
-                    val kind = if (w == lower) TapSuggestion.Kind.LITERAL else TapSuggestion.Kind.CORRECTION
-                    pushMerged(styleCandidate(rawWord, entry.display), kind, score, !isUserWord && w != lower)
+                    val styled = styleCandidate(rawWord, entry.display)
+                    val kind = if (w == lower && styled == rawWord) TapSuggestion.Kind.LITERAL else TapSuggestion.Kind.CORRECTION
+                    val autoEligible = !isUserWord && (w != lower || (entry.isPersonName && styled != rawWord))
+                    pushMerged(styled, kind, score, autoEligible)
                 }
             }
         }
@@ -1867,7 +1995,9 @@ class TapWordSuggester private constructor(
                     val bucket = byFirstTwoLetters[rowOff + (b - 'a')]
                     var matched = 0
                     for (entry in bucket) {
-                        if (entry.rank > mergedMaxRank) break
+                        if (entry.rank > mergedMaxRank) {
+                            if (!entry.isPersonName || lower.length < 4) continue
+                        }
                         val w = entry.lower
                         if (w.length <= lower.length || entry.isNoSuggest) continue
                         if (!matchesMergedRest(w, lower, geom)) continue
@@ -2018,6 +2148,7 @@ class TapWordSuggester private constructor(
         private const val EXACT_SPLIT_MAX_RANK = 30_000
         private const val EXTENDED_HUNSPELL_MIN_LEN = 5
         private const val EXTENDED_HUNSPELL_RANK = 32_000
+        private const val PERSON_NAME_BASE_RANK = 35_000
         private const val BOTTOM_SPACE_NEIGHBORS = "vbn"
         private const val LOW_SPACE_HIT_Y = 2.75f
         private const val CONTEXT_CACHE_BONUS = 4.2f
@@ -2286,23 +2417,35 @@ class TapWordSuggester private constructor(
             en30kText: String,
             bigramsText: String,
             lexiconFilter: LexiconFilter,
+            commonNamesText: String = "",
         ): TapWordSuggester {
             val rawWords = LexiconConstants.parseWordList(en30kText)
             val bigrams = SwipeBigramTable.parse(bigramsText)
-            return fromParsed(rawWords, bigrams, lexiconFilter)
+            val commonNames = if (commonNamesText.isEmpty()) emptyList() else LexiconConstants.parseCommonNames(commonNamesText)
+            return fromParsed(rawWords, bigrams, lexiconFilter, commonNames)
         }
 
         fun fromParsed(
             rawWords: List<String>,
             bigrams: SwipeBigramTable,
             lexiconFilter: LexiconFilter,
+            commonNames: List<String> = emptyList(),
         ): TapWordSuggester {
             val wordToId = HashMap<String, Int>(rawWords.size * 3 / 2)
             for (i in rawWords.indices) {
                 wordToId[rawWords[i]] = i
             }
 
-            val entryByLower = HashMap<String, LexEntry>(40_000)
+            val commonNameByLetters = HashMap<String, Pair<String, Int>>(commonNames.size * 2)
+            for (i in commonNames.indices) {
+                val disp = commonNames[i]
+                val letters = LexiconConstants.nameLettersKey(disp)
+                if (letters.length >= 2) {
+                    commonNameByLetters.putIfAbsent(letters, disp to i)
+                }
+            }
+
+            val entryByLower = HashMap<String, LexEntry>(42_000)
             val lenBuckets = Array(MAX_SPATIAL_LEN + 1) { ArrayList<LexEntry>() }
             val firstLetterBuckets = Array(26) { ArrayList<LexEntry>(1500) }
             val firstTwoBuckets = Array(26 * 26) { ArrayList<LexEntry>() }
@@ -2359,22 +2502,52 @@ class TapWordSuggester private constructor(
                 if (!LexiconConstants.isFilteredLexiconWord(w)) continue
                 val tier = lexiconFilter.classify(w)
                 if (tier == LexiconWordTier.REJECTED) continue
-                registerEntry(
-                    LexEntry(
-                        lower = w,
-                        display = w,
-                        rank = i + 1,
-                        wordId = i,
-                        mask = letterBitmask(w),
-                        isProperNoun = tier == LexiconWordTier.PROPER_NOUN,
-                        isNoSuggest = tier == LexiconWordTier.NO_SUGGEST,
-                    ),
+                val personMeta = if (tier == LexiconWordTier.PROPER_NOUN) commonNameByLetters[w] else null
+                val entry = LexEntry(
+                    lower = w,
+                    display = personMeta?.first ?: w,
+                    rank = i + 1,
+                    wordId = i,
+                    mask = letterBitmask(w),
+                    isProperNoun = tier == LexiconWordTier.PROPER_NOUN,
+                    isNoSuggest = tier == LexiconWordTier.NO_SUGGEST,
+                    isPersonName = personMeta != null,
                 )
+                registerEntry(entry)
+                if (personMeta != null && personMeta.first.indexOf('\'') >= 0) {
+                    entryByLower.putIfAbsent(personMeta.first.lowercase(Locale.US), entry)
+                }
             }
 
             var modernRank = 6_000
             for (mw in LexiconConstants.MODERN_WORDS) {
                 registerEntry(LexEntry(mw, mw, modernRank++, wordToId[mw] ?: -1, letterBitmask(mw)))
+            }
+
+            // Register top first/last names absent from en-30k (preserving standard lowercase words
+            // like "will", "may", "brown", "green", "smith" untouched as STANDARD words).
+            for (i in commonNames.indices) {
+                val disp = commonNames[i]
+                val letters = LexiconConstants.nameLettersKey(disp)
+                if (letters.length < 2 || letters.length > MAX_SPATIAL_LEN) continue
+                if (entryByLower.containsKey(letters)) continue
+                if (letters in LexiconConstants.WEB_TYPO_TOKENS || letters in LexiconConstants.SKIP_STRIPPED) continue
+                val tier = lexiconFilter.classify(letters)
+                if (tier == LexiconWordTier.NO_SUGGEST) continue
+                if (tier == LexiconWordTier.STANDARD && lexiconFilter !== LexiconFilter.UNFILTERED) continue
+                val entry = LexEntry(
+                    lower = letters,
+                    display = disp,
+                    rank = PERSON_NAME_BASE_RANK + i,
+                    wordId = wordToId[letters] ?: -1,
+                    mask = letterBitmask(letters),
+                    isProperNoun = true,
+                    isPersonName = true,
+                )
+                registerEntry(entry)
+                if (disp.indexOf('\'') >= 0) {
+                    entryByLower.putIfAbsent(disp.lowercase(Locale.US), entry)
+                }
             }
 
             val byLength = Array(MAX_SPATIAL_LEN + 1) { len ->

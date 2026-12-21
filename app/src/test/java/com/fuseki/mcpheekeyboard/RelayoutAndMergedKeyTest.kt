@@ -301,6 +301,8 @@ class RelayoutAndMergedKeyTest {
             PrefsStore.QwertyDesign.C15_C9_4COL_10K,
             PrefsStore.QwertyDesign.C16_C9_10K,
             PrefsStore.QwertyDesign.C16_ASTRA_C,
+            PrefsStore.QwertyDesign.C16B_CENTERED,
+            PrefsStore.QwertyDesign.C16C_ASTRA,
             PrefsStore.QwertyDesign.C17_C9_9K,
             PrefsStore.QwertyDesign.C18_C9_8K,
             PrefsStore.QwertyDesign.C19_C9_7K,

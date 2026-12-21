@@ -162,6 +162,8 @@ enum class KeyboardLayout {
                 PrefsStore.QwertyDesign.C15_C9_4COL_10K -> c15C9FourCol10kRows
                 PrefsStore.QwertyDesign.C16_C9_10K -> c16C9TenKeyRows
                 PrefsStore.QwertyDesign.C16_ASTRA_C -> c16AstraCRows
+                PrefsStore.QwertyDesign.C16B_CENTERED -> c16bCenteredRows
+                PrefsStore.QwertyDesign.C16C_ASTRA -> c16cAstraRows
                 PrefsStore.QwertyDesign.C17_C9_9K -> c17C9NineKeyRows
                 PrefsStore.QwertyDesign.C18_C9_8K -> c18C9EightKeyRows
                 PrefsStore.QwertyDesign.C19_C9_7K -> c19C9SevenKeyRows
@@ -633,24 +635,23 @@ private val c8Comb8Rows = listOf(
 )
 
 /**
- * Shared bottom action/navigation row for C9-C21 with both character arrows and word-jump arrows
- * (`\u25c0W \u2190 Space \u2192 W\u25b6`) symmetrically straddling a centered 38% Spacebar (31%..69%, covering Ernest's
- * real Spacebar landing band with balanced two-thumb cursor navigation).
+ * Shared bottom action/navigation row for C9-C21 with side-by-side word-jump arrows (`\u25c0W W\u25b6`)
+ * left of Space and side-by-side character arrows (`\u2190 \u2192`) right of Space, keeping the 38%
+ * Spacebar centered (31%..69%, 99.72% historical Space coverage).
  */
 private fun c9BottomRow(rowWeight: Float): List<KeyDef> = listOf(
     KeyDef("?123", KeyCode.SYMBOLS, rowWeight * 0.11f, isSpecial = true),
     KeyDef("\u25c0W", KeyCode.WORD_LEFT, rowWeight * 0.10f, isSpecial = true),
-    KeyDef("\u2190", KeyCode.LEFT, rowWeight * 0.10f, isSpecial = true),
-    KeyDef(" ", KeyCode.SPACE, rowWeight * 0.38f),
-    KeyDef("\u2192", KeyCode.RIGHT, rowWeight * 0.10f, isSpecial = true),
     KeyDef("W\u25b6", KeyCode.WORD_RIGHT, rowWeight * 0.10f, isSpecial = true),
+    KeyDef(" ", KeyCode.SPACE, rowWeight * 0.38f),
+    KeyDef("\u2190", KeyCode.LEFT, rowWeight * 0.10f, isSpecial = true),
+    KeyDef("\u2192", KeyCode.RIGHT, rowWeight * 0.10f, isSpecial = true),
     KeyDef("\u21b5", KeyCode.ENTER, rowWeight * 0.11f, isSpecial = true),
 )
 
 /**
  * C9: 18-Key Uniform 8/8/8 Super-QWERTY (row weight = 8.0u).
- * Equal 1.0u tiles across Rows 1-2 (12.5% each) and near-equal Row 0 (12% letters + 16% \u232b),
- * with `qzx` rare corner keeping `we` inward and `\u25c0W \u2190 Space \u2192 W\u25b6` on Row 3.
+ * Compact 10% Shift on Row 2, `qzx` rare corner keeping `we` inward, and paired `\u25c0W W\u25b6` / `\u2190 \u2192` on Row 3.
  */
 private val c9SuperNavRows = listOf(
     listOf(
@@ -674,21 +675,21 @@ private val c9SuperNavRows = listOf(
         KeyDef("Del", KeyCode.FORWARD_DELETE, 1.0f, isSpecial = true),
     ),
     listOf(
-        KeyDef("Shift", KeyCode.SHIFT, 1.0f, isSpecial = true),
-        KeyDef("c", width = 1.0f, longPressChars = "ç"),
-        KeyDef("b", width = 1.0f),
-        KeyDef("n", width = 1.0f, longPressChars = "ñ"),
-        KeyDef("m", width = 1.0f),
-        KeyDef("l", width = 1.0f),
-        KeyDef(",", longPressChars = "'\"-", width = 1.0f),
-        KeyDef(".", longPressChars = "!?,-;:/", width = 1.0f),
+        KeyDef("Shift", KeyCode.SHIFT, 0.80f, isSpecial = true),
+        KeyDef("c", width = 1.04f, longPressChars = "ç"),
+        KeyDef("b", width = 1.04f),
+        KeyDef("n", width = 1.04f, longPressChars = "ñ"),
+        KeyDef("m", width = 1.04f),
+        KeyDef("l", width = 1.04f),
+        KeyDef(",", longPressChars = "'\"-", width = 1.00f),
+        KeyDef(".", longPressChars = "!?,-;:/", width = 1.00f),
     ),
     c9BottomRow(8.0f),
 )
 
 /**
  * C10: 16-Key Uniform 8/7/7 Super-QWERTY (row weight = 8.0u).
- * Equal tiles on every row (12-16% Row 0, exact 14.3% across all 7 keys of Rows 1-2).
+ * Compact 10% Shift on Row 2 with enlarged lower letters and paired `\u25c0W W\u25b6` / `\u2190 \u2192` on Row 3.
  */
 private val c10C9SixColRows = listOf(
     listOf(
@@ -711,20 +712,20 @@ private val c10C9SixColRows = listOf(
         KeyDef("Del", KeyCode.FORWARD_DELETE, 8f / 7f, isSpecial = true),
     ),
     listOf(
-        KeyDef("Shift", KeyCode.SHIFT, 8f / 7f, isSpecial = true),
-        KeyDef("c", width = 8f / 7f, longPressChars = "ç"),
-        KeyDef("b", width = 8f / 7f),
-        KeyDef("n", width = 8f / 7f, longPressChars = "ñ"),
-        KeyDef("ml", code = 'l'.code, width = 8f / 7f, mergedChars = "ml"),
-        KeyDef(",", longPressChars = "'\"-", width = 8f / 7f),
-        KeyDef(".", longPressChars = "!?,-;:/", width = 8f / 7f),
+        KeyDef("Shift", KeyCode.SHIFT, 0.80f, isSpecial = true),
+        KeyDef("c", width = 1.25f, longPressChars = "ç"),
+        KeyDef("b", width = 1.25f),
+        KeyDef("n", width = 1.25f, longPressChars = "ñ"),
+        KeyDef("ml", code = 'l'.code, width = 1.25f, mergedChars = "ml"),
+        KeyDef(",", longPressChars = "'\"-", width = 1.10f),
+        KeyDef(".", longPressChars = "!?,-;:/", width = 1.10f),
     ),
     c9BottomRow(8.0f),
 )
 
 /**
- * C11: 15-Key Uniform 7/7/7 Super-QWERTY (row weight = 7.0u; ALL 21 tiles identical 10.2mm!).
- * Balanced 1-3 letters/key (zero 2-line keys!) achieving 97.93% clean top-1 / 100.00% top-3.
+ * C11: 15-Key Uniform 7/7/7 Super-QWERTY (row weight = 7.0u).
+ * Balanced 1-3 letters/key (zero 2-line keys) with compact 10% Shift achieving 97.93% clean top-1 / 100.00% top-3.
  */
 private val c11C9SixCol15kRows = listOf(
     listOf(
@@ -746,20 +747,20 @@ private val c11C9SixCol15kRows = listOf(
         KeyDef("Del", KeyCode.FORWARD_DELETE, 1.0f, isSpecial = true),
     ),
     listOf(
-        KeyDef("Shift", KeyCode.SHIFT, 1.0f, isSpecial = true),
-        KeyDef("zx", code = 'x'.code, width = 1.0f, mergedChars = "zx"),
-        KeyDef("cb", code = 'c'.code, width = 1.0f, mergedChars = "cb"),
-        KeyDef("n", width = 1.0f, longPressChars = "ñ"),
-        KeyDef("ml", code = 'l'.code, width = 1.0f, mergedChars = "ml"),
-        KeyDef(",", longPressChars = "'\"-", width = 1.0f),
-        KeyDef(".", longPressChars = "!?,-;:/", width = 1.0f),
+        KeyDef("Shift", KeyCode.SHIFT, 0.70f, isSpecial = true),
+        KeyDef("zx", code = 'x'.code, width = 1.075f, mergedChars = "zx"),
+        KeyDef("cb", code = 'c'.code, width = 1.075f, mergedChars = "cb"),
+        KeyDef("n", width = 1.075f, longPressChars = "ñ"),
+        KeyDef("ml", code = 'l'.code, width = 1.075f, mergedChars = "ml"),
+        KeyDef(",", longPressChars = "'\"-", width = 1.00f),
+        KeyDef(".", longPressChars = "!?,-;:/", width = 1.00f),
     ),
     c9BottomRow(7.0f),
 )
 
 /**
  * C12: 14-Key Uniform 7/7/6 Super-QWERTY (row weight = 7.0u).
- * Equal 14.3% tiles on Rows 0-1 and equal 16.7% tiles on Row 2 (ac, fb, ijgv, okl).
+ * Compact 10% Shift on Row 2 (ac, fb, ijgv, okl).
  */
 private val c12C9SixCol14kRows = listOf(
     listOf(
@@ -781,19 +782,19 @@ private val c12C9SixCol14kRows = listOf(
         KeyDef("Del", KeyCode.FORWARD_DELETE, 1.0f, isSpecial = true),
     ),
     listOf(
-        KeyDef("Shift", KeyCode.SHIFT, 7f / 6f, isSpecial = true),
-        KeyDef("n", width = 7f / 6f, longPressChars = "ñ"),
-        KeyDef("m", width = 7f / 6f),
-        KeyDef("okl", code = 'o'.code, width = 7f / 6f, mergedChars = "okl"),
-        KeyDef(",", longPressChars = "'\"-", width = 7f / 6f),
-        KeyDef(".", longPressChars = "!?,-;:/", width = 7f / 6f),
+        KeyDef("Shift", KeyCode.SHIFT, 0.70f, isSpecial = true),
+        KeyDef("n", width = 1.40f, longPressChars = "ñ"),
+        KeyDef("m", width = 1.40f),
+        KeyDef("okl", code = 'o'.code, width = 1.40f, mergedChars = "okl"),
+        KeyDef(",", longPressChars = "'\"-", width = 1.05f),
+        KeyDef(".", longPressChars = "!?,-;:/", width = 1.05f),
     ),
     c9BottomRow(7.0f),
 )
 
 /**
  * C13: 13-Key Uniform 7/6/6 Super-QWERTY (row weight = 7.0u).
- * Equal 14.3% tiles on Row 0 and equal 16.7% tiles across Rows 1-2 (dfb, ijgv, okl).
+ * Compact 10% Shift on Row 2 (dfb, ijgv, okl).
  */
 private val c13C9FiveCol13kRows = listOf(
     listOf(
@@ -814,20 +815,19 @@ private val c13C9FiveCol13kRows = listOf(
         KeyDef("Del", KeyCode.FORWARD_DELETE, 7f / 6f, isSpecial = true),
     ),
     listOf(
-        KeyDef("Shift", KeyCode.SHIFT, 7f / 6f, isSpecial = true),
-        KeyDef("n", width = 7f / 6f, longPressChars = "ñ"),
-        KeyDef("m", width = 7f / 6f),
-        KeyDef("okl", code = 'o'.code, width = 7f / 6f, mergedChars = "okl"),
-        KeyDef(",", longPressChars = "'\"-", width = 7f / 6f),
-        KeyDef(".", longPressChars = "!?,-;:/", width = 7f / 6f),
+        KeyDef("Shift", KeyCode.SHIFT, 0.70f, isSpecial = true),
+        KeyDef("n", width = 1.40f, longPressChars = "ñ"),
+        KeyDef("m", width = 1.40f),
+        KeyDef("okl", code = 'o'.code, width = 1.40f, mergedChars = "okl"),
+        KeyDef(",", longPressChars = "'\"-", width = 1.05f),
+        KeyDef(".", longPressChars = "!?,-;:/", width = 1.05f),
     ),
     c9BottomRow(7.0f),
 )
 
 /**
- * C14: 12-Key Uniform 6/6/6 Mega Super-QWERTY (row weight = 6.0u; ALL 18 tiles identical 11.9mm!).
- * Balanced 1-3 letters/key (zero 2-line keys -> huge uniform single-line letters across the entire board!)
- * reaching 97.32% clean top-1 / 99.64% top-3.
+ * C14: 12-Key Uniform 6/6/6 Mega Super-QWERTY (row weight = 6.0u).
+ * Balanced 1-3 letters/key (zero 2-line keys) with compact 10% Shift reaching 97.32% clean top-1 / 99.64% top-3.
  */
 private val c14C9FiveCol12kRows = listOf(
     listOf(
@@ -847,20 +847,19 @@ private val c14C9FiveCol12kRows = listOf(
         KeyDef("Del", KeyCode.FORWARD_DELETE, 1.0f, isSpecial = true),
     ),
     listOf(
-        KeyDef("Shift", KeyCode.SHIFT, 1.0f, isSpecial = true),
-        KeyDef("zxc", code = 'c'.code, width = 1.0f, mergedChars = "zxc"),
-        KeyDef("vn", code = 'n'.code, width = 1.0f, mergedChars = "vn"),
-        KeyDef("ml", code = 'l'.code, width = 1.0f, mergedChars = "ml"),
-        KeyDef(",", longPressChars = "'\"-", width = 1.0f),
-        KeyDef(".", longPressChars = "!?,-;:/", width = 1.0f),
+        KeyDef("Shift", KeyCode.SHIFT, 0.60f, isSpecial = true),
+        KeyDef("zxc", code = 'c'.code, width = 1.20f, mergedChars = "zxc"),
+        KeyDef("vn", code = 'n'.code, width = 1.20f, mergedChars = "vn"),
+        KeyDef("ml", code = 'l'.code, width = 1.20f, mergedChars = "ml"),
+        KeyDef(",", longPressChars = "'\"-", width = 0.90f),
+        KeyDef(".", longPressChars = "!?,-;:/", width = 0.90f),
     ),
     c9BottomRow(6.0f),
 )
 
 /**
  * C15: 11-Key Uniform 6/6/5 Giant Super-QWERTY (row weight = 6.0u).
- * Equal 16.7% tiles on Rows 0-1 and equal 20.0% tiles on Row 2, balanced max 4 letters/key
- * (96.83% clean top-1 / 99.55% top-3).
+ * Compact 10% Shift on Row 2, balanced max 4 letters/key (96.83% clean top-1 / 99.55% top-3).
  */
 private val c15C9FourCol10kRows = listOf(
     listOf(
@@ -880,19 +879,19 @@ private val c15C9FourCol10kRows = listOf(
         KeyDef("Del", KeyCode.FORWARD_DELETE, 1.0f, isSpecial = true),
     ),
     listOf(
-        KeyDef("Shift", KeyCode.SHIFT, 6f / 5f, isSpecial = true),
-        KeyDef("n", width = 6f / 5f, longPressChars = "ñ"),
-        KeyDef("ml", code = 'l'.code, width = 6f / 5f, mergedChars = "ml"),
-        KeyDef(",", longPressChars = "'\"-", width = 6f / 5f),
-        KeyDef(".", longPressChars = "!?,-;:/", width = 6f / 5f),
+        KeyDef("Shift", KeyCode.SHIFT, 0.60f, isSpecial = true),
+        KeyDef("n", width = 1.70f, longPressChars = "ñ"),
+        KeyDef("ml", code = 'l'.code, width = 1.70f, mergedChars = "ml"),
+        KeyDef(",", longPressChars = "'\"-", width = 1.00f),
+        KeyDef(".", longPressChars = "!?,-;:/", width = 1.00f),
     ),
     c9BottomRow(6.0f),
 )
 
 /**
  * C16: 10-Key Uniform 5/6/5 Giant Super-QWERTY (row weight = 5.0u).
- * Equal 20.0% tiles on Rows 0 & 2 and equal 16.7% tiles on Row 1, balanced max 4 letters/key
- * (96.62% clean top-1 / 99.54% top-3; 1.2x max key-width ratio across the whole board).
+ * Compact 10% Shift on Row 2, balanced max 4 letters/key (96.62% clean top-1 / 99.54% top-3),
+ * and paired `\u25c0W W\u25b6` / `\u2190 \u2192` arrows on Row 3.
  */
 private val c16C9TenKeyRows = listOf(
     listOf(
@@ -911,25 +910,19 @@ private val c16C9TenKeyRows = listOf(
         KeyDef("Del", KeyCode.FORWARD_DELETE, 5f / 6f, isSpecial = true),
     ),
     listOf(
-        KeyDef("Shift", KeyCode.SHIFT, 1.0f, isSpecial = true),
-        KeyDef("n", width = 1.0f, longPressChars = "ñ"),
-        KeyDef("ml", code = 'l'.code, width = 1.0f, mergedChars = "ml"),
-        KeyDef(",", longPressChars = "'\"-", width = 1.0f),
-        KeyDef(".", longPressChars = "!?,-;:/", width = 1.0f),
+        KeyDef("Shift", KeyCode.SHIFT, 0.50f, isSpecial = true),
+        KeyDef("n", width = 1.45f, longPressChars = "ñ"),
+        KeyDef("ml", code = 'l'.code, width = 1.45f, mergedChars = "ml"),
+        KeyDef(",", longPressChars = "'\"-", width = 0.80f),
+        KeyDef(".", longPressChars = "!?,-;:/", width = 0.80f),
     ),
     c9BottomRow(5.0f),
 )
 
 /**
- * C16 Astra (Proposal C): 10-Key Balanced Super-QWERTY with exact percentage touch intervals
- * (row weight = 100.0u; 1% = 0.708 mm on Pixel 9 Pro XL).
- *
- * Calibrated from telemetry:
- * - R0: 4 letters (20.5% / 14.51 mm each) + ⌫ (18% / 12.74 mm)
- * - R1: 4 letters (18.25% / 12.92 mm each) + ? (13% / 9.20 mm) + Del (14% / 9.91 mm)
- * - R2: Shift (12.5% / 8.85 mm) + ◀W (11% / 7.79 mm) + n/ml (19.25% / 13.63 mm each) + W▶ (11%) + , (14%) + . (13%)
- * - R3: 5 large targets — ?123 (15%) | ← (15% / 10.62 mm) | Space (40% / 28.32 mm) | → (15%) | ↵ (15%)
- * All 10 letter targets sit within 12.92–14.51 mm (1.123x ratio), preserving all C16 letter rows.
+ * C16 Astra: 10-Key Balanced Super-QWERTY with exact percentage touch intervals (row weight = 100.0u).
+ * Updated with side-by-side `\u25c0W W\u25b6` on R2, side-by-side `\u2190 \u2192` on R3, compact 10% Shift,
+ * and 43% Space ([25%, 68%], 99.55% historical Space coverage).
  */
 private val c16AstraCRows = listOf(
     listOf(
@@ -948,26 +941,113 @@ private val c16AstraCRows = listOf(
         KeyDef("Del", KeyCode.FORWARD_DELETE, 14.0f, isSpecial = true),
     ),
     listOf(
-        KeyDef("Shift", KeyCode.SHIFT, 12.5f, isSpecial = true),
-        KeyDef("\u25c0W", KeyCode.WORD_LEFT, 11.0f, isSpecial = true),
-        KeyDef("n", width = 19.25f, longPressChars = "ñ"),
-        KeyDef("ml", code = 'l'.code, width = 19.25f, mergedChars = "ml"),
-        KeyDef("W\u25b6", KeyCode.WORD_RIGHT, 11.0f, isSpecial = true),
-        KeyDef(",", longPressChars = "'\"-", width = 14.0f),
-        KeyDef(".", longPressChars = "!?,-;:/", width = 13.0f),
+        KeyDef("\u25c0W", KeyCode.WORD_LEFT, 13.0f, isSpecial = true),
+        KeyDef("W\u25b6", KeyCode.WORD_RIGHT, 13.0f, isSpecial = true),
+        KeyDef("n", width = 22.0f, longPressChars = "ñ"),
+        KeyDef("ml", code = 'l'.code, width = 22.0f, mergedChars = "ml"),
+        KeyDef(",", longPressChars = "'\"-", width = 15.0f),
+        KeyDef(".", longPressChars = "!?,-;:/", width = 15.0f),
     ),
     listOf(
         KeyDef("?123", KeyCode.SYMBOLS, 15.0f, isSpecial = true),
-        KeyDef("\u2190", KeyCode.LEFT, 15.0f, isSpecial = true),
-        KeyDef(" ", KeyCode.SPACE, 40.0f),
-        KeyDef("\u2192", KeyCode.RIGHT, 15.0f, isSpecial = true),
-        KeyDef("\u21b5", KeyCode.ENTER, 15.0f, isSpecial = true),
+        KeyDef("Shift", KeyCode.SHIFT, 10.0f, isSpecial = true),
+        KeyDef(" ", KeyCode.SPACE, 43.0f),
+        KeyDef("\u2190", KeyCode.LEFT, 10.0f, isSpecial = true),
+        KeyDef("\u2192", KeyCode.RIGHT, 10.0f, isSpecial = true),
+        KeyDef("\u21b5", KeyCode.ENTER, 12.0f, isSpecial = true),
     ),
 )
 
 /**
- * C17: 9-Key Uniform 5/5/5 Giant Super-QWERTY (row weight = 5.0u; ALL 15 tiles identical 14.3mm!).
- * Balanced max 4 letters/key across a completely uniform 5-5-5 grid (95.22% clean top-1 / 99.38% top-3).
+ * C16b: 10-Key Centered-Letters Super-QWERTY (row weight = 100.0u; 1% = 0.708 mm on Pixel 9 Pro XL).
+ *
+ * Centers all 10 letter keys (49.2% average center, 13.63-15.58 mm widths, 1.143x ratio) by trimming
+ * punctuation, Del, Backspace, and Shift onto the outer flanks while keeping top-right \u232b and mid-right Del:
+ * - R0: ? (10%) | qwer / t / yuh / okp (19.25% each) | \u232b (13%)
+ * - R1: Shift (10%) | aczx / s / dfb / ijgv (19.75% each) | Del (11%)
+ * - R2: \u25c0W / W\u25b6 (14% each) | n / ml (22% each, 50% centered) | \u2190 / \u2192 (14% each)
+ * - R3: ?123 (16%) | , (12%) | Space (44%, 28%..72%, 99.93% coverage) | . (12%) | \u21b5 (16%)
+ */
+private val c16bCenteredRows = listOf(
+    listOf(
+        KeyDef("?", longPressChars = "!/:;", width = 10.0f),
+        KeyDef("qwer", code = 'e'.code, width = 19.25f, mergedChars = "qwer"),
+        KeyDef("t", width = 19.25f, longPressChars = "5"),
+        KeyDef("yuh", code = 'h'.code, width = 19.25f, mergedChars = "yuh"),
+        KeyDef("okp", code = 'o'.code, width = 19.25f, mergedChars = "okp"),
+        KeyDef("\u232b", KeyCode.DELETE, 13.0f, isSpecial = true),
+    ),
+    listOf(
+        KeyDef("Shift", KeyCode.SHIFT, 10.0f, isSpecial = true),
+        KeyDef("aczx", code = 'a'.code, width = 19.75f, mergedChars = "aczx"),
+        KeyDef("s", width = 19.75f, longPressChars = "ß$"),
+        KeyDef("dfb", code = 'd'.code, width = 19.75f, mergedChars = "dfb"),
+        KeyDef("ijgv", code = 'i'.code, width = 19.75f, mergedChars = "ijgv"),
+        KeyDef("Del", KeyCode.FORWARD_DELETE, 11.0f, isSpecial = true),
+    ),
+    listOf(
+        KeyDef("\u25c0W", KeyCode.WORD_LEFT, 14.0f, isSpecial = true),
+        KeyDef("W\u25b6", KeyCode.WORD_RIGHT, 14.0f, isSpecial = true),
+        KeyDef("n", width = 22.0f, longPressChars = "ñ"),
+        KeyDef("ml", code = 'l'.code, width = 22.0f, mergedChars = "ml"),
+        KeyDef("\u2190", KeyCode.LEFT, 14.0f, isSpecial = true),
+        KeyDef("\u2192", KeyCode.RIGHT, 14.0f, isSpecial = true),
+    ),
+    listOf(
+        KeyDef("?123", KeyCode.SYMBOLS, 16.0f, isSpecial = true),
+        KeyDef(",", longPressChars = "'\"-", width = 12.0f),
+        KeyDef(" ", KeyCode.SPACE, 44.0f),
+        KeyDef(".", longPressChars = "!?,-;:/", width = 12.0f),
+        KeyDef("\u21b5", KeyCode.ENTER, 16.0f, isSpecial = true),
+    ),
+)
+
+/**
+ * C16c (Astra 6.3): Pure 4-Column Centered 10-Key Super-QWERTY (row weight = 100.0u).
+ *
+ * Independently designed by Astra 6.3 (xhigh) against telemetry:
+ * - R0/R1: Full-width 4 equal 25% (17.70 mm) letter targets (+29.6% letter touch area over C16),
+ *   with every letter row independently centered at exact 50.0%.
+ * - R2: Del (9%) | \u25c0W / W\u25b6 (10% each) | n / ml (21% each, 29%..71%) | \u2190 / \u2192 (8% each) | \u232b (13%)
+ * - R3: ?123 (11.5%) | Shift (7.5%) | , (10%) | Space (42%, 29%..71%, 99.93% coverage) | ? (8.5%) | . (9%) | \u21b5 (11.5%)
+ */
+private val c16cAstraRows = listOf(
+    listOf(
+        KeyDef("qwer", code = 'e'.code, width = 25f, mergedChars = "qwer"),
+        KeyDef("t", width = 25f, longPressChars = "5"),
+        KeyDef("yuh", code = 'h'.code, width = 25f, mergedChars = "yuh"),
+        KeyDef("okp", code = 'o'.code, width = 25f, mergedChars = "okp"),
+    ),
+    listOf(
+        KeyDef("aczx", code = 'a'.code, width = 25f, mergedChars = "aczx"),
+        KeyDef("s", width = 25f, longPressChars = "ß$"),
+        KeyDef("dfb", code = 'd'.code, width = 25f, mergedChars = "dfb"),
+        KeyDef("ijgv", code = 'i'.code, width = 25f, mergedChars = "ijgv"),
+    ),
+    listOf(
+        KeyDef("Del", KeyCode.FORWARD_DELETE, 9f, isSpecial = true),
+        KeyDef("\u25c0W", KeyCode.WORD_LEFT, 10f, isSpecial = true),
+        KeyDef("W\u25b6", KeyCode.WORD_RIGHT, 10f, isSpecial = true),
+        KeyDef("n", width = 21f, longPressChars = "ñ"),
+        KeyDef("ml", code = 'l'.code, width = 21f, mergedChars = "ml"),
+        KeyDef("\u2190", KeyCode.LEFT, 8f, isSpecial = true),
+        KeyDef("\u2192", KeyCode.RIGHT, 8f, isSpecial = true),
+        KeyDef("\u232b", KeyCode.DELETE, 13f, isSpecial = true),
+    ),
+    listOf(
+        KeyDef("?123", KeyCode.SYMBOLS, 11.5f, isSpecial = true),
+        KeyDef("Shift", KeyCode.SHIFT, 7.5f, isSpecial = true),
+        KeyDef(",", longPressChars = "'\"-", width = 10f),
+        KeyDef(" ", KeyCode.SPACE, 42f),
+        KeyDef("?", longPressChars = "!/:;", width = 8.5f),
+        KeyDef(".", longPressChars = "!?,-;:/", width = 9f),
+        KeyDef("\u21b5", KeyCode.ENTER, 11.5f, isSpecial = true),
+    ),
+)
+
+/**
+ * C17: 9-Key Uniform 5/5/5 Giant Super-QWERTY (row weight = 5.0u).
+ * Compact 10% Shift on Row 2, balanced max 4 letters/key (95.22% clean top-1 / 99.38% top-3).
  */
 private val c17C9NineKeyRows = listOf(
     listOf(
@@ -985,18 +1065,18 @@ private val c17C9NineKeyRows = listOf(
         KeyDef("Del", KeyCode.FORWARD_DELETE, 1.0f, isSpecial = true),
     ),
     listOf(
-        KeyDef("Shift", KeyCode.SHIFT, 1.0f, isSpecial = true),
-        KeyDef("dfb", code = 'd'.code, width = 1.0f, mergedChars = "dfb"),
-        KeyDef("nml", code = 'n'.code, width = 1.0f, mergedChars = "nml"),
-        KeyDef(",", longPressChars = "'\"-", width = 1.0f),
-        KeyDef(".", longPressChars = "!?,-;:/", width = 1.0f),
+        KeyDef("Shift", KeyCode.SHIFT, 0.50f, isSpecial = true),
+        KeyDef("dfb", code = 'd'.code, width = 1.45f, mergedChars = "dfb"),
+        KeyDef("nml", code = 'n'.code, width = 1.45f, mergedChars = "nml"),
+        KeyDef(",", longPressChars = "'\"-", width = 0.80f),
+        KeyDef(".", longPressChars = "!?,-;:/", width = 0.80f),
     ),
     c9BottomRow(5.0f),
 )
 
 /**
- * C18: 8-Key Uniform 5/4/5 T9-Killer QWERTY (row weight = 5.0u; equal 20% Rows 0 & 2, 25% Row 1).
- * Balanced max 5 letters/key, all 5 vowels separated, beating classic 8-key T9 by +2.0%
+ * C18: 8-Key Uniform 5/4/5 T9-Killer QWERTY (row weight = 5.0u).
+ * Compact 10% Shift on Row 2, all 5 vowels separated, beating classic 8-key T9 by +2.0%
  * (93.93% clean top-1 / 99.19% top-3 vs T9's 91.94% / 98.78%).
  */
 private val c18C9EightKeyRows = listOf(
@@ -1014,18 +1094,18 @@ private val c18C9EightKeyRows = listOf(
         KeyDef("Del", KeyCode.FORWARD_DELETE, 5f / 4f, isSpecial = true),
     ),
     listOf(
-        KeyDef("Shift", KeyCode.SHIFT, 1.0f, isSpecial = true),
-        KeyDef("dbn", code = 'n'.code, width = 1.0f, mergedChars = "dbn"),
-        KeyDef("ml", code = 'l'.code, width = 1.0f, mergedChars = "ml"),
-        KeyDef(",", longPressChars = "'\"-", width = 1.0f),
-        KeyDef(".", longPressChars = "!?,-;:/", width = 1.0f),
+        KeyDef("Shift", KeyCode.SHIFT, 0.50f, isSpecial = true),
+        KeyDef("dbn", code = 'n'.code, width = 1.45f, mergedChars = "dbn"),
+        KeyDef("ml", code = 'l'.code, width = 1.45f, mergedChars = "ml"),
+        KeyDef(",", longPressChars = "'\"-", width = 0.80f),
+        KeyDef(".", longPressChars = "!?,-;:/", width = 0.80f),
     ),
     c9BottomRow(5.0f),
 )
 
 /**
- * C19: 7-Key Uniform 5/4/4 Ultra Giant QWERTY (row weight = 5.0u; equal 20% Row 0, 25% Rows 1-2).
- * Balanced max 5 letters/key (`okpl`, `zxacs`, `fijgv`, `dbnm`; 90.16% clean top-1 / 98.66% top-3).
+ * C19: 7-Key Uniform 5/4/4 Ultra Giant QWERTY (row weight = 5.0u).
+ * Compact 10% Shift on Row 2, balanced max 5 letters/key (`okpl`, `zxacs`, `fijgv`, `dbnm`; 90.16% clean top-1 / 98.66% top-3).
  */
 private val c19C9SevenKeyRows = listOf(
     listOf(
@@ -1042,18 +1122,18 @@ private val c19C9SevenKeyRows = listOf(
         KeyDef("Del", KeyCode.FORWARD_DELETE, 5f / 4f, isSpecial = true),
     ),
     listOf(
-        KeyDef("Shift", KeyCode.SHIFT, 5f / 4f, isSpecial = true),
-        KeyDef("dbnm", code = 'n'.code, width = 5f / 4f, mergedChars = "dbnm"),
-        KeyDef(",", longPressChars = "'\"-", width = 5f / 4f),
-        KeyDef(".", longPressChars = "!?,-;:/", width = 5f / 4f),
+        KeyDef("Shift", KeyCode.SHIFT, 0.50f, isSpecial = true),
+        KeyDef("dbnm", code = 'n'.code, width = 2.70f, mergedChars = "dbnm"),
+        KeyDef(",", longPressChars = "'\"-", width = 0.90f),
+        KeyDef(".", longPressChars = "!?,-;:/", width = 0.90f),
     ),
     c9BottomRow(5.0f),
 )
 
 /**
- * C20: 6-Key Uniform 4/4/4 Mega QWERTY (row weight = 4.0u; ALL 12 tiles identical 17.8mm!).
- * Ultra-balanced 4-5 letters on every single key (`qwer`, `tyuh`, `okpl`, `zxacs`, `fijgv`, `dbnm`)
- * with all 5 vowels separated (87.32% clean top-1 / 97.54% top-3).
+ * C20: 6-Key Uniform 4/4/4 Mega QWERTY (row weight = 4.0u).
+ * Compact 10% Shift on Row 2, ultra-balanced 4-5 letters on every key with all 5 vowels separated
+ * (87.32% clean top-1 / 97.54% top-3).
  */
 private val c20C9SixKeyRows = listOf(
     listOf(
@@ -1069,17 +1149,17 @@ private val c20C9SixKeyRows = listOf(
         KeyDef("Del", KeyCode.FORWARD_DELETE, 1.0f, isSpecial = true),
     ),
     listOf(
-        KeyDef("Shift", KeyCode.SHIFT, 1.0f, isSpecial = true),
-        KeyDef("dbnm", code = 'n'.code, width = 1.0f, mergedChars = "dbnm"),
-        KeyDef(",", longPressChars = "'\"-", width = 1.0f),
-        KeyDef(".", longPressChars = "!?,-;:/", width = 1.0f),
+        KeyDef("Shift", KeyCode.SHIFT, 0.40f, isSpecial = true),
+        KeyDef("dbnm", code = 'n'.code, width = 2.16f, mergedChars = "dbnm"),
+        KeyDef(",", longPressChars = "'\"-", width = 0.72f),
+        KeyDef(".", longPressChars = "!?,-;:/", width = 0.72f),
     ),
     c9BottomRow(4.0f),
 )
 
 /**
- * C21: 5-Key Uniform 3/4/4 Five-Vowel Paddle (row weight = 4.0u; equal 33% Row 0, 25% Rows 1-2).
- * Balanced 4-6 letters/key keeping all 5 vowels strictly isolated (`qzxwer`, `tyuh`, `acsvb`, `okpml`, `dijgfn`;
+ * C21: 5-Key Uniform 3/4/4 Five-Vowel Paddle (row weight = 4.0u).
+ * Compact 10% Shift on Row 2, keeping all 5 vowels strictly isolated (`qzxwer`, `tyuh`, `acsvb`, `okpml`, `dijgfn`;
  * 82.53% clean top-1 / 96.06% top-3).
  */
 private val c21C9FiveKeyRows = listOf(
@@ -1095,10 +1175,10 @@ private val c21C9FiveKeyRows = listOf(
         KeyDef("Del", KeyCode.FORWARD_DELETE, 1.0f, isSpecial = true),
     ),
     listOf(
-        KeyDef("Shift", KeyCode.SHIFT, 1.0f, isSpecial = true),
-        KeyDef("ijdfgn", code = 'i'.code, width = 1.0f, mergedChars = "ijdfgn"),
-        KeyDef(",", longPressChars = "'\"-", width = 1.0f),
-        KeyDef(".", longPressChars = "!?,-;:/", width = 1.0f),
+        KeyDef("Shift", KeyCode.SHIFT, 0.40f, isSpecial = true),
+        KeyDef("ijdfgn", code = 'i'.code, width = 2.16f, mergedChars = "ijdfgn"),
+        KeyDef(",", longPressChars = "'\"-", width = 0.72f),
+        KeyDef(".", longPressChars = "!?,-;:/", width = 0.72f),
     ),
     c9BottomRow(4.0f),
 )

@@ -159,6 +159,40 @@ object LexiconConstants {
         return rawWords
     }
 
+    /**
+     * Parses `assets/names/common-names-en.txt` preserving canonical display casing
+     * (e.g. `"Ernest"`, `"McDonald"`, `"O'Brien"`).
+     */
+    fun parseCommonNames(namesText: String): List<String> {
+        val out = ArrayList<String>(2_000)
+        val len = namesText.length
+        var pos = 0
+        while (pos < len) {
+            var lineEnd = namesText.indexOf('\n', pos)
+            if (lineEnd < 0) lineEnd = len
+            var start = pos
+            var end = lineEnd
+            while (start < end && namesText[start] <= ' ') start++
+            while (end > start && namesText[end - 1] <= ' ') end--
+            if (end > start && namesText[start] != '#') {
+                out.add(namesText.substring(start, end))
+            }
+            pos = lineEnd + 1
+        }
+        return out
+    }
+
+    /** Strips non-ASCII-letter characters from a common name display string (e.g. `"O'Brien"` -> `"obrien"`). */
+    fun nameLettersKey(display: String): String {
+        val sb = StringBuilder(display.length)
+        for (i in 0 until display.length) {
+            val c = display[i]
+            if (c in 'a'..'z') sb.append(c)
+            else if (c in 'A'..'Z') sb.append((c.code + 32).toChar())
+        }
+        return sb.toString()
+    }
+
     fun hasVowel(word: String): Boolean {
         for (c in word) {
             if (c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u' || c == 'y') {

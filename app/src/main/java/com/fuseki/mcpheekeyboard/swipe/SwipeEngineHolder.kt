@@ -190,6 +190,13 @@ object SwipeEngineHolder {
         val errorMessage: String? = null,
     )
 
+    private data class LoadedLexiconAssets(
+        val rawWords: List<String>,
+        val bigrams: SwipeBigramTable,
+        val lexiconFilter: LexiconFilter,
+        val commonNames: List<String>,
+    )
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val knowledgeSubscribed = java.util.concurrent.atomic.AtomicBoolean(false)
     private val knowledgeListener: (PersonalKnowledgeSnapshot) -> Unit = { snap ->
@@ -275,19 +282,25 @@ object SwipeEngineHolder {
                 val loader = AndroidMcPheeAssetLoader(appContext)
                 // Ensure spec/rules.json is loaded before LexiconFilter/SwipeDecoder/TapWordSuggester read it.
                 com.fuseki.mcpheekeyboard.mcphee.McPheeSpec.load(loader)
-                val (rawWords, bigrams, lexiconFilter) = coroutineScope {
+                val (rawWords, bigrams, lexiconFilter, commonNames) = coroutineScope {
                     val wordsDef = async { LexiconConstants.parseWordList(loader.readText("vendor/wordfreq/en-30k.txt")) }
                     val bigramsDef = async { SwipeBigramTable.parse(loader.readText("vendor/wordfreq/en-bigrams.txt")) }
                     val hunspellDef = async { SharedHunspellCache.loadShared(loader) }
+                    val namesDef = async {
+                        appContext.assets.open("names/common-names-en.txt").bufferedReader(Charsets.UTF_8).use {
+                            LexiconConstants.parseCommonNames(it.readText())
+                        }
+                    }
                     val hunspell = hunspellDef.await()
-                    Triple(
-                        wordsDef.await(),
-                        bigramsDef.await(),
-                        LexiconFilter.fromHunspell(hunspell.primary, hunspell.dict2026),
+                    LoadedLexiconAssets(
+                        rawWords = wordsDef.await(),
+                        bigrams = bigramsDef.await(),
+                        lexiconFilter = LexiconFilter.fromHunspell(hunspell.primary, hunspell.dict2026),
+                        commonNames = namesDef.await(),
                     )
                 }
-                val builtDecoder = SwipeDecoder.fromParsed(rawWords, bigrams, lexiconFilter)
-                val builtSuggester = TapWordSuggester.fromParsed(rawWords, bigrams, lexiconFilter)
+                val builtDecoder = SwipeDecoder.fromParsed(rawWords, bigrams, lexiconFilter, commonNames)
+                val builtSuggester = TapWordSuggester.fromParsed(rawWords, bigrams, lexiconFilter, commonNames)
                 val elapsed = SystemClock.elapsedRealtime() - t0
                 val published = coordinator.publishIfCurrent(generation, builtDecoder, builtSuggester) {
                     _state.value = RuntimeState(

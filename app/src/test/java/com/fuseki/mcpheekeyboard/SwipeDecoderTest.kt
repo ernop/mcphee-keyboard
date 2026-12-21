@@ -334,6 +334,8 @@ class SwipeDecoderTest {
             PrefsStore.QwertyDesign.C15_C9_4COL_10K to 50.0,
             PrefsStore.QwertyDesign.C16_C9_10K to 50.0,
             PrefsStore.QwertyDesign.C16_ASTRA_C to 50.0,
+            PrefsStore.QwertyDesign.C16B_CENTERED to 50.0,
+            PrefsStore.QwertyDesign.C16C_ASTRA to 50.0,
             PrefsStore.QwertyDesign.C17_C9_9K to 45.0,
             PrefsStore.QwertyDesign.C18_C9_8K to 45.0,
             PrefsStore.QwertyDesign.C19_C9_7K to 40.0,

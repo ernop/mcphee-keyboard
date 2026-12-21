@@ -21,6 +21,7 @@ class SwipeDecoder private constructor(
     private val ranks: IntArray,
     private val wordIds: IntArray,
     private val isProperNoun: BooleanArray,
+    private val isPersonName: BooleanArray,
     defaultTemplateLens: FloatArray,
     defaultTemplatesXY: FloatArray,
     private val buckets: Array<IntArray>,
@@ -392,7 +393,7 @@ class SwipeDecoder private constructor(
         val tShape = FloatArray(SAMPLE_COUNT * 2)
         var prevDp = FloatArray(SAMPLE_COUNT)
         var curDp = FloatArray(SAMPLE_COUNT)
-        val scored = ArrayList<SwipeCandidate>(limit)
+        val scored = ArrayList<ScoredSwipeCandidate>(limit)
 
         for (k in 0 until limit) {
             val hit = stage1Pool[k]
@@ -402,6 +403,7 @@ class SwipeDecoder private constructor(
             val rank: Int
             val wid: Int
             val properNoun: Boolean
+            val personName: Boolean
             val tmplArr: FloatArray
             val tmplOffset: Int
 
@@ -411,6 +413,7 @@ class SwipeDecoder private constructor(
                 rank = custom.rank
                 wid = custom.wordId
                 properNoun = false
+                personName = false
                 tmplArr = custom.templateXY
                 tmplOffset = 0
             } else {
@@ -420,6 +423,7 @@ class SwipeDecoder private constructor(
                 rank = ranks[idx]
                 wid = wordIds[idx]
                 properNoun = isProperNoun[idx]
+                personName = isPersonName[idx]
                 tmplArr = templatesXY
                 tmplOffset = idx * STRIDE
             }
@@ -497,13 +501,25 @@ class SwipeDecoder private constructor(
                     bgBonus -
                     personalBonus
 
-            scored.add(SwipeCandidate(word = display, score = finalScore))
+            scored.add(ScoredSwipeCandidate(SwipeCandidate(word = display, score = finalScore), personName))
         }
 
-        scored.sortWith { a, b -> a.score.compareTo(b.score) }
+        // Common person names never beat a plausible regular English swipe match for slot 0;
+        // they stay behind regular words for manual visual picking unless no regular word fits.
+        val bestNonNameScore = scored.filter { !it.personName }.minOfOrNull { it.candidate.score }
+        val bestNameScore = scored.filter { it.personName }.minOfOrNull { it.candidate.score }
+        val allowNamePrimary = bestNonNameScore == null ||
+            (bestNameScore != null && bestNonNameScore > bestNameScore + SWIPE_NAME_FALLBACK_GAP)
+
+        if (allowNamePrimary) {
+            scored.sortWith { a, b -> a.candidate.score.compareTo(b.candidate.score) }
+        } else {
+            scored.sortWith(compareBy<ScoredSwipeCandidate>({ it.personName }, { it.candidate.score }))
+        }
         val deduped = ArrayList<SwipeCandidate>(min(maxResults, scored.size))
         val seenLower = HashSet<String>(maxResults * 2)
-        for (cand in scored) {
+        for (item in scored) {
+            val cand = item.candidate
             if (seenLower.add(cand.word.lowercase(Locale.US))) {
                 deduped.add(cand)
                 if (deduped.size >= maxResults) break
@@ -596,6 +612,11 @@ class SwipeDecoder private constructor(
         val lpen: Float,
     )
 
+    private class ScoredSwipeCandidate(
+        val candidate: SwipeCandidate,
+        val personName: Boolean,
+    )
+
     companion object {
         private const val SAMPLE_COUNT = SwipeGeometry.SAMPLE_COUNT
         private const val STRIDE = SAMPLE_COUNT * 2
@@ -605,6 +626,8 @@ class SwipeDecoder private constructor(
         private const val ENDPOINT_TOP_K = 6
         private const val STAGE1_TOP_N = 96
         private const val CUSTOM_WORD_RANK = 350
+        private const val PERSON_NAME_BASE_RANK = 35_000
+        private const val SWIPE_NAME_FALLBACK_GAP = 1.6f
         private const val TURN_COS_THRESHOLD = 0.72f
         private const val INF_DIST = 1e9f
         private val EMPTY_FLOAT_ARRAY = FloatArray(0)
@@ -613,34 +636,54 @@ class SwipeDecoder private constructor(
             en30kText: String,
             bigramsText: String,
             lexiconFilter: LexiconFilter,
+            commonNamesText: String = "",
         ): SwipeDecoder {
             val rawWords = LexiconConstants.parseWordList(en30kText)
             val bigrams = SwipeBigramTable.parse(bigramsText)
-            return fromParsed(rawWords, bigrams, lexiconFilter)
+            val commonNames = if (commonNamesText.isEmpty()) emptyList() else LexiconConstants.parseCommonNames(commonNamesText)
+            return fromParsed(rawWords, bigrams, lexiconFilter, commonNames)
         }
 
         fun fromParsed(
             rawWords: List<String>,
             bigrams: SwipeBigramTable,
             lexiconFilter: LexiconFilter,
+            commonNames: List<String> = emptyList(),
         ): SwipeDecoder {
             val wordToId = HashMap<String, Int>(rawWords.size * 3 / 2)
             for (i in rawWords.indices) {
                 wordToId[rawWords[i]] = i
             }
 
-            val capacityEstimate = 26_000
+            val commonNameByLetters = HashMap<String, Pair<String, Int>>(commonNames.size * 2)
+            for (i in commonNames.indices) {
+                val disp = commonNames[i]
+                val letters = LexiconConstants.nameLettersKey(disp)
+                if (letters.length >= 2) {
+                    commonNameByLetters.putIfAbsent(letters, disp to i)
+                }
+            }
+
+            val capacityEstimate = 28_000
             val dispList = ArrayList<String>(capacityEstimate)
             val colList = ArrayList<String>(capacityEstimate)
             val rankList = ArrayList<Int>(capacityEstimate)
             val widList = ArrayList<Int>(capacityEstimate)
             val pnList = ArrayList<Boolean>(capacityEstimate)
+            val personList = ArrayList<Boolean>(capacityEstimate)
             val lenList = ArrayList<Float>(capacityEstimate)
             val flatCoords = ArrayList<FloatArray>(capacityEstimate)
             val bucketLists = Array(BUCKET_COUNT) { ArrayList<Int>() }
             val addedLower = HashSet<String>(capacityEstimate)
 
-            fun addEntry(display: String, letters: String, rank: Int, wordId: Int, properNoun: Boolean) {
+            fun addEntry(
+                display: String,
+                letters: String,
+                rank: Int,
+                wordId: Int,
+                properNoun: Boolean,
+                personName: Boolean = false,
+            ) {
                 val collapsed = SwipeGeometry.collapseLetters(letters)
                 if (collapsed.length < 2) return
                 val xs = FloatArray(collapsed.length)
@@ -660,6 +703,7 @@ class SwipeDecoder private constructor(
                 rankList.add(rank)
                 widList.add(wordId)
                 pnList.add(properNoun)
+                personList.add(personName)
                 lenList.add(tLen)
                 flatCoords.add(resampled)
                 val bucketKey = (collapsed[0] - 'a') * 26 + (collapsed[collapsed.length - 1] - 'a')
@@ -683,7 +727,15 @@ class SwipeDecoder private constructor(
                 val tier = lexiconFilter.classify(w)
                 if (tier == LexiconWordTier.REJECTED || tier == LexiconWordTier.NO_SUGGEST) continue
                 if (!addedLower.add(w)) continue
-                addEntry(w, w, i, i, properNoun = tier == LexiconWordTier.PROPER_NOUN)
+                val personMeta = if (tier == LexiconWordTier.PROPER_NOUN) commonNameByLetters[w] else null
+                addEntry(
+                    display = personMeta?.first ?: w,
+                    letters = w,
+                    rank = i,
+                    wordId = i,
+                    properNoun = tier == LexiconWordTier.PROPER_NOUN,
+                    personName = personMeta != null,
+                )
             }
 
             var modernRank = 6_000
@@ -691,6 +743,25 @@ class SwipeDecoder private constructor(
                 if (addedLower.add(mw)) {
                     addEntry(mw, mw, modernRank++, wordToId[mw] ?: -1, properNoun = false)
                 }
+            }
+
+            for (i in commonNames.indices) {
+                val disp = commonNames[i]
+                val letters = LexiconConstants.nameLettersKey(disp)
+                if (letters.length < 2) continue
+                if (letters in LexiconConstants.WEB_TYPO_TOKENS || letters in LexiconConstants.SKIP_STRIPPED) continue
+                val tier = lexiconFilter.classify(letters)
+                if (tier == LexiconWordTier.NO_SUGGEST) continue
+                if (tier == LexiconWordTier.STANDARD && lexiconFilter !== LexiconFilter.UNFILTERED) continue
+                if (!addedLower.add(letters)) continue
+                addEntry(
+                    display = disp,
+                    letters = letters,
+                    rank = PERSON_NAME_BASE_RANK + i,
+                    wordId = wordToId[letters] ?: -1,
+                    properNoun = true,
+                    personName = true,
+                )
             }
 
             val total = dispList.size
@@ -710,6 +781,7 @@ class SwipeDecoder private constructor(
                 ranks = rankList.toIntArray(),
                 wordIds = widList.toIntArray(),
                 isProperNoun = pnList.toBooleanArray(),
+                isPersonName = personList.toBooleanArray(),
                 defaultTemplateLens = lenList.toFloatArray(),
                 defaultTemplatesXY = templatesXY,
                 buckets = buckets,

@@ -304,7 +304,10 @@ class KeyboardLayoutTest {
                 PrefsStore.QwertyDesign.C20_C9_6K,
                 PrefsStore.QwertyDesign.C21_C9_5K,
                 -> 4.0
-                PrefsStore.QwertyDesign.C16_ASTRA_C -> 100.0
+                PrefsStore.QwertyDesign.C16_ASTRA_C,
+                PrefsStore.QwertyDesign.C16B_CENTERED,
+                PrefsStore.QwertyDesign.C16C_ASTRA,
+                -> 100.0
                 PrefsStore.QwertyDesign.R3_SPLIT_QWERTY -> 9.6
                 PrefsStore.QwertyDesign.R4_KALQ -> 8.5
                 PrefsStore.QwertyDesign.R5_ERNEST_SPLIT -> 8.4
@@ -383,7 +386,8 @@ class KeyboardLayoutTest {
         assertEquals("ij", c9Rows[1][5].mergedChars)
         assertEquals("l", c9Rows[2][5].label)
         assertTrue("C9 Row 1 must be 8 equal 1.0u keys", c9Rows[1].size == 8 && c9Rows[1].all { kotlin.math.abs(it.width - 1.0f) < 1e-4f })
-        assertTrue("C9 Row 2 must be 8 equal 1.0u keys", c9Rows[2].size == 8 && c9Rows[2].all { kotlin.math.abs(it.width - 1.0f) < 1e-4f })
+        assertEquals("C9 Row 2 has 8 keys with compact 10% Shift", 8, c9Rows[2].size)
+        assertEquals(0.80f, c9Rows[2][0].width, 1e-4f)
 
         val expectedLetterKeyCounts = mapOf(
             PrefsStore.QwertyDesign.C9_SUPER_NAV to 18,
@@ -413,17 +417,20 @@ class KeyboardLayoutTest {
             assertTrue("$design must omit ! from main face", flat.none { it.label == "!" })
             assertTrue("$design ✕w lives on suggestion strip", flat.none { it.code == KeyCode.DEL_WORD })
             val r2 = rows[2]
-            val r2W = r2.first().width
-            assertEquals("$design Row 2 must start with Shift", KeyCode.SHIFT, r2.first().code)
-            assertTrue("$design Row 2 keys must have equal width", r2.all { kotlin.math.abs(it.width - r2W) < 1e-3f })
+            val r2Sum = r2.sumOf { it.width.toDouble() }
+            assertEquals("$design Row 2 must start with compact 10% Shift", KeyCode.SHIFT, r2.first().code)
+            assertEquals("$design Row 2 Shift must be 10% of row", 0.10, r2.first().width / r2Sum, 1e-3)
+            val r2Letters = r2.filter { it.isLetterKey }
+            val r2LetterW = r2Letters.first().width
+            assertTrue("$design Row 2 letter keys must have equal width", r2Letters.all { kotlin.math.abs(it.width - r2LetterW) < 1e-3f })
             assertTrue("$design Row 2 must end with , then .", r2[r2.lastIndex - 1].label == "," && r2.last().label == ".")
             val r3 = rows[3]
-            assertEquals("$design Row 3 must be symmetric 7-key ?123 ◀W ← Space → W▶ ↵", 7, r3.size)
-            assertEquals("$design Row 3 ◀W left of ←", KeyCode.WORD_LEFT, r3[1].code)
-            assertEquals("$design Row 3 ← left of Space", KeyCode.LEFT, r3[2].code)
+            assertEquals("$design Row 3 must be 7-key ?123 ◀W W▶ Space ← → ↵", 7, r3.size)
+            assertEquals("$design Row 3 ◀W left of W▶", KeyCode.WORD_LEFT, r3[1].code)
+            assertEquals("$design Row 3 W▶ side-by-side with ◀W", KeyCode.WORD_RIGHT, r3[2].code)
             assertEquals("$design Row 3 centered Space", KeyCode.SPACE, r3[3].code)
-            assertEquals("$design Row 3 → right of Space", KeyCode.RIGHT, r3[4].code)
-            assertEquals("$design Row 3 W▶ right of →", KeyCode.WORD_RIGHT, r3[5].code)
+            assertEquals("$design Row 3 ← side-by-side with →", KeyCode.LEFT, r3[4].code)
+            assertEquals("$design Row 3 → right of ←", KeyCode.RIGHT, r3[5].code)
             assertEquals("$design Row 3 ends with Enter", KeyCode.ENTER, r3[6].code)
         }
         // C11 and C14 are pure 1-line balanced grids (max 3 letters/key).
@@ -432,7 +439,7 @@ class KeyboardLayoutTest {
             assertTrue("$oneLineDesign must stay single-line (<=3 letters/key), got $maxPerKey", maxPerKey <= 3)
         }
 
-        // C16-C21 balanced equal-width giant-key frontier (10k down to 5-vowel 5k)
+        // C16-C21 balanced giant-key frontier (10k down to 5-vowel 5k)
         val ultraC9Specs = listOf(
             Triple(PrefsStore.QwertyDesign.C16_C9_10K, 10, 4),
             Triple(PrefsStore.QwertyDesign.C17_C9_9K, 9, 4),
@@ -451,41 +458,81 @@ class KeyboardLayoutTest {
             // All 5 vowels (a, e, i, o, u) must remain on 5 strictly distinct keys even down to 5-key C21!
             val vowelKeys = listOf('a', 'e', 'i', 'o', 'u').map { v -> flat.indexOfFirst { v in it.representedLetters() } }
             assertEquals("$design must keep all 5 vowels on 5 distinct keys", 5, vowelKeys.toSet().size)
-            for (rIdx in 0..2) {
+            for (rIdx in 0..1) {
                 val w0 = rows[rIdx].first().width
                 assertTrue("$design Row $rIdx keys must have equal width", rows[rIdx].all { kotlin.math.abs(it.width - w0) < 1e-3f })
             }
             assertEquals("$design Row 0 must end with ⌫", KeyCode.DELETE, rows[0].last().code)
             assertTrue("$design Row 1 must end with ? then Del", rows[1][rows[1].lastIndex - 1].label == "?" && rows[1].last().code == KeyCode.FORWARD_DELETE)
             val r2 = rows[2]
-            assertEquals("$design Row 2 must start with full equal-width Shift", KeyCode.SHIFT, r2.first().code)
+            val r2Sum = r2.sumOf { it.width.toDouble() }
+            assertEquals("$design Row 2 must start with compact 10% Shift", KeyCode.SHIFT, r2.first().code)
+            assertEquals("$design Row 2 Shift must be 10% of row", 0.10, r2.first().width / r2Sum, 1e-3)
+            val r2Letters = r2.filter { it.isLetterKey }
+            val r2LetterW = r2Letters.first().width
+            assertTrue("$design Row 2 letter keys must have equal width", r2Letters.all { kotlin.math.abs(it.width - r2LetterW) < 1e-3f })
             assertTrue("$design Row 2 must end with , then .", r2[r2.lastIndex - 1].label == "," && r2.last().label == ".")
             val r3 = rows[3]
-            assertEquals("$design Row 3 must be symmetric 7-key ?123 ◀W ← Space → W▶ ↵", 7, r3.size)
-            assertEquals("$design Row 3 ◀W left of ←", KeyCode.WORD_LEFT, r3[1].code)
-            assertEquals("$design Row 3 ← left of Space", KeyCode.LEFT, r3[2].code)
+            assertEquals("$design Row 3 must be 7-key ?123 ◀W W▶ Space ← → ↵", 7, r3.size)
+            assertEquals("$design Row 3 ◀W left of W▶", KeyCode.WORD_LEFT, r3[1].code)
+            assertEquals("$design Row 3 W▶ side-by-side with ◀W", KeyCode.WORD_RIGHT, r3[2].code)
             assertEquals("$design Row 3 centered Space", KeyCode.SPACE, r3[3].code)
-            assertEquals("$design Row 3 → right of Space", KeyCode.RIGHT, r3[4].code)
-            assertEquals("$design Row 3 W▶ right of →", KeyCode.WORD_RIGHT, r3[5].code)
+            assertEquals("$design Row 3 ← side-by-side with →", KeyCode.LEFT, r3[4].code)
+            assertEquals("$design Row 3 → right of ←", KeyCode.RIGHT, r3[5].code)
             assertEquals("$design Row 3 ends with Enter", KeyCode.ENTER, r3[6].code)
         }
 
-        // C16 Astra (Proposal C) invariants: exact percentage touch intervals, 5 large R3 keys (15/15/40/15/15),
-        // ◀W/W▶ flanking lower letters on R2, compact 12.5% Shift, 13% ?, 14% Del, 14% ,, 13% ., and 18% ⌫.
+        // C16 Astra invariants: exact percentage touch intervals, side-by-side ◀W/W▶ on R2,
+        // side-by-side ←/→ and compact 10% Shift on R3, 43% Space ([25%, 68%]).
         val astraRows = KeyboardLayout.QWERTY.getRows(false, PrefsStore.QwertyDesign.C16_ASTRA_C)
         assertEquals(4, astraRows.size)
         assertEquals(10, astraRows.flatten().count { it.isLetterKey })
         assertEquals(18.0f, astraRows[0].last().width, 1e-4f)
         assertEquals(13.0f, astraRows[1][4].width, 1e-4f)
         assertEquals(14.0f, astraRows[1].last().width, 1e-4f)
-        assertEquals(KeyCode.SHIFT, astraRows[2][0].code)
-        assertEquals(12.5f, astraRows[2][0].width, 1e-4f)
-        assertEquals(KeyCode.WORD_LEFT, astraRows[2][1].code)
-        assertEquals(11.0f, astraRows[2][1].width, 1e-4f)
-        assertEquals(KeyCode.WORD_RIGHT, astraRows[2][4].code)
-        assertEquals(11.0f, astraRows[2][4].width, 1e-4f)
-        assertEquals(5, astraRows[3].size)
-        assertEquals(listOf(15.0f, 15.0f, 40.0f, 15.0f, 15.0f), astraRows[3].map { it.width })
+        assertEquals(KeyCode.WORD_LEFT, astraRows[2][0].code)
+        assertEquals(KeyCode.WORD_RIGHT, astraRows[2][1].code)
+        assertEquals(6, astraRows[3].size)
+        assertEquals(KeyCode.SHIFT, astraRows[3][1].code)
+        assertEquals(10.0f, astraRows[3][1].width, 1e-4f)
+        assertEquals(KeyCode.LEFT, astraRows[3][3].code)
+        assertEquals(KeyCode.RIGHT, astraRows[3][4].code)
+        assertEquals(listOf(15.0f, 10.0f, 43.0f, 10.0f, 10.0f, 12.0f), astraRows[3].map { it.width })
+
+        // C16b & C16c centered-letter invariants: 10 letters centered within 1% of 50%, compact Shift <= 10%,
+        // side-by-side ◀W/W▶ and side-by-side ←/→, and centered >= 42% Space.
+        for (centeredDesign in listOf(PrefsStore.QwertyDesign.C16B_CENTERED, PrefsStore.QwertyDesign.C16C_ASTRA)) {
+            val rows = KeyboardLayout.QWERTY.getRows(false, centeredDesign)
+            assertEquals(4, rows.size)
+            val flat = rows.flatten()
+            assertEquals("$centeredDesign must preserve 10 C16 letter keys", 10, flat.count { it.isLetterKey })
+            val shiftKey = flat.first { it.code == KeyCode.SHIFT }
+            assertTrue("$centeredDesign Shift must be <= 10%, got ${shiftKey.width}", shiftKey.width <= 10.0f)
+            val r2Codes = rows[2].map { it.code }
+            val wlIdx = r2Codes.indexOf(KeyCode.WORD_LEFT)
+            val wrIdx = r2Codes.indexOf(KeyCode.WORD_RIGHT)
+            assertEquals("$centeredDesign ◀W and W▶ must be side-by-side", wlIdx + 1, wrIdx)
+            val lIdx = r2Codes.indexOf(KeyCode.LEFT)
+            val rIdx = r2Codes.indexOf(KeyCode.RIGHT)
+            assertEquals("$centeredDesign ← and → must be side-by-side", lIdx + 1, rIdx)
+
+            // Verify horizontal center of the 10 letter keys sits within 1% of 50.0%
+            val letterCenters = ArrayList<Double>(10)
+            for (row in rows) {
+                var x = 0.0
+                for (k in row) {
+                    if (k.isLetterKey) letterCenters.add(x + k.width * 0.5)
+                    x += k.width
+                }
+            }
+            val avgCenter = letterCenters.average()
+            assertTrue("$centeredDesign letter center must be within 1% of 50%, got $avgCenter", kotlin.math.abs(avgCenter - 50.0) <= 1.0)
+        }
+        // C16c Astra 6.3 specific pure 4-column R0/R1 and exact 50.0% center per letter row
+        val c16cRows = KeyboardLayout.QWERTY.getRows(false, PrefsStore.QwertyDesign.C16C_ASTRA)
+        assertEquals(listOf(25f, 25f, 25f, 25f), c16cRows[0].map { it.width })
+        assertEquals(listOf(25f, 25f, 25f, 25f), c16cRows[1].map { it.width })
+        assertEquals(7.5f, c16cRows[3][1].width, 1e-4f)
 
         // Authoritative touch-interval rect placement: seams match exact interval fractions, outer edges keep full gap.
         val r3Rects = KeyboardHitTester.computeRowKeyRects(

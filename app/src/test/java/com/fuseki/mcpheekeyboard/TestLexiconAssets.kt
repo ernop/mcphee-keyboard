@@ -18,6 +18,14 @@ internal object TestLexiconAssets {
         Files.readString(mcpheeRoot.resolve("vendor/wordfreq/en-bigrams.txt"))
     }
 
+    val commonNamesText: String by lazy {
+        Files.readString(Path.of("src/main/assets/names/common-names-en.txt"))
+    }
+
+    val commonNames: List<String> by lazy {
+        com.fuseki.mcpheekeyboard.swipe.LexiconConstants.parseCommonNames(commonNamesText)
+    }
+
     private val loader = object : McPheeAssetLoader {
         override fun readBytes(relativePath: String): ByteArray =
             Files.readAllBytes(mcpheeRoot.resolve(relativePath))
