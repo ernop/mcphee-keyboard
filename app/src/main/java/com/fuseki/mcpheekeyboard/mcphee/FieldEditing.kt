@@ -43,6 +43,15 @@ internal class EditSession(private val connection: () -> InputConnection?) {
 
     fun token(): Any = identity
     fun active(token: Any): Boolean = token === identity
+
+    companion object {
+        /**
+         * Whether a live read after Clear shows the field in use again, which ends that Clear's Undo.
+         * A failed read proves nothing, and whitespace alone is what Clear can leave behind.
+         */
+        fun clearOutlived(available: Boolean, hasSelection: Boolean, before: String, after: String): Boolean =
+            available && (hasSelection || before.isNotBlank() || after.isNotBlank())
+    }
 }
 
 /** A single tap on the current connection. Only copy/cut receive a clipboard capability. */
@@ -142,10 +151,11 @@ internal class FieldEditing(
             restoreCaretStart = field.original.first, restoreCaretEnd = field.original.second,
             isFullFieldClear = true,
         )
-        if (!border.replace(0, w.text.length, "")) return FieldEditResult(EditOutcome.REJECTED, undo)
+        // The record goes back only while this session is current, so it cannot reach another field.
+        if (!border.replace(0, w.text.length, "")) return FieldEditResult(EditOutcome.REJECTED, undo?.takeIf { current() })
         val after = if (current()) border.blank() else null
         val cleared = after != null && after.text != w.text && current()
-        return FieldEditResult(if (cleared) EditOutcome.APPLIED else EditOutcome.UNCONFIRMED, undo)
+        return FieldEditResult(if (cleared) EditOutcome.APPLIED else EditOutcome.UNCONFIRMED, undo?.takeIf { current() })
     }
 
     fun undo(record: UndoRecord): EditOutcome {

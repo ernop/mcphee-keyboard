@@ -4769,12 +4769,12 @@ class KeyboardService :
                     EditCommand.UNDO -> undoCurrent(ic, editor, operationId, target)
                     EditCommand.CLEAR -> {
                         val result = editor.clear()
-                        if (result.outcome == EditOutcome.APPLIED) clearFieldTransientStateAfterWipe()
                         // Kept even when the result is unconfirmed: the text may already be gone.
-                        if (result.undo != null && current()) {
+                        if (result.undo != null) {
                             setUndoRecord(result.undo, operationId)
                             expireClearUndo()
                         }
+                        if (result.outcome == EditOutcome.APPLIED) clearFieldTransientStateAfterWipe()
                         result.outcome
                     }
                 }
@@ -6538,7 +6538,7 @@ class KeyboardService :
 
         // A delayed Select All notification can arrive after Clear. Use the live field to expire Undo.
         if (editSession.undo?.isFullFieldClear == true &&
-            (!snap.available || snap.hasSelection || snap.before.isNotEmpty() || snap.after.isNotEmpty())
+            EditSession.clearOutlived(snap.available, snap.hasSelection, snap.before, snap.after)
         ) discardUndo()
         if (!snap.available) {
             // A failed context read cannot prove the field is empty; keep whole-field actions reachable.

@@ -343,6 +343,25 @@ class FieldEditingTest {
         h.assertNoClipboard()
     }
 
+    @Test fun clearReturnsNoUndoOnceItsSessionHasEnded() = runBlocking {
+        val h = Host("a long draft")
+        h.start = h.text.length
+        h.end = h.text.length
+        h.afterReplace = { h.session.begin() }
+        val ended = h.editor().clear()
+        assertEquals("", h.text)
+        assertNull(ended.undo)
+        assertNull(h.session.undo)
+    }
+
+    @Test fun onlyAFieldReadShowingTextOrASelectionEndsClearUndo() {
+        assertFalse(EditSession.clearOutlived(available = false, hasSelection = false, before = "", after = ""))
+        assertFalse(EditSession.clearOutlived(available = true, hasSelection = false, before = "\n", after = " "))
+        assertTrue(EditSession.clearOutlived(available = true, hasSelection = false, before = "", after = "x"))
+        assertTrue(EditSession.clearOutlived(available = true, hasSelection = false, before = "typed", after = ""))
+        assertTrue(EditSession.clearOutlived(available = true, hasSelection = true, before = "", after = ""))
+    }
+
     @Test fun aLoneNewlineLeftByTheHostCountsAsCleared() = runBlocking {
         val h = Host("note to self")
         h.start = h.text.length
