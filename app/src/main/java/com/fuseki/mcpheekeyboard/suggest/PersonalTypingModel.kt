@@ -12,7 +12,7 @@ import kotlin.math.ln
  * Verified words train unigrams and bigrams. Unknown words need three independent sessions,
  * plus varied contexts or an applied undo, before becoming actual local candidates. A retained
  * manual correction vetoes the spelling, and retained automatic corrections must be outnumbered
- * by sent occurrences. Reverts cancel the referenced operation, not every occurrence of the pair.
+ * by sessions that sent it. Reverts cancel the referenced operation, not every occurrence of the pair.
  */
 class PersonalTypingModel private constructor(
     private val unigramCounts: Map<String, Int>,
@@ -110,7 +110,6 @@ class PersonalTypingModel private constructor(
         private class Evidence {
             val sessions = HashSet<Long>()
             val contexts = HashSet<Pair<String?, String?>>()
-            var occurrences = 0
         }
 
         private val unknown = HashMap<String, Evidence>()
@@ -187,7 +186,6 @@ class PersonalTypingModel private constructor(
                     ) {
                         val evidence = unknown.getOrPut(tok) { Evidence() }
                         evidence.sessions.add(sidKey)
-                        evidence.occurrences++
                         evidence.contexts.add(tokens.getOrNull(i - 1) to tokens.getOrNull(i + 1))
                     }
                     prevVerified = null
@@ -323,10 +321,9 @@ class PersonalTypingModel private constructor(
             val learned = HashSet<String>()
             for ((tok, evidence) in unknown) {
                 val count = evidence.sessions.size
-                // Each kept automatic correction is a vote that the spelling is a typo.
-                if (count < 3 || tok in manuallyCorrected ||
-                    evidence.occurrences <= (keptAutoCorrections[tok] ?: 0)
-                ) continue
+                // Each kept automatic correction is a vote that the spelling is a typo. Sessions, not
+                // occurrences, so several recorded snapshots of one message cannot outvote them.
+                if (count < 3 || tok in manuallyCorrected || count <= (keptAutoCorrections[tok] ?: 0)) continue
                 unigramCounts[tok] = count
                 totalTokens += count
                 if (evidence.contexts.size > 1 || tok in restored) {

@@ -375,5 +375,15 @@ class PersonalTypingModelTest {
         assertEquals("word" to 3, model(kept = 3).verifiedCorrection("florpix"))
         // Undone corrections are not votes for the typo.
         assertEquals(setOf("florpix"), model(kept = 1, reverted = 4).learnedWords)
+
+        // Legacy closing snapshots that differ from the send record one message twice per session.
+        val twice = PersonalTypingModel.Builder { it == "word" || it == "now" }
+        for ((sid, context) in listOf(1L to "a", 2L to "the", 3L to "new")) {
+            twice.addSessionText("$context florpix word", sid, messageId = "m$sid")
+            twice.addSessionText("$context florpix word now", sid,
+                PersonalTypingModel.TextSource.LEGACY_SESSION_CLOSE_DRAFT, "m$sid")
+        }
+        repeat(3) { twice.addCorrection(PersonalTypingModel.CorrectionSample("auto_correct", "florpix", "word", "ac$it")) }
+        assertTrue(twice.build().learnedWords.isEmpty())
     }
 }

@@ -393,12 +393,14 @@ def parse_gmail_messages(messages: List[dict]) -> Tuple[List[Tuple[str, List[str
 
 
 def covering_gmail_cache(cache_path: Path, max_messages: int) -> Optional[dict]:
-    """The cached fetch, only when it recorded a request for at least `max_messages` sent messages."""
+    """The cached fetch, only when it holds at least `max_messages` sent messages.
+
+    A fetch that returned fewer than requested cannot show it was complete, so it is never reused."""
     if not cache_path.exists():
         return None
     cached = json.loads(cache_path.read_text(encoding="utf-8"))
     if (not isinstance(cached, dict) or cached.get("query") != GMAIL_SENT_QUERY
-            or cached.get("requested_max", 0) < max_messages):
+            or len(cached.get("messages", [])) < max_messages):
         return None
     return cached
 
@@ -420,8 +422,7 @@ def mine_gmail_sent(
             raise RuntimeError(f"gmail CLI failed (exit {proc.returncode}): {proc.stderr.strip()[:300]}")
         payload = json.loads(proc.stdout)
         messages = payload if isinstance(payload, list) else payload.get("messages", payload.get("results", []))
-        cached = {"query": GMAIL_SENT_QUERY, "requested_max": max_messages,
-                  "fetched_at_ms": now_ms, "messages": messages}
+        cached = {"query": GMAIL_SENT_QUERY, "fetched_at_ms": now_ms, "messages": messages}
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         os.chmod(cache_path.parent, stat.S_IRWXU)
         with open(cache_path, "w", encoding="utf-8", opener=lambda path, flags: os.open(path, flags, 0o600)) as f:
@@ -434,7 +435,7 @@ def mine_gmail_sent(
     coverage = {
         "source": source,
         "fetched_at": time.strftime("%Y-%m-%d %H:%M", time.localtime(cached["fetched_at_ms"] / 1000)),
-        "fetched_requested_max": cached["requested_max"],
+        "messages_requested": max_messages,
         "messages_used": len(used),
     }
     docs, names = parse_gmail_messages(used)

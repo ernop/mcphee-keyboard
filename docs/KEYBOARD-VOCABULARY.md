@@ -38,18 +38,19 @@ on-device model separately rebuilds temporary candidates from local telemetry.
 It looks for an unknown spelling in at least three sessions with different
 neighboring words or a linked undo of an automatic correction. A retained
 manual correction to a verified spelling blocks promotion. Retained automatic
-corrections of the spelling must be fewer than its sent occurrences: each kept
-correction counts as evidence of a typo. On the pulled phone corpus of
+corrections of the spelling must be fewer than the sessions that sent it: each
+kept correction counts as evidence of a typo. On the pulled phone corpus of
 2026-12-20 this blocks no spelling that would otherwise be learned. For example,
-`jacky` was sent 16 times against 4 kept corrections. Rebuilding the model
-never treats its own candidates as explicit saves. Tap and swipe never offer an
-ignored spelling, including a contact name.
+`jacky` was sent in 16 sessions against 4 kept corrections. Rebuilding the model
+never treats its own candidates as explicit saves. Neither tap nor swipe offers
+an ignored spelling from the contact or learned lists. A bundled dictionary word
+stays available in both even when ignored.
 
 `python3 scripts/backfill-personal-dict.py` previews a private import. The
-optional `--gmail-sent-max` includes sent mail. The private cache records how
-many messages it fetched and when. A larger request fetches again, and
-`--gmail-refresh` picks up newly sent mail. The summary states the cache's fetch
-time and the message count used. The script counts the latest
+optional `--gmail-sent-max` includes sent mail. The private cache records the messages
+it fetched and when. A request for more messages than the cache holds fetches
+again, and `--gmail-refresh` picks up newly sent mail. The summary states the
+fetch time and the requested and used message counts. The script counts the latest
 revision per message, keeps separate sends distinct and ignores duplicate
 closing snapshots. It considers three documents or two sent emails sufficient
 for review. Phone-only evidence also needs different surrounding words.
