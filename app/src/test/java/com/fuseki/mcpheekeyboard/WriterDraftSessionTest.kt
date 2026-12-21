@@ -28,12 +28,20 @@ class WriterDraftSessionTest {
         draft.replace(previousText = "unsent reply", newText = "text from another field", newDraftId = null)
         draft.saved(firstSave, 5L)
         assertNull(draft.draftId)
-        // The earlier draft comes back without an entry; its next save makes one.
+        // The earlier draft comes back with the entry its own save made.
         assertEquals("unsent reply", draft.undo())
+        assertEquals(5L, draft.draftId)
+    }
+
+    @Test fun undoBetweenTwoUnsavedDraftsKeepsEachSaveWithItsOwnDraft() {
+        val draft = WriterDraftSession()
+        draft.replace(previousText = "draft A", newText = "draft B", newDraftId = null)
+        val savingB = draft.ticket()
+        assertEquals("draft A", draft.undo())
+        // B's save finishing after Undo cannot become A's entry, so A's next save cannot overwrite B.
+        draft.saved(savingB, 8L)
         assertNull(draft.draftId)
-        val saveAfterUndo = draft.ticket()
-        draft.saved(saveAfterUndo, 6L)
-        assertEquals(6L, draft.draftId)
+        assertNull(draft.ticket().draftId)
     }
 
     @Test fun anEditWithinTheDraftKeepsItsEntryAndAFirstSaveInFlight() {
@@ -43,6 +51,29 @@ class WriterDraftSessionTest {
         assertEquals("before cleanup", draft.undo())
         draft.saved(firstSave, 9L)
         assertEquals(9L, draft.draftId)
+
+        // The first save finishing between the edit and its Undo keeps the draft on that entry.
+        val fresh = WriterDraftSession()
+        val save = fresh.ticket()
+        fresh.recordUndo("before correction")
+        fresh.saved(save, 12L)
+        assertEquals("before correction", fresh.undo())
+        assertEquals(12L, fresh.draftId)
+    }
+
+    @Test fun aRestoredUndoKeepsWhetherItBelongsToAnotherDraft() {
+        val other = WriterDraftSession(draftId = 2L)
+        other.restoreUndo("older draft", id = 1L, otherDraft = true)
+        val savingCurrent = other.ticket()
+        assertEquals("older draft", other.undo())
+        assertEquals(1L, other.draftId)
+        other.saved(savingCurrent, 2L)
+        assertEquals(1L, other.draftId)
+
+        val same = WriterDraftSession(draftId = 2L)
+        same.restoreUndo("before cleanup", id = 2L, otherDraft = false)
+        assertEquals("before cleanup", same.undo())
+        assertEquals(2L, same.draftId)
     }
 
     @Test fun blankOrUnchangedTextIsNotKeptAndDeletedEntriesAreForgotten() {

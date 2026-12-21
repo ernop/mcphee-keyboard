@@ -181,7 +181,11 @@ class WritingComposerActivity : AppCompatActivity() {
             }
             draft = WriterDraftSession(savedInstanceState.getLong(STATE_DRAFT_ID, -1L).takeIf { it > 0L })
             savedInstanceState.getString(STATE_UNDO_TEXT)?.let {
-                draft.recordUndo(it, savedInstanceState.getLong(STATE_UNDO_DRAFT_ID, -1L).takeIf { id -> id > 0L })
+                draft.restoreUndo(
+                    text = it,
+                    id = savedInstanceState.getLong(STATE_UNDO_DRAFT_ID, -1L).takeIf { id -> id > 0L },
+                    otherDraft = savedInstanceState.getBoolean(STATE_UNDO_OTHER_DRAFT, false),
+                )
             }
             activeProfile = savedInstanceState.getString(STATE_PROFILE) ?: prefsStore.defaultProfile
             highlightMode = runCatching {
@@ -245,14 +249,15 @@ class WritingComposerActivity : AppCompatActivity() {
         }
         if (freshCtx == null && shared == null) return
         if (showingArchive) toggleArchiveView(false)
-        // Replaced while the old destination is still set, so a waiting save keeps the old draft's app.
+        // The new text is analyzed under its own app's profile. It is put in while the old
+        // destination is still set, so a waiting save keeps the old draft's app.
+        if (freshCtx != null) activeProfile = freshCtx.profile
         if (freshCtx != null) {
             replaceDraft(freshCtx.originalText, freshCtx.caretEnd, draftId = null)
         } else {
             replaceDraft(shared.orEmpty(), shared.orEmpty().length, draftId = null)
         }
         launchCtx = freshCtx
-        if (freshCtx != null) activeProfile = freshCtx.profile
         sendBackBtn.text = if (freshCtx != null) "Send Back" else "Close"
     }
 
@@ -284,6 +289,7 @@ class WritingComposerActivity : AppCompatActivity() {
         outState.putBoolean(STATE_SHOWING_ARCHIVE, showingArchive)
         draft.undoText?.let { outState.putString(STATE_UNDO_TEXT, it) }
         outState.putLong(STATE_UNDO_DRAFT_ID, draft.undoDraftId ?: -1L)
+        outState.putBoolean(STATE_UNDO_OTHER_DRAFT, draft.undoIsOtherDraft)
         val ctx = launchCtx
         outState.putBoolean(STATE_HAS_HOST, ctx != null)
         if (ctx != null) {
@@ -1137,6 +1143,7 @@ class WritingComposerActivity : AppCompatActivity() {
         private const val STATE_SHOWING_ARCHIVE = "writer_showing_archive"
         private const val STATE_UNDO_TEXT = "writer_undo_text"
         private const val STATE_UNDO_DRAFT_ID = "writer_undo_draft_id"
+        private const val STATE_UNDO_OTHER_DRAFT = "writer_undo_other_draft"
         private const val STATE_HAS_HOST = "writer_has_host"
         private const val STATE_HOST_PACKAGE = "writer_host_pkg"
         private const val STATE_HOST_FIELD_ID = "writer_host_field_id"
