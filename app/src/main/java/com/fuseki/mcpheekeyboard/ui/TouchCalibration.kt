@@ -457,7 +457,10 @@ object TouchCalibration {
                 if (poly.size < 3) break
             }
 
-            val finalPoly = if (poly.size >= 3) poly else rectPolygon(s.baseBox.left, s.baseBox.top, s.baseBox.right, s.baseBox.bottom)
+            // A cell clipped away means this geometry cannot be adapted; its plain rectangle could
+            // overlap the neighbors that clipped it, so no adapted layout is built at all.
+            if (poly.size < 3) return null
+            val finalPoly = poly
             val (cx, cy) = polygonCentroid(finalPoly)
             val bounds = polygonBounds(finalPoly)
             val cell = VoronoiCell(

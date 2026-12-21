@@ -151,7 +151,15 @@ keyboards refuse to ship:
    key rects (anti-runaway invariant). User picks **Standard (uniform)**, **Invisible hitboxes**
    (uniform keycaps + 2D Voronoi tap zones), or **Visible adaptive keys** (2D morphed rounded
    polygon borders across horizontal, vertical, and diagonal neighbors + subtle thumb-landing
-   dots + 1:1 WYSIWYG hitboxes) in `SettingsActivity`.
+   dots + 1:1 WYSIWYG hitboxes) in `SettingsActivity`. If any letter cell is clipped away,
+   no adapted layout is built: taps use the uniform keys, the log shows
+   `TOUCH_ADAPT_UNAVAILABLE`, and key events record `adapted_active = 0`. A per-design test
+   keeps every layout's cells clear of all control keys.
+   Mid-word, a press becomes a swipe only after reaching other letter keys; arrows, Shift, and
+   other controls between letters do not count (Q12 places arrows inside a letter row).
+   A press counts as a possible missed Space only in the Space-facing part of the lowest letter
+   row (`KeyGeometry.lowSpaceHitY`). The letters checked are still `v`, `b`, `n`, which match
+   classic QWERTY's measured Space presses but not every layout (see STATUS queue).
 6. **Turn off Android's OS `Add to dictionary` popup (implemented):** `deploy.sh --full` sets
    `spell_checker_enabled 0` and `SettingsActivity` recommends keeping Android's system spell
    checker OFF so Gboard and Android's hardcoded `"Add to dictionary"` popup never interfere.

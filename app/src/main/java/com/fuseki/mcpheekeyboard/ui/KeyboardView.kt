@@ -9,6 +9,7 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.util.AttributeSet
+import android.util.Log
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
@@ -124,7 +125,7 @@ class KeyboardView @JvmOverloads constructor(
         data class KeyPressed(
             var row: Int,
             var col: Int,
-            val startKeyCode: Int,
+            val startKey: KeyDef,
             val downX: Float,
             val downY: Float,
             val downTimeMs: Long,
@@ -133,9 +134,10 @@ class KeyboardView @JvmOverloads constructor(
             var repeatCount: Int = 0,
             val swipeEligible: Boolean = false,
             var swipeTotalGridDist: Float = 0f,
-            var swipeLastVisitedKeyCode: Int = startKeyCode,
-            var swipeDistinctKeysVisited: Int = if (startKeyCode != 0) 1 else 0,
-        ) : PointerGestureState()
+            val swipeLetterVisits: KeyboardHitTester.LetterKeyVisits = KeyboardHitTester.LetterKeyVisits(startKey),
+        ) : PointerGestureState() {
+            val startKeyCode: Int get() = startKey.code
+        }
 
         data class SpaceLocked(
             val row: Int,
@@ -621,6 +623,10 @@ class KeyboardView @JvmOverloads constructor(
             )
         } else {
             null
+        }
+        if (adaptActive && builtVoronoi == null) {
+            // Taps use the unadapted keys; telemetry records adapted_active = 0 for them.
+            Log.w(TAG, "TOUCH_ADAPT_UNAVAILABLE design=${qwertyDesign.chipCode}")
         }
         voronoiLayout = builtVoronoi
 
@@ -1436,13 +1442,7 @@ class KeyboardView @JvmOverloads constructor(
                                 val pos = findKeyAt(px, py)
                                 if (mapper != null && py >= mapper.letterBandTop && py <= mapper.letterBandBottom) {
                                     val (r, c) = pos
-                                    if (r >= 0 && c >= 0) {
-                                        val visitedCode = keyDefs[r][c].code
-                                        if (visitedCode != 0 && visitedCode != st.swipeLastVisitedKeyCode) {
-                                            st.swipeLastVisitedKeyCode = visitedCode
-                                            st.swipeDistinctKeysVisited++
-                                        }
-                                    }
+                                    if (r >= 0 && c >= 0) st.swipeLetterVisits.visit(keyDefs[r][c])
                                 }
                                 return pos
                             }
@@ -1465,7 +1465,7 @@ class KeyboardView @JvmOverloads constructor(
                                         netGridDist = netGridDist,
                                         totalGridDist = st.swipeTotalGridDist,
                                         inActiveTapWord = inActiveTapWord,
-                                        distinctKeysVisited = st.swipeDistinctKeysVisited,
+                                        distinctKeysVisited = st.swipeLetterVisits.count,
                                         durationMs = durationMs,
                                     )
                                 ) {
@@ -1603,7 +1603,7 @@ class KeyboardView @JvmOverloads constructor(
                 PointerGestureState.KeyPressed(
                     row = row,
                     col = col,
-                    startKeyCode = keyDef.code,
+                    startKey = keyDef,
                     downX = x,
                     downY = y,
                     downTimeMs = eventTimeMs,
@@ -2407,6 +2407,7 @@ class KeyboardView @JvmOverloads constructor(
     }
 
     companion object {
+        private const val TAG = "KeyboardView"
         private const val HOLD_DELAY_MS = 380L
         private const val DELETE_REPEAT_MS = 55L
         private const val TRAIL_SAMPLE_STEP_DP = 3.5f

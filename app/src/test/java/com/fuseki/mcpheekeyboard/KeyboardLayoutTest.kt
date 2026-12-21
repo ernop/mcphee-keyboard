@@ -14,6 +14,47 @@ import org.junit.Test
 class KeyboardLayoutTest {
 
     @Test
+    fun onlyLetterKeysCountTowardStartingASwipeInTheMiddleOfATappedWord() {
+        val row = KeyboardLayout.QWERTY.getRows(qwertyDesign = PrefsStore.QwertyDesign.Q12_LOCAL).first()
+        fun key(code: Int) = row.single { it.code == code }
+        val rb = key('r'.code)
+        val m = key('m'.code)
+        val left = key(KeyCode.LEFT)
+        val right = key(KeyCode.RIGHT)
+
+        // A tap wandering over the interior arrows reaches only one letter key.
+        val wander = KeyboardHitTester.LetterKeyVisits(rb)
+        listOf(left, right, rb, left).forEach(wander::visit)
+        assertEquals(1, wander.count)
+        assertFalse(
+            "rb → ← → → → rb must stay a tap",
+            KeyboardHitTester.shouldStartSwipe(
+                leftStartKey = true,
+                netGridDist = 0.40f,
+                totalGridDist = 2.40f,
+                inActiveTapWord = true,
+                distinctKeysVisited = wander.count,
+                durationMs = 180L,
+            ),
+        )
+
+        // A glide over the same arrows from rb to m and back still counts both letters each time.
+        val glide = KeyboardHitTester.LetterKeyVisits(rb)
+        listOf(left, right, m, right, left, rb).forEach(glide::visit)
+        assertEquals(3, glide.count)
+        assertTrue(
+            KeyboardHitTester.shouldStartSwipe(
+                leftStartKey = true,
+                netGridDist = 0.40f,
+                totalGridDist = 2.40f,
+                inActiveTapWord = true,
+                distinctKeysVisited = glide.count,
+                durationMs = 180L,
+            ),
+        )
+    }
+
+    @Test
     fun allLayoutsHaveValidRowsAndEssentialKeys() {
         val qwerty = KeyboardLayout.QWERTY.getRows(includeNumberRow = false)
         assertEquals(4, qwerty.size)

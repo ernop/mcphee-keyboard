@@ -31,6 +31,9 @@ class KeyGeometry(
     /** Spacebar-band cutoff halfway below the lowest letter row. */
     val spacebarOutlierY: Float = maxLetterRowY + SwipeGeometry.ROW_ASPECT * 0.5f
 
+    /** A letter press at or below this lands in the lowest letter row's Space-facing part (2.75 on 3-row QWERTY). */
+    val lowSpaceHitY: Float = maxLetterRowY + SwipeGeometry.ROW_ASPECT / 5f
+
     fun keyX(index: Int): Float = keyX[index]
 
     fun keyY(index: Int): Float = keyY[index]

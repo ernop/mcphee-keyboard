@@ -145,6 +145,7 @@ class TapWordSuggester private constructor(
         val recentContextWords: Set<String>,
         val personal: PersonalTypingModel,
         val cal: CalibratedKeyCenters,
+        val geometry: KeyGeometry,
     )
 
     private val scratchLocal = ThreadLocal.withInitial { OsaScratch() }
@@ -492,6 +493,7 @@ class TapWordSuggester private constructor(
             recentContextWords = recentContextWords,
             personal = model,
             cal = calibratedCenters,
+            geometry = currentLayoutGeometry,
         )
 
         val cands = LinkedHashMap<String, ScoredCand>(24)
@@ -2014,8 +2016,8 @@ class TapWordSuggester private constructor(
             if (leftMatches.isEmpty()) continue
             val rightMatches = fuzzyWords(lower.substring(i + 1), maxRank = 3_000, limit = 3)
             if (rightMatches.isEmpty()) continue
-            // Bottom row center is y = 2.50 (ROW_ASPECT=1.25), Spacebar border is y = 3.125; only y >= 2.75 is low near Spacebar.
-            val isLowSpaceHit = hasTapPoints && (tapPoints!![i]?.y ?: 0f) >= LOW_SPACE_HIT_Y
+            // Only a press in the lowest letter row's Space-facing part counts, whatever the row count.
+            val isLowSpaceHit = hasTapPoints && (tapPoints!![i]?.y ?: 0f) >= ctx.geometry.lowSpaceHitY
             val yBonus = if (isLowSpaceHit) 1.0f else 0f
             for ((left, leftEdit) in leftMatches) {
                 for ((right, rightEdit) in rightMatches) {
@@ -2354,7 +2356,6 @@ class TapWordSuggester private constructor(
         private const val EXACT_SPLIT_MAX_RANK = 30_000
         private const val CONTACT_NAME_RANK = 1_500
         private const val BOTTOM_SPACE_NEIGHBORS = "vbn"
-        private const val LOW_SPACE_HIT_Y = 2.75f
         private const val CONTEXT_CACHE_BONUS = 4.2f
         private const val DOCUMENT_CONTEXT_CORR_BONUS = 1.45f
         private const val PROPER_NOUN_PRIOR_PENALTY = 1.1f

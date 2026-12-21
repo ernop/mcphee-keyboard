@@ -462,6 +462,23 @@ object KeyboardHitTester {
     }
 
     /**
+     * Counts the distinct letter keys a pointer passes over, in order, for [shouldStartSwipe].
+     * Arrows, Shift, and other controls between letters do not count: a tap that wanders across
+     * `rb → ← → → → rb` has still reached only one letter key.
+     */
+    class LetterKeyVisits(start: KeyDef) {
+        private var lastCode = if (start.isLetterKey) start.code else 0
+        var count: Int = if (start.isLetterKey) 1 else 0
+            private set
+
+        fun visit(key: KeyDef) {
+            if (!key.isLetterKey || key.code == lastCode) return
+            lastCode = key.code
+            count++
+        }
+    }
+
+    /**
      * Classifies whether pointer movement from a letter key has crossed from a tap (or brief thumb
      * roll) into an intentional glide-typing gesture.
      *

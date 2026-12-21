@@ -103,6 +103,22 @@ class RelayoutAndMergedKeyTest {
                 }
             }
 
+            // Letter cells stop at every control key (interior arrows on Q12, Shift, Del, Space).
+            for ((r, row) in rows.withIndex()) {
+                for ((c, def) in row.withIndex()) {
+                    if (def.isLetterKey || def.isSpacer) continue
+                    val box = boxes[r][c]
+                    for (cell in layout.cells) {
+                        for (pt in cell.polygon) {
+                            assertFalse(
+                                "${design.name} cell ${cell.ch} reached into ${def.label} at $pt",
+                                pt.x > box.left + 1f && pt.x < box.right - 1f && pt.y > box.top + 1f && pt.y < box.bottom - 1f,
+                            )
+                        }
+                    }
+                }
+            }
+
             if (design == PrefsStore.QwertyDesign.A2_NAV_STRIP || design == PrefsStore.QwertyDesign.CLASSIC) {
                 val aCell = layout.cells.first { it.ch == 'a' }
                 val lCell = layout.cells.first { it.ch == 'l' }
