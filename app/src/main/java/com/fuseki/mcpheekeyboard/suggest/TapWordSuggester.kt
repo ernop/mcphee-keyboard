@@ -145,7 +145,6 @@ class TapWordSuggester private constructor(
         val recentContextWords: Set<String>,
         val personal: PersonalTypingModel,
         val cal: CalibratedKeyCenters,
-        val geometry: KeyGeometry,
     )
 
     private val scratchLocal = ThreadLocal.withInitial { OsaScratch() }
@@ -493,7 +492,6 @@ class TapWordSuggester private constructor(
             recentContextWords = recentContextWords,
             personal = model,
             cal = calibratedCenters,
-            geometry = currentLayoutGeometry,
         )
 
         val cands = LinkedHashMap<String, ScoredCand>(24)
@@ -2017,7 +2015,8 @@ class TapWordSuggester private constructor(
             val rightMatches = fuzzyWords(lower.substring(i + 1), maxRank = 3_000, limit = 3)
             if (rightMatches.isEmpty()) continue
             // Only a press in the lowest letter row's Space-facing part counts, whatever the row count.
-            val isLowSpaceHit = hasTapPoints && (tapPoints!![i]?.y ?: 0f) >= ctx.geometry.lowSpaceHitY
+            // The centers' own geometry, so a concurrent layout switch cannot mix two layouts.
+            val isLowSpaceHit = hasTapPoints && (tapPoints!![i]?.y ?: 0f) >= ctx.cal.geometry.lowSpaceHitY
             val yBonus = if (isLowSpaceHit) 1.0f else 0f
             for ((left, leftEdit) in leftMatches) {
                 for ((right, rightEdit) in rightMatches) {
