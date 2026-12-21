@@ -60,13 +60,27 @@ passes.)*
 
 ## 3. Complete Tool Taxonomy & Clipboard Rules
 
+### Current editing row
+
+A fixed 40 dp row spans the keyboard above the optional tools and suggestions.
+**Copy All · All · Copy · Paste · Cut · Undo · Clear** keep their positions, even when disabled.
+The tools strip contains McPhee, Writer, AI, Clip, Mic and Nav (where needed), plus contextual cursor controls.
+The earlier layouts and restart behavior in the roadmap below are historical.
+
+Copy All and Clear require matching whole-field reads or a verified host selection.
+Cut rechecks a nonempty range after clipboard readback and removes only that range.
+Clear has no clipboard access. Its in-memory Undo expires with the transient notice timeout
+(adjusted for Android accessibility), the next edit, or the end or restart of the input session.
+Private sessions have no Undo or editing telemetry. Their explicit copies use Android's
+sensitive flag and skip history. Password fields disable the editing row.
+
 | Category | Home | Key Rules |
 |---|---|---|
 | **Active-word completion & garble decoding** | Live Typing Strip (always above keys) | Works mid-word too ([Issue 11](issues/11-midword-tap-kills-suggestions-and-analysis.md)); never promotes unresolved typos; bigram next-word chips when between words. |
 | **Word power tools** (`✕w`, `←✕`, `✕→`, `→|`, `Undo`, `Del`) | Fixed 1-tap `✕w` in Typing Mode + `⌫` swipe-left gesture + full row in `Nav` & `McPhee Mode` | `✕w` never shifts neighbors; `Undo` reverts last edit/fix/clear/LLM rewrite. |
 | **Nav keys** (arrows, word jumps, Home/End, Select, Error jump) | Spacebar horizontal trackpad (0-tap!) + 1-tap `Nav` drawer | Drops duplicate `All/Copy/Cut`; adds `◀ Err` / `Err ▶` issue jumping ([Issue 07](issues/07-nav-duplicate-conflicting-clipboard-keys.md)). |
 | **Paste & Full Clipboard History** | 1-tap `Paste` (current clip) + 1-tap `Clip` drawer (keeps **ALL** clips forever) | **Deterministic:** never time-gated ("only if fresh"). Smart preview shortening & hygiene (below). Never suggest unsuitable clips (e.g., never URL mid-word or in prose). |
-| **Full-Block Review & Editing (`McPhee Mode`)** | 1-tap `[McPhee ! N]` enters dedicated Full-Text Edit Mode in-place | Start-to-finish issues, subtle `echo`/`obscure` repetitions, `Fix All`, `Fix Spaces`, `Caps`, `Origins`, `Dict`, `casual/normal/formal`, plus 1-tap `All`/`CopyAll`/`CutAll`/`Undo`/`◀ Err`/`Err ▶`. |
+| **Full-Block Review & Editing (`McPhee Mode`)** | 1-tap `[McPhee ! N]` enters dedicated Full-Text Edit Mode in-place | Start-to-finish issues, subtle `echo`/`obscure` repetitions, `Fix All`, `Fix Spaces`, `Caps`, `Origins`, `Dict`, `casual/normal/formal`, plus issue navigation and the shared editing row. |
 | **Weird-Space Cleanup** | Live (decoder) + 1-tap `Fix Spaces` in `McPhee Mode` | Live: missing spaces (`oiecebof`, `Ibjustvjee`), split words (`beauti ful`), double spaces, space before punctuation. Full-block: repeated spaces, NBSP/tabs from pastes, stray pre-punctuation spaces, missing post-punctuation spaces, trailing spaces. |
 | **Personal Dictionary** | 1-tap inline `+Dict` chip + `Dict` tab in `McPhee Mode` | Confirmed working end-to-end (`McPheeEngine` + `TapWordSuggester` + `SwipeDecoder`). Disable/avoid Android's OS `Add to dictionary` popup (`McPheeSpellCheckerService`). |
 | **Future: Personal Phrases** | `Phrases` tab inside `Clip` drawer + explicit shortcut chip in Live Strip | Same 1-tap insert muscle memory as past clips; explicit tap only (no silent expansion). |

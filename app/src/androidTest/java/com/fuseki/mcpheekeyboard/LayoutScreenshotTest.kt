@@ -18,6 +18,7 @@ import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
 import com.fuseki.mcpheekeyboard.ui.KeyboardView
 import com.fuseki.mcpheekeyboard.ui.LayoutSwitcherBarView
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
+import com.fuseki.mcpheekeyboard.ui.EditingRowState
 import com.fuseki.mcpheekeyboard.ui.UnifiedToolAreaView
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -614,10 +615,10 @@ class LayoutScreenshotTest {
                 )
                 toolArea.renderUtilityControls(
                     cursorWord = null,
-                    allowClipboardActions = true,
-                    showCopiedFeedback = false,
-                    hasUndo = false,
-                    undoLabel = null,
+                    editing = EditingRowState(
+                        editable = true, password = false, hasText = spec.activeWord != null, hasSelection = false,
+                        hasClipboard = true, hasUndo = false, sensitive = false,
+                    ),
                     navActive = false,
                     showNavButton = !spec.design.hasTopLevelNav,
                 )

@@ -418,7 +418,7 @@ class TextEditPlannerTest {
     }
 
     @Test
-    fun pendingCaretAnchorAndVerifiedClearSnapshotsFailClosed() {
+    fun pendingCaretAnchorAndUtf16SliceFailClosed() {
         val anchor = TextEditPlanner.PendingCaretAnchor(
             expectedCaret = 4,
             allowedTransientCarets = setOf(0, 3),
@@ -440,32 +440,6 @@ class TextEditPlannerTest {
         assertFalse(settled.verifyAtExecution(liveCaret = 12, caretIsLiveFromEditor = true, textBeforeCursor = "the ", nowMs = 1500L))
         assertFalse(settled.verifyAtExecution(liveCaret = 4, caretIsLiveFromEditor = true, textBeforeCursor = "cat ", nowMs = 1500L))
 
-        // Surrounding and legacy clear snapshots preserve selection and fail closed when offset or oversized.
-        val snap = TextEditPlanner.verifySurroundingClearSnapshot(
-            text = "hello world",
-            offset = 0,
-            selectionStart = 2,
-            selectionEnd = 7,
-            maxSideChars = 100,
-        )
-        assertNotNull(snap)
-        assertEquals("hello world", snap!!.fullText)
-        assertEquals(2, snap.restoreCaretStart)
-        assertEquals(7, snap.restoreCaretEnd)
-        assertNull(TextEditPlanner.verifySurroundingClearSnapshot("hello", offset = 5, 0, 5, 100))
-
-        val legacy = TextEditPlanner.verifyLegacyClearSnapshot(
-            before = "he",
-            selected = "llo ",
-            after = "world",
-            hasSelection = true,
-            maxSideChars = 100,
-        )
-        assertNotNull(legacy)
-        assertEquals("hello world", legacy!!.fullText)
-        assertEquals(2, legacy.restoreCaretStart)
-        assertEquals(6, legacy.restoreCaretEnd)
-        assertNull(TextEditPlanner.verifyLegacyClearSnapshot("he", null, "world", hasSelection = true, maxSideChars = 100))
         assertNull(TextEditPlanner.sliceOrNull("\uD83D\uDE00", 0, 1))
         assertEquals("\uD83D\uDE00", TextEditPlanner.sliceOrNull("\uD83D\uDE00", 0, 2))
     }

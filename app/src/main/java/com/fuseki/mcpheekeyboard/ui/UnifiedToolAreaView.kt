@@ -28,7 +28,7 @@ import com.fuseki.mcpheekeyboard.suggest.TapSuggestion
 import java.util.Locale
 
 /**
- * Pure-Kotlin priority planner for the 2-row [UnifiedToolAreaView].
+ * Pure-Kotlin priority planner for the [UnifiedToolAreaView].
  *
  * Guarantees Ernest's tool-area invariants:
  * 1. Clipboard items NEVER appear in the tool area (only the `Clip` button opens clipboard history,
@@ -95,22 +95,7 @@ object UnifiedToolAreaPlanner {
     }
 }
 
-/**
- * Combined 2-row tall tool workspace above the keyboard (`130dp` total: two `64dp` rows with
- * `58dp`-tall letter-sized tiles matching the lower-level tall keys).
- *
- * Layout:
- * - Left/Main workspace (`weight = 1f`):
- *   - **Row 1 (`64dp`):** Horizontally scrollable letter-sized tool buttons. The 6 primary buttons
- *     (`McP`, `⤢`, `AI`, `Clip`, `🎤`, `Paste`) fill the visible viewport edge-to-edge at full
- *     letter width (`~59dp × 58dp`), followed to the right by secondary edit controls (`↶`, `Clear`,
- *     `CopyAll`, `All`, `Cut`, optional `Nav`) and contextual mid-word controls (`←✕`, `✕→`, `→|`).
- *   - **Row 2 (`64dp`):** Stationary letter-sized `✕w` anchored at the far left (same width/height
- *     as Row 1's `McP` and the letters below), plus a right-pinned scrollable prediction/global-fix
- *     band (rank-0 prediction flush-right beside `KB`, global corrections filling unused left room).
- * - Right side rail (`56dp` × full 2-row height): dedicated toggle button opening/closing the live
- *   Keyboard Chooser (`LayoutSwitcherBarView`) with layout info, details, and real telemetry stats.
- */
+/** Fixed edit commands above the independently toggleable tools and suggestions. */
 class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
 
     data class RenderedFeedbackSnapshot(
@@ -142,18 +127,12 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         fun onToggleLayoutChanger()
         fun onQuickSwapPreviousLayout()
 
-        // Edit & utility actions (unified from former ActionUtilityBarView)
-        fun onUndoLastEdit()
+        fun onEditCommand(command: EditCommand)
         fun onToggleNavPad()
-        fun onPasteCurrent()
         fun onJumpWordEnd()
         fun onDeleteWholeWord()
         fun onDeleteWordBeforeCursor()
         fun onDeleteWordAfterCursor()
-        fun onSelectAll()
-        fun onCutAll()
-        fun onCopyAll()
-        fun onClearAll()
 
         // High-priority prediction & active-word actions
         fun onSwipeAlternativeClicked(word: String, generation: Long)
@@ -210,7 +189,10 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
     private val gapPx = dp(4)
     private val rowPadH = dp(4)
 
-    // Row 1: letter-sized scrollable tool buttons (6 primary visible + secondary edit tools)
+    private val editHeightPx = dp(40)
+    private val editButtons: Map<EditCommand, TextView>
+    private var lastEditingState: EditingRowState? = null
+
     private val upperToolScroll: HorizontalScrollView
     private val upperToolRow: LinearLayout
     private val statusBtn: TextView
@@ -223,22 +205,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
     private val clipBg: GradientDrawable
     private val micBtn: ImageView
     private val micBg: GradientDrawable
-    private val pasteBtn: TextView
-    private val pasteBg: GradientDrawable
-
     private val primaryToolViews: List<View>
-
-    private val secondaryDiv: View
-    private val undoBtn: TextView
-    private val undoBg: GradientDrawable
-    private val clearBtn: TextView
-    private val clearBg: GradientDrawable
-    private val copyBtn: TextView
-    private val copyBg: GradientDrawable
-    private val allBtn: TextView
-    private val allBg: GradientDrawable
-    private val cutBtn: TextView
-    private val cutBg: GradientDrawable
     private val navBtn: TextView
     private val navBg: GradientDrawable
 
@@ -290,10 +257,6 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
 
     // Utility state tracking (fast O(1) renderUtilityControls path)
     private var lastWordStateKey: Int = -1
-    private var lastAllowClipboardActions: Boolean? = null
-    private var lastShowCopiedFeedback: Boolean? = null
-    private var lastHasUndo: Boolean? = null
-    private var lastUndoLabel: String? = null
     private var lastNavActive: Boolean? = null
     private var lastShowNavButton: Boolean? = null
     private var hasActiveWordForDelete: Boolean = false
@@ -327,7 +290,38 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
     init {
         orientation = VERTICAL
         setBackgroundColor(bgStrip)
-        layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, rowHeightPx * 2 + strokeThinPx * 2)
+        layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, editHeightPx + rowHeightPx * 2 + strokeThinPx * 2)
+
+        val edits = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            layoutDirection = LAYOUT_DIRECTION_LTR
+            isBaselineAligned = false
+            setPadding(rowPadH, dp(2), rowPadH, dp(2))
+        }
+        editButtons = EditCommand.entries.associateWith { command ->
+            val bg = makeDrawable()
+            val fg = if (command == EditCommand.CLEAR || command == EditCommand.CUT) errColor else textPrimary
+            val button = makeTileBtn(command.label, bg, fg, textSp = 14f, bold = true) {
+                listener?.onEditCommand(command)
+            }.apply {
+                contentDescription = when (command) {
+                    EditCommand.CLEAR -> "Clear field without changing clipboard"
+                    EditCommand.ALL -> "Select all"
+                    else -> command.label
+                }
+                isEnabled = false
+                alpha = 0.36f
+                setPadding(dp(1), 0, dp(1), 0)
+                setAutoSizeTextTypeUniformWithConfiguration(9, 14, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
+            }
+            styleChip(button, bg, btnSurface, fg, bold = true, stroke = keyBorderColor)
+            val weight = if (command == EditCommand.COPY_ALL) 1.4f else 1f
+            edits.addView(button, LayoutParams(0, LayoutParams.MATCH_PARENT, weight).apply {
+                if (command != EditCommand.CLEAR) marginEnd = dp(3)
+            })
+            button
+        }
+        addView(edits, LayoutParams(LayoutParams.MATCH_PARENT, editHeightPx))
 
         val bodyRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
@@ -341,7 +335,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         }
         bodyRow.addView(mainColumn, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
 
-        // --- Row 1 (64dp): 6 letter-sized primary buttons + scrollable secondary edit tools ---
+        // --- Row 1 (64dp): primary tools + scrollable cursor controls ---
         upperToolRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -405,96 +399,25 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             setOnClickListener { listener?.onToggleVoiceInput() }
         }
 
-        pasteBg = makeDrawable()
-        pasteBtn = makeTileBtn("Paste", pasteBg, textPrimary, textSp = 14f, bold = true) {
-            listener?.onPasteCurrent()
-        }.apply {
-            contentDescription = "Paste current clipboard item"
-        }
-
-        primaryToolViews = listOf(statusBtn, writerBtn, aiBtn, clipBtn, micBtn, pasteBtn)
-        primaryToolViews.forEachIndexed { idx, view ->
-            upperToolRow.addView(
-                view,
-                LayoutParams(currentTileWidthPx, tileHeightPx).apply {
-                    marginEnd = if (idx == primaryToolViews.lastIndex) 0 else gapPx
-                },
-            )
-        }
-
-        // Scrollable secondary edit controls to the right of the primary 6
-        secondaryDiv = makeVerticalDivider(dp(36))
-        upperToolRow.addView(secondaryDiv)
-
-        undoBg = makeDrawable()
-        undoBtn = makeTileBtn("\u21b6", undoBg, textPrimary, textSp = 19f, bold = false) {
-            listener?.onUndoLastEdit()
-        }.apply {
-            contentDescription = "Undo last edit"
-            setPadding(dp(8), 0, dp(8), 0)
-        }
-        upperToolRow.addView(
-            undoBtn,
-            LayoutParams(LayoutParams.WRAP_CONTENT, tileHeightPx).apply {
-                marginEnd = gapPx
-            },
-        )
-
-        clearBg = makeDrawable()
-        clearBtn = makeTileBtn("Clear", clearBg, errColor, textSp = 14f, bold = true) {
-            listener?.onClearAll()
-        }.apply {
-            contentDescription = "Clear field without changing clipboard"
-        }
-        upperToolRow.addView(
-            clearBtn,
-            LayoutParams(currentTileWidthPx, tileHeightPx).apply { marginEnd = gapPx },
-        )
-
-        copyBg = makeDrawable()
-        copyBtn = makeTileBtn("CopyAll", copyBg, textPrimary, textSp = 13f, bold = true) {
-            listener?.onCopyAll()
-        }.apply {
-            contentDescription = "Copy all"
-            setPadding(dp(6), 0, dp(6), 0)
-        }
-        upperToolRow.addView(
-            copyBtn,
-            LayoutParams(currentTileWidthPx + dp(10), tileHeightPx).apply { marginEnd = gapPx },
-        )
-
-        allBg = makeDrawable()
-        allBtn = makeTileBtn("All", allBg, textPrimary, textSp = 14.5f, bold = true) {
-            listener?.onSelectAll()
-        }.apply {
-            contentDescription = "Select all"
-        }
-        upperToolRow.addView(
-            allBtn,
-            LayoutParams(currentTileWidthPx, tileHeightPx).apply { marginEnd = gapPx },
-        )
-
-        cutBg = makeDrawable()
-        cutBtn = makeTileBtn("Cut", cutBg, errColor, textSp = 14.5f, bold = true) {
-            listener?.onCutAll()
-        }.apply {
-            contentDescription = "Cut all"
-        }
-        upperToolRow.addView(
-            cutBtn,
-            LayoutParams(currentTileWidthPx, tileHeightPx).apply { marginEnd = gapPx },
-        )
-
         navBg = makeDrawable()
         navBtn = makeTileBtn("Nav", navBg, textPrimary, textSp = 14.5f, bold = true) {
             listener?.onToggleNavPad()
         }.apply {
             contentDescription = "Toggle navigation pad"
         }
-        upperToolRow.addView(
-            navBtn,
-            LayoutParams(currentTileWidthPx, tileHeightPx),
-        )
+        primaryToolViews = UtilityTool.entries.map {
+            when (it) {
+                UtilityTool.MCP -> statusBtn
+                UtilityTool.WRITER -> writerBtn
+                UtilityTool.AI -> aiBtn
+                UtilityTool.CLIP -> clipBtn
+                UtilityTool.MIC -> micBtn
+                UtilityTool.NAV -> navBtn
+            }
+        }
+        primaryToolViews.forEach { view ->
+            upperToolRow.addView(view, LayoutParams(currentTileWidthPx, tileHeightPx))
+        }
 
         // Contextual mid-word actions strictly to the right (zero shift of stationary controls)
         midWordDiv = makeVerticalDivider(dp(36)).apply { visibility = View.GONE }
@@ -713,15 +636,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         addView(bottomDivider, LayoutParams(LayoutParams.MATCH_PARENT, strokeThinPx))
 
         // Initialize base borders for static utility tiles
-        styleChip(clearBtn, clearBg, btnSurface, errColor, bold = true, stroke = keyBorderColor)
-        styleChip(copyBtn, copyBg, btnSurface, textPrimary, bold = true, stroke = keyBorderColor)
-        styleChip(allBtn, allBg, btnSurface, textPrimary, bold = true, stroke = keyBorderColor)
-        styleChip(cutBtn, cutBg, btnSurface, errColor, bold = true, stroke = keyBorderColor)
         styleChip(navBtn, navBg, btnSurface, textPrimary, bold = true, stroke = keyBorderColor)
-        styleChip(pasteBtn, pasteBg, btnSurface, textPrimary, bold = true, stroke = keyBorderColor)
-        styleChip(undoBtn, undoBg, btnSurface, textPrimary, bold = false, stroke = keyBorderColor)
-        undoBtn.alpha = 0.34f
-        undoBtn.isEnabled = false
         delWordBtn.alpha = 0.36f
         delWordBtn.isEnabled = false
 
@@ -729,9 +644,8 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
     }
 
     /**
-     * Independently toggles visibility of Row 1 (tools/utilities) and Row 2 (autocomplete/suggestions).
-     * When both are turned off, collapses cleanly to a slim 28dp right-aligned `KB ▾` toggle strip
-     * so Ernest reclaims vertical space without losing access to the Keyboard Chooser or Settings.
+     * The editing row stays visible. When both optional rows are hidden, only the 28dp
+     * keyboard chooser strip remains below it.
      */
     fun setRowVisibility(showToolRow: Boolean, showSuggestionRow: Boolean) {
         if (showToolRowPref == showToolRow && showSuggestionRowPref == showSuggestionRow) return
@@ -749,7 +663,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         val bothHidden = !showUpper && !showLower
         setVis(sideDivider, if (bothHidden) View.GONE else View.VISIBLE)
 
-        val targetHeight = when {
+        val targetHeight = editHeightPx + when {
             showUpper && showLower -> rowHeightPx * 2 + strokeThinPx * 2
             showUpper || showLower -> rowHeightPx + strokeThinPx
             else -> dp(28) + strokeThinPx
@@ -796,17 +710,19 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
 
     private fun applyLetterSizedTileWidths(viewportW: Int) {
         if (viewportW <= 0) return
-        val count = primaryToolViews.size
+        val visible = primaryToolViews.filter { it.visibility == VISIBLE }
+        val count = visible.size
         val avail = (viewportW - rowPadH * 2 - gapPx * (count - 1)).coerceAtLeast(dp(240))
         val baseW = (avail / count).coerceAtLeast(dp(44))
         val rem = avail - baseW * count
         currentTileWidthPx = baseW
 
-        // Fit the 6 primary buttons edge-to-edge cleanly across the Row 1 viewport.
-        primaryToolViews.forEachIndexed { idx, v ->
+        visible.forEachIndexed { idx, v ->
             val targetW = baseW + if (idx < rem) 1 else 0
             val lp = v.layoutParams as LayoutParams
-            if (lp.width != targetW) {
+            val gap = if (idx == visible.lastIndex) 0 else gapPx
+            if (lp.width != targetW || lp.marginEnd != gap) {
+                lp.marginEnd = gap
                 lp.width = targetW
                 v.layoutParams = lp
             }
@@ -820,33 +736,18 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             delWordBtn.layoutParams = delLp
         }
 
-        // Match scrollable secondary edit tiles to full letter size too.
-        undoBtn.minWidth = baseW
-        for (btn in listOf(clearBtn, allBtn, cutBtn, navBtn, delBeforeBtn, delAfterBtn, jumpEndBtn)) {
+        for (btn in listOf(delBeforeBtn, delAfterBtn, jumpEndBtn)) {
             val lp = btn.layoutParams as LayoutParams
             if (lp.width != baseW) {
                 lp.width = baseW
                 btn.layoutParams = lp
             }
         }
-        val copyLp = copyBtn.layoutParams as LayoutParams
-        val copyW = (baseW + dp(12)).coerceAtLeast(dp(66))
-        if (copyLp.width != copyW) {
-            copyLp.width = copyW
-            copyBtn.layoutParams = copyLp
-        }
     }
 
-    /**
-     * Fast O(1) update of edit/utility controls (Paste, ↶, Clear, CopyAll, All, Cut, Nav, ✕w, and
-     * mid-word contextual tools) without rebuilding suggestion chips.
-     */
     fun renderUtilityControls(
         cursorWord: TextEditPlanner.CursorWordContext?,
-        allowClipboardActions: Boolean,
-        showCopiedFeedback: Boolean,
-        hasUndo: Boolean = false,
-        undoLabel: String? = null,
+        editing: EditingRowState,
         navActive: Boolean = false,
         showNavButton: Boolean = true,
     ) {
@@ -856,39 +757,21 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             cursorWord.isAtWordStart -> WORD_START
             else -> WORD_END
         }
-        if (
-            wordStateKey == lastWordStateKey &&
-            allowClipboardActions == lastAllowClipboardActions &&
-            showCopiedFeedback == lastShowCopiedFeedback &&
-            hasUndo == lastHasUndo &&
-            undoLabel == lastUndoLabel &&
-            navActive == lastNavActive &&
-            showNavButton == lastShowNavButton
-        ) {
-            return
+        if (editing != lastEditingState) {
+            lastEditingState = editing
+            editButtons.forEach { (command, button) ->
+                button.isEnabled = editing.enabled(command)
+                button.alpha = if (button.isEnabled) 1f else 0.36f
+            }
         }
-        val copyChanged = allowClipboardActions != lastAllowClipboardActions || showCopiedFeedback != lastShowCopiedFeedback
-        val undoChanged = hasUndo != lastHasUndo || undoLabel != lastUndoLabel
         val wordChanged = wordStateKey != lastWordStateKey
         val navChanged = navActive != lastNavActive
-        val showNavChanged = showNavButton != lastShowNavButton
-
         lastWordStateKey = wordStateKey
-        lastAllowClipboardActions = allowClipboardActions
-        lastShowCopiedFeedback = showCopiedFeedback
-        lastHasUndo = hasUndo
-        lastUndoLabel = undoLabel
         lastNavActive = navActive
-        lastShowNavButton = showNavButton
-
-        if (showNavChanged) {
-            setVis(navBtn, if (showNavButton) View.VISIBLE else View.GONE)
-            val cutLp = cutBtn.layoutParams as LayoutParams
-            val targetMargin = if (showNavButton) gapPx else 0
-            if (cutLp.marginEnd != targetMargin) {
-                cutLp.marginEnd = targetMargin
-                cutBtn.layoutParams = cutLp
-            }
+        if (showNavButton != lastShowNavButton) {
+            lastShowNavButton = showNavButton
+            setVis(navBtn, if (showNavButton) VISIBLE else GONE)
+            applyLetterSizedTileWidths(upperToolScroll.width)
         }
 
         if (navChanged) {
@@ -902,23 +785,6 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             )
         }
 
-        if (undoChanged) {
-            val targetLabel = if (hasUndo) (undoLabel ?: "\u21b6") else "\u21b6"
-            if (undoBtn.text?.toString() != targetLabel) {
-                undoBtn.text = targetLabel
-            }
-            undoBtn.textSize = if (targetLabel.length > 2) 13.5f else 19f
-            if (hasUndo) {
-                undoBtn.alpha = 1f
-                undoBtn.isEnabled = true
-                styleChip(undoBtn, undoBg, swipeCandidateBg, accentColor, bold = true, stroke = accentColor)
-            } else {
-                undoBtn.alpha = 0.34f
-                undoBtn.isEnabled = false
-                styleChip(undoBtn, undoBg, btnSurface, textPrimary, bold = false, stroke = keyBorderColor)
-            }
-        }
-
         if (wordChanged) {
             updateDelWordEnabledState()
             val showMid = wordStateKey == WORD_INSIDE || wordStateKey == WORD_START
@@ -926,25 +792,6 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             setVis(delBeforeBtn, if (wordStateKey == WORD_INSIDE) View.VISIBLE else View.GONE)
             setVis(delAfterBtn, if (wordStateKey == WORD_INSIDE) View.VISIBLE else View.GONE)
             setVis(jumpEndBtn, if (showMid) View.VISIBLE else View.GONE)
-        }
-
-        if (copyChanged) {
-            pasteBtn.alpha = if (allowClipboardActions) 1f else 0.34f
-            pasteBtn.isEnabled = allowClipboardActions
-            copyBtn.alpha = if (allowClipboardActions) 1f else 0.34f
-            copyBtn.isEnabled = allowClipboardActions
-            cutBtn.alpha = if (allowClipboardActions) 1f else 0.34f
-            cutBtn.isEnabled = allowClipboardActions
-
-            if (allowClipboardActions && showCopiedFeedback) {
-                copyBtn.text = "Copied"
-                copyBtn.contentDescription = "Copied all text"
-                styleChip(copyBtn, copyBg, swipeCandidateBg, okColor, bold = true, stroke = accentColor)
-            } else {
-                copyBtn.text = "CopyAll"
-                copyBtn.contentDescription = "Copy all"
-                styleChip(copyBtn, copyBg, btnSurface, textPrimary, bold = true, stroke = keyBorderColor)
-            }
         }
     }
 

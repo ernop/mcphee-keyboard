@@ -1,104 +1,111 @@
 package com.fuseki.mcpheekeyboard.mcphee
 
+import android.os.Build
 import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
 
-/**
- * Single border adapter quarantining messy Android [InputConnection] / host-app quirks
- * (such as Gmail/WebView returning placeholder hints like "Subject" as text).
- *
- * Every internal subsystem (McPhee analysis, swipe context, clipboard copy-all, telemetry
- * session closing, draft commits) reads through this border so ghost-placeholder scrubbing
- * happens in ONE place and never leaks into internal logic or SQLite queries.
- */
-object InputBufferBorder {
+/** A window is never presumed to be the entire field, even when it starts at zero. */
+internal data class EditorWindow(val text: String, val offset: Int, val start: Int, val end: Int) {
+    val low get() = minOf(start, end)
+    val high get() = maxOf(start, end)
+    val valid get() = offset >= 0 && offset <= Int.MAX_VALUE - text.length &&
+        TextEditPlanner.isValidUtf16Boundary(text, low) && TextEditPlanner.isValidUtf16Boundary(text, high)
+    val selected get() = text.substring(low, high)
+    val allSelected get() = offset == 0 && low == 0 && high == text.length && high > 0
 
-    data class FieldSnapshot(
-        val text: String,
-        val selStart: Int,
-        val selEnd: Int,
-        val baseOffset: Int,
-        val isComplete: Boolean,
-        val wasGhostPlaceholder: Boolean = false,
-    )
+    fun matchesRange(a: Int, b: Int) =
+        offset + low == minOf(a, b) && offset + high == maxOf(a, b)
+}
 
-    /**
-     * Reads the current field text and selection through [InputConnection], scrubbing host-app
-     * ghost placeholders once at the border.
-     */
-    fun readSnapshot(
-        ic: InputConnection?,
-        packageName: String?,
-        maxChars: Int = 20_000,
-    ): FieldSnapshot? {
-        if (ic == null) return null
-        val extracted = runCatching {
-            ic.getExtractedText(ExtractedTextRequest(), 0)
-        }.getOrNull()
-        if (extracted != null && extracted.text != null) {
-            val raw = extracted.text.toString()
-            val clean = TextEditPlanner.effectiveFieldText(raw, packageName)
-            val wasGhost = raw.isNotEmpty() && clean.isEmpty()
-            if (wasGhost) {
-                return FieldSnapshot(
-                    text = "",
-                    selStart = 0,
-                    selEnd = 0,
-                    baseOffset = 0,
-                    isComplete = true,
-                    wasGhostPlaceholder = true,
-                )
+/** One request, scoped to a single editor. A conflicting selection event invalidates it. */
+internal class SelectAllObservation {
+    private var end: Int? = null
+    var conflicted = false
+        private set
+
+    fun observe(start: Int, finish: Int) {
+        val high = maxOf(start, finish)
+        if (minOf(start, finish) != 0 || high <= 0 || (end != null && high != end)) conflicted = true
+        end = high
+    }
+
+    fun confirms(window: EditorWindow, selected: String?): Boolean =
+        !conflicted && window.valid && window.allSelected && selected == window.text && (end == null || end == window.text.length)
+}
+
+/** Android host reads, including the distinction between an unavailable read and an empty field. */
+internal class InputBufferBorder(
+    private val ic: InputConnection,
+    private val packageName: String?,
+    private val sdk: Int = Build.VERSION.SDK_INT,
+    private val surrounding: (Int, Int) -> EditorWindow? = { before, after ->
+        if (Build.VERSION.SDK_INT >= 31) {
+            ic.getSurroundingText(before, after, 0)?.let {
+                EditorWindow(it.text.toString(), it.offset, it.selectionStart, it.selectionEnd)
             }
-            val start = extracted.selectionStart.coerceIn(0, clean.length)
-            val end = extracted.selectionEnd.coerceIn(start, clean.length)
-            return FieldSnapshot(
-                text = clean,
-                selStart = start,
-                selEnd = end,
-                baseOffset = extracted.startOffset.coerceAtLeast(0),
-                isComplete = extracted.startOffset <= 0,
-            )
-        }
-
-        val before = runCatching { ic.getTextBeforeCursor(maxChars, 0)?.toString() }.getOrNull().orEmpty()
-        val selected = runCatching { ic.getSelectedText(0)?.toString() }.getOrNull().orEmpty()
-        val after = runCatching { ic.getTextAfterCursor(maxChars, 0)?.toString() }.getOrNull().orEmpty()
-        val raw = before + selected + after
-        val clean = TextEditPlanner.effectiveFieldText(raw, packageName)
-        val wasGhost = raw.isNotEmpty() && clean.isEmpty()
-        if (wasGhost) {
-            return FieldSnapshot(
-                text = "",
-                selStart = 0,
-                selEnd = 0,
-                baseOffset = 0,
-                isComplete = true,
-                wasGhostPlaceholder = true,
-            )
-        }
-        val selStart = before.length.coerceIn(0, clean.length)
-        val selEnd = (before.length + selected.length).coerceIn(selStart, clean.length)
-        return FieldSnapshot(
-            text = clean,
-            selStart = selStart,
-            selEnd = selEnd,
-            baseOffset = 0,
-            isComplete = before.length < maxChars && after.length < maxChars,
-        )
+        } else null
+    },
+) {
+    companion object {
+        fun scrub(raw: String?, packageName: String?): String =
+            TextEditPlanner.effectiveFieldText(raw, packageName)
     }
 
-    /** Convenience helper returning scrubbed text immediately before the cursor. */
-    fun readBeforeCursor(
-        ic: InputConnection?,
-        packageName: String?,
-        chars: Int,
-    ): String {
-        if (ic == null || chars <= 0) return ""
-        val raw = runCatching { ic.getTextBeforeCursor(chars, 0)?.toString() }.getOrNull().orEmpty()
-        return TextEditPlanner.effectiveFieldText(raw, packageName)
+    fun extracted(): EditorWindow? {
+        val e = ic.getExtractedText(ExtractedTextRequest(), 0) ?: return null
+        val text = e.text?.toString() ?: return null
+        return EditorWindow(text, e.startOffset, e.selectionStart, e.selectionEnd).takeIf { it.valid }
     }
 
-    /** Scrubs an already-read raw buffer string at the border. */
-    fun scrub(raw: String?, packageName: String?): String =
-        TextEditPlanner.effectiveFieldText(raw, packageName)
+    // Request one character beyond BOTH candidate edges. A prefix with startOffset=0 fails here.
+    fun complete(candidate: EditorWindow? = extracted()): EditorWindow? {
+        val w = candidate ?: return null
+        if (w.offset != 0 || !w.valid || w.text.length == Int.MAX_VALUE) return null
+        val before = w.low + 1
+        val after = w.text.length - w.high + 1
+        if (sdk >= 31) {
+            val live = surrounding(before, after) ?: return null
+            if (live.offset != 0 || live.text != w.text || !live.matchesRange(w.start, w.end)) return null
+        } else {
+            if (ic.getTextBeforeCursor(before, 0)?.toString() != w.text.substring(0, w.low) ||
+                ic.getTextAfterCursor(after, 0)?.toString() != w.text.substring(w.high) ||
+                ic.getSelectedText(0)?.toString().orEmpty() != w.selected
+            ) return null
+        }
+        return w
+    }
+
+    fun neighbors(): EditorWindow? =
+        if (sdk >= 31) surrounding(1, 1)?.takeIf { it.valid } else extracted()
+
+    fun selection(): EditorWindow? {
+        val w = neighbors() ?: return null
+        if (w.low == w.high) return null
+        if (ic.getSelectedText(0)?.toString() != w.selected) return null
+        return w
+    }
+
+    fun empty(): EditorWindow? {
+        val w = extracted()
+        if (w != null && scrub(w.text, packageName).isEmpty()) return complete(w)
+        if (w != null || sdk < 31) return null
+        return surrounding(1, 1)?.takeIf { it == EditorWindow("", 0, 0, 0) }
+    }
+
+    /** The ordered read following Select All is also a completion signal for already selected text. */
+    fun selectedField(observed: SelectAllObservation, selected: String?): EditorWindow? {
+        val w = if (sdk >= 31) surrounding(1, 1) else complete()
+        if (w == null || !observed.confirms(w, selected)) return null
+        return w
+    }
+
+    fun replace(start: Int, end: Int, text: String): Boolean {
+        if (sdk >= 34) return ic.replaceText(start, end, text, 1, null)
+        ic.beginBatchEdit()
+        try {
+            return ic.finishComposingText() && ic.setSelection(start, end) && ic.commitText(text, 1)
+        } finally {
+            ic.endBatchEdit()
+        }
+    }
 }

@@ -55,6 +55,10 @@ import com.fuseki.mcpheekeyboard.llm.LlmClient
 import com.fuseki.mcpheekeyboard.llm.LlmConfig
 import com.fuseki.mcpheekeyboard.llm.LlmConfigStore
 import com.fuseki.mcpheekeyboard.llm.LlmResult
+import com.fuseki.mcpheekeyboard.mcphee.EditOutcome
+import com.fuseki.mcpheekeyboard.mcphee.EditSession
+import com.fuseki.mcpheekeyboard.mcphee.FieldEditing
+import com.fuseki.mcpheekeyboard.mcphee.SelectAllObservation
 import com.fuseki.mcpheekeyboard.mcphee.FieldPolicy
 import com.fuseki.mcpheekeyboard.mcphee.InputBufferBorder
 import com.fuseki.mcpheekeyboard.mcphee.McPheeAnalysis
@@ -85,6 +89,8 @@ import com.fuseki.mcpheekeyboard.telemetry.TapSurvivalTracker
 import com.fuseki.mcpheekeyboard.telemetry.TelemetryIds
 import com.fuseki.mcpheekeyboard.telemetry.TelemetryRepository
 import com.fuseki.mcpheekeyboard.ui.ClipboardPanelView
+import com.fuseki.mcpheekeyboard.ui.EditCommand
+import com.fuseki.mcpheekeyboard.ui.EditingRowState
 import com.fuseki.mcpheekeyboard.ui.KeyCode
 import com.fuseki.mcpheekeyboard.ui.KeyboardChangerState
 import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
@@ -164,6 +170,7 @@ class KeyboardService :
         val caret: Int? = null,
         /** True when the editor returned fewer characters after the caret than requested. */
         val afterIsFieldEnd: Boolean = false,
+        val available: Boolean = true,
     )
 
     private data class AiTargetSnapshot(
@@ -258,23 +265,21 @@ class KeyboardService :
     private var touchCalibrationJob: Job? = null
     private var recentClips: List<ClipItem> = emptyList()
     private var savedPhrases: List<PhraseItem> = emptyList()
-    private var lastUndoRecord: TextEditPlanner.UndoRecord? = null
-        set(value) {
-            field = value
-            // Always clear causal operationId whenever undo record is replaced or cleared directly.
-            lastUndoOperationId = null
-        }
-    private var lastUndoOperationId: String? = null
+    private val editSession = EditSession { currentInputConnection }
+    private var clearUndoExpiry: Job? = null
 
     private fun setUndoRecord(record: TextEditPlanner.UndoRecord?, operationId: String?) {
-        lastUndoRecord = record
-        if (record != null) {
-            lastUndoOperationId = operationId
-        }
+        clearUndoExpiry?.cancel()
+        clearUndoExpiry = null
+        editSession.remember(record, operationId, isSensitiveFieldSession())
     }
-    private var lastUndoSetAtMs: Long = 0L
-    private var lastUndoPackage: String? = null
-    private var lastUndoFieldId: Int = 0
+
+    private fun discardUndo() = setUndoRecord(null, null)
+
+    private data class PendingEdit(val command: EditCommand, val id: String, val target: String?)
+    private var pendingEdit: PendingEdit? = null
+    private var selectingAll: SelectAllObservation? = null
+    private var hasPrimaryClip = false
     private var autoInsertedSpaceAnchor: TextEditPlanner.PendingCaretAnchor? = null
     private var suppressedReSuggest: TextEditPlanner.SuppressedReSuggest? = null
     private data class VoiceSessionAnchor(
@@ -304,9 +309,8 @@ class KeyboardService :
     private var hasSelection: Boolean = false
     private var lastSelectionStart: Int = -1
     private var lastSelectionEnd: Int = -1
-    private var showCopiedFeedback: Boolean = false
-    private var copiedFeedbackJob: Job? = null
     private var lastAutoCorrectState: LastAutoCorrectState? = null
+        set(value) { field = value?.takeUnless { isSensitiveFieldSession() } }
     private val sessionRevertedWords = HashSet<String>()
     private val cachedContextWords = LinkedHashSet<String>()
     private var cachedContextSnapshot: Set<String> = emptySet()
@@ -581,6 +585,7 @@ class KeyboardService :
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
+        endEditSession()
         val newPkg = attribute?.packageName
         val newFieldId = attribute?.fieldId ?: 0
         val newIsPassword = isPasswordField(attribute)
@@ -603,17 +608,13 @@ class KeyboardService :
         lastSelectionStart = attribute?.initialSelStart ?: -1
         lastSelectionEnd = attribute?.initialSelEnd ?: -1
         hasSelection = lastSelectionStart >= 0 && lastSelectionEnd >= 0 && lastSelectionStart != lastSelectionEnd
+        // Caret at 0 or -1 does not prove the field is empty; wait for a confirmed surrounding read.
+        currentFieldLooksEmpty = false
         if (activeVoiceAnchor != null && currentInputConnection !== activeVoiceAnchor?.inputConnection) {
             cancelVoiceDictation()
         }
 
         if (fieldChanged) {
-            // Host apps like Gmail call restartInput() immediately after Clear when injecting their
-            // empty-body ghost placeholder; keep a fresh full-field Clear Undo alive across that echo.
-            val preserveClearUndo = lastUndoRecord?.isFullFieldClear == true &&
-                newPkg == lastUndoPackage &&
-                newFieldId == lastUndoFieldId &&
-                (SystemClock.uptimeMillis() - lastUndoSetAtMs) <= CLEAR_UNDO_RESTART_GRACE_MS
             closeTelemetrySession(ic = null, closeReason = "field_change")
             startNewMessage()
             tapSurvivalTracker.resetSession()
@@ -627,19 +628,12 @@ class KeyboardService :
             clearAutoInsertedSpace()
             suppressedReSuggest = null
             cancelVoiceDictation()
-            if (!preserveClearUndo) {
-                lastUndoRecord = null
-            }
             lastSwipeState = null
             lastAutoCorrectState = null
             clearActiveSuggestions(clearNextWords = true)
-            currentFieldLooksEmpty = true
             activeTapTrace.clear()
             tapStream.clear()
             cursorWordContext = null
-            showCopiedFeedback = false
-            copiedFeedbackJob?.cancel()
-            copiedFeedbackJob = null
             clearTransientNotice(render = false)
             resetSelectMode()
             sessionRevertedWords.clear()
@@ -707,6 +701,7 @@ class KeyboardService :
         renderLayoutSwitcher()
         syncDrawerVisibility()
         clipboardRepository?.setAutomaticCaptureSuppressed(isSensitiveFieldSession())
+        clipboardRepository?.refreshAvailability()
         if (!isSensitiveFieldSession()) {
             clipboardRepository?.captureCurrentClipboard(currentPackageName)
         }
@@ -736,6 +731,12 @@ class KeyboardService :
         scheduleAnalyze(delayMs = 80L)
     }
 
+    override fun onWindowShown() {
+        super.onWindowShown()
+        // Android 10+ grants IME clipboard visibility once the window is shown.
+        clipboardRepository?.refreshAvailability()
+    }
+
     override fun onUpdateSelection(
         oldSelStart: Int,
         oldSelEnd: Int,
@@ -748,7 +749,11 @@ class KeyboardService :
         val selectionChanged = newSelStart != oldSelStart || newSelEnd != oldSelEnd
         lastSelectionStart = newSelStart
         lastSelectionEnd = newSelEnd
-        hasSelection = newSelStart != newSelEnd
+        hasSelection = newSelStart >= 0 && newSelEnd >= 0 && newSelStart != newSelEnd
+        selectingAll?.let {
+            it.observe(newSelStart, newSelEnd)
+            return
+        }
         if (selectionChanged && messageIdentity.awaitingFieldChange) {
             // A send left its text in the field; the message ends once the field text changes.
             val fieldText = currentInputConnection?.let { readExtractedText(it) }?.text?.toString()
@@ -839,7 +844,13 @@ class KeyboardService :
         }
     }
 
+    override fun onFinishInput() {
+        endEditSession()
+        super.onFinishInput()
+    }
+
     override fun onFinishInputView(finishingInput: Boolean) {
+        endEditSession()
         if (::postureTracker.isInitialized) {
             postureTracker.stop()
         }
@@ -865,9 +876,6 @@ class KeyboardService :
         capsJob?.cancel()
         capsJob = null
         inputGeneration++
-        copiedFeedbackJob?.cancel()
-        copiedFeedbackJob = null
-        showCopiedFeedback = false
         clearTransientNotice(render = false)
         resetSelectMode()
         super.onFinishInputView(finishingInput)
@@ -885,8 +893,7 @@ class KeyboardService :
         voiceController = null
         closeTelemetrySession(ic = null, closeReason = "service_destroy")
         unregisterUserUnlockedReceiver()
-        copiedFeedbackJob?.cancel()
-        copiedFeedbackJob = null
+        endEditSession()
         transientNoticeJob?.cancel()
         transientNoticeJob = null
         analyzeJob?.cancel()
@@ -925,6 +932,8 @@ class KeyboardService :
 
     private fun markSensitivePasteForCurrentField(reason: String = "sensitive_paste") {
         currentFieldSawSensitivePaste = true
+        discardUndo()
+        lastAutoCorrectState = null
         lastNonEmptySessionText = null
         lastNonEmptySessionIssueCount = null
         cancelVoiceDictation()
@@ -1255,6 +1264,7 @@ class KeyboardService :
         errorCode: String? = null,
         operationId: String? = null,
         targetOperationId: String? = null,
+        includeActiveWord: Boolean = true,
     ) {
         if (!shouldRecordTelemetry()) return
         val sessionToken = telemetrySessionToken.takeIf { telemetrySessionOpen && it > 0L }
@@ -1269,7 +1279,7 @@ class KeyboardService :
             proseSummary = proseSummary,
             settingSummary = settingSummary,
             issueCount = latestAnalysis?.counts?.total,
-            activeWord = activeWord,
+            activeWord = if (includeActiveWord) activeWord else null,
             outcome = outcome,
             errorCode = errorCode,
             operationId = operationId,
@@ -1370,6 +1380,12 @@ class KeyboardService :
         val repo = ClipboardRepository.getInstance(this)
         repo.setAutomaticCaptureSuppressed(isSensitiveFieldSession())
         clipboardRepository = repo
+        serviceScope.launch {
+            repo.hasPrimaryClip.collectLatest {
+                hasPrimaryClip = it
+                renderUtilityBar()
+            }
+        }
         serviceScope.launch {
             repo.recentClips.collectLatest { clips ->
                 recentClips = clips
@@ -1701,7 +1717,7 @@ class KeyboardService :
         val offeredWords = candidates.map { it.word }
         val swipeOpId = TelemetryIds.newOperationId("sw")
 
-        lastUndoRecord = null
+        discardUndo()
         lastAutoCorrectState = null
         clearAutoInsertedSpace()
         suppressedReSuggest = null
@@ -1962,7 +1978,7 @@ class KeyboardService :
         refreshJob = null
         inputGeneration++
         lastInputTriggerMonoMs = clickMonoMs
-        lastUndoRecord = null
+        discardUndo()
         lastSwipeState = null
         clearActiveSuggestions()
         val beforePart = slice.word.substring(0, slice.charsBeforeCursor)
@@ -2122,7 +2138,7 @@ class KeyboardService :
         val inFlightCarets = pendingExpectedSelections.toSet()
         clearAutoInsertedSpace()
         suppressedReSuggest = null
-        lastUndoRecord = null
+        discardUndo()
         lastSwipeState = null
         clearActiveSuggestions()
         activeTapTrace.clear()
@@ -2397,8 +2413,7 @@ class KeyboardService :
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
-        lastUndoRecord = null
-        lastUndoOperationId = null
+        discardUndo()
         lastSwipeState = null
         lastAutoCorrectState = null
         clearActiveSuggestions()
@@ -2505,8 +2520,7 @@ class KeyboardService :
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
-        lastUndoRecord = null
-        lastUndoOperationId = null
+        discardUndo()
         lastSwipeState = null
         lastAutoCorrectState = null
         suppressedReSuggest = null
@@ -2583,7 +2597,7 @@ class KeyboardService :
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
-        lastUndoRecord = null
+        discardUndo()
         lastSwipeState = null
         lastAutoCorrectState = null
         suppressedReSuggest = null
@@ -2647,7 +2661,7 @@ class KeyboardService :
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
-        lastUndoRecord = null
+        discardUndo()
         lastSwipeState = null
         lastAutoCorrectState = null
         clearActiveSuggestions()
@@ -3165,6 +3179,7 @@ class KeyboardService :
         )
         if (formatted.isEmpty()) return
 
+        val voiceOpId = TelemetryIds.newOperationId("voice")
         var voicePostCaret: Int? = null
         var voiceExtraTransients: Set<Int> = pendingExpectedSelections.toSet()
         val preCaret = verifiedLive.selStart
@@ -3196,7 +3211,7 @@ class KeyboardService :
             refreshJob?.cancel()
             refreshJob = null
             inputGeneration++
-            lastUndoRecord = null
+            discardUndo()
             lastSwipeState = null
             lastAutoCorrectState = null
             clearActiveSuggestions()
@@ -3210,7 +3225,7 @@ class KeyboardService :
                 return
             }
             currentFieldLooksEmpty = false
-            lastUndoRecord = plan.undoRecord
+            setUndoRecord(plan.undoRecord, voiceOpId)
             voicePostCaret = verifiedLive.baseOffset + plan.newCaretEnd
             voiceExtraTransients = inFlightCarets + setOf(
                 verifiedLive.selStart,
@@ -3220,7 +3235,7 @@ class KeyboardService :
             refreshJob?.cancel()
             refreshJob = null
             inputGeneration++
-            lastUndoRecord = null
+            discardUndo()
             lastSwipeState = null
             lastAutoCorrectState = null
             clearActiveSuggestions()
@@ -3261,6 +3276,7 @@ class KeyboardService :
         }
         recordCorrectionTelemetry(
             kind = "voice_commit",
+            operationId = voiceOpId,
             beforeWord = SwipeTextHelper.extractPreviousWord(before),
             afterWord = spokenText,
             contextBefore = before,
@@ -3982,9 +3998,11 @@ class KeyboardService :
             renderUi()
             return
         }
-        lastUndoRecord = if (currentFieldIsPassword) null else plan.undoRecord
+        val aiOpId = TelemetryIds.newOperationId("ai")
+        setUndoRecord(plan.undoRecord, aiOpId)
         recordCorrectionTelemetry(
             kind = if (insertBelow) "ai_insert_below" else "ai_replace",
+            operationId = aiOpId,
             beforeWord = lastAiAction?.id,
             afterWord = aiUiState.resultModel,
             latencyMs = aiUiState.resultLatencyMs,
@@ -4006,8 +4024,8 @@ class KeyboardService :
     override fun onAiCopyResult() {
         if (isSensitiveFieldSession() || !isUserUnlocked()) return
         val output = aiUiState.resultText ?: return
-        clipboardRepository?.copyAndRecord(output, currentPackageName)
-        showTransientNotice("Copied AI output")
+        val copied = clipboardRepository?.copyAndRecord(output, currentPackageName) == true
+        showTransientNotice(if (copied) "Copied AI output" else "Clipboard copy unconfirmed")
     }
 
     override fun onAiRetry() {
@@ -4586,7 +4604,7 @@ class KeyboardService :
 
     override fun onInsertPhrase(phrase: PhraseItem) {
         val ic = currentInputConnection ?: return
-        lastUndoRecord = null
+        discardUndo()
         lastSwipeState = null
         lastAutoCorrectState = null
         activeTapTrace.clear()
@@ -4689,146 +4707,183 @@ class KeyboardService :
         renderUtilityBar()
     }
 
-    override fun onPasteCurrent() {
-        val ic = currentInputConnection ?: return
-        if (currentFieldIsPassword || !isUserUnlocked()) return
-        recordUiTelemetry("utility_paste", "paste")
-        val repo = clipboardRepository
-        if (repo?.hasSensitivePrimaryClip() == true) {
-            // Sensitive clips (passwords/OTPs) are excluded from SQLite history and suppress telemetry for this field.
-            markSensitivePasteForCurrentField()
-            invalidateLocalTypingState()
-            performContextActionOrReport(ic, android.R.id.paste, "Paste")
-            return
-        }
-        if (!isSensitiveFieldSession()) {
-            if (repo?.hasImagePrimaryClip() == true) {
-                val anchorIc = ic
-                val anchorPkg = currentPackageName
-                val anchorFieldId = currentFieldId
-                val anchorGen = inputGeneration
-                serviceScope.launch {
-                    val savedImg = runCatching { repo.capturePrimaryImageNow(anchorPkg) }.getOrNull()
-                    val stillSameTarget = currentInputConnection === anchorIc &&
-                        currentPackageName == anchorPkg &&
-                        currentFieldId == anchorFieldId &&
-                        inputGeneration == anchorGen &&
-                        !isSensitiveFieldSession() &&
-                        isUserUnlocked()
-                    if (!stillSameTarget) {
-                        Log.w(TAG, "IMAGE_PASTE_ABORTED reason=target_changed")
-                        return@launch
-                    }
-                    if (savedImg != null && savedImg.isImage) {
-                        pasteImageClip(savedImg)
-                    } else {
-                        invalidateLocalTypingState()
-                        performContextActionOrReport(anchorIc, android.R.id.paste, "Paste")
-                    }
-                }
-                return
-            }
-            repo?.captureCurrentClipboard(currentPackageName)
-        }
-        val latest = recentClips.firstOrNull()
-        if (latest != null) {
-            pasteClipContent(latest)
-            return
-        }
-        invalidateLocalTypingState()
-        performContextActionOrReport(ic, android.R.id.paste, "Paste")
+    private fun editingState() = EditingRowState(
+        editable = currentInputConnection != null && currentInputType != InputType.TYPE_NULL &&
+            isUserUnlocked() && pendingEdit == null,
+        password = currentFieldIsPassword,
+        hasText = !currentFieldLooksEmpty || hasSelection,
+        hasSelection = hasSelection,
+        hasClipboard = hasPrimaryClip,
+        hasUndo = editSession.undo != null || lastAutoCorrectState != null,
+        sensitive = isSensitiveFieldSession(),
+    )
+
+    private fun endEditSession() {
+        pendingEdit?.let { recordEdit(it, EditOutcome.CHANGED) }
+        pendingEdit = null
+        clearUndoExpiry?.cancel()
+        clearUndoExpiry = null
+        editSession.begin()
+        selectingAll = null
+        lastAutoCorrectState = null
     }
 
-    override fun onUndoLastEdit() {
-        lastSwipeState = null
-        clearAutoInsertedSpace()
-        val ic = currentInputConnection ?: return
-        val undo = lastUndoRecord
-        if (undo != null) {
-            val extracted = readExtractedText(ic)
-            val currentText = extracted?.text?.toString()
-            if (extracted != null && currentText != null) {
-                val plan = TextEditPlanner.planUndo(
-                    currentText = currentText,
-                    undoRecord = undo,
-                    packageName = currentPackageName,
-                    currentBaseOffset = extracted.startOffset,
-                )
-                if (plan == null) {
-                    Log.w(
-                        TAG,
-                        "UNDO_REJECTED fullClear=${undo.isFullFieldClear} curLen=${currentText.length} expLen=${undo.expectedAfterText.length} base=${extracted.startOffset}/${undo.baseOffset} pkg=${currentPackageName ?: "unknown"}",
-                    )
-                    lastUndoRecord = null
-                    showTransientNotice("Undo skipped: text changed")
-                    renderStrip()
-                    return
-                }
-                if (!commitPlannedReplacement(ic, extracted.startOffset, plan)) {
-                    showTransientNotice("Undo failed: editor rejected selection")
-                    renderStrip()
-                    return
-                }
-                val undoOpId = TelemetryIds.newOperationId("un")
-                val targetOpId = lastUndoOperationId
-                recordCorrectionTelemetry(
-                    kind = "edit_undone",
-                    beforeWord = undo.expectedAfterText.slice(undo.afterStart until undo.afterEnd.coerceAtMost(undo.expectedAfterText.length)).take(64),
-                    afterWord = undo.beforeSlice.take(64),
-                    operationId = undoOpId,
-                    targetOperationId = targetOpId,
-                )
-                recordUiTelemetry("utility_undo", "undo", operationId = undoOpId, targetOperationId = targetOpId)
-                lastUndoRecord = null
-                lastUndoOperationId = null
-                refreshCursorAndSuggestions(ic)
-                renderStrip()
-                scheduleAnalyze(delayMs = 0L)
-                return
-            }
-            if (undo.isFullFieldClear) {
-                val snap = readSurrounding(ic, 64, 64)
-                val effective = snap.before + snap.after
-                if (effective.isBlank()) {
-                    val undoOpId = TelemetryIds.newOperationId("un")
-                    val targetOpId = lastUndoOperationId
-                    recordCorrectionTelemetry(
-                        kind = "edit_undone",
-                        beforeWord = "",
-                        afterWord = undo.beforeSlice.take(64),
-                        operationId = undoOpId,
-                        targetOperationId = targetOpId,
-                    )
-                    recordUiTelemetry("utility_undo", "undo_clear", operationId = undoOpId, targetOperationId = targetOpId)
-                    invalidateLocalTypingState()
-                    ic.beginBatchEdit()
-                    try {
-                        ic.finishComposingText()
-                        ic.commitText(undo.beforeSlice, 1)
-                    } finally {
-                        ic.endBatchEdit()
-                    }
-                    lastUndoRecord = null
-                    lastUndoOperationId = null
-                    refreshCursorAndSuggestions(ic)
-                    renderStrip()
-                    scheduleAnalyze(delayMs = 0L)
-                    return
-                }
-            }
-            Log.w(
-                TAG,
-                "UNDO_REJECTED_NO_EXTRACTED fullClear=${undo.isFullFieldClear} pkg=${currentPackageName ?: "unknown"}",
-            )
-            recordUiTelemetry("utility_undo", "undo", outcome = "aborted", errorCode = "NO_EXTRACTED")
-            lastUndoRecord = null
-            lastUndoOperationId = null
-            showTransientNotice("Undo unavailable in this field")
-            renderStrip()
+    override fun onEditCommand(command: EditCommand) {
+        val operationId = TelemetryIds.newOperationId("ed")
+        val target = if (command == EditCommand.UNDO) editSession.operationId ?: lastAutoCorrectState?.operationId else null
+        val tap = PendingEdit(command, operationId, target)
+        val ic = currentInputConnection
+        if (ic == null || !editingState().enabled(command)) {
+            reportEdit(tap, EditOutcome.UNAVAILABLE)
             return
         }
-        val auto = lastAutoCorrectState ?: return
-        revertAutoCorrectState(ic, auto, extracted = readExtractedText(ic))
+
+        clearTransientNotice(render = false)
+        val session = editSession.token()
+        val generation = inputGeneration
+        val sensitive = isSensitiveFieldSession()
+        val current = {
+            editSession.active(session) && currentInputConnection === ic && generation == inputGeneration &&
+                sensitive == isSensitiveFieldSession() && isUserUnlocked() && !currentFieldIsPassword
+        }
+        var requestedSelection = false
+        val editor = FieldEditing(ic, InputBufferBorder(ic, currentPackageName), currentPackageName, sensitive, current) { observation ->
+            requestedSelection = true
+            selectingAll = observation
+            try {
+                // An ordered IPC read lets selection notifications arrive without a timer.
+                withContext(icReadDispatcher) { ic.getSelectedText(0)?.toString() }
+            } finally {
+                if (selectingAll === observation) selectingAll = null
+            }
+        }
+        pendingEdit = tap
+        renderUtilityBar()
+        serviceScope.launch {
+            val result = runCatching {
+                when (command) {
+                    EditCommand.ALL -> editor.selectAll()
+                    EditCommand.COPY_ALL -> editor.copyAll(::writeClipboard)
+                    EditCommand.COPY, EditCommand.CUT -> editor.copySelection(command == EditCommand.CUT, ::writeClipboard)
+                    EditCommand.PASTE -> pasteCurrent(ic, current)
+                    EditCommand.UNDO -> undoCurrent(ic, editor, operationId, target)
+                    EditCommand.CLEAR -> {
+                        val result = editor.clear()
+                        if (result.outcome == EditOutcome.APPLIED) {
+                            clearFieldTransientStateAfterWipe()
+                            setUndoRecord(result.undo, operationId)
+                            if (result.undo != null) expireClearUndo()
+                        }
+                        result.outcome
+                    }
+                }
+            }
+            if (!editSession.active(session)) return@launch
+            pendingEdit = null
+            val error = result.exceptionOrNull()
+            if (error is CancellationException) throw error
+            if (error != null) Log.w(TAG, "EDIT_FAILED command=$command err=${error.javaClass.simpleName}")
+            val outcome = result.getOrDefault(EditOutcome.FAILED)
+            reportEdit(tap, outcome)
+            val readOnlyCopy = command == EditCommand.COPY || (command == EditCommand.COPY_ALL && !requestedSelection)
+            if (!readOnlyCopy) {
+                refreshJob?.cancel()
+                inputGeneration++
+                clearAutoInsertedSpace()
+                lastSwipeState = null
+                invalidateLocalTypingState()
+                if (command != EditCommand.UNDO) lastAutoCorrectState = null
+                if (command == EditCommand.CUT || command == EditCommand.PASTE) discardUndo()
+                if (command == EditCommand.ALL && outcome == EditOutcome.APPLIED) hasSelection = true
+                if (command == EditCommand.CLEAR && outcome == EditOutcome.APPLIED) {
+                    startNewMessage()
+                    advanceWordBoundary()
+                    maybeAutoShiftAsync()
+                }
+                scheduleSuggestionRefresh(delayMs = 0L)
+                scheduleAnalyze(delayMs = 0L)
+            }
+            renderStrip()
+        }
+    }
+
+    private fun recordEdit(tap: PendingEdit, result: EditOutcome) {
+        recordUiTelemetry(
+            tap.command.controlId, tap.command.action, outcome = result.code, errorCode = result.error,
+            operationId = tap.id, targetOperationId = tap.target, includeActiveWord = false,
+        )
+    }
+
+    private fun reportEdit(tap: PendingEdit, result: EditOutcome) {
+        recordEdit(tap, result)
+        val command = tap.command
+        val notice = when {
+            result == EditOutcome.INCOMPLETE && command == EditCommand.CLEAR -> "Safe Clear unavailable in this field"
+            result == EditOutcome.APPLIED && command in listOf(EditCommand.COPY_ALL, EditCommand.COPY) -> "Copied"
+            result == EditOutcome.APPLIED && command == EditCommand.CLEAR && editSession.undo != null -> "Cleared · Undo available"
+            else -> result.notice
+        } ?: return
+        if (prefsStore.showSuggestionRow && !voiceListening) showTransientNotice(notice)
+        else android.widget.Toast.makeText(this, notice, android.widget.Toast.LENGTH_SHORT).show()
+    }
+
+    private fun expireClearUndo() {
+        val duration = if (Build.VERSION.SDK_INT >= 29) {
+            getSystemService(android.view.accessibility.AccessibilityManager::class.java)
+                .getRecommendedTimeoutMillis(TRANSIENT_NOTICE_MS.toInt(),
+                    android.view.accessibility.AccessibilityManager.FLAG_CONTENT_CONTROLS)
+                .toLong()
+        } else TRANSIENT_NOTICE_MS
+        clearUndoExpiry = serviceScope.launch {
+            delay(duration)
+            // Every replacement of the record cancels this job, even if focus changes.
+            clearUndoExpiry = null
+            discardUndo()
+            renderUtilityBar()
+        }
+    }
+
+    private fun writeClipboard(text: String, sensitive: Boolean): Boolean {
+        val repo = clipboardRepository ?: return false
+        return if (sensitive) repo.copyToSystemClipboard(text, sensitive = true)
+        else repo.copyAndRecord(text, currentPackageName)
+    }
+
+    private suspend fun pasteCurrent(ic: InputConnection, current: () -> Boolean): EditOutcome {
+        val repo = clipboardRepository ?: return EditOutcome.UNAVAILABLE
+        if (repo.hasSensitivePrimaryClip()) {
+            markSensitivePasteForCurrentField()
+        } else if (!isSensitiveFieldSession() && repo.hasImagePrimaryClip()) {
+            val clip = repo.capturePrimaryImageNow(currentPackageName) ?: return EditOutcome.UNAVAILABLE
+            if (!current()) return EditOutcome.CHANGED
+            return if (pasteImageClip(clip)) EditOutcome.DISPATCHED else EditOutcome.REJECTED
+        }
+        // The clipboard drawer is asynchronous. Its first entry can belong to a previous clip.
+        return if (ic.performContextMenuAction(android.R.id.paste)) EditOutcome.DISPATCHED else EditOutcome.REJECTED
+    }
+
+    private fun undoCurrent(ic: InputConnection, editor: FieldEditing, id: String, target: String?): EditOutcome {
+        val record = editSession.undo
+        if (record != null) {
+            val outcome = editor.undo(record)
+            discardUndo()
+            lastAutoCorrectState = null
+            recordCorrectionTelemetry(
+                kind = "edit_undone", beforeWord = null, afterWord = null,
+                operationId = id, targetOperationId = target, outcome = outcome.code, errorCode = outcome.error,
+            )
+            return outcome
+        }
+        val auto = lastAutoCorrectState ?: return EditOutcome.UNAVAILABLE
+        return when (revertAutoCorrectState(ic, auto, readExtractedText(ic), id)) {
+            RevertResult.REVERTED -> EditOutcome.APPLIED
+            RevertResult.STALE -> {
+                lastAutoCorrectState = null
+                EditOutcome.CHANGED
+            }
+            RevertResult.NOT_APPLIED -> EditOutcome.REJECTED
+            RevertResult.PARTIAL -> EditOutcome.UNCONFIRMED
+        }
     }
 
     override fun onJumpWordEnd() {
@@ -4888,221 +4943,6 @@ class KeyboardService :
 
     override fun onDeleteWordAfterCursor() {
         handleWordDelete(WordDeleteMode.AFTER_CURSOR)
-    }
-
-    override fun onSelectAll() {
-        refreshJob?.cancel()
-        refreshJob = null
-        inputGeneration++
-        val ic = currentInputConnection ?: return
-        lastSwipeState = null
-        lastAutoCorrectState = null
-        suppressedReSuggest = null
-        clearActiveSuggestions()
-        activeTapTrace.clear()
-        invalidateLocalTypingState()
-        ic.finishComposingText()
-        if (!ic.performContextMenuAction(android.R.id.selectAll)) {
-            Log.w(TAG, "SELECT_ALL_REJECTED pkg=${currentPackageName ?: "unknown"}")
-            showTransientNotice("Editor rejected Select All")
-        }
-        hasSelection = !runCatching { ic.getSelectedText(0) }.getOrNull().isNullOrEmpty()
-        refreshCursorWordContext(ic)
-        renderUi()
-    }
-
-    override fun onCutAll() {
-        if (currentFieldIsPassword || !isUserUnlocked()) return
-        refreshJob?.cancel()
-        refreshJob = null
-        inputGeneration++
-        clearAutoInsertedSpace()
-        val ic = currentInputConnection ?: return
-        val extracted = readExtractedText(ic)
-        val rawSnapshot = extracted?.text?.toString()
-        val snapshot = TextEditPlanner.effectiveFieldText(rawSnapshot, currentPackageName)
-        if (extracted != null && snapshot.isEmpty()) return
-
-        ic.finishComposingText()
-        val cutApplied = ic.performContextMenuAction(android.R.id.selectAll) &&
-            ic.performContextMenuAction(android.R.id.cut)
-        if (!cutApplied) {
-            Log.w(TAG, "CUT_ALL_REJECTED pkg=${currentPackageName ?: "unknown"}")
-            showTransientNotice("Cut skipped: editor rejected action")
-            renderUi()
-            return
-        }
-
-        lastUndoRecord = if (extracted != null && extracted.startOffset == 0 && snapshot.isNotEmpty()) {
-            TextEditPlanner.UndoRecord(
-                expectedAfterText = "",
-                beforeSlice = snapshot,
-                afterStart = 0,
-                afterEnd = 0,
-                restoreCaretStart = extracted.selectionStart.coerceIn(0, snapshot.length),
-                restoreCaretEnd = extracted.selectionEnd.coerceIn(0, snapshot.length),
-                isFullFieldClear = true,
-                baseOffset = 0,
-            ).also { recordUndoMetadata() }
-        } else {
-            null
-        }
-        if (!isSensitiveFieldSession()) {
-            serviceScope.launch {
-                delay(80L)
-                clipboardRepository?.captureCurrentClipboard(currentPackageName)
-            }
-        }
-        clearFieldTransientStateAfterWipe()
-        renderUi()
-        maybeAutoShift()
-        scheduleAnalyze(delayMs = 120L)
-    }
-
-    override fun onCopyAll() {
-        if (currentFieldIsPassword || !isUserUnlocked()) return
-        val ic = currentInputConnection ?: return
-        val extracted = readExtractedText(ic)
-        if (extracted != null && extracted.startOffset == 0) {
-            val fullText = InputBufferBorder.scrub(extracted.text?.toString().orEmpty(), currentPackageName)
-            if (fullText.isEmpty()) {
-                recordUiTelemetry("utility_copy_all", "copy", outcome = "no_op", errorCode = "EMPTY_OR_GHOST")
-                return
-            }
-            if (isSensitiveFieldSession()) {
-                clipboardRepository?.copyToSystemClipboard(fullText)
-            } else {
-                clipboardRepository?.copyAndRecord(fullText, currentPackageName)
-            }
-            recordUiTelemetry("utility_copy_all", "copy")
-            flashCopiedFeedback()
-            return
-        }
-        ic.finishComposingText()
-        ic.performContextMenuAction(android.R.id.selectAll)
-        ic.performContextMenuAction(android.R.id.copy)
-        if (!isSensitiveFieldSession()) {
-            serviceScope.launch {
-                delay(80L)
-                clipboardRepository?.captureCurrentClipboard(currentPackageName)
-            }
-        }
-        flashCopiedFeedback()
-    }
-
-    override fun onClearAll() {
-        // Must never alter the system clipboard or SQLite clip history.
-        refreshJob?.cancel()
-        refreshJob = null
-        inputGeneration++
-        clearAutoInsertedSpace()
-        val ic = currentInputConnection ?: return
-        val extracted = readExtractedText(ic)
-        if (extracted != null) {
-            if (extracted.startOffset != 0 && !currentFieldIsPassword) {
-                Log.w(TAG, "CLEAR_ABORTED_PARTIAL_WINDOW base=${extracted.startOffset}")
-                showTransientNotice("Partial window — use All + \u232b to clear")
-                renderUi()
-                return
-            }
-            val rawText = extracted.text?.toString().orEmpty()
-            val effectiveText = InputBufferBorder.scrub(rawText, currentPackageName)
-            if (effectiveText.isEmpty()) {
-                recordUiTelemetry("utility_clear_all", "clear", outcome = "no_op", errorCode = "EMPTY_OR_GHOST")
-                return
-            }
-            if (shouldRecordTelemetry()) {
-                if (!telemetrySessionOpen) openTelemetrySessionIfNeeded()
-                telemetryRepository?.recordDraftCommit(
-                    sessionToken = telemetrySessionToken,
-                    tsMs = System.currentTimeMillis(),
-                    appPackage = currentPackageName,
-                    trigger = "clear_all",
-                    text = effectiveText,
-                    issueCount = latestAnalysis?.counts?.total,
-                    messageId = currentMessageId,
-                    outcome = null,
-                )
-                recordMessageRevisionIfChanged(
-                    reason = "clear_all",
-                    text = effectiveText,
-                    caretStart = extracted.selectionStart.takeIf { it >= 0 },
-                    caretEnd = extracted.selectionEnd.takeIf { it >= 0 },
-                    issueCount = latestAnalysis?.counts?.total,
-                )
-            }
-            val plan = TextEditPlanner.planReplacement(
-                currentText = rawText,
-                caretStart = extracted.selectionStart,
-                caretEnd = extracted.selectionEnd,
-                start = 0,
-                end = rawText.length,
-                expectedOriginal = rawText,
-                replacement = "",
-                baseOffset = extracted.startOffset,
-            ) ?: return
-            if (!commitPlannedReplacement(ic, extracted.startOffset, plan)) {
-                showTransientNotice("Clear skipped: editor rejected selection")
-                renderUi()
-                return
-            }
-            val clearOpId = TelemetryIds.newOperationId("cl")
-            recordUiTelemetry("utility_clear_all", "clear", operationId = clearOpId)
-            setUndoRecord(
-                record = if (currentFieldIsPassword) null else plan.undoRecord.copy(isFullFieldClear = true).also { recordUndoMetadata() },
-                operationId = clearOpId,
-            )
-            startNewMessage()
-            advanceWordBoundary()
-        } else {
-            val verifiedSnap = if (currentFieldIsPassword) null else readVerifiedClearSnapshot(ic)
-            if (!currentFieldIsPassword && verifiedSnap == null) {
-                Log.w(TAG, "CLEAR_ABORTED_UNDO_LIMIT pkg=${currentPackageName ?: "unknown"}")
-                showTransientNotice("Field too long or unreadable for safe Clear — use All + \u232b")
-                renderUi()
-                return
-            }
-            val captured = if (verifiedSnap != null) {
-                TextEditPlanner.effectiveFieldText(verifiedSnap.fullText, currentPackageName)
-            } else {
-                ""
-            }
-            if (captured.isEmpty() && !currentFieldIsPassword) return
-            var cleared = false
-            ic.beginBatchEdit()
-            try {
-                ic.finishComposingText()
-                if (ic.performContextMenuAction(android.R.id.selectAll)) {
-                    cleared = ic.commitText("", 1)
-                }
-            } finally {
-                ic.endBatchEdit()
-            }
-            if (!cleared) {
-                Log.w(TAG, "CLEAR_SELECT_ALL_FAILED pkg=${currentPackageName ?: "unknown"}")
-                showTransientNotice("Clear skipped: editor rejected Select All")
-                renderUi()
-                return
-            }
-            lastUndoRecord = if (!currentFieldIsPassword && verifiedSnap != null && captured.isNotEmpty()) {
-                TextEditPlanner.UndoRecord(
-                    expectedAfterText = "",
-                    beforeSlice = captured,
-                    afterStart = 0,
-                    afterEnd = 0,
-                    restoreCaretStart = verifiedSnap.restoreCaretStart.coerceIn(0, captured.length),
-                    restoreCaretEnd = verifiedSnap.restoreCaretEnd.coerceIn(0, captured.length),
-                    isFullFieldClear = true,
-                    baseOffset = 0,
-                ).also { recordUndoMetadata() }
-            } else {
-                null
-            }
-        }
-        clearFieldTransientStateAfterWipe()
-        renderUi()
-        maybeAutoShift()
-        scheduleAnalyze(delayMs = 0L)
     }
 
     // ---- Internals ----
@@ -5221,7 +5061,7 @@ class KeyboardService :
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
-        lastUndoRecord = null
+        discardUndo()
         val autoState = lastAutoCorrectState
         val swipeState = lastSwipeState
 
@@ -5337,7 +5177,7 @@ class KeyboardService :
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
-        lastUndoRecord = null
+        discardUndo()
         val activeBefore = activeWord
         val hadTransientStripState = lastSwipeState != null || lastAutoCorrectState != null
         lastSwipeState = null
@@ -5380,7 +5220,7 @@ class KeyboardService :
         refreshJob = null
         inputGeneration++
         val activeBefore = activeWord
-        lastUndoRecord = null
+        discardUndo()
         lastSwipeState = null
         lastAutoCorrectState = null
         suppressedReSuggest = null
@@ -5631,7 +5471,7 @@ class KeyboardService :
             currentWord != null &&
             !candidate.word.equals(currentWord, ignoreCase = false)
         ) {
-            lastUndoRecord = null
+            discardUndo()
             lastSwipeState = null
             clearActiveSuggestions()
             nextWordPredictions = if (boundaryText == " ") {
@@ -5816,7 +5656,9 @@ class KeyboardService :
         ic: InputConnection,
         state: LastAutoCorrectState,
         extracted: ExtractedText?,
+        undoOperationId: String? = null,
     ): RevertResult {
+        val revOpId = undoOperationId ?: TelemetryIds.newOperationId("rv")
         val full = state.correctedWord + state.trailingText
         val textBefore = runCatching { ic.getTextBeforeCursor(full.length, 0)?.toString() }.getOrNull()
         val (liveCaret, caretIsLive) = resolveAnchorCaret(extracted)
@@ -5830,7 +5672,7 @@ class KeyboardService :
             return RevertResult.STALE
         }
         // A complete field read taken before the edit, so a partial revert can be undone exactly.
-        val fieldBeforeRevert = if (currentFieldIsPassword) null else readVerifiedClearSnapshot(ic)
+        val fieldBeforeRevert = if (isSensitiveFieldSession()) null else InputBufferBorder(ic, currentPackageName).complete()
         val revertEdit = replaceAroundCaretVerified(
             ic,
             TextEditPlanner.ReplacementExpectation(
@@ -5842,7 +5684,6 @@ class KeyboardService :
                 followingIsFieldEnd = false,
             ),
         )
-        val revOpId = TelemetryIds.newOperationId("rv")
         val revOutcome = revertEdit.code
         val revErr = revertEdit.errorCode
         recordCorrectionTelemetry(
@@ -5854,7 +5695,7 @@ class KeyboardService :
             outcome = revOutcome,
             errorCode = revErr,
         )
-        recordUiTelemetry(
+        if (undoOperationId == null) recordUiTelemetry(
             "auto_correct_revert",
             "revert",
             proseSummary = "${state.correctedWord}->${state.originalWord}",
@@ -5867,13 +5708,13 @@ class KeyboardService :
             // The original word is not back, so it is not suppressed. The recovery path is an undo
             // record built from two reads proven to cover the whole field (before and after this
             // edit); planUndo applies it only while the field still reads exactly what this edit left.
-            val fieldAfterRevert = if (fieldBeforeRevert != null) readVerifiedClearSnapshot(ic) else null
+            val fieldAfterRevert = if (fieldBeforeRevert != null) InputBufferBorder(ic, currentPackageName).complete() else null
             val restore = if (fieldBeforeRevert != null && fieldAfterRevert != null) {
                 TextEditPlanner.undoRecordRestoring(
-                    beforeText = fieldBeforeRevert.fullText,
-                    afterText = fieldAfterRevert.fullText,
-                    restoreCaretStart = fieldBeforeRevert.restoreCaretStart,
-                    restoreCaretEnd = fieldBeforeRevert.restoreCaretEnd,
+                    beforeText = fieldBeforeRevert.text,
+                    afterText = fieldAfterRevert.text,
+                    restoreCaretStart = fieldBeforeRevert.start,
+                    restoreCaretEnd = fieldBeforeRevert.end,
                     baseOffset = 0,
                 )
             } else {
@@ -5881,7 +5722,6 @@ class KeyboardService :
             }
             lastAutoCorrectState = null
             setUndoRecord(restore, revOpId)
-            if (restore != null) recordUndoMetadata()
             activeTapTrace.clear()
             invalidateLocalTypingState()
             refreshCursorAndSuggestions(ic)
@@ -5898,7 +5738,7 @@ class KeyboardService :
         }
         sessionRevertedWords.add(state.originalWord.replace('\u2019', '\'').lowercase(Locale.US))
         lastAutoCorrectState = null
-        lastUndoRecord = null
+        discardUndo()
         activeTapTrace.clear()
         invalidateLocalTypingState()
         refreshCursorAndSuggestions(ic)
@@ -5916,7 +5756,7 @@ class KeyboardService :
         val isGhost = TextEditPlanner.isHostGhostPlaceholder(rawBefore + rawAfter, currentPackageName)
         val before = if (isGhost) "" else TextEditPlanner.effectiveFieldText(rawBefore, currentPackageName)
         val after = if (isGhost) "" else TextEditPlanner.effectiveFieldText(rawAfter, currentPackageName)
-        currentFieldLooksEmpty = before.isBlank() && after.isBlank()
+        currentFieldLooksEmpty = before.isEmpty() && after.isEmpty()
         if (currentFieldDisabledReason != null) {
             clearActiveSuggestions(clearNextWords = true)
             activeTapTrace.clear()
@@ -6153,7 +5993,7 @@ class KeyboardService :
                 errorCode = if (delOk) null else "IC_DELETE_FALSE",
             )
             hasSelection = false
-            lastUndoRecord = null
+            discardUndo()
         }
 
         refreshCursorAndSuggestions(ic)
@@ -6179,6 +6019,10 @@ class KeyboardService :
     }
 
     private fun clearFieldTransientStateAfterWipe() {
+        lastNonEmptySessionText = null
+        lastNonEmptySessionIssueCount = null
+        lastSelectionStart = 0
+        lastSelectionEnd = 0
         inputGeneration++
         cachedContextWords.clear()
         cachedContextSnapshot = emptySet()
@@ -6195,12 +6039,6 @@ class KeyboardService :
         latestBackwardFix = null
         cursorWordContext = null
         hasSelection = false
-    }
-
-    private fun recordUndoMetadata() {
-        lastUndoSetAtMs = SystemClock.uptimeMillis()
-        lastUndoPackage = currentPackageName
-        lastUndoFieldId = currentFieldId
     }
 
     private fun currentKnownCollapsedCaret(): Int? {
@@ -6351,7 +6189,7 @@ class KeyboardService :
 
         refreshJob?.cancel()
         refreshJob = null
-        lastUndoRecord = null
+        discardUndo()
         lastSwipeState = null
         lastAutoCorrectState = null
         suppressedReSuggest = null
@@ -6386,22 +6224,11 @@ class KeyboardService :
         return true
     }
 
-    private fun flashCopiedFeedback() {
-        copiedFeedbackJob?.cancel()
-        showCopiedFeedback = true
-        renderUtilityBar()
-        copiedFeedbackJob = serviceScope.launch {
-            delay(900L)
-            showCopiedFeedback = false
-            renderUtilityBar()
-        }
-    }
-
     private fun isTapWordChar(ch: Char): Boolean =
         (ch in 'a'..'z') || (ch in 'A'..'Z') || ch == '\'' || ch == '\u2019'
 
     private fun commitTextWithUndoClear(ic: InputConnection, text: String): Boolean {
-        lastUndoRecord = null
+        discardUndo()
         if (lastSwipeState != null) {
             lastSwipeState = null
             renderStrip()
@@ -6431,17 +6258,17 @@ class KeyboardService :
      * - Otherwise (e.g. mobile Chrome/Firefox web editors that handle DOM `paste` events), places
      *   the FileProvider image URI on the system clipboard and triggers [android.R.id.paste].
      */
-    private fun pasteImageClip(clip: ClipItem) {
-        val ic = currentInputConnection ?: return
+    private fun pasteImageClip(clip: ClipItem): Boolean {
+        val ic = currentInputConnection ?: return false
         val editorInfo = currentInputEditorInfo ?: run {
             showTransientNotice("No active field for image paste")
-            return
+            return false
         }
-        val repo = clipboardRepository ?: return
+        val repo = clipboardRepository ?: return false
         val contentUri = repo.getFileProviderUri(clip) ?: run {
             Log.w(TAG, "IMAGE_CLIP_FILE_MISSING id=${clip.id}")
             showTransientNotice("Image file no longer available")
-            return
+            return false
         }
         val mime = clip.mimeType?.takeIf { it.startsWith("image/", ignoreCase = true) } ?: "image/png"
         val targetPkg = editorInfo.packageName?.trim().orEmpty()
@@ -6490,7 +6317,7 @@ class KeyboardService :
                 Log.w(TAG, "IMAGE_COMMIT_CONTENT_REJECTED pkg=$targetPkg mime=$mime")
                 showTransientNotice("This field rejected image paste")
             }
-            return
+            return ok
         }
 
         // Host editor (e.g. mobile browser web input) did not advertise commitContent MIME types;
@@ -6508,6 +6335,7 @@ class KeyboardService :
             Log.w(TAG, "IMAGE_PASTE_UNSUPPORTED pkg=$targetPkg mime=$mime accepted=${acceptedMimes.joinToString(",")}")
             showTransientNotice("This field doesn't accept pasted images")
         }
+        return pasted
     }
 
     private fun toggleSymbolsLayout() {
@@ -6693,6 +6521,19 @@ class KeyboardService :
         val snap = withContext(icReadDispatcher) { readSurrounding(ic, 64, 32) }
         if (gen != inputGeneration) return
 
+        // A delayed Select All notification can arrive after Clear. Use the live field to expire Undo.
+        if (editSession.undo?.isFullFieldClear == true &&
+            (!snap.available || snap.hasSelection || snap.before.isNotEmpty() || snap.after.isNotEmpty())
+        ) discardUndo()
+        if (!snap.available) {
+            // A failed context read cannot prove the field is empty; keep whole-field actions reachable.
+            currentFieldLooksEmpty = false
+            invalidateLocalTypingState()
+            clearActiveSuggestions(clearNextWords = true)
+            cursorWordContext = null
+            renderStrip()
+            return
+        }
         if (snap.hasSelection) {
             hasSelection = true
             invalidateLocalTypingState()
@@ -6717,7 +6558,7 @@ class KeyboardService :
         val isGhostSnap = TextEditPlanner.isHostGhostPlaceholder(snap.before + snap.after, currentPackageName)
         val effectiveBefore = if (isGhostSnap) "" else TextEditPlanner.effectiveFieldText(snap.before, currentPackageName)
         val effectiveAfter = if (isGhostSnap) "" else TextEditPlanner.effectiveFieldText(snap.after, currentPackageName)
-        val fieldEmpty = effectiveBefore.isBlank() && effectiveAfter.isBlank()
+        val fieldEmpty = effectiveBefore.isEmpty() && effectiveAfter.isEmpty() && (liveCaret ?: 0) <= 0
 
         var nextCursorCtx: TextEditPlanner.CursorWordContext? = null
         var nextActiveWord: String? = null
@@ -6872,25 +6713,6 @@ class KeyboardService :
         }
     }
 
-    private fun performContextActionOrReport(
-        ic: InputConnection,
-        actionId: Int,
-        actionName: String,
-    ): Boolean {
-        val ok = runCatching { ic.performContextMenuAction(actionId) }.getOrElse { t ->
-            Log.e(
-                TAG,
-                "context_action_error action=$actionName err=${t.javaClass.simpleName} pkg=${currentPackageName ?: "unknown"}",
-            )
-            false
-        }
-        if (!ok) {
-            Log.w(TAG, "context_action_rejected action=$actionName pkg=${currentPackageName ?: "unknown"}")
-            showTransientNotice("Field rejected $actionName")
-        }
-        return ok
-    }
-
     private fun handleNavKey(
         ic: InputConnection,
         keyCode: Int,
@@ -6959,32 +6781,10 @@ class KeyboardService :
                 recordKeyTelemetry("nav", keyCode, "DelWordAfter", canonicalTap = canonicalTap, tapMetrics = tapMetrics)
                 onDeleteWordAfterCursor()
             }
-            KeyCode.SELECT_ALL -> {
-                invalidateLocalTypingState()
-                if (performContextActionOrReport(ic, android.R.id.selectAll, "Select all")) {
-                    hasSelection = !runCatching { ic.getSelectedText(0) }.getOrNull().isNullOrEmpty()
-                    refreshCursorWordContext(ic)
-                    renderUtilityBar()
-                }
-                recordKeyTelemetry("nav", keyCode, "All", canonicalTap = canonicalTap, tapMetrics = tapMetrics)
-            }
-            KeyCode.CUT -> {
-                invalidateLocalTypingState()
-                performContextActionOrReport(ic, android.R.id.cut, "Cut")
-                recordKeyTelemetry("nav", keyCode, "Cut", canonicalTap = canonicalTap, tapMetrics = tapMetrics)
-            }
-            KeyCode.COPY -> {
-                performContextActionOrReport(ic, android.R.id.copy, "Copy")
-                recordKeyTelemetry("nav", keyCode, "Copy", canonicalTap = canonicalTap, tapMetrics = tapMetrics)
-            }
-            KeyCode.PASTE -> {
-                if (clipboardRepository?.hasSensitivePrimaryClip() == true) {
-                    markSensitivePasteForCurrentField()
-                }
-                invalidateLocalTypingState()
-                performContextActionOrReport(ic, android.R.id.paste, "Paste")
-                recordKeyTelemetry("nav", keyCode, "Paste", canonicalTap = canonicalTap, tapMetrics = tapMetrics)
-            }
+            KeyCode.SELECT_ALL -> onEditCommand(EditCommand.ALL)
+            KeyCode.CUT -> onEditCommand(EditCommand.CUT)
+            KeyCode.COPY -> onEditCommand(EditCommand.COPY)
+            KeyCode.PASTE -> onEditCommand(EditCommand.PASTE)
             else -> return false
         }
         return true
@@ -6996,7 +6796,7 @@ class KeyboardService :
         inputGeneration++
         lastInputTriggerMonoMs = SystemClock.uptimeMillis()
         advanceWordBoundary()
-        lastUndoRecord = null
+        discardUndo()
         lastSwipeState = null
         lastAutoCorrectState = null
         clearAutoInsertedSpace()
@@ -7429,17 +7229,9 @@ class KeyboardService :
     }
 
     private fun renderUtilityBar() {
-        val undoText = if (lastUndoRecord == null && lastAutoCorrectState != null) {
-            "\u21b6 ${lastAutoCorrectState!!.originalWord}"
-        } else {
-            null
-        }
         unifiedToolAreaView?.renderUtilityControls(
             cursorWord = cursorWordContext,
-            allowClipboardActions = !currentFieldIsPassword && isUserUnlocked(),
-            showCopiedFeedback = showCopiedFeedback,
-            hasUndo = lastUndoRecord != null || lastAutoCorrectState != null,
-            undoLabel = undoText,
+            editing = editingState(),
             navActive = drawerMode == DrawerMode.KEYS && keyboardView?.currentLayout == KeyboardLayout.NAV,
             showNavButton = !prefsStore.qwertyDesign.hasTopLevelNav,
         )
@@ -7525,7 +7317,7 @@ class KeyboardService :
         val absCaret: Int?
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val st = runCatching { ic.getSurroundingText(beforeChars, afterChars, 0) }.getOrNull()
-                ?: return SurroundingSnapshot("", "", hasSelection = false, caret = null)
+                ?: return SurroundingSnapshot("", "", hasSelection = false, available = false)
             val text = st.text
             val low = minOf(st.selectionStart, st.selectionEnd).coerceIn(0, text.length)
             val high = maxOf(st.selectionStart, st.selectionEnd).coerceIn(0, text.length)
@@ -7553,31 +7345,6 @@ class KeyboardService :
             hasSelection = hasSel,
             caret = if (isGhost) 0 else absCaret,
             afterIsFieldEnd = rawAfter.length < afterChars,
-        )
-    }
-
-    private fun readVerifiedClearSnapshot(ic: InputConnection): TextEditPlanner.VerifiedClearSnapshot? {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val st = runCatching {
-                ic.getSurroundingText(MAX_CLEAR_UNDO_SIDE_CHARS + 1, MAX_CLEAR_UNDO_SIDE_CHARS + 1, 0)
-            }.getOrNull() ?: return null
-            return TextEditPlanner.verifySurroundingClearSnapshot(
-                text = st.text.toString(),
-                offset = st.offset,
-                selectionStart = st.selectionStart,
-                selectionEnd = st.selectionEnd,
-                maxSideChars = MAX_CLEAR_UNDO_SIDE_CHARS,
-            )
-        }
-        val before = runCatching { ic.getTextBeforeCursor(MAX_CLEAR_UNDO_SIDE_CHARS + 1, 0)?.toString() }.getOrNull()
-        val after = runCatching { ic.getTextAfterCursor(MAX_CLEAR_UNDO_SIDE_CHARS + 1, 0)?.toString() }.getOrNull()
-        val selected = runCatching { ic.getSelectedText(0)?.toString() }.getOrNull()
-        return TextEditPlanner.verifyLegacyClearSnapshot(
-            before = before,
-            selected = selected,
-            after = after,
-            hasSelection = hasSelection,
-            maxSideChars = MAX_CLEAR_UNDO_SIDE_CHARS,
         )
     }
 
@@ -7687,8 +7454,6 @@ class KeyboardService :
         private const val TRANSIENT_NOTICE_MS = 2500L
         private const val SWIPE_SELECTION_GRACE_MS = 600L
         private const val AUTO_SPACE_SELECTION_GRACE_MS = 1200L
-        private const val CLEAR_UNDO_RESTART_GRACE_MS = 3000L
-        private const val MAX_CLEAR_UNDO_SIDE_CHARS = 4096
         private const val TOUCH_CALIBRATION_REFRESH_MS = 60_000L
         private const val MAX_EXPECTED_SEL_QUEUE = 32
         private val SENTENCE_END_CHARS = charArrayOf('.', '!', '?', '\n')

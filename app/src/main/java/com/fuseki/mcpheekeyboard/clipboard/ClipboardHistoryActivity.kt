@@ -62,8 +62,9 @@ class ClipboardHistoryActivity : AppCompatActivity() {
                         Toast.makeText(this, "Image file no longer available", Toast.LENGTH_SHORT).show()
                     }
                 } else {
-                    repository.copyToSystemClipboard(clip.content)
-                    Toast.makeText(this, "Copied to clipboard", Toast.LENGTH_SHORT).show()
+                    val copied = repository.copyToSystemClipboard(clip.content)
+                    val notice = if (copied) "Copied to clipboard" else "Clipboard copy unconfirmed"
+                    Toast.makeText(this, notice, Toast.LENGTH_SHORT).show()
                 }
             },
             onTogglePin = { clip ->

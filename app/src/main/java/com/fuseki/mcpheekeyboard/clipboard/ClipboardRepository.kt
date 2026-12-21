@@ -61,7 +61,15 @@ class ClipboardRepository private constructor(context: Context) {
     private val imagesDir: File
         get() = File(appContext.filesDir, IMAGE_DIR_NAME).apply { mkdirs() }
 
+    private val _hasPrimaryClip = MutableStateFlow(false)
+    val hasPrimaryClip: StateFlow<Boolean> = _hasPrimaryClip.asStateFlow()
+
+    fun refreshAvailability() {
+        _hasPrimaryClip.value = systemClipboard.hasPrimaryClip()
+    }
+
     private val clipListener = ClipboardManager.OnPrimaryClipChangedListener {
+        refreshAvailability()
         captureCurrentClipboard(sourceApp = null)
     }
 
@@ -87,12 +95,6 @@ class ClipboardRepository private constructor(context: Context) {
             markCurrentClipboardSuppressed()
         }
         suppressAutomaticCapture = suppressed
-    }
-
-    /** Pre-suppresses known text (by SHA-256 digest only) before delegating Cut/Copy to a host app. */
-    fun suppressContent(content: String?) {
-        if (content.isNullOrBlank()) return
-        suppressionTracker.suppressClip(timestampMs = null, text = content)
     }
 
     /** Records the current OS primary clip's timestamp and digest so it stays excluded across field changes. */
@@ -178,7 +180,6 @@ class ClipboardRepository private constructor(context: Context) {
         } ?: return
 
         if (text.isBlank()) return
-        if (text.length > MAX_CLIP_CHARS) return
         if (isEphemeralBrowserBlobUrl(text)) return
         if (suppressionTracker.shouldSuppress(clipTimestamp, text)) return
         suppressionTracker.onNormalClipObserved(clipTimestamp, text)
@@ -393,7 +394,7 @@ class ClipboardRepository private constructor(context: Context) {
         refreshRecent()
     }
 
-    fun copyToSystemClipboard(content: String, sensitive: Boolean = false) {
+    fun copyToSystemClipboard(content: String, sensitive: Boolean = false): Boolean {
         val clip = ClipData.newPlainText("McPhee Keyboard", content)
         if (sensitive) {
             val extras = PersistableBundle().apply {
@@ -404,27 +405,32 @@ class ClipboardRepository private constructor(context: Context) {
             }
             clip.description.extras = extras
             suppressionTracker.suppressClip(timestampMs = null, text = content)
+        }
+        systemClipboard.setPrimaryClip(clip)
+        val live = systemClipboard.primaryClip ?: return false
+        if (live.itemCount != 1) return false
+        if (!matchesCopy(content, sensitive, live.getItemAt(0).text, isSensitiveDescription(live.description))) {
+            return false
+        }
+        if (sensitive) {
+            suppressionTracker.suppressClip(live.description.timestamp, content)
         } else {
             lastCapturedText = content
         }
-        systemClipboard.setPrimaryClip(clip)
-        if (sensitive) {
-            markCurrentClipboardSuppressed()
-        }
+        _hasPrimaryClip.value = true
+        return true
     }
 
-    /** Copies [content] to the system clipboard and stores/bumps it in persistent paste history. */
-    fun copyAndRecord(content: String, sourceApp: String?) {
-        if (content.isEmpty()) return
-        lastCapturedText = content
-        val clip = ClipData.newPlainText("McPhee Keyboard", content)
-        systemClipboard.setPrimaryClip(clip)
-        if (content.isNotBlank() && content.length <= MAX_CLIP_CHARS) {
+    /** History receives only confirmed, non-private copies. */
+    fun copyAndRecord(content: String, sourceApp: String?): Boolean {
+        if (content.isEmpty() || !copyToSystemClipboard(content)) return false
+        if (content.isNotBlank()) {
             scope.launch {
                 store.saveOrBump(content, sourceApp, maxHistorySize)
                 refreshRecent()
             }
         }
+        return true
     }
 
     suspend fun savePhrase(shortcut: String, body: String): Long = withContext(Dispatchers.IO) {
@@ -456,7 +462,6 @@ class ClipboardRepository private constructor(context: Context) {
         private const val TAG = "ClipboardRepository"
         private const val UNLIMITED_HISTORY = 0
         private const val DRAWER_LIMIT = 200
-        private const val MAX_CLIP_CHARS = 65_536
         private const val MAX_IMAGE_BYTES = 16 * 1024 * 1024
         private const val MAX_UNPINNED_IMAGES = 30
         private const val IMAGE_DIR_NAME = "clipboard_images"
@@ -468,6 +473,9 @@ class ClipboardRepository private constructor(context: Context) {
         /** Browser `URL.createObjectURL(...)` strings are tab-local RAM handles and unusable in other apps. */
         fun isEphemeralBrowserBlobUrl(text: String): Boolean =
             text.trimStart().startsWith("blob:", ignoreCase = true)
+
+        internal fun matchesCopy(expected: String, sensitive: Boolean, actual: CharSequence?, marked: Boolean) =
+            actual?.toString() == expected && marked == sensitive
 
         internal fun isSensitiveDescription(desc: ClipDescription?): Boolean {
             val extras = desc?.extras ?: return false

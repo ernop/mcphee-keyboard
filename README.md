@@ -17,7 +17,7 @@ On first install, the keyboard starts on a standard QWERTY layout so you can typ
 <img src="docs/screenshots/layout-chooser.png" width="420" alt="Live layout switcher dock open above the keyboard">
 
 - **Choice of layouts:** Stay on classic QWERTY, use a navigation-strip or split thumb layout, or try combined-letter layouts (`C1` through `C21`) that trade extra keys for wider targets while keeping vowels separate and predicting the intended word as you type.
-- **Adjustable header and height:** Choose `Compact`, `Normal`, or `Tall` key height, and hide or show the tools row, suggestions row, or number row independently. Hiding both top rows leaves only a slim `KB ▾` strip.
+- **Adjustable header and height:** Choose `Compact`, `Normal`, or `Tall` key height, and hide or show the tools row, suggestions row, or number row independently. Hiding tools and suggestions leaves the fixed editing row and a slim `KB ▾` strip.
 - **Readable combined keys:** Every letter on a board renders at one uniform size without dot separators. Long-pressing a combined key shows only the letters printed on that key in the exact same order. Optional visual aids let you space letters out inside each key, highlight vowels in blue, dim rare letters, use uppercase keycaps, or sort letters alphabetically inside each key.
 
 <img src="docs/screenshots/keyboard-minimal-styled.png" width="420" alt="Minimal 10-letter-key layout with extra header rows hidden and optional letter spacing, blue vowels, dimmed rare letters, and uppercase keycaps enabled">
@@ -25,6 +25,8 @@ On first install, the keyboard starts on a standard QWERTY layout so you can typ
 *The same keyboard configured minimally: extra header rows hidden, fewer and wider letter keys (`C16`), and optional keycap styling turned on (even spacing, blue vowels, dimmed rare letters, and uppercase labels).*
 
 ## Typing, Navigation & Editing
+
+The editing row keeps **Copy All · All · Copy · Paste · Cut · Undo · Clear** in fixed positions. Unavailable commands stay dimmed. **All** selects the field. **Copy** and **Cut** require selected text. **Clear** leaves the clipboard and clipboard history alone. A brief Undo is available in the same non-private editor session. Password fields disable the row.
 
 - **Typing and touch adaptation:** Offline word prediction and autocorrect, optional glide typing across keys, and optional touch calibration that adapts tap targets to where your thumbs actually land over time.
 - **Direct cursor and delete controls:** Character (`←` / `→`) and word-jumping (`◀W` / `W▶`) arrows, horizontal Spacebar drag to move the cursor, swipe left from Backspace (or `✕w`) to delete a whole word, plus a dedicated navigation pad with sticky text selection.

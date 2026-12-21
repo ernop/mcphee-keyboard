@@ -86,12 +86,6 @@ object TextEditPlanner {
 
     private fun isWordConnectorChar(ch: Char): Boolean = ch == '\'' || ch == '\u2019' || ch == '-'
 
-    data class VerifiedClearSnapshot(
-        val fullText: String,
-        val restoreCaretStart: Int,
-        val restoreCaretEnd: Int,
-    )
-
     const val VOICE_BEFORE_CAPTURE_CHARS = 64
     const val VOICE_AFTER_CAPTURE_CHARS = 16
 
@@ -431,59 +425,6 @@ object TextEditPlanner {
         return text.substring(start, end)
     }
 
-    /**
-     * Verifies an Android 12+ `SurroundingText` snapshot for full-field Clear so selected text is
-     * preserved in Undo and truncated/offset snapshots fail closed instead of deleting unrecoverable text.
-     */
-    fun verifySurroundingClearSnapshot(
-        text: String?,
-        offset: Int,
-        selectionStart: Int,
-        selectionEnd: Int,
-        maxSideChars: Int,
-    ): VerifiedClearSnapshot? {
-        if (text == null || offset != 0) return null
-        if (selectionStart < 0 || selectionEnd < 0 || selectionStart > text.length || selectionEnd > text.length) {
-            return null
-        }
-        val low = minOf(selectionStart, selectionEnd)
-        val high = maxOf(selectionStart, selectionEnd)
-        if (low > maxSideChars || (text.length - high) > maxSideChars) return null
-        if (text.length > maxSideChars * 2) return null
-        return VerifiedClearSnapshot(
-            fullText = text,
-            restoreCaretStart = selectionStart,
-            restoreCaretEnd = selectionEnd,
-        )
-    }
-
-    /**
-     * Verifies a pre-API-31 `before`/`selected`/`after` snapshot for full-field Clear, preserving
-     * selected text and failing closed when any piece is missing or exceeds [maxSideChars].
-     */
-    fun verifyLegacyClearSnapshot(
-        before: String?,
-        selected: String?,
-        after: String?,
-        hasSelection: Boolean,
-        maxSideChars: Int,
-    ): VerifiedClearSnapshot? {
-        if (before == null || after == null) return null
-        if (hasSelection && selected == null) return null
-        if (before.length > maxSideChars || after.length > maxSideChars) return null
-        val mid = selected.orEmpty()
-        val full = before + mid + after
-        if (full.length > maxSideChars * 2) return null
-        return VerifiedClearSnapshot(
-            fullText = full,
-            restoreCaretStart = before.length,
-            restoreCaretEnd = before.length + mid.length,
-        )
-    }
-
-    /**
-     * Returns false when [index] lands between a UTF-16 high/low surrogate pair so edits never split emoji.
-     */
     /**
      * An undo record that puts back [beforeText] after an edit left [afterText] instead: the part
      * between the two reads' common prefix and suffix is swapped back, cut only at UTF-16
@@ -858,7 +799,7 @@ object TextEditPlanner {
      * Plans a revert of [undoRecord] only if [currentText] matches the exact snapshot produced by
      * the edit (fail-closed so concurrent user edits are never overwritten).
      *
-     * For full-field clears (`Clear` / `Cut`), tolerates host-injected empty placeholders such as
+     * For full-field clears, tolerates host-injected empty placeholders such as
      * Gmail's `"\u200bHelp me writeSwipe ➞"` or a WebView's lone `"\n"`.
      */
     fun planUndo(
