@@ -12,7 +12,7 @@ import kotlin.math.ln
  * Verified words train unigrams and bigrams. Unknown words need three independent sessions,
  * plus varied contexts or an applied undo, before becoming actual local candidates. A retained
  * manual correction vetoes the spelling, and retained automatic corrections must be outnumbered
- * by sessions that sent it. Reverts cancel the referenced operation, not every occurrence of the pair.
+ * by sessions whose recorded text contains it. Reverts cancel the referenced operation, not every occurrence of the pair.
  */
 class PersonalTypingModel private constructor(
     private val unigramCounts: Map<String, Int>,

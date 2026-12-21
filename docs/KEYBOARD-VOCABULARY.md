@@ -38,10 +38,11 @@ on-device model separately rebuilds temporary candidates from local telemetry.
 It looks for an unknown spelling in at least three sessions with different
 neighboring words or a linked undo of an automatic correction. A retained
 manual correction to a verified spelling blocks promotion. Retained automatic
-corrections of the spelling must be fewer than the sessions that sent it: each
-kept correction counts as evidence of a typo. On the pulled phone corpus of
-2026-12-20 this blocks no spelling that would otherwise be learned. For example,
-`jacky` was sent in 16 sessions against 4 kept corrections. Rebuilding the model
+corrections of the spelling must be fewer than the sessions whose recorded
+text contains it (sent drafts and unsent closing text): each kept correction
+counts as evidence of a typo. On the pulled phone corpus of 2026-12-20 this
+blocks no spelling that would otherwise be learned. For example, `jacky`
+appears in 16 sessions against 4 kept corrections. Rebuilding the model
 never treats its own candidates as explicit saves. Neither tap nor swipe offers
 an ignored spelling from the contact or learned lists. A bundled dictionary word
 stays available in both even when ignored.
