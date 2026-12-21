@@ -307,6 +307,10 @@ class KeyboardLayoutTest {
                 PrefsStore.QwertyDesign.C16_ASTRA_C,
                 PrefsStore.QwertyDesign.C16B_CENTERED,
                 PrefsStore.QwertyDesign.C16C_ASTRA,
+                PrefsStore.QwertyDesign.C16D_DOWN,
+                PrefsStore.QwertyDesign.C16L_LOW,
+                PrefsStore.QwertyDesign.L10_LOW_DECK,
+                PrefsStore.QwertyDesign.K12_VOWEL_SPLIT,
                 -> 100.0
                 PrefsStore.QwertyDesign.R3_SPLIT_QWERTY -> 9.6
                 PrefsStore.QwertyDesign.R4_KALQ -> 8.5
@@ -533,6 +537,39 @@ class KeyboardLayoutTest {
         assertEquals(listOf(25f, 25f, 25f, 25f), c16cRows[0].map { it.width })
         assertEquals(listOf(25f, 25f, 25f, 25f), c16cRows[1].map { it.width })
         assertEquals(7.5f, c16cRows[3][1].width, 1e-4f)
+
+        // Low-gravity exploration suite (16D, 16L, L10, K12): light R0 (<= 2 letter keys), heavy R1/R2,
+        // side-by-side ◀W/W▶ and ←/→ on R0, compact Shift <= 9%, Backspace >= 15% on R2/R3, Space >= 46%.
+        for (lowDesign in listOf(
+            PrefsStore.QwertyDesign.C16D_DOWN,
+            PrefsStore.QwertyDesign.C16L_LOW,
+            PrefsStore.QwertyDesign.L10_LOW_DECK,
+            PrefsStore.QwertyDesign.K12_VOWEL_SPLIT,
+        )) {
+            val rows = KeyboardLayout.QWERTY.getRows(false, lowDesign)
+            assertEquals(4, rows.size)
+            val r0Letters = rows[0].count { it.isLetterKey }
+            val r1Letters = rows[1].count { it.isLetterKey }
+            val r2Letters = rows[2].count { it.isLetterKey }
+            assertTrue("$lowDesign R0 should hold <= 2 letter keys, got $r0Letters", r0Letters <= 2)
+            assertTrue("$lowDesign R1+R2 should hold >= 8 letter keys, got ${r1Letters + r2Letters}", r1Letters + r2Letters >= 8)
+            val r0Codes = rows[0].map { it.code }
+            assertEquals("$lowDesign ◀W and W▶ side-by-side on R0", r0Codes.indexOf(KeyCode.WORD_LEFT) + 1, r0Codes.indexOf(KeyCode.WORD_RIGHT))
+            assertEquals("$lowDesign ← and → side-by-side on R0", r0Codes.indexOf(KeyCode.LEFT) + 1, r0Codes.indexOf(KeyCode.RIGHT))
+            val flat = rows.flatten()
+            assertTrue("$lowDesign Shift <= 9%", flat.first { it.code == KeyCode.SHIFT }.width <= 9f)
+            assertTrue("$lowDesign Backspace >= 15%", flat.first { it.code == KeyCode.DELETE }.width >= 15f)
+            assertTrue("$lowDesign Del >= 12%", flat.first { it.code == KeyCode.FORWARD_DELETE }.width >= 12f)
+            assertTrue("$lowDesign Space >= 46%", flat.first { it.code == KeyCode.SPACE }.width >= 46f)
+            assertTrue("$lowDesign Backspace must live on R2 or R3", rows[2].any { it.code == KeyCode.DELETE } || rows[3].any { it.code == KeyCode.DELETE })
+        }
+        assertEquals(0, KeyboardLayout.QWERTY.getRows(false, PrefsStore.QwertyDesign.L10_LOW_DECK)[0].count { it.isLetterKey })
+        assertEquals(12, KeyboardLayout.QWERTY.getRows(false, PrefsStore.QwertyDesign.K12_VOWEL_SPLIT).flatten().count { it.isLetterKey })
+        assertTrue(
+            "K12 max letters per key must be <= 3",
+            KeyboardLayout.QWERTY.getRows(false, PrefsStore.QwertyDesign.K12_VOWEL_SPLIT).flatten()
+                .filter { it.isLetterKey }.all { it.representedLetters().length <= 3 },
+        )
 
         // Authoritative touch-interval rect placement: seams match exact interval fractions, outer edges keep full gap.
         val r3Rects = KeyboardHitTester.computeRowKeyRects(
