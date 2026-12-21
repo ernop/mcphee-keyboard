@@ -72,6 +72,9 @@
             android:name=".writing.WritingComposerActivity"
             android:exported="true"
             android:label="McPhee Writer"
+            android:taskAffinity="com.fuseki.mcpheekeyboard.writer"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize"
             android:theme="@style/Theme.McPheeKeyboard">
             <intent-filter>

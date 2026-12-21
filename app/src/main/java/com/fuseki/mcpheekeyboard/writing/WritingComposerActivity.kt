@@ -234,6 +234,37 @@ class WritingComposerActivity : AppCompatActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val freshCtx = WriterHandoff.consumeLaunchContext()
+        val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
+        if (freshCtx != null) {
+            launchCtx = freshCtx
+            activeProfile = freshCtx.profile
+            activeDraftId = null
+            lastUndoText = null
+            undoBtn.visibility = View.GONE
+            sendBackBtn.text = "Send Back"
+            suppressTextWatcher = true
+            editor.setText(freshCtx.originalText)
+            editor.setSelection(freshCtx.caretEnd.coerceIn(0, freshCtx.originalText.length))
+            suppressTextWatcher = false
+            updateStatsBadge()
+            scheduleAnalysis(delayMs = 50L)
+        } else if (!sharedText.isNullOrEmpty()) {
+            launchCtx = null
+            activeDraftId = null
+            sendBackBtn.text = "Close"
+            suppressTextWatcher = true
+            editor.setText(sharedText)
+            editor.setSelection(sharedText.length)
+            suppressTextWatcher = false
+            updateStatsBadge()
+            scheduleAnalysis(delayMs = 50L)
+        }
+    }
+
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         val txt = editor.text?.toString().orEmpty()
@@ -286,7 +317,7 @@ class WritingComposerActivity : AppCompatActivity() {
             bold = true,
             stroke = if (hasHost) null else borderColor,
         ) {
-            if (hasHost) sendBackToHostApp() else finish()
+            if (launchCtx != null) sendBackToHostApp() else finishAndRemoveTask()
         }
         sendBackBtn = backView
         topBar.addView(sendBackBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(36)).apply {
@@ -917,7 +948,7 @@ class WritingComposerActivity : AppCompatActivity() {
 
     private fun sendBackToHostApp() {
         val ctx = launchCtx ?: run {
-            finish()
+            finishAndRemoveTask()
             return
         }
         val edited = editor.text?.toString().orEmpty()
@@ -932,7 +963,7 @@ class WritingComposerActivity : AppCompatActivity() {
                 editedText = edited,
             ),
         )
-        finish()
+        finishAndRemoveTask()
     }
 
     private fun openHandwritingStudio() {

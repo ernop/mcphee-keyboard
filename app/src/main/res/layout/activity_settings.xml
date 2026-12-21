@@ -377,6 +377,14 @@
             android:textColor="@color/text_primary" />
 
         <CheckBox
+            android:id="@+id/checkHonorAppNoSuggestions"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:buttonTint="@color/secondary"
+            android:text="Respect app no-suggestions requests (off keeps suggestions &amp; auto-correct active everywhere except passwords)"
+            android:textColor="@color/text_primary" />
+
+        <CheckBox
             android:id="@+id/checkSlideTyping"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

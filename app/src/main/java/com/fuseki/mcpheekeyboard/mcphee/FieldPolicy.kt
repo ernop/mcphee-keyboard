@@ -12,6 +12,8 @@ data class FieldPolicy(
     val isIncognitoField: Boolean = false,
     val isNumericOrCodeField: Boolean = false,
     val isUriOrEmailField: Boolean = false,
+    val appRequestedNoSuggestions: Boolean = false,
+    val allowSuggestions: Boolean = true,
     val allowAnalysis: Boolean = true,
     val allowAutoCorrect: Boolean = true,
     val allowAutoCap: Boolean = true,
@@ -27,8 +29,20 @@ data class FieldPolicy(
     companion object {
         val DEFAULT = FieldPolicy()
 
-        fun fromEditorInfo(info: EditorInfo?): FieldPolicy {
-            if (info == null) return DEFAULT
+        fun fromEditorInfo(
+            info: EditorInfo?,
+            honorAppNoSuggestions: Boolean = false,
+            isUserUnlocked: Boolean = true,
+        ): FieldPolicy {
+            if (info == null) {
+                return DEFAULT.copy(
+                    allowSuggestions = false,
+                    allowAnalysis = false,
+                    allowAutoCorrect = false,
+                    allowAutoCap = false,
+                    disabledReason = "No input field",
+                )
+            }
             val inputType = info.inputType
             val inputClass = inputType and InputType.TYPE_MASK_CLASS
             val variation = inputType and InputType.TYPE_MASK_VARIATION
@@ -53,24 +67,34 @@ data class FieldPolicy(
                     variation == InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS
                 )
 
-            val noSuggestions = inputClass == InputType.TYPE_CLASS_TEXT &&
+            val appNoSuggestions = inputClass == InputType.TYPE_CLASS_TEXT &&
                 (flags and InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS) != 0
 
+            // Honor app no-suggestions / URI-email restrictions only when the user explicitly opts in.
+            // Password fields, Direct Boot lock, and numeric/phone/datetime fields always stay gated.
+            val blockedByAppDirective = honorAppNoSuggestions && (appNoSuggestions || isUriOrEmail)
+
             val disabledReason = when {
-                isPassword -> "Password field"
+                !isUserUnlocked -> "Device locked (Direct Boot)"
+                isPassword -> "Password field (McPhee off)"
                 isNumeric -> "Numeric field"
-                isUriOrEmail -> "URL / email field"
+                blockedByAppDirective && appNoSuggestions -> "No-suggestions field"
+                blockedByAppDirective && isUriOrEmail -> "URL / email field"
                 else -> null
             }
+
+            val allowTextAssist = isUserUnlocked && !isPassword && !isNumeric && !blockedByAppDirective
 
             return FieldPolicy(
                 isPasswordField = isPassword,
                 isIncognitoField = isIncognito,
                 isNumericOrCodeField = isNumeric,
                 isUriOrEmailField = isUriOrEmail,
-                allowAnalysis = !isPassword && !isNumeric && !isUriOrEmail,
-                allowAutoCorrect = !isPassword && !isNumeric && !isUriOrEmail && !noSuggestions,
-                allowAutoCap = !isPassword && !isNumeric && !isUriOrEmail,
+                appRequestedNoSuggestions = appNoSuggestions,
+                allowSuggestions = allowTextAssist,
+                allowAnalysis = allowTextAssist,
+                allowAutoCorrect = allowTextAssist,
+                allowAutoCap = allowTextAssist,
                 allowTelemetry = !isPassword && !isIncognito,
                 allowClipboardCapture = !isPassword && !isIncognito,
                 allowPrivateSnippets = !isPassword && !isIncognito,

@@ -55,6 +55,7 @@ import com.fuseki.mcpheekeyboard.llm.LlmClient
 import com.fuseki.mcpheekeyboard.llm.LlmConfig
 import com.fuseki.mcpheekeyboard.llm.LlmConfigStore
 import com.fuseki.mcpheekeyboard.llm.LlmResult
+import com.fuseki.mcpheekeyboard.mcphee.ComposingWordState
 import com.fuseki.mcpheekeyboard.mcphee.EditOutcome
 import com.fuseki.mcpheekeyboard.mcphee.EditSession
 import com.fuseki.mcpheekeyboard.mcphee.FieldEditing
@@ -318,6 +319,7 @@ class KeyboardService :
     // In-memory shadow state for continuous forward typing so taps and Space commits avoid UI-thread Binder IPC.
     private var localTypingSynced: Boolean = false
     private val localWordBuf = StringBuilder(32)
+    private val composingWord = ComposingWordState()
     private var localPrevWord: String? = null
     private var localLastChar: Char? = null
     private var expectedSelPos: Int = -1
@@ -335,6 +337,7 @@ class KeyboardService :
     private var analyzeJob: Job? = null
     private var refreshJob: Job? = null
     private var capsJob: Job? = null
+    private var writerReturnVerifyJob: Job? = null
     private var transientNoticeJob: Job? = null
     private var transientNotice: String? = null
     private var inputGeneration: Long = 0L
@@ -371,9 +374,19 @@ class KeyboardService :
             SwipeEngineHolder.updateTouchCalibration(TouchCalibration.EMPTY)
         }
         layoutChangerOpen = prefsStore.layoutChangerOpen
+        val prevDisabledReason = currentFieldDisabledReason
+        val refreshedPolicy = computeFieldPolicy(currentInputEditorInfo)
+        currentFieldPolicy = refreshedPolicy
+        currentFieldIsPassword = refreshedPolicy.isPasswordField
+        currentFieldIsIncognito = refreshedPolicy.isIncognitoField
+        currentFieldDisabledReason = refreshedPolicy.disabledReason
         applyPrefsToViews()
         syncDrawerVisibility()
         renderUtilityBar()
+        if (prevDisabledReason != currentFieldDisabledReason) {
+            scheduleSuggestionRefresh(delayMs = 0L)
+            scheduleAnalyze(delayMs = 0L, force = true)
+        }
         if (telemetryDisabledNow) {
             closeTelemetrySession(ic = null, captureFinalText = false, closeReason = "telemetry_disabled")
         } else if (configChanged) {
@@ -588,8 +601,9 @@ class KeyboardService :
         endEditSession()
         val newPkg = attribute?.packageName
         val newFieldId = attribute?.fieldId ?: 0
-        val newIsPassword = isPasswordField(attribute)
-        val newIsIncognito = isIncognitoField(attribute)
+        val newPolicy = computeFieldPolicy(attribute)
+        val newIsPassword = newPolicy.isPasswordField
+        val newIsIncognito = newPolicy.isIncognitoField
         val fieldChanged = !restarting ||
             newPkg != currentPackageName ||
             newFieldId != currentFieldId ||
@@ -599,10 +613,10 @@ class KeyboardService :
         currentPackageName = newPkg
         currentFieldId = newFieldId
         currentProfile = prefsStore.profileForPackage(newPkg)
-        currentFieldPolicy = FieldPolicy.fromEditorInfo(attribute)
+        currentFieldPolicy = newPolicy
         currentFieldIsPassword = newIsPassword
         currentFieldIsIncognito = newIsIncognito
-        currentFieldDisabledReason = disabledReasonFor(attribute)
+        currentFieldDisabledReason = newPolicy.disabledReason
         pendingLayout = layoutForEditorInfo(attribute)
         pendingEnterLabel = enterLabelForEditorInfo(attribute)
         lastSelectionStart = attribute?.initialSelStart ?: -1
@@ -624,6 +638,9 @@ class KeyboardService :
             refreshJob = null
             capsJob?.cancel()
             capsJob = null
+            writerReturnVerifyJob?.cancel()
+            writerReturnVerifyJob = null
+            composingWord.resetLocalOnly()
             invalidateLocalTypingState()
             clearAutoInsertedSpace()
             suppressedReSuggest = null
@@ -670,6 +687,7 @@ class KeyboardService :
                 runCatching { McPheeRuntimeHolder.engineOrNull()?.clearSessionRepeats() }
             }
         } else {
+            composingWord.resetLocalOnly()
             invalidateLocalTypingState()
         }
         clipboardRepository?.setAutomaticCaptureSuppressed(isSensitiveFieldSession())
@@ -678,7 +696,10 @@ class KeyboardService :
             openTelemetrySessionIfNeeded(openReason = "field_start")
         }
 
+        val activeDesign = effectiveQwertyDesign()
+        SwipeEngineHolder.updateLayoutGeometry(KeyboardLayout.computeKeyGeometry(activeDesign))
         keyboardView?.let { kb ->
+            kb.setQwertyDesign(activeDesign)
             kb.setLayout(pendingLayout)
             kb.setEnterLabel(pendingEnterLabel)
             kb.setSlideTypingEnabled(prefsStore.slideTypingEnabled && !currentFieldIsPassword)
@@ -719,6 +740,7 @@ class KeyboardService :
         clearActiveSuggestions()
         activeTapTrace.clear()
         tapStream.clear()
+        composingWord.resetLocalOnly()
         invalidateLocalTypingState()
         maybeApplyPendingWriterReturn()
         maybeCommitPendingHandwritingPng()
@@ -815,8 +837,14 @@ class KeyboardService :
         if (selectionChanged) {
             // Absorb expected host-app selection echoes from our own local keystrokes so typing never re-triggers IPC.
             if (localTypingSynced && newSelStart == newSelEnd && consumeExpectedSelectionEcho(newSelStart)) {
+                composingWord.observeEditorCandidates(
+                    candidatesStart = candidatesStart,
+                    candidatesEnd = candidatesEnd,
+                    noPendingEchoes = pendingExpectedSelections.isEmpty(),
+                )
                 return
             }
+            composingWord.finish(currentInputConnection)
             refreshJob?.cancel()
             refreshJob = null
             inputGeneration++
@@ -830,6 +858,12 @@ class KeyboardService :
             renderStrip()
             scheduleSuggestionRefresh(REFRESH_DEBOUNCE_MS)
             scheduleAnalyze(delayMs = ANALYZE_DEBOUNCE_MS)
+        } else {
+            composingWord.observeEditorCandidates(
+                candidatesStart = candidatesStart,
+                candidatesEnd = candidatesEnd,
+                noPendingEchoes = pendingExpectedSelections.isEmpty(),
+            )
         }
     }
 
@@ -845,11 +879,13 @@ class KeyboardService :
     }
 
     override fun onFinishInput() {
+        composingWord.resetLocalOnly()
         endEditSession()
         super.onFinishInput()
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
+        composingWord.finish(currentInputConnection)
         endEditSession()
         if (::postureTracker.isInitialized) {
             postureTracker.stop()
@@ -875,6 +911,8 @@ class KeyboardService :
         wordChooserState = McpheePanelView.WordChooserState()
         capsJob?.cancel()
         capsJob = null
+        writerReturnVerifyJob?.cancel()
+        writerReturnVerifyJob = null
         inputGeneration++
         clearTransientNotice(render = false)
         resetSelectMode()
@@ -899,6 +937,7 @@ class KeyboardService :
         analyzeJob?.cancel()
         refreshJob?.cancel()
         capsJob?.cancel()
+        writerReturnVerifyJob?.cancel()
         touchCalibrationJob?.cancel()
         aiJob?.cancel()
         pngJob?.cancel()
@@ -1402,7 +1441,11 @@ class KeyboardService :
         }
 
         McPheeRuntimeHolder.ensureStarted(this, prefsStore.defaultProfile)
-        currentFieldDisabledReason = disabledReasonFor(currentInputEditorInfo)
+        val unlockedPolicy = computeFieldPolicy(currentInputEditorInfo)
+        currentFieldPolicy = unlockedPolicy
+        currentFieldIsPassword = unlockedPolicy.isPasswordField
+        currentFieldIsIncognito = unlockedPolicy.isIncognitoField
+        currentFieldDisabledReason = unlockedPolicy.disabledReason
         openTelemetrySessionIfNeeded()
         refreshTouchCalibrationAsync(force = true)
         renderUi()
@@ -1545,7 +1588,19 @@ class KeyboardService :
                     advanceWordBoundary()
                     null
                 }
-                commitTextWithUndoClear(ic, text)
+                val composedChar = if (isWordCharTap && canComposeActiveWord() && !hasSelection) {
+                    val canStartFresh = localTypingSynced && localWordBuf.isEmpty()
+                    if (composingWord.isActive || canStartFresh) {
+                        clearUndoAndSwipeForTyping()
+                    }
+                    composingWord.appendChar(ic, text[0], canStartFresh = canStartFresh)
+                } else {
+                    false
+                }
+                if (!composedChar) {
+                    composingWord.finish(ic)
+                    commitTextWithUndoClear(ic, text)
+                }
                 recordKeyTelemetry(
                     eventType = "tap",
                     keyCode = keyCode,
@@ -1609,6 +1664,7 @@ class KeyboardService :
         val activeBefore = activeWord
         lastAutoCorrectState = null
         activeTapTrace.clear()
+        composingWord.finish(ic)
         commitTextWithUndoClear(ic, charText)
         recordKeyTelemetry(
             eventType = "long_press",
@@ -1723,6 +1779,7 @@ class KeyboardService :
         suppressedReSuggest = null
         clearActiveSuggestions()
         activeTapTrace.clear()
+        composingWord.finish(ic)
         suppressSwipeClearUntilMs = SystemClock.uptimeMillis() + SWIPE_SELECTION_GRACE_MS
         val committed = ic.commitText(insertion.fullText, 1)
         recordKeyTelemetry(
@@ -2010,6 +2067,7 @@ class KeyboardService :
                 followingText = afterRemainder,
                 followingIsFieldEnd = snap.afterIsFieldEnd,
             ),
+            useComposingCommit = afterPart.isEmpty() && composingWord.matchesWord(beforePart),
         )
         val applied = editOutcome.editorAccepted
         val outcome = editOutcome.code
@@ -2157,6 +2215,7 @@ class KeyboardService :
                 followingText = effectiveAfter.substring(slice.charsAfterCursor.coerceAtMost(effectiveAfter.length)),
                 followingIsFieldEnd = snap.afterIsFieldEnd,
             ),
+            useComposingCommit = afterPart.isEmpty() && composingWord.matchesWord(beforePart),
         )
         val capApplied = capEdit.editorAccepted
         advanceWordBoundary()
@@ -2432,6 +2491,7 @@ class KeyboardService :
         activeTapTrace.clear()
         invalidateLocalTypingState()
         advanceWordBoundary()
+        composingWord.finish(ic)
         val committed = ic.commitText(commit, 1)
         if (committed && addSpace) {
             markAutoInsertedSpace(
@@ -2764,12 +2824,15 @@ class KeyboardService :
             return
         }
         cancelVoiceDictation()
+        writerReturnVerifyJob?.cancel()
+        writerReturnVerifyJob = null
+        WriterHandoff.clearPendingReturn()
         val ic = currentInputConnection
-        val extracted = if (ic != null) readExtractedText(ic) else null
-        val rawText = extracted?.text?.toString().orEmpty()
-        val cleanText = InputBufferBorder.scrub(rawText, currentPackageName)
-        val selStart = extracted?.selectionStart?.coerceIn(0, cleanText.length) ?: cleanText.length
-        val selEnd = extracted?.selectionEnd?.coerceIn(0, cleanText.length) ?: cleanText.length
+        composingWord.finish(ic)
+        val snap = if (ic != null) WriterHandoff.readFieldSnapshot(ic, currentPackageName) else null
+        val cleanText = snap?.scrubbedText.orEmpty()
+        val selStart = snap?.selStart?.coerceIn(0, cleanText.length) ?: cleanText.length
+        val selEnd = snap?.selEnd?.coerceIn(0, cleanText.length) ?: cleanText.length
         if (currentPackageName != packageName) {
             WriterHandoff.setLaunchContext(
                 WriterHandoff.LaunchContext(
@@ -2796,58 +2859,159 @@ class KeyboardService :
         }
         val pending = WriterHandoff.peekPendingReturn() ?: return
         val ic = currentInputConnection ?: return
-        val extracted = readExtractedText(ic)
-        if (extracted == null) {
-            recordUiTelemetry("strip_writer_return", "insert_manual", outcome = "aborted", errorCode = "EXTRACTED_UNAVAILABLE")
+        writerReturnVerifyJob?.cancel()
+        writerReturnVerifyJob = null
+        composingWord.finish(ic)
+        val snap = WriterHandoff.readFieldSnapshot(ic, currentPackageName)
+        if (snap == null) {
+            recordUiTelemetry("strip_writer_return", "insert_manual", outcome = "aborted", errorCode = "FIELD_UNREADABLE")
             showTransientNotice("Could not verify field text — copy from Writer instead")
             return
         }
-        val currentText = extracted.text?.toString().orEmpty()
-        val alreadyMatches = InputBufferBorder.scrub(currentText, currentPackageName) == pending.editedText
-        val applied = alreadyMatches || applyFullRewrite(
+        val outcome = WriterHandoff.applyVerified(
             ic = ic,
-            beforeText = currentText,
-            caretStart = extracted.selectionStart.coerceIn(0, currentText.length),
-            caretEnd = extracted.selectionEnd.coerceIn(0, currentText.length),
-            afterText = pending.editedText,
-        )
-        if (!applied) {
-            recordUiTelemetry("strip_writer_return", "insert_manual", outcome = "failed", errorCode = "REWRITE_REJECTED")
-            showTransientNotice("Could not apply Writer draft; tap to retry")
-            return
+            packageName = currentPackageName,
+            snapshot = snap,
+            targetText = pending.editedText,
+        ) { beforeText, selStart, selEnd, afterText ->
+            applyFullRewrite(
+                ic = ic,
+                beforeText = beforeText,
+                caretStart = selStart,
+                caretEnd = selEnd,
+                afterText = afterText,
+            )
         }
-        WriterHandoff.clearPendingReturn()
-        recordUiTelemetry("strip_writer_return", "insert_manual")
-        refreshCursorAndSuggestions(ic)
-        renderStrip()
-        scheduleAnalyze(delayMs = 0L)
+        when (outcome) {
+            WriterHandoff.ApplyOutcome.ALREADY_MATCHES,
+            WriterHandoff.ApplyOutcome.VERIFIED_APPLIED -> {
+                WriterHandoff.clearPendingReturnIfMatches(pending)
+                recordUiTelemetry("strip_writer_return", "insert_manual")
+                showTransientNotice("Updated from McPhee Writer")
+                invalidateLocalTypingState()
+                refreshCursorAndSuggestions(ic)
+                renderStrip()
+                scheduleAnalyze(delayMs = 0L)
+            }
+            WriterHandoff.ApplyOutcome.WRITE_REJECTED,
+            WriterHandoff.ApplyOutcome.READBACK_MISMATCH,
+            WriterHandoff.ApplyOutcome.READBACK_UNAVAILABLE,
+            WriterHandoff.ApplyOutcome.UNREADABLE_BEFORE -> {
+                recordUiTelemetry("strip_writer_return", "insert_manual", outcome = "failed", errorCode = outcome.name)
+                showTransientNotice("Could not verify Writer draft — tap Apply Writer to retry")
+                renderStrip()
+            }
+        }
     }
 
     private fun maybeApplyPendingWriterReturn() {
+        writerReturnVerifyJob?.cancel()
+        writerReturnVerifyJob = null
         if (!isUserUnlocked() || isSensitiveFieldSession()) return
         val pending = WriterHandoff.peekPendingReturn() ?: return
         if (currentPackageName == packageName) return
-        if (pending.hostPackage != currentPackageName || pending.hostFieldId != currentFieldId) return
+        if (pending.hostPackage != currentPackageName) return
         val ic = currentInputConnection ?: return
-        val extracted = readExtractedText(ic) ?: return
-        val rawLive = extracted.text?.toString().orEmpty()
-        val liveText = InputBufferBorder.scrub(rawLive, currentPackageName)
-        // Fail closed: auto-replace only when the host field still matches the exact original text.
-        if (liveText == pending.originalText) {
-            val alreadyMatches = liveText == pending.editedText
-            val applied = alreadyMatches || applyFullRewrite(
+        val snap = WriterHandoff.readFieldSnapshot(ic, currentPackageName) ?: return
+        val liveText = snap.scrubbedText
+
+        // If the host already holds the edited text (for example after a transient resume rebind),
+        // confirm and clear the pending draft without writing again.
+        if (liveText == pending.editedText) {
+            WriterHandoff.clearPendingReturnIfMatches(pending)
+            recordUiTelemetry("strip_writer_return", "auto_apply")
+            showTransientNotice("Updated from McPhee Writer")
+            return
+        }
+
+        // Fail closed: auto-replace only when the same host field still matches the exact original text.
+        if (pending.hostFieldId != currentFieldId || liveText != pending.originalText) return
+
+        composingWord.finish(ic)
+        val outcome = WriterHandoff.applyVerified(
+            ic = ic,
+            packageName = currentPackageName,
+            snapshot = snap,
+            targetText = pending.editedText,
+        ) { beforeText, selStart, selEnd, afterText ->
+            applyFullRewrite(
                 ic = ic,
-                beforeText = rawLive,
-                caretStart = extracted.selectionStart.coerceIn(0, rawLive.length),
-                caretEnd = extracted.selectionEnd.coerceIn(0, rawLive.length),
-                afterText = pending.editedText,
+                beforeText = beforeText,
+                caretStart = selStart,
+                caretEnd = selEnd,
+                afterText = afterText,
             )
-            if (applied) {
-                WriterHandoff.clearPendingReturn()
-                recordUiTelemetry("strip_writer_return", "auto_apply")
-                showTransientNotice("Updated from McPhee Writer")
-            } else {
-                recordUiTelemetry("strip_writer_return", "auto_apply", outcome = "failed", errorCode = "REWRITE_REJECTED")
+        }
+        if (outcome != WriterHandoff.ApplyOutcome.VERIFIED_APPLIED && outcome != WriterHandoff.ApplyOutcome.ALREADY_MATCHES) {
+            recordUiTelemetry("strip_writer_return", "auto_apply", outcome = "failed", errorCode = outcome.name)
+            return
+        }
+
+        // Keep PendingReturn alive across the brief Activity-resume window so if the host tears down
+        // this transient InputConnection and resets the box, the settled InputConnection recovers it.
+        val tracked = WriterHandoff.markAppliedAttempt(pending) ?: return
+        val expectedIc = ic
+        val expectedPkg = currentPackageName
+        val expectedFieldId = currentFieldId
+        val genAtApply = inputGeneration
+        writerReturnVerifyJob = serviceScope.launch {
+            delay(WRITER_RETURN_SETTLE_MS)
+            writerReturnVerifyJob = null
+            if (currentInputConnection !== expectedIc || currentPackageName != expectedPkg || currentFieldId != expectedFieldId) {
+                return@launch
+            }
+            if (inputGeneration != genAtApply) {
+                // User already typed or acted in the settled host field after the write landed.
+                WriterHandoff.clearPendingReturnIfMatches(tracked)
+                return@launch
+            }
+            val settled = withContext(icReadDispatcher) {
+                WriterHandoff.readFieldSnapshot(expectedIc, expectedPkg)
+            }
+            when {
+                settled != null && settled.scrubbedText == tracked.editedText -> {
+                    WriterHandoff.clearPendingReturnIfMatches(tracked)
+                    recordUiTelemetry("strip_writer_return", "auto_apply")
+                    showTransientNotice("Updated from McPhee Writer")
+                    invalidateLocalTypingState()
+                    scheduleSuggestionRefresh(delayMs = 0L)
+                    scheduleAnalyze(delayMs = 0L)
+                }
+                settled != null && settled.scrubbedText == tracked.originalText -> {
+                    // Host reset the box during resume without closing InputConnection: retry once on settled IC.
+                    val retryOutcome = WriterHandoff.applyVerified(
+                        ic = expectedIc,
+                        packageName = expectedPkg,
+                        snapshot = settled,
+                        targetText = tracked.editedText,
+                    ) { beforeText, selStart, selEnd, afterText ->
+                        applyFullRewrite(
+                            ic = expectedIc,
+                            beforeText = beforeText,
+                            caretStart = selStart,
+                            caretEnd = selEnd,
+                            afterText = afterText,
+                        )
+                    }
+                    if (retryOutcome == WriterHandoff.ApplyOutcome.VERIFIED_APPLIED ||
+                        retryOutcome == WriterHandoff.ApplyOutcome.ALREADY_MATCHES
+                    ) {
+                        WriterHandoff.clearPendingReturnIfMatches(tracked)
+                        recordUiTelemetry("strip_writer_return", "auto_apply_retry")
+                        showTransientNotice("Updated from McPhee Writer")
+                        invalidateLocalTypingState()
+                        scheduleSuggestionRefresh(delayMs = 0L)
+                        scheduleAnalyze(delayMs = 0L)
+                    } else {
+                        recordUiTelemetry("strip_writer_return", "auto_apply_retry", outcome = "failed", errorCode = retryOutcome.name)
+                        renderStrip()
+                    }
+                }
+                else -> {
+                    // Field unreadable or changed; leave PendingReturn intact so Apply Writer stays available.
+                    recordUiTelemetry("strip_writer_return", "auto_apply_unconfirmed", outcome = "unconfirmed")
+                    renderStrip()
+                }
             }
         }
     }
@@ -3093,6 +3257,7 @@ class KeyboardService :
             syncDrawerVisibility()
         }
         clearTransientNotice(render = false)
+        composingWord.finish(ic)
         val startTarget = readVoiceTargetSnapshot(ic)
         when (val check = TextEditPlanner.verifyVoiceStartTarget(startTarget)) {
             is TextEditPlanner.VoiceTargetVerification.Rejected -> {
@@ -3243,6 +3408,7 @@ class KeyboardService :
             activeTapTrace.clear()
             tapStream.clear()
             invalidateLocalTypingState()
+            composingWord.finish(ic)
             if (!ic.commitText(formatted, 1)) {
                 Log.w(TAG, "VOICE_COMMIT_ABORTED reason=commit_text_failed")
                 showTransientNotice("Voice edit failed; try again")
@@ -4610,6 +4776,7 @@ class KeyboardService :
         activeTapTrace.clear()
         tapStream.clear()
         invalidateLocalTypingState()
+        composingWord.finish(ic)
         ic.commitText(phrase.body, 1)
         currentFieldLooksEmpty = false
         drawerMode = DrawerMode.KEYS
@@ -4739,6 +4906,7 @@ class KeyboardService :
         }
 
         clearTransientNotice(render = false)
+        composingWord.finish(ic)
         val session = editSession.token()
         val generation = inputGeneration
         val sensitive = isSensitiveFieldSession()
@@ -4912,14 +5080,14 @@ class KeyboardService :
             if (ctx.charsAfter <= 0) return
             val target = extracted.startOffset + caret + ctx.charsAfter
             suppressNextSelectionAnalyze = true
-            ic.finishComposingText()
+            if (!composingWord.finish(ic)) ic.finishComposingText()
             ic.setSelection(target, target)
         } else {
             val before = runCatching { ic.getTextBeforeCursor(64, 0)?.toString() }.getOrNull().orEmpty()
             val after = runCatching { ic.getTextAfterCursor(64, 0)?.toString() }.getOrNull().orEmpty()
             val ctx = TextEditPlanner.findCursorWord(before, after) ?: return
             if (ctx.charsAfter <= 0) return
-            ic.finishComposingText()
+            if (!composingWord.finish(ic)) ic.finishComposingText()
             if (lastSelectionEnd >= 0 && lastSelectionStart == lastSelectionEnd) {
                 suppressNextSelectionAnalyze = true
                 val target = lastSelectionEnd + ctx.charsAfter
@@ -4956,8 +5124,18 @@ class KeyboardService :
         }
     }
 
+    private fun effectiveQwertyDesign(): PrefsStore.QwertyDesign {
+        val chosen = prefsStore.qwertyDesign
+        return if (currentFieldIsPassword && KeyboardLayout.computeKeyGeometry(chosen).hasMergedKeys) {
+            PrefsStore.QwertyDesign.CLASSIC
+        } else {
+            chosen
+        }
+    }
+
     private fun applyPrefsToViews() {
-        val design = prefsStore.qwertyDesign
+        val design = effectiveQwertyDesign()
+        val usingPasswordFallback = design != prefsStore.qwertyDesign
         lastAppliedTelemetryConfig = snapshotTelemetryConfig()
         SwipeEngineHolder.updateLayoutGeometry(KeyboardLayout.computeKeyGeometry(design))
         keyboardView?.apply {
@@ -4971,7 +5149,11 @@ class KeyboardService :
             setAlwaysUppercaseKeys(prefsStore.alwaysUppercaseKeys)
             setHeightScale(prefsStore.heightPreset.scale)
             setSlideTypingEnabled(prefsStore.slideTypingEnabled && !currentFieldIsPassword)
-            setTouchAdaptation(prefsStore.touchAdaptMode, latestTouchCalibration)
+            if (usingPasswordFallback) {
+                setTouchAdaptation(PrefsStore.TouchAdaptMode.OFF, TouchCalibration.EMPTY)
+            } else {
+                setTouchAdaptation(prefsStore.touchAdaptMode, latestTouchCalibration)
+            }
             val kbH = currentKeyboardHeightPx()
             mcpheePanelView?.setPanelHeightPx(kbH)
             clipboardPanelView?.setPanelHeightPx(kbH)
@@ -4992,7 +5174,9 @@ class KeyboardService :
             (latestTouchCalibration.isReady || latestPersonalModel.isReady) &&
             (now - touchCalibrationLoadedAtMs) < TOUCH_CALIBRATION_REFRESH_MS
         ) {
-            keyboardView?.setTouchAdaptation(mode, latestTouchCalibration)
+            if (effectiveQwertyDesign() == prefsStore.qwertyDesign) {
+                keyboardView?.setTouchAdaptation(mode, latestTouchCalibration)
+            }
             return
         }
         val suggester = SwipeEngineHolder.suggesterOrNull()
@@ -5043,7 +5227,9 @@ class KeyboardService :
             }
             if (anyUpdated) {
                 SwipeEngineHolder.updatePersonalization(latestTouchCalibration, latestPersonalModel)
-                keyboardView?.setTouchAdaptation(prefsStore.touchAdaptMode, latestTouchCalibration)
+                if (effectiveQwertyDesign() == prefsStore.qwertyDesign) {
+                    keyboardView?.setTouchAdaptation(prefsStore.touchAdaptMode, latestTouchCalibration)
+                }
             }
         }
     }
@@ -5141,10 +5327,11 @@ class KeyboardService :
             tapStream.clear()
             hasSelection = false
             advanceWordBoundary()
+            composingWord.finish(ic)
             ic.commitText("", 1)
         } else {
             tapStream.popLast()
-            val deletedOk = ic.deleteSurroundingTextInCodePoints(1, 0)
+            val deletedOk = composingWord.backspace(ic) ?: ic.deleteSurroundingTextInCodePoints(1, 0)
             applyTapSurvival(tapSurvivalTracker.onSingleBackspaceIfApplied(deletedOk))
         }
         recordKeyTelemetry(
@@ -5188,6 +5375,7 @@ class KeyboardService :
         activeTapTrace.clear()
         advanceWordBoundary()
         invalidateLocalTypingState()
+        composingWord.finish(ic)
         if (hasSelection) {
             hasSelection = false
             ic.commitText("", 1)
@@ -5230,6 +5418,7 @@ class KeyboardService :
         clearActiveSuggestions(clearNextWords = true)
         activeTapTrace.clear()
         cursorWordContext = null
+        composingWord.finish(ic)
         recordKeyTelemetry(
             eventType = "enter",
             keyCode = KeyCode.ENTER,
@@ -5511,6 +5700,7 @@ class KeyboardService :
                     followingText = null,
                     followingIsFieldEnd = false,
                 ),
+                useComposingCommit = composingWord.matchesWord(currentWord),
             )
             val autoApplied = autoEdit.editorAccepted
             val acOpId = TelemetryIds.newOperationId("ac")
@@ -5608,7 +5798,19 @@ class KeyboardService :
         } else {
             invalidateLocalTypingState()
         }
-        val boundaryCommitted = commitTextWithUndoClear(ic, boundaryText)
+        val boundaryCommitted = if (composingWord.isActive) {
+            var ok = false
+            ic.beginBatchEdit()
+            try {
+                composingWord.finish(ic)
+                ok = commitTextWithUndoClear(ic, boundaryText)
+            } finally {
+                ic.endBatchEdit()
+            }
+            ok
+        } else {
+            commitTextWithUndoClear(ic, boundaryText)
+        }
         if (currentWord != null) {
             applyTapSurvival(tapSurvivalTracker.onWordCommittedUnchangedIfApplied(boundaryCommitted))
             if (boundaryCommitted) {
@@ -5972,7 +6174,7 @@ class KeyboardService :
             var delOk = false
             ic.beginBatchEdit()
             try {
-                ic.finishComposingText()
+                if (!composingWord.finish(ic)) ic.finishComposingText()
                 delOk = ic.deleteSurroundingTextInCodePoints(beforeCp, afterCp)
             } finally {
                 ic.endBatchEdit()
@@ -6215,7 +6417,7 @@ class KeyboardService :
 
         ic.beginBatchEdit()
         try {
-            ic.finishComposingText()
+            if (!composingWord.finish(ic)) ic.finishComposingText()
             ic.deleteSurroundingTextInCodePoints(1, 0)
             ic.commitText(text, 1)
         } finally {
@@ -6240,12 +6442,21 @@ class KeyboardService :
     private fun isTapWordChar(ch: Char): Boolean =
         (ch in 'a'..'z') || (ch in 'A'..'Z') || ch == '\'' || ch == '\u2019'
 
-    private fun commitTextWithUndoClear(ic: InputConnection, text: String): Boolean {
+    private fun canComposeActiveWord(): Boolean =
+        currentFieldPolicy.allowSuggestions &&
+            !currentFieldIsPassword &&
+            !currentFieldPolicy.isNumericOrCodeField
+
+    private fun clearUndoAndSwipeForTyping() {
         discardUndo()
         if (lastSwipeState != null) {
             lastSwipeState = null
             renderStrip()
         }
+    }
+
+    private fun commitTextWithUndoClear(ic: InputConnection, text: String): Boolean {
+        clearUndoAndSwipeForTyping()
         return ic.commitText(text, 1)
     }
 
@@ -6257,6 +6468,7 @@ class KeyboardService :
         val ic = currentInputConnection ?: return
         clearAutoInsertedSpace()
         invalidateLocalTypingState()
+        composingWord.finish(ic)
         commitTextWithUndoClear(ic, clip.content)
         hasSelection = false
         scheduleSuggestionRefresh(delayMs = 0L)
@@ -6812,6 +7024,7 @@ class KeyboardService :
         refreshJob = null
         inputGeneration++
         lastInputTriggerMonoMs = SystemClock.uptimeMillis()
+        composingWord.finish(currentInputConnection)
         advanceWordBoundary()
         discardUndo()
         lastSwipeState = null
@@ -6949,19 +7162,25 @@ class KeyboardService :
     private fun replaceAroundCaretVerified(
         ic: InputConnection,
         expect: TextEditPlanner.ReplacementExpectation,
+        useComposingCommit: Boolean = false,
     ): TextEditPlanner.ReplacementOutcome {
         var deletedOk = false
         var committedOk = false
-        ic.beginBatchEdit()
-        try {
-            ic.finishComposingText()
-            deletedOk = ic.deleteSurroundingTextInCodePoints(
-                expect.deletedBefore.codePointCount(0, expect.deletedBefore.length),
-                expect.deletedAfter.codePointCount(0, expect.deletedAfter.length),
-            )
-            if (deletedOk) committedOk = ic.commitText(expect.inserted, 1)
-        } finally {
-            ic.endBatchEdit()
+        if (useComposingCommit && expect.deletedAfter.isEmpty() && composingWord.matchesWord(expect.deletedBefore)) {
+            committedOk = composingWord.commitReplacement(ic, expect.inserted)
+            deletedOk = committedOk
+        } else {
+            ic.beginBatchEdit()
+            try {
+                if (!composingWord.finish(ic)) ic.finishComposingText()
+                deletedOk = ic.deleteSurroundingTextInCodePoints(
+                    expect.deletedBefore.codePointCount(0, expect.deletedBefore.length),
+                    expect.deletedAfter.codePointCount(0, expect.deletedAfter.length),
+                )
+                if (deletedOk) committedOk = ic.commitText(expect.inserted, 1)
+            } finally {
+                ic.endBatchEdit()
+            }
         }
         // Read back after every attempt: a refused call can still follow a partial change (for
         // example a deletion that landed before the insertion was refused). Read-backs pass the
@@ -7110,7 +7329,7 @@ class KeyboardService :
         var applied = false
         ic.beginBatchEdit()
         try {
-            ic.finishComposingText()
+            if (!composingWord.finish(ic)) ic.finishComposingText()
             // Fail closed: never call commitText at an unrelated caret/selection if setSelection fails.
             val selected = ic.setSelection(baseOffset + plan.selectStart, baseOffset + plan.selectEnd)
             if (selected) {
@@ -7250,7 +7469,7 @@ class KeyboardService :
             cursorWord = cursorWordContext,
             editing = editingState(),
             navActive = drawerMode == DrawerMode.KEYS && keyboardView?.currentLayout == KeyboardLayout.NAV,
-            showNavButton = !prefsStore.qwertyDesign.hasTopLevelNav,
+            showNavButton = !effectiveQwertyDesign().hasTopLevelNav,
         )
     }
 
@@ -7292,10 +7511,14 @@ class KeyboardService :
         } else {
             null
         }
-        val pendingDraftWords = WriterHandoff.peekPendingReturn()
-            ?.takeIf { !currentFieldIsPassword && currentPackageName != packageName }
-            ?.let { WritingArchiveHelper.countWords(it.editedText) }
-            ?: 0
+        val pendingDraftWords = if (writerReturnVerifyJob == null) {
+            WriterHandoff.peekPendingReturn()
+                ?.takeIf { isUserUnlocked() && !isSensitiveFieldSession() && currentPackageName != packageName }
+                ?.let { WritingArchiveHelper.countWords(it.editedText) }
+                ?: 0
+        } else {
+            0
+        }
         unifiedToolAreaView?.render(
             runtimeState = runtimeState,
             analysis = latestAnalysis,
@@ -7305,7 +7528,7 @@ class KeyboardService :
             activeAiPanel = drawerMode == DrawerMode.MCPHEE_AI,
             activeClipPanel = drawerMode == DrawerMode.CLIPBOARD,
             activeLayoutChanger = drawerMode == DrawerMode.KEYS && layoutChangerOpen,
-            activeLayoutCode = prefsStore.qwertyDesign.chipCode,
+            activeLayoutCode = effectiveQwertyDesign().chipCode,
             transientNotice = transientNotice,
             voiceListening = voiceListening,
             voicePartialText = voicePartialText,
@@ -7403,41 +7626,12 @@ class KeyboardService :
         return null
     }
 
-    private fun isIncognitoField(attribute: EditorInfo?): Boolean {
-        if (attribute == null) return false
-        return (attribute.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0
-    }
-
-    private fun isPasswordField(attribute: EditorInfo?): Boolean {
-        if (attribute == null) return false
-        val inputType = attribute.inputType
-        val cls = inputType and EditorInfo.TYPE_MASK_CLASS
-        val variation = inputType and EditorInfo.TYPE_MASK_VARIATION
-        return when (cls) {
-            EditorInfo.TYPE_CLASS_TEXT -> variation in setOf(
-                EditorInfo.TYPE_TEXT_VARIATION_PASSWORD,
-                EditorInfo.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
-                EditorInfo.TYPE_TEXT_VARIATION_WEB_PASSWORD,
-            )
-            EditorInfo.TYPE_CLASS_NUMBER -> variation == EditorInfo.TYPE_NUMBER_VARIATION_PASSWORD
-            else -> false
-        }
-    }
-
-    private fun disabledReasonFor(attribute: EditorInfo?): String? {
-        if (attribute == null) return "No input field"
-        if (!isUserUnlocked()) return "Device locked (Direct Boot)"
-        if (isPasswordField(attribute)) return "Password field (McPhee off)"
-        val inputType = attribute.inputType
-        val cls = inputType and EditorInfo.TYPE_MASK_CLASS
-        if (cls == EditorInfo.TYPE_CLASS_NUMBER || cls == EditorInfo.TYPE_CLASS_PHONE || cls == EditorInfo.TYPE_CLASS_DATETIME) {
-            return "Numeric field"
-        }
-        if ((inputType and EditorInfo.TYPE_TEXT_FLAG_NO_SUGGESTIONS) != 0) {
-            return "No-suggestions field"
-        }
-        return null
-    }
+    private fun computeFieldPolicy(attribute: EditorInfo?): FieldPolicy =
+        FieldPolicy.fromEditorInfo(
+            info = attribute,
+            honorAppNoSuggestions = if (::prefsStore.isInitialized) prefsStore.honorAppNoSuggestions else false,
+            isUserUnlocked = isUserUnlocked(),
+        )
 
     private fun layoutForEditorInfo(attribute: EditorInfo?): KeyboardLayout {
         val cls = (attribute?.inputType ?: EditorInfo.TYPE_CLASS_TEXT) and EditorInfo.TYPE_MASK_CLASS
@@ -7469,6 +7663,7 @@ class KeyboardService :
         private const val REFRESH_DEBOUNCE_MS = 60L
         private const val DELETE_REFRESH_DEBOUNCE_MS = 55L
         private const val TRANSIENT_NOTICE_MS = 2500L
+        private const val WRITER_RETURN_SETTLE_MS = 350L
         private const val SWIPE_SELECTION_GRACE_MS = 600L
         private const val AUTO_SPACE_SELECTION_GRACE_MS = 1200L
         private const val TOUCH_CALIBRATION_REFRESH_MS = 60_000L

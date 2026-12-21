@@ -1,5 +1,7 @@
 package com.fuseki.mcpheekeyboard
 
+import android.text.InputType
+import android.view.inputmethod.EditorInfo
 import com.fuseki.mcpheekeyboard.clipboard.ClipItem
 import com.fuseki.mcpheekeyboard.clipboard.ClipKind
 import com.fuseki.mcpheekeyboard.llm.LlmClient
@@ -9,6 +11,8 @@ import com.fuseki.mcpheekeyboard.llm.LlmWireFormat
 import com.fuseki.mcpheekeyboard.mcphee.FieldPolicy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -103,5 +107,111 @@ class Step5ModelsAndPoliciesTest {
         assertTrue(priv.isSensitiveField)
         assertFalse(priv.allowPrivateSnippets)
         assertFalse(priv.allowTelemetry)
+    }
+
+    @Test
+    fun fieldPolicyIgnoresAppNoSuggestionsByDefaultAndStillProtectsPasswordsAndNumericFields() {
+        fun info(inputType: Int, imeOptions: Int = 0) = EditorInfo().apply {
+            this.inputType = inputType
+            this.imeOptions = imeOptions
+        }
+
+        // Google Search (TYPE_TEXT_FLAG_NO_SUGGESTIONS) and Gemini (NO_SUGGESTIONS | AUTO_CORRECT):
+        // default honorAppNoSuggestions=false keeps suggestions, auto-correct, and analysis active.
+        val googleSearch = FieldPolicy.fromEditorInfo(
+            info(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS),
+        )
+        assertTrue(googleSearch.appRequestedNoSuggestions)
+        assertTrue(googleSearch.allowSuggestions)
+        assertTrue(googleSearch.allowAutoCorrect)
+        assertTrue(googleSearch.allowAutoCap)
+        assertTrue(googleSearch.allowAnalysis)
+        assertNull(googleSearch.disabledReason)
+
+        val geminiPrompt = FieldPolicy.fromEditorInfo(
+            info(
+                InputType.TYPE_CLASS_TEXT or
+                    InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or
+                    InputType.TYPE_TEXT_FLAG_AUTO_CORRECT or
+                    InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                    InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS,
+            ),
+        )
+        assertTrue(geminiPrompt.allowSuggestions)
+        assertTrue(geminiPrompt.allowAutoCorrect)
+        assertNull(geminiPrompt.disabledReason)
+
+        // Firefox URL bar / email fields stay active by default.
+        val uriField = FieldPolicy.fromEditorInfo(
+            info(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI),
+        )
+        assertTrue(uriField.isUriOrEmailField)
+        assertTrue(uriField.allowSuggestions)
+        assertTrue(uriField.allowAutoCorrect)
+        assertNull(uriField.disabledReason)
+
+        // Opt-in honorAppNoSuggestions=true respects both NO_SUGGESTIONS and URI/email fields.
+        val honoredSearch = FieldPolicy.fromEditorInfo(
+            info(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS),
+            honorAppNoSuggestions = true,
+        )
+        assertFalse(honoredSearch.allowSuggestions)
+        assertFalse(honoredSearch.allowAutoCorrect)
+        assertEquals("No-suggestions field", honoredSearch.disabledReason)
+
+        val honoredUri = FieldPolicy.fromEditorInfo(
+            info(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI),
+            honorAppNoSuggestions = true,
+        )
+        assertFalse(honoredUri.allowAutoCorrect)
+        assertEquals("URL / email field", honoredUri.disabledReason)
+
+        // Password fields stay strictly gated regardless of honorAppNoSuggestions.
+        for (pwType in listOf(
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD,
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD,
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
+            InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD,
+        )) {
+            val pw = FieldPolicy.fromEditorInfo(info(pwType), honorAppNoSuggestions = false)
+            assertTrue("Expected password flag for 0x${pwType.toString(16)}", pw.isPasswordField)
+            assertTrue(pw.isSensitiveField)
+            assertFalse(pw.allowSuggestions)
+            assertFalse(pw.allowAutoCorrect)
+            assertFalse(pw.allowAnalysis)
+            assertFalse(pw.allowTelemetry)
+            assertFalse(pw.allowAi)
+            assertFalse(pw.allowClipboardCapture)
+            assertFalse(pw.allowPrivateSnippets)
+            assertNotNull(pw.disabledReason)
+        }
+
+        // Numeric fields stay gated.
+        val num = FieldPolicy.fromEditorInfo(info(InputType.TYPE_CLASS_NUMBER), honorAppNoSuggestions = false)
+        assertTrue(num.isNumericOrCodeField)
+        assertFalse(num.allowAutoCorrect)
+        assertEquals("Numeric field", num.disabledReason)
+
+        // Incognito fields keep privacy guards ON while still allowing suggestions and auto-correct.
+        val incog = FieldPolicy.fromEditorInfo(
+            info(InputType.TYPE_CLASS_TEXT, imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING),
+        )
+        assertTrue(incog.isIncognitoField)
+        assertTrue(incog.isSensitiveField)
+        assertFalse(incog.allowTelemetry)
+        assertFalse(incog.allowAi)
+        assertFalse(incog.allowPrivateSnippets)
+        assertTrue(incog.allowSuggestions)
+        assertTrue(incog.allowAutoCorrect)
+        assertNull(incog.disabledReason)
+
+        // Direct Boot lock and null EditorInfo both gate text assist cleanly.
+        val locked = FieldPolicy.fromEditorInfo(info(InputType.TYPE_CLASS_TEXT), isUserUnlocked = false)
+        assertFalse(locked.allowSuggestions)
+        assertEquals("Device locked (Direct Boot)", locked.disabledReason)
+
+        val noField = FieldPolicy.fromEditorInfo(null)
+        assertFalse(noField.allowSuggestions)
+        assertEquals("No input field", noField.disabledReason)
     }
 }

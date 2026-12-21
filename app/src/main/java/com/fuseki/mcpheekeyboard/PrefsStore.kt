@@ -70,6 +70,14 @@ class PrefsStore(context: Context) {
         get() = prefs.getBoolean(KEY_AUTO_CORRECT, true)
         set(value) = prefs.edit().putBoolean(KEY_AUTO_CORRECT, value).apply()
 
+    /**
+     * When false (default), app `TYPE_TEXT_FLAG_NO_SUGGESTIONS` and URI/email hints do not shut off
+     * suggestions, combined-key disambiguation, or autocorrect. Password and numeric fields remain gated.
+     */
+    var honorAppNoSuggestions: Boolean
+        get() = prefs.getBoolean(KEY_HONOR_APP_NO_SUGGESTIONS, false)
+        set(value) = prefs.edit().putBoolean(KEY_HONOR_APP_NO_SUGGESTIONS, value).apply()
+
     var slideTypingEnabled: Boolean
         get() = prefs.getBoolean(KEY_SLIDE_TYPING, true)
         set(value) = prefs.edit().putBoolean(KEY_SLIDE_TYPING, value).apply()
@@ -644,6 +652,7 @@ class PrefsStore(context: Context) {
         private const val KEY_ALWAYS_UPPERCASE_KEYS = "always_uppercase_keys"
         private const val KEY_AUTO_CAP = "auto_cap_enabled"
         private const val KEY_AUTO_CORRECT = "auto_correct_enabled"
+        private const val KEY_HONOR_APP_NO_SUGGESTIONS = "honor_app_no_suggestions"
         private const val KEY_SLIDE_TYPING = "slide_typing_enabled"
         private const val KEY_TELEMETRY = "telemetry_enabled"
         private const val KEY_WRITING_ARCHIVE = "writing_archive_enabled"

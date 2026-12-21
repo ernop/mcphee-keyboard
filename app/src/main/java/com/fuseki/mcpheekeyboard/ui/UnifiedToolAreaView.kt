@@ -952,6 +952,17 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         setVis(lowerChipScroll, if (showVoiceBanner) View.GONE else View.VISIBLE)
 
         if (fieldDisabledReason != null) {
+            if (pendingWriterDraftWords > 0) {
+                bindLower(
+                    label = "Apply Writer (${pendingWriterDraftWords}w)",
+                    bgColor = swipeCandidateBg,
+                    fgColor = accentColor,
+                    bold = true,
+                    highlighted = true,
+                ) {
+                    listener?.onApplyPendingWriterDraft()
+                }
+            }
             bindLower(fieldDisabledReason, btnSurface, textSecondary, bold = false, strokeColor = null)
         } else if (voiceListening) {
             val partial = voicePartialText?.trim().orEmpty()

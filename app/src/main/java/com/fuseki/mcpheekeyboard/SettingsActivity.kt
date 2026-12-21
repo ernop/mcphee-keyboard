@@ -85,6 +85,7 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var checkAlwaysUppercaseKeys: CheckBox
     private lateinit var checkAutoCap: CheckBox
     private lateinit var checkAutoCorrect: CheckBox
+    private lateinit var checkHonorAppNoSuggestions: CheckBox
     private lateinit var checkSlideTyping: CheckBox
     private lateinit var checkTelemetry: CheckBox
     private lateinit var checkWritingArchive: CheckBox
@@ -422,6 +423,7 @@ class SettingsActivity : AppCompatActivity() {
         checkAlwaysUppercaseKeys = findViewById(R.id.checkAlwaysUppercaseKeys)
         checkAutoCap = findViewById(R.id.checkAutoCap)
         checkAutoCorrect = findViewById(R.id.checkAutoCorrect)
+        checkHonorAppNoSuggestions = findViewById(R.id.checkHonorAppNoSuggestions)
         checkSlideTyping = findViewById(R.id.checkSlideTyping)
         checkTelemetry = findViewById(R.id.checkTelemetry)
         designGroup = findViewById(R.id.radioGroupQwertyDesign)
@@ -498,6 +500,10 @@ class SettingsActivity : AppCompatActivity() {
             if (isSyncingPrefViews) return@setOnCheckedChangeListener
             prefsStore.autoCorrectEnabled = isChecked
         }
+        checkHonorAppNoSuggestions.setOnCheckedChangeListener { _, isChecked ->
+            if (isSyncingPrefViews) return@setOnCheckedChangeListener
+            prefsStore.honorAppNoSuggestions = isChecked
+        }
         checkSlideTyping.setOnCheckedChangeListener { _, isChecked ->
             if (isSyncingPrefViews) return@setOnCheckedChangeListener
             prefsStore.slideTypingEnabled = isChecked
@@ -550,6 +556,7 @@ class SettingsActivity : AppCompatActivity() {
             checkAlwaysUppercaseKeys.isChecked = prefsStore.alwaysUppercaseKeys
             checkAutoCap.isChecked = prefsStore.autoCapEnabled
             checkAutoCorrect.isChecked = prefsStore.autoCorrectEnabled
+            checkHonorAppNoSuggestions.isChecked = prefsStore.honorAppNoSuggestions
             checkSlideTyping.isChecked = prefsStore.slideTypingEnabled
             checkTelemetry.isChecked = prefsStore.telemetryEnabled
             if (::checkWritingArchive.isInitialized) {
