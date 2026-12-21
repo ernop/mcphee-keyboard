@@ -104,6 +104,27 @@
       "mustNotContainKinds": ["word", "culture"]
     },
     {
+      "id": "unified-vocabulary-places-computing-and-everyday-accepted",
+      "text": "Cupertino Palo Alto Los Gatos dumpsys nav cron vibecoders ADB OEM SLO pho botlike checkboxes UK PC AI.",
+      "profile": "standard",
+      "mustNotContainKinds": ["word", "culture"]
+    },
+    {
+      "id": "unified-vocabulary-lowercase-place-flags-culture",
+      "text": "Visit cupertino and check adb.",
+      "profile": "standard",
+      "expectedIssueValues": [
+        { "kind": "culture", "value": "cupertino", "expected": "Cupertino" },
+        { "kind": "culture", "value": "adb", "expected": "ADB" }
+      ]
+    },
+    {
+      "id": "common-person-names-accepted-across-platforms",
+      "text": "Mila Kowalski and O'Reilly visited Alvarado.",
+      "profile": "standard",
+      "mustNotContainKinds": ["word", "culture"]
+    },
+    {
       "id": "core-non-prose-exclusions",
       "text": "Visit https://example.com/teh or email user@example.com or run `teh_var`.",
       "profile": "standard",

@@ -2,14 +2,23 @@
 
 # Keyboard vocabulary
 
-The frequency file supplies ranks and stable bigram IDs. A frequent web token can
-still be markup. A word missing from the file can still be useful to type.
+All shared linguistic assets live upstream in `../mcphee` and sync verbatim into
+`app/src/main/assets/mcphee/` via `./scripts/sync-mcphee.sh` (verified with
+`--check`). There are no Android-only dictionary forks.
+
+The upstream frequency list (`vendor/wordfreq/en-30k.txt`) and bigram table
+(`vendor/wordfreq/en-bigrams.txt`) are cleaned at build time in upstream `mcphee`
+(`scripts/build-lexicon.py`), so shipped frequency rows contain verified US English
+words and contractions with zero runtime-discarded junk tokens.
 
 Tap and swipe share the index builder in `LexiconConstants.kt`. It combines the
-active Hunspell dictionary, common names, the shared McPhee rules and
-[`keyboard-vocabulary.json`](../app/src/main/assets/mcphee/keyboard-vocabulary.json).
-The last file holds public keyboard additions, reviewed exclusions and ranking
-decisions. It lives outside the synced vendor and spec directories. Multiword
+active `en_US_2026` Hunspell dictionary, the synced common US person names
+(`vendor/names/common-names-en.txt`), the shared rules (`spec/rules.json`), and
+the unified curated vocabulary
+([`spec/vocabulary.json`](../app/src/main/assets/mcphee/spec/vocabulary.json)).
+`spec/vocabulary.json` holds ranked modern words, two-letter words and acronyms,
+brands, places, computing terms, conversational terms, everyday words, crawl
+exclusions, and editorial abbreviations for both Web McPhee and Android. Multiword
 place names are indexed one word at a time. Ordinary lowercase spellings take
 precedence when a name shares the same letters.
 

@@ -29,7 +29,7 @@ class KeyboardVocabularyTest {
     @Test
     fun literalWordsSurviveAndHaveCanonicalDisplayForms() {
         for (word in publicWords + listOf("Kubernetes", "GitHub", "Seattle", "Portland", "GPT",
-            "HTML", "BTW", "tats", "vape", "kale", "yawn", "zest", "centre", "colour", "ssh")) {
+            "HTML", "BTW", "tats", "vape", "kale", "yawn", "zest", "ssh")) {
             val lower = word.lowercase()
             assertTrue(word, tap.isKnownWord(lower))
             assertFalse(word, tap.needsBoundaryAutoCorrectCheck(lower))
@@ -37,7 +37,15 @@ class KeyboardVocabularyTest {
             assertTrue("$word: $choices", choices.any { it.word == word && !it.autoCommit })
         }
         assertEquals("SSH", tap.suggest("SSH").first().word)
-        for (junk in "teh taht dont http www nbsp href gif abbr advt xxiv".split(' ')) {
+        for (ac in listOf("AI", "UI", "UX", "SF", "OS", "PC", "IP")) {
+            assertTrue(ac, tap.isKnownWord(ac))
+            assertFalse(ac, tap.needsBoundaryAutoCorrectCheck(ac))
+            assertEquals(ac, tap.suggest(ac).first().word)
+            val lowChoices = tap.suggest(ac.lowercase())
+            assertTrue("$ac lowercase: $lowChoices", lowChoices.any { it.word == ac && !it.autoCommit })
+        }
+        assertTrue("lowercase 'os' still allows typo recovery", tap.needsBoundaryAutoCorrectCheck("os"))
+        for (junk in "teh taht dont http www nbsp href gif abbr advt xxiv amongst colour".split(' ')) {
             assertFalse(junk, tap.isKnownWord(junk))
             assertTrue(junk, tap.needsBoundaryAutoCorrectCheck(junk))
         }
@@ -51,9 +59,28 @@ class KeyboardVocabularyTest {
     }
 
     @Test
+    fun shippedFrequencyLexiconHasZeroDiscardedRows() {
+        val rawWords = LexiconConstants.parseWordList(TestLexiconAssets.en30kText)
+        assertTrue("Expected cleaned en-30k.txt > 20k words", rawWords.size > 20_000)
+        val rejected = rawWords.filter { w ->
+            w.length >= 2 && '\'' !in w &&
+                TestLexiconAssets.lexiconFilter.classify(w) == LexiconWordTier.REJECTED
+        }
+        assertTrue(
+            "Shipped en-30k.txt must have zero runtime-discarded rows (got ${rejected.size}: ${rejected.take(10)})",
+            rejected.isEmpty(),
+        )
+    }
+
+    @Test
     fun reviewedWordsAndUnrankedFourLetterEntriesStayReachable() {
-        for (key in McPheeSpec.get().keyboard.displayByLower.keys) {
-            assertTrue(key, tap.isKnownWord(key))
+        val vocab = McPheeSpec.get().vocabulary
+        for ((key, display) in vocab.displayByLower) {
+            if (key in vocab.shortAcronymsByLower) {
+                assertTrue(display, tap.isKnownWord(display))
+            } else {
+                assertTrue(key, tap.isKnownWord(key))
+            }
         }
         val ranked = LexiconConstants.parseWordList(TestLexiconAssets.en30kText).toHashSet()
         TestLexiconAssets.lexiconFilter.forEachExtension(4, includeLongLower = false) { key, display ->

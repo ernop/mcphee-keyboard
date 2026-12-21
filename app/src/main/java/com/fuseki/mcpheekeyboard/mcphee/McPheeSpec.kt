@@ -18,7 +18,6 @@ import kotlin.math.hypot
 data class McPheeSpecJson(
     val version: String,
     val baseDictionaryPolicy: String,
-    val modernSupplement: ModernSupplementSpec,
     val profiles: Map<String, ProfileSpec>,
     val formalityLevels: List<FormalityLevelSpec>,
     val capsStyles: List<CapsStyleSpec>,
@@ -34,12 +33,6 @@ data class McPheeSpecJson(
     val nonProseExclusions: NonProseExclusionsSpec,
     val viterbiScoring: ViterbiScoringSpec,
     val telemetrySchema: TelemetrySchemaSpec = TelemetrySchemaSpec(),
-)
-
-@Serializable
-data class ModernSupplementSpec(
-    val lowercase: List<String>,
-    val cased: Map<String, String>,
 )
 
 @Serializable
@@ -137,34 +130,66 @@ data class TelemetrySchemaSpec(
     val modalities: List<String> = emptyList(),
 )
 
-/** Keyboard-specific vocabulary is versioned separately from the synced cross-platform rules. */
+/**
+ * Canonical cross-platform curated vocabulary deserialized verbatim from
+ * `spec/vocabulary.json` (synced via `scripts/sync-mcphee.sh` from sibling `../mcphee`).
+ */
 @Serializable
-class KeyboardVocabulary(
+class McPheeVocabulary(
     val ranked: Map<String, Int>,
     val shortWords: Set<String>,
+    val shortAcronyms: Set<String> = emptySet(),
     val words: Map<String, List<String>>,
     val excluded: Set<String>,
     val editorial: Set<String>,
     val extraTypos: Set<String>,
 ) {
     @kotlinx.serialization.Transient
-    val displayByLower = words.values.flatten().associateBy { it.lowercase(Locale.US) }
+    val shortAcronymsByLower: Map<String, String> = shortAcronyms.associateBy { it.lowercase(Locale.US) }
+
+    @kotlinx.serialization.Transient
+    val displayByLower: Map<String, String> = buildMap {
+        for (w in shortAcronyms) put(w.lowercase(Locale.US), w)
+        for (group in words.values) {
+            for (w in group) {
+                val low = w.lowercase(Locale.US)
+                require(put(low, w) == null) { "Duplicate vocabulary entry: $w" }
+            }
+        }
+    }
+
+    @kotlinx.serialization.Transient
+    val lowercaseWords: Set<String> = buildSet {
+        addAll(ranked.keys)
+        addAll(shortWords)
+        for ((low, display) in displayByLower) {
+            if (low == display) add(low)
+        }
+    }
+
+    @kotlinx.serialization.Transient
+    val casedByLower: Map<String, String> = buildMap {
+        for ((low, display) in displayByLower) {
+            if (low != display) put(low, display)
+        }
+    }
+
+    @kotlinx.serialization.Transient
+    val casedExact: Set<String> = casedByLower.values.toHashSet()
 
     init {
-        require(displayByLower.size == words.values.sumOf { it.size })
+        require(shortWords.all { it.length == 2 && it.all { c -> c in 'a'..'z' } })
+        require(shortAcronyms.all { it.length == 2 && it.all { c -> c in 'A'..'Z' } })
+        require(shortWords.none { it in shortAcronymsByLower })
         require(displayByLower.keys.all { key -> key.all { it in 'a'..'z' } && key !in excluded })
     }
 }
 
-class McPheeSpec private constructor(val raw: McPheeSpecJson, val keyboard: KeyboardVocabulary) {
+class McPheeSpec private constructor(val raw: McPheeSpecJson, val vocabulary: McPheeVocabulary) {
     val version: String = raw.version
-    val modernLowercase: Set<String> = raw.modernSupplement.lowercase.toHashSet()
-    val modernCasedByLower: Map<String, String> = raw.modernSupplement.cased
-    val modernCasedExact: Set<String> = raw.modernSupplement.cased.values.toHashSet()
-    val modernAllLowercase: Set<String> = buildSet {
-        addAll(modernLowercase)
-        addAll(modernCasedByLower.keys)
-    }
+    val vocabLowercase: Set<String> = vocabulary.lowercaseWords
+    val vocabCasedByLower: Map<String, String> = vocabulary.casedByLower
+    val vocabCasedExact: Set<String> = vocabulary.casedExact
 
     val cultureAllcaps: Map<String, String> = raw.cultureAllcaps
     val cultureWords: Set<String> = raw.cultureWords.toHashSet()
@@ -218,15 +243,17 @@ class McPheeSpec private constructor(val raw: McPheeSpecJson, val keyboard: Keyb
 
     companion object {
         const val ASSET_PATH = "spec/rules.json"
+        const val VOCABULARY_PATH = "spec/vocabulary.json"
         private val json = Json { ignoreUnknownKeys = true }
 
         @Volatile
         private var cached: McPheeSpec? = null
 
-        private const val KEYBOARD_PATH = "keyboard-vocabulary.json"
-
         private fun parse(read: (String) -> String): McPheeSpec {
-            val parsed = McPheeSpec(json.decodeFromString(read(ASSET_PATH)), Json.decodeFromString(read(KEYBOARD_PATH)))
+            val parsed = McPheeSpec(
+                json.decodeFromString(read(ASSET_PATH)),
+                json.decodeFromString(read(VOCABULARY_PATH)),
+            )
             cached = parsed
             return parsed
         }

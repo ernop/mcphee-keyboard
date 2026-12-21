@@ -251,7 +251,7 @@ class TapWordSuggester private constructor(
         if (rawWord.isEmpty()) return false
         val lower = rawWord.replace('\u2019', '\'').lowercase(Locale.US)
         val overlay = userOverlay
-        return entryByLower[lower]?.ambiguous == false ||
+        return entryByLower[lower]?.let { !it.ambiguous || (it.isProperNoun && it.display == rawWord) } == true ||
             overlay.customLowerToDisplay.containsKey(lower) ||
             overlay.contactLowerToDisplay.containsKey(lower) ||
             overlay.contactLettersToDisplay.containsKey(lower) ||
@@ -376,7 +376,7 @@ class TapWordSuggester private constructor(
         }
         val entry = entryByLower[lower]
         if (entry != null) {
-            if (entry.ambiguous) return true
+            if (entry.ambiguous) return !(entry.isProperNoun && entry.display == rawWord)
             if (!entry.isPersonName) return false
             return entry.display != rawWord
         }
@@ -465,7 +465,9 @@ class TapWordSuggester private constructor(
             null
         }
         val contactDisplay = overlay.contactLowerToDisplay[lower] ?: overlay.contactLettersToDisplay[lower]
-        val isStandardKnownEntry = knownEntry != null && !knownEntry.isPersonName && !knownEntry.ambiguous
+        val isExplicitProperLiteral = knownEntry != null && knownEntry.isProperNoun && knownEntry.display == rawWord
+        val isAmbiguousLiteral = knownEntry?.ambiguous == true && !isExplicitProperLiteral
+        val isStandardKnownEntry = knownEntry != null && !knownEntry.isPersonName && !isAmbiguousLiteral
         val isKnownPersonName = !isUserWord && (
             (knownEntry != null && knownEntry.isPersonName) ||
                 (contactDisplay != null && !isStandardKnownEntry)
@@ -634,7 +636,13 @@ class TapWordSuggester private constructor(
         if (ambiguousSpec != null && !isUserWord && knownEntry != null) {
             val contrStyled = styleCandidate(rawWord, ambiguousSpec.display)
             var litScore = lmBits(knownEntry.rank, knownEntry.wordId, lower, ctx)
-            var contrScore = lmBits(ambiguousSpec.rank, wordToId[ambiguousSpec.letters] ?: -1, ambiguousSpec.display.lowercase(Locale.US), ctx)
+            val contrLow = ambiguousSpec.display.lowercase(Locale.US)
+            var contrScore = lmBits(
+                ambiguousSpec.rank,
+                wordToId[contrLow] ?: wordToId[ambiguousSpec.letters] ?: -1,
+                contrLow,
+                ctx,
+            )
             when {
                 prevNorm != null && prevNorm in PREV_CONTRACTION_CUES -> contrScore -= 3.2f
                 prevNorm != null && prevNorm in PREV_LITERAL_CUES -> litScore -= 2.8f
@@ -655,7 +663,7 @@ class TapWordSuggester private constructor(
         }
 
         // A rare literal can be correct and still deserve the usual visual repair choices.
-        val keepLiteral = knownEntry?.exactOnly == true && !knownEntry.ambiguous && !isUserWord
+        val keepLiteral = curated == null && knownEntry?.exactOnly == true && !isAmbiguousLiteral && !isUserWord
         val suggestRepairs = !isKnownWord || (includeRealWordNeighbors && keepLiteral)
         // 4. Spatial touch-coordinate, unrestricted OSA<=2 typos, and real-word neighbor surfacing
         if (isAsciiLetters && lower.length in 2..MAX_SPATIAL_LEN) {
@@ -818,7 +826,7 @@ class TapWordSuggester private constructor(
             )
         }
 
-        val manualLiteral = knownEntry?.ambiguous == true && !isUserWord && lower !in cands
+        val manualLiteral = isAmbiguousLiteral && !isUserWord && lower !in cands
         if (manualLiteral) {
             val score = lmBits(knownEntry.rank, knownEntry.wordId, lower, ctx)
             push(styleCandidate(rawWord, knownEntry.display), TapSuggestion.Kind.LITERAL, score, false)
@@ -2671,7 +2679,7 @@ class TapWordSuggester private constructor(
 
             for (spec in LexiconConstants.CONTRACTIONS) {
                 val low = spec.display.lowercase(Locale.US)
-                registerEntry(LexEntry(low, spec.display, spec.rank, wordToId[spec.letters] ?: -1))
+                registerEntry(LexEntry(low, spec.display, spec.rank, wordToId[low] ?: wordToId[spec.letters] ?: -1))
             }
 
             lexiconFilter.forEachIndexedWord(rawWords, wordToId, commonNames, MAX_SPATIAL_LEN, includeLongLower = true) { word ->

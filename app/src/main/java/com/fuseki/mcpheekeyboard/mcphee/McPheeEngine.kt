@@ -1,5 +1,6 @@
 package com.fuseki.mcpheekeyboard.mcphee
 
+import com.fuseki.mcpheekeyboard.swipe.LexiconConstants
 import com.fuseki.mcpheekeyboard.swipe.SwipeBigramTable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -133,6 +134,8 @@ class McPheeEngine(
         val wordToId: HashMap<String, Int>,
         val origins: OriginData,
         val allRepRules: List<Pair<String, String>>,
+        val commonNamesExact: HashSet<String>,
+        val commonNamesByLower: HashMap<String, String>,
     ) {
         // Canonical base dictionary policy: en_US_2026 is the sole default base when loaded
         // (matching Web McPhee 03-checker.js), leaving legacy en_US optional only if dict2026 is absent.
@@ -247,6 +250,18 @@ class McPheeEngine(
                     val originsDef = async {
                         parseOrigins(assetLoader.readText("vendor/etymology/en-origins.txt"))
                     }
+                    val namesDef = async {
+                        val names = LexiconConstants.parseCommonNames(
+                            assetLoader.readText("vendor/names/common-names-en.txt"),
+                        )
+                        val exact = HashSet<String>(names.size * 2)
+                        val byLower = HashMap<String, String>(names.size * 2)
+                        for (name in names) {
+                            exact.add(name)
+                            byLower.putIfAbsent(name.lowercase(Locale.US), name)
+                        }
+                        exact to byLower
+                    }
                     val harperDef = async {
                         HarperGrammarBridge.ensureLoaded()
                     }
@@ -255,9 +270,10 @@ class McPheeEngine(
                     val (fMap, idMap) = freqDef.await()
                     val bg = bigramDef.await()
                     val orig = originsDef.await()
+                    val (namesExact, namesByLower) = namesDef.await()
                     harperDef.await()
                     val reps = LinkedHashSet<Pair<String, String>>(d26?.repRules ?: p.repRules)
-                    EngineData(loadedSpec, p, d26, fMap, bg, idMap, orig, reps.toList())
+                    EngineData(loadedSpec, p, d26, fMap, bg, idMap, orig, reps.toList(), namesExact, namesByLower)
                 }
             }
             val engineData = loaded!!
@@ -914,8 +930,9 @@ class McPheeEngine(
                     !snap.personalTypos.containsKey(lower) && !COMMON_TYPOS.containsKey(lower)
                 ) {
                     expected = cultureExpected(lower)
-                    if (expected == null && cls == "unknown" && lower.isNotEmpty() && dictHas(engineData, titleCase(lower))) {
-                        expected = titleCase(lower)
+                    if (expected == null && cls == "unknown" && lower.isNotEmpty()) {
+                        expected = engineData.commonNamesByLower[lower]
+                            ?: if (dictHas(engineData, titleCase(lower))) titleCase(lower) else null
                     }
                     if (expected == null && cls == "misspelled" && lower.length >= 3 && dictHas(engineData, lower.uppercase(Locale.US))) {
                         expected = lower.uppercase(Locale.US)
@@ -1334,7 +1351,10 @@ class McPheeEngine(
     // ---- Dictionary, Classification & Suggestion Engine ----
 
     private fun dictHas(engineData: EngineData, word: String): Boolean {
-        if (engineData.spec.modernLowercase.contains(word) || engineData.spec.modernCasedExact.contains(word)) {
+        if (engineData.spec.vocabLowercase.contains(word) || engineData.spec.vocabCasedExact.contains(word)) {
+            return true
+        }
+        if (engineData.commonNamesExact.contains(word)) {
             return true
         }
         for (d in engineData.dicts) {
@@ -1495,13 +1515,14 @@ class McPheeEngine(
             return "misspelled"
         }
         val plain = normalizePlain(word)
-        if (lower in engineData.spec.keyboard.displayByLower || lower in engineData.spec.keyboard.ranked) return "ok"
         if (dictHas(engineData, plain) || dictHas(engineData, lower)) return "ok"
         if (!isAsciiWord(word)) return "unknown"
         if (isTitleCase(word) && lookupAutofix(lower, snap) != null) return "misspelled"
         if (word != word.lowercase(Locale.US)) return "unknown"
-        if (engineData.spec.modernCasedByLower.containsKey(lower)) return "unknown"
-        if (lower.length >= 3 && dictHas(engineData, titleCase(plain))) return "unknown"
+        if (engineData.spec.vocabCasedByLower.containsKey(lower)) return "unknown"
+        if (lower.length >= 3 && (dictHas(engineData, titleCase(plain)) || engineData.commonNamesByLower.containsKey(lower))) {
+            return "unknown"
+        }
         return "misspelled"
     }
 
@@ -1511,7 +1532,6 @@ class McPheeEngine(
         if (lower.length == 1) return lower == "a" || lower == "i"
         if (!isAsciiWord(word)) return false
         if (snap.custom.contains(lower)) return true
-        if (lower in engineData.spec.keyboard.displayByLower || lower in engineData.spec.keyboard.ranked) return true
         val plain = normalizePlain(word)
         if (dictHas(engineData, plain) || dictHas(engineData, lower)) return true
         val pi = pronounIForm(lower)
@@ -3356,7 +3376,7 @@ class McPheeEngine(
 
         private fun cultureExpected(lower: String): String? =
             CULTURE_ALLCAPS[lower]
-                ?: McPheeSpec.get().modernCasedByLower[lower]
+                ?: McPheeSpec.get().vocabCasedByLower[lower]
                 ?: if (CULTURE_WORDS.contains(lower)) titleCase(lower) else null
 
         private fun originStemCandidates(spec: McPheeSpec, lower: String): List<String> {

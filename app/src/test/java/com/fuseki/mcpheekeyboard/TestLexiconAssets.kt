@@ -19,7 +19,7 @@ internal object TestLexiconAssets {
     }
 
     val commonNamesText: String by lazy {
-        Files.readString(Path.of("src/main/assets/names/common-names-en.txt"))
+        Files.readString(mcpheeRoot.resolve("vendor/names/common-names-en.txt"))
     }
 
     val commonNames: List<String> by lazy {

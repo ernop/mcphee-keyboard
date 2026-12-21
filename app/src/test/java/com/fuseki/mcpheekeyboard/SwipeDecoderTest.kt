@@ -382,7 +382,7 @@ class SwipeDecoderTest {
 
     @Test
     fun filtersJunkTwoLetterCodesAndSupportsBigramBoost() {
-        assertEquals(100_000, bigramTable.size)
+        assertTrue("Expected >95k clean bigrams, got ${bigramTable.size}", bigramTable.size > 95_000)
 
         val wantId = wordToId.getValue("want")
         val toId = wordToId.getValue("to")

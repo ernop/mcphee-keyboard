@@ -302,9 +302,7 @@ object SwipeEngineHolder {
                     val bigramsDef = async { SwipeBigramTable.parse(loader.readText("vendor/wordfreq/en-bigrams.txt")) }
                     val hunspellDef = async { SharedHunspellCache.loadShared(loader) }
                     val namesDef = async {
-                        appContext.assets.open("names/common-names-en.txt").bufferedReader(Charsets.UTF_8).use {
-                            LexiconConstants.parseCommonNames(it.readText())
-                        }
+                        LexiconConstants.parseCommonNames(loader.readText("vendor/names/common-names-en.txt"))
                     }
                     val hunspell = hunspellDef.await()
                     LoadedLexiconAssets(

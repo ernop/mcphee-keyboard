@@ -215,7 +215,7 @@ def load_bundled_dictionaries(assets_dir: Path) -> Tuple[List[str], Set[str], Se
     hunspell_lower, hunspell_cap = load_hunspell_lowercase_words(aff, dic)
 
     names_lower: Set[str] = set()
-    names_path = assets_dir / "names" / "common-names-en.txt"
+    names_path = vendor_dir / "names" / "common-names-en.txt"
     with names_path.open("r", encoding="utf-8") as f:
         for line in f:
             s = line.strip()
@@ -426,15 +426,19 @@ def classify_candidates(
     """Account for each distinct token, including singletons and already covered words."""
     decisions = overrides or {}
     spec = json.loads((ASSETS_DIR / "mcphee/spec/rules.json").read_text(encoding="utf-8"))
-    keyboard = json.loads((ASSETS_DIR / "mcphee/keyboard-vocabulary.json").read_text(encoding="utf-8"))
-    modern = spec["modernSupplement"]
-    reviewed = (set(keyboard["ranked"]) | set(keyboard["shortWords"]) |
-                {item["display"].lower() for item in spec["contractions"]} | set(modern["lowercase"]) | set(modern["cased"]) |
-                {w.lower() for group in keyboard["words"].values() for w in group})
-    blocked = set(spec["commonTypos"]) | set(keyboard["excluded"]) | set(keyboard["extraTypos"])
+    vocab = json.loads((ASSETS_DIR / "mcphee/spec/vocabulary.json").read_text(encoding="utf-8"))
+    vocab_words = [w for group in vocab["words"].values() for w in group]
+    reviewed = (
+        set(vocab["ranked"])
+        | set(vocab["shortWords"])
+        | {w.lower() for w in vocab.get("shortAcronyms", [])}
+        | {item["display"].lower() for item in spec["contractions"]}
+        | {w.lower() for w in vocab_words}
+    )
+    blocked = set(spec["commonTypos"]) | set(vocab["excluded"]) | set(vocab["extraTypos"])
     en30k_set = set(en30k_list)
     # Proximity to another name or acronym is not evidence of a misspelled English word.
-    known = hunspell_lower | set(keyboard["ranked"]) | set(modern["lowercase"])
+    known = hunspell_lower | set(vocab["ranked"]) | {w for w in vocab_words if w == w.lower()}
     rank = {w: i for i, w in enumerate(en30k_list)}
 
     def bundled(low: str) -> Optional[str]:
@@ -447,7 +451,7 @@ def classify_candidates(
         if low in hunspell_lower:
             if low in en30k_set or len(low) >= 5:
                 return "dictionary"
-            if len(low) == 4 and low not in keyboard["editorial"] and not re.fullmatch(
+            if len(low) == 4 and low not in vocab["editorial"] and not re.fullmatch(
                 r"c?(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})", low
             ):
                 return "short_candidate"

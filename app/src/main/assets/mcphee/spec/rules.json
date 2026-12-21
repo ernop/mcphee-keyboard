@@ -1,42 +1,6 @@
 {
-  "version": "3.16.0",
-  "baseDictionaryPolicy": "en_US_2026_plus_supplement",
-  "modernSupplement": {
-    "lowercase": [
-      "pickleball",
-      "onboarding",
-      "chatbot",
-      "chatbots",
-      "telehealth",
-      "wifi",
-      "subagent",
-      "subagents",
-      "unfollow",
-      "rideshare",
-      "fintech",
-      "config",
-      "wishlist",
-      "haha",
-      "omg",
-      "tbh"
-    ],
-    "cased": {
-      "airpods": "AirPods",
-      "iphone": "iPhone",
-      "github": "GitHub",
-      "youtube": "YouTube",
-      "reddit": "Reddit",
-      "openai": "OpenAI",
-      "chatgpt": "ChatGPT",
-      "spotify": "Spotify",
-      "whatsapp": "WhatsApp",
-      "gmail": "Gmail",
-      "https": "HTTPS",
-      "dns": "DNS",
-      "sms": "SMS",
-      "json": "JSON"
-    }
-  },
+  "version": "3.17.0",
+  "baseDictionaryPolicy": "en_US_2026_plus_vocabulary",
   "profiles": {
     "standard": {
       "misspelled": true,

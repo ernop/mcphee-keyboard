@@ -38,13 +38,13 @@ fun interface LexiconFilter {
 
         internal fun fromHunspell(active: HunspellDictionary): LexiconFilter {
             val spec = McPheeSpec.get()
-            val reviewed = spec.keyboard.displayByLower
+            val vocab = spec.vocabulary
             return object : LexiconFilter {
                 override fun classify(wordLower: String): LexiconWordTier = when {
                     wordLower in LexiconConstants.WEB_TYPO_TOKENS -> LexiconWordTier.REJECTED
                     active.isNoSuggestLower(wordLower) -> LexiconWordTier.NO_SUGGEST
-                    active.isSuggestable(wordLower) || wordLower in LexiconConstants.ALLOW_LEN2 ||
-                        wordLower in spec.modernLowercase || wordLower in spec.keyboard.ranked || reviewed[wordLower] == wordLower ->
+                    wordLower in vocab.shortAcronymsByLower -> LexiconWordTier.PROPER_NOUN
+                    active.isSuggestable(wordLower) || wordLower in spec.vocabLowercase ->
                         LexiconWordTier.STANDARD
                     properDisplay(wordLower) != null -> LexiconWordTier.PROPER_NOUN
                     else -> LexiconWordTier.REJECTED
@@ -56,11 +56,11 @@ fun interface LexiconFilter {
                 override fun isNoSuggest(lower: String) = active.isNoSuggestLower(lower)
 
                 override fun properDisplay(lower: String): String? =
-                    spec.modernCasedByLower[lower] ?: reviewed[lower] ?: active.capitalizedDisplay(lower)
+                    spec.vocabCasedByLower[lower] ?: active.capitalizedDisplay(lower)
 
                 override fun forEachExtension(maxLen: Int, includeLongLower: Boolean, emit: (String, String) -> Unit) {
                     active.forEachSuggestableWord(4, if (includeLongLower) maxLen else 4) { w ->
-                        if (w.length == 4 && (w in spec.keyboard.editorial || ROMAN_NUMERAL.matches(w))) {
+                        if (w.length == 4 && (w in vocab.editorial || ROMAN_NUMERAL.matches(w))) {
                             return@forEachSuggestableWord
                         }
                         if (w.all { it in 'a'..'z' }) emit(w, w)
@@ -98,35 +98,39 @@ internal fun LexiconFilter.forEachIndexedWord(
     emit: (IndexedWord) -> Unit,
 ) {
     val spec = McPheeSpec.get()
+    val vocab = spec.vocabulary
     val names = LinkedHashMap<String, String>()
     for (name in commonNames) names.putIfAbsent(LexiconConstants.nameLettersKey(name), name)
     val seen = HashSet<String>()
-    for ((w, rank) in spec.keyboard.ranked) {
+    for ((w, rank) in vocab.ranked) {
         if (classify(w) != LexiconWordTier.NO_SUGGEST && seen.add(w)) {
             emit(IndexedWord(w, w, rank, wordToId[w] ?: -1, LexiconWordTier.STANDARD))
         }
     }
 
-    fun add(w: String, rank: Int, id: Int, exactOnly: Boolean) {
+    fun add(w: String, rank: Int, id: Int, exactOnly: Boolean, ambiguous: Boolean = false) {
         if (!LexiconConstants.isFilteredLexiconWord(w)) return
         val tier = classify(w)
         if (tier == LexiconWordTier.REJECTED || !seen.add(w)) return
         val proper = tier == LexiconWordTier.PROPER_NOUN
         val name = if (proper) names[w] else null
         val display = name ?: if (proper) checkNotNull(properDisplay(w)) else w
-        emit(IndexedWord(w, display, rank, id, tier, name != null, w in names, exactOnly = exactOnly))
+        emit(IndexedWord(w, display, rank, id, tier, name != null, w in names, exactOnly = exactOnly, ambiguous = ambiguous))
     }
 
     for ((i, w) in rawWords.withIndex()) {
-        // An initialism can be an excellent literal match without a reliable crawl frequency
-        // (file types and markup appear on nearly every page in some parts of the crawl).
-        val initialism = w.length >= 3 && w.none { it in "aeiouy" } && classify(w) == LexiconWordTier.PROPER_NOUN
-        val supplementOnly = w in spec.keyboard.displayByLower && !isDictionaryWord(w)
-        add(w, if (initialism) EXTENDED_HUNSPELL_RANK else i + 1, i, supplementOnly || initialism)
+        // Two-letter acronyms and vowelless initialisms can be excellent literal matches without
+        // reliable crawl frequencies (file types and state/country codes skew web counts).
+        val shortAcronym = w.length == 2 && w in vocab.shortAcronymsByLower
+        val initialism = shortAcronym ||
+            (w.length >= 3 && w.none { it in "aeiouy" } && classify(w) == LexiconWordTier.PROPER_NOUN)
+        val supplementOnly = w in vocab.displayByLower && !isDictionaryWord(w)
+        add(w, if (initialism) EXTENDED_HUNSPELL_RANK else i + 1, i, supplementOnly || initialism, ambiguous = shortAcronym)
     }
-    var modernRank = 6_000
-    for (w in spec.modernAllLowercase) add(w, modernRank++, wordToId[w] ?: -1, false)
-    for (w in spec.keyboard.displayByLower.keys) add(w, EXTENDED_HUNSPELL_RANK, wordToId[w] ?: -1, true)
+    for (w in vocab.displayByLower.keys) {
+        val shortAcronym = w in vocab.shortAcronymsByLower
+        add(w, EXTENDED_HUNSPELL_RANK, wordToId[w] ?: -1, exactOnly = true, ambiguous = shortAcronym)
+    }
 
     for ((index, item) in names.entries.withIndex()) {
         val (key, display) = item
@@ -159,7 +163,9 @@ internal fun LexiconFilter.forEachIndexedWord(
  */
 object LexiconConstants {
 
-    val ALLOW_LEN2: Set<String> get() = McPheeSpec.get().keyboard.shortWords
+    val ALLOW_LEN2: Set<String> get() = McPheeSpec.get().vocabulary.shortWords
+
+    val SHORT_ACRONYMS_LOWER: Set<String> get() = McPheeSpec.get().vocabulary.shortAcronymsByLower.keys
 
     @Volatile
     private var cachedSpecForContractions: McPheeSpec? = null
@@ -194,7 +200,7 @@ object LexiconConstants {
 
     val WEB_TYPO_TOKENS: Set<String> by lazy {
         val spec = McPheeSpec.get()
-        spec.commonTypos.keys + spec.keyboard.extraTypos + spec.keyboard.excluded
+        spec.commonTypos.keys + spec.vocabulary.extraTypos + spec.vocabulary.excluded
     }
 
     fun parseWordList(en30kText: String): List<String> {
@@ -226,7 +232,7 @@ object LexiconConstants {
     }
 
     /**
-     * Parses `assets/names/common-names-en.txt` preserving canonical display casing
+     * Parses `vendor/names/common-names-en.txt` preserving canonical display casing
      * (e.g. `"Ernest"`, `"McDonald"`, `"O'Brien"`).
      */
     fun parseCommonNames(namesText: String): List<String> {
@@ -261,7 +267,7 @@ object LexiconConstants {
 
     fun isFilteredLexiconWord(word: String): Boolean {
         if (word.length < 2) return false
-        if (word.length == 2 && !ALLOW_LEN2.contains(word)) return false
+        if (word.length == 2 && !ALLOW_LEN2.contains(word) && !SHORT_ACRONYMS_LOWER.contains(word)) return false
         if (word in WEB_TYPO_TOKENS || word.any { it !in 'a'..'z' }) return false
         return true
     }

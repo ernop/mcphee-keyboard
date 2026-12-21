@@ -262,7 +262,7 @@ class SwipeDecoder private constructor(
                     collapsed = collapsed,
                     bucketKey = bucketKey,
                     rank = rank,
-                    wordId = wordToId[lettersOnly] ?: -1,
+                    wordId = wordToId[trimmed.lowercase(Locale.US)] ?: wordToId[lettersOnly] ?: -1,
                     templateLen = tLen,
                     templateXY = tXY,
                     isPersonName = isPersonName,
@@ -735,8 +735,9 @@ class SwipeDecoder private constructor(
             }
 
             for (spec in LexiconConstants.CONTRACTIONS) {
-                addedLower.add(spec.display.lowercase(Locale.US))
-                addEntry(spec.display, spec.letters, spec.rank, wordToId[spec.letters] ?: -1, properNoun = false)
+                val low = spec.display.lowercase(Locale.US)
+                addedLower.add(low)
+                addEntry(spec.display, spec.letters, spec.rank, wordToId[low] ?: wordToId[spec.letters] ?: -1, properNoun = false)
             }
 
             lexiconFilter.forEachIndexedWord(rawWords, wordToId, commonNames, HunspellDictionary.MAX_INDEX_LEN, includeLongLower = false) { word ->
