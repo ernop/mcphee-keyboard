@@ -67,6 +67,9 @@ Run from the repository root:
 # Re-run offline analysis against the latest pulled Android database
 python3 scripts/eval-telemetry.py eval/data/latest.db
 
+# Backfill personal dictionary + Contacts names privately from local corpora (dry-run default)
+python3 scripts/backfill-personal-dict.py --gmail-sent-max 60 [--apply --sync-contacts]
+
 # Analyze PC full-typing telemetry side-by-side with Android (from hub repo mybrowser)
 python3 ../mybrowser/utilities/pc-typing-telemetry/eval_pc_telemetry.py
 
