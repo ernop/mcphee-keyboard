@@ -41,6 +41,16 @@ class McPheeEngineTest {
     }
 
     @Test
+    fun casedVocabularyNeverRecasesALowercaseDictionaryWord() = runBlocking {
+        engine.initialize()
+        val text = "I led the team past a walnut tree and a ram on my android phone using github and japanese"
+        val culture = engine.analyze(text, profile = "standard", caret = null, includeFixes = true)
+            .issues.filter { it.classification == "culture" }.associate { it.value to it.bestFix?.to }
+        // Ordinary words keep their lowercase meaning; spellings with no lowercase meaning still get cased.
+        assertEquals(mapOf("github" to "GitHub", "japanese" to "Japanese"), culture)
+    }
+
+    @Test
     fun initializesCanonicalMcpheeAndReportsTimings() = runBlocking {
         val info = engine.initialize()
         assertEquals(McPheeEngine.ENGINE_VERSION, info.version)

@@ -254,6 +254,12 @@ class CommonNamesTest {
         val explicitShiftCole = suggester.suggestForBoundary("Aole", previousWord = "ask", maxResults = 4)
         assertEquals("Deliberate mid-sentence Shift should promote 'Cole', got $explicitShiftCole", "Cole", explicitShiftCole.firstOrNull()?.word)
         assertTrue(explicitShiftCole.first().autoCommit)
+
+        // A field that capitalizes every word produced that capital, so it is not a deliberate Shift.
+        val autoCapped = suggester.suggestForBoundary("Deian", previousWord = "with", maxResults = 4, leadingCapsAreAutomatic = true)
+        assertEquals("Auto-capitalized 'Deian' must keep 'Began' first, got $autoCapped", "Began", autoCapped.firstOrNull()?.word)
+        assertTrue(autoCapped.first().autoCommit)
+        assertTrue(autoCapped.any { it.word == "Brian" && !it.autoCommit })
     }
 
     @Test

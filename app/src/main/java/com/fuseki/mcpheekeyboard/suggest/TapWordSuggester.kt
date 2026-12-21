@@ -399,6 +399,7 @@ class TapWordSuggester private constructor(
         sessionReverted: Set<String> = emptySet(),
         recentContextWords: Set<String> = emptySet(),
         maxResults: Int = 4,
+        leadingCapsAreAutomatic: Boolean = false,
     ): List<TapSuggestion> = suggestInternal(
         rawWord = rawWord,
         previousWord = previousWord,
@@ -407,6 +408,7 @@ class TapWordSuggester private constructor(
         sessionReverted = sessionReverted,
         recentContextWords = recentContextWords,
         maxResults = maxResults,
+        leadingCapsAreAutomatic = leadingCapsAreAutomatic,
         includeCompletions = false,
         includeRealWordNeighbors = false,
     )
@@ -419,6 +421,7 @@ class TapWordSuggester private constructor(
         sessionReverted: Set<String> = emptySet(),
         recentContextWords: Set<String> = emptySet(),
         maxResults: Int = 4,
+        leadingCapsAreAutomatic: Boolean = false,
     ): List<TapSuggestion> = suggestInternal(
         rawWord = rawWord,
         previousWord = previousWord,
@@ -427,6 +430,7 @@ class TapWordSuggester private constructor(
         sessionReverted = sessionReverted,
         recentContextWords = recentContextWords,
         maxResults = maxResults,
+        leadingCapsAreAutomatic = leadingCapsAreAutomatic,
         includeCompletions = true,
         includeRealWordNeighbors = true,
     )
@@ -439,6 +443,7 @@ class TapWordSuggester private constructor(
         sessionReverted: Set<String>,
         recentContextWords: Set<String>,
         maxResults: Int,
+        leadingCapsAreAutomatic: Boolean,
         includeCompletions: Boolean,
         includeRealWordNeighbors: Boolean,
     ): List<TapSuggestion> {
@@ -474,7 +479,9 @@ class TapWordSuggester private constructor(
         val isKnownWord = isUserWord || isStandardKnownEntry
 
         val prevNorm = previousWord?.replace('\u2019', '\'')?.lowercase(Locale.US)
+        // A capital is deliberate only where auto-capitalization cannot have produced it.
         val isMidSentenceExplicitCap = prevNorm != null &&
+            !leadingCapsAreAutomatic &&
             rawWord.isNotEmpty() &&
             rawWord[0].isUpperCase() &&
             !isAllCaps

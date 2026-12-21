@@ -54,12 +54,12 @@ internal class FieldEditing(
     private val current: () -> Boolean,
     private val readSelection: suspend (SelectAllObservation) -> String?,
 ) {
-    private data class Field(val live: EditorWindow, val original: Pair<Int, Int>)
+    private data class Field(val live: EditorWindow, val original: Pair<Int, Int>, val selectedAll: Boolean)
 
     private suspend fun whole(select: Boolean = false): Field? {
         if (!current()) return null
         val initial = border.extracted()
-        if (!select) border.complete(initial)?.let { return Field(it, it.start to it.end) }
+        if (!select) border.complete(initial)?.let { return Field(it, it.start to it.end, selectedAll = false) }
         val prior = initial ?: border.neighbors()
         val original = prior?.let { it.offset + it.start to it.offset + it.end }
         if (!current() || !ic.finishComposingText() || !ic.performContextMenuAction(android.R.id.selectAll)) {
@@ -76,7 +76,16 @@ internal class FieldEditing(
             }
             return null
         }
-        return Field(live, original ?: (live.start to live.end))
+        return Field(live, original ?: (live.start to live.end), selectedAll = true)
+    }
+
+    /** Puts back the selection Select All replaced, only while the host still shows that field all selected. */
+    private fun restoreSelection(field: Field) {
+        if (!field.selectedAll || !current()) return
+        val now = border.neighbors() ?: return
+        if (now.allSelected && now.text == field.live.text && current()) {
+            ic.setSelection(field.original.first, field.original.second)
+        }
     }
 
     suspend fun selectAll(): EditOutcome =
@@ -88,8 +97,13 @@ internal class FieldEditing(
         val field = whole() ?: return unavailable()
         if (!current()) return EditOutcome.CHANGED
         val text = InputBufferBorder.scrub(field.live.text, packageName)
-        if (text.isEmpty()) return EditOutcome.EMPTY
-        return if (write(text, sensitive)) EditOutcome.APPLIED else EditOutcome.CLIP_FAILED
+        val outcome = when {
+            text.isEmpty() -> EditOutcome.EMPTY
+            write(text, sensitive) -> EditOutcome.APPLIED
+            else -> EditOutcome.CLIP_FAILED
+        }
+        restoreSelection(field)
+        return outcome
     }
 
     fun copySelection(cut: Boolean, write: (String, Boolean) -> Boolean): EditOutcome {
@@ -121,20 +135,27 @@ internal class FieldEditing(
         val w = field.live
         if (InputBufferBorder.scrub(w.text, packageName).isEmpty()) return FieldEditResult(EditOutcome.EMPTY)
         if (!current() || border.complete(w) == null || !current()) return FieldEditResult(unavailable())
-        if (!border.replace(0, w.text.length, "")) return FieldEditResult(EditOutcome.REJECTED)
-        if (!current() || border.empty() == null) return FieldEditResult(EditOutcome.UNCONFIRMED)
+        // Built before deleting, so a deletion the reads cannot confirm can still be undone.
+        // Undo restores only after reading the whole field back as blank.
         val undo = if (sensitive) null else UndoRecord(
             expectedAfterText = "", beforeSlice = w.text, afterStart = 0, afterEnd = 0,
             restoreCaretStart = field.original.first, restoreCaretEnd = field.original.second,
             isFullFieldClear = true,
         )
-        return FieldEditResult(EditOutcome.APPLIED, undo)
+        if (!border.replace(0, w.text.length, "")) return FieldEditResult(EditOutcome.REJECTED, undo)
+        val after = if (current()) border.blank() else null
+        val cleared = after != null && after.text != w.text && current()
+        return FieldEditResult(if (cleared) EditOutcome.APPLIED else EditOutcome.UNCONFIRMED, undo)
     }
 
     fun undo(record: UndoRecord): EditOutcome {
         if (sensitive || !current()) return EditOutcome.CHANGED
-        val w = if (record.isFullFieldClear) border.empty() else border.extracted()
-        if (w == null) return EditOutcome.INCOMPLETE
+        val w = if (record.isFullFieldClear) border.blank() else border.extracted()
+        if (w == null) {
+            val shown = if (record.isFullFieldClear) border.extracted() else null
+            val refilled = shown != null && InputBufferBorder.scrub(shown.text, packageName).isNotBlank()
+            return if (refilled) EditOutcome.CHANGED else EditOutcome.INCOMPLETE
+        }
         val plan = TextEditPlanner.planUndo(w.text, record, packageName, w.offset) ?: return EditOutcome.CHANGED
         if (!current()) return EditOutcome.CHANGED
         if (!border.replace(w.offset + plan.selectStart, w.offset + plan.selectEnd, plan.replacement)) {

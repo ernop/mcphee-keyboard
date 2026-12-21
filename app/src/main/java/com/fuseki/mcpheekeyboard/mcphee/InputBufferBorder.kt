@@ -58,9 +58,11 @@ internal class InputBufferBorder(
     }
 
     // Request one character beyond BOTH candidate edges. A prefix with startOffset=0 fails here.
+    // The selection must end at the text's end, so the probe past the end asks for exactly one
+    // character: a host that caps long reads can return the same prefix to every long request.
     fun complete(candidate: EditorWindow? = extracted()): EditorWindow? {
         val w = candidate ?: return null
-        if (w.offset != 0 || !w.valid || w.text.length == Int.MAX_VALUE) return null
+        if (w.offset != 0 || !w.valid || w.text.length == Int.MAX_VALUE || w.high != w.text.length) return null
         val before = w.low + 1
         val after = w.text.length - w.high + 1
         if (sdk >= 31) {
@@ -85,11 +87,11 @@ internal class InputBufferBorder(
         return w
     }
 
-    fun empty(): EditorWindow? {
-        val w = extracted()
-        if (w != null && scrub(w.text, packageName).isEmpty()) return complete(w)
-        if (w != null || sdk < 31) return null
-        return surrounding(1, 1)?.takeIf { it == EditorWindow("", 0, 0, 0) }
+    /** A complete field holding nothing but whitespace, as Clear can leave it (a lone newline). */
+    fun blank(): EditorWindow? {
+        val w = extracted() ?: if (sdk >= 31) surrounding(1, 1) else null
+        if (w == null || scrub(w.text, packageName).isNotBlank()) return null
+        return complete(w)
     }
 
     /** The ordered read following Select All is also a completion signal for already selected text. */

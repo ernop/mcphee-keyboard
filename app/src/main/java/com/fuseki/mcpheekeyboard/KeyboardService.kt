@@ -4769,10 +4769,11 @@ class KeyboardService :
                     EditCommand.UNDO -> undoCurrent(ic, editor, operationId, target)
                     EditCommand.CLEAR -> {
                         val result = editor.clear()
-                        if (result.outcome == EditOutcome.APPLIED) {
-                            clearFieldTransientStateAfterWipe()
+                        if (result.outcome == EditOutcome.APPLIED) clearFieldTransientStateAfterWipe()
+                        // Kept even when the result is unconfirmed: the text may already be gone.
+                        if (result.undo != null && current()) {
                             setUndoRecord(result.undo, operationId)
-                            if (result.undo != null) expireClearUndo()
+                            expireClearUndo()
                         }
                         result.outcome
                     }
@@ -4821,6 +4822,7 @@ class KeyboardService :
             result == EditOutcome.INCOMPLETE && command == EditCommand.CLEAR -> "Safe Clear unavailable in this field"
             result == EditOutcome.APPLIED && command in listOf(EditCommand.COPY_ALL, EditCommand.COPY) -> "Copied"
             result == EditOutcome.APPLIED && command == EditCommand.CLEAR && editSession.undo != null -> "Cleared · Undo available"
+            command == EditCommand.CLEAR && editSession.undo != null && result.notice != null -> "${result.notice} · Undo available"
             else -> result.notice
         } ?: return
         if (prefsStore.showSuggestionRow && !voiceListening) showTransientNotice(notice)
@@ -4866,7 +4868,8 @@ class KeyboardService :
         val record = editSession.undo
         if (record != null) {
             val outcome = editor.undo(record)
-            discardUndo()
+            // A field that cannot be read is left untouched, and the record may be the only copy of cleared text.
+            if (outcome != EditOutcome.INCOMPLETE) discardUndo()
             lastAutoCorrectState = null
             recordCorrectionTelemetry(
                 kind = "edit_undone", beforeWord = null, afterWord = null,
@@ -5371,6 +5374,7 @@ class KeyboardService :
                         sessionReverted = sessionRevertedWords,
                         recentContextWords = cachedContextSnapshot,
                         maxResults = 4,
+                        leadingCapsAreAutomatic = fieldAutoCapitalizesWords(),
                     )
                     boundaryScoreLatencyMs = (SystemClock.uptimeMillis() - scoreT0).coerceAtLeast(0L)
                 } else if (shadowWord == prevActiveWord && activeSuggestions.isNotEmpty()) {
@@ -5412,6 +5416,7 @@ class KeyboardService :
                         sessionReverted = sessionRevertedWords,
                         recentContextWords = cachedContextSnapshot,
                         maxResults = 4,
+                        leadingCapsAreAutomatic = fieldAutoCapitalizesWords(),
                     )
                     boundaryScoreLatencyMs = (SystemClock.uptimeMillis() - scoreT0).coerceAtLeast(0L)
                 } else if (bindingMatchesBoundary && activeSuggestions.isNotEmpty()) {
@@ -5618,6 +5623,13 @@ class KeyboardService :
         scheduleAnalyze(delayMs = BOUNDARY_ANALYZE_DEBOUNCE_MS)
     }
 
+    /** In these fields every word starts shifted, so a leading capital is not a deliberate Shift. */
+    private fun fieldAutoCapitalizesWords(): Boolean {
+        if (!prefsStore.autoCapEnabled || currentFieldDisabledReason != null) return false
+        val type = currentInputEditorInfo?.inputType ?: currentInputType
+        return (type and (InputType.TYPE_TEXT_FLAG_CAP_WORDS or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS)) != 0
+    }
+
     private fun applyLocalAutoShiftAfterBoundary(boundaryText: String, charBeforeBoundary: Char?) {
         if (!prefsStore.autoCapEnabled || currentFieldDisabledReason != null) {
             updateShiftDisplay()
@@ -5805,6 +5817,7 @@ class KeyboardService :
             sessionReverted = sessionRevertedWords,
             recentContextWords = mergedCtx,
             maxResults = 4,
+            leadingCapsAreAutomatic = fieldAutoCapitalizesWords(),
         )
         activeWord = slice.word
         nextWordPredictions = emptyList()
@@ -6439,6 +6452,7 @@ class KeyboardService :
         val ctxSnapshot = cachedContextSnapshot
         val revertedSnapshot = if (sessionRevertedWords.isEmpty()) emptySet() else HashSet(sessionRevertedWords)
         val profileSnapshot = currentProfile
+        val autoCapsSnapshot = fieldAutoCapitalizesWords()
         val fieldDisabled = currentFieldDisabledReason != null
         val suggester = SwipeEngineHolder.suggesterOrNull()
 
@@ -6470,6 +6484,7 @@ class KeyboardService :
                     sessionReverted = revertedSnapshot,
                     recentContextWords = ctxSnapshot,
                     maxResults = 4,
+                    leadingCapsAreAutomatic = autoCapsSnapshot,
                 )
                 if (!prevSnapshot.isNullOrEmpty()) {
                     suggester.suggestCrossSpaceMerge(prevSnapshot, wordSnapshot)?.let { merged ->
@@ -6553,6 +6568,7 @@ class KeyboardService :
         val ctxSnapshot = cachedContextSnapshot
         val revertedSnapshot = if (sessionRevertedWords.isEmpty()) emptySet() else HashSet(sessionRevertedWords)
         val profileSnapshot = currentProfile
+        val autoCapsSnapshot = fieldAutoCapitalizesWords()
         val fieldDisabled = currentFieldDisabledReason != null
         val suggester = SwipeEngineHolder.suggesterOrNull()
         val isGhostSnap = TextEditPlanner.isHostGhostPlaceholder(snap.before + snap.after, currentPackageName)
@@ -6607,6 +6623,7 @@ class KeyboardService :
                             sessionReverted = revertedSnapshot,
                             recentContextWords = mergedCtx,
                             maxResults = 4,
+                            leadingCapsAreAutomatic = autoCapsSnapshot,
                         )
                         nextBinding = TextEditPlanner.ActiveSuggestionBinding(
                             sourceWord = slice.word,

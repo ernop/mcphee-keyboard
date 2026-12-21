@@ -929,7 +929,7 @@ class McPheeEngine(
                 if (rules.culture && wordVal == lower && !snap.custom.contains(lower) &&
                     !snap.personalTypos.containsKey(lower) && !COMMON_TYPOS.containsKey(lower)
                 ) {
-                    expected = cultureExpected(lower)
+                    expected = cultureFix(engineData, lower)
                     if (expected == null && cls == "unknown" && lower.isNotEmpty()) {
                         expected = engineData.commonNamesByLower[lower]
                             ?: if (dictHas(engineData, titleCase(lower))) titleCase(lower) else null
@@ -1349,6 +1349,16 @@ class McPheeEngine(
     }
 
     // ---- Dictionary, Classification & Suggestion Engine ----
+
+    /**
+     * The casing fix for a lowercase word. The curated culture lists always apply. A cased
+     * vocabulary display ("Walnut", "LED") never overrides a lowercase dictionary word ("walnut",
+     * "led"); upstream mcphee `03-checker.js` still applies it and needs the same rule.
+     */
+    private fun cultureFix(engineData: EngineData, lower: String): String? =
+        CULTURE_ALLCAPS[lower]
+            ?: (if (CULTURE_WORDS.contains(lower)) titleCase(lower) else null)
+            ?: engineData.spec.vocabCasedByLower[lower]?.takeUnless { dictHas(engineData, lower) }
 
     private fun dictHas(engineData: EngineData, word: String): Boolean {
         if (engineData.spec.vocabLowercase.contains(word) || engineData.spec.vocabCasedExact.contains(word)) {

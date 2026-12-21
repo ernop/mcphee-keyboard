@@ -23,6 +23,11 @@ class FieldEditingTest {
         var missingWindow = false
         var offsetUnknown = false
         var ignoreReplace = false
+        /** Every read sees at most this many leading characters, as a capping host would. */
+        var cap: Int? = null
+        /** What a whole-field deletion leaves behind (a host keeping a lone newline). */
+        var residue = ""
+        var afterReplace: () -> Unit = {}
         var selectRequests = 0
         var replaces = 0
         var commits = 0
@@ -36,17 +41,20 @@ class FieldEditingTest {
         private val hi get() = maxOf(start, end)
         private fun change(a: Int, b: Int, replacement: String) {
             if (ignoreReplace) return
-            text = text.replaceRange(a, b, replacement)
-            start = a + replacement.length
+            val wipe = a == 0 && b == text.length && replacement.isEmpty()
+            text = if (wipe) residue else text.replaceRange(a, b, replacement)
+            start = if (wipe) residue.length else a + replacement.length
             end = start
+            afterReplace()
         }
+        private val visible get() = text.take(cap ?: text.length)
 
         private val ic = Proxy.newProxyInstance(
             InputConnection::class.java.classLoader, arrayOf(InputConnection::class.java),
         ) { _, method, args ->
             when (method.name) {
                 "getExtractedText" -> if (!extract) null else ExtractedText().also {
-                    it.text = text.take(prefix ?: text.length)
+                    it.text = visible.take(prefix ?: text.length)
                     it.selectionStart = start
                     it.selectionEnd = end
                     it.startOffset = 0
@@ -92,9 +100,9 @@ class FieldEditingTest {
 
         private val border = InputBufferBorder(ic, null, sdk) { before, after ->
             probes += before to after
-            val base = maxOf(0, lo - before)
+            val base = minOf(maxOf(0, lo - before), visible.length)
             if (missingWindow) null else EditorWindow(
-                text.substring(base, minOf(text.length, hi + after)),
+                visible.substring(base, minOf(visible.length, hi + after)),
                 if (offsetUnknown) -1 else base, start - base, end - base,
             )
         }
@@ -138,8 +146,9 @@ class FieldEditingTest {
         assertEquals(h.text, h.primary)
         assertTrue(h.privateClip)
         assertTrue(h.history.isEmpty())
+        // A selection that ends before the text's end needs Select All, then gets put back.
         assertEquals(5 to 2, h.start to h.end)
-        assertEquals(0, h.selectRequests)
+        assertEquals(1, h.selectRequests)
         val failed = h.editor().copyAll { _, _ -> false }
         assertEquals(EditOutcome.CLIP_FAILED, failed)
         assertNotNull(failed.notice)
@@ -213,7 +222,7 @@ class FieldEditingTest {
             assertEquals("", h.text)
             assertEquals(if (sdk >= 34) 1 else 0, h.replaces)
             assertEquals(if (sdk < 34) 1 else 0, h.commits)
-            assertEquals(0, h.selectRequests)
+            assertEquals(1, h.selectRequests)
             assertEquals(EditOutcome.APPLIED, editor.undo(cleared.undo!!))
             assertEquals(original, h.text)
             assertEquals(6000 to 6002, h.start to h.end)
@@ -279,7 +288,9 @@ class FieldEditingTest {
         h.ignoreReplace = true
         val rejected = h.editor().clear()
         assertEquals(EditOutcome.UNCONFIRMED, rejected.outcome)
-        assertNull(rejected.undo)
+        // Kept in case text was lost; it changes nothing while the field still holds text.
+        assertEquals(EditOutcome.CHANGED, h.editor().undo(rejected.undo!!))
+        assertEquals("secret", h.text)
         h.ignoreReplace = false
         val result = h.editor(true).clear()
         assertEquals(EditOutcome.APPLIED, result.outcome)
@@ -311,6 +322,71 @@ class FieldEditingTest {
         assertEquals(EditOutcome.CHANGED, editor.undo(record))
         assertEquals("", h.text)
         h.assertNoClipboard()
+    }
+
+    @Test fun clearKeepsUndoWhenItsDeletionCannotBeReadBack() = runBlocking {
+        val h = Host("a long draft")
+        h.start = h.text.length
+        h.end = h.text.length
+        h.afterReplace = { h.extract = false; h.missingWindow = true }
+        val editor = h.editor()
+        val result = editor.clear()
+        assertEquals(EditOutcome.UNCONFIRMED, result.outcome)
+        assertEquals("", h.text)
+        val record = result.undo!!
+        assertEquals(EditOutcome.INCOMPLETE, editor.undo(record))
+        h.extract = true
+        h.missingWindow = false
+        h.afterReplace = {}
+        assertEquals(EditOutcome.APPLIED, editor.undo(record))
+        assertEquals("a long draft", h.text)
+        h.assertNoClipboard()
+    }
+
+    @Test fun aLoneNewlineLeftByTheHostCountsAsCleared() = runBlocking {
+        val h = Host("note to self")
+        h.start = h.text.length
+        h.end = h.text.length
+        h.residue = "\n"
+        val editor = h.editor()
+        val result = editor.clear()
+        assertEquals(EditOutcome.APPLIED, result.outcome)
+        assertEquals(EditOutcome.APPLIED, editor.undo(result.undo!!))
+        assertEquals("note to self", h.text)
+    }
+
+    @Test fun matchingCappedReadsCannotPassForTheWholeField() = runBlocking {
+        val h = Host("abcdefgh")
+        h.cap = 5
+        h.start = 2
+        h.end = 2
+        assertEquals(EditOutcome.INCOMPLETE, h.editor().copyAll(h::write))
+        assertEquals(EditOutcome.INCOMPLETE, h.editor().clear().outcome)
+        assertEquals("abcdefgh", h.text)
+        assertEquals(0, h.replaces)
+        h.assertNoClipboard()
+        // Uncapped, a caret at the end needs no Select All.
+        h.cap = null
+        h.start = 8
+        h.end = 8
+        h.selectRequests = 0
+        assertEquals(EditOutcome.APPLIED, h.editor().copyAll(h::write))
+        assertEquals(0, h.selectRequests)
+    }
+
+    @Test fun copyAllPutsBackTheSelectionThatSelectAllReplaced() = runBlocking {
+        val h = Host("one two three")
+        h.start = 4
+        h.end = 4
+        assertEquals(EditOutcome.APPLIED, h.editor().copyAll(h::write))
+        assertEquals(h.text, h.primary)
+        assertEquals(1, h.selectRequests)
+        assertEquals(4 to 4, h.start to h.end)
+        assertEquals(EditOutcome.CLIP_FAILED, h.editor().copyAll { _, _ -> false })
+        assertEquals(4 to 4, h.start to h.end)
+        // The command that asks for everything selected keeps it.
+        assertEquals(EditOutcome.APPLIED, h.editor().selectAll())
+        assertEquals(0 to h.text.length, h.start to h.end)
     }
 
     @Test fun selectionCopyNeedsTextAndCutAlsoNeedsAbsoluteOffsets() {

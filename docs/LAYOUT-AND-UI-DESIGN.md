@@ -68,9 +68,14 @@ The tools strip contains McPhee, Writer, AI, Clip, Mic and Nav (where needed), p
 The earlier layouts and restart behavior in the roadmap below are historical.
 
 Copy All and Clear require matching whole-field reads or a verified host selection.
+Reads alone count only when the selection ends at the text's end, so the check past the end
+asks for one character; a host that caps long reads could otherwise return the same prefix twice.
+Otherwise the keyboard uses Select All, and Copy All then puts the earlier selection back.
 Cut rechecks a nonempty range after clipboard readback and removes only that range.
-Clear has no clipboard access. Its in-memory Undo expires with the transient notice timeout
-(adjusted for Android accessibility), the next edit, or the end or restart of the input session.
+Clear has no clipboard access. Its in-memory Undo is captured before deleting, so it also covers
+a deletion the editor cannot confirm, and it restores only once the field reads back blank; an
+Undo that cannot read the field changes nothing and keeps the record. It expires with the transient notice timeout (adjusted for Android accessibility), the next edit,
+or the end or restart of the input session.
 Private sessions have no Undo or editing telemetry. Their explicit copies use Android's
 sensitive flag and skip history. Password fields disable the editing row.
 
