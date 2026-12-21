@@ -29,7 +29,7 @@ import kotlinx.coroutines.launch
  * overwrite newer personalization or dictionary state.
  */
 internal class SwipeEngineCoordinator<D, S>(
-    private val applyUserLists: (D, S, List<String>, List<String>) -> Unit,
+    private val applyUserLists: (D, S, List<String>, List<String>, List<String>) -> Unit,
     private val applyPersonalization: (D, S, TouchCalibration.Profile, PersonalTypingModel) -> Unit,
     private val applyGeometry: (D, S, KeyGeometry) -> Unit = { _, _, _ -> },
 ) {
@@ -46,6 +46,7 @@ internal class SwipeEngineCoordinator<D, S>(
 
     private var pendingCustomWords: List<String> = emptyList()
     private var pendingIgnoredWords: List<String> = emptyList()
+    private var pendingContactNames: List<String> = emptyList()
     private var pendingTouchProfile: TouchCalibration.Profile = TouchCalibration.EMPTY
     private var pendingPersonalModel: PersonalTypingModel = PersonalTypingModel.EMPTY
     private var pendingGeometry: KeyGeometry = SwipeGeometry.DEFAULT_GEOMETRY
@@ -78,21 +79,27 @@ internal class SwipeEngineCoordinator<D, S>(
             val d = decoder
             val s = suggester
             if (d != null && s != null) {
-                applyUserLists(d, s, customSnap, pendingIgnoredWords)
+                applyUserLists(d, s, customSnap, pendingIgnoredWords, pendingContactNames)
             }
         }
     }
 
-    fun updateUserLists(customWords: Collection<String>, ignoredWords: Collection<String>) {
+    fun updateUserLists(
+        customWords: Collection<String>,
+        ignoredWords: Collection<String>,
+        contactNames: Collection<String> = emptyList(),
+    ) {
         val customSnap = customWords.toList()
         val ignoredSnap = ignoredWords.toList()
+        val contactSnap = contactNames.toList()
         synchronized(lock) {
             pendingCustomWords = customSnap
             pendingIgnoredWords = ignoredSnap
+            pendingContactNames = contactSnap
             val d = decoder
             val s = suggester
             if (d != null && s != null) {
-                applyUserLists(d, s, customSnap, ignoredSnap)
+                applyUserLists(d, s, customSnap, ignoredSnap, contactSnap)
             }
         }
     }
@@ -148,8 +155,8 @@ internal class SwipeEngineCoordinator<D, S>(
         onPublished: () -> Unit,
     ): Boolean = synchronized(lock) {
         if (generation != initGeneration) return@synchronized false
-        if (pendingCustomWords.isNotEmpty() || pendingIgnoredWords.isNotEmpty()) {
-            applyUserLists(builtDecoder, builtSuggester, pendingCustomWords, pendingIgnoredWords)
+        if (pendingCustomWords.isNotEmpty() || pendingIgnoredWords.isNotEmpty() || pendingContactNames.isNotEmpty()) {
+            applyUserLists(builtDecoder, builtSuggester, pendingCustomWords, pendingIgnoredWords, pendingContactNames)
         }
         applyGeometry(builtDecoder, builtSuggester, pendingGeometry)
         if (pendingTouchProfile.isReady || pendingPersonalModel.isReady) {
@@ -200,15 +207,19 @@ object SwipeEngineHolder {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val knowledgeSubscribed = java.util.concurrent.atomic.AtomicBoolean(false)
     private val knowledgeListener: (PersonalKnowledgeSnapshot) -> Unit = { snap ->
-        coordinator.updateUserLists(snap.customWordKeys, snap.ignoredWords)
+        coordinator.updateUserLists(
+            customWords = snap.customWords.values,
+            ignoredWords = snap.ignoredWords,
+            contactNames = snap.contactNames.values,
+        )
     }
     private val _state = MutableStateFlow(RuntimeState())
     val state: StateFlow<RuntimeState> = _state.asStateFlow()
 
     private val coordinator = SwipeEngineCoordinator<SwipeDecoder, TapWordSuggester>(
-        applyUserLists = { dec, sug, custom, ignored ->
-            dec.updateCustomWords(custom)
-            sug.updateUserLists(custom, ignored)
+        applyUserLists = { dec, sug, custom, ignored, contacts ->
+            dec.updateUserLists(custom, contacts)
+            sug.updateUserLists(custom, ignored, contacts)
         },
         applyPersonalization = { dec, sug, touch, personal ->
             dec.updatePersonalModel(personal)
@@ -256,8 +267,12 @@ object SwipeEngineHolder {
         coordinator.updateCustomWords(words)
     }
 
-    fun updateUserLists(customWords: Collection<String>, ignoredWords: Collection<String>) {
-        coordinator.updateUserLists(customWords, ignoredWords)
+    fun updateUserLists(
+        customWords: Collection<String>,
+        ignoredWords: Collection<String>,
+        contactNames: Collection<String> = emptyList(),
+    ) {
+        coordinator.updateUserLists(customWords, ignoredWords, contactNames)
     }
 
     fun updatePersonalization(

@@ -27,6 +27,7 @@ class SwipeDecoder private constructor(
     private val buckets: Array<IntArray>,
     private val wordToId: HashMap<String, Int>,
     private val bigrams: SwipeBigramTable,
+    private val standardLowerWords: Set<String>,
 ) {
 
     private class GeometryState(
@@ -43,6 +44,7 @@ class SwipeDecoder private constructor(
         val wordId: Int,
         val templateLen: Float,
         val templateXY: FloatArray,
+        val isPersonName: Boolean = false,
     )
 
     private class CustomOverlay(
@@ -74,6 +76,7 @@ class SwipeDecoder private constructor(
     }
 
     private var lastCustomWords: List<String> = emptyList()
+    private var lastContactNames: List<String> = emptyList()
 
     @Volatile
     private var activeSnapshot: DecoderSnapshot = DecoderSnapshot(
@@ -137,10 +140,10 @@ class SwipeDecoder private constructor(
         synchronized(stateLock) {
             if (activeSnapshot.base.geometry == newGeometry) return
             val builtState = geometryCache.getOrPut(newGeometry) { buildGeometryState(newGeometry) }
-            val rebuiltCustom = if (lastCustomWords.isEmpty()) {
+            val rebuiltCustom = if (lastCustomWords.isEmpty() && lastContactNames.isEmpty()) {
                 CustomOverlay.emptyFor(builtState.geometry)
             } else {
-                buildCustomOverlay(lastCustomWords, builtState.geometry)
+                buildCustomOverlay(lastCustomWords, lastContactNames, builtState.geometry)
             }
             activeSnapshot = DecoderSnapshot(builtState, rebuiltCustom)
         }
@@ -189,62 +192,93 @@ class SwipeDecoder private constructor(
         synchronized(stateLock) {
             lastCustomWords = snap
             val base = activeSnapshot.base
-            val rebuiltCustom = if (snap.isEmpty()) {
+            val rebuiltCustom = if (snap.isEmpty() && lastContactNames.isEmpty()) {
                 CustomOverlay.emptyFor(base.geometry)
             } else {
-                buildCustomOverlay(snap, base.geometry)
+                buildCustomOverlay(snap, lastContactNames, base.geometry)
             }
             activeSnapshot = DecoderSnapshot(base, rebuiltCustom)
         }
     }
 
-    private fun buildCustomOverlay(words: List<String>, geom: KeyGeometry): CustomOverlay {
-        val list = ArrayList<CustomEntry>(words.size)
-        val bucketLists = arrayOfNulls<ArrayList<CustomEntry>>(BUCKET_COUNT)
-        val seen = HashSet<String>(words.size)
-
-        for (raw in words) {
-            val trimmed = raw.trim()
-            if (trimmed.isEmpty()) continue
-            if (trimmed.any { it.isWhitespace() || it.isDigit() }) continue
-            val collapsed = SwipeGeometry.collapseLetters(trimmed)
-            if (collapsed.length < 2) continue
-            if (!seen.add(trimmed.lowercase(Locale.US))) continue
-
-            val xs = FloatArray(collapsed.length)
-            val ys = FloatArray(collapsed.length)
-            for (i in collapsed.indices) {
-                val idx = collapsed[i] - 'a'
-                xs[i] = geom.keyX(idx)
-                ys[i] = geom.keyY(idx)
+    fun updateUserLists(
+        customWords: Collection<String>,
+        contactNames: Collection<String> = emptyList(),
+    ) {
+        val customSnap = customWords.toList()
+        val contactSnap = contactNames.toList()
+        synchronized(stateLock) {
+            lastCustomWords = customSnap
+            lastContactNames = contactSnap
+            val base = activeSnapshot.base
+            val rebuiltCustom = if (customSnap.isEmpty() && contactSnap.isEmpty()) {
+                CustomOverlay.emptyFor(base.geometry)
+            } else {
+                buildCustomOverlay(customSnap, contactSnap, base.geometry)
             }
-            val tLen = SwipeGeometry.pathLength(xs, ys, collapsed.length)
-            val tXY = FloatArray(SAMPLE_COUNT * 2)
-            SwipeGeometry.resamplePolyline(xs, ys, collapsed.length, tXY)
-
-            val bucketKey = (collapsed[0] - 'a') * 26 + (collapsed[collapsed.length - 1] - 'a')
-            val lettersOnly = buildString(trimmed.length) {
-                for (c in trimmed) {
-                    if (c in 'a'..'z' || c in 'A'..'Z') append(c.lowercaseChar())
-                }
-            }
-            val entry = CustomEntry(
-                display = trimmed,
-                collapsed = collapsed,
-                bucketKey = bucketKey,
-                rank = CUSTOM_WORD_RANK,
-                wordId = wordToId[lettersOnly] ?: -1,
-                templateLen = tLen,
-                templateXY = tXY,
-            )
-            list.add(entry)
-            var b = bucketLists[bucketKey]
-            if (b == null) {
-                b = ArrayList(2)
-                bucketLists[bucketKey] = b
-            }
-            b.add(entry)
+            activeSnapshot = DecoderSnapshot(base, rebuiltCustom)
         }
+    }
+
+    private fun buildCustomOverlay(
+        words: List<String>,
+        contactNames: List<String>,
+        geom: KeyGeometry,
+    ): CustomOverlay {
+        val list = ArrayList<CustomEntry>(words.size + contactNames.size)
+        val bucketLists = arrayOfNulls<ArrayList<CustomEntry>>(BUCKET_COUNT)
+        val seen = HashSet<String>(words.size + contactNames.size)
+
+        fun appendEntries(source: List<String>, rank: Int, isPersonName: Boolean) {
+            for (raw in source) {
+                val trimmed = raw.trim()
+                if (trimmed.isEmpty()) continue
+                if (trimmed.any { it.isWhitespace() || it.isDigit() }) continue
+                val low = trimmed.lowercase(Locale.US)
+                if (isPersonName && low in standardLowerWords) continue
+                val collapsed = SwipeGeometry.collapseLetters(trimmed)
+                if (collapsed.length < 2) continue
+                if (!seen.add(low)) continue
+
+                val xs = FloatArray(collapsed.length)
+                val ys = FloatArray(collapsed.length)
+                for (i in collapsed.indices) {
+                    val idx = collapsed[i] - 'a'
+                    xs[i] = geom.keyX(idx)
+                    ys[i] = geom.keyY(idx)
+                }
+                val tLen = SwipeGeometry.pathLength(xs, ys, collapsed.length)
+                val tXY = FloatArray(SAMPLE_COUNT * 2)
+                SwipeGeometry.resamplePolyline(xs, ys, collapsed.length, tXY)
+
+                val bucketKey = (collapsed[0] - 'a') * 26 + (collapsed[collapsed.length - 1] - 'a')
+                val lettersOnly = buildString(trimmed.length) {
+                    for (c in trimmed) {
+                        if (c in 'a'..'z' || c in 'A'..'Z') append(c.lowercaseChar())
+                    }
+                }
+                val entry = CustomEntry(
+                    display = trimmed,
+                    collapsed = collapsed,
+                    bucketKey = bucketKey,
+                    rank = rank,
+                    wordId = wordToId[lettersOnly] ?: -1,
+                    templateLen = tLen,
+                    templateXY = tXY,
+                    isPersonName = isPersonName,
+                )
+                list.add(entry)
+                var b = bucketLists[bucketKey]
+                if (b == null) {
+                    b = ArrayList(2)
+                    bucketLists[bucketKey] = b
+                }
+                b.add(entry)
+            }
+        }
+
+        appendEntries(words, CUSTOM_WORD_RANK, isPersonName = false)
+        appendEntries(contactNames, CONTACT_NAME_RANK, isPersonName = true)
 
         val frozenBuckets = arrayOfNulls<Array<CustomEntry>>(BUCKET_COUNT)
         for (i in 0 until BUCKET_COUNT) {
@@ -412,8 +446,8 @@ class SwipeDecoder private constructor(
                 collapsed = custom.collapsed
                 rank = custom.rank
                 wid = custom.wordId
-                properNoun = false
-                personName = false
+                properNoun = custom.isPersonName
+                personName = custom.isPersonName
                 tmplArr = custom.templateXY
                 tmplOffset = 0
             } else {
@@ -626,6 +660,7 @@ class SwipeDecoder private constructor(
         private const val ENDPOINT_TOP_K = 6
         private const val STAGE1_TOP_N = 96
         private const val CUSTOM_WORD_RANK = 350
+        private const val CONTACT_NAME_RANK = 1_500
         private const val PERSON_NAME_BASE_RANK = 35_000
         private const val SWIPE_NAME_FALLBACK_GAP = 1.6f
         private const val TURN_COS_THRESHOLD = 0.72f
@@ -775,6 +810,13 @@ class SwipeDecoder private constructor(
                 if (list.isEmpty()) EMPTY_INT_ARRAY else list.toIntArray()
             }
 
+            val standardLower = HashSet<String>(dispList.size)
+            for (i in dispList.indices) {
+                if (!personList[i]) {
+                    standardLower.add(dispList[i].lowercase(Locale.US))
+                }
+            }
+
             return SwipeDecoder(
                 displayWords = dispList.toTypedArray(),
                 collapsedWords = colList.toTypedArray(),
@@ -787,6 +829,7 @@ class SwipeDecoder private constructor(
                 buckets = buckets,
                 wordToId = wordToId,
                 bigrams = bigrams,
+                standardLowerWords = standardLower,
             )
         }
 

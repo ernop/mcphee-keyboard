@@ -36,6 +36,7 @@ import com.fuseki.mcpheekeyboard.image.ImageGenConfig
 import com.fuseki.mcpheekeyboard.image.ImagePromptDialogs
 import com.fuseki.mcpheekeyboard.image.ImageProvider
 import com.fuseki.mcpheekeyboard.image.ImageProviderClient
+import com.fuseki.mcpheekeyboard.knowledge.ContactsNameImporter
 import com.fuseki.mcpheekeyboard.knowledge.PersonalKnowledgeStore
 import com.fuseki.mcpheekeyboard.llm.LlmAction
 import com.fuseki.mcpheekeyboard.llm.LlmClient
@@ -386,6 +387,9 @@ class SettingsActivity : AppCompatActivity() {
         }
         findViewById<Button>(R.id.buttonManageDict).setOnClickListener {
             showDictionaryManagerDialog()
+        }
+        findViewById<Button>(R.id.buttonSyncContacts).setOnClickListener {
+            syncContactsNamesWithPermission()
         }
 
         val profileGroup = findViewById<RadioGroup>(R.id.radioGroupDefaultProfile)
@@ -1124,6 +1128,31 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
 
+    private fun syncContactsNamesWithPermission() {
+        if (!ContactsNameImporter.hasContactsPermission(this)) {
+            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.READ_CONTACTS), REQ_READ_CONTACTS)
+            return
+        }
+        runContactsSyncAsync()
+    }
+
+    private fun runContactsSyncAsync() {
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                ContactsNameImporter.syncFromDeviceContacts(this@SettingsActivity)
+            }
+            if (result.hasPermission) {
+                Toast.makeText(
+                    this@SettingsActivity,
+                    "Contacts synced: ${result.importedCount} names read (${result.totalContactNames} stored)",
+                    Toast.LENGTH_LONG,
+                ).show()
+            } else {
+                Toast.makeText(this@SettingsActivity, "Contacts permission not granted", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     private fun showDictionaryManagerDialog() {
         val engine = McPheeRuntimeHolder.engineOrNull()
         if (engine == null) {
@@ -1132,9 +1161,24 @@ class SettingsActivity : AppCompatActivity() {
         }
         lifecycleScope.launch {
             val summary = engine.dictSummary()
+            val pkSnap = withContext(Dispatchers.IO) {
+                PersonalKnowledgeStore.getInstance(this@SettingsActivity).snapshot()
+            }
+            val customDisplays = pkSnap.customWords.values.sortedWith(String.CASE_INSENSITIVE_ORDER)
+            val contactDisplays = pkSnap.contactNames.values.sortedWith(String.CASE_INSENSITIVE_ORDER)
             val message = buildString {
-                append("Personal dictionary (${summary.customWords.size}):\n")
-                append(if (summary.customWords.isEmpty()) "(none)" else summary.customWords.joinToString(", "))
+                append("Personal dictionary (${customDisplays.size}):\n")
+                append(
+                    if (customDisplays.isEmpty()) "(none)"
+                    else customDisplays.take(60).joinToString(", ") +
+                        if (customDisplays.size > 60) " (+${customDisplays.size - 60} more)" else "",
+                )
+                append("\n\nContact names (${contactDisplays.size}):\n")
+                append(
+                    if (contactDisplays.isEmpty()) "(none)"
+                    else contactDisplays.take(60).joinToString(", ") +
+                        if (contactDisplays.size > 60) " (+${contactDisplays.size - 60} more)" else "",
+                )
                 append("\n\nIgnored words (${summary.ignoredWords.size}):\n")
                 append(if (summary.ignoredWords.isEmpty()) "(none)" else summary.ignoredWords.joinToString(", "))
                 append("\n\nMarked not rare (${summary.notRareWords.size}):\n")
@@ -1212,6 +1256,17 @@ class SettingsActivity : AppCompatActivity() {
                     runCatching { startActivity(appSettings) }
                 }
             }
+        } else if (requestCode == REQ_READ_CONTACTS) {
+            val granted = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
+            if (granted) {
+                runContactsSyncAsync()
+            } else {
+                Toast.makeText(
+                    this,
+                    "Contacts permission denied — enable Contacts in App Settings to sync contact names",
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
         }
     }
 
@@ -1220,6 +1275,7 @@ class SettingsActivity : AppCompatActivity() {
         const val EXTRA_FOCUS_IMAGE_GEN = "focus_image_gen_section"
         const val EXTRA_REQUEST_MIC_PERMISSION = "request_mic_permission"
         private const val REQ_RECORD_AUDIO = 4101
+        private const val REQ_READ_CONTACTS = 4102
         private const val SAMPLE_TEXT =
             "teh obstreperous cat went to thequick store in japanese and was obstreperous  today to commence."
 

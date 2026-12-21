@@ -214,6 +214,15 @@
                 android:textColor="@color/text_primary" />
 
             <Button
+                android:id="@+id/buttonSyncContacts"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="@dimen/spacing_small"
+                android:backgroundTint="@color/key_special_background"
+                android:text="Sync Contacts"
+                android:textColor="@color/text_primary" />
+
+            <Button
                 android:id="@+id/buttonRetryMcphee"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"

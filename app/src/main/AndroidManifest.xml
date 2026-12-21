@@ -4,6 +4,7 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
 
     <queries>
         <intent>
@@ -97,6 +98,15 @@
         <provider
             android:name=".telemetry.TelemetrySnapshotProvider"
             android:authorities="${applicationId}.telemetry"
+            android:directBootAware="false"
+            android:exported="true"
+            android:grantUriPermissions="false"
+            android:permission="android.permission.DUMP" />
+
+        <!-- Shell-only (DUMP) atomic personal dictionary & Contacts sync (`content call`). -->
+        <provider
+            android:name=".knowledge.PersonalKnowledgeSyncProvider"
+            android:authorities="${applicationId}.personal_sync"
             android:directBootAware="false"
             android:exported="true"
             android:grantUriPermissions="false"

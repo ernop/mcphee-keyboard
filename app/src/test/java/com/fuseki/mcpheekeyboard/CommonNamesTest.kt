@@ -59,11 +59,13 @@ class CommonNamesTest {
     @Test
     fun bundledCommonNamesAssetContainsTopFirstAndLastNames() {
         val names = TestLexiconAssets.commonNames
-        assertTrue("Expected >= 1800 unique top first+last names, got ${names.size}", names.size >= 1800)
+        assertTrue("Expected >= 8000 unique top 5k+5k first+last names, got ${names.size}", names.size >= 8000)
         val set = names.toSet()
         for (expected in listOf(
             "James", "Mary", "Ernest", "Sarah", "Jennifer", "Liam", "Olivia", "Aiden", "Mateo",
+            "Mila", "Isla", "Maverick", "Lainey", "Nova", "Willow", "Valentina", "Grayson", "Delilah",
             "Smith", "Johnson", "Garcia", "Hernandez", "Nguyen", "Patel", "Rodriguez", "McDonald", "O'Brien",
+            "Kowalski", "O'Reilly",
         )) {
             assertTrue("Expected $expected in common-names-en.txt", expected in set)
         }
@@ -180,6 +182,130 @@ class CommonNamesTest {
         // Next-word predictions must never emit stock person names
         val nextAfterHello = suggester.predictNextWords("hello", maxResults = 3)
         assertFalse(nextAfterHello.any { it in setOf("James", "John", "Michael", "Sarah", "David") })
+    }
+
+    @Test
+    fun fullHunspellDictionaryDisambiguatesOutsideEn30kOnC16() {
+        val c16Geom = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.C16_C9_10K)
+        suggester.updateLayoutGeometry(c16Geom)
+
+        // Exact C16 keystroke sequences (using each merged key's primary letter) for everyday
+        // English words outside the 2005 en-30k slice ("rearrange", "backspace", "swipe",
+        // "unplugged", "abbreviate", "screenshot", "autocorrect", "overseer").
+        fun encodeC16(word: String): String = buildString(word.length) {
+            for (ch in word) {
+                val grp = c16Geom.mergedGroupOf(ch)
+                append(grp[0])
+            }
+        }
+
+        for (target in listOf(
+            "rearrange",
+            "rearranged",
+            "backspace",
+            "swipe",
+            "swiping",
+            "autocorrect",
+            "unplugged",
+            "abbreviate",
+            "screenshot",
+            "overseer",
+        )) {
+            val typed = encodeC16(target)
+            val res = suggester.suggestForBoundary(typed, maxResults = 4)
+            assertEquals(
+                "Expected full Hunspell C16 disambiguation for '$target' (typed '$typed'), got $res",
+                target,
+                res.firstOrNull()?.word,
+            )
+            assertTrue("Expected autoCommit for '$target', got $res", res.first().autoCommit)
+        }
+    }
+
+    @Test
+    fun midSentenceExplicitShiftPromotesPersonNamesWhileSentenceStartAndLowercaseProtectRegularWords() {
+        val c16Geom = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.C16_C9_10K)
+        suggester.updateLayoutGeometry(c16Geom)
+
+        // Lowercase mid-sentence: "with deian" -> regular word "began" wins, "Brian" stays visual pick.
+        val lowerMid = suggester.suggestForBoundary("deian", previousWord = "with", maxResults = 4)
+        assertEquals("began", lowerMid.firstOrNull()?.word)
+        assertTrue(lowerMid.first().autoCommit)
+        assertTrue(lowerMid.any { it.word == "Brian" && !it.autoCommit })
+
+        // Sentence-start auto-cap (previousWord == null): "Deian" -> "Began" wins, "Brian" stays visual pick.
+        val sentenceStart = suggester.suggestForBoundary("Deian", previousWord = null, maxResults = 4)
+        assertEquals("Began", sentenceStart.firstOrNull()?.word)
+        assertTrue(sentenceStart.first().autoCommit)
+        assertTrue(sentenceStart.any { it.word == "Brian" && !it.autoCommit })
+
+        // Deliberate mid-sentence Shift (previousWord != null): "with Deian" -> "Brian" takes slot 0!
+        val explicitShiftBrian = suggester.suggestForBoundary("Deian", previousWord = "with", maxResults = 4)
+        assertEquals("Deliberate mid-sentence Shift should promote 'Brian', got $explicitShiftBrian", "Brian", explicitShiftBrian.firstOrNull()?.word)
+        assertTrue("Expected 'Brian' to autoCommit on deliberate mid-sentence Shift, got $explicitShiftBrian", explicitShiftBrian.first().autoCommit)
+        assertTrue("Regular word 'Began' should remain available as fallback, got $explicitShiftBrian", explicitShiftBrian.any { it.word == "Began" })
+
+        // Deliberate mid-sentence Shift: "tell Lioe" -> "Mike" takes slot 0 over "Like",
+        // and "ask Aole" -> "Cole" takes slot 0 over "Come"!
+        val explicitShiftMike = suggester.suggestForBoundary("Lioe", previousWord = "tell", maxResults = 4)
+        assertEquals("Deliberate mid-sentence Shift should promote 'Mike', got $explicitShiftMike", "Mike", explicitShiftMike.firstOrNull()?.word)
+        assertTrue(explicitShiftMike.first().autoCommit)
+
+        val explicitShiftCole = suggester.suggestForBoundary("Aole", previousWord = "ask", maxResults = 4)
+        assertEquals("Deliberate mid-sentence Shift should promote 'Cole', got $explicitShiftCole", "Cole", explicitShiftCole.firstOrNull()?.word)
+        assertTrue(explicitShiftCole.first().autoCommit)
+    }
+
+    @Test
+    fun syncedContactNamesBeatGenericNamesWithoutDisplacingLowercaseEnglishWords() {
+        val localSuggester = TapWordSuggester.fromAssets(
+            TestLexiconAssets.en30kText,
+            TestLexiconAssets.bigramsText,
+            TestLexiconAssets.lexiconFilter,
+            TestLexiconAssets.commonNamesText,
+        )
+        val localDecoder = SwipeDecoder.fromAssets(
+            TestLexiconAssets.en30kText,
+            TestLexiconAssets.bigramsText,
+            TestLexiconAssets.lexiconFilter,
+            TestLexiconAssets.commonNamesText,
+        )
+        val contacts = listOf("Zhiwei", "Katarzyna", "Drian", "Brian", "Will", "May")
+        localSuggester.updateUserLists(emptyList(), emptyList(), contacts)
+        localDecoder.updateUserLists(emptyList(), contacts)
+
+        // Standard lowercase words sharing a contact name ("will", "may") stay 100% untouched.
+        localSuggester.updateLayoutGeometry(SwipeGeometry.DEFAULT_GEOMETRY)
+        assertFalse(localSuggester.needsBoundaryAutoCorrectCheck("will"))
+        assertFalse(localSuggester.needsBoundaryAutoCorrectCheck("may"))
+
+        // Contact name NOT in Census list ("Zhiwei") works on QWERTY (auto-cap, prefix, typo recovery) and swipe!
+        val zhiweiExact = localSuggester.suggestForBoundary("zhiwei", maxResults = 4)
+        assertEquals("Zhiwei", zhiweiExact.firstOrNull()?.word)
+        assertTrue(zhiweiExact.first().autoCommit)
+
+        val zhiweiPrefix = localSuggester.suggest("zhiw", maxResults = 4)
+        assertTrue("Expected 'Zhiwei' prefix completion, got $zhiweiPrefix", zhiweiPrefix.any { it.word == "Zhiwei" })
+
+        val zhiweiTypo = localSuggester.suggest("Zhiwie", previousWord = "with", maxResults = 4)
+        assertTrue("Expected 'Zhiwei' typo recovery on explicit Shift, got $zhiweiTypo", zhiweiTypo.any { it.word == "Zhiwei" })
+
+        val katarzynaSwipe = localDecoder.decode(synthesizeSwipe("katarzyna", SwipeGeometry.DEFAULT_GEOMETRY), maxResults = 4)
+        assertEquals("Katarzyna", katarzynaSwipe.firstOrNull()?.word)
+
+        // On C16: even when "Brian" is in Contacts, lowercase "deian" STILL resolves to "began"!
+        val c16Geom = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.C16_C9_10K)
+        localSuggester.updateLayoutGeometry(c16Geom)
+        val lowerDeian = localSuggester.suggestForBoundary("deian", previousWord = "with", maxResults = 4)
+        assertEquals("Contact 'Brian' must never hijack lowercase 'began', got $lowerDeian", "began", lowerDeian.firstOrNull()?.word)
+        assertTrue(lowerDeian.first().autoCommit)
+
+        // When only a rarer contact name ("Drian") is in Contacts (removing "Brian" from contacts),
+        // deliberate mid-sentence Shift on "with Deian" promotes Contact "Drian" over Census "Brian"!
+        localSuggester.updateUserLists(emptyList(), emptyList(), listOf("Drian", "Zhiwei"))
+        val shiftDrian = localSuggester.suggestForBoundary("Deian", previousWord = "with", maxResults = 4)
+        assertEquals("Synced contact 'Drian' should outrank generic Census 'Brian', got $shiftDrian", "Drian", shiftDrian.firstOrNull()?.word)
+        assertTrue(shiftDrian.first().autoCommit)
     }
 
     @Test

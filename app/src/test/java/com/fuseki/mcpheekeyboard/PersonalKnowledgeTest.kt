@@ -15,6 +15,7 @@ class PersonalKnowledgeTest {
     fun storesDistinctConceptsWithoutOverloadingAndEnforcesPrivateSnippetIsolation() {
         val store = InMemoryPersonalKnowledge()
         assertTrue(store.addCustomWord("Kowalski"))
+        assertTrue(store.addContactName("Zhiwei"))
         assertTrue(store.ignoreWord("foobar"))
         assertTrue(store.markNotRare("utilitarianisms"))
         assertTrue(store.markRepeatExempt("workflows"))
@@ -40,6 +41,7 @@ class PersonalKnowledgeTest {
 
         val snap = store.snapshot()
         assertEquals("Kowalski", snap.customWords["kowalski"])
+        assertEquals("Zhiwei", snap.contactNames["zhiwei"])
         assertTrue("foobar" in snap.ignoredWords)
         assertTrue("utilitarianism" in snap.notRareWords)
         assertTrue("workflow" in snap.repeatExemptWords)

@@ -450,10 +450,13 @@ class KeyboardService :
         serviceScope.launch {
             SwipeEngineHolder.state.collectLatest { state ->
                 if (state.status == SwipeEngineHolder.Status.READY) {
-                    SwipeEngineHolder.updateUserLists(
-                        latestDictSummary.customWords,
-                        latestDictSummary.ignoredWords,
-                    )
+                    if (personalKnowledgeStore != null) {
+                        SwipeEngineHolder.updateUserLists(
+                            latestPersonalKnowledge.customWords.values,
+                            latestPersonalKnowledge.ignoredWords,
+                            latestPersonalKnowledge.contactNames.values,
+                        )
+                    }
                     SwipeEngineHolder.updatePersonalization(latestTouchCalibration, latestPersonalModel)
                     refreshTouchCalibrationAsync(force = !latestPersonalModel.isReady)
                     scheduleSuggestionRefresh(delayMs = 0L)

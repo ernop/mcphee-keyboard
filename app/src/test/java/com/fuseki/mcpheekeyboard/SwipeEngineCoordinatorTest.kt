@@ -23,6 +23,9 @@ class SwipeEngineCoordinatorTest {
         var ignoredWords: List<String> = emptyList()
 
         @Volatile
+        var contactNames: List<String> = emptyList()
+
+        @Volatile
         var touchProfile: TouchCalibration.Profile = TouchCalibration.EMPTY
 
         @Volatile
@@ -56,10 +59,12 @@ class SwipeEngineCoordinatorTest {
     @Test
     fun appliesLatestPersonalizationAndUserListsAtomicallyBeforePublish() {
         val coord = SwipeEngineCoordinator<FakeEngine, FakeEngine>(
-            applyUserLists = { dec, sug, custom, ignored ->
+            applyUserLists = { dec, sug, custom, ignored, contacts ->
                 dec.customWords = custom
+                dec.contactNames = contacts
                 sug.customWords = custom
                 sug.ignoredWords = ignored
+                sug.contactNames = contacts
             },
             applyPersonalization = { dec, sug, touch, personal ->
                 dec.personalModel = personal
@@ -77,7 +82,7 @@ class SwipeEngineCoordinatorTest {
         // Personalization and user lists arrive while background initialization is still building.
         val touch1 = buildTouchProfile(0.05f)
         val model1 = buildPersonalModel("alpha")
-        coord.updateUserLists(listOf("McPhee"), listOf("teh"))
+        coord.updateUserLists(listOf("McPhee"), listOf("teh"), listOf("Zhiwei"))
         coord.updatePersonalization(touch1, model1)
         coord.updateCustomWords(listOf("McPhee", "Fuseki"))
 
@@ -94,10 +99,12 @@ class SwipeEngineCoordinatorTest {
         assertSame(builtSug, coord.suggesterOrNull())
 
         // Published instances must carry the latest updates (never clobbered by older snapshots)
-        // and updateCustomWords must preserve pendingIgnoredWords.
+        // and updateCustomWords must preserve pendingIgnoredWords and pendingContactNames.
         assertEquals(listOf("McPhee", "Fuseki"), builtDec.customWords)
         assertEquals(listOf("McPhee", "Fuseki"), builtSug.customWords)
         assertEquals(listOf("teh"), builtSug.ignoredWords)
+        assertEquals(listOf("Zhiwei"), builtDec.contactNames)
+        assertEquals(listOf("Zhiwei"), builtSug.contactNames)
         assertSame(touch2, builtSug.touchProfile)
         assertSame(model2, builtDec.personalModel)
         assertSame(model2, builtSug.personalModel)
@@ -106,7 +113,7 @@ class SwipeEngineCoordinatorTest {
     @Test
     fun staleGenerationFromSupersededRetryCannotOverwriteNewerState() {
         val coord = SwipeEngineCoordinator<FakeEngine, FakeEngine>(
-            applyUserLists = { dec, sug, custom, ignored ->
+            applyUserLists = { dec, sug, custom, ignored, _ ->
                 dec.customWords = custom
                 sug.customWords = custom
                 sug.ignoredWords = ignored
@@ -152,7 +159,7 @@ class SwipeEngineCoordinatorTest {
         try {
             repeat(50) { round ->
                 val coord = SwipeEngineCoordinator<FakeEngine, FakeEngine>(
-                    applyUserLists = { dec, sug, custom, ignored ->
+                    applyUserLists = { dec, sug, custom, ignored, _ ->
                         dec.customWords = custom
                         sug.customWords = custom
                         sug.ignoredWords = ignored
@@ -200,7 +207,7 @@ class SwipeEngineCoordinatorTest {
     @Test
     fun updateLayoutGeometryAppliesToBothDecoderAndSuggesterBeforeAndAfterPublish() {
         val coord = SwipeEngineCoordinator<FakeEngine, FakeEngine>(
-            applyUserLists = { _, _, _, _ -> },
+            applyUserLists = { _, _, _, _, _ -> },
             applyPersonalization = { _, _, _, _ -> },
             applyGeometry = { dec, sug, geom ->
                 dec.geometry = geom

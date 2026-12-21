@@ -57,6 +57,7 @@ data class PersonalSnippet(
  */
 data class PersonalKnowledgeSnapshot(
     val customWords: Map<String, String> = emptyMap(), // word_lower -> canonical display
+    val contactNames: Map<String, String> = emptyMap(), // name_lower -> canonical display (person-name tier)
     val ignoredWords: Set<String> = emptySet(),
     val notRareWords: Set<String> = emptySet(),
     val repeatExemptWords: Set<String> = emptySet(),
@@ -64,6 +65,7 @@ data class PersonalKnowledgeSnapshot(
     val snippets: Map<String, PersonalSnippet> = emptyMap(), // trigger_lower -> snippet
 ) {
     val customWordKeys: Set<String> get() = customWords.keys
+    val contactNameKeys: Set<String> get() = contactNames.keys
 
     /**
      * Returns explicit snippet matches whose trigger starts with [prefix] (case-insensitive,
@@ -124,6 +126,7 @@ object PersonalKnowledgeNormalizer {
  */
 class InMemoryPersonalKnowledge {
     private val customWords = LinkedHashMap<String, String>()
+    private val contactNames = LinkedHashMap<String, String>()
     private val ignoredWords = LinkedHashSet<String>()
     private val notRareWords = LinkedHashSet<String>()
     private val repeatExemptWords = LinkedHashSet<String>()
@@ -132,6 +135,7 @@ class InMemoryPersonalKnowledge {
 
     fun snapshot(): PersonalKnowledgeSnapshot = PersonalKnowledgeSnapshot(
         customWords = LinkedHashMap(customWords),
+        contactNames = LinkedHashMap(contactNames),
         ignoredWords = LinkedHashSet(ignoredWords),
         notRareWords = LinkedHashSet(notRareWords),
         repeatExemptWords = LinkedHashSet(repeatExemptWords),
@@ -149,6 +153,27 @@ class InMemoryPersonalKnowledge {
 
     fun removeCustomWord(word: String): Boolean =
         customWords.remove(PersonalKnowledgeNormalizer.spellingKey(word)) != null
+
+    fun addContactName(name: String): Boolean {
+        val display = PersonalKnowledgeNormalizer.normalizePlain(name)
+        val key = display.lowercase(Locale.US)
+        if (key.length < 2) return false
+        val prev = contactNames.put(key, display)
+        return prev != display
+    }
+
+    fun replaceContactNames(names: Collection<String>): Boolean {
+        val next = LinkedHashMap<String, String>(names.size)
+        for (raw in names) {
+            val display = PersonalKnowledgeNormalizer.normalizePlain(raw)
+            val key = display.lowercase(Locale.US)
+            if (key.length >= 2) next.putIfAbsent(key, display)
+        }
+        if (next == contactNames) return false
+        contactNames.clear()
+        contactNames.putAll(next)
+        return true
+    }
 
     fun ignoreWord(word: String): Boolean {
         val key = PersonalKnowledgeNormalizer.spellingKey(word)
@@ -261,6 +286,15 @@ class PersonalKnowledgeStore private constructor(
         )
         db.execSQL(
             """
+            CREATE TABLE $TABLE_CONTACT_NAMES (
+                word_lower TEXT PRIMARY KEY,
+                display TEXT NOT NULL,
+                created_at_ms INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            """
             CREATE TABLE $TABLE_IGNORED_WORDS (
                 word_lower TEXT PRIMARY KEY,
                 created_at_ms INTEGER NOT NULL
@@ -309,7 +343,17 @@ class PersonalKnowledgeStore private constructor(
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // Initial schema v1.
+        if (oldVersion < 2) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS $TABLE_CONTACT_NAMES (
+                    word_lower TEXT PRIMARY KEY,
+                    display TEXT NOT NULL,
+                    created_at_ms INTEGER NOT NULL
+                )
+                """.trimIndent(),
+            )
+        }
     }
 
     fun snapshot(): PersonalKnowledgeSnapshot = _state.value
@@ -339,6 +383,74 @@ class PersonalKnowledgeStore private constructor(
     fun removeCustomWord(word: String): PersonalKnowledgeSnapshot = mutateLocked { db, _ ->
         val key = PersonalKnowledgeNormalizer.spellingKey(word)
         key.isNotEmpty() && db.delete(TABLE_CUSTOM_WORDS, "word_lower = ?", arrayOf(key)) > 0
+    }
+
+    fun addCustomWords(words: Collection<String>): PersonalKnowledgeSnapshot = mutateLocked { db, now ->
+        var inserted = 0
+        db.beginTransaction()
+        try {
+            for (raw in words) {
+                val display = PersonalKnowledgeNormalizer.normalizePlain(raw)
+                val key = display.lowercase(Locale.US)
+                if (key.isEmpty()) continue
+                val cv = ContentValues().apply {
+                    put("word_lower", key)
+                    put("display", display)
+                    put("created_at_ms", now)
+                }
+                db.insertWithOnConflict(TABLE_CUSTOM_WORDS, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+                inserted++
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        inserted > 0
+    }
+
+    fun addContactNames(names: Collection<String>): PersonalKnowledgeSnapshot = mutateLocked { db, now ->
+        var inserted = 0
+        db.beginTransaction()
+        try {
+            for (raw in names) {
+                val display = PersonalKnowledgeNormalizer.normalizePlain(raw)
+                val key = display.lowercase(Locale.US)
+                if (key.length < 2) continue
+                val cv = ContentValues().apply {
+                    put("word_lower", key)
+                    put("display", display)
+                    put("created_at_ms", now)
+                }
+                db.insertWithOnConflict(TABLE_CONTACT_NAMES, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+                inserted++
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        inserted > 0
+    }
+
+    fun replaceContactNames(names: Collection<String>): PersonalKnowledgeSnapshot = mutateLocked { db, now ->
+        db.beginTransaction()
+        try {
+            db.delete(TABLE_CONTACT_NAMES, null, null)
+            for (raw in names) {
+                val display = PersonalKnowledgeNormalizer.normalizePlain(raw)
+                val key = display.lowercase(Locale.US)
+                if (key.length < 2) continue
+                val cv = ContentValues().apply {
+                    put("word_lower", key)
+                    put("display", display)
+                    put("created_at_ms", now)
+                }
+                db.insertWithOnConflict(TABLE_CONTACT_NAMES, null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        true
     }
 
     fun ignoreWord(word: String): PersonalKnowledgeSnapshot = mutateLocked { db, now ->
@@ -560,6 +672,10 @@ class PersonalKnowledgeStore private constructor(
         db.rawQuery("SELECT word_lower, display FROM $TABLE_CUSTOM_WORDS ORDER BY word_lower ASC", null).use { c ->
             while (c.moveToNext()) custom[c.getString(0)] = c.getString(1)
         }
+        val contacts = LinkedHashMap<String, String>()
+        db.rawQuery("SELECT word_lower, display FROM $TABLE_CONTACT_NAMES ORDER BY word_lower ASC", null).use { c ->
+            while (c.moveToNext()) contacts[c.getString(0)] = c.getString(1)
+        }
         val ignored = LinkedHashSet<String>()
         db.rawQuery("SELECT word_lower FROM $TABLE_IGNORED_WORDS ORDER BY word_lower ASC", null).use { c ->
             while (c.moveToNext()) ignored.add(c.getString(0))
@@ -596,6 +712,7 @@ class PersonalKnowledgeStore private constructor(
         }
         return PersonalKnowledgeSnapshot(
             customWords = custom,
+            contactNames = contacts,
             ignoredWords = ignored,
             notRareWords = notRare,
             repeatExemptWords = repeatExempt,
@@ -606,12 +723,13 @@ class PersonalKnowledgeStore private constructor(
 
     companion object {
         const val DB_NAME = "mcphee_personal_knowledge.db"
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = 2
         private const val LEGACY_PREFS_NAME = "mcphee_local_storage"
         private const val META_MIGRATED_PREFS = "migrated_from_prefs"
 
         private const val TABLE_META = "store_meta"
         private const val TABLE_CUSTOM_WORDS = "custom_words"
+        private const val TABLE_CONTACT_NAMES = "contact_names"
         private const val TABLE_IGNORED_WORDS = "ignored_words"
         private const val TABLE_NOT_RARE_WORDS = "not_rare_words"
         private const val TABLE_REPEAT_EXEMPT_WORDS = "repeat_exempt_words"

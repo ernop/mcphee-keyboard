@@ -53,6 +53,20 @@ internal class HunspellDictionary private constructor(
     fun isNoSuggestLower(lower: String): Boolean = noSuggestLower.contains(lower)
 
     /**
+     * Iterates every expanded, suggestable ASCII lowercase word in this Hunspell dictionary
+     * within `[minLen, maxLen]`, reusing the prebuilt length buckets with zero extra allocations.
+     */
+    fun forEachSuggestableWord(minLen: Int = 2, maxLen: Int = MAX_INDEX_LEN, action: (String) -> Unit) {
+        val lo = minLen.coerceAtLeast(2)
+        val hi = maxLen.coerceAtMost(MAX_INDEX_LEN)
+        for (len in lo..hi) {
+            for (w in bucketWords[len]) {
+                action(w)
+            }
+        }
+    }
+
+    /**
      * Scans this dictionary's length buckets (`m-2..m+2`) using a primitive bitmask prefilter
      * and banded OSA<=2 distance. Runs in ~0.2–0.5ms over the full expanded Hunspell lexicon.
      */

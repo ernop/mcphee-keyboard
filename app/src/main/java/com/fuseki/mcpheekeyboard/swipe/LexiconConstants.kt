@@ -29,6 +29,12 @@ enum class LexiconWordTier {
 fun interface LexiconFilter {
     fun classify(wordLower: String): LexiconWordTier
 
+    /**
+     * Enumerates clean lowercase standard English words from the underlying Hunspell dictionary
+     * so tap/merged-key indexing covers the full dictionary rather than only the 2005 `en-30k` slice.
+     */
+    fun forEachStandardWord(minLen: Int, maxLen: Int, action: (String) -> Unit) {}
+
     companion object {
         /** Legacy unfiltered pass-through retained strictly for offline A/B baseline comparisons. */
         val UNFILTERED: LexiconFilter = LexiconFilter { LexiconWordTier.STANDARD }
@@ -40,15 +46,21 @@ fun interface LexiconFilter {
             // Canonical base dictionary is en_US_2026 when loaded (matching Web McPhee and McPheeEngine),
             // falling back to primary only if en_US_2026 is absent.
             val active = dict2026 ?: primary
-            return LexiconFilter { wordLower ->
-                val cleanLower = active.isSuggestable(wordLower)
-                when {
-                    cleanLower -> LexiconWordTier.STANDARD
-                    active.isNoSuggestLower(wordLower) -> LexiconWordTier.NO_SUGGEST
-                    wordLower in LexiconConstants.MODERN_WORDS || wordLower in LexiconConstants.ALLOW_LEN2 ->
-                        LexiconWordTier.STANDARD
-                    active.hasCapitalizedForm(wordLower) -> LexiconWordTier.PROPER_NOUN
-                    else -> LexiconWordTier.REJECTED
+            return object : LexiconFilter {
+                override fun classify(wordLower: String): LexiconWordTier {
+                    val cleanLower = active.isSuggestable(wordLower)
+                    return when {
+                        cleanLower -> LexiconWordTier.STANDARD
+                        active.isNoSuggestLower(wordLower) -> LexiconWordTier.NO_SUGGEST
+                        wordLower in LexiconConstants.MODERN_WORDS || wordLower in LexiconConstants.ALLOW_LEN2 ->
+                            LexiconWordTier.STANDARD
+                        active.hasCapitalizedForm(wordLower) -> LexiconWordTier.PROPER_NOUN
+                        else -> LexiconWordTier.REJECTED
+                    }
+                }
+
+                override fun forEachStandardWord(minLen: Int, maxLen: Int, action: (String) -> Unit) {
+                    active.forEachSuggestableWord(minLen = minLen, maxLen = maxLen, action = action)
                 }
             }
         }
@@ -122,9 +134,34 @@ object LexiconConstants {
         "lkie", "tme", "helpsearchmemberscalendar",
     )
 
-    // High-frequency everyday English words absent from the vendored en-30k.txt snapshot.
+    // High-frequency everyday & modern English words absent from the vendored 2005 en-30k.txt snapshot.
     val CORE_MISSING_WORDS: List<Pair<String, Int>> = listOf(
         "cannot" to 260,
+        "backspace" to 3_800,
+        "rearrange" to 4_200,
+        "rearranged" to 4_800,
+        "rearranging" to 5_200,
+        "swipe" to 3_600,
+        "swiped" to 4_500,
+        "swiping" to 4_600,
+        "autocorrect" to 4_400,
+        "qwerty" to 4_800,
+        "screenshot" to 3_400,
+        "screenshots" to 3_900,
+        "unplug" to 5_000,
+        "dropdown" to 5_400,
+        "tooltip" to 5_800,
+        "trackpad" to 5_600,
+        "chatbot" to 5_200,
+        "roadmap" to 5_000,
+        "workflow" to 4_200,
+        "sidebar" to 4_600,
+        "checkbox" to 5_400,
+        "hotkey" to 5_800,
+        "keycap" to 6_200,
+        "keycaps" to 6_400,
+        "superkey" to 6_600,
+        "relayout" to 6_800,
     )
 
     /** Trimmed modern supplement derived directly from `spec/rules.json`. */
