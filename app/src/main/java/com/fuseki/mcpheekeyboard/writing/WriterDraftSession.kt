@@ -1,85 +1,74 @@
 package com.fuseki.mcpheekeyboard.writing
 
 /**
- * Which Writing Archive entry the Writer's text belongs to. Each replacement of the draft starts a
- * new session with its own number, so an archive save still in flight reaches only the session it
- * was started in, even when no draft has an entry yet. The text Undo brings back reopens its own
- * session, never the one open when Undo is tapped.
+ * Which Writing Archive entry the Writer's text belongs to. Each draft has its own [Entry], and a
+ * save reads and records the id of the entry it was started for, so a save still in flight after
+ * the draft is replaced reaches only its own draft. The text Undo brings back returns with its own
+ * entry, never into the one open when Undo is tapped.
  */
-internal class WriterDraftSession(draftId: Long? = null) {
-    /** What a save started now needs, so its result reaches only the session it was started in. */
-    data class SaveTicket(val draftId: Long?, val session: Long)
+class WriterDraftSession(draftId: Long? = null) {
+    /** One draft's archive entry; [id] stays null until the draft's first save makes the entry. */
+    class Entry(id: Long? = null) {
+        @Volatile
+        var id: Long? = id
+    }
 
-    var draftId: Long? = draftId
+    var entry = Entry(draftId)
         private set
+    val draftId: Long? get() = entry.id
     var undoText: String? = null
         private set
-    var undoDraftId: Long? = null
-        private set
-    private var lastSession = 0L
-    private var session = 0L
-    private var undoSession = 0L
+    private var undoEntry: Entry? = null
+    val undoDraftId: Long? get() = undoEntry?.id
 
     /** Undo would bring back another draft rather than earlier text of this one. */
     val undoIsOtherDraft: Boolean
-        get() = undoText != null && undoSession != session
-
-    fun ticket(): SaveTicket = SaveTicket(draftId, session)
-
-    /** A finished save names the entry of the session it was started in. */
-    fun saved(ticket: SaveTicket, savedId: Long) {
-        if (ticket.session == session) draftId = savedId
-        if (undoText != null && ticket.session == undoSession) undoDraftId = savedId
-    }
+        get() = undoText != null && undoEntry !== entry
 
     fun deleted(id: Long) {
-        if (draftId == id) draftId = null
-        if (undoDraftId == id) undoDraftId = null
+        if (entry.id == id) entry.id = null
+        undoEntry?.let { if (it.id == id) it.id = null }
     }
 
-    /** Starts a new session for [newDraftId]. [previousText] stays one Undo away when it holds writing. */
+    /** Starts a new draft for [newDraftId]. [previousText] stays one Undo away when it holds writing. */
     fun replace(previousText: String, newText: String, newDraftId: Long?) {
-        val previousId = draftId
-        val previousSession = session
-        session = ++lastSession
-        draftId = newDraftId
-        if (previousText.isNotBlank() && previousText != newText) {
-            undoText = previousText
-            undoDraftId = previousId
-            undoSession = previousSession
-        } else {
-            clearUndo()
-        }
+        val previous = entry
+        entry = Entry(newDraftId)
+        if (previousText.isNotBlank() && previousText != newText) keepUndo(previousText, previous) else clearUndo()
     }
 
     /** Earlier text of this draft. */
-    fun recordUndo(before: String) {
-        undoText = before
-        undoDraftId = draftId
-        undoSession = session
+    fun recordUndo(before: String) = keepUndo(before, entry)
+
+    /**
+     * Keeps [text], another draft with its own [draftEntry], one Undo away when Undo holds nothing
+     * else and the editor shows other text ([shownText]). Returns whether it was kept.
+     */
+    fun offerOtherDraft(text: String, draftEntry: Entry, shownText: String): Boolean {
+        if (undoText != null || text.isBlank() || text == shownText) return false
+        keepUndo(text, draftEntry)
+        return true
     }
 
-    /** Puts back a saved Undo; text of another draft gets a session of its own. */
-    fun restoreUndo(text: String, id: Long?, otherDraft: Boolean) {
-        undoText = text
-        undoDraftId = id
-        undoSession = if (otherDraft) ++lastSession else session
-    }
+    /** Puts back a saved Undo; text of another draft gets an entry of its own. */
+    fun restoreUndo(text: String, id: Long?, otherDraft: Boolean) =
+        keepUndo(text, if (otherDraft) Entry(id) else entry)
 
     fun clearUndo() {
         undoText = null
-        undoDraftId = null
-        undoSession = session
+        undoEntry = null
     }
 
-    /** The text to put back, or null. Text of another draft reopens that draft's session and entry. */
+    /** The text to put back, or null. Text of another draft reopens that draft with its entry. */
     fun undo(): String? {
         val text = undoText ?: return null
-        if (undoSession != session) {
-            session = undoSession
-            draftId = undoDraftId
-        }
+        undoEntry?.let { entry = it }
         clearUndo()
         return text
+    }
+
+    private fun keepUndo(text: String, owner: Entry) {
+        undoText = text
+        undoEntry = owner
     }
 }

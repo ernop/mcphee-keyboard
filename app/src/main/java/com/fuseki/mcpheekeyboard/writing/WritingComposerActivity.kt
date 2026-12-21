@@ -44,8 +44,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -76,7 +74,6 @@ class WritingComposerActivity : AppCompatActivity() {
 
     private var launchCtx: WriterHandoff.LaunchContext? = null
     private var draft = WriterDraftSession()
-    private val archiveSaveMutex = Mutex()
     private var activeProfile: String = PrefsStore.PROFILE_STANDARD
     private var highlightMode: WritingHighlightMode = WritingHighlightMode.ISSUES
     private var showingArchive: Boolean = false
@@ -217,6 +214,7 @@ class WritingComposerActivity : AppCompatActivity() {
             editor.setSelection(endCaret)
             suppressTextWatcher = false
         }
+        if (!restored && launchCtx != null) offerUndeliveredDraft()
         if (draft.undoText != null) {
             undoBtn.visibility = View.VISIBLE
         }
@@ -259,6 +257,7 @@ class WritingComposerActivity : AppCompatActivity() {
         }
         launchCtx = freshCtx
         sendBackBtn.text = if (freshCtx != null) "Send Back" else "Close"
+        if (freshCtx != null) offerUndeliveredDraft()
     }
 
     /**
@@ -276,6 +275,14 @@ class WritingComposerActivity : AppCompatActivity() {
         suppressTextWatcher = false
         updateStatsBadge()
         scheduleAnalysis(delayMs = 0L)
+    }
+
+    /** A bound launch keeps a sent-back draft that has not reached its field one Undo away. */
+    private fun offerUndeliveredDraft() {
+        val pending = WriterHandoff.peekPendingReturn() ?: return
+        if (draft.offerOtherDraft(pending.editedText, pending.draftEntry, editor.text?.toString().orEmpty())) {
+            undoBtn.visibility = View.VISIBLE
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -971,6 +978,7 @@ class WritingComposerActivity : AppCompatActivity() {
                 hostFieldId = ctx.hostFieldId,
                 originalText = ctx.originalText,
                 editedText = edited,
+                draftEntry = draft.entry,
             ),
         )
         finishAndRemoveTask()
@@ -1037,21 +1045,19 @@ class WritingComposerActivity : AppCompatActivity() {
         if (requireAutoEnabled && !prefsStore.writingArchiveEnabled) return
         val text = editor.text?.toString().orEmpty().trim()
         if (text.isEmpty()) return
-        val ticket = draft.ticket()
         val capturedPkg = launchCtx?.hostPackage
+        val prefs = prefsStore
+        val store = archiveStore
+        // Queued outside the activity, so closing Writer cannot cancel it.
+        val saved = WriterArchiveQueue.process.save(draft.entry) { existingId ->
+            if (requireAutoEnabled && !prefs.writingArchiveEnabled) {
+                null
+            } else {
+                store.saveOrUpdateDraft(existingId = existingId, body = text, source = "writer", appPackage = capturedPkg)
+            }
+        }
         lifecycleScope.launch {
-            val savedId = archiveSaveMutex.withLock {
-                if (requireAutoEnabled && !prefsStore.writingArchiveEnabled) return@withLock null
-                withContext(Dispatchers.IO) {
-                    archiveStore.saveOrUpdateDraft(
-                        existingId = ticket.draftId,
-                        body = text,
-                        source = "writer",
-                        appPackage = capturedPkg,
-                    )
-                }
-            } ?: return@launch
-            draft.saved(ticket, savedId)
+            saved.await() ?: return@launch
             refreshArchiveBadgeAsync()
             if (showingArchive) reloadArchiveList(archiveSearchInput.text?.toString().orEmpty())
             if (showToast) Toast.makeText(this@WritingComposerActivity, "Saved to Writing Archive", Toast.LENGTH_SHORT).show()

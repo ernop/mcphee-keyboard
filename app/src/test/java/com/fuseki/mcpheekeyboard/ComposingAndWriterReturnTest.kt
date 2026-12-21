@@ -5,6 +5,7 @@ import android.view.inputmethod.InputConnection
 import com.fuseki.mcpheekeyboard.mcphee.ComposingWordState
 import com.fuseki.mcpheekeyboard.mcphee.EditorWindow
 import com.fuseki.mcpheekeyboard.mcphee.InputBufferBorder
+import com.fuseki.mcpheekeyboard.writing.WriterDraftSession
 import com.fuseki.mcpheekeyboard.writing.WriterHandoff
 import java.lang.reflect.Proxy
 import org.junit.Assert.assertEquals
@@ -356,8 +357,9 @@ class ComposingAndWriterReturnTest {
 
     @Test
     fun onlyTheSameSendBackIsCleared() {
-        WriterHandoff.clearPendingReturn()
-        val first = WriterHandoff.PendingReturn("com.example.mail", 7, "", "first draft", returnedAtMs = 1000L)
+        val first = WriterHandoff.PendingReturn(
+            "com.example.mail", 7, "", "first draft", WriterDraftSession.Entry(), returnedAtMs = 1000L,
+        )
         val second = first.copy(editedText = "second draft", returnedAtMs = 2000L)
         WriterHandoff.setPendingReturn(second)
         assertFalse(WriterHandoff.clearPendingReturnIfMatches(first))

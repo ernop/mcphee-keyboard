@@ -21,11 +21,16 @@ object WriterHandoff {
         val launchedAtMs: Long = System.currentTimeMillis(),
     )
 
+    /**
+     * A sent-back draft waiting to reach its field. It stays until delivered or replaced by a newer
+     * Send Back; [draftEntry] is its Writing Archive entry, so reopening the draft keeps updating it.
+     */
     data class PendingReturn(
         val hostPackage: String?,
         val hostFieldId: Int,
         val originalText: String,
         val editedText: String,
+        val draftEntry: WriterDraftSession.Entry,
         val returnedAtMs: Long = System.currentTimeMillis(),
     )
 
@@ -50,10 +55,6 @@ object WriterHandoff {
     }
 
     fun peekPendingReturn(): PendingReturn? = pendingReturn
-
-    fun clearPendingReturn() {
-        pendingReturn = null
-    }
 
     /** Clears the pending draft only if it is still [expected], never a newer Send Back. */
     fun clearPendingReturnIfMatches(expected: PendingReturn): Boolean {

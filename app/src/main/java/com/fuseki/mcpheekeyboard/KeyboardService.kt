@@ -105,6 +105,7 @@ import com.fuseki.mcpheekeyboard.ui.TouchCalibration
 import com.fuseki.mcpheekeyboard.ui.UnifiedToolAreaView
 import com.fuseki.mcpheekeyboard.voice.VoiceDictationController
 import com.fuseki.mcpheekeyboard.voice.VoiceTextFormatter
+import com.fuseki.mcpheekeyboard.writing.WriterAutoReturnGate
 import com.fuseki.mcpheekeyboard.writing.WriterHandoff
 import com.fuseki.mcpheekeyboard.writing.WritingArchiveHelper
 import com.fuseki.mcpheekeyboard.writing.WritingArchiveStore
@@ -349,6 +350,9 @@ class KeyboardService :
     private var transientNoticeJob: Job? = null
     private var transientNotice: String? = null
     private var inputGeneration: Long = 0L
+    /** Numbers editor sessions: each input start that is not a restart of the same editor. */
+    private var editorSession: Long = 0L
+    private val writerAutoReturnGate = WriterAutoReturnGate()
     private var selectMode = false
     private var suppressNextSelectionAnalyze: Boolean = false
     private data class TelemetryConfigSnapshot(
@@ -637,6 +641,7 @@ class KeyboardService :
         }
 
         if (fieldChanged) {
+            editorSession++
             closeTelemetrySession(ic = null, closeReason = "field_change")
             startNewMessage()
             tapSurvivalTracker.resetSession()
@@ -702,6 +707,17 @@ class KeyboardService :
         currentInputType = attribute?.inputType ?: 0
         if (fieldChanged) {
             openTelemetrySessionIfNeeded(openReason = "field_start")
+        }
+        val endedWriterAutoReturn = writerAutoReturnGate.onInputStart(
+            pending = WriterHandoff.peekPendingReturn(),
+            pkg = newPkg,
+            fieldId = newFieldId,
+            isEditor = (attribute?.inputType ?: InputType.TYPE_NULL) != InputType.TYPE_NULL,
+            ownApp = newPkg == packageName,
+            session = editorSession,
+        )
+        if (endedWriterAutoReturn) {
+            recordUiTelemetry("strip_writer_return", "auto_apply", outcome = "aborted", errorCode = "OTHER_EDITOR_FIRST")
         }
 
         val activeDesign = effectiveQwertyDesign()
@@ -2924,8 +2940,7 @@ class KeyboardService :
                 return@launch
             }
             val text = InputBufferBorder.scrub(whole.text, field.pkg)
-            // An undelivered draft gives way only once this new launch is established.
-            WriterHandoff.clearPendingReturn()
+            // An undelivered draft stays pending; the new Writer keeps it one Undo away.
             WriterHandoff.setLaunchContext(
                 WriterHandoff.LaunchContext(
                     hostPackage = field.pkg,
@@ -2978,17 +2993,18 @@ class KeyboardService :
     }
 
     /**
-     * Delivers a Writer draft when the input view starts in the field it came from. It writes only
-     * while that field still holds exactly the text Writer opened with, proves the field by reading
-     * alone (an automatic step never selects), and counts as delivered only when a whole-field read
-     * after the settle interval shows the draft. Anything else keeps the draft for Apply Writer.
+     * Delivers a Writer draft when the input view starts in the editor [writerAutoReturnGate] gives
+     * it: the first editor another app starts after Send Back, when it is the draft's own field. It
+     * writes only while that field still holds exactly the text Writer opened with, proves the field
+     * by reading alone (an automatic step never selects), and counts as delivered only when a
+     * whole-field read after the settle interval shows the draft. Anything else keeps the draft for
+     * Apply Writer.
      */
     private fun maybeApplyPendingWriterReturn() {
         writerReturnJob?.cancel()
         writerReturnJob = null
         val pending = WriterHandoff.peekPendingReturn() ?: return
-        // Another field of the same app can hold the same text; only the draft's own field counts.
-        if (pending.hostPackage != currentPackageName || pending.hostFieldId != currentFieldId || !writerFieldEligible()) return
+        if (!writerAutoReturnGate.allows(pending, editorSession) || !writerFieldEligible()) return
         val ic = currentInputConnection ?: return
         composingWord.finish(ic)
         val field = WriterField(ic)
