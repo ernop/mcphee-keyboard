@@ -287,7 +287,11 @@ enum class KeyboardLayout {
         /**
          * Canonical x of a row fraction in the `z` row and the Space row on classic-shaped layouts,
          * as `KeyboardView`'s legacy mapper places presses there: anchored on `z`, one unit per
-         * top-row key pitch (`q` to `p` over 9).
+         * top-row key pitch (`q` to `p` over 9). The mapper measures that pitch between painted
+         * centers, and `q` and `p` are painted with an extra half gap at the screen edges, so its unit
+         * is shorter by half a key gap over 9 keys: with the 5dp gap, about 0.6%, or 0.03 key widths
+         * at the far end of classic's Space. These spans come from touch intervals and do not depend
+         * on the device.
          */
         internal fun legacyCanonicalX(rows: List<List<KeyDef>>): (Float) -> Float {
             fun center(label: String): Float {

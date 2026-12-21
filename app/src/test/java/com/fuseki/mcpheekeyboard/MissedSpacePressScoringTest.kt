@@ -43,13 +43,14 @@ class MissedSpacePressScoringTest {
 
     @Test
     fun spaceReachIsReadyFromItsOwnPressesWhateverTheLetters() {
-        val seven = TouchCalibration.buildSpaceReach(List(7) { 5f + it * 0.1f })
-        assertFalse(seven.isReady)
-        val eight = TouchCalibration.buildSpaceReach(List(8) { 5f + it * 0.1f } + Float.NaN)
+        fun reach(xs: List<Double>) = TouchCalibration.buildSpaceReach(xs.size, xs.sum(), xs.sumOf { it * it })
+        assertFalse(reach(List(7) { 5.0 + it * 0.1 }).isReady)
+        val eight = reach(List(8) { 5.0 + it * 0.1 })
         assertTrue(eight.isReady)
         assertEquals(8, eight.count)
         assertEquals(5.35f, eight.meanX, 1e-4f)
         assertEquals(0.2291f, eight.stdX, 1e-3f)
+        assertFalse(TouchCalibration.buildSpaceReach(9, Double.NaN, 1.0).isReady)
         // Too few letter taps for letter calibration does not hold back the Space reach.
         val profile = TouchCalibration.buildProfile(emptyList()).copy(spaceReach = eight)
         assertFalse(profile.isReady)
@@ -153,6 +154,33 @@ class MissedSpacePressScoringTest {
         for (presses in listOf(null, centers("outcone", g))) {
             assertFalse(suggester.suggestForBoundary("outcone", tapPoints = presses).any { it.word == "out one" && it.autoCommit })
         }
+    }
+
+    @Test
+    fun beforeMeasurementTheRecordedRecoveriesStillRankFirst() {
+        // The field-test words `TapWordSuggesterTest` checks on measured classic, on a fresh layout:
+        // the same reading ranks first, and a split from a press that is not low waits for a choice.
+        val g = use(PrefsStore.QwertyDesign.CLASSIC, TouchCalibration.SpaceReach.NONE)
+        for ((typed, expected) in listOf(
+            "inbthe" to "in the",
+            "oiecebof" to "piece of",
+            "sayvrude" to "say rude",
+            "Onlybslight" to "Only slight",
+            "itcwas" to "it was",
+            "ofthe" to "of the",
+            "thecat" to "the cat",
+            "ibfo" to "info",
+        )) {
+            for (presses in listOf(null, centers(typed, g))) {
+                val out = suggester.suggestForBoundary(typed, tapPoints = presses)
+                assertEquals("$typed with ${if (presses == null) "no" else "centered"} presses: $out", expected, out.top().word)
+                if (out.top().kind == TapSuggestion.Kind.SPLIT && typed.length == expected.length) {
+                    assertFalse("$typed: $out", out.top().autoCommit)
+                }
+            }
+        }
+        val canbage = suggester.suggestForBoundary("canbage")
+        assertEquals("cabbage", canbage.top().word)
     }
 
     @Test

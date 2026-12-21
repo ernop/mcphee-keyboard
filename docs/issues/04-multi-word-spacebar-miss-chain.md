@@ -92,5 +92,18 @@ Evaluation against the 2026-12-21 pull:
   positions, centered or low.
 
 Not covered on the JVM: the Space-press query in `TelemetryStore.computeTouchCalibration` (Android
-SQLite); it was checked by hand against the pull (405 classic presses at normal height, mean 5.886).
+SQLite). It sums in SQL (count, sum, sum of squares) through the layout-and-height index. Run by
+hand against the pull it gives 405 classic presses at normal height (mean 5.886, SD 0.423), and it
+takes about 5 ms on the desktop for C16's 955 presses among 100,270 key events.
+
+Known gaps (Codex audit #1175):
+
+- Space spans for classic-shaped layouts come from touch intervals. The view's mapper measures key
+  pitch between painted centers, and the outer keys get an extra half gap, so the two scales differ
+  by about 0.6% (0.03 key widths at the far end of classic's Space). Measured reach uses mapped
+  presses only, so only the unmeasured span is affected.
+- The McPhee panel's text-only splits (`McPheeEngine.kt`) still use `vbn` and can be marked
+  automatic, so its Fix All can apply a split that typing-time recovery now rejects. In the
+  2026-12-21 pull no Fix All was recorded and no letter-for-Space fix came from the panel (all 113
+  came from typing: 62 automatic, 51 tapped). Changing that policy is a product decision.
 

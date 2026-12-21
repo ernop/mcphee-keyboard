@@ -1083,15 +1083,14 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             spaceWhere.add("height_preset = ?")
             spaceArgs.add(heightPreset)
         }
-        val spaceXs = ArrayList<Float>()
-        db.rawQuery(
-            "SELECT canonical_x FROM $TABLE_KEY_EVENTS WHERE ${spaceWhere.joinToString(" AND ")}",
+        val spaceReach = db.rawQuery(
+            "SELECT COUNT(canonical_x), TOTAL(canonical_x), TOTAL(canonical_x * canonical_x) FROM $TABLE_KEY_EVENTS WHERE ${spaceWhere.joinToString(" AND ")}",
             spaceArgs.toTypedArray(),
         ).use { cursor ->
-            while (cursor.moveToNext()) spaceXs.add(cursor.getFloat(0))
+            cursor.moveToFirst()
+            TouchCalibration.buildSpaceReach(count = cursor.getInt(0), sumX = cursor.getDouble(1), sumXSq = cursor.getDouble(2))
         }
-        return TouchCalibration.buildProfile(aggregates, geometryKey = geomKey)
-            .copy(spaceReach = TouchCalibration.buildSpaceReach(spaceXs))
+        return TouchCalibration.buildProfile(aggregates, geometryKey = geomKey).copy(spaceReach = spaceReach)
     }
 
     /**

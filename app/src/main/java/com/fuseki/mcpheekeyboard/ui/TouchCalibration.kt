@@ -138,21 +138,15 @@ object TouchCalibration {
     const val MAX_CLEAN_ABS_DX = 0.85f
     const val MAX_CLEAN_ABS_DY = 0.95f
 
-    /** Mean and spread of Space press positions (canonical x); non-finite positions are skipped. */
-    fun buildSpaceReach(xs: Iterable<Float>): SpaceReach {
-        var n = 0
-        var sum = 0.0
-        var sumSq = 0.0
-        for (x in xs) {
-            if (!x.isFinite()) continue
-            n++
-            sum += x
-            sumSq += x.toDouble() * x
-        }
-        if (n == 0) return SpaceReach.NONE
-        val mean = sum / n
-        val variance = (sumSq / n - mean * mean).coerceAtLeast(0.0)
-        return SpaceReach(count = n, meanX = mean.toFloat(), stdX = sqrt(variance).toFloat())
+    /**
+     * Mean and spread of [count] Space press positions (canonical x) from their sum and sum of
+     * squares. Non-finite sums give [SpaceReach.NONE], as non-finite letter aggregates are skipped.
+     */
+    fun buildSpaceReach(count: Int, sumX: Double, sumXSq: Double): SpaceReach {
+        if (count <= 0 || !sumX.isFinite() || !sumXSq.isFinite()) return SpaceReach.NONE
+        val mean = sumX / count
+        val variance = (sumXSq / count - mean * mean).coerceAtLeast(0.0)
+        return SpaceReach(count = count, meanX = mean.toFloat(), stdX = sqrt(variance).toFloat())
     }
 
     /**
