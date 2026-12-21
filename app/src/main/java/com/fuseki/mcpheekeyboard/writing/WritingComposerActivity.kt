@@ -75,8 +75,7 @@ class WritingComposerActivity : AppCompatActivity() {
     private lateinit var archiveStore: WritingArchiveStore
 
     private var launchCtx: WriterHandoff.LaunchContext? = null
-    private var activeDraftId: Long? = null
-    private var draftSessionGen: Long = 0L
+    private var draft = WriterDraftSession()
     private val archiveSaveMutex = Mutex()
     private var activeProfile: String = PrefsStore.PROFILE_STANDARD
     private var highlightMode: WritingHighlightMode = WritingHighlightMode.ISSUES
@@ -87,7 +86,6 @@ class WritingComposerActivity : AppCompatActivity() {
     private var latestOrigins: McPheeOriginReport? = null
     private var analyzeJob: Job? = null
     private var autoArchiveJob: Job? = null
-    private var lastUndoText: String? = null
     private var suppressTextWatcher: Boolean = false
 
     private val density by lazy { resources.displayMetrics.density }
@@ -181,14 +179,15 @@ class WritingComposerActivity : AppCompatActivity() {
                     profile = savedInstanceState.getString(STATE_PROFILE) ?: prefsStore.defaultProfile,
                 )
             }
-            val savedDraftId = savedInstanceState.getLong(STATE_DRAFT_ID, -1L)
-            activeDraftId = if (savedDraftId > 0L) savedDraftId else null
+            draft = WriterDraftSession(savedInstanceState.getLong(STATE_DRAFT_ID, -1L).takeIf { it > 0L })
+            savedInstanceState.getString(STATE_UNDO_TEXT)?.let {
+                draft.recordUndo(it, savedInstanceState.getLong(STATE_UNDO_DRAFT_ID, -1L).takeIf { id -> id > 0L })
+            }
             activeProfile = savedInstanceState.getString(STATE_PROFILE) ?: prefsStore.defaultProfile
             highlightMode = runCatching {
                 WritingHighlightMode.valueOf(savedInstanceState.getString(STATE_HIGHLIGHT_MODE).orEmpty())
             }.getOrDefault(WritingHighlightMode.ISSUES)
             showingArchive = savedInstanceState.getBoolean(STATE_SHOWING_ARCHIVE, false)
-            lastUndoText = savedInstanceState.getString(STATE_UNDO_TEXT)
         } else {
             launchCtx = WriterHandoff.consumeLaunchContext()
             activeProfile = launchCtx?.profile ?: prefsStore.defaultProfile
@@ -214,7 +213,7 @@ class WritingComposerActivity : AppCompatActivity() {
             editor.setSelection(endCaret)
             suppressTextWatcher = false
         }
-        if (lastUndoText != null) {
+        if (draft.undoText != null) {
             undoBtn.visibility = View.VISIBLE
         }
         if (showingArchive) {
@@ -245,15 +244,16 @@ class WritingComposerActivity : AppCompatActivity() {
             null
         }
         if (freshCtx == null && shared == null) return
-        launchCtx = freshCtx
-        if (freshCtx != null) activeProfile = freshCtx.profile
-        sendBackBtn.text = if (freshCtx != null) "Send Back" else "Close"
         if (showingArchive) toggleArchiveView(false)
+        // Replaced while the old destination is still set, so a waiting save keeps the old draft's app.
         if (freshCtx != null) {
             replaceDraft(freshCtx.originalText, freshCtx.caretEnd, draftId = null)
         } else {
             replaceDraft(shared.orEmpty(), shared.orEmpty().length, draftId = null)
         }
+        launchCtx = freshCtx
+        if (freshCtx != null) activeProfile = freshCtx.profile
+        sendBackBtn.text = if (freshCtx != null) "Send Back" else "Close"
     }
 
     /**
@@ -262,19 +262,9 @@ class WritingComposerActivity : AppCompatActivity() {
      * still in flight cannot attach its entry to the new draft.
      */
     private fun replaceDraft(text: String, caret: Int, draftId: Long?) {
-        val previous = editor.text?.toString().orEmpty()
-        val saveWaiting = autoArchiveJob?.isActive == true
-        autoArchiveJob?.cancel()
-        autoArchiveJob = null
-        if (saveWaiting) saveDraftNow(showToast = false, requireAutoEnabled = true)
-        draftSessionGen++
-        activeDraftId = draftId
-        if (previous.isNotBlank() && previous != text) {
-            recordUndo(previous)
-        } else {
-            lastUndoText = null
-            undoBtn.visibility = View.GONE
-        }
+        flushWaitingArchiveSave()
+        draft.replace(editor.text?.toString().orEmpty(), text, draftId)
+        undoBtn.visibility = if (draft.undoText != null) View.VISIBLE else View.GONE
         suppressTextWatcher = true
         editor.setText(text)
         editor.setSelection(caret.coerceIn(0, text.length))
@@ -288,11 +278,12 @@ class WritingComposerActivity : AppCompatActivity() {
         val txt = editor.text?.toString().orEmpty()
         outState.putString(STATE_EDITOR_TEXT, txt)
         outState.putInt(STATE_SEL_END, editor.selectionEnd.coerceIn(0, txt.length))
-        outState.putLong(STATE_DRAFT_ID, activeDraftId ?: -1L)
+        outState.putLong(STATE_DRAFT_ID, draft.draftId ?: -1L)
         outState.putString(STATE_PROFILE, activeProfile)
         outState.putString(STATE_HIGHLIGHT_MODE, highlightMode.name)
         outState.putBoolean(STATE_SHOWING_ARCHIVE, showingArchive)
-        if (lastUndoText != null) outState.putString(STATE_UNDO_TEXT, lastUndoText)
+        draft.undoText?.let { outState.putString(STATE_UNDO_TEXT, it) }
+        outState.putLong(STATE_UNDO_DRAFT_ID, draft.undoDraftId ?: -1L)
         val ctx = launchCtx
         outState.putBoolean(STATE_HAS_HOST, ctx != null)
         if (ctx != null) {
@@ -717,7 +708,7 @@ class WritingComposerActivity : AppCompatActivity() {
         val (delBtn, _) = makePill("Del", specialColor, errColor, bold = false, stroke = borderColor) {
             lifecycleScope.launch {
                 withContext(Dispatchers.IO) { archiveStore.deleteEntry(entry.id) }
-                if (activeDraftId == entry.id) activeDraftId = null
+                draft.deleted(entry.id)
                 reloadArchiveList(archiveSearchInput.text?.toString().orEmpty())
                 refreshArchiveBadgeAsync()
             }
@@ -933,14 +924,22 @@ class WritingComposerActivity : AppCompatActivity() {
         Toast.makeText(this, "Cleaned ${cleaned.changeCount} spacing issue(s)", Toast.LENGTH_SHORT).show()
     }
 
+    /** Runs a waiting automatic save while its draft's session is still the current one. */
+    private fun flushWaitingArchiveSave() {
+        val saveWaiting = autoArchiveJob?.isActive == true
+        autoArchiveJob?.cancel()
+        autoArchiveJob = null
+        if (saveWaiting) saveDraftNow(showToast = false, requireAutoEnabled = true)
+    }
+
     private fun recordUndo(before: String) {
-        lastUndoText = before
+        draft.recordUndo(before)
         undoBtn.visibility = View.VISIBLE
     }
 
     private fun performUndo() {
-        val prev = lastUndoText ?: return
-        lastUndoText = null
+        flushWaitingArchiveSave()
+        val prev = draft.undo() ?: return
         undoBtn.visibility = View.GONE
         suppressTextWatcher = true
         editor.setText(prev)
@@ -1030,24 +1029,21 @@ class WritingComposerActivity : AppCompatActivity() {
         if (requireAutoEnabled && !prefsStore.writingArchiveEnabled) return
         val text = editor.text?.toString().orEmpty().trim()
         if (text.isEmpty()) return
-        val capturedDraftId = activeDraftId
-        val capturedGen = draftSessionGen
+        val ticket = draft.ticket()
         val capturedPkg = launchCtx?.hostPackage
         lifecycleScope.launch {
             val savedId = archiveSaveMutex.withLock {
                 if (requireAutoEnabled && !prefsStore.writingArchiveEnabled) return@withLock null
                 withContext(Dispatchers.IO) {
                     archiveStore.saveOrUpdateDraft(
-                        existingId = capturedDraftId,
+                        existingId = ticket.draftId,
                         body = text,
                         source = "writer",
                         appPackage = capturedPkg,
                     )
                 }
             } ?: return@launch
-            if (draftSessionGen == capturedGen) {
-                activeDraftId = savedId
-            }
+            draft.saved(ticket, savedId)
             refreshArchiveBadgeAsync()
             if (showingArchive) reloadArchiveList(archiveSearchInput.text?.toString().orEmpty())
             if (showToast) Toast.makeText(this@WritingComposerActivity, "Saved to Writing Archive", Toast.LENGTH_SHORT).show()
@@ -1140,6 +1136,7 @@ class WritingComposerActivity : AppCompatActivity() {
         private const val STATE_HIGHLIGHT_MODE = "writer_highlight_mode"
         private const val STATE_SHOWING_ARCHIVE = "writer_showing_archive"
         private const val STATE_UNDO_TEXT = "writer_undo_text"
+        private const val STATE_UNDO_DRAFT_ID = "writer_undo_draft_id"
         private const val STATE_HAS_HOST = "writer_has_host"
         private const val STATE_HOST_PACKAGE = "writer_host_pkg"
         private const val STATE_HOST_FIELD_ID = "writer_host_field_id"

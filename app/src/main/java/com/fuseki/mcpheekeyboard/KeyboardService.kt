@@ -2899,7 +2899,6 @@ class KeyboardService :
         cancelVoiceDictation()
         writerReturnJob?.cancel()
         writerReturnJob = null
-        WriterHandoff.clearPendingReturn()
         val ic = currentInputConnection
         composingWord.finish(ic)
         if (currentPackageName == packageName) {
@@ -2925,6 +2924,8 @@ class KeyboardService :
                 return@launch
             }
             val text = InputBufferBorder.scrub(whole.text, field.pkg)
+            // An undelivered draft gives way only once this new launch is established.
+            WriterHandoff.clearPendingReturn()
             WriterHandoff.setLaunchContext(
                 WriterHandoff.LaunchContext(
                     hostPackage = field.pkg,
@@ -2986,14 +2987,13 @@ class KeyboardService :
         writerReturnJob?.cancel()
         writerReturnJob = null
         val pending = WriterHandoff.peekPendingReturn() ?: return
-        if (pending.hostPackage != currentPackageName || !writerFieldEligible()) return
+        // Another field of the same app can hold the same text; only the draft's own field counts.
+        if (pending.hostPackage != currentPackageName || pending.hostFieldId != currentFieldId || !writerFieldEligible()) return
         val ic = currentInputConnection ?: return
         composingWord.finish(ic)
         val field = WriterField(ic)
         startWriterReturnJob {
-            val first = field.editing().rewriteWhole(pending.editedText, passive = true) {
-                field.fieldId == pending.hostFieldId && it == pending.originalText
-            }
+            val first = field.editing().rewriteWhole(pending.editedText, passive = true) { it == pending.originalText }
             if (!field.live()) return@startWriterReturnJob
             first.undo?.let { setUndoRecord(it, null) }
             when (first.outcome) {
@@ -7522,9 +7522,8 @@ class KeyboardService :
             WriterHandoff.peekPendingReturn()
                 ?.takeIf { writerFieldEligible() }
                 ?.let { WritingArchiveHelper.countWords(it.editedText) }
-                ?: 0
         } else {
-            0
+            null
         }
         unifiedToolAreaView?.render(
             runtimeState = runtimeState,

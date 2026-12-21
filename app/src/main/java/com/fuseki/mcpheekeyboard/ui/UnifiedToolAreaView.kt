@@ -284,7 +284,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         val matchingSnippets: List<PersonalSnippet>,
         val crossSpaceMerge: Triple<String, String, String>?,
         val selectedWordForSynonyms: String?,
-        val pendingWriterDraftWords: Int,
+        val pendingWriterDraftWords: Int?,
     )
 
     init {
@@ -824,7 +824,8 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         matchingSnippets: List<PersonalSnippet> = emptyList(),
         crossSpaceMerge: Triple<String, String, String>? = null,
         selectedWordForSynonyms: String? = null,
-        pendingWriterDraftWords: Int = 0,
+        /** Words in the Writer draft waiting for Apply Writer, or null when none waits (an empty draft is 0). */
+        pendingWriterDraftWords: Int? = null,
     ) {
         val signature = RenderSignature(
             status = runtimeState.status,
@@ -886,7 +887,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
                 c
             }
             !selectedWordForSynonyms.isNullOrBlank() -> 1
-            pendingWriterDraftWords > 0 -> 1
+            pendingWriterDraftWords != null -> 1
             nextWordPredictions.isNotEmpty() -> nextWordPredictions.size.coerceAtMost(3)
             else -> 0
         }
@@ -952,7 +953,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         setVis(lowerChipScroll, if (showVoiceBanner) View.GONE else View.VISIBLE)
 
         if (fieldDisabledReason != null) {
-            if (pendingWriterDraftWords > 0) {
+            if (pendingWriterDraftWords != null) {
                 bindLower(
                     label = "Apply Writer (${pendingWriterDraftWords}w)",
                     bgColor = swipeCandidateBg,
@@ -1030,7 +1031,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
                 }
             }
 
-            if (pendingWriterDraftWords > 0 && curActive == null && swipeAlternatives.isEmpty()) {
+            if (pendingWriterDraftWords != null && curActive == null && swipeAlternatives.isEmpty()) {
                 bindLower(
                     label = "Apply Writer (${pendingWriterDraftWords}w)",
                     bgColor = swipeCandidateBg,
