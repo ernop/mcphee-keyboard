@@ -19,6 +19,14 @@ internal enum class EditOutcome(val code: String, val error: String? = null, val
 
 internal data class FieldEditResult(val outcome: EditOutcome, val undo: UndoRecord? = null)
 
+/** A field's entire text, proven complete, with its selection before any proof. */
+internal data class WholeField(val text: String, val selStart: Int, val selEnd: Int)
+
+/** What a whole-field rewrite found or did. Only [APPLIED] read the whole field back as the target. */
+internal enum class Rewrite { MATCHES, DECLINED, APPLIED, INCOMPLETE, CHANGED, REJECTED, MISMATCH, UNCONFIRMED }
+
+internal data class RewriteResult(val outcome: Rewrite, val undo: UndoRecord? = null)
+
 /** Each input start (including a restart in the same browser view) owns a new session. */
 internal class EditSession(private val connection: () -> InputConnection?) {
     private var identity = Any()
@@ -65,10 +73,12 @@ internal class FieldEditing(
 ) {
     private data class Field(val live: EditorWindow, val original: Pair<Int, Int>, val selectedAll: Boolean)
 
-    private suspend fun whole(select: Boolean = false): Field? {
+    /** [passive] proves the field only by reading, never by selecting it. */
+    private suspend fun whole(select: Boolean = false, passive: Boolean = false): Field? {
         if (!current()) return null
         val initial = border.extracted()
-        if (!select) border.complete(initial)?.let { return Field(it, it.start to it.end, selectedAll = false) }
+        if (!select) (border.complete(initial) ?: border.blank())?.let { return Field(it, it.start to it.end, selectedAll = false) }
+        if (passive) return null
         val prior = initial ?: border.neighbors()
         val original = prior?.let { it.offset + it.start to it.offset + it.end }
         if (!current() || !ic.finishComposingText() || !ic.performContextMenuAction(android.R.id.selectAll)) {
@@ -95,6 +105,55 @@ internal class FieldEditing(
         if (now.allSelected && now.text == field.live.text && current()) {
             ic.setSelection(field.original.first, field.original.second)
         }
+    }
+
+    /** The whole field. A Select All made for the proof is put back. */
+    suspend fun readWhole(passive: Boolean = false): WholeField? {
+        val field = whole(passive = passive) ?: return null
+        if (!current()) return null
+        restoreSelection(field)
+        return WholeField(field.live.text, field.original.first, field.original.second)
+    }
+
+    /**
+     * Replaces the whole field with [target] when [accept] approves its current text (scrubbed).
+     * Only the changed middle is replaced. The caret ends after [target], where the read-back
+     * proof needs it, and only reading the whole field back as [target] is [Rewrite.APPLIED].
+     */
+    suspend fun rewriteWhole(target: String, passive: Boolean = false, accept: (String) -> Boolean): RewriteResult {
+        val field = whole(passive = passive) ?: return RewriteResult(if (current()) Rewrite.INCOMPLETE else Rewrite.CHANGED)
+        if (!current()) return RewriteResult(Rewrite.CHANGED)
+        val raw = field.live.text
+        val shown = InputBufferBorder.scrub(raw, packageName)
+        if (shown == target || !accept(shown)) {
+            restoreSelection(field)
+            return RewriteResult(if (shown == target) Rewrite.MATCHES else Rewrite.DECLINED)
+        }
+        val start = raw.commonPrefixWith(target).length
+        val suffix = raw.substring(start).commonSuffixWith(target.substring(start)).length
+        val end = raw.length - suffix
+        val replacement = target.substring(start, target.length - suffix)
+        // Built before writing, so a write the reads cannot confirm can still be undone.
+        val undo = if (sensitive) null else UndoRecord(
+            expectedAfterText = target, beforeSlice = raw.substring(start, end),
+            afterStart = start, afterEnd = start + replacement.length,
+            restoreCaretStart = field.original.first, restoreCaretEnd = field.original.second,
+        )
+        val written = if (raw.isEmpty()) {
+            // Some editors refuse setSelection(0, 0) while their activity resumes.
+            ic.finishComposingText() && ic.commitText(target, 1)
+        } else {
+            border.replace(start, end, replacement) && ic.setSelection(target.length, target.length)
+        }
+        if (!current()) return RewriteResult(Rewrite.CHANGED)
+        if (!written) return RewriteResult(Rewrite.REJECTED, undo)
+        val back = border.complete(border.extracted() ?: EditorWindow(target, 0, target.length, target.length))
+        val outcome = when {
+            back == null -> Rewrite.UNCONFIRMED
+            InputBufferBorder.scrub(back.text, packageName) == target -> Rewrite.APPLIED
+            else -> Rewrite.MISMATCH
+        }
+        return RewriteResult(outcome, undo?.takeIf { current() })
     }
 
     suspend fun selectAll(): EditOutcome =

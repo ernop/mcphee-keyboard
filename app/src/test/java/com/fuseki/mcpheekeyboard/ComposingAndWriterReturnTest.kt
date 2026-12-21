@@ -149,13 +149,9 @@ class ComposingAndWriterReturnTest {
             EditorWindow(text.substring(base, end), base, lo - base, hi - base)
         }
 
-        fun surroundingTriple(before: Int, after: Int): Triple<String, Int, Pair<Int, Int>> {
-            val lo = minOf(selStart, selEnd).coerceIn(0, text.length)
-            val hi = maxOf(selStart, selEnd).coerceIn(0, text.length)
-            val base = (lo - before).coerceAtLeast(0)
-            val end = (hi + after).coerceAtMost(text.length)
-            return Triple(text.substring(base, end), base, (lo - base) to (hi - base))
-        }
+        /** The editor's selection report once every write has been echoed. */
+        fun report(state: ComposingWordState): Boolean =
+            state.observeEditorCandidates(compStart, compEnd, noPendingEchoes = true)
     }
 
     @Test
@@ -163,10 +159,13 @@ class ComposingAndWriterReturnTest {
         val editor = FakeEditor("say ")
         val state = ComposingWordState()
 
-        // Type "tye" using setComposingText
+        // Type "tye" using setComposingText, each write reported back before the next key.
         assertTrue(state.appendChar(editor.ic, 't', canStartFresh = true))
+        editor.report(state)
         assertTrue(state.appendChar(editor.ic, 'y', canStartFresh = false))
+        editor.report(state)
         assertTrue(state.appendChar(editor.ic, 'e', canStartFresh = false))
+        editor.report(state)
 
         assertTrue(state.isActive)
         assertEquals("tye", state.text)
@@ -182,9 +181,11 @@ class ComposingAndWriterReturnTest {
         assertEquals("ty", state.text)
         assertEquals(4, editor.compStart)
         assertEquals(6, editor.compEnd)
+        editor.report(state)
 
         // Re-type 'e' and atomically replace composing span with "the " in one commitText call
         assertTrue(state.appendChar(editor.ic, 'e', canStartFresh = false))
+        editor.report(state)
         assertTrue(state.commitReplacement(editor.ic, "the "))
         assertFalse(state.isActive)
         assertEquals("say the ", editor.text)
@@ -203,6 +204,7 @@ class ComposingAndWriterReturnTest {
         assertEquals("a", editor.text)
         assertEquals(0, editor.compStart)
         assertEquals(1, editor.compEnd)
+        editor.report(state)
 
         assertEquals(true, state.backspace(editor.ic))
         assertFalse(state.isActive)
@@ -220,6 +222,7 @@ class ComposingAndWriterReturnTest {
         val state = ComposingWordState()
 
         assertTrue(state.appendChar(editor.ic, 'c', canStartFresh = true))
+        editor.report(state)
         assertTrue(state.appendChar(editor.ic, 'a', canStartFresh = false))
         assertEquals("ca", editor.text)
 
@@ -264,6 +267,7 @@ class ComposingAndWriterReturnTest {
         val state = ComposingWordState()
 
         assertTrue(state.appendChar(editor.ic, 'a', canStartFresh = true))
+        editor.report(state)
         editor.rejectSetComposing = true
         assertFalse(state.appendChar(editor.ic, 'b', canStartFresh = false))
         assertFalse(state.isActive)
@@ -272,120 +276,93 @@ class ComposingAndWriterReturnTest {
     }
 
     @Test
-    fun writerHandoffAppliesDirectlyToEmptyHostWithoutSetSelectionAndVerifiesReadback() {
-        val editor = FakeEditor("")
-        val snap = WriterHandoff.readFieldSnapshot(editor.ic, "com.google.android.googlequicksearchbox", sdk = 33, border = editor.border())
-        assertNotNull(snap)
-        assertEquals("", snap!!.scrubbedText)
+    fun aDroppedSpanIsNeverResentWhileItsReportIsPending() {
+        // The editor drops each span as it is written, and the next key arrives before any report.
+        val editor = FakeEditor().apply { dropComposingSilently = true }
+        val state = ComposingWordState()
+        assertTrue(state.appendChar(editor.ic, 'a', canStartFresh = true))
+        assertFalse(state.ownsSpan)
+        assertFalse(state.appendChar(editor.ic, 'b', canStartFresh = false))
+        assertFalse(state.isActive)
+        assertTrue(editor.ic.commitText("b", 1))
+        assertEquals("ab", editor.text)
 
-        var rewriteCalled = false
-        val outcome = WriterHandoff.applyVerified(
-            ic = editor.ic,
-            packageName = "com.google.android.googlequicksearchbox",
-            snapshot = snap,
-            targetText = "hello from full screen writer.",
-            sdk = 33,
-            border = editor.border(),
-        ) { _, _, _, _ ->
-            rewriteCalled = true
-            true
-        }
-        assertEquals(WriterHandoff.ApplyOutcome.VERIFIED_APPLIED, outcome)
-        assertFalse("Empty host field should commit directly without full rewrite/setSelection", rewriteCalled)
-        assertEquals(0, editor.setSelectionCalls)
-        assertEquals("hello from full screen writer.", editor.text)
-
-        // Re-applying when text already matches is a clean no-op
-        val snap2 = WriterHandoff.readFieldSnapshot(editor.ic, "com.google.android.googlequicksearchbox", sdk = 33, border = editor.border())!!
-        val outcome2 = WriterHandoff.applyVerified(
-            ic = editor.ic,
-            packageName = "com.google.android.googlequicksearchbox",
-            snapshot = snap2,
-            targetText = "hello from full screen writer.",
-            sdk = 33,
-            border = editor.border(),
-        ) { _, _, _, _ -> error("Should not rewrite already matching text") }
-        assertEquals(WriterHandoff.ApplyOutcome.ALREADY_MATCHES, outcome2)
+        // Contrast: a report of the span for the latest write lets the buffer be sent again.
+        val kept = FakeEditor()
+        val owned = ComposingWordState()
+        assertTrue(owned.appendChar(kept.ic, 'a', canStartFresh = true))
+        // A report from before the latest write proves nothing.
+        assertFalse(owned.observeEditorCandidates(0, 1, noPendingEchoes = false))
+        assertFalse(owned.ownsSpan)
+        kept.report(owned)
+        assertTrue(owned.ownsSpan)
+        assertTrue(owned.appendChar(kept.ic, 'b', canStartFresh = false))
+        assertEquals("ab", kept.text)
+        assertEquals(0 to 2, kept.compStart to kept.compEnd)
+        // A span of another length is not the one this state wrote.
+        assertFalse(owned.observeEditorCandidates(0, 1, noPendingEchoes = true))
+        assertFalse(owned.ownsSpan)
+        assertFalse(owned.matchesWord("ab"))
     }
 
     @Test
-    fun writerHandoffDetectsSilentHostDropAndKeepsPendingReturnAlive() {
+    fun anUnconfirmedSpanIsFinishedBeforeBackspaceOrReplacement() {
+        val editor = FakeEditor()
+        val state = ComposingWordState()
+        assertTrue(state.appendChar(editor.ic, 'o', canStartFresh = true))
+        editor.report(state)
+        assertTrue(state.appendChar(editor.ic, 'f', canStartFresh = false))
+        // No report yet: Backspace runs as a plain deletion after the span is finished.
+        assertNull(state.backspace(editor.ic))
+        assertFalse(state.isActive)
+        assertEquals(-1, editor.compStart)
+        assertEquals("of", editor.text)
+        assertFalse(state.commitReplacement(editor.ic, "off "))
+        assertEquals("of", editor.text)
+    }
+
+    @Test
+    fun anIgnoredReplacementLeavesNoSpanForTheNextKeyToOverwrite() {
+        val editor = FakeEditor()
+        val state = ComposingWordState()
+        assertTrue(state.appendChar(editor.ic, 'c', canStartFresh = true))
+        editor.report(state)
+        assertTrue(state.appendChar(editor.ic, 'a', canStartFresh = false))
+        editor.report(state)
+        // The editor accepts the commit but changes nothing.
+        editor.discardWritesSilently = true
+        assertTrue(state.commitReplacement(editor.ic, "car "))
+        editor.discardWritesSilently = false
+        assertFalse(state.isActive)
+        assertEquals(-1, editor.compStart)
+        assertTrue(editor.ic.commitText("t", 1))
+        assertEquals("cat", editor.text)
+    }
+
+    @Test
+    fun aRejectedComposingBackspaceKeepsTheWordAndFinishesTheSpan() {
+        val editor = FakeEditor()
+        val state = ComposingWordState()
+        assertTrue(state.appendChar(editor.ic, 'a', canStartFresh = true))
+        editor.report(state)
+        assertTrue(state.appendChar(editor.ic, 'b', canStartFresh = false))
+        editor.report(state)
+        editor.rejectSetComposing = true
+        assertEquals(false, state.backspace(editor.ic))
+        assertFalse(state.isActive)
+        assertEquals("ab", editor.text)
+        assertEquals(-1, editor.compStart)
+    }
+
+    @Test
+    fun onlyTheSameSendBackIsCleared() {
         WriterHandoff.clearPendingReturn()
-        val pending = WriterHandoff.PendingReturn(
-            hostPackage = "com.google.android.googlequicksearchbox",
-            hostFieldId = 2131429578,
-            originalText = "",
-            editedText = "hello from full screen writer.",
-            returnedAtMs = 1000L,
-        )
-        WriterHandoff.setPendingReturn(pending)
-
-        // Simulate transient Gemini resume InputConnection that returns true on commitText but drops text
-        val transientEditor = FakeEditor("").apply { discardWritesSilently = true }
-        val snap = WriterHandoff.readFieldSnapshot(
-            transientEditor.ic,
-            pending.hostPackage,
-            sdk = 33,
-            border = transientEditor.border(),
-        )!!
-        val outcome = WriterHandoff.applyVerified(
-            ic = transientEditor.ic,
-            packageName = pending.hostPackage,
-            snapshot = snap,
-            targetText = pending.editedText,
-            sdk = 33,
-            border = transientEditor.border(),
-        ) { _, _, _, _ -> true }
-        assertEquals(WriterHandoff.ApplyOutcome.READBACK_MISMATCH, outcome)
-        // PendingReturn remains available for settled InputConnection / manual Apply Writer
-        assertEquals(pending, WriterHandoff.peekPendingReturn())
-
-        // Settled InputConnection applies cleanly; markAppliedAttempt + clearPendingReturnIfMatches works
-        val settledEditor = FakeEditor("")
-        val snap2 = WriterHandoff.readFieldSnapshot(settledEditor.ic, pending.hostPackage, sdk = 33, border = settledEditor.border())!!
-        val outcome2 = WriterHandoff.applyVerified(
-            ic = settledEditor.ic,
-            packageName = pending.hostPackage,
-            snapshot = snap2,
-            targetText = pending.editedText,
-            sdk = 33,
-            border = settledEditor.border(),
-        ) { _, _, _, _ -> true }
-        assertEquals(WriterHandoff.ApplyOutcome.VERIFIED_APPLIED, outcome2)
-        val tracked = WriterHandoff.markAppliedAttempt(pending, nowMs = 1100L)!!
-        assertEquals(1100L, tracked.appliedAttemptAtMs)
-        assertTrue(WriterHandoff.clearPendingReturnIfMatches(tracked))
+        val first = WriterHandoff.PendingReturn("com.example.mail", 7, "", "first draft", returnedAtMs = 1000L)
+        val second = first.copy(editedText = "second draft", returnedAtMs = 2000L)
+        WriterHandoff.setPendingReturn(second)
+        assertFalse(WriterHandoff.clearPendingReturnIfMatches(first))
+        assertEquals(second, WriterHandoff.peekPendingReturn())
+        assertTrue(WriterHandoff.clearPendingReturnIfMatches(second))
         assertNull(WriterHandoff.peekPendingReturn())
-    }
-
-    @Test
-    fun writerHandoffFallsBackToSurroundingTextWhenGetExtractedTextReturnsNull() {
-        val editor = FakeEditor("old draft").apply {
-            allowExtracted = false
-            selStart = 3
-            selEnd = 3
-        }
-        val snap = WriterHandoff.readFieldSnapshot(
-            ic = editor.ic,
-            packageName = "org.mozilla.firefox",
-            sdk = 33,
-            border = editor.border(),
-            surroundingReader = editor::surroundingTriple,
-        )
-        assertNotNull(snap)
-        assertEquals(WriterHandoff.SnapshotSource.SURROUNDING, snap!!.source)
-        assertEquals("old draft", snap.scrubbedText)
-
-        val outcome = WriterHandoff.applyVerified(
-            ic = editor.ic,
-            packageName = "org.mozilla.firefox",
-            snapshot = snap,
-            targetText = "revised draft from writer",
-            sdk = 33,
-            border = editor.border(),
-            surroundingReader = editor::surroundingTriple,
-        ) { _, _, _, _ -> error("Surrounding-only path should not call extractedRewriter") }
-        assertEquals(WriterHandoff.ApplyOutcome.VERIFIED_APPLIED, outcome)
-        assertEquals("revised draft from writer", editor.text)
     }
 }

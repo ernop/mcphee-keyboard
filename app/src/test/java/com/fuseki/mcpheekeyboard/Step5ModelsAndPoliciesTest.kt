@@ -126,7 +126,15 @@ class Step5ModelsAndPoliciesTest {
         assertTrue(googleSearch.allowAutoCorrect)
         assertTrue(googleSearch.allowAutoCap)
         assertTrue(googleSearch.allowAnalysis)
+        assertTrue(googleSearch.allowComposing)
         assertNull(googleSearch.disabledReason)
+
+        // A TYPE_NULL editor (a terminal) takes key events and committed text, never a composing span.
+        val raw = FieldPolicy.fromEditorInfo(info(InputType.TYPE_NULL))
+        assertFalse(raw.allowComposing)
+        assertTrue(raw.allowSuggestions)
+        assertFalse(FieldPolicy.fromEditorInfo(info(InputType.TYPE_CLASS_NUMBER)).allowComposing)
+        assertFalse(FieldPolicy.fromEditorInfo(null).allowComposing)
 
         val geminiPrompt = FieldPolicy.fromEditorInfo(
             info(

@@ -68,7 +68,7 @@ class MissedSpacePressScoringTest {
         )
         val gen = coord.beginStart {}!!
         val spaceOnly = TouchCalibration.Profile(spaceReach = TouchCalibration.SpaceReach(count = 12, meanX = 5.9f, stdX = 0.4f))
-        coord.updatePersonalization(spaceOnly, PersonalTypingModel.EMPTY)
+        coord.updatePersonalization(spaceOnly, com.fuseki.mcpheekeyboard.swipe.SwipeGeometry.DEFAULT_GEOMETRY, PersonalTypingModel.EMPTY)
         val sug = Engine()
         assertTrue(coord.publishIfCurrent(gen, Engine(), sug) {})
         assertSame(spaceOnly, sug.touch)

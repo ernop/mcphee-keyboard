@@ -14,6 +14,8 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 class SwipeEngineCoordinatorTest {
+    /** The coordinator's starting geometry. */
+    private val CLASSIC = com.fuseki.mcpheekeyboard.swipe.SwipeGeometry.DEFAULT_GEOMETRY
 
     private class FakeEngine(val name: String) {
         @Volatile
@@ -83,12 +85,12 @@ class SwipeEngineCoordinatorTest {
         val touch1 = buildTouchProfile(0.05f)
         val model1 = buildPersonalModel("alpha")
         coord.updateUserLists(listOf("McPhee"), listOf("teh"), listOf("Zhiwei"))
-        coord.updatePersonalization(touch1, model1)
+        coord.updatePersonalization(touch1, CLASSIC, model1)
         coord.updateCustomWords(listOf("McPhee", "Fuseki"))
 
         val touch2 = buildTouchProfile(0.12f)
         val model2 = buildPersonalModel("beta")
-        coord.updatePersonalization(touch2, model2)
+        coord.updatePersonalization(touch2, CLASSIC, model2)
 
         val builtDec = FakeEngine("dec-1")
         val builtSug = FakeEngine("sug-1")
@@ -173,7 +175,7 @@ class SwipeEngineCoordinatorTest {
                 val gen = coord.beginStart {}!!
                 val oldTouch = buildTouchProfile(0.01f)
                 val oldModel = buildPersonalModel("old$round")
-                coord.updatePersonalization(oldTouch, oldModel)
+                coord.updatePersonalization(oldTouch, CLASSIC, oldModel)
 
                 val newTouch = buildTouchProfile(0.09f)
                 val newModel = buildPersonalModel("new$round")
@@ -189,7 +191,7 @@ class SwipeEngineCoordinatorTest {
                 }
                 pool.execute {
                     gate.await()
-                    coord.updatePersonalization(newTouch, newModel)
+                    coord.updatePersonalization(newTouch, CLASSIC, newModel)
                     done.countDown()
                 }
                 gate.countDown()
@@ -230,5 +232,33 @@ class SwipeEngineCoordinatorTest {
         coord.updateLayoutGeometry(c3Geom)
         assertSame(c3Geom, dec.geometry)
         assertSame(c3Geom, sug.geometry)
+    }
+
+    @Test
+    fun aProfileComesBackWithTheGeometryItWasMeasuredOn() {
+        val coord = SwipeEngineCoordinator<FakeEngine, FakeEngine>(
+            applyUserLists = { _, _, _, _, _ -> },
+            applyPersonalization = { _, sug, touch, _ -> sug.touchProfile = touch },
+            applyGeometry = { _, sug, geom -> sug.geometry = geom },
+        )
+        val gen = coord.beginStart {}!!
+        val r2 = com.fuseki.mcpheekeyboard.ui.KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.R2_MERGED_QWERTY)
+        val measuredOnR2 = buildTouchProfile(0.07f)
+        coord.updateLayoutGeometry(r2)
+        coord.updatePersonalization(measuredOnR2, r2, PersonalTypingModel.EMPTY)
+        val sug = FakeEngine("sug")
+        assertTrue(coord.publishIfCurrent(gen, FakeEngine("dec"), sug) {})
+        assertSame(measuredOnR2, sug.touchProfile)
+
+        // A password field shows the classic layout in place of merged keys.
+        coord.updateLayoutGeometry(CLASSIC)
+        assertSame(TouchCalibration.EMPTY, sug.touchProfile)
+        // Back in an ordinary field, before any reload of the profile.
+        coord.updateLayoutGeometry(r2)
+        assertSame(measuredOnR2, sug.touchProfile)
+
+        // A profile measured on another geometry never reaches the current one.
+        coord.updateTouchCalibration(buildTouchProfile(0.2f), CLASSIC)
+        assertSame(TouchCalibration.EMPTY, sug.touchProfile)
     }
 }

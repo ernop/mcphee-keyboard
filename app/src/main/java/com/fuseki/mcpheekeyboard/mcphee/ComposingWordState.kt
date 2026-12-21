@@ -11,11 +11,19 @@ import android.view.inputmethod.InputConnection
  * after the caret). Any non-word mutation, selection jump, or editor composing-span drop clears
  * or finishes the span so a subsequent `setComposingText` or `commitText` cannot duplicate or
  * overwrite unrelated characters.
+ *
+ * The whole buffer is sent again only while the span is owned: the editor's report for the latest
+ * write showed a span of the buffer's length. A host that drops the span inserts a resent buffer
+ * as new text (`a` then `ab` gives `aab`), so an unconfirmed span is finished, never reused.
  */
 class ComposingWordState {
     private val buf = StringBuilder(32)
 
     var isActive: Boolean = false
+        private set
+
+    /** The editor reported a span matching the latest write, with no later write awaiting its report. */
+    var ownsSpan: Boolean = false
         private set
 
     val text: String
@@ -25,7 +33,7 @@ class ComposingWordState {
         get() = if (isActive) buf.length else 0
 
     fun matchesWord(word: String?): Boolean =
-        isActive && word != null && buf.length == word.length && buf.toString() == word
+        isActive && ownsSpan && word != null && buf.length == word.length && buf.toString() == word
 
     /**
      * Appends [ch] to the active composing span, or starts a new composing span when [canStartFresh]
@@ -33,8 +41,9 @@ class ComposingWordState {
      * immediately before or after the caret).
      *
      * Returns true if the character was written via `setComposingText`, or false if composing was
-     * inactive and [canStartFresh] was false (caller should commit normally via `commitText`) or
-     * if the editor rejected `setComposingText`.
+     * inactive and [canStartFresh] was false, if the span is not confirmed as owned (the span is
+     * then finished), or if the editor rejected `setComposingText`. On false the caller commits the
+     * character normally via `commitText`.
      */
     fun appendChar(ic: InputConnection, ch: Char, canStartFresh: Boolean): Boolean {
         if (!isActive) {
@@ -44,14 +53,21 @@ class ComposingWordState {
             val ok = ic.setComposingText(buf.toString(), 1)
             if (ok) {
                 isActive = true
+                ownsSpan = false
             } else {
                 buf.setLength(0)
             }
             return ok
         }
+        if (!ownsSpan) {
+            finish(ic)
+            return false
+        }
         buf.append(ch)
         val ok = ic.setComposingText(buf.toString(), 1)
-        if (!ok) {
+        if (ok) {
+            ownsSpan = false
+        } else {
             buf.setLength(buf.length - 1)
             finish(ic)
         }
@@ -63,38 +79,43 @@ class ComposingWordState {
      * calls `commitText("", 1)` to remove the last character and close the composing span in one
      * atomic step.
      *
-     * Returns null when composing is not active (caller should run normal Backspace deletion);
-     * otherwise returns the editor's boolean acceptance result.
+     * Returns null when composing is not active or the span is not confirmed as owned (the span
+     * is then finished; caller should run normal Backspace deletion); otherwise returns the
+     * editor's boolean acceptance result. A rejected write finishes the span.
      */
     fun backspace(ic: InputConnection): Boolean? {
         if (!isActive || buf.isEmpty()) return null
-        return if (buf.length == 1) {
-            val ok = ic.commitText("", 1)
-            if (ok) {
-                buf.setLength(0)
-                isActive = false
-            }
-            ok
-        } else {
-            val removed = buf[buf.length - 1]
-            buf.setLength(buf.length - 1)
-            val ok = ic.setComposingText(buf.toString(), 1)
-            if (!ok) {
-                buf.append(removed)
-            }
-            ok
+        if (!ownsSpan) {
+            finish(ic)
+            return null
         }
+        val ok = if (buf.length == 1) {
+            ic.commitText("", 1)
+        } else {
+            ic.setComposingText(buf.substring(0, buf.length - 1), 1)
+        }
+        when {
+            !ok -> finish(ic)
+            buf.length == 1 -> resetLocalOnly()
+            else -> {
+                buf.setLength(buf.length - 1)
+                ownsSpan = false
+            }
+        }
+        return ok
     }
 
     /**
-     * Atomically replaces the active composing span with [replacement] via a single
-     * `ic.commitText(replacement, 1)` call and clears local composing state.
+     * Atomically replaces the owned composing span with [replacement] via a single
+     * `ic.commitText(replacement, 1)` call and clears local composing state. The span is finished
+     * afterwards too, so an editor that refused or ignored the commit keeps no span for later
+     * typing to overwrite.
      */
     fun commitReplacement(ic: InputConnection, replacement: String): Boolean {
-        if (!isActive) return false
+        if (!isActive || !ownsSpan) return false
         val ok = ic.commitText(replacement, 1)
-        isActive = false
-        buf.setLength(0)
+        resetLocalOnly()
+        ic.finishComposingText()
         return ok
     }
 
@@ -107,8 +128,7 @@ class ComposingWordState {
             buf.setLength(0)
             return false
         }
-        isActive = false
-        buf.setLength(0)
+        resetLocalOnly()
         return ic?.finishComposingText() ?: false
     }
 
@@ -118,25 +138,28 @@ class ComposingWordState {
      */
     fun resetLocalOnly() {
         isActive = false
+        ownsSpan = false
         buf.setLength(0)
     }
 
     /**
-     * Observes `onUpdateSelection` candidate bounds from the host editor.
-     * Once all expected selection echoes have settled (`noPendingEchoes == true`), a reported
-     * composing range of `(-1, -1)` proves the editor cleared/dropped the composing span; clears
-     * local composing state so subsequent keystrokes never duplicate text.
+     * Observes `onUpdateSelection` candidate bounds from the host editor. Once all expected
+     * selection echoes have settled (`noPendingEchoes == true`) the report describes the latest
+     * write: a span of the buffer's length confirms ownership, and `(-1, -1)` proves the editor
+     * cleared/dropped the span, which clears local composing state (returns true). An earlier
+     * report proves nothing about the latest write, so ownership stays unconfirmed.
      */
     fun observeEditorCandidates(
         candidatesStart: Int,
         candidatesEnd: Int,
         noPendingEchoes: Boolean,
     ): Boolean {
-        if (!isActive) return false
-        if (noPendingEchoes && candidatesStart < 0 && candidatesEnd < 0) {
+        if (!isActive || !noPendingEchoes) return false
+        if (candidatesStart < 0 && candidatesEnd < 0) {
             resetLocalOnly()
             return true
         }
+        ownsSpan = candidatesStart >= 0 && candidatesEnd - candidatesStart == buf.length
         return false
     }
 }

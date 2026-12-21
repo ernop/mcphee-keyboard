@@ -17,6 +17,8 @@ data class FieldPolicy(
     val allowAnalysis: Boolean = true,
     val allowAutoCorrect: Boolean = true,
     val allowAutoCap: Boolean = true,
+    /** Composing spans; a TYPE_NULL editor takes key events and committed text only. */
+    val allowComposing: Boolean = true,
     val allowTelemetry: Boolean = true,
     val allowClipboardCapture: Boolean = true,
     val allowPrivateSnippets: Boolean = true,
@@ -40,6 +42,7 @@ data class FieldPolicy(
                     allowAnalysis = false,
                     allowAutoCorrect = false,
                     allowAutoCap = false,
+                    allowComposing = false,
                     disabledReason = "No input field",
                 )
             }
@@ -95,6 +98,7 @@ data class FieldPolicy(
                 allowAnalysis = allowTextAssist,
                 allowAutoCorrect = allowTextAssist,
                 allowAutoCap = allowTextAssist,
+                allowComposing = allowTextAssist && inputClass != InputType.TYPE_NULL,
                 allowTelemetry = !isPassword && !isIncognito,
                 allowClipboardCapture = !isPassword && !isIncognito,
                 allowPrivateSnippets = !isPassword && !isIncognito,

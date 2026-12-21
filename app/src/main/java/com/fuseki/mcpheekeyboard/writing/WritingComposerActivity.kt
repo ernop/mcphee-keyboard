@@ -201,7 +201,7 @@ class WritingComposerActivity : AppCompatActivity() {
         val initialText = if (restored) {
             savedInstanceState.getString(STATE_EDITOR_TEXT).orEmpty()
         } else {
-            launchCtx?.originalText ?: intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+            launchCtx?.originalText ?: intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty()
         }
         if (initialText.isNotEmpty()) {
             suppressTextWatcher = true
@@ -238,31 +238,49 @@ class WritingComposerActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         val freshCtx = WriterHandoff.consumeLaunchContext()
-        val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
+        // A share carries EXTRA_TEXT, possibly empty. An intent with neither is a plain resume.
+        val shared = if (intent.hasExtra(Intent.EXTRA_TEXT)) {
+            intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty()
+        } else {
+            null
+        }
+        if (freshCtx == null && shared == null) return
+        launchCtx = freshCtx
+        if (freshCtx != null) activeProfile = freshCtx.profile
+        sendBackBtn.text = if (freshCtx != null) "Send Back" else "Close"
+        if (showingArchive) toggleArchiveView(false)
         if (freshCtx != null) {
-            launchCtx = freshCtx
-            activeProfile = freshCtx.profile
-            activeDraftId = null
+            replaceDraft(freshCtx.originalText, freshCtx.caretEnd, draftId = null)
+        } else {
+            replaceDraft(shared.orEmpty(), shared.orEmpty().length, draftId = null)
+        }
+    }
+
+    /**
+     * Puts [text] in the editor as a new draft. The previous draft stays one Undo away, an
+     * automatic archive save still waiting runs first, and the archive session advances so a save
+     * still in flight cannot attach its entry to the new draft.
+     */
+    private fun replaceDraft(text: String, caret: Int, draftId: Long?) {
+        val previous = editor.text?.toString().orEmpty()
+        val saveWaiting = autoArchiveJob?.isActive == true
+        autoArchiveJob?.cancel()
+        autoArchiveJob = null
+        if (saveWaiting) saveDraftNow(showToast = false, requireAutoEnabled = true)
+        draftSessionGen++
+        activeDraftId = draftId
+        if (previous.isNotBlank() && previous != text) {
+            recordUndo(previous)
+        } else {
             lastUndoText = null
             undoBtn.visibility = View.GONE
-            sendBackBtn.text = "Send Back"
-            suppressTextWatcher = true
-            editor.setText(freshCtx.originalText)
-            editor.setSelection(freshCtx.caretEnd.coerceIn(0, freshCtx.originalText.length))
-            suppressTextWatcher = false
-            updateStatsBadge()
-            scheduleAnalysis(delayMs = 50L)
-        } else if (!sharedText.isNullOrEmpty()) {
-            launchCtx = null
-            activeDraftId = null
-            sendBackBtn.text = "Close"
-            suppressTextWatcher = true
-            editor.setText(sharedText)
-            editor.setSelection(sharedText.length)
-            suppressTextWatcher = false
-            updateStatsBadge()
-            scheduleAnalysis(delayMs = 50L)
         }
+        suppressTextWatcher = true
+        editor.setText(text)
+        editor.setSelection(caret.coerceIn(0, text.length))
+        suppressTextWatcher = false
+        updateStatsBadge()
+        scheduleAnalysis(delayMs = 0L)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -542,13 +560,8 @@ class WritingComposerActivity : AppCompatActivity() {
             saveDraftNow(showToast = true)
         }
         val (newBtn, _) = makePill("New Draft", cardColor, textPrimary, bold = false, stroke = borderColor) {
-            activeDraftId = null
-            lastUndoText = editor.text?.toString()
-            suppressTextWatcher = true
-            editor.setText("")
-            suppressTextWatcher = false
+            replaceDraft("", 0, draftId = null)
             toggleArchiveView(false)
-            updateStatsBadge()
         }
         val (exportBtn, _) = makePill("Export .md", specialColor, textPrimary, bold = true, stroke = borderColor) {
             val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
@@ -689,18 +702,8 @@ class WritingComposerActivity : AppCompatActivity() {
             gravity = Gravity.END
         }
         val (openBtn, _) = makePill("Open", accentColor, textOnAccent, bold = true, stroke = null) {
-            autoArchiveJob?.cancel()
-            autoArchiveJob = null
-            draftSessionGen++
-            activeDraftId = entry.id
-            lastUndoText = editor.text?.toString()
-            suppressTextWatcher = true
-            editor.setText(entry.body)
-            editor.setSelection(entry.body.length)
-            suppressTextWatcher = false
+            replaceDraft(entry.body, entry.body.length, draftId = entry.id)
             toggleArchiveView(false)
-            updateStatsBadge()
-            scheduleAnalysis(delayMs = 0L)
         }
         val (pinBtn, _) = makePill(if (entry.isPinned) "Unpin" else "Pin", specialColor, textPrimary, bold = false, stroke = borderColor) {
             lifecycleScope.launch {

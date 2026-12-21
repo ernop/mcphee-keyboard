@@ -73,8 +73,9 @@ class FieldEditingTest {
                     true
                 }
                 "setSelection" -> {
-                    start = args[0] as Int
-                    end = args[1] as Int
+                    // Editors clamp a selection to their text.
+                    start = (args[0] as Int).coerceIn(0, text.length)
+                    end = (args[1] as Int).coerceIn(0, text.length)
                     true
                 }
                 "replaceText" -> {
@@ -437,5 +438,118 @@ class FieldEditingTest {
         assertEquals(EditOutcome.APPLIED, editor.copySelection(true, h::write))
         assertEquals("abef", h.text)
         assertEquals("cd", h.primary)
+    }
+
+    @Test fun writerRewriteNeverReplacesAFieldItCouldReadOnlyInPart() = runBlocking {
+        // The reported case: every read is capped, so a window starting at 0 is still a prefix.
+        val h = Host("kept intro\nunseen tail")
+        h.cap = 10
+        h.start = 4
+        h.end = 4
+        for (passive in listOf(true, false)) {
+            val result = h.editor().rewriteWhole("edited draft", passive) { true }
+            assertEquals(Rewrite.INCOMPLETE, result.outcome)
+            assertNull(result.undo)
+        }
+        assertEquals("kept intro\nunseen tail", h.text)
+        assertEquals(0, h.replaces)
+        assertEquals(4 to 4, h.start to h.end)
+        assertNull(h.editor().readWhole())
+
+        // Contrast: the same field read whole is replaced, with the caret after the draft.
+        h.cap = null
+        val applied = h.editor().rewriteWhole("kept intro\nedited tail") { true }
+        assertEquals(Rewrite.APPLIED, applied.outcome)
+        assertEquals("kept intro\nedited tail", h.text)
+        assertEquals(h.text.length to h.text.length, h.start to h.end)
+        assertEquals(1, h.replaces)
+    }
+
+    @Test fun writerRewriteReplacesOnlyTheChangedMiddleAndCanBeUndone() = runBlocking {
+        for (sdk in listOf(28, 33, 34, 37)) {
+            val original = "Dear Sam,\nthe old middle 🌙\nThanks"
+            val target = "Dear Sam,\nthe new and longer middle 🌙\nThanks"
+            val h = Host(original, sdk)
+            h.start = original.length
+            h.end = original.length
+            val editor = h.editor()
+            val result = editor.rewriteWhole(target) { it == original }
+            assertEquals(Rewrite.APPLIED, result.outcome)
+            assertEquals(target, h.text)
+            assertEquals(0, h.selectRequests)
+            val undo = result.undo!!
+            assertEquals("old", undo.beforeSlice)
+            assertEquals(EditOutcome.APPLIED, editor.undo(undo))
+            assertEquals(original, h.text)
+            assertEquals(original.length to original.length, h.start to h.end)
+        }
+    }
+
+    @Test fun automaticWriterStepsNeverSelectTheField() = runBlocking {
+        val h = Host("draft with caret inside")
+        h.start = 5
+        h.end = 5
+        assertEquals(Rewrite.INCOMPLETE, h.editor().rewriteWhole("other", passive = true) { true }.outcome)
+        assertNull(h.editor().readWhole(passive = true))
+        assertEquals(0, h.selectRequests)
+        assertEquals("draft with caret inside", h.text)
+        // A tapped step proves the field through Select All and puts the caret back when it reads.
+        assertEquals(WholeField(h.text, 5, 5), h.editor().readWhole())
+        assertEquals(1, h.selectRequests)
+        assertEquals(5 to 5, h.start to h.end)
+        assertEquals(Rewrite.APPLIED, h.editor().rewriteWhole("other") { true }.outcome)
+        assertEquals("other", h.text)
+    }
+
+    @Test fun writerRewriteChangesNothingTheTestRejectsOrThatAlreadyMatches() = runBlocking {
+        val h = Host("typed after Writer opened")
+        h.start = 3
+        h.end = 3
+        val declined = h.editor().rewriteWhole("draft") { it == "what Writer opened with" }
+        assertEquals(Rewrite.DECLINED, declined.outcome)
+        assertNull(declined.undo)
+        assertEquals("typed after Writer opened", h.text)
+        assertEquals(3 to 3, h.start to h.end)
+        assertEquals(0, h.replaces)
+        assertEquals(Rewrite.MATCHES, h.editor().rewriteWhole(h.text) { error("not asked when it matches") }.outcome)
+        assertEquals(0, h.replaces)
+    }
+
+    @Test fun writerRewriteFillsAnEmptyFieldAtItsCaretAndReadsItBack() = runBlocking {
+        for (extract in listOf(true, false)) {
+            val h = Host("", sdk = 33)
+            h.extract = extract
+            val result = h.editor().rewriteWhole("hello from writer") { it.isEmpty() }
+            assertEquals(Rewrite.APPLIED, result.outcome)
+            assertEquals("hello from writer", h.text)
+            assertEquals(0, h.selectRequests)
+            assertEquals(1, h.commits)
+        }
+    }
+
+    @Test fun aWriteTheHostIgnoresOrLosesIsNeverReportedAsDelivered() = runBlocking {
+        val h = Host("old text")
+        h.start = h.text.length
+        h.end = h.text.length
+        h.ignoreReplace = true
+        val ignored = h.editor().rewriteWhole("new text") { true }
+        assertEquals(Rewrite.MISMATCH, ignored.outcome)
+        assertEquals("old text", h.text)
+        // Its undo changes nothing while the field does not hold the draft.
+        assertEquals(EditOutcome.CHANGED, h.editor().undo(ignored.undo!!))
+        h.ignoreReplace = false
+        h.afterReplace = { h.extract = false; h.missingWindow = true }
+        assertEquals(Rewrite.UNCONFIRMED, h.editor().rewriteWhole("new text") { true }.outcome)
+        assertEquals("new text", h.text)
+    }
+
+    @Test fun aWriterRewriteStopsWhenItsSessionEnds() = runBlocking {
+        val h = Host("abc def")
+        h.start = 2
+        h.end = 2
+        h.selectionEvent = { h.end = h.text.length; h.start = 0; it.observe(0, h.text.length); h.session.begin() }
+        assertEquals(Rewrite.CHANGED, h.editor().rewriteWhole("xyz") { true }.outcome)
+        assertEquals("abc def", h.text)
+        assertEquals(0, h.replaces)
     }
 }

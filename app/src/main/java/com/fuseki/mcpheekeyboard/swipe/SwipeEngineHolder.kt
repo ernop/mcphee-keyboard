@@ -48,8 +48,13 @@ internal class SwipeEngineCoordinator<D, S>(
     private var pendingIgnoredWords: List<String> = emptyList()
     private var pendingContactNames: List<String> = emptyList()
     private var pendingTouchProfile: TouchCalibration.Profile = TouchCalibration.EMPTY
+    private var pendingTouchGeometry: KeyGeometry? = null
     private var pendingPersonalModel: PersonalTypingModel = PersonalTypingModel.EMPTY
     private var pendingGeometry: KeyGeometry = SwipeGeometry.DEFAULT_GEOMETRY
+
+    /** Presses measured on one geometry say nothing about another, which decodes uncalibrated. */
+    private val activeTouchProfile: TouchCalibration.Profile
+        get() = if (pendingTouchGeometry == pendingGeometry) pendingTouchProfile else TouchCalibration.EMPTY
 
     fun decoderOrNull(): D? = decoder
 
@@ -104,45 +109,47 @@ internal class SwipeEngineCoordinator<D, S>(
         }
     }
 
+    /** [touchGeometry] is the geometry [touchProfile]'s presses were measured on. */
     fun updatePersonalization(
         touchProfile: TouchCalibration.Profile,
+        touchGeometry: KeyGeometry,
         personalModel: PersonalTypingModel,
     ) {
         synchronized(lock) {
             pendingTouchProfile = touchProfile
+            pendingTouchGeometry = touchGeometry
             pendingPersonalModel = personalModel
             val d = decoder
             val s = suggester
             if (d != null && s != null) {
-                applyPersonalization(d, s, touchProfile, personalModel)
+                applyPersonalization(d, s, activeTouchProfile, personalModel)
             }
         }
     }
 
-    fun updateTouchCalibration(touchProfile: TouchCalibration.Profile) {
+    fun updateTouchCalibration(touchProfile: TouchCalibration.Profile, touchGeometry: KeyGeometry) {
         synchronized(lock) {
             pendingTouchProfile = touchProfile
+            pendingTouchGeometry = touchGeometry
             val d = decoder
             val s = suggester
             if (d != null && s != null) {
-                applyPersonalization(d, s, touchProfile, pendingPersonalModel)
+                applyPersonalization(d, s, activeTouchProfile, pendingPersonalModel)
             }
         }
     }
 
+    /** Returning to the geometry the stored profile was measured on applies that profile again. */
     fun updateLayoutGeometry(geometry: KeyGeometry) {
         synchronized(lock) {
             val geomChanged = pendingGeometry != geometry
             pendingGeometry = geometry
-            if (geomChanged) {
-                pendingTouchProfile = TouchCalibration.EMPTY
-            }
             val d = decoder
             val s = suggester
             if (d != null && s != null) {
                 applyGeometry(d, s, geometry)
                 if (geomChanged) {
-                    applyPersonalization(d, s, TouchCalibration.EMPTY, pendingPersonalModel)
+                    applyPersonalization(d, s, activeTouchProfile, pendingPersonalModel)
                 }
             }
         }
@@ -159,8 +166,9 @@ internal class SwipeEngineCoordinator<D, S>(
             applyUserLists(builtDecoder, builtSuggester, pendingCustomWords, pendingIgnoredWords, pendingContactNames)
         }
         applyGeometry(builtDecoder, builtSuggester, pendingGeometry)
-        if (pendingTouchProfile.isReady || pendingTouchProfile.spaceReach.isReady || pendingPersonalModel.isReady) {
-            applyPersonalization(builtDecoder, builtSuggester, pendingTouchProfile, pendingPersonalModel)
+        val touch = activeTouchProfile
+        if (touch.isReady || touch.spaceReach.isReady || pendingPersonalModel.isReady) {
+            applyPersonalization(builtDecoder, builtSuggester, touch, pendingPersonalModel)
         }
         decoder = builtDecoder
         suggester = builtSuggester
@@ -277,13 +285,14 @@ object SwipeEngineHolder {
 
     fun updatePersonalization(
         touchProfile: TouchCalibration.Profile,
+        touchGeometry: KeyGeometry,
         personalModel: PersonalTypingModel,
     ) {
-        coordinator.updatePersonalization(touchProfile, personalModel)
+        coordinator.updatePersonalization(touchProfile, touchGeometry, personalModel)
     }
 
-    fun updateTouchCalibration(touchProfile: TouchCalibration.Profile) {
-        coordinator.updateTouchCalibration(touchProfile)
+    fun updateTouchCalibration(touchProfile: TouchCalibration.Profile, touchGeometry: KeyGeometry) {
+        coordinator.updateTouchCalibration(touchProfile, touchGeometry)
     }
 
     fun updateLayoutGeometry(geometry: KeyGeometry) {
