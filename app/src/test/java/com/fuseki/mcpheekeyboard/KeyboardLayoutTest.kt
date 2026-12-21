@@ -311,6 +311,11 @@ class KeyboardLayoutTest {
                 PrefsStore.QwertyDesign.C16L_LOW,
                 PrefsStore.QwertyDesign.L10_LOW_DECK,
                 PrefsStore.QwertyDesign.K12_VOWEL_SPLIT,
+                PrefsStore.QwertyDesign.C16X_LOCAL,
+                PrefsStore.QwertyDesign.C15R_SPLIT_R,
+                PrefsStore.QwertyDesign.Q12_LOCAL,
+                PrefsStore.QwertyDesign.C16R_RAISED,
+                PrefsStore.QwertyDesign.Q11_VOWEL_ROW,
                 -> 100.0
                 PrefsStore.QwertyDesign.R3_SPLIT_QWERTY -> 9.6
                 PrefsStore.QwertyDesign.R4_KALQ -> 8.5
@@ -569,6 +574,57 @@ class KeyboardLayoutTest {
             "K12 max letters per key must be <= 3",
             KeyboardLayout.QWERTY.getRows(false, PrefsStore.QwertyDesign.K12_VOWEL_SPLIT).flatten()
                 .filter { it.isLetterKey }.all { it.representedLetters().length <= 3 },
+        )
+
+        // Five C15/C16-neighborhood refinements (16X, 15R, Q12, 16R, Q11)
+        for (refined in listOf(
+            PrefsStore.QwertyDesign.C16X_LOCAL,
+            PrefsStore.QwertyDesign.C15R_SPLIT_R,
+            PrefsStore.QwertyDesign.Q12_LOCAL,
+            PrefsStore.QwertyDesign.C16R_RAISED,
+            PrefsStore.QwertyDesign.Q11_VOWEL_ROW,
+        )) {
+            val rows = KeyboardLayout.QWERTY.getRows(false, refined)
+            assertEquals(4, rows.size)
+            val flat = rows.flatten()
+            assertTrue("$refined Shift <= 9%", flat.first { it.code == KeyCode.SHIFT }.width <= 9f)
+            assertTrue("$refined Backspace >= 15%", flat.first { it.code == KeyCode.DELETE }.width >= 15f)
+            assertTrue("$refined Del >= 12%", flat.first { it.code == KeyCode.FORWARD_DELETE }.width >= 12f)
+            assertTrue("$refined Space >= 46%", flat.first { it.code == KeyCode.SPACE }.width >= 46f)
+            assertTrue(
+                "$refined ◀W/W▶ must be side-by-side",
+                rows.any { row ->
+                    val codes = row.map { it.code }
+                    val i = codes.indexOf(KeyCode.WORD_LEFT)
+                    i >= 0 && codes.indexOf(KeyCode.WORD_RIGHT) == i + 1
+                },
+            )
+            assertTrue(
+                "$refined ←/→ must be side-by-side",
+                rows.any { row ->
+                    val codes = row.map { it.code }
+                    val i = codes.indexOf(KeyCode.LEFT)
+                    i >= 0 && codes.indexOf(KeyCode.RIGHT) == i + 1
+                },
+            )
+        }
+        // Specific structural guarantees per refinement
+        assertTrue(
+            "16R must raise Space onto R2",
+            KeyboardLayout.QWERTY.getRows(false, PrefsStore.QwertyDesign.C16R_RAISED)[2].any { it.code == KeyCode.SPACE },
+        )
+        assertEquals(0, KeyboardLayout.QWERTY.getRows(false, PrefsStore.QwertyDesign.Q11_VOWEL_ROW)[0].count { it.isLetterKey })
+        for (singleLineDesign in listOf(PrefsStore.QwertyDesign.Q12_LOCAL, PrefsStore.QwertyDesign.Q11_VOWEL_ROW)) {
+            assertTrue(
+                "$singleLineDesign max letters per key must be <= 3",
+                KeyboardLayout.QWERTY.getRows(false, singleLineDesign).flatten()
+                    .filter { it.isLetterKey }.all { it.representedLetters().length <= 3 },
+            )
+        }
+        assertTrue(
+            "15R must dedicate a single-letter 'r' key",
+            KeyboardLayout.QWERTY.getRows(false, PrefsStore.QwertyDesign.C15R_SPLIT_R).flatten()
+                .any { it.label == "r" && it.representedLetters() == "r" },
         )
 
         // Authoritative touch-interval rect placement: seams match exact interval fractions, outer edges keep full gap.

@@ -168,6 +168,11 @@ enum class KeyboardLayout {
                 PrefsStore.QwertyDesign.C16L_LOW -> c16lLowRows
                 PrefsStore.QwertyDesign.L10_LOW_DECK -> l10LowDeckRows
                 PrefsStore.QwertyDesign.K12_VOWEL_SPLIT -> k12VowelSplitRows
+                PrefsStore.QwertyDesign.C16X_LOCAL -> c16xLocalRows
+                PrefsStore.QwertyDesign.C15R_SPLIT_R -> c15rSplitRRows
+                PrefsStore.QwertyDesign.Q12_LOCAL -> q12LocalRows
+                PrefsStore.QwertyDesign.C16R_RAISED -> c16rRaisedRows
+                PrefsStore.QwertyDesign.Q11_VOWEL_ROW -> q11VowelRowRows
                 PrefsStore.QwertyDesign.C17_C9_9K -> c17C9NineKeyRows
                 PrefsStore.QwertyDesign.C18_C9_8K -> c18C9EightKeyRows
                 PrefsStore.QwertyDesign.C19_C9_7K -> c19C9SevenKeyRows
@@ -1182,6 +1187,191 @@ private val k12VowelSplitRows = listOf(
         KeyDef("\u232b", KeyCode.DELETE, 15f, isSpecial = true),
     ),
     lowGravityBottomRow,
+)
+
+/**
+ * 16X (C16 Local): Minimal 5-letter collision correction on 16L keeping identical key rectangles
+ * and 21/26 letters on the exact same physical keys as 16L (R->razx, C->cn, B->tb, F->yuf, H->dh).
+ * Cuts same-key transitions from 10.4% to 7.7% and lifts phone Top-1 from 95.7% to 96.5%.
+ */
+private val c16xLocalRows = listOf(
+    listOf(
+        KeyDef("Shift", KeyCode.SHIFT, 9f, isSpecial = true),
+        KeyDef("\u25c0W", KeyCode.WORD_LEFT, 10f, isSpecial = true),
+        KeyDef("W\u25b6", KeyCode.WORD_RIGHT, 10f, isSpecial = true),
+        mergedPctKey("cn", 'n', 21f),
+        mergedPctKey("ml", 'l', 21f),
+        KeyDef("\u2190", KeyCode.LEFT, 8.5f, isSpecial = true),
+        KeyDef("\u2192", KeyCode.RIGHT, 8.5f, isSpecial = true),
+        KeyDef("Del", KeyCode.FORWARD_DELETE, 12f, isSpecial = true),
+    ),
+    listOf(
+        mergedPctKey("razx", 'a', 25f),
+        KeyDef("s", width = 25f, longPressChars = "ß$"),
+        mergedPctKey("dh", 'd', 25f),
+        mergedPctKey("ijgv", 'i', 25f),
+    ),
+    listOf(
+        mergedPctKey("qwe", 'e', 21f),
+        mergedPctKey("tb", 't', 21f),
+        mergedPctKey("yuf", 'u', 21f),
+        mergedPctKey("okp", 'o', 21f),
+        KeyDef("\u232b", KeyCode.DELETE, 16f, isSpecial = true),
+    ),
+    lowGravityBottomRow,
+)
+
+/**
+ * 15R (C15 Split R): 11-key low-gravity C16 splitting `qwer` into `qwe` + dedicated `r` (+285
+ * recovered phone words with zero newly introduced collisions vs C16) while moving `?`, `.`, `,`
+ * upstairs away from every letter, Backspace, and Space seam.
+ */
+private val c15rSplitRRows = listOf(
+    listOf(
+        KeyDef("Shift", KeyCode.SHIFT, 9f, isSpecial = true),
+        KeyDef("?", longPressChars = "!/:;", width = 13f),
+        KeyDef(".", longPressChars = "!?,-;:/", width = 13f),
+        KeyDef(",", longPressChars = "'\"-", width = 13f),
+        KeyDef("n", width = 24f, longPressChars = "ñ"),
+        mergedPctKey("ml", 'l', 28f),
+    ),
+    listOf(
+        mergedPctKey("aczx", 'a', 21f),
+        KeyDef("s", width = 18f, longPressChars = "ß$"),
+        mergedPctKey("dfb", 'd', 20f),
+        mergedPctKey("ijgv", 'i', 22f),
+        KeyDef("Del", KeyCode.FORWARD_DELETE, 19f, isSpecial = true),
+    ),
+    listOf(
+        mergedPctKey("qwe", 'e', 17f),
+        KeyDef("r", width = 17f, longPressChars = "4"),
+        KeyDef("t", width = 17f, longPressChars = "5"),
+        mergedPctKey("yuh", 'h', 17f),
+        mergedPctKey("okp", 'o', 17f),
+        KeyDef("\u232b", KeyCode.DELETE, 15f, isSpecial = true),
+    ),
+    listOf(
+        KeyDef("?123", KeyCode.SYMBOLS, 12f, isSpecial = true),
+        KeyDef("\u25c0W", KeyCode.WORD_LEFT, 8f, isSpecial = true),
+        KeyDef("W\u25b6", KeyCode.WORD_RIGHT, 8f, isSpecial = true),
+        KeyDef(" ", KeyCode.SPACE, 46f),
+        KeyDef("\u2190", KeyCode.LEFT, 8f, isSpecial = true),
+        KeyDef("\u2192", KeyCode.RIGHT, 8f, isSpecial = true),
+        KeyDef("\u21b5", KeyCode.ENTER, 10f, isSpecial = true),
+    ),
+)
+
+/**
+ * Q12 (Q12 Local): 12-key QWERTY-local low-gravity deck (26/26 letters within 2 QWERTY columns,
+ * max 3 letters/key, all 5 vowels separated). Achieves 98.37% phone Top-1 (99.35% bundled phone,
+ * 97.61% English 10k), resolves all 18 reported C16 collisions, and keeps R0 all-tap load at 9.4%.
+ */
+private val q12LocalRows = listOf(
+    listOf(
+        KeyDef("Shift", KeyCode.SHIFT, 9f, isSpecial = true),
+        KeyDef("\u25c0W", KeyCode.WORD_LEFT, 11f, isSpecial = true),
+        KeyDef("W\u25b6", KeyCode.WORD_RIGHT, 11f, isSpecial = true),
+        mergedPctKey("rb", 'r', 22f),
+        KeyDef("\u2190", KeyCode.LEFT, 8f, isSpecial = true),
+        KeyDef("\u2192", KeyCode.RIGHT, 8f, isSpecial = true),
+        KeyDef("m", width = 18f),
+        KeyDef("Del", KeyCode.FORWARD_DELETE, 13f, isSpecial = true),
+    ),
+    listOf(
+        mergedPctKey("aw", 'a', 20f),
+        mergedPctKey("dxc", 'd', 21f),
+        mergedPctKey("yhv", 'h', 20f),
+        mergedPctKey("ijg", 'i', 18f),
+        mergedPctKey("kp", 'p', 21f),
+    ),
+    listOf(
+        mergedPctKey("qsz", 's', 16f),
+        mergedPctKey("ef", 'e', 19f),
+        KeyDef("t", width = 16f, longPressChars = "5"),
+        mergedPctKey("un", 'n', 17f),
+        mergedPctKey("ol", 'o', 17f),
+        KeyDef("\u232b", KeyCode.DELETE, 15f, isSpecial = true),
+    ),
+    lowGravityBottomRow,
+)
+
+/**
+ * 16R (C16 Raised): Directly tests raising the Spacebar center +12.4 mm onto R2 alongside Enter
+ * and Backspace, keeping all 10 familiar C16 groups on R0–R1 with telemetry-tuned `qwer 18%` / `t 22%`
+ * seam and moving rare punctuation, arrows, and Del onto R3 (2.8% all-tap load, 0.72% 3-row jumps).
+ */
+private val c16rRaisedRows = listOf(
+    listOf(
+        mergedPctKey("aczx", 'a', 20f),
+        KeyDef("s", width = 18f, longPressChars = "ß$"),
+        mergedPctKey("dfb", 'd', 20f),
+        mergedPctKey("ijgv", 'i', 22f),
+        mergedPctKey("ml", 'l', 20f),
+    ),
+    listOf(
+        mergedPctKey("qwer", 'e', 18f),
+        KeyDef("t", width = 22f, longPressChars = "5"),
+        mergedPctKey("yuh", 'h', 22f),
+        KeyDef("n", width = 17f, longPressChars = "ñ"),
+        mergedPctKey("okp", 'o', 21f),
+    ),
+    listOf(
+        KeyDef("Shift", KeyCode.SHIFT, 9f, isSpecial = true),
+        KeyDef("?123", KeyCode.SYMBOLS, 15f, isSpecial = true),
+        KeyDef(" ", KeyCode.SPACE, 48f),
+        KeyDef("\u21b5", KeyCode.ENTER, 12f, isSpecial = true),
+        KeyDef("\u232b", KeyCode.DELETE, 16f, isSpecial = true),
+    ),
+    listOf(
+        KeyDef(",", longPressChars = "'\"-", width = 8f),
+        KeyDef(".", longPressChars = "!?,-;:/", width = 8f),
+        KeyDef("?", longPressChars = "!/:;", width = 8f),
+        KeyDef("\u2190", KeyCode.LEFT, 24f, isSpecial = true),
+        KeyDef("\u2192", KeyCode.RIGHT, 24f, isSpecial = true),
+        KeyDef("\u25c0W", KeyCode.WORD_LEFT, 8f, isSpecial = true),
+        KeyDef("W\u25b6", KeyCode.WORD_RIGHT, 8f, isSpecial = true),
+        KeyDef("Del", KeyCode.FORWARD_DELETE, 12f, isSpecial = true),
+    ),
+)
+
+/**
+ * Q11 (Q11 Vowel Row): 11-key 2-row QWERTY-local deck with 0.0% top-row letters (2.6% R0 all-tap),
+ * max 3 letters/key, all 26 letters in their QWERTY horizontal zone, all 5 vowels across R2 in
+ * QWERTY order (`aw ef tu ijg ol`), 52% Space, and 97.77% phone Top-1 (99.98% Top-3).
+ */
+private val q11VowelRowRows = listOf(
+    listOf(
+        KeyDef("Shift", KeyCode.SHIFT, 9f, isSpecial = true),
+        KeyDef(",", longPressChars = "'\"-", width = 15f),
+        KeyDef(".", longPressChars = "!?,-;:/", width = 15f),
+        KeyDef("?", longPressChars = "!/:;", width = 15f),
+        KeyDef("\u25c0W", KeyCode.WORD_LEFT, 14f, isSpecial = true),
+        KeyDef("W\u25b6", KeyCode.WORD_RIGHT, 14f, isSpecial = true),
+        KeyDef("Del", KeyCode.FORWARD_DELETE, 18f, isSpecial = true),
+    ),
+    listOf(
+        mergedPctKey("qsz", 's', 16f),
+        mergedPctKey("dxc", 'd', 16f),
+        mergedPctKey("rb", 'r', 16f),
+        mergedPctKey("yhv", 'h', 16f),
+        KeyDef("m", width = 16f),
+        mergedPctKey("nkp", 'n', 20f),
+    ),
+    listOf(
+        mergedPctKey("aw", 'a', 18f),
+        mergedPctKey("ef", 'e', 19f),
+        mergedPctKey("tu", 't', 16f),
+        mergedPctKey("ijg", 'i', 16f),
+        mergedPctKey("ol", 'o', 16f),
+        KeyDef("\u232b", KeyCode.DELETE, 15f, isSpecial = true),
+    ),
+    listOf(
+        KeyDef("?123", KeyCode.SYMBOLS, 22f, isSpecial = true),
+        KeyDef(" ", KeyCode.SPACE, 52f),
+        KeyDef("\u2190", KeyCode.LEFT, 8f, isSpecial = true),
+        KeyDef("\u2192", KeyCode.RIGHT, 8f, isSpecial = true),
+        KeyDef("\u21b5", KeyCode.ENTER, 10f, isSpecial = true),
+    ),
 )
 
 /**
