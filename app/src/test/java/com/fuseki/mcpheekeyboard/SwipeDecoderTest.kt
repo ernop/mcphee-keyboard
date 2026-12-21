@@ -11,7 +11,9 @@ import com.fuseki.mcpheekeyboard.swipe.SwipeTextHelper
 import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.BeforeClass
 import org.junit.Test
@@ -22,6 +24,28 @@ import kotlin.math.hypot
 import kotlin.system.measureNanoTime
 
 class SwipeDecoderTest {
+
+    @Test
+    fun layoutsWithTheSameLetterPositionsShareSwipeTemplates() {
+        val local = SwipeDecoder.fromAssets(en30kText, bigramsText, TestLexiconAssets.lexiconFilter)
+        local.updateUserLists(listOf("Zorblax"), emptyList(), emptySet())
+        val classicTemplates = local.activeTemplatesForTest()
+        // A1, A2 and A3 place letters exactly as classic does; only their Space neighbors differ.
+        for (design in listOf(PrefsStore.QwertyDesign.A1_INVERTED_T, PrefsStore.QwertyDesign.A2_NAV_STRIP, PrefsStore.QwertyDesign.A3_ONE_HANDED)) {
+            val geom = KeyboardLayout.computeKeyGeometry(design)
+            local.updateLayoutGeometry(geom)
+            assertSame(design.id, classicTemplates, local.activeTemplatesForTest())
+            val (base, custom) = local.activeSnapshotGeometriesForTest()
+            assertSame(design.id, geom, base)
+            assertSame(design.id, geom, custom)
+        }
+        val c16 = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.C16_C9_10K)
+        local.updateLayoutGeometry(c16)
+        assertNotSame(classicTemplates, local.activeTemplatesForTest())
+        assertSame(c16, local.activeSnapshotGeometriesForTest().second)
+        local.updateLayoutGeometry(KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.CLASSIC))
+        assertSame(classicTemplates, local.activeTemplatesForTest())
+    }
 
     @Test
     fun decodesCleanAndNoisyHumanSwipesWithHighAccuracyAndLowLatency() {

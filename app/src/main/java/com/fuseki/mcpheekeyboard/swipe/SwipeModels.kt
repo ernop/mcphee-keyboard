@@ -146,24 +146,30 @@ class KeyGeometry(
         return result.copyOf(outCount)
     }
 
-    override fun equals(other: Any?): Boolean {
-        if (this === other) return true
-        if (other !is KeyGeometry) return false
-        return maxLetterRowY == other.maxLetterRowY &&
-            spaceNeighbors == other.spaceNeighbors &&
-            keyX.contentEquals(other.keyX) &&
-            keyY.contentEquals(other.keyY) &&
-            mergedGroups.contentEquals(other.mergedGroups)
-    }
+    /** Same letter coordinates and merges, whatever the layout metadata; swipe templates depend only on these. */
+    fun samePositions(other: KeyGeometry): Boolean =
+        this === other || (
+            maxLetterRowY == other.maxLetterRowY &&
+                keyX.contentEquals(other.keyX) &&
+                keyY.contentEquals(other.keyY) &&
+                mergedGroups.contentEquals(other.mergedGroups)
+            )
 
-    override fun hashCode(): Int {
+    fun positionsHashCode(): Int {
         var result = keyX.contentHashCode()
         result = 31 * result + keyY.contentHashCode()
         result = 31 * result + mergedGroups.contentHashCode()
         result = 31 * result + maxLetterRowY.hashCode()
-        result = 31 * result + spaceNeighbors.hashCode()
         return result
     }
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is KeyGeometry) return false
+        return samePositions(other) && spaceNeighbors == other.spaceNeighbors
+    }
+
+    override fun hashCode(): Int = 31 * positionsHashCode() + spaceNeighbors.hashCode()
 }
 
 /** Canonical QWERTY geometry and polyline math used by both SwipeDecoder and KeyboardView. */

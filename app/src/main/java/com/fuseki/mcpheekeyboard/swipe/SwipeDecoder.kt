@@ -68,10 +68,17 @@ class SwipeDecoder private constructor(
         val custom: CustomOverlay,
     )
 
+    /** Cache key for templates: layouts with the same letter positions (classic, A1, A2, A3) share them. */
+    private class PositionKey(val geometry: KeyGeometry) {
+        override fun equals(other: Any?): Boolean = other is PositionKey && geometry.samePositions(other.geometry)
+
+        override fun hashCode(): Int = geometry.positionsHashCode()
+    }
+
     private val stateLock = Any()
-    private val geometryCache = HashMap<KeyGeometry, GeometryState>(4).apply {
+    private val geometryCache = HashMap<PositionKey, GeometryState>(4).apply {
         put(
-            SwipeGeometry.DEFAULT_GEOMETRY,
+            PositionKey(SwipeGeometry.DEFAULT_GEOMETRY),
             GeometryState(SwipeGeometry.DEFAULT_GEOMETRY, defaultTemplateLens, defaultTemplatesXY),
         )
     }
@@ -82,7 +89,7 @@ class SwipeDecoder private constructor(
 
     @Volatile
     private var activeSnapshot: DecoderSnapshot = DecoderSnapshot(
-        base = geometryCache.getValue(SwipeGeometry.DEFAULT_GEOMETRY),
+        base = geometryCache.getValue(PositionKey(SwipeGeometry.DEFAULT_GEOMETRY)),
         custom = CustomOverlay.emptyFor(SwipeGeometry.DEFAULT_GEOMETRY),
     )
 
@@ -144,9 +151,20 @@ class SwipeDecoder private constructor(
     fun updateLayoutGeometry(newGeometry: KeyGeometry) {
         if (activeSnapshot.base.geometry == newGeometry) return
         synchronized(stateLock) {
-            if (activeSnapshot.base.geometry == newGeometry) return
-            val builtState = geometryCache.getOrPut(newGeometry) { buildGeometryState(newGeometry) }
-            refreshOverlay(builtState)
+            val snap = activeSnapshot
+            if (snap.base.geometry == newGeometry) return
+            val cached = geometryCache.getOrPut(PositionKey(newGeometry)) { buildGeometryState(newGeometry) }
+            val builtState = if (cached.geometry == newGeometry) {
+                cached
+            } else {
+                GeometryState(newGeometry, cached.templateLens, cached.templatesXY)
+            }
+            if (snap.base.geometry.samePositions(newGeometry)) {
+                // Same letter positions: the custom-word templates still fit.
+                activeSnapshot = DecoderSnapshot(builtState, CustomOverlay(newGeometry, snap.custom.entries, snap.custom.bucketEntries))
+            } else {
+                refreshOverlay(builtState)
+            }
         }
     }
 
@@ -154,6 +172,8 @@ class SwipeDecoder private constructor(
         val snap = activeSnapshot
         return snap.base.geometry to snap.custom.geometry
     }
+
+    internal fun activeTemplatesForTest(): FloatArray = activeSnapshot.base.templatesXY
 
     private fun buildGeometryState(geom: KeyGeometry): GeometryState {
         val total = collapsedWords.size
