@@ -2608,16 +2608,23 @@ class TapWordSuggester private constructor(
         private fun isWordChar(ch: Char): Boolean =
             (ch in 'a'..'z') || (ch in 'A'..'Z') || ch == '\'' || ch == '\u2019'
 
+        /** Where the run of word characters that ends [text] starts ([text]'s length when none does). */
+        fun wordRunStart(text: CharSequence): Int {
+            var start = text.length
+            while (start > 0 && isWordChar(text[start - 1])) start--
+            return start
+        }
+
+        /** A digit or `_` touching a run of word characters makes the run part of a token such as `1990s`. */
+        fun joinsRunToToken(ch: Char): Boolean = ch.isDigit() || ch == '_'
+
         /**
          * Extracts the word touched by the cursor, including mid-word edits (Issue 11: e.g.
          * `"ragibf|s"` -> full word `"ragibfs"` with `charsBeforeCursor=6, charsAfterCursor=1`),
          * while still excluding identifiers and alphanumeric tokens.
          */
         fun extractActiveWord(textBeforeCursor: String, textAfterCursor: String): ActiveWordSlice? {
-            var start = textBeforeCursor.length
-            while (start > 0 && isWordChar(textBeforeCursor[start - 1])) {
-                start--
-            }
+            val start = wordRunStart(textBeforeCursor)
             val beforeLen = textBeforeCursor.length - start
             if (beforeLen == 0) return null
 
@@ -2626,10 +2633,10 @@ class TapWordSuggester private constructor(
                 afterLen++
             }
             if (beforeLen + afterLen > 24) return null
-            if (start > 0 && (textBeforeCursor[start - 1].isDigit() || textBeforeCursor[start - 1] == '_')) {
+            if (start > 0 && joinsRunToToken(textBeforeCursor[start - 1])) {
                 return null
             }
-            if (afterLen < textAfterCursor.length && (textAfterCursor[afterLen].isDigit() || textAfterCursor[afterLen] == '_')) {
+            if (afterLen < textAfterCursor.length && joinsRunToToken(textAfterCursor[afterLen])) {
                 return null
             }
             val word = if (afterLen == 0) {

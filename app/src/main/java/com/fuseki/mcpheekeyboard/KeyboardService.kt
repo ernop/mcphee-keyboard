@@ -78,6 +78,7 @@ import com.fuseki.mcpheekeyboard.mcphee.SpaceCleaner
 import com.fuseki.mcpheekeyboard.mcphee.TargetWordSpan
 import com.fuseki.mcpheekeyboard.mcphee.TextEditPlanner
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
+import com.fuseki.mcpheekeyboard.suggest.ShadowWordRun
 import com.fuseki.mcpheekeyboard.suggest.TapStreamBuffer
 import com.fuseki.mcpheekeyboard.suggest.TapSuggestion
 import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
@@ -324,7 +325,7 @@ class KeyboardService :
 
     // In-memory shadow state for continuous forward typing so taps and Space commits avoid UI-thread Binder IPC.
     private var localTypingSynced: Boolean = false
-    private val localWordBuf = StringBuilder(32)
+    private val localRun = ShadowWordRun()
     private val composingWord = ComposingWordState()
     private var localPrevWord: String? = null
     private var localLastChar: Char? = null
@@ -1612,7 +1613,9 @@ class KeyboardService :
                     null
                 }
                 val composedChar = if (isWordCharTap && canComposeActiveWord() && !hasSelection) {
-                    val canStartFresh = localTypingSynced && localWordBuf.isEmpty()
+                    // A run that starts on a digit or `_` (`1990s`) is part of a token, never a word to compose.
+                    val canStartFresh = localTypingSynced && localRun.isEmpty &&
+                        localLastChar?.let { TapWordSuggester.joinsRunToToken(it) } != true
                     if (composingWord.isActive || canStartFresh) {
                         clearUndoAndSwipeForTyping()
                     }
@@ -1641,16 +1644,16 @@ class KeyboardService :
                 if (localTypingSynced && !hasSelection) {
                     recordExpectedSelectionDelta(text.length)
                     if (isWordCharTap) {
-                        localWordBuf.append(text[0])
+                        localRun.append(text[0], lastChar = localLastChar)
                         localLastChar = text[0]
-                        val curW = localWordBuf.toString()
+                        val curW = localRun.text
                         cursorWordContext = TextEditPlanner.CursorWordContext(curW, curW.length, 0)
                         renderUtilityBar()
                         scheduleLocalSuggestionRefresh(LOCAL_SUGGEST_DEBOUNCE_MS)
                     } else {
-                        if (localWordBuf.isNotEmpty()) {
-                            localPrevWord = localWordBuf.toString()
-                            localWordBuf.setLength(0)
+                        if (!localRun.isEmpty) {
+                            localPrevWord = localRun.text
+                            localRun.clear()
                         } else {
                             localPrevWord = null
                         }
@@ -5359,12 +5362,12 @@ class KeyboardService :
             activeWordBefore = activeBefore,
             tapMetrics = tapMetrics,
         )
-        if (!deletedSelection && deletedOk && localTypingSynced && localWordBuf.isNotEmpty()) {
-            localWordBuf.setLength(localWordBuf.length - 1)
+        if (!deletedSelection && deletedOk && localTypingSynced && !localRun.isEmpty) {
+            localRun.removeLast()
             recordExpectedSelectionDelta(-1)
-            if (localWordBuf.isNotEmpty()) {
-                val curW = localWordBuf.toString()
-                localLastChar = localWordBuf[localWordBuf.length - 1]
+            if (!localRun.isEmpty) {
+                val curW = localRun.text
+                localLastChar = curW[curW.length - 1]
                 cursorWordContext = TextEditPlanner.CursorWordContext(curW, curW.length, 0)
                 if (hadTransientStripState) renderStrip() else renderUtilityBar()
                 scheduleLocalSuggestionRefresh(DELETE_REFRESH_DEBOUNCE_MS)
@@ -5512,7 +5515,7 @@ class KeyboardService :
         } else {
             if (localTypingSynced && !hasSelection) {
                 localPrevWord = null
-                localWordBuf.setLength(0)
+                localRun.clear()
                 localLastChar = '\n'
                 recordExpectedSelectionDelta(1)
             } else {
@@ -5560,7 +5563,7 @@ class KeyboardService :
         var boundaryScoreLatencyMs: Long? = null
 
         if (useLocalShadow) {
-            val shadowWord = if (localWordBuf.isNotEmpty()) localWordBuf.toString() else null
+            val shadowWord = localRun.activeWord()
             currentWord = shadowWord
             if (shadowWord != null) {
                 lastCharBeforeBoundary = shadowWord[shadowWord.length - 1]
@@ -5664,9 +5667,7 @@ class KeyboardService :
                 val liveSelected = runCatching { ic.getSelectedText(0) }.getOrNull()
                 val wordMatchesLive = liveBefore != null &&
                     liveSelected.isNullOrEmpty() &&
-                    liveBefore.endsWith(currentWord) &&
-                    (liveBefore.length == currentWord.length || !isTapWordChar(liveBefore[liveBefore.length - currentWord.length - 1])) &&
-                    (liveAfter.isNullOrEmpty() || !isTapWordChar(liveAfter[0]))
+                    ShadowWordRun.matchesLiveText(currentWord, liveBefore, liveAfter.orEmpty())
                 if (!wordMatchesLive) {
                     Log.w(TAG, "BOUNDARY_AUTOCORRECT_ABORTED reason=shadow_mismatch")
                     invalidateLocalTypingState()
@@ -5699,7 +5700,7 @@ class KeyboardService :
 
             if (useLocalShadow) {
                 localPrevWord = if (boundaryText == " ") candidate.word else null
-                localWordBuf.setLength(0)
+                localRun.clear()
                 localLastChar = boundaryText.lastOrNull()
                 recordExpectedSelectionDelta(candidate.word.length - currentWord.length + boundaryText.length)
             } else {
@@ -5809,7 +5810,7 @@ class KeyboardService :
         hasSelection = false
         if (useLocalShadow) {
             localPrevWord = if (boundaryText == " ") currentWord else null
-            localWordBuf.setLength(0)
+            localRun.clear()
             localLastChar = boundaryText.lastOrNull()
             recordExpectedSelectionDelta(boundaryText.length)
         } else {
@@ -6616,7 +6617,7 @@ class KeyboardService :
 
     private fun invalidateLocalTypingState() {
         localTypingSynced = false
-        localWordBuf.setLength(0)
+        localRun.clear()
         localPrevWord = null
         localLastChar = null
         expectedSelPos = -1
@@ -6671,7 +6672,7 @@ class KeyboardService :
     private fun scheduleLocalSuggestionRefresh(delayMs: Long = LOCAL_SUGGEST_DEBOUNCE_MS) {
         refreshJob?.cancel()
         val gen = inputGeneration
-        val wordSnapshot = localWordBuf.toString()
+        val wordSnapshot = localRun.activeWord().orEmpty()
         val prevSnapshot = localPrevWord
         val caretSnapshot = if (expectedSelPos >= 0) expectedSelPos else null
         val traceSnapshot = ArrayList(activeTapTrace)
@@ -6805,7 +6806,6 @@ class KeyboardService :
 
         var nextCursorCtx: TextEditPlanner.CursorWordContext? = null
         var nextActiveWord: String? = null
-        var shadowWordForSync: String? = null
         var nextPrevWord: String? = null
         var nextSuggestions: List<TapSuggestion> = emptyList()
         var nextBinding: TextEditPlanner.ActiveSuggestionBinding? = null
@@ -6819,7 +6819,6 @@ class KeyboardService :
             if (!fieldDisabled && suggester != null) {
                 val slice = TapWordSuggester.extractActiveWord(effectiveBefore, effectiveAfter)
                 if (slice != null) {
-                    shadowWordForSync = slice.word
                     nextPrevWord = slice.previousWord
                     if (suppressedSnapshot?.shouldSuppress(slice.word, slice.charsAfterCursor, liveCaret) == true) {
                         wasSuppressed = true
@@ -6906,10 +6905,7 @@ class KeyboardService :
         val afterBlocksWordEnd = effectiveAfter.isNotEmpty() &&
             (isTapWordChar(effectiveAfter[0]) || effectiveAfter[0].isDigit() || effectiveAfter[0] == '_')
         if (!afterBlocksWordEnd) {
-            localWordBuf.setLength(0)
-            if (shadowWordForSync != null) {
-                localWordBuf.append(shadowWordForSync)
-            }
+            localRun.syncFrom(effectiveBefore)
             localPrevWord = nextPrevWord
             localLastChar = effectiveBefore.lastOrNull()
             localTypingSynced = true
@@ -7135,7 +7131,7 @@ class KeyboardService :
                             text.substring(0, caret),
                             text.substring(caret),
                         )
-                        val expectedWord = localWordBuf.toString().ifEmpty { null }
+                        val expectedWord = localRun.activeWord()
                         val liveWord = liveSlice?.word
                         expectedWord != liveWord
                     } else {
@@ -7492,7 +7488,7 @@ class KeyboardService :
         renderUtilityBar()
         val curWord = activeWord
         val tapWordActive = lastSwipeState == null &&
-            (curWord != null || (localTypingSynced && localWordBuf.isNotEmpty()))
+            (curWord != null || (localTypingSynced && !localRun.isEmpty))
         keyboardView?.setInActiveTapWord(tapWordActive)
         val activeUnknown = curWord != null &&
             SwipeEngineHolder.suggesterOrNull()?.isVerifiedWord(curWord) == false
