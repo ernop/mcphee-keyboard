@@ -70,6 +70,13 @@ class KeyboardView @JvmOverloads constructor(
         val touchPressure: Float? = null,
         val adaptedActive: Boolean = false,
         val layerBefore: String? = null,
+        /**
+         * The painted letter-layout revision ([KeyboardLayout.geometryId]) this press's canonical
+         * coordinates were mapped in, taken when they were; null when no letter layout was painted.
+         * A key that switches layers is handled after these metrics, so the layer it opens must not
+         * name this press's geometry.
+         */
+        val geometryId: String? = null,
     )
 
     /**
@@ -238,8 +245,7 @@ class KeyboardView @JvmOverloads constructor(
      * The painted letter-layout revision ([KeyboardLayout.geometryId]) canonical coordinates are
      * mapped in now; null when no letter layout is painted, so presses have no canonical coordinates.
      */
-    var canonicalGeometryId: String? = null
-        private set
+    private var canonicalGeometryId: String? = null
     private var extraBottomTouchPadPx: Int = 0
 
     private var gestureState: PointerGestureState = PointerGestureState.Idle
@@ -1662,6 +1668,7 @@ class KeyboardView @JvmOverloads constructor(
         touchPressure = contact?.pressure,
         adaptedActive = isVoronoiAdaptationActive(),
         layerBefore = contact?.layerBefore ?: currentLayout.name,
+        geometryId = canonicalGeometryId,
     )
 
     private fun commitPressedKey(

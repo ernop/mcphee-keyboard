@@ -58,6 +58,7 @@ class TelemetrySchemaV3Test {
             touchPressure = 0.72f,
             adaptedActive = true,
             layerBefore = "QWERTY",
+            geometryId = KeyboardLayout.geometryId(PrefsStore.QwertyDesign.C3_COMB_3),
         )
         assertEquals(72L, m.durationMs)
         assertEquals(0, m.keyRow)
@@ -70,6 +71,7 @@ class TelemetrySchemaV3Test {
         assertTrue(m.rolloverRelease)
         assertTrue(m.adaptedActive)
         assertEquals("QWERTY", m.layerBefore)
+        assertEquals(KeyboardLayout.geometryId(PrefsStore.QwertyDesign.C3_COMB_3), m.geometryId)
         assertEquals(-0.35f, m.touchAngleRad!!, 1e-4f)
         assertEquals(54.0f, m.touchMajorPx!!, 1e-4f)
 
@@ -84,6 +86,8 @@ class TelemetrySchemaV3Test {
             upY = 2f,
         )
         assertNull(minimal.keyRow)
+        // A press off the letter layout has no layout revision.
+        assertNull(minimal.geometryId)
         assertNull(minimal.mergedChars)
         assertNull(minimal.kbWidthPx)
         assertNull(minimal.touchAngleRad)

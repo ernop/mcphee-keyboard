@@ -15,6 +15,12 @@ import com.fuseki.mcpheekeyboard.swipe.SwipePoint
  * letter row `i` at `i * ROW_ASPECT`, linear between rows and continued past the first and last
  * rows at their neighbouring pitch, so rows of unequal height (a taller bottom row, a nav strip
  * between letter rows) still put each row's middle on its canonical row.
+ *
+ * A canonical center is the center of the key's touch interval, where hit testing counts a press as
+ * that key. A key at the screen edge is painted with a full gap outside it and half a gap inside, so
+ * its visible middle sits a quarter gap inward of that center: with the 5dp gap on a phone, about 3px,
+ * 0.03 key widths. The gap is in dp and the canonical geometry is the same on every device, so no
+ * linear mapping removes it; per-key touch calibration measures it with the rest of each key's offset.
  */
 class CanonicalKeyMapper private constructor(
     /** One canonical x unit in px. */

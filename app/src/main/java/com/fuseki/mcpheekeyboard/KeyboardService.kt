@@ -1266,7 +1266,7 @@ class KeyboardService :
             tapToken = tapToken,
             cancelReason = cancelReason,
             cancelTargetCode = cancelTargetCode,
-            geometryId = keyboardView?.canonicalGeometryId,
+            geometryId = tapMetrics?.geometryId,
         )
     }
 
