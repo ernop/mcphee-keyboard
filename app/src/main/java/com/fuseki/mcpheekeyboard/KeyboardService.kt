@@ -6723,11 +6723,7 @@ class KeyboardService :
             if (gen != inputGeneration) return@launch
             activeWord = wordSnapshot
             activeSuggestions = nextSuggestions
-            val expectedPrefixSnapshot = when {
-                !prevSnapshot.isNullOrEmpty() -> "$prevSnapshot ".takeLast(TextEditPlanner.ActiveSuggestionBinding.BEFORE_SUFFIX_MAX_CHARS)
-                caretSnapshot != null && caretSnapshot == wordSnapshot.length -> ""
-                else -> null
-            }
+            val expectedPrefixSnapshot = ShadowWordRun.bindingBeforeSuffix(prevSnapshot, wordSnapshot, caretSnapshot)
             activeSuggestionBinding = TextEditPlanner.ActiveSuggestionBinding(
                 sourceWord = wordSnapshot,
                 charsBeforeCursor = wordSnapshot.length,
@@ -6905,8 +6901,7 @@ class KeyboardService :
         val afterBlocksWordEnd = effectiveAfter.isNotEmpty() &&
             (isTapWordChar(effectiveAfter[0]) || effectiveAfter[0].isDigit() || effectiveAfter[0] == '_')
         if (!afterBlocksWordEnd) {
-            localRun.syncFrom(effectiveBefore)
-            localPrevWord = nextPrevWord
+            localPrevWord = localRun.syncFrom(effectiveBefore)
             localLastChar = effectiveBefore.lastOrNull()
             localTypingSynced = true
             pendingExpectedSelections.clear()

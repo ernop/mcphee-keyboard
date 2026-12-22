@@ -1,5 +1,8 @@
 package com.fuseki.mcpheekeyboard.suggest
 
+import com.fuseki.mcpheekeyboard.mcphee.TextEditPlanner
+import com.fuseki.mcpheekeyboard.swipe.SwipeTextHelper
+
 /**
  * The run of word characters before the caret that the keyboard keeps while typing forward
  * without reading the field, with the character just before the run.
@@ -36,12 +39,18 @@ class ShadowWordRun {
         before = null
     }
 
-    /** Takes the run that ends [textBefore], the field text before the caret. */
-    fun syncFrom(textBefore: String) {
+    /**
+     * Takes the run that ends [textBefore], the field text before the caret, and returns the word
+     * before that run, as [TapWordSuggester.extractActiveWord] gives it for a run that is a word.
+     * It is the word before the run even when the run is no word yet, because Backspace can trim
+     * the run into one (a run over the length limit) without another field read.
+     */
+    fun syncFrom(textBefore: String): String? {
         val start = TapWordSuggester.wordRunStart(textBefore)
         run.setLength(0)
         run.append(textBefore, start, textBefore.length)
         before = if (start > 0) textBefore[start - 1] else null
+        return SwipeTextHelper.extractPreviousWord(textBefore.substring(0, start))
     }
 
     /** The active word the run is, or null when it is no word. */
@@ -60,6 +69,17 @@ class ShadowWordRun {
         fun matchesLiveText(word: String, liveBefore: String, liveAfter: String): Boolean {
             val live = TapWordSuggester.extractActiveWord(liveBefore, liveAfter) ?: return false
             return live.word == word && live.charsAfterCursor == 0
+        }
+
+        /**
+         * The text a suggestion binding for [word], typed after [previousWord] with the caret at
+         * [caret], expects before the word: the previous word and a space, nothing at the start of
+         * the field, or null when neither is known.
+         */
+        fun bindingBeforeSuffix(previousWord: String?, word: String, caret: Int?): String? = when {
+            !previousWord.isNullOrEmpty() -> "$previousWord ".takeLast(TextEditPlanner.ActiveSuggestionBinding.BEFORE_SUFFIX_MAX_CHARS)
+            caret != null && caret == word.length -> ""
+            else -> null
         }
     }
 }

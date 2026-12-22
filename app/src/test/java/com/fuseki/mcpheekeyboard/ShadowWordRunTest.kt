@@ -1,5 +1,6 @@
 package com.fuseki.mcpheekeyboard
 
+import com.fuseki.mcpheekeyboard.mcphee.TextEditPlanner
 import com.fuseki.mcpheekeyboard.suggest.ShadowWordRun
 import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
 import org.junit.Assert.assertEquals
@@ -64,7 +65,52 @@ class ShadowWordRunTest {
                 typed(text.substring(0, cut), text.substring(cut)) { field, run ->
                     assertEquals("after \"$field\"", TapWordSuggester.extractActiveWord(field, "")?.word, run.activeWord())
                 }
+                // A field read gives the previous word a field read's word has.
+                val read = text.substring(0, cut)
+                val previous = ShadowWordRun().syncFrom(read)
+                TapWordSuggester.extractActiveWord(read, "")?.let { assertEquals("read \"$read\"", it.previousWord, previous) }
             }
+        }
+    }
+
+    @Test
+    fun backspacingAnOverlongRunIntoAWordOffersSuggestionsThatCanBeTaken() {
+        for (lead in listOf("", "say ")) {
+            // 25 letters are no word; one Backspace makes them a 24-letter word without a field read.
+            val field = lead + "helo" + "x".repeat(21)
+            val run = ShadowWordRun()
+            val previous = run.syncFrom(field)
+            assertNull(run.activeWord())
+            run.removeLast()
+            val liveBefore = field.dropLast(1)
+            val live = TapWordSuggester.extractActiveWord(liveBefore, "")!!
+            val word = run.activeWord()!!
+            assertEquals(live.word, word)
+            assertEquals(live.previousWord, previous)
+
+            val binding = TextEditPlanner.ActiveSuggestionBinding(
+                sourceWord = word,
+                charsBeforeCursor = word.length,
+                charsAfterCursor = 0,
+                caret = liveBefore.length,
+                expectedBeforeSuffix = ShadowWordRun.bindingBeforeSuffix(previous, word, liveBefore.length),
+                generation = 1L,
+                offeredWords = listOf("hello"),
+            )
+            assertTrue(
+                "lead \"$lead\"",
+                binding.verifyForAcceptance(
+                    clickedGeneration = 1L,
+                    currentGeneration = 1L,
+                    liveWord = live.word,
+                    liveCharsBeforeCursor = live.charsBeforeCursor,
+                    liveCharsAfterCursor = live.charsAfterCursor,
+                    liveBeforePrefix = liveBefore.dropLast(word.length),
+                    liveCaret = liveBefore.length,
+                    liveHasSelection = false,
+                    candidateWord = "hello",
+                ),
+            )
         }
     }
 
