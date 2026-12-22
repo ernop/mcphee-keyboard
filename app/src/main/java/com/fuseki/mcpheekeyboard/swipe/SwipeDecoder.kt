@@ -152,28 +152,27 @@ class SwipeDecoder private constructor(
 
     private fun snapshotForDecode(): DecoderSnapshot = synchronized(stateLock) {
         val geom = activeGeometry
+        dropSetsBuiltElsewhere(geom)
         DecoderSnapshot(geom, baseFor(geom), overlayFor(geom))
     }
 
-    /** Caller holds [stateLock]. */
-    private fun baseFor(geom: KeyGeometry): BaseTemplates =
-        keptBaseFor(geom) ?: buildBaseTemplates(geom).also { builtBase = it }
-
     /**
-     * The kept templates when they fit [geom]'s letter positions. Otherwise they are dropped here,
-     * before the caller allocates the next set, so the old 7 MB can be collected first.
+     * Caller holds [stateLock]. Drops kept sets built over other letter positions before any
+     * replacement is allocated, so the old ones can be collected first. This frame holds no
+     * reference to them once it returns.
      */
-    private fun keptBaseFor(geom: KeyGeometry): BaseTemplates? {
-        val kept = builtBase ?: return null
-        if (kept.positions.samePositions(geom)) return kept
-        builtBase = null
-        return null
+    private fun dropSetsBuiltElsewhere(geom: KeyGeometry) {
+        if (builtBase?.positions?.samePositions(geom) == false) builtBase = null
+        if (builtOverlay?.positions?.samePositions(geom) == false) builtOverlay = null
     }
 
-    /** Caller holds [stateLock]. */
+    /** Caller holds [stateLock] and has called [dropSetsBuiltElsewhere] for [geom]. */
+    private fun baseFor(geom: KeyGeometry): BaseTemplates =
+        builtBase ?: buildBaseTemplates(geom).also { builtBase = it }
+
+    /** Caller holds [stateLock] and has called [dropSetsBuiltElsewhere] for [geom]. */
     private fun overlayFor(geom: KeyGeometry): CustomOverlay {
-        val kept = builtOverlay
-        if (kept != null && kept.positions.samePositions(geom)) return kept
+        builtOverlay?.let { return it }
         // Ignored spellings are never offered, as in tap.
         val learned = personalModel.learnedWords - lastIgnoredWords
         val contacts = lastContactNames.filter { LexiconConstants.userListKey(it) !in lastIgnoredWords }
@@ -211,7 +210,11 @@ class SwipeDecoder private constructor(
         get() = bigrams.size
 
     val customWordCount: Int
-        get() = synchronized(stateLock) { overlayFor(activeGeometry) }.entries.count { it.rank == CUSTOM_WORD_RANK }
+        get() = synchronized(stateLock) {
+            val geom = activeGeometry
+            dropSetsBuiltElsewhere(geom)
+            overlayFor(geom)
+        }.entries.count { it.rank == CUSTOM_WORD_RANK }
 
     fun updateCustomWords(words: Collection<String>) {
         val snap = words.toList()

@@ -166,50 +166,63 @@ class SwipeDecoderTest {
     }
 
     @Test
-    fun switchesAndListUpdatesFromOtherThreadsNeverBreakADecode() {
-        val local = SwipeDecoder.fromAssets(en30kText, bigramsText, TestLexiconAssets.lexiconFilter)
-        val geoms = listOf(
+    fun decodesDuringSwitchesAndListUpdatesFromAnotherThreadMatchOneConsistentState() {
+        val designs = listOf(
             PrefsStore.QwertyDesign.CLASSIC,
             PrefsStore.QwertyDesign.A1_INVERTED_T,
             PrefsStore.QwertyDesign.C16_C9_10K,
-        ).map { KeyboardLayout.computeKeyGeometry(it) }
-        val failures = java.util.concurrent.ConcurrentLinkedQueue<Throwable>()
+        )
+        val geoms = designs.map { KeyboardLayout.computeKeyGeometry(it) }
+        val lists = listOf(listOf("Zorblax"), listOf("Quixblot"))
+        val classic = geoms[0]
+        val inputs = listOf("keyboard", "zorblax", "quixblot").map {
+            simulateHumanSwipeOnGeometry(classic, it, 0.10f, 0.15f, 0f, 0f, 9L)
+        }
+        // Every result a decode may give: one geometry with one list, never a mix.
+        val reference = SwipeDecoder.fromAssets(en30kText, bigramsText, TestLexiconAssets.lexiconFilter)
+        val allowed = inputs.map { pts ->
+            geoms.flatMap { geom ->
+                lists.map { list ->
+                    reference.updateLayoutGeometry(geom)
+                    reference.updateUserLists(list, emptyList(), emptySet())
+                    reference.decode(pts)
+                }
+            }.toSet()
+        }
+        assertTrue(allowed.all { it.size > 1 })
+
+        val local = SwipeDecoder.fromAssets(en30kText, bigramsText, TestLexiconAssets.lexiconFilter)
+        local.updateUserLists(lists[0], emptyList(), emptySet())
+        val failures = java.util.concurrent.ConcurrentLinkedQueue<String>()
         val running = java.util.concurrent.atomic.AtomicBoolean(true)
         val writer = Thread {
-            try {
-                var i = 0
-                while (running.get()) {
-                    local.updateLayoutGeometry(geoms[i % geoms.size])
-                    if (i % 3 == 0) local.updateUserLists(listOf(if (i % 2 == 0) "Zorblax" else "Quixblot"), emptyList(), emptySet())
-                    if (i % 5 == 0) local.updatePersonalModel(if (i % 2 == 0) learnedModel("glimmerbox") else com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel.EMPTY)
-                    if (i % 7 == 0) local.releaseTemplates()
-                    i++
-                    Thread.sleep(1)
-                }
-            } catch (t: Throwable) {
-                failures.add(t)
+            var i = 0
+            while (running.get()) {
+                local.updateLayoutGeometry(geoms[i % geoms.size])
+                if (i % 2 == 0) local.updateUserLists(lists[(i / 2) % lists.size], emptyList(), emptySet())
+                if (i % 7 == 0) local.releaseTemplates()
+                i++
+                Thread.sleep(1)
             }
         }
         val readers = List(2) { r ->
             Thread {
-                try {
-                    repeat(25) { k ->
-                        val geom = geoms[(k + r) % geoms.size]
-                        local.decode(simulateHumanSwipeOnGeometry(geom, "keyboard", 0.10f, 0.15f, 0f, 0f, k.toLong()))
-                    }
-                } catch (t: Throwable) {
-                    failures.add(t)
+                repeat(30) { k ->
+                    val which = (k + r) % inputs.size
+                    val result = local.decode(inputs[which])
+                    if (result !in allowed[which]) failures.add("reader $r decode $k: $result")
                 }
             }
         }
+        val uncaught = java.util.concurrent.ConcurrentLinkedQueue<Throwable>()
+        (readers + writer).forEach { t -> t.setUncaughtExceptionHandler { _, e -> uncaught.add(e) } }
         writer.start()
         readers.forEach { it.start() }
         readers.forEach { it.join() }
         running.set(false)
         writer.join()
-        assertTrue(failures.joinToString { it.toString() }, failures.isEmpty())
-        local.updateLayoutGeometry(geoms[0])
-        assertEquals("keyboard", topWord(local, geoms[0], "keyboard"))
+        assertTrue(uncaught.joinToString(), uncaught.isEmpty())
+        assertTrue(failures.joinToString("\n"), failures.isEmpty())
     }
 
     private fun swipe(decoder: SwipeDecoder, geom: KeyGeometry, word: String): List<SwipeCandidate> =
