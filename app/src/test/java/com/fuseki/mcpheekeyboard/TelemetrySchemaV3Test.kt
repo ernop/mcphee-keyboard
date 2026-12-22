@@ -98,16 +98,16 @@ class TelemetrySchemaV3Test {
     @Test
     fun tapSurvivalTrackerNeverResurrectsBackspacedTapsAndKeepsAccuratePrefixCompletions() {
         val tracker = TapSurvivalTracker()
-        val tH = tracker.recordCharTap('h')
-        val tE = tracker.recordCharTap('e')
-        val tL = tracker.recordCharTap('l')
-        val tX = tracker.recordCharTap('x')
+        val tH = tracker.recordCharTap('h', "h")
+        val tE = tracker.recordCharTap('e', "e")
+        val tL = tracker.recordCharTap('l', "l")
+        val tX = tracker.recordCharTap('x', "x")
 
         // Single backspace deletes ONLY 'x'; earlier taps stay alive.
         val deleted = tracker.onSingleBackspace()
         assertEquals(tX, deleted)
-        val tL2 = tracker.recordCharTap('l')
-        val tO = tracker.recordCharTap('o')
+        val tL2 = tracker.recordCharTap('l', "l")
+        val tO = tracker.recordCharTap('o', "o")
 
         // Finalizing unchanged keeps ONLY surviving tokens (never includes deleted tX!).
         val kept = tracker.onWordCommittedUnchanged()
@@ -116,16 +116,16 @@ class TelemetrySchemaV3Test {
         assertEquals(0, tracker.activeTokenCount())
 
         // Prefix completion (`th` -> `thought`) marks accurate prefix taps as kept (not failed!).
-        val pT = tracker.recordCharTap('t')
-        val pH = tracker.recordCharTap('h')
+        val pT = tracker.recordCharTap('t', "t")
+        val pH = tracker.recordCharTap('h', "h")
         val prefixRes = tracker.onWordFinalized(typedWord = "th", finalWord = "thought", isAutoCorrect = false)
         assertEquals(listOf(pT, pH), prefixRes.keptTokens)
         assertTrue(prefixRes.failedTokens.isEmpty())
 
         // Typo auto-correct (`teh` -> `the`) conservatively marks replaced taps as failed.
-        val a1 = tracker.recordCharTap('t')
-        val a2 = tracker.recordCharTap('e')
-        val a3 = tracker.recordCharTap('h')
+        val a1 = tracker.recordCharTap('t', "t")
+        val a2 = tracker.recordCharTap('e', "e")
+        val a3 = tracker.recordCharTap('h', "h")
         val autoRes = tracker.onWordFinalized(typedWord = "teh", finalWord = "the", isAutoCorrect = true)
         assertTrue(autoRes.keptTokens.isEmpty())
         assertEquals(listOf(a1, a2, a3), autoRes.failedTokens)

@@ -127,7 +127,8 @@ class TapWordSuggester private constructor(
                 val xw = FloatArray(26) { 1f }
                 if (profile.isReady) {
                     for (i in 0 until 26) {
-                        val cal = profile.forChar(('a'.code + i).toChar()) ?: continue
+                        // Every letter of a merged key sits where that key is pressed.
+                        val cal = profile.forKey(geometry.mergedGroupOf('a' + i)) ?: continue
                         kx[i] += cal.biasX
                         ky[i] += cal.biasY * SwipeGeometry.ROW_ASPECT
                         // Gentle Gaussian inverse-variance weighting around typical thumb scatter.
@@ -198,6 +199,9 @@ class TapWordSuggester private constructor(
     }
 
     internal fun activeTouchCalibrationForTest(): TouchCalibration.Profile = currentTouchProfile
+
+    internal fun calibratedKeyCenterForTest(ch: Char): SwipePoint =
+        calibratedCenters.let { SwipePoint(it.keyX[ch - 'a'], it.keyY[ch - 'a']) }
 
     internal fun activeLayoutGeometryForTest(): KeyGeometry = currentLayoutGeometry
 

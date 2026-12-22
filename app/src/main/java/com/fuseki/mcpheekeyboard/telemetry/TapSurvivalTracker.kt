@@ -10,6 +10,8 @@ import java.util.Locale
  *   and never letting a later Space resurrect the deleted tap as `survived = 1`.
  * - Pure prefix completions (e.g. `th` -> `thought`) mark the accurate prefix taps `survived = 1`.
  * - Typo replacements and auto-corrections conservatively mark replaced taps `survived = 0`.
+ * - A tap on a key that types several letters (a merged key such as `q·w·e·r`) hits its key when the
+ *   final word has any of that key's letters in its place, so `ee` -> `we` keeps both taps.
  */
 class TapSurvivalTracker {
 
@@ -20,8 +22,11 @@ class TapSurvivalTracker {
         val isEmpty: Boolean get() = keptTokens.isEmpty() && failedTokens.isEmpty()
     }
 
+    /** One tracked tap: the character it typed and every letter its key types, lowercase. */
+    private class TrackedTap(val ch: Char, val keyLetters: String, val token: Int)
+
     private var nextToken: Int = 1
-    private val activeTokens = ArrayDeque<Pair<Char, Int>>(24)
+    private val activeTokens = ArrayDeque<TrackedTap>(24)
 
     fun resetSession() {
         nextToken = 1
@@ -34,16 +39,20 @@ class TapSurvivalTracker {
 
     fun activeTokenCount(): Int = activeTokens.size
 
-    fun recordCharTap(ch: Char): Int {
+    /**
+     * Tracks a tap that typed [ch] on a key that types [keyLetters]: the key's merged letters, or
+     * just [ch] for a key with one letter.
+     */
+    fun recordCharTap(ch: Char, keyLetters: String): Int {
         val token = nextToken++
-        activeTokens.addLast(ch to token)
+        activeTokens.addLast(TrackedTap(ch, keyLetters.lowercase(Locale.US), token))
         return token
     }
 
     /** Pops and returns the single tap token deleted by Backspace, or null if none is tracked. */
     fun onSingleBackspace(): Int? {
         if (activeTokens.isEmpty()) return null
-        return activeTokens.removeLast().second
+        return activeTokens.removeLast().token
     }
 
     /**
@@ -93,14 +102,12 @@ class TapSurvivalTracker {
         finalWord: String,
         isAutoCorrect: Boolean,
     ): SurvivalUpdate {
-        val tokens = drainTokens()
-        if (tokens.isEmpty()) return SurvivalUpdate()
+        val taps = drainTaps()
+        if (taps.isEmpty()) return SurvivalUpdate()
+        val tokens = taps.map { it.token }
         val typedLow = typedWord.trim().lowercase(Locale.US)
         val finalLow = finalWord.trim().lowercase(Locale.US)
-        val kept = typedLow.isNotEmpty() && (
-            typedLow == finalLow ||
-                (!isAutoCorrect && finalLow.startsWith(typedLow))
-            )
+        val kept = typedLow.isNotEmpty() && keysTypedFinalWord(taps, typedLow, finalLow, allowCompletion = !isAutoCorrect)
         return if (kept) {
             SurvivalUpdate(keptTokens = tokens)
         } else {
@@ -126,11 +133,36 @@ class TapSurvivalTracker {
         return onWordFinalized(typedWord = typedWord, finalWord = finalWord, isAutoCorrect = isAutoCorrect)
     }
 
-    private fun drainTokens(): List<Int> {
+    /**
+     * True when every typed position got its final letter: the letter typed there or, when the
+     * tracked [taps] typed the whole word, any other letter of the key pressed for it. The final
+     * word may run on past the typed word only when [allowCompletion].
+     */
+    private fun keysTypedFinalWord(
+        taps: List<TrackedTap>,
+        typedLow: String,
+        finalLow: String,
+        allowCompletion: Boolean,
+    ): Boolean {
+        if (finalLow.length < typedLow.length) return false
+        if (!allowCompletion && finalLow.length != typedLow.length) return false
+        val tapsTypedWord = taps.size == typedLow.length &&
+            taps.indices.all { taps[it].ch.lowercaseChar() == typedLow[it] }
+        for (i in typedLow.indices) {
+            val want = finalLow[i]
+            if (want == typedLow[i]) continue
+            if (!tapsTypedWord || want !in taps[i].keyLetters) return false
+        }
+        return true
+    }
+
+    private fun drainTokens(): List<Int> = drainTaps().map { it.token }
+
+    private fun drainTaps(): List<TrackedTap> {
         if (activeTokens.isEmpty()) return emptyList()
-        val out = ArrayList<Int>(activeTokens.size)
+        val out = ArrayList<TrackedTap>(activeTokens.size)
         while (activeTokens.isNotEmpty()) {
-            out.add(activeTokens.removeFirst().second)
+            out.add(activeTokens.removeFirst())
         }
         return out
     }

@@ -87,6 +87,7 @@ import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
 import com.fuseki.mcpheekeyboard.swipe.SwipeTextHelper
 import com.fuseki.mcpheekeyboard.telemetry.DevicePostureTracker
+import com.fuseki.mcpheekeyboard.telemetry.FeedbackLatencyClock
 import com.fuseki.mcpheekeyboard.telemetry.LayoutTelemetryStats
 import com.fuseki.mcpheekeyboard.telemetry.MessageIdentity
 import com.fuseki.mcpheekeyboard.telemetry.TapSurvivalTracker
@@ -211,9 +212,7 @@ class KeyboardService :
     private var currentWordSeq: Int = 1
     private val tapSurvivalTracker = TapSurvivalTracker()
     private lateinit var postureTracker: DevicePostureTracker
-    private var lastInputTriggerMonoMs: Long = 0L
-    private var lastSuggestionComputedMonoMs: Long = 0L
-    private var lastRenderedFeedbackMonoMs: Long = 0L
+    private val feedbackLatency = FeedbackLatencyClock()
     private var lastRecordedRevisionKey: String? = null
     private var currentInputType: Int = 0
     private var unlockedServicesStarted: Boolean = false
@@ -870,7 +869,7 @@ class KeyboardService :
             refreshJob?.cancel()
             refreshJob = null
             inputGeneration++
-            lastInputTriggerMonoMs = SystemClock.uptimeMillis()
+            feedbackLatency.onInput(SystemClock.uptimeMillis())
             advanceWordBoundary()
             clearActiveSuggestions(clearNextWords = true)
             activeTapTrace.clear()
@@ -1091,6 +1090,7 @@ class KeyboardService :
         captureFinalText: Boolean = true,
         closeReason: String = "close",
     ) {
+        feedbackLatency.onSessionClosed()
         if (!telemetrySessionOpen) return
         val closingToken = telemetrySessionToken
         telemetrySessionOpen = false
@@ -1388,13 +1388,11 @@ class KeyboardService :
     }
 
     override fun onFeedbackRendered(snapshot: UnifiedToolAreaView.RenderedFeedbackSnapshot) {
-        lastRenderedFeedbackMonoMs = snapshot.renderedMonoMs
+        feedbackLatency.onRendered(snapshot.renderedMonoMs)
         if (!shouldRecordTelemetry()) return
         if (!telemetrySessionOpen) openTelemetrySessionIfNeeded()
-        val triggerMs = lastInputTriggerMonoMs.takeIf { it > 0L && it <= snapshot.renderedMonoMs }
-        val computedMs = lastSuggestionComputedMonoMs.takeIf {
-            it > 0L && (triggerMs == null || it >= triggerMs) && it <= snapshot.renderedMonoMs
-        }
+        val triggerMs = feedbackLatency.triggerFor(snapshot.renderedMonoMs)
+        val computedMs = feedbackLatency.computedFor(snapshot.renderedMonoMs, triggerMs)
         telemetryRepository?.recordFeedbackImpression(
             sessionToken = telemetrySessionToken,
             messageId = currentMessageId,
@@ -1511,7 +1509,7 @@ class KeyboardService :
             keyCode == KeyCode.COPY
         if (!isNonMutatingUiKey) {
             inputGeneration++
-            lastInputTriggerMonoMs = tapMetrics?.downTsMs ?: SystemClock.uptimeMillis()
+            feedbackLatency.onInput(tapMetrics?.downTsMs ?: SystemClock.uptimeMillis())
         }
         if (handleNavKey(ic, keyCode, canonicalTap, tapMetrics)) return
         when (keyCode) {
@@ -1605,7 +1603,7 @@ class KeyboardService :
                     activeTapTrace.add(text[0] to canonicalTap)
                     tapStream.recordChar(text[0], canonicalTap)
                     keyboardView?.setInActiveTapWord(true)
-                    tapSurvivalTracker.recordCharTap(text[0])
+                    tapSurvivalTracker.recordCharTap(text[0], keyLetters = tapMetrics?.mergedChars ?: text)
                 } else {
                     activeTapTrace.clear()
                     if (text == " ") tapStream.recordSpace(canonicalTap) else tapStream.clear()
@@ -1754,7 +1752,7 @@ class KeyboardService :
         }
         val decoder = SwipeEngineHolder.decoderOrNull() ?: return
         inputGeneration++
-        lastInputTriggerMonoMs = tapMetrics?.downTsMs ?: SystemClock.uptimeMillis()
+        feedbackLatency.onInput(tapMetrics?.downTsMs ?: SystemClock.uptimeMillis())
         refreshJob?.cancel()
         refreshJob = null
         invalidateLocalTypingState()
@@ -2045,11 +2043,7 @@ class KeyboardService :
         val chosenIdx = offeredWords.indexOf(suggestion.word).takeIf { it >= 0 }
         val suggOpId = TelemetryIds.newOperationId("ts")
         val clickMonoMs = SystemClock.uptimeMillis()
-        val dwellLatencyMs = if (lastRenderedFeedbackMonoMs > 0L && clickMonoMs >= lastRenderedFeedbackMonoMs) {
-            clickMonoMs - lastRenderedFeedbackMonoMs
-        } else {
-            null
-        }
+        val dwellLatencyMs = feedbackLatency.shownForAt(clickMonoMs)
         val afterRemainder = effectiveAfter.substring(slice.charsAfterCursor.coerceAtMost(effectiveAfter.length))
         val addSpace = TextEditPlanner.shouldAppendTrailingSpace(afterRemainder)
         val trailing = if (addSpace) " " else ""
@@ -2059,7 +2053,7 @@ class KeyboardService :
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
-        lastInputTriggerMonoMs = clickMonoMs
+        feedbackLatency.onInput(clickMonoMs)
         discardUndo()
         lastSwipeState = null
         clearActiveSuggestions()
@@ -2534,11 +2528,7 @@ class KeyboardService :
         }
         val nwOpId = TelemetryIds.newOperationId("nw")
         val clickMono = SystemClock.uptimeMillis()
-        val nwLatency = if (lastRenderedFeedbackMonoMs > 0L && clickMono >= lastRenderedFeedbackMonoMs) {
-            clickMono - lastRenderedFeedbackMonoMs
-        } else {
-            null
-        }
+        val nwLatency = feedbackLatency.shownForAt(clickMono)
         val nwOutcome = if (committed) "applied" else "editor_rejected"
         val nwErr = if (committed) null else "IC_COMMIT_FALSE"
         if (committed && shouldRecordTelemetry() && telemetrySessionOpen) {
@@ -6752,7 +6742,7 @@ class KeyboardService :
             if (!traceMatched) {
                 activeTapTrace.clear()
             }
-            lastSuggestionComputedMonoMs = SystemClock.uptimeMillis()
+            feedbackLatency.onComputed(SystemClock.uptimeMillis())
             renderStrip()
         }
     }
@@ -6936,7 +6926,7 @@ class KeyboardService :
         if (activeWord == null && !suppressNow) {
             maybeAutoShiftAsync()
         }
-        lastSuggestionComputedMonoMs = SystemClock.uptimeMillis()
+        feedbackLatency.onComputed(SystemClock.uptimeMillis())
         renderStrip()
     }
 
@@ -7048,7 +7038,7 @@ class KeyboardService :
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
-        lastInputTriggerMonoMs = SystemClock.uptimeMillis()
+        feedbackLatency.onInput(SystemClock.uptimeMillis())
         composingWord.finish(currentInputConnection)
         advanceWordBoundary()
         discardUndo()

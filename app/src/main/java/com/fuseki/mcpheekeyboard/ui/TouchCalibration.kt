@@ -73,6 +73,17 @@ object TouchCalibration {
         val isReady: Boolean get() = totalSamples >= MIN_TOTAL_SAMPLES && calibratedKeys > 0
 
         fun forChar(ch: Char): KeyCalibration? = byLetter[ch.lowercaseChar()]
+
+        /**
+         * The calibration of the key that types [keyLetters], every letter one key types (a merged
+         * key's group). A key's presses are recorded under the one letter it emits, and a profile
+         * holds the presses of one layout revision, so at most one of the letters has an entry.
+         */
+        fun forKey(keyLetters: String): KeyCalibration? {
+            val found = keyLetters.mapNotNull { byLetter[it.lowercaseChar()] }
+            check(found.size <= 1) { "TOUCH_PROFILE_KEY_SPLIT letters=$keyLetters entries=${found.size}" }
+            return found.firstOrNull()
+        }
     }
 
     data class Box(
