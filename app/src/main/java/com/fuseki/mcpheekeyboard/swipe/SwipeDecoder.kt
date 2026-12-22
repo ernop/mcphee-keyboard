@@ -15,6 +15,10 @@ import kotlin.math.min
  *
  * Uses SHARK2 (resampled location + normalized shape), monotonic key-hit alignment DP,
  * user turn-point coverage, path-length penalty, and unigram/bigram language priors.
+ *
+ * Word templates depend on the layout's letter positions and take about 7 MB for the full
+ * lexicon, so they are built by the first [decode] on a layout, never by a layout switch, and
+ * only one set is kept: the set for the letter positions of the last decode.
  */
 class SwipeDecoder private constructor(
     private val displayWords: Array<String>,
@@ -23,16 +27,15 @@ class SwipeDecoder private constructor(
     private val wordIds: IntArray,
     private val isProperNoun: BooleanArray,
     private val isPersonName: BooleanArray,
-    defaultTemplateLens: FloatArray,
-    defaultTemplatesXY: FloatArray,
     private val buckets: Array<IntArray>,
     private val wordToId: HashMap<String, Int>,
     private val bigrams: SwipeBigramTable,
     private val standardLowerWords: Set<String>,
 ) {
 
-    private class GeometryState(
-        val geometry: KeyGeometry,
+    /** Every lexicon word's resampled path over [positions]' letter positions. */
+    private class BaseTemplates(
+        val positions: KeyGeometry,
         val templateLens: FloatArray,
         val templatesXY: FloatArray,
     )
@@ -48,50 +51,33 @@ class SwipeDecoder private constructor(
         val isPersonName: Boolean = false,
     )
 
+    /** Custom, contact and learned words' resampled paths over [positions]' letter positions. */
     private class CustomOverlay(
-        val geometry: KeyGeometry,
+        val positions: KeyGeometry,
         val entries: Array<CustomEntry>,
         val bucketEntries: Array<Array<CustomEntry>?>,
-    ) {
-        companion object {
-            fun emptyFor(geometry: KeyGeometry): CustomOverlay =
-                CustomOverlay(geometry, emptyArray(), arrayOfNulls(BUCKET_COUNT))
-        }
-    }
+    )
 
-    /**
-     * Immutable publication snapshot pairing base templates and custom-word templates built for
-     * the exact same [KeyGeometry] so concurrent [decode] calls never mix layouts.
-     */
+    /** What one [decode] reads: a geometry and templates built over its letter positions. */
     private class DecoderSnapshot(
-        val base: GeometryState,
+        val geometry: KeyGeometry,
+        val base: BaseTemplates,
         val custom: CustomOverlay,
     )
 
-    /** Cache key for templates: layouts with the same letter positions share them. */
-    private class PositionKey(val geometry: KeyGeometry) {
-        override fun equals(other: Any?): Boolean = other is PositionKey && geometry.samePositions(other.geometry)
-
-        override fun hashCode(): Int = geometry.positionsHashCode()
-    }
-
     private val stateLock = Any()
-    private val geometryCache = HashMap<PositionKey, GeometryState>(4).apply {
-        put(
-            PositionKey(SwipeGeometry.DEFAULT_GEOMETRY),
-            GeometryState(SwipeGeometry.DEFAULT_GEOMETRY, defaultTemplateLens, defaultTemplatesXY),
-        )
-    }
+
+    @Volatile
+    private var activeGeometry: KeyGeometry = SwipeGeometry.DEFAULT_GEOMETRY
+
+    // Guarded by stateLock. Kept across layouts nobody swipes on, so a detour through them
+    // (a password field's Classic, browsing the layout switcher) costs no rebuild.
+    private var builtBase: BaseTemplates? = null
+    private var builtOverlay: CustomOverlay? = null
 
     private var lastCustomWords: List<String> = emptyList()
     private var lastContactNames: List<String> = emptyList()
     private var lastIgnoredWords: Set<String> = emptySet()
-
-    @Volatile
-    private var activeSnapshot: DecoderSnapshot = DecoderSnapshot(
-        base = geometryCache.getValue(PositionKey(SwipeGeometry.DEFAULT_GEOMETRY)),
-        custom = CustomOverlay.emptyFor(SwipeGeometry.DEFAULT_GEOMETRY),
-    )
 
     data class ScoringConfig(
         val stage1EndDistWeight: Float = 0.55f,
@@ -138,44 +124,63 @@ class SwipeDecoder private constructor(
 
     fun updatePersonalModel(model: PersonalTypingModel) {
         synchronized(stateLock) {
-            val rebuild = model.learnedWords != personalModel.learnedWords
+            if (model.learnedWords != personalModel.learnedWords) builtOverlay = null
             personalModel = model
-            if (rebuild) refreshOverlay(activeSnapshot.base)
         }
     }
+
+    /** Records the layout's geometry. Templates for it are built by the next [decode] that needs them. */
+    fun updateLayoutGeometry(newGeometry: KeyGeometry) {
+        activeGeometry = newGeometry
+    }
+
+    /** Frees the built templates; the next [decode] builds them again. */
+    fun releaseTemplates() {
+        synchronized(stateLock) {
+            builtBase = null
+            builtOverlay = null
+        }
+    }
+
+    internal fun activeGeometryForTest(): KeyGeometry = activeGeometry
+
+    /** The kept base templates, or null when none are built. */
+    internal fun builtTemplatesForTest(): FloatArray? = synchronized(stateLock) { builtBase?.templatesXY }
+
+    /** The letter positions of the kept custom-word templates, or null when none are built. */
+    internal fun builtOverlayPositionsForTest(): KeyGeometry? = synchronized(stateLock) { builtOverlay?.positions }
+
+    private fun snapshotForDecode(): DecoderSnapshot = synchronized(stateLock) {
+        val geom = activeGeometry
+        DecoderSnapshot(geom, baseFor(geom), overlayFor(geom))
+    }
+
+    /** Caller holds [stateLock]. */
+    private fun baseFor(geom: KeyGeometry): BaseTemplates =
+        keptBaseFor(geom) ?: buildBaseTemplates(geom).also { builtBase = it }
 
     /**
-     * Switches swipe template coordinates, endpoint lookups, alignment DP, and custom-word
-     * templates to [newGeometry] as one immutable [DecoderSnapshot] publication.
+     * The kept templates when they fit [geom]'s letter positions. Otherwise they are dropped here,
+     * before the caller allocates the next set, so the old 7 MB can be collected first.
      */
-    fun updateLayoutGeometry(newGeometry: KeyGeometry) {
-        if (activeSnapshot.base.geometry == newGeometry) return
-        synchronized(stateLock) {
-            val snap = activeSnapshot
-            if (snap.base.geometry == newGeometry) return
-            val cached = geometryCache.getOrPut(PositionKey(newGeometry)) { buildGeometryState(newGeometry) }
-            val builtState = if (cached.geometry == newGeometry) {
-                cached
-            } else {
-                GeometryState(newGeometry, cached.templateLens, cached.templatesXY)
-            }
-            if (snap.base.geometry.samePositions(newGeometry)) {
-                // Same letter positions: the custom-word templates still fit.
-                activeSnapshot = DecoderSnapshot(builtState, CustomOverlay(newGeometry, snap.custom.entries, snap.custom.bucketEntries))
-            } else {
-                refreshOverlay(builtState)
-            }
-        }
+    private fun keptBaseFor(geom: KeyGeometry): BaseTemplates? {
+        val kept = builtBase ?: return null
+        if (kept.positions.samePositions(geom)) return kept
+        builtBase = null
+        return null
     }
 
-    internal fun activeSnapshotGeometriesForTest(): Pair<KeyGeometry, KeyGeometry> {
-        val snap = activeSnapshot
-        return snap.base.geometry to snap.custom.geometry
+    /** Caller holds [stateLock]. */
+    private fun overlayFor(geom: KeyGeometry): CustomOverlay {
+        val kept = builtOverlay
+        if (kept != null && kept.positions.samePositions(geom)) return kept
+        // Ignored spellings are never offered, as in tap.
+        val learned = personalModel.learnedWords - lastIgnoredWords
+        val contacts = lastContactNames.filter { LexiconConstants.userListKey(it) !in lastIgnoredWords }
+        return buildCustomOverlay(lastCustomWords, contacts, learned, geom).also { builtOverlay = it }
     }
 
-    internal fun activeTemplatesForTest(): FloatArray = activeSnapshot.base.templatesXY
-
-    private fun buildGeometryState(geom: KeyGeometry): GeometryState {
+    private fun buildBaseTemplates(geom: KeyGeometry): BaseTemplates {
         val total = collapsedWords.size
         val lens = FloatArray(total)
         val templates = FloatArray(total * STRIDE)
@@ -196,7 +201,7 @@ class SwipeDecoder private constructor(
             lens[i] = SwipeGeometry.pathLength(xs, ys, m)
             SwipeGeometry.resamplePolyline(xs, ys, m, templates, outOffset = i * STRIDE)
         }
-        return GeometryState(geom, lens, templates)
+        return BaseTemplates(geom, lens, templates)
     }
 
     val wordCount: Int
@@ -206,13 +211,13 @@ class SwipeDecoder private constructor(
         get() = bigrams.size
 
     val customWordCount: Int
-        get() = activeSnapshot.custom.entries.count { it.rank == CUSTOM_WORD_RANK }
+        get() = synchronized(stateLock) { overlayFor(activeGeometry) }.entries.count { it.rank == CUSTOM_WORD_RANK }
 
     fun updateCustomWords(words: Collection<String>) {
         val snap = words.toList()
         synchronized(stateLock) {
             lastCustomWords = snap
-            refreshOverlay(activeSnapshot.base)
+            builtOverlay = null
         }
     }
 
@@ -225,20 +230,8 @@ class SwipeDecoder private constructor(
             lastCustomWords = customWords.toList()
             lastContactNames = contactNames.toList()
             lastIgnoredWords = ignoredWords.mapTo(HashSet()) { LexiconConstants.userListKey(it) }
-            refreshOverlay(activeSnapshot.base)
+            builtOverlay = null
         }
-    }
-
-    private fun refreshOverlay(base: GeometryState) {
-        // Ignored spellings are never offered, as in tap.
-        val learned = personalModel.learnedWords - lastIgnoredWords
-        val contacts = lastContactNames.filter { LexiconConstants.userListKey(it) !in lastIgnoredWords }
-        val overlay = if (lastCustomWords.isEmpty() && contacts.isEmpty() && learned.isEmpty()) {
-            CustomOverlay.emptyFor(base.geometry)
-        } else {
-            buildCustomOverlay(lastCustomWords, contacts, learned, base.geometry)
-        }
-        activeSnapshot = DecoderSnapshot(base, overlay)
     }
 
     private fun buildCustomOverlay(
@@ -369,11 +362,10 @@ class SwipeDecoder private constructor(
         val ex = uXY[(SAMPLE_COUNT - 1) * 2]
         val ey = uXY[(SAMPLE_COUNT - 1) * 2 + 1]
 
-        val snapshot = activeSnapshot
-        val geomState = snapshot.base
-        val geom = geomState.geometry
-        val templateLens = geomState.templateLens
-        val templatesXY = geomState.templatesXY
+        val snapshot = snapshotForDecode()
+        val geom = snapshot.geometry
+        val templateLens = snapshot.base.templateLens
+        val templatesXY = snapshot.base.templatesXY
 
         val startKeys = geom.nearestKeyIndices(sx, sy, ENDPOINT_RADIUS, ENDPOINT_TOP_K)
         val endKeys = geom.nearestKeyIndices(ex, ey, ENDPOINT_RADIUS, ENDPOINT_TOP_K)
@@ -717,8 +709,6 @@ class SwipeDecoder private constructor(
             val widList = ArrayList<Int>(capacityEstimate)
             val pnList = ArrayList<Boolean>(capacityEstimate)
             val personList = ArrayList<Boolean>(capacityEstimate)
-            val lenList = ArrayList<Float>(capacityEstimate)
-            val flatCoords = ArrayList<FloatArray>(capacityEstimate)
             val bucketLists = Array(BUCKET_COUNT) { ArrayList<Int>() }
             val addedLower = HashSet<String>(capacityEstimate)
 
@@ -732,19 +722,6 @@ class SwipeDecoder private constructor(
             ) {
                 val collapsed = SwipeGeometry.collapseLetters(letters)
                 if (collapsed.length < 2) return
-                val xs = FloatArray(collapsed.length)
-                val ys = FloatArray(collapsed.length)
-                // The base templates are the classic layout's, which the decoder starts on.
-                val geom = SwipeGeometry.DEFAULT_GEOMETRY
-                for (i in collapsed.indices) {
-                    val idx = collapsed[i] - 'a'
-                    xs[i] = geom.keyX(idx)
-                    ys[i] = geom.keyY(idx)
-                }
-                val tLen = SwipeGeometry.pathLength(xs, ys, collapsed.length)
-                val resampled = FloatArray(STRIDE)
-                SwipeGeometry.resamplePolyline(xs, ys, collapsed.length, resampled)
-
                 val entryIndex = dispList.size
                 dispList.add(display)
                 colList.add(collapsed)
@@ -752,8 +729,6 @@ class SwipeDecoder private constructor(
                 widList.add(wordId)
                 pnList.add(properNoun)
                 personList.add(personName)
-                lenList.add(tLen)
-                flatCoords.add(resampled)
                 val bucketKey = (collapsed[0] - 'a') * 26 + (collapsed[collapsed.length - 1] - 'a')
                 bucketLists[bucketKey].add(entryIndex)
             }
@@ -769,12 +744,6 @@ class SwipeDecoder private constructor(
                     addEntry(word.display, word.lower, word.rank, word.wordId,
                         properNoun = word.tier == LexiconWordTier.PROPER_NOUN, personName = word.person)
                 }
-            }
-
-            val total = dispList.size
-            val templatesXY = FloatArray(total * STRIDE)
-            for (i in 0 until total) {
-                flatCoords[i].copyInto(templatesXY, destinationOffset = i * STRIDE)
             }
 
             val buckets = Array(BUCKET_COUNT) { b ->
@@ -796,8 +765,6 @@ class SwipeDecoder private constructor(
                 wordIds = widList.toIntArray(),
                 isProperNoun = pnList.toBooleanArray(),
                 isPersonName = personList.toBooleanArray(),
-                defaultTemplateLens = lenList.toFloatArray(),
-                defaultTemplatesXY = templatesXY,
                 buckets = buckets,
                 wordToId = wordToId,
                 bigrams = bigrams,

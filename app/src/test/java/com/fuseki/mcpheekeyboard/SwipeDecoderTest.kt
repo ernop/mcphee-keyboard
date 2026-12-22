@@ -26,12 +26,48 @@ import kotlin.system.measureNanoTime
 class SwipeDecoderTest {
 
     @Test
-    fun layoutsWithTheSameLetterPositionsShareSwipeTemplates() {
+    fun switchingThroughEveryLayoutBuildsNoTemplatesUntilASwipe() {
+        val local = SwipeDecoder.fromAssets(en30kText, bigramsText, TestLexiconAssets.lexiconFilter)
+        local.updateUserLists(listOf("Zorblax"), listOf("Lovelace"), emptySet())
+        local.updatePersonalModel(learnedModel("glimmerbox"))
+        assertNull(local.builtTemplatesForTest())
+        for (design in PrefsStore.QwertyDesign.entries) {
+            val geom = KeyboardLayout.computeKeyGeometry(design)
+            local.updateLayoutGeometry(geom)
+            assertSame(geom, local.activeGeometryForTest())
+        }
+        assertNull(local.builtTemplatesForTest())
+        assertNull(local.builtOverlayPositionsForTest())
+        // A path too short to be a swipe builds nothing either.
+        assertTrue(local.decode(listOf(SwipePoint(1f, 0f), SwipePoint(1.1f, 0f))).isEmpty())
+        assertNull(local.builtTemplatesForTest())
+    }
+
+    @Test
+    fun keepsOneLayoutsTemplatesAcrossLayoutsNobodySwipesOn() {
         val local = SwipeDecoder.fromAssets(en30kText, bigramsText, TestLexiconAssets.lexiconFilter)
         local.updateUserLists(listOf("Zorblax"), emptyList(), emptySet())
-        val classicTemplates = local.activeTemplatesForTest()
-        // Classic's letters with a different Space: the same letter positions, so the same templates.
         val classic = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.CLASSIC)
+        val c16 = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.C16_C9_10K)
+        assertFalse(c16.samePositions(classic))
+
+        local.updateLayoutGeometry(c16)
+        val onC16 = local.decode(simulateHumanSwipeOnGeometry(c16, "keyboard", 0f, 0f, 0f, 0f, 1L))
+        val c16Templates = local.builtTemplatesForTest() ?: error("a swipe builds templates")
+        // A detour through Classic without a swipe, as in a password field, keeps C16's templates.
+        local.updateLayoutGeometry(classic)
+        assertSame(c16Templates, local.builtTemplatesForTest())
+        local.updateLayoutGeometry(c16)
+        assertEquals(onC16, local.decode(simulateHumanSwipeOnGeometry(c16, "keyboard", 0f, 0f, 0f, 0f, 1L)))
+        assertSame(c16Templates, local.builtTemplatesForTest())
+
+        // A swipe on Classic replaces them.
+        local.updateLayoutGeometry(classic)
+        assertEquals("keyboard", topWord(local, classic, "keyboard"))
+        val classicTemplates = local.builtTemplatesForTest() ?: error("a swipe builds templates")
+        assertNotSame(c16Templates, classicTemplates)
+
+        // Classic's letters with a different Space: the same letter positions, so the same templates.
         val otherSpace = KeyGeometry(
             keyX = classic.keyX.copyOf(),
             keyY = classic.keyY.copyOf(),
@@ -40,19 +76,152 @@ class SwipeDecoderTest {
             spaceBelowX = FloatArray(52) { Float.NaN },
         )
         local.updateLayoutGeometry(otherSpace)
-        assertSame(classicTemplates, local.activeTemplatesForTest())
-        val (base, custom) = local.activeSnapshotGeometriesForTest()
-        assertSame(otherSpace, base)
-        assertSame(otherSpace, custom)
-        // A1's uneven bottom row puts its letters elsewhere.
-        local.updateLayoutGeometry(KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.A1_INVERTED_T))
-        assertNotSame(classicTemplates, local.activeTemplatesForTest())
-        val c16 = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.C16_C9_10K)
-        local.updateLayoutGeometry(c16)
-        assertNotSame(classicTemplates, local.activeTemplatesForTest())
-        assertSame(c16, local.activeSnapshotGeometriesForTest().second)
-        local.updateLayoutGeometry(KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.CLASSIC))
-        assertSame(classicTemplates, local.activeTemplatesForTest())
+        assertEquals("Zorblax", topWord(local, otherSpace, "zorblax"))
+        assertSame(classicTemplates, local.builtTemplatesForTest())
+        assertSame(classic, local.builtOverlayPositionsForTest())
+    }
+
+    @Test
+    fun decodesAfterEverySwitchAsAFreshBuildWould() {
+        val local = SwipeDecoder.fromAssets(en30kText, bigramsText, TestLexiconAssets.lexiconFilter)
+        val fresh = SwipeDecoder.fromAssets(en30kText, bigramsText, TestLexiconAssets.lexiconFilter)
+        for (d in listOf(local, fresh)) {
+            d.updateUserLists(listOf("Zorblax"), listOf("Lovelace"), emptySet())
+            d.updatePersonalModel(learnedModel("glimmerbox"))
+        }
+        val walk = PrefsStore.QwertyDesign.entries + listOf(
+            PrefsStore.QwertyDesign.C16_C9_10K,
+            PrefsStore.QwertyDesign.CLASSIC,
+            PrefsStore.QwertyDesign.C16_C9_10K,
+        )
+        var previous: KeyGeometry? = null
+        var previousTemplates: FloatArray? = null
+        for (design in walk) {
+            val geom = KeyboardLayout.computeKeyGeometry(design)
+            local.updateLayoutGeometry(geom)
+            fresh.updateLayoutGeometry(geom)
+            fresh.releaseTemplates()
+            var decoded = 0
+            for (word in listOf("keyboard", "zorblax", "lovelace", "glimmerbox", "the")) {
+                val points = word.map { geom.keyX(it - 'a') to geom.keyY(it - 'a') }.toSet()
+                if (points.size < 2) continue
+                val pts = simulateHumanSwipeOnGeometry(geom, word, 0.10f, 0.15f, 0f, 0f, 3L)
+                assertEquals("${design.id} $word", fresh.decode(pts), local.decode(pts))
+                decoded++
+            }
+            assertTrue(design.id, decoded > 0)
+            val built = local.builtTemplatesForTest() ?: error("${design.id}: a swipe builds templates")
+            if (previous != null && previous.samePositions(geom)) {
+                assertSame(design.id, previousTemplates, built)
+            } else {
+                assertNotSame(design.id, previousTemplates, built)
+            }
+            previous = geom
+            previousTemplates = built
+        }
+    }
+
+    @Test
+    fun releasedTemplatesAreRebuiltByTheNextSwipe() {
+        val local = SwipeDecoder.fromAssets(en30kText, bigramsText, TestLexiconAssets.lexiconFilter)
+        local.updateUserLists(listOf("Zorblax"), emptyList(), emptySet())
+        val classic = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.CLASSIC)
+        local.updateLayoutGeometry(classic)
+        val pts = simulateHumanSwipeOnGeometry(classic, "zorblax", 0.10f, 0.15f, 0f, 0f, 5L)
+        val before = local.decode(pts)
+        assertEquals("Zorblax", before.first().word)
+        val first = local.builtTemplatesForTest() ?: error("a swipe builds templates")
+        local.releaseTemplates()
+        assertNull(local.builtTemplatesForTest())
+        assertNull(local.builtOverlayPositionsForTest())
+        assertEquals(before, local.decode(pts))
+        assertNotSame(first, local.builtTemplatesForTest())
+    }
+
+    @Test
+    fun userListChangesReachTheNextSwipeWithoutRebuildingTheLexicon() {
+        val local = SwipeDecoder.fromAssets(en30kText, bigramsText, TestLexiconAssets.lexiconFilter)
+        val classic = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.CLASSIC)
+        local.updateLayoutGeometry(classic)
+        // Set before anything is built.
+        local.updateUserLists(listOf("Zorblax"), emptyList(), emptySet())
+        assertEquals("Zorblax", topWord(local, classic, "zorblax"))
+        val templates = local.builtTemplatesForTest() ?: error("a swipe builds templates")
+
+        // Changed after the build: the next swipe sees the new list on the same lexicon templates.
+        local.updateUserLists(listOf("Quixblot"), emptyList(), emptySet())
+        assertNull(local.builtOverlayPositionsForTest())
+        assertEquals("Quixblot", topWord(local, classic, "quixblot"))
+        assertFalse(swipe(local, classic, "zorblax").any { it.word == "Zorblax" })
+        assertSame(templates, local.builtTemplatesForTest())
+
+        local.updatePersonalModel(learnedModel("glimmerbox"))
+        assertTrue(swipe(local, classic, "glimmerbox").any { it.word == "glimmerbox" })
+        // A model with the same learned words keeps the built custom-word templates.
+        local.updatePersonalModel(learnedModel("glimmerbox"))
+        assertSame(classic, local.builtOverlayPositionsForTest())
+        local.updatePersonalModel(com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel.EMPTY)
+        assertFalse(swipe(local, classic, "glimmerbox").any { it.word == "glimmerbox" })
+        assertSame(templates, local.builtTemplatesForTest())
+    }
+
+    @Test
+    fun switchesAndListUpdatesFromOtherThreadsNeverBreakADecode() {
+        val local = SwipeDecoder.fromAssets(en30kText, bigramsText, TestLexiconAssets.lexiconFilter)
+        val geoms = listOf(
+            PrefsStore.QwertyDesign.CLASSIC,
+            PrefsStore.QwertyDesign.A1_INVERTED_T,
+            PrefsStore.QwertyDesign.C16_C9_10K,
+        ).map { KeyboardLayout.computeKeyGeometry(it) }
+        val failures = java.util.concurrent.ConcurrentLinkedQueue<Throwable>()
+        val running = java.util.concurrent.atomic.AtomicBoolean(true)
+        val writer = Thread {
+            try {
+                var i = 0
+                while (running.get()) {
+                    local.updateLayoutGeometry(geoms[i % geoms.size])
+                    if (i % 3 == 0) local.updateUserLists(listOf(if (i % 2 == 0) "Zorblax" else "Quixblot"), emptyList(), emptySet())
+                    if (i % 5 == 0) local.updatePersonalModel(if (i % 2 == 0) learnedModel("glimmerbox") else com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel.EMPTY)
+                    if (i % 7 == 0) local.releaseTemplates()
+                    i++
+                    Thread.sleep(1)
+                }
+            } catch (t: Throwable) {
+                failures.add(t)
+            }
+        }
+        val readers = List(2) { r ->
+            Thread {
+                try {
+                    repeat(25) { k ->
+                        val geom = geoms[(k + r) % geoms.size]
+                        local.decode(simulateHumanSwipeOnGeometry(geom, "keyboard", 0.10f, 0.15f, 0f, 0f, k.toLong()))
+                    }
+                } catch (t: Throwable) {
+                    failures.add(t)
+                }
+            }
+        }
+        writer.start()
+        readers.forEach { it.start() }
+        readers.forEach { it.join() }
+        running.set(false)
+        writer.join()
+        assertTrue(failures.joinToString { it.toString() }, failures.isEmpty())
+        local.updateLayoutGeometry(geoms[0])
+        assertEquals("keyboard", topWord(local, geoms[0], "keyboard"))
+    }
+
+    private fun swipe(decoder: SwipeDecoder, geom: KeyGeometry, word: String): List<SwipeCandidate> =
+        decoder.decode(simulateHumanSwipeOnGeometry(geom, word, 0f, 0f, 0f, 0f, 1L))
+
+    private fun topWord(decoder: SwipeDecoder, geom: KeyGeometry, word: String): String? =
+        swipe(decoder, geom, word).firstOrNull()?.word
+
+    private fun learnedModel(word: String): com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel {
+        val builder = com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel.Builder { false }
+        for (prev in listOf("this", "new", "the")) builder.addSessionText("$prev $word")
+        return builder.build()
     }
 
     @Test

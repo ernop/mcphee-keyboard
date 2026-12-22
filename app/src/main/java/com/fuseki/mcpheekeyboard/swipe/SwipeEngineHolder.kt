@@ -299,6 +299,11 @@ object SwipeEngineHolder {
         coordinator.updateLayoutGeometry(geometry)
     }
 
+    /** Frees the swipe decoder's templates until the next swipe needs them. */
+    fun releaseTemplates() {
+        coordinator.decoderOrNull()?.releaseTemplates()
+    }
+
     private fun startInternal(appContext: Context, generation: Long) {
         scope.launch {
             val t0 = SystemClock.elapsedRealtime()

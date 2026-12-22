@@ -381,6 +381,9 @@ class KeyboardService :
             latestTouchCalibration = TouchCalibration.EMPTY
             SwipeEngineHolder.updateTouchCalibration(TouchCalibration.EMPTY, latestTouchGeometry)
         }
+        if (prevConfig != null && prevConfig.slideTypingEnabled && !nextConfig.slideTypingEnabled) {
+            SwipeEngineHolder.releaseTemplates()
+        }
         layoutChangerOpen = prefsStore.layoutChangerOpen
         val prevDisabledReason = currentFieldDisabledReason
         val refreshedPolicy = computeFieldPolicy(currentInputEditorInfo)
@@ -970,6 +973,7 @@ class KeyboardService :
         super.onTrimMemory(level)
         if (level >= TRIM_MEMORY_UI_HIDDEN) {
             keyboardView?.releaseCachedBitmap()
+            SwipeEngineHolder.releaseTemplates()
         }
     }
 
