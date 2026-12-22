@@ -47,6 +47,9 @@ class KeyGeometry(
         if (grp.length >= 2) grp.minOf { it } - 'a' else i
     }
 
+    /** The key letter [ch] (`a`..`z`) is typed on, as the index of the key's first letter. */
+    fun keyIndexOf(ch: Char): Int = keyOf[ch - 'a']
+
     /** True when [a] and [b] are one press: the same character, or two letters on one merged key. */
     fun sameKey(a: Char, b: Char): Boolean =
         a == b || (a in 'a'..'z' && b in 'a'..'z' && keyOf[a - 'a'] == keyOf[b - 'a'])

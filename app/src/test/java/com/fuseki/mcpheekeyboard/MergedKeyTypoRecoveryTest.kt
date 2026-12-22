@@ -84,7 +84,7 @@ class MergedKeyTypoRecoveryTest {
         assertEquals("one slip on 'coast' leads the strip, got $coast", "coast", coast.firstOrNull())
 
         // "because" types "deaahse" (b/d, c/a, u/h share keys); the first e press lands on the a key.
-        // Three letters differ, more than a two-slip search admits; one press differs.
+        // Four letters differ, more than a two-slip search admits; one press differs.
         val (becauseRaw, becauseTaps) = typeWithSlip("because", 1, 'a')
         assertEquals("daaahse", becauseRaw)
         val because = s.suggestForBoundary(becauseRaw, tapPoints = becauseTaps, maxResults = 4)
@@ -97,6 +97,20 @@ class MergedKeyTypoRecoveryTest {
         val family = s.suggestForBoundary(familyRaw, tapPoints = familyTaps, maxResults = 4)
         assertEquals("one slip on 'family' is corrected at Space, got $family", "family", family.first().word)
         assertTrue(family.first().autoCommit)
+    }
+
+    @Test
+    fun oneSlipBesideMergedLettersIsOneEditWithoutTapPositions() {
+        val s = suggester()
+        // "could" types "aohld"; the d press lands on the s key. Three letters differ, one press.
+        // A word reached without its taps (a field read, a Backspace edit) has no slip search.
+        val raw = "could".mapIndexed { i, c -> if (i == 4) 's' else typedLetter.getValue(c) }.joinToString("")
+        assertEquals("aohls", raw)
+        val noTaps = s.suggestForBoundary(raw, tapPoints = null, maxResults = 4).map { it.word }
+        assertTrue("could is offered without taps, got $noTaps", "could" in noTaps)
+        val partialTaps = listOf(center('c'), center('o'), null, center('l'), center('s'))
+        val partial = s.suggestForBoundary(raw, tapPoints = partialTaps, maxResults = 4).map { it.word }
+        assertTrue("could is offered with a tap missing, got $partial", "could" in partial)
     }
 
     @Test

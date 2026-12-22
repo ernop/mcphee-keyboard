@@ -1295,11 +1295,14 @@ class TapWordSuggester private constructor(
         skipSameLenSub: Boolean,
         push: (String, TapSuggestion.Kind, Float, Boolean, Boolean) -> Unit,
     ) {
-        // Counts letters, not keys. On merged-key layouts counting keys here finds many more one- and
-        // two-edit words, which this search scores without tap positions, and on the phone corpus they
-        // then outranked tap-confirmed slips (more real typos lost than gained).
+        // With tap positions this counts letters, not key presses: on merged-key layouts counting
+        // presses finds many more one- and two-edit words, which this search scores without the taps,
+        // and on the phone corpus they outranked the slip search's tap-scored words (more real typos
+        // lost than gained). Without taps nothing here is tap-scored and no slip search runs, so it
+        // counts presses: a letter sharing the pressed merged key is no edit.
+        val keys = if (hasTapPoints) null else ctx.cal.geometry
         val m = lower.length
-        val mMask = letterBitmask(lower)
+        val mMask = pressMask(letterBitmask(lower), keys)
         val scratch = scratchLocal.get()!!
         val r0 = scratch.r0
         val r1 = scratch.r1
@@ -1325,12 +1328,12 @@ class TapWordSuggester private constructor(
 
             val bucketMasks = masks[targetLen]
             for (index in bucket.indices) {
-                val wMask = bucketMasks[index]
+                val wMask = pressMask(bucketMasks[index], keys)
                 if (Integer.bitCount(mMask and wMask.inv()) > maxAOnly) continue
                 if (Integer.bitCount(wMask and mMask.inv()) > maxBOnly) continue
                 val entry = bucket[index]
                 val w = entry.lower
-                val dist = osaDistanceMax2(lower, w, r0, r1, r2)
+                val dist = osaDistanceMax2(lower, w, r0, r1, r2, keys)
                 if (dist == 0 || dist > 2) continue
 
                 val channelCost: Float
@@ -1340,7 +1343,7 @@ class TapWordSuggester private constructor(
                         var diffPos = -1
                         var diffs = 0
                         for (i in 0 until m) {
-                            if (w[i] != lower[i]) {
+                            if (!samePress(w[i], lower[i], keys)) {
                                 diffs++
                                 diffPos = i
                             }
@@ -1355,24 +1358,24 @@ class TapWordSuggester private constructor(
                         }
                     } else if (targetLen == m + 1) {
                         var pos = 0
-                        while (pos < m && lower[pos] == w[pos]) pos++
+                        while (pos < m && samePress(lower[pos], w[pos], keys)) pos++
                         val ch = w[pos]
                         val prevC = if (pos > 0) w[pos - 1] else '\u0000'
                         val nextC = if (pos + 1 < w.length) w[pos + 1] else '\u0000'
                         channelCost = when {
-                            ch == prevC || ch == nextC -> 2.4f
+                            samePress(ch, prevC, keys) || samePress(ch, nextC, keys) -> 2.4f
                             (prevC != '\u0000' && ctx.cal.geometry.distance(ch, prevC) <= 1.25f) ||
                                 (nextC != '\u0000' && ctx.cal.geometry.distance(ch, nextC) <= 1.25f) -> 3.0f
                             else -> 3.9f
                         }
                     } else {
                         var pos = 0
-                        while (pos < targetLen && lower[pos] == w[pos]) pos++
+                        while (pos < targetLen && samePress(lower[pos], w[pos], keys)) pos++
                         val ch = lower[pos]
                         val prevC = if (pos > 0) lower[pos - 1] else '\u0000'
                         val nextC = if (pos + 1 < m) lower[pos + 1] else '\u0000'
                         var delCost = when {
-                            ch == prevC || ch == nextC -> 2.1f
+                            samePress(ch, prevC, keys) || samePress(ch, nextC, keys) -> 2.1f
                             (prevC != '\u0000' && ctx.cal.geometry.distance(ch, prevC) <= 1.25f) ||
                                 (nextC != '\u0000' && ctx.cal.geometry.distance(ch, nextC) <= 1.25f) -> 2.6f
                             else -> 3.3f
@@ -1396,14 +1399,14 @@ class TapWordSuggester private constructor(
                 } else {
                     // Keyboard-aware OSA=2 scoring: reward adjacent double-slips and duplicate-char + adjacent slip
                     // (e.g. "gerss" -> "gets", "kabes" -> "lanes") instead of a blind flat penalty cliff.
-                    val sameSet = targetLen == m && sameCharCounts(lower, w, countScratch)
+                    val sameSet = targetLen == m && samePressCounts(lower, w, countScratch, keys)
                     var smartCost: Float? = null
                     if (targetLen == m && !sameSet) {
                         var diffs = 0
                         var p1 = -1
                         var p2 = -1
                         for (i in 0 until m) {
-                            if (lower[i] != w[i]) {
+                            if (!samePress(lower[i], w[i], keys)) {
                                 diffs++
                                 if (diffs == 1) p1 = i else if (diffs == 2) p2 = i else break
                             }
@@ -1421,8 +1424,8 @@ class TapWordSuggester private constructor(
                         // Doubled-letter deletion + 1 adjacent key slip (e.g. "gerss" -> "gers" -> "gets")
                         var bestDupCost = Float.POSITIVE_INFINITY
                         for (delIdx in 0 until m) {
-                            val isDup = (delIdx > 0 && lower[delIdx] == lower[delIdx - 1]) ||
-                                (delIdx + 1 < m && lower[delIdx] == lower[delIdx + 1])
+                            val isDup = (delIdx > 0 && samePress(lower[delIdx], lower[delIdx - 1], keys)) ||
+                                (delIdx + 1 < m && samePress(lower[delIdx], lower[delIdx + 1], keys))
                             if (!isDup) continue
                             var diffs = 0
                             var subKd = 0f
@@ -1430,7 +1433,7 @@ class TapWordSuggester private constructor(
                             var wi = 0
                             for (i in 0 until m) {
                                 if (i == delIdx) continue
-                                if (lower[i] != w[wi]) {
+                                if (!samePress(lower[i], w[wi], keys)) {
                                     diffs++
                                     if (diffs > 1) break
                                     subKd = ctx.cal.geometry.distance(lower[i], w[wi])
@@ -2446,16 +2449,17 @@ class TapWordSuggester private constructor(
             return m
         }
 
-        private fun sameCharCounts(a: String, b: String, counts: IntArray): Boolean {
+        /** True when [a] and [b] are the same presses in another order (letters without [keys]). */
+        private fun samePressCounts(a: String, b: String, counts: IntArray, keys: KeyGeometry?): Boolean {
             if (a.length != b.length) return false
             for (i in 0 until a.length) {
-                counts[a[i] - 'a']++
-                counts[b[i] - 'a']--
+                counts[pressIndex(a[i], keys)]++
+                counts[pressIndex(b[i], keys)]--
             }
             var same = true
             for (i in 0 until a.length) {
-                val ia = a[i] - 'a'
-                val ib = b[i] - 'a'
+                val ia = pressIndex(a[i], keys)
+                val ib = pressIndex(b[i], keys)
                 if (counts[ia] != 0 || counts[ib] != 0) same = false
                 counts[ia] = 0
                 counts[ib] = 0
@@ -2470,9 +2474,6 @@ class TapWordSuggester private constructor(
             val r2 = IntArray(n + 4)
             return osaDistanceMax2(a, b, r0, r1, r2, keys = null)
         }
-
-        private fun osaDistanceMax2(a: String, b: String, r0: IntArray, r1: IntArray, r2: IntArray): Int =
-            osaDistanceMax2(a, b, r0, r1, r2, keys = null)
 
         /**
          * Exact Optimal String Alignment distance capped at 3 (meaning >= 3), using a
@@ -2540,6 +2541,10 @@ class TapWordSuggester private constructor(
         }
 
         private fun samePress(a: Char, b: Char, keys: KeyGeometry?): Boolean = a == b || (keys != null && keys.sameKey(a, b))
+
+        private fun pressIndex(c: Char, keys: KeyGeometry?): Int = keys?.keyIndexOf(c) ?: (c - 'a')
+
+        private fun pressMask(letterMask: Int, keys: KeyGeometry?): Int = keys?.keyMask(letterMask) ?: letterMask
 
         private val CONTEXT_STOPWORDS = hashSetOf(
             "to", "of", "in", "on", "at", "by", "as", "is", "it", "be",
