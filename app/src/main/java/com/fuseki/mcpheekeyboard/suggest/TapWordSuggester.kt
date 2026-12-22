@@ -1202,6 +1202,8 @@ class TapWordSuggester private constructor(
         }
 
         // Scan same-length valid lexicon entries (up to 2 spatial substitutions within key proximity).
+        // A slip is a press on another key; a letter sharing the pressed merged key is no slip.
+        val geom = ctx.cal.geometry
         val maxDiffs = if (len <= 12) 2 else 1
         val radius1Sq = 1.75f * 1.75f
         val radius2Sq = 1.6f * 1.6f
@@ -1220,7 +1222,7 @@ class TapWordSuggester private constructor(
                     break
                 }
                 val d2 = tapDistSq[i * 26 + (ch - 'a')]
-                if (ch != lower[i]) {
+                if (!geom.sameKey(ch, lower[i])) {
                     diffs++
                     if (diffs > maxDiffs) {
                         rejected = true
@@ -1238,6 +1240,8 @@ class TapWordSuggester private constructor(
             }
             if (rejected) continue
             if (diffs == 0) {
+                // Other letters on the pressed keys are the merged-key exact match's (addMergedKeyExactCandidates).
+                if (w != lower) continue
                 push(
                     if (w == "i") "I" else styleCandidate(rawWord, entry.display),
                     TapSuggestion.Kind.LITERAL,
@@ -1291,6 +1295,9 @@ class TapWordSuggester private constructor(
         skipSameLenSub: Boolean,
         push: (String, TapSuggestion.Kind, Float, Boolean, Boolean) -> Unit,
     ) {
+        // Counts letters, not keys. On merged-key layouts counting keys here finds many more one- and
+        // two-edit words, which this search scores without tap positions, and on the phone corpus they
+        // then outranked tap-confirmed slips (more real typos lost than gained).
         val m = lower.length
         val mMask = letterBitmask(lower)
         val scratch = scratchLocal.get()!!
@@ -1475,7 +1482,8 @@ class TapWordSuggester private constructor(
         val knownRank = knownEntry.rank
         if (knownRank < REAL_WORD_COMMON_RANK && ctx.prevId < 0 && ctx.prevNorm == null) return
 
-        val mMask = letterBitmask(lower)
+        val geom = ctx.cal.geometry
+        val mMask = geom.keyMask(letterBitmask(lower))
         val knownLm = lmBits(knownRank, knownEntry.wordId, lower, ctx)
         val scratch = scratchLocal.get()!!
         val r0 = scratch.r0
@@ -1494,12 +1502,12 @@ class TapWordSuggester private constructor(
             for (index in bucket.indices) {
                 val entry = bucket[index]
                 if (entry.rank > REAL_WORD_COMMON_RANK) break
-                val wMask = bucketMasks[index]
+                val wMask = geom.keyMask(bucketMasks[index])
                 if (Integer.bitCount(mMask and wMask.inv()) > maxAOnly) continue
                 if (Integer.bitCount(wMask and mMask.inv()) > maxBOnly) continue
                 val w = entry.lower
                 if (w == lower) continue
-                val dist = osaDistanceMax2(lower, w, r0, r1, r2)
+                val dist = osaDistanceMax2(lower, w, r0, r1, r2, keys = geom)
                 if (dist != 1) continue
 
                 val candLm = lmBits(entry.rank, entry.wordId, w, ctx)
@@ -1512,7 +1520,7 @@ class TapWordSuggester private constructor(
                     var diffPos = -1
                     var diffs = 0
                     for (i in 0 until m) {
-                        if (w[i] != lower[i]) {
+                        if (!geom.sameKey(w[i], lower[i])) {
                             diffs++
                             diffPos = i
                         }
@@ -1569,10 +1577,23 @@ class TapWordSuggester private constructor(
             val r0 = scratch.r0
             val r1 = scratch.r1
             val r2 = scratch.r2
+            val geom = ctx.cal.geometry
             for (spec in LexiconConstants.CONTRACTIONS) {
                 val stripped = spec.letters
                 if (abs(stripped.length - lower.length) > 1) continue
-                if (osaDistanceMax2(lower, stripped, r0, r1, r2) == 1) {
+                val keyEdits = osaDistanceMax2(lower, stripped, r0, r1, r2, keys = geom)
+                if (keyEdits == 0 && stripped != lower) {
+                    // The typed keys spell the contraction's letters: only the apostrophe is missing.
+                    val targetLow = spec.display.lowercase(Locale.US)
+                    val targetEntry = entryByLower[targetLow]
+                    push(
+                        styleCandidate(rawWord, spec.display),
+                        TapSuggestion.Kind.CONTRACTION,
+                        1.8f + lmBits(targetEntry?.rank ?: spec.rank, targetEntry?.wordId ?: -1, targetLow, ctx),
+                        true,
+                        false,
+                    )
+                } else if (keyEdits == 1) {
                     val targetLow = spec.display.lowercase(Locale.US)
                     val targetEntry = entryByLower[targetLow]
                     val rank = targetEntry?.rank ?: spec.rank
@@ -1581,7 +1602,7 @@ class TapWordSuggester private constructor(
                         var diffs = 0
                         var diffPos = -1
                         for (i in lower.indices) {
-                            if (lower[i] != stripped[i]) {
+                            if (!geom.sameKey(lower[i], stripped[i])) {
                                 diffs++
                                 diffPos = i
                             }
@@ -1622,7 +1643,7 @@ class TapWordSuggester private constructor(
             val cr2 = scratch.r2
             for ((cLow, cDisp) in overlay.customLowerToDisplay) {
                 if (cLow == lower || cLow.length > MAX_SPATIAL_LEN) continue
-                val d = osaDistanceMax2(lower, cLow, cr0, cr1, cr2)
+                val d = osaDistanceMax2(lower, cLow, cr0, cr1, cr2, keys = ctx.cal.geometry)
                 if (d in 1..2) {
                     val cost = if (d == 1) 7.5f else 9.8f
                     push(cDisp, TapSuggestion.Kind.CORRECTION, cost, d == 1, false)
@@ -1640,7 +1661,7 @@ class TapWordSuggester private constructor(
                 if (cLetters == lower || cLetters.length > MAX_SPATIAL_LEN) continue
                 val lex = entryByLower[cLetters]
                 if (!isMidSentenceExplicitCap && lex != null && !lex.isPersonName) continue
-                val d = osaDistanceMax2(lower, cLetters, cr0, cr1, cr2)
+                val d = osaDistanceMax2(lower, cLetters, cr0, cr1, cr2, keys = ctx.cal.geometry)
                 if (d in 1..2) {
                     val cost = (if (d == 1) 2.2f else 5.2f) + lmBits(CONTACT_NAME_RANK, -1, cLetters, ctx)
                     pushContact(styleCandidate(rawWord, cDisp), TapSuggestion.Kind.CORRECTION, cost, false)
@@ -1699,7 +1720,7 @@ class TapWordSuggester private constructor(
                 val idx = c - 'a'
                 val dx = tx[i] - kx[idx]
                 val dy = ty[i] - ky[idx]
-                if (c != lower[i]) {
+                if (!ctx.cal.geometry.sameKey(c, lower[i])) {
                     diffs++
                     if (diffs > maxDiffs) {
                         rejected = true
@@ -2447,12 +2468,17 @@ class TapWordSuggester private constructor(
             val r0 = IntArray(n + 4)
             val r1 = IntArray(n + 4)
             val r2 = IntArray(n + 4)
-            return osaDistanceMax2(a, b, r0, r1, r2)
+            return osaDistanceMax2(a, b, r0, r1, r2, keys = null)
         }
+
+        private fun osaDistanceMax2(a: String, b: String, r0: IntArray, r1: IntArray, r2: IntArray): Int =
+            osaDistanceMax2(a, b, r0, r1, r2, keys = null)
 
         /**
          * Exact Optimal String Alignment distance capped at 3 (meaning >= 3), using a
          * zero-allocation banded rolling DP. Any path of total OSA cost <= 2 stays within |i - j| <= 2.
+         * With [keys], it counts key presses ([KeyGeometry.sameKey]: two letters on one merged key are
+         * one press); without, letters.
          */
         private fun osaDistanceMax2(
             a: String,
@@ -2460,6 +2486,7 @@ class TapWordSuggester private constructor(
             r0: IntArray,
             r1: IntArray,
             r2: IntArray,
+            keys: KeyGeometry?,
         ): Int {
             val m = a.length
             val n = b.length
@@ -2488,12 +2515,12 @@ class TapWordSuggester private constructor(
                 val ai = a[i - 1]
                 for (j in jStart..jEnd) {
                     val bj = b[j - 1]
-                    var v = p1[j - 1] + (if (ai == bj) 0 else 1)
+                    var v = p1[j - 1] + (if (samePress(ai, bj, keys)) 0 else 1)
                     val del = p1[j] + 1
                     if (del < v) v = del
                     val ins = cur[j - 1] + 1
                     if (ins < v) v = ins
-                    if (i >= 2 && j >= 2 && ai == b[j - 2] && a[i - 2] == bj) {
+                    if (i >= 2 && j >= 2 && samePress(ai, b[j - 2], keys) && samePress(a[i - 2], bj, keys)) {
                         val trans = p2[j - 2] + 1
                         if (trans < v) v = trans
                     }
@@ -2511,6 +2538,8 @@ class TapWordSuggester private constructor(
 
             return p1[n]
         }
+
+        private fun samePress(a: Char, b: Char, keys: KeyGeometry?): Boolean = a == b || (keys != null && keys.sameKey(a, b))
 
         private val CONTEXT_STOPWORDS = hashSetOf(
             "to", "of", "in", "on", "at", "by", "as", "is", "it", "be",

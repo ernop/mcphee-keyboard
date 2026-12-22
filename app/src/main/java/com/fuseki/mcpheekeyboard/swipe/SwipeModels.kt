@@ -41,6 +41,28 @@ class KeyGeometry(
 
     val hasMergedKeys: Boolean = mergedGroups.any { it.length >= 2 }
 
+    /** For each letter, the first letter of its key: two letters are on one key when their entries match. */
+    private val keyOf: IntArray = IntArray(26) { i ->
+        val grp = mergedGroups[i]
+        if (grp.length >= 2) grp.minOf { it } - 'a' else i
+    }
+
+    /** True when [a] and [b] are one press: the same character, or two letters on one merged key. */
+    fun sameKey(a: Char, b: Char): Boolean =
+        a == b || (a in 'a'..'z' && b in 'a'..'z' && keyOf[a - 'a'] == keyOf[b - 'a'])
+
+    /** The keys a set of letters ([letterMask], bit `i` for letter `i`) is typed on, as the bit of each key's first letter. */
+    fun keyMask(letterMask: Int): Int {
+        if (!hasMergedKeys) return letterMask
+        var rest = letterMask
+        var out = 0
+        while (rest != 0) {
+            out = out or (1 shl keyOf[Integer.numberOfTrailingZeros(rest)])
+            rest = rest and (rest - 1)
+        }
+        return out
+    }
+
     /** Spacebar-band cutoff halfway below the lowest letter row. */
     val spacebarOutlierY: Float = maxLetterRowY + SwipeGeometry.ROW_ASPECT * 0.5f
 
