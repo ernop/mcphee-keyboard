@@ -16,6 +16,9 @@ import com.fuseki.mcpheekeyboard.swipe.SwipeTextHelper
 class TypingShadow {
     private val tail = StringBuilder(TAIL_CHARS + 32)
 
+    /** True when field text may come before [tail]: the read filled its span, or typing pushed text out. */
+    private var mayHaveTextBefore = false
+
     /** The character just before the caret; null when nothing is known before it. */
     val lastChar: Char? get() = tail.lastOrNull()
 
@@ -24,10 +27,25 @@ class TypingShadow {
 
     val hasRun: Boolean get() = tail.isNotEmpty() && TapWordSuggester.wordRunStart(tail) < tail.length
 
+    /**
+     * True when this text settles the active word and the text a binding expects before it, as a
+     * field read would. Typing forward keeps it so; Backspace can trim a long run until the word
+     * would need text from before the kept span, and then the field must be read again.
+     */
+    val isSettled: Boolean get() {
+        if (!mayHaveTextBefore) return true
+        val start = TapWordSuggester.wordRunStart(tail)
+        return start >= TextEditPlanner.ActiveSuggestionBinding.BEFORE_SUFFIX_MAX_CHARS ||
+            tail.length - start > TapWordSuggester.MAX_ACTIVE_WORD_CHARS
+    }
+
     /** Adds [text], inserted at the caret. */
     fun type(text: CharSequence) {
         tail.append(text)
-        if (tail.length > TAIL_CHARS) tail.delete(0, tail.length - TAIL_CHARS)
+        if (tail.length > TAIL_CHARS) {
+            tail.delete(0, tail.length - TAIL_CHARS)
+            mayHaveTextBefore = true
+        }
     }
 
     fun deleteLast() {
@@ -44,6 +62,7 @@ class TypingShadow {
 
     fun clear() {
         tail.setLength(0)
+        mayHaveTextBefore = false
     }
 
     /**
@@ -53,13 +72,18 @@ class TypingShadow {
      * into one (a run over the length limit) without another field read.
      */
     fun syncFrom(textBefore: String): String? {
-        tail.setLength(0)
+        clear()
         type(textBefore.takeLast(TAIL_CHARS))
+        // A read shorter than its span reached the start of the field.
+        mayHaveTextBefore = textBefore.length >= TAIL_CHARS
         return SwipeTextHelper.extractPreviousWord(textBefore.substring(0, TapWordSuggester.wordRunStart(textBefore)))
     }
 
     /** The active word before the caret, or null when the run there is no word. */
-    fun activeWord(): String? = if (hasRun) TapWordSuggester.extractActiveWord(tail.toString(), "")?.word else null
+    fun activeWord(): String? {
+        check(isSettled) { "TYPING_SHADOW_UNSETTLED" }
+        return if (hasRun) TapWordSuggester.extractActiveWord(tail.toString(), "")?.word else null
+    }
 
     /**
      * The text a suggestion binding for the active word expects before it: the same span a field

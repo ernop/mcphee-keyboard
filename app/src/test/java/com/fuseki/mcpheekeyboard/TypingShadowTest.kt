@@ -123,6 +123,82 @@ class TypingShadowTest {
     }
 
     @Test
+    fun backspacingPastTheKeptTextAsksForAFieldRead() {
+        // Typing pushes `say ` out of the kept text; Backspace then trims the run back toward it.
+        val shadow = TypingShadow()
+        shadow.syncFrom("say ")
+        var field = "say "
+        for (ch in "helo" + "x".repeat(60)) {
+            shadow.type(ch.toString())
+            field += ch
+            assertTrue(shadow.isSettled)
+        }
+        while (shadow.isSettled) {
+            shadow.deleteLast()
+            field = field.dropLast(1)
+        }
+        // Unsettled once the run is short enough to be a word (24 letters) and the text before it is gone.
+        assertEquals("say helo" + "x".repeat(20), field)
+        shadow.syncFrom(field.takeLast(TypingShadow.TAIL_CHARS))
+        assertTrue(shadow.isSettled)
+        assertTrue(tapIsTaken(shadow, field))
+    }
+
+    @Test
+    fun theKeptTextHoldsALongestWordAndTheTextBeforeIt() {
+        assertTrue(
+            TypingShadow.TAIL_CHARS >
+                TapWordSuggester.MAX_ACTIVE_WORD_CHARS + TextEditPlanner.ActiveSuggestionBinding.BEFORE_SUFFIX_MAX_CHARS,
+        )
+    }
+
+    @Test
+    fun aShadowEditedAtRandomAgreesWithTheFieldWheneverItIsSettled() {
+        val rnd = java.util.Random(20261222L)
+        val alphabet = "abcdehlorswxHELOW'  \t\n_09.,-"
+        var compared = 0
+        var reads = 0
+        repeat(300) {
+            var field = buildString { repeat(rnd.nextInt(150)) { append(alphabet[rnd.nextInt(alphabet.length)]) } }
+            val shadow = TypingShadow()
+            shadow.syncFrom(field.takeLast(TypingShadow.TAIL_CHARS))
+            fun agree() {
+                // The keyboard reads the field again whenever the shadow is not settled.
+                if (!shadow.isSettled) {
+                    reads++
+                    shadow.syncFrom(field.takeLast(TypingShadow.TAIL_CHARS))
+                }
+                val live = TapWordSuggester.extractActiveWord(field, "")
+                assertEquals("word after \"$field\"", live?.word, shadow.activeWord())
+                val captured = live?.let { TextEditPlanner.ActiveSuggestionBinding.captureBeforeSuffix(field, it.charsBeforeCursor) }
+                assertEquals("text before the word after \"$field\"", captured, shadow.bindingBeforeSuffix())
+                compared++
+            }
+            repeat(100) {
+                val op = rnd.nextInt(10)
+                when {
+                    op < 4 -> alphabet[rnd.nextInt(alphabet.length)].toString().let { shadow.type(it); field += it }
+                    op < 6 -> "x".repeat(10 + rnd.nextInt(60)).let { shadow.type(it); field += it }
+                    op < 9 -> repeat(1 + rnd.nextInt(50)) {
+                        if (shadow.hasRun) {
+                            shadow.deleteLast()
+                            field = field.dropLast(1)
+                            agree()
+                        }
+                    }
+                    else -> shadow.activeWord()?.let { word ->
+                        shadow.replaceWord(word, "Word ")
+                        field = field.dropLast(word.length) + "Word "
+                    }
+                }
+                agree()
+            }
+        }
+        assertTrue("reads $reads", reads > 100)
+        assertTrue("compared $compared", compared > 30_000)
+    }
+
+    @Test
     fun anAutoCorrectionReplacesTheWordBeforeTheCaret() {
         val shadow = TypingShadow()
         shadow.syncFrom("I sed")

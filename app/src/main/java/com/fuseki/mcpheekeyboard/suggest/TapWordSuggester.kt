@@ -2608,6 +2608,9 @@ class TapWordSuggester private constructor(
         private fun isWordChar(ch: Char): Boolean =
             (ch in 'a'..'z') || (ch in 'A'..'Z') || ch == '\'' || ch == '\u2019'
 
+        /** The longest run of word characters [extractActiveWord] calls a word. */
+        const val MAX_ACTIVE_WORD_CHARS = 24
+
         /** Where the run of word characters that ends [text] starts ([text]'s length when none does). */
         fun wordRunStart(text: CharSequence): Int {
             var start = text.length
@@ -2632,7 +2635,7 @@ class TapWordSuggester private constructor(
             while (afterLen < textAfterCursor.length && isWordChar(textAfterCursor[afterLen])) {
                 afterLen++
             }
-            if (beforeLen + afterLen > 24) return null
+            if (beforeLen + afterLen > MAX_ACTIVE_WORD_CHARS) return null
             if (start > 0 && joinsRunToToken(textBeforeCursor[start - 1])) {
                 return null
             }

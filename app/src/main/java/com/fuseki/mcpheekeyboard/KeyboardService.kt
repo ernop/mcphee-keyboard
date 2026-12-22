@@ -2303,6 +2303,8 @@ class KeyboardService :
         var altErr: String? = null
 
         suppressSwipeClearUntilMs = SystemClock.uptimeMillis() + SWIPE_SELECTION_GRACE_MS
+        // An alternative of the same length leaves the caret in place, so no selection update would expire the shadow.
+        invalidateLocalTypingState()
 
         if (state.wordStart != null && state.wordEnd != null) {
             val extracted = readExtractedText(ic)
@@ -5359,7 +5361,8 @@ class KeyboardService :
         if (!deletedSelection && deletedOk && localTypingSynced && localShadow.hasRun) {
             localShadow.deleteLast()
             recordExpectedSelectionDelta(-1)
-            if (localShadow.hasRun) {
+            // A trimmed run can need text from before the kept span; the field read below gives it.
+            if (localShadow.hasRun && localShadow.isSettled) {
                 val curW = localShadow.run
                 cursorWordContext = TextEditPlanner.CursorWordContext(curW, curW.length, 0)
                 if (hadTransientStripState) renderStrip() else renderUtilityBar()
