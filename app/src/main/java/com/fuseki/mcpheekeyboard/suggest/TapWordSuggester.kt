@@ -106,6 +106,9 @@ class TapWordSuggester private constructor(
         val r1 = IntArray(MAX_SPATIAL_LEN + 4)
         val r2 = IntArray(MAX_SPATIAL_LEN + 4)
         val countScratch = IntArray(26)
+        val alignCost = FloatArray((MAX_SPATIAL_LEN + 1) * (MAX_SPATIAL_LEN + 3))
+        val extraPressCost = FloatArray(MAX_SPATIAL_LEN)
+        val missedLetterCost = FloatArray(MAX_SPATIAL_LEN + 2)
     }
 
     private class CalibratedKeyCenters(
@@ -695,7 +698,6 @@ class TapWordSuggester private constructor(
                         lower = lower,
                         ctx = ctx,
                         tapDistSq = tapDistSq,
-                        hasTapPoints = true,
                         skipSameLenSub = true,
                         push = ::push,
                     )
@@ -729,7 +731,6 @@ class TapWordSuggester private constructor(
                     lower = lower,
                     ctx = ctx,
                     tapDistSq = null,
-                    hasTapPoints = false,
                     skipSameLenSub = false,
                     push = ::push,
                 )
@@ -1291,23 +1292,21 @@ class TapWordSuggester private constructor(
         lower: String,
         ctx: ScoreCtx,
         tapDistSq: FloatArray?,
-        hasTapPoints: Boolean,
         skipSameLenSub: Boolean,
         push: (String, TapSuggestion.Kind, Float, Boolean, Boolean) -> Unit,
     ) {
-        // With tap positions this counts letters, not key presses: on merged-key layouts counting
-        // presses finds many more one- and two-edit words, which this search scores without the taps,
-        // and on the phone corpus they outranked the slip search's tap-scored words (more real typos
-        // lost than gained). Without taps nothing here is tap-scored and no slip search runs, so it
-        // counts presses: a letter sharing the pressed merged key is no edit.
-        val keys = if (hasTapPoints) null else ctx.cal.geometry
+        // Edits are counted in key presses: a letter sharing the pressed merged key is no edit.
+        // With taps every candidate is scored as the slip search scores its words (tapAlignedEditCost);
+        // without taps, by fixed costs per edit.
+        val geom = ctx.cal.geometry
         val m = lower.length
-        val mMask = pressMask(letterBitmask(lower), keys)
+        val mMask = geom.keyMask(letterBitmask(lower))
         val scratch = scratchLocal.get()!!
         val r0 = scratch.r0
         val r1 = scratch.r1
         val r2 = scratch.r2
         val countScratch = scratch.countScratch
+        if (tapDistSq != null) fillExtraPressCosts(lower, geom, scratch.extraPressCost)
         val minLen = maxOf(2, m - 2)
         val maxLen = minOf(MAX_SPATIAL_LEN, m + 2)
 
@@ -1328,12 +1327,12 @@ class TapWordSuggester private constructor(
 
             val bucketMasks = masks[targetLen]
             for (index in bucket.indices) {
-                val wMask = pressMask(bucketMasks[index], keys)
+                val wMask = geom.keyMask(bucketMasks[index])
                 if (Integer.bitCount(mMask and wMask.inv()) > maxAOnly) continue
                 if (Integer.bitCount(wMask and mMask.inv()) > maxBOnly) continue
                 val entry = bucket[index]
                 val w = entry.lower
-                val dist = osaDistanceMax2(lower, w, r0, r1, r2, keys)
+                val dist = osaDistanceMax2(lower, w, r0, r1, r2, keys = geom)
                 if (dist == 0 || dist > 2) continue
 
                 val channelCost: Float
@@ -1343,7 +1342,7 @@ class TapWordSuggester private constructor(
                         var diffPos = -1
                         var diffs = 0
                         for (i in 0 until m) {
-                            if (!samePress(w[i], lower[i], keys)) {
+                            if (!geom.sameKey(w[i], lower[i])) {
                                 diffs++
                                 diffPos = i
                             }
@@ -1354,43 +1353,31 @@ class TapWordSuggester private constructor(
                             val conf = ctx.personal.substitutionCostDiscount(lower[diffPos], w[diffPos])
                             channelCost = (1.6f + 1.15f * minOf(kd, 2.5f) * minOf(kd, 2.5f) - conf).coerceAtLeast(0.6f)
                         } else {
-                            channelCost = 2.4f + (if (hasTapPoints) 1.2f else 0f)
+                            channelCost = 2.4f
                         }
                     } else if (targetLen == m + 1) {
                         var pos = 0
-                        while (pos < m && samePress(lower[pos], w[pos], keys)) pos++
+                        while (pos < m && geom.sameKey(lower[pos], w[pos])) pos++
                         val ch = w[pos]
                         val prevC = if (pos > 0) w[pos - 1] else '\u0000'
                         val nextC = if (pos + 1 < w.length) w[pos + 1] else '\u0000'
                         channelCost = when {
-                            samePress(ch, prevC, keys) || samePress(ch, nextC, keys) -> 2.4f
+                            geom.sameKey(ch, prevC) || geom.sameKey(ch, nextC) -> 2.4f
                             (prevC != '\u0000' && ctx.cal.geometry.distance(ch, prevC) <= 1.25f) ||
                                 (nextC != '\u0000' && ctx.cal.geometry.distance(ch, nextC) <= 1.25f) -> 3.0f
                             else -> 3.9f
                         }
                     } else {
                         var pos = 0
-                        while (pos < targetLen && samePress(lower[pos], w[pos], keys)) pos++
+                        while (pos < targetLen && geom.sameKey(lower[pos], w[pos])) pos++
                         val ch = lower[pos]
                         val prevC = if (pos > 0) lower[pos - 1] else '\u0000'
                         val nextC = if (pos + 1 < m) lower[pos + 1] else '\u0000'
-                        var delCost = when {
-                            samePress(ch, prevC, keys) || samePress(ch, nextC, keys) -> 2.1f
+                        val delCost = when {
+                            geom.sameKey(ch, prevC) || geom.sameKey(ch, nextC) -> 2.1f
                             (prevC != '\u0000' && ctx.cal.geometry.distance(ch, prevC) <= 1.25f) ||
                                 (nextC != '\u0000' && ctx.cal.geometry.distance(ch, nextC) <= 1.25f) -> 2.6f
                             else -> 3.3f
-                        }
-                        if (hasTapPoints && tapDistSq != null) {
-                            var keptSpatial = 0f
-                            var kIdx = 0
-                            for (j in 0 until m) {
-                                if (j == pos) continue
-                                val c = w[kIdx++]
-                                if (c in 'a'..'z') {
-                                    keptSpatial += 2.6f * tapDistSq[j * 26 + (c - 'a')]
-                                }
-                            }
-                            delCost += 1.2f + keptSpatial
                         }
                         channelCost = delCost
                     }
@@ -1399,14 +1386,14 @@ class TapWordSuggester private constructor(
                 } else {
                     // Keyboard-aware OSA=2 scoring: reward adjacent double-slips and duplicate-char + adjacent slip
                     // (e.g. "gerss" -> "gets", "kabes" -> "lanes") instead of a blind flat penalty cliff.
-                    val sameSet = targetLen == m && samePressCounts(lower, w, countScratch, keys)
+                    val sameSet = targetLen == m && sameKeyCounts(lower, w, countScratch, geom)
                     var smartCost: Float? = null
                     if (targetLen == m && !sameSet) {
                         var diffs = 0
                         var p1 = -1
                         var p2 = -1
                         for (i in 0 until m) {
-                            if (!samePress(lower[i], w[i], keys)) {
+                            if (!geom.sameKey(lower[i], w[i])) {
                                 diffs++
                                 if (diffs == 1) p1 = i else if (diffs == 2) p2 = i else break
                             }
@@ -1424,8 +1411,8 @@ class TapWordSuggester private constructor(
                         // Doubled-letter deletion + 1 adjacent key slip (e.g. "gerss" -> "gers" -> "gets")
                         var bestDupCost = Float.POSITIVE_INFINITY
                         for (delIdx in 0 until m) {
-                            val isDup = (delIdx > 0 && samePress(lower[delIdx], lower[delIdx - 1], keys)) ||
-                                (delIdx + 1 < m && samePress(lower[delIdx], lower[delIdx + 1], keys))
+                            val isDup = (delIdx > 0 && geom.sameKey(lower[delIdx], lower[delIdx - 1])) ||
+                                (delIdx + 1 < m && geom.sameKey(lower[delIdx], lower[delIdx + 1]))
                             if (!isDup) continue
                             var diffs = 0
                             var subKd = 0f
@@ -1433,7 +1420,7 @@ class TapWordSuggester private constructor(
                             var wi = 0
                             for (i in 0 until m) {
                                 if (i == delIdx) continue
-                                if (!samePress(lower[i], w[wi], keys)) {
+                                if (!geom.sameKey(lower[i], w[wi])) {
                                     diffs++
                                     if (diffs > 1) break
                                     subKd = ctx.cal.geometry.distance(lower[i], w[wi])
@@ -1457,17 +1444,98 @@ class TapWordSuggester private constructor(
                             continue
                         }
                     }
-                    channelCost = (smartCost ?: when {
+                    channelCost = smartCost ?: when {
                         sameSet -> 4.6f
                         lenDiff == 1 -> 5.7f
                         else -> 6.3f
-                    }) + (if (hasTapPoints) 1.0f else 0f)
+                    }
                     autoEligible = entry.rank <= 5_000
                 }
 
+                val cost = if (tapDistSq != null) {
+                    tapAlignedEditCost(lower, w, tapDistSq, ctx, scratch)
+                } else {
+                    channelCost
+                }
                 val styled = styleCandidate(rawWord, entry.display)
                 val kind = if ('\'' in styled) TapSuggestion.Kind.CONTRACTION else TapSuggestion.Kind.CORRECTION
-                push(styled, kind, channelCost + lmBits(entry.rank, entry.wordId, w, ctx), autoEligible, false)
+                push(styled, kind, cost + lmBits(entry.rank, entry.wordId, w, ctx), autoEligible, false)
+            }
+        }
+    }
+
+    /**
+     * Cheapest alignment of the presses [typed] to the letters of [word], in the slip search's terms:
+     * each press pays its tap's distance to the letter it is read as (2.6 * d2, as in
+     * [scoreSpatialNeighbors]), plus a penalty per edit: a press on another key, an extra press, a
+     * missed letter, or two presses swapped. [scratch] holds [typed]'s extra-press costs
+     * ([fillExtraPressCosts]).
+     */
+    private fun tapAlignedEditCost(
+        typed: String,
+        word: String,
+        tapDistSq: FloatArray,
+        ctx: ScoreCtx,
+        scratch: OsaScratch,
+    ): Float {
+        val geom = ctx.cal.geometry
+        val m = typed.length
+        val n = word.length
+        val cols = n + 1
+        val dp = scratch.alignCost
+        val extra = scratch.extraPressCost
+        val missed = scratch.missedLetterCost
+        for (j in 0 until n) {
+            val ch = word[j]
+            val prev = if (j > 0) word[j - 1] else '\u0000'
+            val next = if (j + 1 < n) word[j + 1] else '\u0000'
+            missed[j] = when {
+                geom.sameKey(ch, prev) || geom.sameKey(ch, next) -> MISSED_LETTER_DOUBLED_COST
+                (prev != '\u0000' && geom.distance(ch, prev) <= 1.25f) || (next != '\u0000' && geom.distance(ch, next) <= 1.25f) -> MISSED_LETTER_NEAR_COST
+                else -> MISSED_LETTER_FAR_COST
+            }
+        }
+        dp[0] = 0f
+        for (j in 1..n) dp[j] = dp[j - 1] + missed[j - 1]
+        for (i in 1..m) {
+            val row = i * cols
+            val up = row - cols
+            val t = typed[i - 1]
+            val tapRow = (i - 1) * 26
+            dp[row] = dp[up] + extra[i - 1]
+            for (j in 1..n) {
+                val c = word[j - 1]
+                var v = dp[up + j - 1] + (
+                    2.6f * tapDistSq[tapRow + (c - 'a')] +
+                        (if (geom.sameKey(t, c)) 0f else (ALIGNED_SLIP_COST - ctx.personal.substitutionCostDiscount(t, c)).coerceAtLeast(0.25f))
+                    )
+                val ext = dp[up + j] + extra[i - 1]
+                if (ext < v) v = ext
+                val mis = dp[row + j - 1] + missed[j - 1]
+                if (mis < v) v = mis
+                if (i >= 2 && j >= 2 && geom.sameKey(typed[i - 2], c) && geom.sameKey(t, word[j - 2])) {
+                    // Both presses land on the swapped letters' keys: only their taps' distances count.
+                    val swap = dp[up - cols + j - 2] + 2.6f * tapDistSq[tapRow - 26 + (c - 'a')] +
+                        2.6f * tapDistSq[tapRow + (word[j - 2] - 'a')] + SWAPPED_PRESSES_COST
+                    if (swap < v) v = swap
+                }
+                dp[row + j] = v
+            }
+        }
+        return dp[m * cols + n]
+    }
+
+    /** The cost of reading each press of [typed] as extra: least as a doubled press, then beside the press next to it. */
+    private fun fillExtraPressCosts(typed: String, geom: KeyGeometry, out: FloatArray) {
+        val m = typed.length
+        for (i in 0 until m) {
+            val ch = typed[i]
+            val prev = if (i > 0) typed[i - 1] else '\u0000'
+            val next = if (i + 1 < m) typed[i + 1] else '\u0000'
+            out[i] = when {
+                geom.sameKey(ch, prev) || geom.sameKey(ch, next) -> EXTRA_PRESS_DOUBLED_COST
+                (prev != '\u0000' && geom.distance(ch, prev) <= 1.25f) || (next != '\u0000' && geom.distance(ch, next) <= 1.25f) -> EXTRA_PRESS_NEAR_COST
+                else -> EXTRA_PRESS_FAR_COST
             }
         }
     }
@@ -2424,6 +2492,20 @@ class TapWordSuggester private constructor(
 
     companion object {
         private const val MAX_SPATIAL_LEN = 20
+
+        // Edit penalties of tapAlignedEditCost, on top of the taps' distance cost. A slip costs half the
+        // slip search's two-slip penalty (2.75), so two aligned slips cost what that search charges.
+        // Extra presses, missed letters and swaps keep the fixed costs this search charged before
+        // alignment; extra presses and swaps keep the 1.2 they paid with taps. Replays on the
+        // 2026-12-22 corpus: a lower swap cost or 1.2 more per missed letter fixed fewer real typos.
+        private const val ALIGNED_SLIP_COST = 1.375f
+        private const val EXTRA_PRESS_DOUBLED_COST = 3.3f
+        private const val EXTRA_PRESS_NEAR_COST = 3.8f
+        private const val EXTRA_PRESS_FAR_COST = 4.5f
+        private const val MISSED_LETTER_DOUBLED_COST = 2.4f
+        private const val MISSED_LETTER_NEAR_COST = 3.0f
+        private const val MISSED_LETTER_FAR_COST = 3.9f
+        private const val SWAPPED_PRESSES_COST = 3.6f
         private const val REAL_WORD_COMMON_RANK = 4_000
         private const val EXACT_SPLIT_MAX_RANK = 30_000
         private const val CONTACT_NAME_RANK = 1_500
@@ -2449,17 +2531,17 @@ class TapWordSuggester private constructor(
             return m
         }
 
-        /** True when [a] and [b] are the same presses in another order (letters without [keys]). */
-        private fun samePressCounts(a: String, b: String, counts: IntArray, keys: KeyGeometry?): Boolean {
+        /** True when [a] and [b] press the same keys the same number of times, in any order. */
+        private fun sameKeyCounts(a: String, b: String, counts: IntArray, geom: KeyGeometry): Boolean {
             if (a.length != b.length) return false
             for (i in 0 until a.length) {
-                counts[pressIndex(a[i], keys)]++
-                counts[pressIndex(b[i], keys)]--
+                counts[geom.keyIndexOf(a[i])]++
+                counts[geom.keyIndexOf(b[i])]--
             }
             var same = true
             for (i in 0 until a.length) {
-                val ia = pressIndex(a[i], keys)
-                val ib = pressIndex(b[i], keys)
+                val ia = geom.keyIndexOf(a[i])
+                val ib = geom.keyIndexOf(b[i])
                 if (counts[ia] != 0 || counts[ib] != 0) same = false
                 counts[ia] = 0
                 counts[ib] = 0
@@ -2541,10 +2623,6 @@ class TapWordSuggester private constructor(
         }
 
         private fun samePress(a: Char, b: Char, keys: KeyGeometry?): Boolean = a == b || (keys != null && keys.sameKey(a, b))
-
-        private fun pressIndex(c: Char, keys: KeyGeometry?): Int = keys?.keyIndexOf(c) ?: (c - 'a')
-
-        private fun pressMask(letterMask: Int, keys: KeyGeometry?): Int = keys?.keyMask(letterMask) ?: letterMask
 
         private val CONTEXT_STOPWORDS = hashSetOf(
             "to", "of", "in", "on", "at", "by", "as", "is", "it", "be",
