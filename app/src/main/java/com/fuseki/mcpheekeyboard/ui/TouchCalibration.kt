@@ -60,6 +60,9 @@ object TouchCalibration {
         }
     }
 
+    /** Names the presses a [Profile] is built from: one layout revision ([KeyboardLayout.geometryId]) at one height. */
+    fun profileKey(geometryId: String, heightPresetId: String): String = "$geometryId:$heightPresetId"
+
     data class Profile(
         val byLetter: Map<Char, KeyCalibration> = emptyMap(),
         val totalSamples: Int = 0,

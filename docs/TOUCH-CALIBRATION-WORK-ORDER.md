@@ -1,12 +1,13 @@
 # Work Order: Empirical Touch-Calibration Redesign
 
-Status: Telemetry foundation shipped (schema v2); empirical model redesign queued once sufficient geometry-tagged verified taps accumulate.
+Status: Telemetry foundation shipped (schema v2; layout revisions separated in schema v7); empirical model redesign queued once sufficient geometry-tagged verified taps accumulate.
 
 ## Why the Existing Heuristic Calibration Must Be Replaced
 
 The first-generation touch-calibration pipeline (`TouchCalibration.kt` + `TelemetryStore.kt`) combined two problems:
 
 1. **Mixed-layout contamination (fixed in schema v2):** Earlier `key_events` rows did not record `qwerty_design`, `height_preset`, or `touch_adapt_mode`. Pooling raw canonical offsets across all four physical layouts (`A1_INVERTED_T`, `A2_WIDE_BOTTOM`, `A3_BIG_SPACE`, `B2_GBOARD_GAP`) and across height presets blended incompatible key geometries into one average.
+   **Mixed-revision contamination (fixed in schema v7):** a design keeps its id when its keys are resized, so `qwerty_design` alone pooled taps from different painted layouts. The painted key centers recorded through 2026-12-21 show it: Classic's, A1's and A2's lower rows changed on 2026-12-19 (0a0c0ed) after every recorded tap on them, and `c16_c9_10k`'s keys sit up to 0.059 of the keyboard width apart between builds. Each tap now records `geometry_id` (`KeyboardLayout.geometryId`: design id plus a digest of every key's width and position, the row heights and the canonical centers), and calibration and Space reach read only taps whose `geometry_id` is the one painted now. Rows from before v7 stay in the database but no longer feed calibration, since which revision they were pressed on was not recorded; each layout starts uncalibrated until it has `MIN_TOTAL_SAMPLES` new taps.
 2. **Unjustified hardcoded numerical heuristics (still present in `TouchCalibration.kt`):**
    - `SPACEBAR_OUTLIER_Y = 3.125f`
    - `MAX_CLEAN_ABS_DX = 0.85f`, `MAX_CLEAN_ABS_DY = 0.70f`
@@ -25,7 +26,7 @@ Every Android tap in `mcphee_telemetry.db` (`DB_VERSION = 2`) now records:
 - Ground-truth survival outcome: `word_seq` and `survived` (`1` when the word committed cleanly without backspace or auto-correct; `0` when edited, backspaced, or corrected).
 - Causal operation links (`operation_id`, `target_operation_id`) in `correction_events` and full UI action logs in `ui_events`.
 
-`TelemetryStore.computeTouchCalibration(qwertyDesign, heightPreset)` now scopes strictly to `(qwerty_design, height_preset)` and excludes taps with `survived = 0`.
+`TelemetryStore.computeTouchCalibration(qwertyDesign, heightPreset)` now scopes strictly to the current `(geometry_id, height_preset)` and excludes taps with `survived = 0`.
 
 ## Redesign Work Order
 

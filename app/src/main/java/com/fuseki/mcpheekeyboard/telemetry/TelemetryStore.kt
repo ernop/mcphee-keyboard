@@ -5,10 +5,10 @@ import android.content.Context
 import android.database.DatabaseUtils
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import com.fuseki.mcpheekeyboard.PrefsStore
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
-import com.fuseki.mcpheekeyboard.swipe.KeyGeometry
-import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
 import com.fuseki.mcpheekeyboard.ui.KeyCode
+import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
 import java.io.File
 import java.io.FileInputStream
@@ -98,7 +98,9 @@ data class LayoutTelemetryStats(
  *   `operation_id`, and non-resurrectable tap `survived` status. `press_cancel` rows are presses
  *   that typed nothing: `cancel_reason` says why, `key_code` is the key it would have typed (0 for
  *   a slide trace), `up_*` is where and when it was cancelled (NULL position when the event lacked
- *   that pointer), and `cancel_target_code` is the key under that point (NULL when none)
+ *   that pointer), and `cancel_target_code` is the key under that point (NULL when none).
+ *   `geometry_id` names the painted letter-layout revision the press's canonical coordinates and key
+ *   box belong to (`KeyboardLayout.geometryId`; NULL off the letter layout and before v7)
  * - `correction_events`: every auto-correct, suggestion accept, swipe, voice commit, McPhee fix,
  *   and revert/undo linked causally via `operation_id` and `target_operation_id` with monotonic
  *   timing, real `latency_ms`, active layout/config, and verified `outcome` / `error_code`
@@ -218,7 +220,8 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 layer_before TEXT,
                 tap_token INTEGER,
                 cancel_reason TEXT,
-                cancel_target_code INTEGER
+                cancel_target_code INTEGER,
+                geometry_id TEXT
             )
             """.trimIndent(),
         )
@@ -253,6 +256,7 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         createV2TablesAndIndexes(db)
         createV3Indexes(db)
         createV4TablesAndIndexes(db)
+        createV7Indexes(db)
         db.execSQL("CREATE INDEX idx_key_events_session_ts ON $TABLE_KEY_EVENTS(session_id, ts_ms)")
         db.execSQL("CREATE INDEX idx_corr_events_session_ts ON $TABLE_CORRECTION_EVENTS(session_id, ts_ms)")
         db.execSQL("CREATE INDEX idx_corr_events_kind ON $TABLE_CORRECTION_EVENTS(kind)")
@@ -358,6 +362,15 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             addColumnIfMissing(db, TABLE_KEY_EVENTS, "cancel_reason TEXT")
             addColumnIfMissing(db, TABLE_KEY_EVENTS, "cancel_target_code INTEGER")
         }
+        if (oldVersion < 7) {
+            // Earlier rows stay NULL: which revision of their design they were pressed on is not recorded.
+            addColumnIfMissing(db, TABLE_KEY_EVENTS, "geometry_id TEXT")
+            createV7Indexes(db)
+        }
+    }
+
+    private fun createV7Indexes(db: SQLiteDatabase) {
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_key_events_geometry_id ON $TABLE_KEY_EVENTS(geometry_id, height_preset, event_type)")
     }
 
     private fun createV3Indexes(db: SQLiteDatabase) {
@@ -608,6 +621,7 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         tapToken: Int? = null,
         cancelReason: String? = null,
         cancelTargetCode: Int? = null,
+        geometryId: String? = null,
     ): Long {
         val values = ContentValues().apply {
             put("session_id", sessionId)
@@ -663,6 +677,7 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             if (tapToken != null) put("tap_token", tapToken)
             if (cancelReason != null) put("cancel_reason", cancelReason)
             if (cancelTargetCode != null) put("cancel_target_code", cancelTargetCode)
+            if (geometryId != null) put("geometry_id", geometryId)
         }
         return writableDatabase.insertOrThrow(TABLE_KEY_EVENTS, null, values)
     }
@@ -993,40 +1008,37 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
     /**
      * Computes per-key touch bias and scatter from surviving tap telemetry (`key_events`).
      *
-     * Queries ALL taps matching the exact physical `(qwertyDesign, heightPreset)` without arbitrary
-     * row cutoffs, using verified surviving taps (`survived = 1`) on v4+ rows (`tap_token IS NOT NULL`)
-     * while remaining compatible with pre-v4 historical rows (`tap_token IS NULL AND survived IS NULL`).
+     * Queries ALL verified surviving taps (`survived = 1`) on the revision of [qwertyDesign] painted
+     * now (`geometry_id`, recorded from v7) at [heightPreset], without arbitrary row cutoffs. Every
+     * letter tap since v4 carries a `tap_token`, so taps with an unknown outcome do not count.
      */
     @Synchronized
     fun computeTouchCalibration(
-        qwertyDesign: String? = null,
-        heightPreset: String? = null,
-        geometry: KeyGeometry = SwipeGeometry.DEFAULT_GEOMETRY,
+        qwertyDesign: PrefsStore.QwertyDesign,
+        heightPreset: String,
     ): TouchCalibration.Profile {
         val db = readableDatabase
+        val geometry = KeyboardLayout.computeKeyGeometry(qwertyDesign)
+        val geometryId = KeyboardLayout.geometryId(qwertyDesign)
         val count = IntArray(26)
         val sumDx = DoubleArray(26)
         val sumDy = DoubleArray(26)
         val sumDxSq = DoubleArray(26)
         val sumDySq = DoubleArray(26)
         val outlierY = geometry.spacebarOutlierY
-        val geomKey = "${qwertyDesign.orEmpty()}:${heightPreset.orEmpty()}"
+        val geomKey = TouchCalibration.profileKey(geometryId, heightPreset)
+        // Only presses on the revision of the layout painted now: an earlier revision of the same
+        // design put its keys elsewhere, so its presses would bias these keys' centers.
+        val sameGeometry = arrayOf(geometryId, heightPreset)
 
         val whereClauses = ArrayList<String>(8)
-        val args = ArrayList<String>(4)
+        whereClauses.add("geometry_id = ?")
+        whereClauses.add("height_preset = ?")
         whereClauses.add("event_type = 'tap'")
         whereClauses.add("length(key_label) = 1")
         whereClauses.add("canonical_x IS NOT NULL")
         whereClauses.add("canonical_y IS NOT NULL")
-        whereClauses.add("(survived = 1 OR (survived IS NULL AND tap_token IS NULL))")
-        if (!qwertyDesign.isNullOrBlank()) {
-            whereClauses.add("qwerty_design = ?")
-            args.add(qwertyDesign)
-        }
-        if (!heightPreset.isNullOrBlank()) {
-            whereClauses.add("height_preset = ?")
-            args.add(heightPreset)
-        }
+        whereClauses.add("survived = 1")
 
         val sql = """
             SELECT lower(key_label), canonical_x, canonical_y
@@ -1035,7 +1047,7 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             ORDER BY id ASC
         """.trimIndent()
 
-        db.rawQuery(sql, args.toTypedArray()).use { cursor ->
+        db.rawQuery(sql, sameGeometry).use { cursor ->
             while (cursor.moveToNext()) {
                 val label = cursor.getString(0) ?: continue
                 if (label.length != 1) continue
@@ -1073,19 +1085,16 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         }
         // Space presses, selected apart from letter taps and their filters: where this layout's Space is
         // pressed. Boundary rows are written before the commit, so they give press positions only.
-        val spaceWhere = arrayListOf("event_type = 'boundary'", "key_code = ${KeyCode.SPACE}", "canonical_x IS NOT NULL")
-        val spaceArgs = ArrayList<String>(2)
-        if (!qwertyDesign.isNullOrBlank()) {
-            spaceWhere.add("qwerty_design = ?")
-            spaceArgs.add(qwertyDesign)
-        }
-        if (!heightPreset.isNullOrBlank()) {
-            spaceWhere.add("height_preset = ?")
-            spaceArgs.add(heightPreset)
-        }
+        val spaceWhere = listOf(
+            "geometry_id = ?",
+            "height_preset = ?",
+            "event_type = 'boundary'",
+            "key_code = ${KeyCode.SPACE}",
+            "canonical_x IS NOT NULL",
+        )
         val spaceReach = db.rawQuery(
             "SELECT COUNT(canonical_x), TOTAL(canonical_x), TOTAL(canonical_x * canonical_x) FROM $TABLE_KEY_EVENTS WHERE ${spaceWhere.joinToString(" AND ")}",
-            spaceArgs.toTypedArray(),
+            sameGeometry,
         ).use { cursor ->
             cursor.moveToFirst()
             TouchCalibration.buildSpaceReach(count = cursor.getInt(0), sumX = cursor.getDouble(1), sumXSq = cursor.getDouble(2))
@@ -1239,7 +1248,7 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
     companion object {
         const val DB_NAME = "mcphee_telemetry.db"
-        const val DB_VERSION = 6
+        const val DB_VERSION = 7
         const val SNAPSHOT_DIR_NAME = "telemetry_snapshots"
         private val SNAPSHOT_REQUEST_ID_RE = Regex("^[A-Za-z0-9_-]{8,64}$")
         private const val TABLE_SESSIONS = "typing_sessions"

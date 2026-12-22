@@ -41,11 +41,9 @@ class LayoutScreenshotTest {
         val outDir = File(ctx.filesDir, "layout_screenshots").apply { mkdirs() }
 
         val store = TelemetryStore(ctx)
-        val a2Geom = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.A2_NAV_STRIP)
         val realA2Profile = store.computeTouchCalibration(
-            qwertyDesign = null,
-            heightPreset = null,
-            geometry = a2Geom,
+            qwertyDesign = PrefsStore.QwertyDesign.A2_NAV_STRIP,
+            heightPreset = PrefsStore(ctx).heightPreset.id,
         )
         val realLayoutStats = store.queryLayoutTelemetryStats()
 

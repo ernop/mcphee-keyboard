@@ -185,6 +185,9 @@ object SwipeGeometry {
     const val Q_CANONICAL_X = 0.5f
     const val Q_CANONICAL_Y = 0.0f
 
+    // An even QWERTY grid (rows offset by half a key), for letter-to-letter distances that hold on any
+    // QWERTY board. No layout is painted on it: a layout's key positions come from
+    // `KeyboardLayout.computeKeyGeometry`.
     private val KEY_X = FloatArray(26)
     private val KEY_Y = FloatArray(26)
 
@@ -203,19 +206,13 @@ object SwipeGeometry {
         }
     }
 
-    /** Classic QWERTY letter positions, with the Space keys below letters of the design that uses them. */
-    fun classicLetterGeometry(spaceBelowX: FloatArray): KeyGeometry = KeyGeometry(
-        keyX = KEY_X.copyOf(),
-        keyY = KEY_Y.copyOf(),
-        maxLetterRowY = ROW_ASPECT * 2f,
-        spaceBelowX = spaceBelowX,
-    )
-
     /** The classic layout's geometry, the same instance `computeKeyGeometry(CLASSIC)` returns; engines start on it. */
     val DEFAULT_GEOMETRY: KeyGeometry by lazy { KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.CLASSIC) }
 
+    /** The even grid's x for letter [index]; not where any layout paints that key. */
     fun keyX(index: Int): Float = KEY_X[index]
 
+    /** The even grid's y for letter [index]. */
     fun keyY(index: Int): Float = KEY_Y[index]
 
     fun collapseLetters(raw: String): String {

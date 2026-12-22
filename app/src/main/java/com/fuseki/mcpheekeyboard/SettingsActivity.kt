@@ -47,7 +47,6 @@ import com.fuseki.mcpheekeyboard.mcphee.AndroidMcPheeLogger
 import com.fuseki.mcpheekeyboard.mcphee.McPheeRuntimeHolder
 import com.fuseki.mcpheekeyboard.swipe.SwipeEngineHolder
 import com.fuseki.mcpheekeyboard.telemetry.TelemetryRepository
-import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
 import com.fuseki.mcpheekeyboard.writing.WritingArchiveStore
 import com.fuseki.mcpheekeyboard.writing.WritingComposerActivity
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
@@ -1038,9 +1037,8 @@ class SettingsActivity : AppCompatActivity() {
             val profile = try {
                 val activeDesign = prefsStore.qwertyDesign
                 repo.loadTouchCalibration(
-                    qwertyDesign = activeDesign.id,
+                    qwertyDesign = activeDesign,
                     heightPreset = prefsStore.heightPreset.id,
-                    geometry = KeyboardLayout.computeKeyGeometry(activeDesign),
                 )
             } catch (ce: CancellationException) {
                 throw ce

@@ -163,6 +163,15 @@ keyboards refuse to ship:
    and score it: low on its key, and within where this layout's Space presses land at this
    height (measured from Space presses, apart from letter calibration)
    ([Issue 04](issues/04-multi-word-spacebar-miss-chain.md#press-scoring-for-a-letter-typed-in-place-of-space-2026-12-21)).
+   Every layout's canonical key centers come from its own rows (x in median letter-key widths
+   across the row, y one row unit per letter row), and `CanonicalKeyMapper` maps a press the same
+   way from the painted keys, so a press on the middle of a painted key reaches the decoders,
+   telemetry and calibration as that key's center; `CanonicalGeometryAlignmentTest` checks this
+   for every design. (Until 2026-12-21, Classic, A1, A2 and A3 were mapped onto a fixed even grid,
+   which stopped matching Classic, A1 and A2 when their lower rows got uneven key widths.) Each key
+   event records the painted layout revision (`geometry_id`), and touch calibration and Space reach
+   use only taps on the revision painted now
+   ([work order](TOUCH-CALIBRATION-WORK-ORDER.md#why-the-existing-heuristic-calibration-must-be-replaced)).
 6. **Turn off Android's OS `Add to dictionary` popup (implemented):** `deploy.sh --full` sets
    `spell_checker_enabled 0` and `SettingsActivity` recommends keeping Android's system spell
    checker OFF so Gboard and Android's hardcoded `"Add to dictionary"` popup never interfere.

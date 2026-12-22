@@ -212,30 +212,93 @@ enum class KeyboardLayout {
 
     companion object {
         private val geometryCache = HashMap<PrefsStore.QwertyDesign, KeyGeometry>()
+        private val geometryIdCache = HashMap<PrefsStore.QwertyDesign, String>()
+
+        /** Height of a painted row as a multiple of the key height, before the bottom row's extra touch paint. */
+        fun rowHeightScale(qwertyDesign: PrefsStore.QwertyDesign?, row: List<KeyDef>, isLastRow: Boolean): Float {
+            if (row.isNotEmpty() && row.all { it.code in KeyCode.NAV_STRIP_CODES }) return NAV_STRIP_HEIGHT_MULT
+            val base = if (qwertyDesign in FIVE_ROW_DESIGNS) FIVE_ROW_HEIGHT_MULT else 1.0f
+            return if (isLastRow) base * BOTTOM_ROW_HEIGHT_MULT else base
+        }
+
+        const val NAV_STRIP_HEIGHT_MULT = 0.76f
+        const val BOTTOM_ROW_HEIGHT_MULT = 1.08f
+        private const val FIVE_ROW_HEIGHT_MULT = 0.90f
+        private val FIVE_ROW_DESIGNS = setOf(
+            PrefsStore.QwertyDesign.R1_BIG8_QUASI,
+            PrefsStore.QwertyDesign.R4_KALQ,
+            PrefsStore.QwertyDesign.R5_ERNEST_SPLIT,
+        )
+
+        /**
+         * Names one revision of [qwertyDesign]'s painted letter layout and its canonical geometry: the
+         * design id, then a digest of every key's label, code, width, spacer flag and merged letters,
+         * each row's height scale, and the canonical key positions and Space spans. A revision that
+         * moves or resizes a key, or places canonical centers differently, gets a new id, so taps
+         * recorded under an earlier revision are never pooled with the current one.
+         */
+        @Synchronized
+        fun geometryId(qwertyDesign: PrefsStore.QwertyDesign): String =
+            geometryIdCache.getOrPut(qwertyDesign) {
+                val rows = QWERTY.getRows(includeNumberRow = false, qwertyDesign = qwertyDesign)
+                geometryIdOf(
+                    designId = qwertyDesign.id,
+                    rows = rows,
+                    rowHeightScales = rows.mapIndexed { i, row -> rowHeightScale(qwertyDesign, row, isLastRow = i == rows.lastIndex) },
+                    geometry = computeKeyGeometry(qwertyDesign),
+                )
+            }
+
+        /** [geometryId] of a layout given as its parts. */
+        fun geometryIdOf(
+            designId: String,
+            rows: List<List<KeyDef>>,
+            rowHeightScales: List<Float>,
+            geometry: KeyGeometry,
+        ): String {
+            require(rowHeightScales.size == rows.size) { "one height scale per row" }
+            fun StringBuilder.bits(v: Float) = append(Integer.toHexString(java.lang.Float.floatToIntBits(v))).append(' ')
+            val text = StringBuilder().apply {
+                append("v1")
+                for ((i, row) in rows.withIndex()) {
+                    append("\nrow ").bits(rowHeightScales[i])
+                    for (k in row) {
+                        append('[').append(k.label).append('|').append(k.code).append('|').bits(k.width)
+                            .append(k.isSpacer).append('|').append(k.mergedChars).append(']')
+                    }
+                }
+                append("\nx ")
+                geometry.keyX.forEach { bits(it) }
+                append("\ny ")
+                geometry.keyY.forEach { bits(it) }
+                append("\ngroups ").append(geometry.mergedGroups.joinToString(","))
+                append("\nmaxRow ").bits(geometry.maxLetterRowY)
+                append("\nspace ")
+                geometry.spaceBelowX.forEach { bits(it) }
+            }.toString()
+            val digest = java.security.MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
+            return "$designId:" + digest.joinToString("") { "%02x".format(it) }.take(16)
+        }
 
         /**
          * Returns the canonical 2D [KeyGeometry] for [qwertyDesign] so spatial typo decoding,
-         * merged-key zero-cost disambiguation, and per-layout touch calibration stay aligned.
+         * merged-key zero-cost disambiguation, and per-layout touch calibration stay aligned. Every
+         * design's centers come from its own rows (x in median letter widths across the row, y one
+         * [SwipeGeometry.ROW_ASPECT] per letter row), which is where [CanonicalKeyMapper] puts a press
+         * on a painted key's middle.
          */
         @Synchronized
         fun computeKeyGeometry(qwertyDesign: PrefsStore.QwertyDesign): KeyGeometry {
             geometryCache[qwertyDesign]?.let { return it }
             val rows = QWERTY.getRows(includeNumberRow = false, qwertyDesign = qwertyDesign)
-            val built = when (qwertyDesign) {
-                PrefsStore.QwertyDesign.CLASSIC,
-                PrefsStore.QwertyDesign.A1_INVERTED_T,
-                PrefsStore.QwertyDesign.A2_NAV_STRIP,
-                PrefsStore.QwertyDesign.A3_ONE_HANDED,
-                -> SwipeGeometry.classicLetterGeometry(spaceBelowSpans(rows, legacyCanonicalX(rows)))
-                else -> buildGeometryFromRows(rows)
-            }
+            val built = buildGeometryFromRows(rows)
             geometryCache[qwertyDesign] = built
             return built
         }
 
         /**
-         * Median normalized letter key width fraction for a row-list layout, used identically by
-         * [computeKeyGeometry] and `KeyboardView.buildCoordMapper`.
+         * Median normalized letter key width fraction for a row-list layout: one canonical x unit,
+         * used identically by [computeKeyGeometry] and [CanonicalKeyMapper].
          */
         fun medianLetterWidthFraction(rows: List<List<KeyDef>>): Float {
             val fracs = ArrayList<Float>(26)
@@ -282,28 +345,6 @@ enum class KeyboardLayout {
                 }
             }
             return out
-        }
-
-        /**
-         * Canonical x of a row fraction in the `z` row and the Space row on classic-shaped layouts,
-         * as `KeyboardView`'s legacy mapper places presses there: anchored on `z`, one unit per
-         * top-row key pitch (`q` to `p` over 9). The mapper measures that pitch between painted
-         * centers, and `q` and `p` are painted with an extra half gap at the screen edges, so its unit
-         * is shorter by half a key gap over 9 keys: with the 5dp gap, about 0.6%, or 0.03 key widths
-         * at the far end of classic's Space. These spans come from touch intervals and do not depend
-         * on the device.
-         */
-        internal fun legacyCanonicalX(rows: List<List<KeyDef>>): (Float) -> Float {
-            fun center(label: String): Float {
-                for (row in rows) for ((key, span) in rowSpans(row)) if (key.label == label) return (span.first + span.second) / 2f
-                error("classic-shaped layout without a `$label` key")
-            }
-            val q = center("q")
-            val p = center("p")
-            val z = center("z")
-            val unit = (p - q) / 9f
-            val zCanonical = SwipeGeometry.keyX('z' - 'a')
-            return { frac -> (frac - z) / unit + zCanonical }
         }
 
         /** Key spans as fractions of the row, with the row total of at least 1 that key centers above use. */

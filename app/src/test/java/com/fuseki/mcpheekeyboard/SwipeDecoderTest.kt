@@ -30,15 +30,23 @@ class SwipeDecoderTest {
         val local = SwipeDecoder.fromAssets(en30kText, bigramsText, TestLexiconAssets.lexiconFilter)
         local.updateUserLists(listOf("Zorblax"), emptyList(), emptySet())
         val classicTemplates = local.activeTemplatesForTest()
-        // A1, A2 and A3 place letters exactly as classic does; only their Space neighbors differ.
-        for (design in listOf(PrefsStore.QwertyDesign.A1_INVERTED_T, PrefsStore.QwertyDesign.A2_NAV_STRIP, PrefsStore.QwertyDesign.A3_ONE_HANDED)) {
-            val geom = KeyboardLayout.computeKeyGeometry(design)
-            local.updateLayoutGeometry(geom)
-            assertSame(design.id, classicTemplates, local.activeTemplatesForTest())
-            val (base, custom) = local.activeSnapshotGeometriesForTest()
-            assertSame(design.id, geom, base)
-            assertSame(design.id, geom, custom)
-        }
+        // Classic's letters with a different Space: the same letter positions, so the same templates.
+        val classic = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.CLASSIC)
+        val otherSpace = KeyGeometry(
+            keyX = classic.keyX.copyOf(),
+            keyY = classic.keyY.copyOf(),
+            mergedGroups = classic.mergedGroups.copyOf(),
+            maxLetterRowY = classic.maxLetterRowY,
+            spaceBelowX = FloatArray(52) { Float.NaN },
+        )
+        local.updateLayoutGeometry(otherSpace)
+        assertSame(classicTemplates, local.activeTemplatesForTest())
+        val (base, custom) = local.activeSnapshotGeometriesForTest()
+        assertSame(otherSpace, base)
+        assertSame(otherSpace, custom)
+        // A1's uneven bottom row puts its letters elsewhere.
+        local.updateLayoutGeometry(KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.A1_INVERTED_T))
+        assertNotSame(classicTemplates, local.activeTemplatesForTest())
         val c16 = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.C16_C9_10K)
         local.updateLayoutGeometry(c16)
         assertNotSame(classicTemplates, local.activeTemplatesForTest())

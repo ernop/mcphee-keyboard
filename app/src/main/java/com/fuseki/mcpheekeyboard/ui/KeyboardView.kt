@@ -232,7 +232,14 @@ class KeyboardView @JvmOverloads constructor(
     private var voronoiLayout: TouchCalibration.VoronoiLayout? = null
     private var visualVoronoiLayout: TouchCalibration.VoronoiLayout? = null
     private var voronoiPaths: Map<Pair<Int, Int>, Path> = emptyMap()
-    private var coordMapper: SwipeCoordMapper? = null
+    private var coordMapper: CanonicalKeyMapper? = null
+
+    /**
+     * The painted letter-layout revision ([KeyboardLayout.geometryId]) canonical coordinates are
+     * mapped in now; null when no letter layout is painted, so presses have no canonical coordinates.
+     */
+    var canonicalGeometryId: String? = null
+        private set
     private var extraBottomTouchPadPx: Int = 0
 
     private var gestureState: PointerGestureState = PointerGestureState.Idle
@@ -508,26 +515,11 @@ class KeyboardView @JvmOverloads constructor(
         min(BOTTOM_ROW_EXTRA_PAINT_DP * density, extraBottomTouchPadPx.toFloat()).coerceAtLeast(0f)
 
     private fun rowHeightPx(rowIndex: Int, rowCount: Int, scaledKeyH: Float): Float {
-        val row = keyDefs.getOrNull(rowIndex)
-        if (row != null && row.isNotEmpty() && row.all { it.code in KeyCode.NAV_STRIP_CODES }) {
-            return scaledKeyH * NAV_STRIP_HEIGHT_MULT
-        }
-        val fiveRowScale = if (
-            currentLayout == KeyboardLayout.QWERTY &&
-            (qwertyDesign == PrefsStore.QwertyDesign.R1_BIG8_QUASI ||
-                qwertyDesign == PrefsStore.QwertyDesign.R4_KALQ ||
-                qwertyDesign == PrefsStore.QwertyDesign.R5_ERNEST_SPLIT)
-        ) {
-            0.90f
-        } else {
-            1.0f
-        }
-        val baseH = scaledKeyH * fiveRowScale
-        return if (rowIndex == rowCount - 1) {
-            baseH * BOTTOM_ROW_HEIGHT_MULT + bottomRowExtraPaintPx()
-        } else {
-            baseH
-        }
+        val row = keyDefs.getOrNull(rowIndex).orEmpty()
+        val isLastRow = rowIndex == rowCount - 1
+        val design = qwertyDesign.takeIf { currentLayout == KeyboardLayout.QWERTY }
+        val scaled = scaledKeyH * KeyboardLayout.rowHeightScale(design, row, isLastRow)
+        return if (isLastRow) scaled + bottomRowExtraPaintPx() else scaled
     }
 
     fun currentKeyboardHeightPx(): Int {
@@ -571,6 +563,8 @@ class KeyboardView @JvmOverloads constructor(
         val totalWidth = width.toFloat()
         if (totalWidth <= 0f) {
             keyHitBoxes = emptyList()
+            coordMapper = null
+            canonicalGeometryId = null
             voronoiLayout = null
             visualVoronoiLayout = null
             voronoiPaths = emptyMap()
@@ -662,8 +656,13 @@ class KeyboardView @JvmOverloads constructor(
             voronoiPaths = emptyMap()
         }
 
-        // Always anchor canonical coordinate mapping to uniform unadapted rects so telemetry never drifts recursively.
-        coordMapper = buildCoordMapper(baseKeyRects)
+        // Always anchor canonical coordinate mapping to the unadapted keys so telemetry never drifts recursively.
+        coordMapper = if (currentLayout == KeyboardLayout.QWERTY) {
+            CanonicalKeyMapper.build(qwertyDesign, keyDefs, hitBoxes, totalWidth, keyMarginV)
+        } else {
+            null
+        }
+        canonicalGeometryId = if (coordMapper != null) KeyboardLayout.geometryId(qwertyDesign) else null
         recomputeUniformBoardLetterSize()
         staticBitmapDirty = true
     }
@@ -2031,107 +2030,7 @@ class KeyboardView @JvmOverloads constructor(
         }
     }
 
-    private fun buildCoordMapper(sourceRects: List<List<RectF>>): SwipeCoordMapper? {
-        if (currentLayout != KeyboardLayout.QWERTY) return null
-        val isLegacyQwerty = qwertyDesign == PrefsStore.QwertyDesign.CLASSIC ||
-            qwertyDesign == PrefsStore.QwertyDesign.A1_INVERTED_T ||
-            qwertyDesign == PrefsStore.QwertyDesign.A2_NAV_STRIP ||
-            qwertyDesign == PrefsStore.QwertyDesign.A3_ONE_HANDED
-        if (isLegacyQwerty) {
-            var qRect: RectF? = null
-            var pRect: RectF? = null
-            var aRect: RectF? = null
-            var zRect: RectF? = null
-            for ((rowIdx, row) in keyDefs.withIndex()) {
-                val rectRow = sourceRects.getOrNull(rowIdx) ?: continue
-                for ((colIdx, keyDef) in row.withIndex()) {
-                    val rect = rectRow.getOrNull(colIdx) ?: continue
-                    when (keyDef.label) {
-                        "q" -> qRect = rect
-                        "p" -> pRect = rect
-                        "a" -> aRect = rect
-                        "z" -> zRect = rect
-                    }
-                }
-            }
-            val q = qRect ?: return null
-            val p = pRect ?: return null
-            val a = aRect ?: return null
-            val z = zRect ?: return null
-            val unitW = (p.centerX() - q.centerX()) / 9f
-            val unitH = (z.centerY() - q.centerY()) / 2f
-            if (unitW <= 1f || unitH <= 1f) return null
-            // Compensate per-row horizontal offsets (A1/A3 shift Row 1/2 left by 0.5u) so all 26 letters
-            // still project onto canonical SwipeGeometry coordinates cleanly.
-            val row1DeltaX = (q.centerX() + 0.5f * unitW) - a.centerX()
-            val row2DeltaX = (q.centerX() + 1.5f * unitW) - z.centerX()
-            return SwipeCoordMapper(
-                originX = q.centerX(),
-                canonicalOffsetX = SwipeGeometry.Q_CANONICAL_X,
-                originY = q.centerY(),
-                unitW = unitW,
-                unitH = unitH,
-                row1DeltaX = row1DeltaX,
-                row2DeltaX = row2DeltaX,
-                letterBandTop = q.top - keyMarginV,
-                letterBandBottom = z.bottom + keyMarginV * 1.2f,
-            )
-        }
-
-        // General layout-agnostic mapper matching KeyboardLayout.computeKeyGeometry(qwertyDesign).
-        val letterRowIndices = keyDefs.indices.filter { r -> keyDefs[r].any { it.isLetterKey } }
-        if (letterRowIndices.size < 2 || width <= 0) return null
-        val firstRowRects = sourceRects.getOrNull(letterRowIndices.first()) ?: return null
-        val lastRowRects = sourceRects.getOrNull(letterRowIndices.last()) ?: return null
-        val firstKey = firstRowRects.firstOrNull() ?: return null
-        val lastKey = lastRowRects.firstOrNull() ?: return null
-        val refFrac = KeyboardLayout.medianLetterWidthFraction(
-            KeyboardLayout.QWERTY.getRows(includeNumberRow = false, qwertyDesign = qwertyDesign),
-        )
-        val unitW = width.toFloat() * refFrac
-        val unitH = (lastKey.centerY() - firstKey.centerY()) / (letterRowIndices.size - 1).toFloat()
-        if (unitW <= 1f || unitH <= 1f) return null
-        return SwipeCoordMapper(
-            originX = 0f,
-            canonicalOffsetX = 0f,
-            originY = firstKey.centerY(),
-            unitW = unitW,
-            unitH = unitH,
-            row1DeltaX = 0f,
-            row2DeltaX = 0f,
-            letterBandTop = firstKey.top - keyMarginV,
-            letterBandBottom = lastKey.bottom + keyMarginV * 1.2f,
-        )
-    }
-
     private fun isSwipeLetterKey(keyDef: KeyDef): Boolean = keyDef.isLetterKey
-
-    private class SwipeCoordMapper(
-        val originX: Float,
-        val canonicalOffsetX: Float,
-        val originY: Float,
-        val unitW: Float,
-        val unitH: Float,
-        val row1DeltaX: Float,
-        val row2DeltaX: Float,
-        val letterBandTop: Float,
-        val letterBandBottom: Float,
-    ) {
-        fun toCanonical(px: Float, py: Float): SwipePoint {
-            val rowF = (py - originY) / unitH
-            val deltaX = when {
-                row1DeltaX == 0f && row2DeltaX == 0f -> 0f
-                rowF <= 0f -> 0f
-                rowF < 1f -> row1DeltaX * rowF
-                rowF < 2f -> row1DeltaX + (row2DeltaX - row1DeltaX) * (rowF - 1f)
-                else -> row2DeltaX
-            }
-            return SwipePoint(
-                x = (px + deltaX - originX) / unitW + canonicalOffsetX,
-                y = rowF * SwipeGeometry.ROW_ASPECT + SwipeGeometry.Q_CANONICAL_Y,
-            )
-        }
-    }
 
     private fun scheduleHoldAction(keyDef: KeyDef, rect: RectF) {
         cancelHoldRunnables()
@@ -2413,10 +2312,8 @@ class KeyboardView @JvmOverloads constructor(
         private const val TRAIL_SAMPLE_STEP_DP = 3.5f
         private const val TRAIL_MAX_SEGMENTS = 26
         private const val MAX_SWIPE_SAMPLES = 512
-        private const val BOTTOM_ROW_HEIGHT_MULT = 1.08f
         private const val BOTTOM_ROW_EXTRA_PAINT_DP = 8f
         private const val BOTTOM_ROW_MARGIN_H_DP = 3f
-        private const val NAV_STRIP_HEIGHT_MULT = 0.76f
         private const val ARROW_FLICK_DP = 20f
         private const val SPACE_TRACKPAD_ACTIVATE_DP = 30f
         private const val SPACE_TRACKPAD_STEP_DP = 13f

@@ -1266,6 +1266,7 @@ class KeyboardService :
             tapToken = tapToken,
             cancelReason = cancelReason,
             cancelTargetCode = cancelTargetCode,
+            geometryId = keyboardView?.canonicalGeometryId,
         )
     }
 
@@ -5205,9 +5206,8 @@ class KeyboardService :
             var allSucceeded = true
             val loadedProfile = try {
                 repo.loadTouchCalibration(
-                    qwertyDesign = design.id,
+                    qwertyDesign = design,
                     heightPreset = heightPreset.id,
-                    geometry = designGeom,
                 )
             } catch (ce: CancellationException) {
                 throw ce
@@ -5229,8 +5229,11 @@ class KeyboardService :
             } else {
                 null
             }
-            val currentGeomKey = "${prefsStore.qwertyDesign.id}:${prefsStore.heightPreset.id}"
-            if (loadedProfile != null && (loadedProfile.geometryKey.isEmpty() || loadedProfile.geometryKey == currentGeomKey)) {
+            val currentGeomKey = TouchCalibration.profileKey(
+                KeyboardLayout.geometryId(prefsStore.qwertyDesign),
+                prefsStore.heightPreset.id,
+            )
+            if (loadedProfile != null && loadedProfile.geometryKey == currentGeomKey) {
                 latestTouchCalibration = loadedProfile
                 latestTouchGeometry = designGeom
                 anyUpdated = true

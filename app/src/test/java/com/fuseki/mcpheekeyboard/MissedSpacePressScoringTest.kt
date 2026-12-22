@@ -75,33 +75,18 @@ class MissedSpacePressScoringTest {
     }
 
     @Test
-    fun spaceSpansUseTheCanonicalXThatPressesInTheSpaceRowGet() {
-        // `KeyboardView` maps presses in the bottom letter row and the Space row of classic-shaped
-        // layouts from `z`'s center (canonical 2), one unit per `q`-to-`p` pitch over 9. The Space
-        // spans use the same mapping, so Space presses and spans share one x.
-        for (design in listOf(PrefsStore.QwertyDesign.CLASSIC, PrefsStore.QwertyDesign.A1_INVERTED_T, PrefsStore.QwertyDesign.A2_NAV_STRIP, PrefsStore.QwertyDesign.A3_ONE_HANDED)) {
-            val rows = KeyboardLayout.QWERTY.getRows(includeNumberRow = false, qwertyDesign = design)
-            val toCanonicalX = KeyboardLayout.legacyCanonicalX(rows)
-            fun centerFraction(label: String): Float {
-                val row = rows.first { r -> r.any { it.label == label } }
-                val total = row.sumOf { it.width.toDouble() }.toFloat()
-                var left = 0f
-                for (key in row) {
-                    if (key.label == label) return (left + key.width / 2f) / total
-                    left += key.width
-                }
-                error(label)
-            }
-            assertEquals("$design `z`", SwipeGeometry.keyX('z' - 'a'), toCanonicalX(centerFraction("z")), 1e-4f)
-            assertEquals("$design q to p", 9f, toCanonicalX(centerFraction("p")) - toCanonicalX(centerFraction("q")), 1e-4f)
+    fun spaceSpansSitUnderTheLettersTheyNeighbor() {
+        // Space presses and spans share one x: CanonicalGeometryAlignmentTest.
+        for (design in PrefsStore.QwertyDesign.entries) {
             val g = geometry(design)
             for (ch in g.spaceNeighbors) {
                 val i = ch - 'a'
                 assertTrue("$design `$ch` must sit over its Space", g.keyX(i) + 0.5f > g.spaceBelowX[2 * i] && g.keyX(i) - 0.5f < g.spaceBelowX[2 * i + 1])
             }
         }
-        assertEquals(2.225f, geometry(PrefsStore.QwertyDesign.CLASSIC).spaceBelowX[2 * ('b' - 'a')], 1e-3f)
-        assertEquals(6.775f, geometry(PrefsStore.QwertyDesign.CLASSIC).spaceBelowX[2 * ('b' - 'a') + 1], 1e-3f)
+        // Classic's Space runs from 1.85 to 6.40 of its 10 key widths, one canonical unit each.
+        assertEquals(1.85f, geometry(PrefsStore.QwertyDesign.CLASSIC).spaceBelowX[2 * ('b' - 'a')], 1e-3f)
+        assertEquals(6.40f, geometry(PrefsStore.QwertyDesign.CLASSIC).spaceBelowX[2 * ('b' - 'a') + 1], 1e-3f)
         // The number row sits above the letters and changes no Space span.
         for (design in PrefsStore.QwertyDesign.entries) {
             val without = KeyboardLayout.spaceBelowSpans(KeyboardLayout.QWERTY.getRows(includeNumberRow = false, qwertyDesign = design)) { it }
@@ -114,10 +99,17 @@ class MissedSpacePressScoringTest {
     fun aLayoutWithTheSameLettersButAnotherSpaceDropsTheOldSpaceReach() {
         val local = TapWordSuggester.fromAssets(TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter)
         local.updateLayoutGeometry(geometry(PrefsStore.QwertyDesign.CLASSIC), TouchCalibration.Profile(spaceReach = CLASSIC))
-        val a1 = geometry(PrefsStore.QwertyDesign.A1_INVERTED_T)
-        assertTrue(a1.samePositions(geometry(PrefsStore.QwertyDesign.CLASSIC)))
-        assertNotEquals(geometry(PrefsStore.QwertyDesign.CLASSIC), a1)
-        local.updateLayoutGeometry(a1)
+        val classic = geometry(PrefsStore.QwertyDesign.CLASSIC)
+        val otherSpace = KeyGeometry(
+            keyX = classic.keyX.copyOf(),
+            keyY = classic.keyY.copyOf(),
+            mergedGroups = classic.mergedGroups.copyOf(),
+            maxLetterRowY = classic.maxLetterRowY,
+            spaceBelowX = classic.spaceBelowX.copyOf().also { it[2 * ('b' - 'a') + 1] += 1f },
+        )
+        assertTrue(otherSpace.samePositions(classic))
+        assertNotEquals(classic, otherSpace)
+        local.updateLayoutGeometry(otherSpace)
         assertFalse(local.activeTouchCalibrationForTest().spaceReach.isReady)
     }
 

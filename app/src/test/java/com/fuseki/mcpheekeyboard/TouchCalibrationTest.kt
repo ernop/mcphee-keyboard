@@ -16,7 +16,7 @@ class TouchCalibrationTest {
     @Test
     fun requiresMinimumSamplesBeforeActivating() {
         val samples = List(TouchCalibration.MIN_TOTAL_SAMPLES - 1) {
-            Triple('e', SwipeGeometry.keyX('e' - 'a') - 0.2f, SwipeGeometry.keyY('e' - 'a'))
+            Triple('e', SwipeGeometry.DEFAULT_GEOMETRY.keyX('e' - 'a') - 0.2f, SwipeGeometry.DEFAULT_GEOMETRY.keyY('e' - 'a'))
         }
         val profile = TouchCalibration.buildFromSamples(samples)
         assertFalse(profile.isReady)
@@ -26,12 +26,12 @@ class TouchCalibrationTest {
     @Test
     fun filtersSpacebarOutliersAndGrossSlipsAndDampsBiases() {
         val samples = mutableListOf<Triple<Char, Float, Float>>()
-        val bX = SwipeGeometry.keyX('b' - 'a')
-        val bY = SwipeGeometry.keyY('b' - 'a')
-        val pX = SwipeGeometry.keyX('p' - 'a')
-        val pY = SwipeGeometry.keyY('p' - 'a')
-        val sX = SwipeGeometry.keyX('s' - 'a')
-        val sY = SwipeGeometry.keyY('s' - 'a')
+        val bX = SwipeGeometry.DEFAULT_GEOMETRY.keyX('b' - 'a')
+        val bY = SwipeGeometry.DEFAULT_GEOMETRY.keyY('b' - 'a')
+        val pX = SwipeGeometry.DEFAULT_GEOMETRY.keyX('p' - 'a')
+        val pY = SwipeGeometry.DEFAULT_GEOMETRY.keyY('p' - 'a')
+        val sX = SwipeGeometry.DEFAULT_GEOMETRY.keyX('s' - 'a')
+        val sY = SwipeGeometry.DEFAULT_GEOMETRY.keyY('s' - 'a')
 
         repeat(60) { samples.add(Triple('b', bX + 0.12f, bY + 0.02f)) }
         repeat(60) { samples.add(Triple('p', pX - 0.28f, pY)) }
@@ -65,8 +65,8 @@ class TouchCalibrationTest {
         val samples = mutableListOf<Triple<Char, Float, Float>>()
         for (ch in 'a'..'z') {
             val idx = ch - 'a'
-            val kx = SwipeGeometry.keyX(idx)
-            val ky = SwipeGeometry.keyY(idx)
+            val kx = SwipeGeometry.DEFAULT_GEOMETRY.keyX(idx)
+            val ky = SwipeGeometry.DEFAULT_GEOMETRY.keyY(idx)
             val count = when (ch) {
                 'e', 't', 'a', 's', 'o', 'i', 'n' -> 320
                 'q', 'x', 'z', 'j' -> 12
@@ -275,8 +275,8 @@ class TouchCalibrationTest {
         assertTrue(dCal!!.biasX.isFinite() && dCal.biasY.isFinite() && dCal.widthWeight.isFinite())
 
         // NaN samples in buildFromSamples must be skipped rather than passing NaN comparisons.
-        val eX = SwipeGeometry.keyX('e' - 'a')
-        val eY = SwipeGeometry.keyY('e' - 'a')
+        val eX = SwipeGeometry.DEFAULT_GEOMETRY.keyX('e' - 'a')
+        val eY = SwipeGeometry.DEFAULT_GEOMETRY.keyY('e' - 'a')
         val samples = mutableListOf<Triple<Char, Float, Float>>()
         repeat(50) { samples.add(Triple('e', eX + 0.1f, eY)) }
         samples.add(Triple('e', Float.NaN, eY))

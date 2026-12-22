@@ -61,6 +61,13 @@ def load_geometry_manifest(manifest_path: str = DEFAULT_MANIFEST_PATH) -> tuple[
     return row_aspect, centers, spacebar_cutoffs
 
 
+def load_geometry_ids(manifest_path: str = DEFAULT_MANIFEST_PATH) -> dict[str, str]:
+    """Each design's current layout revision (`KeyboardLayout.geometryId`), as `key_events.geometry_id` records it."""
+    with open(manifest_path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    return {design_id: spec["geometryId"] for design_id, spec in data["designs"].items()}
+
+
 def load_key_code_names(manifest_path: str = DEFAULT_MANIFEST_PATH) -> dict[int, str]:
     """Names of the keyboard's special key codes (`-2 -> ENTER`), exported from `KeyCode`."""
     with open(manifest_path, "r", encoding="utf-8") as f:
@@ -270,6 +277,7 @@ def analyze(
         return 1
 
     _, design_key_centers, design_spacebar_y = load_geometry_manifest(manifest_path)
+    geometry_ids = load_geometry_ids(manifest_path)
     key_code_names = load_key_code_names(manifest_path)
 
     conn = connect_ro(db_path)
@@ -304,7 +312,9 @@ def analyze(
     session_by_id = {r["id"]: r for r in sessions}
     sessions_with_keys = len({r["session_id"] for r in key_events})
     sessions_with_text = sum(1 for r in sessions if r["final_text"] and r["final_text"].strip())
-    if "cancel_reason" in key_cols:
+    if "geometry_id" in key_cols:
+        schema_ver = 7
+    elif "cancel_reason" in key_cols:
         schema_ver = 6
     elif "message_id" in draft_cols:
         schema_ver = 5
@@ -605,6 +615,7 @@ def analyze(
     has_geom = "qwerty_design" in key_cols and "height_preset" in key_cols
     has_survived = "survived" in key_cols
     has_key_box = "key_center_x" in key_cols and "key_width_px" in key_cols
+    has_geometry_id = "geometry_id" in key_cols
     has_merged_col = "merged_chars" in key_cols
     has_kb_dim = "kb_width_px" in key_cols
     has_corr_geom = "qwerty_design" in corr_cols and "height_preset" in corr_cols
@@ -845,6 +856,7 @@ def analyze(
     canon_deltas_by_geom: dict[tuple[str, str], dict[str, list[tuple[float, float]]]] = defaultdict(lambda: defaultdict(list))
     excluded_failed_taps: Counter[tuple[str, str]] = Counter()
     unknown_design_taps: Counter[str] = Counter()
+    other_revision_taps: Counter[tuple[str, str]] = Counter()
     space_leaks: Counter[str] = Counter()
     bottom_counts: Counter[str] = Counter()
 
@@ -874,6 +886,10 @@ def analyze(
             centers = design_key_centers.get(geom[0])
             if centers is None:
                 unknown_design_taps[geom[0]] += 1
+            elif not has_geometry_id or row["geometry_id"] != geometry_ids.get(geom[0]):
+                # Pressed on another revision of the layout (or one not recorded, before v7): its keys
+                # were elsewhere, so today's centers say nothing about where these presses aimed.
+                other_revision_taps[geom] += 1
             elif label in centers:
                 kx, ky = centers[label]
                 canon_deltas_by_geom[geom][label].append((cx - kx, cy - ky))
@@ -888,6 +904,12 @@ def analyze(
         print(
             "\nWARNING: Designs missing from layout-geometry.json: "
             + ", ".join(f"{k}={v}" for k, v in unknown_design_taps.items())
+        )
+
+    if other_revision_taps:
+        print(
+            "\nCanonical key bias leaves out taps pressed on an earlier or unrecorded revision of their layout: "
+            + ", ".join(f"{d}/{h}={n}" for (d, h), n in sorted(other_revision_taps.items()))
         )
 
     if any(space_leaks.values()):
@@ -914,7 +936,7 @@ def analyze(
                 print(f"  '{ch}': n={n:3d}  dx/w={mx:+.3f}  dy/h={my:+.3f}  radius_sd={std_r:.3f}")
         elif canon_keys:
             print(
-                f"\n--- Per-Key Touch Bias [{geom[0]} / {geom[1]}] (canonical key units, n >= 5; excluded_failed={excl}) ---"
+                f"\n--- Per-Key Touch Bias [{geom[0]} / {geom[1]}] (canonical key units, current layout revision, n >= 5; excluded_failed={excl}) ---"
             )
             canon_keys.sort(key=lambda item: -len(item[1]))
             for ch, pts in canon_keys[:26]:

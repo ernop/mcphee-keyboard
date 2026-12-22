@@ -68,7 +68,7 @@ class SwipeDecoder private constructor(
         val custom: CustomOverlay,
     )
 
-    /** Cache key for templates: layouts with the same letter positions (classic, A1, A2, A3) share them. */
+    /** Cache key for templates: layouts with the same letter positions share them. */
     private class PositionKey(val geometry: KeyGeometry) {
         override fun equals(other: Any?): Boolean = other is PositionKey && geometry.samePositions(other.geometry)
 
@@ -734,10 +734,12 @@ class SwipeDecoder private constructor(
                 if (collapsed.length < 2) return
                 val xs = FloatArray(collapsed.length)
                 val ys = FloatArray(collapsed.length)
+                // The base templates are the classic layout's, which the decoder starts on.
+                val geom = SwipeGeometry.DEFAULT_GEOMETRY
                 for (i in collapsed.indices) {
                     val idx = collapsed[i] - 'a'
-                    xs[i] = SwipeGeometry.keyX(idx)
-                    ys[i] = SwipeGeometry.keyY(idx)
+                    xs[i] = geom.keyX(idx)
+                    ys[i] = geom.keyY(idx)
                 }
                 val tLen = SwipeGeometry.pathLength(xs, ys, collapsed.length)
                 val resampled = FloatArray(STRIDE)

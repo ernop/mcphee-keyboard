@@ -2,10 +2,9 @@ package com.fuseki.mcpheekeyboard.telemetry
 
 import android.content.Context
 import android.os.Looper
+import com.fuseki.mcpheekeyboard.PrefsStore
 import com.fuseki.mcpheekeyboard.mcphee.AndroidMcPheeLogger
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
-import com.fuseki.mcpheekeyboard.swipe.KeyGeometry
-import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
 import kotlinx.coroutines.CancellationException
@@ -205,6 +204,7 @@ class TelemetryRepository private constructor(context: Context) {
         tapToken: Int? = null,
         cancelReason: String? = null,
         cancelTargetCode: Int? = null,
+        geometryId: String?,
     ) {
         if (sessionToken <= 0L) return
         val suggSnap = if (suggestions.isEmpty()) emptyList() else ArrayList(suggestions)
@@ -273,6 +273,7 @@ class TelemetryRepository private constructor(context: Context) {
                     tapToken = tapToken,
                     cancelReason = cancelReason,
                     cancelTargetCode = cancelTargetCode,
+                    geometryId = geometryId,
                 )
             }.onFailure { err ->
                 logger.error("TELEMETRY_KEY_FAILED err=${err.javaClass.simpleName}", err)
@@ -645,15 +646,13 @@ class TelemetryRepository private constructor(context: Context) {
     }
 
     suspend fun loadTouchCalibration(
-        qwertyDesign: String? = null,
-        heightPreset: String? = null,
-        geometry: KeyGeometry = SwipeGeometry.DEFAULT_GEOMETRY,
+        qwertyDesign: PrefsStore.QwertyDesign,
+        heightPreset: String,
     ): TouchCalibration.Profile = withContext(Dispatchers.IO) {
         try {
             store.computeTouchCalibration(
                 qwertyDesign = qwertyDesign,
                 heightPreset = heightPreset,
-                geometry = geometry,
             )
         } catch (ce: CancellationException) {
             throw ce

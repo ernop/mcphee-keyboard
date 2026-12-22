@@ -23,7 +23,7 @@ object LayoutGeometryManifest {
 
     fun buildManifestJson(): String {
         val root: JsonObject = buildJsonObject {
-            put("version", JsonPrimitive(1))
+            put("version", JsonPrimitive(2))
             put("rowAspect", JsonPrimitive(round4(SwipeGeometry.ROW_ASPECT)))
             put(
                 "keyCodes",
@@ -40,6 +40,7 @@ object LayoutGeometryManifest {
                             design.id,
                             buildJsonObject {
                                 put("chipCode", JsonPrimitive(design.chipCode))
+                                put("geometryId", JsonPrimitive(KeyboardLayout.geometryId(design)))
                                 put("supportsQwertySwipe", JsonPrimitive(design.supportsQwertySwipe))
                                 put("hasMergedKeys", JsonPrimitive(geom.hasMergedKeys))
                                 put("maxLetterRowY", JsonPrimitive(round4(geom.maxLetterRowY)))

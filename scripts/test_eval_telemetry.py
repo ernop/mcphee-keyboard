@@ -512,6 +512,49 @@ class EvalTelemetryTests(unittest.TestCase):
             self.assertIn("long-press popup on 'e': cancelled=1, cancelled share n/a", out)
             self.assertIn("next key event was a long press: 1/1 (100.0%)", out)
 
+    def test_v7_canonical_bias_counts_only_taps_on_the_current_layout_revision(self):
+        current = eval_telemetry.load_geometry_ids(MANIFEST_PATH)["a2_nav_strip"]
+        _, centers, _ = eval_telemetry.load_geometry_manifest(MANIFEST_PATH)
+        ex, ey = centers["a2_nav_strip"]["e"]
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "v7.db")
+            create_v4_fixture_db(db_path)
+            conn = sqlite3.connect(db_path)
+            conn.execute("PRAGMA user_version = 7")
+            conn.execute("ALTER TABLE draft_commits ADD COLUMN message_id TEXT")
+            conn.execute("ALTER TABLE draft_commits ADD COLUMN outcome TEXT")
+            conn.execute("ALTER TABLE typing_sessions ADD COLUMN schema_version INTEGER")
+            conn.execute("ALTER TABLE key_events ADD COLUMN cancel_reason TEXT")
+            conn.execute("ALTER TABLE key_events ADD COLUMN cancel_target_code INTEGER")
+            conn.execute("ALTER TABLE key_events ADD COLUMN geometry_id TEXT")
+            # Six presses on today's A2, 0.1 right of `e`; seven elsewhere: an earlier A2 revision and unrecorded.
+            rows = [(ex + 0.1, current)] * 6 + [(ex + 0.6, "a2_nav_strip:0000000000000000")] * 4 + [(ex + 0.6, None)] * 3
+            conn.executemany(
+                "INSERT INTO key_events (session_id, ts_ms, event_type, key_code, key_label, canonical_x, canonical_y, "
+                "qwerty_design, height_preset, geometry_id) VALUES (1, 1700000007000, 'tap', 101, 'e', ?, ?, 'a2_nav_strip', 'tall', ?)",
+                [(x, ey, gid) for x, gid in rows],
+            )
+            conn.commit()
+            conn.close()
+
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = eval_telemetry.analyze(db_path, None, show_samples=False, manifest_path=MANIFEST_PATH)
+            self.assertEqual(0, rc)
+            out = buf.getvalue()
+            self.assertIn("schema v7, PRAGMA user_version=7", out)
+            self.assertIn("a2_nav_strip/tall=7", out)
+            self.assertIn("--- Per-Key Touch Bias [a2_nav_strip / tall] (canonical key units, current layout revision", out)
+            self.assertIn("'e': n=  6  mean_dx=+0.100", out)
+
+    def test_every_design_names_its_layout_revision(self):
+        ids = eval_telemetry.load_geometry_ids(MANIFEST_PATH)
+        _, centers, _ = eval_telemetry.load_geometry_manifest(MANIFEST_PATH)
+        for design, gid in ids.items():
+            self.assertIn(design, centers)
+            self.assertTrue(gid.startswith(design + ":"), gid)
+        self.assertEqual(len(ids), len(set(ids.values())))
+
     def test_key_code_names_come_from_the_kotlin_manifest(self):
         names = eval_telemetry.load_key_code_names(MANIFEST_PATH)
         self.assertEqual("ENTER", names[-2])
