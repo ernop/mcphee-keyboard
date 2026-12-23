@@ -530,4 +530,230 @@ class VoiceTextFormatterTest {
         assertEquals(listOf("kept text"), finals)
         assertEquals(VoiceSessionState.IDLE, controller.snapshot().state)
     }
+
+    private class Recorder {
+        val finals = mutableListOf<String>()
+        val errors = mutableListOf<String>()
+        val scheduled = mutableListOf<Runnable>()
+        var last = VoiceSessionSnapshot()
+    }
+
+    /** Timers are recorded and never removed, as when a timeout has already been dequeued. */
+    private fun controllerWith(factory: FakeVoiceFactory, rec: Recorder) = VoiceDictationController(
+        factory = factory,
+        callback = object : VoiceDictationController.Callback {
+            override fun onVoiceSessionChanged(snapshot: VoiceSessionSnapshot) { rec.last = snapshot }
+            override fun onVoiceFinalText(sessionId: Long, spokenText: String) { rec.finals.add(spokenText) }
+            override fun onVoiceError(errorCode: String, userMessage: String) { rec.errors.add(errorCode) }
+        },
+        logInfo = {},
+        logWarn = {},
+        logError = {},
+        scheduleDelay = { _, r -> rec.scheduled.add(r) },
+        cancelDelay = {},
+    )
+
+    @Test
+    fun pauseKeepsTheLastWordsTheRecognizerIsStillFinalizing() {
+        val factory = FakeVoiceFactory()
+        val rec = Recorder()
+        val controller = controllerWith(factory, rec)
+        assertTrue(controller.start())
+        val r1 = factory.created[0]
+        r1.listener.onReadyForSpeech()
+        r1.listener.onSegmentText("first part")
+        r1.listener.onPartialText("second pa")
+
+        controller.pause()
+        assertEquals("Pause asks for the last words instead of canceling", 1, r1.stopped)
+        assertEquals(0, r1.canceled)
+        assertEquals(VoiceSessionState.FINISHING, controller.snapshot().state)
+
+        r1.listener.onFinalText("second part")
+        assertEquals(VoiceSessionState.PAUSED, controller.snapshot().state)
+        assertEquals(listOf("first part", "second part"), controller.snapshot().finalizedSegments)
+        assertTrue("Pausing never inserts", rec.finals.isEmpty())
+
+        // A segmented session ends with its last segment, then the session end.
+        assertTrue(controller.resume())
+        val r2 = factory.created[1]
+        r2.listener.onReadyForSpeech()
+        controller.pause()
+        r2.listener.onSegmentText("third part")
+        r2.listener.onEndOfSegmentedSession()
+        assertEquals(VoiceSessionState.PAUSED, controller.snapshot().state)
+        assertEquals("first part second part third part", controller.snapshot().finalizedText)
+
+        // Silence while finalizing for a pause still pauses; nothing was lost.
+        assertTrue(controller.resume())
+        val r3 = factory.created[2]
+        r3.listener.onReadyForSpeech()
+        controller.pause()
+        r3.listener.onError(SpeechRecognizer.ERROR_NO_MATCH)
+        assertEquals(VoiceSessionState.PAUSED, controller.snapshot().state)
+        assertNull(controller.snapshot().errorCode)
+        assertTrue(rec.finals.isEmpty())
+        assertTrue(rec.errors.isEmpty())
+    }
+
+    @Test
+    fun pausingBeforeTheRecognizerIsReadyPausesAtOnce() {
+        val factory = FakeVoiceFactory()
+        val rec = Recorder()
+        val controller = controllerWith(factory, rec)
+        assertTrue(controller.start())
+        controller.pause()
+        assertEquals(VoiceSessionState.PAUSED, controller.snapshot().state)
+        assertEquals(0, factory.created[0].stopped)
+        assertEquals(1, factory.created[0].canceled)
+    }
+
+    @Test
+    fun aFinalizationTimeoutKeepsTheDraftUnsentAndSaysTheLastWordsWereLost() {
+        val factory = FakeVoiceFactory()
+        val rec = Recorder()
+        val controller = controllerWith(factory, rec)
+        assertTrue(controller.start())
+        factory.created[0].listener.onReadyForSpeech()
+        factory.created[0].listener.onSegmentText("kept words")
+
+        controller.stop()
+        rec.scheduled.last().run()
+        assertTrue("Nothing is inserted without the last words", rec.finals.isEmpty())
+        assertEquals(VoiceSessionState.INTERRUPTED, controller.snapshot().state)
+        assertEquals("VOICE_STOP_TIMEOUT", controller.snapshot().errorCode)
+        assertEquals("kept words", controller.snapshot().finalizedText)
+
+        // Insert from the interrupted state inserts what was kept.
+        controller.stop()
+        assertEquals(listOf("kept words"), rec.finals)
+
+        // The same holds when finalizing for a pause.
+        assertTrue(controller.start())
+        factory.created[1].listener.onReadyForSpeech()
+        factory.created[1].listener.onSegmentText("more words")
+        controller.pause()
+        rec.scheduled.last().run()
+        assertEquals(VoiceSessionState.INTERRUPTED, controller.snapshot().state)
+        assertEquals("VOICE_STOP_TIMEOUT", controller.snapshot().errorCode)
+        assertEquals("more words", controller.snapshot().finalizedText)
+        assertEquals(listOf("kept words"), rec.finals)
+    }
+
+    @Test
+    fun aStaleFinalizationTimeoutCannotEndALaterAttemptInTheSameSession() {
+        val factory = FakeVoiceFactory()
+        val rec = Recorder()
+        val controller = controllerWith(factory, rec)
+        assertTrue(controller.start())
+        val sid = controller.activeSessionId
+        factory.created[0].listener.onReadyForSpeech()
+        factory.created[0].listener.onSegmentText("one")
+
+        // Insert, then Pause while finalizing, then Resume and Insert again: one session throughout.
+        controller.stop()
+        val firstTimeout = rec.scheduled.last()
+        controller.pause()
+        factory.created[0].listener.onFinalText("two")
+        assertEquals(VoiceSessionState.PAUSED, controller.snapshot().state)
+        assertTrue(controller.resume())
+        factory.created[1].listener.onReadyForSpeech()
+        controller.stop()
+        assertEquals(sid, controller.activeSessionId)
+        val secondTimeout = rec.scheduled.last()
+        assertTrue(firstTimeout !== secondTimeout)
+
+        firstTimeout.run()
+        assertEquals(VoiceSessionState.FINISHING, controller.snapshot().state)
+        assertTrue(rec.finals.isEmpty())
+
+        factory.created[1].listener.onFinalText("three")
+        assertEquals(listOf("one two three"), rec.finals)
+        secondTimeout.run()
+        assertEquals(VoiceSessionState.IDLE, controller.snapshot().state)
+        assertEquals(listOf("one two three"), rec.finals)
+    }
+
+    @Test
+    fun insertWhileFinalizingForAPauseWaitsForTheLastWords() {
+        val factory = FakeVoiceFactory()
+        val rec = Recorder()
+        val controller = controllerWith(factory, rec)
+        assertTrue(controller.start())
+        factory.created[0].listener.onReadyForSpeech()
+        factory.created[0].listener.onSegmentText("start")
+        controller.pause()
+        controller.stop()
+        assertEquals(VoiceSessionState.FINISHING, controller.snapshot().state)
+        assertTrue(rec.finals.isEmpty())
+        factory.created[0].listener.onFinalText("end")
+        assertEquals(listOf("start end"), rec.finals)
+    }
+
+    @Test
+    fun aFieldChangeWhileInsertingPausesWithTheLastWordsInsteadOfDroppingThem() {
+        val factory = FakeVoiceFactory()
+        val rec = Recorder()
+        val controller = controllerWith(factory, rec)
+        assertTrue(controller.start())
+        factory.created[0].listener.onReadyForSpeech()
+        factory.created[0].listener.onSegmentText("start")
+        controller.stop()
+        controller.markHostTargetChanged()
+        assertEquals(0, factory.created[0].canceled)
+        factory.created[0].listener.onFinalText("end")
+        assertEquals(VoiceSessionState.PAUSED, controller.snapshot().state)
+        assertTrue(controller.snapshot().targetChanged)
+        assertEquals("start end", controller.snapshot().finalizedText)
+        assertTrue("Nothing reaches the new field without Insert here", rec.finals.isEmpty())
+    }
+
+    @Test
+    fun aRecoveredDraftOpensPausedWithoutTheMicrophone() {
+        val factory = FakeVoiceFactory()
+        val rec = Recorder()
+        val controller = controllerWith(factory, rec)
+        assertTrue(controller.restorePausedDraft("words from before", recovered = true))
+        val snap = controller.snapshot()
+        assertEquals(VoiceSessionState.PAUSED, snap.state)
+        assertTrue(snap.recoveredDraft)
+        assertTrue(snap.targetChanged)
+        assertTrue(factory.created.isEmpty())
+        assertTrue(rec.finals.isEmpty())
+
+        // A draft kept after a failed insert is not a recovered one.
+        controller.cancel()
+        assertTrue(controller.restorePausedDraft("kept"))
+        assertFalse(controller.snapshot().recoveredDraft)
+
+        // A fresh start never carries the flag.
+        controller.cancel()
+        assertTrue(controller.start())
+        assertFalse(controller.snapshot().recoveredDraft)
+        assertTrue(controller.snapshot().finalizedSegments.isEmpty())
+    }
+
+    @Test
+    fun thePersistedDraftIsExactlyTheActiveSessionsFinalizedText() {
+        val factory = FakeVoiceFactory()
+        val rec = Recorder()
+        val controller = controllerWith(factory, rec)
+        assertNull(controller.snapshot().persistableDraft)
+        assertTrue(controller.start())
+        assertNull("A session with nothing finalized clears the saved draft", rec.last.persistableDraft)
+        factory.created[0].listener.onReadyForSpeech()
+        factory.created[0].listener.onPartialText("not final")
+        assertNull(rec.last.persistableDraft)
+        factory.created[0].listener.onSegmentText("only segment")
+        assertEquals("only segment", rec.last.persistableDraft)
+
+        // Undoing the only segment clears it from storage too.
+        assertTrue(controller.undoLastSegment())
+        assertNull(rec.last.persistableDraft)
+
+        factory.created[0].listener.onSegmentText("again")
+        assertEquals("again", rec.last.persistableDraft)
+        controller.cancel()
+        assertNull(rec.last.persistableDraft)
+    }
 }

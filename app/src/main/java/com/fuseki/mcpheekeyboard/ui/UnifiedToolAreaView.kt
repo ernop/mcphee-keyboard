@@ -1610,7 +1610,9 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             if (segCount > 0) {
                 append("  \u00b7  ").append(segLabel)
             }
-            if (session.targetChanged) {
+            if (session.recoveredDraft) {
+                append("  \u00b7  recovered draft")
+            } else if (session.targetChanged) {
                 append("  \u00b7  field changed")
             }
         }

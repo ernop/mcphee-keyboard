@@ -113,6 +113,7 @@ import com.fuseki.mcpheekeyboard.ui.McpheePanelView
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
 import com.fuseki.mcpheekeyboard.ui.UnifiedToolAreaView
 import com.fuseki.mcpheekeyboard.voice.VoiceDictationController
+import com.fuseki.mcpheekeyboard.voice.VoiceDraftStore
 import com.fuseki.mcpheekeyboard.voice.VoiceSessionSnapshot
 import com.fuseki.mcpheekeyboard.voice.VoiceSessionState
 import com.fuseki.mcpheekeyboard.voice.VoiceTextFormatter
@@ -364,6 +365,9 @@ class KeyboardService :
     )
 
     private var voiceController: VoiceDictationController? = null
+
+    /** Opened on first use; every use sits behind [isUserUnlocked], since it throws before unlock. */
+    private val voiceDraftStore by lazy { VoiceDraftStore(this, prefsStore) }
     private var voiceSession: VoiceSessionSnapshot = VoiceSessionSnapshot()
     private val voiceListening: Boolean get() = voiceSession.isActive
     private var activeVoiceAnchor: VoiceSessionAnchor? = null
@@ -508,14 +512,8 @@ class KeyboardService :
             callback = object : VoiceDictationController.Callback {
                 override fun onVoiceSessionChanged(snapshot: VoiceSessionSnapshot) {
                     voiceSession = snapshot
-                    if (isUserUnlocked() && !isSensitiveFieldSession() && ::prefsStore.isInitialized) {
-                        prefsStore.voiceDraftText = if (snapshot.isActive && snapshot.hasFinalizedText) {
-                            snapshot.finalizedText
-                        } else if (!snapshot.isActive) {
-                            null
-                        } else {
-                            prefsStore.voiceDraftText
-                        }
+                    if (isUserUnlocked() && ::prefsStore.isInitialized) {
+                        voiceDraftStore.draft = if (isSensitiveFieldSession()) null else snapshot.persistableDraft
                     }
                     renderStrip()
                 }
@@ -3452,7 +3450,7 @@ class KeyboardService :
     private fun cancelVoiceDictation() {
         activeVoiceAnchor = null
         if (isUserUnlocked() && ::prefsStore.isInitialized) {
-            prefsStore.voiceDraftText = null
+            voiceDraftStore.draft = null
         }
         voiceController?.cancel()
     }
@@ -3505,6 +3503,15 @@ class KeyboardService :
             syncDrawerVisibility()
         }
         clearTransientNotice(render = false)
+        val recoveredDraft = voiceDraftStore.draft
+        if (recoveredDraft != null) {
+            // Nothing records which field an earlier process's draft was spoken for, so it opens
+            // paused and reaches this field only through an explicit Insert here.
+            if (vc.restorePausedDraft(recoveredDraft, recovered = true)) {
+                recordUiTelemetry("voice_dictation", "recover_draft")
+            }
+            return
+        }
         composingWord.finish(ic)
         val startTarget = readVoiceTargetSnapshot(ic)
         when (val check = TextEditPlanner.verifyVoiceStartTarget(startTarget)) {
@@ -3517,8 +3524,7 @@ class KeyboardService :
             TextEditPlanner.VoiceTargetVerification.Verified -> Unit
         }
         val verifiedStart = startTarget!!
-        val recoveredDraft = prefsStore.voiceDraftText
-        if (vc.start(initialDraft = recoveredDraft)) {
+        if (vc.start()) {
             recordUiTelemetry("voice_dictation", "start")
             activeVoiceAnchor = VoiceSessionAnchor(
                 sessionId = vc.activeSessionId,
@@ -3712,7 +3718,7 @@ class KeyboardService :
             currentFieldLooksEmpty = false
         }
         if (isUserUnlocked() && ::prefsStore.isInitialized) {
-            prefsStore.voiceDraftText = null
+            voiceDraftStore.draft = null
         }
 
         if (addTrailingSpace && formatted.endsWith(" ")) {

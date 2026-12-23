@@ -126,15 +126,17 @@ class PrefsStore(context: Context) {
         get() = prefs.getBoolean(KEY_WRITING_ARCHIVE, false)
         set(value) = prefs.edit().putBoolean(KEY_WRITING_ARCHIVE, value).apply()
 
-    /** Volatile private voice draft persisted across process kills; wiped on Insert or Cancel. */
-    var voiceDraftText: String?
-        get() = prefs.getString(KEY_VOICE_DRAFT_TEXT, null)?.takeIf { it.isNotBlank() }
-        set(value) {
-            val editor = prefs.edit()
-            if (value.isNullOrBlank()) editor.remove(KEY_VOICE_DRAFT_TEXT)
-            else editor.putString(KEY_VOICE_DRAFT_TEXT, value)
-            editor.apply()
-        }
+    /**
+     * A voice draft that builds 136 to 146 kept here, in device-protected storage, which is
+     * readable before first unlock. [com.fuseki.mcpheekeyboard.voice.VoiceDraftStore] moves it to
+     * credential-protected storage and removes this copy.
+     */
+    val legacyVoiceDraft: String?
+        get() = prefs.getString(KEY_LEGACY_VOICE_DRAFT_TEXT, null)?.takeIf { it.isNotBlank() }
+
+    fun removeLegacyVoiceDraft() {
+        check(prefs.edit().remove(KEY_LEGACY_VOICE_DRAFT_TEXT).commit()) { "LEGACY_VOICE_DRAFT_REMOVE_FAILED" }
+    }
 
     var pendingRetiredLayoutNotice: String?
         get() = prefs.getString(KEY_RETIRED_LAYOUT_NOTICE, null)?.takeIf { it.isNotBlank() }
@@ -624,7 +626,7 @@ class PrefsStore(context: Context) {
         private const val KEY_SLIDE_TYPING = "slide_typing_enabled"
         private const val KEY_TELEMETRY = "telemetry_enabled"
         private const val KEY_WRITING_ARCHIVE = "writing_archive_enabled"
-        private const val KEY_VOICE_DRAFT_TEXT = "voice_draft_text"
+        private const val KEY_LEGACY_VOICE_DRAFT_TEXT = "voice_draft_text"
         private const val KEY_LAYOUT_MIGRATED_V2 = "layout_migrated_v2"
         private const val KEY_RETIRED_LAYOUT_NOTICE = "retired_layout_notice"
         private const val KEY_PINNED_LAYOUTS = "pinned_layout_ids"
