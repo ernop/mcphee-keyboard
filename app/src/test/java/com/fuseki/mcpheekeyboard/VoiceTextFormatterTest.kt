@@ -978,6 +978,22 @@ class VoiceTextFormatterTest {
     }
 
     @Test
+    fun onlyCancelAndPrivateFieldsDiscardDictatedWords() {
+        val src = listOf(java.io.File("src/main/java"), java.io.File("app/src/main/java")).first { it.isDirectory }
+        val text = java.io.File(src, "com/fuseki/mcpheekeyboard/KeyboardService.kt").readText()
+        val starts = Regex("""(?m)^    (?:override |private |internal )*fun """).findAll(text).map { it.range.first }.toList() + text.length
+        val callers = starts.zipWithNext().map { (a, b) -> text.substring(a, b) }
+            .filter { "cancelVoiceDictation()" in it && !it.contains("fun cancelVoiceDictation(") }
+            .map { it.substringAfter("fun ").substringBefore("(") }
+            .toSet()
+        assertEquals(setOf("onCancelVoiceInput", "markSensitivePasteForCurrentField", "setAsideVoiceDictation"), callers)
+        for (name in listOf("onKeyPress", "onSwipeGesture", "onOpenFullScreenWriter", "onOpenSettings")) {
+            val body = text.substringAfter("override fun $name(").substringBefore("\n    override fun ")
+            assertTrue("$name sets voice aside", "setAsideVoiceDictation()" in body)
+        }
+    }
+
+    @Test
     fun theVoiceCommitHasNoPathIntoAFieldItWasNotAnchoredTo() {
         val src = listOf(java.io.File("src/main/java"), java.io.File("app/src/main/java")).first { it.isDirectory }
         val text = java.io.File(src, "com/fuseki/mcpheekeyboard/KeyboardService.kt").readText()

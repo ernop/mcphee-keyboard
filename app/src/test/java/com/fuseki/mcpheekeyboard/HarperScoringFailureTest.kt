@@ -16,7 +16,7 @@ class HarperScoringFailureTest {
     fun aNativeFailureIsReportedOnceAndEveryLaterScoreIsNoEvidence() {
         HarperGrammarBridge.ensureLoaded()
         val reported = mutableListOf<String>()
-        HarperGrammarBridge.onScoringFailure = { reported.add(it) }
+        HarperGrammarBridge.setScoringFailureListener { reported.add(it) }
         try {
             val scores = HarperGrammarBridge.scoreCandidatesIfLoaded("this", "", listOf("hear", "year"))
             assertNotNull(scores)
@@ -28,8 +28,13 @@ class HarperScoringFailureTest {
             assertEquals(listOf("HARPER_JNI_SCORE_NULL"), reported)
             assertEquals("HARPER_JNI_SCORE_NULL", HarperGrammarBridge.scoringFailure)
             assertNull(HarperGrammarBridge.scoreCandidatesIfLoaded("this", "", listOf("hear", "year")))
+
+            // A listener set after the failure (a warm-up failure comes before the service) hears it once.
+            val late = mutableListOf<String>()
+            HarperGrammarBridge.setScoringFailureListener { late.add(it) }
+            assertEquals(listOf("HARPER_JNI_SCORE_NULL"), late)
         } finally {
-            HarperGrammarBridge.onScoringFailure = null
+            HarperGrammarBridge.setScoringFailureListener(null)
             HarperGrammarBridge.resetScoringFailureForTest()
         }
     }
@@ -40,7 +45,11 @@ class HarperScoringFailureTest {
         val service = File(src, "com/fuseki/mcpheekeyboard/KeyboardService.kt").readText()
         assertFalse("the input thread must not call the throwing variant", "HarperGrammarBridge.scoreCandidates(" in service)
         assertEquals(3, Regex("""HarperGrammarBridge(::|\.)scoreCandidatesIfLoaded""").findAll(service).count())
-        assertTrue("HarperGrammarBridge.onScoringFailure = {" in service)
+        assertTrue("HarperGrammarBridge.setScoringFailureListener {" in service)
+        val bridge = File(src, "com/fuseki/mcpheekeyboard/mcphee/HarperGrammarBridge.kt").readText()
+        val warmup = bridge.substringAfter("fun ensureLoaded()").substringBefore("\n    }\n")
+        assertFalse("a scoring warm-up failure must not stop grammar linting from loading", "HARPER_JNI_SCORE_WARMUP_NULL: " in warmup)
+        assertTrue("reportScoringFailure(\"HARPER_JNI_SCORE_WARMUP_NULL\")" in warmup)
         val suggester = File(src, "com/fuseki/mcpheekeyboard/suggest/TapWordSuggester.kt").readText()
         val call = suggester.indexOf("grammarScorer(prefixClause")
         assertTrue(call > 0)

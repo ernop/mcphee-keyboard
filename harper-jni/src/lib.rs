@@ -695,7 +695,7 @@ pub extern "system" fn Java_com_fuseki_mcpheekeyboard_mcphee_HarperGrammarBridge
         };
         let suff: String = match env.get_string(&suffix) {
             Ok(s) => s.into(),
-            Err(_) => String::new(),
+            Err(_) => return std::ptr::null_mut(),
         };
         let cands_raw: String = match env.get_string(&candidates_json) {
             Ok(s) => s.into(),

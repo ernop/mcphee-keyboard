@@ -508,7 +508,7 @@ class KeyboardService :
         }
         SwipeEngineHolder.updateLayoutGeometry(KeyboardLayout.computeKeyGeometry(prefsStore.qwertyDesign))
         SwipeEngineHolder.ensureStarted(this)
-        HarperGrammarBridge.onScoringFailure = { code ->
+        HarperGrammarBridge.setScoringFailureListener { code ->
             Log.e(TAG, "HARPER_SCORE_FAILED code=$code")
             serviceScope.launch {
                 recordUiTelemetry("grammar_scoring", "score", outcome = "error", errorCode = code)
@@ -722,7 +722,7 @@ class KeyboardService :
         // Caret at 0 or -1 does not prove the field is empty; wait for a confirmed surrounding read.
         currentFieldLooksEmpty = false
         if (activeVoiceAnchor != null && currentInputConnection !== activeVoiceAnchor?.inputConnection) {
-            pauseOrCancelVoiceOnTargetChange()
+            setAsideVoiceDictation()
         }
 
         if (fieldChanged) {
@@ -741,7 +741,7 @@ class KeyboardService :
             invalidateLocalTypingState()
             clearAutoInsertedSpace()
             suppressedReSuggest = null
-            pauseOrCancelVoiceOnTargetChange()
+            setAsideVoiceDictation()
             lastSwipeState = null
             lastAutoCorrectState = null
             lastRevertedAutoCorrect = null
@@ -935,7 +935,7 @@ class KeyboardService :
             val newHi = maxOf(newSelStart, newSelEnd)
             val matchesAnchor = newLo == voiceAnchor.target.selStart && newHi == voiceAnchor.target.selEnd
             if (!matchesAnchor) {
-                pauseOrCancelVoiceOnTargetChange()
+                setAsideVoiceDictation()
                 if (!voiceSession.isActive) {
                     showTransientNotice("Voice canceled: cursor moved")
                 }
@@ -1014,7 +1014,7 @@ class KeyboardService :
             clipboardRepository?.markCurrentClipboardSuppressed()
         }
         closeTelemetrySession(currentInputConnection, closeReason = "view_finish")
-        pauseOrCancelVoiceOnTargetChange()
+        setAsideVoiceDictation()
         keyboardView?.dismissPopups()
         activeTapTrace.clear()
         invalidateLocalTypingState()
@@ -1049,7 +1049,7 @@ class KeyboardService :
         activeVoiceAnchor = null
         voiceController?.destroy()
         voiceController = null
-        HarperGrammarBridge.onScoringFailure = null
+        HarperGrammarBridge.setScoringFailureListener(null)
         closeTelemetrySession(ic = null, closeReason = "service_destroy")
         unregisterUserUnlockedReceiver()
         endEditSession()
@@ -1609,9 +1609,7 @@ class KeyboardService :
         tapMetrics: KeyboardView.KeyTapMetrics?,
     ) {
         val ic = currentInputConnection ?: return
-        if (voiceListening || activeVoiceAnchor != null) {
-            cancelVoiceDictation()
-        }
+        setAsideVoiceDictation()
         val isNonMutatingUiKey = keyCode == KeyCode.SHIFT ||
             keyCode == KeyCode.SYMBOLS ||
             keyCode == KeyCode.LETTERS ||
@@ -1862,9 +1860,7 @@ class KeyboardService :
         tapMetrics: KeyboardView.KeyTapMetrics?,
     ) {
         val ic = currentInputConnection ?: return
-        if (voiceListening || activeVoiceAnchor != null) {
-            cancelVoiceDictation()
-        }
+        setAsideVoiceDictation()
         val decoder = SwipeEngineHolder.decoderOrNull() ?: return
         inputGeneration++
         feedbackLatency.onInput(tapMetrics?.downTsMs ?: SystemClock.uptimeMillis())
@@ -3133,7 +3129,7 @@ class KeyboardService :
             showTransientNotice("McPhee Writer is disabled in numeric fields")
             return
         }
-        cancelVoiceDictation()
+        setAsideVoiceDictation()
         writerReturnJob?.cancel()
         writerReturnJob = null
         val ic = currentInputConnection
@@ -3293,7 +3289,7 @@ class KeyboardService :
     override fun onOpenSettings() {
         if (!isUserUnlocked()) return
         recordUiTelemetry("panel_settings", "open")
-        cancelVoiceDictation()
+        setAsideVoiceDictation()
         val intent = Intent(this, SettingsActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
@@ -3485,6 +3481,7 @@ class KeyboardService :
         }
     }
 
+    /** Discards the session and the stored draft: only for Cancel and private fields. */
     private fun cancelVoiceDictation() {
         activeVoiceAnchor = null
         if (isUserUnlocked() && ::prefsStore.isInitialized) {
@@ -3493,7 +3490,6 @@ class KeyboardService :
         voiceController?.cancel()
     }
 
-    /** Saves or deletes the unsent draft; a failed write is reported, since a deleted draft must stay deleted. */
     /** Writes or deletes the stored draft; a failure is logged and shown, and returned. */
     private fun saveVoiceDraft(draft: VoiceDraft?): Boolean {
         if (voiceDraftStore.save(draft)) return true
@@ -3502,12 +3498,17 @@ class KeyboardService :
         return false
     }
 
-    private fun pauseOrCancelVoiceOnTargetChange() {
+    /**
+     * Something other than Cancel took over (a field change, a key, a slide, Writer, Settings):
+     * words already spoken stay as a paused draft for Insert here, words still being recognized
+     * finish into it, and a stored draft not yet on the deck is left alone. Only Cancel and a
+     * private field discard dictated words.
+     */
+    private fun setAsideVoiceDictation() {
+        activeVoiceAnchor = null
         val vc = voiceController ?: return
         if (!voiceSession.isActive) return
-        // Words still being recognized count too: pausing lets them finish into the draft.
         if (voiceSession.hasAnyText && !isSensitiveFieldSession() && isUserUnlocked()) {
-            activeVoiceAnchor = null
             vc.markHostTargetChanged()
         } else {
             cancelVoiceDictation()

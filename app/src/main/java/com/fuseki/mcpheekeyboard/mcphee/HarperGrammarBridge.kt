@@ -1,5 +1,6 @@
 package com.fuseki.mcpheekeyboard.mcphee
 
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -38,9 +39,18 @@ object HarperGrammarBridge {
     var scoringFailure: String? = null
         private set
 
-    /** Told once, with the error code, when candidate scoring fails and is switched off. */
     @Volatile
-    var onScoringFailure: ((String) -> Unit)? = null
+    private var scoringFailureListener: ((String) -> Unit)? = null
+
+    /**
+     * Tells [listener] once, with the error code, when candidate scoring fails and is switched off;
+     * a failure that came before the listener (during warm-up) is told at once.
+     */
+    @Synchronized
+    fun setScoringFailureListener(listener: ((String) -> Unit)?) {
+        scoringFailureListener = listener
+        scoringFailure?.let { code -> listener?.invoke(code) }
+    }
 
     @JvmStatic
     private external fun nativeLint(text: String, profile: String): String?
@@ -68,9 +78,11 @@ object HarperGrammarBridge {
             if (warmup.isEmpty()) {
                 throw IllegalStateException("HARPER_JNI_WARMUP_EMPTY: nativeLint warmup returned empty string")
             }
-            // Builds candidate scoring's own linter here, so the first scored key press does not.
-            nativeScoreCandidates("Warmup", "", "[\"check\"]")
-                ?: throw IllegalStateException("HARPER_JNI_SCORE_WARMUP_NULL: nativeScoreCandidates warmup returned null")
+            // Builds candidate scoring's own linter here, so the first scored key press does not. A
+            // failure here switches scoring off like any other; grammar linting does not depend on it.
+            if (nativeScoreCandidates("Warmup", "", "[\"check\"]") == null) {
+                reportScoringFailure("HARPER_JNI_SCORE_WARMUP_NULL")
+            }
             loadedVersion = ver
             return ver
         }
@@ -156,7 +168,17 @@ object HarperGrammarBridge {
             reportScoringFailure("HARPER_JNI_SCORE_NULL")
             return null
         }
-        return json.decodeFromString<List<Float>>(rawJson).toFloatArray()
+        val scores = try {
+            json.decodeFromString<List<Float>>(rawJson)
+        } catch (err: SerializationException) {
+            reportScoringFailure("HARPER_JNI_SCORE_JSON_INVALID")
+            return null
+        }
+        if (scores.size != candidates.size) {
+            reportScoringFailure("HARPER_JNI_SCORE_SIZE_MISMATCH")
+            return null
+        }
+        return scores.toFloatArray()
     }
 
     private fun scoreCandidatesLoaded(
@@ -182,7 +204,7 @@ object HarperGrammarBridge {
     private fun reportScoringFailure(code: String) {
         if (scoringFailure != null) return
         scoringFailure = code
-        onScoringFailure?.invoke(code)
+        scoringFailureListener?.invoke(code)
     }
 
     /** Test seam: the failure as the native scorer would cause it. */
