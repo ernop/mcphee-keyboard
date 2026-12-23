@@ -249,15 +249,18 @@ object TextEditPlanner {
         return VoiceTargetVerification.Verified
     }
 
-    /** What a field read after a voice insert proves. */
+    /**
+     * What a field read after a voice insert shows. Only [INSERTED] is proof; the others keep the
+     * draft marked as possibly inserted, since no read of a window can show the whole field.
+     */
     enum class VoiceInsertReadback {
         /** The words are in the field where they were sent, as sent. */
         INSERTED,
 
-        /** The whole field reads exactly as before, cursor included: inserting again is safe. */
-        NOT_APPLIED,
+        /** The extracted window and selection read exactly as before (most likely ignored). */
+        WINDOW_UNCHANGED,
 
-        /** Neither is proven: the words may be in the field, whole, partly or rewritten. */
+        /** Anything else: the words may be in the field, whole, partly or rewritten. */
         UNCONFIRMED,
     }
 
@@ -266,11 +269,10 @@ object TextEditPlanner {
      * [textBeforeCaret] as returned for `inserted.length + pre.beforeSnippet.length` characters.
      *
      * The extracted-text path sets the cursor itself after `commitText`, so there the cursor proves
-     * nothing and only the whole extracted text decides: it must equal the old text with the words
-     * in place of the selection, or the old text exactly. The other path calls `commitText` alone,
-     * which moves the cursor only by inserting, so a cursor moved over exactly the words, with the
-     * text before and after them unchanged, shows the insert; nothing there proves that the insert
-     * was ignored, since bounded reads cannot see the rest of the field.
+     * nothing and only the extracted text decides: it must equal the old text with the words in
+     * place of the selection. The other path calls `commitText` alone, which moves the cursor only
+     * by inserting, so a cursor moved over exactly the words, with the text before and after them
+     * unchanged, shows the insert.
      */
     fun classifyVoiceInsert(
         pre: VoiceTargetSnapshot,
@@ -291,7 +293,7 @@ object TextEditPlanner {
             val expected = before.substring(0, pre.localSelStart) + inserted + before.substring(pre.localSelEnd)
             return when {
                 after == expected && caretAfterWords -> VoiceInsertReadback.INSERTED
-                after == before && post.selStart == pre.selStart && post.selEnd == pre.selEnd -> VoiceInsertReadback.NOT_APPLIED
+                after == before && post.selStart == pre.selStart && post.selEnd == pre.selEnd -> VoiceInsertReadback.WINDOW_UNCHANGED
                 else -> VoiceInsertReadback.UNCONFIRMED
             }
         }

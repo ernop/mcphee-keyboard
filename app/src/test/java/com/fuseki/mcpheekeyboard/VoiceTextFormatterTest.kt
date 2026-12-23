@@ -97,8 +97,8 @@ class VoiceTextFormatterTest {
             factory = factory,
             callback = object : VoiceDictationController.Callback {
                 override fun onVoiceStateChanged(listening: Boolean, partialText: String?) {}
-                override fun onVoiceFinalText(sessionId: Long, spokenText: String) {
-                    finals.add(sessionId to spokenText)
+                override fun onVoiceFinalText(sessionId: Long, draft: VoiceDraft) {
+                    finals.add(sessionId to draft.text)
                 }
                 override fun onVoiceError(errorCode: String, userMessage: String) {
                     errors.add(errorCode to userMessage)
@@ -134,8 +134,8 @@ class VoiceTextFormatterTest {
             factory = factory,
             callback = object : VoiceDictationController.Callback {
                 override fun onVoiceStateChanged(listening: Boolean, partialText: String?) {}
-                override fun onVoiceFinalText(sessionId: Long, spokenText: String) {
-                    finals.add(spokenText)
+                override fun onVoiceFinalText(sessionId: Long, draft: VoiceDraft) {
+                    finals.add(draft.text)
                 }
                 override fun onVoiceError(errorCode: String, userMessage: String) {
                     errors.add(errorCode)
@@ -170,8 +170,8 @@ class VoiceTextFormatterTest {
                 override fun onVoiceStateChanged(listening: Boolean, partialText: String?) {
                     states.add(listening to partialText)
                 }
-                override fun onVoiceFinalText(sessionId: Long, spokenText: String) {
-                    finals.add(sessionId to spokenText)
+                override fun onVoiceFinalText(sessionId: Long, draft: VoiceDraft) {
+                    finals.add(sessionId to draft.text)
                 }
                 override fun onVoiceError(errorCode: String, userMessage: String) {
                     errors.add(errorCode)
@@ -216,7 +216,7 @@ class VoiceTextFormatterTest {
             factory = factory,
             callback = object : VoiceDictationController.Callback {
                 override fun onVoiceStateChanged(listening: Boolean, partialText: String?) {}
-                override fun onVoiceFinalText(sessionId: Long, spokenText: String) {}
+                override fun onVoiceFinalText(sessionId: Long, draft: VoiceDraft) {}
                 override fun onVoiceError(errorCode: String, userMessage: String) {
                     errors.add(errorCode to userMessage)
                 }
@@ -250,7 +250,7 @@ class VoiceTextFormatterTest {
             factory = factory,
             callback = object : VoiceDictationController.Callback {
                 override fun onVoiceStateChanged(listening: Boolean, partialText: String?) {}
-                override fun onVoiceFinalText(sessionId: Long, spokenText: String) {}
+                override fun onVoiceFinalText(sessionId: Long, draft: VoiceDraft) {}
                 override fun onVoiceError(errorCode: String, userMessage: String) {
                     errors.add(errorCode to userMessage)
                 }
@@ -402,7 +402,7 @@ class VoiceTextFormatterTest {
             factory = factory,
             callback = object : VoiceDictationController.Callback {
                 override fun onVoiceStateChanged(listening: Boolean, partialText: String?) {}
-                override fun onVoiceFinalText(sessionId: Long, spokenText: String) {}
+                override fun onVoiceFinalText(sessionId: Long, draft: VoiceDraft) {}
                 override fun onVoiceError(errorCode: String, userMessage: String) {
                     errors.add(errorCode)
                 }
@@ -438,8 +438,8 @@ class VoiceTextFormatterTest {
                 override fun onVoiceSessionChanged(snapshot: VoiceSessionSnapshot) {
                     snapshots.add(snapshot)
                 }
-                override fun onVoiceFinalText(sessionId: Long, spokenText: String) {
-                    finals.add(sessionId to spokenText)
+                override fun onVoiceFinalText(sessionId: Long, draft: VoiceDraft) {
+                    finals.add(sessionId to draft.text)
                 }
                 override fun onVoiceError(errorCode: String, userMessage: String) {
                     errors.add(errorCode)
@@ -501,8 +501,8 @@ class VoiceTextFormatterTest {
         val controller = VoiceDictationController(
             factory = factory,
             callback = object : VoiceDictationController.Callback {
-                override fun onVoiceFinalText(sessionId: Long, spokenText: String) {
-                    finals.add(spokenText)
+                override fun onVoiceFinalText(sessionId: Long, draft: VoiceDraft) {
+                    finals.add(draft.text)
                 }
                 override fun onVoiceError(errorCode: String, userMessage: String) {}
             },
@@ -534,8 +534,10 @@ class VoiceTextFormatterTest {
 
     private class Recorder {
         val finals = mutableListOf<String>()
+        val finalDrafts = mutableListOf<VoiceDraft>()
         val errors = mutableListOf<String>()
         val scheduled = mutableListOf<Runnable>()
+        val saved = mutableListOf<VoiceDraft?>()
         var last = VoiceSessionSnapshot()
     }
 
@@ -543,8 +545,14 @@ class VoiceTextFormatterTest {
     private fun controllerWith(factory: FakeVoiceFactory, rec: Recorder) = VoiceDictationController(
         factory = factory,
         callback = object : VoiceDictationController.Callback {
-            override fun onVoiceSessionChanged(snapshot: VoiceSessionSnapshot) { rec.last = snapshot }
-            override fun onVoiceFinalText(sessionId: Long, spokenText: String) { rec.finals.add(spokenText) }
+            override fun onVoiceSessionChanged(snapshot: VoiceSessionSnapshot) {
+                rec.last = snapshot
+                rec.saved.add(snapshot.persistableDraft)
+            }
+            override fun onVoiceFinalText(sessionId: Long, draft: VoiceDraft) {
+                rec.finals.add(draft.text)
+                rec.finalDrafts.add(draft)
+            }
             override fun onVoiceError(errorCode: String, userMessage: String) { rec.errors.add(errorCode) }
         },
         logInfo = {},
@@ -922,6 +930,33 @@ class VoiceTextFormatterTest {
     }
 
     @Test
+    fun theFinishedTranscriptIsSavedBeforeTheSessionEnds() {
+        val factory = FakeVoiceFactory()
+        val rec = Recorder()
+        val controller = controllerWith(factory, rec)
+        assertTrue(controller.start())
+        factory.created[0].listener.onReadyForSpeech()
+        factory.created[0].listener.onSegmentText("one")
+        factory.created[0].listener.onPartialText("tw")
+        controller.stop()
+        factory.created[0].listener.onFinalText("two")
+        assertEquals(listOf(VoiceDraft("one two")), rec.finalDrafts)
+        // The last two snapshots: the whole transcript (saved), then the ended session (nothing).
+        assertEquals(listOf(VoiceDraft("one two"), null), rec.saved.takeLast(2))
+
+        // Words added to an unconfirmed draft keep its mark through to Insert.
+        assertTrue(controller.restorePausedDraft(VoiceDraft("maybe sent", insertUnconfirmed = true)))
+        assertTrue(controller.resume())
+        factory.created[1].listener.onReadyForSpeech()
+        factory.created[1].listener.onSegmentText("and more")
+        assertEquals(VoiceDraft("maybe sent and more", insertUnconfirmed = true), rec.last.persistableDraft)
+        controller.stop()
+        factory.created[1].listener.onFinalText("words")
+        assertEquals(VoiceDraft("maybe sent and more words", insertUnconfirmed = true), rec.finalDrafts.last())
+        assertEquals(VoiceDraft("maybe sent and more words", insertUnconfirmed = true), rec.saved[rec.saved.size - 2])
+    }
+
+    @Test
     fun anUnconfirmedInsertMarkStaysWithItsDraftOnly() {
         val factory = FakeVoiceFactory()
         val rec = Recorder()
@@ -930,7 +965,7 @@ class VoiceTextFormatterTest {
         assertTrue(rec.last.insertUnconfirmed)
         assertEquals(VoiceDraft("maybe sent", insertUnconfirmed = true), rec.last.persistableDraft)
         controller.stop()
-        assertEquals(listOf("maybe sent"), rec.finals)
+        assertEquals(listOf(VoiceDraft("maybe sent", insertUnconfirmed = true)), rec.finalDrafts)
         assertFalse(controller.snapshot().insertUnconfirmed)
 
         assertTrue(controller.restorePausedDraft(VoiceDraft("kept")))
@@ -951,10 +986,12 @@ class VoiceTextFormatterTest {
         assertTrue("verifyVoiceCommitTarget(anchor!!.target, liveTarget)" in commit)
         // The transcript is saved before the editor is touched, and deleted only after a read shows it arrived.
         val saved = commit.indexOf("if (!saveVoiceDraft(unsent)) {")
-        val marked = commit.indexOf("if (!saveVoiceDraft(unsent.copy(insertUnconfirmed = true))) {")
+        val marked = commit.indexOf("if (!saveVoiceDraft(attempted)) {")
         val firstEdit = minOf(commit.indexOf("commitPlannedReplacement("), commit.indexOf("ic.commitText("))
         assertTrue(saved in 0 until commit.indexOf("readVoiceTargetSnapshot(ic)"))
         assertTrue("the insert is marked unconfirmed on disk before the field is touched", marked in saved until firstEdit)
+        // After the first editor call, every kept draft keeps that mark.
+        assertFalse(commit.substring(firstEdit).contains("restorePausedDraft(unsent)"))
         val judged = commit.indexOf("TextEditPlanner.classifyVoiceInsert(")
         assertTrue(judged > firstEdit)
         assertEquals("only the private-field abort deletes before the read", 1, Regex("saveVoiceDraft\\(null\\)").findAll(commit.substring(0, judged)).count())

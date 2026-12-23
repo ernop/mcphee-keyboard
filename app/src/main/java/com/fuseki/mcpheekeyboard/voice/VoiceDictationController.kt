@@ -226,7 +226,8 @@ class VoiceDictationController internal constructor(
             }
             onVoiceStateChanged(listening = snapshot.isActive, partialText = preview)
         }
-        fun onVoiceFinalText(sessionId: Long, spokenText: String)
+        /** The finished transcript with its marks, already saved through an active snapshot. */
+        fun onVoiceFinalText(sessionId: Long, draft: VoiceDraft)
         fun onVoiceError(errorCode: String, userMessage: String)
     }
 
@@ -412,16 +413,7 @@ class VoiceDictationController internal constructor(
         }
 
         if (sessionState == VoiceSessionState.PAUSED || sessionState == VoiceSessionState.INTERRUPTED) {
-            val sid = currentSessionId
-            val text = VoiceTextFormatter.joinSegments(finalizedSegments)
-            resetToIdle()
-            if (text.isNotEmpty()) {
-                logInfo("VOICE_RESULT chars=${text.length} restarts=$restartCount")
-                callback.onVoiceFinalText(sid, text)
-            } else {
-                logWarn("VOICE_RESULT_EMPTY state=paused_or_interrupted")
-                callback.onVoiceError("VOICE_NO_MATCH", "No speech recognized")
-            }
+            commitTranscript("paused")
             return
         }
 
@@ -438,23 +430,12 @@ class VoiceDictationController internal constructor(
         }
 
         if (sessionState == VoiceSessionState.REARMING) {
-            val sid = currentSessionId
-            val text = VoiceTextFormatter.joinSegments(finalizedSegments)
-            resetToIdle()
-            if (text.isNotEmpty()) {
-                logInfo("VOICE_RESULT_REARM_COMMIT chars=${text.length} restarts=$restartCount")
-                callback.onVoiceFinalText(sid, text)
-            } else {
-                callback.onVoiceError("VOICE_NO_MATCH", "No speech recognized")
-            }
+            commitTranscript("rearming")
             return
         }
 
         val rec = recognizer ?: run {
-            val sid = currentSessionId
-            val text = VoiceTextFormatter.joinSegments(finalizedSegments)
-            resetToIdle()
-            if (text.isNotEmpty()) callback.onVoiceFinalText(sid, text)
+            commitTranscript("no_recognizer")
             return
         }
 
@@ -507,16 +488,7 @@ class VoiceDictationController internal constructor(
                 reportLostWords()
                 return
             }
-            val joined = VoiceTextFormatter.joinSegments(finalizedSegments)
-            val restarts = restartCount
-            resetToIdle()
-            if (joined.isNotEmpty()) {
-                logInfo("VOICE_RESULT chars=${joined.length} restarts=$restarts")
-                callback.onVoiceFinalText(sid, joined)
-            } else {
-                logWarn("VOICE_RESULT_EMPTY restarts=$restarts")
-                callback.onVoiceError("VOICE_NO_MATCH", "No speech recognized")
-            }
+            commitTranscript("finalized")
             return
         }
         logWarn("VOICE_FINISH_INCOMPLETE sid=$sid code=${failure.code} intent=$finishIntent segs=${finalizedSegments.size}")
@@ -525,6 +497,26 @@ class VoiceDictationController internal constructor(
         } else {
             resetToIdle()
             callback.onVoiceError(failure.code, failure.message)
+        }
+    }
+
+    /**
+     * Ends the session and hands its transcript to Insert. The transcript, last words and marks
+     * included, is emitted in an active snapshot first, so it is saved before the session state
+     * is cleared and a process death in between cannot lose it.
+     */
+    private fun commitTranscript(from: String) {
+        val sid = currentSessionId
+        val restarts = restartCount
+        val draft = snapshot().persistableDraft
+        if (draft != null) emitSnapshot()
+        resetToIdle()
+        if (draft != null) {
+            logInfo("VOICE_RESULT from=$from chars=${draft.text.length} restarts=$restarts")
+            callback.onVoiceFinalText(sid, draft)
+        } else {
+            logWarn("VOICE_RESULT_EMPTY from=$from restarts=$restarts")
+            callback.onVoiceError("VOICE_NO_MATCH", "No speech recognized")
         }
     }
 

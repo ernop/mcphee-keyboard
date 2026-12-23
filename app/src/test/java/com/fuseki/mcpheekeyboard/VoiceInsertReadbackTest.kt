@@ -6,8 +6,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 /**
- * The field read after a voice insert decides whether its draft is deleted (INSERTED), kept for
- * a safe retry (NOT_APPLIED), or kept marked as possibly inserted (UNCONFIRMED).
+ * The field read after a voice insert decides whether its draft is deleted (INSERTED) or kept
+ * marked as possibly inserted (WINDOW_UNCHANGED, UNCONFIRMED).
  */
 class VoiceInsertReadbackTest {
 
@@ -54,8 +54,9 @@ class VoiceInsertReadbackTest {
         // Ignored: the keyboard moved the cursor past an unchanged selection of the same length.
         val cat = extracted("Cat ", 0, 4)
         assertEquals(VoiceInsertReadback.UNCONFIRMED, judge(cat, "Dog ", "Cat ", extracted("Cat ", 4)))
-        // Ignored with the selection still in place: the whole field reads as before.
-        assertEquals(VoiceInsertReadback.NOT_APPLIED, judge(cat, "Dog ", "Cat ", extracted("Cat ", 0, 4)))
+        // Ignored with the selection still in place: the window reads as before (still kept marked,
+        // since a window cannot show the rest of the field).
+        assertEquals(VoiceInsertReadback.WINDOW_UNCHANGED, judge(cat, "Dog ", "Cat ", extracted("Cat ", 0, 4)))
         // Ignored with the cursor moved inside text that differs from the words.
         val mid = extracted("abc defgh ijk", 4)
         assertEquals(VoiceInsertReadback.UNCONFIRMED, judge(mid, "xy ", "abc defgh ijk", extracted("abc defgh ijk", 7)))
