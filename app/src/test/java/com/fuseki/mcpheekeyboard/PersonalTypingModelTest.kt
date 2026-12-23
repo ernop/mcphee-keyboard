@@ -469,4 +469,29 @@ class PersonalTypingModelTest {
         assertEquals("THE", suggester.suggestForBoundary("teh", previousWord = "on").first().word)
     }
 
+
+    @Test
+    fun anUnresolvedCasingIsUnknownAndASavedSpellingOutranksAScoredDuplicate() {
+        val knowledge = com.fuseki.mcpheekeyboard.knowledge.InMemoryPersonalKnowledge()
+        knowledge.addCustomWord("McPhee")
+        knowledge.addCustomWord("THE")
+        val snap = knowledge.snapshot()
+        val suggester = loadSuggester()
+        suggester.updateUserLists(snap.customWords.values, snap.ignoredWords)
+        val builder = PersonalTypingModel.Builder(isVerifiedWord = { w -> suggester.isVerifiedWord(w) })
+        // Three casings, none accepted by most: unresolved, so the saved spelling writes it.
+        for (form in listOf("McPhee", "Mcphee", "MCPHEE")) {
+            builder.addCorrection(PersonalTypingModel.CorrectionSample("tap_suggestion_accepted", "mcphe", form))
+        }
+        // Only capitals copied from the typed word: unknown, so the saved `THE` writes it, though the
+        // built-in `teh` -> `the` scores the word better.
+        repeat(2) { builder.addCorrection(PersonalTypingModel.CorrectionSample("auto_correct", "Teh", "The")) }
+        val model = builder.build()
+        assertEquals(PersonalTypingModel.VerifiedCorrection("mcphee", null, 3), model.verifiedCorrection("mcphe"))
+        assertEquals(PersonalTypingModel.VerifiedCorrection("the", null, 2), model.verifiedCorrection("teh"))
+        suggester.updatePersonalModel(model)
+        assertEquals("McPhee", suggester.suggestForBoundary("mcphe", previousWord = "dear").first().word)
+        assertEquals("THE", suggester.suggestForBoundary("teh", previousWord = "on").first().word)
+    }
+
 }

@@ -114,9 +114,9 @@ class PersonalTypingModel private constructor(
     fun verifiedCorrection(rawLower: String): VerifiedCorrection? = verifiedCorrections[rawLower]
 
     /**
-     * A typo's learned correction: [target] in lowercase, [display] the casing its accepts show
-     * (null when no accept shows one, for example only capitals copied from the typed word), and
-     * [count] accepts.
+     * A typo's learned correction: [target] in lowercase, [display] the casing most of its accepts
+     * show (null when unknown: no accept shows one, for example only capitals copied from the typed
+     * word, or none has a majority), and [count] accepts.
      */
     data class VerifiedCorrection(val target: String, val display: String?, val count: Int)
 
@@ -484,7 +484,7 @@ class PersonalTypingModel private constructor(
                     }
                 }
                 if (bestTarget != null && bestCount > 0) {
-                    val display = pairCasing[beforeLow to bestTarget]?.let { selectCanonicalSurface(bestTarget, it) }
+                    val display = pairCasing[beforeLow to bestTarget]?.let { majorityForm(it) }
                     verifiedPairs[beforeLow] = VerifiedCorrection(bestTarget, display, bestCount)
                 }
             }
@@ -572,6 +572,12 @@ class PersonalTypingModel private constructor(
             if (!tok.any { it in 'a'..'z' }) return false
             if (tok in LexiconConstants.WEB_TYPO_TOKENS || MASH.containsMatchIn(tok)) return false
             return tok.all { it in 'a'..'z' || it in '0'..'9' || it == '-' || it == '\'' }
+        }
+
+        /** The form more than half of [counts] show, or null when none does (the casing is unresolved). */
+        private fun majorityForm(counts: Map<String, Int>): String? {
+            val total = counts.values.sum()
+            return counts.entries.firstOrNull { it.value * 2 > total }?.key
         }
 
         private fun selectCanonicalSurface(lower: String, counts: Map<String, Int>): String {

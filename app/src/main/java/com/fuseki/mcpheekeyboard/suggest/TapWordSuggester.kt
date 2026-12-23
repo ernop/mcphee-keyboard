@@ -130,9 +130,19 @@ class TapWordSuggester private constructor(
         var isMergedExact: Boolean = false,
         var isPersonName: Boolean = false,
         var isProperNoun: Boolean = false,
-        /** The display's casing was learned from the user's accepts, so a better-scored duplicate keeps it. */
-        var casingLearned: Boolean = false,
+        /** Where the display's casing comes from; a duplicate replaces it only from an equal or stronger source. */
+        var casing: CasingSource = CasingSource.SCORED,
     )
+
+    /** Sources of a candidate's casing, weakest first. */
+    private enum class CasingSource {
+        /** Whichever source scores the word best writes it. */
+        SCORED,
+        /** The user's saved spelling (a custom word or a contact). */
+        SAVED,
+        /** The casing the user's own accepts of this correction show. */
+        LEARNED,
+    }
 
     private class OsaScratch {
         val r0 = IntArray(MAX_SPATIAL_LEN + 4)
@@ -615,7 +625,7 @@ class TapWordSuggester private constructor(
             isCurated: Boolean,
             isMergedExact: Boolean,
             forcePersonName: Boolean = false,
-            casingLearned: Boolean = false,
+            casing: CasingSource = CasingSource.SCORED,
         ) {
             val norm = display.replace('\u2019', '\'').lowercase(Locale.US)
             val lex = entryByLower[norm]
@@ -630,21 +640,21 @@ class TapWordSuggester private constructor(
                 (isMidSentenceExplicitCap && lex?.isAlsoCommonName == true)
             val existing = cands[norm]
             if (existing == null) {
-                cands[norm] = ScoredCand(display, norm, kind, score, autoEligible, isCurated, isMergedExact, isName, isProper, casingLearned)
+                cands[norm] = ScoredCand(display, norm, kind, score, autoEligible, isCurated, isMergedExact, isName, isProper, casing)
             } else {
                 val preserveCorrectionKind =
                     kind == TapSuggestion.Kind.COMPLETION && existing.kind != TapSuggestion.Kind.COMPLETION
                 if (score < existing.score) {
                     existing.score = score
-                    if (!existing.casingLearned) existing.display = display
+                    if (casing >= existing.casing) existing.display = display
                     if (!preserveCorrectionKind) {
                         existing.kind = kind
                     }
                 }
-                // Learned casing is chosen apart from which source scored the word best.
-                if (casingLearned && !existing.casingLearned) {
+                // Learned and saved casing are chosen apart from which source scored the word best.
+                if (casing > existing.casing) {
                     existing.display = display
-                    existing.casingLearned = true
+                    existing.casing = casing
                 }
                 existing.autoEligible = existing.autoEligible || autoEligible
                 existing.isCurated = existing.isCurated || isCurated
@@ -734,13 +744,14 @@ class TapWordSuggester private constructor(
                 // Without casing from the accepts, the word is written as the user saved it, else as an
                 // unambiguous lexicon entry writes it. A contact spells it only when no ordinary word
                 // has those letters, as in the contact recovery paths.
-                val display = learned.display ?: run {
-                    val contactSpells = targetEntry == null || targetEntry.isPersonName
-                    overlay.customLowerToDisplay[targetLow]
-                        ?: (overlay.contactLowerToDisplay[targetLow] ?: overlay.contactLettersToDisplay[targetLow])
-                            ?.takeIf { contactSpells }
-                        ?: targetEntry?.takeIf { !it.ambiguous }?.display
-                        ?: targetLow
+                val contactSpells = targetEntry == null || targetEntry.isPersonName
+                val saved = overlay.customLowerToDisplay[targetLow]
+                    ?: (overlay.contactLowerToDisplay[targetLow] ?: overlay.contactLettersToDisplay[targetLow])
+                        ?.takeIf { contactSpells }
+                val (display, casing) = when {
+                    learned.display != null -> learned.display to CasingSource.LEARNED
+                    saved != null -> saved to CasingSource.SAVED
+                    else -> (targetEntry?.takeIf { !it.ambiguous }?.display ?: targetLow) to CasingSource.SCORED
                 }
                 val styled = styleCandidate(rawWord, display)
                 val repeatBonus = (ln(1.0 + count.toDouble()).toFloat() * 0.65f).coerceAtMost(1.8f)
@@ -751,7 +762,7 @@ class TapWordSuggester private constructor(
                     autoEligible = count >= 2,
                     isCurated = false,
                     isMergedExact = false,
-                    casingLearned = learned.display != null,
+                    casing = casing,
                 )
             }
         }
