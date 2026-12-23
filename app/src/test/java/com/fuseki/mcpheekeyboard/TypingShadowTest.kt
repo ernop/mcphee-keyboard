@@ -195,6 +195,34 @@ class TypingShadowTest {
     }
 
     @Test
+    fun aLongWordReplacedByAShortOneCanLeaveTheShadowUnsettled() {
+        val trigger = "/" + "a".repeat(59)
+        val knowledge = InMemoryPersonalKnowledge()
+        assertTrue(
+            knowledge.upsertShorthand(
+                PersonalShorthandRule(
+                    id = "sh_long",
+                    trigger = trigger,
+                    expansion = "ok",
+                    activation = PersonalShorthandRule.ACTIVATION_AUTO,
+                    profiles = PersonalShorthandRule.ALL_PROFILES,
+                ),
+            ).valid,
+        )
+        val idx = knowledge.snapshot().formIndex
+        val shadow = TypingShadow()
+        shadow.syncFrom("x".repeat(100) + " " + trigger)
+        assertEquals(trigger, shadow.activeWord(idx))
+        shadow.replaceWord(trigger, "ok ", idx)
+        assertFalse("the keyboard must read the field before the next word", shadow.isSettled)
+        // The service reads the field again after such a replacement.
+        val src = listOf(java.io.File("src/main/java"), java.io.File("app/src/main/java")).first { it.isDirectory }
+        val service = java.io.File(src, "com/fuseki/mcpheekeyboard/KeyboardService.kt").readText()
+        val after = service.substringAfter("localShadow.replaceWord(").substringBefore("} else {")
+        assertTrue("if (!localShadow.isSettled) invalidateLocalTypingState()" in after)
+    }
+
+    @Test
     fun aShadowWithPunctuatedFormsAgreesWithTheFieldWheneverItIsSettled() {
         val idx = formIndex()
         val rnd = java.util.Random(20261223L)

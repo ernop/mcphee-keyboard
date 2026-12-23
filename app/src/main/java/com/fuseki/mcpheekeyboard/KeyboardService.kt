@@ -6150,6 +6150,8 @@ class KeyboardService :
                 localPrevWord = if (boundaryText == " ") candidate.word else null
                 localShadow.replaceWord(currentWord, candidate.word + boundaryText, boundaryFormIndex)
                 recordExpectedSelectionDelta(candidate.word.length - currentWord.length + boundaryText.length)
+                // A long word replaced by a short one can leave too little kept text to settle the next word.
+                if (!localShadow.isSettled) invalidateLocalTypingState()
             } else {
                 invalidateLocalTypingState()
             }

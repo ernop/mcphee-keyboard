@@ -482,9 +482,14 @@ class VoiceDictationController internal constructor(
         if (failure == null) {
             if (finishIntent == FinishIntent.PAUSE) {
                 if (targetChanged && finalizedSegments.isEmpty()) {
-                    // Set aside while listening, and no words came back: there is nothing to keep.
-                    logInfo("VOICE_SET_ASIDE_EMPTY sid=$sid")
-                    resetToIdle()
+                    // Set aside while listening, and no words came back: there is nothing to keep,
+                    // but words an earlier pass dropped are still reported.
+                    if (wordsLost) {
+                        reportLostWords()
+                    } else {
+                        logInfo("VOICE_SET_ASIDE_EMPTY sid=$sid")
+                        resetToIdle()
+                    }
                     return
                 }
                 enterPaused()

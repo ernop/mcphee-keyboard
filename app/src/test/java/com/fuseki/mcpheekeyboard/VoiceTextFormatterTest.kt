@@ -751,6 +751,20 @@ class VoiceTextFormatterTest {
         controller.markHostTargetChanged()
         factory.created[2].listener.onFinalText("")
         assertEquals(VoiceSessionState.INTERRUPTED, controller.snapshot().state)
+
+        // Words an earlier pass dropped are reported though the set-aside pass brings none back.
+        controller.cancel()
+        assertTrue(controller.start())
+        factory.created[3].listener.onReadyForSpeech()
+        factory.created[3].listener.onPartialText("dropped")
+        factory.created[3].listener.onFinalText("")
+        assertTrue(controller.snapshot().wordsLost)
+        rec.scheduled.last().run()
+        factory.created[4].listener.onReadyForSpeech()
+        controller.markHostTargetChanged()
+        factory.created[4].listener.onFinalText("")
+        assertEquals(listOf("VOICE_TAIL_LOST"), rec.errors)
+        assertTrue(rec.finals.isEmpty())
     }
 
     @Test
