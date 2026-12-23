@@ -47,16 +47,46 @@ never treats its own candidates as explicit saves. Neither tap nor swipe offers
 an ignored spelling from the contact or learned lists. A bundled dictionary word
 stays available in both even when ignored.
 
-`python3 scripts/backfill-personal-dict.py` previews a private import. The
-optional `--gmail-sent-max` includes sent mail. The private cache records the messages
-it fetched and when. A request for more messages than the cache holds fetches
-again, and `--gmail-refresh` picks up newly sent mail. The summary states the
-fetch time and the requested and used message counts. The script counts the latest
-revision per message, keeps separate sends distinct and ignores duplicate
-closing snapshots. It considers three documents or two sent emails sufficient
-for review. Phone-only evidence also needs different surrounding words.
-Multiple sources or repeated casing can support a spelling one edit away from
-an existing word.
+`python3 scripts/backfill-personal-dict.py` previews a private import from the computer's
+typing records, the last phone pull and sent mail. Sent mail is whatever was fetched before;
+`--gmail-sent-max N` fetches more when the private cache holds fewer than N messages, and
+`--gmail-refresh` picks up newly sent mail. The script counts the latest revision per phone
+message, keeps separate sends distinct and ignores duplicate closing snapshots.
+
+`./scripts/pull-telemetry.sh` ends with `backfill-personal-dict.py --apply`, so every pull also
+updates the phone (`--no-word-sync` leaves it unchanged). The phone receives:
+
+- the accepted words, which replace those of the previous import. Words saved on the phone stay,
+  and a word removed on the phone is not imported again unless it is saved there by hand.
+- how often each known or accepted word, and each pair of them in a row, was typed on the
+  computer and in mail. `PersonalTypingModel` adds these to the phone's own counts. No sentence
+  and no rejected spelling is sent.
+
+The computer's recorder also sees passwords. A word alone on its line, or alone between tabs, is
+therefore never evidence, never counted and never sent.
+
+### When a spelling counts as a word
+
+[`scripts/word_evidence.py`](../scripts/word_evidence.py) decides for each spelling the bundled
+dictionaries lack. In order:
+
+1. Rejected when the writer erased and retyped it, or replaced it with a tapped suggestion, at
+   least as often as it was left standing. Automatic corrections do not count: they replace the
+   very words the keyboard lacks.
+2. Rejected when a spelling one letter away was typed much more often: 2 times for a slip of the
+   fingers (swapped, dropped, doubled or adjacent letters), 10 times for any other letter. Being typed
+   on both devices is no excuse, since the same slip happens on both. Repeated capitals of its
+   own (`SpaceX`) are.
+3. Accepted after 2 independent uses. Phone and mail uses count as independent only when both
+   neighboring words differ, because drafts are saved many times.
+4. Accepted after 1 use when it has 4 or more letters and stands in the broad web frequency list
+   (`scripts/data/en-30k-unverified.txt`, the rows the shipped list drops because Hunspell lacks
+   them). For these the ratios in rule 2 are 10 times higher.
+
+The numbers were chosen on spellings from the corpus of 2026-12-23 that an AI agent labelled by
+hand (146 words, 109 typos), using the half that starts with a-l and checking on the other half.
+On all of them the rule accepts 100 words and 9 typos; the previous rule accepted 43 and 6. Most
+accepted typos have no more frequent neighbor to give them away. `overrides.json` corrects any of them.
 
 The default private directory is `~/.local/state/mcphee-personal-backfill/`.
 An optional `overrides.json` there takes priority over corpus decisions. A
@@ -76,3 +106,26 @@ control. Only `--apply` imports words on a connected device. Exclusions prevent
 import, including names that `--sync-contacts` reads from the phone's Contacts,
 and leave existing device entries in place. A Contacts read that fails reports
 `CONTACTS_QUERY_FAILED`, and the script exits with an error.
+
+## Scoring every typed word
+
+`python3 scripts/score-typed-words.py` types every word of the last `--days` days (phone and
+computer) through the app's Space check, which knows only what was typed before that. It scores words
+outside the dictionaries as their own group and states how many typed words it left out, so a
+word the keyboard lacks lowers the score instead of vanishing from it. Quote this score, not
+one over dictionary words only, when comparing layouts or decoder changes.
+
+Result of 2026-12-23 for 3 days: 30,861 words typed, 29,079 scored (94.2%); left out are 899 with an
+apostrophe and 883 typos or unproven spellings. Share of words Space leaves as typed:
+
+| Knowledge | Classic, all | Astra, all | Astra, other words |
+|---|---:|---:|---:|
+| Bundled dictionaries | 99.38% | 96.03% | 15.17% |
+| + accepted words | 99.70% | 96.44% | 57.30% |
+| + phone text | 99.67% | 96.76% | 57.02% |
+| + computer and mail counts | 99.67% | 97.08% | 57.30% |
+
+"Other words" are 356 uses of 49 accepted words outside the dictionaries; 23 of the 49 could be
+accepted from the earlier text. Limits: taps are at key centers, no touch errors; the phone's own
+corrections, learned from telemetry, are not in the model; which spellings are words is judged by the
+rule above on all the text; mail counts as known beforehand because the cutoff does not apply to it.

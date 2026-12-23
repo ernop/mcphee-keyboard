@@ -6,6 +6,7 @@ import android.database.DatabaseUtils
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import com.fuseki.mcpheekeyboard.PrefsStore
+import com.fuseki.mcpheekeyboard.knowledge.TypedCounts
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
 import com.fuseki.mcpheekeyboard.ui.KeyCode
 import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
@@ -1287,9 +1288,11 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
     @Synchronized
     fun computePersonalTypingModel(
         isVerifiedWord: (String) -> Boolean,
+        typedElsewhere: TypedCounts,
     ): PersonalTypingModel {
         val db = readableDatabase
         val builder = PersonalTypingModel.Builder(isVerifiedWord)
+        builder.addTypedElsewhere(typedElsewhere)
 
         db.rawQuery(
             """

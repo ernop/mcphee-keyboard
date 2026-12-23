@@ -15,24 +15,29 @@ import base64
 import collections
 import email.utils
 import json
+import hashlib
 import os
 import re
+import secrets
 import shlex
 import sqlite3
 import stat
-import string
 import subprocess
 import sys
 import time
 import unicodedata
 from pathlib import Path
-from typing import Dict, FrozenSet, Iterable, List, Optional, Set, Tuple
+from typing import Counter, Dict, FrozenSet, Iterable, List, Optional, Set, Tuple
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import word_evidence  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ASSETS_DIR = REPO_ROOT / "app" / "src" / "main" / "assets"
 DEFAULT_PC_DB = Path.home() / ".local" / "share" / "mcphee-pc-telemetry" / "pc_telemetry.db"
 DEFAULT_PHONE_DB = REPO_ROOT / "eval" / "data" / "latest.db"
 DEFAULT_OUT_DIR = Path.home() / ".local" / "state" / "mcphee-personal-backfill"
+DEVICE: Optional[str] = None  # adb serial, set by --device
 SYNC_URI = "content://com.fuseki.mcpheekeyboard.personal_sync"
 GMAIL_SENT_QUERY = "in:sent"
 
@@ -94,20 +99,6 @@ def load_overrides(path: Path) -> Dict[str, Tuple[str, str]]:
                 raise ValueError(f"Duplicate override at {group}[{index}]")
             decisions[word.lower()] = group, word
     return decisions
-
-
-def edit_neighbors(word: str) -> Iterable[str]:
-    """Generate the OSA-1 neighborhood instead of truncating the reference dictionary."""
-    for i in range(len(word) + 1):
-        left, right = word[:i], word[i:]
-        if right:
-            yield left + right[1:]
-        if len(right) > 1 and right[0] != right[1]:
-            yield left + right[1] + right[0] + right[2:]
-        for ch in string.ascii_lowercase:
-            yield left + ch + right
-            if right and ch != right[0]:
-                yield left + ch + right[1:]
 
 
 def fold_ascii(raw: str) -> str:
@@ -342,16 +333,31 @@ def tokenize_clean_prose(text: str, caps: str) -> Tuple[List[str], FrozenSet[int
 Doc = Tuple[str, List[str], FrozenSet[int]]
 
 
-def mine_pc_telemetry(db_path: Path) -> List[Doc]:
+def without_one_word_lines(text: str) -> str:
+    """`text` with every line or tab-separated field of a single word blanked, positions kept.
+
+    The PC recorder sees passwords as they are typed. They stand alone before Enter or Tab, so such
+    a word never counts as evidence and never leaves this computer."""
+    return "".join(part if part in "\n\t" or len(part.split()) > 1 else "\0" * len(part)
+                   for part in re.split(r"([\n\t])", text))
+
+
+# Text typed from the first millisecond up to, not including, the second.
+Window = Tuple[int, int]
+ALL_TIME: Window = (0, 2**62)
+
+
+def mine_pc_telemetry(db_path: Path, window: Window = ALL_TIME) -> List[Doc]:
     con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     docs: List[Doc] = []
     try:
         rows = con.execute(
-            "SELECT id, reconstructed_text FROM typing_sessions WHERE reconstructed_text IS NOT NULL"
+            "SELECT id, reconstructed_text FROM typing_sessions WHERE reconstructed_text IS NOT NULL "
+            "AND started_at_us / 1000 >= ? AND started_at_us / 1000 < ?", window
         ).fetchall()
         for sid, text in rows:
             # Typed on a PC keyboard, which capitalizes nothing by itself.
-            toks, automatic = tokenize_clean_prose(text, "sentences")
+            toks, automatic = tokenize_clean_prose(without_one_word_lines(text), "sentences")
             if toks:
                 docs.append((f"pc:{sid}", toks, automatic))
     finally:
@@ -359,8 +365,10 @@ def mine_pc_telemetry(db_path: Path) -> List[Doc]:
     return docs
 
 
-def mine_phone_telemetry(db_path: Path) -> List[Doc]:
-    """Keep the latest revision per message and count a legacy close/final mirror once."""
+def mine_phone_telemetry(db_path: Path, window: Window = ALL_TIME) -> List[Doc]:
+    """Keep the latest revision per message and count a legacy close/final mirror once.
+
+    `window` selects whole sessions by when they started."""
     con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     by_msg: Dict[str, Tuple[str, str]] = {}
     last_draft: Dict[int, str] = {}
@@ -370,12 +378,12 @@ def mine_phone_telemetry(db_path: Path) -> List[Doc]:
                    CASE WHEN d.trigger = 'session_close' THEN s.message_id ELSE d.message_id END,
                    0 AS is_final, d.id AS row_id, s.input_type, s.auto_cap_enabled
             FROM draft_commits d LEFT JOIN typing_sessions s ON d.session_id = s.id
-            WHERE length(d.text) > 0
+            WHERE length(d.text) > 0 AND (s.id IS NULL OR (s.started_at_ms >= ? AND s.started_at_ms < ?))
             UNION ALL
             SELECT id, NULL, final_text, message_id, 1, id, input_type, auto_cap_enabled FROM typing_sessions
-            WHERE length(final_text) > 0
+            WHERE length(final_text) > 0 AND started_at_ms >= ? AND started_at_ms < ?
             ORDER BY sid, is_final, row_id
-        """):
+        """, window * 2):
             text = text.strip()
             if not text:
                 continue
@@ -466,15 +474,22 @@ def covering_gmail_cache(cache_path: Path, max_messages: int) -> Optional[dict]:
 
 
 def mine_gmail_sent(
-    max_messages: int, cache_path: Path, refresh: bool, now_ms: int,
+    max_messages: Optional[int], cache_path: Path, refresh: bool, now_ms: int,
 ) -> Tuple[List[Doc], List[str], Optional[dict]]:
     """Reads sent emails via `gmail readonly read` (read-only) with private local cache (0600).
 
     The cache is reused only when it covers the requested count and `refresh` is off, so a dry
-    run and its `--apply` see the same mail. The returned coverage states what was used."""
-    if max_messages <= 0:
+    run and its `--apply` see the same mail. With no count, all mail fetched before is used and
+    nothing is fetched. The returned coverage states what was used."""
+    if max_messages is None:
+        cached = covering_gmail_cache(cache_path, 0)
+        if cached is None:
+            return [], [], {"source": "none fetched yet (--gmail-sent-max)", "messages_used": 0}
+        max_messages = len(cached["messages"])
+    elif max_messages <= 0:
         return [], [], None
-    cached = None if refresh else covering_gmail_cache(cache_path, max_messages)
+    else:
+        cached = None if refresh else covering_gmail_cache(cache_path, max_messages)
     if cached is None:
         cmd = ["gmail", "readonly", "read", GMAIL_SENT_QUERY, "--max", str(max_messages), "--json"]
         proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
@@ -512,6 +527,8 @@ def classify_candidates(
     hunspell_cap: Set[str],
     common_names_lower: Set[str],
     overrides: Optional[Dict[str, Tuple[str, str]]] = None,
+    hand_corrections: Optional[Counter[str]] = None,
+    broad_list: FrozenSet[str] = frozenset(),
 ) -> Dict[str, object]:
     """Account for each distinct token, including singletons and already covered words."""
     decisions = overrides or {}
@@ -527,9 +544,7 @@ def classify_candidates(
     )
     blocked = set(spec["commonTypos"]) | set(vocab["excluded"]) | set(vocab["extraTypos"])
     en30k_set = set(en30k_list)
-    # Proximity to another name or acronym is not evidence of a misspelled English word.
-    known = hunspell_lower | set(vocab["ranked"]) | {w for w in vocab_words if w == w.lower()}
-    rank = {w: i for i, w in enumerate(en30k_list)}
+    corrected = hand_corrections or collections.Counter()
 
     def bundled(low: str) -> Optional[str]:
         if low in reviewed:
@@ -566,6 +581,7 @@ def classify_candidates(
                         "internal_caps": collections.Counter(),
                         "capitalized_sources": set(),
                         "phone_contexts": set(),
+                        "other_contexts": set(),
                     }
                     stats[low] = st
                 st["total"] += 1
@@ -575,15 +591,21 @@ def classify_candidates(
                     if tok[0].isupper() and not tok.isupper():
                         st["internal_caps"][tok] += 1
                         st["capitalized_sources"].add(source)
-                if source == "phone":
+                if source != "pc":
                     left = toks[idx - 1].lower() if idx else None
                     right = toks[idx + 1].lower() if idx + 1 < len(toks) else None
-                    st["phone_contexts"].add((left, right))
+                    st["other_contexts"].add((left, right))
+                    if source == "phone":
+                        st["phone_contexts"].add((left, right))
                 st[f"{source}_docs"].add(doc_id)
 
     ingest("pc", pc_docs)
     ingest("phone", phone_docs)
     ingest("gmail", gmail_docs)
+
+    def typed(low: str) -> int:
+        st = stats.get(low)
+        return len(st["pc_docs"]) + len(st["other_contexts"]) if st and low not in blocked else 0
 
     custom_words = []
     contact_names = {}
@@ -594,9 +616,10 @@ def classify_candidates(
         st = stats.get(low)
         pc, phone, gmail = (len(st[f"{src}_docs"]) if st else 0 for src in ("pc", "phone", "gmail"))
         contexts = len(st["phone_contexts"]) if st else 0
-        total = pc + phone + gmail
+        uses = word_evidence.independent_uses(st["pc_docs"], st["other_contexts"]) if st else 0
         meta = {"total": st["total"] if st else 0, "pc_docs": pc, "phone_docs": phone,
-                "gmail_docs": gmail, "phone_contexts": contexts}
+                "gmail_docs": gmail, "phone_contexts": contexts, "uses": uses,
+                "hand_corrected": corrected[low]}
         top = st["forms"].most_common(1)[0][0] if st and st["forms"] else recipients.get(low, low)
         if low in decisions:
             group, display = decisions[low]
@@ -632,22 +655,12 @@ def classify_candidates(
             reason = "short_form"
         elif CODE_CAMEL_RE.fullmatch(top) and contexts < 2:
             reason = "identifier"
-        elif total < 3 and gmail < 2:
-            reason = "insufficient_documents"
-        elif pc + gmail == 0 and contexts < 2:
-            reason = "repeated_phone_context"
         else:
-            # Phone snapshots of the same phrase can survive many focus changes. A distinct
-            # context supplies a second witness. Vowels and edit distance alone are not vetoes.
-            near = min((w for w in edit_neighbors(low) if w in known),
-                       key=lambda w: (rank.get(w, len(rank)), w), default=None)
-            sources = sum(n > 0 for n in (pc, phone, gmail))
-            deliberate = acronym or capped or sources >= 2
-            if near and not deliberate:
-                reason = f"edit1_near_{near}"
-            else:
+            reason = word_evidence.rejection_reason(low, uses, typed, typed(low), corrected[low],
+                                                    broad=low in broad_list, deliberate_case=acronym or capped)
+            if reason is None:
                 display = top if acronym or CODE_CAMEL_RE.fullmatch(top) else (caps.most_common(1)[0][0] if capped else low)
-                custom_words.append(dict(meta, word=display, source="corpus", near=near))
+                custom_words.append(dict(meta, word=display, source="corpus", broad_list=low in broad_list))
                 continue
         rejected.append(dict(meta, word=low, display=top, reason=reason))
 
@@ -668,13 +681,65 @@ def classify_candidates(
             "contact_names_selected": len(contact_names),
             "covered_count": len(covered),
             "rejected_count": len(rejected),
-            "rejection_reasons": dict(collections.Counter(r["reason"].split("_near_")[0] for r in rejected)),
+            "rejection_reasons": dict(collections.Counter(r["reason"].split("_of_")[0] for r in rejected)),
         },
     }
 
 
+def count_typed_language(docs: Iterable[Doc], sendable: Set[str]) -> Tuple[Counter[str], Counter[Tuple[str, str]]]:
+    """How often each of the `sendable` words, and each pair of them in a row, was typed in `docs`."""
+    words: Counter[str] = collections.Counter()
+    pairs: Counter[Tuple[str, str]] = collections.Counter()
+    for _, toks, _ in docs:
+        previous = None
+        for tok in toks:
+            low = tok.lower()
+            if low not in sendable:
+                previous = None
+                continue
+            words[low] += 1
+            if previous is not None:
+                pairs[previous, low] += 1
+            previous = low
+    return words, pairs
+
+
+def typed_language_payload(plan: Dict[str, object], elsewhere_docs: Iterable[Doc]) -> bytes:
+    """What the phone replaces its last import with: accepted words, and counts of words typed elsewhere.
+
+    Only words the keyboard knows or this plan accepts are included; no sentence, rejected spelling
+    or one-word line leaves this computer."""
+    accepted = [row["word"] for row in plan["custom_words"]]
+    sendable = ({row["word"] for row in plan["covered"]} | {w.lower() for w in accepted}
+                | {row["display"].lower() for row in plan["contact_names"]})
+    words, pairs = count_typed_language(elsewhere_docs, sendable)
+    return json.dumps({
+        "version": 1,
+        "words": sorted(accepted, key=str.lower),
+        "word_counts": dict(sorted(words.items())),
+        "pair_counts": [[a, b, n] for (a, b), n in sorted(pairs.items())],
+    }, separators=(",", ":")).encode("utf-8")
+
+
+def adb_command(*args: str) -> List[str]:
+    return ["adb", *(["-s", DEVICE] if DEVICE else []), *args]
+
+
+def push_typed_language(payload: bytes) -> str:
+    """Streams the payload into a private file of the keyboard, then has it checked and applied whole."""
+    request = secrets.token_hex(12)
+    # `adb shell` returns once the phone has written the file, with its exit code; `exec-in` does neither.
+    proc = subprocess.run(adb_command("shell", "-T", "content", "write", "--uri",
+                                      f"{SYNC_URI}/typed_language/{request}"),
+                          input=payload, capture_output=True, check=False)
+    if proc.returncode != 0:
+        raise RuntimeError(f"Sending typed words to the phone failed (exit {proc.returncode})")
+    return adb_content_call("import_typed_language", [
+        ("request_id", "s", request), ("sha256", "s", hashlib.sha256(payload).hexdigest())])
+
+
 def adb_content_call(method: str, extras: Optional[List[Tuple[str, str, str]]] = None) -> str:
-    cmd = ["adb", "shell", "content", "call", "--uri", SYNC_URI, "--method", method]
+    cmd = adb_command("shell", "content", "call", "--uri", SYNC_URI, "--method", method)
     if extras:
         for key, typ, val in extras:
             cmd.extend(["--extra", shlex.quote(f"{key}:{typ}:{val}")])
@@ -685,17 +750,10 @@ def adb_content_call(method: str, extras: Optional[List[Tuple[str, str, str]]] =
 
 
 def apply_to_device(
-    custom_words: List[str], contact_names: List[str], sync_contacts: bool, excluded: List[str],
+    typed_language: bytes, contact_names: List[str], sync_contacts: bool, excluded: List[str],
 ) -> Dict[str, str]:
-    results: Dict[str, str] = {}
+    results: Dict[str, str] = {"typed_language": push_typed_language(typed_language)}
     batch_size = 150
-    for i in range(0, max(1, len(custom_words)), batch_size):
-        chunk = custom_words[i:i + batch_size]
-        if not chunk:
-            break
-        results[f"custom_batch_{i // batch_size}"] = adb_content_call(
-            "import_words", [("custom_words", "s", ",".join(chunk))]
-        )
     for i in range(0, max(1, len(contact_names)), batch_size):
         chunk = contact_names[i:i + batch_size]
         if not chunk:
@@ -716,13 +774,17 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Backfill McPhee Keyboard personal dictionary from local corpora.")
     parser.add_argument("--pc-db", type=Path, default=DEFAULT_PC_DB, help="PC telemetry SQLite path")
     parser.add_argument("--phone-db", type=Path, default=DEFAULT_PHONE_DB, help="Phone telemetry SQLite path")
-    parser.add_argument("--gmail-sent-max", type=int, default=0, help="Read up to N recent sent Gmail messages (0=skip)")
+    parser.add_argument("--gmail-sent-max", type=int, default=None,
+                        help="Read up to N recent sent Gmail messages (default: those fetched before; 0=no mail)")
     parser.add_argument("--gmail-refresh", action="store_true",
                         help="Fetch sent Gmail again even when the private cache covers --gmail-sent-max")
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR, help="Private staging directory (0600)")
     parser.add_argument("--sync-contacts", action="store_true", help="Also invoke on-device Android Contacts sync")
+    parser.add_argument("--device", help="adb serial, when several devices are connected")
     parser.add_argument("--apply", action="store_true", help="Import selected entries into connected Android device")
     args = parser.parse_args(argv)
+    global DEVICE
+    DEVICE = args.device
 
     en30k, hunspell_lower, hunspell_cap, common_names_lower = load_bundled_dictionaries(ASSETS_DIR)
     pc_docs = mine_pc_telemetry(args.pc_db)
@@ -743,8 +805,16 @@ def main(argv: Optional[List[str]] = None) -> int:
         hunspell_cap=hunspell_cap,
         common_names_lower=common_names_lower,
         overrides=overrides,
+        hand_corrections=word_evidence.load_hand_corrections(args.pc_db, args.phone_db),
+        broad_list=frozenset(word_evidence.load_broad_list()),
     )
     plan["summary"]["gmail"] = gmail_coverage
+    # The phone counts its own text; it receives only what was typed elsewhere.
+    payload = typed_language_payload(plan, pc_docs + gmail_docs)
+    sent = json.loads(payload)
+    plan["summary"]["typed_language"] = {
+        "bytes": len(payload), "words": len(sent["words"]), "counted_words": len(sent["word_counts"]),
+        "counted_uses": sum(sent["word_counts"].values()), "counted_pairs": len(sent["pair_counts"])}
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
     os.chmod(args.out_dir, stat.S_IRWXU)
@@ -758,10 +828,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     print(f"Private audit written to: {plan_path} (mode 0600)")
 
     if args.apply:
-        custom_list = [row["word"] for row in plan["custom_words"]]
         contact_list = [row["display"] for row in plan["contact_names"]]
         excluded = sorted(display for group, display in overrides.values() if group == "exclude")
-        res = apply_to_device(custom_list, contact_list, sync_contacts=args.sync_contacts, excluded=excluded)
+        res = apply_to_device(payload, contact_list, sync_contacts=args.sync_contacts, excluded=excluded)
         print("DEVICE_SYNC_RESULT:")
         print(json.dumps(res, indent=2))
     else:

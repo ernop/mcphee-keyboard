@@ -1535,11 +1535,13 @@ class KeyboardService :
         latestDictSummary = dictSummaryFromKnowledge(latestPersonalKnowledge)
         serviceScope.launch {
             pkStore.state.collectLatest { snap ->
+                val countsChanged = snap.typedCountsImportedAtMs != latestPersonalKnowledge.typedCountsImportedAtMs
                 latestPersonalKnowledge = snap
                 latestDictSummary = dictSummaryFromKnowledge(snap)
                 resetAnalysisDedupe()
                 scheduleSuggestionRefresh(delayMs = 0L)
                 renderUi()
+                if (countsChanged) refreshTouchCalibrationAsync(force = true)
             }
         }
         val configStore = LlmConfigStore(this)
@@ -5590,6 +5592,7 @@ class KeyboardService :
         if (activeTrainerSpec?.freezeCalibration == true) return
         val mode = prefsStore.touchAdaptMode
         val repo = telemetryRepository ?: return
+        val knowledge = personalKnowledgeStore ?: return
         if (!isUserUnlocked()) return
         val now = SystemClock.uptimeMillis()
         if (
@@ -5624,7 +5627,10 @@ class KeyboardService :
             }
             val loadedPersonal = if (suggester != null) {
                 try {
-                    repo.loadPersonalTypingModel(isVerifiedWord = suggester::isVerifiedWord)
+                    repo.loadPersonalTypingModel(
+                        isVerifiedWord = suggester::isVerifiedWord,
+                        typedElsewhere = knowledge::typedCounts,
+                    )
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (err: Throwable) {

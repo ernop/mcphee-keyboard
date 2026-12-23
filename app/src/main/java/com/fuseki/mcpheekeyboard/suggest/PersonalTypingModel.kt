@@ -1,6 +1,7 @@
 package com.fuseki.mcpheekeyboard.suggest
 
 import android.text.InputType
+import com.fuseki.mcpheekeyboard.knowledge.TypedCounts
 import com.fuseki.mcpheekeyboard.mcphee.McPheeSpec
 import com.fuseki.mcpheekeyboard.swipe.LexiconConstants
 import kotlinx.serialization.json.Json
@@ -12,7 +13,8 @@ import kotlin.math.ln
 
 /**
  * Pure-Kotlin on-device personal language, proper-noun, collision-preference, and error model
- * trained strictly from the user's own organic local typing telemetry.
+ * trained strictly from the user's own organic typing: this phone's telemetry, plus counts of the
+ * words the user typed on the computer ([Builder.addTypedElsewhere]).
  *
  * Verified words train unigrams and bigrams. Unknown words (including mixed-case proper nouns like
  * `SpaceX` and hyphenated/alphanumeric terms like `GPT-6`) need three independent sessions, plus
@@ -268,6 +270,23 @@ class PersonalTypingModel private constructor(
                     }
                     prevVerified = null
                 }
+            }
+        }
+
+        /**
+         * Counts of verified words typed elsewhere join the phone's own as equal uses. They teach
+         * frequency and order only: learning a new word still needs the phone's own evidence.
+         */
+        fun addTypedElsewhere(counts: TypedCounts) {
+            for ((word, uses) in counts.words) {
+                if (!isVerifiedWord(word)) continue
+                sessionUnigramCounts[word] = (sessionUnigramCounts[word] ?: 0) + uses
+                sessionTotalTokens += uses
+            }
+            for ((previous, nexts) in counts.pairs) {
+                if (!isVerifiedWord(previous)) continue
+                val nextMap = bigramCounts.getOrPut(previous) { HashMap() }
+                for ((word, uses) in nexts) if (isVerifiedWord(word)) nextMap[word] = (nextMap[word] ?: 0) + uses
             }
         }
 

@@ -3,6 +3,7 @@ package com.fuseki.mcpheekeyboard.telemetry
 import android.content.Context
 import android.os.Looper
 import com.fuseki.mcpheekeyboard.PrefsStore
+import com.fuseki.mcpheekeyboard.knowledge.TypedCounts
 import com.fuseki.mcpheekeyboard.mcphee.AndroidMcPheeLogger
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
@@ -668,9 +669,10 @@ class TelemetryRepository private constructor(context: Context) {
 
     suspend fun loadPersonalTypingModel(
         isVerifiedWord: (String) -> Boolean,
+        typedElsewhere: () -> TypedCounts,
     ): PersonalTypingModel = withContext(Dispatchers.IO) {
         try {
-            store.computePersonalTypingModel(isVerifiedWord = isVerifiedWord)
+            store.computePersonalTypingModel(isVerifiedWord, typedElsewhere())
         } catch (ce: CancellationException) {
             throw ce
         } catch (err: Throwable) {

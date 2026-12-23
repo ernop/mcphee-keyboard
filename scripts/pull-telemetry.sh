@@ -4,6 +4,8 @@
 # One `content read` stream from TelemetrySnapshotProvider: a status header, then the snapshot
 # bytes. The phone removes the snapshot's file name before sending, so concurrent or interrupted
 # pulls cannot remove each other's data and nothing is left on the phone to clean up.
+# Afterwards the accepted words and the counts of words typed on this computer go to the phone
+# (`backfill-personal-dict.py --apply`); `--no-word-sync` leaves the phone unchanged.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -16,6 +18,7 @@ init_android_toolchain --no-jdk
 
 DEVICE=""
 EXTRA_EVAL_ARGS=()
+WORD_SYNC=true
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -d|--device)
@@ -24,6 +27,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --show-samples)
       EXTRA_EVAL_ARGS+=("--show-samples")
+      shift
+      ;;
+    --no-word-sync)
+      WORD_SYNC=false
       shift
       ;;
     *)
@@ -134,3 +141,8 @@ mv -f "$TMP_LATEST_DB" "$LATEST_DB"
 echo "Telemetry saved to: $OUT_DB (also updated $LATEST_DB)"
 echo "---"
 python3 "$SCRIPT_DIR/eval-telemetry.py" "$OUT_DB" "${EXTRA_EVAL_ARGS[@]}"
+
+if [[ "$WORD_SYNC" == "true" ]]; then
+  echo "---"
+  python3 "$SCRIPT_DIR/backfill-personal-dict.py" --phone-db "$OUT_DB" --apply ${DEVICE:+--device "$DEVICE"}
+fi

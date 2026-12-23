@@ -67,6 +67,8 @@ data class PersonalKnowledgeSnapshot(
     val shorthands: List<PersonalShorthandRule> = emptyList(),
     val preferredForms: List<PreferredFormRule> = emptyList(),
     val consistencyRules: List<ConsistencyRule> = emptyList(),
+    /** When [PersonalKnowledgeStore.typedCounts] last changed; 0 before the first import. */
+    val typedCountsImportedAtMs: Long = 0L,
 ) {
     val customWordKeys: Set<String> get() = customWords.keys
     val contactNameKeys: Set<String> get() = contactNames.keys
@@ -371,7 +373,8 @@ class PersonalKnowledgeStore private constructor(
             CREATE TABLE $TABLE_CUSTOM_WORDS (
                 word_lower TEXT PRIMARY KEY,
                 display TEXT NOT NULL,
-                created_at_ms INTEGER NOT NULL
+                created_at_ms INTEGER NOT NULL,
+                source TEXT NOT NULL DEFAULT '$SOURCE_MANUAL'
             )
             """.trimIndent(),
         )
@@ -419,6 +422,28 @@ class PersonalKnowledgeStore private constructor(
             """.trimIndent(),
         )
         createStyleTablesV3(db)
+        createTypedLanguageTablesV5(db)
+    }
+
+    private fun createTypedLanguageTablesV5(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE $TABLE_REMOVED_WORDS (
+                word_lower TEXT PRIMARY KEY,
+                removed_at_ms INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            """
+            CREATE TABLE $TABLE_TYPED_COUNTS (
+                previous_word TEXT NOT NULL,
+                word TEXT NOT NULL,
+                uses INTEGER NOT NULL,
+                PRIMARY KEY (previous_word, word)
+            ) WITHOUT ROWID
+            """.trimIndent(),
+        )
     }
 
     private fun createStyleTablesV3(db: SQLiteDatabase) {
@@ -507,6 +532,11 @@ class PersonalKnowledgeStore private constructor(
             // reached, so a snippet made private, renamed or deleted came back from it.
             db.execSQL("DROP TABLE IF EXISTS $TABLE_SNIPPETS")
         }
+        if (oldVersion < 5) {
+            // Every word saved before imports were told apart counts as the user's own.
+            db.execSQL("ALTER TABLE $TABLE_CUSTOM_WORDS ADD COLUMN source TEXT NOT NULL DEFAULT '$SOURCE_MANUAL'")
+            createTypedLanguageTablesV5(db)
+        }
     }
 
     fun snapshot(): PersonalKnowledgeSnapshot = _state.value
@@ -524,41 +554,96 @@ class PersonalKnowledgeStore private constructor(
         val display = PersonalKnowledgeNormalizer.normalizePlain(word)
         val key = display.lowercase(Locale.US)
         if (key.isEmpty()) return@mutateLocked false
-        val cv = ContentValues().apply {
-            put("word_lower", key)
-            put("display", display)
-            put("created_at_ms", now)
-        }
-        db.insertWithOnConflict(TABLE_CUSTOM_WORDS, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        saveCustomWord(db, key, display, now)
         true
     }
 
-    fun removeCustomWord(word: String): PersonalKnowledgeSnapshot = mutateLocked { db, _ ->
+    fun removeCustomWord(word: String): PersonalKnowledgeSnapshot = mutateLocked { db, now ->
         val key = PersonalKnowledgeNormalizer.spellingKey(word)
-        key.isNotEmpty() && db.delete(TABLE_CUSTOM_WORDS, "word_lower = ?", arrayOf(key)) > 0
+        key.isNotEmpty() && deleteCustomWord(db, key, now)
     }
 
-    fun addCustomWords(words: Collection<String>): PersonalKnowledgeSnapshot = mutateLocked { db, now ->
-        var inserted = 0
+    /** The user's own save: it outlives every import and takes back an earlier removal. */
+    private fun saveCustomWord(db: SQLiteDatabase, key: String, display: String, createdAtMs: Long) {
+        val cv = ContentValues().apply {
+            put("word_lower", key)
+            put("display", display)
+            put("created_at_ms", createdAtMs)
+            put("source", SOURCE_MANUAL)
+        }
+        db.insertWithOnConflict(TABLE_CUSTOM_WORDS, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        db.delete(TABLE_REMOVED_WORDS, "word_lower = ?", arrayOf(key))
+    }
+
+    /** Removes the word and remembers it, so that the next import does not bring it back. */
+    private fun deleteCustomWord(db: SQLiteDatabase, key: String, now: Long): Boolean {
+        if (db.delete(TABLE_CUSTOM_WORDS, "word_lower = ?", arrayOf(key)) == 0) return false
+        val cv = ContentValues().apply {
+            put("word_lower", key)
+            put("removed_at_ms", now)
+        }
+        db.insertWithOnConflict(TABLE_REMOVED_WORDS, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        return true
+    }
+
+    /**
+     * Replaces the previous import whole: its words (never the user's own saves, nor a word the user
+     * removed) and its counts.
+     */
+    fun replaceTypedLanguage(import: TypedLanguageImport): PersonalKnowledgeSnapshot = mutateLocked { db, now ->
         db.beginTransaction()
         try {
-            for (raw in words) {
+            db.delete(TABLE_CUSTOM_WORDS, "source = ?", arrayOf(SOURCE_TYPED))
+            val addWord = db.compileStatement(
+                """
+                INSERT OR IGNORE INTO $TABLE_CUSTOM_WORDS (word_lower, display, created_at_ms, source)
+                SELECT ?1, ?2, ?3, '$SOURCE_TYPED'
+                WHERE NOT EXISTS (SELECT 1 FROM $TABLE_REMOVED_WORDS WHERE word_lower = ?1)
+                """.trimIndent(),
+            )
+            for (raw in import.words) {
                 val display = PersonalKnowledgeNormalizer.normalizePlain(raw)
-                val key = display.lowercase(Locale.US)
-                if (key.isEmpty()) continue
-                val cv = ContentValues().apply {
-                    put("word_lower", key)
-                    put("display", display)
-                    put("created_at_ms", now)
-                }
-                db.insertWithOnConflict(TABLE_CUSTOM_WORDS, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
-                inserted++
+                addWord.bindString(1, display.lowercase(Locale.US))
+                addWord.bindString(2, display)
+                addWord.bindLong(3, now)
+                addWord.executeInsert()
             }
+            db.delete(TABLE_TYPED_COUNTS, null, null)
+            val addCount = db.compileStatement(
+                "INSERT INTO $TABLE_TYPED_COUNTS (previous_word, word, uses) VALUES (?1, ?2, ?3)",
+            )
+            fun count(previous: String, word: String, uses: Int) {
+                addCount.bindString(1, previous)
+                addCount.bindString(2, word)
+                addCount.bindLong(3, uses.toLong())
+                addCount.executeInsert()
+            }
+            for ((word, uses) in import.counts.words) count("", word, uses)
+            for ((previous, nexts) in import.counts.pairs) for ((word, uses) in nexts) count(previous, word, uses)
+            val meta = ContentValues().apply {
+                put("key", META_TYPED_IMPORTED_AT)
+                put("value", now.toString())
+            }
+            db.insertWithOnConflict(TABLE_META, null, meta, SQLiteDatabase.CONFLICT_REPLACE)
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
         }
-        inserted > 0
+        true
+    }
+
+    /** The counts of the last [replaceTypedLanguage]. */
+    fun typedCounts(): TypedCounts = synchronized(lock) {
+        val words = HashMap<String, Int>()
+        val pairs = HashMap<String, HashMap<String, Int>>()
+        readableDatabase.rawQuery("SELECT previous_word, word, uses FROM $TABLE_TYPED_COUNTS", null).use { c ->
+            while (c.moveToNext()) {
+                val previous = c.getString(0)
+                val target = if (previous.isEmpty()) words else pairs.getOrPut(previous) { HashMap() }
+                target[c.getString(1)] = c.getInt(2)
+            }
+        }
+        TypedCounts(words, pairs)
     }
 
     fun addContactNames(names: Collection<String>): PersonalKnowledgeSnapshot = mutateLocked { db, now ->
@@ -870,14 +955,9 @@ class PersonalKnowledgeStore private constructor(
                     val key = disp.lowercase(Locale.US)
                     if (key.isEmpty()) continue
                     if (cw.deletedAtMs != null) {
-                        db.delete(TABLE_CUSTOM_WORDS, "word_lower = ?", arrayOf(key))
+                        deleteCustomWord(db, key, now)
                     } else {
-                        val cv = ContentValues().apply {
-                            put("word_lower", key)
-                            put("display", disp)
-                            put("created_at_ms", cw.updatedAtMs.takeIf { it > 0L } ?: now)
-                        }
-                        db.insertWithOnConflict(TABLE_CUSTOM_WORDS, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+                        saveCustomWord(db, key, disp, cw.updatedAtMs.takeIf { it > 0L } ?: now)
                     }
                 }
                 for (pt in bundle.personalTypos) {
@@ -1166,6 +1246,10 @@ class PersonalKnowledgeStore private constructor(
                 )
             }
         }
+        val typedImportedAtMs = db.rawQuery(
+            "SELECT value FROM $TABLE_META WHERE key = ?",
+            arrayOf(META_TYPED_IMPORTED_AT),
+        ).use { c -> if (c.moveToFirst()) c.getString(0).toLong() else 0L }
         return PersonalKnowledgeSnapshot(
             customWords = custom,
             contactNames = contacts,
@@ -1176,17 +1260,23 @@ class PersonalKnowledgeStore private constructor(
             shorthands = shorthands,
             preferredForms = preferredForms,
             consistencyRules = consistencyRules,
+            typedCountsImportedAtMs = typedImportedAtMs,
         )
     }
 
     companion object {
         const val DB_NAME = "mcphee_personal_knowledge.db"
-        private const val DB_VERSION = 4
+        private const val DB_VERSION = 5
         private const val LEGACY_PREFS_NAME = "mcphee_local_storage"
         private const val META_MIGRATED_PREFS = "migrated_from_prefs"
+        private const val META_TYPED_IMPORTED_AT = "typed_language_imported_at_ms"
+        private const val SOURCE_MANUAL = "manual"
+        private const val SOURCE_TYPED = "typed"
 
         private const val TABLE_META = "store_meta"
         private const val TABLE_CUSTOM_WORDS = "custom_words"
+        private const val TABLE_REMOVED_WORDS = "removed_words"
+        private const val TABLE_TYPED_COUNTS = "typed_counts"
         private const val TABLE_CONTACT_NAMES = "contact_names"
         private const val TABLE_IGNORED_WORDS = "ignored_words"
         private const val TABLE_NOT_RARE_WORDS = "not_rare_words"
