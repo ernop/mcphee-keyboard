@@ -2,6 +2,7 @@ package com.fuseki.mcpheekeyboard
 
 import com.fuseki.mcpheekeyboard.mcphee.HarperGrammarBridge
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
+import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel.FieldCaps
 import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
 import com.fuseki.mcpheekeyboard.swipe.SwipeDecoder
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
@@ -318,6 +319,30 @@ class ProperNounAndCollisionLearningTest {
         assertEquals("Quillon", model.displayForLearnedWord("quillon"))
         assertEquals(null, model.displayForLearnedWord("vantrel"))
         assertEquals("inner capitals are never automatic", "McVantrex", model.displayForLearnedWord("mcvantrex"))
+    }
+
+    @Test
+    fun aFieldsOwnCapitalsFollowItsTypeAndTheAutomaticCapitalsSetting() {
+        val text = android.text.InputType.TYPE_CLASS_TEXT
+        val words = android.text.InputType.TYPE_TEXT_FLAG_CAP_WORDS
+        val chars = android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+        assertEquals(FieldCaps.WORDS, FieldCaps.of(text or words, autoCapEnabled = true))
+        assertEquals("not recorded, so it may have been on", FieldCaps.WORDS, FieldCaps.of(text or words, autoCapEnabled = null))
+        assertEquals(FieldCaps.SENTENCES, FieldCaps.of(text or words, autoCapEnabled = false))
+        assertEquals(FieldCaps.CHARACTERS, FieldCaps.of(text or chars, autoCapEnabled = true))
+        val signedNumber = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_SIGNED
+        assertEquals("a signed number is not capitals", FieldCaps.SENTENCES, FieldCaps.of(signedNumber, autoCapEnabled = true))
+        assertEquals(FieldCaps.UNKNOWN, FieldCaps.of(null, autoCapEnabled = true))
+
+        // A sentence's first capital is no evidence in any field; an all-caps field's capitals are none either.
+        for (mode in FieldCaps.entries) {
+            assertTrue("$mode", PersonalTypingModel.isAutomaticCapitals("Zorvexa", sentenceStart = true, fieldCaps = mode))
+            assertFalse("$mode", PersonalTypingModel.isAutomaticCapitals("McFlurb", sentenceStart = true, fieldCaps = mode))
+            assertFalse("$mode", PersonalTypingModel.isAutomaticCapitals("zorvexa", sentenceStart = true, fieldCaps = mode))
+        }
+        assertTrue(PersonalTypingModel.isAutomaticCapitals("NASA", sentenceStart = false, fieldCaps = FieldCaps.CHARACTERS))
+        assertFalse(PersonalTypingModel.isAutomaticCapitals("NASA", sentenceStart = false, fieldCaps = FieldCaps.SENTENCES))
+        assertFalse(PersonalTypingModel.isAutomaticCapitals("Zorvexa", sentenceStart = false, fieldCaps = FieldCaps.CHARACTERS))
     }
 
 }

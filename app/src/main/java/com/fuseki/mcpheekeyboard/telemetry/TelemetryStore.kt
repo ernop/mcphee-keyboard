@@ -1295,12 +1295,12 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             """
             SELECT d.session_id AS sid, d.trigger, d.text,
                    CASE WHEN d.trigger = 'session_close' THEN s.message_id ELSE d.message_id END,
-                   0 AS is_final, d.id AS row_id, s.input_type
+                   0 AS is_final, d.id AS row_id, s.input_type, s.auto_cap_enabled
             FROM $TABLE_DRAFT_COMMITS d LEFT JOIN $TABLE_SESSIONS s ON d.session_id = s.id
             WHERE length(d.text) > 0
               AND ${organicSession("s")}
             UNION ALL
-            SELECT id, NULL, final_text, message_id, 1, id, input_type FROM $TABLE_SESSIONS
+            SELECT id, NULL, final_text, message_id, 1, id, input_type, auto_cap_enabled FROM $TABLE_SESSIONS
             WHERE length(final_text) > 0
               AND ${organicSession(TABLE_SESSIONS)}
             ORDER BY sid, is_final, row_id
@@ -1318,12 +1318,10 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                     sessionId = cursor.getLong(0),
                     source = source,
                     messageId = cursor.getString(3),
-                    // A draft whose session row is missing has no known field type.
-                    fieldCaps = if (cursor.isNull(6)) {
-                        PersonalTypingModel.FieldCaps.UNKNOWN
-                    } else {
-                        PersonalTypingModel.FieldCaps.fromInputType(cursor.getInt(6))
-                    },
+                    fieldCaps = PersonalTypingModel.FieldCaps.of(
+                        inputType = if (cursor.isNull(6)) null else cursor.getInt(6),
+                        autoCapEnabled = if (cursor.isNull(7)) null else cursor.getInt(7) != 0,
+                    ),
                 )
             }
         }

@@ -44,6 +44,11 @@ CODE_CAMEL_RE = re.compile(r"^[a-z]+[A-Z][A-Za-z]+$")
 # Where the keyboard (or the writer) capitalizes a word because a sentence starts there.
 SENTENCE_ENDS = ".!?\n"
 SENTENCE_SKIP = " \t\"'()[]\u201c\u201d\u2018\u2019"
+# android.text.InputType bits that say what an editor capitalizes by itself.
+TYPE_MASK_CLASS = 0x0000000F
+TYPE_CLASS_TEXT = 0x00000001
+TYPE_TEXT_FLAG_CAP_CHARACTERS = 0x00001000
+TYPE_TEXT_FLAG_CAP_WORDS = 0x00002000
 REPEATED_CHAR_RE = re.compile(r"(.)\1\1")
 
 CONTACT_SPLIT_RE = re.compile(r"[\s,/()\[\]{}|;:+\"\\-]+")
@@ -290,20 +295,50 @@ def starts_sentence(text: str, start: int) -> bool:
     return i < 0 or text[i] in SENTENCE_ENDS
 
 
-def tokenize_clean_prose(text: str) -> Tuple[List[str], FrozenSet[int]]:
-    """The prose tokens of `text`, and the indices of those that start a sentence."""
+def field_caps(input_type: Optional[int], auto_cap_enabled: Optional[int]) -> str:
+    """What a phone session's field capitalized by itself, as PersonalTypingModel.FieldCaps.of decides."""
+    if input_type is None:
+        return "unknown"
+    if auto_cap_enabled == 0:
+        return "sentences"
+    # The capitalization flags share bits with other classes' flags (a signed number).
+    if input_type & TYPE_MASK_CLASS != TYPE_CLASS_TEXT:
+        return "sentences"
+    if input_type & TYPE_TEXT_FLAG_CAP_CHARACTERS:
+        return "characters"
+    if input_type & TYPE_TEXT_FLAG_CAP_WORDS:
+        return "words"
+    return "sentences"
+
+
+def automatic_capitals(tok: str, sentence_start: bool, caps: str) -> bool:
+    """True when the capitals of `tok` may be the ones its sentence or field put there; inner capitals never are."""
+    if not any(c.isupper() for c in tok):
+        return False
+    first_only = tok[0].isupper() and not any(c.isupper() for c in tok[1:])
+    all_caps = not any(c.islower() for c in tok)
+    if first_only and sentence_start:
+        return True
+    return {"sentences": False, "words": first_only, "characters": all_caps,
+            "unknown": first_only or all_caps}[caps]
+
+
+def tokenize_clean_prose(text: str, caps: str) -> Tuple[List[str], FrozenSet[int]]:
+    """The prose tokens of `text`, and the indices of those whose capitals the sentence or field put there."""
     # Excluded spans keep their length, so sentence position is read from the original text.
     cleaned = URL_OR_EMAIL_RE.sub(lambda m: "\0" * len(m.group(0)), text)
     toks: List[str] = []
-    starts = set()
+    automatic = set()
     for m in TOKEN_RE.finditer(cleaned):
-        if starts_sentence(text, m.start()):
-            starts.add(len(toks))
-        toks.append(m.group(0).replace("\u2019", "'"))
-    return toks, frozenset(starts)
+        tok = m.group(0).replace("\u2019", "'")
+        if automatic_capitals(tok, starts_sentence(text, m.start()), caps):
+            automatic.add(len(toks))
+        toks.append(tok)
+    return toks, frozenset(automatic)
 
 
-# A document: its id, its prose tokens, and the indices of the tokens that start a sentence.
+# A document: its id, its prose tokens, and the indices of tokens whose capitals its sentences or
+# field put there.
 Doc = Tuple[str, List[str], FrozenSet[int]]
 
 
@@ -315,9 +350,10 @@ def mine_pc_telemetry(db_path: Path) -> List[Doc]:
             "SELECT id, reconstructed_text FROM typing_sessions WHERE reconstructed_text IS NOT NULL"
         ).fetchall()
         for sid, text in rows:
-            toks, starts = tokenize_clean_prose(text)
+            # Typed on a PC keyboard, which capitalizes nothing by itself.
+            toks, automatic = tokenize_clean_prose(text, "sentences")
             if toks:
-                docs.append((f"pc:{sid}", toks, starts))
+                docs.append((f"pc:{sid}", toks, automatic))
     finally:
         con.close()
     return docs
@@ -326,17 +362,17 @@ def mine_pc_telemetry(db_path: Path) -> List[Doc]:
 def mine_phone_telemetry(db_path: Path) -> List[Doc]:
     """Keep the latest revision per message and count a legacy close/final mirror once."""
     con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-    by_msg: Dict[str, str] = {}
+    by_msg: Dict[str, Tuple[str, str]] = {}
     last_draft: Dict[int, str] = {}
     try:
-        for sid, trigger, text, mid, is_final, row_id in con.execute("""
+        for sid, trigger, text, mid, is_final, row_id, input_type, auto_cap in con.execute("""
             SELECT d.session_id AS sid, d.trigger, d.text,
                    CASE WHEN d.trigger = 'session_close' THEN s.message_id ELSE d.message_id END,
-                   0 AS is_final, d.id AS row_id
+                   0 AS is_final, d.id AS row_id, s.input_type, s.auto_cap_enabled
             FROM draft_commits d LEFT JOIN typing_sessions s ON d.session_id = s.id
             WHERE length(d.text) > 0
             UNION ALL
-            SELECT id, NULL, final_text, message_id, 1, id FROM typing_sessions
+            SELECT id, NULL, final_text, message_id, 1, id, input_type, auto_cap_enabled FROM typing_sessions
             WHERE length(final_text) > 0
             ORDER BY sid, is_final, row_id
         """):
@@ -351,12 +387,12 @@ def mine_phone_telemetry(db_path: Path) -> List[Doc]:
                 if previous is not None:
                     mid = None
             key = f"msg:{mid}" if mid else (f"session:{sid}" if is_final else f"commit:{row_id}")
-            by_msg[key] = text
+            by_msg[key] = (text, field_caps(input_type, auto_cap))
             last_draft[sid] = text
     finally:
         con.close()
-    return [(f"phone:{key}", toks, starts) for key, text in by_msg.items()
-            for toks, starts in [tokenize_clean_prose(text)] if toks]
+    return [(f"phone:{key}", toks, automatic) for key, (text, caps) in by_msg.items()
+            for toks, automatic in [tokenize_clean_prose(text, caps)] if toks]
 
 
 def _decode_gmail_b64(data: str) -> str:
@@ -410,9 +446,9 @@ def parse_gmail_messages(messages: List[dict]) -> Tuple[List[Doc], List[str]]:
                         raw_names.append(display_name.strip())
         body = _extract_gmail_plain_body(payload) or str(msg.get("body") or msg.get("snippet") or "")
         own_text = subj + "\n" + strip_quoted_email_lines(body)
-        toks, starts = tokenize_clean_prose(own_text)
+        toks, automatic = tokenize_clean_prose(own_text, "sentences")
         if toks:
-            docs.append((f"gmail:{mid}", toks, starts))
+            docs.append((f"gmail:{mid}", toks, automatic))
     return docs, extract_contact_tokens(raw_names)
 
 
@@ -516,7 +552,7 @@ def classify_candidates(
     stats: Dict[str, dict] = {}
 
     def ingest(source: str, docs: List[Doc]) -> None:
-        for doc_id, toks, starts in docs:
+        for doc_id, toks, automatic in docs:
             for idx, tok in enumerate(toks):
                 low = tok.lower()
                 st = stats.get(low)
@@ -533,11 +569,12 @@ def classify_candidates(
                     }
                     stats[low] = st
                 st["total"] += 1
-                st["forms"][tok] += 1
-                # A capital where a sentence starts says nothing about the word's own casing.
-                if idx not in starts and tok[0].isupper() and not tok.isupper():
-                    st["internal_caps"][tok] += 1
-                    st["capitalized_sources"].add(source)
+                # Capitals the sentence or field put there say nothing about the word's own casing.
+                if idx not in automatic:
+                    st["forms"][tok] += 1
+                    if tok[0].isupper() and not tok.isupper():
+                        st["internal_caps"][tok] += 1
+                        st["capitalized_sources"].add(source)
                 if source == "phone":
                     left = toks[idx - 1].lower() if idx else None
                     right = toks[idx + 1].lower() if idx + 1 < len(toks) else None
@@ -560,7 +597,7 @@ def classify_candidates(
         total = pc + phone + gmail
         meta = {"total": st["total"] if st else 0, "pc_docs": pc, "phone_docs": phone,
                 "gmail_docs": gmail, "phone_contexts": contexts}
-        top = st["forms"].most_common(1)[0][0] if st else recipients.get(low, low)
+        top = st["forms"].most_common(1)[0][0] if st and st["forms"] else recipients.get(low, low)
         if low in decisions:
             group, display = decisions[low]
             if group == "custom_words":

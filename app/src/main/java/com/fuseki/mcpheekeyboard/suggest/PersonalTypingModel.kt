@@ -133,7 +133,7 @@ class PersonalTypingModel private constructor(
 
     /** What the text's field capitalized by itself, so that those capitals say nothing about a word's casing. */
     enum class FieldCaps {
-        /** Only where a sentence starts (as in every field). */
+        /** Only where a sentence starts, as in every field: typed there or not, it is the convention. */
         SENTENCES,
         /** Every word's first letter (names, titles). */
         WORDS,
@@ -144,7 +144,16 @@ class PersonalTypingModel private constructor(
         ;
 
         companion object {
-            fun fromInputType(inputType: Int): FieldCaps = when {
+            /**
+             * The capitals a session's field put there by itself: [inputType] is its editor's type
+             * (null when the session row is missing), [autoCapEnabled] the keyboard's automatic
+             * capitals setting then (null when not recorded, so it may have been on).
+             */
+            fun of(inputType: Int?, autoCapEnabled: Boolean?): FieldCaps = when {
+                inputType == null -> UNKNOWN
+                autoCapEnabled == false -> SENTENCES
+                // The capitalization flags share bits with other classes' flags (a signed number).
+                inputType and InputType.TYPE_MASK_CLASS != InputType.TYPE_CLASS_TEXT -> SENTENCES
                 inputType and InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS != 0 -> CHARACTERS
                 inputType and InputType.TYPE_TEXT_FLAG_CAP_WORDS != 0 -> WORDS
                 else -> SENTENCES
@@ -571,8 +580,9 @@ class PersonalTypingModel private constructor(
             if (surface.none { it.isUpperCase() }) return false
             val firstOnly = surface[0].isUpperCase() && surface.drop(1).none { it.isUpperCase() }
             val allCaps = surface.none { it.isLowerCase() }
+            if (firstOnly && sentenceStart) return true
             return when (fieldCaps) {
-                FieldCaps.SENTENCES -> firstOnly && sentenceStart
+                FieldCaps.SENTENCES -> false
                 FieldCaps.WORDS -> firstOnly
                 FieldCaps.CHARACTERS -> allCaps
                 FieldCaps.UNKNOWN -> firstOnly || allCaps
