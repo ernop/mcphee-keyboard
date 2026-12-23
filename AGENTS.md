@@ -5,8 +5,9 @@ Kotlin + Rust JNI (ART AOT compiled + native `libharper_jni.so`, zero JavaScript
 (`TapWordSuggester` with proper-noun adaptation, Bayesian collision preference learning, and Harper grammar tie-breaking),
 offline slide QWERTY (`SwipeDecoder`), persistent manual-stop buffered voice dictation (`VoiceDictationController`),
 in-app `KeyboardTrainerActivity` (`DRILL` telemetry isolated from personal models), persistent SQLite clipboard
-history (text + images), a 19-layout canonical catalog (`C<N> = 26 - letterKeyCount`, geometry-only `geometry_id`,
-telemetry schema v8 `layout_lineage`), and a native McPhee engine (`HunspellDictionary` + `McPheeEngine` +
+history (text + images), a 21-layout canonical catalog (`C<N> = 26 - letterKeyCount`, geometry-only `geometry_id`,
+telemetry schema v8 `layout_lineage`, including right-thumb lower-right `C15E Arc` and `C16E Arc` optimized via
+`scripts/optimize-ergonomic-layout.py`), and a native McPhee engine (`HunspellDictionary` + `McPheeEngine` +
 `PersonalFormIndex` DB v3 personal style rules + offline Rust `harper-core 3.3` POS-tagged grammar engine via
 `HarperGrammarBridge`) over bundled Hunspell (`en_US` + `en_US_2026`), frequency (`en-30k`), bigram (`en-bigrams`),
 and etymology (`en-origins`) data assets synced from `../mcphee` 3.18.0.
@@ -42,7 +43,7 @@ organization, product requirements, UI architecture, issue tracking, and telemet
 - [docs/MCPHEE-INTEGRATION.md](docs/MCPHEE-INTEGRATION.md) — active native Kotlin + `spec/rules.json` integration contract (`CrossPlatformParityTest`, `--data-only` sync) and archived historical QuickJS notes.
 - [docs/KEYBOARD-VOCABULARY.md](docs/KEYBOARD-VOCABULARY.md) — tap and swipe vocabulary, typo recovery, on-device learning, and private import decisions.
 - [docs/TOUCH-CALIBRATION-WORK-ORDER.md](docs/TOUCH-CALIBRATION-WORK-ORDER.md) — work order to replace hardcoded touch-calibration heuristics with an empirical per-geometry 2D model using causal v2 verified taps.
-- [docs/COMBINABLE-LETTERS-RESEARCH.md](docs/COMBINABLE-LETTERS-RESEARCH.md) — empirical & literature research on combinable letters and k-way superkeys across Ernest's 34,280-word corpus (`V+C` complementarity law, 0%-error QWERTY merges, biomechanics × ambiguity sweet spot) driving the `C1`–`C9` progressive ladder.
+- [docs/COMBINABLE-LETTERS-RESEARCH.md](docs/COMBINABLE-LETTERS-RESEARCH.md) — empirical & literature research on combinable letters, k-way superkeys across Ernest's corpus (`V+C` complementarity law, biomechanics × ambiguity sweet spot), and one-handed right-thumb lower-right letter-rearrangement optimization (`C15E Arc`, `C16E Arc`, `scripts/optimize-ergonomic-layout.py`).
 - [docs/HANDWRITING-PNG-OUTPUT.md](docs/HANDWRITING-PNG-OUTPUT.md) — local offline handwritten PNG renderer (`LocalHandwritingRenderer` + bundled SIL OFL fonts), MultiImageClient-aligned AI image provider clients (`Google Nano Banana`, `OpenAI GPT Image`, `xAI Grok`, `Ideogram`, `Recraft`, `BFL FLUX`), editable `{{input}}` outer prompts, and `commitContent` / `MediaStore` / Share delivery.
 - [../mcphee/docs/ARCHITECTURE-PRINCIPLES.md](../mcphee/docs/ARCHITECTURE-PRINCIPLES.md) — shared cross-platform engineering principles (internal honesty, border quarantine, causal telemetry, Layer A/B/C separation, no fake loading placeholders, mandatory workaround call-out).
 - [docs/SETUP.md](docs/SETUP.md) — PC toolchain (JDK 21, Android SDK, Gradle 9.8.0 / AGP 9.4.1), Pixel 9 Pro XL ADB workflow, and debugging commands.

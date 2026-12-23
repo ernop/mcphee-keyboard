@@ -11,7 +11,7 @@ class KeyboardChangerStateTest {
     @Test
     fun everyDesignHasUniqueCompactChipCodeAccurateLetterKeyCountAndCleanSummary() {
         val all = KeyboardChangerState.orderedDesigns()
-        assertEquals(19, all.size)
+        assertEquals(21, all.size)
         val codes = all.map { it.chipCode }
         assertEquals("chipCode must be unique per layout", all.size, codes.toSet().size)
         for (d in all) {
@@ -35,7 +35,7 @@ class KeyboardChangerStateTest {
     fun tiersAndLineageAccountForAll19CanonicalAnd41HistoricalLayouts() {
         val active = KeyboardChangerState.activeDesigns()
         val lab = KeyboardChangerState.labDesigns()
-        assertEquals(6, active.size)
+        assertEquals(8, active.size)
         assertEquals(13, lab.size)
         assertEquals(PrefsStore.QwertyDesign.entries.size, active.size + lab.size)
         assertTrue((active.toSet() intersect lab.toSet()).isEmpty())
@@ -59,7 +59,7 @@ class KeyboardChangerStateTest {
         assertEquals(all.last(), KeyboardChangerState.stepDesign(all.first(), -1))
         assertEquals(all.first(), KeyboardChangerState.stepDesign(all.last(), +1))
         assertEquals(
-            PrefsStore.QwertyDesign.COMPACT_16_LOCAL,
+            PrefsStore.QwertyDesign.COMPACT_15_ARC,
             KeyboardChangerState.stepDesign(PrefsStore.QwertyDesign.COMPACT_16_ASTRA, +1),
         )
         assertEquals(
@@ -101,7 +101,7 @@ class KeyboardChangerStateTest {
         )
         assertEquals(PrefsStore.QwertyDesign.MERGE_03_JK, snap.swapTarget)
         assertTrue("Unpinned active Lab design must appear in dockDesigns", PrefsStore.QwertyDesign.ERGO_PERSONAL in snap.dockDesigns)
-        assertEquals(7, snap.dockDesigns.size)
+        assertEquals(9, snap.dockDesigns.size)
     }
 
     @Test

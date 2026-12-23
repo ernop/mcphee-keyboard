@@ -327,6 +327,8 @@ class KeyboardLayoutTest {
                 PrefsStore.QwertyDesign.ULTRA_18,
                 -> 5.0
                 PrefsStore.QwertyDesign.COMPACT_16_ASTRA,
+                PrefsStore.QwertyDesign.COMPACT_15_ARC,
+                PrefsStore.QwertyDesign.COMPACT_16_ARC,
                 PrefsStore.QwertyDesign.COMPACT_14_VOWEL,
                 PrefsStore.QwertyDesign.COMPACT_16_LOCAL,
                 PrefsStore.QwertyDesign.COMPACT_15_SPLIT_R,

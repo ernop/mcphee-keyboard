@@ -288,13 +288,33 @@ class PrefsStore(context: Context) {
         val hasTopLevelNav: Boolean = false,
         val supportsQwertySwipe: Boolean = true,
     ) {
-        // --- Active (6 everyday & A/B challenger keyboards) ---
+        // --- Active (8 everyday & A/B challenger keyboards) ---
         COMPACT_16_ASTRA(
             id = "compact_16_astra",
             label = "C16A: Astra (10 keys, balanced controls)",
             shortLabel = "C16A Astra",
             chipCode = "C16A",
             summary = "10 keys \u00b7 balanced daily driver \u00b7 43% Space",
+            family = LayoutFamily.COMPACT,
+            tier = LayoutTier.ACTIVE,
+            letterKeyCount = 10,
+        ),
+        COMPACT_15_ARC(
+            id = "compact_15_arc",
+            label = "C15E: Arc Right-Thumb (11 keys, max 3/key, pure E)",
+            shortLabel = "C15E Arc",
+            chipCode = "C15E",
+            summary = "11 keys \u00b7 lower-right thumb arc \u00b7 pure E \u00b7 max 3/key",
+            family = LayoutFamily.COMPACT,
+            tier = LayoutTier.ACTIVE,
+            letterKeyCount = 11,
+        ),
+        COMPACT_16_ARC(
+            id = "compact_16_arc",
+            label = "C16E: Arc Right-Thumb (10 giant 5/5/5 keys, max 3/key)",
+            shortLabel = "C16E Arc",
+            chipCode = "C16E",
+            summary = "10 giant keys \u00b7 lower-right thumb arc \u00b7 max 3/key",
             family = LayoutFamily.COMPACT,
             tier = LayoutTier.ACTIVE,
             letterKeyCount = 10,

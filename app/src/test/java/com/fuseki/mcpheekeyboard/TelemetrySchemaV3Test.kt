@@ -197,7 +197,7 @@ class TelemetrySchemaV3Test {
 
     @Test
     fun allDesignsProvideComplete26LetterGeometryForTelemetry() {
-        assertEquals(19, PrefsStore.QwertyDesign.entries.size)
+        assertEquals(21, PrefsStore.QwertyDesign.entries.size)
         for (design in PrefsStore.QwertyDesign.entries) {
             val geom = KeyboardLayout.computeKeyGeometry(design)
             for (ch in 'a'..'z') {
@@ -211,6 +211,33 @@ class TelemetrySchemaV3Test {
             val spaceKeys = rows.flatten().filter { it.code == com.fuseki.mcpheekeyboard.ui.KeyCode.SPACE }
             assertNotNull(spaceKeys.firstOrNull())
             assertEquals("${design.id} should expose 1 Space key", 1, spaceKeys.size)
+        }
+
+        // Verify C15 Arc and C16 Arc actually shift English high-frequency letters lower and further right than C16 Astra.
+        val freqs = mapOf(
+            'e' to 11.4f, 't' to 8.9f, 'a' to 8.3f, 'o' to 8.0f, 'i' to 7.2f,
+            'n' to 6.8f, 's' to 6.3f, 'r' to 5.4f, 'h' to 4.9f, 'l' to 4.3f,
+            'd' to 4.0f, 'u' to 2.8f, 'c' to 2.8f, 'm' to 2.7f, 'g' to 2.6f,
+            'w' to 2.3f, 'y' to 2.2f, 'p' to 2.2f, 'b' to 1.8f, 'f' to 1.8f,
+            'k' to 1.4f, 'v' to 1.1f, 'j' to 0.3f, 'x' to 0.3f, 'z' to 0.2f, 'q' to 0.2f,
+        )
+        fun centroid(d: PrefsStore.QwertyDesign): Pair<Float, Float> {
+            val g = KeyboardLayout.computeKeyGeometry(d)
+            var wx = 0f
+            var wy = 0f
+            var tot = 0f
+            for ((ch, w) in freqs) {
+                wx += w * g.keyX(ch - 'a')
+                wy += w * g.keyY(ch - 'a')
+                tot += w
+            }
+            return (wx / tot) to (wy / tot)
+        }
+        val (astraX, astraY) = centroid(PrefsStore.QwertyDesign.COMPACT_16_ASTRA)
+        for (arc in listOf(PrefsStore.QwertyDesign.COMPACT_15_ARC, PrefsStore.QwertyDesign.COMPACT_16_ARC)) {
+            val (arcX, arcY) = centroid(arc)
+            assertTrue("${arc.id} centroid x=$arcX must be noticeably right of C16 Astra x=$astraX", arcX > astraX + 0.75f)
+            assertTrue("${arc.id} centroid y=$arcY must be noticeably lower than C16 Astra y=$astraY", arcY > astraY + 0.35f)
         }
     }
 

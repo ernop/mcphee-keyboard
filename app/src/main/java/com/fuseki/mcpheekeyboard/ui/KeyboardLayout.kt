@@ -147,6 +147,8 @@ enum class KeyboardLayout {
         QWERTY -> {
             val base = when (qwertyDesign) {
                 PrefsStore.QwertyDesign.COMPACT_16_ASTRA -> c16AstraCRows
+                PrefsStore.QwertyDesign.COMPACT_15_ARC -> c15ArcRows
+                PrefsStore.QwertyDesign.COMPACT_16_ARC -> c16ArcRows
                 PrefsStore.QwertyDesign.COMPACT_16_LOCAL -> c16xLocalRows
                 PrefsStore.QwertyDesign.COMPACT_15_SPLIT_R -> c15rSplitRRows
                 PrefsStore.QwertyDesign.COMPACT_14_LOCAL -> q12LocalRows
@@ -657,6 +659,80 @@ private val k12VowelSplitRows = listOf(
  * and 21/26 letters on the exact same physical keys as 16L (R->razx, C->cn, B->tb, F->yuf, H->dh).
  * Cuts same-key transitions from 10.4% to 7.7% and lifts phone Top-1 from 95.7% to 96.5%.
  */
+private val rightThumbArcBottomRow = listOf(
+    KeyDef("?123", KeyCode.SYMBOLS, 14f, isSpecial = true),
+    KeyDef("\u2190", KeyCode.LEFT, 10f, isSpecial = true),
+    KeyDef("\u2192", KeyCode.RIGHT, 10f, isSpecial = true),
+    KeyDef("Shift", KeyCode.SHIFT, 13f, isSpecial = true),
+    KeyDef(" ", KeyCode.SPACE, 39f),
+    KeyDef("\u21b5", KeyCode.ENTER, 14f, isSpecial = true),
+)
+
+/**
+ * C15E (C15 Arc): 11-key lower-right right-thumb ergonomic layout optimized over real Pixel 9 Pro XL
+ * telemetry and 58k-word corpus (all 5 vowels separated, pure single-letter `E` in Row 1 center-right,
+ * max 3 letters/key single-line, left utility rail + Row 2 flush-right Backspace). Shifts letter
+ * centroid right (`x: 0.380 -> 0.573`) and lower (`y: 0.270 -> 0.398`; Row 0 load `50.6% -> 20.8%`),
+ * while lifting bigram Top-1 (`97.91% -> 98.78%`) and cutting same-key bigrams (`7.16% -> 1.27%`).
+ */
+private val c15ArcRows = listOf(
+    listOf(
+        KeyDef("?", longPressChars = "!/:;", width = 15f),
+        KeyDef("Del", KeyCode.FORWARD_DELETE, 19f, isSpecial = true),
+        mergedPctKey("um", 'u', 22f),
+        mergedPctKey("rc", 'r', 22f),
+        mergedPctKey("svz", 's', 22f),
+    ),
+    listOf(
+        KeyDef(",", longPressChars = "'\"-", width = 16f),
+        mergedPctKey("nb", 'n', 21f),
+        mergedPctKey("olq", 'o', 21f),
+        KeyDef("e", width = 21f),
+        mergedPctKey("hd", 'h', 21f),
+    ),
+    listOf(
+        KeyDef(".", longPressChars = ":-;/!?", width = 12.5f),
+        mergedPctKey("gwp", 'g', 17.5f),
+        mergedPctKey("iyj", 'i', 17.5f),
+        mergedPctKey("afx", 'a', 17.5f),
+        mergedPctKey("tk", 't', 17.5f),
+        KeyDef("\u232b", KeyCode.DELETE, 17.5f, isSpecial = true),
+    ),
+    rightThumbArcBottomRow,
+)
+
+/**
+ * C16E (C16 Arc): 10-key uniform 5/5/5 lower-right right-thumb ergonomic layout (every letter key
+ * ~15mm wide, max 3 letters/key with zero 4-letter keys, all 5 vowels separated, left utility rail +
+ * Row 2 flush-right Backspace). Shifts letter centroid right (`x: 0.380 -> 0.573`) and lower
+ * (`y: 0.270 -> 0.383`), lifting bigram Top-1 (`97.91% -> 98.31%`) and cutting same-key bigrams
+ * (`7.16% -> 1.81%`).
+ */
+private val c16ArcRows = listOf(
+    listOf(
+        KeyDef("?", longPressChars = "!/:;", width = 16f),
+        KeyDef("Del", KeyCode.FORWARD_DELETE, 18f, isSpecial = true),
+        mergedPctKey("nb", 'n', 22f),
+        mergedPctKey("afx", 'a', 22f),
+        mergedPctKey("cm", 'c', 22f),
+    ),
+    listOf(
+        KeyDef(",", longPressChars = "'\"-", width = 16f),
+        mergedPctKey("svz", 's', 21f),
+        mergedPctKey("iyp", 'i', 21f),
+        mergedPctKey("olq", 'o', 21f),
+        mergedPctKey("rgw", 'r', 21f),
+    ),
+    listOf(
+        KeyDef(".", longPressChars = ":-;/!?", width = 16f),
+        mergedPctKey("tk", 't', 21f),
+        mergedPctKey("uhd", 'u', 21f),
+        mergedPctKey("ej", 'e', 21f),
+        KeyDef("\u232b", KeyCode.DELETE, 21f, isSpecial = true),
+    ),
+    rightThumbArcBottomRow,
+)
+
 private val c16xLocalRows = listOf(
     listOf(
         KeyDef("Shift", KeyCode.SHIFT, 9f, isSpecial = true),
