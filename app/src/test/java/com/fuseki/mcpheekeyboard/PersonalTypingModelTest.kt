@@ -494,4 +494,30 @@ class PersonalTypingModelTest {
         assertEquals("THE", suggester.suggestForBoundary("teh", previousWord = "on").first().word)
     }
 
+
+    @Test
+    fun aSavedSpellingWritesARecoveredWordBeforeAndAfterItsFirstCorrection() {
+        val knowledge = com.fuseki.mcpheekeyboard.knowledge.InMemoryPersonalKnowledge()
+        knowledge.addCustomWord("THE")
+        val snap = knowledge.snapshot()
+        val suggester = loadSuggester()
+        suggester.updateUserLists(snap.customWords.values, snap.ignoredWords, contactNames = listOf("Will", "D'Zelvik"))
+        // No correction history: the built-in `teh` -> `the` and the saved-word recovery offer the
+        // same word, and the saved spelling writes it.
+        val first = suggester.suggestForBoundary("teh", previousWord = "on").first()
+        assertEquals("THE", first.word)
+        // The kept correction records the saved spelling as its casing.
+        val builder = PersonalTypingModel.Builder(isVerifiedWord = { w -> suggester.isVerifiedWord(w) })
+        repeat(2) { builder.addCorrection(PersonalTypingModel.CorrectionSample("auto_correct", "teh", first.word)) }
+        val model = builder.build()
+        assertEquals(PersonalTypingModel.VerifiedCorrection("the", "THE", 2), model.verifiedCorrection("teh"))
+        suggester.updatePersonalModel(model)
+        assertEquals("THE", suggester.suggestForBoundary("teh", previousWord = "on").first().word)
+        // A contact spells a recovered word only when no ordinary word has its letters.
+        suggester.updatePersonalModel(PersonalTypingModel.Builder(isVerifiedWord = { w -> suggester.isVerifiedWord(w) }).build())
+        assertEquals("will", suggester.suggestForBoundary("wlil", previousWord = "we").first().word)
+        // The typed letters keep their own display: an exact ordinary word is not rewritten.
+        assertEquals(emptyList<String>(), suggester.suggestForBoundary("will", previousWord = "we").map { it.word }.filter { it == "Will" })
+    }
+
 }

@@ -138,7 +138,7 @@ class TapWordSuggester private constructor(
     private enum class CasingSource {
         /** Whichever source scores the word best writes it. */
         SCORED,
-        /** The user's saved spelling (a custom word or a contact). */
+        /** The user's saved spelling ([savedSpelling]). */
         SAVED,
         /** The casing the user's own accepts of this correction show. */
         LEARNED,
@@ -625,9 +625,20 @@ class TapWordSuggester private constructor(
             isCurated: Boolean,
             isMergedExact: Boolean,
             forcePersonName: Boolean = false,
-            casing: CasingSource = CasingSource.SCORED,
+            learnedCasing: Boolean = false,
         ) {
-            val norm = display.replace('\u2019', '\'').lowercase(Locale.US)
+            // Another word than the typed letters is written as the user saved it, whichever path
+            // offers it, unless the user's accepts show its casing. The typed letters' own display is
+            // the exact-word paths' (literal, saved and learned case restore).
+            val offeredNorm = display.replace('\u2019', '\'').lowercase(Locale.US)
+            val saved = if (learnedCasing || offeredNorm == lower) null else savedSpelling(offeredNorm, overlay)
+            val shown = if (saved != null) styleCandidate(rawWord, saved) else display
+            val casing = when {
+                learnedCasing -> CasingSource.LEARNED
+                saved != null -> CasingSource.SAVED
+                else -> CasingSource.SCORED
+            }
+            val norm = shown.replace('\u2019', '\'').lowercase(Locale.US)
             val lex = entryByLower[norm]
             val isName = !overlay.customLowerToDisplay.containsKey(norm) && (
                 forcePersonName ||
@@ -640,20 +651,20 @@ class TapWordSuggester private constructor(
                 (isMidSentenceExplicitCap && lex?.isAlsoCommonName == true)
             val existing = cands[norm]
             if (existing == null) {
-                cands[norm] = ScoredCand(display, norm, kind, score, autoEligible, isCurated, isMergedExact, isName, isProper, casing)
+                cands[norm] = ScoredCand(shown, norm, kind, score, autoEligible, isCurated, isMergedExact, isName, isProper, casing)
             } else {
                 val preserveCorrectionKind =
                     kind == TapSuggestion.Kind.COMPLETION && existing.kind != TapSuggestion.Kind.COMPLETION
                 if (score < existing.score) {
                     existing.score = score
-                    if (casing >= existing.casing) existing.display = display
+                    if (casing >= existing.casing) existing.display = shown
                     if (!preserveCorrectionKind) {
                         existing.kind = kind
                     }
                 }
                 // Learned and saved casing are chosen apart from which source scored the word best.
                 if (casing > existing.casing) {
-                    existing.display = display
+                    existing.display = shown
                     existing.casing = casing
                 }
                 existing.autoEligible = existing.autoEligible || autoEligible
@@ -741,18 +752,9 @@ class TapWordSuggester private constructor(
                 val targetEntry = entryByLower[targetLow]
                 val rank = targetEntry?.rank ?: 1_500
                 val wid = targetEntry?.wordId ?: -1
-                // Without casing from the accepts, the word is written as the user saved it, else as an
-                // unambiguous lexicon entry writes it. A contact spells it only when no ordinary word
-                // has those letters, as in the contact recovery paths.
-                val contactSpells = targetEntry == null || targetEntry.isPersonName
-                val saved = overlay.customLowerToDisplay[targetLow]
-                    ?: (overlay.contactLowerToDisplay[targetLow] ?: overlay.contactLettersToDisplay[targetLow])
-                        ?.takeIf { contactSpells }
-                val (display, casing) = when {
-                    learned.display != null -> learned.display to CasingSource.LEARNED
-                    saved != null -> saved to CasingSource.SAVED
-                    else -> (targetEntry?.takeIf { !it.ambiguous }?.display ?: targetLow) to CasingSource.SCORED
-                }
+                // Without casing from the accepts, a saved spelling writes it (pushWithFlags), else an
+                // unambiguous lexicon entry.
+                val display = learned.display ?: targetEntry?.takeIf { !it.ambiguous }?.display ?: targetLow
                 val styled = styleCandidate(rawWord, display)
                 val repeatBonus = (ln(1.0 + count.toDouble()).toFloat() * 0.65f).coerceAtMost(1.8f)
                 pushWithFlags(
@@ -762,7 +764,7 @@ class TapWordSuggester private constructor(
                     autoEligible = count >= 2,
                     isCurated = false,
                     isMergedExact = false,
-                    casing = casing,
+                    learnedCasing = learned.display != null,
                 )
             }
         }
@@ -2745,6 +2747,17 @@ class TapWordSuggester private constructor(
         }
         val properNounPen = if (entryByLower[wordLower]?.isProperNoun == true) PROPER_NOUN_PRIOR_PENALTY else 0f
         return staticBits * 0.45f + properNounPen - personalUni - personalBi - docCtx
+    }
+
+    /**
+     * The user's own spelling of [lower]: a custom word, else a contact when no ordinary lexicon word
+     * has those letters (the contact paths' collision rule), else null.
+     */
+    private fun savedSpelling(lower: String, overlay: UserOverlay): String? {
+        overlay.customLowerToDisplay[lower]?.let { return it }
+        val contact = overlay.contactLowerToDisplay[lower] ?: overlay.contactLettersToDisplay[lower] ?: return null
+        val lex = entryByLower[lower]
+        return contact.takeIf { lex == null || lex.isPersonName }
     }
 
     private fun styleCandidate(input: String, candidate: String): String {
