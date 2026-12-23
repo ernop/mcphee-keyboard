@@ -2,17 +2,23 @@ package com.fuseki.mcpheekeyboard.suggest
 
 import com.fuseki.mcpheekeyboard.mcphee.McPheeSpec
 import com.fuseki.mcpheekeyboard.swipe.LexiconConstants
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.jsonPrimitive
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.ln
 
 /**
- * Pure-Kotlin on-device personal language and error model trained strictly from the user's own
- * local typing telemetry (`typing_sessions.final_text` and `correction_events`).
+ * Pure-Kotlin on-device personal language, proper-noun, collision-preference, and error model
+ * trained strictly from the user's own organic local typing telemetry.
  *
- * Verified words train unigrams and bigrams. Unknown words need three independent sessions,
- * plus varied contexts or an applied undo, before becoming actual local candidates. A retained
- * manual correction vetoes the spelling, and retained automatic corrections must be outnumbered
- * by sessions whose recorded text contains it. Reverts cancel the referenced operation, not every occurrence of the pair.
+ * Verified words train unigrams and bigrams. Unknown words (including mixed-case proper nouns like
+ * `SpaceX` and hyphenated/alphanumeric terms like `GPT-6`) need three independent sessions, plus
+ * varied contexts or an applied undo, before promoting into [learnedWords] while preserving their
+ * majority observed casing in [learnedWordDisplay]. Pairwise collision preferences (`B` chosen over
+ * higher-ranked `A`, or `A` reverted in favor of `B`) accumulate with recency decay so preferences
+ * reorder merged-key collisions automatically and reverse smoothly if usage changes.
  */
 class PersonalTypingModel private constructor(
     private val unigramCounts: Map<String, Int>,
@@ -21,12 +27,21 @@ class PersonalTypingModel private constructor(
     private val verifiedCorrections: Map<String, Pair<String, Int>>,
     /** Recomputed from telemetry, never copied to the persistent user dictionary. */
     val learnedWords: Set<String>,
+    /** Canonical observed display casing for learned words (e.g. `"spacex" -> "SpaceX"`). */
+    val learnedWordDisplay: Map<String, String>,
+    /** Ordered pair `(lowA, lowB)` (`lowA < lowB`) -> `(weightedWinsA, weightedWinsB)`. */
+    private val pairwiseCollisionStats: Map<Pair<String, String>, Pair<Double, Double>>,
     val sessionCount: Int,
     val totalTokens: Int,
 ) {
-    val isReady: Boolean get() = totalTokens > 0 || verifiedCorrections.isNotEmpty() || charConfusionTotal > 0
+    val isReady: Boolean
+        get() = totalTokens > 0 || verifiedCorrections.isNotEmpty() || charConfusionTotal > 0 || pairwiseCollisionStats.isNotEmpty()
+
+    val hasCollisionPreferences: Boolean get() = pairwiseCollisionStats.isNotEmpty()
 
     private val charConfusionTotal: Int = charConfusions.sum()
+
+    fun displayForLearnedWord(wordLower: String): String? = learnedWordDisplay[wordLower]
 
     /** Bayesian log-boost (in score bits to subtract) for words the user actually writes. */
     fun unigramBoostBits(wordLower: String): Float {
@@ -42,6 +57,29 @@ class PersonalTypingModel private constructor(
         val c = nextMap[wordLower] ?: return 0f
         if (c <= 0) return 0f
         return (ln(1.0 + c.toDouble()).toFloat() * 0.85f).coerceAtMost(MAX_BIGRAM_BOOST)
+    }
+
+    /**
+     * Signed recency-weighted Bayesian preference (in bits) of [candLower] over [otherLower].
+     * Positive means the user has consistently chosen [candLower] over [otherLower]; negative
+     * means the reverse. Strictly antisymmetric (`f(u, v) == -f(v, u)`).
+     */
+    fun signedPairwisePreferenceBits(candLower: String, otherLower: String): Float {
+        if (candLower == otherLower || pairwiseCollisionStats.isEmpty()) return 0f
+        val (key, candIsFirst) = if (candLower < otherLower) {
+            (candLower to otherLower) to true
+        } else {
+            (otherLower to candLower) to false
+        }
+        val stats = pairwiseCollisionStats[key] ?: return 0f
+        val winsCand = if (candIsFirst) stats.first else stats.second
+        val winsOther = if (candIsFirst) stats.second else stats.first
+        val total = winsCand + winsOther
+        if (total < MIN_COLLISION_WEIGHT) return 0f
+        val net = winsCand - winsOther
+        if (abs(net) < 0.75) return 0f
+        val raw = ln((winsCand + 1.0) / (winsOther + 1.0)).toFloat() * COLLISION_PREF_SCALE
+        return raw.coerceIn(-MAX_COLLISION_PREF_BITS, MAX_COLLISION_PREF_BITS)
     }
 
     /** Top next-word predictions learned from the user's own phrasing. */
@@ -81,17 +119,14 @@ class PersonalTypingModel private constructor(
         val operationId: String? = null,
         val targetOperationId: String? = null,
         val outcome: String = "applied",
+        val offeredJson: String? = null,
+        val chosenRank: Int? = null,
+        val tsMs: Long = 0L,
     )
 
     enum class TextSource {
-        /**
-         * User-authored draft (`enter_send`, `clear_all`, or unsent live text at close). Rows that
-         * share a `message_id` are one message: only its last recorded text counts.
-         */
         DRAFT_COMMIT,
-        /** Pre-fix `draft_commits(trigger='session_close')` row that may echo a prior `enter_send`. */
         LEGACY_SESSION_CLOSE_DRAFT,
-        /** Session-end `typing_sessions.final_text` mirror (only counted when not already in drafts). */
         SESSION_FINAL_TEXT,
     }
 
@@ -104,12 +139,21 @@ class PersonalTypingModel private constructor(
             val afterDisplay: String,
             val afterLow: String,
             val operationId: String?,
+            val offeredLower: List<String>,
+            val chosenRank: Int?,
+        )
+
+        private data class PairEvent(
+            val winnerIsFirst: Boolean,
+            val weight: Double,
         )
 
         private val sessionUnigramCounts = HashMap<String, Int>(1024)
+
         private class Evidence {
             val sessions = HashSet<Long>()
             val contexts = HashSet<Pair<String?, String?>>()
+            val surfaceCounts = HashMap<String, Int>(2)
         }
 
         private val unknown = HashMap<String, Evidence>()
@@ -123,21 +167,6 @@ class PersonalTypingModel private constructor(
         private var syntheticSessionSeq = 0L
         private var sessionTotalTokens = 0
 
-        /**
-         * Adds a session's committed text.
-         *
-         * - [TextSource.DRAFT_COMMIT] entries for separate messages within one [sessionId] are ALL
-         *   counted so legitimate repeated messages (e.g. sending "sounds good" twice in one chat
-         *   session) preserve their real unigram/bigram counts, while still counting as ONE
-         *   distinct session toward the 3-session unknown-word promotion threshold.
-         * - [TextSource.DRAFT_COMMIT] entries sharing a [messageId] are ONE message (a send the
-         *   editor rejected, a Search/Next that kept its text, then the unsent text at close):
-         *   only the last recorded text for that message counts. Rows without a [messageId]
-         *   (pre-v5 telemetry) each count, as before.
-         * - [TextSource.LEGACY_SESSION_CLOSE_DRAFT] and [TextSource.SESSION_FINAL_TEXT] skip only
-         *   when they mirror the session's immediately preceding recorded draft, preventing
-         *   double-counting across `draft_commits` and `typing_sessions.final_text`.
-         */
         fun addSessionText(
             finalText: String?,
             sessionId: Long? = null,
@@ -156,7 +185,6 @@ class PersonalTypingModel private constructor(
             val previous = if (realSid) lastDraftBySession.put(sidKey, trimmed) else null
             val fromClose = source != TextSource.DRAFT_COMMIT
             if (fromClose && previous == trimmed) return
-            // A session's focus-time message ID may already belong to an earlier send.
             val msgKey = messageId?.trim()?.takeIf { it.isNotEmpty() && !(fromClose && previous != null) }
             if (msgKey != null) {
                 latestDraftByMessage[msgKey] = sidKey to trimmed
@@ -166,11 +194,12 @@ class PersonalTypingModel private constructor(
         }
 
         private fun countText(trimmed: String, sidKey: Long) {
-            val tokens = extractCleanTokens(McPheeSpec.get().coreExclusionRegex.replace(trimmed, " "))
+            val tokens = extractCleanTokensWithSurface(McPheeSpec.get().coreExclusionRegex.replace(trimmed, " "))
             if (tokens.isEmpty()) return
             distinctSessions.add(sidKey)
             var prevVerified: String? = null
-            for ((i, tok) in tokens.withIndex()) {
+            for ((i, pair) in tokens.withIndex()) {
+                val (tok, surface) = pair
                 val verified = isVerifiedWord(tok)
                 if (verified) {
                     sessionUnigramCounts[tok] = (sessionUnigramCounts[tok] ?: 0) + 1
@@ -181,12 +210,15 @@ class PersonalTypingModel private constructor(
                     }
                     prevVerified = tok
                 } else {
-                    if (tok.length >= 3 && tok.all { it in 'a'..'z' } &&
-                        tok !in LexiconConstants.WEB_TYPO_TOKENS && !MASH.containsMatchIn(tok)
-                    ) {
+                    if (isEligibleUnknownToken(tok)) {
                         val evidence = unknown.getOrPut(tok) { Evidence() }
                         evidence.sessions.add(sidKey)
-                        evidence.contexts.add(tokens.getOrNull(i - 1) to tokens.getOrNull(i + 1))
+                        evidence.contexts.add(tokens.getOrNull(i - 1)?.first to tokens.getOrNull(i + 1)?.first)
+                        // Ignore plain pure-letter ALL-CAPS shouting (> 4 letters) when recording canonical casing,
+                        // while preserving acronyms (NASA, HTTP) and alphanumeric/hyphenated codes (GPT-6, USB-C, C16A).
+                        val isAllCapsShouting = surface.length > 4 && surface.all { it in 'A'..'Z' }
+                        val recordForm = if (isAllCapsShouting) tok else surface
+                        evidence.surfaceCounts[recordForm] = (evidence.surfaceCounts[recordForm] ?: 0) + 1
                     }
                     prevVerified = null
                 }
@@ -200,8 +232,6 @@ class PersonalTypingModel private constructor(
 
             if (sample.kind in REVERT_KINDS) {
                 if (targetOpId != null) {
-                    // Causal v2 revert: cancels ONLY the specific reverted operation_id,
-                    // never imposing a permanent global ban across unrelated history.
                     revertedOperationIds.add(targetOpId)
                     return
                 }
@@ -219,6 +249,7 @@ class PersonalTypingModel private constructor(
             val afterLow = after?.lowercase(Locale.US)
             if (before.isNullOrEmpty() || after.isNullOrEmpty() || afterLow.isNullOrEmpty()) return
 
+            val offeredLower = parseOfferedLower(sample.offeredJson)
             when (sample.kind) {
                 "tap_suggestion_accepted",
                 "backward_fix_accepted",
@@ -228,7 +259,7 @@ class PersonalTypingModel private constructor(
                 "auto_correct",
                 "erased_retype",
                 -> {
-                    if (before == afterLow) return
+                    if (before == afterLow && (sample.chosenRank == null || offeredLower.size < 2)) return
                     pendingAccepts.add(
                         PendingCorrection(
                             kind = sample.kind,
@@ -236,6 +267,8 @@ class PersonalTypingModel private constructor(
                             afterDisplay = after,
                             afterLow = afterLow,
                             operationId = opId,
+                            offeredLower = offeredLower,
+                            chosenRank = sample.chosenRank,
                         ),
                     )
                 }
@@ -244,6 +277,21 @@ class PersonalTypingModel private constructor(
 
         private fun canonicalUnorderedPair(a: String, b: String): Pair<String, String> =
             if (a <= b) a to b else b to a
+
+        private fun recordPairPreference(
+            events: MutableMap<Pair<String, String>, MutableList<PairEvent>>,
+            winner: String,
+            loser: String,
+            weight: Double,
+        ) {
+            if (winner.isEmpty() || loser.isEmpty() || winner == loser) return
+            val (key, winnerIsFirst) = if (winner < loser) {
+                (winner to loser) to true
+            } else {
+                (loser to winner) to false
+            }
+            events.getOrPut(key) { ArrayList(4) }.add(PairEvent(winnerIsFirst = winnerIsFirst, weight = weight))
+        }
 
         private fun recordCharConfusion(charConfusions: IntArray, typed: Char, target: Char) {
             if (typed in 'a'..'z' && target in 'a'..'z' && typed != target) {
@@ -263,15 +311,21 @@ class PersonalTypingModel private constructor(
             val restored = HashSet<String>()
             val manuallyCorrected = HashSet<String>()
             val keptAutoCorrections = HashMap<String, Int>()
+            val pairEvents = HashMap<Pair<String, String>, MutableList<PairEvent>>()
 
             for (entry in pendingAccepts) {
                 if (entry.operationId != null) {
                     if (entry.operationId in revertedOperationIds) {
-                        if (entry.kind == "auto_correct") restored.add(entry.beforeLow)
+                        if (entry.kind == "auto_correct") {
+                            restored.add(entry.beforeLow)
+                            if (isVerifiedWord(entry.beforeLow) && isVerifiedWord(entry.afterLow)) {
+                                // User explicitly undid auto-correct A back to valid word B -> B preferred over A.
+                                recordPairPreference(pairEvents, winner = entry.beforeLow, loser = entry.afterLow, weight = 1.15)
+                            }
+                        }
                         continue
                     }
                 } else {
-                    // Legacy pre-v2 unlinked rows: cancel 1-for-1 instead of permanently banning a pair.
                     val key = canonicalUnorderedPair(entry.beforeLow, entry.afterLow)
                     val rem = remainingLegacyReverts[key] ?: 0
                     if (rem > 0) {
@@ -279,6 +333,34 @@ class PersonalTypingModel private constructor(
                         continue
                     }
                 }
+
+                // Pairwise collision learning from ranked suggestion choices (`offered_json` + `chosen_rank`).
+                if (entry.kind == "tap_suggestion_accepted" && entry.offeredLower.size >= 2) {
+                    val rank = entry.chosenRank ?: entry.offeredLower.indexOf(entry.afterLow).takeIf { it >= 0 }
+                    if (rank != null && rank > 0 && isVerifiedWord(entry.afterLow)) {
+                        for (higherIdx in 0 until rank.coerceAtMost(entry.offeredLower.size)) {
+                            val skipped = entry.offeredLower[higherIdx]
+                            if (skipped != entry.afterLow && isVerifiedWord(skipped)) {
+                                recordPairPreference(pairEvents, winner = entry.afterLow, loser = skipped, weight = 1.0)
+                            }
+                        }
+                    } else if (rank == 0 && isVerifiedWord(entry.afterLow)) {
+                        val runnerUp = entry.offeredLower.getOrNull(1)
+                        if (runnerUp != null && runnerUp != entry.afterLow && isVerifiedWord(runnerUp)) {
+                            // Mild confirmation allows preference to flip back smoothly if user later chooses rank 0 again.
+                            recordPairPreference(pairEvents, winner = entry.afterLow, loser = runnerUp, weight = 0.65)
+                        }
+                    }
+                } else if (
+                    (entry.kind == "backward_fix_accepted" || entry.kind == "backward_alt_accepted") &&
+                    entry.beforeLow != entry.afterLow &&
+                    isVerifiedWord(entry.beforeLow) &&
+                    isVerifiedWord(entry.afterLow)
+                ) {
+                    recordPairPreference(pairEvents, winner = entry.afterLow, loser = entry.beforeLow, weight = 0.85)
+                }
+
+                if (entry.beforeLow == entry.afterLow) continue
 
                 if (isVerifiedWord(entry.afterLow)) {
                     unigramCounts[entry.afterLow] = (unigramCounts[entry.afterLow] ?: 0) + 1
@@ -319,16 +401,19 @@ class PersonalTypingModel private constructor(
             }
 
             val learned = HashSet<String>()
+            val learnedDisplay = HashMap<String, String>()
             for ((tok, evidence) in unknown) {
                 val count = evidence.sessions.size
-                // Each kept automatic correction is a vote that the spelling is a typo. Sessions, not
-                // occurrences, so several recorded snapshots of one message cannot outvote them.
                 if (count < 3 || tok in manuallyCorrected || count <= (keptAutoCorrections[tok] ?: 0)) continue
                 unigramCounts[tok] = count
                 totalTokens += count
                 if (evidence.contexts.size > 1 || tok in restored) {
                     learned.add(tok)
                     pairAccepts.remove(tok)
+                    val bestForm = selectCanonicalSurface(tok, evidence.surfaceCounts)
+                    if (bestForm != tok) {
+                        learnedDisplay[tok] = bestForm
+                    }
                 }
             }
 
@@ -347,12 +432,34 @@ class PersonalTypingModel private constructor(
                 }
             }
 
+            // Compute recency-weighted exponential decay sums per colliding pair.
+            val pairwiseStats = HashMap<Pair<String, String>, Pair<Double, Double>>(pairEvents.size)
+            for ((pairKey, evList) in pairEvents) {
+                var wFirst = 0.0
+                var wSecond = 0.0
+                var decay = 1.0
+                for (i in evList.lastIndex downTo 0) {
+                    val ev = evList[i]
+                    if (ev.winnerIsFirst) {
+                        wFirst += ev.weight * decay
+                    } else {
+                        wSecond += ev.weight * decay
+                    }
+                    decay *= COLLISION_RECENCY_DECAY
+                }
+                if (wFirst + wSecond > 0.0) {
+                    pairwiseStats[pairKey] = wFirst to wSecond
+                }
+            }
+
             return PersonalTypingModel(
                 unigramCounts = unigramCounts,
                 bigramCounts = bigramCounts.mapValues { HashMap(it.value) },
                 charConfusions = charConfusions,
                 verifiedCorrections = verifiedPairs,
                 learnedWords = learned,
+                learnedWordDisplay = learnedDisplay,
+                pairwiseCollisionStats = pairwiseStats,
                 sessionCount = distinctSessions.size,
                 totalTokens = totalTokens,
             )
@@ -366,14 +473,21 @@ class PersonalTypingModel private constructor(
             charConfusions = IntArray(26 * 26),
             verifiedCorrections = emptyMap(),
             learnedWords = emptySet(),
+            learnedWordDisplay = emptyMap(),
+            pairwiseCollisionStats = emptyMap(),
             sessionCount = 0,
             totalTokens = 0,
         )
 
         private val MASH = Regex("""(.)\1\1""")
+        private val json = Json { ignoreUnknownKeys = true }
         private const val MAX_UNIGRAM_BOOST = 2.4f
         private const val MAX_BIGRAM_BOOST = 2.6f
         private const val MAX_CONFUSION_DISCOUNT = 0.65f
+        private const val COLLISION_RECENCY_DECAY = 0.88
+        private const val COLLISION_PREF_SCALE = 1.45f
+        private const val MAX_COLLISION_PREF_BITS = 3.2f
+        private const val MIN_COLLISION_WEIGHT = 1.5
         private val REVERT_KINDS = setOf(
             "auto_correct_reverted",
             "suggestion_reverted",
@@ -382,8 +496,49 @@ class PersonalTypingModel private constructor(
             "swipe_reverted",
         )
 
-        internal fun extractCleanTokens(text: String): List<String> {
-            val out = ArrayList<String>(16)
+        private fun parseOfferedLower(rawJson: String?): List<String> {
+            if (rawJson.isNullOrBlank()) return emptyList()
+            val arr = runCatching { json.parseToJsonElement(rawJson) as? JsonArray }.getOrNull() ?: return emptyList()
+            val out = ArrayList<String>(arr.size)
+            for (elem in arr) {
+                val s = runCatching { elem.jsonPrimitive.content }.getOrNull()
+                    ?.trim()
+                    ?.replace('\u2019', '\'')
+                    ?.lowercase(Locale.US)
+                if (!s.isNullOrEmpty()) out.add(s)
+            }
+            return out
+        }
+
+        private fun isEligibleUnknownToken(tok: String): Boolean {
+            if (tok.length < 3 || tok.length > 24) return false
+            if (!tok.any { it in 'a'..'z' }) return false
+            if (tok in LexiconConstants.WEB_TYPO_TOKENS || MASH.containsMatchIn(tok)) return false
+            return tok.all { it in 'a'..'z' || it in '0'..'9' || it == '-' || it == '\'' }
+        }
+
+        private fun selectCanonicalSurface(lower: String, counts: Map<String, Int>): String {
+            if (counts.isEmpty()) return lower
+            var bestForm = lower
+            var bestCount = -1
+            var total = 0
+            for ((form, c) in counts) {
+                total += c
+                // Prefer CamelCase/proper form if it strictly dominates or ties lowercase.
+                val preferForm = c > bestCount || (c == bestCount && form.any { it.isUpperCase() } && !bestForm.any { it.isUpperCase() })
+                if (preferForm) {
+                    bestCount = c
+                    bestForm = form
+                }
+            }
+            return if (bestCount * 2 >= total) bestForm else lower
+        }
+
+        internal fun extractCleanTokens(text: String): List<String> =
+            extractCleanTokensWithSurface(text).map { it.first }
+
+        internal fun extractCleanTokensWithSurface(text: String): List<Pair<String, String>> {
+            val out = ArrayList<Pair<String, String>>(16)
             var i = 0
             val n = text.length
             while (i < n) {
@@ -391,12 +546,12 @@ class PersonalTypingModel private constructor(
                 val start = i
                 while (i < n && isTokenChar(text[i])) i++
                 if (i > start) {
-                    val raw = text.substring(start, i)
+                    val surface = text.substring(start, i)
                         .replace('\u2019', '\'')
-                        .trim('\'')
-                        .lowercase(Locale.US)
-                    if (raw.isNotEmpty() && raw.any { it in 'a'..'z' }) {
-                        out.add(raw)
+                        .trim('\'', '-')
+                    val lower = surface.lowercase(Locale.US)
+                    if (lower.isNotEmpty() && lower.any { it in 'a'..'z' }) {
+                        out.add(lower to surface)
                     }
                 }
             }
@@ -404,6 +559,6 @@ class PersonalTypingModel private constructor(
         }
 
         private fun isTokenChar(ch: Char): Boolean =
-            (ch in 'a'..'z') || (ch in 'A'..'Z') || ch == '\'' || ch == '\u2019'
+            (ch in 'a'..'z') || (ch in 'A'..'Z') || (ch in '0'..'9') || ch == '\'' || ch == '\u2019' || ch == '-'
     }
 }

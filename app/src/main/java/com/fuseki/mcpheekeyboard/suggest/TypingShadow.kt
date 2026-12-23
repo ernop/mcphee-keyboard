@@ -85,6 +85,12 @@ class TypingShadow {
         return if (hasRun) TapWordSuggester.extractActiveWord(tail.toString(), "")?.word else null
     }
 
+    /** Text immediately before the active word in the kept tail, for local clause grammar scoring. */
+    fun textBeforeActiveWord(): String {
+        val start = TapWordSuggester.wordRunStart(tail)
+        return if (start > 0) tail.substring(0, start) else ""
+    }
+
     /**
      * The text a suggestion binding for the active word expects before it: the same span a field
      * read captures, taken from this text. Null when there is no active word.

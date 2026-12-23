@@ -28,8 +28,17 @@ object HarperGrammarBridge {
     @Volatile
     private var loadedVersion: String? = null
 
+    val isLoaded: Boolean get() = loadedVersion != null
+
     @JvmStatic
     private external fun nativeLint(text: String, profile: String): String?
+
+    @JvmStatic
+    private external fun nativeScoreCandidates(
+        prefixClause: String,
+        suffixClause: String,
+        candidatesJson: String,
+    ): String?
 
     @JvmStatic
     private external fun nativeVersion(): String?
@@ -98,6 +107,48 @@ object HarperGrammarBridge {
             ?: throw IllegalStateException("HARPER_JNI_LINT_NULL: nativeLint returned null")
         if (rawJson == "[]" || rawJson.isEmpty()) return emptyList()
         return json.decodeFromString(rawJson)
+    }
+
+    /**
+     * Scores candidate words in local clause context (`prefixClause` + cand + `suffixClause`).
+     * Returns one score delta in bits per candidate (lower/negative = better grammatical fit;
+     * positive = grammar lint or POS mismatch penalty).
+     */
+    fun scoreCandidates(
+        prefixClause: String,
+        suffixClause: String = "",
+        candidates: List<String>,
+    ): FloatArray {
+        if (candidates.isEmpty()) return FloatArray(0)
+        ensureLoaded()
+        return scoreCandidatesLoaded(prefixClause, suffixClause, candidates)
+    }
+
+    /**
+     * Non-blocking IME hot-path variant: returns null ONLY if Harper has not finished warming up
+     * yet so cold startup never blocks keystroke latency.
+     */
+    fun scoreCandidatesIfLoaded(
+        prefixClause: String,
+        suffixClause: String = "",
+        candidates: List<String>,
+    ): FloatArray? {
+        if (!isLoaded || candidates.isEmpty()) return null
+        return scoreCandidatesLoaded(prefixClause, suffixClause, candidates)
+    }
+
+    private fun scoreCandidatesLoaded(
+        prefixClause: String,
+        suffixClause: String,
+        candidates: List<String>,
+    ): FloatArray {
+        val safePrefix = sanitizeUnpairedSurrogatesPreservingOffsets(prefixClause)
+        val safeSuffix = sanitizeUnpairedSurrogatesPreservingOffsets(suffixClause)
+        val candsJson = json.encodeToString(candidates.map { sanitizeUnpairedSurrogatesPreservingOffsets(it) })
+        val rawJson = nativeScoreCandidates(safePrefix, safeSuffix, candsJson)
+            ?: throw IllegalStateException("HARPER_JNI_SCORE_NULL: nativeScoreCandidates returned null")
+        val list: List<Float> = json.decodeFromString(rawJson)
+        return list.toFloatArray()
     }
 
     private fun loadNativeLibrary() {

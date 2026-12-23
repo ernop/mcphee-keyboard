@@ -405,10 +405,17 @@ class TapWordSuggester private constructor(
         if (letterCount >= 2 && !hasLower) return false
         if (sessionReverted.contains(lower)) return false
         val overlay = userOverlay
-        if (overlay.customLowerToDisplay.containsKey(lower) || overlay.ignoredLower.contains(lower)) {
+        val customDisplay = overlay.customLowerToDisplay[lower]
+        if (customDisplay != null) {
+            return customDisplay != rawWord && customDisplay.any { it.isUpperCase() }
+        }
+        if (overlay.ignoredLower.contains(lower)) {
             return false
         }
-        if (lower in personalModel.learnedWords) return false
+        if (lower in personalModel.learnedWords) {
+            val learnedDisp = personalModel.displayForLearnedWord(lower)
+            return learnedDisp != null && learnedDisp != rawWord && learnedDisp.any { it.isUpperCase() }
+        }
         if (CURATED_AUTO_MAP.containsKey(lower)) return true
         val geom = currentLayoutGeometry
         if (geom.hasMergedKeys && lower.length in 2..MAX_SPATIAL_LEN && lower.any { geom.isMergedChar(it) }) {
@@ -441,6 +448,9 @@ class TapWordSuggester private constructor(
         recentContextWords: Set<String> = emptySet(),
         maxResults: Int = 4,
         leadingCapsAreAutomatic: Boolean = false,
+        prefixClause: String? = null,
+        suffixClause: String? = null,
+        grammarScorer: ((prefix: String, suffix: String, candidates: List<String>) -> FloatArray?)? = null,
     ): List<TapSuggestion> = suggestInternal(
         rawWord = rawWord,
         previousWord = previousWord,
@@ -452,6 +462,9 @@ class TapWordSuggester private constructor(
         leadingCapsAreAutomatic = leadingCapsAreAutomatic,
         includeCompletions = false,
         includeRealWordNeighbors = false,
+        prefixClause = prefixClause,
+        suffixClause = suffixClause,
+        grammarScorer = grammarScorer,
     )
 
     fun suggest(
@@ -474,6 +487,9 @@ class TapWordSuggester private constructor(
         leadingCapsAreAutomatic = leadingCapsAreAutomatic,
         includeCompletions = true,
         includeRealWordNeighbors = true,
+        prefixClause = null,
+        suffixClause = null,
+        grammarScorer = null,
     )
 
     private fun suggestInternal(
@@ -487,6 +503,9 @@ class TapWordSuggester private constructor(
         leadingCapsAreAutomatic: Boolean,
         includeCompletions: Boolean,
         includeRealWordNeighbors: Boolean,
+        prefixClause: String?,
+        suffixClause: String?,
+        grammarScorer: ((prefix: String, suffix: String, candidates: List<String>) -> FloatArray?)?,
     ): List<TapSuggestion> {
         if (rawWord.isEmpty() || maxResults <= 0) return emptyList()
 
@@ -847,12 +866,35 @@ class TapWordSuggester private constructor(
             push(display, TapSuggestion.Kind.LITERAL, lmBits(knownEntry.rank, knownEntry.wordId, lower, ctx), false)
         }
 
-        if (learned) push(rawWord, TapSuggestion.Kind.LITERAL, 0f, false)
+        val learnedDisp = if (learned) model.displayForLearnedWord(lower) else null
+        val needsLearnedCaseRestore = learnedDisp != null &&
+            learnedDisp != rawWord &&
+            learnedDisp.any { it.isUpperCase() } &&
+            !isAllCaps
+        if (learned) {
+            val disp = learnedDisp?.let { styleCandidate(rawWord, it) } ?: rawWord
+            push(
+                disp,
+                if (needsLearnedCaseRestore) TapSuggestion.Kind.CORRECTION else TapSuggestion.Kind.LITERAL,
+                if (needsLearnedCaseRestore) lmBits(EXTENDED_HUNSPELL_RANK, -1, lower, ctx) - 2.0f else 0f,
+                autoEligible = needsLearnedCaseRestore,
+            )
+        }
 
-        // Keep user's custom word visible if typed closely or exact
+        // Keep user's custom word visible and auto-restore canonical proper/CamelCase (e.g. `spacex` -> `SpaceX`).
         val customMatch = overlay.customLowerToDisplay[lower]
+        val needsCustomCaseRestore = customMatch != null &&
+            customMatch != rawWord &&
+            customMatch.any { it.isUpperCase() } &&
+            !isAllCaps
         if (customMatch != null) {
-            push(customMatch, TapSuggestion.Kind.LITERAL, -5.0f, autoEligible = false)
+            val styledCustom = styleCandidate(rawWord, customMatch)
+            push(
+                styledCustom,
+                if (needsCustomCaseRestore) TapSuggestion.Kind.CORRECTION else TapSuggestion.Kind.LITERAL,
+                lmBits(CUSTOM_WORD_RANK, -1, lower, ctx) - 4.5f,
+                autoEligible = needsCustomCaseRestore,
+            )
         }
 
         // Exact literal person name (bundled Census/SSA or synced Contact, e.g. "sarah" -> "Sarah",
@@ -975,13 +1017,74 @@ class TapWordSuggester private constructor(
             else -> if (!cand.isPersonName) 0 else 1
         }
 
-        val sorted = filtered.sortedWith(
+        // Apply learned Bayesian pairwise collision preferences (`B` chosen over `A`) symmetrically
+        // across competing exact/merged candidates before final ranking.
+        if (ctx.personal.hasCollisionPreferences && filtered.size >= 2) {
+            val competitors = filtered.filter { it.isMergedExact || it.normLower == lower }
+            if (competitors.size >= 2) {
+                val deltas = FloatArray(competitors.size)
+                for (i in competitors.indices) {
+                    var sum = 0f
+                    val u = competitors[i].normLower
+                    for (j in competitors.indices) {
+                        if (i == j) continue
+                        sum += ctx.personal.signedPairwisePreferenceBits(u, competitors[j].normLower)
+                    }
+                    deltas[i] = sum.coerceIn(-3.2f, 3.2f)
+                }
+                for (i in competitors.indices) {
+                    if (deltas[i] != 0f) {
+                        competitors[i].score -= deltas[i]
+                    }
+                }
+            }
+        }
+
+        var sorted = filtered.sortedWith(
             compareBy<ScoredCand>(
                 { candidateTier(it) },
                 { it.score },
                 { it.normLower },
             ),
         )
+
+        // Fast boundary-only Harper grammar tie-breaker: invoked ONLY when top same-tier
+        // candidates are close (<= 2.0 bits) and sentence prefix context is available.
+        if (
+            !includeCompletions &&
+            grammarScorer != null &&
+            !prefixClause.isNullOrBlank() &&
+            sorted.size >= 2
+        ) {
+            val topTier0 = candidateTier(sorted[0])
+            val second0 = sorted[1]
+            if (
+                candidateTier(second0) == topTier0 &&
+                (second0.score - sorted[0].score) <= GRAMMAR_TIE_MARGIN_BITS &&
+                (ctx.cal.geometry.hasMergedKeys || sorted[0].isMergedExact || second0.isMergedExact)
+            ) {
+                val close = sorted.take(4).filter {
+                    candidateTier(it) == topTier0 && (it.score - sorted[0].score) <= (GRAMMAR_TIE_MARGIN_BITS + 0.5f)
+                }
+                if (close.size >= 2) {
+                    val penalties = runCatching {
+                        grammarScorer(prefixClause, suffixClause.orEmpty(), close.map { it.display })
+                    }.getOrNull()
+                    if (penalties != null && penalties.size == close.size) {
+                        for (i in close.indices) {
+                            close[i].score += penalties[i].coerceIn(-2.5f, 4.0f)
+                        }
+                        sorted = filtered.sortedWith(
+                            compareBy<ScoredCand>(
+                                { candidateTier(it) },
+                                { it.score },
+                                { it.normLower },
+                            ),
+                        )
+                    }
+                }
+            }
+        }
 
         val top = sorted[0]
         val second = sorted.getOrNull(1)
@@ -993,9 +1096,16 @@ class TapWordSuggester private constructor(
             secondTier == topTier &&
             (!second.isPersonName || top.isPersonName)
         val topEntryRank = entryByLower[top.normLower]?.rank ?: Int.MAX_VALUE
-        val canAutoCommitBase = !isAllCaps && !isUserWord && !sessionReverted.contains(lower)
+        val isCaseRestoreTop = (needsCustomCaseRestore || needsLearnedCaseRestore) &&
+            top.normLower == lower &&
+            top.display != rawWord
+        val canAutoCommitBase = !isAllCaps &&
+            (!isUserWord || isCaseRestoreTop) &&
+            !sessionReverted.contains(lower)
         val topAuto = if (!canAutoCommitBase || !top.autoEligible) {
             false
+        } else if (isCaseRestoreTop) {
+            true
         } else if (top.isPersonName) {
             // Auto-commit an exact/merged-key person name when the user deliberately capitalized
             // mid-sentence OR when no real regular English word matched.
@@ -1092,20 +1202,25 @@ class TapWordSuggester private constructor(
         if (!lower.any { geom.isMergedChar(it) }) return
         val len = lower.length
 
-        // 1. Personal custom dictionary words (e.g., "jing", "shaq", "zram", "mcphee", "fuseki")
+        // 1. Personal custom dictionary words (e.g., "SpaceX", "McPhee", "Fuseki") — dynamically scored
+        //    with personal unigram/bigram/context boosts instead of a flat constant.
         for ((cLow, cDisp) in overlay.customLowerToDisplay) {
             if (cLow.length == len && matchesMergedWord(cLow, lower, geom)) {
-                pushMerged(styleCandidate(rawWord, cDisp), TapSuggestion.Kind.CORRECTION, -2.5f, !isUserWord, false)
+                val score = lmBits(CUSTOM_WORD_RANK, -1, cLow, ctx) - 2.6f
+                val styled = styleCandidate(rawWord, cDisp)
+                val autoEligible = !isUserWord || (cLow == lower && styled != rawWord && cDisp.any { it.isUpperCase() })
+                pushMerged(styled, TapSuggestion.Kind.CORRECTION, score, autoEligible, false)
             }
         }
 
-        // Inferred vocabulary is available for picking without the auto-commit authority of a save.
+        // Inferred vocabulary preserves observed proper-noun casing (`SpaceX`) without auto-commit authority.
         for (word in ctx.personal.learnedWords) {
             if (word.length != len || !matchesMergedWord(word, lower, geom) || word in overlay.ignoredLower ||
                 word in overlay.customLowerToDisplay || word in overlay.contactLettersToDisplay
             ) continue
             val score = lmBits(EXTENDED_HUNSPELL_RANK, -1, word, ctx) - 2.6f
-            pushMerged(styleCandidate(rawWord, word), TapSuggestion.Kind.CORRECTION, score, false, false)
+            val disp = ctx.personal.displayForLearnedWord(word) ?: word
+            pushMerged(styleCandidate(rawWord, disp), TapSuggestion.Kind.CORRECTION, score, false, false)
         }
 
         // 1b. Synced personal contact names (high priority among person names, still obeying
@@ -1760,7 +1875,7 @@ class TapWordSuggester private constructor(
             }
         }
 
-        // Custom user dictionary OSA<=2 recovery
+        // Custom user dictionary OSA<=2 recovery (dynamically scored with personal frequency/context)
         if (overlay.customLowerToDisplay.isNotEmpty()) {
             val cr0 = scratch.r0
             val cr1 = scratch.r1
@@ -1769,8 +1884,8 @@ class TapWordSuggester private constructor(
                 if (cLow == lower || cLow.length > MAX_SPATIAL_LEN) continue
                 val d = osaDistanceMax2(lower, cLow, cr0, cr1, cr2, keys = ctx.cal.geometry)
                 if (d in 1..2) {
-                    val cost = if (d == 1) 7.5f else 9.8f
-                    push(cDisp, TapSuggestion.Kind.CORRECTION, cost, d == 1, false)
+                    val cost = (if (d == 1) 2.2f else 5.0f) + lmBits(CUSTOM_WORD_RANK, -1, cLow, ctx)
+                    push(styleCandidate(rawWord, cDisp), TapSuggestion.Kind.CORRECTION, cost, d == 1, false)
                 }
             }
         }
@@ -2404,19 +2519,20 @@ class TapWordSuggester private constructor(
 
         // Both explicit and inferred words support literal and merged prefixes.
         fun personalPrefix(word: String): Boolean = word.length > lower.length &&
-            (word.startsWith(lower) || (geom.hasMergedKeys && matchesMergedWord(word, lower, geom)))
+            (word.startsWith(lower) || (geom.hasMergedKeys && lower.length >= 2 && matchesMergedWord(word.substring(0, lower.length), lower, geom)))
         for (word in ctx.personal.learnedWords) {
             if (!personalPrefix(word) || word in overlay.ignoredLower || word in overlay.customLowerToDisplay ||
                 word in overlay.contactLettersToDisplay
             ) continue
+            val disp = ctx.personal.displayForLearnedWord(word) ?: word
             val score = lmBits(EXTENDED_HUNSPELL_RANK, -1, word, ctx) + 0.22f * (word.length - lower.length) + 1.6f
-            push(styleCandidate(rawWord, word), TapSuggestion.Kind.COMPLETION, score, false, false)
+            push(styleCandidate(rawWord, disp), TapSuggestion.Kind.COMPLETION, score, false, false)
             hits++
         }
         for ((cLow, cDisp) in overlay.customLowerToDisplay) {
             if (personalPrefix(cLow)) {
-                val cacheBonus = if (cLow in recentContextWords) CONTEXT_CACHE_BONUS else 0f
-                push(cDisp, TapSuggestion.Kind.COMPLETION, 8.5f + 0.4f * (cLow.length - lower.length) - cacheBonus, false, false)
+                val score = lmBits(CUSTOM_WORD_RANK, -1, cLow, ctx) + 0.22f * (cLow.length - lower.length) + 1.4f
+                push(styleCandidate(rawWord, cDisp), TapSuggestion.Kind.COMPLETION, score, false, false)
                 hits++
             }
         }
@@ -2561,7 +2677,9 @@ class TapWordSuggester private constructor(
         private const val SWAPPED_PRESSES_COST = 3.6f
         private const val REAL_WORD_COMMON_RANK = 4_000
         private const val EXACT_SPLIT_MAX_RANK = 30_000
+        private const val CUSTOM_WORD_RANK = 800
         private const val CONTACT_NAME_RANK = 1_500
+        private const val GRAMMAR_TIE_MARGIN_BITS = 2.0f
         // One thumb press's horizontal scatter, in canonical key widths; narrower measured spreads count as this.
         private const val TYPICAL_PRESS_STD_X = 0.30f
         // Every accepted letter-for-Space fix on a measured layout (20, the farthest at 3.05) landed within

@@ -161,7 +161,11 @@ class TapWordSuggesterTest {
         local.updateUserLists(customWords = listOf("McPhee"), ignoredWords = listOf("teh"))
         val mcp = local.suggest("mcphee")
         assertEquals("McPhee", mcp.first().word)
-        assertFalse(mcp.first().autoCommit)
+        assertTrue("Lowercase custom proper noun must auto-restore canonical casing", mcp.first().autoCommit)
+        val mcpExact = local.suggest("McPhee")
+        assertFalse("Already-canonical custom proper noun needs no autoCommit", mcpExact.firstOrNull()?.autoCommit == true)
+        val mcpReverted = local.suggest("mcphee", sessionReverted = setOf("mcphee"))
+        assertFalse("Session-reverted custom word must not autoCommit", mcpReverted.firstOrNull()?.autoCommit == true)
         val tehIgnored = local.suggest("teh")
         assertFalse("Ignored word must not autoCommit away", tehIgnored.firstOrNull()?.autoCommit == true)
     }

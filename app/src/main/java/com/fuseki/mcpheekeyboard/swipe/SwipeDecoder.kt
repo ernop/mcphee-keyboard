@@ -124,7 +124,11 @@ class SwipeDecoder private constructor(
 
     fun updatePersonalModel(model: PersonalTypingModel) {
         synchronized(stateLock) {
-            if (model.learnedWords != personalModel.learnedWords) builtOverlay = null
+            if (model.learnedWords != personalModel.learnedWords ||
+                model.learnedWordDisplay != personalModel.learnedWordDisplay
+            ) {
+                builtOverlay = null
+            }
             personalModel = model
         }
     }
@@ -173,8 +177,10 @@ class SwipeDecoder private constructor(
     /** Caller holds [stateLock] and has called [dropSetsBuiltElsewhere] for [geom]. */
     private fun overlayFor(geom: KeyGeometry): CustomOverlay {
         builtOverlay?.let { return it }
-        // Ignored spellings are never offered, as in tap.
-        val learned = personalModel.learnedWords - lastIgnoredWords
+        // Ignored spellings are never offered, as in tap; preserve observed proper-noun casing.
+        val learned = (personalModel.learnedWords - lastIgnoredWords).mapTo(LinkedHashSet()) {
+            personalModel.displayForLearnedWord(it) ?: it
+        }
         val contacts = lastContactNames.filter { LexiconConstants.userListKey(it) !in lastIgnoredWords }
         return buildCustomOverlay(lastCustomWords, contacts, learned, geom).also { builtOverlay = it }
     }

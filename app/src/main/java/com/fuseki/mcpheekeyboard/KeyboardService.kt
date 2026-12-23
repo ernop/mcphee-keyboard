@@ -61,12 +61,14 @@ import com.fuseki.mcpheekeyboard.mcphee.EditSession
 import com.fuseki.mcpheekeyboard.mcphee.FieldEditing
 import com.fuseki.mcpheekeyboard.mcphee.SelectAllObservation
 import com.fuseki.mcpheekeyboard.mcphee.FieldPolicy
+import com.fuseki.mcpheekeyboard.mcphee.HarperGrammarBridge
 import com.fuseki.mcpheekeyboard.mcphee.InputBufferBorder
 import com.fuseki.mcpheekeyboard.mcphee.Rewrite
 import com.fuseki.mcpheekeyboard.mcphee.McPheeAnalysis
 import com.fuseki.mcpheekeyboard.mcphee.McPheeBackwardFix
 import com.fuseki.mcpheekeyboard.mcphee.McPheeDictSummary
 import com.fuseki.mcpheekeyboard.mcphee.McPheeFix
+import com.fuseki.mcpheekeyboard.mcphee.McPheeFixSource
 import com.fuseki.mcpheekeyboard.mcphee.McPheeIssue
 import com.fuseki.mcpheekeyboard.mcphee.McPheeIssueCategory
 import com.fuseki.mcpheekeyboard.mcphee.McPheeOriginReport
@@ -288,6 +290,24 @@ class KeyboardService :
     private var runtimeState: McPheeRuntimeHolder.RuntimeState = McPheeRuntimeHolder.RuntimeState()
     private var latestAnalysis: McPheeAnalysis? = null
     private var latestBackwardFix: McPheeBackwardFix? = null
+
+    private data class PendingRetrospectiveCollision(
+        val committedWord: String,
+        val alternatives: List<String>,
+        val prefixClause: String,
+        val wordSeq: Int,
+    )
+
+    private data class PendingRetrospectiveSwap(
+        val fromWord: String,
+        val toWord: String,
+        val alternatives: List<String>,
+        val followingWord: String,
+        val createdAtWordSeq: Int,
+    )
+
+    private var pendingRetroCollision: PendingRetrospectiveCollision? = null
+    private var pendingRetrospectiveSwap: PendingRetrospectiveSwap? = null
     private var latestOriginReport: McPheeOriginReport? = null
     private var latestOriginSourceText: String? = null
     private var latestOriginBaseOffset: Int = 0
@@ -727,6 +747,8 @@ class KeyboardService :
             cachedContextSnapshot = emptySet()
             latestAnalysis = null
             latestBackwardFix = null
+            pendingRetroCollision = null
+            pendingRetrospectiveSwap = null
             latestOriginReport = null
             latestOriginSourceText = null
             latestOriginBaseOffset = 0
@@ -2020,6 +2042,7 @@ class KeyboardService :
     override fun onApplyBackwardFix() {
         val bf = latestBackwardFix ?: return
         if (!bf.found || bf.to.isEmpty()) return
+        pendingRetrospectiveSwap = null
         val offered = buildList {
             add(bf.to)
             for (alt in bf.alternatives) add(alt.to)
@@ -2048,6 +2071,7 @@ class KeyboardService :
 
     override fun onApplyBackwardAlternative(fix: McPheeFix) {
         val bf = latestBackwardFix
+        pendingRetrospectiveSwap = null
         val expected = if (bf != null && bf.found && fix.start == bf.start && fix.end == bf.end) {
             bf.from
         } else {
@@ -5725,6 +5749,7 @@ class KeyboardService :
         var currentWord: String? = null
         var currentSuggestions: List<TapSuggestion> = emptyList()
         var textBeforeForContext = ""
+        var localPrefixClause = ""
         var lastCharBeforeBoundary: Char? = localShadow.lastChar
         var boundaryLiveCaret: Int? = null
         val canAuto = prefsStore.autoCorrectEnabled && currentFieldDisabledReason == null
@@ -5738,6 +5763,7 @@ class KeyboardService :
             if (shadowWord != null) {
                 lastCharBeforeBoundary = shadowWord[shadowWord.length - 1]
                 textBeforeForContext = shadowWord
+                localPrefixClause = localShadow.textBeforeActiveWord()
                 if (canAuto && suggester != null && suggester.needsBoundaryAutoCorrectCheck(shadowWord, currentProfile, sessionRevertedWords)) {
                     // Always evaluate boundary auto-correct without prefix completions so fuzzy completions
                     // (e.g. "doctors"/"legal"/"so") never mask exact corrections ("doctor"/"leg"/"a").
@@ -5754,6 +5780,8 @@ class KeyboardService :
                         recentContextWords = cachedContextSnapshot,
                         maxResults = 4,
                         leadingCapsAreAutomatic = fieldAutoCapitalizesWords(),
+                        prefixClause = localPrefixClause,
+                        grammarScorer = HarperGrammarBridge::scoreCandidatesIfLoaded,
                     )
                     boundaryScoreLatencyMs = (SystemClock.uptimeMillis() - scoreT0).coerceAtLeast(0L)
                 } else if (shadowWord == prevActiveWord && activeSuggestions.isNotEmpty()) {
@@ -5777,6 +5805,7 @@ class KeyboardService :
                 currentSuggestions = emptyList()
             } else {
                 currentWord = slice.word
+                localPrefixClause = snap.before.dropLast(slice.charsBeforeCursor)
                 val bindingMatchesBoundary = prevBinding != null &&
                     prevBinding.sourceWord == slice.word &&
                     prevBinding.charsBeforeCursor == slice.charsBeforeCursor &&
@@ -5796,6 +5825,8 @@ class KeyboardService :
                         recentContextWords = cachedContextSnapshot,
                         maxResults = 4,
                         leadingCapsAreAutomatic = fieldAutoCapitalizesWords(),
+                        prefixClause = localPrefixClause,
+                        grammarScorer = HarperGrammarBridge::scoreCandidatesIfLoaded,
                     )
                     boundaryScoreLatencyMs = (SystemClock.uptimeMillis() - scoreT0).coerceAtLeast(0L)
                 } else if (bindingMatchesBoundary && activeSuggestions.isNotEmpty()) {
@@ -5910,6 +5941,16 @@ class KeyboardService :
             )
             if (autoApplied) {
                 currentWordSeq++
+                if (boundaryText == " ") {
+                    updateRetrospectiveCollisionAfterSpace(
+                        committedWord = candidate.word,
+                        suggestions = currentSuggestions,
+                        prefixClause = localPrefixClause,
+                    )
+                } else {
+                    pendingRetroCollision = null
+                    pendingRetrospectiveSwap = null
+                }
             }
             if (recordTelem) {
                 if (autoApplied && telemetrySessionOpen) {
@@ -6010,14 +6051,155 @@ class KeyboardService :
             applyTapSurvival(tapSurvivalTracker.onWordCommittedUnchangedIfApplied(boundaryCommitted))
             if (boundaryCommitted) {
                 currentWordSeq++
+                if (boundaryText == " ") {
+                    updateRetrospectiveCollisionAfterSpace(
+                        committedWord = currentWord,
+                        suggestions = currentSuggestions,
+                        prefixClause = localPrefixClause,
+                    )
+                } else {
+                    pendingRetroCollision = null
+                    pendingRetrospectiveSwap = null
+                }
             }
         } else {
             tapSurvivalTracker.clearActiveWord()
+            if (boundaryText != " ") {
+                pendingRetroCollision = null
+                pendingRetrospectiveSwap = null
+            }
         }
         renderStrip()
         applyLocalAutoShiftAfterBoundary(boundaryText, lastCharBeforeBoundary)
         maybeAutoReturnFromSymbols(boundaryText, lastCharBeforeBoundary)
         scheduleAnalyze(delayMs = BOUNDARY_ANALYZE_DEBOUNCE_MS)
+    }
+
+    /**
+     * One-word retrospective grammar disambiguation for merged-key collisions (e.g. typing
+     * `a ride road ` after `ride` collided with `wide`): checks whether the newly committed
+     * following word resolves the previous word's ambiguity, and queues a 1-tap swap chip.
+     */
+    private fun updateRetrospectiveCollisionAfterSpace(
+        committedWord: String,
+        suggestions: List<TapSuggestion>,
+        prefixClause: String,
+    ) {
+        pendingRetrospectiveSwap = null
+        val prev = pendingRetroCollision
+        if (
+            prev != null &&
+            prev.wordSeq == currentWordSeq - 1 &&
+            prev.alternatives.isNotEmpty() &&
+            HarperGrammarBridge.isLoaded
+        ) {
+            val candidates = buildList(prev.alternatives.size + 1) {
+                add(prev.committedWord)
+                for (alt in prev.alternatives) {
+                    if (!alt.equals(prev.committedWord, ignoreCase = false)) add(alt)
+                }
+            }
+            if (candidates.size >= 2) {
+                val deltas = HarperGrammarBridge.scoreCandidatesIfLoaded(
+                    prefixClause = prev.prefixClause,
+                    suffixClause = committedWord,
+                    candidates = candidates,
+                )
+                if (deltas != null && deltas.size == candidates.size) {
+                    val committedScore = deltas[0]
+                    var bestIdx = 0
+                    var bestScore = committedScore
+                    for (i in 1 until deltas.size) {
+                        if (deltas[i] < bestScore) {
+                            bestScore = deltas[i]
+                            bestIdx = i
+                        }
+                    }
+                    if (bestIdx > 0 && committedScore - bestScore >= RETROSPECTIVE_COLLISION_MARGIN_BITS) {
+                        val winner = candidates[bestIdx]
+                        val others = candidates.drop(1).filterIndexed { idx, _ -> idx + 1 != bestIdx }
+                        pendingRetrospectiveSwap = PendingRetrospectiveSwap(
+                            fromWord = prev.committedWord,
+                            toWord = winner,
+                            alternatives = others,
+                            followingWord = committedWord,
+                            createdAtWordSeq = currentWordSeq,
+                        )
+                    }
+                }
+            }
+        }
+
+        val hasMerged = KeyboardLayout.computeKeyGeometry(effectiveQwertyDesign()).hasMergedKeys
+        if (hasMerged) {
+            val alts = suggestions.asSequence()
+                .filter { it.kind != TapSuggestion.Kind.COMPLETION && it.kind != TapSuggestion.Kind.SPLIT }
+                .map { it.word }
+                .filter { !it.equals(committedWord, ignoreCase = true) && it.none { ch -> ch.isWhitespace() } }
+                .distinctBy { it.lowercase(Locale.US) }
+                .take(3)
+                .toList()
+            pendingRetroCollision = if (alts.isNotEmpty()) {
+                PendingRetrospectiveCollision(
+                    committedWord = committedWord,
+                    alternatives = alts,
+                    prefixClause = prefixClause,
+                    wordSeq = currentWordSeq,
+                )
+            } else {
+                null
+            }
+        } else {
+            pendingRetroCollision = null
+        }
+    }
+
+    private fun resolveRetrospectiveSwapBackwardFix(
+        text: String,
+        backwardCaret: Int,
+    ): McPheeBackwardFix? {
+        val swap = pendingRetrospectiveSwap ?: return null
+        if (swap.createdAtWordSeq != currentWordSeq) {
+            pendingRetrospectiveSwap = null
+            return null
+        }
+        val limit = backwardCaret.coerceIn(0, text.length)
+        var pos = limit
+        while (pos > 0 && text[pos - 1].isWhitespace()) pos--
+        val folLen = swap.followingWord.length
+        if (pos < folLen || !text.regionMatches(pos - folLen, swap.followingWord, 0, folLen)) {
+            return null
+        }
+        val folStart = pos - folLen
+        if (folStart <= 0 || !text[folStart - 1].isWhitespace()) return null
+        var prevEnd = folStart
+        while (prevEnd > 0 && text[prevEnd - 1].isWhitespace()) prevEnd--
+        val fromLen = swap.fromWord.length
+        if (prevEnd < fromLen || !text.regionMatches(prevEnd - fromLen, swap.fromWord, 0, fromLen)) {
+            return null
+        }
+        val prevStart = prevEnd - fromLen
+        if (prevStart > 0 && text[prevStart - 1].isLetterOrDigit()) return null
+        return McPheeBackwardFix(
+            found = true,
+            issueId = "retro_collision",
+            start = prevStart,
+            end = prevEnd,
+            from = swap.fromWord,
+            to = swap.toWord,
+            automatic = false,
+            viterbi = false,
+            source = McPheeFixSource.HARPER_GRAMMAR,
+            alternatives = swap.alternatives.map { alt ->
+                McPheeFix(
+                    start = prevStart,
+                    end = prevEnd,
+                    to = alt,
+                    source = McPheeFixSource.HARPER_GRAMMAR,
+                    from = swap.fromWord,
+                )
+            },
+        )
     }
 
     /** In these fields every word starts shifted, so a leading capital is not a deliberate Shift. */
@@ -6447,6 +6629,8 @@ class KeyboardService :
         tapStream.clear()
         latestAnalysis = null
         latestBackwardFix = null
+        pendingRetroCollision = null
+        pendingRetrospectiveSwap = null
         cursorWordContext = null
         hasSelection = false
     }
@@ -7286,7 +7470,11 @@ class KeyboardService :
                 )
                 if (genAtStart != inputGeneration) return@launch
                 latestAnalysis = imeCheck.analysis
-                latestBackwardFix = imeCheck.backwardFix
+                latestBackwardFix = if (imeCheck.backwardFix.found) {
+                    imeCheck.backwardFix
+                } else {
+                    resolveRetrospectiveSwapBackwardFix(text, backwardCaret) ?: imeCheck.backwardFix
+                }
                 lastAnalyzedText = text
                 lastAnalyzedBaseOffset = extracted.startOffset
                 lastAnalyzedCaret = caret
@@ -7849,6 +8037,7 @@ class KeyboardService :
         private const val AUTO_SPACE_SELECTION_GRACE_MS = 1200L
         private const val TOUCH_CALIBRATION_REFRESH_MS = 60_000L
         private const val MAX_EXPECTED_SEL_QUEUE = 32
+        private const val RETROSPECTIVE_COLLISION_MARGIN_BITS = 1.5f
         private val SENTENCE_END_CHARS = charArrayOf('.', '!', '?', '\n')
         private val AUTO_CORRECT_PUNCTUATION = hashSetOf('.', ',', '!', '?', ';', ':')
     }

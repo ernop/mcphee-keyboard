@@ -1307,7 +1307,8 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
         db.rawQuery(
             """
-            SELECT c.kind, c.before_word, c.after_word, c.operation_id, c.target_operation_id, c.outcome
+            SELECT c.kind, c.before_word, c.after_word, c.operation_id, c.target_operation_id,
+                   c.outcome, c.offered_json, c.chosen_rank, c.ts_ms
             FROM $TABLE_CORRECTION_EVENTS c
             LEFT JOIN $TABLE_SESSIONS s ON s.id = c.session_id
             WHERE ((c.before_word IS NOT NULL AND c.after_word IS NOT NULL)
@@ -1326,6 +1327,9 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                         operationId = cursor.getString(3),
                         targetOperationId = cursor.getString(4),
                         outcome = cursor.getString(5) ?: "applied",
+                        offeredJson = if (cursor.isNull(6)) null else cursor.getString(6),
+                        chosenRank = if (cursor.isNull(7)) null else cursor.getInt(7),
+                        tsMs = if (cursor.isNull(8)) 0L else cursor.getLong(8),
                     ),
                 )
             }
