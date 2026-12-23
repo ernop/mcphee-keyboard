@@ -18,10 +18,70 @@ import androidx.core.content.ContextCompat
 import com.fuseki.mcpheekeyboard.swipe.SwipeTextHelper
 import java.util.Locale
 
-/** Pure-Kotlin dictation text formatting and SpeechRecognizer error mapping (shared with JVM tests). */
+enum class VoiceSessionState {
+    IDLE,
+    STARTING,
+    LISTENING,
+    REARMING,
+    PAUSED,
+    FINISHING,
+    INTERRUPTED,
+}
+
+data class VoiceSessionSnapshot(
+    val sessionId: Long = 0L,
+    val state: VoiceSessionState = VoiceSessionState.IDLE,
+    val finalizedSegments: List<String> = emptyList(),
+    val currentPartial: String = "",
+    val startedAtMs: Long = 0L,
+    val restartCount: Int = 0,
+    val errorCode: String? = null,
+    val errorMessage: String? = null,
+    val targetChanged: Boolean = false,
+) {
+    val isActive: Boolean get() = state != VoiceSessionState.IDLE
+    val isCapturing: Boolean
+        get() = state == VoiceSessionState.STARTING ||
+            state == VoiceSessionState.LISTENING ||
+            state == VoiceSessionState.REARMING
+    val finalizedText: String get() = VoiceTextFormatter.joinSegments(finalizedSegments)
+    val hasFinalizedText: Boolean get() = finalizedSegments.isNotEmpty()
+    val hasAnyText: Boolean get() = finalizedSegments.isNotEmpty() || currentPartial.isNotBlank()
+}
+
+/** Pure-Kotlin dictation text formatting, segment stitching, and SpeechRecognizer error mapping. */
 object VoiceTextFormatter {
 
     private val SENTENCE_END = charArrayOf('.', '!', '?', '\n')
+
+    /**
+     * Joins finalized speech segments into one continuous utterance without heuristic word stripping
+     * (preserving intentional repetitions like "very very").
+     */
+    fun joinSegments(segments: List<String>): String {
+        if (segments.isEmpty()) return ""
+        val sb = StringBuilder()
+        for (raw in segments) {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) continue
+            if (sb.isNotEmpty()) {
+                val before = sb.toString()
+                val needsCap = shouldCapitalizeAfter(before)
+                val piece = if (needsCap && trimmed[0].isLowerCase()) {
+                    trimmed.replaceFirstChar { it.titlecase(Locale.US) }
+                } else {
+                    trimmed
+                }
+                if (SwipeTextHelper.needsLeadingSpace(before) && !piece[0].isWhitespace() && piece[0] !in ",.!?;:") {
+                    sb.append(' ')
+                }
+                sb.append(piece)
+            } else {
+                sb.append(trimmed)
+            }
+        }
+        return sb.toString()
+    }
 
     /**
      * Formats [spokenText] for clean insertion after [textBeforeCursor]:
@@ -85,6 +145,8 @@ internal interface VoiceRecognizerAdapter {
 internal interface VoiceRecognizerListener {
     fun onReadyForSpeech()
     fun onPartialText(partial: String?)
+    fun onSegmentText(segmentText: String?) {}
+    fun onEndOfSegmentedSession() {}
     fun onFinalText(finalText: String?)
     fun onError(errorCode: Int)
 }
@@ -96,9 +158,12 @@ internal interface VoiceEngineFactory {
 }
 
 /**
- * In-keyboard speech-to-text controller backed by Android's system [SpeechRecognizer]
- * (preferring Pixel/Android 12+ on-device recognition via `createOnDeviceSpeechRecognizer`,
- * matching Gboard's local speech engine without switching IMEs).
+ * Persistent manual-stop speech-to-text controller backed by Android's on-device [SpeechRecognizer].
+ *
+ * Separates the user's dictation session ([VoiceSessionSnapshot]) from Android's bounded
+ * recognition requests: segments stream via Android 13+ `EXTRA_SEGMENTED_SESSION` (`onSegmentResults`)
+ * and cleanly rearm across long pauses (`ERROR_SPEECH_TIMEOUT`, `ERROR_NO_MATCH`, or segment end)
+ * until the user explicitly taps Insert, Pause, or Cancel.
  */
 class VoiceDictationController internal constructor(
     private val factory: VoiceEngineFactory,
@@ -108,6 +173,7 @@ class VoiceDictationController internal constructor(
     private val logError: (String) -> Unit = { msg -> Log.e(TAG, msg) },
     private val scheduleDelay: (Long, Runnable) -> Unit = { _, _ -> },
     private val cancelDelay: (Runnable) -> Unit = {},
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
 ) {
 
     constructor(context: Context, callback: Callback) : this(
@@ -118,175 +184,467 @@ class VoiceDictationController internal constructor(
     )
 
     interface Callback {
-        fun onVoiceStateChanged(listening: Boolean, partialText: String?)
+        fun onVoiceStateChanged(listening: Boolean, partialText: String?) {}
+        fun onVoiceSessionChanged(snapshot: VoiceSessionSnapshot) {
+            val preview = if (snapshot.isActive) {
+                val joined = snapshot.finalizedText
+                when {
+                    joined.isNotEmpty() && snapshot.currentPartial.isNotEmpty() -> "$joined ${snapshot.currentPartial}"
+                    joined.isNotEmpty() -> joined
+                    snapshot.currentPartial.isNotEmpty() -> snapshot.currentPartial
+                    else -> null
+                }
+            } else {
+                null
+            }
+            onVoiceStateChanged(listening = snapshot.isActive, partialText = preview)
+        }
         fun onVoiceFinalText(sessionId: Long, spokenText: String)
         fun onVoiceError(errorCode: String, userMessage: String)
     }
 
     private var recognizer: VoiceRecognizerAdapter? = null
-    private var listening: Boolean = false
-    private var stopping: Boolean = false
-    private var latestPartial: String? = null
+    private var sessionState: VoiceSessionState = VoiceSessionState.IDLE
     private var currentSessionId: Long = 0L
+    private var recognizerGen: Long = 0L
+    private var sessionStartedAtMs: Long = 0L
+    private var restartCount: Int = 0
+    private var readySinceStart: Boolean = false
+    private var errorCode: String? = null
+    private var errorMessage: String? = null
+    private var targetChanged: Boolean = false
+    private val finalizedSegments = ArrayList<String>()
+    private var latestPartial: String = ""
     private var stopTimeoutRunnable: Runnable? = null
+    private var rearmRunnable: Runnable? = null
 
-    val isListening: Boolean get() = listening
+    val isListening: Boolean get() = sessionState != VoiceSessionState.IDLE
+    val isCapturing: Boolean
+        get() = sessionState == VoiceSessionState.STARTING ||
+            sessionState == VoiceSessionState.LISTENING ||
+            sessionState == VoiceSessionState.REARMING
     val activeSessionId: Long get() = currentSessionId
+
+    fun snapshot(): VoiceSessionSnapshot = VoiceSessionSnapshot(
+        sessionId = currentSessionId,
+        state = sessionState,
+        finalizedSegments = finalizedSegments.toList(),
+        currentPartial = latestPartial,
+        startedAtMs = sessionStartedAtMs,
+        restartCount = restartCount,
+        errorCode = errorCode,
+        errorMessage = errorMessage,
+        targetChanged = targetChanged,
+    )
 
     fun hasRecordAudioPermission(): Boolean = factory.hasRecordAudioPermission()
 
     fun isServiceAvailable(): Boolean = factory.isServiceAvailable()
 
-    fun start(): Boolean {
+    /** Starts a fresh persistent manual-stop dictation session, optionally seeded with a recovered draft. */
+    fun start(initialDraft: String? = null): Boolean {
         if (!hasRecordAudioPermission()) {
             logWarn("VOICE_START_REJECTED code=VOICE_PERMISSION")
             callback.onVoiceError("VOICE_PERMISSION", "Mic permission needed")
             return false
         }
-        destroyRecognizer()
+        teardownRecognizer()
+        clearTimers()
 
-        val sid = ++currentSessionId
-        val sessionListener = object : VoiceRecognizerListener {
-            override fun onReadyForSpeech() {
-                if (sid != currentSessionId || !listening) return
-                callback.onVoiceStateChanged(listening = true, partialText = latestPartial)
-            }
-
-            override fun onPartialText(partial: String?) {
-                if (sid != currentSessionId || !listening) return
-                val trimmed = partial?.trim()
-                if (!trimmed.isNullOrEmpty() && trimmed != latestPartial) {
-                    latestPartial = trimmed
-                    callback.onVoiceStateChanged(listening = true, partialText = trimmed)
-                }
-            }
-
-            override fun onFinalText(finalText: String?) {
-                if (sid != currentSessionId) return
-                val best = finalText?.trim().orEmpty()
-                val hadPartial = !latestPartial.isNullOrBlank()
-                destroyRecognizer()
-                callback.onVoiceStateChanged(listening = false, partialText = null)
-                if (best.isNotEmpty()) {
-                    logInfo("VOICE_RESULT chars=${best.length}")
-                    callback.onVoiceFinalText(sid, best)
-                } else {
-                    logWarn("VOICE_RESULT_EMPTY hadPartial=$hadPartial")
-                    callback.onVoiceError("VOICE_NO_MATCH", "No speech recognized")
-                }
-            }
-
-            override fun onError(errorCode: Int) {
-                if (sid != currentSessionId) return
-                val hadPartial = !latestPartial.isNullOrBlank()
-                destroyRecognizer()
-                callback.onVoiceStateChanged(listening = false, partialText = null)
-                val (code, msg) = VoiceTextFormatter.describeError(errorCode)
-                logWarn("VOICE_ERROR code=$code raw=$errorCode hadPartial=$hadPartial")
-                callback.onVoiceError(code, msg)
-            }
+        currentSessionId++
+        finalizedSegments.clear()
+        val seeded = initialDraft?.trim().orEmpty()
+        if (seeded.isNotEmpty()) {
+            finalizedSegments.add(seeded)
         }
+        latestPartial = ""
+        sessionStartedAtMs = clockMs()
+        restartCount = 0
+        errorCode = null
+        errorMessage = null
+        targetChanged = false
+        return beginRecognizerPass(isRearm = false)
+    }
 
-        val rec = try {
-            factory.create(sessionListener)
-        } catch (t: Throwable) {
-            logError("VOICE_INIT_FAILED err=${t.javaClass.simpleName}")
-            callback.onVoiceError("VOICE_INIT_FAILED", "Voice engine failed to start")
+    /** Restores a persisted draft into PAUSED state without opening the microphone. */
+    fun restorePausedDraft(draftText: String): Boolean {
+        val trimmed = draftText.trim()
+        if (trimmed.isEmpty() || sessionState != VoiceSessionState.IDLE) return false
+        currentSessionId++
+        finalizedSegments.clear()
+        finalizedSegments.add(trimmed)
+        latestPartial = ""
+        sessionStartedAtMs = clockMs()
+        restartCount = 0
+        errorCode = null
+        errorMessage = null
+        targetChanged = true
+        sessionState = VoiceSessionState.PAUSED
+        emitSnapshot()
+        return true
+    }
+
+    /** Stops microphone capture while preserving all buffered finalized segments. */
+    fun pause(markTargetChanged: Boolean = false) {
+        if (sessionState == VoiceSessionState.IDLE) return
+        clearTimers()
+        teardownRecognizer()
+        latestPartial = ""
+        if (markTargetChanged) targetChanged = true
+        sessionState = VoiceSessionState.PAUSED
+        errorCode = null
+        errorMessage = null
+        logInfo("VOICE_PAUSE sid=$currentSessionId segs=${finalizedSegments.size} targetChanged=$targetChanged")
+        emitSnapshot()
+    }
+
+    /** Resumes microphone capture from PAUSED or INTERRUPTED while keeping all buffered segments. */
+    fun resume(): Boolean {
+        if (sessionState != VoiceSessionState.PAUSED && sessionState != VoiceSessionState.INTERRUPTED) {
             return false
         }
-
-        if (rec == null) {
-            logWarn("VOICE_START_REJECTED code=VOICE_SERVICE_UNAVAILABLE")
-            callback.onVoiceError("VOICE_SERVICE_UNAVAILABLE", "No speech recognition service available")
+        if (!hasRecordAudioPermission()) {
+            enterInterrupted("VOICE_PERMISSION", "Mic permission needed")
             return false
         }
+        clearTimers()
+        teardownRecognizer()
+        latestPartial = ""
+        errorCode = null
+        errorMessage = null
+        return beginRecognizerPass(isRearm = false)
+    }
 
-        recognizer = rec
-        latestPartial = null
-        stopping = false
+    /** Removes the most recent finalized segment from the buffered transcript. */
+    fun undoLastSegment(): Boolean {
+        if (sessionState == VoiceSessionState.IDLE || finalizedSegments.isEmpty()) return false
+        finalizedSegments.removeAt(finalizedSegments.lastIndex)
+        emitSnapshot()
+        return true
+    }
 
-        try {
-            listening = true
-            callback.onVoiceStateChanged(listening = true, partialText = null)
-            rec.startListening()
-            val stillActive = listening && currentSessionId == sid
-            if (stillActive) {
-                logInfo("VOICE_START ok=true sid=$sid")
-            }
-            return stillActive
-        } catch (t: Throwable) {
-            logError("VOICE_START_FAILED err=${t.javaClass.simpleName}")
-            destroyRecognizer()
-            callback.onVoiceStateChanged(listening = false, partialText = null)
-            callback.onVoiceError("VOICE_START_FAILED", "Failed to start voice input")
-            return false
+    /** Marks the host target changed while pausing capture so the user explicitly confirms Insert here. */
+    fun markHostTargetChanged() {
+        if (sessionState == VoiceSessionState.IDLE) return
+        if (isCapturing || sessionState == VoiceSessionState.FINISHING) {
+            pause(markTargetChanged = true)
+        } else if (!targetChanged) {
+            targetChanged = true
+            emitSnapshot()
         }
     }
 
     /**
-     * Stops listening and asks the recognizer to finalize any speech already captured, even if no
-     * partial transcript has arrived yet. A second stop while already finalizing cancels cleanly.
+     * Finishes the session and commits the accumulated transcript.
+     *
+     * - While capturing: asks Android to finalize any in-flight utterance (`stopListening()`), then
+     *   commits all finalized segments. A second tap while finalizing commits already-finalized
+     *   segments immediately (or cancels cleanly if nothing was captured).
+     * - While paused or interrupted: commits all finalized segments immediately.
      */
     fun stop() {
-        val rec = recognizer ?: run {
-            if (listening) {
-                listening = false
-                stopping = false
-                latestPartial = null
-                callback.onVoiceStateChanged(listening = false, partialText = null)
+        if (sessionState == VoiceSessionState.IDLE) return
+
+        if (sessionState == VoiceSessionState.PAUSED || sessionState == VoiceSessionState.INTERRUPTED) {
+            val sid = currentSessionId
+            val text = VoiceTextFormatter.joinSegments(finalizedSegments)
+            resetToIdle()
+            if (text.isNotEmpty()) {
+                logInfo("VOICE_RESULT chars=${text.length} restarts=$restartCount")
+                callback.onVoiceFinalText(sid, text)
+            } else {
+                logWarn("VOICE_RESULT_EMPTY state=paused_or_interrupted")
+                callback.onVoiceError("VOICE_NO_MATCH", "No speech recognized")
             }
             return
         }
-        if (stopping) {
-            cancel()
+
+        if (sessionState == VoiceSessionState.FINISHING) {
+            val sid = currentSessionId
+            val text = VoiceTextFormatter.joinSegments(finalizedSegments)
+            resetToIdle()
+            if (text.isNotEmpty()) {
+                logInfo("VOICE_RESULT_FORCED chars=${text.length} restarts=$restartCount")
+                callback.onVoiceFinalText(sid, text)
+            }
             return
         }
-        stopping = true
+
+        if (sessionState == VoiceSessionState.REARMING) {
+            val sid = currentSessionId
+            val text = VoiceTextFormatter.joinSegments(finalizedSegments)
+            resetToIdle()
+            if (text.isNotEmpty()) {
+                logInfo("VOICE_RESULT_REARM_COMMIT chars=${text.length} restarts=$restartCount")
+                callback.onVoiceFinalText(sid, text)
+            } else {
+                callback.onVoiceError("VOICE_NO_MATCH", "No speech recognized")
+            }
+            return
+        }
+
+        val rec = recognizer ?: run {
+            val sid = currentSessionId
+            val text = VoiceTextFormatter.joinSegments(finalizedSegments)
+            resetToIdle()
+            if (text.isNotEmpty()) callback.onVoiceFinalText(sid, text)
+            return
+        }
+
+        sessionState = VoiceSessionState.FINISHING
+        emitSnapshot()
         val stopSid = currentSessionId
-        clearStopTimeout()
+        clearTimers()
         val timeout = Runnable {
-            if (stopSid == currentSessionId && stopping && listening) {
-                logWarn("VOICE_STOP_TIMEOUT sid=$stopSid")
-                destroyRecognizer()
-                callback.onVoiceStateChanged(listening = false, partialText = null)
-                callback.onVoiceError("VOICE_STOP_TIMEOUT", "Voice finalization timed out")
+            if (stopSid == currentSessionId && sessionState == VoiceSessionState.FINISHING) {
+                val buffered = VoiceTextFormatter.joinSegments(finalizedSegments)
+                logWarn("VOICE_STOP_TIMEOUT sid=$stopSid bufferedChars=${buffered.length}")
+                resetToIdle()
+                if (buffered.isNotEmpty()) {
+                    callback.onVoiceFinalText(stopSid, buffered)
+                } else {
+                    callback.onVoiceError("VOICE_STOP_TIMEOUT", "Voice finalization timed out")
+                }
             }
         }
         stopTimeoutRunnable = timeout
         scheduleDelay(STOP_FINALIZATION_TIMEOUT_MS, timeout)
         runCatching { rec.stopListening() }.onFailure { err ->
             logError("VOICE_STOP_FAILED err=${err.javaClass.simpleName}")
-            cancel()
-            callback.onVoiceError("VOICE_STOP_FAILED", "Voice stop failed; try again")
+            val buffered = VoiceTextFormatter.joinSegments(finalizedSegments)
+            if (buffered.isNotEmpty()) {
+                enterInterrupted("VOICE_STOP_FAILED", "Voice stop failed; tap Insert to keep text")
+            } else {
+                resetToIdle()
+                callback.onVoiceError("VOICE_STOP_FAILED", "Voice stop failed; try again")
+            }
         }
     }
 
-    /** Immediately aborts voice input and releases the microphone without inserting text. */
+    /** Immediately aborts voice input and discards all buffered text without touching the host field. */
     fun cancel() {
-        val wasActive = listening || recognizer != null
-        destroyRecognizer()
-        if (wasActive) {
-            callback.onVoiceStateChanged(listening = false, partialText = null)
-        }
+        val wasActive = sessionState != VoiceSessionState.IDLE || recognizer != null
+        resetToIdle(emit = wasActive)
     }
 
     fun destroy() {
-        destroyRecognizer()
+        resetToIdle(emit = false)
     }
 
-    private fun clearStopTimeout() {
-        val r = stopTimeoutRunnable ?: return
-        stopTimeoutRunnable = null
-        runCatching { cancelDelay(r) }
+    private fun beginRecognizerPass(isRearm: Boolean): Boolean {
+        val sid = currentSessionId
+        val gen = ++recognizerGen
+        readySinceStart = false
+
+        val listener = object : VoiceRecognizerListener {
+            override fun onReadyForSpeech() {
+                if (sid != currentSessionId || gen != recognizerGen) return
+                readySinceStart = true
+                if (sessionState == VoiceSessionState.STARTING || sessionState == VoiceSessionState.REARMING) {
+                    sessionState = VoiceSessionState.LISTENING
+                    emitSnapshot()
+                }
+            }
+
+            override fun onPartialText(partial: String?) {
+                if (sid != currentSessionId || gen != recognizerGen) return
+                if (!isCapturing && sessionState != VoiceSessionState.FINISHING) return
+                readySinceStart = true
+                val trimmed = partial?.trim().orEmpty()
+                if (trimmed.isNotEmpty() && trimmed != latestPartial) {
+                    latestPartial = trimmed
+                    if (sessionState == VoiceSessionState.STARTING || sessionState == VoiceSessionState.REARMING) {
+                        sessionState = VoiceSessionState.LISTENING
+                    }
+                    emitSnapshot()
+                }
+            }
+
+            override fun onSegmentText(segmentText: String?) {
+                if (sid != currentSessionId || gen != recognizerGen) return
+                if (!isCapturing && sessionState != VoiceSessionState.FINISHING) return
+                readySinceStart = true
+                val seg = segmentText?.trim().orEmpty()
+                if (seg.isNotEmpty()) {
+                    finalizedSegments.add(seg)
+                    latestPartial = ""
+                    if (sessionState == VoiceSessionState.STARTING || sessionState == VoiceSessionState.REARMING) {
+                        sessionState = VoiceSessionState.LISTENING
+                    }
+                    logInfo("VOICE_SEGMENT sid=$sid segs=${finalizedSegments.size} chars=${seg.length}")
+                    emitSnapshot()
+                }
+            }
+
+            override fun onEndOfSegmentedSession() {
+                if (sid != currentSessionId || gen != recognizerGen) return
+                handlePassBoundary(sid, finalText = null)
+            }
+
+            override fun onFinalText(finalText: String?) {
+                if (sid != currentSessionId || gen != recognizerGen) return
+                handlePassBoundary(sid, finalText = finalText)
+            }
+
+            override fun onError(errorCode: Int) {
+                if (sid != currentSessionId || gen != recognizerGen) return
+                handleRecognizerError(sid, errorCode)
+            }
+        }
+
+        val rec = try {
+            factory.create(listener)
+        } catch (t: Throwable) {
+            logError("VOICE_INIT_FAILED err=${t.javaClass.simpleName}")
+            if (finalizedSegments.isNotEmpty()) {
+                enterInterrupted("VOICE_INIT_FAILED", "Voice engine failed to restart")
+            } else {
+                resetToIdle()
+                callback.onVoiceError("VOICE_INIT_FAILED", "Voice engine failed to start")
+            }
+            return false
+        }
+
+        if (rec == null) {
+            logWarn("VOICE_START_REJECTED code=VOICE_SERVICE_UNAVAILABLE")
+            if (finalizedSegments.isNotEmpty()) {
+                enterInterrupted("VOICE_SERVICE_UNAVAILABLE", "Speech service unavailable")
+            } else {
+                resetToIdle()
+                callback.onVoiceError("VOICE_SERVICE_UNAVAILABLE", "No speech recognition service available")
+            }
+            return false
+        }
+
+        recognizer = rec
+        sessionState = if (isRearm) VoiceSessionState.REARMING else VoiceSessionState.STARTING
+        emitSnapshot()
+
+        try {
+            rec.startListening()
+            val stillActive = sessionState != VoiceSessionState.IDLE && currentSessionId == sid && recognizerGen == gen
+            if (stillActive) {
+                logInfo("VOICE_START ok=true sid=$sid gen=$gen rearm=$isRearm")
+            }
+            return stillActive
+        } catch (t: Throwable) {
+            logError("VOICE_START_FAILED err=${t.javaClass.simpleName}")
+            teardownRecognizer()
+            if (finalizedSegments.isNotEmpty()) {
+                enterInterrupted("VOICE_START_FAILED", "Failed to restart voice input")
+            } else {
+                resetToIdle()
+                callback.onVoiceError("VOICE_START_FAILED", "Failed to start voice input")
+            }
+            return false
+        }
     }
 
-    private fun destroyRecognizer() {
-        // Bump session ID first so any callbacks triggered during cancel/destroy are ignored.
-        currentSessionId++
-        clearStopTimeout()
-        listening = false
-        stopping = false
-        latestPartial = null
+    private fun handlePassBoundary(sid: Long, finalText: String?) {
+        val trimmed = finalText?.trim().orEmpty()
+        if (trimmed.isNotEmpty()) {
+            finalizedSegments.add(trimmed)
+        }
+        latestPartial = ""
+
+        if (sessionState == VoiceSessionState.FINISHING) {
+            val joined = VoiceTextFormatter.joinSegments(finalizedSegments)
+            val restarts = restartCount
+            resetToIdle()
+            if (joined.isNotEmpty()) {
+                logInfo("VOICE_RESULT chars=${joined.length} restarts=$restarts")
+                callback.onVoiceFinalText(sid, joined)
+            } else {
+                logWarn("VOICE_RESULT_EMPTY restarts=$restarts")
+                callback.onVoiceError("VOICE_NO_MATCH", "No speech recognized")
+            }
+            return
+        }
+
+        if (!isCapturing) return
+        scheduleRearm(sid, reason = if (trimmed.isNotEmpty()) "segment_end" else "session_end")
+    }
+
+    private fun handleRecognizerError(sid: Long, rawErrorCode: Int) {
+        val (code, msg) = VoiceTextFormatter.describeError(rawErrorCode)
+        val isSilenceBoundary = rawErrorCode == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ||
+            rawErrorCode == SpeechRecognizer.ERROR_NO_MATCH
+
+        if (sessionState == VoiceSessionState.FINISHING) {
+            val joined = VoiceTextFormatter.joinSegments(finalizedSegments)
+            val restarts = restartCount
+            resetToIdle()
+            if (joined.isNotEmpty()) {
+                logInfo("VOICE_RESULT_ON_STOP_ERROR code=$code chars=${joined.length} restarts=$restarts")
+                callback.onVoiceFinalText(sid, joined)
+            } else {
+                logWarn("VOICE_ERROR code=$code raw=$rawErrorCode finishing=true")
+                callback.onVoiceError(code, msg)
+            }
+            return
+        }
+
+        // Long pause without speech: keep the session alive and rearm, as long as the recognizer
+        // actually became ready (preventing a tight restart loop on broken services).
+        if (isSilenceBoundary && isCapturing && readySinceStart) {
+            latestPartial = ""
+            logInfo("VOICE_SILENCE_REARM sid=$sid code=$code segs=${finalizedSegments.size}")
+            scheduleRearm(sid, reason = code)
+            return
+        }
+
+        logWarn("VOICE_ERROR code=$code raw=$rawErrorCode ready=$readySinceStart segs=${finalizedSegments.size}")
+        if (finalizedSegments.isNotEmpty()) {
+            enterInterrupted(code, msg)
+        } else {
+            resetToIdle()
+            callback.onVoiceError(code, msg)
+        }
+    }
+
+    private fun scheduleRearm(sid: Long, reason: String) {
+        teardownRecognizer()
+        clearTimers()
+        restartCount++
+        sessionState = VoiceSessionState.REARMING
+        emitSnapshot()
+        val task = Runnable {
+            if (sid == currentSessionId && sessionState == VoiceSessionState.REARMING) {
+                logInfo("VOICE_REARM_EXEC sid=$sid count=$restartCount reason=$reason")
+                beginRecognizerPass(isRearm = true)
+            }
+        }
+        rearmRunnable = task
+        scheduleDelay(REARM_DELAY_MS, task)
+    }
+
+    private fun enterInterrupted(code: String, msg: String) {
+        clearTimers()
+        teardownRecognizer()
+        latestPartial = ""
+        errorCode = code
+        errorMessage = msg
+        sessionState = VoiceSessionState.INTERRUPTED
+        emitSnapshot()
+    }
+
+    private fun emitSnapshot() {
+        callback.onVoiceSessionChanged(snapshot())
+    }
+
+    private fun clearTimers() {
+        stopTimeoutRunnable?.let {
+            stopTimeoutRunnable = null
+            runCatching { cancelDelay(it) }
+        }
+        rearmRunnable?.let {
+            rearmRunnable = null
+            runCatching { cancelDelay(it) }
+        }
+    }
+
+    private fun teardownRecognizer() {
+        recognizerGen++
         val rec = recognizer
         recognizer = null
         if (rec != null) {
@@ -295,9 +653,26 @@ class VoiceDictationController internal constructor(
         }
     }
 
+    private fun resetToIdle(emit: Boolean = true) {
+        currentSessionId++
+        clearTimers()
+        teardownRecognizer()
+        sessionState = VoiceSessionState.IDLE
+        finalizedSegments.clear()
+        latestPartial = ""
+        sessionStartedAtMs = 0L
+        restartCount = 0
+        readySinceStart = false
+        errorCode = null
+        errorMessage = null
+        targetChanged = false
+        if (emit) emitSnapshot()
+    }
+
     companion object {
         private const val TAG = "VoiceDictation"
         internal const val STOP_FINALIZATION_TIMEOUT_MS = 4_000L
+        internal const val REARM_DELAY_MS = 120L
 
         private fun mainLooperScheduleDelay(): (Long, Runnable) -> Unit {
             val handler = Handler(Looper.getMainLooper())
@@ -365,9 +740,14 @@ private class AndroidVoiceEngineFactory(
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 15_000L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 10_000L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 8_000L)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                putExtra(
+                    RecognizerIntent.EXTRA_SEGMENTED_SESSION,
+                    RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
+                )
                 putExtra(RecognizerIntent.EXTRA_ENABLE_FORMATTING, RecognizerIntent.FORMATTING_OPTIMIZE_QUALITY)
                 putExtra(RecognizerIntent.EXTRA_MASK_OFFENSIVE_WORDS, false)
             }
@@ -380,6 +760,13 @@ private class AndroidVoiceEngineFactory(
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() {}
             override fun onError(error: Int) = listener.onError(error)
+            override fun onSegmentResults(segmentResults: Bundle) {
+                val seg = segmentResults
+                    .getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull { it.isNotBlank() }
+                listener.onSegmentText(seg)
+            }
+            override fun onEndOfSegmentedSession() = listener.onEndOfSegmentedSession()
             override fun onResults(results: Bundle?) {
                 val best = results
                     ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)

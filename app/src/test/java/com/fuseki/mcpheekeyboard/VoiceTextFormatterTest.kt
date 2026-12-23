@@ -6,6 +6,8 @@ import com.fuseki.mcpheekeyboard.voice.VoiceDictationController
 import com.fuseki.mcpheekeyboard.voice.VoiceEngineFactory
 import com.fuseki.mcpheekeyboard.voice.VoiceRecognizerAdapter
 import com.fuseki.mcpheekeyboard.voice.VoiceRecognizerListener
+import com.fuseki.mcpheekeyboard.voice.VoiceSessionSnapshot
+import com.fuseki.mcpheekeyboard.voice.VoiceSessionState
 import com.fuseki.mcpheekeyboard.voice.VoiceTextFormatter
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -145,7 +147,9 @@ class VoiceTextFormatterTest {
 
         assertTrue(controller.start())
         val rec = factory.created.single()
+        rec.listener.onReadyForSpeech()
         rec.listener.onPartialText("provisional guess")
+        controller.stop()
         rec.listener.onFinalText("   ")
 
         assertTrue("Empty final result must not commit provisional partial", finals.isEmpty())
@@ -187,6 +191,7 @@ class VoiceTextFormatterTest {
         val secondRec = factory.created[1]
 
         firstRec.listener.onPartialText("stale partial")
+        firstRec.listener.onSegmentText("stale segment")
         firstRec.listener.onFinalText("stale final")
         firstRec.listener.onError(SpeechRecognizer.ERROR_SERVER)
 
@@ -194,6 +199,8 @@ class VoiceTextFormatterTest {
         assertTrue(finals.isEmpty())
         assertTrue(errors.isEmpty())
 
+        secondRec.listener.onReadyForSpeech()
+        controller.stop()
         secondRec.listener.onFinalText("fresh final")
         assertEquals(listOf(secondSid to "fresh final"), finals)
         assertFalse(controller.isListening)
@@ -415,5 +422,112 @@ class VoiceTextFormatterTest {
         scheduled!!.run()
         assertFalse(controller.isListening)
         assertEquals(listOf("VOICE_STOP_TIMEOUT"), errors)
+    }
+
+    @Test
+    fun persistentSessionStitchesSegmentsRearmsOnSilenceAndCommitsOnlyOnInsert() {
+        val factory = FakeVoiceFactory()
+        val finals = mutableListOf<Pair<Long, String>>()
+        val errors = mutableListOf<String>()
+        val snapshots = mutableListOf<VoiceSessionSnapshot>()
+        val scheduledTasks = ArrayDeque<Runnable>()
+        val controller = VoiceDictationController(
+            factory = factory,
+            callback = object : VoiceDictationController.Callback {
+                override fun onVoiceSessionChanged(snapshot: VoiceSessionSnapshot) {
+                    snapshots.add(snapshot)
+                }
+                override fun onVoiceFinalText(sessionId: Long, spokenText: String) {
+                    finals.add(sessionId to spokenText)
+                }
+                override fun onVoiceError(errorCode: String, userMessage: String) {
+                    errors.add(errorCode)
+                }
+            },
+            logInfo = {},
+            logWarn = {},
+            logError = {},
+            scheduleDelay = { _, r -> scheduledTasks.addLast(r) },
+            cancelDelay = { r -> scheduledTasks.remove(r) },
+        )
+
+        assertTrue(controller.start())
+        val sid = controller.activeSessionId
+        val rec1 = factory.created[0]
+        rec1.listener.onReadyForSpeech()
+        rec1.listener.onSegmentText("First sentence.")
+        rec1.listener.onSegmentText("very very good")
+        assertTrue("Segmented speech stays listening without auto-committing", finals.isEmpty())
+        assertEquals("First sentence. Very very good", controller.snapshot().finalizedText)
+
+        // Long silence triggers ERROR_SPEECH_TIMEOUT after ready: must rearm instead of ending session.
+        rec1.listener.onError(SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+        assertEquals(VoiceSessionState.REARMING, controller.snapshot().state)
+        assertTrue(finals.isEmpty())
+        assertTrue(errors.isEmpty())
+
+        scheduledTasks.removeFirst().run()
+        assertEquals(2, factory.created.size)
+        val rec2 = factory.created[1]
+        rec2.listener.onReadyForSpeech()
+        rec2.listener.onFinalText("third part")
+        assertEquals(VoiceSessionState.REARMING, controller.snapshot().state)
+        assertEquals(3, controller.snapshot().finalizedSegments.size)
+
+        // Undo removes only the last finalized segment.
+        assertTrue(controller.undoLastSegment())
+        assertEquals(listOf("First sentence.", "very very good"), controller.snapshot().finalizedSegments)
+
+        // Pause preserves buffered text; Resume continues appending; explicit stop() commits once.
+        controller.pause()
+        assertEquals(VoiceSessionState.PAUSED, controller.snapshot().state)
+        assertTrue(controller.resume())
+        val rec3 = factory.created[2]
+        rec3.listener.onReadyForSpeech()
+        controller.stop()
+        rec3.listener.onFinalText("final thought.")
+
+        assertEquals(listOf(sid to "First sentence. Very very good final thought."), finals)
+        assertTrue(errors.isEmpty())
+        assertEquals(VoiceSessionState.IDLE, controller.snapshot().state)
+    }
+
+    @Test
+    fun errorBeforeReadyEntersInterruptedWithoutLoopingAndPreservesBufferedText() {
+        val factory = FakeVoiceFactory()
+        val finals = mutableListOf<String>()
+        val scheduledTasks = ArrayDeque<Runnable>()
+        val controller = VoiceDictationController(
+            factory = factory,
+            callback = object : VoiceDictationController.Callback {
+                override fun onVoiceFinalText(sessionId: Long, spokenText: String) {
+                    finals.add(spokenText)
+                }
+                override fun onVoiceError(errorCode: String, userMessage: String) {}
+            },
+            logInfo = {},
+            logWarn = {},
+            logError = {},
+            scheduleDelay = { _, r -> scheduledTasks.addLast(r) },
+            cancelDelay = { r -> scheduledTasks.remove(r) },
+        )
+
+        assertTrue(controller.start())
+        val rec1 = factory.created[0]
+        rec1.listener.onReadyForSpeech()
+        rec1.listener.onFinalText("kept text")
+        scheduledTasks.removeFirst().run()
+
+        // Second pass fails BEFORE onReadyForSpeech(): must enter INTERRUPTED, NOT schedule a tight retry loop.
+        val rec2 = factory.created[1]
+        rec2.listener.onError(SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+        assertEquals(VoiceSessionState.INTERRUPTED, controller.snapshot().state)
+        assertTrue("No auto-rearm allowed on error before ready", scheduledTasks.isEmpty())
+        assertEquals("kept text", controller.snapshot().finalizedText)
+
+        // Explicit Insert while interrupted commits the preserved text cleanly.
+        controller.stop()
+        assertEquals(listOf("kept text"), finals)
+        assertEquals(VoiceSessionState.IDLE, controller.snapshot().state)
     }
 }

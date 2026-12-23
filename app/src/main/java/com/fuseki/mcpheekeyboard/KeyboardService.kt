@@ -106,6 +106,8 @@ import com.fuseki.mcpheekeyboard.ui.McpheePanelView
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
 import com.fuseki.mcpheekeyboard.ui.UnifiedToolAreaView
 import com.fuseki.mcpheekeyboard.voice.VoiceDictationController
+import com.fuseki.mcpheekeyboard.voice.VoiceSessionSnapshot
+import com.fuseki.mcpheekeyboard.voice.VoiceSessionState
 import com.fuseki.mcpheekeyboard.voice.VoiceTextFormatter
 import com.fuseki.mcpheekeyboard.writing.WriterHandoff
 import com.fuseki.mcpheekeyboard.writing.WritingArchiveHelper
@@ -300,8 +302,8 @@ class KeyboardService :
     )
 
     private var voiceController: VoiceDictationController? = null
-    private var voiceListening: Boolean = false
-    private var voicePartialText: String? = null
+    private var voiceSession: VoiceSessionSnapshot = VoiceSessionSnapshot()
+    private val voiceListening: Boolean get() = voiceSession.isActive
     private var activeVoiceAnchor: VoiceSessionAnchor? = null
     private var lastSwipeState: LastSwipeState? = null
     private var suppressSwipeClearUntilMs: Long = 0L
@@ -441,9 +443,17 @@ class KeyboardService :
         voiceController = VoiceDictationController(
             context = this,
             callback = object : VoiceDictationController.Callback {
-                override fun onVoiceStateChanged(listening: Boolean, partialText: String?) {
-                    voiceListening = listening
-                    voicePartialText = partialText
+                override fun onVoiceSessionChanged(snapshot: VoiceSessionSnapshot) {
+                    voiceSession = snapshot
+                    if (isUserUnlocked() && !isSensitiveFieldSession() && ::prefsStore.isInitialized) {
+                        prefsStore.voiceDraftText = if (snapshot.isActive && snapshot.hasFinalizedText) {
+                            snapshot.finalizedText
+                        } else if (!snapshot.isActive) {
+                            null
+                        } else {
+                            prefsStore.voiceDraftText
+                        }
+                    }
                     renderStrip()
                 }
 
@@ -635,7 +645,7 @@ class KeyboardService :
         // Caret at 0 or -1 does not prove the field is empty; wait for a confirmed surrounding read.
         currentFieldLooksEmpty = false
         if (activeVoiceAnchor != null && currentInputConnection !== activeVoiceAnchor?.inputConnection) {
-            cancelVoiceDictation()
+            pauseOrCancelVoiceOnTargetChange()
         }
 
         if (fieldChanged) {
@@ -654,7 +664,7 @@ class KeyboardService :
             invalidateLocalTypingState()
             clearAutoInsertedSpace()
             suppressedReSuggest = null
-            cancelVoiceDictation()
+            pauseOrCancelVoiceOnTargetChange()
             lastSwipeState = null
             lastAutoCorrectState = null
             clearActiveSuggestions(clearNextWords = true)
@@ -838,8 +848,10 @@ class KeyboardService :
             val newHi = maxOf(newSelStart, newSelEnd)
             val matchesAnchor = newLo == voiceAnchor.target.selStart && newHi == voiceAnchor.target.selEnd
             if (!matchesAnchor) {
-                cancelVoiceDictation()
-                showTransientNotice("Voice canceled: cursor moved")
+                pauseOrCancelVoiceOnTargetChange()
+                if (!voiceSession.isActive) {
+                    showTransientNotice("Voice canceled: cursor moved")
+                }
             }
         }
         if (suppressNextSelectionAnalyze) {
@@ -915,7 +927,7 @@ class KeyboardService :
             clipboardRepository?.markCurrentClipboardSuppressed()
         }
         closeTelemetrySession(currentInputConnection, closeReason = "view_finish")
-        cancelVoiceDictation()
+        pauseOrCancelVoiceOnTargetChange()
         keyboardView?.dismissPopups()
         activeTapTrace.clear()
         invalidateLocalTypingState()
@@ -3235,7 +3247,21 @@ class KeyboardService :
 
     private fun cancelVoiceDictation() {
         activeVoiceAnchor = null
+        if (isUserUnlocked() && ::prefsStore.isInitialized) {
+            prefsStore.voiceDraftText = null
+        }
         voiceController?.cancel()
+    }
+
+    private fun pauseOrCancelVoiceOnTargetChange() {
+        val vc = voiceController ?: return
+        if (!voiceSession.isActive) return
+        if (voiceSession.hasFinalizedText && !isSensitiveFieldSession() && isUserUnlocked()) {
+            activeVoiceAnchor = null
+            vc.markHostTargetChanged()
+        } else {
+            cancelVoiceDictation()
+        }
     }
 
     override fun onToggleVoiceInput() {
@@ -3256,8 +3282,7 @@ class KeyboardService :
         }
         val vc = voiceController ?: return
         if (vc.isListening) {
-            recordUiTelemetry("voice_dictation", "stop")
-            vc.stop()
+            onToggleVoicePause()
             return
         }
         if (!vc.hasRecordAudioPermission()) {
@@ -3288,7 +3313,8 @@ class KeyboardService :
             TextEditPlanner.VoiceTargetVerification.Verified -> Unit
         }
         val verifiedStart = startTarget!!
-        if (vc.start()) {
+        val recoveredDraft = prefsStore.voiceDraftText
+        if (vc.start(initialDraft = recoveredDraft)) {
             recordUiTelemetry("voice_dictation", "start")
             activeVoiceAnchor = VoiceSessionAnchor(
                 sessionId = vc.activeSessionId,
@@ -3301,7 +3327,34 @@ class KeyboardService :
         }
     }
 
+    override fun onInsertVoiceInput() {
+        val vc = voiceController ?: return
+        if (!vc.isListening) return
+        recordUiTelemetry("voice_dictation", "insert")
+        vc.stop()
+    }
+
+    override fun onToggleVoicePause() {
+        val vc = voiceController ?: return
+        if (!vc.isListening) return
+        if (voiceSession.state == VoiceSessionState.PAUSED || voiceSession.state == VoiceSessionState.INTERRUPTED) {
+            recordUiTelemetry("voice_dictation", "resume")
+            vc.resume()
+        } else {
+            recordUiTelemetry("voice_dictation", "pause")
+            vc.pause()
+        }
+    }
+
+    override fun onUndoVoiceSegment() {
+        val vc = voiceController ?: return
+        if (vc.undoLastSegment()) {
+            recordUiTelemetry("voice_dictation", "undo_segment")
+        }
+    }
+
     override fun onCancelVoiceInput() {
+        recordUiTelemetry("voice_dictation", "cancel")
         cancelVoiceDictation()
     }
 
@@ -3330,27 +3383,40 @@ class KeyboardService :
             return
         }
         val ic = currentInputConnection
-        if (anchor == null ||
-            anchor.sessionId != sessionId ||
-            ic == null ||
-            ic !== anchor.inputConnection ||
-            currentPackageName != anchor.packageName ||
-            currentFieldId != anchor.fieldId ||
-            inputGeneration != anchor.inputGeneration
-        ) {
-            Log.w(TAG, "VOICE_COMMIT_ABORTED reason=stale_target")
-            showTransientNotice("Voice not inserted: target changed")
+        if (ic == null) {
+            Log.w(TAG, "VOICE_COMMIT_ABORTED reason=no_input_connection")
+            voiceController?.restorePausedDraft(spokenText)
+            showTransientNotice("Voice kept: no active text field")
             return
         }
-
         val liveTarget = readVoiceTargetSnapshot(ic)
-        when (val check = TextEditPlanner.verifyVoiceCommitTarget(anchor.target, liveTarget)) {
-            is TextEditPlanner.VoiceTargetVerification.Rejected -> {
-                Log.w(TAG, "VOICE_COMMIT_ABORTED reason=${check.reason}")
-                showTransientNotice(check.userMessage)
-                return
+        if (anchor != null &&
+            anchor.sessionId == sessionId &&
+            ic === anchor.inputConnection &&
+            currentPackageName == anchor.packageName &&
+            currentFieldId == anchor.fieldId &&
+            inputGeneration == anchor.inputGeneration
+        ) {
+            when (val check = TextEditPlanner.verifyVoiceCommitTarget(anchor.target, liveTarget)) {
+                is TextEditPlanner.VoiceTargetVerification.Rejected -> {
+                    Log.w(TAG, "VOICE_COMMIT_ABORTED reason=${check.reason}")
+                    voiceController?.restorePausedDraft(spokenText)
+                    showTransientNotice("Field changed \u2014 tap Insert here to commit")
+                    return
+                }
+                TextEditPlanner.VoiceTargetVerification.Verified -> Unit
             }
-            TextEditPlanner.VoiceTargetVerification.Verified -> Unit
+        } else {
+            // Explicit "Insert here" into a new or moved target: verify the live field snapshot directly.
+            when (val check = TextEditPlanner.verifyVoiceStartTarget(liveTarget)) {
+                is TextEditPlanner.VoiceTargetVerification.Rejected -> {
+                    Log.w(TAG, "VOICE_COMMIT_ABORTED reason=${check.reason}")
+                    voiceController?.restorePausedDraft(spokenText)
+                    showTransientNotice(check.userMessage)
+                    return
+                }
+                TextEditPlanner.VoiceTargetVerification.Verified -> Unit
+            }
         }
         val verifiedLive = liveTarget!!
         val before = verifiedLive.beforeSnippet
@@ -3390,7 +3456,8 @@ class KeyboardService :
             )
             if (plan == null) {
                 Log.w(TAG, "VOICE_COMMIT_ABORTED reason=plan_rejected")
-                showTransientNotice("Voice edit failed; try again")
+                voiceController?.restorePausedDraft(spokenText)
+                showTransientNotice("Voice edit failed; draft kept")
                 return
             }
             refreshJob?.cancel()
@@ -3406,7 +3473,8 @@ class KeyboardService :
             invalidateLocalTypingState()
             if (!commitPlannedReplacement(ic, verifiedLive.baseOffset, plan)) {
                 Log.w(TAG, "VOICE_COMMIT_ABORTED reason=planned_commit_failed")
-                showTransientNotice("Voice edit failed; try again")
+                voiceController?.restorePausedDraft(spokenText)
+                showTransientNotice("Voice edit failed; draft kept")
                 return
             }
             currentFieldLooksEmpty = false
@@ -3431,10 +3499,14 @@ class KeyboardService :
             composingWord.finish(ic)
             if (!ic.commitText(formatted, 1)) {
                 Log.w(TAG, "VOICE_COMMIT_ABORTED reason=commit_text_failed")
-                showTransientNotice("Voice edit failed; try again")
+                voiceController?.restorePausedDraft(spokenText)
+                showTransientNotice("Voice edit failed; draft kept")
                 return
             }
             currentFieldLooksEmpty = false
+        }
+        if (isUserUnlocked() && ::prefsStore.isInitialized) {
+            prefsStore.voiceDraftText = null
         }
 
         if (addTrailingSpace && formatted.endsWith(" ")) {
@@ -7527,8 +7599,7 @@ class KeyboardService :
             activeLayoutChanger = drawerMode == DrawerMode.KEYS && layoutChangerOpen,
             activeLayoutCode = effectiveQwertyDesign().chipCode,
             transientNotice = transientNotice,
-            voiceListening = voiceListening,
-            voicePartialText = voicePartialText,
+            voiceSession = voiceSession,
             swipeAlternatives = lastSwipeState?.alternatives.orEmpty(),
             activeSuggestions = activeSuggestions,
             activeWord = curWord,

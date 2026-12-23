@@ -91,6 +91,16 @@ class PrefsStore(context: Context) {
         get() = prefs.getBoolean(KEY_WRITING_ARCHIVE, false)
         set(value) = prefs.edit().putBoolean(KEY_WRITING_ARCHIVE, value).apply()
 
+    /** Volatile private voice draft persisted across process kills; wiped on Insert or Cancel. */
+    var voiceDraftText: String?
+        get() = prefs.getString(KEY_VOICE_DRAFT_TEXT, null)?.takeIf { it.isNotBlank() }
+        set(value) {
+            val editor = prefs.edit()
+            if (value.isNullOrBlank()) editor.remove(KEY_VOICE_DRAFT_TEXT)
+            else editor.putString(KEY_VOICE_DRAFT_TEXT, value)
+            editor.apply()
+        }
+
     var heightPreset: HeightPreset
         get() = HeightPreset.fromId(prefs.getString(KEY_HEIGHT_PRESET, HeightPreset.NORMAL.id))
         set(value) = prefs.edit().putString(KEY_HEIGHT_PRESET, value.id).apply()
@@ -657,6 +667,7 @@ class PrefsStore(context: Context) {
         private const val KEY_SLIDE_TYPING = "slide_typing_enabled"
         private const val KEY_TELEMETRY = "telemetry_enabled"
         private const val KEY_WRITING_ARCHIVE = "writing_archive_enabled"
+        private const val KEY_VOICE_DRAFT_TEXT = "voice_draft_text"
         private const val KEY_HEIGHT_PRESET = "height_preset"
         private const val KEY_QWERTY_DESIGN = "qwerty_design"
         private const val KEY_PREVIOUS_QWERTY_DESIGN = "previous_qwerty_design"
