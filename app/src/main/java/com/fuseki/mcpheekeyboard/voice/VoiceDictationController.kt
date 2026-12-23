@@ -367,8 +367,7 @@ class VoiceDictationController internal constructor(
      * Finishes the session and commits the accumulated transcript.
      *
      * - While capturing: asks Android to finalize any in-flight utterance (`stopListening()`), then
-     *   commits all finalized segments. A second tap while finalizing commits already-finalized
-     *   segments immediately (or cancels cleanly if nothing was captured).
+     *   commits all finalized segments. A second tap while finalizing waits for the same last words.
      * - While finalizing for a pause: commits once the last words arrive, instead of pausing.
      * - While paused or interrupted: commits all finalized segments immediately.
      */
@@ -396,13 +395,8 @@ class VoiceDictationController internal constructor(
                 emitSnapshot()
                 return
             }
-            val sid = currentSessionId
-            val text = VoiceTextFormatter.joinSegments(finalizedSegments)
-            resetToIdle()
-            if (text.isNotEmpty()) {
-                logInfo("VOICE_RESULT_FORCED chars=${text.length} restarts=$restartCount")
-                callback.onVoiceFinalText(sid, text)
-            }
+            // Inserting now would drop the words still being recognized; the timeout ends a stuck wait.
+            logInfo("VOICE_INSERT_ALREADY_FINALIZING sid=$currentSessionId")
             return
         }
 
@@ -448,27 +442,49 @@ class VoiceDictationController internal constructor(
         scheduleDelay(STOP_FINALIZATION_TIMEOUT_MS, timeout)
         runCatching { rec.stopListening() }.onFailure { err ->
             logError("VOICE_STOP_FAILED err=${err.javaClass.simpleName} intent=$finishIntent")
-            if (finalizedSegments.isNotEmpty()) {
-                enterInterrupted("VOICE_STOP_FAILED", "Voice stop failed; tap Insert to keep text")
-            } else if (finishIntent == FinishIntent.PAUSE) {
-                enterInterrupted("VOICE_STOP_FAILED", "Voice stop failed")
-            } else {
-                resetToIdle()
-                callback.onVoiceError("VOICE_STOP_FAILED", "Voice stop failed; try again")
-            }
+            endFinishing(FinishFailure("VOICE_STOP_FAILED", "Voice stop failed"))
         }
     }
 
     private fun onFinalizationTimeout() {
         val bufferedChars = VoiceTextFormatter.joinSegments(finalizedSegments).length
         logWarn("VOICE_STOP_TIMEOUT sid=$currentSessionId intent=$finishIntent bufferedChars=$bufferedChars")
-        if (finishIntent == FinishIntent.COMMIT && finalizedSegments.isEmpty()) {
+        endFinishing(FinishFailure("VOICE_STOP_TIMEOUT", "Last words not recognized in time"))
+    }
+
+    /** Why finalizing ended without all the words: the code and message the user is shown. */
+    private data class FinishFailure(val code: String, val message: String)
+
+    /**
+     * Ends finalizing. With every word returned it inserts or pauses as asked; otherwise it keeps
+     * the draft unsent and says what went wrong, so nothing is inserted with words missing.
+     */
+    private fun endFinishing(failure: FinishFailure?) {
+        val sid = currentSessionId
+        if (failure == null) {
+            if (finishIntent == FinishIntent.PAUSE) {
+                enterPaused()
+                return
+            }
+            val joined = VoiceTextFormatter.joinSegments(finalizedSegments)
+            val restarts = restartCount
             resetToIdle()
-            callback.onVoiceError("VOICE_STOP_TIMEOUT", "Voice finalization timed out")
+            if (joined.isNotEmpty()) {
+                logInfo("VOICE_RESULT chars=${joined.length} restarts=$restarts")
+                callback.onVoiceFinalText(sid, joined)
+            } else {
+                logWarn("VOICE_RESULT_EMPTY restarts=$restarts")
+                callback.onVoiceError("VOICE_NO_MATCH", "No speech recognized")
+            }
             return
         }
-        // The recognizer never returned the last words: keep the draft, unsent, and say so.
-        enterInterrupted("VOICE_STOP_TIMEOUT", "Last words not recognized in time")
+        logWarn("VOICE_FINISH_INCOMPLETE sid=$sid code=${failure.code} intent=$finishIntent segs=${finalizedSegments.size}")
+        if (finalizedSegments.isNotEmpty() || finishIntent == FinishIntent.PAUSE) {
+            enterInterrupted(failure.code, failure.message)
+        } else {
+            resetToIdle()
+            callback.onVoiceError(failure.code, failure.message)
+        }
     }
 
     /** Immediately aborts voice input and discards all buffered text without touching the host field. */
@@ -592,26 +608,15 @@ class VoiceDictationController internal constructor(
 
     private fun handlePassBoundary(sid: Long, finalText: String?) {
         val trimmed = finalText?.trim().orEmpty()
+        // Words shown as a partial that no final result replaced were never recognized.
+        val tailLost = trimmed.isEmpty() && latestPartial.isNotEmpty()
         if (trimmed.isNotEmpty()) {
             finalizedSegments.add(trimmed)
         }
         latestPartial = ""
 
-        if (sessionState == VoiceSessionState.FINISHING && finishIntent == FinishIntent.PAUSE) {
-            enterPaused()
-            return
-        }
         if (sessionState == VoiceSessionState.FINISHING) {
-            val joined = VoiceTextFormatter.joinSegments(finalizedSegments)
-            val restarts = restartCount
-            resetToIdle()
-            if (joined.isNotEmpty()) {
-                logInfo("VOICE_RESULT chars=${joined.length} restarts=$restarts")
-                callback.onVoiceFinalText(sid, joined)
-            } else {
-                logWarn("VOICE_RESULT_EMPTY restarts=$restarts")
-                callback.onVoiceError("VOICE_NO_MATCH", "No speech recognized")
-            }
+            endFinishing(if (tailLost) TAIL_LOST else null)
             return
         }
 
@@ -624,21 +629,16 @@ class VoiceDictationController internal constructor(
         val isSilenceBoundary = rawErrorCode == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ||
             rawErrorCode == SpeechRecognizer.ERROR_NO_MATCH
 
-        if (sessionState == VoiceSessionState.FINISHING && finishIntent == FinishIntent.PAUSE) {
-            if (isSilenceBoundary) enterPaused() else enterInterrupted(code, msg)
-            return
-        }
         if (sessionState == VoiceSessionState.FINISHING) {
-            val joined = VoiceTextFormatter.joinSegments(finalizedSegments)
-            val restarts = restartCount
-            resetToIdle()
-            if (joined.isNotEmpty()) {
-                logInfo("VOICE_RESULT_ON_STOP_ERROR code=$code chars=${joined.length} restarts=$restarts")
-                callback.onVoiceFinalText(sid, joined)
-            } else {
-                logWarn("VOICE_ERROR code=$code raw=$rawErrorCode finishing=true")
-                callback.onVoiceError(code, msg)
+            // Silence means nothing more was said, unless a partial was showing; any other error
+            // may have cost words.
+            val failure = when {
+                !isSilenceBoundary -> FinishFailure(code, msg)
+                latestPartial.isNotEmpty() -> TAIL_LOST
+                else -> null
             }
+            latestPartial = ""
+            endFinishing(failure)
             return
         }
 
@@ -736,6 +736,7 @@ class VoiceDictationController internal constructor(
 
     companion object {
         private const val TAG = "VoiceDictation"
+        private val TAIL_LOST = FinishFailure("VOICE_TAIL_LOST", "Last words not recognized")
         internal const val STOP_FINALIZATION_TIMEOUT_MS = 4_000L
         internal const val REARM_DELAY_MS = 120L
     }

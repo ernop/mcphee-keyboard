@@ -355,19 +355,19 @@ class KeyboardService :
     private var hasPrimaryClip = false
     private var autoInsertedSpaceAnchor: TextEditPlanner.PendingCaretAnchor? = null
     private var suppressedReSuggest: TextEditPlanner.SuppressedReSuggest? = null
+    /** The field and cursor a dictation's words go to; the commit checks the field still matches. */
     private data class VoiceSessionAnchor(
         val sessionId: Long,
         val inputConnection: InputConnection,
         val packageName: String?,
         val fieldId: Int,
-        val inputGeneration: Long,
         val target: TextEditPlanner.VoiceTargetSnapshot,
     )
 
     private var voiceController: VoiceDictationController? = null
 
     /** Opened on first use; every use sits behind [isUserUnlocked], since it throws before unlock. */
-    private val voiceDraftStore by lazy { VoiceDraftStore(this, prefsStore) }
+    private val voiceDraftStore by lazy { VoiceDraftStore(this) }
     private var voiceSession: VoiceSessionSnapshot = VoiceSessionSnapshot()
     private val voiceListening: Boolean get() = voiceSession.isActive
     private var activeVoiceAnchor: VoiceSessionAnchor? = null
@@ -512,8 +512,9 @@ class KeyboardService :
             callback = object : VoiceDictationController.Callback {
                 override fun onVoiceSessionChanged(snapshot: VoiceSessionSnapshot) {
                     voiceSession = snapshot
-                    if (isUserUnlocked() && ::prefsStore.isInitialized) {
-                        voiceDraftStore.draft = if (isSensitiveFieldSession()) null else snapshot.persistableDraft
+                    // An ended session leaves its draft until Cancel or a confirmed insert clears it.
+                    if (snapshot.isActive && isUserUnlocked() && ::prefsStore.isInitialized) {
+                        saveVoiceDraft(if (isSensitiveFieldSession()) null else snapshot.persistableDraft)
                     }
                     renderStrip()
                 }
@@ -1517,6 +1518,8 @@ class KeyboardService :
         unlockedServicesStarted = true
 
         telemetryRepository = TelemetryRepository.getInstance(this)
+        // Before any typing: a draft older builds left in device-protected storage moves out now.
+        voiceDraftStore.adoptLegacyDraft(prefsStore)
         SwipeEngineHolder.subscribePersonalKnowledgeIfUnlocked(this)
         val pkStore = PersonalKnowledgeStore.getInstance(this)
         personalKnowledgeStore = pkStore
@@ -3465,15 +3468,24 @@ class KeyboardService :
     private fun cancelVoiceDictation() {
         activeVoiceAnchor = null
         if (isUserUnlocked() && ::prefsStore.isInitialized) {
-            voiceDraftStore.draft = null
+            saveVoiceDraft(null)
         }
         voiceController?.cancel()
+    }
+
+    /** Saves or deletes the unsent draft; a failed write is reported, since a deleted draft must stay deleted. */
+    private fun saveVoiceDraft(text: String?) {
+        if (!voiceDraftStore.save(text)) {
+            Log.e(TAG, "VOICE_DRAFT_WRITE_FAILED delete=${text == null}")
+            showTransientNotice(if (text == null) "Voice draft not deleted from storage" else "Voice draft not saved")
+        }
     }
 
     private fun pauseOrCancelVoiceOnTargetChange() {
         val vc = voiceController ?: return
         if (!voiceSession.isActive) return
-        if (voiceSession.hasFinalizedText && !isSensitiveFieldSession() && isUserUnlocked()) {
+        // Words still being recognized count too: pausing lets them finish into the draft.
+        if (voiceSession.hasAnyText && !isSensitiveFieldSession() && isUserUnlocked()) {
             activeVoiceAnchor = null
             vc.markHostTargetChanged()
         } else {
@@ -3546,7 +3558,6 @@ class KeyboardService :
                 inputConnection = ic,
                 packageName = currentPackageName,
                 fieldId = currentFieldId,
-                inputGeneration = inputGeneration,
                 target = verifiedStart,
             )
         }
@@ -3555,6 +3566,32 @@ class KeyboardService :
     override fun onInsertVoiceInput() {
         val vc = voiceController ?: return
         if (!vc.isListening) return
+        if (activeVoiceAnchor == null) {
+            // Insert here: the words go to the field and cursor shown now, checked again on arrival.
+            val ic = currentInputConnection ?: run {
+                recordUiTelemetry("voice_dictation", "insert", outcome = "aborted", errorCode = "NO_INPUT_CONNECTION")
+                showTransientNotice("No active text field")
+                return
+            }
+            composingWord.finish(ic)
+            val target = readVoiceTargetSnapshot(ic)
+            when (val check = TextEditPlanner.verifyVoiceStartTarget(target)) {
+                is TextEditPlanner.VoiceTargetVerification.Rejected -> {
+                    Log.w(TAG, "VOICE_INSERT_ABORTED reason=${check.reason}")
+                    recordUiTelemetry("voice_dictation", "insert", outcome = "aborted", errorCode = check.reason)
+                    showTransientNotice(check.userMessage)
+                    return
+                }
+                TextEditPlanner.VoiceTargetVerification.Verified -> Unit
+            }
+            activeVoiceAnchor = VoiceSessionAnchor(
+                sessionId = vc.activeSessionId,
+                inputConnection = ic,
+                packageName = currentPackageName,
+                fieldId = currentFieldId,
+                target = target!!,
+            )
+        }
         recordUiTelemetry("voice_dictation", "insert")
         vc.stop()
     }
@@ -3604,6 +3641,7 @@ class KeyboardService :
         activeVoiceAnchor = null
         if (!isUserUnlocked() || isSensitiveFieldSession()) {
             Log.w(TAG, "VOICE_COMMIT_ABORTED reason=private_or_locked")
+            if (isUserUnlocked()) saveVoiceDraft(null)
             showTransientNotice("Voice canceled in private field")
             return
         }
@@ -3615,33 +3653,26 @@ class KeyboardService :
             return
         }
         val liveTarget = readVoiceTargetSnapshot(ic)
-        if (anchor != null &&
+        val sameField = anchor != null &&
             anchor.sessionId == sessionId &&
             ic === anchor.inputConnection &&
             currentPackageName == anchor.packageName &&
-            currentFieldId == anchor.fieldId &&
-            inputGeneration == anchor.inputGeneration
-        ) {
-            when (val check = TextEditPlanner.verifyVoiceCommitTarget(anchor.target, liveTarget)) {
-                is TextEditPlanner.VoiceTargetVerification.Rejected -> {
-                    Log.w(TAG, "VOICE_COMMIT_ABORTED reason=${check.reason}")
-                    voiceController?.restorePausedDraft(spokenText)
-                    showTransientNotice("Field changed \u2014 tap Insert here to commit")
-                    return
-                }
-                TextEditPlanner.VoiceTargetVerification.Verified -> Unit
+            currentFieldId == anchor.fieldId
+        if (!sameField) {
+            // The words were meant for another field or cursor; only Insert here sends them here.
+            Log.w(TAG, "VOICE_COMMIT_ABORTED reason=target_not_anchored")
+            voiceController?.restorePausedDraft(spokenText)
+            showTransientNotice("Field changed \u2014 tap Insert here to commit")
+            return
+        }
+        when (val check = TextEditPlanner.verifyVoiceCommitTarget(anchor!!.target, liveTarget)) {
+            is TextEditPlanner.VoiceTargetVerification.Rejected -> {
+                Log.w(TAG, "VOICE_COMMIT_ABORTED reason=${check.reason}")
+                voiceController?.restorePausedDraft(spokenText)
+                showTransientNotice("Field changed \u2014 tap Insert here to commit")
+                return
             }
-        } else {
-            // Explicit "Insert here" into a new or moved target: verify the live field snapshot directly.
-            when (val check = TextEditPlanner.verifyVoiceStartTarget(liveTarget)) {
-                is TextEditPlanner.VoiceTargetVerification.Rejected -> {
-                    Log.w(TAG, "VOICE_COMMIT_ABORTED reason=${check.reason}")
-                    voiceController?.restorePausedDraft(spokenText)
-                    showTransientNotice(check.userMessage)
-                    return
-                }
-                TextEditPlanner.VoiceTargetVerification.Verified -> Unit
-            }
+            TextEditPlanner.VoiceTargetVerification.Verified -> Unit
         }
         val verifiedLive = liveTarget!!
         val before = verifiedLive.beforeSnippet
@@ -3732,8 +3763,28 @@ class KeyboardService :
             }
             currentFieldLooksEmpty = false
         }
+        // An editor can accept a commit and drop it; the draft stays until the text is read back.
+        if (ic.getTextBeforeCursor(formatted.length, 0)?.toString() != formatted) {
+            Log.w(TAG, "VOICE_COMMIT_UNVERIFIED chars=${formatted.length}")
+            discardUndo()
+            clearAutoInsertedSpace()
+            voiceController?.restorePausedDraft(spokenText)
+            showTransientNotice("Voice insert not confirmed; draft kept")
+            recordCorrectionTelemetry(
+                kind = "voice_commit",
+                operationId = voiceOpId,
+                beforeWord = SwipeTextHelper.extractPreviousWord(before),
+                afterWord = spokenText,
+                contextBefore = before,
+                contextAfter = after,
+                outcome = "unverified",
+                errorCode = "READBACK_MISMATCH",
+            )
+            renderStrip()
+            return
+        }
         if (isUserUnlocked() && ::prefsStore.isInitialized) {
-            voiceDraftStore.draft = null
+            saveVoiceDraft(null)
         }
 
         if (addTrailingSpace && formatted.endsWith(" ")) {

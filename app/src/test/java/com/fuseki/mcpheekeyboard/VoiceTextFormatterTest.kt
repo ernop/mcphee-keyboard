@@ -153,7 +153,7 @@ class VoiceTextFormatterTest {
         rec.listener.onFinalText("   ")
 
         assertTrue("Empty final result must not commit provisional partial", finals.isEmpty())
-        assertEquals(listOf("VOICE_NO_MATCH"), errors)
+        assertEquals("The shown words were lost, and that is said", listOf("VOICE_TAIL_LOST"), errors)
         assertFalse(controller.isListening)
     }
 
@@ -755,5 +755,88 @@ class VoiceTextFormatterTest {
         assertEquals("again", rec.last.persistableDraft)
         controller.cancel()
         assertNull(rec.last.persistableDraft)
+    }
+
+    @Test
+    fun aSecondInsertWhileFinalizingWaitsForTheSameLastWords() {
+        val factory = FakeVoiceFactory()
+        val rec = Recorder()
+        val controller = controllerWith(factory, rec)
+        assertTrue(controller.start())
+        val r = factory.created[0]
+        r.listener.onReadyForSpeech()
+        r.listener.onSegmentText("one")
+        r.listener.onPartialText("tw")
+        controller.stop()
+        controller.stop()
+        assertEquals(VoiceSessionState.FINISHING, controller.snapshot().state)
+        assertEquals(0, r.canceled)
+        assertTrue(rec.finals.isEmpty())
+        r.listener.onFinalText("two")
+        assertEquals(listOf("one two"), rec.finals)
+    }
+
+    @Test
+    fun finalizingThatLosesWordsKeepsTheDraftAndSaysSo() {
+        val factory = FakeVoiceFactory()
+        val rec = Recorder()
+        val controller = controllerWith(factory, rec)
+
+        // A recognizer error while inserting: nothing is inserted with words missing.
+        assertTrue(controller.start())
+        factory.created[0].listener.onReadyForSpeech()
+        factory.created[0].listener.onSegmentText("one")
+        factory.created[0].listener.onPartialText("tw")
+        controller.stop()
+        factory.created[0].listener.onError(SpeechRecognizer.ERROR_AUDIO)
+        assertTrue(rec.finals.isEmpty())
+        assertEquals(VoiceSessionState.INTERRUPTED, controller.snapshot().state)
+        assertEquals("VOICE_AUDIO", controller.snapshot().errorCode)
+        assertEquals("one", controller.snapshot().finalizedText)
+        controller.stop()
+        assertEquals(listOf("one"), rec.finals)
+
+        // Silence while a partial was showing, when pausing: the partial is reported lost.
+        assertTrue(controller.start())
+        factory.created[1].listener.onReadyForSpeech()
+        factory.created[1].listener.onSegmentText("kept")
+        factory.created[1].listener.onPartialText("never final")
+        controller.pause()
+        factory.created[1].listener.onError(SpeechRecognizer.ERROR_NO_MATCH)
+        assertEquals(VoiceSessionState.INTERRUPTED, controller.snapshot().state)
+        assertEquals("VOICE_TAIL_LOST", controller.snapshot().errorCode)
+        assertEquals("kept", controller.snapshot().finalizedText)
+        controller.cancel()
+
+        // An empty final result after a partial, when inserting with earlier words: kept, not inserted.
+        assertTrue(controller.start())
+        factory.created[2].listener.onReadyForSpeech()
+        factory.created[2].listener.onSegmentText("first")
+        factory.created[2].listener.onPartialText("second")
+        controller.stop()
+        factory.created[2].listener.onFinalText("")
+        assertEquals(VoiceSessionState.INTERRUPTED, controller.snapshot().state)
+        assertEquals("VOICE_TAIL_LOST", controller.snapshot().errorCode)
+        assertEquals(listOf("one"), rec.finals)
+        controller.cancel()
+
+        // Silence with nothing pending while inserting: every word arrived, so it inserts.
+        assertTrue(controller.start())
+        factory.created[3].listener.onReadyForSpeech()
+        factory.created[3].listener.onSegmentText("done")
+        controller.stop()
+        factory.created[3].listener.onError(SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+        assertEquals(listOf("one", "done"), rec.finals)
+        assertEquals(VoiceSessionState.IDLE, controller.snapshot().state)
+    }
+
+    @Test
+    fun theVoiceCommitHasNoPathIntoAFieldItWasNotAnchoredTo() {
+        val src = listOf(java.io.File("src/main/java"), java.io.File("app/src/main/java")).first { it.isDirectory }
+        val text = java.io.File(src, "com/fuseki/mcpheekeyboard/KeyboardService.kt").readText()
+        val commit = text.substringAfter("private fun commitVoiceDictation(").substringBefore("\n    override fun ")
+        assertFalse("an unanchored commit would accept any live cursor", "verifyVoiceStartTarget(" in commit)
+        assertTrue("verifyVoiceCommitTarget(anchor!!.target, liveTarget)" in commit)
+        assertTrue("the draft is cleared only after the insert is read back", commit.indexOf("getTextBeforeCursor(formatted.length") in 0 until commit.indexOf("saveVoiceDraft(null)\n        }\n\n"))
     }
 }
