@@ -52,6 +52,21 @@ class ReplacementOutcomeTest {
     }
 
     @Test
+    fun aRevertWhoseDeletionWasIgnoredIsAMismatchOnceThePrecedingTextIsKnown() {
+        // Reverting "from " back to "form": the deleted span ends with the typed space, so the
+        // word-boundary check alone cannot tell a landed deletion from an ignored one.
+        fun revert(precedingText: String?) = endOfWord(precedingText, original = "from ", inserted = "form")
+        val ignored = "a new from form"
+        assertEquals(ReplacementOutcome.APPLIED, classify(ignored, revert(null)))
+        assertEquals(ReplacementOutcome.MISMATCH, classify(ignored, revert("a new ")))
+        assertFalse(classify(ignored, revert("a new ")).editorAccepted)
+        // Contrast: the landed revert, the untouched field, and a revert at the start of the field.
+        assertEquals(ReplacementOutcome.APPLIED, classify("a new form", revert("a new ")))
+        assertEquals(ReplacementOutcome.NO_OP, classify("a new from ", revert("a new ")))
+        assertEquals(ReplacementOutcome.APPLIED, classify("form", revert("")))
+    }
+
+    @Test
     fun midWordReplacementChecksTheTextAfterTheCaretToo() {
         // Caret inside "he|lo" with " world" after it; the edit should leave "hello| world".
         val midWord = ReplacementExpectation(

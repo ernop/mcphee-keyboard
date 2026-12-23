@@ -37,7 +37,7 @@ class ComposingAndWriterReturnTest {
         var commitTextCalls = 0
         var finishComposingCalls = 0
         var setSelectionCalls = 0
-        var deleteCodePointsCalls = 0
+        var deleteSurroundingCalls = 0
 
         private fun activeReplaceRange(): Pair<Int, Int> {
             if (compStart >= 0 && compEnd >= compStart && compEnd <= text.length) {
@@ -98,14 +98,12 @@ class ComposingAndWriterReturnTest {
                     selEnd = (args[1] as Int).coerceIn(0, text.length)
                     true
                 }
-                "deleteSurroundingTextInCodePoints" -> {
-                    deleteCodePointsCalls++
-                    val beforeCp = args[0] as Int
-                    val afterCp = args[1] as Int
+                "deleteSurroundingText" -> {
+                    deleteSurroundingCalls++
                     val lo = minOf(selStart, selEnd).coerceIn(0, text.length)
                     val hi = maxOf(selStart, selEnd).coerceIn(0, text.length)
-                    val delStart = text.offsetByCodePoints(lo, -minOf(beforeCp, text.codePointCount(0, lo)))
-                    val delEnd = text.offsetByCodePoints(hi, minOf(afterCp, text.codePointCount(hi, text.length)))
+                    val delStart = (lo - args[0] as Int).coerceAtLeast(0)
+                    val delEnd = (hi + args[1] as Int).coerceAtMost(text.length)
                     if (!discardWritesSilently) {
                         text = text.removeRange(lo, delEnd).removeRange(delStart, lo)
                         selStart = delStart
@@ -193,7 +191,7 @@ class ComposingAndWriterReturnTest {
         assertEquals(-1, editor.compStart)
         assertEquals(-1, editor.compEnd)
         assertEquals(1, editor.commitTextCalls)
-        assertEquals(0, editor.deleteCodePointsCalls)
+        assertEquals(0, editor.deleteSurroundingCalls)
     }
 
     @Test

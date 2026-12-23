@@ -470,6 +470,25 @@ object TextEditPlanner {
         )
     }
 
+    /**
+     * UTF-16 length of the code point that ends [textBefore], for one `deleteSurroundingText` call
+     * that removes exactly one code point without splitting a surrogate pair. Editors implement
+     * `deleteSurroundingText` (UTF-16 units) more widely than its code-point form: Google Docs
+     * reports success from the code-point form and keeps its text, and `BaseInputConnection`
+     * answers that form from its own buffer, an empty stand-in for an editor that keeps its text
+     * elsewhere. An unreadable or single-unit end is one unit.
+     */
+    fun utf16LengthOfLastCodePoint(textBefore: CharSequence?): Int {
+        val n = textBefore?.length ?: return 1
+        return if (n >= 2 && textBefore[n - 1].isLowSurrogate() && textBefore[n - 2].isHighSurrogate()) 2 else 1
+    }
+
+    /** UTF-16 length of the code point that starts [textAfter]; see [utf16LengthOfLastCodePoint]. */
+    fun utf16LengthOfFirstCodePoint(textAfter: CharSequence?): Int {
+        val n = textAfter?.length ?: return 1
+        return if (n >= 2 && textAfter[0].isHighSurrogate() && textAfter[1].isLowSurrogate()) 2 else 1
+    }
+
     fun isValidUtf16Boundary(text: String, index: Int): Boolean {
         if (index < 0 || index > text.length) return false
         if (index == 0 || index == text.length) return true

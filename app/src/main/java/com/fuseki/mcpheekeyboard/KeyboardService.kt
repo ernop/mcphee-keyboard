@@ -5297,8 +5297,7 @@ class KeyboardService :
                 val textBeforeMatches = ic.getTextBeforeCursor(swipeState.committedFullText.length, 0)?.toString() ==
                     swipeState.committedFullText
                 if (expectedMatches && textBeforeMatches) {
-                    val cpCount = swipeState.committedFullText.codePointCount(0, swipeState.committedFullText.length)
-                    val revertedOk = ic.deleteSurroundingTextInCodePoints(cpCount, 0)
+                    val revertedOk = ic.deleteSurroundingText(swipeState.committedFullText.length, 0)
                     recordKeyTelemetry(
                         eventType = "backspace",
                         keyCode = KeyCode.DELETE,
@@ -5342,7 +5341,10 @@ class KeyboardService :
             composingWord.finish(ic)
             ic.commitText("", 1)
         } else {
-            val ok = composingWord.backspace(ic) ?: ic.deleteSurroundingTextInCodePoints(1, 0)
+            val ok = composingWord.backspace(ic) ?: ic.deleteSurroundingText(
+                TextEditPlanner.utf16LengthOfLastCodePoint(ic.getTextBeforeCursor(2, 0)),
+                0,
+            )
             if (ok) {
                 if (activeTapTrace.isNotEmpty()) activeTapTrace.removeAt(activeTapTrace.lastIndex)
                 tapStream.popLast()
@@ -5396,7 +5398,7 @@ class KeyboardService :
             hasSelection = false
             ic.commitText("", 1)
         } else {
-            ic.deleteSurroundingTextInCodePoints(0, 1)
+            ic.deleteSurroundingText(0, TextEditPlanner.utf16LengthOfFirstCodePoint(ic.getTextAfterCursor(2, 0)))
         }
         recordKeyTelemetry(
             eventType = "forward_delete",
@@ -5885,7 +5887,10 @@ class KeyboardService :
     ): RevertResult {
         val revOpId = undoOperationId ?: TelemetryIds.newOperationId("rv")
         val full = state.correctedWord + state.trailingText
-        val textBefore = runCatching { ic.getTextBeforeCursor(full.length, 0)?.toString() }.getOrNull()
+        // The text before the correction too: [full] ends with the typed boundary, so a read-back
+        // ending with the restored word proves the deletion landed only when it also shows the
+        // text that preceded the correction.
+        val textBefore = runCatching { ic.getTextBeforeCursor(full.length + 64, 0)?.toString() }.getOrNull()
         val (liveCaret, caretIsLive) = resolveAnchorCaret(extracted)
         val verified = state.anchor.verifyAtExecution(
             liveCaret = liveCaret,
@@ -5901,7 +5906,7 @@ class KeyboardService :
         val revertEdit = replaceAroundCaretVerified(
             ic,
             TextEditPlanner.ReplacementExpectation(
-                precedingText = null,
+                precedingText = textBefore?.takeIf { it.endsWith(full) }?.dropLast(full.length),
                 deletedBefore = full,
                 deletedAfter = "",
                 inserted = state.originalWord,
@@ -6175,9 +6180,9 @@ class KeyboardService :
             }
             val beforeSlice = before.substring((before.length - ctx.charsBefore).coerceIn(0, before.length))
             val afterSlice = after.substring(0, ctx.charsAfter.coerceIn(0, after.length))
-            val beforeCp = if (mode != WordDeleteMode.AFTER_CURSOR) beforeSlice.codePointCount(0, beforeSlice.length) else 0
-            val afterCp = if (mode != WordDeleteMode.BEFORE_CURSOR) afterSlice.codePointCount(0, afterSlice.length) else 0
-            if (beforeCp == 0 && afterCp == 0) {
+            val beforeLen = if (mode != WordDeleteMode.AFTER_CURSOR) beforeSlice.length else 0
+            val afterLen = if (mode != WordDeleteMode.BEFORE_CURSOR) afterSlice.length else 0
+            if (beforeLen == 0 && afterLen == 0) {
                 tapSurvivalTracker.clearActiveWord()
                 return
             }
@@ -6186,7 +6191,7 @@ class KeyboardService :
             ic.beginBatchEdit()
             try {
                 if (!composingWord.finish(ic)) ic.finishComposingText()
-                delOk = ic.deleteSurroundingTextInCodePoints(beforeCp, afterCp)
+                delOk = ic.deleteSurroundingText(beforeLen, afterLen)
             } finally {
                 ic.endBatchEdit()
             }
@@ -6429,7 +6434,7 @@ class KeyboardService :
         ic.beginBatchEdit()
         try {
             if (!composingWord.finish(ic)) ic.finishComposingText()
-            ic.deleteSurroundingTextInCodePoints(1, 0)
+            ic.deleteSurroundingText(1, 0)
             ic.commitText(text, 1)
         } finally {
             ic.endBatchEdit()
@@ -7170,10 +7175,7 @@ class KeyboardService :
             ic.beginBatchEdit()
             try {
                 if (!composingWord.finish(ic)) ic.finishComposingText()
-                deletedOk = ic.deleteSurroundingTextInCodePoints(
-                    expect.deletedBefore.codePointCount(0, expect.deletedBefore.length),
-                    expect.deletedAfter.codePointCount(0, expect.deletedAfter.length),
-                )
+                deletedOk = ic.deleteSurroundingText(expect.deletedBefore.length, expect.deletedAfter.length)
                 if (deletedOk) committedOk = ic.commitText(expect.inserted, 1)
             } finally {
                 ic.endBatchEdit()
