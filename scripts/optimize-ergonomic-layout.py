@@ -1,11 +1,23 @@
 #!/usr/bin/env python3
 """
-Optimizes lower-right right-thumb merged-key layouts (C16, C15, C14) jointly for:
-  1. Decoding accuracy (unigram + en-bigrams top-1 & top-3 on Ernest's real corpus)
-  2. Low same-key consecutive bigram rate (avoiding e-r / t-h / i-n double-taps)
-  3. Right-thumb lower-right biomechanics on Pixel 9 Pro XL (low avg_y, high avg_x,
-     minimal Row 0 & far-left strain, and short inter-key thumb travel in mm).
+Evaluates and optimizes merged-key layouts (C16, C15) for:
+  1. Decoding accuracy, simulated: unigram + en-bigrams top-1 and top-3 over the user's real text.
+  2. Same-key consecutive letter pairs (e-r / t-h / i-n double taps).
+  3. Lower-right placement under an assumed right-thumb strain model, plus thumb travel in mm.
+
+What it measures and what it assumes:
+  - Board geometry comes from the shipped designs in eval/layout-geometry.json (generated from
+    KeyboardLayout.kt and checked by LayoutGeometryParityTest): key centers, merged letter groups,
+    Space span, row widths and row heights, and the letters-per-key limit.
+  - The corpus is split by session start time: the earlier sessions train the optimizer, the later
+    HELD_OUT_SHARE are only evaluated. Accuracy is reported on both.
+  - Accuracy is a simulation: the decoder is a stand-in (word rank plus en-bigrams), not the app's
+    TapWordSuggester; every press lands on the intended key; and the previous word is the true one
+    even after a wrong prediction.
+  - The strain model, the phone's width in mm and the strain/travel weighting are assumptions, not
+    fitted to touch timing or misses. The keyboard's height-to-width ratio is measured.
 """
+import argparse
 import json
 import math
 import os
@@ -15,11 +27,19 @@ import sqlite3
 from collections import Counter, defaultdict
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+GEOMETRY_PATH = os.path.join(ROOT, "eval/layout-geometry.json")
 VOWELS = ["a", "e", "i", "o", "u"]
 CONSONANTS = [c for c in "abcdefghijklmnopqrstuvwxyz" if c not in VOWELS]
+# Share of sessions, latest by start time, kept out of optimization and used only to evaluate.
+HELD_OUT_SHARE = 0.2
+# Assumed: the phone's screen width in mm (Pixel 9 Pro XL).
+W_MM = 70.8
+# Measured: every tap on a 4-row layout at the tall height records a 1008 x 700 px keyboard
+# (2026-12-22 pull), so the keyboard is 700/1008 as high as it is wide.
+H_MM = W_MM * 700.0 / 1008.0
 
 
-def load_assets():
+def load_lexicon():
     with open(os.path.join(ROOT, "app/src/main/assets/mcphee/vendor/wordfreq/en-30k.txt")) as f:
         en30k = [line.strip().lower() for line in f if line.strip()]
     word_rank = {}
@@ -46,38 +66,86 @@ def load_assets():
                 q = int(p[1], 36)
                 if i2 < len(en30k):
                     bigrams[(w1, en30k[i2])] = q
+    return en30k, word_rank, bigrams
 
-    db_path = os.path.join(ROOT, "eval/data/latest.db")
+
+def corpus_stats(texts, word_rank):
+    """Counts over [texts]. A sentence keeps every token's position: an unknown word is None, so the
+    words on either side of it are not taken for neighbors."""
+    stats = {
+        "word_freq": Counter(),
+        "letter_freq": Counter(),
+        "char_bg": Counter(),
+        "word_start": Counter(),
+        "word_end": Counter(),
+        "sentences": [],
+        "unknown_tokens": 0,
+    }
+    for t in texts:
+        for sent in re.split(r"[.!?\n]+", t):
+            toks = [w if w in word_rank else None for w in re.findall(r"[a-zA-Z]+", sent.lower())]
+            if not any(toks):
+                stats["unknown_tokens"] += len(toks)
+                continue
+            stats["sentences"].append(toks)
+            for w in toks:
+                if w is None:
+                    stats["unknown_tokens"] += 1
+                    continue
+                stats["word_freq"][w] += 1
+                stats["word_start"][w[0]] += 1
+                stats["word_end"][w[-1]] += 1
+                for ch in w:
+                    stats["letter_freq"][ch] += 1
+                for a, b in zip(w, w[1:]):
+                    stats["char_bg"][(a, b)] += 1
+    return stats
+
+
+def load_corpus(word_rank, db_path):
+    """(train, held_out, session counts): sessions split by start time, the latest HELD_OUT_SHARE held out."""
     con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     texts = [
         r[0]
         for r in con.execute(
-            "SELECT final_text FROM typing_sessions WHERE final_text IS NOT NULL AND length(final_text) > 0"
+            "SELECT final_text FROM typing_sessions WHERE final_text IS NOT NULL AND length(final_text) > 0 "
+            "ORDER BY started_at_ms, id"
         ).fetchall()
     ]
     con.close()
+    cut = len(texts) - round(len(texts) * HELD_OUT_SHARE)
+    return corpus_stats(texts[:cut], word_rank), corpus_stats(texts[cut:], word_rank), (cut, len(texts) - cut)
 
-    word_freq = Counter()
-    letter_freq = Counter()
-    char_bg = Counter()
-    word_start = Counter()
-    word_end = Counter()
-    sentences = []
-    for t in texts:
-        for sent in re.split(r"[.!?\n]+", t):
-            toks = [w for w in re.findall(r"[a-zA-Z]+", sent.lower()) if w in word_rank]
-            if toks:
-                sentences.append(toks)
-                for w in toks:
-                    word_freq[w] += 1
-                    word_start[w[0]] += 1
-                    word_end[w[-1]] += 1
-                    for ch in w:
-                        letter_freq[ch] += 1
-                    for a, b in zip(w, w[1:]):
-                        char_bg[(a, b)] += 1
 
-    return en30k, word_rank, bigrams, word_freq, letter_freq, char_bg, word_start, word_end, sentences
+def load_board(design_id):
+    """A shipped design's letter keys as (letters, letter row, x, y) with x and y as fractions of the
+    keyboard's width and height, its Space center, and its most letters on one key."""
+    with open(GEOMETRY_PATH) as f:
+        manifest = json.load(f)
+    d = manifest["designs"][design_id]
+    width = d["rowWidth"]
+    heights = d["rowHeights"]
+    by_pos = defaultdict(list)
+    for ch, (x, y) in d["keys"].items():
+        by_pos[(x, y)].append(ch)
+    letter_rows = sorted({y for (_, y) in by_pos})
+    if len(letter_rows) + 1 != len(heights):
+        raise ValueError(f"{design_id}: expected letter rows then one Space row, got {len(letter_rows)} and {len(heights)} rows")
+    total_h = sum(heights)
+
+    def row_center(i):
+        return (sum(heights[:i]) + heights[i] / 2.0) / total_h
+
+    keys = []
+    for (x, y), letters in sorted(by_pos.items(), key=lambda kv: (kv[0][1], kv[0][0])):
+        r = letter_rows.index(y)
+        keys.append(("".join(sorted(letters)), r, x / width, row_center(r)))
+    spans = {tuple(v) for v in d["spaceBelowX"].values()}
+    if len(spans) != 1:
+        raise ValueError(f"{design_id}: expected one Space key under the letters, got spans {sorted(spans)}")
+    lo, hi = spans.pop()
+    space = ((lo + hi) / 2.0 / width, row_center(len(heights) - 1))
+    return keys, space, max(len(k[0]) for k in keys)
 
 
 def evaluate_partition(groups, eval_vocab, word_rank, bigrams, word_freq, char_bg, sentences):
@@ -110,6 +178,9 @@ def evaluate_partition(groups, eval_vocab, word_rank, bigrams, word_freq, char_b
     for s in sentences:
         prev = None
         for w in s:
+            if w is None:
+                prev = None
+                continue
             bg_tot += 1
             cands = buckets[tuple(ch2k[c] for c in w)]
             if len(cands) == 1:
@@ -118,7 +189,7 @@ def evaluate_partition(groups, eval_vocab, word_rank, bigrams, word_freq, char_b
                 best_w = cands[0]
                 best_sc = 1e9
                 for cw in cands[:8]:
-                    r = word_rank.get(cw, 25000)
+                    r = word_rank[cw]
                     uni = math.log2(r + 12.0)
                     q = bigrams.get((prev, cw), 0) if prev else 0
                     bonus = max(0.0, (12.0 - q * 0.5) * 0.45) if q > 0 else 0.0
@@ -143,8 +214,8 @@ def evaluate_partition(groups, eval_vocab, word_rank, bigrams, word_freq, char_b
 
 
 def optimize_partition(K, max_per_key, eval_vocab, word_rank, word_freq, letter_freq, char_bg, seeds=8, steps=2000):
-    # Full exact unigram set (top 10,000 + all Ernest words) sorted by rank ASC so first seen per signature wins.
-    active_words = sorted(set(eval_vocab[:10000]) | set(word_freq.keys()), key=lambda w: word_rank[w])
+    # The whole vocabulary, by rank, so the first word seen for a key sequence is the one offered.
+    active_words = eval_vocab
     active_counts = [word_freq.get(w, 0) for w in active_words]
     joined_words = "\n".join(active_words)
     char_bg_idx = [(ord(a) - 97, ord(b) - 97, cnt) for (a, b), cnt in char_bg.items() if a != b]
@@ -243,10 +314,9 @@ def optimize_partition(K, max_per_key, eval_vocab, word_rank, word_freq, letter_
 
 def slot_ergo_cost(x, y):
     """
-    Empirical single right-thumb strain model on 70.8mm wide Pixel 9 Pro XL
-    (normalized x in [0,1] left->right, y in [0,1] top->bottom; letter rows at y=0.13, 0.36, 0.59).
-    Optimal comfort arc sits at x ~ 0.62, y ~ 0.52 (Row 1-2 center-right).
-    Strongly penalizes top row (y=0.13) and far-left reach (x<0.30).
+    Assumed right-thumb strain model, not fitted to touch timing or misses (x in [0,1] left to right,
+    y in [0,1] top to bottom of the keyboard). It assumes the most comfortable point at x 0.64,
+    y 0.54, and reaching left or up costs more than reaching right or down.
     """
     dx = (x - 0.64)
     dy = (y - 0.54)
@@ -271,9 +341,6 @@ def optimize_spatial_placement(groups, slots, space_xy, letter_freq, char_bg, wo
         if ga != gb:
             g_bg[ga][gb] += cnt
     g_space = [sum(word_start[c] + word_end[c] for c in g) for g in groups]
-
-    # Pixel 9 Pro XL physical dimensions: width ~ 70.8 mm, 4-row keyboard height ~ 52 mm
-    W_MM, H_MM = 70.8, 52.0
 
     def dist_mm(p1, p2):
         return math.hypot((p1[0] - p2[0]) * W_MM, (p1[1] - p2[1]) * H_MM)
@@ -326,14 +393,13 @@ def optimize_spatial_placement(groups, slots, space_xy, letter_freq, char_bg, wo
 
 
 def ergonomics_report(name, placed_slots, space_xy, letter_freq, char_bg, word_start, word_end):
-    """placed_slots: list of (group_str, row, col, x, y)"""
-    W_MM, H_MM = 70.8, 52.0
+    """placed_slots: list of (group_str, row, x, y)"""
     ch_pos = {}
     row_share = Counter()
     total_l = sum(letter_freq.values())
     wx = wy = 0.0
     strain_sum = 0.0
-    for g, r, c, x, y in placed_slots:
+    for g, r, x, y in placed_slots:
         gf = sum(letter_freq[ch] for ch in g)
         row_share[r] += gf
         wx += gf * x
@@ -364,129 +430,56 @@ def ergonomics_report(name, placed_slots, space_xy, letter_freq, char_bg, word_s
     r1 = 100.0 * row_share[1] / total_l
     r2 = 100.0 * row_share[2] / total_l
     print(
-        f"  {name:22s} | centroid=({avg_x:.3f}, {avg_y:.3f}) | R0/R1/R2={r0:4.1f}%/{r1:4.1f}%/{r2:4.1f}% | travel={mean_mm:5.2f}mm | strain={avg_strain:.3f}"
+        f"  {name:22s} | centroid=({avg_x:.3f}, {avg_y:.3f}) | R0/R1/R2={r0:4.1f}%/{r1:4.1f}%/{r2:4.1f}% | travel={mean_mm:5.2f}mm | assumed strain={avg_strain:.3f}"
+    )
+
+
+def report_accuracy(label, res):
+    print(
+        f"  {label:9s} uni_top1={res['u_top1_acc']:.2f}%  bg_top1={res['bg_top1_acc']:.2f}%  "
+        f"top3={res['u_top3_acc']:.2f}%  same_key_bg={res['same_key_pct']:.2f}%"
     )
 
 
 def main():
-    en30k, word_rank, bigrams, word_freq, letter_freq, char_bg, word_start, word_end, sentences = load_assets()
-    eval_vocab = list(set(list(word_rank.keys())[:15000]) | set(word_freq.keys()))
-    eval_vocab.sort(key=lambda w: word_rank.get(w, 999999))
-    print(f"Loaded {len(word_rank)} vocab, {len(bigrams)} bigrams, {sum(word_freq.values())} Ernest tokens\n")
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--db", default=os.path.join(ROOT, "eval/data/latest.db"), help="pulled telemetry database")
+    parser.add_argument("--optimize", action="store_true", help="also search new letter groups on the shipped C16E and C15E key positions")
+    args = parser.parse_args()
 
-    # 1. Benchmark C16 Astra baseline (exact current geometry)
-    astra_placed = [
-        ("eqrw", 0, 0, 0.10, 0.13),
-        ("t", 0, 1, 0.31, 0.13),
-        ("huy", 0, 2, 0.51, 0.13),
-        ("kop", 0, 3, 0.72, 0.13),
-        ("acxz", 1, 0, 0.09, 0.35),
-        ("s", 1, 1, 0.27, 0.35),
-        ("bdf", 1, 2, 0.46, 0.35),
-        ("gijv", 1, 3, 0.64, 0.35),
-        ("n", 2, 2, 0.37, 0.58),
-        ("lm", 2, 3, 0.59, 0.58),
-    ]
-    astra_res = evaluate_partition([p[0] for p in astra_placed], eval_vocab, word_rank, bigrams, word_freq, char_bg, sentences)
-    print("=== Baseline: C16 Astra (Current) ===")
-    print(f"  Accuracy: uni_top1={astra_res['u_top1_acc']:.2f}%  bg_top1={astra_res['bg_top1_acc']:.2f}%  top3={astra_res['u_top3_acc']:.2f}%  same_key_bg={astra_res['same_key_pct']:.2f}%")
-    print(f"  Top bg collisions: {astra_res['top_bg_collisions']}")
-    ergonomics_report("C16 Astra (current)", astra_placed, (0.46, 0.84), letter_freq, char_bg, word_start, word_end)
+    en30k, word_rank, bigrams = load_lexicon()
+    train, held_out, (n_train, n_held) = load_corpus(word_rank, args.db)
+    # Every board is judged against the same vocabulary: the bundled frequency list.
+    eval_vocab = sorted(word_rank, key=word_rank.get)
+    for name, st, n in (("train", train, n_train), ("held-out", held_out, n_held)):
+        known = sum(st["word_freq"].values())
+        print(f"{name}: {n} sessions, {known} known tokens, {st['unknown_tokens']} unknown tokens (not scored)")
+    print("Accuracy below is simulated: exact key presses, the true previous word as context.\n")
 
-    # 2. Define lower-right ergonomic 10-key grid (3/4/3 letters, left utility rail + Row 2 right Backspace):
-    # Row 0: [?] (0.85) | [Del] (0.95) | [L0] (1.10) | [L1] (1.10) | [L2] (1.10)  -> total 5.10
-    # Row 1: [,] (0.85) | [L3] (1.05)  | [L4] (1.05) | [L5] (1.05) | [L6] (1.10)  -> total 5.10
-    # Row 2: [.] (0.85) | [L7] (1.05)  | [L8] (1.05) | [L9] (1.05) | [⌫]  (1.10)  -> total 5.10
-    # Row 3: [?123](0.90) | [Shift](0.90) | [Space](2.45) | [←](0.75) | [→](0.75) | [↵](0.95) -> Space center ~ 0.45..0.55
-    # Wait: put [←] [→] on the LEFT of Space so Space shifts RIGHT to x=0.58!
-    # Row 3: [?123](0.85) | [←](0.70) | [→](0.70) | [Shift](0.85) | [Space](2.25) | [↵](0.95) -> total 6.30 -> Space x = (3.10 + 1.125)/6.30 = 0.67!
-    def row_centers(widths, y):
-        tot = sum(widths)
-        x = 0.0
-        out = []
-        for w in widths:
-            out.append(((x + w / 2.0) / tot, y))
-            x += w
-        return out
+    boards = [("C16 Astra", "compact_16_astra"), ("C15E Arc", "compact_15_arc"), ("C16E Arc", "compact_16_arc")]
+    for label, design_id in boards:
+        keys, space, max_per_key = load_board(design_id)
+        groups = [k[0] for k in keys]
+        print(f"=== {label} ({design_id}): {len(keys)} keys, max {max_per_key} letters/key, Space x={space[0]:.3f} ===")
+        for split_name, st in (("train", train), ("held-out", held_out)):
+            report_accuracy(split_name, evaluate_partition(groups, eval_vocab, word_rank, bigrams, st["word_freq"], st["char_bg"], st["sentences"]))
+        ergonomics_report(label, keys, space, held_out["letter_freq"], held_out["char_bg"], held_out["word_start"], held_out["word_end"])
 
-    r0_10 = row_centers([0.85, 0.95, 1.10, 1.10, 1.10], 0.13)
-    r1_10 = row_centers([0.85, 1.05, 1.05, 1.05, 1.10], 0.36)
-    r2_10 = row_centers([0.85, 1.05, 1.05, 1.05, 1.10], 0.59)
-    slots_10 = [
-        (0, 2, r0_10[2][0], r0_10[2][1]),
-        (0, 3, r0_10[3][0], r0_10[3][1]),
-        (0, 4, r0_10[4][0], r0_10[4][1]),
-        (1, 1, r1_10[1][0], r1_10[1][1]),
-        (1, 2, r1_10[2][0], r1_10[2][1]),
-        (1, 3, r1_10[3][0], r1_10[3][1]),
-        (1, 4, r1_10[4][0], r1_10[4][1]),
-        (2, 1, r2_10[1][0], r2_10[1][1]),
-        (2, 2, r2_10[2][0], r2_10[2][1]),
-        (2, 3, r2_10[3][0], r2_10[3][1]),
-    ]
-    space_right_xy = (0.63, 0.84)
-
-    # Also 11-key lower-right grid (3/4/4 letters, max 3 letters/key!):
-    # Row 0: [?] (0.80) | [Del] (0.90) | [L0] (1.10) | [L1] (1.10) | [L2] (1.10)
-    # Row 1: [,] (0.80) | [L3] (1.05) | [L4] (1.05) | [L5] (1.05) | [L6] (1.05)
-    # Row 2: [.] (0.70) | [L7] (0.95) | [L8] (0.95) | [L9] (0.95) | [L10] (0.95) | [⌫] (1.00)
-    r0_11 = row_centers([0.80, 0.90, 1.10, 1.10, 1.10], 0.13)
-    r1_11 = row_centers([0.80, 1.05, 1.05, 1.05, 1.05], 0.36)
-    r2_11 = row_centers([0.70, 0.95, 0.95, 0.95, 0.95, 1.00], 0.59)
-    slots_11 = [
-        (0, 2, r0_11[2][0], r0_11[2][1]),
-        (0, 3, r0_11[3][0], r0_11[3][1]),
-        (0, 4, r0_11[4][0], r0_11[4][1]),
-        (1, 1, r1_11[1][0], r1_11[1][1]),
-        (1, 2, r1_11[2][0], r1_11[2][1]),
-        (1, 3, r1_11[3][0], r1_11[3][1]),
-        (1, 4, r1_11[4][0], r1_11[4][1]),
-        (2, 1, r2_11[1][0], r2_11[1][1]),
-        (2, 2, r2_11[2][0], r2_11[2][1]),
-        (2, 3, r2_11[3][0], r2_11[3][1]),
-        (2, 4, r2_11[4][0], r2_11[4][1]),
-    ]
-
-    # 3. Evaluate QWERTY-familiar groups lowered into slots_10 (C16 Low-Q):
-    # Row 0 (top, rare/secondary): [?] [Del] [bdf] [n] [lm]  (wait - keep left-to-right QWERTY cols!)
-    # Actually invert QWERTY rows vertically (Bottom -> Row 0, Middle -> Row 1, Top -> Row 2) + shift right!
-    # Row 0: [?] [Del] [bdf] [n] [lm]
-    # Row 1: [,] [acxz] [s] [gijv] [kop]
-    # Row 2: [.] [eqrw] [t] [huy] [⌫]
-    lowq_placed = [
-        ("bdf", slots_10[0][0], slots_10[0][1], slots_10[0][2], slots_10[0][3]),
-        ("n", slots_10[1][0], slots_10[1][1], slots_10[1][2], slots_10[1][3]),
-        ("lm", slots_10[2][0], slots_10[2][1], slots_10[2][2], slots_10[2][3]),
-        ("acxz", slots_10[3][0], slots_10[3][1], slots_10[3][2], slots_10[3][3]),
-        ("s", slots_10[4][0], slots_10[4][1], slots_10[4][2], slots_10[4][3]),
-        ("gijv", slots_10[5][0], slots_10[5][1], slots_10[5][2], slots_10[5][3]),
-        ("kop", slots_10[6][0], slots_10[6][1], slots_10[6][2], slots_10[6][3]),
-        ("eqrw", slots_10[7][0], slots_10[7][1], slots_10[7][2], slots_10[7][3]),
-        ("t", slots_10[8][0], slots_10[8][1], slots_10[8][2], slots_10[8][3]),
-        ("huy", slots_10[9][0], slots_10[9][1], slots_10[9][2], slots_10[9][3]),
-    ]
-    print("\n=== QWERTY-Familiar Lower-Right (C16 Low-Q) ===")
-    ergonomics_report("C16 Low-Q (QWERTY)", lowq_placed, space_right_xy, letter_freq, char_bg, word_start, word_end)
-
-    # 4. Optimize C16 Arc (10 keys, max 4/key) and C15 Arc (11 keys, max 3/key) from scratch!
-    for label, K, max_cap, slots in [
-        ("C16 Arc (10k, max4)", 10, 4, slots_10),
-        ("C15 Arc (11k, max3)", 11, 3, slots_11),
-    ]:
-        print(f"\n=== Optimizing {label} ===")
-        grps = optimize_partition(K, max_cap, eval_vocab, word_rank, word_freq, letter_freq, char_bg, seeds=8, steps=2000)
-        res = evaluate_partition(grps, eval_vocab, word_rank, bigrams, word_freq, char_bg, sentences)
-        perm = optimize_spatial_placement(grps, slots, space_right_xy, letter_freq, char_bg, word_start, word_end)
-        placed = [(grps[perm[si]], slots[si][0], slots[si][1], slots[si][2], slots[si][3]) for si in range(K)]
-        print(f"  Accuracy: uni_top1={res['u_top1_acc']:.2f}%  bg_top1={res['bg_top1_acc']:.2f}%  top3={res['u_top3_acc']:.2f}%  same_key_bg={res['same_key_pct']:.2f}%")
-        print(f"  Top bg collisions: {res['top_bg_collisions']}")
-        ergonomics_report(label, placed, space_right_xy, letter_freq, char_bg, word_start, word_end)
-        for row in [0, 1, 2]:
-            row_keys = [(g, c) for g, r, c, _, _ in placed if r == row]
-            row_keys.sort(key=lambda t: t[1])
-            tot_l = sum(letter_freq.values())
-            desc = " | ".join(f"{g.upper()}({100*sum(letter_freq[ch] for ch in g)/tot_l:.1f}%)" for g, _ in row_keys)
-            print(f"    Row {row}: {desc}")
+    if not args.optimize:
+        return
+    for label, design_id in (("C16E Arc slots", "compact_16_arc"), ("C15E Arc slots", "compact_15_arc")):
+        keys, space, max_per_key = load_board(design_id)
+        K = len(keys)
+        print(f"\n=== Optimizing groups on {label} ({K} keys, max {max_per_key}/key), trained on earlier sessions ===")
+        grps = optimize_partition(K, max_per_key, eval_vocab, word_rank, train["word_freq"], train["letter_freq"], train["char_bg"], seeds=8, steps=2000)
+        perm = optimize_spatial_placement(grps, keys, space, train["letter_freq"], train["char_bg"], train["word_start"], train["word_end"])
+        placed = [(grps[perm[si]], keys[si][1], keys[si][2], keys[si][3]) for si in range(K)]
+        for split_name, st in (("train", train), ("held-out", held_out)):
+            report_accuracy(split_name, evaluate_partition(grps, eval_vocab, word_rank, bigrams, st["word_freq"], st["char_bg"], st["sentences"]))
+        ergonomics_report(label, placed, space, held_out["letter_freq"], held_out["char_bg"], held_out["word_start"], held_out["word_end"])
+        for row in sorted({k[1] for k in keys}):
+            row_keys = sorted(((g, x) for g, r, x, _ in placed if r == row), key=lambda t: t[1])
+            print(f"    Row {row}: " + " | ".join(g.upper() for g, _ in row_keys))
 
 
 if __name__ == "__main__":

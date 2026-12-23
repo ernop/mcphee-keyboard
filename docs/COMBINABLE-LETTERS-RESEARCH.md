@@ -70,27 +70,39 @@ Measured on Ernest's 20,064 real-word telemetry tokens (Hunspell-filtered 12,799
 - **Lowest-risk non-adjacent (`+0.005%`–`+0.010%`):** folding `z·x` into `o·k` or `i·j` (`+0.005%`, +1 error), or `b+z·x` (`+0.010%`).
 - **High-risk merges to avoid (`+0.30%`–`+1.61%`):** `o·k+p` (`too/top`), `p+l` (`all/app`), `n+m` (`then/them`), `s+d` (`do/so`), `t+d` (`to/do`), `t+s` (`to/so`, `the/she`), `w·e+a·q` (`than/then`), `f+n` (`of/on`, `in/if`), and `i·j+o·k` (`+1.61%`, merges two vowels: `in/on`, `if/of`).
 
-## 3. One-Handed Right-Thumb Ergonomics & Total Letter Rearrangement (2026-12-22)
+## 3. Lower-Right Letter Rearrangement for One-Handed Typing (2026-12-22)
 
-Direct measurement of `eval/data/latest.db` on Ernest's Pixel 9 Pro XL (`70.8 mm` width, `70,688` tap events, `14,803` multi-touch events, `58,051` real in-vocabulary tokens / `242,690` letters) established why QWERTY-anchored compact boards feel too high and too left-shifted:
+Measured in the 2026-12-22 pull (`eval/data/latest.db`, Pixel 9 Pro XL, 1,696 sessions with text, `70,688` taps):
 
-- **Single right-thumb typing dominates:** `99.45%` of taps are single-pointer (`pointer_id = 0`: `14,721` vs `82` secondary touches), average phone roll is `+10.3°`, and right-side consecutive taps are **`99 ms` faster** than cross-board hops (`257 ms` median when both taps have `x > 0.6` vs `356 ms` when `|dx| > 0.35`).
-- **`C16 Astra` is top-left heavy:** Row 0 absorbs `50.6%` of letter taps (Row 2 only `13.6%`), mean letter centroid sits at `(x = 0.380, y = 0.270)`, `EQRW` (`19.3%` of letters) sits in the far top-left corner `(0.10, 0.13)` with `-1.81 mm` edge bias and `86 ms` dwell, and `⌫`/`Del`/`?`/`,`/`. ` along the right edge shove every letter leftward.
-- **Same-key double-tap penalty:** Putting `E` and `R` together on `EQRW` causes `7.16%` distinct-letter same-key consecutive bigrams (`er`/`re`), alongside recurring `top/too` (`126`) and `love/move` (`92`) collisions.
+- **Which hand types is not established.** `pointer_id` is recorded on `14,803` of the `70,688` taps (21%, the builds that log it), and `14,721` of those (`99.45%`) are the first finger down (`pointer_id = 0`). A first-finger tap can be a thumb or any finger of either hand, so this shows one touch at a time, not right-thumb typing. Phone roll is recorded on the same `14,803` taps (mean `+10.6°`).
+- **Short hops are faster:** of `20,880` consecutive tap pairs in a session (gaps up to 2 s), the `2,112` with both taps right of `x = 0.6` have a median gap of `223 ms`, and the `7,866` that cross the board (`|dx| > 0.35`) `316 ms`. Shorter moves are faster with any hand posture, so this does not show which hand types either.
+- **`C16 Astra` is top-left heavy:** Row 0 takes `50.6%` of letters in the later sessions (Row 2 only `13.4%`) and the mean letter position is `(x = 0.383, y = 0.277)`. From 9d945a7, not re-measured here: `EQRW` (`19.3%` of letters) sits in the top-left corner with `-1.81 mm` edge bias and `86 ms` dwell, and `⌫`/`Del`/`?`/`,`/`. ` along the right edge push every letter left.
+- **Same-key double taps:** `C16 Astra` puts both letters of `7.2%` of letter pairs on one key (earlier sessions; `7.1%` later), mostly `er`/`re` on `EQRW`.
 
-### First-Generation Right-Thumb Arc Layouts (`scripts/optimize-ergonomic-layout.py`)
+### First-Generation Arc Layouts (`scripts/optimize-ergonomic-layout.py`)
 
-Dropping QWERTY's column order and moving low-frequency utility keys (`?`, `Del`, `,`, `.`) into a left margin with `⌫` flush-right on Row 2 and Spacebar shifted right (`x = 0.665`) jointly improves decoding accuracy, double-tap smoothness, and lower-right reach:
+Moving `?`, `Del`, `,` and `.` into a left rail, `⌫` to the right of Row 2 and Space right of center (`x = 0.665`), and regrouping the letters without QWERTY's column order, moves letters right and down and cuts same-key pairs.
 
-| Layout | Keys | Max/Key | Bigram Top-1 | Top-3 | Same-Key BG | Centroid `(x, y)` | Row 0 / 1 / 2 | Travel/Tap |
-|---|---:|---:|---:|---:|---:|---|---:|---:|
-| **`C16A Astra`** (baseline) | 10 | 4 | `97.91%` | `99.94%` | `7.16%` | `(0.380, 0.270)` | `50.6 / 35.8 / 13.6%` | `27.02 mm` |
-| **`C15E Arc`** (`compact_15_arc`) | 11 | **3** | **`98.78%`** | **`99.98%`** | **`1.27%`** | **`(0.573, 0.398)`** | **`20.8 / 41.6 / 37.5%`** | **`23.53 mm`** |
-| **`C16E Arc`** (`compact_16_arc`) | 10 | **3** | **`98.31%`** | **`99.96%`** | **`1.81%`** | **`(0.573, 0.383)`** | **`24.2 / 41.7 / 34.2%`** | **`23.72 mm`** |
+How the figures below were made: the script reads key positions, letter groups, Space and row sizes from `eval/layout-geometry.json`. Sessions are split by start time: the earlier 1,357 (`32,538` known words) train the optimizer, and the later 339 (`25,513` known words) only test it. Accuracy is simulated. The decoder is a stand-in (word rank plus `en-bigrams`), not the app's `TapWordSuggester`. Every press lands on the intended key, and the previous word is the true one. Letter positions, row shares and travel come from the later sessions. Travel uses an assumed `70.8 mm` keyboard width and the measured height ratio (`700 / 1008` px). The script's thumb strain score is an assumed model and is not reported here.
+
+| Layout | Keys | Max/Key | Top-1 earlier / later | Same-Key later | Letter mean `(x, y)` | Row 0 / 1 / 2 | Travel/Tap |
+|---|---:|---:|---:|---:|---|---:|---:|
+| **`C16A Astra`** (shipped) | 10 | 4 | `97.49% / 98.17%` | `7.06%` | `(0.383, 0.277)` | `50.6 / 36.0 / 13.4%` | `26.89 mm` |
+| **`C15E Arc`** (shipped, groups from all sessions) | 11 | 3 | `98.52% / 99.09%`* | `1.15%` | `(0.574, 0.413)` | `19.6 / 42.3 / 38.2%` | `23.57 mm` |
+| **`C16E Arc`** (shipped, groups from all sessions) | 10 | 3 | `97.94% / 98.74%`* | `1.67%` | `(0.567, 0.397)` | `23.5 / 41.2 / 35.3%` | `24.00 mm` |
+| `C15E` positions, groups from earlier sessions | 11 | 3 | `98.87% / 98.70%` | `2.08%` | `(0.562, 0.426)` | `18.3 / 39.7 / 42.0%` | `22.90 mm` |
+| `C16E` positions, groups from earlier sessions | 10 | 3 | `98.36% / 98.17%` | `2.51%` | `(0.571, 0.395)` | `21.8 / 45.0 / 33.2%` | `23.43 mm` |
+
+\* In-sample: 9d945a7 chose the shipped Arc groups using every session, the later ones included.
+
+- **Out of sample, a 10-key Arc board matches Astra's accuracy, not more:** with groups chosen from the earlier sessions only, the `C16E` positions score `98.17%` on the later sessions, the same as `C16 Astra`. They keep the other gains: same-key pairs `7.06% -> 2.51%`, letters lower and further right, and `13%` less travel. With 11 keys, the `C15E` positions score `98.70%`.
+- The later sessions are easier for every board (`C16 Astra`: `97.49%` earlier vs `98.17%` later), so compare boards within one column, not across.
+- The optimizer's own groups for those runs: `C16E` positions Row 0 `IPJ | RM | CBV`, Row 1 `NK | ODQ | EF | UHY`, Row 2 `SWZ | AGX | TL`. `C15E` positions Row 0 `HVX | CPG | UM`, Row 1 `NWZ | AK | EF | RB`, Row 2 `S | IYJ | TL | ODQ`.
+- Not measured yet: the app's decoder replayed over the later sessions, real touch misses on these boards, and thumb strain.
 
 - **`C15E Arc` (11 keys, pure `E`, single-line):** Row 0 `? | Del | UM | RC | SVZ` · Row 1 `, | NB | OLQ | E | HD` · Row 2 `. | GWP | IYJ | AFX | TK | ⌫` · Row 3 `?123 | ← | → | Shift | Space | ↵`.
 - **`C16E Arc` (10 giant 5/5/5 keys, zero 4-letter keys):** Row 0 `? | Del | NB | AFX | CM` · Row 1 `, | SVZ | IYP | OLQ | RGW` · Row 2 `. | TK | UHD | EJ | ⌫` · Row 3 `?123 | ← | → | Shift | Space | ↵`.
-- **Standing optimization direction:** Continue testing `C14`–`C18` variants alongside `C15E Arc` and `C16E Arc` via `KeyboardTrainerActivity` A/B trials and live telemetry, iterating letter groupings and lower-right spatial placement using `scripts/optimize-ergonomic-layout.py` as fresh single-thumb timing and miss data accumulate.
+- **Standing optimization direction:** Continue testing `C14`–`C18` variants alongside `C15E Arc` and `C16E Arc` via `KeyboardTrainerActivity` A/B trials and live telemetry, iterating letter groupings and lower-right placement with `scripts/optimize-ergonomic-layout.py` (always judged on held-out sessions) as timing and miss data on these boards accumulate.
 
 ## 4. Literature Benchmarks Referenced
 - **Information-theoretic floor & HMM/optimal partitioning:** Shannon (1951); Arnott & Javed (*AAC* 1992); Rau & Skiena (*JVLC* 1996); Lesher, Moulton & Higginbotham (*IEEE TRE* 1998); MacKenzie et al. (*LetterWise*, UIST 2001).

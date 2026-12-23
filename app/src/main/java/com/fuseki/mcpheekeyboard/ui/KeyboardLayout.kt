@@ -222,6 +222,16 @@ enum class KeyboardLayout {
                 )
             }
 
+        /** A full row's width in [computeKeyGeometry]'s canonical x units (the median letter key is 1). */
+        fun canonicalRowWidth(qwertyDesign: PrefsStore.QwertyDesign): Float =
+            1f / medianLetterWidthFraction(QWERTY.getRows(includeNumberRow = false, qwertyDesign = qwertyDesign))
+
+        /** Each painted row's height as a multiple of the key height, top to bottom ([rowHeightScale]). */
+        fun rowHeightScales(qwertyDesign: PrefsStore.QwertyDesign): List<Float> {
+            val rows = QWERTY.getRows(includeNumberRow = false, qwertyDesign = qwertyDesign)
+            return rows.mapIndexed { i, row -> rowHeightScale(qwertyDesign, row, isLastRow = i == rows.lastIndex) }
+        }
+
         /**
          * Every `geometry_id` that presses on [qwertyDesign]'s current revision were recorded under:
          * its [geometryId], and the `<designId>:<digest>` form build 134 (801c292) wrote under each
@@ -668,11 +678,7 @@ private val k12VowelSplitRows = listOf(
     lowGravityBottomRow,
 )
 
-/**
- * 16X (C16 Local): Minimal 5-letter collision correction on 16L keeping identical key rectangles
- * and 21/26 letters on the exact same physical keys as 16L (R->razx, C->cn, B->tb, F->yuf, H->dh).
- * Cuts same-key transitions from 10.4% to 7.7% and lifts phone Top-1 from 95.7% to 96.5%.
- */
+/** The Arc layouts' bottom row: arrows and Shift on the left, so Space sits right of center. */
 private val rightThumbArcBottomRow = listOf(
     KeyDef("?123", KeyCode.SYMBOLS, 14f, isSpecial = true),
     KeyDef("\u2190", KeyCode.LEFT, 10f, isSpecial = true),
@@ -683,11 +689,10 @@ private val rightThumbArcBottomRow = listOf(
 )
 
 /**
- * C15E (C15 Arc): 11-key lower-right right-thumb ergonomic layout optimized over real Pixel 9 Pro XL
- * telemetry and 58k-word corpus (all 5 vowels separated, pure single-letter `E` in Row 1 center-right,
- * max 3 letters/key single-line, left utility rail + Row 2 flush-right Backspace). Shifts letter
- * centroid right (`x: 0.380 -> 0.573`) and lower (`y: 0.270 -> 0.398`; Row 0 load `50.6% -> 20.8%`),
- * while lifting bigram Top-1 (`97.91% -> 98.78%`) and cutting same-key bigrams (`7.16% -> 1.27%`).
+ * C15E (C15 Arc): 11 letter keys grouped and placed by `scripts/optimize-ergonomic-layout.py` to move
+ * letters right and down (all 5 vowels on separate keys, `E` alone, at most 3 letters a key, a left
+ * rail of `?`, `Del`, `,` and `.`, Backspace at the right of Row 2). Simulated accuracy and placement
+ * against C16 Astra: docs/COMBINABLE-LETTERS-RESEARCH.md section 3.
  */
 private val c15ArcRows = listOf(
     listOf(
@@ -716,11 +721,10 @@ private val c15ArcRows = listOf(
 )
 
 /**
- * C16E (C16 Arc): 10-key uniform 5/5/5 lower-right right-thumb ergonomic layout (every letter key
- * ~15mm wide, max 3 letters/key with zero 4-letter keys, all 5 vowels separated, left utility rail +
- * Row 2 flush-right Backspace). Shifts letter centroid right (`x: 0.380 -> 0.573`) and lower
- * (`y: 0.270 -> 0.383`), lifting bigram Top-1 (`97.91% -> 98.31%`) and cutting same-key bigrams
- * (`7.16% -> 1.81%`).
+ * C16E (C16 Arc): 10 equal letter keys (4, 4 and 3 a row) grouped and placed by
+ * `scripts/optimize-ergonomic-layout.py` to move letters right and down (all 5 vowels on separate
+ * keys, at most 3 letters a key, the same left rail and Backspace as C15E). Simulated accuracy and
+ * placement against C16 Astra: docs/COMBINABLE-LETTERS-RESEARCH.md section 3.
  */
 private val c16ArcRows = listOf(
     listOf(
@@ -747,6 +751,11 @@ private val c16ArcRows = listOf(
     rightThumbArcBottomRow,
 )
 
+/**
+ * 16X (C16 Local): Minimal 5-letter collision correction on 16L keeping identical key rectangles
+ * and 21/26 letters on the exact same physical keys as 16L (R->razx, C->cn, B->tb, F->yuf, H->dh).
+ * Cuts same-key transitions from 10.4% to 7.7% and lifts phone Top-1 from 95.7% to 96.5%.
+ */
 private val c16xLocalRows = listOf(
     listOf(
         KeyDef("Shift", KeyCode.SHIFT, 9f, isSpecial = true),

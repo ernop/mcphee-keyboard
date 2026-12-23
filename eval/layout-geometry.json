@@ -206,6 +206,13 @@
             "hasMergedKeys": true,
             "maxLetterRowY": 2.5,
             "spacebarOutlierY": 3.125,
+            "rowWidth": 4.878,
+            "rowHeights": [
+                1.0,
+                1.0,
+                1.0,
+                1.08
+            ],
             "spaceNeighbors": "lmn",
             "spaceBelowX": {
                 "l": [
@@ -363,6 +370,13 @@
             "hasMergedKeys": true,
             "maxLetterRowY": 2.5,
             "spacebarOutlierY": 3.125,
+            "rowWidth": 4.7619,
+            "rowHeights": [
+                1.0,
+                1.0,
+                1.0,
+                1.08
+            ],
             "spaceNeighbors": "afijktxy",
             "spaceBelowX": {
                 "a": [
@@ -542,6 +556,13 @@
             "hasMergedKeys": true,
             "maxLetterRowY": 2.5,
             "spacebarOutlierY": 3.125,
+            "rowWidth": 4.7619,
+            "rowHeights": [
+                1.0,
+                1.0,
+                1.0,
+                1.08
+            ],
             "spaceNeighbors": "dehju",
             "spaceBelowX": {
                 "d": [
@@ -710,6 +731,13 @@
             "hasMergedKeys": true,
             "maxLetterRowY": 2.5,
             "spacebarOutlierY": 3.125,
+            "rowWidth": 4.7619,
+            "rowHeights": [
+                1.0,
+                1.0,
+                1.0,
+                1.08
+            ],
             "spaceNeighbors": "bfkoptuy",
             "spaceBelowX": {
                 "b": [
@@ -889,6 +917,13 @@
             "hasMergedKeys": true,
             "maxLetterRowY": 2.5,
             "spacebarOutlierY": 3.125,
+            "rowWidth": 5.5556,
+            "rowHeights": [
+                1.0,
+                1.0,
+                1.0,
+                1.08
+            ],
             "spaceNeighbors": "hkoprtuy",
             "spaceBelowX": {
                 "h": [
@@ -1065,6 +1100,13 @@
             "hasMergedKeys": true,
             "maxLetterRowY": 2.5,
             "spacebarOutlierY": 3.125,
+            "rowWidth": 5.2632,
+            "rowHeights": [
+                1.0,
+                1.0,
+                1.0,
+                1.08
+            ],
             "spaceNeighbors": "eflnotu",
             "spaceBelowX": {
                 "e": [
@@ -1239,6 +1281,13 @@
             "hasMergedKeys": false,
             "maxLetterRowY": 2.5,
             "spacebarOutlierY": 3.125,
+            "rowWidth": 10.5263,
+            "rowHeights": [
+                1.0,
+                1.0,
+                1.0,
+                1.08
+            ],
             "spaceNeighbors": "bcvxz",
             "spaceBelowX": {
                 "b": [
@@ -1380,6 +1429,14 @@
             "hasMergedKeys": false,
             "maxLetterRowY": 2.5,
             "spacebarOutlierY": 3.125,
+            "rowWidth": 10.0,
+            "rowHeights": [
+                0.76,
+                1.0,
+                1.0,
+                1.0,
+                1.08
+            ],
             "spaceNeighbors": "bcmnvx",
             "spaceBelowX": {
                 "b": [
@@ -1525,6 +1582,13 @@
             "hasMergedKeys": false,
             "maxLetterRowY": 2.5,
             "spacebarOutlierY": 3.125,
+            "rowWidth": 10.0,
+            "rowHeights": [
+                1.0,
+                1.0,
+                1.0,
+                1.08
+            ],
             "spaceNeighbors": "bcnvxz",
             "spaceBelowX": {
                 "b": [
@@ -1670,6 +1734,13 @@
             "hasMergedKeys": true,
             "maxLetterRowY": 2.5,
             "spacebarOutlierY": 3.125,
+            "rowWidth": 5.0,
+            "rowHeights": [
+                1.0,
+                1.0,
+                1.0,
+                1.08
+            ],
             "spaceNeighbors": "lmn",
             "spaceBelowX": {
                 "l": [
@@ -1827,6 +1898,13 @@
             "hasMergedKeys": true,
             "maxLetterRowY": 2.5,
             "spacebarOutlierY": 3.125,
+            "rowWidth": 9.1837,
+            "rowHeights": [
+                1.0,
+                1.0,
+                1.0,
+                1.08
+            ],
             "spaceNeighbors": "bcmnv",
             "spaceBelowX": {
                 "b": [
@@ -1975,6 +2053,13 @@
             "hasMergedKeys": true,
             "maxLetterRowY": 2.5,
             "spacebarOutlierY": 3.125,
+            "rowWidth": 8.5366,
+            "rowHeights": [
+                1.0,
+                1.0,
+                1.0,
+                1.08
+            ],
             "spaceNeighbors": "bcmnv",
             "spaceBelowX": {
                 "b": [
@@ -2129,6 +2214,13 @@
             "hasMergedKeys": true,
             "maxLetterRowY": 2.5,
             "spacebarOutlierY": 3.125,
+            "rowWidth": 8.0,
+            "rowHeights": [
+                1.0,
+                1.0,
+                1.0,
+                1.08
+            ],
             "spaceNeighbors": "blmn",
             "spaceBelowX": {
                 "b": [
@@ -2281,6 +2373,13 @@
             "hasMergedKeys": true,
             "maxLetterRowY": 2.5,
             "spacebarOutlierY": 3.125,
+            "rowWidth": 7.0,
+            "rowHeights": [
+                1.0,
+                1.0,
+                1.0,
+                1.08
+            ],
             "spaceNeighbors": "blmn",
             "spaceBelowX": {
                 "b": [
@@ -2435,6 +2534,13 @@
             "hasMergedKeys": true,
             "maxLetterRowY": 2.5,
             "spacebarOutlierY": 3.125,
+            "rowWidth": 6.0,
+            "rowHeights": [
+                1.0,
+                1.0,
+                1.0,
+                1.08
+            ],
             "spaceNeighbors": "klmo",
             "spaceBelowX": {
                 "k": [
@@ -2593,6 +2699,13 @@
             "hasMergedKeys": true,
             "maxLetterRowY": 2.5,
             "spacebarOutlierY": 3.125,
+            "rowWidth": 5.5556,
+            "rowHeights": [
+                1.0,
+                1.0,
+                1.0,
+                1.08
+            ],
             "spaceNeighbors": "efijstvy",
             "spaceBelowX": {
                 "e": [
@@ -2771,6 +2884,13 @@
             "hasMergedKeys": true,
             "maxLetterRowY": 1.25,
             "spacebarOutlierY": 1.875,
+            "rowWidth": 6.25,
+            "rowHeights": [
+                1.0,
+                1.0,
+                1.0,
+                1.08
+            ],
             "spaceNeighbors": "efgijlotu",
             "spaceBelowX": {
                 "e": [
@@ -2954,6 +3074,13 @@
             "hasMergedKeys": true,
             "maxLetterRowY": 1.25,
             "spacebarOutlierY": 1.875,
+            "rowWidth": 5.0,
+            "rowHeights": [
+                1.0,
+                1.0,
+                1.0,
+                1.08
+            ],
             "spaceNeighbors": "hntuy",
             "spaceBelowX": {
                 "h": [
@@ -3119,6 +3246,13 @@
             "hasMergedKeys": true,
             "maxLetterRowY": 2.5,
             "spacebarOutlierY": 3.125,
+            "rowWidth": 5.0,
+            "rowHeights": [
+                1.0,
+                1.0,
+                1.0,
+                1.08
+            ],
             "spaceNeighbors": "bdflmn",
             "spaceBelowX": {
                 "b": [
@@ -3289,6 +3423,13 @@
             "hasMergedKeys": true,
             "maxLetterRowY": 2.5,
             "spacebarOutlierY": 3.125,
+            "rowWidth": 4.0,
+            "rowHeights": [
+                1.0,
+                1.0,
+                1.0,
+                1.08
+            ],
             "spaceNeighbors": "bdlmn",
             "spaceBelowX": {
                 "b": [
@@ -3456,6 +3597,14 @@
             "hasMergedKeys": true,
             "maxLetterRowY": 3.75,
             "spacebarOutlierY": 4.375,
+            "rowWidth": 8.4,
+            "rowHeights": [
+                0.9,
+                0.9,
+                0.9,
+                0.9,
+                0.972
+            ],
             "spaceNeighbors": "f",
             "spaceBelowX": {
                 "f": [
