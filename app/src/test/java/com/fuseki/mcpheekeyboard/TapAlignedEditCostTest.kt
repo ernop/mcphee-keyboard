@@ -43,6 +43,13 @@ class TapAlignedEditCostTest {
     }
 
     private val c16 = Board(PrefsStore.QwertyDesign.C16_ASTRA_C)
+    private val classic = Board(PrefsStore.QwertyDesign.CLASSIC)
+
+    /** Taps scattered around their key centers, as real typing is. */
+    private fun Board.scatteredTaps(word: String) = word.mapIndexed { i, c ->
+        val p = center(c)
+        SwipePoint(p.x + 0.3f * cos(i * 2.1f), p.y + 0.25f * sin(i * 1.7f))
+    }
 
     @Test
     fun extraPressOnAMergedLayoutIsOneEdit() {
@@ -73,26 +80,49 @@ class TapAlignedEditCostTest {
 
     @Test
     fun aSlipIsNotCrowdedByEditsThatIgnoreWhereTheTapsLanded() {
-        // Taps scattered around their key centers, as real typing is, and one slip. Before tap-aligned
-        // scoring the edit search's words paid nothing for these taps and stayed within the Space margin.
-        val classic = Board(PrefsStore.QwertyDesign.CLASSIC)
+        // Scattered taps and one slip. Before tap-aligned scoring the edit search's words paid nothing
+        // for these taps and stayed within the Space margin.
         for ((target, slipAt, slipTo) in listOf(Triple("large", 4, 'r'), Triple("truth", 2, 'i'), Triple("method", 5, 's'))) {
             val raw = target.substring(0, slipAt) + slipTo + target.substring(slipAt + 1)
-            val taps = target.mapIndexed { i, c ->
-                if (i == slipAt) {
-                    classic.slipTap(c, slipTo)
-                } else {
-                    val p = classic.center(c)
-                    SwipePoint(p.x + 0.3f * cos(i * 2.1f), p.y + 0.25f * sin(i * 1.7f))
-                }
-            }
+            val taps = classic.scatteredTaps(target).toMutableList().also { it[slipAt] = classic.slipTap(target[slipAt], slipTo) }
             assertEquals("$raw with one slip", target, classic.committedAtSpace(raw, taps))
         }
     }
 
     @Test
+    fun aWordTypedOnItsKeysIsNotChangedToAWordOneEditAway() {
+        // Each word has a neighbour one swap, missed or extra press, or slip away. (Words sharing every
+        // key with a commoner word, as `quite` and `white` do on C16 Astra, are a different question.)
+        val words = listOf("form", "from", "trail", "trial", "united", "untied", "angel", "angle", "lose", "loose", "quiet", "bear", "clothes", "cloths")
+        for (board in listOf(classic, c16)) {
+            for (word in words) {
+                val committed = board.committedAtSpace(board.typed(word), board.scatteredTaps(word))
+                assertTrue("${board.design.id} $word committed $committed", committed == null || committed == word)
+            }
+        }
+    }
+
+    @Test
+    fun aWordAtTheLengthLimitIsAlignedToItsLastLetter() {
+        val word = "internationalization"
+        assertEquals(20, word.length)
+        val missed = c16.suggester.suggestForBoundary(
+            c16.typed(word).removeRange(9, 10),
+            tapPoints = word.map { c16.center(it) }.toMutableList().also { it.removeAt(9) },
+            maxResults = 4,
+        )
+        assertEquals(word, missed.firstOrNull { it.autoCommit }?.word)
+        val slipped = c16.suggester.suggestForBoundary(
+            c16.typed(word).dropLast(1) + c16.typedLetter.getValue('b'),
+            tapPoints = word.map { c16.center(it) }.toMutableList().also { it[it.lastIndex] = c16.slipTap('n', 'b') },
+            maxResults = 4,
+        )
+        assertEquals(word, slipped.firstOrNull()?.word)
+    }
+
+    @Test
     fun withoutTapsTheFixedEditCostsStillFindTheWord() {
         val sugs = c16.suggester.suggestForBoundary(c16.typed("because").removeRange(1, 2), tapPoints = null, maxResults = 4)
-        assertTrue("because without taps, got ${sugs.map { it.word }}", sugs.any { it.word == "because" })
+        assertEquals("because without taps, got ${sugs.map { it.word }}", "because", sugs.firstOrNull()?.word)
     }
 }

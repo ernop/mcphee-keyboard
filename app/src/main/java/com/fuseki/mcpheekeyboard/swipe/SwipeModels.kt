@@ -107,15 +107,20 @@ class KeyGeometry(
         return grp.length >= 2 && lb in grp
     }
 
+    /** [distance] between letters `a + i / 26` and `a + i % 26`, computed once: the edit searches ask for it per word. */
+    private val letterDistance = FloatArray(26 * 26) { i ->
+        val ia = i / 26
+        val ib = i % 26
+        if (ia == ib || areMerged('a' + ia, 'a' + ib)) 0f else hypot(keyX[ia] - keyX[ib], keyY[ia] - keyY[ib])
+    }
+
     fun distance(a: Char, b: Char): Float {
+        if (a in 'a'..'z' && b in 'a'..'z') return letterDistance[(a - 'a') * 26 + (b - 'a')]
         val la = a.lowercaseChar()
         val lb = b.lowercaseChar()
         if (la == lb) return 0f
         if (la !in 'a'..'z' || lb !in 'a'..'z') return 4.0f
-        if (areMerged(la, lb)) return 0f
-        val ia = la - 'a'
-        val ib = lb - 'a'
-        return hypot(keyX[ia] - keyX[ib], keyY[ia] - keyY[ib])
+        return letterDistance[(la - 'a') * 26 + (lb - 'a')]
     }
 
     /**

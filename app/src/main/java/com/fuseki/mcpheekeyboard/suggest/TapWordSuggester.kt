@@ -62,6 +62,36 @@ class TapWordSuggester private constructor(
         IntArray(byLength[len].size) { i -> letterBitmask(byLength[len][i].lower) }
     }
 
+    /** The lexicon in one layout's key presses, so the edit searches compare keys without a lookup per letter. */
+    private class LayoutKeys(
+        val geometry: KeyGeometry,
+        /** [masks] as [KeyGeometry.keyMask], by length bucket. */
+        val masks: Array<IntArray>,
+        /** Each word with every letter replaced by the first letter of its key, by length bucket. */
+        val spellings: Array<Array<String>>,
+    ) {
+        fun spell(word: String): String =
+            if (geometry.hasMergedKeys) String(CharArray(word.length) { i -> 'a' + geometry.keyIndexOf(word[i]) }) else word
+    }
+
+    @Volatile
+    private var layoutKeysCache: LayoutKeys? = null
+
+    /** Built on the first search after the layout changes. */
+    private fun layoutKeysFor(geom: KeyGeometry): LayoutKeys {
+        layoutKeysCache?.let { if (it.geometry == geom) return it }
+        val keys = if (geom.hasMergedKeys) {
+            val spellings = Array(byLength.size) { len -> Array(byLength[len].size) { "" } }
+            val built = LayoutKeys(geom, Array(masks.size) { len -> IntArray(masks[len].size) { i -> geom.keyMask(masks[len][i]) } }, spellings)
+            for (len in byLength.indices) for (i in byLength[len].indices) spellings[len][i] = built.spell(byLength[len][i].lower)
+            built
+        } else {
+            LayoutKeys(geom, masks, Array(byLength.size) { len -> Array(byLength[len].size) { i -> byLength[len][i].lower } })
+        }
+        layoutKeysCache = keys
+        return keys
+    }
+
     private class LexEntry(
         val lower: String,
         val display: String,
@@ -109,6 +139,8 @@ class TapWordSuggester private constructor(
         val alignCost = FloatArray((MAX_SPATIAL_LEN + 1) * (MAX_SPATIAL_LEN + 3))
         val extraPressCost = FloatArray(MAX_SPATIAL_LEN)
         val missedLetterCost = FloatArray(MAX_SPATIAL_LEN + 2)
+        val typedKeyCounts = IntArray(26)
+        val sharedKeyCounts = IntArray(26)
     }
 
     private class CalibratedKeyCenters(
@@ -1299,6 +1331,8 @@ class TapWordSuggester private constructor(
         // With taps every candidate is scored as the slip search scores its words (tapAlignedEditCost);
         // without taps, by fixed costs per edit.
         val geom = ctx.cal.geometry
+        val layout = layoutKeysFor(geom)
+        val lowerKeys = layout.spell(lower)
         val m = lower.length
         val mMask = geom.keyMask(letterBitmask(lower))
         val scratch = scratchLocal.get()!!
@@ -1307,6 +1341,10 @@ class TapWordSuggester private constructor(
         val r2 = scratch.r2
         val countScratch = scratch.countScratch
         if (tapDistSq != null) fillExtraPressCosts(lower, geom, scratch.extraPressCost)
+        val typedKeyCounts = scratch.typedKeyCounts
+        typedKeyCounts.fill(0)
+        for (k in lowerKeys) typedKeyCounts[k - 'a']++
+        val sharedKeyCounts = scratch.sharedKeyCounts
         val minLen = maxOf(2, m - 2)
         val maxLen = minOf(MAX_SPATIAL_LEN, m + 2)
 
@@ -1325,15 +1363,27 @@ class TapWordSuggester private constructor(
                 else -> 2
             }
 
-            val bucketMasks = masks[targetLen]
+            val bucketMasks = layout.masks[targetLen]
+            val bucketKeys = layout.spellings[targetLen]
             for (index in bucket.indices) {
-                val wMask = geom.keyMask(bucketMasks[index])
+                val wMask = bucketMasks[index]
                 if (Integer.bitCount(mMask and wMask.inv()) > maxAOnly) continue
                 if (Integer.bitCount(wMask and mMask.inv()) > maxBOnly) continue
+                val wKeys = bucketKeys[index]
+                // Within two edits the words share all but two presses: a cheap exact reject before the distance.
+                System.arraycopy(typedKeyCounts, 0, sharedKeyCounts, 0, 26)
+                var shared = 0
+                for (k in wKeys) {
+                    if (sharedKeyCounts[k - 'a'] > 0) {
+                        sharedKeyCounts[k - 'a']--
+                        shared++
+                    }
+                }
+                if (shared < maxOf(m, targetLen) - 2) continue
+                val dist = osaDistanceMax2(lowerKeys, wKeys, r0, r1, r2, keys = null)
+                if (dist == 0 || dist > 2) continue
                 val entry = bucket[index]
                 val w = entry.lower
-                val dist = osaDistanceMax2(lower, w, r0, r1, r2, keys = geom)
-                if (dist == 0 || dist > 2) continue
 
                 val channelCost: Float
                 val autoEligible: Boolean
@@ -1554,6 +1604,8 @@ class TapWordSuggester private constructor(
         if (knownRank < REAL_WORD_COMMON_RANK && ctx.prevId < 0 && ctx.prevNorm == null) return
 
         val geom = ctx.cal.geometry
+        val layout = layoutKeysFor(geom)
+        val lowerKeys = layout.spell(lower)
         val mMask = geom.keyMask(letterBitmask(lower))
         val knownLm = lmBits(knownRank, knownEntry.wordId, lower, ctx)
         val scratch = scratchLocal.get()!!
@@ -1569,16 +1621,17 @@ class TapWordSuggester private constructor(
             val maxAOnly = if (targetLen > m) 1 else 2
             val maxBOnly = if (m > targetLen) 1 else 2
 
-            val bucketMasks = masks[targetLen]
+            val bucketMasks = layout.masks[targetLen]
+            val bucketKeys = layout.spellings[targetLen]
             for (index in bucket.indices) {
                 val entry = bucket[index]
                 if (entry.rank > REAL_WORD_COMMON_RANK) break
-                val wMask = geom.keyMask(bucketMasks[index])
+                val wMask = bucketMasks[index]
                 if (Integer.bitCount(mMask and wMask.inv()) > maxAOnly) continue
                 if (Integer.bitCount(wMask and mMask.inv()) > maxBOnly) continue
                 val w = entry.lower
                 if (w == lower) continue
-                val dist = osaDistanceMax2(lower, w, r0, r1, r2, keys = geom)
+                val dist = osaDistanceMax2(lowerKeys, bucketKeys[index], r0, r1, r2, keys = null)
                 if (dist != 1) continue
 
                 val candLm = lmBits(entry.rank, entry.wordId, w, ctx)
