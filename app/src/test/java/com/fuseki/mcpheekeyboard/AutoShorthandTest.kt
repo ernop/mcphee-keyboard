@@ -3,6 +3,7 @@ package com.fuseki.mcpheekeyboard
 import com.fuseki.mcpheekeyboard.knowledge.InMemoryPersonalKnowledge
 import com.fuseki.mcpheekeyboard.knowledge.PersonalShorthandRule
 import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
+import com.fuseki.mcpheekeyboard.suggest.TypingShadow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -11,11 +12,13 @@ import org.junit.Test
 /** An automatic shorthand expands at Space even though its trigger is protected, except in drills. */
 class AutoShorthandTest {
 
-    private fun suggesterWith(vararg rules: PersonalShorthandRule): TapWordSuggester {
-        val knowledge = InMemoryPersonalKnowledge()
+    private fun knowledgeWith(vararg rules: PersonalShorthandRule) = InMemoryPersonalKnowledge().also { knowledge ->
         knowledge.addCustomWord("w/o")
         for (r in rules) assertTrue(knowledge.upsertShorthand(r).valid)
-        val snap = knowledge.snapshot()
+    }
+
+    private fun suggesterWith(vararg rules: PersonalShorthandRule): TapWordSuggester {
+        val snap = knowledgeWith(*rules).snapshot()
         return TapWordSuggester.fromAssets(
             en30kText = TestLexiconAssets.en30kText,
             bigramsText = TestLexiconAssets.bigramsText,
@@ -46,6 +49,24 @@ class AutoShorthandTest {
         assertFalse(suggester.needsBoundaryAutoCorrectCheck("w/o", "standard", emptySet()))
         // A reverted expansion is not offered again in the session.
         assertFalse(suggester.suggestForBoundary("/sig", profile = "standard", sessionReverted = setOf("/sig")).any { it.word == "Best regards" })
+    }
+
+    @Test
+    fun typingForwardExpandsAPunctuatedTriggerAtSpace() {
+        val idx = knowledgeWith(sig).snapshot().formIndex
+        val suggester = suggesterWith(sig)
+        // Space on the typing path: the word comes from what the keyboard kept, not a field read.
+        val shadow = TypingShadow()
+        shadow.syncFrom("")
+        for (ch in "see you /sig") shadow.type(ch.toString())
+        val word = shadow.activeWord(idx)
+        assertEquals("/sig", word)
+        assertTrue(suggester.needsBoundaryAutoCorrectCheck(word!!, "standard", emptySet()))
+        val top = suggester.suggestForBoundary(word, profile = "standard", prefixClause = shadow.textBeforeActiveWord(idx)).first()
+        assertEquals("Best regards", top.word)
+        assertTrue(TypingShadow.matchesLiveText(word, "you /sig", "", idx))
+        shadow.replaceWord(word, top.word + " ", idx)
+        assertEquals("see you Best regards ", shadow.textBeforeActiveWord(idx))
     }
 
     @Test

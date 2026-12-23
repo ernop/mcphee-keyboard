@@ -718,6 +718,42 @@ class VoiceTextFormatterTest {
     }
 
     @Test
+    fun speechSetAsideBeforeItsFirstWordsArriveIsKept() {
+        val factory = FakeVoiceFactory()
+        val rec = Recorder()
+        val controller = controllerWith(factory, rec)
+        assertTrue(controller.start())
+        factory.created[0].listener.onReadyForSpeech()
+        assertFalse(controller.snapshot().hasAnyText)
+        controller.markHostTargetChanged()
+        assertEquals(VoiceSessionState.FINISHING, controller.snapshot().state)
+        assertEquals(0, factory.created[0].canceled)
+        factory.created[0].listener.onFinalText("words said before the key")
+        assertEquals(VoiceSessionState.PAUSED, controller.snapshot().state)
+        assertTrue(controller.snapshot().targetChanged)
+        assertEquals("words said before the key", controller.snapshot().finalizedText)
+        assertTrue(rec.finals.isEmpty())
+
+        // Nothing came back: the session ends without a draft or an error.
+        controller.cancel()
+        assertTrue(controller.start())
+        factory.created[1].listener.onReadyForSpeech()
+        controller.markHostTargetChanged()
+        factory.created[1].listener.onFinalText("")
+        assertEquals(VoiceSessionState.IDLE, controller.snapshot().state)
+        assertTrue(rec.errors.isEmpty())
+        assertTrue(rec.finals.isEmpty())
+
+        // A partial that no final replaced is reported, not dropped quietly.
+        assertTrue(controller.start())
+        factory.created[2].listener.onReadyForSpeech()
+        factory.created[2].listener.onPartialText("half heard")
+        controller.markHostTargetChanged()
+        factory.created[2].listener.onFinalText("")
+        assertEquals(VoiceSessionState.INTERRUPTED, controller.snapshot().state)
+    }
+
+    @Test
     fun aRecoveredDraftOpensPausedWithoutTheMicrophone() {
         val factory = FakeVoiceFactory()
         val rec = Recorder()
@@ -987,6 +1023,8 @@ class VoiceTextFormatterTest {
             .map { it.substringAfter("fun ").substringBefore("(") }
             .toSet()
         assertEquals(setOf("onCancelVoiceInput", "markSensitivePasteForCurrentField", "setAsideVoiceDictation"), callers)
+        val setAside = text.substringAfter("private fun setAsideVoiceDictation(").substringBefore("\n    }\n")
+        assertTrue("speech still being recognized is kept", "VoiceSessionState.LISTENING" in setAside)
         for (name in listOf("onKeyPress", "onSwipeGesture", "onOpenFullScreenWriter", "onOpenSettings")) {
             val body = text.substringAfter("override fun $name(").substringBefore("\n    override fun ")
             assertTrue("$name sets voice aside", "setAsideVoiceDictation()" in body)

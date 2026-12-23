@@ -481,6 +481,12 @@ class VoiceDictationController internal constructor(
         val sid = currentSessionId
         if (failure == null) {
             if (finishIntent == FinishIntent.PAUSE) {
+                if (targetChanged && finalizedSegments.isEmpty()) {
+                    // Set aside while listening, and no words came back: there is nothing to keep.
+                    logInfo("VOICE_SET_ASIDE_EMPTY sid=$sid")
+                    resetToIdle()
+                    return
+                }
                 enterPaused()
                 return
             }

@@ -3508,7 +3508,10 @@ class KeyboardService :
         activeVoiceAnchor = null
         val vc = voiceController ?: return
         if (!voiceSession.isActive) return
-        if (voiceSession.hasAnyText && !isSensitiveFieldSession() && isUserUnlocked()) {
+        // Speech the recognizer is still working on counts before its first words come back.
+        val wordsMayFollow = voiceSession.state == VoiceSessionState.LISTENING ||
+            voiceSession.state == VoiceSessionState.FINISHING
+        if ((voiceSession.hasAnyText || wordsMayFollow) && !isSensitiveFieldSession() && isUserUnlocked()) {
             vc.markHostTargetChanged()
         } else {
             cancelVoiceDictation()
@@ -5983,16 +5986,18 @@ class KeyboardService :
         var boundaryLiveCaret: Int? = null
         val canAuto = prefsStore.autoCorrectEnabled && currentFieldDisabledReason == null
         val suggester = SwipeEngineHolder.suggesterOrNull()
-        val useLocalShadow = localTypingSynced && !hasSelection
+        // Punctuated personal forms (`w/o`, `/sig`) are one word at Space, on both paths.
+        val boundaryFormIndex = latestPersonalKnowledge.formIndex
+        val useLocalShadow = localTypingSynced && !hasSelection && localShadow.isSettled(boundaryFormIndex)
         var boundaryScoreLatencyMs: Long? = null
 
         if (useLocalShadow) {
-            val shadowWord = localShadow.activeWord()
+            val shadowWord = localShadow.activeWord(boundaryFormIndex)
             currentWord = shadowWord
             if (shadowWord != null) {
                 lastCharBeforeBoundary = shadowWord[shadowWord.length - 1]
                 textBeforeForContext = shadowWord
-                localPrefixClause = localShadow.textBeforeActiveWord()
+                localPrefixClause = localShadow.textBeforeActiveWord(boundaryFormIndex)
                 if (canAuto && suggester != null && suggester.needsBoundaryAutoCorrectCheck(shadowWord, currentProfile, sessionRevertedWords, autoShorthand = activeTrainerSpec == null)) {
                     // Always evaluate boundary auto-correct without prefix completions so fuzzy completions
                     // (e.g. "doctors"/"legal"/"so") never mask exact corrections ("doctor"/"leg"/"a").
@@ -6025,7 +6030,7 @@ class KeyboardService :
             textBeforeForContext = snap.before
             lastCharBeforeBoundary = snap.before.lastOrNull()
             val slice = if (!snap.hasSelection) {
-                TapWordSuggester.extractActiveWord(snap.before, snap.after, latestPersonalKnowledge.formIndex)
+                TapWordSuggester.extractActiveWord(snap.before, snap.after, boundaryFormIndex)
             } else {
                 null
             }
@@ -6101,7 +6106,7 @@ class KeyboardService :
                 val liveSelected = runCatching { ic.getSelectedText(0) }.getOrNull()
                 val wordMatchesLive = liveBefore != null &&
                     liveSelected.isNullOrEmpty() &&
-                    TypingShadow.matchesLiveText(currentWord, liveBefore, liveAfter.orEmpty())
+                    TypingShadow.matchesLiveText(currentWord, liveBefore, liveAfter.orEmpty(), boundaryFormIndex)
                 if (!wordMatchesLive) {
                     Log.w(TAG, "BOUNDARY_AUTOCORRECT_ABORTED reason=shadow_mismatch")
                     invalidateLocalTypingState()
@@ -6143,7 +6148,7 @@ class KeyboardService :
 
             if (useLocalShadow) {
                 localPrevWord = if (boundaryText == " ") candidate.word else null
-                localShadow.replaceWord(currentWord, candidate.word + boundaryText)
+                localShadow.replaceWord(currentWord, candidate.word + boundaryText, boundaryFormIndex)
                 recordExpectedSelectionDelta(candidate.word.length - currentWord.length + boundaryText.length)
             } else {
                 invalidateLocalTypingState()

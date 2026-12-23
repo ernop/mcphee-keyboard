@@ -1,5 +1,8 @@
 package com.fuseki.mcpheekeyboard
 
+import com.fuseki.mcpheekeyboard.knowledge.InMemoryPersonalKnowledge
+import com.fuseki.mcpheekeyboard.knowledge.PersonalFormIndex
+import com.fuseki.mcpheekeyboard.knowledge.PersonalShorthandRule
 import com.fuseki.mcpheekeyboard.mcphee.TextEditPlanner
 import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
 import com.fuseki.mcpheekeyboard.suggest.TypingShadow
@@ -150,6 +153,96 @@ class TypingShadowTest {
             TypingShadow.TAIL_CHARS >
                 TapWordSuggester.MAX_ACTIVE_WORD_CHARS + TextEditPlanner.ActiveSuggestionBinding.BEFORE_SUFFIX_MAX_CHARS,
         )
+    }
+
+    private val forms = listOf("w/o", "to'", "/sig", "w/o/x/w/o/x/w/o/x/w/o")
+
+    private fun formIndex(): PersonalFormIndex {
+        val knowledge = InMemoryPersonalKnowledge()
+        for (form in forms.filter { !it.startsWith("/") }) knowledge.addCustomWord(form)
+        assertTrue(
+            knowledge.upsertShorthand(
+                PersonalShorthandRule(
+                    id = "sh_sig",
+                    trigger = "/sig",
+                    expansion = "Best regards",
+                    activation = PersonalShorthandRule.ACTIVATION_AUTO,
+                    profiles = PersonalShorthandRule.ALL_PROFILES,
+                ),
+            ).valid,
+        )
+        return knowledge.snapshot().formIndex.also { idx ->
+            assertEquals(forms.toSet(), idx.punctuatedProtectedForms().toSet())
+        }
+    }
+
+    @Test
+    fun aPunctuatedPersonalFormIsOneWordAtTheCaretAsInAFieldRead() {
+        val idx = formIndex()
+        typed("", "see you /sig") { field, shadow ->
+            assertEquals("word after \"$field\"", TapWordSuggester.extractActiveWord(field, "", idx)?.word, shadow.activeWord(idx))
+        }
+        val shadow = TypingShadow()
+        shadow.syncFrom("see you /sig")
+        assertEquals("/sig", shadow.activeWord(idx))
+        assertEquals("sig", shadow.activeWord())
+        assertEquals("see you ", shadow.textBeforeActiveWord(idx))
+        assertTrue(TypingShadow.matchesLiveText("/sig", "you /sig", "", idx))
+        assertFalse(TypingShadow.matchesLiveText("/sig", "you /sig", ""))
+        assertFalse("a form joined to a letter is not that form", TypingShadow.matchesLiveText("/sig", "x/sig", "", idx))
+        shadow.replaceWord("/sig", "Best regards ", idx)
+        assertEquals("see you Best regards ", shadow.textBeforeActiveWord(idx))
+    }
+
+    @Test
+    fun aShadowWithPunctuatedFormsAgreesWithTheFieldWheneverItIsSettled() {
+        val idx = formIndex()
+        val rnd = java.util.Random(20261223L)
+        val alphabet = "aostwx/'  \n.-"
+        var compared = 0
+        var reads = 0
+        var formWords = 0
+        repeat(300) {
+            var field = buildString { repeat(rnd.nextInt(150)) { append(alphabet[rnd.nextInt(alphabet.length)]) } }
+            val shadow = TypingShadow()
+            shadow.syncFrom(field.takeLast(TypingShadow.TAIL_CHARS))
+            fun agree() {
+                if (!shadow.isSettled(idx)) {
+                    reads++
+                    shadow.syncFrom(field.takeLast(TypingShadow.TAIL_CHARS))
+                }
+                val live = TapWordSuggester.extractActiveWord(field, "", idx)
+                assertEquals("word after \"$field\"", live?.word, shadow.activeWord(idx))
+                if (live != null) {
+                    assertTrue(field.dropLast(live.charsBeforeCursor).endsWith(shadow.textBeforeActiveWord(idx)))
+                    if (live.word in forms) formWords++
+                }
+                compared++
+            }
+            repeat(100) {
+                val op = rnd.nextInt(10)
+                when {
+                    op < 3 -> alphabet[rnd.nextInt(alphabet.length)].toString().let { shadow.type(it); field += it }
+                    op < 5 -> (" " + forms[rnd.nextInt(forms.size)]).let { shadow.type(it); field += it }
+                    op < 6 -> "x".repeat(10 + rnd.nextInt(60)).let { shadow.type(it); field += it }
+                    op < 9 -> repeat(1 + rnd.nextInt(50)) {
+                        if (shadow.hasRun) {
+                            shadow.deleteLast()
+                            field = field.dropLast(1)
+                            agree()
+                        }
+                    }
+                    else -> shadow.activeWord(idx)?.let { word ->
+                        shadow.replaceWord(word, "Word ", idx)
+                        field = field.dropLast(word.length) + "Word "
+                    }
+                }
+                agree()
+            }
+        }
+        assertTrue("reads $reads", reads > 100)
+        assertTrue("forms $formWords", formWords > 1_000)
+        assertTrue("compared $compared", compared > 30_000)
     }
 
     @Test
