@@ -277,8 +277,10 @@ object TextEditPlanner {
      * selection first and sets no cursor afterwards ([PlannedReplacement.caretFromCommit]), and the
      * other path calls `commitText` alone. `commitText` moves the cursor only by inserting, so a
      * collapsed cursor moved over exactly the words, with the text before and after them unchanged,
-     * shows the insert. A field read showing an extracted window and selection exactly as before is
-     * WINDOW_UNCHANGED.
+     * shows the insert. An editor may still move the cursor and keep the text, so where [pre] saw text
+     * at the insertion point, the field must also read differently from there on: over repeated
+     * words (`hello hello hello`) a moved cursor and new words read the same, and the draft is kept.
+     * A field read showing an extracted window and selection exactly as before is WINDOW_UNCHANGED.
      */
     fun classifyVoiceInsert(
         pre: VoiceTargetSnapshot,
@@ -300,7 +302,15 @@ object TextEditPlanner {
         val prefix = textBeforeCaret.substring(0, textBeforeCaret.length - inserted.length)
         val span = textBeforeCaret.substring(textBeforeCaret.length - inserted.length)
         val beforeIntact = if (pre.selStart == 0) prefix.isEmpty() else pre.beforeSnippet.endsWith(prefix)
-        return if (span == inserted && beforeIntact && voiceAfterMatches(pre, post)) {
+        // From the insertion point on: what an unchanged field holds as far as [pre] read it, and what
+        // the field now shows. A read after the cursor that stopped short of its full length and of
+        // the unchanged text shows the field ending sooner, which is a change too.
+        val unchangedFrom = pre.fullText?.substring(pre.localSelStart) ?: (pre.selectedText + pre.afterSnippet)
+        val shownFrom = inserted + post.afterSnippet
+        val overlap = minOf(unchangedFrom.length, shownFrom.length)
+        val endsSooner = post.afterSnippet.length < VOICE_AFTER_CAPTURE_CHARS && shownFrom.length < unchangedFrom.length
+        val readsUnchanged = overlap > 0 && shownFrom.regionMatches(0, unchangedFrom, 0, overlap) && !endsSooner
+        return if (span == inserted && beforeIntact && voiceAfterMatches(pre, post) && !readsUnchanged) {
             VoiceInsertReadback.INSERTED
         } else {
             VoiceInsertReadback.UNCONFIRMED

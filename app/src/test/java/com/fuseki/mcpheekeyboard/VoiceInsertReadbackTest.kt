@@ -63,11 +63,11 @@ class VoiceInsertReadbackTest {
         assertEquals(VoiceInsertReadback.UNCONFIRMED, judge(cat, "Dog ", "Cat ", extracted("Cat ", 4)))
         val mid = extracted("abc defgh ijk", 4)
         assertEquals(VoiceInsertReadback.UNCONFIRMED, judge(mid, "xy ", "abc defgh ijk", extracted("abc defgh ijk", 7)))
-        // Words inserted in front of the same words: only the insert moves the cursor past them.
+        // Words inserted in front of the same words read as a cursor moved over the old ones: kept.
         val text = "Hello world. Hello world. "
         val doubled = text + text
         assertEquals(VoiceInsertReadback.UNCONFIRMED, judge(extracted(text, 0), text, doubled, extracted(doubled, 0)))
-        assertEquals(VoiceInsertReadback.INSERTED, judge(extracted(text, 0), text, doubled, extracted(doubled, text.length)))
+        assertEquals(VoiceInsertReadback.UNCONFIRMED, judge(extracted(text, 0), text, doubled, extracted(doubled, text.length)))
         // Rewritten, shortened, or read only through the bounded fallback afterwards.
         assertEquals(VoiceInsertReadback.UNCONFIRMED, judge(extracted("", 0), "Don't ", "Don’t ", extracted("Don’t ", 6)))
         assertEquals(VoiceInsertReadback.UNCONFIRMED, judge(extracted("ab", 2), " hello ", "ab he", extracted("ab he", 5)))
@@ -123,4 +123,27 @@ class VoiceInsertReadbackTest {
         val changed = "y".repeat(40) + " and them " + inserted
         assertEquals(VoiceInsertReadback.UNCONFIRMED, judge(pre, inserted, changed, surrounding(changed, changed.length)))
     }
+
+    @Test
+    fun aCursorMovedOverRepeatedWordsWithoutTheTextChangingIsNotAnInsert() {
+        val field = "say " + "hello ".repeat(5)
+        val grown = "say " + "hello ".repeat(6)
+        // The editor keeps the text and reports the cursor 6 further on: every read near the cursor
+        // matches an insert of `hello `, but the field reads as before from the insertion point on.
+        for ((pre, post) in listOf(
+            extracted(field, 4) to extracted(field, 10),
+            surrounding(field, 4) to surrounding(field, 10),
+        )) {
+            assertEquals(VoiceInsertReadback.UNCONFIRMED, judge(pre, "hello ", field, post))
+        }
+        // A real insert there reads the same, so it is kept too.
+        assertEquals(VoiceInsertReadback.UNCONFIRMED, judge(extracted(field, 4), "hello ", grown, extracted(grown, 10)))
+        // Different words, or the same words in front of other text, show the change.
+        val other = "say goodbye " + "hello ".repeat(5)
+        assertEquals(VoiceInsertReadback.INSERTED, judge(extracted(field, 4), "goodbye ", other, extracted(other, 12)))
+        assertEquals(VoiceInsertReadback.INSERTED, judge(surrounding(field, 4), "goodbye ", other, surrounding(other, 12)))
+        val note = "say there"
+        assertEquals(VoiceInsertReadback.INSERTED, judge(extracted(note, 4), "hello ", "say hello there", extracted("say hello there", 10)))
+    }
+
 }
