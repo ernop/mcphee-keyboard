@@ -565,4 +565,30 @@ class PersonalTypingModelTest {
         assertFalse(words.toString(), "O'Brien" in words)
     }
 
+
+    @Test
+    fun learnedCasingWritesTheWordItSpellsUnderEitherKeyBeforeASavedSpelling() {
+        val suggester = TapWordSuggester.fromAssets(
+            TestLexiconAssets.en30kText,
+            TestLexiconAssets.bigramsText,
+            TestLexiconAssets.lexiconFilter,
+            TestLexiconAssets.commonNamesText,
+        )
+        // Saved `OBRIEN` (keyed `obrien`), but the user's accepts, typed in lowercase, chose `O'Brien`.
+        suggester.updateUserLists(listOf("OBRIEN"), emptySet())
+        val builder = PersonalTypingModel.Builder(isVerifiedWord = { w -> suggester.isVerifiedWord(w) })
+        for (typo in listOf("ibrian", "onrean")) {
+            repeat(2) { builder.addCorrection(PersonalTypingModel.CorrectionSample("tap_suggestion_accepted", typo, "O'Brien")) }
+        }
+        val model = builder.build()
+        assertEquals(PersonalTypingModel.VerifiedCorrection("o'brien", "O'Brien", 2), model.verifiedCorrection("ibrian"))
+        suggester.updatePersonalModel(model)
+        for (typo in listOf("ibrian", "onrean")) {
+            val out = suggester.suggestForBoundary(typo, previousWord = "with")
+            assertEquals(typo, "O'Brien", out.first().word)
+            assertTrue(typo, out.first().autoCommit)
+            assertFalse("one suggestion for the word: $out", out.any { it.word == "OBRIEN" })
+        }
+    }
+
 }

@@ -617,6 +617,13 @@ class TapWordSuggester private constructor(
         )
 
         val cands = LinkedHashMap<String, ScoredCand>(24)
+        // The casing the user's accepts show for the word this typo is learned to mean (2b). It writes
+        // that word whichever path offers it, found by the word it spells.
+        val learnedSpelling = if (!isKnownWord && !isUserWord) {
+            model.verifiedCorrection(lower)?.let { learned -> learned.display?.let { wordIdentity(learned.target) to it } }
+        } else {
+            null
+        }
         fun pushWithFlags(
             display: String,
             kind: TapSuggestion.Kind,
@@ -628,29 +635,38 @@ class TapWordSuggester private constructor(
             learnedCasing: Boolean = false,
             wordKey: String? = null,
         ) {
-            // Another word than the typed letters is written as the user saved it, whichever path
-            // offers it, unless the user's accepts show its casing. The typed letters' own display is
-            // the exact-word paths' (literal, saved and learned case restore), so a saved spelling
-            // never moves a candidate onto them. The saved spelling is found by the offered display
-            // and by the word it spells ([wordKey], or the lexicon entry's own key, which has no
-            // apostrophe for a name like `O'Brien`).
+            // Another word than the typed letters is written with the casing the user's accepts show
+            // for it, else as the user saved it, whichever path offers it. The typed letters' own
+            // display is the exact-word paths' (literal, saved and learned case restore), so neither
+            // moves a candidate onto them. Both are found by the word a display spells ([wordKey], or
+            // the lexicon entry's own key, which has no apostrophe for a name like `O'Brien`); the
+            // saved spelling also by the display offered.
             val offeredNorm = display.replace('\u2019', '\'').lowercase(Locale.US)
-            val identity = wordKey ?: entryByLower[offeredNorm]?.lower ?: offeredNorm
-            val saved = if (learnedCasing || offeredNorm == lower) {
+            val identity = wordIdentity(wordKey ?: offeredNorm)
+            val learnedHere = learnedCasing ||
+                (offeredNorm != lower && learnedSpelling != null && identity == learnedSpelling.first)
+            val saved = if (learnedHere || offeredNorm == lower) {
                 null
             } else {
                 savedSpelling(offeredNorm, identity, overlay)
                     ?.takeIf { it.replace('\u2019', '\'').lowercase(Locale.US) != lower }
             }
-            val shown = if (saved != null) styleCandidate(rawWord, saved) else display
+            val shown = when {
+                learnedCasing -> display
+                learnedHere -> styleCandidate(rawWord, learnedSpelling!!.second)
+                saved != null -> styleCandidate(rawWord, saved)
+                else -> display
+            }
             val casing = when {
-                learnedCasing -> CasingSource.LEARNED
+                learnedHere -> CasingSource.LEARNED
                 saved != null -> CasingSource.SAVED
                 else -> CasingSource.SCORED
             }
             val norm = shown.replace('\u2019', '\'').lowercase(Locale.US)
             val lex = entryByLower[norm]
-            val isName = !overlay.customLowerToDisplay.containsKey(norm) && (
+            // A word the user saved is theirs, not a stranger's name, under either key.
+            val isName = !overlay.customLowerToDisplay.containsKey(norm) &&
+                !overlay.customLowerToDisplay.containsKey(identity) && (
                 forcePersonName ||
                     lex?.isPersonName == true ||
                     (lex == null && (overlay.contactLowerToDisplay.containsKey(norm) ||
@@ -2759,6 +2775,9 @@ class TapWordSuggester private constructor(
         val properNounPen = if (entryByLower[wordLower]?.isProperNoun == true) PROPER_NOUN_PRIOR_PENALTY else 0f
         return staticBits * 0.45f + properNounPen - personalUni - personalBi - docCtx
     }
+
+    /** The lexicon's own key for the word [key] spells (`obrien` for `o'brien`), else [key]. */
+    private fun wordIdentity(key: String): String = entryByLower[key]?.lower ?: key
 
     /**
      * The user's own spelling of a word keyed [shown] and [word]: a custom word under either key, else
