@@ -105,9 +105,10 @@ class ComposingAndWriterReturnTest {
                     val delStart = (lo - args[0] as Int).coerceAtLeast(0)
                     val delEnd = (hi + args[1] as Int).coerceAtMost(text.length)
                     if (!discardWritesSilently) {
-                        text = text.removeRange(lo, delEnd).removeRange(delStart, lo)
+                        // Like BaseInputConnection: the text around the selection goes, the selection stays.
+                        text = text.removeRange(hi, delEnd).removeRange(delStart, lo)
                         selStart = delStart
-                        selEnd = delStart
+                        selEnd = delStart + (hi - lo)
                         compStart = -1
                         compEnd = -1
                     }

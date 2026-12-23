@@ -10,7 +10,12 @@ import org.junit.Test
 
 class ReplacementOutcomeTest {
 
-    private fun endOfWord(precedingText: String?, original: String = "helo", inserted: String = "hello ") =
+    private fun endOfWord(
+        precedingText: String?,
+        original: String = "helo",
+        inserted: String = "hello ",
+        caretBefore: Int? = null,
+    ) =
         ReplacementExpectation(
             precedingText = precedingText,
             deletedBefore = original,
@@ -18,6 +23,7 @@ class ReplacementOutcomeTest {
             inserted = inserted,
             followingText = null,
             followingIsFieldEnd = false,
+            caretBefore = caretBefore,
         )
 
     private fun classify(
@@ -26,7 +32,8 @@ class ReplacementOutcomeTest {
         readAfter: String? = null,
         deletedOk: Boolean = true,
         committedOk: Boolean = true,
-    ) = TextEditPlanner.classifyReplacementReadback(deletedOk, committedOk, readBefore, readAfter, expect)
+        caretAfter: Int? = null,
+    ) = TextEditPlanner.classifyReplacementReadback(deletedOk, committedOk, readBefore, readAfter, caretAfter, expect)
 
     @Test
     fun appliedOnlyWhenTheReadbackShowsTheReplacementInPlace() {
@@ -67,6 +74,55 @@ class ReplacementOutcomeTest {
     }
 
     @Test
+    fun theCaretShowsAnIgnoredDeletionAtTheStartOfTheField() {
+        // "from |" reverted to "form": no text precedes the correction, so only the caret can tell
+        // "form|" (caret 4) from "from form|" (caret 9), whose read-back window " form" fits both.
+        fun revert(caretBefore: Int?) = endOfWord(null, original = "from ", inserted = "form", caretBefore = caretBefore)
+        assertEquals(6, revert(5).beforeWindow)
+        assertEquals(ReplacementOutcome.APPLIED, classify("m form", revert(null)))
+        assertEquals(ReplacementOutcome.MISMATCH, classify("m form", revert(5), caretAfter = 9))
+        assertEquals(ReplacementOutcome.APPLIED, classify("form", revert(5), caretAfter = 4))
+        // The field untouched, a caret left somewhere else, and an unreadable caret.
+        assertEquals(ReplacementOutcome.NO_OP, classify("from ", revert(5), caretAfter = 5))
+        assertEquals(ReplacementOutcome.MISMATCH, classify("form", revert(5), caretAfter = 2))
+        assertEquals(ReplacementOutcome.APPLIED, classify("form", revert(5), caretAfter = null))
+        // Equal lengths leave the caret in place either way, so it is no evidence.
+        val sameLength = endOfWord("a ", original = "cat ", inserted = "catt", caretBefore = 6)
+        assertEquals(ReplacementOutcome.APPLIED, classify("a catt", sameLength, caretAfter = 6))
+    }
+
+    @Test
+    fun aRevertInAnEditorThatCapsReadsKeepsItsCheckWithinTheCap() {
+        // An editor that returns at most 64 units before the caret, reverting "hello " to the
+        // longer "hellooo": the preceding text is cut so the read-back asks for 64 units.
+        val cap = 64
+        val prose = "the quick brown fox jumps over the lazy dog and then it sat down for a "
+        fun readBefore(field: String, n: Int) = field.takeLast(minOf(n, cap))
+        val textBefore = readBefore(prose + "hello ", 6 + 64)
+        val preceding = TextEditPlanner.revertPrecedingText(textBefore, "hello ", "hellooo")
+        assertEquals(cap - 7, preceding?.length)
+        val expect = endOfWord(preceding, original = "hello ", inserted = "hellooo")
+        assertEquals(cap, expect.beforeWindow)
+        assertEquals(ReplacementOutcome.APPLIED, classify(readBefore(prose + "hellooo", expect.beforeWindow), expect))
+        assertEquals(
+            ReplacementOutcome.MISMATCH,
+            classify(readBefore(prose + "hello hellooo", expect.beforeWindow), expect),
+        )
+        // Uncut, the same preceding text would need 65 units and fail the landed revert.
+        val uncut = endOfWord(textBefore.dropLast(6), original = "hello ", inserted = "hellooo")
+        assertEquals(ReplacementOutcome.MISMATCH, classify(readBefore(prose + "hellooo", uncut.beforeWindow), uncut))
+    }
+
+    @Test
+    fun revertPrecedingTextIsWhatTheReadShowsBeforeTheCorrection() {
+        assertEquals("a new ", TextEditPlanner.revertPrecedingText("a new from ", "from ", "form"))
+        assertEquals("new ", TextEditPlanner.revertPrecedingText("a new teh ", "teh ", "tehhhh"))
+        assertEquals(null, TextEditPlanner.revertPrecedingText("from ", "from ", "form"))
+        assertEquals(null, TextEditPlanner.revertPrecedingText("a cat ", "dog ", "dogg"))
+        assertEquals(null, TextEditPlanner.revertPrecedingText(null, "from ", "form"))
+    }
+
+    @Test
     fun midWordReplacementChecksTheTextAfterTheCaretToo() {
         // Caret inside "he|lo" with " world" after it; the edit should leave "hello| world".
         val midWord = ReplacementExpectation(
@@ -76,6 +132,7 @@ class ReplacementOutcomeTest {
             inserted = "hello",
             followingText = " world",
             followingIsFieldEnd = true,
+            caretBefore = null,
         )
         assertEquals(" world".length + "lo".length, midWord.afterWindow)
         assertEquals(ReplacementOutcome.APPLIED, classify("say hello", midWord, readAfter = " world"))
@@ -107,6 +164,7 @@ class ReplacementOutcomeTest {
             inserted = "hello",
             followingText = "",
             followingIsFieldEnd = false,
+            caretBefore = null,
         )
         // Left side replaced but "lo" still after the caret: must not be APPLIED.
         assertEquals(ReplacementOutcome.AMBIGUOUS, classify("say hello", blind, readAfter = "lo"))
@@ -129,6 +187,7 @@ class ReplacementOutcomeTest {
             inserted = "hello",
             followingText = "lo",
             followingIsFieldEnd = false,
+            caretBefore = null,
         )
         assertEquals(ReplacementOutcome.AMBIGUOUS, classify("say hello", repeating, readAfter = "lolo"))
         assertEquals(ReplacementOutcome.APPLIED, classify("say hello", repeating, readAfter = "lo x"))
@@ -144,6 +203,7 @@ class ReplacementOutcomeTest {
             inserted = "hello",
             followingText = " world",
             followingIsFieldEnd = true,
+            caretBefore = null,
         )
         assertEquals(ReplacementOutcome.MISMATCH, classify("say hxllo", midWord, readAfter = null))
         assertEquals(ReplacementOutcome.UNREADABLE, classify("say hello", midWord, readAfter = null))
@@ -201,6 +261,7 @@ class ReplacementOutcomeTest {
             inserted = "hello",
             followingText = null,
             followingIsFieldEnd = false,
+            caretBefore = null,
         )
     }
 }

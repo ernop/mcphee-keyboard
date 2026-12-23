@@ -2082,6 +2082,7 @@ class KeyboardService :
                 inserted = inserted,
                 followingText = afterRemainder,
                 followingIsFieldEnd = snap.afterIsFieldEnd,
+                caretBefore = null,
             ),
             useComposingCommit = afterPart.isEmpty() && composingWord.matchesWord(beforePart),
         )
@@ -2230,6 +2231,7 @@ class KeyboardService :
                 inserted = capitalized,
                 followingText = effectiveAfter.substring(slice.charsAfterCursor.coerceAtMost(effectiveAfter.length)),
                 followingIsFieldEnd = snap.afterIsFieldEnd,
+                caretBefore = null,
             ),
             useComposingCommit = afterPart.isEmpty() && composingWord.matchesWord(beforePart),
         )
@@ -2396,6 +2398,7 @@ class KeyboardService :
                     inserted = word,
                     followingText = null,
                     followingIsFieldEnd = false,
+                    caretBefore = null,
                 ),
             )
             altOutcome = altEdit.code
@@ -2617,6 +2620,7 @@ class KeyboardService :
                 inserted = snippet.expansion,
                 followingText = snap.after.substring(slice.charsAfterCursor.coerceAtMost(snap.after.length)),
                 followingIsFieldEnd = snap.afterIsFieldEnd,
+                caretBefore = null,
             ),
         )
         if (!snippet.isPrivate) {
@@ -2688,6 +2692,7 @@ class KeyboardService :
                 inserted = phrase.body,
                 followingText = effectiveAfter.substring(slice.charsAfterCursor.coerceAtMost(effectiveAfter.length)),
                 followingIsFieldEnd = snap.afterIsFieldEnd,
+                caretBefore = null,
             ),
         )
         currentFieldLooksEmpty = false
@@ -2759,6 +2764,7 @@ class KeyboardService :
                 inserted = inserted,
                 followingText = null,
                 followingIsFieldEnd = false,
+                caretBefore = null,
             ),
         )
         val mergedApplied = mergeEdit.editorAccepted
@@ -5341,10 +5347,7 @@ class KeyboardService :
             composingWord.finish(ic)
             ic.commitText("", 1)
         } else {
-            val ok = composingWord.backspace(ic) ?: ic.deleteSurroundingText(
-                TextEditPlanner.utf16LengthOfLastCodePoint(ic.getTextBeforeCursor(2, 0)),
-                0,
-            )
+            val ok = composingWord.backspace(ic) ?: deleteCodePointBeforeCaret(ic)
             if (ok) {
                 if (activeTapTrace.isNotEmpty()) activeTapTrace.removeAt(activeTapTrace.lastIndex)
                 tapStream.popLast()
@@ -5377,6 +5380,24 @@ class KeyboardService :
         finishDeleteUpdateAsync(hadTransientStripState)
     }
 
+    /** Deletes the one code point before the caret; false, deleting nothing, when its length is unknown. */
+    private fun deleteCodePointBeforeCaret(ic: InputConnection): Boolean {
+        val units = TextEditPlanner.utf16LengthOfLastCodePoint(ic.getTextBeforeCursor(2, 0)) ?: run {
+            Log.w(TAG, "DELETE_SKIPPED_UNREADABLE side=before")
+            return false
+        }
+        return ic.deleteSurroundingText(units, 0)
+    }
+
+    /** Deletes the one code point after the caret; false, deleting nothing, when its length is unknown. */
+    private fun deleteCodePointAfterCaret(ic: InputConnection): Boolean {
+        val units = TextEditPlanner.utf16LengthOfFirstCodePoint(ic.getTextAfterCursor(2, 0)) ?: run {
+            Log.w(TAG, "DELETE_SKIPPED_UNREADABLE side=after")
+            return false
+        }
+        return ic.deleteSurroundingText(0, units)
+    }
+
     private fun handleForwardDelete(
         ic: InputConnection,
         canonicalTap: SwipePoint? = null,
@@ -5398,7 +5419,7 @@ class KeyboardService :
             hasSelection = false
             ic.commitText("", 1)
         } else {
-            ic.deleteSurroundingText(0, TextEditPlanner.utf16LengthOfFirstCodePoint(ic.getTextAfterCursor(2, 0)))
+            deleteCodePointAfterCaret(ic)
         }
         recordKeyTelemetry(
             eventType = "forward_delete",
@@ -5713,6 +5734,7 @@ class KeyboardService :
                     inserted = inserted,
                     followingText = null,
                     followingIsFieldEnd = false,
+                    caretBefore = null,
                 ),
                 useComposingCommit = composingWord.matchesWord(currentWord),
             )
@@ -5889,7 +5911,7 @@ class KeyboardService :
         val full = state.correctedWord + state.trailingText
         // The text before the correction too: [full] ends with the typed boundary, so a read-back
         // ending with the restored word proves the deletion landed only when it also shows the
-        // text that preceded the correction.
+        // text that preceded the correction (or the caret moved back by the length change).
         val textBefore = runCatching { ic.getTextBeforeCursor(full.length + 64, 0)?.toString() }.getOrNull()
         val (liveCaret, caretIsLive) = resolveAnchorCaret(extracted)
         val verified = state.anchor.verifyAtExecution(
@@ -5906,12 +5928,13 @@ class KeyboardService :
         val revertEdit = replaceAroundCaretVerified(
             ic,
             TextEditPlanner.ReplacementExpectation(
-                precedingText = textBefore?.takeIf { it.endsWith(full) }?.dropLast(full.length),
+                precedingText = TextEditPlanner.revertPrecedingText(textBefore, full, state.originalWord),
                 deletedBefore = full,
                 deletedAfter = "",
                 inserted = state.originalWord,
                 followingText = null,
                 followingIsFieldEnd = false,
+                caretBefore = liveCaret.takeIf { caretIsLive },
             ),
         )
         val revOutcome = revertEdit.code
@@ -7191,15 +7214,17 @@ class KeyboardService :
         } else {
             null
         }
+        val caretAfter = if (expect.caretBefore != null) resolveLiveExtractedCaret(ic) else null
         val outcome = TextEditPlanner.classifyReplacementReadback(
             deletedOk = deletedOk,
             committedOk = committedOk,
             readBefore = readBefore,
             readAfter = readAfter,
+            caretAfter = caretAfter,
             expect = expect,
         )
         if (outcome != TextEditPlanner.ReplacementOutcome.APPLIED) {
-            Log.w(TAG, "REPLACEMENT_NOT_VERIFIED outcome=${outcome.name}")
+            Log.w(TAG, "REPLACEMENT_NOT_VERIFIED outcome=${outcome.name} caretBefore=${expect.caretBefore} caretAfter=$caretAfter")
         }
         if (outcome == TextEditPlanner.ReplacementOutcome.MISMATCH) {
             // The field no longer matches what local typing state assumes; callers skip every
