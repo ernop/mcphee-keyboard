@@ -268,4 +268,31 @@ class ProperNounAndCollisionLearningTest {
         assertNotNull(wideRoad.firstOrNull())
         assertEquals("'a [ride/wide] road' should prefer 'wide', got $wideRoad", "wide", wideRoad.firstOrNull()?.word)
     }
+
+    @Test
+    fun aSentencesFirstCapitalIsNotAWordsOwnCasing() {
+        val suggester = newSuggester()
+        val builder = PersonalTypingModel.Builder { w -> suggester.isVerifiedWord(w) }
+        var sid = 0L
+        fun add(text: String) = builder.addSessionText(text, ++sid, PersonalTypingModel.TextSource.SESSION_FINAL_TEXT)
+        // Capitalized only where a sentence starts, lowercase elsewhere: no casing of its own.
+        add("Zorvex is ready now")
+        add("Done. Zorvex works again")
+        add("Is it fine?  \"Zorvex says yes\"")
+        add("we shipped zorvex today")
+        // Capitalized inside a sentence: a name.
+        add("I met Kelbrin at noon")
+        add("Kelbrin called me back")
+        add("lunch with Kelbrin again")
+        // Capitals inside the word count even where a sentence starts.
+        add("McFlurb opened early")
+        add("Later.\nMcFlurb closed")
+        add("(McFlurb) was the name")
+        val model = builder.build()
+        for (w in listOf("zorvex", "kelbrin", "mcflurb")) assertTrue("$w learned", w in model.learnedWords)
+        assertEquals(null, model.displayForLearnedWord("zorvex"))
+        assertEquals("Kelbrin", model.displayForLearnedWord("kelbrin"))
+        assertEquals("McFlurb", model.displayForLearnedWord("mcflurb"))
+    }
+
 }

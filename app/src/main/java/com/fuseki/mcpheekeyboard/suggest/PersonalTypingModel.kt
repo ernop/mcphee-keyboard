@@ -198,8 +198,9 @@ class PersonalTypingModel private constructor(
             if (tokens.isEmpty()) return
             distinctSessions.add(sidKey)
             var prevVerified: String? = null
-            for ((i, pair) in tokens.withIndex()) {
-                val (tok, surface) = pair
+            for ((i, token) in tokens.withIndex()) {
+                val tok = token.lower
+                val surface = token.surface
                 val verified = isVerifiedWord(tok)
                 if (verified) {
                     sessionUnigramCounts[tok] = (sessionUnigramCounts[tok] ?: 0) + 1
@@ -213,12 +214,18 @@ class PersonalTypingModel private constructor(
                     if (isEligibleUnknownToken(tok)) {
                         val evidence = unknown.getOrPut(tok) { Evidence() }
                         evidence.sessions.add(sidKey)
-                        evidence.contexts.add(tokens.getOrNull(i - 1)?.first to tokens.getOrNull(i + 1)?.first)
-                        // Ignore plain pure-letter ALL-CAPS shouting (> 4 letters) when recording canonical casing,
-                        // while preserving acronyms (NASA, HTTP) and alphanumeric/hyphenated codes (GPT-6, USB-C, C16A).
-                        val isAllCapsShouting = surface.length > 4 && surface.all { it in 'A'..'Z' }
-                        val recordForm = if (isAllCapsShouting) tok else surface
-                        evidence.surfaceCounts[recordForm] = (evidence.surfaceCounts[recordForm] ?: 0) + 1
+                        evidence.contexts.add(tokens.getOrNull(i - 1)?.lower to tokens.getOrNull(i + 1)?.lower)
+                        // A sentence's first capital (typed or automatic) says nothing about the word's
+                        // own casing; capitals inside it (McPhee) or all through it (NASA) do.
+                        val sentenceCapitalOnly = token.sentenceStart &&
+                            surface[0].isUpperCase() && surface.drop(1).none { it.isUpperCase() }
+                        if (!sentenceCapitalOnly) {
+                            // Ignore plain pure-letter ALL-CAPS shouting (> 4 letters) when recording canonical casing,
+                            // while preserving acronyms (NASA, HTTP) and alphanumeric/hyphenated codes (GPT-6, USB-C, C16A).
+                            val isAllCapsShouting = surface.length > 4 && surface.all { it in 'A'..'Z' }
+                            val recordForm = if (isAllCapsShouting) tok else surface
+                            evidence.surfaceCounts[recordForm] = (evidence.surfaceCounts[recordForm] ?: 0) + 1
+                        }
                     }
                     prevVerified = null
                 }
@@ -534,11 +541,11 @@ class PersonalTypingModel private constructor(
             return if (bestCount * 2 >= total) bestForm else lower
         }
 
-        internal fun extractCleanTokens(text: String): List<String> =
-            extractCleanTokensWithSurface(text).map { it.first }
+        /** A word of committed text: its lowercase key, its form as written, and whether a sentence starts with it. */
+        internal data class SurfaceToken(val lower: String, val surface: String, val sentenceStart: Boolean)
 
-        internal fun extractCleanTokensWithSurface(text: String): List<Pair<String, String>> {
-            val out = ArrayList<Pair<String, String>>(16)
+        internal fun extractCleanTokensWithSurface(text: String): List<SurfaceToken> {
+            val out = ArrayList<SurfaceToken>(16)
             var i = 0
             val n = text.length
             while (i < n) {
@@ -551,12 +558,25 @@ class PersonalTypingModel private constructor(
                         .trim('\'', '-')
                     val lower = surface.lowercase(Locale.US)
                     if (lower.isNotEmpty() && lower.any { it in 'a'..'z' }) {
-                        out.add(lower to surface)
+                        out.add(SurfaceToken(lower, surface, startsSentence(text, start)))
                     }
                 }
             }
             return out
         }
+
+        /**
+         * True when the text before [start] is empty or ends a sentence (`.`, `!`, `?` or a line
+         * break), past spaces, quotes and brackets: where the keyboard shifts automatically.
+         */
+        private fun startsSentence(text: String, start: Int): Boolean {
+            var i = start - 1
+            while (i >= 0 && (text[i] == ' ' || text[i] == '\t' || text[i] in SENTENCE_QUOTES)) i--
+            return i < 0 || text[i] in SENTENCE_ENDS
+        }
+
+        private const val SENTENCE_ENDS = ".!?\n"
+        private const val SENTENCE_QUOTES = "\"'()[]\u201C\u201D\u2018\u2019"
 
         private fun isTokenChar(ch: Char): Boolean =
             (ch in 'a'..'z') || (ch in 'A'..'Z') || (ch in '0'..'9') || ch == '\'' || ch == '\u2019' || ch == '-'
