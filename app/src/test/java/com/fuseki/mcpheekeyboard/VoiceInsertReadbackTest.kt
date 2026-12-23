@@ -14,8 +14,8 @@ class VoiceInsertReadbackTest {
     private fun surrounding(text: String, caret: Int) =
         TextEditPlanner.buildVoiceTargetFromSurrounding(text, 0, caret, caret)!!
 
-    private fun extracted(text: String, start: Int, end: Int = start) =
-        TextEditPlanner.buildVoiceTargetFromExtracted(text, 0, start, end)!!
+    private fun extracted(text: String, start: Int, end: Int = start, partial: Boolean = false) =
+        TextEditPlanner.buildVoiceTargetFromExtracted(text, 0, start, end, isPartialWindow = partial)!!
 
     /** What `getTextBeforeCursor(inserted.length + pre.beforeSnippet.length)` returns from [field] at [caret]. */
     private fun before(field: String, caret: Int, pre: TextEditPlanner.VoiceTargetSnapshot, inserted: String): String {
@@ -148,6 +148,33 @@ class VoiceInsertReadbackTest {
         assertEquals(VoiceInsertReadback.INSERTED, judge(surrounding(field, 4), "goodbye ", other, surrounding(other, 12)))
         val note = "say there"
         assertEquals(VoiceInsertReadback.INSERTED, judge(extracted(note, 4), "hello ", "say hello there", extracted("say hello there", 10)))
+    }
+
+
+    @Test
+    fun aCutShortReadAfterAMovedCursorIsNotAChange() {
+        val field = "say " + "hello ".repeat(5)
+        // The editor keeps the text, moves the cursor over `hello ` and returns only `hell` after it,
+        // from a bounded read or a partial extracted window.
+        for (pre in listOf(surrounding(field, 4), extracted(field, 4))) {
+            for (post in listOf(surrounding("say hello hell", 10), extracted("say hello hell", 10, partial = true))) {
+                assertEquals(VoiceInsertReadback.UNCONFIRMED, judge(pre, "hello ", field, post))
+            }
+        }
+    }
+
+    @Test
+    fun anExtractedReadShowsAChangePastTheSnippet() {
+        // The old text repeats the words for longer than the 16-character snippet after the cursor,
+        // then differs: only the whole extracted window shows the field grew.
+        val field = "say " + "hello ".repeat(4) + "world"
+        val grown = "say " + "hello ".repeat(5) + "world"
+        val pre = extracted(field, 4)
+        assertEquals(VoiceInsertReadback.INSERTED, judge(pre, "hello ", grown, extracted(grown, 10)))
+        // Unchanged with the cursor moved: the whole window reads as before.
+        assertEquals(VoiceInsertReadback.UNCONFIRMED, judge(pre, "hello ", field, extracted(field, 10)))
+        // A bounded read after the insert shows only the snippet, which matches the old text.
+        assertEquals(VoiceInsertReadback.UNCONFIRMED, judge(pre, "hello ", grown, surrounding(grown, 10)))
     }
 
 }

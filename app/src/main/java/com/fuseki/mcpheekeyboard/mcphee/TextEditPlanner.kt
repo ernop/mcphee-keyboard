@@ -303,12 +303,13 @@ object TextEditPlanner {
         val span = textBeforeCaret.substring(textBeforeCaret.length - inserted.length)
         val beforeIntact = if (pre.selStart == 0) prefix.isEmpty() else pre.beforeSnippet.endsWith(prefix)
         // From the insertion point on: what an unchanged field holds as far as [pre] read it, and what
-        // the field now shows. A read that ends sooner proves nothing, since an editor may return less.
+        // the field now shows, each from the longest read (an extracted window reaches past the
+        // snippet). A read that ends sooner proves nothing, since an editor may return less.
         // When [pre] saw nothing there, the cursor alone decides: an editor whose read stopped at the
         // cursor although text followed, and that then moved the cursor by exactly the words' length
         // without inserting them, would pass.
         val unchangedFrom = pre.fullText?.substring(pre.localSelStart) ?: (pre.selectedText + pre.afterSnippet)
-        val shownFrom = inserted + post.afterSnippet
+        val shownFrom = inserted + (post.fullText?.substring(post.localSelEnd) ?: post.afterSnippet)
         val overlap = minOf(unchangedFrom.length, shownFrom.length)
         val readsUnchanged = overlap > 0 && shownFrom.regionMatches(0, unchangedFrom, 0, overlap)
         return if (span == inserted && beforeIntact && voiceAfterMatches(pre, post) && !readsUnchanged) {
