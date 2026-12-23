@@ -16,7 +16,7 @@ import kotlin.math.hypot
 /** Typo recovery on merged-key layouts counts slips in key presses, not in letters. */
 class MergedKeyTypoRecoveryTest {
 
-    private val design = PrefsStore.QwertyDesign.C16_ASTRA_C
+    private val design = PrefsStore.QwertyDesign.COMPACT_16_ASTRA
     private val geom: KeyGeometry = KeyboardLayout.computeKeyGeometry(design)
 
     private fun suggester(g: KeyGeometry = geom): TapWordSuggester =
@@ -63,7 +63,7 @@ class MergedKeyTypoRecoveryTest {
         assertEquals(geom.keyMask(mask("et")), geom.keyMask(mask("wt")))
         assertNotEquals(geom.keyMask(mask("e")), geom.keyMask(mask("t")))
 
-        val classic = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.CLASSIC)
+        val classic = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.QWERTY_CLASSIC)
         assertFalse(classic.hasMergedKeys)
         assertFalse(classic.sameKey('q', 'w'))
         assertTrue(classic.sameKey('q', 'q'))
@@ -135,7 +135,7 @@ class MergedKeyTypoRecoveryTest {
 
     @Test
     fun aLayoutWithoutMergedKeysStillCountsLetters() {
-        val classic = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.CLASSIC)
+        val classic = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.QWERTY_CLASSIC)
         val s = suggester(classic)
         fun pt(ch: Char) = SwipePoint(classic.keyX(ch - 'a'), classic.keyY(ch - 'a'))
         // "rhe" -> "the": one slip on a single-letter-key layout.

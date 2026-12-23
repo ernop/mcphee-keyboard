@@ -42,8 +42,8 @@ class TapAlignedEditCostTest {
         }
     }
 
-    private val c16 = Board(PrefsStore.QwertyDesign.C16_ASTRA_C)
-    private val classic = Board(PrefsStore.QwertyDesign.CLASSIC)
+    private val c16 = Board(PrefsStore.QwertyDesign.COMPACT_16_ASTRA)
+    private val classic = Board(PrefsStore.QwertyDesign.QWERTY_CLASSIC)
 
     /** Taps scattered around their key centers, as real typing is. */
     private fun Board.scatteredTaps(word: String) = word.mapIndexed { i, c ->

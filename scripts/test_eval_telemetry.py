@@ -548,12 +548,18 @@ class EvalTelemetryTests(unittest.TestCase):
             self.assertIn("'e': n=  6  mean_dx=+0.100", out)
 
     def test_every_design_names_its_layout_revision(self):
+        with open(MANIFEST_PATH, "r", encoding="utf-8") as f:
+            manifest = json.load(f)
+        canonical_ids = {d: spec["geometryId"] for d, spec in manifest["designs"].items()}
         ids = eval_telemetry.load_geometry_ids(MANIFEST_PATH)
         _, centers, _ = eval_telemetry.load_geometry_manifest(MANIFEST_PATH)
-        for design, gid in ids.items():
+        for design, gid in canonical_ids.items():
             self.assertIn(design, centers)
-            self.assertTrue(gid.startswith(design + ":"), gid)
-        self.assertEqual(len(ids), len(set(ids.values())))
+            self.assertTrue(gid.startswith("g1:"), gid)
+        self.assertEqual(len(canonical_ids), len(set(canonical_ids.values())))
+        # Renamed legacy aliases resolve to the same geometry-only id as their canonical design.
+        self.assertEqual(ids["qwerty_nav"], ids["a2_nav_strip"])
+        self.assertEqual(ids["compact_16_astra"], ids["c16_astra_c"])
 
     def test_key_code_names_come_from_the_kotlin_manifest(self):
         names = eval_telemetry.load_key_code_names(MANIFEST_PATH)

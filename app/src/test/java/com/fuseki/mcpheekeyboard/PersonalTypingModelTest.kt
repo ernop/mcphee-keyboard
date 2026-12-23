@@ -325,7 +325,7 @@ class PersonalTypingModelTest {
         assertFalse(tap.needsBoundaryAutoCorrectCheck("glimmerbox"))
         assertTrue(tap.suggest("glimmerbo").any { it.word == "glimmerbox" })
         assertEquals(model.learnedWords, train().learnedWords)
-        val geom = com.fuseki.mcpheekeyboard.ui.KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.C16_C9_10K)
+        val geom = com.fuseki.mcpheekeyboard.ui.KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.COMPACT_16)
         tap.updateLayoutGeometry(geom)
         val code = "glimmerbox".map { geom.mergedGroupOf(it)[0] }.joinToString("")
         assertTrue(tap.suggestForBoundary(code).any { it.word == "glimmerbox" && !it.autoCommit })

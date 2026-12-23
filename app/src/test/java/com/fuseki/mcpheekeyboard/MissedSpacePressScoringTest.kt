@@ -85,8 +85,8 @@ class MissedSpacePressScoringTest {
             }
         }
         // Classic's Space runs from 1.85 to 6.40 of its 10 key widths, one canonical unit each.
-        assertEquals(1.85f, geometry(PrefsStore.QwertyDesign.CLASSIC).spaceBelowX[2 * ('b' - 'a')], 1e-3f)
-        assertEquals(6.40f, geometry(PrefsStore.QwertyDesign.CLASSIC).spaceBelowX[2 * ('b' - 'a') + 1], 1e-3f)
+        assertEquals(1.85f, geometry(PrefsStore.QwertyDesign.QWERTY_CLASSIC).spaceBelowX[2 * ('b' - 'a')], 1e-3f)
+        assertEquals(6.40f, geometry(PrefsStore.QwertyDesign.QWERTY_CLASSIC).spaceBelowX[2 * ('b' - 'a') + 1], 1e-3f)
         // The number row sits above the letters and changes no Space span.
         for (design in PrefsStore.QwertyDesign.entries) {
             val without = KeyboardLayout.spaceBelowSpans(KeyboardLayout.QWERTY.getRows(includeNumberRow = false, qwertyDesign = design)) { it }
@@ -98,8 +98,8 @@ class MissedSpacePressScoringTest {
     @Test
     fun aLayoutWithTheSameLettersButAnotherSpaceDropsTheOldSpaceReach() {
         val local = TapWordSuggester.fromAssets(TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter)
-        local.updateLayoutGeometry(geometry(PrefsStore.QwertyDesign.CLASSIC), TouchCalibration.Profile(spaceReach = CLASSIC))
-        val classic = geometry(PrefsStore.QwertyDesign.CLASSIC)
+        local.updateLayoutGeometry(geometry(PrefsStore.QwertyDesign.QWERTY_CLASSIC), TouchCalibration.Profile(spaceReach = CLASSIC))
+        val classic = geometry(PrefsStore.QwertyDesign.QWERTY_CLASSIC)
         val otherSpace = KeyGeometry(
             keyX = FloatArray(26) { classic.keyX(it) },
             keyY = FloatArray(26) { classic.keyY(it) },
@@ -116,7 +116,7 @@ class MissedSpacePressScoringTest {
     @Test
     fun onMeasuredClassicAPressOnCIsNotSpace() {
         // Classic Space presses land 4.5 standard deviations right of `c` (real v34 leaks split on `c`).
-        val g = use(PrefsStore.QwertyDesign.CLASSIC, CLASSIC)
+        val g = use(PrefsStore.QwertyDesign.QWERTY_CLASSIC, CLASSIC)
         for ((typed, split) in listOf("outcone" to "out one", "becone" to "be one", "sixcone" to "six one")) {
             val cAt = typed.indexOf('c')
             for (presses in listOf(null, centers(typed, g), withLowPresses(typed, g, cAt))) {
@@ -133,7 +133,7 @@ class MissedSpacePressScoringTest {
 
     @Test
     fun untilMeasuredOnlyALowPressCommitsASplitOnItsOwn() {
-        val g = use(PrefsStore.QwertyDesign.CLASSIC, TouchCalibration.SpaceReach.NONE)
+        val g = use(PrefsStore.QwertyDesign.QWERTY_CLASSIC, TouchCalibration.SpaceReach.NONE)
         for (presses in listOf(null, centers("inbthe", g))) {
             val out = suggester.suggestForBoundary("inbthe", tapPoints = presses)
             assertEquals("in the", out.top().word)
@@ -152,7 +152,7 @@ class MissedSpacePressScoringTest {
     fun beforeMeasurementTheRecordedRecoveriesStillRankFirst() {
         // The field-test words `TapWordSuggesterTest` checks on measured classic, on a fresh layout:
         // the same reading ranks first, and a split from a press that is not low waits for a choice.
-        val g = use(PrefsStore.QwertyDesign.CLASSIC, TouchCalibration.SpaceReach.NONE)
+        val g = use(PrefsStore.QwertyDesign.QWERTY_CLASSIC, TouchCalibration.SpaceReach.NONE)
         for ((typed, expected) in listOf(
             "inbthe" to "in the",
             "oiecebof" to "piece of",
@@ -178,7 +178,7 @@ class MissedSpacePressScoringTest {
     @Test
     fun c16LetterAboveSpaceSplitsWhereHeadOnlyKnewVbn() {
         // Real C16 word: `l` pressed low, where C16 Space presses land; the text went on "it out".
-        val g = use(PrefsStore.QwertyDesign.C16_C9_10K, C16)
+        val g = use(PrefsStore.QwertyDesign.COMPACT_16, C16)
         val out = suggester.suggestForBoundary("itloht", tapPoints = withLowPresses("itloht", g, 2))
         assertEquals("it out", out.top().word)
         assertTrue(out.top().autoCommit)
@@ -189,17 +189,18 @@ class MissedSpacePressScoringTest {
 
     @Test
     fun multiWordChainsSplitOnTheLayoutsLettersAboveSpace() {
-        // R1's `x` sits above Space; presses on it in place of Space chain three words.
-        val g = use(PrefsStore.QwertyDesign.R1_BIG8_QUASI, R1)
-        val out = suggester.suggest("tryxtixreally", tapPoints = withLowPresses("tryxtixreally", g, 3, 6), maxResults = 4)
+        // ES's `f` sits directly above Space; presses on it in place of Space chain three words.
+        val g = geometry(PrefsStore.QwertyDesign.ERGO_PERSONAL)
+        val esReach = TouchCalibration.SpaceReach(count = 40, meanX = g.keyX('f' - 'a'), stdX = 0.35f)
+        use(PrefsStore.QwertyDesign.ERGO_PERSONAL, esReach)
+        val out = suggester.suggest("tryftifreally", tapPoints = withLowPresses("tryftifreally", g, 3, 6), maxResults = 4)
         assertTrue("$out", out.any { it.word == "try it really" })
     }
 
     companion object {
-        // Space presses pulled 2026-12-21: classic at normal height, C16 (10K) and R1 tall.
+        // Space presses pulled 2026-12-21: classic at normal height and C16 (10K) tall.
         private val CLASSIC = TouchCalibration.SpaceReach(count = 405, meanX = 5.89f, stdX = 0.42f)
         private val C16 = TouchCalibration.SpaceReach(count = 955, meanX = 2.62f, stdX = 0.24f)
-        private val R1 = TouchCalibration.SpaceReach(count = 35, meanX = 4.57f, stdX = 0.24f)
 
         private lateinit var suggester: TapWordSuggester
 

@@ -41,7 +41,7 @@ class EnterPressCancelTest {
         // Audit case: 448dp-wide C16 Astra, press Enter at x=400dp and drag to x=370dp (over the
         // right arrow). That is 30dp of travel, under the old 0.45 x letter-width gate (38.8dp
         // there), which let the release send anyway.
-        val bottom = KeyboardLayout.QWERTY.getRows(false, PrefsStore.QwertyDesign.C16_ASTRA_C).last()
+        val bottom = KeyboardLayout.QWERTY.getRows(false, PrefsStore.QwertyDesign.COMPACT_16_ASTRA).last()
         val rects = KeyboardHitTester.computeRowKeyRects(
             widths = bottom.map { it.width }.toFloatArray(),
             isSpacers = bottom.map { it.isSpacer }.toBooleanArray(),

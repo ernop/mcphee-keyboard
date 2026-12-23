@@ -7,8 +7,8 @@ import kotlin.math.roundToInt
 
 /**
  * Pure-Kotlin state, geometry spec derivation, and telemetry formatting for the live stateful
- * [LayoutSwitcherBarView]. All key-size specs (`⌫`, `Del`, columns, merged pairs) derive from
- * [KeyboardLayout] directly so displayed layout info never drifts from runtime geometry.
+ * [LayoutSwitcherBarView] and grouped Settings layout catalog. All key-size specs (`⌫`, `Del`,
+ * rows, merged keys) derive from [KeyboardLayout] directly so displayed info never drifts.
  */
 object KeyboardChangerState {
 
@@ -30,16 +30,25 @@ object KeyboardChangerState {
         val autoCapEnabled: Boolean,
         val hapticsEnabled: Boolean,
         val layoutStats: Map<String, LayoutTelemetryStats> = emptyMap(),
+        val pinnedDesigns: List<PrefsStore.QwertyDesign> = activeDesigns(),
     ) {
         val swapTarget: PrefsStore.QwertyDesign?
             get() = swapTargetFor(design, previousDesign)
 
         val selectedStats: LayoutTelemetryStats?
             get() = layoutStats[design.id]
+
+        /** Everyday quick-switch dock pills: pinned favorites plus the active layout if unpinned. */
+        val dockDesigns: List<PrefsStore.QwertyDesign>
+            get() {
+                val base = pinnedDesigns.ifEmpty { activeDesigns() }
+                return if (design in base) base else base + design
+            }
     }
 
     data class DesignGeometrySpec(
         val rowCount: Int,
+        val letterKeyCount: Int,
         val bkspWidthU: Float,
         val bkspRowPct: Int,
         val delWidthU: Float,
@@ -50,18 +59,25 @@ object KeyboardChangerState {
 
     fun orderedDesigns(): List<PrefsStore.QwertyDesign> = PrefsStore.QwertyDesign.entries
 
+    fun activeDesigns(): List<PrefsStore.QwertyDesign> =
+        PrefsStore.QwertyDesign.entries.filter { it.tier == PrefsStore.LayoutTier.ACTIVE }
+
+    fun labDesigns(): List<PrefsStore.QwertyDesign> =
+        PrefsStore.QwertyDesign.entries.filter { it.tier == PrefsStore.LayoutTier.LAB }
+
+    fun designsByFamily(family: PrefsStore.LayoutFamily): List<PrefsStore.QwertyDesign> =
+        PrefsStore.QwertyDesign.entries.filter { it.family == family }
+
+    fun labSectionsByFamily(): List<Pair<PrefsStore.LayoutFamily, List<PrefsStore.QwertyDesign>>> =
+        PrefsStore.LayoutFamily.entries.mapNotNull { family ->
+            val items = labDesigns().filter { it.family == family }
+            if (items.isEmpty()) null else family to items
+        }
+
     fun designGroups(): Pair<List<PrefsStore.QwertyDesign>, List<PrefsStore.QwertyDesign>> {
         val experimental = PrefsStore.QwertyDesign.entries.filter { it.isExperimental }
         val standard = PrefsStore.QwertyDesign.entries.filterNot { it.isExperimental }
         return experimental to standard
-    }
-
-    /** 3-tier grouping for the chooser pill strip: Combinable QWERTY ladder | Experimental | Standard. */
-    fun designTiers(): Triple<List<PrefsStore.QwertyDesign>, List<PrefsStore.QwertyDesign>, List<PrefsStore.QwertyDesign>> {
-        val combinable = PrefsStore.QwertyDesign.entries.filter { it.isCombinableSeries }
-        val experimental = PrefsStore.QwertyDesign.entries.filter { it.isExperimental && !it.isCombinableSeries }
-        val standard = PrefsStore.QwertyDesign.entries.filterNot { it.isExperimental }
-        return Triple(combinable, experimental, standard)
     }
 
     fun stepDesign(current: PrefsStore.QwertyDesign, delta: Int): PrefsStore.QwertyDesign {
@@ -90,10 +106,12 @@ object KeyboardChangerState {
         var bkspPct = 0
         var delU = 0f
         var delPct = 0
-        val merged = ArrayList<String>(4)
+        var letterKeys = 0
+        val merged = ArrayList<String>(12)
         for (row in rows) {
             val rowSum = row.sumOf { it.width.toDouble() }.toFloat().coerceAtLeast(1f)
             for (k in row) {
+                if (k.isLetterKey) letterKeys++
                 when (k.code) {
                     KeyCode.DELETE -> {
                         bkspU = k.width
@@ -111,6 +129,7 @@ object KeyboardChangerState {
         }
         return DesignGeometrySpec(
             rowCount = rows.size,
+            letterKeyCount = letterKeys,
             bkspWidthU = bkspU,
             bkspRowPct = bkspPct,
             delWidthU = delU,
@@ -121,12 +140,13 @@ object KeyboardChangerState {
     }
 
     fun headerSummary(design: PrefsStore.QwertyDesign, slideTypingEnabled: Boolean): String {
+        val tierTag = if (design.tier == PrefsStore.LayoutTier.LAB) "Lab" else design.family.label
         val swipeHint = when {
-            !design.supportsQwertySwipe -> "Tap-only"
-            slideTypingEnabled -> "Swipe ON"
-            else -> "Swipe OFF"
+            !design.supportsQwertySwipe -> "Tap"
+            slideTypingEnabled -> "Swipe"
+            else -> "No Swipe"
         }
-        return "${design.shortLabel} (${positionLabel(design)}) \u00b7 $swipeHint"
+        return "${design.shortLabel} \u00b7 $tierTag \u00b7 $swipeHint"
     }
 
     /** Line 1 of the Chooser details card: authoritative geometry & design details. */

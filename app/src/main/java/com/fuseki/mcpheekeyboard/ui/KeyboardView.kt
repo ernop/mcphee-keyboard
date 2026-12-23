@@ -217,7 +217,7 @@ class KeyboardView @JvmOverloads constructor(
 
     var currentLayout: KeyboardLayout = KeyboardLayout.QWERTY
         private set
-    private var qwertyDesign: PrefsStore.QwertyDesign = PrefsStore.QwertyDesign.A1_INVERTED_T
+    private var qwertyDesign: PrefsStore.QwertyDesign = PrefsStore.QwertyDesign.COMPACT_16_ASTRA
     private var shiftMode: ShiftMode = ShiftMode.OFF
     private var includeNumberRow: Boolean = false
     private var alphabeticalWithinKey: Boolean = false

@@ -54,7 +54,7 @@ class PressCancelTest {
 
     @Test
     fun c16AstraEnterDragOntoTheRightArrowIsCancelledAtThatSampleWithRightAsItsTarget() {
-        val bottom = KeyboardLayout.QWERTY.getRows(false, PrefsStore.QwertyDesign.C16_ASTRA_C).last()
+        val bottom = KeyboardLayout.QWERTY.getRows(false, PrefsStore.QwertyDesign.COMPACT_16_ASTRA).last()
         val rows = listOf(
             KeyboardHitTester.computeRowKeyRects(
                 widths = bottom.map { it.width }.toFloatArray(),

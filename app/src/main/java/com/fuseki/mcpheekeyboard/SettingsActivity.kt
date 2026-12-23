@@ -16,11 +16,14 @@ import android.view.View
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.view.textservice.TextServicesManager
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.text.TextUtils
+import android.view.Gravity
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
-import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
@@ -46,7 +49,10 @@ import com.fuseki.mcpheekeyboard.llm.LlmResult
 import com.fuseki.mcpheekeyboard.mcphee.AndroidMcPheeLogger
 import com.fuseki.mcpheekeyboard.mcphee.McPheeRuntimeHolder
 import com.fuseki.mcpheekeyboard.swipe.SwipeEngineHolder
+import com.fuseki.mcpheekeyboard.telemetry.LayoutTelemetryStats
 import com.fuseki.mcpheekeyboard.telemetry.TelemetryRepository
+import com.fuseki.mcpheekeyboard.ui.KeyboardChangerState
+import com.fuseki.mcpheekeyboard.ui.LayoutMiniMapView
 import com.fuseki.mcpheekeyboard.writing.WritingArchiveStore
 import com.fuseki.mcpheekeyboard.writing.WritingComposerActivity
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
@@ -89,10 +95,11 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var checkTelemetry: CheckBox
     private lateinit var checkWritingArchive: CheckBox
     private lateinit var textWritingArchiveStatus: TextView
-    private lateinit var designGroup: RadioGroup
+    private lateinit var layoutCatalogContainer: LinearLayout
     private lateinit var heightGroup: RadioGroup
     private lateinit var touchAdaptGroup: RadioGroup
-    private val designEnumToRadioId = HashMap<PrefsStore.QwertyDesign, Int>()
+    private var labCatalogExpanded: Boolean = false
+    private var cachedLayoutStats: Map<String, LayoutTelemetryStats> = emptyMap()
 
     private lateinit var scrollSettings: ScrollView
     private lateinit var textBuildInfo: TextView
@@ -425,35 +432,20 @@ class SettingsActivity : AppCompatActivity() {
         checkHonorAppNoSuggestions = findViewById(R.id.checkHonorAppNoSuggestions)
         checkSlideTyping = findViewById(R.id.checkSlideTyping)
         checkTelemetry = findViewById(R.id.checkTelemetry)
-        designGroup = findViewById(R.id.radioGroupQwertyDesign)
+        layoutCatalogContainer = findViewById(R.id.layoutCatalogContainer)
         heightGroup = findViewById(R.id.radioGroupHeight)
         touchAdaptGroup = findViewById(R.id.radioGroupTouchAdapt)
-
-        val secondaryTint = ContextCompat.getColorStateList(this, R.color.secondary)
-        val primaryTextColor = ContextCompat.getColor(this, R.color.text_primary)
-        val designIdToEnum = HashMap<Int, PrefsStore.QwertyDesign>(PrefsStore.QwertyDesign.entries.size)
-        designGroup.removeAllViews()
-        designEnumToRadioId.clear()
-        for (design in PrefsStore.QwertyDesign.entries) {
-            val rb = RadioButton(this).apply {
-                id = View.generateViewId()
-                text = design.label
-                buttonTintList = secondaryTint
-                setTextColor(primaryTextColor)
-                textSize = 13.5f
-            }
-            designIdToEnum[rb.id] = design
-            designEnumToRadioId[design] = rb.id
-            designGroup.addView(
-                rb,
-                LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                ),
-            )
-        }
+        labCatalogExpanded = prefsStore.qwertyDesign.tier == PrefsStore.LayoutTier.LAB
 
         syncPreferencesFromStore()
+        renderLayoutCatalog()
+        lifecycleScope.launch {
+            runCatching { TelemetryRepository.getInstance(this@SettingsActivity).loadLayoutTelemetryStats() }
+                .onSuccess { stats ->
+                    cachedLayoutStats = stats
+                    renderLayoutCatalog()
+                }
+        }
 
         checkHaptics.setOnCheckedChangeListener { _, isChecked ->
             if (isSyncingPrefViews) return@setOnCheckedChangeListener
@@ -513,13 +505,6 @@ class SettingsActivity : AppCompatActivity() {
             updateTelemetryStatus()
         }
 
-        designGroup.setOnCheckedChangeListener { _, checkedId ->
-            if (isSyncingPrefViews) return@setOnCheckedChangeListener
-            val picked = designIdToEnum[checkedId] ?: return@setOnCheckedChangeListener
-            prefsStore.qwertyDesign = picked
-            updateTelemetryStatus()
-        }
-
         heightGroup.setOnCheckedChangeListener { _, checkedId ->
             if (isSyncingPrefViews) return@setOnCheckedChangeListener
             prefsStore.heightPreset = when (checkedId) {
@@ -541,8 +526,150 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
 
+    private fun renderLayoutCatalog() {
+        if (!::layoutCatalogContainer.isInitialized) return
+        val density = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * density).toInt()
+        val selectedDesign = prefsStore.qwertyDesign
+        val pinnedSet = prefsStore.pinnedLayoutIds.toSet()
+        val accent = ContextCompat.getColor(this, R.color.secondary)
+        val border = ContextCompat.getColor(this, R.color.key_border)
+        val cardBgColor = ContextCompat.getColor(this, R.color.key_background)
+        val specialBg = ContextCompat.getColor(this, R.color.key_special_background)
+        val primaryText = ContextCompat.getColor(this, R.color.text_primary)
+        val secondaryText = ContextCompat.getColor(this, R.color.text_secondary)
+
+        layoutCatalogContainer.removeAllViews()
+
+        fun addSectionHeader(title: String) {
+            val tv = TextView(this).apply {
+                text = title
+                textSize = 12.5f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(secondaryText)
+                setPadding(0, dp(6), 0, dp(4))
+            }
+            layoutCatalogContainer.addView(tv)
+        }
+
+        fun addLayoutCard(design: PrefsStore.QwertyDesign) {
+            val isSelected = design == selectedDesign
+            val isPinned = design.id in pinnedSet
+            val bg = GradientDrawable().apply {
+                setColor(if (isSelected) 0xFFEAF3FD.toInt() else cardBgColor)
+                setStroke(if (isSelected) dp(2).coerceAtLeast(2) else dp(1).coerceAtLeast(1), if (isSelected) accent else border)
+                cornerRadius = dp(8).toFloat()
+            }
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = bg
+                setPadding(dp(8), dp(7), dp(8), dp(7))
+                setOnClickListener {
+                    prefsStore.qwertyDesign = design
+                    renderLayoutCatalog()
+                    updateTelemetryStatus()
+                }
+            }
+
+            val mini = LayoutMiniMapView(this).apply {
+                this.design = design
+            }
+            row.addView(mini, LinearLayout.LayoutParams(dp(64), dp(36)).apply { marginEnd = dp(10) })
+
+            val textCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+            }
+            val title = TextView(this).apply {
+                text = if (isSelected) "\u2713 ${design.label}" else design.label
+                textSize = 13f
+                setTextColor(primaryText)
+                setTypeface(null, if (isSelected) Typeface.BOLD else Typeface.NORMAL)
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            val stats = cachedLayoutStats[design.id]
+            val statsLine = if (stats != null && stats.taps > 0) {
+                KeyboardChangerState.statsLine(stats)
+            } else {
+                design.summary
+            }
+            val sub = TextView(this).apply {
+                text = statsLine
+                textSize = 11.5f
+                setTextColor(secondaryText)
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            textCol.addView(title)
+            textCol.addView(sub)
+            row.addView(textCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
+
+            val pinBg = GradientDrawable().apply {
+                setColor(if (isPinned) specialBg else cardBgColor)
+                setStroke(dp(1).coerceAtLeast(1), border)
+                cornerRadius = dp(6).toFloat()
+            }
+            val pinBtn = TextView(this).apply {
+                text = if (isPinned) "\u2605" else "\u2606"
+                textSize = 15f
+                gravity = Gravity.CENTER
+                setTextColor(if (isPinned) accent else secondaryText)
+                background = pinBg
+                minWidth = dp(34)
+                minHeight = dp(32)
+                contentDescription = if (isPinned) "Unpin ${design.shortLabel}" else "Pin ${design.shortLabel}"
+                setOnClickListener {
+                    prefsStore.togglePinned(design)
+                    renderLayoutCatalog()
+                }
+            }
+            row.addView(pinBtn, LinearLayout.LayoutParams(dp(34), dp(32)))
+
+            layoutCatalogContainer.addView(
+                row,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = dp(6)
+                },
+            )
+        }
+
+        val activeDesigns = KeyboardChangerState.activeDesigns()
+        addSectionHeader("Active Layouts (${activeDesigns.size})")
+        for (design in activeDesigns) {
+            addLayoutCard(design)
+        }
+
+        val labDesigns = KeyboardChangerState.labDesigns()
+        val labToggle = Button(this).apply {
+            text = if (labCatalogExpanded) "Hide Lab Layouts (${labDesigns.size}) \u25b4" else "Show Lab Layouts (${labDesigns.size}) \u25be"
+            setTextColor(primaryText)
+            backgroundTintList = ContextCompat.getColorStateList(this@SettingsActivity, R.color.key_special_background)
+            setOnClickListener {
+                labCatalogExpanded = !labCatalogExpanded
+                renderLayoutCatalog()
+            }
+        }
+        layoutCatalogContainer.addView(
+            labToggle,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(4)
+                bottomMargin = dp(4)
+            },
+        )
+
+        if (labCatalogExpanded) {
+            for ((family, items) in KeyboardChangerState.labSectionsByFamily()) {
+                addSectionHeader("Lab \u00b7 ${family.label} (${items.size})")
+                for (design in items) {
+                    addLayoutCard(design)
+                }
+            }
+        }
+    }
+
     private fun syncPreferencesFromStore() {
-        if (!::designGroup.isInitialized) return
+        if (!::layoutCatalogContainer.isInitialized) return
         isSyncingPrefViews = true
         try {
             checkHaptics.isChecked = prefsStore.hapticsEnabled
@@ -562,12 +689,7 @@ class SettingsActivity : AppCompatActivity() {
             if (::checkWritingArchive.isInitialized) {
                 checkWritingArchive.isChecked = prefsStore.writingArchiveEnabled
             }
-
-            designEnumToRadioId[prefsStore.qwertyDesign]?.let { radioId ->
-                if (designGroup.checkedRadioButtonId != radioId) {
-                    designGroup.check(radioId)
-                }
-            }
+            renderLayoutCatalog()
 
             val heightId = when (prefsStore.heightPreset) {
                 PrefsStore.HeightPreset.COMPACT -> R.id.radioHeightCompact

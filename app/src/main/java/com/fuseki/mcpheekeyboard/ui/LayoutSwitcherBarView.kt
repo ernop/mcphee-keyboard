@@ -8,19 +8,18 @@ import android.view.Gravity
 import android.view.View
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import com.fuseki.mcpheekeyboard.PrefsStore
 import com.fuseki.mcpheekeyboard.R
 
 /**
- * Live, stateful keyboard-changing dock positioned directly above the active typing keys.
- *
- * Unlike full-height drawers ([McpheePanelView], [ClipboardPanelView]), this dock keeps
- * [KeyboardView] and [UnifiedToolAreaView] visible and typable underneath so Ernest can tap
- * through layouts (`R1`-`R5`, `A1`-`A3`, `Classic`), step `◀`/`▶`, A/B swap `⇄`, and toggle
- * height, number row, Voronoi adaptation, swipe, and autocorrect while seeing and testing the
- * real keyboard live in place. Stays open across switches until explicitly dismissed with `Done`.
+ * Live 2-layer keyboard-changing dock positioned directly above the active typing keys:
+ * - Everyday compact dock: `[◀][▶]`, active layout summary, `[⇄ B]` A/B swap, `[Train]`, `[⚙]`,
+ *   `[Done]`, pinned favorites strip, and `[Catalog ▾]` toggle.
+ * - Collapsible Family & Lab Catalog: filterable by Active / family / All (19), each layout shown
+ *   with a lightweight [LayoutMiniMapView], live telemetry stats, `[Pin]`, and `[Train]`.
  */
 class LayoutSwitcherBarView(context: Context) : LinearLayout(context) {
 
@@ -28,6 +27,8 @@ class LayoutSwitcherBarView(context: Context) : LinearLayout(context) {
         fun onSelectQwertyDesign(design: PrefsStore.QwertyDesign)
         fun onStepQwertyDesign(delta: Int)
         fun onSwapPreviousDesign()
+        fun onTogglePinDesign(design: PrefsStore.QwertyDesign) {}
+        fun onTrainDesign(design: PrefsStore.QwertyDesign) {}
         fun onSelectHeightPreset(preset: PrefsStore.HeightPreset)
         fun onToggleNumberRow()
         fun onToggleToolRow() {}
@@ -44,6 +45,16 @@ class LayoutSwitcherBarView(context: Context) : LinearLayout(context) {
         fun onToggleHaptics()
         fun onOpenSettings()
         fun onCloseLayoutChanger()
+    }
+
+    private enum class CatalogFilter(val label: String) {
+        ACTIVE("Active"),
+        COMPACT("Compact"),
+        QWERTY("QWERTY"),
+        MERGED("Merged"),
+        ULTRA("Ultra"),
+        SPLIT("Split"),
+        ALL("All"),
     }
 
     var listener: Listener? = null
@@ -71,8 +82,19 @@ class LayoutSwitcherBarView(context: Context) : LinearLayout(context) {
     private val detailsText: TextView
     private val statsText: TextView
     private val swapBtn: StyledPill
+    private val trainBtn: StyledPill
+    private val catalogToggleBtn: StyledPill
+    private val designRow: LinearLayout
     private val designScroll: HorizontalScrollView
     private val designPills = LinkedHashMap<PrefsStore.QwertyDesign, StyledPill>()
+    private var lastDockDesigns: List<PrefsStore.QwertyDesign> = emptyList()
+
+    private val catalogContainer: LinearLayout
+    private val catalogFilterPills = LinkedHashMap<CatalogFilter, StyledPill>()
+    private val catalogListContainer: LinearLayout
+    private var catalogExpanded: Boolean = false
+    private var selectedFilter: CatalogFilter = CatalogFilter.ACTIVE
+
     private val heightPills = LinkedHashMap<PrefsStore.HeightPreset, StyledPill>()
     private val numRowPill: StyledPill
     private val toolRowPill: StyledPill
@@ -96,20 +118,20 @@ class LayoutSwitcherBarView(context: Context) : LinearLayout(context) {
         setBackgroundColor(bgDeck)
         layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
 
-        // Band 1 (36dp): [◀] [▶]  Active layout summary  [⇄ Prev] [⚙] [Done]
+        // Band 1 (36dp): [◀] [▶]  Active layout summary  [⇄ Prev] [Train] [⚙] [Done]
         val headerRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(bgBar)
             setPadding(dp(4), dp(3), dp(4), dp(3))
         }
-        val prevBtn = makePill("\u25c0", minW = dp(32), padH = dp(6), heightPx = dp(30), textSp = 12f) {
+        val prevBtn = makePill("\u25c0", minW = dp(30), padH = dp(6), heightPx = dp(30), textSp = 12f) {
             listener?.onStepQwertyDesign(-1)
         }.also {
             it.view.contentDescription = "Previous keyboard layout"
             applyStyle(it, bg = specialColor, fg = textPrimary, bold = true, stroke = borderColor)
         }
-        val nextBtn = makePill("\u25b6", minW = dp(32), padH = dp(6), heightPx = dp(30), textSp = 12f) {
+        val nextBtn = makePill("\u25b6", minW = dp(30), padH = dp(6), heightPx = dp(30), textSp = 12f) {
             listener?.onStepQwertyDesign(1)
         }.also {
             it.view.contentDescription = "Next keyboard layout"
@@ -119,7 +141,7 @@ class LayoutSwitcherBarView(context: Context) : LinearLayout(context) {
         headerRow.addView(nextBtn.view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply { marginEnd = dp(6) })
 
         summaryText = TextView(context).apply {
-            textSize = 12f
+            textSize = 11.5f
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             gravity = Gravity.CENTER_VERTICAL
@@ -128,24 +150,33 @@ class LayoutSwitcherBarView(context: Context) : LinearLayout(context) {
         }
         headerRow.addView(summaryText, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply { marginEnd = dp(4) })
 
-        swapBtn = makePill("\u21c4", minW = dp(44), padH = dp(7), heightPx = dp(30), textSp = 12f) {
+        swapBtn = makePill("\u21c4", minW = dp(42), padH = dp(6), heightPx = dp(30), textSp = 11.5f) {
             listener?.onSwapPreviousDesign()
         }.also {
             it.view.contentDescription = "Swap to previous keyboard layout"
             it.view.visibility = View.GONE
             applyStyle(it, bg = cardColor, fg = textPrimary, bold = true, stroke = borderColor)
         }
-        headerRow.addView(swapBtn.view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply { marginEnd = dp(4) })
+        headerRow.addView(swapBtn.view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply { marginEnd = dp(3) })
 
-        val settingsBtn = makePill("\u2699", minW = dp(32), padH = dp(6), heightPx = dp(30), textSp = 13.5f) {
+        trainBtn = makePill("Train", minW = dp(42), padH = dp(7), heightPx = dp(30), textSp = 11.5f) {
+            val active = lastSnapshot?.design ?: PrefsStore.QwertyDesign.COMPACT_16_ASTRA
+            listener?.onTrainDesign(active)
+        }.also {
+            it.view.contentDescription = "Train on current keyboard layout"
+            applyStyle(it, bg = cardColor, fg = accentColor, bold = true, stroke = borderColor)
+        }
+        headerRow.addView(trainBtn.view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply { marginEnd = dp(3) })
+
+        val settingsBtn = makePill("\u2699", minW = dp(30), padH = dp(6), heightPx = dp(30), textSp = 13f) {
             listener?.onOpenSettings()
         }.also {
             it.view.contentDescription = "Open full keyboard settings"
             applyStyle(it, bg = cardColor, fg = textPrimary, bold = false, stroke = borderColor)
         }
-        headerRow.addView(settingsBtn.view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply { marginEnd = dp(4) })
+        headerRow.addView(settingsBtn.view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply { marginEnd = dp(3) })
 
-        val doneBtn = makePill("Done", minW = dp(46), padH = dp(9), heightPx = dp(30), textSp = 12.5f) {
+        val doneBtn = makePill("Done", minW = dp(44), padH = dp(8), heightPx = dp(30), textSp = 12f) {
             listener?.onCloseLayoutChanger()
         }.also {
             it.view.contentDescription = "Close keyboard layout changer"
@@ -154,42 +185,80 @@ class LayoutSwitcherBarView(context: Context) : LinearLayout(context) {
         headerRow.addView(doneBtn.view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)))
         addView(headerRow, LayoutParams(LayoutParams.MATCH_PARENT, dp(36)))
 
-        // Band 2 (40dp): Horizontal scrollable stateful layout chips (C1..C8 Combinables | R1..R5 | A1..A3, Classic)
-        val designRow = LinearLayout(context).apply {
+        // Band 2 (40dp): Everyday Pinned Favorites strip + [Catalog ▾] button
+        val dockRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(4), dp(3), dp(4), dp(3))
         }
-        val (combinable, experimental, standard) = KeyboardChangerState.designTiers()
-        val groups = listOf(combinable, experimental, standard).filter { it.isNotEmpty() }
-        groups.forEachIndexed { gIdx, group ->
-            group.forEachIndexed { idx, design ->
-                val pill = makePill(design.shortLabel, minW = dp(64), padH = dp(10), heightPx = dp(34), textSp = 13f) {
-                    listener?.onSelectQwertyDesign(design)
-                }
-                designPills[design] = pill
-                val isVeryLast = gIdx == groups.lastIndex && idx == group.lastIndex
-                designRow.addView(
-                    pill.view,
-                    LayoutParams(LayoutParams.WRAP_CONTENT, dp(34)).apply {
-                        marginEnd = when {
-                            isVeryLast -> 0
-                            idx == group.lastIndex -> dp(4)
-                            else -> dp(5)
-                        }
-                    },
-                )
-            }
-            if (gIdx < groups.lastIndex) {
-                designRow.addView(makeVerticalDivider(dp(22)))
-            }
+        designRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
         designScroll = HorizontalScrollView(context).apply {
             isHorizontalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_NEVER
             addView(designRow, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
         }
-        addView(designScroll, LayoutParams(LayoutParams.MATCH_PARENT, dp(40)))
+        dockRow.addView(designScroll, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply { marginEnd = dp(4) })
+
+        catalogToggleBtn = makePill("Catalog \u25be", minW = dp(76), padH = dp(8), heightPx = dp(34), textSp = 12f) {
+            setCatalogExpanded(!catalogExpanded)
+        }.also {
+            it.view.contentDescription = "Toggle full layout family and lab catalog"
+            applyStyle(it, bg = specialColor, fg = textPrimary, bold = true, stroke = borderColor)
+        }
+        dockRow.addView(catalogToggleBtn.view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(34)))
+        addView(dockRow, LayoutParams(LayoutParams.MATCH_PARENT, dp(40)))
+
+        // Band 2-catalog (collapsible): Family / Lab catalog with mini-maps
+        catalogContainer = LinearLayout(context).apply {
+            orientation = VERTICAL
+            visibility = View.GONE
+            setPadding(dp(4), dp(2), dp(4), dp(4))
+        }
+        val filterRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(2), 0, dp(4))
+        }
+        CatalogFilter.entries.forEachIndexed { idx, filter ->
+            val pill = makePill(filter.label, minW = dp(52), padH = dp(8), heightPx = dp(28), textSp = 11.5f) {
+                if (selectedFilter != filter) {
+                    selectedFilter = filter
+                    renderCatalog()
+                }
+            }
+            catalogFilterPills[filter] = pill
+            filterRow.addView(
+                pill.view,
+                LayoutParams(LayoutParams.WRAP_CONTENT, dp(28)).apply {
+                    if (idx < CatalogFilter.entries.lastIndex) marginEnd = dp(4)
+                },
+            )
+        }
+        val filterScroll = HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            addView(filterRow, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        }
+        catalogContainer.addView(filterScroll, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+
+        catalogListContainer = LinearLayout(context).apply {
+            orientation = VERTICAL
+        }
+        val catalogScroll = object : ScrollView(context) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val maxH = MeasureSpec.makeMeasureSpec(dp(184), MeasureSpec.AT_MOST)
+                super.onMeasure(widthMeasureSpec, maxH)
+            }
+        }.apply {
+            isVerticalScrollBarEnabled = true
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            addView(catalogListContainer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        }
+        catalogContainer.addView(catalogScroll, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        addView(catalogContainer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
         // Band 2b: Authoritative selected-layout info, details, and real live telemetry stats card
         val infoCardBg = GradientDrawable().apply {
@@ -225,7 +294,7 @@ class LayoutSwitcherBarView(context: Context) : LinearLayout(context) {
             bottomMargin = dp(3)
         })
 
-        // Band 3 (36dp): Live geometry & typing feel toggles (Height | Num Row | Touch Adapt | Swipe | Auto | Caps | Vib)
+        // Band 3 (36dp): Live geometry & typing feel toggles
         val optionsRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -339,6 +408,23 @@ class LayoutSwitcherBarView(context: Context) : LinearLayout(context) {
         addView(bottomDivider, LayoutParams(LayoutParams.MATCH_PARENT, strokePx))
     }
 
+    fun setCatalogExpanded(expanded: Boolean) {
+        if (catalogExpanded == expanded) return
+        catalogExpanded = expanded
+        catalogContainer.visibility = if (expanded) View.VISIBLE else View.GONE
+        catalogToggleBtn.view.text = if (expanded) "Catalog \u25b4" else "Catalog \u25be"
+        applyStyle(
+            pill = catalogToggleBtn,
+            bg = if (expanded) accentColor else specialColor,
+            fg = if (expanded) textOnAccent else textPrimary,
+            bold = true,
+            stroke = if (expanded) null else borderColor,
+        )
+        if (expanded) {
+            renderCatalog()
+        }
+    }
+
     fun render(snapshot: KeyboardChangerState.Snapshot) {
         if (snapshot == lastSnapshot) return
         val designChanged = lastSnapshot?.design != snapshot.design
@@ -357,6 +443,10 @@ class LayoutSwitcherBarView(context: Context) : LinearLayout(context) {
             swapBtn.view.visibility = View.GONE
         }
 
+        val dockList = snapshot.dockDesigns
+        if (dockList != lastDockDesigns) {
+            rebuildDockPills(dockList)
+        }
         designPills.forEach { (design, pill) ->
             val selected = design == snapshot.design
             val targetLabel = if (selected) "\u2713 ${design.shortLabel}" else design.shortLabel
@@ -372,6 +462,10 @@ class LayoutSwitcherBarView(context: Context) : LinearLayout(context) {
             )
         }
 
+        if (catalogExpanded) {
+            renderCatalog()
+        }
+
         heightPills.forEach { (preset, pill) ->
             val selected = preset == snapshot.heightPreset
             applyStyle(
@@ -383,69 +477,14 @@ class LayoutSwitcherBarView(context: Context) : LinearLayout(context) {
             )
         }
 
-        applyStyle(
-            pill = numRowPill,
-            bg = if (snapshot.numberRowEnabled) accentColor else cardColor,
-            fg = if (snapshot.numberRowEnabled) textOnAccent else textPrimary,
-            bold = snapshot.numberRowEnabled,
-            stroke = if (snapshot.numberRowEnabled) null else borderColor,
-        )
-
-        applyStyle(
-            pill = toolRowPill,
-            bg = if (snapshot.showToolRow) accentColor else cardColor,
-            fg = if (snapshot.showToolRow) textOnAccent else textPrimary,
-            bold = snapshot.showToolRow,
-            stroke = if (snapshot.showToolRow) null else borderColor,
-        )
-
-        applyStyle(
-            pill = suggestRowPill,
-            bg = if (snapshot.showSuggestionRow) accentColor else cardColor,
-            fg = if (snapshot.showSuggestionRow) textOnAccent else textPrimary,
-            bold = snapshot.showSuggestionRow,
-            stroke = if (snapshot.showSuggestionRow) null else borderColor,
-        )
-
-        applyStyle(
-            pill = alphaKeysPill,
-            bg = if (snapshot.alphabeticalWithinKey) accentColor else cardColor,
-            fg = if (snapshot.alphabeticalWithinKey) textOnAccent else textPrimary,
-            bold = snapshot.alphabeticalWithinKey,
-            stroke = if (snapshot.alphabeticalWithinKey) null else borderColor,
-        )
-
-        applyStyle(
-            pill = spreadPill,
-            bg = if (snapshot.spreadKeyLetters) accentColor else cardColor,
-            fg = if (snapshot.spreadKeyLetters) textOnAccent else textPrimary,
-            bold = snapshot.spreadKeyLetters,
-            stroke = if (snapshot.spreadKeyLetters) null else borderColor,
-        )
-
-        applyStyle(
-            pill = vowelAccentPill,
-            bg = if (snapshot.vowelAccentEnabled) accentColor else cardColor,
-            fg = if (snapshot.vowelAccentEnabled) textOnAccent else textPrimary,
-            bold = snapshot.vowelAccentEnabled,
-            stroke = if (snapshot.vowelAccentEnabled) null else borderColor,
-        )
-
-        applyStyle(
-            pill = dimRarePill,
-            bg = if (snapshot.muteRareLetters) accentColor else cardColor,
-            fg = if (snapshot.muteRareLetters) textOnAccent else textPrimary,
-            bold = snapshot.muteRareLetters,
-            stroke = if (snapshot.muteRareLetters) null else borderColor,
-        )
-
-        applyStyle(
-            pill = capsKeysPill,
-            bg = if (snapshot.alwaysUppercaseKeys) accentColor else cardColor,
-            fg = if (snapshot.alwaysUppercaseKeys) textOnAccent else textPrimary,
-            bold = snapshot.alwaysUppercaseKeys,
-            stroke = if (snapshot.alwaysUppercaseKeys) null else borderColor,
-        )
+        applyToggleStyle(numRowPill, snapshot.numberRowEnabled)
+        applyToggleStyle(toolRowPill, snapshot.showToolRow)
+        applyToggleStyle(suggestRowPill, snapshot.showSuggestionRow)
+        applyToggleStyle(alphaKeysPill, snapshot.alphabeticalWithinKey)
+        applyToggleStyle(spreadPill, snapshot.spreadKeyLetters)
+        applyToggleStyle(vowelAccentPill, snapshot.vowelAccentEnabled)
+        applyToggleStyle(dimRarePill, snapshot.muteRareLetters)
+        applyToggleStyle(capsKeysPill, snapshot.alwaysUppercaseKeys)
 
         adaptPills.forEach { (mode, pill) ->
             val selected = mode == snapshot.touchAdaptMode
@@ -473,33 +512,143 @@ class LayoutSwitcherBarView(context: Context) : LinearLayout(context) {
             stroke = if (swipeActive) null else borderColor,
         )
 
-        applyStyle(
-            pill = autoCorrectPill,
-            bg = if (snapshot.autoCorrectEnabled) accentColor else cardColor,
-            fg = if (snapshot.autoCorrectEnabled) textOnAccent else textPrimary,
-            bold = snapshot.autoCorrectEnabled,
-            stroke = if (snapshot.autoCorrectEnabled) null else borderColor,
-        )
-
-        applyStyle(
-            pill = autoCapPill,
-            bg = if (snapshot.autoCapEnabled) accentColor else cardColor,
-            fg = if (snapshot.autoCapEnabled) textOnAccent else textPrimary,
-            bold = snapshot.autoCapEnabled,
-            stroke = if (snapshot.autoCapEnabled) null else borderColor,
-        )
-
-        applyStyle(
-            pill = hapticsPill,
-            bg = if (snapshot.hapticsEnabled) accentColor else cardColor,
-            fg = if (snapshot.hapticsEnabled) textOnAccent else textPrimary,
-            bold = snapshot.hapticsEnabled,
-            stroke = if (snapshot.hapticsEnabled) null else borderColor,
-        )
+        applyToggleStyle(autoCorrectPill, snapshot.autoCorrectEnabled)
+        applyToggleStyle(autoCapPill, snapshot.autoCapEnabled)
+        applyToggleStyle(hapticsPill, snapshot.hapticsEnabled)
 
         if (designChanged || lastScrolledDesign != snapshot.design) {
             lastScrolledDesign = snapshot.design
             scrollDesignIntoView(snapshot.design)
+        }
+    }
+
+    private fun rebuildDockPills(designs: List<PrefsStore.QwertyDesign>) {
+        lastDockDesigns = designs
+        designRow.removeAllViews()
+        designPills.clear()
+        designs.forEachIndexed { idx, design ->
+            val pill = makePill(design.shortLabel, minW = dp(60), padH = dp(9), heightPx = dp(34), textSp = 12.5f) {
+                listener?.onSelectQwertyDesign(design)
+            }
+            designPills[design] = pill
+            designRow.addView(
+                pill.view,
+                LayoutParams(LayoutParams.WRAP_CONTENT, dp(34)).apply {
+                    if (idx < designs.lastIndex) marginEnd = dp(5)
+                },
+            )
+        }
+    }
+
+    private fun renderCatalog() {
+        val snap = lastSnapshot ?: return
+        catalogFilterPills.forEach { (filter, pill) ->
+            val selected = filter == selectedFilter
+            applyStyle(
+                pill = pill,
+                bg = if (selected) accentColor else cardColor,
+                fg = if (selected) textOnAccent else textPrimary,
+                bold = selected,
+                stroke = if (selected) null else borderColor,
+            )
+        }
+
+        val designs = when (selectedFilter) {
+            CatalogFilter.ACTIVE -> KeyboardChangerState.activeDesigns()
+            CatalogFilter.COMPACT -> KeyboardChangerState.designsByFamily(PrefsStore.LayoutFamily.COMPACT)
+            CatalogFilter.QWERTY -> KeyboardChangerState.designsByFamily(PrefsStore.LayoutFamily.QWERTY)
+            CatalogFilter.MERGED -> KeyboardChangerState.designsByFamily(PrefsStore.LayoutFamily.MERGED)
+            CatalogFilter.ULTRA -> KeyboardChangerState.designsByFamily(PrefsStore.LayoutFamily.ULTRA)
+            CatalogFilter.SPLIT -> KeyboardChangerState.designsByFamily(PrefsStore.LayoutFamily.SPLIT)
+            CatalogFilter.ALL -> KeyboardChangerState.orderedDesigns()
+        }
+
+        val pinnedSet = snap.pinnedDesigns.toSet()
+        catalogListContainer.removeAllViews()
+        for (design in designs) {
+            val isSelected = design == snap.design
+            val isPinned = design in pinnedSet
+            val cardBg = GradientDrawable().apply {
+                setColor(if (isSelected) 0xFFEAF3FD.toInt() else cardColor)
+                setStroke(if (isSelected) dp(2).coerceAtLeast(2) else strokePx, if (isSelected) accentColor else borderColor)
+                cornerRadius = cornerPx
+            }
+            val row = LinearLayout(context).apply {
+                orientation = HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = cardBg
+                setPadding(dp(6), dp(5), dp(6), dp(5))
+                setOnClickListener { listener?.onSelectQwertyDesign(design) }
+            }
+
+            val miniMap = LayoutMiniMapView(context).apply {
+                this.design = design
+            }
+            row.addView(miniMap, LayoutParams(dp(54), dp(30)).apply { marginEnd = dp(8) })
+
+            val textCol = LinearLayout(context).apply {
+                orientation = VERTICAL
+            }
+            val tierBadge = if (design.tier == PrefsStore.LayoutTier.LAB) " \u00b7 Lab" else ""
+            val title = TextView(context).apply {
+                text = "${design.shortLabel} (${design.letterKeyCount} keys$tierBadge)"
+                textSize = 12f
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setTextColor(textPrimary)
+                typeface = if (isSelected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            }
+            val stats = snap.layoutStats[design.id]
+            val subText = if (stats != null && stats.taps > 0) {
+                "${design.summary} \u00b7 ${stats.taps} taps"
+            } else {
+                design.summary
+            }
+            val sub = TextView(context).apply {
+                text = subText
+                textSize = 10.5f
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setTextColor(textSecondary)
+            }
+            textCol.addView(title, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            textCol.addView(sub, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            row.addView(textCol, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
+
+            val pinPill = makePill(
+                label = if (isPinned) "\u2605" else "\u2606",
+                minW = dp(30),
+                padH = dp(6),
+                heightPx = dp(28),
+                textSp = 13f,
+            ) {
+                listener?.onTogglePinDesign(design)
+            }.also {
+                it.view.contentDescription = if (isPinned) "Unpin ${design.shortLabel}" else "Pin ${design.shortLabel}"
+                applyStyle(
+                    pill = it,
+                    bg = if (isPinned) specialColor else cardColor,
+                    fg = if (isPinned) accentColor else textSecondary,
+                    bold = isPinned,
+                    stroke = borderColor,
+                )
+            }
+            row.addView(pinPill.view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(28)).apply { marginEnd = dp(4) })
+
+            val rowTrain = makePill("Train", minW = dp(40), padH = dp(6), heightPx = dp(28), textSp = 11f) {
+                listener?.onTrainDesign(design)
+            }.also {
+                it.view.contentDescription = "Train on ${design.shortLabel}"
+                applyStyle(it, bg = cardColor, fg = accentColor, bold = true, stroke = borderColor)
+            }
+            row.addView(rowTrain.view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(28)))
+
+            catalogListContainer.addView(
+                row,
+                LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = dp(4)
+                },
+            )
         }
     }
 
@@ -519,6 +668,16 @@ class LayoutSwitcherBarView(context: Context) : LinearLayout(context) {
             val centeredX = (target.left + target.width / 2 - viewW / 2).coerceAtLeast(0)
             designScroll.smoothScrollTo(centeredX, 0)
         }
+    }
+
+    private fun applyToggleStyle(pill: StyledPill, active: Boolean) {
+        applyStyle(
+            pill = pill,
+            bg = if (active) accentColor else cardColor,
+            fg = if (active) textOnAccent else textPrimary,
+            bold = active,
+            stroke = if (active) null else borderColor,
+        )
     }
 
     private fun makePill(

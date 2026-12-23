@@ -40,7 +40,7 @@ class MergedKeyTouchCalibrationTest {
 
     @Test
     fun everyLetterOfAMergedKeySitsWhereThatKeyIsPressed() {
-        val design = PrefsStore.QwertyDesign.C16_ASTRA_C
+        val design = PrefsStore.QwertyDesign.COMPACT_16_ASTRA
         val geometry = KeyboardLayout.computeKeyGeometry(design)
         val keys = letterKeys(design)
         val qwer = keys.single { 'w' in it.letters }
@@ -72,7 +72,7 @@ class MergedKeyTouchCalibrationTest {
 
     @Test
     fun keysWithOneLetterEachKeepTheirOwnCalibration() {
-        val design = PrefsStore.QwertyDesign.CLASSIC
+        val design = PrefsStore.QwertyDesign.QWERTY_CLASSIC
         val geometry = KeyboardLayout.computeKeyGeometry(design)
         val profile = TouchCalibration.buildFromSamples(pressesRight(design) { if (it == 'w') -0.15f else 0.15f }, geometry)
         val suggester = suggester()
@@ -87,9 +87,9 @@ class MergedKeyTouchCalibrationTest {
 
     @Test
     fun aKeysCalibrationIsTheEntryUnderTheOneLetterItRecords() {
-        val geometry = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.C16_ASTRA_C)
+        val geometry = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.COMPACT_16_ASTRA)
         val recorded = TouchCalibration.buildFromSamples(
-            pressesRight(PrefsStore.QwertyDesign.C16_ASTRA_C) { 0.1f },
+            pressesRight(PrefsStore.QwertyDesign.COMPACT_16_ASTRA) { 0.1f },
             geometry,
         )
         assertSame(recorded.forChar('e'), recorded.forKey("qwer"))

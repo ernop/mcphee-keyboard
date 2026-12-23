@@ -19,8 +19,8 @@ import kotlin.math.abs
 class TelemetrySchemaV3Test {
 
     @Test
-    fun telemetrySchemaVersionIsV7AndVacuumVersionCheckWorks() {
-        assertEquals(7, TelemetryStore.DB_VERSION)
+    fun telemetrySchemaVersionIsV8AndVacuumVersionCheckWorks() {
+        assertEquals(8, TelemetryStore.DB_VERSION)
         assertTrue(TelemetryStore.supportsVacuumInto("3.42.0"))
         assertTrue(TelemetryStore.supportsVacuumInto("3.27.0"))
         assertTrue(TelemetryStore.supportsVacuumInto("4.0.1"))
@@ -58,7 +58,7 @@ class TelemetrySchemaV3Test {
             touchPressure = 0.72f,
             adaptedActive = true,
             layerBefore = "QWERTY",
-            geometryId = KeyboardLayout.geometryId(PrefsStore.QwertyDesign.C3_COMB_3),
+            geometryId = KeyboardLayout.geometryId(PrefsStore.QwertyDesign.MERGE_06),
         )
         assertEquals(72L, m.durationMs)
         assertEquals(0, m.keyRow)
@@ -71,7 +71,7 @@ class TelemetrySchemaV3Test {
         assertTrue(m.rolloverRelease)
         assertTrue(m.adaptedActive)
         assertEquals("QWERTY", m.layerBefore)
-        assertEquals(KeyboardLayout.geometryId(PrefsStore.QwertyDesign.C3_COMB_3), m.geometryId)
+        assertEquals(KeyboardLayout.geometryId(PrefsStore.QwertyDesign.MERGE_06), m.geometryId)
         assertEquals(-0.35f, m.touchAngleRad!!, 1e-4f)
         assertEquals(54.0f, m.touchMajorPx!!, 1e-4f)
 
@@ -160,7 +160,7 @@ class TelemetrySchemaV3Test {
     @Test
     fun touchCalibrationProfilePreservesGeometryKeyIsolation() {
         val samples = mutableListOf<Triple<Char, Float, Float>>()
-        val geom = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.C3_COMB_3)
+        val geom = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.MERGE_06)
         for (ch in listOf('e', 't', 'a', 'o', 'n')) {
             val idx = ch - 'a'
             repeat(15) { samples.add(Triple(ch, geom.keyX(idx) + 0.08f, geom.keyY(idx))) }
@@ -168,10 +168,10 @@ class TelemetrySchemaV3Test {
         val profile = TouchCalibration.buildFromSamples(
             samples = samples,
             geometry = geom,
-            geometryKey = "c3_comb_3:normal",
+            geometryKey = "merge_06:normal",
         )
         assertTrue(profile.isReady)
-        assertEquals("c3_comb_3:normal", profile.geometryKey)
+        assertEquals("merge_06:normal", profile.geometryKey)
     }
 
     @Test
@@ -181,7 +181,7 @@ class TelemetrySchemaV3Test {
             TestLexiconAssets.bigramsText,
             TestLexiconAssets.lexiconFilter,
         )
-        for (design in listOf(PrefsStore.QwertyDesign.R2_MERGED_QWERTY, PrefsStore.QwertyDesign.C3_COMB_3)) {
+        for (design in listOf(PrefsStore.QwertyDesign.MERGE_03_JK, PrefsStore.QwertyDesign.MERGE_06)) {
             val geom = KeyboardLayout.computeKeyGeometry(design)
             decoder.updateLayoutGeometry(geom)
             // Synthesize a clean glide along this layout's actual coordinates for "world"
@@ -197,7 +197,7 @@ class TelemetrySchemaV3Test {
 
     @Test
     fun allDesignsProvideComplete26LetterGeometryForTelemetry() {
-        assertEquals(41, PrefsStore.QwertyDesign.entries.size)
+        assertEquals(19, PrefsStore.QwertyDesign.entries.size)
         for (design in PrefsStore.QwertyDesign.entries) {
             val geom = KeyboardLayout.computeKeyGeometry(design)
             for (ch in 'a'..'z') {
@@ -210,11 +210,7 @@ class TelemetrySchemaV3Test {
             val rows = KeyboardLayout.QWERTY.getRows(includeNumberRow = false, qwertyDesign = design)
             val spaceKeys = rows.flatten().filter { it.code == com.fuseki.mcpheekeyboard.ui.KeyCode.SPACE }
             assertNotNull(spaceKeys.firstOrNull())
-            if (design == PrefsStore.QwertyDesign.R4_KALQ) {
-                assertEquals("R4 KALQ should expose dual split Space keys", 2, spaceKeys.size)
-            } else {
-                assertEquals("${design.id} should expose 1 Space key", 1, spaceKeys.size)
-            }
+            assertEquals("${design.id} should expose 1 Space key", 1, spaceKeys.size)
         }
     }
 

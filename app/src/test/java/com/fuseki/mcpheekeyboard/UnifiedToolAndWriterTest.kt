@@ -108,28 +108,12 @@ class UnifiedToolAndWriterTest {
         for (design in PrefsStore.QwertyDesign.entries) {
             val spec = KeyboardChangerState.geometrySpec(design)
             assertTrue("${design.name} must have positive rowCount", spec.rowCount in 4..5)
-            assertTrue("${design.name} must have positive Backspace", spec.bkspWidthU > 0f && spec.bkspRowPct >= 8)
-            assertTrue("${design.name} must have positive Del", spec.delWidthU > 0f && spec.delRowPct >= 8)
-            if (design != PrefsStore.QwertyDesign.A3_ONE_HANDED) {
-                // C16b and C16c deliberately trade Backspace/Del width (13% / 9-11%) to center the 10 letter keys.
-                val isCenteredC16 = design == PrefsStore.QwertyDesign.C16B_CENTERED ||
-                    design == PrefsStore.QwertyDesign.C16C_ASTRA
-                val minBkspPct = if (isCenteredC16) 13 else 14
-                assertTrue(
-                    "${design.name} Backspace should be >= $minBkspPct% of row width, got ${spec.bkspRowPct}% (${spec.bkspWidthU}u)",
-                    spec.bkspRowPct >= minBkspPct,
-                )
-                // C9-C15 place normal-width (1.0u, >=12%) Del on Row 1 beneath top-row Backspace; C16b/C16c trade Del down to 9-11%.
-                val minDelPct = when {
-                    isCenteredC16 -> 9
-                    design.isCombinableSeries && design.ordinal >= PrefsStore.QwertyDesign.C9_SUPER_NAV.ordinal -> 12
-                    else -> 14
-                }
-                assertTrue(
-                    "${design.name} Del should be >= $minDelPct% of row width, got ${spec.delRowPct}% (${spec.delWidthU}u)",
-                    spec.delRowPct >= minDelPct,
-                )
-            }
+            assertTrue("${design.name} must have positive Backspace", spec.bkspWidthU > 0f && spec.bkspRowPct >= 14)
+            val minDelPct = if (design.isCombinableSeries) 12 else 14
+            assertTrue(
+                "${design.name} Del should be >= $minDelPct% of row width, got ${spec.delRowPct}% (${spec.delWidthU}u)",
+                spec.delWidthU > 0f && spec.delRowPct >= minDelPct,
+            )
             val details = KeyboardChangerState.detailsLine(design)
             assertTrue(details.contains("\u232b"))
             assertTrue(details.contains("Del"))

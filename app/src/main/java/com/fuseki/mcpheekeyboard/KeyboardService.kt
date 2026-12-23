@@ -746,6 +746,13 @@ class KeyboardService :
             openTelemetrySessionIfNeeded(openReason = "view_start")
         }
         layoutChangerOpen = prefsStore.layoutChangerOpen
+        val retiredNotice = prefsStore.pendingRetiredLayoutNotice
+        if (retiredNotice != null) {
+            prefsStore.pendingRetiredLayoutNotice = null
+            layoutChangerOpen = true
+            layoutSwitcherBarView?.setCatalogExpanded(true)
+            showTransientNotice("Layout '$retiredNotice' was retired; using ${prefsStore.qwertyDesign.shortLabel}")
+        }
         applyPrefsToViews()
         refreshTouchCalibrationAsync(force = false)
         applyLightNavigationBar()
@@ -3133,6 +3140,16 @@ class KeyboardService :
         switchQwertyDesignLive(target, controlName = "layout_changer_swap_prev", action = "swap_prev")
     }
 
+    override fun onTogglePinDesign(design: PrefsStore.QwertyDesign) {
+        val nowPinned = prefsStore.togglePinned(design)
+        recordUiTelemetry(
+            "layout_changer_pin",
+            if (nowPinned) "pin" else "unpin",
+            settingSummary = design.id,
+        )
+        renderLayoutSwitcher()
+    }
+
     override fun onSelectHeightPreset(preset: PrefsStore.HeightPreset) {
         if (prefsStore.heightPreset == preset) return
         prefsStore.heightPreset = preset
@@ -5210,7 +5227,7 @@ class KeyboardService :
     private fun effectiveQwertyDesign(): PrefsStore.QwertyDesign {
         val chosen = prefsStore.qwertyDesign
         return if (currentFieldIsPassword && KeyboardLayout.computeKeyGeometry(chosen).hasMergedKeys) {
-            PrefsStore.QwertyDesign.CLASSIC
+            PrefsStore.QwertyDesign.QWERTY_CLASSIC
         } else {
             chosen
         }
@@ -7530,6 +7547,7 @@ class KeyboardService :
                 autoCapEnabled = prefsStore.autoCapEnabled,
                 hapticsEnabled = prefsStore.hapticsEnabled,
                 layoutStats = latestLayoutStats,
+                pinnedDesigns = prefsStore.pinnedDesigns(),
             ),
         )
     }

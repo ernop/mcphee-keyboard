@@ -8,6 +8,10 @@ class PrefsStore(context: Context) {
 
     private val prefs: SharedPreferences = openDeviceProtectedPrefs(context.applicationContext)
 
+    init {
+        migrateLegacyLayoutsIfNeeded()
+    }
+
     private fun openDeviceProtectedPrefs(appContext: Context): SharedPreferences {
         val deContext = appContext.createDeviceProtectedStorageContext()
         val userManager = appContext.getSystemService(UserManager::class.java)
@@ -16,6 +20,37 @@ class PrefsStore(context: Context) {
             deContext.moveSharedPreferencesFrom(appContext, PREFS_NAME)
         }
         return deContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    }
+
+    /**
+     * One-time transactional migration from historical layout IDs (`c16_astra_c`, `a1_inverted_t`,
+     * etc.) to the reorganized 19-layout canonical IDs. If the user's saved layout was retired,
+     * records its ID in [pendingRetiredLayoutNotice] so the UI informs the user explicitly instead
+     * of failing silently.
+     */
+    private fun migrateLegacyLayoutsIfNeeded() {
+        if (prefs.getBoolean(KEY_LAYOUT_MIGRATED_V2, false)) return
+        val rawCurrent = prefs.getString(KEY_QWERTY_DESIGN, null)
+        val rawPrev = prefs.getString(KEY_PREVIOUS_QWERTY_DESIGN, null)
+        val editor = prefs.edit().putBoolean(KEY_LAYOUT_MIGRATED_V2, true)
+
+        if (rawCurrent != null) {
+            val mapped = LayoutLineage.canonicalIdFor(rawCurrent)
+            if (mapped != null) {
+                editor.putString(KEY_QWERTY_DESIGN, mapped)
+            } else if (QwertyDesign.findByIdOrNull(rawCurrent) == null) {
+                editor.putString(KEY_QWERTY_DESIGN, QwertyDesign.COMPACT_16_ASTRA.id)
+                editor.putString(KEY_RETIRED_LAYOUT_NOTICE, rawCurrent)
+            }
+        }
+        if (rawPrev != null) {
+            val mappedPrev = LayoutLineage.canonicalIdFor(rawPrev)
+            when {
+                mappedPrev != null -> editor.putString(KEY_PREVIOUS_QWERTY_DESIGN, mappedPrev)
+                QwertyDesign.findByIdOrNull(rawPrev) == null -> editor.remove(KEY_PREVIOUS_QWERTY_DESIGN)
+            }
+        }
+        editor.apply()
     }
 
     fun registerChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) {
@@ -101,12 +136,21 @@ class PrefsStore(context: Context) {
             editor.apply()
         }
 
+    var pendingRetiredLayoutNotice: String?
+        get() = prefs.getString(KEY_RETIRED_LAYOUT_NOTICE, null)?.takeIf { it.isNotBlank() }
+        set(value) {
+            val editor = prefs.edit()
+            if (value.isNullOrBlank()) editor.remove(KEY_RETIRED_LAYOUT_NOTICE)
+            else editor.putString(KEY_RETIRED_LAYOUT_NOTICE, value)
+            editor.apply()
+        }
+
     var heightPreset: HeightPreset
         get() = HeightPreset.fromId(prefs.getString(KEY_HEIGHT_PRESET, HeightPreset.NORMAL.id))
         set(value) = prefs.edit().putString(KEY_HEIGHT_PRESET, value.id).apply()
 
     var qwertyDesign: QwertyDesign
-        get() = QwertyDesign.fromId(prefs.getString(KEY_QWERTY_DESIGN, QwertyDesign.A1_INVERTED_T.id))
+        get() = QwertyDesign.fromId(prefs.getString(KEY_QWERTY_DESIGN, QwertyDesign.COMPACT_16_ASTRA.id))
         set(value) {
             val current = qwertyDesign
             val editor = prefs.edit().putString(KEY_QWERTY_DESIGN, value.id)
@@ -118,7 +162,7 @@ class PrefsStore(context: Context) {
 
     var previousQwertyDesign: QwertyDesign?
         get() = prefs.getString(KEY_PREVIOUS_QWERTY_DESIGN, null)?.let { savedId ->
-            QwertyDesign.entries.firstOrNull { it.id == savedId }
+            QwertyDesign.findByIdOrNull(savedId)
         }
         set(value) {
             val editor = prefs.edit()
@@ -126,6 +170,42 @@ class PrefsStore(context: Context) {
             else editor.putString(KEY_PREVIOUS_QWERTY_DESIGN, value.id)
             editor.apply()
         }
+
+    var pinnedLayoutIds: List<String>
+        get() {
+            val raw = prefs.getString(KEY_PINNED_LAYOUTS, null)
+            if (raw.isNullOrBlank()) {
+                return QwertyDesign.entries.filter { it.tier == LayoutTier.ACTIVE }.map { it.id }
+            }
+            val parsed = raw.split(',')
+                .map { it.trim() }
+                .mapNotNull { id -> QwertyDesign.findByIdOrNull(id)?.id }
+                .distinct()
+            return parsed.ifEmpty { QwertyDesign.entries.filter { it.tier == LayoutTier.ACTIVE }.map { it.id } }
+        }
+        set(value) {
+            val clean = value.mapNotNull { QwertyDesign.findByIdOrNull(it)?.id }.distinct()
+            prefs.edit().putString(KEY_PINNED_LAYOUTS, clean.joinToString(",")).apply()
+        }
+
+    fun pinnedDesigns(): List<QwertyDesign> =
+        pinnedLayoutIds.mapNotNull { QwertyDesign.findByIdOrNull(it) }
+
+    fun isPinned(design: QwertyDesign): Boolean = design.id in pinnedLayoutIds
+
+    fun togglePinned(design: QwertyDesign): Boolean {
+        val current = pinnedLayoutIds.toMutableList()
+        val nowPinned = if (design.id in current) {
+            if (current.size <= 1) return true
+            current.remove(design.id)
+            false
+        } else {
+            current.add(design.id)
+            true
+        }
+        pinnedLayoutIds = current
+        return nowPinned
+    }
 
     var layoutChangerOpen: Boolean
         get() = prefs.getBoolean(KEY_LAYOUT_CHANGER_OPEN, false)
@@ -174,463 +254,320 @@ class PrefsStore(context: Context) {
         }
     }
 
+    enum class LayoutFamily(val id: String, val label: String) {
+        COMPACT("compact", "Compact"),
+        QWERTY("qwerty", "QWERTY"),
+        MERGED("merged", "Merged"),
+        ULTRA("ultra", "Ultra"),
+        SPLIT("split", "Split"),
+    }
+
+    enum class LayoutTier {
+        ACTIVE,
+        LAB,
+    }
+
+    /**
+     * Authoritative 19-layout catalog (6 Active + 13 Lab).
+     *
+     * Naming invariant for merged/compact/ultra keyboards: `C<N>` means `N = 26 - letterKeyCount`
+     * (e.g. `C16` = 10 letter keys, `C17` = 9, `C14` = 12, `C8N` = 18). Suffix letters identify the
+     * design axis (`A` Astra balanced, `X` collision-regrouped, `R` dedicated R, `Q` QWERTY-local,
+     * `V` vowel split/row, `H` high Space, `N` nav, `J` j·k merge). Full QWERTY uses `QT`/`QN`/`QW`,
+     * and personal split uses `ES`.
+     */
     enum class QwertyDesign(
         val id: String,
         val label: String,
         val shortLabel: String,
         val chipCode: String,
         val summary: String,
-        val hasTopLevelNav: Boolean,
+        val family: LayoutFamily,
+        val tier: LayoutTier,
+        val letterKeyCount: Int,
+        val hasTopLevelNav: Boolean = false,
         val supportsQwertySwipe: Boolean = true,
-        val isExperimental: Boolean = false,
-        val isCombinableSeries: Boolean = false,
     ) {
-        C1_COMB_1(
-            id = "c1_comb_1",
-            label = "C1: QWERTY +1 Pair (q\u00b7w · 0% err, 9-col top, large Del/\u232b)",
-            shortLabel = "C1 (1pr)",
-            chipCode = "C1",
-            summary = "1 pair q\u00b7w \u00b7 0% err \u00b7 9-col top",
-            hasTopLevelNav = false,
-            supportsQwertySwipe = true,
-            isExperimental = true,
-            isCombinableSeries = true,
+        // --- Active (6 everyday & A/B challenger keyboards) ---
+        COMPACT_16_ASTRA(
+            id = "compact_16_astra",
+            label = "C16A: Astra (10 keys, balanced controls)",
+            shortLabel = "C16A Astra",
+            chipCode = "C16A",
+            summary = "10 keys \u00b7 balanced daily driver \u00b7 43% Space",
+            family = LayoutFamily.COMPACT,
+            tier = LayoutTier.ACTIVE,
+            letterKeyCount = 10,
         ),
-        C2_COMB_2(
-            id = "c2_comb_2",
-            label = "C2: QWERTY +2 Pairs (q\u00b7w, z\u00b7x · 0% err, 2.15u \u232b + Del + ?/!)",
-            shortLabel = "C2 (2pr)",
-            chipCode = "C2",
-            summary = "2 pairs q\u00b7w z\u00b7x \u00b7 0% err \u00b7 ?/!",
-            hasTopLevelNav = false,
-            supportsQwertySwipe = true,
-            isExperimental = true,
-            isCombinableSeries = true,
+        COMPACT_16_LOCAL(
+            id = "compact_16_local",
+            label = "C16X: Astra Local (10 keys, collision-regrouped low deck)",
+            shortLabel = "C16X Local",
+            chipCode = "C16X",
+            summary = "10 keys \u00b7 collision-regrouped low deck",
+            family = LayoutFamily.COMPACT,
+            tier = LayoutTier.ACTIVE,
+            letterKeyCount = 10,
         ),
-        C3_COMB_3(
-            id = "c3_comb_3",
-            label = "C3: QWERTY +3 Pairs (q\u00b7w, i\u00b7j, z\u00b7x · 0% err, 1 merge/row, bigger A-row)",
-            shortLabel = "C3 (3pr)",
-            chipCode = "C3",
-            summary = "3 pairs q\u00b7w i\u00b7j z\u00b7x \u00b7 0% err",
-            hasTopLevelNav = false,
-            supportsQwertySwipe = true,
-            isExperimental = true,
-            isCombinableSeries = true,
+        COMPACT_15_SPLIT_R(
+            id = "compact_15_split_r",
+            label = "C15R: Split R (11 keys, dedicated R low deck)",
+            shortLabel = "C15R Split R",
+            chipCode = "C15R",
+            summary = "11 keys \u00b7 dedicated R \u00b7 safe top punctuation",
+            family = LayoutFamily.COMPACT,
+            tier = LayoutTier.ACTIVE,
+            letterKeyCount = 11,
         ),
-        C3S_RARE_SUPER(
-            id = "c3s_rare_super",
-            label = "C3S: QWERTY Rare Superkey (j\u00b7q\u00b7x\u00b7z · 0% err, 22 pure keys + big Del/\u232b)",
-            shortLabel = "C3S Rare4",
-            chipCode = "C3S",
-            summary = "Superkey j\u00b7q\u00b7x\u00b7z \u00b7 22 pure keys \u00b7 0% err",
-            hasTopLevelNav = false,
-            supportsQwertySwipe = true,
-            isExperimental = true,
-            isCombinableSeries = true,
+        COMPACT_14_LOCAL(
+            id = "compact_14_local",
+            label = "C14Q: Q-Local (12 keys, QWERTY zones, max 3/key)",
+            shortLabel = "C14Q Local",
+            chipCode = "C14Q",
+            summary = "12 keys \u00b7 QWERTY-local low deck \u00b7 max 3/key",
+            family = LayoutFamily.COMPACT,
+            tier = LayoutTier.ACTIVE,
+            letterKeyCount = 12,
         ),
-        C4_COMB_4(
-            id = "c4_comb_4",
-            label = "C4: 8-Col QWERTY +4 Pairs (a\u00b7q, i\u00b7j, y\u00b7u, z\u00b7x · 0% err, -65% slips)",
-            shortLabel = "C4 (4pr)",
-            chipCode = "C4",
-            summary = "8-col \u00b7 a\u00b7q i\u00b7j y\u00b7u z\u00b7x \u00b7 0% err",
-            hasTopLevelNav = false,
-            supportsQwertySwipe = true,
-            isExperimental = true,
-            isCombinableSeries = true,
-        ),
-        C6_COMB_6(
-            id = "c6_comb_6",
-            label = "C6: 7-Col Mega QWERTY +6 Pairs (a\u00b7q, w\u00b7e, i\u00b7j, o\u00b7k, y\u00b7u, z\u00b7x · 99.97%)",
-            shortLabel = "C6 (6pr)",
-            chipCode = "C6",
-            summary = "7-col mega \u00b7 6 V+C pairs \u00b7 99.97%",
-            hasTopLevelNav = false,
-            supportsQwertySwipe = true,
-            isExperimental = true,
-            isCombinableSeries = true,
-        ),
-        C8_COMB_8(
-            id = "c8_comb_8",
-            label = "C8: 18-Key Super-QWERTY (y\u00b7u\u00b7h + 6 pairs · 99.92%, giant Del/\u232b + \u2715w)",
-            shortLabel = "C8 (18k)",
-            chipCode = "C8",
-            summary = "18k super \u00b7 y\u00b7u\u00b7h + 6pr \u00b7 \u2715w",
-            hasTopLevelNav = false,
-            supportsQwertySwipe = true,
-            isExperimental = true,
-            isCombinableSeries = true,
-        ),
-        C9_SUPER_NAV(
-            id = "c9_super_nav",
-            label = "C9: 18-Key Uniform 8/8/8 (qzx corner, equal keys, \u25c0W \u2190 Space \u2192 W\u25b6)",
-            shortLabel = "C9 (18k+)",
-            chipCode = "C9",
-            summary = "18k 8/8/8 equal keys \u00b7 \u25c0W \u2190 Space \u2192 W\u25b6",
-            hasTopLevelNav = false,
-            supportsQwertySwipe = true,
-            isExperimental = true,
-            isCombinableSeries = true,
-        ),
-        C10_C9_6COL(
-            id = "c10_c9_6col",
-            label = "C10: 16-Key Uniform 8/7/7 (equal keys, ijgv + ml · 99.7%)",
-            shortLabel = "C10 (16k)",
-            chipCode = "C10",
-            summary = "16k 8/7/7 equal keys \u00b7 ijgv ml \u00b7 99.7%",
-            hasTopLevelNav = false,
-            supportsQwertySwipe = true,
-            isExperimental = true,
-            isCombinableSeries = true,
-        ),
-        C11_C9_6COL_15K(
-            id = "c11_c9_6col_15k",
-            label = "C11: 15-Key Uniform 7/7/7 (all 21 keys equal 10.2mm, max 3/key · 97.9%/100% t3)",
-            shortLabel = "C11 (15k)",
-            chipCode = "C11",
-            summary = "15k 7/7/7 equal 10.2mm \u00b7 max 3/key \u00b7 97.9%",
-            hasTopLevelNav = false,
-            supportsQwertySwipe = true,
-            isExperimental = true,
-            isCombinableSeries = true,
-        ),
-        C12_C9_6COL_14K(
-            id = "c12_c9_6col_14k",
-            label = "C12: 14-Key Uniform 7/7/6 (equal keys, ac + fb + okl · 99.4%)",
-            shortLabel = "C12 (14k)",
-            chipCode = "C12",
-            summary = "14k 7/7/6 equal keys \u00b7 ac fb okl \u00b7 99.4%",
-            hasTopLevelNav = false,
-            supportsQwertySwipe = true,
-            isExperimental = true,
-            isCombinableSeries = true,
-        ),
-        C13_C9_5COL_13K(
-            id = "c13_c9_5col_13k",
-            label = "C13: 13-Key Uniform 7/6/6 (equal keys, dfb + ijgv + okl · 99.2%)",
-            shortLabel = "C13 (13k)",
-            chipCode = "C13",
-            summary = "13k 7/6/6 equal keys \u00b7 dfb ijgv okl \u00b7 99.2%",
-            hasTopLevelNav = false,
-            supportsQwertySwipe = true,
-            isExperimental = true,
-            isCombinableSeries = true,
-        ),
-        C14_C9_5COL_12K(
-            id = "c14_c9_5col_12k",
-            label = "C14: 12-Key Uniform 6/6/6 (all 18 keys equal 11.9mm, max 3/key 1-line · 97.3%)",
-            shortLabel = "C14 (12k)",
-            chipCode = "C14",
-            summary = "12k 6/6/6 equal 11.9mm \u00b7 max 3/key 1-line \u00b7 97.3%",
-            hasTopLevelNav = false,
-            supportsQwertySwipe = true,
-            isExperimental = true,
-            isCombinableSeries = true,
-        ),
-        C15_C9_4COL_10K(
-            id = "c15_c9_4col_10k",
-            label = "C15: 11-Key Uniform 6/6/5 (equal keys, max 4/key, qzx wer okp dfb ijgv · 96.8%)",
-            shortLabel = "C15 (11k)",
-            chipCode = "C15",
-            summary = "11k 6/6/5 equal keys \u00b7 max 4/key \u00b7 96.8%",
-            hasTopLevelNav = false,
-            supportsQwertySwipe = true,
-            isExperimental = true,
-            isCombinableSeries = true,
-        ),
-        C16_C9_10K(
-            id = "c16_c9_10k",
-            label = "C16: 10-Key Uniform 5/6/5 (equal 12-14mm keys, max 4/key · 96.6%)",
-            shortLabel = "C16 (10k)",
-            chipCode = "C16",
-            summary = "10k 5/6/5 equal 12-14mm \u00b7 max 4/key \u00b7 96.6%",
-            hasTopLevelNav = false,
-            supportsQwertySwipe = true,
-            isExperimental = true,
-            isCombinableSeries = true,
-        ),
-        C16_ASTRA_C(
-            id = "c16_astra_c",
-            label = "C16 Astra: 10-Key Balanced (Shift 10%, paired \u25c0W/W\u25b6 & \u2190/\u2192, 43% Space · 96.6%)",
-            shortLabel = "C16 Astra",
-            chipCode = "16A",
-            summary = "10k Astra \u00b7 Shift 10% \u00b7 paired arrows \u00b7 43% Space",
-            hasTopLevelNav = false,
-            supportsQwertySwipe = true,
-            isExperimental = true,
-            isCombinableSeries = true,
-        ),
-        C16B_CENTERED(
-            id = "c16b_centered",
-            label = "C16b: 10-Key Centered Letters (flanked ?/Shift & \u232b/Del, 14% paired arrows, 44% Space · 96.6%)",
-            shortLabel = "C16b",
-            chipCode = "16B",
-            summary = "10k centered letters \u00b7 14% paired arrows \u00b7 44% Space",
-            hasTopLevelNav = false,
-            supportsQwertySwipe = true,
-            isExperimental = true,
-            isCombinableSeries = true,
-        ),
-        C16C_ASTRA(
-            id = "c16c_astra",
-            label = "C16c (Astra 6.3): Pure 4-Col Centered Letters (25% R0/R1, 50% center, compact R2/R3 controls · 96.6%)",
-            shortLabel = "C16c",
-            chipCode = "16C",
-            summary = "10k Astra 6.3 \u00b7 full-width 25% R0/R1 \u00b7 50% centered",
-            hasTopLevelNav = false,
-            supportsQwertySwipe = true,
-            isExperimental = true,
-            isCombinableSeries = true,
-        ),
-        C16D_DOWN(
-            id = "c16d_down",
-            label = "C16 Down (16D): Low-Gravity C16 (R0 11%, heavy R1/R2, \u232b on R2, same C16 groups · 95.8%)",
-            shortLabel = "C16 Down",
-            chipCode = "16D",
-            summary = "10k low-gravity \u00b7 R1-peak \u00b7 R0 11% \u00b7 \u232b on R2",
-            hasTopLevelNav = false,
-            supportsQwertySwipe = true,
-            isExperimental = true,
-            isCombinableSeries = true,
-        ),
-        C16L_LOW(
-            id = "c16l_low",
-            label = "C16 Low (16L): Bottom-Heavy C16 (R2 49% right above Space, R0 11%, \u232b on R2 · 95.8%)",
-            shortLabel = "C16 Low",
-            chipCode = "16L",
-            summary = "10k bottom-heavy \u00b7 R2 49% \u00b7 -34% Space jump \u00b7 \u232b on R2",
-            hasTopLevelNav = false,
-            supportsQwertySwipe = true,
-            isExperimental = true,
-            isCombinableSeries = true,
-        ),
-        L10_LOW_DECK(
-            id = "l10_low_deck",
-            label = "L10 Low Deck: 2-Row Letters Only (0% R0 letters, 10 equal 14.2mm keys, AEI/OU left · 96.8%)",
-            shortLabel = "L10 Low Deck",
-            chipCode = "L10",
-            summary = "10k 2-row deck \u00b7 0% R0 letters \u00b7 66% alt \u00b7 96.8%",
-            hasTopLevelNav = false,
-            supportsQwertySwipe = true,
-            isExperimental = true,
-            isCombinableSeries = true,
-        ),
-        K12_VOWEL_SPLIT(
-            id = "k12_vowel_split",
-            label = "K12 Vowel Split (Astra 6.3): 12-Key 2/5/5 Low Deck (max 3/key, 8% R0, 68% alt · 98.5%)",
-            shortLabel = "K12 Vowel Split",
-            chipCode = "K12",
-            summary = "12k AEI/OU left \u00b7 max 3/key \u00b7 8% R0 \u00b7 68% alt \u00b7 98.5%",
-            hasTopLevelNav = false,
-            supportsQwertySwipe = true,
-            isExperimental = true,
-            isCombinableSeries = true,
-        ),
-        C16X_LOCAL(
-            id = "c16x_local",
-            label = "16X (C16 Local): 10-Key Low-Gravity, 5-Letter Collision Fix (21/26 same as 16L · 96.5%)",
-            shortLabel = "C16 Local",
-            chipCode = "16X",
-            summary = "10k 16L grid \u00b7 5-letter fix \u00b7 same-key 7.7% \u00b7 96.5%",
-            hasTopLevelNav = false,
-            supportsQwertySwipe = true,
-            isExperimental = true,
-            isCombinableSeries = true,
-        ),
-        C15R_SPLIT_R(
-            id = "c15r_split_r",
-            label = "15R (C15 Split R): 11-Key Low-Gravity Dedicated R (0 regressions vs C16, safe punct · 96.5%)",
-            shortLabel = "C15 Split R",
-            chipCode = "15R",
-            summary = "11k split R \u00b7 R2 qwe r t yuh okp \u00b7 safe punct \u00b7 96.5%",
-            hasTopLevelNav = false,
-            supportsQwertySwipe = true,
-            isExperimental = true,
-            isCombinableSeries = true,
-        ),
-        Q12_LOCAL(
-            id = "q12_local",
-            label = "Q12 Local (Astra 6.3): 12-Key QWERTY-Local Low Deck (26/26 QWERTY zone, max 3/key · 98.4%)",
-            shortLabel = "Q12 Local",
-            chipCode = "Q12",
-            summary = "12k 26/26 QWERTY \u00b7 max 3/key \u00b7 9% R0 \u00b7 98.4%",
-            hasTopLevelNav = false,
-            supportsQwertySwipe = true,
-            isExperimental = true,
-            isCombinableSeries = true,
-        ),
-        C16R_RAISED(
-            id = "c16r_raised",
-            label = "16R (C16 Raised): Raised Spacebar on R2 (+12.4mm lift, same C16 groups, 0.7% 3-row jumps · 95.7%)",
-            shortLabel = "C16 Raised",
-            chipCode = "16R",
-            summary = "10k raised Space R2 (+12.4mm) \u00b7 0.81 jump \u00b7 95.7%",
-            hasTopLevelNav = false,
-            supportsQwertySwipe = true,
-            isExperimental = true,
-            isCombinableSeries = true,
-        ),
-        Q11_VOWEL_ROW(
-            id = "q11_vowel_row",
-            label = "Q11 Vowel Row (Astra 6.3): 11-Key 2-Row Deck (0% R0 letters, AEIOU on R2, max 3/key · 97.8%)",
-            shortLabel = "Q11 Vowel Row",
-            chipCode = "Q11",
-            summary = "11k 2-row \u00b7 0% R0 letters \u00b7 52% Space \u00b7 97.8%",
-            hasTopLevelNav = false,
-            supportsQwertySwipe = true,
-            isExperimental = true,
-            isCombinableSeries = true,
-        ),
-        C17_C9_9K(
-            id = "c17_c9_9k",
-            label = "C17: 9-Key Uniform 5/5/5 (all 15 keys equal 14.3mm, max 4/key · 95.2%)",
-            shortLabel = "C17 (9k)",
-            chipCode = "C17",
-            summary = "9k 5/5/5 equal 14.3mm \u00b7 max 4/key \u00b7 95.2%",
-            hasTopLevelNav = false,
-            supportsQwertySwipe = true,
-            isExperimental = true,
-            isCombinableSeries = true,
-        ),
-        C18_C9_8K(
-            id = "c18_c9_8k",
-            label = "C18: 8-Key Uniform 5/4/5 T9-Killer (14-18mm equal keys, max 5/key, beats T9 +2% · 93.9%)",
-            shortLabel = "C18 (8k)",
-            chipCode = "C18",
-            summary = "8k 5/4/5 equal 14-18mm \u00b7 beats T9 +2% \u00b7 93.9%",
-            hasTopLevelNav = false,
-            supportsQwertySwipe = true,
-            isExperimental = true,
-            isCombinableSeries = true,
-        ),
-        C19_C9_7K(
-            id = "c19_c9_7k",
-            label = "C19: 7-Key Uniform 5/4/4 (14-18mm equal keys, max 5/key · 90.2%/98.7% t3)",
-            shortLabel = "C19 (7k)",
-            chipCode = "C19",
-            summary = "7k 5/4/4 equal 14-18mm \u00b7 max 5/key \u00b7 90.2%",
-            hasTopLevelNav = false,
-            supportsQwertySwipe = true,
-            isExperimental = true,
-            isCombinableSeries = true,
-        ),
-        C20_C9_6K(
-            id = "c20_c9_6k",
-            label = "C20: 6-Key Uniform 4/4/4 (all 12 keys equal 17.8mm, 4-5/key, 5 vowels split · 87.3%)",
-            shortLabel = "C20 (6k)",
-            chipCode = "C20",
-            summary = "6k 4/4/4 equal 17.8mm \u00b7 4-5/key \u00b7 87.3%",
-            hasTopLevelNav = false,
-            supportsQwertySwipe = true,
-            isExperimental = true,
-            isCombinableSeries = true,
-        ),
-        C21_C9_5K(
-            id = "c21_c9_5k",
-            label = "C21: 5-Key Uniform 3/4/4 Five-Vowel (18-24mm equal keys, 4-6/key, 1/vowel · 82.5%/96.1% t3)",
-            shortLabel = "C21 (5k)",
-            chipCode = "C21",
-            summary = "5k 3/4/4 equal 18-24mm \u00b7 1/vowel \u00b7 82.5%",
-            hasTopLevelNav = false,
-            supportsQwertySwipe = true,
-            isExperimental = true,
-            isCombinableSeries = true,
-        ),
-        R1_BIG8_QUASI(
-            id = "r1_big8_quasi",
-            label = "R1: Big-Key 8-Col Quasi-QWERTY (4 rows, 2u \u232b right, left Del)",
-            shortLabel = "R1 Big-8",
-            chipCode = "R1",
-            summary = "8-col big keys \u00b7 2u \u232b + left Del",
-            hasTopLevelNav = false,
-            supportsQwertySwipe = false,
-            isExperimental = true,
-        ),
-        R2_MERGED_QWERTY(
-            id = "r2_merged_qwerty",
-            label = "R2: Smart-Merged QWERTY (q\u00b7w, z\u00b7x, j\u00b7k auto-choose, 2u \u232b + left Del)",
-            shortLabel = "R2 Merged",
-            chipCode = "R2",
-            summary = "q\u00b7w z\u00b7x j\u00b7k merged \u00b7 2u \u232b + Del",
-            hasTopLevelNav = false,
-            supportsQwertySwipe = true,
-            isExperimental = true,
-        ),
-        R3_SPLIT_QWERTY(
-            id = "r3_split_qwerty",
-            label = "R3: Split-Center QWERTY (center Del / \u232b / \u2715w + q\u00b7z merged)",
-            shortLabel = "R3 Split-Q",
-            chipCode = "R3",
-            summary = "Center Del/\u232b/\u2715w \u00b7 q\u00b7z merged",
-            hasTopLevelNav = false,
-            supportsQwertySwipe = false,
-            isExperimental = true,
-        ),
-        R4_KALQ(
-            id = "r4_kalq",
-            label = "R4: KALQ Split Two-Thumb (CHI 2013 authentic + 2.4u \u232b + left Del)",
-            shortLabel = "R4 KALQ",
-            chipCode = "R4",
-            summary = "CHI 2013 split \u00b7 2.4u \u232b + Del",
-            hasTopLevelNav = false,
-            supportsQwertySwipe = false,
-            isExperimental = true,
-        ),
-        R5_ERNEST_SPLIT(
-            id = "r5_ernest_split",
-            label = "R5: Personal Split Two-Thumb (195k bigrams: 71% alt, 50/50 thumbs, q\u00b7z)",
-            shortLabel = "R5 Personal",
-            chipCode = "R5",
-            summary = "195k bigrams \u00b7 71% alt \u00b7 q\u00b7z",
-            hasTopLevelNav = false,
-            supportsQwertySwipe = false,
-            isExperimental = true,
-        ),
-        A1_INVERTED_T(
-            id = "a1_inverted_t",
-            label = "A1: Inverted-T (Del over \u232b, 0 extra height)",
-            shortLabel = "A1 Inv-T",
-            chipCode = "A1",
-            summary = "Del over \u232b \u00b7 top-level nav",
+        QWERTY_INVERTED(
+            id = "qwerty_inverted",
+            label = "QT: QWERTY Inverted-T (26 keys, Del over \u232b)",
+            shortLabel = "QT Inv-T",
+            chipCode = "QT",
+            summary = "26 keys \u00b7 Del over \u232b \u00b7 top-level nav",
+            family = LayoutFamily.QWERTY,
+            tier = LayoutTier.ACTIVE,
+            letterKeyCount = 26,
             hasTopLevelNav = true,
-            supportsQwertySwipe = true,
-            isExperimental = false,
         ),
-        A2_NAV_STRIP(
-            id = "a2_nav_strip",
-            label = "A2: Top Nav Strip + enlarged Del over \u232b",
-            shortLabel = "A2 Nav",
-            chipCode = "A2",
-            summary = "Top nav strip \u00b7 large Del over \u232b",
+        QWERTY_NAV(
+            id = "qwerty_nav",
+            label = "QN: QWERTY Nav Strip (26 keys, top nav strip + Del over \u232b)",
+            shortLabel = "QN Nav",
+            chipCode = "QN",
+            summary = "26 keys \u00b7 top nav strip \u00b7 large Del over \u232b",
+            family = LayoutFamily.QWERTY,
+            tier = LayoutTier.ACTIVE,
+            letterKeyCount = 26,
             hasTopLevelNav = true,
-            supportsQwertySwipe = true,
-            isExperimental = false,
         ),
-        A3_ONE_HANDED(
-            id = "a3_one_handed",
-            label = "A3: 1-Handed Right + Inverted-T + word rail",
-            shortLabel = "A3 1-Hand",
-            chipCode = "A3",
-            summary = "1-handed right \u00b7 word rail",
-            hasTopLevelNav = true,
-            supportsQwertySwipe = true,
-            isExperimental = false,
-        ),
-        CLASSIC(
-            id = "classic",
-            label = "Classic QWERTY (original layout)",
-            shortLabel = "Classic",
+
+        // --- Lab (13 reference, intermediate, and experimental hypotheses) ---
+        QWERTY_CLASSIC(
+            id = "qwerty_classic",
+            label = "QW: Classic QWERTY (26 keys, standard reference)",
+            shortLabel = "QW Classic",
             chipCode = "QW",
-            summary = "Original 10-col QWERTY",
-            hasTopLevelNav = false,
-            supportsQwertySwipe = true,
-            isExperimental = false,
+            summary = "26 keys \u00b7 standard 10-col QWERTY",
+            family = LayoutFamily.QWERTY,
+            tier = LayoutTier.LAB,
+            letterKeyCount = 26,
+        ),
+        COMPACT_16(
+            id = "compact_16",
+            label = "C16: Original Uniform (10 keys, 5/6/5 baseline)",
+            shortLabel = "C16 Orig",
+            chipCode = "C16",
+            summary = "10 keys \u00b7 uniform 5/6/5 historical control",
+            family = LayoutFamily.COMPACT,
+            tier = LayoutTier.LAB,
+            letterKeyCount = 10,
+        ),
+        MERGE_03_JK(
+            id = "merge_03_jk",
+            label = "C3J: Classic Merge (23 keys, q\u00b7w z\u00b7x j\u00b7k)",
+            shortLabel = "C3J Merge",
+            chipCode = "C3J",
+            summary = "23 keys \u00b7 q\u00b7w z\u00b7x j\u00b7k \u00b7 2u \u232b + Del",
+            family = LayoutFamily.MERGED,
+            tier = LayoutTier.LAB,
+            letterKeyCount = 23,
+        ),
+        MERGE_06(
+            id = "merge_06",
+            label = "C6: Seven-Column (20 keys, 6 merged pairs)",
+            shortLabel = "C6 7-Col",
+            chipCode = "C6",
+            summary = "20 keys \u00b7 7-col \u00b7 6 V+C pairs",
+            family = LayoutFamily.MERGED,
+            tier = LayoutTier.LAB,
+            letterKeyCount = 20,
+        ),
+        MERGE_08_NAV(
+            id = "merge_08_nav",
+            label = "C8N: Uniform 18 (18 keys, 8/8/8 with word arrows)",
+            shortLabel = "C8N 18k",
+            chipCode = "C8N",
+            summary = "18 keys \u00b7 8/8/8 equal keys \u00b7 word arrows",
+            family = LayoutFamily.MERGED,
+            tier = LayoutTier.LAB,
+            letterKeyCount = 18,
+        ),
+        MERGE_10(
+            id = "merge_10",
+            label = "C10: Uniform 16 (16 keys, 8/7/7)",
+            shortLabel = "C10 16k",
+            chipCode = "C10",
+            summary = "16 keys \u00b7 8/7/7 equal keys \u00b7 ijgv + ml",
+            family = LayoutFamily.MERGED,
+            tier = LayoutTier.LAB,
+            letterKeyCount = 16,
+        ),
+        MERGE_13(
+            id = "merge_13",
+            label = "C13: Uniform 13 (13 keys, 7/6/6)",
+            shortLabel = "C13 13k",
+            chipCode = "C13",
+            summary = "13 keys \u00b7 7/6/6 equal keys \u00b7 dfb ijgv okl",
+            family = LayoutFamily.MERGED,
+            tier = LayoutTier.LAB,
+            letterKeyCount = 13,
+        ),
+        COMPACT_14_VOWEL(
+            id = "compact_14_vowel",
+            label = "C14V: Vowel Split (12 keys, 2/5/5 low deck)",
+            shortLabel = "C14V Vowel",
+            chipCode = "C14V",
+            summary = "12 keys \u00b7 AEI/OU left \u00b7 max 3/key low deck",
+            family = LayoutFamily.COMPACT,
+            tier = LayoutTier.LAB,
+            letterKeyCount = 12,
+        ),
+        COMPACT_15_VOWEL(
+            id = "compact_15_vowel",
+            label = "C15V: Vowel Row (11 keys, 2-row deck, vowels on R2)",
+            shortLabel = "C15V 2-Row",
+            chipCode = "C15V",
+            summary = "11 keys \u00b7 2-row deck \u00b7 AEIOU on R2",
+            family = LayoutFamily.COMPACT,
+            tier = LayoutTier.LAB,
+            letterKeyCount = 11,
+        ),
+        COMPACT_16_RAISED(
+            id = "compact_16_raised",
+            label = "C16H: Raised Space (10 keys, Space on R2)",
+            shortLabel = "C16H High",
+            chipCode = "C16H",
+            summary = "10 keys \u00b7 raised Space on R2",
+            family = LayoutFamily.COMPACT,
+            tier = LayoutTier.LAB,
+            letterKeyCount = 10,
+        ),
+        ULTRA_17(
+            id = "ultra_17",
+            label = "C17: Uniform 9 (9 keys, 5/5/5)",
+            shortLabel = "C17 9k",
+            chipCode = "C17",
+            summary = "9 keys \u00b7 5/5/5 equal keys \u00b7 max 4/key",
+            family = LayoutFamily.ULTRA,
+            tier = LayoutTier.LAB,
+            letterKeyCount = 9,
+        ),
+        ULTRA_18(
+            id = "ultra_18",
+            label = "C18: Uniform 8 (8 keys, 5/4/5)",
+            shortLabel = "C18 8k",
+            chipCode = "C18",
+            summary = "8 keys \u00b7 5/4/5 equal keys \u00b7 max 5/key",
+            family = LayoutFamily.ULTRA,
+            tier = LayoutTier.LAB,
+            letterKeyCount = 8,
+        ),
+        ERGO_PERSONAL(
+            id = "ergo_personal",
+            label = "ES: Personal Split (25 keys, two-thumb split)",
+            shortLabel = "ES Split",
+            chipCode = "ES",
+            summary = "25 keys \u00b7 two-thumb split \u00b7 q\u00b7z merged",
+            family = LayoutFamily.SPLIT,
+            tier = LayoutTier.LAB,
+            letterKeyCount = 25,
+            supportsQwertySwipe = false,
         );
 
+        val isExperimental: Boolean get() = family != LayoutFamily.QWERTY
+        val isCombinableSeries: Boolean get() = family == LayoutFamily.MERGED || family == LayoutFamily.COMPACT || family == LayoutFamily.ULTRA
+
         companion object {
+            fun findByIdOrNull(id: String?): QwertyDesign? {
+                if (id.isNullOrBlank()) return null
+                entries.firstOrNull { it.id == id }?.let { return it }
+                val mapped = LayoutLineage.canonicalIdFor(id)
+                return mapped?.let { cid -> entries.firstOrNull { it.id == cid } }
+            }
+
             fun fromId(id: String?): QwertyDesign =
-                entries.firstOrNull { it.id == id } ?: A1_INVERTED_T
+                findByIdOrNull(id) ?: COMPACT_16_ASTRA
+        }
+    }
+
+    /**
+     * Authoritative lineage of all 41 historical layout IDs for preference migration and
+     * telemetry v8 `layout_lineage` (never rewriting historical `qwerty_design` or `geometry_id`).
+     */
+    object LayoutLineage {
+        data class Entry(
+            val recordedDesign: String,
+            val currentLayoutId: String?,
+            val disposition: String,
+        )
+
+        val LEGACY_TO_CANONICAL: Map<String, String> = linkedMapOf(
+            "c16_astra_c" to QwertyDesign.COMPACT_16_ASTRA.id,
+            "c16x_local" to QwertyDesign.COMPACT_16_LOCAL.id,
+            "c15r_split_r" to QwertyDesign.COMPACT_15_SPLIT_R.id,
+            "q12_local" to QwertyDesign.COMPACT_14_LOCAL.id,
+            "a1_inverted_t" to QwertyDesign.QWERTY_INVERTED.id,
+            "a2_nav_strip" to QwertyDesign.QWERTY_NAV.id,
+            "classic" to QwertyDesign.QWERTY_CLASSIC.id,
+            "c16_c9_10k" to QwertyDesign.COMPACT_16.id,
+            "r2_merged_qwerty" to QwertyDesign.MERGE_03_JK.id,
+            "c6_comb_6" to QwertyDesign.MERGE_06.id,
+            "c9_super_nav" to QwertyDesign.MERGE_08_NAV.id,
+            "c10_c9_6col" to QwertyDesign.MERGE_10.id,
+            "c13_c9_5col_13k" to QwertyDesign.MERGE_13.id,
+            "k12_vowel_split" to QwertyDesign.COMPACT_14_VOWEL.id,
+            "q11_vowel_row" to QwertyDesign.COMPACT_15_VOWEL.id,
+            "c16r_raised" to QwertyDesign.COMPACT_16_RAISED.id,
+            "c17_c9_9k" to QwertyDesign.ULTRA_17.id,
+            "c18_c9_8k" to QwertyDesign.ULTRA_18.id,
+            "r5_ernest_split" to QwertyDesign.ERGO_PERSONAL.id,
+        )
+
+        val RETIRED_IDS: Set<String> = linkedSetOf(
+            "c1_comb_1",
+            "c2_comb_2",
+            "c3_comb_3",
+            "c3s_rare_super",
+            "c4_comb_4",
+            "c8_comb_8",
+            "c11_c9_6col_15k",
+            "c12_c9_6col_14k",
+            "c14_c9_5col_12k",
+            "c15_c9_4col_10k",
+            "c16b_centered",
+            "c16c_astra",
+            "c16d_down",
+            "c16l_low",
+            "l10_low_deck",
+            "c19_c9_7k",
+            "c20_c9_6k",
+            "c21_c9_5k",
+            "r1_big8_quasi",
+            "r3_split_qwerty",
+            "r4_kalq",
+            "a3_one_handed",
+        )
+
+        fun canonicalIdFor(recordedDesign: String): String? = LEGACY_TO_CANONICAL[recordedDesign]
+
+        fun allEntries(): List<Entry> = buildList(LEGACY_TO_CANONICAL.size + RETIRED_IDS.size) {
+            for ((oldId, newId) in LEGACY_TO_CANONICAL) {
+                add(Entry(oldId, newId, "renamed"))
+            }
+            for (retiredId in RETIRED_IDS) {
+                add(Entry(retiredId, null, "retired"))
+            }
         }
     }
 
@@ -668,6 +605,9 @@ class PrefsStore(context: Context) {
         private const val KEY_TELEMETRY = "telemetry_enabled"
         private const val KEY_WRITING_ARCHIVE = "writing_archive_enabled"
         private const val KEY_VOICE_DRAFT_TEXT = "voice_draft_text"
+        private const val KEY_LAYOUT_MIGRATED_V2 = "layout_migrated_v2"
+        private const val KEY_RETIRED_LAYOUT_NOTICE = "retired_layout_notice"
+        private const val KEY_PINNED_LAYOUTS = "pinned_layout_ids"
         private const val KEY_HEIGHT_PRESET = "height_preset"
         private const val KEY_QWERTY_DESIGN = "qwerty_design"
         private const val KEY_PREVIOUS_QWERTY_DESIGN = "previous_qwerty_design"

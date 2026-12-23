@@ -23,9 +23,9 @@ class TapWordSuggesterTest {
     @Test
     fun aLowPressCountsAsASpacePressOnlyOnAKeyAboveSpace() {
         fun geometry(design: PrefsStore.QwertyDesign) = com.fuseki.mcpheekeyboard.ui.KeyboardLayout.computeKeyGeometry(design)
-        assertTrue(geometry(PrefsStore.QwertyDesign.CLASSIC).isLowOnKey('v', 2.75f))
-        assertFalse(geometry(PrefsStore.QwertyDesign.CLASSIC).isLowOnKey('v', 2.70f))
-        assertTrue(geometry(PrefsStore.QwertyDesign.C16R_RAISED).isLowOnKey('n', 1.50f))
+        assertTrue(geometry(PrefsStore.QwertyDesign.QWERTY_CLASSIC).isLowOnKey('v', 2.75f))
+        assertFalse(geometry(PrefsStore.QwertyDesign.QWERTY_CLASSIC).isLowOnKey('v', 2.70f))
+        assertTrue(geometry(PrefsStore.QwertyDesign.COMPACT_16_RAISED).isLowOnKey('n', 1.50f))
 
         val local = TapWordSuggester.fromAssets(TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter)
         fun inTheAutoCommits(design: PrefsStore.QwertyDesign, nDrop: Float): Boolean {
@@ -36,13 +36,13 @@ class TapWordSuggesterTest {
             assertEquals("in the", out.first().word)
             return out.first().autoCommit
         }
-        // On 3-row QWERTY and on 16R, `n` sits directly above Space: a press low on it may be a missed
-        // Space, so "in the" waits for a choice. On R1, `n` is two rows above Space and not a Space
+        // On 3-row QWERTY and on C16H, `n` sits directly above Space: a press low on it may be a missed
+        // Space, so "in the" waits for a choice. On ES, `n` is two rows above Space and not a Space
         // neighbor; a low press is just a low `n`, and "in the" commits as for a centered press.
-        assertTrue(inTheAutoCommits(PrefsStore.QwertyDesign.CLASSIC, 0f))
-        assertFalse(inTheAutoCommits(PrefsStore.QwertyDesign.CLASSIC, 0.35f))
-        assertFalse(inTheAutoCommits(PrefsStore.QwertyDesign.C16R_RAISED, 0.35f))
-        assertTrue(inTheAutoCommits(PrefsStore.QwertyDesign.R1_BIG8_QUASI, 0.35f))
+        assertTrue(inTheAutoCommits(PrefsStore.QwertyDesign.QWERTY_CLASSIC, 0f))
+        assertFalse(inTheAutoCommits(PrefsStore.QwertyDesign.QWERTY_CLASSIC, 0.35f))
+        assertFalse(inTheAutoCommits(PrefsStore.QwertyDesign.COMPACT_16_RAISED, 0.35f))
+        assertTrue(inTheAutoCommits(PrefsStore.QwertyDesign.ERGO_PERSONAL, 0.35f))
     }
 
     @Test

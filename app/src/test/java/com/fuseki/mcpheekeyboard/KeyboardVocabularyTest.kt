@@ -93,7 +93,7 @@ class KeyboardVocabularyTest {
 
     @Test
     fun c16ExactCodesKeepAlternativesWithoutReplacingOrdinaryWords() {
-        val geom = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.C16_C9_10K)
+        val geom = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.COMPACT_16)
         tap.updateLayoutGeometry(geom)
         for (target in publicWords + listOf("GitHub", "Kubernetes", "tats")) {
             val keys = target.lowercase().map { geom.mergedGroupOf(it)[0] }.joinToString("")

@@ -217,8 +217,8 @@ class SwipeEngineCoordinatorTest {
             },
         )
         val gen = coord.beginStart {}!!
-        val r2Geom = com.fuseki.mcpheekeyboard.ui.KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.R2_MERGED_QWERTY)
-        val c3Geom = com.fuseki.mcpheekeyboard.ui.KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.C3_COMB_3)
+        val r2Geom = com.fuseki.mcpheekeyboard.ui.KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.MERGE_03_JK)
+        val c6Geom = com.fuseki.mcpheekeyboard.ui.KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.MERGE_06)
 
         // Geometry set before startup completes must be applied to BOTH engines at publish time.
         coord.updateLayoutGeometry(r2Geom)
@@ -229,9 +229,9 @@ class SwipeEngineCoordinatorTest {
         assertSame(r2Geom, sug.geometry)
 
         // Live layout switch must update BOTH engines immediately.
-        coord.updateLayoutGeometry(c3Geom)
-        assertSame(c3Geom, dec.geometry)
-        assertSame(c3Geom, sug.geometry)
+        coord.updateLayoutGeometry(c6Geom)
+        assertSame(c6Geom, dec.geometry)
+        assertSame(c6Geom, sug.geometry)
     }
 
     @Test
@@ -242,7 +242,7 @@ class SwipeEngineCoordinatorTest {
             applyGeometry = { _, sug, geom -> sug.geometry = geom },
         )
         val gen = coord.beginStart {}!!
-        val r2 = com.fuseki.mcpheekeyboard.ui.KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.R2_MERGED_QWERTY)
+        val r2 = com.fuseki.mcpheekeyboard.ui.KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.MERGE_03_JK)
         val measuredOnR2 = buildTouchProfile(0.07f)
         coord.updateLayoutGeometry(r2)
         coord.updatePersonalization(measuredOnR2, r2, PersonalTypingModel.EMPTY)

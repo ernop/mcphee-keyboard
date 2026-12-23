@@ -47,8 +47,8 @@ class SwipeDecoderTest {
     fun keepsOneLayoutsTemplatesAcrossLayoutsNobodySwipesOn() {
         val local = SwipeDecoder.fromAssets(en30kText, bigramsText, TestLexiconAssets.lexiconFilter)
         local.updateUserLists(listOf("Zorblax"), emptyList(), emptySet())
-        val classic = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.CLASSIC)
-        val c16 = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.C16_C9_10K)
+        val classic = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.QWERTY_CLASSIC)
+        val c16 = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.COMPACT_16)
         assertFalse(c16.samePositions(classic))
 
         local.updateLayoutGeometry(c16)
@@ -90,9 +90,9 @@ class SwipeDecoderTest {
             d.updatePersonalModel(learnedModel("glimmerbox"))
         }
         val walk = PrefsStore.QwertyDesign.entries + listOf(
-            PrefsStore.QwertyDesign.C16_C9_10K,
-            PrefsStore.QwertyDesign.CLASSIC,
-            PrefsStore.QwertyDesign.C16_C9_10K,
+            PrefsStore.QwertyDesign.COMPACT_16,
+            PrefsStore.QwertyDesign.QWERTY_CLASSIC,
+            PrefsStore.QwertyDesign.COMPACT_16,
         )
         var previous: KeyGeometry? = null
         var previousTemplates: FloatArray? = null
@@ -125,7 +125,7 @@ class SwipeDecoderTest {
     fun releasedTemplatesAreRebuiltByTheNextSwipe() {
         val local = SwipeDecoder.fromAssets(en30kText, bigramsText, TestLexiconAssets.lexiconFilter)
         local.updateUserLists(listOf("Zorblax"), emptyList(), emptySet())
-        val classic = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.CLASSIC)
+        val classic = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.QWERTY_CLASSIC)
         local.updateLayoutGeometry(classic)
         val pts = simulateHumanSwipeOnGeometry(classic, "zorblax", 0.10f, 0.15f, 0f, 0f, 5L)
         val before = local.decode(pts)
@@ -141,7 +141,7 @@ class SwipeDecoderTest {
     @Test
     fun userListChangesReachTheNextSwipeWithoutRebuildingTheLexicon() {
         val local = SwipeDecoder.fromAssets(en30kText, bigramsText, TestLexiconAssets.lexiconFilter)
-        val classic = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.CLASSIC)
+        val classic = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.QWERTY_CLASSIC)
         local.updateLayoutGeometry(classic)
         // Set before anything is built.
         local.updateUserLists(listOf("Zorblax"), emptyList(), emptySet())
@@ -168,9 +168,9 @@ class SwipeDecoderTest {
     @Test
     fun decodesDuringSwitchesAndListUpdatesFromAnotherThreadMatchOneConsistentState() {
         val designs = listOf(
-            PrefsStore.QwertyDesign.CLASSIC,
-            PrefsStore.QwertyDesign.A1_INVERTED_T,
-            PrefsStore.QwertyDesign.C16_C9_10K,
+            PrefsStore.QwertyDesign.QWERTY_CLASSIC,
+            PrefsStore.QwertyDesign.QWERTY_INVERTED,
+            PrefsStore.QwertyDesign.COMPACT_16,
         )
         val geoms = designs.map { KeyboardLayout.computeKeyGeometry(it) }
         val lists = listOf(listOf("Zorblax"), listOf("Quixblot"))
@@ -357,7 +357,7 @@ class SwipeDecoderTest {
 
     @Test
     fun decodesCleanAndNoisySwipesOnC9SuperQwertyWithPhysicalKeyEndpoints() {
-        val c9Geom = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.C9_SUPER_NAV)
+        val c9Geom = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.MERGE_08_NAV)
         // Verify nearestKeyIndices counts distinct physical keys so superkeys (y·u·h, i·j, o·k)
         // never starve out nearby vertical/horizontal neighbors like f/t/g·v.
         val nearYuh = c9Geom.nearestKeyIndices(
@@ -540,30 +540,18 @@ class SwipeDecoderTest {
             "thats" to null,
         )
         val specs = listOf(
-            PrefsStore.QwertyDesign.C10_C9_6COL to 75.0,
-            PrefsStore.QwertyDesign.C11_C9_6COL_15K to 75.0,
-            PrefsStore.QwertyDesign.C12_C9_6COL_14K to 70.0,
-            PrefsStore.QwertyDesign.C13_C9_5COL_13K to 65.0,
-            PrefsStore.QwertyDesign.C14_C9_5COL_12K to 60.0,
-            PrefsStore.QwertyDesign.C15_C9_4COL_10K to 50.0,
-            PrefsStore.QwertyDesign.C16_C9_10K to 50.0,
-            PrefsStore.QwertyDesign.C16_ASTRA_C to 50.0,
-            PrefsStore.QwertyDesign.C16B_CENTERED to 50.0,
-            PrefsStore.QwertyDesign.C16C_ASTRA to 50.0,
-            PrefsStore.QwertyDesign.C16D_DOWN to 50.0,
-            PrefsStore.QwertyDesign.C16L_LOW to 50.0,
-            PrefsStore.QwertyDesign.L10_LOW_DECK to 45.0,
-            PrefsStore.QwertyDesign.K12_VOWEL_SPLIT to 50.0,
-            PrefsStore.QwertyDesign.C16X_LOCAL to 50.0,
-            PrefsStore.QwertyDesign.C15R_SPLIT_R to 50.0,
-            PrefsStore.QwertyDesign.Q12_LOCAL to 50.0,
-            PrefsStore.QwertyDesign.C16R_RAISED to 45.0,
-            PrefsStore.QwertyDesign.Q11_VOWEL_ROW to 50.0,
-            PrefsStore.QwertyDesign.C17_C9_9K to 45.0,
-            PrefsStore.QwertyDesign.C18_C9_8K to 45.0,
-            PrefsStore.QwertyDesign.C19_C9_7K to 40.0,
-            PrefsStore.QwertyDesign.C20_C9_6K to 35.0,
-            PrefsStore.QwertyDesign.C21_C9_5K to 25.0,
+            PrefsStore.QwertyDesign.MERGE_10 to 75.0,
+            PrefsStore.QwertyDesign.MERGE_13 to 65.0,
+            PrefsStore.QwertyDesign.COMPACT_16 to 50.0,
+            PrefsStore.QwertyDesign.COMPACT_16_ASTRA to 50.0,
+            PrefsStore.QwertyDesign.COMPACT_14_VOWEL to 50.0,
+            PrefsStore.QwertyDesign.COMPACT_16_LOCAL to 50.0,
+            PrefsStore.QwertyDesign.COMPACT_15_SPLIT_R to 50.0,
+            PrefsStore.QwertyDesign.COMPACT_14_LOCAL to 50.0,
+            PrefsStore.QwertyDesign.COMPACT_16_RAISED to 45.0,
+            PrefsStore.QwertyDesign.COMPACT_15_VOWEL to 50.0,
+            PrefsStore.QwertyDesign.ULTRA_17 to 45.0,
+            PrefsStore.QwertyDesign.ULTRA_18 to 45.0,
         )
         for ((design, minCleanTop1Pct) in specs) {
             val geom = KeyboardLayout.computeKeyGeometry(design)
@@ -655,7 +643,7 @@ class SwipeDecoderTest {
         local.updatePersonalModel(builder.build())
         assertEquals(0, local.customWordCount)
         for (geom in listOf(SwipeGeometry.DEFAULT_GEOMETRY,
-            KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.C16_C9_10K))) {
+            KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.COMPACT_16))) {
             local.updateLayoutGeometry(geom)
             for (word in listOf("Cupertino", "Anthropic", "GitHub", "dumpsys", "glimmerbox", "slay", "gunk")) {
                 val pts = simulateHumanSwipeOnGeometry(geom, word.lowercase(), 0f, 0f, 0f, 0f, 1L)

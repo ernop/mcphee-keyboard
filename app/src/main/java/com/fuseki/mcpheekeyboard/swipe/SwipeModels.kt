@@ -244,7 +244,7 @@ object SwipeGeometry {
     }
 
     /** The classic layout's geometry, the same instance `computeKeyGeometry(CLASSIC)` returns; engines start on it. */
-    val DEFAULT_GEOMETRY: KeyGeometry by lazy { KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.CLASSIC) }
+    val DEFAULT_GEOMETRY: KeyGeometry by lazy { KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.QWERTY_CLASSIC) }
 
     /** The even grid's x for letter [index]; not where any layout paints that key. */
     fun keyX(index: Int): Float = KEY_X[index]

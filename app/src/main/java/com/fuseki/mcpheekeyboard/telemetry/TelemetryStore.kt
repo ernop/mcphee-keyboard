@@ -80,8 +80,61 @@ data class LayoutTelemetryStats(
         get() = if (autoCorrects > 0) ((autoCorrects - autoCorrectReverts).coerceAtLeast(0) * 100.0) / autoCorrects else null
 }
 
+data class TrainingRunRecord(
+    val runId: String,
+    val startedAtMs: Long,
+    val endedAtMs: Long? = null,
+    val mode: String,
+    val layoutA: String,
+    val geometryA: String,
+    val layoutB: String? = null,
+    val geometryB: String? = null,
+    val seed: Long,
+    val itemCount: Int,
+    val completedCount: Int = 0,
+    val netWpm: Double? = null,
+    val rawKeyAccPct: Double? = null,
+    val decoderTop1Pct: Double? = null,
+    val finalWordAccPct: Double? = null,
+    val chipRescuePct: Double? = null,
+    val backspaceTaps: Int = 0,
+    val backspaceRepeats: Int = 0,
+    val summaryJson: String? = null,
+)
+
+data class TrainingResultRecord(
+    val runId: String,
+    val blockIndex: Int = 0,
+    val itemIndex: Int,
+    val layoutId: String,
+    val geometryId: String,
+    val targetText: String,
+    val typedText: String,
+    val top1Candidate: String? = null,
+    val offeredJson: String? = null,
+    val matchedExact: Boolean,
+    val top1Matched: Boolean,
+    val chipRescued: Boolean = false,
+    val causeCode: String? = null,
+    val rawTaps: Int = 0,
+    val backspaceTaps: Int = 0,
+    val backspaceRepeats: Int = 0,
+    val durationMs: Long = 0L,
+    val tsMs: Long,
+)
+
+data class TrainingKeyStatRecord(
+    val runId: String,
+    val layoutId: String,
+    val geometryId: String,
+    val keyLabel: String,
+    val taps: Int,
+    val misses: Int,
+    val backspaces: Int,
+)
+
 /**
- * Local-only SQLite diagnostic telemetry store (`mcphee_telemetry.db`, schema v6).
+ * Local-only SQLite diagnostic telemetry store (`mcphee_telemetry.db`, schema v8).
  *
  * Stores raw Layer-A interaction telemetry cleanly decoupled from durable user knowledge:
  * - `typing_sessions`: per-focus/per-config session metadata, stable `message_id`, full active
@@ -160,7 +213,9 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 rotation_deg INTEGER,
                 open_reason TEXT,
                 close_reason TEXT,
-                schema_version INTEGER
+                schema_version INTEGER,
+                session_origin TEXT NOT NULL DEFAULT 'organic',
+                training_run_id TEXT
             )
             """.trimIndent(),
         )
@@ -257,6 +312,7 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         createV3Indexes(db)
         createV4TablesAndIndexes(db)
         createV7Indexes(db)
+        createV8TablesAndIndexes(db)
         db.execSQL("CREATE INDEX idx_key_events_session_ts ON $TABLE_KEY_EVENTS(session_id, ts_ms)")
         db.execSQL("CREATE INDEX idx_corr_events_session_ts ON $TABLE_CORRECTION_EVENTS(session_id, ts_ms)")
         db.execSQL("CREATE INDEX idx_corr_events_kind ON $TABLE_CORRECTION_EVENTS(kind)")
@@ -367,10 +423,105 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             addColumnIfMissing(db, TABLE_KEY_EVENTS, "geometry_id TEXT")
             createV7Indexes(db)
         }
+        if (oldVersion < 8) {
+            addColumnIfMissing(db, TABLE_SESSIONS, "session_origin TEXT NOT NULL DEFAULT 'organic'")
+            addColumnIfMissing(db, TABLE_SESSIONS, "training_run_id TEXT")
+            createV8TablesAndIndexes(db)
+        }
     }
 
     private fun createV7Indexes(db: SQLiteDatabase) {
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_key_events_geometry_id ON $TABLE_KEY_EVENTS(geometry_id, height_preset, event_type)")
+    }
+
+    private fun createV8TablesAndIndexes(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $TABLE_LAYOUT_LINEAGE (
+                recorded_design TEXT PRIMARY KEY,
+                current_layout_id TEXT,
+                disposition TEXT NOT NULL CHECK(disposition IN ('renamed', 'retired'))
+            )
+            """.trimIndent(),
+        )
+        for (entry in PrefsStore.LayoutLineage.allEntries()) {
+            val values = ContentValues().apply {
+                put("recorded_design", entry.recordedDesign)
+                if (entry.currentLayoutId != null) put("current_layout_id", entry.currentLayoutId)
+                else putNull("current_layout_id")
+                put("disposition", entry.disposition)
+            }
+            db.insertWithOnConflict(TABLE_LAYOUT_LINEAGE, null, values, SQLiteDatabase.CONFLICT_REPLACE)
+        }
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $TABLE_TRAINING_RUNS (
+                run_id TEXT PRIMARY KEY,
+                started_at_ms INTEGER NOT NULL,
+                ended_at_ms INTEGER,
+                mode TEXT NOT NULL,
+                layout_a TEXT NOT NULL,
+                geometry_a TEXT NOT NULL,
+                layout_b TEXT,
+                geometry_b TEXT,
+                seed INTEGER NOT NULL,
+                item_count INTEGER NOT NULL,
+                completed_count INTEGER NOT NULL DEFAULT 0,
+                net_wpm REAL,
+                raw_key_acc_pct REAL,
+                decoder_top1_pct REAL,
+                final_word_acc_pct REAL,
+                chip_rescue_pct REAL,
+                backspace_taps INTEGER NOT NULL DEFAULT 0,
+                backspace_repeats INTEGER NOT NULL DEFAULT 0,
+                summary_json TEXT
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $TABLE_TRAINING_RESULTS (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                run_id TEXT NOT NULL,
+                block_index INTEGER NOT NULL DEFAULT 0,
+                item_index INTEGER NOT NULL,
+                layout_id TEXT NOT NULL,
+                geometry_id TEXT NOT NULL,
+                target_text TEXT NOT NULL,
+                typed_text TEXT NOT NULL,
+                top1_candidate TEXT,
+                offered_json TEXT,
+                matched_exact INTEGER NOT NULL,
+                top1_matched INTEGER NOT NULL,
+                chip_rescued INTEGER NOT NULL DEFAULT 0,
+                cause_code TEXT,
+                raw_taps INTEGER NOT NULL DEFAULT 0,
+                backspace_taps INTEGER NOT NULL DEFAULT 0,
+                backspace_repeats INTEGER NOT NULL DEFAULT 0,
+                duration_ms INTEGER NOT NULL DEFAULT 0,
+                ts_ms INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $TABLE_TRAINING_KEY_STATS (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                run_id TEXT NOT NULL,
+                layout_id TEXT NOT NULL,
+                geometry_id TEXT NOT NULL,
+                key_label TEXT NOT NULL,
+                taps INTEGER NOT NULL DEFAULT 0,
+                misses INTEGER NOT NULL DEFAULT 0,
+                backspaces INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent(),
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_sessions_origin ON $TABLE_SESSIONS(session_origin, training_run_id)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_training_runs_started ON $TABLE_TRAINING_RUNS(started_at_ms DESC)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_training_runs_geom ON $TABLE_TRAINING_RUNS(geometry_a, started_at_ms DESC)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_training_results_run ON $TABLE_TRAINING_RESULTS(run_id, block_index, item_index)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_training_key_stats_run ON $TABLE_TRAINING_KEY_STATS(run_id, geometry_id)")
     }
 
     private fun createV3Indexes(db: SQLiteDatabase) {
@@ -516,6 +667,8 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         rollDeg: Float? = null,
         rotationDeg: Int? = null,
         openReason: String? = null,
+        sessionOrigin: String = SESSION_ORIGIN_ORGANIC,
+        trainingRunId: String? = null,
     ): Long {
         val values = ContentValues().apply {
             put("started_at_ms", startedAtMs)
@@ -544,6 +697,8 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             if (rotationDeg != null) put("rotation_deg", rotationDeg)
             if (openReason != null) put("open_reason", openReason)
             put("schema_version", DB_VERSION)
+            put("session_origin", sessionOrigin)
+            if (trainingRunId != null) put("training_run_id", trainingRunId)
         }
         return writableDatabase.insertOrThrow(TABLE_SESSIONS, null, values)
     }
@@ -932,8 +1087,9 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
     }
 
     /**
-     * Aggregates real per-layout usage, delete rates, causal auto-correct survival, and tap hold
-     * durations directly from `key_events` and `correction_events` (ignoring untagged legacy rows).
+     * Aggregates real per-layout organic usage, delete rates, causal auto-correct survival, and tap
+     * hold durations directly from `key_events` and `correction_events`, aggregating renamed layout
+     * lineages via `layout_lineage` while excluding non-organic trainer drills.
      */
     @Synchronized
     fun queryLayoutTelemetryStats(): Map<String, LayoutTelemetryStats> {
@@ -942,7 +1098,7 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
         db.rawQuery(
             """
-            SELECT COALESCE(k.qwerty_design, s.qwerty_design) AS design_id,
+            SELECT COALESCE(l.current_layout_id, COALESCE(k.qwerty_design, s.qwerty_design)) AS design_id,
                    COUNT(DISTINCT k.session_id),
                    SUM(CASE WHEN k.event_type = 'tap' THEN 1 ELSE 0 END),
                    SUM(CASE WHEN k.event_type = 'backspace' THEN 1 ELSE 0 END),
@@ -953,7 +1109,9 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                    MAX(k.ts_ms)
             FROM $TABLE_KEY_EVENTS k
             LEFT JOIN $TABLE_SESSIONS s ON s.id = k.session_id
+            LEFT JOIN $TABLE_LAYOUT_LINEAGE l ON l.recorded_design = COALESCE(k.qwerty_design, s.qwerty_design)
             WHERE COALESCE(k.qwerty_design, s.qwerty_design) IS NOT NULL
+              AND COALESCE(s.session_origin, '$SESSION_ORIGIN_ORGANIC') = '$SESSION_ORIGIN_ORGANIC'
             GROUP BY design_id
             """.trimIndent(),
             null,
@@ -975,18 +1133,20 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             }
         }
 
-        // Count only true auto-correct reverts (causally linked to an `auto_correct`, or unlinked legacy v1).
+        // Count only true organic auto-correct reverts (causally linked to an `auto_correct`, or unlinked legacy v1).
         db.rawQuery(
             """
-            SELECT COALESCE(c.qwerty_design, s.qwerty_design) AS design_id,
+            SELECT COALESCE(l.current_layout_id, COALESCE(c.qwerty_design, s.qwerty_design)) AS design_id,
                    SUM(CASE WHEN c.kind = 'auto_correct' AND COALESCE(c.outcome, 'applied') = 'applied' THEN 1 ELSE 0 END),
                    SUM(CASE WHEN c.kind = 'auto_correct_reverted' AND COALESCE(c.outcome, 'applied') = 'applied'
                              AND (c.target_operation_id IS NULL OR orig.kind = 'auto_correct') THEN 1 ELSE 0 END),
                    SUM(CASE WHEN c.kind = 'tap_suggestion_accepted' AND COALESCE(c.outcome, 'applied') = 'applied' THEN 1 ELSE 0 END)
             FROM $TABLE_CORRECTION_EVENTS c
             LEFT JOIN $TABLE_SESSIONS s ON s.id = c.session_id
+            LEFT JOIN $TABLE_LAYOUT_LINEAGE l ON l.recorded_design = COALESCE(c.qwerty_design, s.qwerty_design)
             LEFT JOIN $TABLE_CORRECTION_EVENTS orig ON orig.operation_id = c.target_operation_id
             WHERE COALESCE(c.qwerty_design, s.qwerty_design) IS NOT NULL
+              AND COALESCE(s.session_origin, '$SESSION_ORIGIN_ORGANIC') = '$SESSION_ORIGIN_ORGANIC'
             GROUP BY design_id
             """.trimIndent(),
             null,
@@ -1121,9 +1281,11 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                    0 AS is_final, d.id AS row_id
             FROM $TABLE_DRAFT_COMMITS d LEFT JOIN $TABLE_SESSIONS s ON d.session_id = s.id
             WHERE length(d.text) > 0
+              AND COALESCE(s.session_origin, '$SESSION_ORIGIN_ORGANIC') = '$SESSION_ORIGIN_ORGANIC'
             UNION ALL
             SELECT id, NULL, final_text, message_id, 1, id FROM $TABLE_SESSIONS
             WHERE length(final_text) > 0
+              AND COALESCE(session_origin, '$SESSION_ORIGIN_ORGANIC') = '$SESSION_ORIGIN_ORGANIC'
             ORDER BY sid, is_final, row_id
             """.trimIndent(),
             null,
@@ -1145,11 +1307,13 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
         db.rawQuery(
             """
-            SELECT kind, before_word, after_word, operation_id, target_operation_id, outcome
-            FROM $TABLE_CORRECTION_EVENTS
-            WHERE (before_word IS NOT NULL AND after_word IS NOT NULL)
-               OR target_operation_id IS NOT NULL
-            ORDER BY id ASC
+            SELECT c.kind, c.before_word, c.after_word, c.operation_id, c.target_operation_id, c.outcome
+            FROM $TABLE_CORRECTION_EVENTS c
+            LEFT JOIN $TABLE_SESSIONS s ON s.id = c.session_id
+            WHERE ((c.before_word IS NOT NULL AND c.after_word IS NOT NULL)
+               OR c.target_operation_id IS NOT NULL)
+              AND COALESCE(s.session_origin, '$SESSION_ORIGIN_ORGANIC') = '$SESSION_ORIGIN_ORGANIC'
+            ORDER BY c.id ASC
             """.trimIndent(),
             null,
         ).use { cursor ->
@@ -1168,6 +1332,128 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         }
 
         return builder.build()
+    }
+
+    @Synchronized
+    fun upsertTrainingRun(run: TrainingRunRecord) {
+        val values = ContentValues().apply {
+            put("run_id", run.runId)
+            put("started_at_ms", run.startedAtMs)
+            if (run.endedAtMs != null) put("ended_at_ms", run.endedAtMs) else putNull("ended_at_ms")
+            put("mode", run.mode)
+            put("layout_a", run.layoutA)
+            put("geometry_a", run.geometryA)
+            if (run.layoutB != null) put("layout_b", run.layoutB) else putNull("layout_b")
+            if (run.geometryB != null) put("geometry_b", run.geometryB) else putNull("geometry_b")
+            put("seed", run.seed)
+            put("item_count", run.itemCount)
+            put("completed_count", run.completedCount)
+            if (run.netWpm != null) put("net_wpm", run.netWpm) else putNull("net_wpm")
+            if (run.rawKeyAccPct != null) put("raw_key_acc_pct", run.rawKeyAccPct) else putNull("raw_key_acc_pct")
+            if (run.decoderTop1Pct != null) put("decoder_top1_pct", run.decoderTop1Pct) else putNull("decoder_top1_pct")
+            if (run.finalWordAccPct != null) put("final_word_acc_pct", run.finalWordAccPct) else putNull("final_word_acc_pct")
+            if (run.chipRescuePct != null) put("chip_rescue_pct", run.chipRescuePct) else putNull("chip_rescue_pct")
+            put("backspace_taps", run.backspaceTaps)
+            put("backspace_repeats", run.backspaceRepeats)
+            if (run.summaryJson != null) put("summary_json", run.summaryJson) else putNull("summary_json")
+        }
+        writableDatabase.insertWithOnConflict(TABLE_TRAINING_RUNS, null, values, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    @Synchronized
+    fun insertTrainingResult(result: TrainingResultRecord): Long {
+        val values = ContentValues().apply {
+            put("run_id", result.runId)
+            put("block_index", result.blockIndex)
+            put("item_index", result.itemIndex)
+            put("layout_id", result.layoutId)
+            put("geometry_id", result.geometryId)
+            put("target_text", result.targetText)
+            put("typed_text", result.typedText)
+            if (result.top1Candidate != null) put("top1_candidate", result.top1Candidate)
+            if (result.offeredJson != null) put("offered_json", result.offeredJson)
+            put("matched_exact", if (result.matchedExact) 1 else 0)
+            put("top1_matched", if (result.top1Matched) 1 else 0)
+            put("chip_rescued", if (result.chipRescued) 1 else 0)
+            if (result.causeCode != null) put("cause_code", result.causeCode)
+            put("raw_taps", result.rawTaps)
+            put("backspace_taps", result.backspaceTaps)
+            put("backspace_repeats", result.backspaceRepeats)
+            put("duration_ms", result.durationMs)
+            put("ts_ms", result.tsMs)
+        }
+        return writableDatabase.insertOrThrow(TABLE_TRAINING_RESULTS, null, values)
+    }
+
+    @Synchronized
+    fun replaceTrainingKeyStats(runId: String, stats: List<TrainingKeyStatRecord>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete(TABLE_TRAINING_KEY_STATS, "run_id = ?", arrayOf(runId))
+            for (s in stats) {
+                val values = ContentValues().apply {
+                    put("run_id", s.runId)
+                    put("layout_id", s.layoutId)
+                    put("geometry_id", s.geometryId)
+                    put("key_label", s.keyLabel)
+                    put("taps", s.taps)
+                    put("misses", s.misses)
+                    put("backspaces", s.backspaces)
+                }
+                db.insertOrThrow(TABLE_TRAINING_KEY_STATS, null, values)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    @Synchronized
+    fun queryRecentTrainingRuns(geometryId: String? = null, limit: Int = 25): List<TrainingRunRecord> {
+        val db = readableDatabase
+        val out = ArrayList<TrainingRunRecord>()
+        val where = if (geometryId != null) "WHERE geometry_a = ? OR geometry_b = ?" else ""
+        val args = if (geometryId != null) arrayOf(geometryId, geometryId) else null
+        db.rawQuery(
+            """
+            SELECT run_id, started_at_ms, ended_at_ms, mode, layout_a, geometry_a, layout_b, geometry_b,
+                   seed, item_count, completed_count, net_wpm, raw_key_acc_pct, decoder_top1_pct,
+                   final_word_acc_pct, chip_rescue_pct, backspace_taps, backspace_repeats, summary_json
+            FROM $TABLE_TRAINING_RUNS
+            $where
+            ORDER BY started_at_ms DESC
+            LIMIT ${limit.coerceAtLeast(1)}
+            """.trimIndent(),
+            args,
+        ).use { c ->
+            while (c.moveToNext()) {
+                out.add(
+                    TrainingRunRecord(
+                        runId = c.getString(0),
+                        startedAtMs = c.getLong(1),
+                        endedAtMs = if (c.isNull(2)) null else c.getLong(2),
+                        mode = c.getString(3),
+                        layoutA = c.getString(4),
+                        geometryA = c.getString(5),
+                        layoutB = if (c.isNull(6)) null else c.getString(6),
+                        geometryB = if (c.isNull(7)) null else c.getString(7),
+                        seed = c.getLong(8),
+                        itemCount = c.getInt(9),
+                        completedCount = c.getInt(10),
+                        netWpm = if (c.isNull(11)) null else c.getDouble(11),
+                        rawKeyAccPct = if (c.isNull(12)) null else c.getDouble(12),
+                        decoderTop1Pct = if (c.isNull(13)) null else c.getDouble(13),
+                        finalWordAccPct = if (c.isNull(14)) null else c.getDouble(14),
+                        chipRescuePct = if (c.isNull(15)) null else c.getDouble(15),
+                        backspaceTaps = c.getInt(16),
+                        backspaceRepeats = c.getInt(17),
+                        summaryJson = if (c.isNull(18)) null else c.getString(18),
+                    ),
+                )
+            }
+        }
+        return out
     }
 
     @Synchronized
@@ -1248,7 +1534,10 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
     companion object {
         const val DB_NAME = "mcphee_telemetry.db"
-        const val DB_VERSION = 7
+        const val DB_VERSION = 8
+        const val SESSION_ORIGIN_ORGANIC = "organic"
+        const val SESSION_ORIGIN_TRAINER = "trainer"
+        const val SESSION_ORIGIN_PLAYGROUND = "playground"
         const val SNAPSHOT_DIR_NAME = "telemetry_snapshots"
         private val SNAPSHOT_REQUEST_ID_RE = Regex("^[A-Za-z0-9_-]{8,64}$")
         private const val TABLE_SESSIONS = "typing_sessions"
@@ -1258,6 +1547,10 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         private const val TABLE_DRAFT_COMMITS = "draft_commits"
         private const val TABLE_FEEDBACK_IMPRESSIONS = "feedback_impressions"
         private const val TABLE_MESSAGE_REVISIONS = "message_revisions"
+        private const val TABLE_LAYOUT_LINEAGE = "layout_lineage"
+        private const val TABLE_TRAINING_RUNS = "training_runs"
+        private const val TABLE_TRAINING_RESULTS = "training_results"
+        private const val TABLE_TRAINING_KEY_STATS = "training_key_stats"
 
         fun isValidSnapshotRequestId(requestId: String?): Boolean =
             requestId != null && SNAPSHOT_REQUEST_ID_RE.matches(requestId)

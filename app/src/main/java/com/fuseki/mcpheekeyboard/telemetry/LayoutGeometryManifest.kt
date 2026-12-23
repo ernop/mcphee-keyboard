@@ -32,6 +32,20 @@ object LayoutGeometryManifest {
                 },
             )
             put(
+                "lineage",
+                buildJsonObject {
+                    for (entry in PrefsStore.LayoutLineage.allEntries()) {
+                        put(
+                            entry.recordedDesign,
+                            buildJsonObject {
+                                put("currentLayoutId", JsonPrimitive(entry.currentLayoutId))
+                                put("disposition", JsonPrimitive(entry.disposition))
+                            },
+                        )
+                    }
+                },
+            )
+            put(
                 "designs",
                 buildJsonObject {
                     for (design in PrefsStore.QwertyDesign.entries) {
@@ -40,6 +54,9 @@ object LayoutGeometryManifest {
                             design.id,
                             buildJsonObject {
                                 put("chipCode", JsonPrimitive(design.chipCode))
+                                put("family", JsonPrimitive(design.family.id))
+                                put("tier", JsonPrimitive(design.tier.name.lowercase()))
+                                put("letterKeyCount", JsonPrimitive(design.letterKeyCount))
                                 put("geometryId", JsonPrimitive(KeyboardLayout.geometryId(design)))
                                 put("supportsQwertySwipe", JsonPrimitive(design.supportsQwertySwipe))
                                 put("hasMergedKeys", JsonPrimitive(geom.hasMergedKeys))

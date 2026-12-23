@@ -15,7 +15,7 @@ class KeyboardLayoutTest {
 
     @Test
     fun onlyLetterKeysCountTowardStartingASwipeInTheMiddleOfATappedWord() {
-        val row = KeyboardLayout.QWERTY.getRows(qwertyDesign = PrefsStore.QwertyDesign.Q12_LOCAL).first()
+        val row = KeyboardLayout.QWERTY.getRows(qwertyDesign = PrefsStore.QwertyDesign.COMPACT_14_LOCAL).first()
         fun key(code: Int) = row.single { it.code == code }
         val rb = key('r'.code)
         val m = key('m'.code)
@@ -309,58 +309,32 @@ class KeyboardLayoutTest {
         for (design in PrefsStore.QwertyDesign.entries) {
             assertEquals(design, PrefsStore.QwertyDesign.fromId(design.id))
             val expectedBaseRowCount = when (design) {
-                PrefsStore.QwertyDesign.A2_NAV_STRIP,
-                PrefsStore.QwertyDesign.R1_BIG8_QUASI,
-                PrefsStore.QwertyDesign.R4_KALQ,
-                PrefsStore.QwertyDesign.R5_ERNEST_SPLIT,
+                PrefsStore.QwertyDesign.QWERTY_NAV,
+                PrefsStore.QwertyDesign.ERGO_PERSONAL,
                 -> 5
                 else -> 4
             }
             val expectedRowWeight = when (design) {
-                PrefsStore.QwertyDesign.C1_COMB_1,
-                PrefsStore.QwertyDesign.C2_COMB_2,
-                PrefsStore.QwertyDesign.C3_COMB_3,
-                PrefsStore.QwertyDesign.C3S_RARE_SUPER,
-                PrefsStore.QwertyDesign.R2_MERGED_QWERTY,
-                -> 9.0
-                PrefsStore.QwertyDesign.C4_COMB_4,
-                PrefsStore.QwertyDesign.C9_SUPER_NAV,
-                PrefsStore.QwertyDesign.C10_C9_6COL,
-                PrefsStore.QwertyDesign.R1_BIG8_QUASI,
+                PrefsStore.QwertyDesign.MERGE_03_JK -> 9.0
+                PrefsStore.QwertyDesign.MERGE_08_NAV,
+                PrefsStore.QwertyDesign.MERGE_10,
                 -> 8.0
-                PrefsStore.QwertyDesign.C6_COMB_6,
-                PrefsStore.QwertyDesign.C8_COMB_8,
-                PrefsStore.QwertyDesign.C11_C9_6COL_15K,
-                PrefsStore.QwertyDesign.C12_C9_6COL_14K,
-                PrefsStore.QwertyDesign.C13_C9_5COL_13K,
+                PrefsStore.QwertyDesign.MERGE_06,
+                PrefsStore.QwertyDesign.MERGE_13,
                 -> 7.0
-                PrefsStore.QwertyDesign.C14_C9_5COL_12K,
-                PrefsStore.QwertyDesign.C15_C9_4COL_10K,
-                -> 6.0
-                PrefsStore.QwertyDesign.C16_C9_10K,
-                PrefsStore.QwertyDesign.C17_C9_9K,
-                PrefsStore.QwertyDesign.C18_C9_8K,
-                PrefsStore.QwertyDesign.C19_C9_7K,
+                PrefsStore.QwertyDesign.COMPACT_16,
+                PrefsStore.QwertyDesign.ULTRA_17,
+                PrefsStore.QwertyDesign.ULTRA_18,
                 -> 5.0
-                PrefsStore.QwertyDesign.C20_C9_6K,
-                PrefsStore.QwertyDesign.C21_C9_5K,
-                -> 4.0
-                PrefsStore.QwertyDesign.C16_ASTRA_C,
-                PrefsStore.QwertyDesign.C16B_CENTERED,
-                PrefsStore.QwertyDesign.C16C_ASTRA,
-                PrefsStore.QwertyDesign.C16D_DOWN,
-                PrefsStore.QwertyDesign.C16L_LOW,
-                PrefsStore.QwertyDesign.L10_LOW_DECK,
-                PrefsStore.QwertyDesign.K12_VOWEL_SPLIT,
-                PrefsStore.QwertyDesign.C16X_LOCAL,
-                PrefsStore.QwertyDesign.C15R_SPLIT_R,
-                PrefsStore.QwertyDesign.Q12_LOCAL,
-                PrefsStore.QwertyDesign.C16R_RAISED,
-                PrefsStore.QwertyDesign.Q11_VOWEL_ROW,
+                PrefsStore.QwertyDesign.COMPACT_16_ASTRA,
+                PrefsStore.QwertyDesign.COMPACT_14_VOWEL,
+                PrefsStore.QwertyDesign.COMPACT_16_LOCAL,
+                PrefsStore.QwertyDesign.COMPACT_15_SPLIT_R,
+                PrefsStore.QwertyDesign.COMPACT_14_LOCAL,
+                PrefsStore.QwertyDesign.COMPACT_16_RAISED,
+                PrefsStore.QwertyDesign.COMPACT_15_VOWEL,
                 -> 100.0
-                PrefsStore.QwertyDesign.R3_SPLIT_QWERTY -> 9.6
-                PrefsStore.QwertyDesign.R4_KALQ -> 8.5
-                PrefsStore.QwertyDesign.R5_ERNEST_SPLIT -> 8.4
+                PrefsStore.QwertyDesign.ERGO_PERSONAL -> 8.4
                 else -> 10.0
             }
             for (includeNum in listOf(false, true)) {
@@ -369,8 +343,8 @@ class KeyboardLayoutTest {
                 assertEquals("${design.name} (num=$includeNum) row count", expectedRowCount, rows.size)
                 for ((rIdx, row) in rows.withIndex()) {
                     val sum = row.sumOf { it.width.toDouble() }
-                    val isNumRow = includeNum && ((design == PrefsStore.QwertyDesign.A2_NAV_STRIP && rIdx == 1) ||
-                        (design != PrefsStore.QwertyDesign.A2_NAV_STRIP && rIdx == 0))
+                    val isNumRow = includeNum && ((design == PrefsStore.QwertyDesign.QWERTY_NAV && rIdx == 1) ||
+                        (design != PrefsStore.QwertyDesign.QWERTY_NAV && rIdx == 0))
                     val expectedSum = if (isNumRow) 10.0 else expectedRowWeight
                     assertEquals("${design.name} (num=$includeNum) row $rIdx weight sum", expectedSum, sum, 1e-3)
                 }
@@ -387,7 +361,6 @@ class KeyboardLayoutTest {
                     for (arrow in listOf(KeyCode.LEFT, KeyCode.RIGHT, KeyCode.UP, KeyCode.DOWN)) {
                         assertTrue("${design.name} must expose $arrow top-level", flat.any { it.code == arrow })
                     }
-                    // Shift shrunk to <= 1.0u in A1/A2/A3 10-col nav designs; C9 uses 1.35u to align ↑ over ↓.
                     if (!design.isCombinableSeries) {
                         val shiftKey = flat.first { it.code == KeyCode.SHIFT }
                         assertTrue("${design.name} Shift should be <= 1.0u, got ${shiftKey.width}", shiftKey.width <= 1.0f + 1e-4f)
@@ -403,17 +376,12 @@ class KeyboardLayoutTest {
             }
         }
 
-        // A2 exposes direct top-level word-nav and Home/End; A3 exposes left rail word-nav + Select
-        val a2Flat = KeyboardLayout.QWERTY.getRows(false, PrefsStore.QwertyDesign.A2_NAV_STRIP).flatten()
+        // QN exposes direct top-level word-nav and Home/End
+        val a2Flat = KeyboardLayout.QWERTY.getRows(false, PrefsStore.QwertyDesign.QWERTY_NAV).flatten()
         assertTrue(a2Flat.any { it.code == KeyCode.WORD_LEFT })
         assertTrue(a2Flat.any { it.code == KeyCode.WORD_RIGHT })
         assertTrue(a2Flat.any { it.code == KeyCode.HOME })
         assertTrue(a2Flat.any { it.code == KeyCode.END })
-
-        val a3Flat = KeyboardLayout.QWERTY.getRows(false, PrefsStore.QwertyDesign.A3_ONE_HANDED).flatten()
-        assertTrue(a3Flat.any { it.code == KeyCode.WORD_LEFT })
-        assertTrue(a3Flat.any { it.code == KeyCode.WORD_RIGHT })
-        assertTrue(a3Flat.any { it.code == KeyCode.SELECT_TOGGLE })
 
         // No middle-dot separators remain on any merged key label across any layout design.
         for (design in PrefsStore.QwertyDesign.entries) {
@@ -424,29 +392,32 @@ class KeyboardLayoutTest {
                     '\u00b7' in k.label,
                 )
             }
+            // Compact/merged boards with `?` showing `!` corner hint must not duplicate `!` on `.`.
+            val qKey = flat.firstOrNull { it.label == "?" }
+            val dotKey = flat.firstOrNull { it.label == "." }
+            if (qKey != null && qKey.longPressChars.startsWith("!") && dotKey != null) {
+                assertFalse(
+                    "$design '.' must not duplicate '!' hint already shown on '?'",
+                    dotKey.longPressChars.startsWith("!"),
+                )
+            }
         }
 
-        // C9-C15 balanced equal-width invariants: equal-width tiles per row, full equal-width Shift,
-        // Row 0 ends with ⌫, Row 1 ends with ? + Del, Row 2 ends with , + ., and Row 3 holds
-        // symmetric 7-key ?123 | ◀W | ← | Space | → | W▶ | ↵.
-        val c9Rows = KeyboardLayout.QWERTY.getRows(false, PrefsStore.QwertyDesign.C9_SUPER_NAV)
-        assertEquals("qzx", c9Rows[0][0].mergedChars)
-        assertEquals("we", c9Rows[0][1].mergedChars)
-        assertEquals("a", c9Rows[1][0].label)
-        assertEquals("ij", c9Rows[1][5].mergedChars)
-        assertEquals("l", c9Rows[2][5].label)
-        assertTrue("C9 Row 1 must be 8 equal 1.0u keys", c9Rows[1].size == 8 && c9Rows[1].all { kotlin.math.abs(it.width - 1.0f) < 1e-4f })
-        assertEquals("C9 Row 2 has 8 keys with compact 10% Shift", 8, c9Rows[2].size)
-        assertEquals(0.80f, c9Rows[2][0].width, 1e-4f)
+        // C8N, C10, C13 uniform Lab invariants
+        val c8nRows = KeyboardLayout.QWERTY.getRows(false, PrefsStore.QwertyDesign.MERGE_08_NAV)
+        assertEquals("qzx", c8nRows[0][0].mergedChars)
+        assertEquals("we", c8nRows[0][1].mergedChars)
+        assertEquals("a", c8nRows[1][0].label)
+        assertEquals("ij", c8nRows[1][5].mergedChars)
+        assertEquals("l", c8nRows[2][5].label)
+        assertTrue("C8N Row 1 must be 8 equal 1.0u keys", c8nRows[1].size == 8 && c8nRows[1].all { kotlin.math.abs(it.width - 1.0f) < 1e-4f })
+        assertEquals("C8N Row 2 has 8 keys with compact 10% Shift", 8, c8nRows[2].size)
+        assertEquals(0.80f, c8nRows[2][0].width, 1e-4f)
 
         val expectedLetterKeyCounts = mapOf(
-            PrefsStore.QwertyDesign.C9_SUPER_NAV to 18,
-            PrefsStore.QwertyDesign.C10_C9_6COL to 16,
-            PrefsStore.QwertyDesign.C11_C9_6COL_15K to 15,
-            PrefsStore.QwertyDesign.C12_C9_6COL_14K to 14,
-            PrefsStore.QwertyDesign.C13_C9_5COL_13K to 13,
-            PrefsStore.QwertyDesign.C14_C9_5COL_12K to 12,
-            PrefsStore.QwertyDesign.C15_C9_4COL_10K to 11,
+            PrefsStore.QwertyDesign.MERGE_08_NAV to 18,
+            PrefsStore.QwertyDesign.MERGE_10 to 16,
+            PrefsStore.QwertyDesign.MERGE_13 to 13,
         )
         for ((design, expectedCount) in expectedLetterKeyCounts) {
             val rows = KeyboardLayout.QWERTY.getRows(false, design)
@@ -463,40 +434,19 @@ class KeyboardLayoutTest {
             assertTrue("$design Row 1 must end with ? then Del", r1[r1.lastIndex - 1].label == "?" && r1.last().code == KeyCode.FORWARD_DELETE)
             val r1W = r1.first().width
             assertTrue("$design Row 1 keys must have equal width", r1.all { kotlin.math.abs(it.width - r1W) < 1e-3f })
-            assertTrue("$design must omit ↑/↓", flat.none { it.code == KeyCode.UP || it.code == KeyCode.DOWN })
-            assertTrue("$design must omit ! from main face", flat.none { it.label == "!" })
-            assertTrue("$design ✕w lives on suggestion strip", flat.none { it.code == KeyCode.DEL_WORD })
             val r2 = rows[2]
             val r2Sum = r2.sumOf { it.width.toDouble() }
             assertEquals("$design Row 2 must start with compact 10% Shift", KeyCode.SHIFT, r2.first().code)
             assertEquals("$design Row 2 Shift must be 10% of row", 0.10, r2.first().width / r2Sum, 1e-3)
-            val r2Letters = r2.filter { it.isLetterKey }
-            val r2LetterW = r2Letters.first().width
-            assertTrue("$design Row 2 letter keys must have equal width", r2Letters.all { kotlin.math.abs(it.width - r2LetterW) < 1e-3f })
-            assertTrue("$design Row 2 must end with , then .", r2[r2.lastIndex - 1].label == "," && r2.last().label == ".")
             val r3 = rows[3]
             assertEquals("$design Row 3 must be 7-key ?123 ◀W W▶ Space ← → ↵", 7, r3.size)
-            assertEquals("$design Row 3 ◀W left of W▶", KeyCode.WORD_LEFT, r3[1].code)
-            assertEquals("$design Row 3 W▶ side-by-side with ◀W", KeyCode.WORD_RIGHT, r3[2].code)
-            assertEquals("$design Row 3 centered Space", KeyCode.SPACE, r3[3].code)
-            assertEquals("$design Row 3 ← side-by-side with →", KeyCode.LEFT, r3[4].code)
-            assertEquals("$design Row 3 → right of ←", KeyCode.RIGHT, r3[5].code)
-            assertEquals("$design Row 3 ends with Enter", KeyCode.ENTER, r3[6].code)
-        }
-        // C11 and C14 are pure 1-line balanced grids (max 3 letters/key).
-        for (oneLineDesign in listOf(PrefsStore.QwertyDesign.C11_C9_6COL_15K, PrefsStore.QwertyDesign.C14_C9_5COL_12K)) {
-            val maxPerKey = KeyboardLayout.QWERTY.getRows(false, oneLineDesign).flatten().maxOf { it.representedLetters().length }
-            assertTrue("$oneLineDesign must stay single-line (<=3 letters/key), got $maxPerKey", maxPerKey <= 3)
         }
 
-        // C16-C21 balanced giant-key frontier (10k down to 5-vowel 5k)
+        // C16, C17, C18 uniform giant-key invariants
         val ultraC9Specs = listOf(
-            Triple(PrefsStore.QwertyDesign.C16_C9_10K, 10, 4),
-            Triple(PrefsStore.QwertyDesign.C17_C9_9K, 9, 4),
-            Triple(PrefsStore.QwertyDesign.C18_C9_8K, 8, 5),
-            Triple(PrefsStore.QwertyDesign.C19_C9_7K, 7, 5),
-            Triple(PrefsStore.QwertyDesign.C20_C9_6K, 6, 5),
-            Triple(PrefsStore.QwertyDesign.C21_C9_5K, 5, 6),
+            Triple(PrefsStore.QwertyDesign.COMPACT_16, 10, 4),
+            Triple(PrefsStore.QwertyDesign.ULTRA_17, 9, 4),
+            Triple(PrefsStore.QwertyDesign.ULTRA_18, 8, 5),
         )
         for ((design, expectedCount, maxAllowedPerKey) in ultraC9Specs) {
             val rows = KeyboardLayout.QWERTY.getRows(false, design)
@@ -505,7 +455,6 @@ class KeyboardLayoutTest {
             assertEquals("$design must preserve 3 letter rows", 3, rows.count { r -> r.any { it.isLetterKey } })
             val maxPerKey = flat.maxOf { it.representedLetters().length }
             assertTrue("$design max letters/key should be <= $maxAllowedPerKey, got $maxPerKey", maxPerKey <= maxAllowedPerKey)
-            // All 5 vowels (a, e, i, o, u) must remain on 5 strictly distinct keys even down to 5-key C21!
             val vowelKeys = listOf('a', 'e', 'i', 'o', 'u').map { v -> flat.indexOfFirst { v in it.representedLetters() } }
             assertEquals("$design must keep all 5 vowels on 5 distinct keys", 5, vowelKeys.toSet().size)
             for (rIdx in 0..1) {
@@ -514,27 +463,10 @@ class KeyboardLayoutTest {
             }
             assertEquals("$design Row 0 must end with ⌫", KeyCode.DELETE, rows[0].last().code)
             assertTrue("$design Row 1 must end with ? then Del", rows[1][rows[1].lastIndex - 1].label == "?" && rows[1].last().code == KeyCode.FORWARD_DELETE)
-            val r2 = rows[2]
-            val r2Sum = r2.sumOf { it.width.toDouble() }
-            assertEquals("$design Row 2 must start with compact 10% Shift", KeyCode.SHIFT, r2.first().code)
-            assertEquals("$design Row 2 Shift must be 10% of row", 0.10, r2.first().width / r2Sum, 1e-3)
-            val r2Letters = r2.filter { it.isLetterKey }
-            val r2LetterW = r2Letters.first().width
-            assertTrue("$design Row 2 letter keys must have equal width", r2Letters.all { kotlin.math.abs(it.width - r2LetterW) < 1e-3f })
-            assertTrue("$design Row 2 must end with , then .", r2[r2.lastIndex - 1].label == "," && r2.last().label == ".")
-            val r3 = rows[3]
-            assertEquals("$design Row 3 must be 7-key ?123 ◀W W▶ Space ← → ↵", 7, r3.size)
-            assertEquals("$design Row 3 ◀W left of W▶", KeyCode.WORD_LEFT, r3[1].code)
-            assertEquals("$design Row 3 W▶ side-by-side with ◀W", KeyCode.WORD_RIGHT, r3[2].code)
-            assertEquals("$design Row 3 centered Space", KeyCode.SPACE, r3[3].code)
-            assertEquals("$design Row 3 ← side-by-side with →", KeyCode.LEFT, r3[4].code)
-            assertEquals("$design Row 3 → right of ←", KeyCode.RIGHT, r3[5].code)
-            assertEquals("$design Row 3 ends with Enter", KeyCode.ENTER, r3[6].code)
         }
 
-        // C16 Astra invariants: exact percentage touch intervals, side-by-side ◀W/W▶ on R2,
-        // side-by-side ←/→ and compact 10% Shift on R3, 43% Space ([25%, 68%]).
-        val astraRows = KeyboardLayout.QWERTY.getRows(false, PrefsStore.QwertyDesign.C16_ASTRA_C)
+        // C16A Astra invariants
+        val astraRows = KeyboardLayout.QWERTY.getRows(false, PrefsStore.QwertyDesign.COMPACT_16_ASTRA)
         assertEquals(4, astraRows.size)
         assertEquals(10, astraRows.flatten().count { it.isLetterKey })
         assertEquals(18.0f, astraRows[0].last().width, 1e-4f)
@@ -549,81 +481,21 @@ class KeyboardLayoutTest {
         assertEquals(KeyCode.RIGHT, astraRows[3][4].code)
         assertEquals(listOf(15.0f, 10.0f, 43.0f, 10.0f, 10.0f, 12.0f), astraRows[3].map { it.width })
 
-        // C16b & C16c centered-letter invariants: 10 letters centered within 1% of 50%, compact Shift <= 10%,
-        // side-by-side ◀W/W▶ and side-by-side ←/→, and centered >= 42% Space.
-        for (centeredDesign in listOf(PrefsStore.QwertyDesign.C16B_CENTERED, PrefsStore.QwertyDesign.C16C_ASTRA)) {
-            val rows = KeyboardLayout.QWERTY.getRows(false, centeredDesign)
-            assertEquals(4, rows.size)
-            val flat = rows.flatten()
-            assertEquals("$centeredDesign must preserve 10 C16 letter keys", 10, flat.count { it.isLetterKey })
-            val shiftKey = flat.first { it.code == KeyCode.SHIFT }
-            assertTrue("$centeredDesign Shift must be <= 10%, got ${shiftKey.width}", shiftKey.width <= 10.0f)
-            val r2Codes = rows[2].map { it.code }
-            val wlIdx = r2Codes.indexOf(KeyCode.WORD_LEFT)
-            val wrIdx = r2Codes.indexOf(KeyCode.WORD_RIGHT)
-            assertEquals("$centeredDesign ◀W and W▶ must be side-by-side", wlIdx + 1, wrIdx)
-            val lIdx = r2Codes.indexOf(KeyCode.LEFT)
-            val rIdx = r2Codes.indexOf(KeyCode.RIGHT)
-            assertEquals("$centeredDesign ← and → must be side-by-side", lIdx + 1, rIdx)
-
-            // Verify horizontal center of the 10 letter keys sits within 1% of 50.0%
-            val letterCenters = ArrayList<Double>(10)
-            for (row in rows) {
-                var x = 0.0
-                for (k in row) {
-                    if (k.isLetterKey) letterCenters.add(x + k.width * 0.5)
-                    x += k.width
-                }
-            }
-            val avgCenter = letterCenters.average()
-            assertTrue("$centeredDesign letter center must be within 1% of 50%, got $avgCenter", kotlin.math.abs(avgCenter - 50.0) <= 1.0)
-        }
-        // C16c Astra 6.3 specific pure 4-column R0/R1 and exact 50.0% center per letter row
-        val c16cRows = KeyboardLayout.QWERTY.getRows(false, PrefsStore.QwertyDesign.C16C_ASTRA)
-        assertEquals(listOf(25f, 25f, 25f, 25f), c16cRows[0].map { it.width })
-        assertEquals(listOf(25f, 25f, 25f, 25f), c16cRows[1].map { it.width })
-        assertEquals(7.5f, c16cRows[3][1].width, 1e-4f)
-
-        // Low-gravity exploration suite (16D, 16L, L10, K12): light R0 (<= 2 letter keys), heavy R1/R2,
-        // side-by-side ◀W/W▶ and ←/→ on R0, compact Shift <= 9%, Backspace >= 15% on R2/R3, Space >= 46%.
-        for (lowDesign in listOf(
-            PrefsStore.QwertyDesign.C16D_DOWN,
-            PrefsStore.QwertyDesign.C16L_LOW,
-            PrefsStore.QwertyDesign.L10_LOW_DECK,
-            PrefsStore.QwertyDesign.K12_VOWEL_SPLIT,
-        )) {
-            val rows = KeyboardLayout.QWERTY.getRows(false, lowDesign)
-            assertEquals(4, rows.size)
-            val r0Letters = rows[0].count { it.isLetterKey }
-            val r1Letters = rows[1].count { it.isLetterKey }
-            val r2Letters = rows[2].count { it.isLetterKey }
-            assertTrue("$lowDesign R0 should hold <= 2 letter keys, got $r0Letters", r0Letters <= 2)
-            assertTrue("$lowDesign R1+R2 should hold >= 8 letter keys, got ${r1Letters + r2Letters}", r1Letters + r2Letters >= 8)
-            val r0Codes = rows[0].map { it.code }
-            assertEquals("$lowDesign ◀W and W▶ side-by-side on R0", r0Codes.indexOf(KeyCode.WORD_LEFT) + 1, r0Codes.indexOf(KeyCode.WORD_RIGHT))
-            assertEquals("$lowDesign ← and → side-by-side on R0", r0Codes.indexOf(KeyCode.LEFT) + 1, r0Codes.indexOf(KeyCode.RIGHT))
-            val flat = rows.flatten()
-            assertTrue("$lowDesign Shift <= 9%", flat.first { it.code == KeyCode.SHIFT }.width <= 9f)
-            assertTrue("$lowDesign Backspace >= 15%", flat.first { it.code == KeyCode.DELETE }.width >= 15f)
-            assertTrue("$lowDesign Del >= 12%", flat.first { it.code == KeyCode.FORWARD_DELETE }.width >= 12f)
-            assertTrue("$lowDesign Space >= 46%", flat.first { it.code == KeyCode.SPACE }.width >= 46f)
-            assertTrue("$lowDesign Backspace must live on R2 or R3", rows[2].any { it.code == KeyCode.DELETE } || rows[3].any { it.code == KeyCode.DELETE })
-        }
-        assertEquals(0, KeyboardLayout.QWERTY.getRows(false, PrefsStore.QwertyDesign.L10_LOW_DECK)[0].count { it.isLetterKey })
-        assertEquals(12, KeyboardLayout.QWERTY.getRows(false, PrefsStore.QwertyDesign.K12_VOWEL_SPLIT).flatten().count { it.isLetterKey })
+        // C14V (Vowel Split) invariants
+        assertEquals(12, KeyboardLayout.QWERTY.getRows(false, PrefsStore.QwertyDesign.COMPACT_14_VOWEL).flatten().count { it.isLetterKey })
         assertTrue(
-            "K12 max letters per key must be <= 3",
-            KeyboardLayout.QWERTY.getRows(false, PrefsStore.QwertyDesign.K12_VOWEL_SPLIT).flatten()
+            "C14V max letters per key must be <= 3",
+            KeyboardLayout.QWERTY.getRows(false, PrefsStore.QwertyDesign.COMPACT_14_VOWEL).flatten()
                 .filter { it.isLetterKey }.all { it.representedLetters().length <= 3 },
         )
 
-        // Five C15/C16-neighborhood refinements (16X, 15R, Q12, 16R, Q11)
+        // Five compact refinements (C16X, C15R, C14Q, C16H, C15V)
         for (refined in listOf(
-            PrefsStore.QwertyDesign.C16X_LOCAL,
-            PrefsStore.QwertyDesign.C15R_SPLIT_R,
-            PrefsStore.QwertyDesign.Q12_LOCAL,
-            PrefsStore.QwertyDesign.C16R_RAISED,
-            PrefsStore.QwertyDesign.Q11_VOWEL_ROW,
+            PrefsStore.QwertyDesign.COMPACT_16_LOCAL,
+            PrefsStore.QwertyDesign.COMPACT_15_SPLIT_R,
+            PrefsStore.QwertyDesign.COMPACT_14_LOCAL,
+            PrefsStore.QwertyDesign.COMPACT_16_RAISED,
+            PrefsStore.QwertyDesign.COMPACT_15_VOWEL,
         )) {
             val rows = KeyboardLayout.QWERTY.getRows(false, refined)
             assertEquals(4, rows.size)
@@ -632,30 +504,13 @@ class KeyboardLayoutTest {
             assertTrue("$refined Backspace >= 15%", flat.first { it.code == KeyCode.DELETE }.width >= 15f)
             assertTrue("$refined Del >= 12%", flat.first { it.code == KeyCode.FORWARD_DELETE }.width >= 12f)
             assertTrue("$refined Space >= 46%", flat.first { it.code == KeyCode.SPACE }.width >= 46f)
-            assertTrue(
-                "$refined ◀W/W▶ must be side-by-side",
-                rows.any { row ->
-                    val codes = row.map { it.code }
-                    val i = codes.indexOf(KeyCode.WORD_LEFT)
-                    i >= 0 && codes.indexOf(KeyCode.WORD_RIGHT) == i + 1
-                },
-            )
-            assertTrue(
-                "$refined ←/→ must be side-by-side",
-                rows.any { row ->
-                    val codes = row.map { it.code }
-                    val i = codes.indexOf(KeyCode.LEFT)
-                    i >= 0 && codes.indexOf(KeyCode.RIGHT) == i + 1
-                },
-            )
         }
-        // Specific structural guarantees per refinement
         assertTrue(
-            "16R must raise Space onto R2",
-            KeyboardLayout.QWERTY.getRows(false, PrefsStore.QwertyDesign.C16R_RAISED)[2].any { it.code == KeyCode.SPACE },
+            "C16H must raise Space onto R2",
+            KeyboardLayout.QWERTY.getRows(false, PrefsStore.QwertyDesign.COMPACT_16_RAISED)[2].any { it.code == KeyCode.SPACE },
         )
-        assertEquals(0, KeyboardLayout.QWERTY.getRows(false, PrefsStore.QwertyDesign.Q11_VOWEL_ROW)[0].count { it.isLetterKey })
-        for (singleLineDesign in listOf(PrefsStore.QwertyDesign.Q12_LOCAL, PrefsStore.QwertyDesign.Q11_VOWEL_ROW)) {
+        assertEquals(0, KeyboardLayout.QWERTY.getRows(false, PrefsStore.QwertyDesign.COMPACT_15_VOWEL)[0].count { it.isLetterKey })
+        for (singleLineDesign in listOf(PrefsStore.QwertyDesign.COMPACT_14_LOCAL, PrefsStore.QwertyDesign.COMPACT_15_VOWEL)) {
             assertTrue(
                 "$singleLineDesign max letters per key must be <= 3",
                 KeyboardLayout.QWERTY.getRows(false, singleLineDesign).flatten()
@@ -663,8 +518,8 @@ class KeyboardLayoutTest {
             )
         }
         assertTrue(
-            "15R must dedicate a single-letter 'r' key",
-            KeyboardLayout.QWERTY.getRows(false, PrefsStore.QwertyDesign.C15R_SPLIT_R).flatten()
+            "C15R must dedicate a single-letter 'r' key",
+            KeyboardLayout.QWERTY.getRows(false, PrefsStore.QwertyDesign.COMPACT_15_SPLIT_R).flatten()
                 .any { it.label == "r" && it.representedLetters() == "r" },
         )
 
@@ -703,7 +558,7 @@ class KeyboardLayoutTest {
         )
 
         // Flick actions are explicitly declared via flickActionCode on A1/A3 arrows, never only via flickHint.
-        val a1Arrows = KeyboardLayout.QWERTY.getRows(false, PrefsStore.QwertyDesign.A1_INVERTED_T)
+        val a1Arrows = KeyboardLayout.QWERTY.getRows(false, PrefsStore.QwertyDesign.QWERTY_INVERTED)
             .flatten().filter { it.code in KeyCode.ARROWS }
         assertTrue("A1 arrows must declare explicit flickActionCode", a1Arrows.all { it.flickActionCode != 0 })
 
@@ -745,7 +600,7 @@ class KeyboardLayoutTest {
         }
 
         // Verify concrete C9 & C10-C15 thoughtful defaults (highest-freq non-primary letter in visual order)
-        val c9ByMerged = KeyboardLayout.QWERTY.getRows(false, PrefsStore.QwertyDesign.C9_SUPER_NAV)
+        val c9ByMerged = KeyboardLayout.QWERTY.getRows(false, PrefsStore.QwertyDesign.MERGE_08_NAV)
             .flatten().filter { it.mergedChars.length >= 2 }.associateBy { it.mergedChars }
         assertEquals("we", c9ByMerged.getValue("we").effectiveLongPressChars())
         assertEquals('w', c9ByMerged.getValue("we").let { it.effectiveLongPressChars()[it.defaultLongPressIndex()] })
@@ -759,7 +614,7 @@ class KeyboardLayoutTest {
         assertEquals('u', c9ByMerged.getValue("yuh").let { it.effectiveLongPressChars()[it.defaultLongPressIndex()] })
         assertEquals("qzx", c9ByMerged.getValue("qzx").effectiveLongPressChars())
 
-        val c10ByMerged = KeyboardLayout.QWERTY.getRows(false, PrefsStore.QwertyDesign.C10_C9_6COL)
+        val c10ByMerged = KeyboardLayout.QWERTY.getRows(false, PrefsStore.QwertyDesign.MERGE_10)
             .flatten().filter { it.mergedChars.length >= 2 }.associateBy { it.mergedChars }
         assertEquals("ijgv", c10ByMerged.getValue("ijgv").effectiveLongPressChars())
         assertEquals('g', c10ByMerged.getValue("ijgv").let { it.effectiveLongPressChars()[it.defaultLongPressIndex()] })

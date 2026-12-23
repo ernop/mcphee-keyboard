@@ -76,6 +76,8 @@ class TelemetryRepository private constructor(context: Context) {
         rollDeg: Float? = null,
         rotationDeg: Int? = null,
         openReason: String? = null,
+        sessionOrigin: String = TelemetryStore.SESSION_ORIGIN_ORGANIC,
+        trainingRunId: String? = null,
     ): Long {
         val token = sessionTokenSeq.incrementAndGet()
         executor.execute {
@@ -112,6 +114,8 @@ class TelemetryRepository private constructor(context: Context) {
                     rollDeg = rollDeg,
                     rotationDeg = rotationDeg,
                     openReason = openReason,
+                    sessionOrigin = sessionOrigin,
+                    trainingRunId = trainingRunId,
                 )
                 activeSessionToken = token
             }.onFailure { err ->
@@ -674,6 +678,39 @@ class TelemetryRepository private constructor(context: Context) {
             throw err
         }
     }
+
+    fun recordTrainingRun(run: TrainingRunRecord) {
+        executor.execute {
+            runCatching { store.upsertTrainingRun(run) }
+                .onFailure { err -> logger.error("TELEMETRY_TRAINING_RUN_FAILED err=${err.javaClass.simpleName}", err) }
+        }
+    }
+
+    fun recordTrainingResult(result: TrainingResultRecord) {
+        executor.execute {
+            runCatching { store.insertTrainingResult(result) }
+                .onFailure { err -> logger.error("TELEMETRY_TRAINING_RESULT_FAILED err=${err.javaClass.simpleName}", err) }
+        }
+    }
+
+    fun recordTrainingKeyStats(runId: String, stats: List<TrainingKeyStatRecord>) {
+        executor.execute {
+            runCatching { store.replaceTrainingKeyStats(runId, stats) }
+                .onFailure { err -> logger.error("TELEMETRY_TRAINING_KEY_STATS_FAILED err=${err.javaClass.simpleName}", err) }
+        }
+    }
+
+    suspend fun loadRecentTrainingRuns(geometryId: String? = null, limit: Int = 25): List<TrainingRunRecord> =
+        withContext(Dispatchers.IO) {
+            try {
+                store.queryRecentTrainingRuns(geometryId = geometryId, limit = limit)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                logger.error("TELEMETRY_TRAINING_HISTORY_FAILED err=${err.javaClass.simpleName}", err)
+                throw err
+            }
+        }
 
     private fun encodeStringArrayOrNull(items: List<String>): String? {
         if (items.isEmpty()) return null

@@ -15,20 +15,17 @@ class SpaceNeighborLettersTest {
     fun eachLayoutsSpaceNeighborsAreTheLettersDirectlyAboveItsSpaceKeys() {
         val expected = mapOf(
             // Classic Space runs under z..n; `m` sits right of it, over `.` and Del.
-            PrefsStore.QwertyDesign.CLASSIC to "bcnvxz",
-            PrefsStore.QwertyDesign.A2_NAV_STRIP to "bcmnvx",
-            // C16: `n` and the merged `ml` key sit over Space; `b` is on the middle row's `dfb` key.
-            PrefsStore.QwertyDesign.C16_C9_10K to "lmn",
-            PrefsStore.QwertyDesign.C16C_ASTRA to "lmn",
-            PrefsStore.QwertyDesign.C16X_LOCAL to "bfkoptuy",
-            PrefsStore.QwertyDesign.C15R_SPLIT_R to "hkoprtuy",
-            PrefsStore.QwertyDesign.Q12_LOCAL to "eflnotu",
-            // 16R and Q11 have two letter rows, so Space sits under the upper keys' row.
-            PrefsStore.QwertyDesign.C16R_RAISED to "hntuy",
-            PrefsStore.QwertyDesign.Q11_VOWEL_ROW to "efgijlotu",
-            // Space inside a letter row: R3's one Space, KALQ's two split Space keys.
-            PrefsStore.QwertyDesign.R3_SPLIT_QWERTY to "bn",
-            PrefsStore.QwertyDesign.R4_KALQ to "bo",
+            PrefsStore.QwertyDesign.QWERTY_CLASSIC to "bcnvxz",
+            PrefsStore.QwertyDesign.QWERTY_NAV to "bcmnvx",
+            // C16 / C16A: `n` and the merged `ml` key sit over Space; `b` is on the middle row's `dfb` key.
+            PrefsStore.QwertyDesign.COMPACT_16 to "lmn",
+            PrefsStore.QwertyDesign.COMPACT_16_ASTRA to "lmn",
+            PrefsStore.QwertyDesign.COMPACT_16_LOCAL to "bfkoptuy",
+            PrefsStore.QwertyDesign.COMPACT_15_SPLIT_R to "hkoprtuy",
+            PrefsStore.QwertyDesign.COMPACT_14_LOCAL to "eflnotu",
+            // C16H and C15V have two letter rows, so Space sits under the upper keys' row.
+            PrefsStore.QwertyDesign.COMPACT_16_RAISED to "hntuy",
+            PrefsStore.QwertyDesign.COMPACT_15_VOWEL to "efgijlotu",
         )
         for ((design, letters) in expected) {
             assertEquals(design.id, letters, KeyboardLayout.computeKeyGeometry(design).spaceNeighbors)
@@ -38,7 +35,7 @@ class SpaceNeighborLettersTest {
     @Test
     fun enginesStartOnTheClassicLayoutsOwnGeometry() {
         // Same instance, so the swipe decoder's prebuilt templates serve classic users.
-        assertSame(KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.CLASSIC), SwipeGeometry.DEFAULT_GEOMETRY)
+        assertSame(KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.QWERTY_CLASSIC), SwipeGeometry.DEFAULT_GEOMETRY)
         assertEquals("bcnvxz", SwipeGeometry.DEFAULT_GEOMETRY.spaceNeighbors)
     }
 

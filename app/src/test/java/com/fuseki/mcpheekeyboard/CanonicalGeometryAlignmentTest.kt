@@ -109,7 +109,11 @@ class CanonicalGeometryAlignmentTest {
 
     @Test
     fun a1A2AndClassicTakeTheirCentersFromTheirOwnUnevenRows() {
-        for (design in listOf(PrefsStore.QwertyDesign.CLASSIC, PrefsStore.QwertyDesign.A1_INVERTED_T, PrefsStore.QwertyDesign.A2_NAV_STRIP)) {
+        for (design in listOf(
+            PrefsStore.QwertyDesign.QWERTY_CLASSIC,
+            PrefsStore.QwertyDesign.QWERTY_INVERTED,
+            PrefsStore.QwertyDesign.QWERTY_NAV,
+        )) {
             val geom = KeyboardLayout.computeKeyGeometry(design)
             // Their bottom-row letter keys differ in width, so the gaps between neighbouring centers differ.
             val pitches = "zxcvbnm".zipWithNext { a, b -> geom.keyX(b - 'a') - geom.keyX(a - 'a') }
@@ -118,20 +122,21 @@ class CanonicalGeometryAlignmentTest {
     }
 
     @Test
-    fun geometryIdNamesOneRevisionOfOneDesign() {
+    fun geometryIdNamesOneGeometryRevisionIndependentOfDesignId() {
         val ids = PrefsStore.QwertyDesign.entries.associateWith { KeyboardLayout.geometryId(it) }
-        assertEquals("every design has its own id", ids.size, ids.values.toSet().size)
+        assertEquals("every design has its own geometry id", ids.size, ids.values.toSet().size)
         for ((design, id) in ids) {
-            assertTrue(id, id.startsWith("${design.id}:"))
+            assertTrue("geometryId must use geometry-only g1 prefix: $id", id.startsWith("g1:"))
+            assertEquals(19, id.length)
             assertEquals(id, KeyboardLayout.geometryId(design))
         }
 
-        val design = PrefsStore.QwertyDesign.A1_INVERTED_T
+        val design = PrefsStore.QwertyDesign.QWERTY_INVERTED
         val rows = KeyboardLayout.QWERTY.getRows(includeNumberRow = false, qwertyDesign = design)
         val scales = rows.mapIndexed { i, row -> KeyboardLayout.rowHeightScale(design, row, i == rows.lastIndex) }
         val geom = KeyboardLayout.computeKeyGeometry(design)
         fun idOf(r: List<List<KeyDef>> = rows, s: List<Float> = scales, g: KeyGeometry = geom) =
-            KeyboardLayout.geometryIdOf(design.id, r, s, g)
+            KeyboardLayout.geometryIdOf(r, s, g)
         assertEquals(ids.getValue(design), idOf())
 
         // A key 0.05u wider is a new revision.
@@ -139,7 +144,7 @@ class CanonicalGeometryAlignmentTest {
         assertNotEquals(idOf(), idOf(r = wider))
         // So are a taller row and different canonical positions.
         assertNotEquals(idOf(), idOf(s = scales.mapIndexed { i, v -> if (i == 0) v * 1.1f else v }))
-        assertNotEquals(idOf(), idOf(g = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.CLASSIC)))
-        assertEquals(SwipeGeometry.DEFAULT_GEOMETRY, KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.CLASSIC))
+        assertNotEquals(idOf(), idOf(g = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.QWERTY_CLASSIC)))
+        assertEquals(SwipeGeometry.DEFAULT_GEOMETRY, KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.QWERTY_CLASSIC))
     }
 }

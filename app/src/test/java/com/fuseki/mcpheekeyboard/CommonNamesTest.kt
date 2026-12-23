@@ -85,7 +85,7 @@ class CommonNamesTest {
 
     @Test
     fun c16StandardWordsAlwaysBeatCollidingNamesAndKeepAutoCommit() {
-        val c16Geom = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.C16_C9_10K)
+        val c16Geom = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.COMPACT_16)
         suggester.updateLayoutGeometry(c16Geom)
 
         // "began" (dfb+qwer+ijgv+aczx+n -> raw "deian") collides on C16 with "Brian".
@@ -111,7 +111,7 @@ class CommonNamesTest {
 
     @Test
     fun c16NamesSurfaceWhenNothingElseMatches() {
-        val c16Geom = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.C16_C9_10K)
+        val c16Geom = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.COMPACT_16)
         suggester.updateLayoutGeometry(c16Geom)
 
         // "Jennifer" -> ijgv(i) + qwer(e) + n + n + ijgv(i) + dfb(d) + qwer(e) + qwer(e) = "iennidee"
@@ -186,7 +186,7 @@ class CommonNamesTest {
 
     @Test
     fun fullHunspellDictionaryDisambiguatesOutsideEn30kOnC16() {
-        val c16Geom = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.C16_C9_10K)
+        val c16Geom = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.COMPACT_16)
         suggester.updateLayoutGeometry(c16Geom)
 
         // Exact C16 keystroke sequences (using each merged key's primary letter) for everyday
@@ -224,7 +224,7 @@ class CommonNamesTest {
 
     @Test
     fun midSentenceExplicitShiftPromotesPersonNamesWhileSentenceStartAndLowercaseProtectRegularWords() {
-        val c16Geom = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.C16_C9_10K)
+        val c16Geom = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.COMPACT_16)
         suggester.updateLayoutGeometry(c16Geom)
 
         // Lowercase mid-sentence: "with deian" -> regular word "began" wins, "Brian" stays visual pick.
@@ -300,7 +300,7 @@ class CommonNamesTest {
         assertEquals("Katarzyna", katarzynaSwipe.firstOrNull()?.word)
 
         // On C16: even when "Brian" is in Contacts, lowercase "deian" STILL resolves to "began"!
-        val c16Geom = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.C16_C9_10K)
+        val c16Geom = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.COMPACT_16)
         localSuggester.updateLayoutGeometry(c16Geom)
         val lowerDeian = localSuggester.suggestForBoundary("deian", previousWord = "with", maxResults = 4)
         assertEquals("Contact 'Brian' must never hijack lowercase 'began', got $lowerDeian", "began", lowerDeian.firstOrNull()?.word)

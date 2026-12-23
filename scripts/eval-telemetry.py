@@ -36,36 +36,65 @@ LEGACY_QWERTY_DESIGNS = {
     "a1_inverted_t",
     "a2_nav_strip",
     "a3_one_handed",
+    "qwerty_classic",
+    "qwerty_inverted",
+    "qwerty_nav",
 }
 
 
 def load_geometry_manifest(manifest_path: str = DEFAULT_MANIFEST_PATH) -> tuple[float, dict[str, dict[str, tuple[float, float]]], dict[str, float]]:
-    """Loads authoritative per-design canonical letter centers and spacebar cutoffs from JSON."""
+    """Loads authoritative per-design canonical letter centers and spacebar cutoffs from JSON.
+
+    Also loads sibling `layout-geometry-archive.json` when present so historical retired/renamed
+    layout IDs retain exact coordinates when analyzing older telemetry databases.
+    """
     if not os.path.exists(manifest_path):
         raise FileNotFoundError(
             f"Authoritative layout geometry manifest not found at {manifest_path}. "
-            "Run LayoutGeometryParityTest with -Dmcphee.update.geometry=true to generate it."
+            "Run LayoutGeometryParityTest with MCPHEE_UPDATE_GEOMETRY=true to generate it."
         )
     with open(manifest_path, "r", encoding="utf-8") as f:
         data = json.load(f)
     row_aspect = float(data["rowAspect"])
     centers: dict[str, dict[str, tuple[float, float]]] = {}
     spacebar_cutoffs: dict[str, float] = {}
+
+    archive_path = os.path.join(os.path.dirname(manifest_path), "layout-geometry-archive.json")
+    if os.path.exists(archive_path):
+        with open(archive_path, "r", encoding="utf-8") as af:
+            archive = json.load(af)
+        for design_id, spec in archive.get("designs", {}).items():
+            centers[design_id] = {ch: (float(xy[0]), float(xy[1])) for ch, xy in spec["keys"].items()}
+            spacebar_cutoffs[design_id] = float(spec["spacebarOutlierY"])
+
     for design_id, spec in data["designs"].items():
         centers[design_id] = {ch: (float(xy[0]), float(xy[1])) for ch, xy in spec["keys"].items()}
         spacebar_cutoffs[design_id] = float(spec["spacebarOutlierY"])
-    classic = centers.get("classic", {})
+
+    for old_id, entry in data.get("lineage", {}).items():
+        cur_id = entry.get("currentLayoutId")
+        if cur_id and cur_id in centers and old_id not in centers:
+            centers[old_id] = centers[cur_id]
+            spacebar_cutoffs[old_id] = spacebar_cutoffs[cur_id]
+
+    classic = centers.get("qwerty_classic") or centers.get("classic", {})
+    classic_cutoff = spacebar_cutoffs.get("qwerty_classic", spacebar_cutoffs.get("classic", row_aspect * 2.5))
     for legacy in ("<legacy_untagged>", "<legacy_v1>"):
         centers[legacy] = classic
-        spacebar_cutoffs[legacy] = spacebar_cutoffs.get("classic", row_aspect * 2.5)
+        spacebar_cutoffs[legacy] = classic_cutoff
     return row_aspect, centers, spacebar_cutoffs
 
 
 def load_geometry_ids(manifest_path: str = DEFAULT_MANIFEST_PATH) -> dict[str, str]:
-    """Each design's current layout revision (`KeyboardLayout.geometryId`), as `key_events.geometry_id` records it."""
+    """Each design's current layout revision (`KeyboardLayout.geometryId`), including renamed aliases."""
     with open(manifest_path, "r", encoding="utf-8") as f:
         data = json.load(f)
-    return {design_id: spec["geometryId"] for design_id, spec in data["designs"].items()}
+    out = {design_id: spec["geometryId"] for design_id, spec in data["designs"].items()}
+    for old_id, entry in data.get("lineage", {}).items():
+        cur_id = entry.get("currentLayoutId")
+        if cur_id and cur_id in out:
+            out[old_id] = out[cur_id]
+    return out
 
 
 def load_key_code_names(manifest_path: str = DEFAULT_MANIFEST_PATH) -> dict[int, str]:
