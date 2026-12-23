@@ -76,28 +76,28 @@ Measured in the 2026-12-22 pull (`eval/data/latest.db`, Pixel 9 Pro XL, 1,696 se
 
 - **Which hand types is not established.** `pointer_id` is recorded on `14,803` of the `70,688` taps (21%, the builds that log it), and `14,721` of those (`99.45%`) are the first finger down (`pointer_id = 0`). A first-finger tap can be a thumb or any finger of either hand, so this shows one touch at a time, not right-thumb typing. Phone roll is recorded on the same `14,803` taps (mean `+10.6°`).
 - **Short hops are faster:** of `20,880` consecutive tap pairs in a session (gaps up to 2 s), the `2,112` with both taps right of `x = 0.6` have a median gap of `223 ms`, and the `7,866` that cross the board (`|dx| > 0.35`) `316 ms`. Shorter moves are faster with any hand posture, so this does not show which hand types either.
-- **`C16 Astra` is top-left heavy:** Row 0 takes `50.6%` of letters in the later sessions (Row 2 only `13.4%`) and the mean letter position is `(x = 0.383, y = 0.277)`. From 9d945a7, not re-measured here: `EQRW` (`19.3%` of letters) sits in the top-left corner with `-1.81 mm` edge bias and `86 ms` dwell, and `⌫`/`Del`/`?`/`,`/`. ` along the right edge push every letter left.
+- **`C16 Astra` is top-left heavy:** Row 0 takes `50.6%` of letters in the later sessions (Row 2 only `13.4%`) and the mean letter position is `(x = 0.383, y = 0.269)`. From 9d945a7, not re-measured here: `EQRW` (`19.3%` of letters) sits in the top-left corner with `-1.81 mm` edge bias and `86 ms` dwell, and `⌫`/`Del`/`?`/`,`/`. ` along the right edge push every letter left.
 - **Same-key double taps:** `C16 Astra` puts both letters of `7.2%` of letter pairs on one key (earlier sessions; `7.1%` later), mostly `er`/`re` on `EQRW`.
 
 ### First-Generation Arc Layouts (`scripts/optimize-ergonomic-layout.py`)
 
 Moving `?`, `Del`, `,` and `.` into a left rail, `⌫` to the right of Row 2 and Space right of center (`x = 0.665`), and regrouping the letters without QWERTY's column order, moves letters right and down and cuts same-key pairs.
 
-How the figures below were made: the script reads key positions, letter groups, Space and row sizes from `eval/layout-geometry.json`. Sessions are split by start time: the earlier 1,357 (`32,538` known words) train the optimizer, and the later 339 (`25,513` known words) only test it. Accuracy is simulated. The decoder is a stand-in (word rank plus `en-bigrams`), not the app's `TapWordSuggester`. Every press lands on the intended key, and the previous word is the true one. Letter positions, row shares and travel come from the later sessions. Travel uses an assumed `70.8 mm` keyboard width and the measured height ratio (`700 / 1008` px). The script's thumb strain score is an assumed model and is not reported here.
+How the figures below were made: the script reads key positions across each row, letter groups and Space from `eval/layout-geometry.json`. Row heights on screen include margins and padding, so row centers and the keyboard's size are measured from `27,927` taps on 4-row keyboards (`1008 × 700` px; rows at `0.124`, `0.354`, `0.586` and `0.826` of its height). Sessions are split by start time: the earlier 1,357 (`32,538` known words) train the optimizer, and the later 339 (`25,513` known words) only test it. Accuracy is simulated. The decoder is a stand-in (word rank plus `en-bigrams`), not the app's `TapWordSuggester`. Every press lands on the intended key, and the previous word is the true one. Letter positions, row shares and travel come from the later sessions' letters. Travel assumes a `70.8 mm` keyboard width. The script's thumb strain score is an assumed model and is not reported here.
 
 | Layout | Keys | Max/Key | Top-1 earlier / later | Same-Key later | Letter mean `(x, y)` | Row 0 / 1 / 2 | Travel/Tap |
 |---|---:|---:|---:|---:|---|---:|---:|
-| **`C16A Astra`** (shipped) | 10 | 4 | `97.49% / 98.17%` | `7.06%` | `(0.383, 0.277)` | `50.6 / 36.0 / 13.4%` | `26.89 mm` |
-| **`C15E Arc`** (shipped, groups from all sessions) | 11 | 3 | `98.52% / 99.09%`* | `1.15%` | `(0.574, 0.413)` | `19.6 / 42.3 / 38.2%` | `23.57 mm` |
-| **`C16E Arc`** (shipped, groups from all sessions) | 10 | 3 | `97.94% / 98.74%`* | `1.67%` | `(0.567, 0.397)` | `23.5 / 41.2 / 35.3%` | `24.00 mm` |
-| `C15E` positions, groups from earlier sessions | 11 | 3 | `98.87% / 98.70%` | `2.08%` | `(0.562, 0.426)` | `18.3 / 39.7 / 42.0%` | `22.90 mm` |
-| `C16E` positions, groups from earlier sessions | 10 | 3 | `98.36% / 98.17%` | `2.51%` | `(0.571, 0.395)` | `21.8 / 45.0 / 33.2%` | `23.43 mm` |
+| **`C16A Astra`** (shipped) | 10 | 4 | `97.49% / 98.17%` | `7.06%` | `(0.383, 0.269)` | `50.6 / 36.0 / 13.4%` | `26.08 mm` |
+| **`C15E Arc`** (shipped, groups from all sessions) | 11 | 3 | `98.52% / 99.09%`* | `1.15%` | `(0.574, 0.398)` | `19.6 / 42.3 / 38.2%` | `22.90 mm` |
+| **`C16E Arc`** (shipped, groups from all sessions) | 10 | 3 | `97.94% / 98.74%`* | `1.67%` | `(0.567, 0.382)` | `23.5 / 41.2 / 35.3%` | `23.31 mm` |
+| `C15E` positions, groups from earlier sessions | 11 | 3 | `98.87% / 98.70%` | `2.08%` | `(0.576, 0.405)` | `21.5 / 35.1 / 43.4%` | `22.25 mm` |
+| `C16E` positions, groups from earlier sessions | 10 | 3 | `98.36% / 98.17%` | `2.51%` | `(0.571, 0.381)` | `21.8 / 45.0 / 33.2%` | `22.75 mm` |
 
 \* In-sample: 9d945a7 chose the shipped Arc groups using every session, the later ones included.
 
-- **Out of sample, a 10-key Arc board matches Astra's accuracy, not more:** with groups chosen from the earlier sessions only, the `C16E` positions score `98.17%` on the later sessions, the same as `C16 Astra`. They keep the other gains: same-key pairs `7.06% -> 2.51%`, letters lower and further right, and `13%` less travel. With 11 keys, the `C15E` positions score `98.70%`.
-- The later sessions are easier for every board (`C16 Astra`: `97.49%` earlier vs `98.17%` later), so compare boards within one column, not across.
-- The optimizer's own groups for those runs: `C16E` positions Row 0 `IPJ | RM | CBV`, Row 1 `NK | ODQ | EF | UHY`, Row 2 `SWZ | AGX | TL`. `C15E` positions Row 0 `HVX | CPG | UM`, Row 1 `NWZ | AK | EF | RB`, Row 2 `S | IYJ | TL | ODQ`.
+- **Out of sample, a 10-key Arc board matches Astra's accuracy, not more:** with groups chosen from the earlier sessions only, the `C16E` positions score `98.17%` on the later sessions, the same as `C16 Astra`. They keep the other gains: same-key pairs `7.06% -> 2.51%`, letters lower and further right, and about `13%` less travel. With 11 keys, the `C15E` positions score `98.70%`.
+- The later sessions are easier for the shipped boards (`C16 Astra`: `97.49%` earlier vs `98.17%` later), while groups chosen on the earlier sessions score a little lower on the later ones (`98.36% -> 98.17%`, `98.87% -> 98.70%`), as groups fitted to one set of text do. Compare boards within one column, not across.
+- The optimizer's own groups for those runs: `C16E` positions Row 0 `IPJ | RM | CBV`, Row 1 `NK | ODQ | EF | UHY`, Row 2 `SWZ | AGX | TL`. `C15E` positions Row 0 `CPG | NWZ | UM`, Row 1 `HVX | AK | ODQ | RB`, Row 2 `S | IYJ | TL | EF`.
 - Not measured yet: the app's decoder replayed over the later sessions, real touch misses on these boards, and thumb strain.
 
 - **`C15E Arc` (11 keys, pure `E`, single-line):** Row 0 `? | Del | UM | RC | SVZ` · Row 1 `, | NB | OLQ | E | HD` · Row 2 `. | GWP | IYJ | AFX | TK | ⌫` · Row 3 `?123 | ← | → | Shift | Space | ↵`.
