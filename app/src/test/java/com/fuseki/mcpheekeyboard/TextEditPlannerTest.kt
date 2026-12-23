@@ -568,4 +568,81 @@ class TextEditPlannerTest {
         assertFalse(suppressed.shouldSuppress("tomorrow", charsAfterCursor = 2, liveCaret = 12))
         assertFalse(suppressed.shouldSuppress("today", charsAfterCursor = 0, liveCaret = 14))
     }
+
+    @Test
+    fun afterInsertedPolicyAppendsSequentialVoiceChunksAndEmojiInOrder() {
+        val chunks = listOf(
+            "First chunk. ",
+            "Second chunk. ",
+            "Third chunk. ",
+            "Fourth chunk. ",
+            "Fifth chunk. ",
+            "Sixth chunk 😀 ",
+            "Seventh chunk.",
+        )
+        var text = ""
+        var caret = 0
+        for (chunk in chunks) {
+            val plan = TextEditPlanner.planReplacement(
+                currentText = text,
+                caretStart = caret,
+                caretEnd = caret,
+                start = caret,
+                end = caret,
+                expectedOriginal = "",
+                replacement = chunk,
+                selectionPolicy = TextEditPlanner.SelectionPolicy.AFTER_INSERTED,
+            )!!
+            text = plan.newText
+            assertEquals(caret + chunk.length, plan.newCaretStart)
+            assertEquals(caret + chunk.length, plan.newCaretEnd)
+            caret = plan.newCaretEnd
+        }
+        assertEquals(chunks.joinToString(""), text)
+        assertEquals(text.length, caret)
+
+        // Replacing an active selection with voice also places caret after the inserted text.
+        val replaceSel = TextEditPlanner.planReplacement(
+            currentText = "Hello old world",
+            caretStart = 6,
+            caretEnd = 9,
+            start = 6,
+            end = 9,
+            expectedOriginal = "old",
+            replacement = "new 😀",
+            selectionPolicy = TextEditPlanner.SelectionPolicy.AFTER_INSERTED,
+        )!!
+        assertEquals("Hello new 😀 world", replaceSel.newText)
+        assertEquals(6 + "new 😀".length, replaceSel.newCaretStart)
+        assertEquals(6 + "new 😀".length, replaceSel.newCaretEnd)
+
+        // PRESERVE_ADJUSTED keeps caret at start of an edit starting at caret, and keeps active selection intact
+        // when inserting at selection start.
+        val fixAtCaretStart = TextEditPlanner.planReplacement(
+            currentText = "teh fox",
+            caretStart = 0,
+            caretEnd = 0,
+            start = 0,
+            end = 3,
+            expectedOriginal = "teh",
+            replacement = "the",
+            selectionPolicy = TextEditPlanner.SelectionPolicy.PRESERVE_ADJUSTED,
+        )!!
+        assertEquals(0, fixAtCaretStart.newCaretStart)
+        assertEquals(0, fixAtCaretStart.newCaretEnd)
+
+        val insertAtSelectionStart = TextEditPlanner.planReplacement(
+            currentText = "hello world",
+            caretStart = 6,
+            caretEnd = 11,
+            start = 6,
+            end = 6,
+            expectedOriginal = "",
+            replacement = "big ",
+            selectionPolicy = TextEditPlanner.SelectionPolicy.PRESERVE_ADJUSTED,
+        )!!
+        assertEquals("hello big world", insertAtSelectionStart.newText)
+        assertEquals(10, insertAtSelectionStart.newCaretStart)
+        assertEquals(15, insertAtSelectionStart.newCaretEnd)
+    }
 }

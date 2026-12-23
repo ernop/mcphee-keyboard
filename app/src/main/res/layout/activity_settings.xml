@@ -490,7 +490,15 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:buttonTint="@color/secondary"
-                android:text="Visible adaptive keys (2D morphed borders + thumb dots)"
+                android:text="Visible adaptive keys (constrained 2D borders, clean keycaps)"
+                android:textColor="@color/text_primary" />
+
+            <RadioButton
+                android:id="@+id/radioTouchAdaptDiagnostic"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:buttonTint="@color/secondary"
+                android:text="Diagnostic overlay (true 1:1 Voronoi boundaries + thumb dots)"
                 android:textColor="@color/text_primary" />
         </RadioGroup>
 

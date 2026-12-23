@@ -627,7 +627,8 @@ class PrefsStore(context: Context) {
     enum class TouchAdaptMode(val id: String, val label: String) {
         OFF("off", "Standard (uniform)"),
         INVISIBLE("invisible", "Invisible hitboxes"),
-        VISIBLE("visible", "Visible adaptive keys");
+        VISIBLE("visible", "Visible adaptive keys"),
+        DIAGNOSTIC("diagnostic", "Diagnostic (true Voronoi + dots)");
 
         companion object {
             fun fromId(id: String?): TouchAdaptMode =

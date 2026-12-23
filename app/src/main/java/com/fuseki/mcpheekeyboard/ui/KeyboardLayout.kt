@@ -1065,7 +1065,7 @@ private val c16AstraCRows = listOf(
         KeyDef("n", width = 22.0f, longPressChars = "ñ"),
         KeyDef("ml", code = 'l'.code, width = 22.0f, mergedChars = "ml"),
         KeyDef(",", longPressChars = "'\"-", width = 15.0f),
-        KeyDef(".", longPressChars = "!?,-;:/", width = 15.0f),
+        KeyDef(".", longPressChars = ":-;/!?", width = 15.0f),
     ),
     listOf(
         KeyDef("?123", KeyCode.SYMBOLS, 15.0f, isSpecial = true),

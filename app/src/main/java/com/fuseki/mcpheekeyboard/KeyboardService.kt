@@ -3386,6 +3386,7 @@ class KeyboardService :
                 expectedOriginal = verifiedLive.selectedText,
                 replacement = formatted,
                 baseOffset = verifiedLive.baseOffset,
+                selectionPolicy = TextEditPlanner.SelectionPolicy.AFTER_INSERTED,
             )
             if (plan == null) {
                 Log.w(TAG, "VOICE_COMMIT_ABORTED reason=plan_rejected")

@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -311,8 +312,10 @@ class KeyboardView @JvmOverloads constructor(
     private val specialBgColor = ContextCompat.getColor(context, R.color.key_special_background)
     private val actionBgColor = ContextCompat.getColor(context, R.color.key_action_background)
     private val shiftActiveBgColor = ContextCompat.getColor(context, R.color.key_shift_active)
+    private val shiftOneShotBgColor = ContextCompat.getColor(context, R.color.clip_item_pinned)
     private val keyTextColor = ContextCompat.getColor(context, R.color.key_text)
     private val keyTextOnAccent = ContextCompat.getColor(context, R.color.text_on_accent)
+    private val glyphBounds = Rect()
     private val keyHintColor = ContextCompat.getColor(context, R.color.key_text_secondary)
     private val keyVowelTextColor = actionBgColor
     private val keyRareTextColor = ContextCompat.getColor(context, R.color.text_hint)
@@ -630,10 +633,11 @@ class KeyboardView @JvmOverloads constructor(
         }
         voronoiLayout = builtVoronoi
 
-        // Damp visible border morphing (0.45x) while keeping full-strength 1.0x invisible hitboxes so
-        // eyes don't chase shifted visual keycaps further left over time.
-        val builtVisualVoronoi = if (builtVoronoi != null && touchAdaptMode == PrefsStore.TouchAdaptMode.VISIBLE) {
-            TouchCalibration.buildVoronoiLayout(
+        // Constrain visible border morphing (0.35x) in VISIBLE mode so keycaps stay legible without
+        // diagnostic clutter; DIAGNOSTIC shows the exact 1.0x hit Voronoi polygons + thumb dots.
+        val builtVisualVoronoi = when {
+            builtVoronoi == null -> null
+            touchAdaptMode == PrefsStore.TouchAdaptMode.VISIBLE -> TouchCalibration.buildVoronoiLayout(
                 keyDefs,
                 allBaseBoxes,
                 touchCalibration,
@@ -641,8 +645,8 @@ class KeyboardView @JvmOverloads constructor(
                 shiftScale = VISIBLE_BORDER_SHIFT_SCALE,
                 verticalMarginPx = keyMarginV,
             )
-        } else {
-            null
+            touchAdaptMode == PrefsStore.TouchAdaptMode.DIAGNOSTIC -> builtVoronoi
+            else -> null
         }
         visualVoronoiLayout = builtVisualVoronoi
 
@@ -858,10 +862,15 @@ class KeyboardView @JvmOverloads constructor(
     }
 
     private fun drawKey(canvas: Canvas, rowIndex: Int, colIndex: Int, rect: RectF, keyDef: KeyDef, isPressed: Boolean) {
+        val isShiftOneShot = !isPressed && keyDef.code == KeyCode.SHIFT && shiftMode == ShiftMode.SHIFTED
         val isAccentKey = !isPressed &&
-            (keyDef.code == KeyCode.ENTER || (keyDef.code == KeyCode.SHIFT && shiftMode != ShiftMode.OFF) || (keyDef.code == KeyCode.SELECT_TOGGLE && selectMode))
+            (keyDef.code == KeyCode.ENTER ||
+                (keyDef.code == KeyCode.SHIFT && shiftMode == ShiftMode.CAPS_LOCK) ||
+                (keyDef.code == KeyCode.SELECT_TOGGLE && selectMode))
         val gridKey = rowIndex to colIndex
-        val voronoiCell = if (touchAdaptMode == PrefsStore.TouchAdaptMode.VISIBLE) {
+        val showVisualVoronoi = touchAdaptMode == PrefsStore.TouchAdaptMode.VISIBLE ||
+            touchAdaptMode == PrefsStore.TouchAdaptMode.DIAGNOSTIC
+        val voronoiCell = if (showVisualVoronoi) {
             visualVoronoiLayout?.byGridPos?.get(gridKey)
         } else {
             null
@@ -871,7 +880,8 @@ class KeyboardView @JvmOverloads constructor(
         keyPaint.color = when {
             isPressed -> keyPressedBgColor
             keyDef.code == KeyCode.ENTER -> actionBgColor
-            keyDef.code == KeyCode.SHIFT && shiftMode != ShiftMode.OFF -> shiftActiveBgColor
+            keyDef.code == KeyCode.SHIFT && shiftMode == ShiftMode.CAPS_LOCK -> shiftActiveBgColor
+            isShiftOneShot -> shiftOneShotBgColor
             keyDef.code == KeyCode.SELECT_TOGGLE && selectMode -> shiftActiveBgColor
             keyDef.isSpecial -> specialBgColor
             else -> keyBgColor
@@ -890,11 +900,13 @@ class KeyboardView @JvmOverloads constructor(
             canvas.drawPath(voronoiPath, keyPaint)
             if (!isPressed) {
                 canvas.drawPath(voronoiPath, adaptedBorderPaint)
-                // Draw subtle thumb landing centroid inside the morphed keycap (no numeric badges).
-                if (TouchCalibration.pointInConvexPolygon(voronoiCell.siteX, voronoiCell.siteY, voronoiCell.polygon)) {
-                    canvas.drawCircle(voronoiCell.siteX, voronoiCell.siteY, 2.3f * density, centroidDotPaint)
-                } else {
-                    canvas.drawCircle(voronoiCell.centroidX, voronoiCell.centroidY, 2.3f * density, centroidDotPaint)
+                // Show thumb landing dots only in DIAGNOSTIC mode so daily keycaps stay uncluttered.
+                if (touchAdaptMode == PrefsStore.TouchAdaptMode.DIAGNOSTIC) {
+                    if (TouchCalibration.pointInConvexPolygon(voronoiCell.siteX, voronoiCell.siteY, voronoiCell.polygon)) {
+                        canvas.drawCircle(voronoiCell.siteX, voronoiCell.siteY, 2.3f * density, centroidDotPaint)
+                    } else {
+                        canvas.drawCircle(voronoiCell.centroidX, voronoiCell.centroidY, 2.3f * density, centroidDotPaint)
+                    }
                 }
             }
         } else {
@@ -903,9 +915,16 @@ class KeyboardView @JvmOverloads constructor(
                 canvas.drawRoundRect(keyShadowRect, radius, radius, keyShadowPaint)
             }
             canvas.drawRoundRect(rect, radius, radius, keyPaint)
+            if (isShiftOneShot) {
+                canvas.drawRoundRect(rect, radius, radius, adaptedBorderPaint)
+            }
         }
 
-        val fgColor = if (isAccentKey) keyTextOnAccent else keyTextColor
+        val fgColor = when {
+            isAccentKey -> keyTextOnAccent
+            isShiftOneShot -> shiftActiveBgColor
+            else -> keyTextColor
+        }
         val baseRect = baseKeyRects.getOrNull(rowIndex)?.getOrNull(colIndex) ?: rect
         val (labelCenterX, labelCenterY) = if (voronoiCell != null) {
             // Keep keycap glyph anchored near canonical center to prevent eye-chase leftward drift.
@@ -981,16 +1000,24 @@ class KeyboardView @JvmOverloads constructor(
                     if (measuredWidth > maxLabelWidth) {
                         textPaint.textSize *= maxLabelWidth / measuredWidth
                     }
-                    val textY = labelCenterY - (textPaint.descent() + textPaint.ascent()) / 2f
+                    val textY = if (displayLabel in OPTICALLY_CENTERED_GLYPHS) {
+                        textPaint.getTextBounds(displayLabel, 0, displayLabel.length, glyphBounds)
+                        labelCenterY - (glyphBounds.top + glyphBounds.bottom) * 0.5f
+                    } else {
+                        labelCenterY - (textPaint.descent() + textPaint.ascent()) / 2f
+                    }
                     canvas.drawText(displayLabel, labelCenterX, textY, textPaint)
                 }
             }
         }
 
+        val suppressSingleLetterCornerHint = keyDef.isLetterKey &&
+            currentLayout == KeyboardLayout.QWERTY &&
+            KeyboardLayout.computeKeyGeometry(qwertyDesign).hasMergedKeys
         if (keyDef.flickHint.isNotEmpty()) {
             val inset = density * 3.5f
             canvas.drawText(keyDef.flickHint, rect.right - inset, rect.top - hintPaint.ascent() + inset * 0.35f, hintPaint)
-        } else if (keyDef.mergedChars.isEmpty() && keyDef.longPressChars.isNotEmpty() && !keyDef.isSpecial) {
+        } else if (keyDef.mergedChars.isEmpty() && keyDef.longPressChars.isNotEmpty() && !keyDef.isSpecial && !suppressSingleLetterCornerHint) {
             val hint = keyDef.longPressChars.first().toString()
             val inset = density * 4.5f
             if (voronoiCell != null) {
@@ -1177,7 +1204,8 @@ class KeyboardView @JvmOverloads constructor(
     private fun isVoronoiAdaptationActive(): Boolean =
         currentLayout == KeyboardLayout.QWERTY &&
             touchAdaptMode != PrefsStore.TouchAdaptMode.OFF &&
-            ((touchAdaptMode == PrefsStore.TouchAdaptMode.VISIBLE && visualVoronoiLayout != null) ||
+            (((touchAdaptMode == PrefsStore.TouchAdaptMode.VISIBLE || touchAdaptMode == PrefsStore.TouchAdaptMode.DIAGNOSTIC) &&
+                visualVoronoiLayout != null) ||
                 (touchAdaptMode == PrefsStore.TouchAdaptMode.INVISIBLE && voronoiLayout != null))
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -2280,7 +2308,9 @@ class KeyboardView @JvmOverloads constructor(
 
     private fun findKeyAt(x: Float, y: Float): Pair<Int, Int> {
         val activeVoronoi = when (touchAdaptMode) {
-            PrefsStore.TouchAdaptMode.VISIBLE -> visualVoronoiLayout
+            PrefsStore.TouchAdaptMode.VISIBLE,
+            PrefsStore.TouchAdaptMode.DIAGNOSTIC,
+            -> visualVoronoiLayout
             PrefsStore.TouchAdaptMode.INVISIBLE -> voronoiLayout
             PrefsStore.TouchAdaptMode.OFF -> null
         }
@@ -2298,14 +2328,15 @@ class KeyboardView @JvmOverloads constructor(
                     }
                 }
             }
-            // 2. Honest 1:1 Voronoi hit testing: VISIBLE mode resolves drawn polygons first;
-            // INVISIBLE mode resolves full-strength Power-Diagram sites directly.
+            // 2. Honest 1:1 Voronoi hit testing: VISIBLE/DIAGNOSTIC resolve drawn polygons first;
+            // INVISIBLE resolves full-strength Power-Diagram sites directly.
             TouchCalibration.findVoronoiKey(
                 layout = activeVoronoi,
                 x = x,
                 y = y,
                 marginPx = keyMarginH,
-                exactPolygonFirst = (touchAdaptMode == PrefsStore.TouchAdaptMode.VISIBLE),
+                exactPolygonFirst = (touchAdaptMode == PrefsStore.TouchAdaptMode.VISIBLE ||
+                    touchAdaptMode == PrefsStore.TouchAdaptMode.DIAGNOSTIC),
                 verticalMarginPx = keyMarginV,
             )?.let { return it }
         }
@@ -2324,8 +2355,9 @@ class KeyboardView @JvmOverloads constructor(
         private const val ARROW_FLICK_DP = 20f
         private const val SPACE_TRACKPAD_ACTIVATE_DP = 30f
         private const val SPACE_TRACKPAD_STEP_DP = 13f
-        private const val VISIBLE_BORDER_SHIFT_SCALE = 0.45f
-        private const val VISIBLE_LABEL_SHIFT_BLEND = 0.35f
+        private const val VISIBLE_BORDER_SHIFT_SCALE = 0.35f
+        private const val VISIBLE_LABEL_SHIFT_BLEND = 0.25f
         private const val MERGED_LETTER_SPACING = 0.05f
+        private val OPTICALLY_CENTERED_GLYPHS = setOf(",", ".", "\u2190", "\u2192", "\u2191", "\u2193")
     }
 }

@@ -476,6 +476,13 @@ object TextEditPlanner {
         return !(text[index - 1].isHighSurrogate() && text[index].isLowSurrogate())
     }
 
+    enum class SelectionPolicy {
+        /** Adjust existing caret/selection relative to the edited range (background fixes, insert-below). */
+        PRESERVE_ADJUSTED,
+        /** Place a collapsed caret immediately after the inserted/replaced text (voice, explicit insert). */
+        AFTER_INSERTED,
+    }
+
     /**
      * Verifies that [currentText] still holds [expectedOriginal] at [start]..[end] (on valid UTF-16
      * boundaries) before any edit. Returns null (fail-closed) when text has drifted since the snapshot.
@@ -489,6 +496,7 @@ object TextEditPlanner {
         expectedOriginal: String,
         replacement: String,
         baseOffset: Int = 0,
+        selectionPolicy: SelectionPolicy = SelectionPolicy.PRESERVE_ADJUSTED,
     ): PlannedReplacement? {
         if (start < 0 || end < start || end > currentText.length) return null
         if (!isValidUtf16Boundary(currentText, start) || !isValidUtf16Boundary(currentText, end)) return null
@@ -502,7 +510,7 @@ object TextEditPlanner {
         }
         val delta = replacement.length - (end - start)
         val afterEnd = start + replacement.length
-        val (newStart, newEnd) = adjustSelection(caretStart, caretEnd, start, end, delta, afterEnd)
+        val (newStart, newEnd) = adjustSelection(caretStart, caretEnd, start, end, delta, afterEnd, selectionPolicy)
 
         return PlannedReplacement(
             selectStart = start,
@@ -872,10 +880,15 @@ object TextEditPlanner {
         editEnd: Int,
         delta: Int,
         afterEnd: Int,
+        policy: SelectionPolicy = SelectionPolicy.PRESERVE_ADJUSTED,
     ): Pair<Int, Int> {
+        if (policy == SelectionPolicy.AFTER_INSERTED) {
+            return afterEnd to afterEnd
+        }
         val lo = minOf(caretStart, caretEnd)
         val hi = maxOf(caretStart, caretEnd)
         return when {
+            editStart == editEnd && lo == editStart && lo < hi -> (lo + delta) to (hi + delta)
             hi <= editStart -> lo to hi
             lo >= editEnd -> (lo + delta) to (hi + delta)
             else -> afterEnd to afterEnd

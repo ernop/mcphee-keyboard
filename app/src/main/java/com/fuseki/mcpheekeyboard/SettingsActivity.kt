@@ -534,6 +534,7 @@ class SettingsActivity : AppCompatActivity() {
             prefsStore.touchAdaptMode = when (checkedId) {
                 R.id.radioTouchAdaptInvisible -> PrefsStore.TouchAdaptMode.INVISIBLE
                 R.id.radioTouchAdaptVisible -> PrefsStore.TouchAdaptMode.VISIBLE
+                R.id.radioTouchAdaptDiagnostic -> PrefsStore.TouchAdaptMode.DIAGNOSTIC
                 else -> PrefsStore.TouchAdaptMode.OFF
             }
             updateTelemetryStatus()
@@ -581,6 +582,7 @@ class SettingsActivity : AppCompatActivity() {
                 PrefsStore.TouchAdaptMode.OFF -> R.id.radioTouchAdaptOff
                 PrefsStore.TouchAdaptMode.INVISIBLE -> R.id.radioTouchAdaptInvisible
                 PrefsStore.TouchAdaptMode.VISIBLE -> R.id.radioTouchAdaptVisible
+                PrefsStore.TouchAdaptMode.DIAGNOSTIC -> R.id.radioTouchAdaptDiagnostic
             }
             if (touchAdaptGroup.checkedRadioButtonId != adaptId) {
                 touchAdaptGroup.check(adaptId)

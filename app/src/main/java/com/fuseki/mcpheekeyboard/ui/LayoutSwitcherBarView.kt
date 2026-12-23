@@ -291,6 +291,7 @@ class LayoutSwitcherBarView(context: Context) : LinearLayout(context) {
                 PrefsStore.TouchAdaptMode.OFF -> "Uniform"
                 PrefsStore.TouchAdaptMode.INVISIBLE -> "Invis Adapt"
                 PrefsStore.TouchAdaptMode.VISIBLE -> "Vis Adapt"
+                PrefsStore.TouchAdaptMode.DIAGNOSTIC -> "Diag Dots"
             }
             val pill = makePill(short, minW = dp(56), padH = dp(8), heightPx = dp(30), textSp = 12f) {
                 listener?.onSelectTouchAdaptMode(mode)
