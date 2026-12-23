@@ -744,8 +744,9 @@ object TextEditPlanner {
         val caretBefore = expect.caretBefore
         val position = if (caretBefore != null && caretAfter != null) {
             val replacedCaret = caretBefore - expect.deletedBefore.length + expect.inserted.length
-            // Equal lengths leave the caret in the same place either way: no evidence.
-            if (replacedCaret == caretBefore) null else sideReadback(caretAfter == replacedCaret, caretAfter == caretBefore)
+            // Equal lengths put the caret in the same place either way: a caret there is no
+            // evidence, but a caret anywhere else still contradicts both outcomes.
+            sideReadback(caretAfter == replacedCaret, caretAfter == caretBefore).takeUnless { it == SideReadback.EITHER }
         } else {
             null
         }

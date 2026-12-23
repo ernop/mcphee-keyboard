@@ -86,9 +86,14 @@ class ReplacementOutcomeTest {
         assertEquals(ReplacementOutcome.NO_OP, classify("from ", revert(5), caretAfter = 5))
         assertEquals(ReplacementOutcome.MISMATCH, classify("form", revert(5), caretAfter = 2))
         assertEquals(ReplacementOutcome.APPLIED, classify("form", revert(5), caretAfter = null))
-        // Equal lengths leave the caret in place either way, so it is no evidence.
+        // Equal lengths put the caret in the same place either way, so a caret there is no
+        // evidence; at the field start an ignored deletion moves it on ("cat catt|", caret 8).
         val sameLength = endOfWord("a ", original = "cat ", inserted = "catt", caretBefore = 6)
         assertEquals(ReplacementOutcome.APPLIED, classify("a catt", sameLength, caretAfter = 6))
+        val sameLengthAtStart = endOfWord(null, original = "cat ", inserted = "catt", caretBefore = 4)
+        assertEquals(ReplacementOutcome.APPLIED, classify(" catt", sameLengthAtStart))
+        assertEquals(ReplacementOutcome.MISMATCH, classify(" catt", sameLengthAtStart, caretAfter = 8))
+        assertEquals(ReplacementOutcome.APPLIED, classify("catt", sameLengthAtStart, caretAfter = 4))
     }
 
     @Test
