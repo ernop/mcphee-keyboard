@@ -3807,7 +3807,11 @@ class KeyboardService :
         val readback = TextEditPlanner.classifyVoiceInsert(
             pre = verifiedLive,
             inserted = formatted,
-            post = readVoiceTargetSnapshot(ic, beforeChars = formatted.length + TextEditPlanner.VOICE_BEFORE_CAPTURE_CHARS),
+            post = readVoiceInsertResult(
+                ic,
+                insertionPoint = verifiedLive.selStart,
+                beforeChars = formatted.length + TextEditPlanner.VOICE_BEFORE_CAPTURE_CHARS,
+            ),
         )
         if (readback != TextEditPlanner.VoiceInsertReadback.INSERTED) {
             Log.w(TAG, "VOICE_COMMIT_READBACK result=$readback chars=${formatted.length}")
@@ -8216,39 +8220,47 @@ class KeyboardService :
      * Reads a complete, atomic editor target snapshot for voice dictation without ever treating
      * a null/failed `getSelectedText(0)` or cached selection as proof of an empty selection.
      */
-    private fun readVoiceTargetSnapshot(
-        ic: InputConnection,
-        beforeChars: Int = TextEditPlanner.VOICE_BEFORE_CAPTURE_CHARS,
-    ): TextEditPlanner.VoiceTargetSnapshot? {
-        val extracted = readExtractedText(ic)
-        if (extracted != null) {
-            val isPartial = extracted.partialStartOffset >= 0 || extracted.partialEndOffset >= 0
-            TextEditPlanner.buildVoiceTargetFromExtracted(
-                text = extracted.text?.toString(),
-                startOffset = extracted.startOffset,
-                selectionStart = extracted.selectionStart,
-                selectionEnd = extracted.selectionEnd,
-                isPartialWindow = isPartial,
-                beforeChars = beforeChars,
-            )?.let { return it }
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val st = runCatching {
-                ic.getSurroundingText(
-                    beforeChars,
-                    TextEditPlanner.VOICE_AFTER_CAPTURE_CHARS,
-                    0,
-                )
-            }.getOrNull() ?: return null
-            return TextEditPlanner.buildVoiceTargetFromSurrounding(
-                text = st.text.toString(),
-                offset = st.offset,
-                selectionStart = st.selectionStart,
-                selectionEnd = st.selectionEnd,
-                beforeChars = beforeChars,
-            )
-        }
-        return null
+    private fun readVoiceTargetSnapshot(ic: InputConnection): TextEditPlanner.VoiceTargetSnapshot? =
+        readExtractedVoiceTarget(ic, TextEditPlanner.VOICE_BEFORE_CAPTURE_CHARS)
+            ?: readSurroundingVoiceTarget(ic, TextEditPlanner.VOICE_BEFORE_CAPTURE_CHARS)
+
+    /**
+     * One read of the field after a voice insert at [insertionPoint], showing the text back to it
+     * ([TextEditPlanner.voiceReadReachesBack]). An extracted window that starts inside the words
+     * cannot show them, so the bounded read, asked for [beforeChars] before the cursor, is taken
+     * in its place.
+     */
+    private fun readVoiceInsertResult(ic: InputConnection, insertionPoint: Int, beforeChars: Int): TextEditPlanner.VoiceTargetSnapshot? {
+        val extracted = readExtractedVoiceTarget(ic, beforeChars)
+        if (extracted != null && TextEditPlanner.voiceReadReachesBack(extracted, insertionPoint)) return extracted
+        return readSurroundingVoiceTarget(ic, beforeChars)
+    }
+
+    private fun readExtractedVoiceTarget(ic: InputConnection, beforeChars: Int): TextEditPlanner.VoiceTargetSnapshot? {
+        val extracted = readExtractedText(ic) ?: return null
+        val isPartial = extracted.partialStartOffset >= 0 || extracted.partialEndOffset >= 0
+        return TextEditPlanner.buildVoiceTargetFromExtracted(
+            text = extracted.text?.toString(),
+            startOffset = extracted.startOffset,
+            selectionStart = extracted.selectionStart,
+            selectionEnd = extracted.selectionEnd,
+            isPartialWindow = isPartial,
+            beforeChars = beforeChars,
+        )
+    }
+
+    private fun readSurroundingVoiceTarget(ic: InputConnection, beforeChars: Int): TextEditPlanner.VoiceTargetSnapshot? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
+        val st = runCatching {
+            ic.getSurroundingText(beforeChars, TextEditPlanner.VOICE_AFTER_CAPTURE_CHARS, 0)
+        }.getOrNull() ?: return null
+        return TextEditPlanner.buildVoiceTargetFromSurrounding(
+            text = st.text.toString(),
+            offset = st.offset,
+            selectionStart = st.selectionStart,
+            selectionEnd = st.selectionEnd,
+            beforeChars = beforeChars,
+        )
     }
 
     private fun computeFieldPolicy(attribute: EditorInfo?): FieldPolicy =

@@ -271,9 +271,15 @@ object TextEditPlanner {
         UNCONFIRMED,
     }
 
+    /** Whether [read] shows the field from [insertionPoint] up to its cursor, as a read judging an insert there must. */
+    fun voiceReadReachesBack(read: VoiceTargetSnapshot, insertionPoint: Int): Boolean {
+        val shownBefore = read.fullText?.substring(0, read.localSelStart) ?: read.beforeSnippet
+        return read.selStart - shownBefore.length <= insertionPoint
+    }
+
     /**
-     * Judges an insert of [inserted] at [pre] from one read of the field afterwards, [post], taken
-     * with at least `inserted.length` characters before the cursor so that it covers the words. One
+     * Judges an insert of [inserted] at [pre] from one read of the field afterwards, [post], which
+     * must reach back over the words ([voiceReadReachesBack]). One
      * read leaves no gap in which the field could change between what is checked before the cursor
      * and what is checked after it.
      *

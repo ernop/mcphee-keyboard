@@ -1064,9 +1064,20 @@ class VoiceTextFormatterTest {
         assertTrue(judged > firstEdit)
         // One read after the insert, reaching back over the words.
         val judgedCall = commit.substring(judged).substringBefore("\n        )")
-        assertTrue("post = readVoiceTargetSnapshot(ic, beforeChars = formatted.length + TextEditPlanner.VOICE_BEFORE_CAPTURE_CHARS)" in judgedCall)
+        assertTrue("post = readVoiceInsertResult(" in judgedCall)
+        assertTrue("insertionPoint = verifiedLive.selStart," in judgedCall)
+        assertTrue("beforeChars = formatted.length + TextEditPlanner.VOICE_BEFORE_CAPTURE_CHARS," in judgedCall)
         assertFalse("getTextBefore" in judgedCall)
         assertEquals("only the private-field abort deletes before the read", 1, Regex("saveVoiceDraft\\(null\\)").findAll(commit.substring(0, judged)).count())
+    }
+
+    @Test
+    fun theReadAfterAVoiceInsertTakesTheExtractedWindowOnlyWhenItShowsTheWords() {
+        val src = listOf(java.io.File("src/main/java"), java.io.File("app/src/main/java")).first { it.isDirectory }
+        val text = java.io.File(src, "com/fuseki/mcpheekeyboard/KeyboardService.kt").readText()
+        val reader = text.substringAfter("private fun readVoiceInsertResult(").substringBefore("\n    private fun ")
+        assertTrue("if (extracted != null && TextEditPlanner.voiceReadReachesBack(extracted, insertionPoint)) return extracted" in reader)
+        assertTrue(reader.trimEnd().endsWith("return readSurroundingVoiceTarget(ic, beforeChars)\n    }"))
     }
 
     @Test

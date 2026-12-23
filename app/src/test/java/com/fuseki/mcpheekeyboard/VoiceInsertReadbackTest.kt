@@ -201,4 +201,19 @@ class VoiceInsertReadbackTest {
         // A read reaching back less far than the words cannot show them.
         assertEquals(VoiceInsertReadback.UNCONFIRMED, judge(pre, inserted, surrounding(grown, grown.length)))
     }
+
+    @Test
+    fun aReadStartingInsideTheWordsCannotShowThem() {
+        // ` hello ` inserted after `ab`; the editor's extracted window starts at `llo `.
+        val cropped = TextEditPlanner.buildVoiceTargetFromExtracted("llo ", startOffset = 5, selectionStart = 4, selectionEnd = 4)!!
+        assertEquals(false, TextEditPlanner.voiceReadReachesBack(cropped, 2))
+        assertEquals(VoiceInsertReadback.UNCONFIRMED, judge(surrounding("ab", 2), " hello ", cropped))
+        // The bounded read asked to reach back over the words shows them and confirms.
+        val asked = surrounding("ab hello ", 9, beforeChars = " hello ".length + TextEditPlanner.VOICE_BEFORE_CAPTURE_CHARS)
+        assertEquals(true, TextEditPlanner.voiceReadReachesBack(asked, 2))
+        assertEquals(VoiceInsertReadback.INSERTED, judge(surrounding("ab", 2), " hello ", asked))
+        // A window from the field's start, or one whose cursor did not move, reaches back.
+        assertEquals(true, TextEditPlanner.voiceReadReachesBack(extracted("ab hello ", 9), 2))
+        assertEquals(true, TextEditPlanner.voiceReadReachesBack(TextEditPlanner.buildVoiceTargetFromExtracted("b", 1, 1, 1)!!, 2))
+    }
 }
