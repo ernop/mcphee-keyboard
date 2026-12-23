@@ -3807,8 +3807,7 @@ class KeyboardService :
         val readback = TextEditPlanner.classifyVoiceInsert(
             pre = verifiedLive,
             inserted = formatted,
-            post = readVoiceTargetSnapshot(ic),
-            textBeforeCaret = ic.getTextBeforeCursor(formatted.length + before.length, 0)?.toString(),
+            post = readVoiceTargetSnapshot(ic, beforeChars = formatted.length + TextEditPlanner.VOICE_BEFORE_CAPTURE_CHARS),
         )
         if (readback != TextEditPlanner.VoiceInsertReadback.INSERTED) {
             Log.w(TAG, "VOICE_COMMIT_READBACK result=$readback chars=${formatted.length}")
@@ -8217,7 +8216,10 @@ class KeyboardService :
      * Reads a complete, atomic editor target snapshot for voice dictation without ever treating
      * a null/failed `getSelectedText(0)` or cached selection as proof of an empty selection.
      */
-    private fun readVoiceTargetSnapshot(ic: InputConnection): TextEditPlanner.VoiceTargetSnapshot? {
+    private fun readVoiceTargetSnapshot(
+        ic: InputConnection,
+        beforeChars: Int = TextEditPlanner.VOICE_BEFORE_CAPTURE_CHARS,
+    ): TextEditPlanner.VoiceTargetSnapshot? {
         val extracted = readExtractedText(ic)
         if (extracted != null) {
             val isPartial = extracted.partialStartOffset >= 0 || extracted.partialEndOffset >= 0
@@ -8227,12 +8229,13 @@ class KeyboardService :
                 selectionStart = extracted.selectionStart,
                 selectionEnd = extracted.selectionEnd,
                 isPartialWindow = isPartial,
+                beforeChars = beforeChars,
             )?.let { return it }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val st = runCatching {
                 ic.getSurroundingText(
-                    TextEditPlanner.VOICE_BEFORE_CAPTURE_CHARS,
+                    beforeChars,
                     TextEditPlanner.VOICE_AFTER_CAPTURE_CHARS,
                     0,
                 )
@@ -8242,6 +8245,7 @@ class KeyboardService :
                 offset = st.offset,
                 selectionStart = st.selectionStart,
                 selectionEnd = st.selectionEnd,
+                beforeChars = beforeChars,
             )
         }
         return null

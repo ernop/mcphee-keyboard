@@ -1062,6 +1062,10 @@ class VoiceTextFormatterTest {
         assertFalse(commit.substring(firstEdit).contains("restorePausedDraft(unsent)"))
         val judged = commit.indexOf("TextEditPlanner.classifyVoiceInsert(")
         assertTrue(judged > firstEdit)
+        // One read after the insert, reaching back over the words.
+        val judgedCall = commit.substring(judged).substringBefore("\n        )")
+        assertTrue("post = readVoiceTargetSnapshot(ic, beforeChars = formatted.length + TextEditPlanner.VOICE_BEFORE_CAPTURE_CHARS)" in judgedCall)
+        assertFalse("getTextBefore" in judgedCall)
         assertEquals("only the private-field abort deletes before the read", 1, Regex("saveVoiceDraft\\(null\\)").findAll(commit.substring(0, judged)).count())
     }
 
