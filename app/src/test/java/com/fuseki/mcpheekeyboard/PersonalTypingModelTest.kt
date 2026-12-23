@@ -433,4 +433,20 @@ class PersonalTypingModelTest {
         assertEquals("May", suggester.suggestForBoundary("mya", previousWord = "since").first().word)
     }
 
+
+    @Test
+    fun aContactSpellsALearnedCorrectionOnlyWhenNoOrdinaryWordHasItsLetters() {
+        val suggester = loadSuggester()
+        suggester.updateUserLists(emptyList(), emptySet(), contactNames = listOf("Will", "D'Zelvik"))
+        val builder = PersonalTypingModel.Builder(isVerifiedWord = { w -> suggester.isVerifiedWord(w) })
+        repeat(2) { builder.addCorrection(PersonalTypingModel.CorrectionSample("auto_correct", "Wlil", "Will")) }
+        repeat(2) { builder.addCorrection(PersonalTypingModel.CorrectionSample("auto_correct", "Dzelvki", "Dzelvik")) }
+        val model = builder.build()
+        assertEquals("will" to 2, model.verifiedCorrection("wlil"))
+        assertEquals("dzelvik" to 2, model.verifiedCorrection("dzelvki"))
+        suggester.updatePersonalModel(model)
+        assertEquals("will", suggester.suggestForBoundary("wlil", previousWord = "we").first().word)
+        assertEquals("D'Zelvik", suggester.suggestForBoundary("dzelvki", previousWord = "with").first().word)
+    }
+
 }

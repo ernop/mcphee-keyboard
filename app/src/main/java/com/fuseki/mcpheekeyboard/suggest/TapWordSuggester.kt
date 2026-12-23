@@ -723,12 +723,15 @@ class TapWordSuggester private constructor(
                 val rank = targetEntry?.rank ?: 1_500
                 val wid = targetEntry?.wordId ?: -1
                 // Without casing of its own from the corrections, the word is written as the user saved it,
-                // else as an unambiguous lexicon entry writes it.
+                // else as an unambiguous lexicon entry writes it. A contact spells it only when no
+                // ordinary word has those letters, as in the contact recovery paths.
                 val display = if (target != targetLow) {
                     target
                 } else {
+                    val contactSpells = targetEntry == null || targetEntry.isPersonName
                     overlay.customLowerToDisplay[targetLow]
-                        ?: overlay.contactLowerToDisplay[targetLow]
+                        ?: (overlay.contactLowerToDisplay[targetLow] ?: overlay.contactLettersToDisplay[targetLow])
+                            ?.takeIf { contactSpells }
                         ?: targetEntry?.takeIf { !it.ambiguous }?.display
                         ?: target
                 }
