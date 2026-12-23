@@ -69,9 +69,9 @@ class SwipeDecoderTest {
 
         // Classic's letters with a different Space: the same letter positions, so the same templates.
         val otherSpace = KeyGeometry(
-            keyX = classic.keyX.copyOf(),
-            keyY = classic.keyY.copyOf(),
-            mergedGroups = classic.mergedGroups.copyOf(),
+            keyX = FloatArray(26) { classic.keyX(it) },
+            keyY = FloatArray(26) { classic.keyY(it) },
+            mergedGroups = classic.mergedGroups.toTypedArray(),
             maxLetterRowY = classic.maxLetterRowY,
             spaceBelowX = FloatArray(52) { Float.NaN },
         )

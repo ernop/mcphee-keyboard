@@ -268,9 +268,9 @@ enum class KeyboardLayout {
                     }
                 }
                 append("\nx ")
-                geometry.keyX.forEach { bits(it) }
+                for (i in 0 until 26) bits(geometry.keyX(i))
                 append("\ny ")
-                geometry.keyY.forEach { bits(it) }
+                for (i in 0 until 26) bits(geometry.keyY(i))
                 append("\ngroups ").append(geometry.mergedGroups.joinToString(","))
                 append("\nmaxRow ").bits(geometry.maxLetterRowY)
                 append("\nspace ")

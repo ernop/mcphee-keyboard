@@ -23,9 +23,9 @@ data class SwipeCandidate(
  * QWERTY, 8-column, 7-column, split, and KALQ layouts.
  */
 class KeyGeometry(
-    val keyX: FloatArray,
-    val keyY: FloatArray,
-    val mergedGroups: Array<String> = Array(26) { "" },
+    keyX: FloatArray,
+    keyY: FloatArray,
+    mergedGroups: Array<String> = Array(26) { "" },
     val maxLetterRowY: Float = SwipeGeometry.ROW_ASPECT * 2f,
     /**
      * For each letter on a key directly above a Space key, that Space key's span in canonical x:
@@ -34,6 +34,13 @@ class KeyGeometry(
      */
     val spaceBelowX: FloatArray,
 ) {
+    // Own copies: the key lookup and distance tables below are built from these once.
+    private val keyX: FloatArray = keyX.copyOf()
+    private val keyY: FloatArray = keyY.copyOf()
+
+    /** For each letter, the letters on its key (empty when the key has one letter). */
+    val mergedGroups: List<String> = mergedGroups.toList()
+
     /** Letters on keys directly above a Space key, sorted: the presses that may be a missed Space. */
     val spaceNeighbors: String = buildString {
         for (i in 0 until 26) if (!spaceBelowX[2 * i].isNaN()) append('a' + i)
@@ -184,13 +191,13 @@ class KeyGeometry(
             maxLetterRowY == other.maxLetterRowY &&
                 keyX.contentEquals(other.keyX) &&
                 keyY.contentEquals(other.keyY) &&
-                mergedGroups.contentEquals(other.mergedGroups)
+                mergedGroups == other.mergedGroups
             )
 
     fun positionsHashCode(): Int {
         var result = keyX.contentHashCode()
         result = 31 * result + keyY.contentHashCode()
-        result = 31 * result + mergedGroups.contentHashCode()
+        result = 31 * result + mergedGroups.hashCode()
         result = 31 * result + maxLetterRowY.hashCode()
         return result
     }

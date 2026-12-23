@@ -101,9 +101,9 @@ class MissedSpacePressScoringTest {
         local.updateLayoutGeometry(geometry(PrefsStore.QwertyDesign.CLASSIC), TouchCalibration.Profile(spaceReach = CLASSIC))
         val classic = geometry(PrefsStore.QwertyDesign.CLASSIC)
         val otherSpace = KeyGeometry(
-            keyX = classic.keyX.copyOf(),
-            keyY = classic.keyY.copyOf(),
-            mergedGroups = classic.mergedGroups.copyOf(),
+            keyX = FloatArray(26) { classic.keyX(it) },
+            keyY = FloatArray(26) { classic.keyY(it) },
+            mergedGroups = classic.mergedGroups.toTypedArray(),
             maxLetterRowY = classic.maxLetterRowY,
             spaceBelowX = classic.spaceBelowX.copyOf().also { it[2 * ('b' - 'a') + 1] += 1f },
         )

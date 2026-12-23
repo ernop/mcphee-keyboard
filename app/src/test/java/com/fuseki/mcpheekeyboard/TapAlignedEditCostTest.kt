@@ -112,12 +112,14 @@ class TapAlignedEditCostTest {
             maxResults = 4,
         )
         assertEquals(word, missed.firstOrNull { it.autoCommit }?.word)
-        val slipped = c16.suggester.suggestForBoundary(
-            c16.typed(word).dropLast(1) + c16.typedLetter.getValue('b'),
-            tapPoints = word.map { c16.center(it) }.toMutableList().also { it[it.lastIndex] = c16.slipTap('n', 'b') },
+        // The last two presses, on different keys, swapped: the alignment's last row and column.
+        assertTrue(!c16.geom.sameKey('o', 'n'))
+        val swapped = c16.suggester.suggestForBoundary(
+            c16.typed(word).let { it.dropLast(2) + it.last() + it[it.lastIndex - 1] },
+            tapPoints = word.map { c16.center(it) }.toMutableList().also { val t = it[18]; it[18] = it[19]; it[19] = t },
             maxResults = 4,
         )
-        assertEquals(word, slipped.firstOrNull()?.word)
+        assertEquals(word, swapped.firstOrNull { it.autoCommit }?.word)
     }
 
     @Test
