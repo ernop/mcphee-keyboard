@@ -50,7 +50,7 @@ class PersonalTypingModelTest {
         assertTrue(model.topNextWords("traffic", 2).contains("lanes"))
         assertTrue("k->l confusion discount should generalize", model.substitutionCostDiscount('k', 'l') > 0.25f)
         assertNull("Reverted correction must be suppressed", model.verifiedCorrection("teh"))
-        assertEquals("like", model.verifiedCorrection("kike")?.first)
+        assertEquals("like", model.verifiedCorrection("kike")?.target)
     }
 
     @Test
@@ -124,7 +124,7 @@ class PersonalTypingModelTest {
         builder.addCorrection(PersonalTypingModel.CorrectionSample("tap_suggestion_accepted", "kike", "like"))
         val firstBuild = builder.build()
         val secondBuild = builder.build()
-        assertEquals("like", firstBuild.verifiedCorrection("kike")?.first)
+        assertEquals("like", firstBuild.verifiedCorrection("kike")?.target)
         assertTrue(firstBuild.substitutionCostDiscount('k', 'l') > 0f)
         assertTrue(firstBuild.unigramBoostBits("like") > 0f)
         assertEquals(firstBuild.totalTokens, secondBuild.totalTokens)
@@ -183,8 +183,8 @@ class PersonalTypingModelTest {
 
         val model = builder.build()
         val learned = model.verifiedCorrection("kike")
-        assertEquals("like", learned?.first)
-        assertEquals("Only op_2 should be cancelled, leaving op_1 and op_4 intact", 2, learned?.second)
+        assertEquals("like", learned?.target)
+        assertEquals("Only op_2 should be cancelled, leaving op_1 and op_4 intact", 2, learned?.count)
         assertNull("Aborted event must not train personal model", model.verifiedCorrection("zzfake"))
     }
 
@@ -350,7 +350,7 @@ class PersonalTypingModelTest {
         assertEquals(setOf("florpix"), model("applied").learnedWords)
         assertTrue(model("editor_rejected").learnedWords.isEmpty())
         assertNull(model("applied").verifiedCorrection("florpix"))
-        assertEquals("word", model("applied").verifiedCorrection("zorbix")?.first)
+        assertEquals("word", model("applied").verifiedCorrection("zorbix")?.target)
     }
 
     @Test
@@ -372,7 +372,7 @@ class PersonalTypingModelTest {
         assertNull(model(kept = 2).verifiedCorrection("florpix"))
         // Corrected and kept as often as it was sent: a typo, which stays correctable.
         assertTrue(model(kept = 3).learnedWords.isEmpty())
-        assertEquals("word" to 3, model(kept = 3).verifiedCorrection("florpix"))
+        assertEquals(PersonalTypingModel.VerifiedCorrection("word", "word", 3), model(kept = 3).verifiedCorrection("florpix"))
         // Undone corrections are not votes for the typo.
         assertEquals(setOf("florpix"), model(kept = 1, reverted = 4).learnedWords)
 
@@ -397,8 +397,8 @@ class PersonalTypingModelTest {
         // A capital chosen for a lowercase typed word is the word's own.
         repeat(2) { builder.addCorrection(PersonalTypingModel.CorrectionSample("tap_suggestion_accepted", "tuesdya", "Tuesday")) }
         val model = builder.build()
-        assertEquals("one word, its accepts counted together", "calendar" to 3, model.verifiedCorrection("calnedar"))
-        assertEquals("Tuesday" to 2, model.verifiedCorrection("tuesdya"))
+        assertEquals("one word, its accepts counted together, casing unknown", PersonalTypingModel.VerifiedCorrection("calendar", null, 3), model.verifiedCorrection("calnedar"))
+        assertEquals(PersonalTypingModel.VerifiedCorrection("tuesday", "Tuesday", 2), model.verifiedCorrection("tuesdya"))
 
         suggester.updatePersonalModel(model)
         assertEquals("calendar", suggester.suggestForBoundary("calnedar", previousWord = "my").first().word)
@@ -423,10 +423,10 @@ class PersonalTypingModelTest {
         // Accepted only at sentence starts: written as the user saved it.
         repeat(2) { builder.addCorrection(PersonalTypingModel.CorrectionSample("auto_correct", "Mya", "May")) }
         val model = builder.build()
-        assertEquals("mcphee" to 2, model.verifiedCorrection("mcphe"))
-        assertEquals("polish" to 2, model.verifiedCorrection("polsih"))
-        assertEquals("Polish" to 3, model.verifiedCorrection("polsihh"))
-        assertEquals("may" to 2, model.verifiedCorrection("mya"))
+        assertEquals(PersonalTypingModel.VerifiedCorrection("mcphee", null, 2), model.verifiedCorrection("mcphe"))
+        assertEquals(PersonalTypingModel.VerifiedCorrection("polish", "polish", 2), model.verifiedCorrection("polsih"))
+        assertEquals(PersonalTypingModel.VerifiedCorrection("polish", "Polish", 3), model.verifiedCorrection("polsihh"))
+        assertEquals(PersonalTypingModel.VerifiedCorrection("may", null, 2), model.verifiedCorrection("mya"))
 
         suggester.updatePersonalModel(model)
         assertEquals("McPhee", suggester.suggestForBoundary("mcphe", previousWord = "dear").first().word)
@@ -442,11 +442,31 @@ class PersonalTypingModelTest {
         repeat(2) { builder.addCorrection(PersonalTypingModel.CorrectionSample("auto_correct", "Wlil", "Will")) }
         repeat(2) { builder.addCorrection(PersonalTypingModel.CorrectionSample("auto_correct", "Dzelvki", "Dzelvik")) }
         val model = builder.build()
-        assertEquals("will" to 2, model.verifiedCorrection("wlil"))
-        assertEquals("dzelvik" to 2, model.verifiedCorrection("dzelvki"))
+        assertEquals(PersonalTypingModel.VerifiedCorrection("will", null, 2), model.verifiedCorrection("wlil"))
+        assertEquals(PersonalTypingModel.VerifiedCorrection("dzelvik", null, 2), model.verifiedCorrection("dzelvki"))
         suggester.updatePersonalModel(model)
         assertEquals("will", suggester.suggestForBoundary("wlil", previousWord = "we").first().word)
         assertEquals("D'Zelvik", suggester.suggestForBoundary("dzelvki", previousWord = "with").first().word)
+    }
+
+
+    @Test
+    fun anAcceptedLowercaseIsCasingAndLearnedCasingSurvivesADuplicateCandidate() {
+        val knowledge = com.fuseki.mcpheekeyboard.knowledge.InMemoryPersonalKnowledge()
+        knowledge.addCustomWord("May")
+        val snap = knowledge.snapshot()
+        val suggester = loadSuggester()
+        suggester.updateUserLists(snap.customWords.values, snap.ignoredWords)
+        val builder = PersonalTypingModel.Builder(isVerifiedWord = { w -> suggester.isVerifiedWord(w) })
+        // Accepted in lowercase, typed in lowercase: that is the word's casing here, saved `May` or not.
+        repeat(2) { builder.addCorrection(PersonalTypingModel.CorrectionSample("tap_suggestion_accepted", "mya", "may")) }
+        // A built-in correction (`teh` -> `the`) offers the same word; the accepted casing is kept.
+        repeat(2) { builder.addCorrection(PersonalTypingModel.CorrectionSample("tap_suggestion_accepted", "teh", "THE")) }
+        val model = builder.build()
+        assertEquals(PersonalTypingModel.VerifiedCorrection("may", "may", 2), model.verifiedCorrection("mya"))
+        suggester.updatePersonalModel(model)
+        assertEquals("may", suggester.suggestForBoundary("mya", previousWord = "it").first().word)
+        assertEquals("THE", suggester.suggestForBoundary("teh", previousWord = "on").first().word)
     }
 
 }

@@ -25,7 +25,7 @@ class PersonalTypingModel private constructor(
     private val unigramCounts: Map<String, Int>,
     private val bigramCounts: Map<String, Map<String, Int>>,
     private val charConfusions: IntArray, // 26 * 26: [typed * 26 + target]
-    private val verifiedCorrections: Map<String, Pair<String, Int>>,
+    private val verifiedCorrections: Map<String, VerifiedCorrection>,
     /** Recomputed from telemetry, never copied to the persistent user dictionary. */
     val learnedWords: Set<String>,
     /** Canonical observed display casing for learned words (e.g. `"spacex" -> "SpaceX"`). */
@@ -111,7 +111,14 @@ class PersonalTypingModel private constructor(
     }
 
     /** Verified personal typo -> target pair (with acceptance count), or null if unseen/reverted. */
-    fun verifiedCorrection(rawLower: String): Pair<String, Int>? = verifiedCorrections[rawLower]
+    fun verifiedCorrection(rawLower: String): VerifiedCorrection? = verifiedCorrections[rawLower]
+
+    /**
+     * A typo's learned correction: [target] in lowercase, [display] the casing its accepts show
+     * (null when no accept shows one, for example only capitals copied from the typed word), and
+     * [count] accepts.
+     */
+    data class VerifiedCorrection(val target: String, val display: String?, val count: Int)
 
     data class CorrectionSample(
         val kind: String,
@@ -466,7 +473,7 @@ class PersonalTypingModel private constructor(
                 }
             }
 
-            val verifiedPairs = HashMap<String, Pair<String, Int>>(pairAccepts.size)
+            val verifiedPairs = HashMap<String, VerifiedCorrection>(pairAccepts.size)
             for ((beforeLow, targetCounts) in pairAccepts) {
                 var bestTarget: String? = null
                 var bestCount = 0
@@ -477,8 +484,8 @@ class PersonalTypingModel private constructor(
                     }
                 }
                 if (bestTarget != null && bestCount > 0) {
-                    val display = pairCasing[beforeLow to bestTarget]?.let { selectCanonicalSurface(bestTarget, it) } ?: bestTarget
-                    verifiedPairs[beforeLow] = display to bestCount
+                    val display = pairCasing[beforeLow to bestTarget]?.let { selectCanonicalSurface(bestTarget, it) }
+                    verifiedPairs[beforeLow] = VerifiedCorrection(bestTarget, display, bestCount)
                 }
             }
 
