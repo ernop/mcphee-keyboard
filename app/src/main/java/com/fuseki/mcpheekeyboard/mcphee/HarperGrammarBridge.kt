@@ -30,6 +30,18 @@ object HarperGrammarBridge {
 
     val isLoaded: Boolean get() = loadedVersion != null
 
+    /**
+     * The error code of the native scoring failure that switched candidate scoring off for this
+     * process, or null while it works. Typing goes on without grammar evidence once it is set.
+     */
+    @Volatile
+    var scoringFailure: String? = null
+        private set
+
+    /** Told once, with the error code, when candidate scoring fails and is switched off. */
+    @Volatile
+    var onScoringFailure: ((String) -> Unit)? = null
+
     @JvmStatic
     private external fun nativeLint(text: String, profile: String): String?
 
@@ -56,6 +68,9 @@ object HarperGrammarBridge {
             if (warmup.isEmpty()) {
                 throw IllegalStateException("HARPER_JNI_WARMUP_EMPTY: nativeLint warmup returned empty string")
             }
+            // Builds candidate scoring's own linter here, so the first scored key press does not.
+            nativeScoreCandidates("Warmup", "", "[\"check\"]")
+                ?: throw IllegalStateException("HARPER_JNI_SCORE_WARMUP_NULL: nativeScoreCandidates warmup returned null")
             loadedVersion = ver
             return ver
         }
@@ -125,16 +140,23 @@ object HarperGrammarBridge {
     }
 
     /**
-     * Non-blocking IME hot-path variant: returns null ONLY if Harper has not finished warming up
-     * yet so cold startup never blocks keystroke latency.
+     * Key-press variant, the one failure boundary for candidate scoring: null while Harper is still
+     * loading (cold start never blocks a key press) and after a native failure, which is reported
+     * once through [onScoringFailure], kept in [scoringFailure], and switches scoring off for the
+     * process, so every caller sees the same "no grammar evidence" instead of one throwing.
      */
     fun scoreCandidatesIfLoaded(
         prefixClause: String,
         suffixClause: String = "",
         candidates: List<String>,
     ): FloatArray? {
-        if (!isLoaded || candidates.isEmpty()) return null
-        return scoreCandidatesLoaded(prefixClause, suffixClause, candidates)
+        if (!isLoaded || scoringFailure != null || candidates.isEmpty()) return null
+        val rawJson = nativeScoreJson(prefixClause, suffixClause, candidates)
+        if (rawJson == null) {
+            reportScoringFailure("HARPER_JNI_SCORE_NULL")
+            return null
+        }
+        return json.decodeFromString<List<Float>>(rawJson).toFloatArray()
     }
 
     private fun scoreCandidatesLoaded(
@@ -142,13 +164,32 @@ object HarperGrammarBridge {
         suffixClause: String,
         candidates: List<String>,
     ): FloatArray {
-        val safePrefix = sanitizeUnpairedSurrogatesPreservingOffsets(prefixClause)
-        val safeSuffix = sanitizeUnpairedSurrogatesPreservingOffsets(suffixClause)
-        val candsJson = json.encodeToString(candidates.map { sanitizeUnpairedSurrogatesPreservingOffsets(it) })
-        val rawJson = nativeScoreCandidates(safePrefix, safeSuffix, candsJson)
+        val rawJson = nativeScoreJson(prefixClause, suffixClause, candidates)
             ?: throw IllegalStateException("HARPER_JNI_SCORE_NULL: nativeScoreCandidates returned null")
         val list: List<Float> = json.decodeFromString(rawJson)
         return list.toFloatArray()
+    }
+
+    /** The native scorer's JSON array, or null when it failed (bad input, poisoned lock, panic). */
+    private fun nativeScoreJson(prefixClause: String, suffixClause: String, candidates: List<String>): String? {
+        val safePrefix = sanitizeUnpairedSurrogatesPreservingOffsets(prefixClause)
+        val safeSuffix = sanitizeUnpairedSurrogatesPreservingOffsets(suffixClause)
+        val candsJson = json.encodeToString(candidates.map { sanitizeUnpairedSurrogatesPreservingOffsets(it) })
+        return nativeScoreCandidates(safePrefix, safeSuffix, candsJson)
+    }
+
+    @Synchronized
+    private fun reportScoringFailure(code: String) {
+        if (scoringFailure != null) return
+        scoringFailure = code
+        onScoringFailure?.invoke(code)
+    }
+
+    /** Test seam: the failure as the native scorer would cause it. */
+    internal fun failScoringForTest(code: String) = reportScoringFailure(code)
+
+    internal fun resetScoringFailureForTest() {
+        scoringFailure = null
     }
 
     private fun loadNativeLibrary() {

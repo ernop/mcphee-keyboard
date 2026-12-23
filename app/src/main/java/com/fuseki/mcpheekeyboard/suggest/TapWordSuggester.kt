@@ -1109,9 +1109,8 @@ class TapWordSuggester private constructor(
                     candidateTier(it) == topTier0 && (it.score - sorted[0].score) <= (GRAMMAR_TIE_MARGIN_BITS + 0.5f)
                 }
                 if (close.size >= 2) {
-                    val penalties = runCatching {
-                        grammarScorer(prefixClause, suffixClause.orEmpty(), close.map { it.display })
-                    }.getOrNull()
+                    // The scorer is its own failure boundary: null means no grammar evidence.
+                    val penalties = grammarScorer(prefixClause, suffixClause.orEmpty(), close.map { it.display })
                     if (penalties != null && penalties.size == close.size) {
                         for (i in close.indices) {
                             close[i].score += penalties[i].coerceIn(-2.5f, 4.0f)

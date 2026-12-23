@@ -25,6 +25,9 @@ static DICT: OnceLock<Arc<FstDictionary>> = OnceLock::new();
 static LINTER_STANDARD: OnceLock<Mutex<LintGroup>> = OnceLock::new();
 static LINTER_CASUAL: OnceLock<Mutex<LintGroup>> = OnceLock::new();
 static LINTER_STRICT: OnceLock<Mutex<LintGroup>> = OnceLock::new();
+/// Candidate scoring's own linter: a key press scoring a few words never waits behind a
+/// whole-document lint holding one of the profile linters on another thread.
+static LINTER_SCORING: OnceLock<Mutex<LintGroup>> = OnceLock::new();
 
 fn shared_dict() -> Arc<FstDictionary> {
     DICT.get_or_init(|| FstDictionary::curated()).clone()
@@ -477,9 +480,10 @@ pub fn score_candidates(
     let parser = PlainEnglish;
     let dict = shared_dict();
 
-    let mut linter = linter_for_profile("standard")
+    let mut linter = LINTER_SCORING
+        .get_or_init(|| Mutex::new(build_linter("standard")))
         .lock()
-        .map_err(|_| "HARPER_LINTER_MUTEX_POISONED")?;
+        .map_err(|_| "HARPER_SCORING_MUTEX_POISONED")?;
 
     let mut scores = Vec::with_capacity(candidates.len());
     for cand in candidates {
@@ -737,5 +741,20 @@ mod tests {
 
         let s4 = score_candidates("take a", "", &["apple".into(), "banana".into()]).unwrap();
         assert!(s4[1] < s4[0], "expected 'take a banana' to beat 'take a apple', got {:?}", s4);
+    }
+
+    #[test]
+    fn scoring_never_waits_for_a_document_lint() {
+        // Hold the standard linter as a whole-document lint on another thread would.
+        let held = linter_for_profile("standard").lock().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            tx.send(score_candidates("this", "", &["hear".into(), "year".into()])).unwrap();
+        });
+        let scored = rx
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("scoring waited for the standard linter's lock");
+        assert_eq!(scored.unwrap().len(), 2);
+        drop(held);
     }
 }

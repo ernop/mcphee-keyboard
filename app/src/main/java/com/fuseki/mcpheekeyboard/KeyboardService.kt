@@ -508,6 +508,12 @@ class KeyboardService :
         }
         SwipeEngineHolder.updateLayoutGeometry(KeyboardLayout.computeKeyGeometry(prefsStore.qwertyDesign))
         SwipeEngineHolder.ensureStarted(this)
+        HarperGrammarBridge.onScoringFailure = { code ->
+            Log.e(TAG, "HARPER_SCORE_FAILED code=$code")
+            serviceScope.launch {
+                recordUiTelemetry("grammar_scoring", "score", outcome = "error", errorCode = code)
+            }
+        }
         voiceController = VoiceDictationController(
             context = this,
             callback = object : VoiceDictationController.Callback {
@@ -1043,6 +1049,7 @@ class KeyboardService :
         activeVoiceAnchor = null
         voiceController?.destroy()
         voiceController = null
+        HarperGrammarBridge.onScoringFailure = null
         closeTelemetrySession(ic = null, closeReason = "service_destroy")
         unregisterUserUnlockedReceiver()
         endEditSession()
