@@ -630,16 +630,17 @@ class TapWordSuggester private constructor(
         ) {
             // Another word than the typed letters is written as the user saved it, whichever path
             // offers it, unless the user's accepts show its casing. The typed letters' own display is
-            // the exact-word paths' (literal, saved and learned case restore). The saved spelling is
-            // found by the offered display, else by the word it spells ([wordKey], or the lexicon
-            // entry's own key, which has no apostrophe for a name like `O'Brien`).
+            // the exact-word paths' (literal, saved and learned case restore), so a saved spelling
+            // never moves a candidate onto them. The saved spelling is found by the offered display
+            // and by the word it spells ([wordKey], or the lexicon entry's own key, which has no
+            // apostrophe for a name like `O'Brien`).
             val offeredNorm = display.replace('\u2019', '\'').lowercase(Locale.US)
             val identity = wordKey ?: entryByLower[offeredNorm]?.lower ?: offeredNorm
-            val saved = if (learnedCasing || offeredNorm == lower || identity == lower) {
+            val saved = if (learnedCasing || offeredNorm == lower) {
                 null
             } else {
-                savedSpelling(offeredNorm, overlay)
-                    ?: if (identity != offeredNorm) savedSpelling(identity, overlay) else null
+                savedSpelling(offeredNorm, identity, overlay)
+                    ?.takeIf { it.replace('\u2019', '\'').lowercase(Locale.US) != lower }
             }
             val shown = if (saved != null) styleCandidate(rawWord, saved) else display
             val casing = when {
@@ -2760,14 +2761,19 @@ class TapWordSuggester private constructor(
     }
 
     /**
-     * The user's own spelling of [lower]: a custom word, else a contact when no ordinary lexicon word
-     * has those letters (the contact paths' collision rule), else null.
+     * The user's own spelling of a word keyed [shown] and [word]: a custom word under either key, else
+     * a contact when no ordinary lexicon word has those letters (the contact paths' collision rule),
+     * else null.
      */
-    private fun savedSpelling(lower: String, overlay: UserOverlay): String? {
-        overlay.customLowerToDisplay[lower]?.let { return it }
-        val contact = overlay.contactLowerToDisplay[lower] ?: overlay.contactLettersToDisplay[lower] ?: return null
-        val lex = entryByLower[lower]
-        return contact.takeIf { lex == null || lex.isPersonName }
+    private fun savedSpelling(shown: String, word: String, overlay: UserOverlay): String? {
+        overlay.customLowerToDisplay[shown]?.let { return it }
+        overlay.customLowerToDisplay[word]?.let { return it }
+        fun contact(key: String): String? {
+            val display = overlay.contactLowerToDisplay[key] ?: overlay.contactLettersToDisplay[key] ?: return null
+            val lex = entryByLower[key]
+            return display.takeIf { lex == null || lex.isPersonName }
+        }
+        return contact(shown) ?: contact(word)
     }
 
     private fun styleCandidate(input: String, candidate: String): String {

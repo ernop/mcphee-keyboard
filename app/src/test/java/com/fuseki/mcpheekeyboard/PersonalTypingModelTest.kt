@@ -530,7 +530,8 @@ class PersonalTypingModelTest {
             TestLexiconAssets.lexiconFilter,
             TestLexiconAssets.commonNamesText,
         )
-        suggester.updateUserLists(listOf("OBRIEN"), emptySet())
+        // A contact of the same name does not outrank the saved word.
+        suggester.updateUserLists(listOf("OBRIEN"), emptySet(), contactNames = listOf("O'Brien"))
         val builder = PersonalTypingModel.Builder(isVerifiedWord = { w -> suggester.isVerifiedWord(w) })
         // Two-edit typos, each kept twice with only capitals copied from the typed word: the casing is
         // unknown, so the saved word spells the learned correction though the lexicon shows `O'Brien`,
@@ -547,4 +548,21 @@ class PersonalTypingModelTest {
             assertTrue(typo, first.autoCommit)
         }
     }
+
+    @Test
+    fun aSavedSpellingWithAnApostropheWritesTheLexiconNameForTheTypedLetters() {
+        val suggester = TapWordSuggester.fromAssets(
+            TestLexiconAssets.en30kText,
+            TestLexiconAssets.bigramsText,
+            TestLexiconAssets.lexiconFilter,
+            TestLexiconAssets.commonNamesText,
+        )
+        suggester.updateUserLists(listOf("O'BRIEN"), emptySet())
+        // The lexicon's `O'Brien` for typed `obrien` is another key than the typed letters, so the
+        // saved spelling writes it.
+        val words = suggester.suggestForBoundary("obrien", previousWord = "with").map { it.word }
+        assertEquals("O'BRIEN", words.first())
+        assertFalse(words.toString(), "O'Brien" in words)
+    }
+
 }
