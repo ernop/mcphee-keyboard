@@ -9,11 +9,13 @@ import java.io.File
 import java.util.Locale
 
 /**
- * The app's own decoder over real sentences on the merged layouts the ergonomic optimizer compares
- * (`scripts/optimize-ergonomic-layout.py`, which simulates a stand-in decoder). Each word is typed as
- * its keys' primary letters at the keys' centers, after the true previous word, with no personal
- * data. Opt-in: set MCPHEE_ARC_SENTENCES to a file the script writes with --write-later-sentences
- * (private text; keep it outside git).
+ * The app's Space check ([TapWordSuggester.suggestForBoundary]) over real sentences on the merged
+ * layouts the ergonomic optimizer compares (`scripts/optimize-ergonomic-layout.py`, which simulates a
+ * stand-in decoder). Each word is typed as its keys' primary letters at the keys' centers, after the
+ * true previous word, with no personal data. The app also passes the sentence before the word and a
+ * grammar tie-break; the sentences here lack case and punctuation, so neither is given, and the
+ * figures describe the check without them. Opt-in: set MCPHEE_ARC_SENTENCES to a file the script
+ * writes with --write-later-sentences (private text; keep it outside git).
  */
 class ArcDecoderReplayTest {
 
@@ -44,6 +46,7 @@ class ArcDecoderReplayTest {
                 }
             }
             var words = 0
+            var skipped = 0
             var top1 = 0
             var top3 = 0
             var space = 0
@@ -52,6 +55,7 @@ class ArcDecoderReplayTest {
                 var prev: String? = null
                 for (word in sentence) {
                     if (word == "_") {
+                        skipped++
                         prev = null
                         continue
                     }
@@ -70,8 +74,9 @@ class ArcDecoderReplayTest {
             }
             fun pct(n: Int) = String.format(Locale.US, "%.2f%%", 100.0 * n / words)
             println(
-                "ARC_REPLAY ${design.id}: $words words; first suggestion ${pct(top1)}, top 3 ${pct(top3)}, " +
-                    "offered ${pct(offered)}, Space commits the word ${pct(space)}",
+                "ARC_REPLAY ${design.id}: $words words scored, $skipped outside the frequency list skipped; " +
+                    "first suggestion ${pct(top1)}, top 3 ${pct(top3)}, among the up to 4 suggestions ${pct(offered)}, " +
+                    "Space leaves the word ${pct(space)}",
             )
         }
     }

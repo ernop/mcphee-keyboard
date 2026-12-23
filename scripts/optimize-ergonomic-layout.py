@@ -511,7 +511,12 @@ def main():
         with open(args.write_later_sentences, "w") as f:
             for sent in held_out["sentences"]:
                 f.write(" ".join(w if w is not None else "_" for w in sent) + "\n")
-        print(f"wrote {len(held_out['sentences'])} sentences of {n_held} later sessions to {args.write_later_sentences}")
+        known = sum(held_out["word_freq"].values())
+        print(
+            f"wrote {len(held_out['sentences'])} sentences of {n_held} later sessions to {args.write_later_sentences}: "
+            f"{known} known words; {held_out['unknown_tokens']} outside the frequency list are not scored "
+            f"(written as `_` inside sentences, left out with sentences that have no known word)"
+        )
         return
     # Every board is judged against the same vocabulary: the bundled frequency list.
     eval_vocab = sorted(word_rank, key=word_rank.get)
