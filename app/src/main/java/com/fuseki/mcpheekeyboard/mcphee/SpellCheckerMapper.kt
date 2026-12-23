@@ -54,6 +54,7 @@ object SpellCheckerMapper {
             val (kind, priority) = when (issue.category) {
                 McPheeIssueCategory.SPELLING -> SpellSpanKind.TYPO to 0
                 McPheeIssueCategory.GRAMMAR -> SpellSpanKind.GRAMMAR to 1
+                McPheeIssueCategory.STYLE -> SpellSpanKind.GRAMMAR to 1
                 McPheeIssueCategory.UNKNOWN_WORD -> SpellSpanKind.TYPO to 2
                 McPheeIssueCategory.CULTURE -> SpellSpanKind.GRAMMAR to 3
                 McPheeIssueCategory.CAPITALIZATION -> SpellSpanKind.GRAMMAR to 4

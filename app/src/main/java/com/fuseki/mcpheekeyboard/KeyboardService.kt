@@ -50,6 +50,7 @@ import com.fuseki.mcpheekeyboard.image.PngStorageHelper
 import com.fuseki.mcpheekeyboard.knowledge.PersonalKnowledgeSnapshot
 import com.fuseki.mcpheekeyboard.knowledge.PersonalKnowledgeStore
 import com.fuseki.mcpheekeyboard.knowledge.PersonalSnippet
+import com.fuseki.mcpheekeyboard.knowledge.PreferredFormRule
 import com.fuseki.mcpheekeyboard.llm.LlmAction
 import com.fuseki.mcpheekeyboard.llm.LlmClient
 import com.fuseki.mcpheekeyboard.llm.LlmConfig
@@ -381,6 +382,7 @@ class KeyboardService :
     private var lastSelectionStart: Int = -1
     private var lastSelectionEnd: Int = -1
     private var lastAutoCorrectState: LastAutoCorrectState? = null
+    private var lastRevertedAutoCorrect: Pair<String, String>? = null
         set(value) { field = value?.takeUnless { isSensitiveFieldSession() } }
     private val sessionRevertedWords = HashSet<String>()
     private val cachedContextWords = LinkedHashSet<String>()
@@ -736,6 +738,7 @@ class KeyboardService :
             pauseOrCancelVoiceOnTargetChange()
             lastSwipeState = null
             lastAutoCorrectState = null
+            lastRevertedAutoCorrect = null
             clearActiveSuggestions(clearNextWords = true)
             activeTapTrace.clear()
             tapStream.clear()
@@ -2159,6 +2162,7 @@ class KeyboardService :
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
+        lastRevertedAutoCorrect = null
         feedbackLatency.onInput(clickMonoMs)
         discardUndo()
         lastSwipeState = null
@@ -2325,6 +2329,7 @@ class KeyboardService :
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
+        lastRevertedAutoCorrect = null
         val preCaret = liveCaret ?: currentKnownCollapsedCaret()
         val inFlightCarets = pendingExpectedSelections.toSet()
         clearAutoInsertedSpace()
@@ -2409,6 +2414,7 @@ class KeyboardService :
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
+        lastRevertedAutoCorrect = null
         val nextFullText = if (state.hadLeadingSpace) " $word" else word
         val rotatedAlts = buildList {
             add(state.committedWord)
@@ -2589,6 +2595,69 @@ class KeyboardService :
         }
     }
 
+    override fun onKeepRevertedWord(word: String) {
+        val trimmed = word.trim()
+        lastRevertedAutoCorrect = null
+        if (trimmed.isEmpty()) {
+            renderStrip()
+            return
+        }
+        val pk = personalKnowledgeStore
+        if (pk != null) {
+            pk.addCustomWord(trimmed)
+            recordCorrectionTelemetry(
+                kind = "dict_add",
+                beforeWord = trimmed,
+                afterWord = trimmed,
+                operationId = TelemetryIds.newOperationId("kp"),
+            )
+            showTransientNotice("Protected \"$trimmed\"")
+            scheduleSuggestionRefresh(delayMs = 0L)
+            scheduleAnalyze(delayMs = 0L, force = true)
+        }
+        renderStrip()
+    }
+
+    override fun onPreferRevertedWord(preferred: String, overWord: String) {
+        val toClean = preferred.trim()
+        val fromClean = overWord.trim()
+        lastRevertedAutoCorrect = null
+        val pk = personalKnowledgeStore
+        if (pk == null || toClean.isEmpty() || fromClean.isEmpty()) {
+            renderStrip()
+            return
+        }
+        pk.addCustomWord(toClean)
+        val (validation, _) = pk.upsertPreferredForm(
+            PreferredFormRule(
+                id = "",
+                from = fromClean,
+                to = toClean,
+                profiles = listOf(currentProfile),
+                mode = PreferredFormRule.MODE_SUGGEST,
+                contextDependent = true,
+            ),
+        )
+        if (validation.valid) {
+            showTransientNotice("Prefer \"$toClean\" over \"$fromClean\" ($currentProfile)")
+            scheduleAnalyze(delayMs = 0L, force = true)
+        } else {
+            val errMsg = validation.errors.firstOrNull()?.message ?: "Style rule conflict"
+            showTransientNotice(errMsg.take(48))
+        }
+        renderStrip()
+    }
+
+    override fun onLongPressSuggestionWord(word: String) {
+        val trimmed = word.trim()
+        if (trimmed.isEmpty()) return
+        val pk = personalKnowledgeStore ?: return
+        pk.addCustomWord(trimmed)
+        showTransientNotice("Protected \"$trimmed\"")
+        scheduleSuggestionRefresh(delayMs = 0L)
+        scheduleAnalyze(delayMs = 0L, force = true)
+    }
+
     override fun onNextWordClicked(word: String, generation: Long) {
         if (generation != inputGeneration) {
             recordUiTelemetry("active_strip_next_word", "accept", outcome = "aborted_stale", errorCode = "STALE_GENERATION")
@@ -2607,6 +2676,7 @@ class KeyboardService :
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
+        lastRevertedAutoCorrect = null
         discardUndo()
         lastSwipeState = null
         lastAutoCorrectState = null
@@ -2711,6 +2781,7 @@ class KeyboardService :
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
+        lastRevertedAutoCorrect = null
         discardUndo()
         lastSwipeState = null
         lastAutoCorrectState = null
@@ -2788,6 +2859,7 @@ class KeyboardService :
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
+        lastRevertedAutoCorrect = null
         discardUndo()
         lastSwipeState = null
         lastAutoCorrectState = null
@@ -2852,6 +2924,7 @@ class KeyboardService :
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
+        lastRevertedAutoCorrect = null
         discardUndo()
         lastSwipeState = null
         lastAutoCorrectState = null
@@ -3591,6 +3664,7 @@ class KeyboardService :
             discardUndo()
             lastSwipeState = null
             lastAutoCorrectState = null
+            lastRevertedAutoCorrect = null
             clearActiveSuggestions()
             suppressedReSuggest = null
             activeTapTrace.clear()
@@ -3616,6 +3690,7 @@ class KeyboardService :
             discardUndo()
             lastSwipeState = null
             lastAutoCorrectState = null
+            lastRevertedAutoCorrect = null
             clearActiveSuggestions()
             suppressedReSuggest = null
             activeTapTrace.clear()
@@ -5269,6 +5344,7 @@ class KeyboardService :
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
+        lastRevertedAutoCorrect = null
         val ic = currentInputConnection ?: return
         lastSwipeState = null
         lastAutoCorrectState = null
@@ -5462,6 +5538,7 @@ class KeyboardService :
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
+        lastRevertedAutoCorrect = null
         discardUndo()
         val autoState = lastAutoCorrectState
         val swipeState = lastSwipeState
@@ -5582,6 +5659,7 @@ class KeyboardService :
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
+        lastRevertedAutoCorrect = null
         discardUndo()
         val activeBefore = activeWord
         val hadTransientStripState = lastSwipeState != null || lastAutoCorrectState != null
@@ -5625,6 +5703,7 @@ class KeyboardService :
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
+        lastRevertedAutoCorrect = null
         val activeBefore = activeWord
         discardUndo()
         lastSwipeState = null
@@ -5743,6 +5822,7 @@ class KeyboardService :
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
+        lastRevertedAutoCorrect = null
 
         val prevActiveWord = activeWord
         val prevBinding = activeSuggestionBinding
@@ -5794,7 +5874,7 @@ class KeyboardService :
             textBeforeForContext = snap.before
             lastCharBeforeBoundary = snap.before.lastOrNull()
             val slice = if (!snap.hasSelection) {
-                TapWordSuggester.extractActiveWord(snap.before, snap.after)
+                TapWordSuggester.extractActiveWord(snap.before, snap.after, latestPersonalKnowledge.formIndex)
             } else {
                 null
             }
@@ -6328,6 +6408,7 @@ class KeyboardService :
             return RevertResult.NOT_APPLIED
         }
         sessionRevertedWords.add(state.originalWord.replace('\u2019', '\'').lowercase(Locale.US))
+        lastRevertedAutoCorrect = state.originalWord to state.correctedWord
         lastAutoCorrectState = null
         discardUndo()
         activeTapTrace.clear()
@@ -6458,6 +6539,7 @@ class KeyboardService :
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
+        lastRevertedAutoCorrect = null
         val ic = currentInputConnection ?: return
         lastSwipeState = null
         lastAutoCorrectState = null
@@ -7388,6 +7470,7 @@ class KeyboardService :
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
+        lastRevertedAutoCorrect = null
         feedbackLatency.onInput(SystemClock.uptimeMillis())
         composingWord.finish(currentInputConnection)
         advanceWordBoundary()
@@ -7859,7 +7942,12 @@ class KeyboardService :
         }
         val allowPrivateSnippets = currentFieldPolicy.allowPrivateSnippets && !currentFieldSawSensitivePaste
         val matchingSnippets = if (curWord != null) {
-            latestPersonalKnowledge.matchSnippets(curWord, allowPrivate = allowPrivateSnippets, limit = 2)
+            latestPersonalKnowledge.matchSnippets(
+                curWord,
+                allowPrivate = allowPrivateSnippets,
+                limit = 2,
+                profile = currentProfile,
+            )
         } else {
             emptyList()
         }
@@ -7911,6 +7999,7 @@ class KeyboardService :
             crossSpaceMerge = activeCrossSpaceMerge,
             selectedWordForSynonyms = selectedSynWord,
             pendingWriterDraftWords = pendingDraftWords,
+            revertedAutoCorrect = lastRevertedAutoCorrect,
         )
     }
 

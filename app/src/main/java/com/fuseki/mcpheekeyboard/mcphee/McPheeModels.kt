@@ -17,6 +17,8 @@ enum class McPheeFixSource {
     CAPITALIZATION,
     DOUBLE_SPACE,
     CAPS_STYLE,
+    STYLE_PREFERENCE,
+    STYLE_CONSISTENCY,
     UNKNOWN,
 }
 
@@ -29,6 +31,7 @@ enum class McPheeIssueCategory {
     SPELLING,
     UNKNOWN_WORD,
     GRAMMAR,
+    STYLE,
     CULTURE,
     ECHO,
     OBSCURE_REPEAT,
@@ -49,6 +52,7 @@ enum class McPheeIssueCategory {
             kind == "word" && classification == "misspelled" -> SPELLING
             kind == "word" && classification == "unknown" -> UNKNOWN_WORD
             kind == "grammar" -> GRAMMAR
+            kind == "style_preference" || kind == "style_consistency" -> STYLE
             kind == "culture" -> CULTURE
             kind == "echo" -> ECHO
             kind == "obscure" -> OBSCURE_REPEAT
@@ -115,6 +119,7 @@ data class McPheeIssue(
 data class McPheeIssueCounts(
     val misspelled: Int = 0,
     val grammar: Int = 0,
+    val style: Int = 0,
     val unknown: Int = 0,
     val culture: Int = 0,
     val doublespace: Int = 0,
@@ -126,7 +131,7 @@ data class McPheeIssueCounts(
     val other: Int = 0,
 ) {
     val total: Int
-        get() = misspelled + grammar + unknown + culture + doublespace + echo + obscure + caps + punctuation + capitalization + other
+        get() = misspelled + grammar + style + unknown + culture + doublespace + echo + obscure + caps + punctuation + capitalization + other
 }
 
 @Serializable

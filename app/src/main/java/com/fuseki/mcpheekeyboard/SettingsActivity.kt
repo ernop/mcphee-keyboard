@@ -40,7 +40,10 @@ import com.fuseki.mcpheekeyboard.image.ImagePromptDialogs
 import com.fuseki.mcpheekeyboard.image.ImageProvider
 import com.fuseki.mcpheekeyboard.image.ImageProviderClient
 import com.fuseki.mcpheekeyboard.knowledge.ContactsNameImporter
+import com.fuseki.mcpheekeyboard.knowledge.ConsistencyRule
 import com.fuseki.mcpheekeyboard.knowledge.PersonalKnowledgeStore
+import com.fuseki.mcpheekeyboard.knowledge.PersonalShorthandRule
+import com.fuseki.mcpheekeyboard.knowledge.PreferredFormRule
 import com.fuseki.mcpheekeyboard.llm.LlmAction
 import com.fuseki.mcpheekeyboard.llm.LlmClient
 import com.fuseki.mcpheekeyboard.llm.LlmConfig
@@ -405,6 +408,9 @@ class SettingsActivity : AppCompatActivity() {
         }
         findViewById<Button>(R.id.buttonManageDict).setOnClickListener {
             showDictionaryManagerDialog()
+        }
+        findViewById<Button>(R.id.buttonPersonalStyleGuide).setOnClickListener {
+            showPersonalStyleGuideDialog()
         }
         findViewById<Button>(R.id.buttonSyncContacts).setOnClickListener {
             syncContactsNamesWithPermission()
@@ -1358,6 +1364,320 @@ class SettingsActivity : AppCompatActivity() {
                         }
                     }
                 }
+                .show()
+        }
+    }
+
+    private fun showPersonalStyleGuideDialog() {
+        lifecycleScope.launch {
+            val store = PersonalKnowledgeStore.getInstance(this@SettingsActivity)
+            val snap = withContext(Dispatchers.IO) { store.snapshot() }
+            val message = buildString {
+                append("Protected forms / custom words (${snap.customWords.size}):\n")
+                val punct = snap.formIndex.punctuatedProtectedForms()
+                if (punct.isNotEmpty()) {
+                    append("  Punctuated: ").append(punct.joinToString(", ")).append('\n')
+                }
+                val plain = snap.customWords.values.filter { it !in punct }.sortedWith(String.CASE_INSENSITIVE_ORDER)
+                append("  Words: ").append(
+                    if (plain.isEmpty()) "(none)"
+                    else plain.take(24).joinToString(", ") + if (plain.size > 24) " (+${plain.size - 24})" else "",
+                )
+                append("\n\nShorthands (${snap.shorthands.size}):\n")
+                if (snap.shorthands.isEmpty()) {
+                    append("  (none)")
+                } else {
+                    for (sh in snap.shorthands.take(20)) {
+                        append("  ${sh.trigger} \u2192 ${sh.expansion.take(28)} [${sh.activation}; ${sh.profiles.joinToString("/")}]\n")
+                    }
+                }
+                append("\n\nPreferred forms (${snap.preferredForms.size}):\n")
+                if (snap.preferredForms.isEmpty()) {
+                    append("  (none)")
+                } else {
+                    for (pf in snap.preferredForms.take(20)) {
+                        val ctx = if (pf.contextDependent) ", ctx" else ""
+                        append("  ${pf.from} \u2192 ${pf.to} [${pf.mode}$ctx; ${pf.profiles.joinToString("/")}]\n")
+                    }
+                }
+                append("\n\nConsistency rules (${snap.consistencyRules.size}):\n")
+                if (snap.consistencyRules.isEmpty()) {
+                    append("  (none)")
+                } else {
+                    for (cr in snap.consistencyRules.take(20)) {
+                        val pref = cr.preferredForm?.let { " prefer=$it" }.orEmpty()
+                        append("  ${cr.name}: ${cr.forms.joinToString(" / ")} [${cr.mode}$pref; ${cr.profiles.joinToString("/")}]\n")
+                    }
+                }
+                append("\n\nPersonal typos (${snap.personalTypos.size})")
+            }
+
+            AlertDialog.Builder(this@SettingsActivity)
+                .setTitle("Personal Style Guide")
+                .setMessage(message)
+                .setPositiveButton("Add Rule") { _, _ ->
+                    showAddPersonalStyleRuleMenu(store)
+                }
+                .setNeutralButton("Import / Export") { _, _ ->
+                    showStyleBundleJsonDialog(store)
+                }
+                .setNegativeButton("Close", null)
+                .show()
+        }
+    }
+
+    private fun showAddPersonalStyleRuleMenu(store: PersonalKnowledgeStore) {
+        val actions = arrayOf(
+            "Protect exact form (e.g. to', w/o, SpaceX)",
+            "Add shorthand trigger (chip or auto)",
+            "Add preferred form (from \u2192 to)",
+            "Add consistency rule (variant group)",
+            "Remove an existing style rule",
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Personal Style Action")
+            .setItems(actions) { _, which ->
+                when (which) {
+                    0 -> showAddProtectedFormDialog(store)
+                    1 -> showAddShorthandDialog(store)
+                    2 -> showAddPreferredFormDialog(store)
+                    3 -> showAddConsistencyRuleDialog(store)
+                    4 -> showRemoveStyleRuleDialog(store)
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showAddProtectedFormDialog(store: PersonalKnowledgeStore) {
+        val input = EditText(this).apply { hint = "Exact form (e.g. to', w/, w/o, SpaceX)" }
+        AlertDialog.Builder(this)
+            .setTitle("Protect Exact Form")
+            .setView(input)
+            .setPositiveButton("Save") { _, _ ->
+                val form = input.text.toString().trim()
+                if (form.isEmpty()) return@setPositiveButton
+                lifecycleScope.launch {
+                    withContext(Dispatchers.IO) { store.addCustomWord(form) }
+                    Toast.makeText(this@SettingsActivity, "Protected \"$form\"", Toast.LENGTH_SHORT).show()
+                    showPersonalStyleGuideDialog()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showAddShorthandDialog(store: PersonalKnowledgeStore) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val p = (16 * resources.displayMetrics.density).toInt()
+            setPadding(p, p / 2, p, 0)
+        }
+        val trigInput = EditText(this).apply { hint = "Trigger (min 2 chars, e.g. addr)" }
+        val expInput = EditText(this).apply { hint = "Expansion text" }
+        val autoCheck = CheckBox(this).apply { text = "Auto-expand on Space (uncheck for tap chip)" }
+        val profInput = EditText(this).apply {
+            hint = "Profiles CSV (casual,standard,strict)"
+            setText("casual,standard,strict")
+        }
+        box.addView(trigInput)
+        box.addView(expInput)
+        box.addView(autoCheck)
+        box.addView(profInput)
+
+        AlertDialog.Builder(this)
+            .setTitle("Add Shorthand")
+            .setView(box)
+            .setPositiveButton("Save") { _, _ ->
+                val rule = PersonalShorthandRule(
+                    id = "",
+                    trigger = trigInput.text.toString().trim(),
+                    expansion = expInput.text.toString().trim(),
+                    activation = if (autoCheck.isChecked) PersonalShorthandRule.ACTIVATION_AUTO else PersonalShorthandRule.ACTIVATION_CHIP,
+                    profiles = profInput.text.toString().split(',').map { it.trim() }.filter { it.isNotEmpty() },
+                )
+                lifecycleScope.launch {
+                    val (res, _) = withContext(Dispatchers.IO) { store.upsertShorthand(rule) }
+                    if (res.valid) {
+                        Toast.makeText(this@SettingsActivity, "Saved shorthand \"${rule.trigger}\"", Toast.LENGTH_SHORT).show()
+                        showPersonalStyleGuideDialog()
+                    } else {
+                        Toast.makeText(
+                            this@SettingsActivity,
+                            res.errors.firstOrNull()?.message ?: "Invalid shorthand",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showAddPreferredFormDialog(store: PersonalKnowledgeStore) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val p = (16 * resources.displayMetrics.density).toInt()
+            setPadding(p, p / 2, p, 0)
+        }
+        val fromInput = EditText(this).apply { hint = "Replace from (e.g. theater or too)" }
+        val toInput = EditText(this).apply { hint = "Preferred form (e.g. theatre or to')" }
+        val enforceCheck = CheckBox(this).apply { text = "Enforce automatically in Fix All (uncheck for suggest only)" }
+        val contextCheck = CheckBox(this).apply { text = "Context-dependent (restricts to suggest only)" }
+        val profInput = EditText(this).apply {
+            hint = "Profiles CSV (casual, standard, strict)"
+            setText("standard,strict")
+        }
+        box.addView(fromInput)
+        box.addView(toInput)
+        box.addView(enforceCheck)
+        box.addView(contextCheck)
+        box.addView(profInput)
+
+        AlertDialog.Builder(this)
+            .setTitle("Add Preferred Style Form")
+            .setView(box)
+            .setPositiveButton("Save") { _, _ ->
+                val rule = PreferredFormRule(
+                    id = "",
+                    from = fromInput.text.toString().trim(),
+                    to = toInput.text.toString().trim(),
+                    profiles = profInput.text.toString().split(',').map { it.trim() }.filter { it.isNotEmpty() },
+                    mode = if (enforceCheck.isChecked) PreferredFormRule.MODE_ENFORCE else PreferredFormRule.MODE_SUGGEST,
+                    contextDependent = contextCheck.isChecked,
+                )
+                lifecycleScope.launch {
+                    val (res, _) = withContext(Dispatchers.IO) { store.upsertPreferredForm(rule) }
+                    if (res.valid) {
+                        Toast.makeText(this@SettingsActivity, "Saved \"${rule.from} \u2192 ${rule.to}\"", Toast.LENGTH_SHORT).show()
+                        showPersonalStyleGuideDialog()
+                    } else {
+                        Toast.makeText(
+                            this@SettingsActivity,
+                            res.errors.firstOrNull()?.message ?: "Style rule conflict",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showAddConsistencyRuleDialog(store: PersonalKnowledgeStore) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val p = (16 * resources.displayMetrics.density).toInt()
+            setPadding(p, p / 2, p, 0)
+        }
+        val nameInput = EditText(this).apply { hint = "Rule name (e.g. grey-gray)" }
+        val formsInput = EditText(this).apply { hint = "Variants CSV (e.g. grey, gray)" }
+        val prefInput = EditText(this).apply { hint = "Preferred variant (optional; blank = warn on mixing)" }
+        val profInput = EditText(this).apply {
+            hint = "Profiles CSV (standard,strict)"
+            setText("standard,strict")
+        }
+        box.addView(nameInput)
+        box.addView(formsInput)
+        box.addView(prefInput)
+        box.addView(profInput)
+
+        AlertDialog.Builder(this)
+            .setTitle("Add Consistency Rule")
+            .setView(box)
+            .setPositiveButton("Save") { _, _ ->
+                val forms = formsInput.text.toString().split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                val pref = prefInput.text.toString().trim().ifEmpty { null }
+                val rule = ConsistencyRule(
+                    id = "",
+                    name = nameInput.text.toString().trim(),
+                    forms = forms,
+                    preferredForm = pref,
+                    mode = if (pref != null) ConsistencyRule.MODE_REQUIRE_PREFERRED else ConsistencyRule.MODE_WARN_MIXED,
+                    profiles = profInput.text.toString().split(',').map { it.trim() }.filter { it.isNotEmpty() },
+                )
+                lifecycleScope.launch {
+                    val (res, _) = withContext(Dispatchers.IO) { store.upsertConsistencyRule(rule) }
+                    if (res.valid) {
+                        Toast.makeText(this@SettingsActivity, "Saved consistency rule \"${rule.name}\"", Toast.LENGTH_SHORT).show()
+                        showPersonalStyleGuideDialog()
+                    } else {
+                        Toast.makeText(
+                            this@SettingsActivity,
+                            res.errors.firstOrNull()?.message ?: "Invalid consistency rule",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showRemoveStyleRuleDialog(store: PersonalKnowledgeStore) {
+        lifecycleScope.launch {
+            val snap = withContext(Dispatchers.IO) { store.snapshot() }
+            val items = ArrayList<Pair<String, () -> Unit>>()
+            for (sh in snap.shorthands) {
+                items.add("Shorthand: ${sh.trigger} \u2192 ${sh.expansion.take(24)}" to { store.removeShorthand(sh.id) })
+            }
+            for (pf in snap.preferredForms) {
+                items.add("Prefer: ${pf.from} \u2192 ${pf.to}" to { store.removePreferredForm(pf.id) })
+            }
+            for (cr in snap.consistencyRules) {
+                items.add("Consistency: ${cr.name}" to { store.removeConsistencyRule(cr.id) })
+            }
+            if (items.isEmpty()) {
+                Toast.makeText(this@SettingsActivity, "No style rules to remove", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            AlertDialog.Builder(this@SettingsActivity)
+                .setTitle("Remove Style Rule")
+                .setItems(items.map { it.first }.toTypedArray()) { _, idx ->
+                    lifecycleScope.launch {
+                        withContext(Dispatchers.IO) { items[idx].second() }
+                        Toast.makeText(this@SettingsActivity, "Removed rule", Toast.LENGTH_SHORT).show()
+                        showPersonalStyleGuideDialog()
+                    }
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+    }
+
+    private fun showStyleBundleJsonDialog(store: PersonalKnowledgeStore) {
+        lifecycleScope.launch {
+            val exported = withContext(Dispatchers.IO) { store.exportStyleBundleJson() }
+            val edit = EditText(this@SettingsActivity).apply {
+                setText(exported)
+                textSize = 11f
+                setLines(12)
+                isHorizontalScrollBarEnabled = true
+            }
+            AlertDialog.Builder(this@SettingsActivity)
+                .setTitle("Personal Style Bundle JSON")
+                .setView(edit)
+                .setPositiveButton("Import Edited JSON") { _, _ ->
+                    val raw = edit.text.toString()
+                    lifecycleScope.launch {
+                        val (res, _) = withContext(Dispatchers.IO) { store.importStyleBundleJson(raw) }
+                        if (res.valid) {
+                            Toast.makeText(this@SettingsActivity, "Imported personal style bundle", Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(
+                                this@SettingsActivity,
+                                res.errors.firstOrNull()?.message ?: "Import validation failed",
+                                Toast.LENGTH_LONG,
+                            ).show()
+                        }
+                    }
+                }
+                .setNeutralButton("Copy JSON") { _, _ ->
+                    val cm = getSystemService(CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("Personal Style Bundle", exported))
+                    Toast.makeText(this@SettingsActivity, "Style bundle copied", Toast.LENGTH_SHORT).show()
+                }
+                .setNegativeButton("Close", null)
                 .show()
         }
     }

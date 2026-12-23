@@ -1,5 +1,6 @@
 package com.fuseki.mcpheekeyboard.mcphee
 
+import com.fuseki.mcpheekeyboard.knowledge.PersonalFormIndex
 import com.fuseki.mcpheekeyboard.swipe.LexiconConstants
 import com.fuseki.mcpheekeyboard.swipe.SwipeBigramTable
 import kotlinx.coroutines.Dispatchers
@@ -176,6 +177,7 @@ class McPheeEngine(
     private val personalTypos = LinkedHashMap<String, String>()
     private val ignoredRepeats = HashSet<String>()
     private val ignoredOriginSuggestions = HashSet<String>()
+    private var personalFormIndex: PersonalFormIndex = PersonalFormIndex.EMPTY
 
     private val analyzeCache = object : LinkedHashMap<AnalyzeCacheKey, McPheeAnalysis>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<AnalyzeCacheKey, McPheeAnalysis>?): Boolean =
@@ -438,7 +440,9 @@ class McPheeEngine(
             checkCancelled()
             var op: EditOp? = null
             when {
-                (issue.kind == "word" && issue.classification == "misspelled") || issue.kind == "grammar" -> {
+                (issue.kind == "word" && issue.classification == "misspelled") ||
+                    issue.kind == "grammar" ||
+                    issue.kind == PersonalFormIndex.KIND_STYLE_PREFERENCE -> {
                     val bf = issue.bestFix
                     if (bf != null && bf.automatic) {
                         op = EditOp(bf.start, bf.end, bf.to, bf.viterbi, spacing = false, source = bf.source)
@@ -626,6 +630,7 @@ class McPheeEngine(
         notRare: Set<String>,
         typos: Map<String, String>,
         repeatExempt: Set<String>,
+        formIndex: PersonalFormIndex? = null,
     ) = synchronized(stateLock) {
         customWords.clear()
         custom.forEach { w -> spellingKey(w).takeIf { it.isNotEmpty() }?.let(customWords::add) }
@@ -643,6 +648,14 @@ class McPheeEngine(
                 personalTypos[lk] = rv
             }
         }
+        if (formIndex != null) {
+            personalFormIndex = formIndex
+        }
+        invalidateAnalysisCachesLocked()
+    }
+
+    fun setPersonalFormIndex(index: PersonalFormIndex) = synchronized(stateLock) {
+        personalFormIndex = index
         invalidateAnalysisCachesLocked()
     }
 
@@ -867,6 +880,7 @@ class McPheeEngine(
         val personalTypos: Map<String, String>,
         val ignoredRepeats: Set<String>,
         val ignoredOrigins: Set<String>,
+        val formIndex: PersonalFormIndex,
     )
 
     private fun snapshotUserSets(): UserSetsSnapshot = synchronized(stateLock) {
@@ -878,6 +892,7 @@ class McPheeEngine(
             personalTypos = HashMap(personalTypos),
             ignoredRepeats = HashSet(ignoredRepeats),
             ignoredOrigins = HashSet(ignoredOriginSuggestions),
+            formIndex = personalFormIndex,
         )
     }
 
@@ -897,15 +912,49 @@ class McPheeEngine(
         val rules = rulesForProfile(profile)
         val snap = snapshotUserSets()
         val excluded = excludedRanges(text)
+        val protectedSpans = if (!snap.formIndex.isEmpty) {
+            snap.formIndex.findProtectedSpans(text, excluded)
+        } else {
+            emptyList()
+        }
+        val styleIssues = if (!snap.formIndex.isEmpty) {
+            snap.formIndex.findStyleIssues(text, profile, excluded)
+        } else {
+            emptyList()
+        }
+        val tokenExcluded = if (protectedSpans.isEmpty() && styleIssues.isEmpty()) {
+            excluded
+        } else {
+            val extra = ArrayList<Pair<Int, Int>>(excluded.size + protectedSpans.size + styleIssues.size)
+            extra.addAll(excluded)
+            for (ps in protectedSpans) {
+                if (!PersonalFormIndex.isPlainStandardToken(ps.text)) {
+                    extra.add(ps.start to ps.end)
+                }
+            }
+            for (st in styleIssues) {
+                extra.add(st.start to st.end)
+            }
+            mergeRanges(extra)
+        }
+        val harperExcluded = if (protectedSpans.isEmpty() && styleIssues.isEmpty()) {
+            excluded
+        } else {
+            val extra = ArrayList<Pair<Int, Int>>(excluded.size + protectedSpans.size + styleIssues.size)
+            extra.addAll(excluded)
+            for (ps in protectedSpans) extra.add(ps.start to ps.end)
+            for (st in styleIssues) extra.add(st.start to st.end)
+            mergeRanges(extra)
+        }
         checkCancelled()
         val capsObs = if (rules.caps || rules.sentenceCapitalization || includeCaps) {
-            capsObservations(engineData, text, excluded, snap, checkCancelled)
+            capsObservations(engineData, text, tokenExcluded, snap, checkCancelled)
         } else {
             null
         }
         checkCancelled()
         val starts = if (rules.sentenceCapitalization && capsObs != null) {
-            strictSentenceStarts(text, capsObs, excluded)
+            strictSentenceStarts(text, capsObs, tokenExcluded)
         } else {
             null
         }
@@ -918,7 +967,7 @@ class McPheeEngine(
             if ((++tokenIter and 0x0F) == 0) checkCancelled()
             val start = m.range.first
             val end = m.range.last + 1
-            if (isRangeExcluded(excluded, start, end)) continue
+            if (isRangeExcluded(tokenExcluded, start, end)) continue
             val wordVal = m.groups[1]?.value
             if (wordVal != null) {
                 val cls = classify(engineData, wordVal, snap)
@@ -968,7 +1017,35 @@ class McPheeEngine(
             addContextualSingleAndContractionIssues(text, words, rawIssues, typingSpan, snap, checkCancelled)
             attachRegionFixes(engineData, text, words, rawIssues, typingSpan, snap, checkCancelled)
             attachViterbiFixes(engineData, text, words, rawIssues, typingSpan, snap, checkCancelled)
-            addHarperGrammarIssues(text, profile, excluded, typingSpan, rawIssues, snap, checkCancelled)
+            addHarperGrammarIssues(text, profile, harperExcluded, typingSpan, rawIssues, snap, checkCancelled)
+        }
+        for (st in styleIssues) {
+            val src = if (st.kind == PersonalFormIndex.KIND_STYLE_PREFERENCE) {
+                McPheeFixSource.STYLE_PREFERENCE
+            } else {
+                McPheeFixSource.STYLE_CONSISTENCY
+            }
+            rawIssues.add(
+                RawIssue(
+                    kind = st.kind,
+                    value = st.value,
+                    start = st.start,
+                    end = st.end,
+                    classification = st.kind,
+                    expected = st.expected,
+                    contextFix = McPheeFix(
+                        start = st.start,
+                        end = st.end,
+                        to = st.expected,
+                        automatic = st.automatic,
+                        viterbi = false,
+                        source = src,
+                        from = st.value,
+                    ),
+                    contextSuggestions = listOf(st.expected),
+                    message = st.message,
+                ),
+            )
         }
 
         checkCancelled()
@@ -1015,6 +1092,7 @@ class McPheeEngine(
         // Convert RawIssues into public McPheeIssue list matching canonical bridge output
         var misspelledCount = 0
         var grammarCount = 0
+        var styleCount = 0
         var unknownCount = 0
         var cultureCount = 0
         var doublespaceCount = 0
@@ -1107,6 +1185,27 @@ class McPheeEngine(
                             end = issue.end,
                             bestFix = primary,
                             suggestions = allSuggs,
+                            occurrences = listOf(McPheeSpan(issue.start, issue.end, issue.value)),
+                            message = issue.message,
+                            count = 1,
+                            sectionOrder = secRank,
+                        ),
+                    )
+                }
+                "style_preference", "style_consistency" -> {
+                    styleCount++
+                    val fix = issue.contextFix
+                    out.add(
+                        McPheeIssue(
+                            id = "${issue.kind}:${issue.start}:${issue.end}:${issue.value}",
+                            kind = issue.kind,
+                            classification = issue.classification,
+                            value = issue.value,
+                            norm = spellingKey(issue.value),
+                            start = issue.start,
+                            end = issue.end,
+                            bestFix = fix,
+                            suggestions = if (fix != null) listOf(fix) else emptyList(),
                             occurrences = listOf(McPheeSpan(issue.start, issue.end, issue.value)),
                             message = issue.message,
                             count = 1,
@@ -1302,6 +1401,7 @@ class McPheeEngine(
             counts = McPheeIssueCounts(
                 misspelled = misspelledCount,
                 grammar = grammarCount,
+                style = styleCount,
                 unknown = unknownCount,
                 culture = cultureCount,
                 doublespace = doublespaceCount,
@@ -3290,7 +3390,8 @@ class McPheeEngine(
         private fun sectionOrderFor(kind: String, classification: String): Int = when {
             kind == "word" && classification == "misspelled" -> 0
             kind == "grammar" -> 1
-            kind == "word" && classification == "unknown" -> 2
+            kind == "style_preference" || kind == "style_consistency" -> 2
+            kind == "word" && classification == "unknown" -> 3
             kind == "culture" -> 3
             kind == "echo" -> 4
             kind == "obscure" -> 5

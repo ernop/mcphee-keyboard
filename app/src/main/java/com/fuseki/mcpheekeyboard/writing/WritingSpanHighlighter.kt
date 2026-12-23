@@ -144,7 +144,7 @@ object WritingSpanHighlighter {
     private fun toneForCategory(cat: McPheeIssueCategory): HighlightTone = when (cat) {
         McPheeIssueCategory.SPELLING -> HighlightTone.SPELLING
         McPheeIssueCategory.UNKNOWN_WORD -> HighlightTone.UNKNOWN
-        McPheeIssueCategory.GRAMMAR, McPheeIssueCategory.CULTURE, McPheeIssueCategory.PUNCTUATION -> HighlightTone.GRAMMAR
+        McPheeIssueCategory.GRAMMAR, McPheeIssueCategory.STYLE, McPheeIssueCategory.CULTURE, McPheeIssueCategory.PUNCTUATION -> HighlightTone.GRAMMAR
         McPheeIssueCategory.ECHO, McPheeIssueCategory.OBSCURE_REPEAT -> HighlightTone.REPEAT
         McPheeIssueCategory.DOUBLE_SPACE, McPheeIssueCategory.CAPITALIZATION, McPheeIssueCategory.CAPS_STYLE -> HighlightTone.SPACING
         McPheeIssueCategory.OTHER -> HighlightTone.UNKNOWN

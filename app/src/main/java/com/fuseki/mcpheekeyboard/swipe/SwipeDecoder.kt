@@ -1,5 +1,6 @@
 package com.fuseki.mcpheekeyboard.swipe
 
+import com.fuseki.mcpheekeyboard.knowledge.PersonalFormIndex
 import com.fuseki.mcpheekeyboard.mcphee.HunspellDictionary
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
 import java.util.Locale
@@ -117,6 +118,13 @@ class SwipeDecoder private constructor(
 
     @Volatile
     private var personalModel: PersonalTypingModel = PersonalTypingModel.EMPTY
+
+    @Volatile
+    private var personalFormIndex: PersonalFormIndex = PersonalFormIndex.EMPTY
+
+    fun updatePersonalFormIndex(index: PersonalFormIndex) {
+        personalFormIndex = index
+    }
 
     fun updateScoringConfig(config: ScoringConfig) {
         scoringConfig = config
@@ -579,6 +587,26 @@ class SwipeDecoder private constructor(
             if (seenLower.add(cand.word.lowercase(Locale.US))) {
                 deduped.add(cand)
                 if (deduped.size >= maxResults) break
+            }
+        }
+        val formIdx = personalFormIndex
+        if (!formIdx.isEmpty && deduped.isNotEmpty()) {
+            val punctAdds = ArrayList<SwipeCandidate>(2)
+            for (cand in deduped.take(2)) {
+                val skel = cand.word.lowercase(Locale.US).filter { it in 'a'..'z' }
+                for (pForm in formIdx.punctuatedFormsForSkeleton(skel)) {
+                    val pLow = pForm.lowercase(Locale.US)
+                    if (seenLower.add(pLow)) {
+                        punctAdds.add(SwipeCandidate(word = pForm, score = cand.score + 0.35f))
+                    }
+                }
+            }
+            for (add in punctAdds) {
+                if (deduped.size < maxResults) {
+                    deduped.add(add)
+                } else if (maxResults >= 2) {
+                    deduped[maxResults - 1] = add
+                }
             }
         }
         return deduped

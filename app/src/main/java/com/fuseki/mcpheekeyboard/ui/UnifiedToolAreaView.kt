@@ -90,6 +90,7 @@ object UnifiedToolAreaPlanner {
     private fun issuePriority(category: McPheeIssueCategory): Int = when (category) {
         McPheeIssueCategory.SPELLING -> 0
         McPheeIssueCategory.GRAMMAR -> 1
+        McPheeIssueCategory.STYLE -> 2
         McPheeIssueCategory.PUNCTUATION -> 2
         McPheeIssueCategory.CULTURE -> 3
         McPheeIssueCategory.DOUBLE_SPACE -> 4
@@ -154,6 +155,9 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         fun onCrossSpaceMergeClicked(prevWord: String, currentWord: String, merged: String, generation: Long)
         fun onOpenSynonymsForWord(word: String) {}
         fun onApplyPendingWriterDraft() {}
+        fun onKeepRevertedWord(word: String) {}
+        fun onPreferRevertedWord(preferred: String, overWord: String) {}
+        fun onLongPressSuggestionWord(word: String) {}
         fun onFeedbackRendered(snapshot: RenderedFeedbackSnapshot) {}
     }
 
@@ -163,6 +167,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         val view: TextView,
         val bg: GradientDrawable,
         var onClick: (() -> Unit)? = null,
+        var onLongClick: (() -> Unit)? = null,
         var isBold: Boolean = false,
         var lastBgColor: Int = 0,
         var lastFgColor: Int = 0,
@@ -300,6 +305,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         val crossSpaceMerge: Triple<String, String, String>?,
         val selectedWordForSynonyms: String?,
         val pendingWriterDraftWords: Int?,
+        val revertedAutoCorrect: Pair<String, String>?,
     )
 
     init {
@@ -893,6 +899,8 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         selectedWordForSynonyms: String? = null,
         /** Words in the Writer draft waiting for Apply Writer, or null when none waits (an empty draft is 0). */
         pendingWriterDraftWords: Int? = null,
+        /** Original word -> rejected correction right after an autocorrect revert, for Keep / Prefer chips. */
+        revertedAutoCorrect: Pair<String, String>? = null,
     ) {
         val voiceActive = voiceSession.isActive
         val signature = RenderSignature(
@@ -918,6 +926,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             crossSpaceMerge = crossSpaceMerge,
             selectedWordForSynonyms = selectedWordForSynonyms,
             pendingWriterDraftWords = pendingWriterDraftWords,
+            revertedAutoCorrect = revertedAutoCorrect,
         )
         if (signature == lastRenderSignature) return
         lastRenderSignature = signature
@@ -988,6 +997,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             strokeColor: Int? = null,
             padH: Int = dp(12),
             compact: Boolean = false,
+            onLongClick: (() -> Unit)? = null,
             onClick: (() -> Unit)? = null,
         ) {
             if (lowerUsed >= MAX_LOWER_CHIPS) return
@@ -1006,6 +1016,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
                 strokeColor = strokeColor,
                 padH = padH,
                 onClick = onClick,
+                onLongClick = onLongClick,
             )
         }
 
@@ -1054,6 +1065,31 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
                     strokeColor = errColor,
                 ) {
                     listener?.onRetryMcpheeInit()
+                }
+            }
+
+            // Post-revert quick style actions: protect exact form or prefer over the rejected correction.
+            if (revertedAutoCorrect != null && transientNotice.isNullOrBlank()) {
+                val (origWord, rejectedWord) = revertedAutoCorrect
+                bindLower(
+                    label = "Keep \"${origWord.take(12)}\"",
+                    bgColor = unknownBg,
+                    fgColor = textPrimary,
+                    bold = true,
+                    strokeColor = accentColor,
+                ) {
+                    listener?.onKeepRevertedWord(origWord)
+                }
+                if (!origWord.equals(rejectedWord, ignoreCase = true) && rejectedWord.isNotBlank()) {
+                    bindLower(
+                        label = "Prefer > ${rejectedWord.take(10)}",
+                        bgColor = cultureBg,
+                        fgColor = textPrimary,
+                        bold = false,
+                        strokeColor = keyBorderColor,
+                    ) {
+                        listener?.onPreferRevertedWord(origWord, rejectedWord)
+                    }
                 }
             }
 
@@ -1191,6 +1227,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
                         bold = (idx == 0),
                         highlighted = isAutoTop,
                         strokeColor = if (!isAutoTop) keyBorderColor else null,
+                        onLongClick = { listener?.onLongPressSuggestionWord(sug.word) },
                     ) {
                         listener?.onActiveSuggestionClicked(sug, boundGen)
                     }
@@ -1405,7 +1442,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
     private fun issueBgColor(category: McPheeIssueCategory): Int = when (category) {
         McPheeIssueCategory.SPELLING -> misspelledBg
         McPheeIssueCategory.UNKNOWN_WORD -> unknownBg
-        McPheeIssueCategory.GRAMMAR, McPheeIssueCategory.CULTURE, McPheeIssueCategory.PUNCTUATION -> cultureBg
+        McPheeIssueCategory.GRAMMAR, McPheeIssueCategory.STYLE, McPheeIssueCategory.CULTURE, McPheeIssueCategory.PUNCTUATION -> cultureBg
         McPheeIssueCategory.DOUBLE_SPACE -> doubleSpaceBg
         McPheeIssueCategory.ECHO -> echoBg
         McPheeIssueCategory.OBSCURE_REPEAT -> obscureBg
@@ -1430,6 +1467,11 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         }
         val slot = PooledSlot(tv, bg)
         tv.setOnClickListener { slot.onClick?.invoke() }
+        tv.setOnLongClickListener {
+            val cb = slot.onLongClick ?: return@setOnLongClickListener false
+            cb()
+            true
+        }
         pool.add(slot)
         container.addView(
             tv,
@@ -1454,6 +1496,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         strokeColor: Int?,
         padH: Int,
         onClick: (() -> Unit)?,
+        onLongClick: (() -> Unit)? = null,
     ) {
         while (pool.size <= index) {
             createPooledSlot(pool, container, heightPx, textSp)
@@ -1490,7 +1533,9 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             slot.bg.setStroke(targetStrokeW, targetStrokeC)
         }
         slot.onClick = onClick
+        slot.onLongClick = onLongClick
         tv.isClickable = onClick != null
+        tv.isLongClickable = onLongClick != null
         if (tv.visibility != View.VISIBLE) tv.visibility = View.VISIBLE
     }
 

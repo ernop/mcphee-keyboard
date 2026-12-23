@@ -1077,7 +1077,9 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
                         listener?.onIgnoreWord(issue.value)
                     }, pillParams(marginEnd = dp(5)))
                 }
-                McPheeIssueCategory.GRAMMAR -> {
+                McPheeIssueCategory.GRAMMAR,
+                McPheeIssueCategory.STYLE,
+                -> {
                     if (issue.value.isNotBlank() && issue.value.none { it.isWhitespace() }) {
                         actionsRow.addView(makeMiniBtn("Ignore", bgColor) {
                             listener?.onIgnoreWord(issue.value)

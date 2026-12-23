@@ -3,6 +3,7 @@ package com.fuseki.mcpheekeyboard.swipe
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
+import com.fuseki.mcpheekeyboard.knowledge.PersonalFormIndex
 import com.fuseki.mcpheekeyboard.knowledge.PersonalKnowledgeSnapshot
 import com.fuseki.mcpheekeyboard.knowledge.PersonalKnowledgeStore
 import com.fuseki.mcpheekeyboard.mcphee.AndroidMcPheeAssetLoader
@@ -32,6 +33,7 @@ internal class SwipeEngineCoordinator<D, S>(
     private val applyUserLists: (D, S, List<String>, List<String>, List<String>) -> Unit,
     private val applyPersonalization: (D, S, TouchCalibration.Profile, PersonalTypingModel) -> Unit,
     private val applyGeometry: (D, S, KeyGeometry) -> Unit = { _, _, _ -> },
+    private val applyFormIndex: (D, S, PersonalFormIndex) -> Unit = { _, _, _ -> },
 ) {
     private val lock = Any()
 
@@ -51,6 +53,7 @@ internal class SwipeEngineCoordinator<D, S>(
     private var pendingTouchGeometry: KeyGeometry? = null
     private var pendingPersonalModel: PersonalTypingModel = PersonalTypingModel.EMPTY
     private var pendingGeometry: KeyGeometry = SwipeGeometry.DEFAULT_GEOMETRY
+    private var pendingFormIndex: PersonalFormIndex = PersonalFormIndex.EMPTY
 
     /** Presses measured on one geometry say nothing about another, which decodes uncalibrated. */
     private val activeTouchProfile: TouchCalibration.Profile
@@ -155,6 +158,17 @@ internal class SwipeEngineCoordinator<D, S>(
         }
     }
 
+    fun updateFormIndex(index: PersonalFormIndex) {
+        synchronized(lock) {
+            pendingFormIndex = index
+            val d = decoder
+            val s = suggester
+            if (d != null && s != null) {
+                applyFormIndex(d, s, index)
+            }
+        }
+    }
+
     fun publishIfCurrent(
         generation: Long,
         builtDecoder: D,
@@ -164,6 +178,9 @@ internal class SwipeEngineCoordinator<D, S>(
         if (generation != initGeneration) return@synchronized false
         if (pendingCustomWords.isNotEmpty() || pendingIgnoredWords.isNotEmpty() || pendingContactNames.isNotEmpty()) {
             applyUserLists(builtDecoder, builtSuggester, pendingCustomWords, pendingIgnoredWords, pendingContactNames)
+        }
+        if (!pendingFormIndex.isEmpty) {
+            applyFormIndex(builtDecoder, builtSuggester, pendingFormIndex)
         }
         applyGeometry(builtDecoder, builtSuggester, pendingGeometry)
         val touch = activeTouchProfile
@@ -220,6 +237,7 @@ object SwipeEngineHolder {
             ignoredWords = snap.ignoredWords,
             contactNames = snap.contactNames.values,
         )
+        coordinator.updateFormIndex(snap.formIndex)
     }
     private val _state = MutableStateFlow(RuntimeState())
     val state: StateFlow<RuntimeState> = _state.asStateFlow()
@@ -237,6 +255,10 @@ object SwipeEngineHolder {
         applyGeometry = { dec, sug, geom ->
             dec.updateLayoutGeometry(geom)
             sug.updateLayoutGeometry(geom)
+        },
+        applyFormIndex = { dec, sug, idx ->
+            dec.updatePersonalFormIndex(idx)
+            sug.updatePersonalFormIndex(idx)
         },
     )
 

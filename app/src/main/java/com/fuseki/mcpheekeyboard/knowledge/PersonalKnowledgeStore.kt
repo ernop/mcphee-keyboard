@@ -8,9 +8,11 @@ import com.fuseki.mcpheekeyboard.mcphee.McPheeEngine
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.text.Normalizer
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
@@ -62,20 +64,41 @@ data class PersonalKnowledgeSnapshot(
     val notRareWords: Set<String> = emptySet(),
     val repeatExemptWords: Set<String> = emptySet(),
     val personalTypos: Map<String, String> = emptyMap(), // wrong_lower -> right
-    val snippets: Map<String, PersonalSnippet> = emptyMap(), // trigger_lower -> snippet
+    val snippets: Map<String, PersonalSnippet> = emptyMap(), // trigger_lower -> snippet (legacy mirror)
+    val shorthands: List<PersonalShorthandRule> = emptyList(),
+    val preferredForms: List<PreferredFormRule> = emptyList(),
+    val consistencyRules: List<ConsistencyRule> = emptyList(),
 ) {
     val customWordKeys: Set<String> get() = customWords.keys
     val contactNameKeys: Set<String> get() = contactNames.keys
 
+    /** Derived immutable form & writing-style index swapped atomically with every snapshot. */
+    val formIndex: PersonalFormIndex by lazy { PersonalFormIndex.fromSnapshot(this) }
+
+    fun toStyleBundle(exportedAtMs: Long = System.currentTimeMillis()): PersonalStyleBundle = PersonalStyleBundle(
+        schemaVersion = 1,
+        exportedAtMs = exportedAtMs,
+        customWords = customWords.entries.map { (k, v) -> PersonalCustomWordRule(id = "cw:$k", form = v) },
+        personalTypos = personalTypos.entries.map { (w, r) -> PersonalTypoRule(id = "pt:$w", wrong = w, right = r) },
+        shorthands = formIndex.shorthands,
+        preferredForms = preferredForms.filter { it.deletedAtMs == null },
+        consistencyRules = consistencyRules.filter { it.deletedAtMs == null },
+    )
+
     /**
-     * Returns explicit snippet matches whose trigger starts with [prefix] (case-insensitive,
-     * minimum length 2). Private snippets are excluded whenever [allowPrivate] is false.
+     * Returns explicit shorthand/snippet matches whose trigger starts with [prefix] (case-insensitive,
+     * minimum length 2). Private entries are excluded whenever [allowPrivate] is false.
      */
     fun matchSnippets(
         prefix: String,
         allowPrivate: Boolean,
         limit: Int = 3,
+        profile: String = "standard",
     ): List<PersonalSnippet> {
+        val shHits = formIndex.matchShorthands(prefix, profile, allowPrivate, limit)
+        if (shHits.isNotEmpty()) {
+            return shHits.map { it.toSnippet() }
+        }
         val key = PersonalKnowledgeNormalizer.spellingKey(prefix)
         if (key.length < 2 || limit <= 0 || snippets.isEmpty()) return emptyList()
         return snippets.values
@@ -132,6 +155,9 @@ class InMemoryPersonalKnowledge {
     private val repeatExemptWords = LinkedHashSet<String>()
     private val personalTypos = LinkedHashMap<String, String>()
     private val snippets = LinkedHashMap<String, PersonalSnippet>()
+    private val shorthands = LinkedHashMap<String, PersonalShorthandRule>()
+    private val preferredForms = LinkedHashMap<String, PreferredFormRule>()
+    private val consistencyRules = LinkedHashMap<String, ConsistencyRule>()
 
     fun snapshot(): PersonalKnowledgeSnapshot = PersonalKnowledgeSnapshot(
         customWords = LinkedHashMap(customWords),
@@ -141,6 +167,9 @@ class InMemoryPersonalKnowledge {
         repeatExemptWords = LinkedHashSet(repeatExemptWords),
         personalTypos = LinkedHashMap(personalTypos),
         snippets = LinkedHashMap(snippets),
+        shorthands = shorthands.values.toList(),
+        preferredForms = preferredForms.values.toList(),
+        consistencyRules = consistencyRules.values.toList(),
     )
 
     fun addCustomWord(word: String): Boolean {
@@ -240,8 +269,83 @@ class InMemoryPersonalKnowledge {
         return true
     }
 
-    fun removeSnippet(trigger: String): Boolean =
-        snippets.remove(PersonalKnowledgeNormalizer.spellingKey(trigger)) != null
+    fun removeSnippet(trigger: String): Boolean {
+        val key = PersonalKnowledgeNormalizer.spellingKey(trigger)
+        shorthands.values.removeAll { PersonalFormIndex.styleNorm(it.trigger) == key }
+        return snippets.remove(key) != null
+    }
+
+    fun upsertShorthand(rule: PersonalShorthandRule): StyleValidationResult {
+        val candidateList = shorthands.values.filter { it.id != rule.id } + rule
+        val validation = PersonalFormIndex.validate(
+            PersonalStyleBundle(
+                shorthands = candidateList,
+                preferredForms = preferredForms.values.toList(),
+                consistencyRules = consistencyRules.values.toList(),
+            ),
+        )
+        if (!validation.valid) return validation
+        shorthands[rule.id] = rule
+        return validation
+    }
+
+    fun removeShorthand(id: String): Boolean = shorthands.remove(id) != null
+
+    fun upsertPreferredForm(rule: PreferredFormRule): StyleValidationResult {
+        val candidateList = preferredForms.values.filter { it.id != rule.id } + rule
+        val validation = PersonalFormIndex.validate(
+            PersonalStyleBundle(
+                shorthands = shorthands.values.toList(),
+                preferredForms = candidateList,
+                consistencyRules = consistencyRules.values.toList(),
+            ),
+        )
+        if (!validation.valid) return validation
+        preferredForms[rule.id] = rule
+        return validation
+    }
+
+    fun removePreferredForm(id: String): Boolean = preferredForms.remove(id) != null
+
+    fun upsertConsistencyRule(rule: ConsistencyRule): StyleValidationResult {
+        val candidateList = consistencyRules.values.filter { it.id != rule.id } + rule
+        val validation = PersonalFormIndex.validate(
+            PersonalStyleBundle(
+                shorthands = shorthands.values.toList(),
+                preferredForms = preferredForms.values.toList(),
+                consistencyRules = candidateList,
+            ),
+        )
+        if (!validation.valid) return validation
+        consistencyRules[rule.id] = rule
+        return validation
+    }
+
+    fun removeConsistencyRule(id: String): Boolean = consistencyRules.remove(id) != null
+
+    fun exportStyleBundle(nowMs: Long = System.currentTimeMillis()): PersonalStyleBundle =
+        snapshot().toStyleBundle(nowMs)
+
+    fun importStyleBundle(bundle: PersonalStyleBundle): StyleValidationResult {
+        val validation = PersonalFormIndex.validate(bundle)
+        if (!validation.valid) return validation
+        for (cw in bundle.customWords) {
+            if (cw.deletedAtMs != null) removeCustomWord(cw.form) else addCustomWord(cw.form)
+        }
+        for (pt in bundle.personalTypos) {
+            if (pt.deletedAtMs != null) removePersonalTypo(pt.wrong) else setPersonalTypo(pt.wrong, pt.right)
+        }
+        for (sh in bundle.shorthands) {
+            if (sh.deletedAtMs != null) shorthands.remove(sh.id) else shorthands[sh.id] = sh
+        }
+        for (pf in bundle.preferredForms) {
+            if (pf.deletedAtMs != null) preferredForms.remove(pf.id) else preferredForms[pf.id] = pf
+        }
+        for (cr in bundle.consistencyRules) {
+            if (cr.deletedAtMs != null) consistencyRules.remove(cr.id) else consistencyRules[cr.id] = cr
+        }
+        return validation
+    }
 }
 
 /**
@@ -340,6 +444,60 @@ class PersonalKnowledgeStore private constructor(
             )
             """.trimIndent(),
         )
+        createStyleTablesV3(db)
+    }
+
+    private fun createStyleTablesV3(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $TABLE_SHORTHANDS (
+                id TEXT PRIMARY KEY,
+                trigger_text TEXT NOT NULL,
+                trigger_norm TEXT NOT NULL,
+                expansion TEXT NOT NULL,
+                activation TEXT NOT NULL CHECK(activation IN ('chip', 'auto')),
+                profiles_csv TEXT NOT NULL,
+                label TEXT NOT NULL DEFAULT '',
+                is_private INTEGER NOT NULL DEFAULT 0,
+                pinned INTEGER NOT NULL DEFAULT 0,
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL,
+                deleted_at_ms INTEGER
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $TABLE_STYLE_PREFERENCES (
+                id TEXT PRIMARY KEY,
+                from_form TEXT NOT NULL,
+                from_norm TEXT NOT NULL,
+                to_form TEXT NOT NULL,
+                to_norm TEXT NOT NULL,
+                profiles_csv TEXT NOT NULL,
+                mode TEXT NOT NULL CHECK(mode IN ('suggest', 'enforce')),
+                context_dependent INTEGER NOT NULL DEFAULT 0,
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL,
+                deleted_at_ms INTEGER
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $TABLE_STYLE_CONSISTENCY (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                forms_json TEXT NOT NULL,
+                preferred_form TEXT,
+                mode TEXT NOT NULL CHECK(mode IN ('off', 'warn_mixed', 'require_preferred')),
+                profiles_csv TEXT NOT NULL,
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL,
+                deleted_at_ms INTEGER
+            )
+            """.trimIndent(),
+        )
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -351,6 +509,22 @@ class PersonalKnowledgeStore private constructor(
                     display TEXT NOT NULL,
                     created_at_ms INTEGER NOT NULL
                 )
+                """.trimIndent(),
+            )
+        }
+        if (oldVersion < 3) {
+            createStyleTablesV3(db)
+            // Migrate existing snippets into shorthands with activation='chip' across all profiles.
+            db.execSQL(
+                """
+                INSERT OR IGNORE INTO $TABLE_SHORTHANDS (
+                    id, trigger_text, trigger_norm, expansion, activation, profiles_csv,
+                    label, is_private, pinned, created_at_ms, updated_at_ms, deleted_at_ms
+                )
+                SELECT
+                    'sn:' || trigger_lower, trigger_lower, trigger_lower, expansion, 'chip', 'casual,standard,strict',
+                    label, is_private, pinned, created_at_ms, updated_at_ms, NULL
+                FROM $TABLE_SNIPPETS
                 """.trimIndent(),
             )
         }
@@ -548,12 +722,279 @@ class PersonalKnowledgeStore private constructor(
             put("updated_at_ms", now)
         }
         db.insertWithOnConflict(TABLE_SNIPPETS, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        val shCv = ContentValues().apply {
+            put("id", "sn:$key")
+            put("trigger_text", key)
+            put("trigger_norm", key)
+            put("expansion", body)
+            put("activation", PersonalShorthandRule.ACTIVATION_CHIP)
+            put("profiles_csv", "casual,standard,strict")
+            put("label", label.trim())
+            put("is_private", if (isPrivate) 1 else 0)
+            put("pinned", if (pinned) 1 else 0)
+            put("created_at_ms", existingCreated)
+            put("updated_at_ms", now)
+            putNull("deleted_at_ms")
+        }
+        db.insertWithOnConflict(TABLE_SHORTHANDS, null, shCv, SQLiteDatabase.CONFLICT_REPLACE)
         true
     }
 
     fun removeSnippet(trigger: String): PersonalKnowledgeSnapshot = mutateLocked { db, _ ->
         val key = PersonalKnowledgeNormalizer.spellingKey(trigger)
-        key.isNotEmpty() && db.delete(TABLE_SNIPPETS, "trigger_lower = ?", arrayOf(key)) > 0
+        if (key.isEmpty()) return@mutateLocked false
+        val d1 = db.delete(TABLE_SNIPPETS, "trigger_lower = ?", arrayOf(key))
+        val d2 = db.delete(TABLE_SHORTHANDS, "trigger_norm = ?", arrayOf(key))
+        d1 > 0 || d2 > 0
+    }
+
+    fun upsertShorthand(rule: PersonalShorthandRule): Pair<StyleValidationResult, PersonalKnowledgeSnapshot> {
+        val id = rule.id.ifBlank { "sh_${UUID.randomUUID().toString().take(8)}" }
+        val normalized = rule.copy(
+            id = id,
+            trigger = PersonalKnowledgeNormalizer.normalizePlain(rule.trigger),
+            expansion = rule.expansion.trim(),
+            profiles = PersonalFormIndex.normalizeProfiles(rule.profiles).ifEmpty { PersonalShorthandRule.ALL_PROFILES },
+        )
+        var validationResult = StyleValidationResult(valid = true, errors = emptyList())
+        val snap = mutateLocked { db, now ->
+            val current = _state.value
+            val candidate = current.shorthands.filter { it.id != id && it.deletedAtMs == null } + normalized
+            validationResult = PersonalFormIndex.validate(
+                PersonalStyleBundle(
+                    shorthands = candidate,
+                    preferredForms = current.preferredForms,
+                    consistencyRules = current.consistencyRules,
+                ),
+            )
+            if (!validationResult.valid) return@mutateLocked false
+            val norm = PersonalFormIndex.styleNorm(normalized.trigger)
+            val cv = ContentValues().apply {
+                put("id", id)
+                put("trigger_text", normalized.trigger)
+                put("trigger_norm", norm)
+                put("expansion", normalized.expansion)
+                put("activation", normalized.activation)
+                put("profiles_csv", normalized.profiles.joinToString(","))
+                put("label", normalized.label.trim())
+                put("is_private", if (normalized.isPrivate) 1 else 0)
+                put("pinned", if (normalized.pinned) 1 else 0)
+                put("created_at_ms", normalized.updatedAtMs.takeIf { it > 0L } ?: now)
+                put("updated_at_ms", now)
+                if (normalized.deletedAtMs != null) put("deleted_at_ms", normalized.deletedAtMs) else putNull("deleted_at_ms")
+            }
+            db.insertWithOnConflict(TABLE_SHORTHANDS, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            true
+        }
+        return validationResult to snap
+    }
+
+    fun removeShorthand(id: String): PersonalKnowledgeSnapshot = mutateLocked { db, _ ->
+        id.isNotBlank() && db.delete(TABLE_SHORTHANDS, "id = ?", arrayOf(id)) > 0
+    }
+
+    fun upsertPreferredForm(rule: PreferredFormRule): Pair<StyleValidationResult, PersonalKnowledgeSnapshot> {
+        val id = rule.id.ifBlank { "pf_${UUID.randomUUID().toString().take(8)}" }
+        val normalized = rule.copy(
+            id = id,
+            from = PersonalKnowledgeNormalizer.normalizePlain(rule.from),
+            to = PersonalKnowledgeNormalizer.normalizePlain(rule.to),
+            profiles = PersonalFormIndex.normalizeProfiles(rule.profiles).ifEmpty { listOf("standard", "strict") },
+        )
+        var validationResult = StyleValidationResult(valid = true, errors = emptyList())
+        val snap = mutateLocked { db, now ->
+            val current = _state.value
+            val candidate = current.preferredForms.filter { it.id != id && it.deletedAtMs == null } + normalized
+            validationResult = PersonalFormIndex.validate(
+                PersonalStyleBundle(
+                    shorthands = current.shorthands,
+                    preferredForms = candidate,
+                    consistencyRules = current.consistencyRules,
+                ),
+            )
+            if (!validationResult.valid) return@mutateLocked false
+            val cv = ContentValues().apply {
+                put("id", id)
+                put("from_form", normalized.from)
+                put("from_norm", PersonalFormIndex.styleNorm(normalized.from))
+                put("to_form", normalized.to)
+                put("to_norm", PersonalFormIndex.styleNorm(normalized.to))
+                put("profiles_csv", normalized.profiles.joinToString(","))
+                put("mode", normalized.mode)
+                put("context_dependent", if (normalized.contextDependent) 1 else 0)
+                put("created_at_ms", normalized.updatedAtMs.takeIf { it > 0L } ?: now)
+                put("updated_at_ms", now)
+                if (normalized.deletedAtMs != null) put("deleted_at_ms", normalized.deletedAtMs) else putNull("deleted_at_ms")
+            }
+            db.insertWithOnConflict(TABLE_STYLE_PREFERENCES, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            true
+        }
+        return validationResult to snap
+    }
+
+    fun removePreferredForm(id: String): PersonalKnowledgeSnapshot = mutateLocked { db, _ ->
+        id.isNotBlank() && db.delete(TABLE_STYLE_PREFERENCES, "id = ?", arrayOf(id)) > 0
+    }
+
+    fun upsertConsistencyRule(rule: ConsistencyRule): Pair<StyleValidationResult, PersonalKnowledgeSnapshot> {
+        val id = rule.id.ifBlank { "cr_${UUID.randomUUID().toString().take(8)}" }
+        val cleanForms = rule.forms.map { PersonalKnowledgeNormalizer.normalizePlain(it) }.filter { it.isNotEmpty() }
+        val normalized = rule.copy(
+            id = id,
+            name = rule.name.trim().ifEmpty { cleanForms.joinToString("/") },
+            forms = cleanForms,
+            preferredForm = rule.preferredForm?.let { PersonalKnowledgeNormalizer.normalizePlain(it) }?.ifEmpty { null },
+            profiles = PersonalFormIndex.normalizeProfiles(rule.profiles).ifEmpty { listOf("standard", "strict") },
+        )
+        var validationResult = StyleValidationResult(valid = true, errors = emptyList())
+        val snap = mutateLocked { db, now ->
+            val current = _state.value
+            val candidate = current.consistencyRules.filter { it.id != id && it.deletedAtMs == null } + normalized
+            validationResult = PersonalFormIndex.validate(
+                PersonalStyleBundle(
+                    shorthands = current.shorthands,
+                    preferredForms = current.preferredForms,
+                    consistencyRules = candidate,
+                ),
+            )
+            if (!validationResult.valid) return@mutateLocked false
+            val cv = ContentValues().apply {
+                put("id", id)
+                put("name", normalized.name)
+                put("forms_json", json.encodeToString(normalized.forms))
+                if (normalized.preferredForm != null) put("preferred_form", normalized.preferredForm) else putNull("preferred_form")
+                put("mode", normalized.mode)
+                put("profiles_csv", normalized.profiles.joinToString(","))
+                put("created_at_ms", normalized.updatedAtMs.takeIf { it > 0L } ?: now)
+                put("updated_at_ms", now)
+                if (normalized.deletedAtMs != null) put("deleted_at_ms", normalized.deletedAtMs) else putNull("deleted_at_ms")
+            }
+            db.insertWithOnConflict(TABLE_STYLE_CONSISTENCY, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            true
+        }
+        return validationResult to snap
+    }
+
+    fun removeConsistencyRule(id: String): PersonalKnowledgeSnapshot = mutateLocked { db, _ ->
+        id.isNotBlank() && db.delete(TABLE_STYLE_CONSISTENCY, "id = ?", arrayOf(id)) > 0
+    }
+
+    fun exportStyleBundleJson(): String = snapshot().toStyleBundle().toJsonString()
+
+    fun importStyleBundleJson(rawJson: String): Pair<StyleValidationResult, PersonalKnowledgeSnapshot> {
+        val bundle = try {
+            PersonalStyleBundle.fromJsonString(rawJson)
+        } catch (t: Throwable) {
+            return StyleValidationResult(
+                valid = false,
+                errors = listOf(StyleValidationError("PARSE_ERROR", t.message ?: "Invalid JSON bundle")),
+            ) to snapshot()
+        }
+        val validation = PersonalFormIndex.validate(bundle)
+        if (!validation.valid) return validation to snapshot()
+        val snap = mutateLocked { db, now ->
+            db.beginTransaction()
+            try {
+                for (cw in bundle.customWords) {
+                    val disp = PersonalKnowledgeNormalizer.normalizePlain(cw.form)
+                    val key = disp.lowercase(Locale.US)
+                    if (key.isEmpty()) continue
+                    if (cw.deletedAtMs != null) {
+                        db.delete(TABLE_CUSTOM_WORDS, "word_lower = ?", arrayOf(key))
+                    } else {
+                        val cv = ContentValues().apply {
+                            put("word_lower", key)
+                            put("display", disp)
+                            put("created_at_ms", cw.updatedAtMs.takeIf { it > 0L } ?: now)
+                        }
+                        db.insertWithOnConflict(TABLE_CUSTOM_WORDS, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+                    }
+                }
+                for (pt in bundle.personalTypos) {
+                    val wrong = PersonalKnowledgeNormalizer.spellingKey(pt.wrong)
+                    val right = PersonalKnowledgeNormalizer.normalizePlain(pt.right)
+                    if (wrong.isEmpty() || right.isEmpty()) continue
+                    if (pt.deletedAtMs != null) {
+                        db.delete(TABLE_PERSONAL_TYPOS, "wrong_lower = ?", arrayOf(wrong))
+                    } else {
+                        val cv = ContentValues().apply {
+                            put("wrong_lower", wrong)
+                            put("right_text", right)
+                            put("source", "import")
+                            put("created_at_ms", pt.updatedAtMs.takeIf { it > 0L } ?: now)
+                        }
+                        db.insertWithOnConflict(TABLE_PERSONAL_TYPOS, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+                    }
+                }
+                for (sh in bundle.shorthands) {
+                    if (sh.deletedAtMs != null) {
+                        db.delete(TABLE_SHORTHANDS, "id = ?", arrayOf(sh.id))
+                    } else {
+                        val trig = PersonalKnowledgeNormalizer.normalizePlain(sh.trigger)
+                        val cv = ContentValues().apply {
+                            put("id", sh.id)
+                            put("trigger_text", trig)
+                            put("trigger_norm", PersonalFormIndex.styleNorm(trig))
+                            put("expansion", sh.expansion.trim())
+                            put("activation", sh.activation)
+                            put("profiles_csv", PersonalFormIndex.normalizeProfiles(sh.profiles).joinToString(","))
+                            put("label", sh.label.trim())
+                            put("is_private", if (sh.isPrivate) 1 else 0)
+                            put("pinned", if (sh.pinned) 1 else 0)
+                            put("created_at_ms", sh.updatedAtMs.takeIf { it > 0L } ?: now)
+                            put("updated_at_ms", now)
+                            putNull("deleted_at_ms")
+                        }
+                        db.insertWithOnConflict(TABLE_SHORTHANDS, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+                    }
+                }
+                for (pf in bundle.preferredForms) {
+                    if (pf.deletedAtMs != null) {
+                        db.delete(TABLE_STYLE_PREFERENCES, "id = ?", arrayOf(pf.id))
+                    } else {
+                        val f = PersonalKnowledgeNormalizer.normalizePlain(pf.from)
+                        val t = PersonalKnowledgeNormalizer.normalizePlain(pf.to)
+                        val cv = ContentValues().apply {
+                            put("id", pf.id)
+                            put("from_form", f)
+                            put("from_norm", PersonalFormIndex.styleNorm(f))
+                            put("to_form", t)
+                            put("to_norm", PersonalFormIndex.styleNorm(t))
+                            put("profiles_csv", PersonalFormIndex.normalizeProfiles(pf.profiles).joinToString(","))
+                            put("mode", pf.mode)
+                            put("context_dependent", if (pf.contextDependent) 1 else 0)
+                            put("created_at_ms", pf.updatedAtMs.takeIf { it > 0L } ?: now)
+                            put("updated_at_ms", now)
+                            putNull("deleted_at_ms")
+                        }
+                        db.insertWithOnConflict(TABLE_STYLE_PREFERENCES, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+                    }
+                }
+                for (cr in bundle.consistencyRules) {
+                    if (cr.deletedAtMs != null) {
+                        db.delete(TABLE_STYLE_CONSISTENCY, "id = ?", arrayOf(cr.id))
+                    } else {
+                        val cv = ContentValues().apply {
+                            put("id", cr.id)
+                            put("name", cr.name.trim())
+                            put("forms_json", json.encodeToString(cr.forms))
+                            if (cr.preferredForm != null) put("preferred_form", cr.preferredForm) else putNull("preferred_form")
+                            put("mode", cr.mode)
+                            put("profiles_csv", PersonalFormIndex.normalizeProfiles(cr.profiles).joinToString(","))
+                            put("created_at_ms", cr.updatedAtMs.takeIf { it > 0L } ?: now)
+                            put("updated_at_ms", now)
+                            putNull("deleted_at_ms")
+                        }
+                        db.insertWithOnConflict(TABLE_STYLE_CONSISTENCY, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+                    }
+                }
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+            true
+        }
+        return validation to snap
     }
 
     private fun mutateLocked(block: (SQLiteDatabase, Long) -> Boolean): PersonalKnowledgeSnapshot {
@@ -710,6 +1151,69 @@ class PersonalKnowledgeStore private constructor(
                 )
             }
         }
+        val shorthands = ArrayList<PersonalShorthandRule>()
+        db.rawQuery(
+            "SELECT id, trigger_text, expansion, activation, profiles_csv, label, is_private, pinned, updated_at_ms, deleted_at_ms FROM $TABLE_SHORTHANDS WHERE deleted_at_ms IS NULL ORDER BY trigger_norm ASC",
+            null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                shorthands.add(
+                    PersonalShorthandRule(
+                        id = c.getString(0),
+                        trigger = c.getString(1),
+                        expansion = c.getString(2),
+                        activation = c.getString(3),
+                        profiles = c.getString(4).split(',').filter { it.isNotBlank() },
+                        label = c.getString(5) ?: "",
+                        isPrivate = c.getInt(6) != 0,
+                        pinned = c.getInt(7) != 0,
+                        updatedAtMs = c.getLong(8),
+                        deletedAtMs = if (c.isNull(9)) null else c.getLong(9),
+                    ),
+                )
+            }
+        }
+        val preferredForms = ArrayList<PreferredFormRule>()
+        db.rawQuery(
+            "SELECT id, from_form, to_form, profiles_csv, mode, context_dependent, updated_at_ms, deleted_at_ms FROM $TABLE_STYLE_PREFERENCES WHERE deleted_at_ms IS NULL ORDER BY from_norm ASC",
+            null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                preferredForms.add(
+                    PreferredFormRule(
+                        id = c.getString(0),
+                        from = c.getString(1),
+                        to = c.getString(2),
+                        profiles = c.getString(3).split(',').filter { it.isNotBlank() },
+                        mode = c.getString(4),
+                        contextDependent = c.getInt(5) != 0,
+                        updatedAtMs = c.getLong(6),
+                        deletedAtMs = if (c.isNull(7)) null else c.getLong(7),
+                    ),
+                )
+            }
+        }
+        val consistencyRules = ArrayList<ConsistencyRule>()
+        db.rawQuery(
+            "SELECT id, name, forms_json, preferred_form, mode, profiles_csv, updated_at_ms, deleted_at_ms FROM $TABLE_STYLE_CONSISTENCY WHERE deleted_at_ms IS NULL ORDER BY name ASC",
+            null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                val forms = runCatching { json.decodeFromString<List<String>>(c.getString(2)) }.getOrDefault(emptyList())
+                consistencyRules.add(
+                    ConsistencyRule(
+                        id = c.getString(0),
+                        name = c.getString(1),
+                        forms = forms,
+                        preferredForm = if (c.isNull(3)) null else c.getString(3),
+                        mode = c.getString(4),
+                        profiles = c.getString(5).split(',').filter { it.isNotBlank() },
+                        updatedAtMs = c.getLong(6),
+                        deletedAtMs = if (c.isNull(7)) null else c.getLong(7),
+                    ),
+                )
+            }
+        }
         return PersonalKnowledgeSnapshot(
             customWords = custom,
             contactNames = contacts,
@@ -718,12 +1222,15 @@ class PersonalKnowledgeStore private constructor(
             repeatExemptWords = repeatExempt,
             personalTypos = typos,
             snippets = snippets,
+            shorthands = shorthands,
+            preferredForms = preferredForms,
+            consistencyRules = consistencyRules,
         )
     }
 
     companion object {
         const val DB_NAME = "mcphee_personal_knowledge.db"
-        private const val DB_VERSION = 2
+        private const val DB_VERSION = 3
         private const val LEGACY_PREFS_NAME = "mcphee_local_storage"
         private const val META_MIGRATED_PREFS = "migrated_from_prefs"
 
@@ -735,6 +1242,9 @@ class PersonalKnowledgeStore private constructor(
         private const val TABLE_REPEAT_EXEMPT_WORDS = "repeat_exempt_words"
         private const val TABLE_PERSONAL_TYPOS = "personal_typos"
         private const val TABLE_SNIPPETS = "snippets"
+        private const val TABLE_SHORTHANDS = "shorthands"
+        private const val TABLE_STYLE_PREFERENCES = "style_preferences"
+        private const val TABLE_STYLE_CONSISTENCY = "style_consistency"
 
         @Volatile
         private var instance: PersonalKnowledgeStore? = null

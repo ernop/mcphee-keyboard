@@ -142,6 +142,7 @@ object McPheeRuntimeHolder {
             notRare = snap.notRareWords,
             typos = snap.personalTypos,
             repeatExempt = snap.repeatExemptWords,
+            formIndex = snap.formIndex,
         )
     }
 
@@ -167,6 +168,7 @@ object McPheeRuntimeHolder {
                     notRare = knowledge.notRareWords,
                     typos = knowledge.personalTypos,
                     repeatExempt = knowledge.repeatExemptWords,
+                    formIndex = knowledge.formIndex,
                 )
                 candidate to info
             } catch (t: Throwable) {

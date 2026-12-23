@@ -1,5 +1,6 @@
 package com.fuseki.mcpheekeyboard.suggest
 
+import com.fuseki.mcpheekeyboard.knowledge.PersonalFormIndex
 import com.fuseki.mcpheekeyboard.swipe.ContractionSpec
 import com.fuseki.mcpheekeyboard.swipe.KeyGeometry
 import com.fuseki.mcpheekeyboard.swipe.LexiconConstants
@@ -204,6 +205,13 @@ class TapWordSuggester private constructor(
     @Volatile
     private var personalModel: PersonalTypingModel = PersonalTypingModel.EMPTY
 
+    @Volatile
+    private var personalFormIndex: PersonalFormIndex = PersonalFormIndex.EMPTY
+
+    fun updatePersonalFormIndex(index: PersonalFormIndex) {
+        personalFormIndex = index
+    }
+
     fun updateTouchCalibration(profile: TouchCalibration.Profile) {
         synchronized(geometryCalibrationLock) {
             currentTouchProfile = profile
@@ -404,6 +412,14 @@ class TapWordSuggester private constructor(
         if (letterCount == 0) return false
         if (letterCount >= 2 && !hasLower) return false
         if (sessionReverted.contains(lower)) return false
+        val formIdx = personalFormIndex
+        val exactProtected = formIdx.exactProtectedDisplay(rawWord)
+        if (exactProtected != null) {
+            return exactProtected != rawWord && exactProtected.any { it.isUpperCase() }
+        }
+        if (formIdx.autoShorthandForExact(rawWord, profile, allowPrivate = false) != null) {
+            return true
+        }
         val overlay = userOverlay
         val customDisplay = overlay.customLowerToDisplay[lower]
         if (customDisplay != null) {
@@ -514,6 +530,32 @@ class TapWordSuggester private constructor(
         if (letterCount == 0) return emptyList()
 
         val isAllCaps = letterCount >= 2 && rawWord.none { it.isLetter() && it.isLowerCase() }
+        val formIdx = personalFormIndex
+        val exactProtected = formIdx.exactProtectedDisplay(rawWord)
+        if (exactProtected != null && !PersonalFormIndex.isPlainStandardToken(exactProtected)) {
+            val shouldRestoreCase = !isAllCaps &&
+                !sessionReverted.contains(lower) &&
+                exactProtected != rawWord &&
+                exactProtected.any { it.isUpperCase() }
+            return listOf(
+                TapSuggestion(
+                    word = exactProtected,
+                    autoCommit = shouldRestoreCase,
+                    kind = TapSuggestion.Kind.LITERAL,
+                ),
+            )
+        }
+        if (!includeCompletions && !sessionReverted.contains(lower)) {
+            formIdx.autoShorthandForExact(rawWord, profile, allowPrivate = false)?.let { sh ->
+                return listOf(
+                    TapSuggestion(
+                        word = sh.expansion,
+                        autoCommit = true,
+                        kind = TapSuggestion.Kind.CORRECTION,
+                    ),
+                )
+            }
+        }
         val overlay = userOverlay
         val isCustomWord = overlay.customLowerToDisplay.containsKey(lower)
         if (!isCustomWord && lexiconFilter.isNoSuggest(lower)) return emptyList()
@@ -1179,6 +1221,28 @@ class TapWordSuggester private constructor(
                     autoCommit = false,
                     kind = topVisualName.kind,
                 )
+            }
+        }
+        if (includeCompletions && !formIdx.isEmpty && lower.length >= 2) {
+            val geom = ctx.cal.geometry
+            val matchingPunct = ArrayList<String>(2)
+            for (form in formIdx.punctuatedProtectedForms()) {
+                val skel = PersonalFormIndex.styleNorm(form).filter { it in 'a'..'z' }
+                if (skel.length == lower.length &&
+                    (skel == lower || (geom.hasMergedKeys && matchesMergedWord(skel, lower, geom)))
+                ) {
+                    if (out.none { it.word.equals(form, ignoreCase = true) }) {
+                        matchingPunct.add(form)
+                    }
+                }
+            }
+            for (form in matchingPunct.take(2)) {
+                val sug = TapSuggestion(word = form, autoCommit = false, kind = TapSuggestion.Kind.CORRECTION)
+                if (out.size < maxResults) {
+                    out.add(sug)
+                } else if (maxResults >= 2) {
+                    out[maxResults - 1] = sug
+                }
             }
         }
         return out
@@ -2909,7 +2973,36 @@ class TapWordSuggester private constructor(
          * `"ragibf|s"` -> full word `"ragibfs"` with `charsBeforeCursor=6, charsAfterCursor=1`),
          * while still excluding identifiers and alphanumeric tokens.
          */
-        fun extractActiveWord(textBeforeCursor: String, textAfterCursor: String): ActiveWordSlice? {
+        fun extractActiveWord(
+            textBeforeCursor: String,
+            textAfterCursor: String,
+            formIndex: PersonalFormIndex? = null,
+        ): ActiveWordSlice? {
+            if (formIndex != null && !formIndex.isEmpty && textBeforeCursor.isNotEmpty() &&
+                textAfterCursor.firstOrNull()?.let { isWordChar(it) } != true
+            ) {
+                val punctForms = formIndex.punctuatedProtectedForms()
+                    .sortedByDescending { it.length }
+                for (form in punctForms) {
+                    if (form.length > textBeforeCursor.length) continue
+                    val startIdx = textBeforeCursor.length - form.length
+                    val sliceText = textBeforeCursor.substring(startIdx)
+                    if (PersonalFormIndex.styleNorm(sliceText) != PersonalFormIndex.styleNorm(form)) continue
+                    if (startIdx > 0) {
+                        val prevCh = textBeforeCursor[startIdx - 1]
+                        if (prevCh.isLetterOrDigit() || prevCh == '_') continue
+                        if (!form.startsWith("/") && prevCh == '/') continue
+                        if (form.endsWith("'") && (prevCh == '\'' || prevCh == '\u2018')) continue
+                    }
+                    val prev = SwipeTextHelper.extractPreviousWord(textBeforeCursor.substring(0, startIdx))
+                    return ActiveWordSlice(
+                        word = sliceText,
+                        previousWord = prev,
+                        charsBeforeCursor = sliceText.length,
+                        charsAfterCursor = 0,
+                    )
+                }
+            }
             val start = wordRunStart(textBeforeCursor)
             val beforeLen = textBeforeCursor.length - start
             if (beforeLen == 0) return null
