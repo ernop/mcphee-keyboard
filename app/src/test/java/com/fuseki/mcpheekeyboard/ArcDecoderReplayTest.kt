@@ -74,7 +74,8 @@ class ArcDecoderReplayTest {
             }
             fun pct(n: Int) = String.format(Locale.US, "%.2f%%", 100.0 * n / words)
             println(
-                "ARC_REPLAY ${design.id}: $words words scored, $skipped outside the frequency list skipped; " +
+                "ARC_REPLAY ${design.id}: $words words scored, $skipped outside the frequency list skipped within " +
+                    "the exported sentences (the export reports those it left out whole); " +
                     "first suggestion ${pct(top1)}, top 3 ${pct(top3)}, among the up to 4 suggestions ${pct(offered)}, " +
                     "Space leaves the word ${pct(space)}",
             )
