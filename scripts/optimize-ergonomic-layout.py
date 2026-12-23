@@ -10,7 +10,7 @@ What it measures and what it assumes:
     come from the shipped designs in eval/layout-geometry.json (generated from KeyboardLayout.kt and
     checked by LayoutGeometryParityTest). Row heights on screen include margins and padding the
     manifest does not hold, so each row's vertical center and the keyboard's size in px are measured
-    from tapped keys on keyboards with the same number of rows.
+    from taps on drawn (not adaptation-reshaped) keys of designs with the same row heights.
   - The corpus is split by session start time: the earlier sessions train the optimizer, the later
     HELD_OUT_SHARE are only evaluated. Accuracy is reported on both. A shipped board's groups may
     have been chosen using the later sessions too (the Arc groups were), so only groups chosen with
@@ -119,38 +119,63 @@ def load_corpus(word_rank, db_path):
     return corpus_stats(texts[:cut], word_rank), corpus_stats(texts[cut:], word_rank), (cut, len(texts) - cut)
 
 
-def measured_rows(db_path, row_count):
-    """Each row's vertical center as a fraction of the keyboard's height, and the keyboard's size in
-    px, from taps on keyboards with [row_count] rows (no number row) at their most-tapped size.
-    A keyboard's rows are counted from the rows its taps were recorded on."""
+def load_manifest():
+    with open(GEOMETRY_PATH) as f:
+        return json.load(f)
+
+
+def base_rectangle(mode, adapted_active):
+    """Whether a tap recorded the key's drawn rectangle: visible adaptation, once active, records the
+    reshaped key's bounds instead. Unknown adaptation (no `adapted_active`) counts as reshaped."""
+    if mode in ("off", "invisible"):
+        return True
+    return mode in ("visible", "diagnostic") and adapted_active == 0
+
+
+def measured_rows(db_path, manifest, row_heights):
+    """Each row's vertical center as a fraction of the keyboard's height, the keyboard's size in px,
+    the taps used and each row's spread in px. Taps count when they are on the letter layout without
+    a number row, on a design whose current revision has [row_heights], and on a drawn rectangle
+    ([base_rectangle]); the most-tapped keyboard size wins. A row's rectangle is the newest one
+    recorded for it, since a build can redraw a row (the bottom row grew by its extra paint)."""
+    current = {old: entry["currentLayoutId"] for old, entry in manifest["lineage"].items()}
+    designs = manifest["designs"]
     con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     taps = con.execute(
-        "SELECT qwerty_design, kb_width_px, kb_height_px, key_row, key_center_y FROM key_events "
+        "SELECT qwerty_design, kb_width_px, kb_height_px, key_row, key_center_y, round(key_height_px), ts_ms, "
+        "touch_adapt_mode, adapted_active FROM key_events "
         "WHERE kb_width_px > 0 AND kb_height_px > 0 AND key_row IS NOT NULL AND key_center_y IS NOT NULL "
-        "AND coalesce(number_row, 0) = 0"
+        "AND key_height_px IS NOT NULL AND layout = 'QWERTY' AND coalesce(number_row, 0) = 0"
     ).fetchall()
     con.close()
-    rows_of = defaultdict(set)
-    for design, w, h, r, _ in taps:
-        rows_of[(design, w, h)].add(r)
-    size_taps = Counter()
-    centers = defaultdict(lambda: defaultdict(list))
-    for design, w, h, r, cy in taps:
-        if rows_of[(design, w, h)] == set(range(row_count)):
-            size_taps[(w, h)] += 1
-            centers[(w, h)][r].append(cy / h)
-    if not size_taps:
-        raise ValueError(f"no taps recorded on a keyboard with {row_count} rows")
-    (w, h), n = size_taps.most_common(1)[0]
-    return [statistics.median(centers[(w, h)][r]) for r in range(row_count)], (w, h), n
+    by_size = defaultdict(list)
+    for design, w, h, r, cy, kh, ts, mode, active in taps:
+        design_id = design if design in designs else current.get(design)
+        if design_id not in designs or designs[design_id]["rowHeights"] != row_heights:
+            continue
+        if not base_rectangle(mode, active):
+            continue
+        by_size[(w, h)].append((r, cy, kh, ts))
+    if not by_size:
+        raise ValueError(f"no drawn-rectangle taps on a design with row heights {row_heights}")
+    (w, h), used = max(by_size.items(), key=lambda kv: len(kv[1]))
+    centers, spreads, n = [], [], 0
+    for r in range(len(row_heights)):
+        row = [(cy, kh, ts) for rr, cy, kh, ts in used if rr == r]
+        if not row:
+            raise ValueError(f"no taps on row {r} of the {w} x {h} px keyboard")
+        newest = max(row, key=lambda t: t[2])[1]
+        ys = [cy for cy, kh, _ in row if kh == newest]
+        centers.append(statistics.median(ys) / h)
+        spreads.append(max(ys) - min(ys))
+        n += len(ys)
+    return centers, (w, h), n, spreads
 
 
-def load_board(design_id, row_centers):
+def load_board(manifest, design_id, row_centers):
     """A shipped design's letter keys as (letters, letter row, x, y) with x and y as fractions of the
     keyboard's width and height, its Space center, and its most letters on one key. [row_centers]
     are the rows' measured vertical centers, top to bottom, the Space row last."""
-    with open(GEOMETRY_PATH) as f:
-        manifest = json.load(f)
     d = manifest["designs"][design_id]
     width = d["rowWidth"]
     by_pos = defaultdict(list)
@@ -480,19 +505,26 @@ def main():
     for name, st, n in (("earlier", train, n_train), ("later", held_out, n_held)):
         known = sum(st["word_freq"].values())
         print(f"{name} sessions: {n}, {known} known tokens, {st['unknown_tokens']} unknown tokens (not scored)")
-    row_centers, (kb_w, kb_h), n_taps = measured_rows(args.db, 4)
+    manifest = load_manifest()
+    boards = [("C16 Astra", "compact_16_astra"), ("C15E Arc", "compact_15_arc"), ("C16E Arc", "compact_16_arc")]
+    row_heights = manifest["designs"]["compact_16_arc"]["rowHeights"]
+    for _, design_id in boards:
+        if manifest["designs"][design_id]["rowHeights"] != row_heights:
+            raise ValueError(f"{design_id}: row heights differ from compact_16_arc's {row_heights}")
+    row_centers, (kb_w, kb_h), n_taps, spreads = measured_rows(args.db, manifest, row_heights)
     h_mm = W_MM * kb_h / kb_w
     print(
-        f"4-row keyboard: {kb_w} x {kb_h} px over {n_taps} taps; row centers "
+        f"Keyboard with row heights {row_heights}: {kb_w} x {kb_h} px, {n_taps} taps on drawn keys; row centers "
         + ", ".join(f"{y:.3f}" for y in row_centers)
-        + f" of its height; {W_MM} x {h_mm:.1f} mm (width assumed)"
+        + " of its height (spread "
+        + ", ".join(f"{d:.1f}" for d in spreads)
+        + f" px); {W_MM} x {h_mm:.1f} mm (width assumed)"
     )
     print("Accuracy below is simulated: exact key presses, the true previous word as context.")
     print("Positions and travel use the later sessions' letters.\n")
 
-    boards = [("C16 Astra", "compact_16_astra"), ("C15E Arc", "compact_15_arc"), ("C16E Arc", "compact_16_arc")]
     for label, design_id in boards:
-        keys, space, max_per_key = load_board(design_id, row_centers)
+        keys, space, max_per_key = load_board(manifest, design_id, row_centers)
         groups = [k[0] for k in keys]
         print(f"=== {label} ({design_id}): {len(keys)} keys, max {max_per_key} letters/key, Space x={space[0]:.3f} ===")
         print("  (shipped groups: they may have been chosen using the later sessions too)")
@@ -503,7 +535,7 @@ def main():
     if not args.optimize:
         return
     for label, design_id in (("C16E Arc slots", "compact_16_arc"), ("C15E Arc slots", "compact_15_arc")):
-        keys, space, max_per_key = load_board(design_id, row_centers)
+        keys, space, max_per_key = load_board(manifest, design_id, row_centers)
         K = len(keys)
         print(f"\n=== Optimizing groups on {label} ({K} keys, max {max_per_key}/key) from the earlier sessions ===")
         grps = optimize_partition(K, max_per_key, eval_vocab, word_rank, train["word_freq"], train["letter_freq"], train["char_bg"], seeds=8, steps=2000)

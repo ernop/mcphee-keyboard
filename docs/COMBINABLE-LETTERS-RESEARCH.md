@@ -83,15 +83,15 @@ Measured in the 2026-12-22 pull (`eval/data/latest.db`, Pixel 9 Pro XL, 1,696 se
 
 Moving `?`, `Del`, `,` and `.` into a left rail, `⌫` to the right of Row 2 and Space right of center (`x = 0.665`), and regrouping the letters without QWERTY's column order, moves letters right and down and cuts same-key pairs.
 
-How the figures below were made: the script reads key positions across each row, letter groups and Space from `eval/layout-geometry.json`. Row heights on screen include margins and padding, so row centers and the keyboard's size are measured from `27,927` taps on 4-row keyboards (`1008 × 700` px; rows at `0.124`, `0.354`, `0.586` and `0.826` of its height). Sessions are split by start time: the earlier 1,357 (`32,538` known words) train the optimizer, and the later 339 (`25,513` known words) only test it. Accuracy is simulated. The decoder is a stand-in (word rank plus `en-bigrams`), not the app's `TapWordSuggester`. Every press lands on the intended key, and the previous word is the true one. Letter positions, row shares and travel come from the later sessions' letters. Travel assumes a `70.8 mm` keyboard width. The script's thumb strain score is an assumed model and is not reported here.
+How the figures below were made: the script reads key positions across each row, letter groups and Space from `eval/layout-geometry.json`. Row heights on screen include margins and padding, so row centers and the keyboard's size are measured from taps on drawn keys (not reshaped by visible touch adaptation) of designs with the same row heights as the Arc boards: `2,092` taps on the `1008 × 700` px keyboard, each row's newest rectangle (the bottom row grew from `148` to `166` px on 2026-12-21), rows at `0.123`, `0.355`, `0.586` and `0.838` of its height, `0` px spread within each row. Sessions are split by start time: the earlier 1,357 (`32,538` known words) train the optimizer, and the later 339 (`25,513` known words) only test it. Accuracy is simulated. The decoder is a stand-in (word rank plus `en-bigrams`), not the app's `TapWordSuggester`. Every press lands on the intended key, and the previous word is the true one. Letter positions, row shares and travel come from the later sessions' letters. Travel assumes a `70.8 mm` keyboard width. The script's thumb strain score is an assumed model and is not reported here.
 
 | Layout | Keys | Max/Key | Top-1 earlier / later | Same-Key later | Letter mean `(x, y)` | Row 0 / 1 / 2 | Travel/Tap |
 |---|---:|---:|---:|---:|---|---:|---:|
-| **`C16A Astra`** (shipped) | 10 | 4 | `97.49% / 98.17%` | `7.06%` | `(0.383, 0.269)` | `50.6 / 36.0 / 13.4%` | `26.08 mm` |
-| **`C15E Arc`** (shipped, groups from all sessions) | 11 | 3 | `98.52% / 99.09%`* | `1.15%` | `(0.574, 0.398)` | `19.6 / 42.3 / 38.2%` | `22.90 mm` |
-| **`C16E Arc`** (shipped, groups from all sessions) | 10 | 3 | `97.94% / 98.74%`* | `1.67%` | `(0.567, 0.382)` | `23.5 / 41.2 / 35.3%` | `23.31 mm` |
-| `C15E` positions, groups from earlier sessions | 11 | 3 | `98.87% / 98.70%` | `2.08%` | `(0.576, 0.405)` | `21.5 / 35.1 / 43.4%` | `22.25 mm` |
-| `C16E` positions, groups from earlier sessions | 10 | 3 | `98.36% / 98.17%` | `2.51%` | `(0.571, 0.381)` | `21.8 / 45.0 / 33.2%` | `22.75 mm` |
+| **`C16A Astra`** (shipped) | 10 | 4 | `97.49% / 98.17%` | `7.06%` | `(0.383, 0.269)` | `50.6 / 36.0 / 13.4%` | `26.31 mm` |
+| **`C15E Arc`** (shipped, groups from all sessions) | 11 | 3 | `98.52% / 99.09%`* | `1.15%` | `(0.574, 0.398)` | `19.6 / 42.3 / 38.2%` | `23.10 mm` |
+| **`C16E Arc`** (shipped, groups from all sessions) | 10 | 3 | `97.94% / 98.74%`* | `1.67%` | `(0.567, 0.382)` | `23.5 / 41.2 / 35.3%` | `23.52 mm` |
+| `C15E` positions, groups from earlier sessions | 11 | 3 | `98.87% / 98.70%` | `2.08%` | `(0.576, 0.406)` | `21.5 / 35.1 / 43.4%` | `22.46 mm` |
+| `C16E` positions, groups from earlier sessions | 10 | 3 | `98.36% / 98.17%` | `2.51%` | `(0.571, 0.381)` | `21.8 / 45.0 / 33.2%` | `22.96 mm` |
 
 \* In-sample: 9d945a7 chose the shipped Arc groups using every session, the later ones included.
 

@@ -13,24 +13,35 @@ opt = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(opt)
 
 
-ROWS = [0.124, 0.354, 0.586, 0.826]
+ROWS = [0.123, 0.355, 0.586, 0.838]
+MANIFEST = opt.load_manifest()
+FOUR = [1.0, 1.0, 1.0, 1.08]
 
 
 def key_events_db(path, taps):
-    """A pulled-database stand-in holding [taps] as (design, width, height, row, center_y) rows."""
+    """A pulled-database stand-in holding [taps] as
+    (design, width, height, row, center_y, rect_height, ts, adapt_mode, adapted_active, layout) rows."""
     con = sqlite3.connect(path)
     con.execute(
-        "CREATE TABLE key_events (qwerty_design TEXT, kb_width_px INTEGER, kb_height_px INTEGER, "
-        "key_row INTEGER, key_center_y REAL, number_row INTEGER)"
+        "CREATE TABLE key_events (qwerty_design TEXT, kb_width_px INTEGER, kb_height_px INTEGER, key_row INTEGER, "
+        "key_center_y REAL, key_height_px REAL, ts_ms INTEGER, touch_adapt_mode TEXT, adapted_active INTEGER, "
+        "layout TEXT, number_row INTEGER)"
     )
-    con.executemany("INSERT INTO key_events VALUES (?, ?, ?, ?, ?, 0)", taps)
+    con.executemany("INSERT INTO key_events VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)", taps)
     con.commit()
     con.close()
 
 
+def fixture(name, taps):
+    tmp = tempfile.TemporaryDirectory()
+    db = os.path.join(tmp.name, name)
+    key_events_db(db, taps)
+    return tmp, db
+
+
 class LoadBoardTest(unittest.TestCase):
     def test_the_shipped_arc_boards_come_from_the_geometry_file(self):
-        keys, space, max_per_key = opt.load_board("compact_16_arc", ROWS)
+        keys, space, max_per_key = opt.load_board(MANIFEST, "compact_16_arc", ROWS)
         self.assertEqual(10, len(keys))
         self.assertEqual(3, max_per_key)
         self.assertEqual(26, sum(len(letters) for letters, _, _, _ in keys))
@@ -47,40 +58,73 @@ class LoadBoardTest(unittest.TestCase):
         self.assertAlmostEqual(xs[1] - xs[0], xs[2] - xs[1], places=3)
         self.assertTrue(0.3 < xs[0] and xs[2] < 0.95)
 
-        keys, space, max_per_key = opt.load_board("compact_15_arc", ROWS)
+        keys, space, max_per_key = opt.load_board(MANIFEST, "compact_15_arc", ROWS)
         self.assertEqual(11, len(keys))
         self.assertEqual(3, max_per_key)
         self.assertIn("e", {g for g, _, _, _ in keys})
         self.assertAlmostEqual(0.665, space[0], places=3)
 
     def test_astra_keeps_its_four_letter_keys(self):
-        keys, _, max_per_key = opt.load_board("compact_16_astra", ROWS)
+        keys, _, max_per_key = opt.load_board(MANIFEST, "compact_16_astra", ROWS)
         self.assertEqual(4, max_per_key)
         self.assertEqual(10, len(keys))
 
     def test_a_board_whose_rows_do_not_match_the_measurement_is_refused(self):
         with self.assertRaises(ValueError):
-            opt.load_board("compact_16_arc", ROWS[:3])
+            opt.load_board(MANIFEST, "compact_16_arc", ROWS[:3])
 
 
 class MeasuredRowsTest(unittest.TestCase):
-    def test_row_centers_come_from_the_most_tapped_keyboard_with_that_many_rows(self):
-        taps = []
-        for row, y in enumerate([87, 248, 410, 578]):
-            taps += [("four_rows", 1008, 700, row, y)] * 3
-        # A different height, and a 3-row keyboard at the same size: neither counts.
-        taps += [("four_rows", 1008, 632, row, 50) for row in range(4)]
-        taps += [("three_rows", 1008, 700, row, 10) for row in range(3)] * 5
-        with tempfile.TemporaryDirectory() as tmp:
-            db = os.path.join(tmp, "t.db")
-            key_events_db(db, taps)
-            centers, size, n = opt.measured_rows(db, 4)
-            self.assertEqual((1008, 700), size)
-            self.assertEqual(12, n)
-            for got, want in zip(centers, [87, 248, 410, 578]):
-                self.assertAlmostEqual(want / 700, got)
+    CENTERS = [86.43, 248.41, 410.39, 586.86]
+
+    def drawn(self, design, size=(1008, 700), ts=100, bottom=(166, 586.86)):
+        w, h = size
+        out = [(design, w, h, r, y, 137, ts, "off", None, "QWERTY") for r, y in enumerate(self.CENTERS[:3])]
+        out.append((design, w, h, 3, bottom[1], bottom[0], ts, "off", None, "QWERTY"))
+        return out
+
+    def test_rows_come_from_drawn_keys_of_designs_with_the_same_row_heights(self):
+        self.assertEqual(FOUR, MANIFEST["designs"]["compact_16_astra"]["rowHeights"])
+        taps = self.drawn("c16_astra_c") * 3  # a historical id, mapped to compact_16_astra
+        # Reshaped by visible adaptation, or adaptation unknown: not the drawn rows.
+        taps += [("c16_astra_c", 1008, 700, r, 10.0, 90, 200, "visible", 1, "QWERTY") for r in range(4)] * 9
+        taps += [("c16_astra_c", 1008, 700, r, 10.0, 90, 200, "visible", None, "QWERTY") for r in range(4)] * 9
+        # A symbol layer, an unknown design, and a design with other row heights, more often tapped.
+        taps += [("c16_astra_c", 1008, 700, r, 20.0, 137, 200, "off", None, "SYMBOLS_1") for r in range(4)] * 9
+        taps += [("not_a_design", 1008, 700, r, 30.0, 137, 200, "off", None, "QWERTY") for r in range(4)] * 9
+        other = next(d for d, e in MANIFEST["designs"].items() if e["rowHeights"] != FOUR)
+        taps += [(other, 1008, 700, r, 40.0, 137, 200, "off", None, "QWERTY") for r in range(4)] * 9
+        # Adaptation on but not yet active still draws the keys.
+        taps += [("compact_16_astra", 1008, 700, r, y, 137, 50, "visible", 0, "QWERTY") for r, y in enumerate(self.CENTERS[:3])]
+        tmp, db = fixture("t.db", taps)
+        with tmp:
+            centers, size, n, spreads = opt.measured_rows(db, MANIFEST, FOUR)
+        self.assertEqual((1008, 700), size)
+        self.assertEqual(15, n)
+        self.assertEqual([0.0] * 4, spreads)
+        for got, want in zip(centers, self.CENTERS):
+            self.assertAlmostEqual(want / 700, got)
+
+    def test_a_redrawn_row_is_measured_as_last_drawn(self):
+        # The bottom row grew from 148 to 166 px in a later build; older taps are the majority.
+        taps = self.drawn("compact_16_arc", ts=10, bottom=(148, 577.86)) * 5 + self.drawn("compact_16_arc", ts=20)
+        tmp, db = fixture("t.db", taps)
+        with tmp:
+            centers, _, _, _ = opt.measured_rows(db, MANIFEST, FOUR)
+        self.assertAlmostEqual(586.86 / 700, centers[3])
+        self.assertAlmostEqual(86.43 / 700, centers[0])
+
+    def test_the_most_tapped_size_wins_and_a_missing_row_is_refused(self):
+        taps = self.drawn("compact_16_arc") * 2 + self.drawn("compact_16_arc", size=(1008, 632))
+        tmp, db = fixture("t.db", taps)
+        with tmp:
+            self.assertEqual((1008, 700), opt.measured_rows(db, MANIFEST, FOUR)[1])
+        tmp, db = fixture("t.db", self.drawn("compact_16_arc")[:3])
+        with tmp:
             with self.assertRaises(ValueError):
-                opt.measured_rows(db, 5)
+                opt.measured_rows(db, MANIFEST, FOUR)
+            with self.assertRaises(ValueError):
+                opt.measured_rows(db, MANIFEST, [9.0])
 
 
 class CorpusTest(unittest.TestCase):
