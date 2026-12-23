@@ -1,0 +1,47 @@
+package com.fuseki.mcpheekeyboard
+
+import com.fuseki.mcpheekeyboard.PrefsStore.QwertyDesign
+import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+
+class RecordedGeometryIdsTest {
+
+    @Test
+    fun pressesRecordedByBuild134OnAnUnchangedLayoutBelongToItsCurrentRevision() {
+        // Ids exactly as build 134 (801c292) exported them in eval/layout-geometry.json.
+        val build134 = mapOf(
+            QwertyDesign.COMPACT_16_ASTRA to "c16_astra_c:a110c7549e0704fe",
+            QwertyDesign.QWERTY_NAV to "a2_nav_strip:8a7237eedd600c32",
+            QwertyDesign.ERGO_PERSONAL to "r5_ernest_split:ea677afbcde6e976",
+        )
+        for ((design, oldId) in build134) {
+            val ids = KeyboardLayout.recordedGeometryIds(design)
+            assertEquals(KeyboardLayout.geometryId(design), ids.first())
+            assertTrue("$oldId is ${design.id}'s geometry", oldId in ids)
+            assertEquals(1 + PrefsStore.LayoutLineage.allEntries().size, ids.toSet().size)
+        }
+        // Another layout's old id names another geometry.
+        assertFalse("c16_astra_c:a110c7549e0704fe" in KeyboardLayout.recordedGeometryIds(QwertyDesign.QWERTY_NAV))
+        assertFalse("a2_nav_strip:0000000000000000" in KeyboardLayout.recordedGeometryIds(QwertyDesign.QWERTY_NAV))
+    }
+
+    @Test
+    fun everyPersonalKnowledgeWriteInTheServiceIsRefusedDuringTrainerDrills() {
+        val src = listOf(File("src/main/java"), File("app/src/main/java")).first { it.isDirectory }
+        val text = File(src, "com/fuseki/mcpheekeyboard/KeyboardService.kt").readText()
+        val write = Regex(
+            """\b(pk|engine)\.(addCustomWords?|removeCustomWord|ignoreWord|unignoreWord|unignoreAll|markNotRare|unmarkNotRare|upsertPreferredForm|removePreferredForm)\(""",
+        )
+        val starts = Regex("""(?m)^    (?:override |private |internal )*fun """).findAll(text).map { it.range.first }.toList() + text.length
+        val writers = starts.zipWithNext().map { (a, b) -> text.substring(a, b) }.filter { write.containsMatchIn(it) }
+        assertEquals(11, writers.size)
+        for (body in writers) {
+            val name = body.substringAfter("fun ").substringBefore("(")
+            assertTrue("$name changes personal knowledge without the Trainer guard", "refusePersonalEditDuringTrainer(" in body)
+        }
+    }
+}

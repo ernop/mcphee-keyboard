@@ -198,6 +198,7 @@ enum class KeyboardLayout {
 
         const val NAV_STRIP_HEIGHT_MULT = 0.76f
         const val BOTTOM_ROW_HEIGHT_MULT = 1.08f
+        private const val GEOMETRY_ID_SCHEME = "g1:"
         private const val FIVE_ROW_HEIGHT_MULT = 0.90f
         private val FIVE_ROW_DESIGNS = setOf(
             PrefsStore.QwertyDesign.ERGO_PERSONAL,
@@ -220,6 +221,19 @@ enum class KeyboardLayout {
                     geometry = computeKeyGeometry(qwertyDesign),
                 )
             }
+
+        /**
+         * Every `geometry_id` that presses on [qwertyDesign]'s current revision were recorded under:
+         * its [geometryId], and the `<designId>:<digest>` form build 134 (801c292) wrote under each
+         * historical design id. That build hashed the same text, so an equal digest is the same
+         * geometry, whatever the layout was called then.
+         */
+        fun recordedGeometryIds(qwertyDesign: PrefsStore.QwertyDesign): List<String> {
+            val current = geometryId(qwertyDesign)
+            val digest = current.removePrefix(GEOMETRY_ID_SCHEME)
+            check(digest != current) { "geometry id without the $GEOMETRY_ID_SCHEME scheme: $current" }
+            return listOf(current) + PrefsStore.LayoutLineage.allEntries().map { "${it.recordedDesign}:$digest" }
+        }
 
         /** Geometry-only [geometryId] of a layout given as its parts. */
         fun geometryIdOf(
@@ -248,7 +262,7 @@ enum class KeyboardLayout {
                 geometry.spaceBelowX.forEach { bits(it) }
             }.toString()
             val digest = java.security.MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
-            return "g1:" + digest.joinToString("") { "%02x".format(it) }.take(16)
+            return GEOMETRY_ID_SCHEME + digest.joinToString("") { "%02x".format(it) }.take(16)
         }
 
         /**

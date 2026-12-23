@@ -97,6 +97,34 @@ def load_geometry_ids(manifest_path: str = DEFAULT_MANIFEST_PATH) -> dict[str, s
     return out
 
 
+def load_historical_design_ids(manifest_path: str = DEFAULT_MANIFEST_PATH) -> set[str]:
+    """Every layout id recorded before the reorganization, renamed or retired (`LayoutLineage`)."""
+    with open(manifest_path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    return set(data["lineage"].keys())
+
+
+def current_form_geometry_id(stored: str | None, historical_design_ids: set[str]) -> str | None:
+    """A recorded `geometry_id` in today's form. Build 134 (801c292) wrote `<designId>:<digest>` over
+    the same text `g1:<digest>` hashes now, so under a historical design id it names that geometry."""
+    if stored is None:
+        return None
+    prefix, sep, digest = stored.partition(":")
+    if sep and prefix in historical_design_ids:
+        return "g1:" + digest
+    return stored
+
+
+SESSION_ORIGINS = ("organic", "trainer", "playground")
+
+
+def session_origin(row: sqlite3.Row, sess_cols: set[str]) -> str:
+    """Where a session was typed; sessions recorded before v8 are ordinary (organic) typing."""
+    if "session_origin" not in sess_cols:
+        return "organic"
+    return row["session_origin"] or "organic"
+
+
 def load_key_code_names(manifest_path: str = DEFAULT_MANIFEST_PATH) -> dict[int, str]:
     """Names of the keyboard's special key codes (`-2 -> ENTER`), exported from `KeyCode`."""
     with open(manifest_path, "r", encoding="utf-8") as f:
@@ -300,13 +328,17 @@ def analyze(
     export_cases_path: str | None,
     show_samples: bool = False,
     manifest_path: str = DEFAULT_MANIFEST_PATH,
+    origin: str = "organic",
 ) -> int:
+    if origin not in SESSION_ORIGINS:
+        raise ValueError(f"origin must be one of {SESSION_ORIGINS}, got {origin!r}")
     if not os.path.exists(db_path):
         print(f"ERROR: Telemetry database not found: {db_path}", file=sys.stderr)
         return 1
 
     _, design_key_centers, design_spacebar_y = load_geometry_manifest(manifest_path)
     geometry_ids = load_geometry_ids(manifest_path)
+    historical_design_ids = load_historical_design_ids(manifest_path)
     key_code_names = load_key_code_names(manifest_path)
 
     conn = connect_ro(db_path)
@@ -338,10 +370,29 @@ def analyze(
         else []
     )
 
+    # Trainer drills and playground typing are reported apart from ordinary typing, never pooled.
+    # A row whose session is missing counts as organic, as in the keyboard's own queries.
+    origin_by_session = {r["id"]: session_origin(r, sess_cols) for r in sessions}
+    origin_counts = Counter(origin_by_session.values())
+
+    def in_origin(rows: list[sqlite3.Row]) -> list[sqlite3.Row]:
+        return [r for r in rows if origin_by_session.get(r["session_id"], "organic") == origin]
+
+    all_session_count = len(sessions)
+    sessions = [r for r in sessions if origin_by_session[r["id"]] == origin]
+    key_events = in_origin(key_events)
+    corr_events = in_origin(corr_events)
+    ui_events = in_origin(ui_events)
+    draft_commits = in_origin(draft_commits)
+    impressions = in_origin(impressions)
+    revisions = in_origin(revisions)
+
     session_by_id = {r["id"]: r for r in sessions}
     sessions_with_keys = len({r["session_id"] for r in key_events})
     sessions_with_text = sum(1 for r in sessions if r["final_text"] and r["final_text"].strip())
-    if "geometry_id" in key_cols:
+    if "session_origin" in sess_cols:
+        schema_ver = 8
+    elif "geometry_id" in key_cols:
         schema_ver = 7
     elif "cancel_reason" in key_cols:
         schema_ver = 6
@@ -358,6 +409,14 @@ def analyze(
 
     print(
         f"=== McPhee Telemetry Evaluation (schema v{schema_ver}, PRAGMA user_version={pragma_user_version}): {db_path} ==="
+    )
+    print(
+        f"Session origin: {origin} ({len(sessions)}/{all_session_count} sessions); all origins: "
+        + ", ".join(
+            f"{o}={origin_counts.get(o, 0)}"
+            for o in list(SESSION_ORIGINS) + sorted(set(origin_counts) - set(SESSION_ORIGINS))
+        )
+        + "; --origin selects another"
     )
     print(
         f"Sessions: {len(sessions)} (with_keys={sessions_with_keys}, with_final_text={sessions_with_text}) "
@@ -915,7 +974,9 @@ def analyze(
             centers = design_key_centers.get(geom[0])
             if centers is None:
                 unknown_design_taps[geom[0]] += 1
-            elif not has_geometry_id or row["geometry_id"] != geometry_ids.get(geom[0]):
+            elif not has_geometry_id or (
+                current_form_geometry_id(row["geometry_id"], historical_design_ids) != geometry_ids.get(geom[0])
+            ):
                 # Pressed on another revision of the layout (or one not recorded, before v7): its keys
                 # were elsewhere, so today's centers say nothing about where these presses aimed.
                 other_revision_taps[geom] += 1
@@ -1063,8 +1124,20 @@ def main() -> int:
         default=DEFAULT_MANIFEST_PATH,
         help="Path to authoritative layout-geometry.json manifest",
     )
+    parser.add_argument(
+        "--origin",
+        choices=SESSION_ORIGINS,
+        default="organic",
+        help="Which sessions to report: ordinary typing (default), Trainer drills, or the in-app playground",
+    )
     args = parser.parse_args()
-    return analyze(args.db_path, args.export_cases, show_samples=args.show_samples, manifest_path=args.manifest)
+    return analyze(
+        args.db_path,
+        args.export_cases,
+        show_samples=args.show_samples,
+        manifest_path=args.manifest,
+        origin=args.origin,
+    )
 
 
 if __name__ == "__main__":

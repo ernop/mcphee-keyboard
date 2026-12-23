@@ -2561,7 +2561,19 @@ class KeyboardService :
         scheduleAnalyze(delayMs = 0L)
     }
 
+    /**
+     * True, after saying so, during a Trainer drill: practice words and choices must not change the
+     * personal dictionary or style rules that real typing uses.
+     */
+    private fun refusePersonalEditDuringTrainer(controlId: String, action: String): Boolean {
+        if (activeTrainerSpec == null) return false
+        recordUiTelemetry(controlId, action, outcome = "aborted", errorCode = "TRAINER_SESSION")
+        showTransientNotice("Not saved during practice")
+        return true
+    }
+
     override fun onAddActiveWordToDict(word: String, generation: Long) {
+        if (refusePersonalEditDuringTrainer("active_strip_dict_add", "add")) return
         val bindingGen = activeSuggestionBinding?.generation
         if (generation != inputGeneration || (bindingGen != null && generation != bindingGen)) {
             recordUiTelemetry("active_strip_dict_add", "add", outcome = "aborted_stale", errorCode = "STALE_GENERATION")
@@ -2597,6 +2609,7 @@ class KeyboardService :
     }
 
     override fun onKeepRevertedWord(word: String) {
+        if (refusePersonalEditDuringTrainer("reverted_keep", "keep")) return
         val trimmed = word.trim()
         lastRevertedAutoCorrect = null
         if (trimmed.isEmpty()) {
@@ -2620,6 +2633,7 @@ class KeyboardService :
     }
 
     override fun onPreferRevertedWord(preferred: String, overWord: String) {
+        if (refusePersonalEditDuringTrainer("reverted_prefer", "prefer")) return
         val toClean = preferred.trim()
         val fromClean = overWord.trim()
         lastRevertedAutoCorrect = null
@@ -2650,6 +2664,7 @@ class KeyboardService :
     }
 
     override fun onLongPressSuggestionWord(word: String) {
+        if (refusePersonalEditDuringTrainer("suggestion_long_press", "protect")) return
         val trimmed = word.trim()
         if (trimmed.isEmpty()) return
         val pk = personalKnowledgeStore ?: return
@@ -3876,6 +3891,7 @@ class KeyboardService :
     }
 
     override fun onAddCustomWord(word: String) {
+        if (refusePersonalEditDuringTrainer("panel_dict", "add")) return
         val opId = TelemetryIds.newOperationId("da")
         recordCorrectionTelemetry(kind = "dict_add", beforeWord = word, afterWord = word, operationId = opId)
         recordUiTelemetry("panel_dict", "add", proseSummary = word, operationId = opId)
@@ -3895,6 +3911,7 @@ class KeyboardService :
     }
 
     override fun onRemoveCustomWord(word: String) {
+        if (refusePersonalEditDuringTrainer("panel_dict", "remove")) return
         recordUiTelemetry("panel_dict", "remove", proseSummary = word)
         val pk = personalKnowledgeStore
         if (pk != null) {
@@ -3912,6 +3929,7 @@ class KeyboardService :
     }
 
     override fun onIgnoreWord(word: String) {
+        if (refusePersonalEditDuringTrainer("panel_dict", "ignore")) return
         val opId = TelemetryIds.newOperationId("di")
         recordCorrectionTelemetry(kind = "dict_ignore", beforeWord = word, afterWord = word, operationId = opId)
         recordUiTelemetry("panel_dict", "ignore", proseSummary = word, operationId = opId)
@@ -3931,6 +3949,7 @@ class KeyboardService :
     }
 
     override fun onUnignoreWord(word: String) {
+        if (refusePersonalEditDuringTrainer("panel_dict", "unignore")) return
         recordUiTelemetry("panel_dict", "unignore", proseSummary = word)
         val pk = personalKnowledgeStore
         if (pk != null) {
@@ -3948,6 +3967,7 @@ class KeyboardService :
     }
 
     override fun onUnignoreAll() {
+        if (refusePersonalEditDuringTrainer("panel_dict", "unignore_all")) return
         recordUiTelemetry("panel_dict", "unignore_all")
         val pk = personalKnowledgeStore
         if (pk != null) {
@@ -3976,6 +3996,7 @@ class KeyboardService :
     }
 
     override fun onMarkNotRare(word: String) {
+        if (refusePersonalEditDuringTrainer("panel_dict", "mark_not_rare")) return
         val opId = TelemetryIds.newOperationId("nr")
         recordCorrectionTelemetry(kind = "dict_not_rare", beforeWord = word, afterWord = word, operationId = opId)
         recordUiTelemetry("panel_dict", "mark_not_rare", proseSummary = word, operationId = opId)
@@ -3995,6 +4016,7 @@ class KeyboardService :
     }
 
     override fun onUnmarkNotRare(word: String) {
+        if (refusePersonalEditDuringTrainer("panel_dict", "unmark_not_rare")) return
         recordUiTelemetry("panel_dict", "unmark_not_rare", proseSummary = word)
         val pk = personalKnowledgeStore
         if (pk != null) {

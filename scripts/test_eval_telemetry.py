@@ -547,6 +547,77 @@ class EvalTelemetryTests(unittest.TestCase):
             self.assertIn("--- Per-Key Touch Bias [a2_nav_strip / tall] (canonical key units, current layout revision", out)
             self.assertIn("'e': n=  6  mean_dx=+0.100", out)
 
+    def _v7_db_with_taps(self, tmp: str, rows: list[tuple[int, float, str | None]], with_origin: bool) -> str:
+        _, centers, _ = eval_telemetry.load_geometry_manifest(MANIFEST_PATH)
+        _, ey = centers["a2_nav_strip"]["e"]
+        db_path = os.path.join(tmp, "v8.db" if with_origin else "v7.db")
+        create_v4_fixture_db(db_path)
+        conn = sqlite3.connect(db_path)
+        conn.execute(f"PRAGMA user_version = {8 if with_origin else 7}")
+        conn.execute("ALTER TABLE draft_commits ADD COLUMN message_id TEXT")
+        conn.execute("ALTER TABLE draft_commits ADD COLUMN outcome TEXT")
+        conn.execute("ALTER TABLE typing_sessions ADD COLUMN schema_version INTEGER")
+        conn.execute("ALTER TABLE key_events ADD COLUMN cancel_reason TEXT")
+        conn.execute("ALTER TABLE key_events ADD COLUMN cancel_target_code INTEGER")
+        conn.execute("ALTER TABLE key_events ADD COLUMN geometry_id TEXT")
+        if with_origin:
+            conn.execute("ALTER TABLE typing_sessions ADD COLUMN session_origin TEXT NOT NULL DEFAULT 'organic'")
+            conn.execute("ALTER TABLE typing_sessions ADD COLUMN training_run_id TEXT")
+            conn.execute(
+                "INSERT INTO typing_sessions (id, started_at_ms, profile, version_code, git_ref, height_preset, "
+                "session_origin, training_run_id) VALUES (2, 1700000008000, 'standard', 147, 'new', 'tall', 'trainer', 'run1')"
+            )
+        conn.executemany(
+            "INSERT INTO key_events (session_id, ts_ms, event_type, key_code, key_label, canonical_x, canonical_y, "
+            "qwerty_design, height_preset, geometry_id) VALUES (?, 1700000007000, 'tap', 101, 'e', ?, ?, 'a2_nav_strip', 'tall', ?)",
+            [(sid, x, ey, gid) for sid, x, gid in rows],
+        )
+        conn.commit()
+        conn.close()
+        return db_path
+
+    def _report(self, db_path: str, origin: str = "organic") -> str:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = eval_telemetry.analyze(db_path, None, show_samples=False, manifest_path=MANIFEST_PATH, origin=origin)
+        self.assertEqual(0, rc)
+        return buf.getvalue()
+
+    def test_presses_recorded_under_the_build_134_layout_id_count_as_the_current_revision(self):
+        current = eval_telemetry.load_geometry_ids(MANIFEST_PATH)["a2_nav_strip"]
+        digest = current.split(":", 1)[1]
+        _, centers, _ = eval_telemetry.load_geometry_manifest(MANIFEST_PATH)
+        ex, _ = centers["a2_nav_strip"]["e"]
+        # Build 134 named the same geometry `a2_nav_strip:<digest>`; another digest is another revision.
+        rows = [(1, ex + 0.1, current)] * 3 + [(1, ex + 0.1, f"a2_nav_strip:{digest}")] * 3
+        rows += [(1, ex + 0.6, "a2_nav_strip:0000000000000000")] * 4
+        with tempfile.TemporaryDirectory() as tmp:
+            out = self._report(self._v7_db_with_taps(tmp, rows, with_origin=False))
+        self.assertIn("schema v7, PRAGMA user_version=7", out)
+        self.assertIn("a2_nav_strip/tall=4", out)
+        self.assertIn("'e': n=  6  mean_dx=+0.100", out)
+        self.assertEqual("g1:" + digest, eval_telemetry.current_form_geometry_id(f"c16_astra_c:{digest}", {"c16_astra_c"}))
+        self.assertEqual("x_unknown:" + digest, eval_telemetry.current_form_geometry_id("x_unknown:" + digest, {"c16_astra_c"}))
+        self.assertIsNone(eval_telemetry.current_form_geometry_id(None, {"c16_astra_c"}))
+
+    def test_v8_reports_trainer_sessions_apart_from_ordinary_typing(self):
+        current = eval_telemetry.load_geometry_ids(MANIFEST_PATH)["a2_nav_strip"]
+        _, centers, _ = eval_telemetry.load_geometry_manifest(MANIFEST_PATH)
+        ex, _ = centers["a2_nav_strip"]["e"]
+        rows = [(1, ex + 0.1, current)] * 6 + [(2, ex + 0.5, current)] * 7
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = self._v7_db_with_taps(tmp, rows, with_origin=True)
+            organic = self._report(db_path)
+            trainer = self._report(db_path, origin="trainer")
+        self.assertIn("schema v8, PRAGMA user_version=8", organic)
+        self.assertIn("Session origin: organic (1/2 sessions); all origins: organic=1, trainer=1, playground=0", organic)
+        self.assertIn("'e': n=  6  mean_dx=+0.100", organic)
+        self.assertNotIn("mean_dx=+0.500", organic)
+        self.assertIn("Session origin: trainer (1/2 sessions)", trainer)
+        self.assertIn("'e': n=  7  mean_dx=+0.500", trainer)
+        with self.assertRaises(ValueError):
+            eval_telemetry.analyze("unused.db", None, origin="drill")
+
     def test_every_design_names_its_layout_revision(self):
         with open(MANIFEST_PATH, "r", encoding="utf-8") as f:
             manifest = json.load(f)

@@ -1169,8 +1169,10 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
      * Computes per-key touch bias and scatter from surviving tap telemetry (`key_events`).
      *
      * Queries ALL verified surviving taps (`survived = 1`) on the revision of [qwertyDesign] painted
-     * now (`geometry_id`, recorded from v7) at [heightPreset], without arbitrary row cutoffs. Every
-     * letter tap since v4 carries a `tap_token`, so taps with an unknown outcome do not count.
+     * now (`geometry_id`, recorded from v7, under any of [KeyboardLayout.recordedGeometryIds]) at
+     * [heightPreset], without arbitrary row cutoffs, in ordinary typing sessions only: Trainer and
+     * playground presses are practice, not where the user types. Every letter tap since v4 carries
+     * a `tap_token`, so taps with an unknown outcome do not count.
      */
     @Synchronized
     fun computeTouchCalibration(
@@ -1189,22 +1191,28 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         val geomKey = TouchCalibration.profileKey(geometryId, heightPreset)
         // Only presses on the revision of the layout painted now: an earlier revision of the same
         // design put its keys elsewhere, so its presses would bias these keys' centers.
-        val sameGeometry = arrayOf(geometryId, heightPreset)
+        val recordedIds = KeyboardLayout.recordedGeometryIds(qwertyDesign)
+        val sameGeometry = (recordedIds + heightPreset).toTypedArray()
+        val sameGeometryWhere = listOf(
+            "k.geometry_id IN (${recordedIds.joinToString(",") { "?" }})",
+            "k.height_preset = ?",
+            "COALESCE(s.session_origin, '$SESSION_ORIGIN_ORGANIC') = '$SESSION_ORIGIN_ORGANIC'",
+        )
+        val fromOrganicKeyEvents = "FROM $TABLE_KEY_EVENTS k LEFT JOIN $TABLE_SESSIONS s ON s.id = k.session_id"
 
-        val whereClauses = ArrayList<String>(8)
-        whereClauses.add("geometry_id = ?")
-        whereClauses.add("height_preset = ?")
-        whereClauses.add("event_type = 'tap'")
-        whereClauses.add("length(key_label) = 1")
-        whereClauses.add("canonical_x IS NOT NULL")
-        whereClauses.add("canonical_y IS NOT NULL")
-        whereClauses.add("survived = 1")
+        val whereClauses = ArrayList<String>(10)
+        whereClauses.addAll(sameGeometryWhere)
+        whereClauses.add("k.event_type = 'tap'")
+        whereClauses.add("length(k.key_label) = 1")
+        whereClauses.add("k.canonical_x IS NOT NULL")
+        whereClauses.add("k.canonical_y IS NOT NULL")
+        whereClauses.add("k.survived = 1")
 
         val sql = """
-            SELECT lower(key_label), canonical_x, canonical_y
-            FROM $TABLE_KEY_EVENTS
+            SELECT lower(k.key_label), k.canonical_x, k.canonical_y
+            $fromOrganicKeyEvents
             WHERE ${whereClauses.joinToString(" AND ")}
-            ORDER BY id ASC
+            ORDER BY k.id ASC
         """.trimIndent()
 
         db.rawQuery(sql, sameGeometry).use { cursor ->
@@ -1245,15 +1253,13 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         }
         // Space presses, selected apart from letter taps and their filters: where this layout's Space is
         // pressed. Boundary rows are written before the commit, so they give press positions only.
-        val spaceWhere = listOf(
-            "geometry_id = ?",
-            "height_preset = ?",
-            "event_type = 'boundary'",
-            "key_code = ${KeyCode.SPACE}",
-            "canonical_x IS NOT NULL",
+        val spaceWhere = sameGeometryWhere + listOf(
+            "k.event_type = 'boundary'",
+            "k.key_code = ${KeyCode.SPACE}",
+            "k.canonical_x IS NOT NULL",
         )
         val spaceReach = db.rawQuery(
-            "SELECT COUNT(canonical_x), TOTAL(canonical_x), TOTAL(canonical_x * canonical_x) FROM $TABLE_KEY_EVENTS WHERE ${spaceWhere.joinToString(" AND ")}",
+            "SELECT COUNT(k.canonical_x), TOTAL(k.canonical_x), TOTAL(k.canonical_x * k.canonical_x) $fromOrganicKeyEvents WHERE ${spaceWhere.joinToString(" AND ")}",
             sameGeometry,
         ).use { cursor ->
             cursor.moveToFirst()
