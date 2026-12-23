@@ -23,8 +23,24 @@ class VoiceInsertReadbackTest {
         return field.substring((caret - n).coerceAtLeast(0), caret)
     }
 
-    private fun judge(pre: TextEditPlanner.VoiceTargetSnapshot, inserted: String, field: String, post: TextEditPlanner.VoiceTargetSnapshot) =
-        TextEditPlanner.classifyVoiceInsert(pre, inserted, post, before(field, post.selStart, pre, inserted))
+    /**
+     * What `getTextAfterCursor(voiceFollowingTextLength(pre, inserted))` returns from [preField], the
+     * field before the insert, for an extracted window; null for the bounded fallback, which does not read it.
+     */
+    private fun following(pre: TextEditPlanner.VoiceTargetSnapshot, inserted: String, preField: String?): String? {
+        if (pre.source != TextEditPlanner.VoiceTargetSource.EXTRACTED) return null
+        val field = preField ?: pre.fullText!!
+        return field.substring(pre.selEnd).take(TextEditPlanner.voiceFollowingTextLength(pre, inserted))
+    }
+
+    /** [field] is the field after the insert; [preField] the field before it, when the window [pre] shows less. */
+    private fun judge(
+        pre: TextEditPlanner.VoiceTargetSnapshot,
+        inserted: String,
+        field: String,
+        post: TextEditPlanner.VoiceTargetSnapshot,
+        preField: String? = null,
+    ) = TextEditPlanner.classifyVoiceInsert(pre, inserted, post, before(field, post.selStart, pre, inserted), following(pre, inserted, preField))
 
     @Test
     fun commitTextPathConfirmsOnlyACursorMovedOverTheWords() {
@@ -74,9 +90,9 @@ class VoiceInsertReadbackTest {
     @Test
     fun anUnreadableOrCappedReadIsUnconfirmed() {
         val pre = surrounding("ab", 2)
-        assertEquals(VoiceInsertReadback.UNCONFIRMED, TextEditPlanner.classifyVoiceInsert(pre, " hello ", null, "ab hello "))
-        assertEquals(VoiceInsertReadback.UNCONFIRMED, TextEditPlanner.classifyVoiceInsert(pre, " hello ", surrounding("ab hello ", 9), null))
-        assertEquals(VoiceInsertReadback.UNCONFIRMED, TextEditPlanner.classifyVoiceInsert(pre, " hello ", surrounding("ab hello ", 9), "llo "))
+        assertEquals(VoiceInsertReadback.UNCONFIRMED, TextEditPlanner.classifyVoiceInsert(pre, " hello ", null, "ab hello ", null))
+        assertEquals(VoiceInsertReadback.UNCONFIRMED, TextEditPlanner.classifyVoiceInsert(pre, " hello ", surrounding("ab hello ", 9), null, null))
+        assertEquals(VoiceInsertReadback.UNCONFIRMED, TextEditPlanner.classifyVoiceInsert(pre, " hello ", surrounding("ab hello ", 9), "llo ", null))
     }
 
     @Test
@@ -87,10 +103,38 @@ class VoiceInsertReadbackTest {
         val field = prefix + inserted
         assertEquals(
             VoiceInsertReadback.INSERTED,
-            TextEditPlanner.classifyVoiceInsert(pre, inserted, surrounding(field, field.length), field.takeLast(inserted.length + 5)),
+            TextEditPlanner.classifyVoiceInsert(pre, inserted, surrounding(field, field.length), field.takeLast(inserted.length + 5), null),
         )
         // But not when the text before the insertion point changed.
         val changed = "y".repeat(40) + " and them " + inserted
         assertEquals(VoiceInsertReadback.UNCONFIRMED, judge(pre, inserted, changed, surrounding(changed, changed.length)))
     }
+
+    @Test
+    fun aWindowThatEndedBeforeTheFieldDidCannotConfirmAnInsert() {
+        // The editor returns text only through the caret: the field holds `say hello `, the window `say `.
+        val window = extracted("say ", 4)
+        // The insert is ignored, and the planned replacement's caret move shows the old `hello `.
+        assertEquals(
+            VoiceInsertReadback.UNCONFIRMED,
+            judge(window, "hello ", "say hello ", extracted("say hello ", 10), preField = "say hello "),
+        )
+        // Nothing followed the caret: the same read is the words arriving.
+        assertEquals(VoiceInsertReadback.INSERTED, judge(window, "hello ", "say hello ", extracted("say hello ", 10), preField = "say "))
+        // The words arrived in front of the same words: the read cannot tell, so the draft is kept.
+        assertEquals(
+            VoiceInsertReadback.UNCONFIRMED,
+            judge(window, "hello ", "say hello hello ", extracted("say hello ", 10), preField = "say hello "),
+        )
+        // No read of what follows, or one that disagrees with the window: kept.
+        val pre = extracted("say ", 4)
+        val post = extracted("say hello ", 10)
+        assertEquals(VoiceInsertReadback.UNCONFIRMED, TextEditPlanner.classifyVoiceInsert(pre, "hello ", post, "say hello ", null))
+        val mid = extracted("say now", 4)
+        assertEquals(
+            VoiceInsertReadback.UNCONFIRMED,
+            TextEditPlanner.classifyVoiceInsert(mid, "hello ", extracted("say hello now", 10), "say hello ", "later"),
+        )
+    }
+
 }

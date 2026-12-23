@@ -274,11 +274,28 @@ object TextEditPlanner {
      * by inserting, so a cursor moved over exactly the words, with the text before and after them
      * unchanged, shows the insert.
      */
+    /**
+     * How much text after the selection to read before an extracted-window insert
+     * ([classifyVoiceInsert]'s `followingText`): the window's own text after the selection, plus as
+     * much as the insert can lengthen the field, which is how far past the window a read of the field
+     * after the insert can reach.
+     */
+    fun voiceFollowingTextLength(pre: VoiceTargetSnapshot, inserted: String): Int {
+        val window = requireNotNull(pre.fullText) { "voiceFollowingTextLength needs an extracted window" }
+        val growth = inserted.length - (pre.localSelEnd - pre.localSelStart)
+        return window.length - pre.localSelEnd + growth.coerceAtLeast(0)
+    }
+
+    /**
+     * [followingText]: for an extracted window, what the editor returned before the insert for
+     * `getTextAfterCursor(voiceFollowingTextLength(pre, inserted))`; null when not read or unreadable.
+     */
     fun classifyVoiceInsert(
         pre: VoiceTargetSnapshot,
         inserted: String,
         post: VoiceTargetSnapshot?,
         textBeforeCaret: String?,
+        followingText: String?,
     ): VoiceInsertReadback {
         require(inserted.isNotEmpty()) { "empty voice insert" }
         if (post == null) return VoiceInsertReadback.UNCONFIRMED
@@ -292,7 +309,12 @@ object TextEditPlanner {
             }
             val expected = before.substring(0, pre.localSelStart) + inserted + before.substring(pre.localSelEnd)
             return when {
-                after == expected && caretAfterWords -> VoiceInsertReadback.INSERTED
+                after == expected && caretAfterWords ->
+                    if (unchangedFieldCouldRead(before, pre.localSelEnd, after, followingText, voiceFollowingTextLength(pre, inserted))) {
+                        VoiceInsertReadback.UNCONFIRMED
+                    } else {
+                        VoiceInsertReadback.INSERTED
+                    }
                 after == before && post.selStart == pre.selStart && post.selEnd == pre.selEnd -> VoiceInsertReadback.WINDOW_UNCHANGED
                 else -> VoiceInsertReadback.UNCONFIRMED
             }
@@ -308,6 +330,27 @@ object TextEditPlanner {
         } else {
             VoiceInsertReadback.UNCONFIRMED
         }
+    }
+
+    /**
+     * Whether a field the insert left unchanged could also give the [after] read. A window can end
+     * before the field does (an editor that returns text only through the caret), and the planned
+     * replacement moves the caret, so a later read can show text the first one did not. An unchanged
+     * field reads as the window through the selection plus the text the editor reported after it
+     * ([following], asked for [requested] characters; fewer means the field ended). Unknown or
+     * disagreeing coverage counts as could.
+     */
+    private fun unchangedFieldCouldRead(
+        window: String,
+        selEnd: Int,
+        after: String,
+        following: String?,
+        requested: Int,
+    ): Boolean {
+        if (following == null || !following.startsWith(window.substring(selEnd))) return true
+        val unchanged = window.substring(0, selEnd) + following
+        if (unchanged.length < after.length) return following.length >= requested
+        return unchanged.startsWith(after)
     }
 
     private fun voiceBeforeMatches(anchor: VoiceTargetSnapshot, live: VoiceTargetSnapshot): Boolean {
