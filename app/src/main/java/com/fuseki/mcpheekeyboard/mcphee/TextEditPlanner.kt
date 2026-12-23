@@ -470,6 +470,47 @@ object TextEditPlanner {
         )
     }
 
+    /**
+     * UTF-16 length of the code point that ends [textBefore], for one `deleteSurroundingText` call
+     * that removes exactly one code point without splitting a surrogate pair. Editors implement
+     * `deleteSurroundingText` (UTF-16 units) more widely than its code-point form: Google Docs
+     * reports success from the code-point form and keeps its text, and `BaseInputConnection`
+     * answers that form from its own buffer, an empty stand-in for an editor that keeps its text
+     * elsewhere.
+     *
+     * [textBefore] is a read of up to 2 units before the caret. Null when the read failed, or when
+     * it ends with a low surrogate whose partner it does not show: one unit could split a pair, so
+     * nothing may be deleted. An empty read (nothing before the caret) is one unit.
+     */
+    fun utf16LengthOfLastCodePoint(textBefore: CharSequence?): Int? {
+        val n = textBefore?.length ?: return null
+        if (n == 0 || !textBefore[n - 1].isLowSurrogate()) return 1
+        if (n == 1) return null
+        return if (textBefore[n - 2].isHighSurrogate()) 2 else 1
+    }
+
+    /** UTF-16 length of the code point that starts [textAfter]; see [utf16LengthOfLastCodePoint]. */
+    fun utf16LengthOfFirstCodePoint(textAfter: CharSequence?): Int? {
+        val n = textAfter?.length ?: return null
+        if (n == 0 || !textAfter[0].isHighSurrogate()) return 1
+        if (n == 1) return null
+        return if (textAfter[1].isLowSurrogate()) 2 else 1
+    }
+
+    /**
+     * Text known to precede a correction being reverted, for its [ReplacementExpectation]: what
+     * [textBefore] (a read before the caret) shows in front of [deleted], cut from the front so the
+     * read-back window (this text plus the longer of [deleted] and [restored]) asks for no more
+     * than the editor returned. Null when nothing is left or the read does not end with [deleted].
+     */
+    fun revertPrecedingText(textBefore: String?, deleted: String, restored: String): String? {
+        if (textBefore == null || !textBefore.endsWith(deleted)) return null
+        val shown = textBefore.length - deleted.length
+        val keep = textBefore.length - maxOf(deleted.length, restored.length)
+        if (keep <= 0) return null
+        return textBefore.substring(shown - keep, shown)
+    }
+
     fun isValidUtf16Boundary(text: String, index: Int): Boolean {
         if (index < 0 || index > text.length) return false
         if (index == 0 || index == text.length) return true
@@ -621,6 +662,9 @@ object TextEditPlanner {
      * @param followingText text expected immediately after the caret once the edit lands; required
      *   when [deletedAfter] is non-empty, because that half of the edit must be checked too
      * @param followingIsFieldEnd true when [followingText] is everything after the caret in the field
+     * @param caretBefore the editor's collapsed caret (absolute offset) before the edit, or null when
+     *   unknown. With the caret read after the edit it shows whether the deletion landed where the
+     *   text alone cannot, such as a span at the start of the field.
      */
     data class ReplacementExpectation(
         val precedingText: String?,
@@ -629,6 +673,7 @@ object TextEditPlanner {
         val inserted: String,
         val followingText: String?,
         val followingIsFieldEnd: Boolean,
+        val caretBefore: Int?,
     ) {
         init {
             require(deletedAfter.isEmpty() || followingText != null) {
@@ -665,17 +710,21 @@ object TextEditPlanner {
      * Each side is judged on its own: [ReplacementOutcome.APPLIED] needs both sides to show the
      * replacement and neither to also fit the unchanged text (an empty expected remainder in a
      * truncated window fits anything, so it proves nothing). One side replaced and the other
-     * unchanged is a partial edit ([ReplacementOutcome.MISMATCH]).
+     * unchanged is a partial edit ([ReplacementOutcome.MISMATCH]). A known caret before and after
+     * the edit is judged the same way: the caret must have moved by the replacement's length change.
      *
      * @param readBefore text before the caret after the edit (null when unreadable)
      * @param readAfter text after the caret after the edit; only consulted when the edit deleted
      *   after the caret (null when unreadable)
+     * @param caretAfter the editor's collapsed caret after the edit; only consulted with
+     *   [ReplacementExpectation.caretBefore] (null when unreadable)
      */
     fun classifyReplacementReadback(
         deletedOk: Boolean,
         committedOk: Boolean,
         readBefore: String?,
         readAfter: String?,
+        caretAfter: Int?,
         expect: ReplacementExpectation,
     ): ReplacementOutcome {
         val callsOk = deletedOk && committedOk
@@ -700,8 +749,17 @@ object TextEditPlanner {
                 )
             }
         }
+        val caretBefore = expect.caretBefore
+        val position = if (caretBefore != null && caretAfter != null) {
+            val replacedCaret = caretBefore - expect.deletedBefore.length + expect.inserted.length
+            // Equal lengths put the caret in the same place either way: a caret there is no
+            // evidence, but a caret anywhere else still contradicts both outcomes.
+            sideReadback(caretAfter == replacedCaret, caretAfter == caretBefore).takeUnless { it == SideReadback.EITHER }
+        } else {
+            null
+        }
         val afterUnread = expect.deletedAfter.isNotEmpty() && readAfter == null
-        val sides = listOfNotNull(before, after)
+        val sides = listOfNotNull(before, after, position)
         return when {
             SideReadback.NEITHER in sides -> ReplacementOutcome.MISMATCH
             SideReadback.REPLACED in sides && SideReadback.UNCHANGED in sides -> ReplacementOutcome.MISMATCH
