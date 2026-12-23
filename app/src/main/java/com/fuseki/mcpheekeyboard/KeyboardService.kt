@@ -514,7 +514,11 @@ class KeyboardService :
                     voiceSession = snapshot
                     // An ended session leaves its draft until Cancel or a confirmed insert clears it.
                     if (snapshot.isActive && isUserUnlocked() && ::prefsStore.isInitialized) {
-                        saveVoiceDraft(if (isSensitiveFieldSession()) null else snapshot.persistableDraft)
+                        if (isSensitiveFieldSession()) {
+                            saveVoiceDraft(null)
+                        } else {
+                            saveVoiceDraft(snapshot.persistableDraft, snapshot.insertUnconfirmed)
+                        }
                     }
                     renderStrip()
                 }
@@ -3474,8 +3478,8 @@ class KeyboardService :
     }
 
     /** Saves or deletes the unsent draft; a failed write is reported, since a deleted draft must stay deleted. */
-    private fun saveVoiceDraft(text: String?) {
-        if (!voiceDraftStore.save(text)) {
+    private fun saveVoiceDraft(text: String?, insertUnconfirmed: Boolean = false) {
+        if (!voiceDraftStore.save(text, insertUnconfirmed)) {
             Log.e(TAG, "VOICE_DRAFT_WRITE_FAILED delete=${text == null}")
             showTransientNotice(if (text == null) "Voice draft not deleted from storage" else "Voice draft not saved")
         }
@@ -3534,7 +3538,8 @@ class KeyboardService :
         if (recoveredDraft != null) {
             // Nothing records which field an earlier process's draft was spoken for, so it opens
             // paused and reaches this field only through an explicit Insert here.
-            if (vc.restorePausedDraft(recoveredDraft, recovered = true)) {
+            val unconfirmed = voiceDraftStore.draftInsertUnconfirmed
+            if (vc.restorePausedDraft(recoveredDraft, recovered = true, insertUnconfirmed = unconfirmed)) {
                 recordUiTelemetry("voice_dictation", "recover_draft")
             }
             return
@@ -3645,10 +3650,13 @@ class KeyboardService :
             showTransientNotice("Voice canceled in private field")
             return
         }
+        // The whole transcript, final words included, is on disk before the editor is touched.
+        val wasUnconfirmed = voiceDraftStore.draft == spokenText && voiceDraftStore.draftInsertUnconfirmed
+        saveVoiceDraft(spokenText, wasUnconfirmed)
         val ic = currentInputConnection
         if (ic == null) {
             Log.w(TAG, "VOICE_COMMIT_ABORTED reason=no_input_connection")
-            voiceController?.restorePausedDraft(spokenText)
+            voiceController?.restorePausedDraft(spokenText, insertUnconfirmed = wasUnconfirmed)
             showTransientNotice("Voice kept: no active text field")
             return
         }
@@ -3661,14 +3669,14 @@ class KeyboardService :
         if (!sameField) {
             // The words were meant for another field or cursor; only Insert here sends them here.
             Log.w(TAG, "VOICE_COMMIT_ABORTED reason=target_not_anchored")
-            voiceController?.restorePausedDraft(spokenText)
+            voiceController?.restorePausedDraft(spokenText, insertUnconfirmed = wasUnconfirmed)
             showTransientNotice("Field changed \u2014 tap Insert here to commit")
             return
         }
         when (val check = TextEditPlanner.verifyVoiceCommitTarget(anchor!!.target, liveTarget)) {
             is TextEditPlanner.VoiceTargetVerification.Rejected -> {
                 Log.w(TAG, "VOICE_COMMIT_ABORTED reason=${check.reason}")
-                voiceController?.restorePausedDraft(spokenText)
+                voiceController?.restorePausedDraft(spokenText, insertUnconfirmed = wasUnconfirmed)
                 showTransientNotice("Field changed \u2014 tap Insert here to commit")
                 return
             }
@@ -3694,7 +3702,8 @@ class KeyboardService :
         if (verifiedLive.source == TextEditPlanner.VoiceTargetSource.EXTRACTED) {
             val currentText = verifiedLive.fullText ?: run {
                 Log.w(TAG, "VOICE_COMMIT_ABORTED reason=missing_extracted_text")
-                showTransientNotice("Voice edit failed; try again")
+                voiceController?.restorePausedDraft(spokenText, insertUnconfirmed = wasUnconfirmed)
+                showTransientNotice("Voice edit failed; draft kept")
                 return
             }
             val selLo = verifiedLive.localSelStart
@@ -3712,7 +3721,7 @@ class KeyboardService :
             )
             if (plan == null) {
                 Log.w(TAG, "VOICE_COMMIT_ABORTED reason=plan_rejected")
-                voiceController?.restorePausedDraft(spokenText)
+                voiceController?.restorePausedDraft(spokenText, insertUnconfirmed = wasUnconfirmed)
                 showTransientNotice("Voice edit failed; draft kept")
                 return
             }
@@ -3730,7 +3739,7 @@ class KeyboardService :
             invalidateLocalTypingState()
             if (!commitPlannedReplacement(ic, verifiedLive.baseOffset, plan)) {
                 Log.w(TAG, "VOICE_COMMIT_ABORTED reason=planned_commit_failed")
-                voiceController?.restorePausedDraft(spokenText)
+                voiceController?.restorePausedDraft(spokenText, insertUnconfirmed = wasUnconfirmed)
                 showTransientNotice("Voice edit failed; draft kept")
                 return
             }
@@ -3757,19 +3766,40 @@ class KeyboardService :
             composingWord.finish(ic)
             if (!ic.commitText(formatted, 1)) {
                 Log.w(TAG, "VOICE_COMMIT_ABORTED reason=commit_text_failed")
-                voiceController?.restorePausedDraft(spokenText)
+                voiceController?.restorePausedDraft(spokenText, insertUnconfirmed = wasUnconfirmed)
                 showTransientNotice("Voice edit failed; draft kept")
                 return
             }
             currentFieldLooksEmpty = false
         }
-        // An editor can accept a commit and drop it; the draft stays until the text is read back.
-        if (ic.getTextBeforeCursor(formatted.length, 0)?.toString() != formatted) {
-            Log.w(TAG, "VOICE_COMMIT_UNVERIFIED chars=${formatted.length}")
+        // An editor can accept a commit and drop or rewrite it; the draft stays until a read shows
+        // where the words went.
+        val readback = TextEditPlanner.classifyVoiceInsert(
+            pre = verifiedLive,
+            inserted = formatted,
+            post = readVoiceTargetSnapshot(ic),
+            textBeforeCaret = ic.getTextBeforeCursor(formatted.length + before.length, 0)?.toString(),
+        )
+        if (readback != TextEditPlanner.VoiceInsertReadback.INSERTED) {
+            Log.w(TAG, "VOICE_COMMIT_READBACK result=$readback chars=${formatted.length}")
             discardUndo()
             clearAutoInsertedSpace()
-            voiceController?.restorePausedDraft(spokenText)
-            showTransientNotice("Voice insert not confirmed; draft kept")
+            val (outcome, code) = when (readback) {
+                TextEditPlanner.VoiceInsertReadback.INSERTED_CHANGED -> "applied" to "READBACK_TRANSFORMED"
+                TextEditPlanner.VoiceInsertReadback.NOT_APPLIED -> "editor_rejected" to "READBACK_UNCHANGED"
+                else -> "unverified" to "READBACK_UNCONFIRMED"
+            }
+            when (readback) {
+                TextEditPlanner.VoiceInsertReadback.INSERTED_CHANGED -> saveVoiceDraft(null)
+                TextEditPlanner.VoiceInsertReadback.NOT_APPLIED -> {
+                    voiceController?.restorePausedDraft(spokenText, insertUnconfirmed = wasUnconfirmed)
+                    showTransientNotice("Voice insert ignored by the field; draft kept")
+                }
+                else -> {
+                    voiceController?.restorePausedDraft(spokenText, insertUnconfirmed = true)
+                    showTransientNotice("Voice insert not confirmed; draft kept")
+                }
+            }
             recordCorrectionTelemetry(
                 kind = "voice_commit",
                 operationId = voiceOpId,
@@ -3777,15 +3807,13 @@ class KeyboardService :
                 afterWord = spokenText,
                 contextBefore = before,
                 contextAfter = after,
-                outcome = "unverified",
-                errorCode = "READBACK_MISMATCH",
+                outcome = outcome,
+                errorCode = code,
             )
             renderStrip()
             return
         }
-        if (isUserUnlocked() && ::prefsStore.isInitialized) {
-            saveVoiceDraft(null)
-        }
+        saveVoiceDraft(null)
 
         if (addTrailingSpace && formatted.endsWith(" ")) {
             val spaceAnchor = if (voicePostCaret != null) {

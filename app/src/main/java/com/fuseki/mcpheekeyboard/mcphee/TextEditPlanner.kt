@@ -249,6 +249,54 @@ object TextEditPlanner {
         return VoiceTargetVerification.Verified
     }
 
+    /** What a field read after a voice insert shows. */
+    enum class VoiceInsertReadback {
+        /** The words sit before the cursor, exactly as sent. */
+        INSERTED,
+
+        /** The editor took an insert of the same length at the cursor and rewrote some characters. */
+        INSERTED_CHANGED,
+
+        /** The field reads as it did before the insert: nothing arrived, so sending again is safe. */
+        NOT_APPLIED,
+
+        /** Something changed that proves neither: the words may be in the field. */
+        UNCONFIRMED,
+    }
+
+    /**
+     * Judges an insert of [inserted] at [pre] from the field read afterwards: [post], and
+     * [textBeforeCaret] as returned for `inserted.length + pre.beforeSnippet.length` characters.
+     * An insert counts only when the cursor moved by its length, the text before the insertion
+     * point and after the cursor are as they were, and the inserted span has its length: a matching
+     * suffix alone is not enough, since the field may already have ended with those words, and the
+     * cursor alone is not enough either, since the replacement path moves it itself.
+     */
+    fun classifyVoiceInsert(
+        pre: VoiceTargetSnapshot,
+        inserted: String,
+        post: VoiceTargetSnapshot?,
+        textBeforeCaret: String?,
+    ): VoiceInsertReadback {
+        require(inserted.isNotEmpty()) { "empty voice insert" }
+        if (post == null) return VoiceInsertReadback.UNCONFIRMED
+        val expectedCaret = pre.selStart + inserted.length
+        if (post.selStart == expectedCaret && post.selEnd == expectedCaret &&
+            textBeforeCaret != null && textBeforeCaret.length >= inserted.length
+        ) {
+            val prefix = textBeforeCaret.substring(0, textBeforeCaret.length - inserted.length)
+            val span = textBeforeCaret.substring(textBeforeCaret.length - inserted.length)
+            val beforeIntact = if (pre.selStart == 0) prefix.isEmpty() else pre.beforeSnippet.endsWith(prefix)
+            if (beforeIntact && voiceAfterMatches(pre, post)) {
+                return if (span == inserted) VoiceInsertReadback.INSERTED else VoiceInsertReadback.INSERTED_CHANGED
+            }
+        }
+        if (verifyVoiceCommitTarget(pre, post) == VoiceTargetVerification.Verified) {
+            return VoiceInsertReadback.NOT_APPLIED
+        }
+        return VoiceInsertReadback.UNCONFIRMED
+    }
+
     private fun voiceBeforeMatches(anchor: VoiceTargetSnapshot, live: VoiceTargetSnapshot): Boolean {
         if (anchor.selStart == 0) {
             return anchor.beforeSnippet.isEmpty() && live.beforeSnippet.isEmpty()

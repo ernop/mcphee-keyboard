@@ -40,6 +40,10 @@ data class VoiceSessionSnapshot(
     val targetChanged: Boolean = false,
     /** The draft was left by an earlier keyboard process, so where it was spoken is unknown. */
     val recoveredDraft: Boolean = false,
+    /** Words shown as a partial were dropped by the recognizer; Insert stops to say so first. */
+    val wordsLost: Boolean = false,
+    /** An earlier insert of this draft could not be read back, so the field may already hold it. */
+    val insertUnconfirmed: Boolean = false,
 ) {
     val isActive: Boolean get() = state != VoiceSessionState.IDLE
     val isCapturing: Boolean
@@ -222,6 +226,8 @@ class VoiceDictationController internal constructor(
     private var errorMessage: String? = null
     private var targetChanged: Boolean = false
     private var recoveredDraft: Boolean = false
+    private var wordsLost: Boolean = false
+    private var insertUnconfirmed: Boolean = false
     private var finishIntent: FinishIntent = FinishIntent.COMMIT
     private val finalizedSegments = ArrayList<String>()
     private var latestPartial: String = ""
@@ -246,6 +252,8 @@ class VoiceDictationController internal constructor(
         errorMessage = errorMessage,
         targetChanged = targetChanged,
         recoveredDraft = recoveredDraft,
+        wordsLost = wordsLost,
+        insertUnconfirmed = insertUnconfirmed,
     )
 
     fun hasRecordAudioPermission(): Boolean = factory.hasRecordAudioPermission()
@@ -271,14 +279,21 @@ class VoiceDictationController internal constructor(
         errorMessage = null
         targetChanged = false
         recoveredDraft = false
+        wordsLost = false
+        insertUnconfirmed = false
         return beginRecognizerPass(isRearm = false)
     }
 
     /**
      * Shows [draftText] paused, without opening the microphone, for an explicit Insert here.
-     * [recovered] marks a draft left by an earlier keyboard process rather than a failed insert.
+     * [recovered] marks a draft left by an earlier keyboard process rather than a failed insert;
+     * [insertUnconfirmed] marks one whose insert may have reached the field.
      */
-    fun restorePausedDraft(draftText: String, recovered: Boolean = false): Boolean {
+    fun restorePausedDraft(
+        draftText: String,
+        recovered: Boolean = false,
+        insertUnconfirmed: Boolean = false,
+    ): Boolean {
         val trimmed = draftText.trim()
         if (trimmed.isEmpty() || sessionState != VoiceSessionState.IDLE) return false
         currentSessionId++
@@ -291,6 +306,8 @@ class VoiceDictationController internal constructor(
         errorMessage = null
         targetChanged = true
         recoveredDraft = recovered
+        wordsLost = false
+        this.insertUnconfirmed = insertUnconfirmed
         sessionState = VoiceSessionState.PAUSED
         emitSnapshot()
         return true
@@ -370,9 +387,19 @@ class VoiceDictationController internal constructor(
      *   commits all finalized segments. A second tap while finalizing waits for the same last words.
      * - While finalizing for a pause: commits once the last words arrive, instead of pausing.
      * - While paused or interrupted: commits all finalized segments immediately.
+     * - When the recognizer dropped words it had shown, the first Insert stops to say so instead,
+     *   and the next one commits.
      */
     fun stop() {
         if (sessionState == VoiceSessionState.IDLE) return
+        val nothingInFlight = sessionState == VoiceSessionState.PAUSED ||
+            sessionState == VoiceSessionState.INTERRUPTED ||
+            sessionState == VoiceSessionState.REARMING ||
+            (sessionState != VoiceSessionState.FINISHING && recognizer == null)
+        if (wordsLost && nothingInFlight) {
+            reportLostWords()
+            return
+        }
 
         if (sessionState == VoiceSessionState.PAUSED || sessionState == VoiceSessionState.INTERRUPTED) {
             val sid = currentSessionId
@@ -466,6 +493,10 @@ class VoiceDictationController internal constructor(
                 enterPaused()
                 return
             }
+            if (wordsLost) {
+                reportLostWords()
+                return
+            }
             val joined = VoiceTextFormatter.joinSegments(finalizedSegments)
             val restarts = restartCount
             resetToIdle()
@@ -485,6 +516,23 @@ class VoiceDictationController internal constructor(
             resetToIdle()
             callback.onVoiceError(failure.code, failure.message)
         }
+    }
+
+    /** Words were dropped earlier in the session: the draft stays unsent until Insert is tapped again. */
+    private fun reportLostWords() {
+        logWarn("VOICE_INSERT_HELD code=${TAIL_LOST.code} sid=$currentSessionId segs=${finalizedSegments.size}")
+        if (finalizedSegments.isEmpty()) {
+            resetToIdle()
+            callback.onVoiceError(TAIL_LOST.code, TAIL_LOST.message)
+        } else {
+            enterInterrupted(TAIL_LOST.code, TAIL_LOST.message)
+        }
+    }
+
+    /** A partial the recognizer showed was dropped without a final result while dictation goes on. */
+    private fun markWordsLost(sid: Long, reason: String) {
+        wordsLost = true
+        logWarn("VOICE_TAIL_LOST sid=$sid reason=$reason segs=${finalizedSegments.size}")
     }
 
     /** Immediately aborts voice input and discards all buffered text without touching the host field. */
@@ -621,6 +669,7 @@ class VoiceDictationController internal constructor(
         }
 
         if (!isCapturing) return
+        if (tailLost) markWordsLost(sid, reason = "empty_final")
         scheduleRearm(sid, reason = if (trimmed.isNotEmpty()) "segment_end" else "session_end")
     }
 
@@ -645,6 +694,7 @@ class VoiceDictationController internal constructor(
         // Long pause without speech: keep the session alive and rearm, as long as the recognizer
         // actually became ready (preventing a tight restart loop on broken services).
         if (isSilenceBoundary && isCapturing && readySinceStart) {
+            if (latestPartial.isNotEmpty()) markWordsLost(sid, reason = code)
             latestPartial = ""
             logInfo("VOICE_SILENCE_REARM sid=$sid code=$code segs=${finalizedSegments.size}")
             scheduleRearm(sid, reason = code)
@@ -681,6 +731,7 @@ class VoiceDictationController internal constructor(
     private fun enterInterrupted(code: String, msg: String) {
         clearTimers()
         teardownRecognizer()
+        if (code == TAIL_LOST.code) wordsLost = false
         latestPartial = ""
         errorCode = code
         errorMessage = msg
@@ -727,6 +778,8 @@ class VoiceDictationController internal constructor(
         errorMessage = null
         targetChanged = false
         recoveredDraft = false
+        wordsLost = false
+        insertUnconfirmed = false
         finishIntent = FinishIntent.COMMIT
         if (emit) emitSnapshot()
     }

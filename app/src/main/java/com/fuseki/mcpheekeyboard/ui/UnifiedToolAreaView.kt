@@ -1615,6 +1615,12 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             } else if (session.targetChanged) {
                 append("  \u00b7  field changed")
             }
+            if (session.insertUnconfirmed) {
+                append("  \u00b7  insert unconfirmed")
+            }
+            if (session.wordsLost) {
+                append("  \u00b7  words lost")
+            }
         }
         voiceStatusText.text = statusLine
         voiceStatusText.setTextColor(statusColor)
