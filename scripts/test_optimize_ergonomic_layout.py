@@ -19,15 +19,15 @@ FOUR = [1.0, 1.0, 1.0, 1.08]
 
 
 def key_events_db(path, taps):
-    """A pulled-database stand-in holding [taps] as
-    (design, width, height, row, center_y, rect_height, ts, adapt_mode, adapted_active, layout) rows."""
+    """A pulled-database stand-in holding [taps] as (session, design, width, height, row, center_y,
+    rect_height, ts, adapt_mode, adapted_active, layout) rows."""
     con = sqlite3.connect(path)
     con.execute(
-        "CREATE TABLE key_events (qwerty_design TEXT, kb_width_px INTEGER, kb_height_px INTEGER, key_row INTEGER, "
-        "key_center_y REAL, key_height_px REAL, ts_ms INTEGER, touch_adapt_mode TEXT, adapted_active INTEGER, "
-        "layout TEXT, number_row INTEGER)"
+        "CREATE TABLE key_events (session_id INTEGER, qwerty_design TEXT, kb_width_px INTEGER, kb_height_px INTEGER, "
+        "key_row INTEGER, key_center_y REAL, key_height_px REAL, ts_ms INTEGER, touch_adapt_mode TEXT, "
+        "adapted_active INTEGER, layout TEXT, number_row INTEGER)"
     )
-    con.executemany("INSERT INTO key_events VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)", taps)
+    con.executemany("INSERT INTO key_events VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)", taps)
     con.commit()
     con.close()
 
@@ -75,54 +75,66 @@ class LoadBoardTest(unittest.TestCase):
 
 
 class MeasuredRowsTest(unittest.TestCase):
-    CENTERS = [86.43, 248.41, 410.39, 586.86]
+    NEW = [(86.43, 137), (248.41, 137), (410.39, 137), (586.86, 166)]
+    OLD = [(86.43, 137), (248.41, 137), (410.39, 137), (577.86, 148)]
 
-    def drawn(self, design, size=(1008, 700), ts=100, bottom=(166, 586.86)):
+    @staticmethod
+    def session(sid, design, rows, ts, size=(1008, 700), mode="off", active=None, layout="QWERTY", repeat=2):
         w, h = size
-        out = [(design, w, h, r, y, 137, ts, "off", None, "QWERTY") for r, y in enumerate(self.CENTERS[:3])]
-        out.append((design, w, h, 3, bottom[1], bottom[0], ts, "off", None, "QWERTY"))
-        return out
+        return [(sid, design, w, h, r, y, kh, ts + r, mode, active, layout) for r, (y, kh) in enumerate(rows)] * repeat
 
-    def test_rows_come_from_drawn_keys_of_designs_with_the_same_row_heights(self):
-        self.assertEqual(FOUR, MANIFEST["designs"]["compact_16_astra"]["rowHeights"])
-        taps = self.drawn("c16_astra_c") * 3  # a historical id, mapped to compact_16_astra
-        # Reshaped by visible adaptation, or adaptation unknown: not the drawn rows.
-        taps += [("c16_astra_c", 1008, 700, r, 10.0, 90, 200, "visible", 1, "QWERTY") for r in range(4)] * 9
-        taps += [("c16_astra_c", 1008, 700, r, 10.0, 90, 200, "visible", None, "QWERTY") for r in range(4)] * 9
-        # A symbol layer, an unknown design, and a design with other row heights, more often tapped.
-        taps += [("c16_astra_c", 1008, 700, r, 20.0, 137, 200, "off", None, "SYMBOLS_1") for r in range(4)] * 9
-        taps += [("not_a_design", 1008, 700, r, 30.0, 137, 200, "off", None, "QWERTY") for r in range(4)] * 9
-        other = next(d for d, e in MANIFEST["designs"].items() if e["rowHeights"] != FOUR)
-        taps += [(other, 1008, 700, r, 40.0, 137, 200, "off", None, "QWERTY") for r in range(4)] * 9
-        # Adaptation on but not yet active still draws the keys.
-        taps += [("compact_16_astra", 1008, 700, r, y, 137, 50, "visible", 0, "QWERTY") for r, y in enumerate(self.CENTERS[:3])]
+    def measure(self, taps):
         tmp, db = fixture("t.db", taps)
         with tmp:
-            centers, size, n, spreads = opt.measured_rows(db, MANIFEST, FOUR)
+            return opt.measured_rows(db, MANIFEST, FOUR)
+
+    def test_the_newest_session_that_drew_every_row_decides(self):
+        self.assertEqual(FOUR, MANIFEST["designs"]["compact_16_astra"]["rowHeights"])
+        # Many older sessions under a historical id drew the bottom row shorter; the newest drew it taller.
+        taps = []
+        for sid in range(1, 6):
+            taps += self.session(sid, "c16_astra_c", self.OLD, ts=sid * 100)
+        taps += self.session(6, "compact_16_astra", self.NEW, ts=1000)
+        taps += self.session(7, "compact_16_arc", self.NEW, ts=900)
+        centers, size, n = self.measure(taps)
         self.assertEqual((1008, 700), size)
-        self.assertEqual(15, n)
-        self.assertEqual([0.0] * 4, spreads)
-        for got, want in zip(centers, self.CENTERS):
+        self.assertEqual(2, n)
+        for got, (want, _) in zip(centers, self.NEW):
             self.assertAlmostEqual(want / 700, got)
 
-    def test_a_redrawn_row_is_measured_as_last_drawn(self):
-        # The bottom row grew from 148 to 166 px in a later build; older taps are the majority.
-        taps = self.drawn("compact_16_arc", ts=10, bottom=(148, 577.86)) * 5 + self.drawn("compact_16_arc", ts=20)
-        tmp, db = fixture("t.db", taps)
-        with tmp:
-            centers, _, _, _ = opt.measured_rows(db, MANIFEST, FOUR)
+    def test_a_newer_session_counts_only_if_it_tapped_every_row_on_drawn_keys(self):
+        taps = self.session(1, "compact_16_arc", self.OLD, ts=100)
+        # Newer, but missing the bottom row; reshaped by visible adaptation; adaptation unknown;
+        # a symbol layer; an unknown design; a design with other row heights.
+        taps += self.session(2, "compact_16_arc", self.NEW[:3], ts=200)
+        taps += self.session(3, "compact_16_arc", self.NEW, ts=300, mode="visible", active=1)
+        taps += self.session(4, "compact_16_arc", self.NEW, ts=400, mode="visible", active=None)
+        taps += self.session(5, "compact_16_arc", self.NEW, ts=500, layout="SYMBOLS_1")
+        taps += self.session(6, "not_a_design", self.NEW, ts=600)
+        other = next(d for d, e in MANIFEST["designs"].items() if e["rowHeights"] != FOUR)
+        taps += self.session(7, other, self.NEW, ts=700)
+        # A row with two rectangles in one session is not one drawing.
+        taps += self.session(8, "compact_16_arc", self.NEW, ts=800)
+        taps.append((8, "compact_16_arc", 1008, 700, 3, 577.86, 148, 803, "off", None, "QWERTY"))
+        centers, _, n = self.measure(taps)
+        self.assertEqual(1, n)
+        self.assertAlmostEqual(577.86 / 700, centers[3])
+        # Adaptation on but not yet active still draws the keys.
+        centers, _, _ = self.measure(taps + self.session(9, "compact_16_arc", self.NEW, ts=900, mode="visible", active=0))
         self.assertAlmostEqual(586.86 / 700, centers[3])
-        self.assertAlmostEqual(86.43 / 700, centers[0])
 
-    def test_the_most_tapped_size_wins_and_a_missing_row_is_refused(self):
-        taps = self.drawn("compact_16_arc") * 2 + self.drawn("compact_16_arc", size=(1008, 632))
-        tmp, db = fixture("t.db", taps)
+    def test_rows_at_other_positions_are_another_drawing(self):
+        moved = [(y + 5, kh) for y, kh in self.NEW]
+        taps = self.session(1, "compact_16_arc", self.NEW, ts=100) + self.session(2, "compact_16_arc", moved, ts=200)
+        centers, _, n = self.measure(taps)
+        self.assertEqual(1, n)
+        self.assertAlmostEqual(91.43 / 700, centers[0])
+
+    def test_no_complete_session_is_refused(self):
+        with self.assertRaises(ValueError):
+            self.measure(self.session(1, "compact_16_arc", self.NEW[:3], ts=100))
+        tmp, db = fixture("t.db", self.session(1, "compact_16_arc", self.NEW, ts=100))
         with tmp:
-            self.assertEqual((1008, 700), opt.measured_rows(db, MANIFEST, FOUR)[1])
-        tmp, db = fixture("t.db", self.drawn("compact_16_arc")[:3])
-        with tmp:
-            with self.assertRaises(ValueError):
-                opt.measured_rows(db, MANIFEST, FOUR)
             with self.assertRaises(ValueError):
                 opt.measured_rows(db, MANIFEST, [9.0])
 
