@@ -347,9 +347,9 @@ class PersonalTypingModel private constructor(
             unigramCounts.putAll(sessionUnigramCounts)
             var totalTokens = sessionTotalTokens
             val charConfusions = IntArray(26 * 26)
-            // Typo -> corrected word (lowercase) -> accepts; the corrected word's own casing is kept apart.
+            // Typo -> corrected word (lowercase) -> accepts; the casing each pair was accepted in is kept apart.
             val pairAccepts = HashMap<String, HashMap<String, Int>>()
-            val targetCasing = HashMap<String, HashMap<String, Int>>()
+            val pairCasing = HashMap<Pair<String, String>, HashMap<String, Int>>()
             val remainingLegacyReverts = HashMap(legacyRevertPairCounts)
             val restored = HashSet<String>()
             val manuallyCorrected = HashSet<String>()
@@ -443,7 +443,7 @@ class PersonalTypingModel private constructor(
                     // A correction takes the typed word's capitals (a sentence start, Shift), which say
                     // nothing about the corrected word's own casing.
                     if (!capitalsCopiedFromTyped(entry.beforeRaw, entry.afterDisplay)) {
-                        val forms = targetCasing.getOrPut(afterLow) { HashMap() }
+                        val forms = pairCasing.getOrPut(before to afterLow) { HashMap() }
                         forms[entry.afterDisplay] = (forms[entry.afterDisplay] ?: 0) + 1
                     }
                 }
@@ -477,7 +477,7 @@ class PersonalTypingModel private constructor(
                     }
                 }
                 if (bestTarget != null && bestCount > 0) {
-                    val display = targetCasing[bestTarget]?.let { selectCanonicalSurface(bestTarget, it) } ?: bestTarget
+                    val display = pairCasing[beforeLow to bestTarget]?.let { selectCanonicalSurface(bestTarget, it) } ?: bestTarget
                     verifiedPairs[beforeLow] = display to bestCount
                 }
             }
@@ -603,14 +603,15 @@ class PersonalTypingModel private constructor(
         }
 
         /**
-         * True when [after]'s capitals are the ones a correction copies from [typed]: a first capital,
-         * or all capitals, that the typed word had too.
+         * True when [after]'s casing may be partly copied from [typed]: the typed word's first capital
+         * (or all capitals) is put on the correction, so its first letter's own case is unknown. Inner
+         * capitals then come with the lexicon's or the user's spelling, which the suggester uses.
          */
         internal fun capitalsCopiedFromTyped(typed: String, after: String): Boolean {
             if (after.none { it.isUpperCase() } || typed.isEmpty()) return false
             val typedAllCaps = typed.count { it.isLetter() } >= 2 && typed.none { it.isLowerCase() }
             if (typedAllCaps && after.none { it.isLowerCase() }) return true
-            return typed[0].isUpperCase() && after[0].isUpperCase() && after.drop(1).none { it.isUpperCase() }
+            return typed[0].isUpperCase() && after[0].isUpperCase()
         }
 
         /** A word of committed text: its lowercase key, its form as written, and whether a sentence starts with it. */

@@ -722,11 +722,15 @@ class TapWordSuggester private constructor(
                 val targetEntry = entryByLower[targetLow]
                 val rank = targetEntry?.rank ?: 1_500
                 val wid = targetEntry?.wordId ?: -1
-                // Without casing of its own from the corrections, the word is written as the lexicon or the user's lists write it.
+                // Without casing of its own from the corrections, the word is written as the user saved it,
+                // else as an unambiguous lexicon entry writes it.
                 val display = if (target != targetLow) {
                     target
                 } else {
-                    targetEntry?.display ?: overlay.customLowerToDisplay[targetLow] ?: overlay.contactLowerToDisplay[targetLow] ?: target
+                    overlay.customLowerToDisplay[targetLow]
+                        ?: overlay.contactLowerToDisplay[targetLow]
+                        ?: targetEntry?.takeIf { !it.ambiguous }?.display
+                        ?: target
                 }
                 val styled = styleCandidate(rawWord, display)
                 val repeatBonus = (ln(1.0 + count.toDouble()).toFloat() * 0.65f).coerceAtMost(1.8f)

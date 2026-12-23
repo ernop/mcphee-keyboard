@@ -405,4 +405,32 @@ class PersonalTypingModelTest {
         assertEquals("Calendar", suggester.suggestForBoundary("Calnedar").first().word)
     }
 
+
+    @Test
+    fun aCorrectionsCasingIsItsOwnAndASavedSpellingWinsOverTheLexicon() {
+        val knowledge = com.fuseki.mcpheekeyboard.knowledge.InMemoryPersonalKnowledge()
+        knowledge.addCustomWord("McPhee")
+        knowledge.addCustomWord("May")
+        val snap = knowledge.snapshot()
+        val suggester = loadSuggester()
+        suggester.updateUserLists(snap.customWords.values, snap.ignoredWords)
+        val builder = PersonalTypingModel.Builder(isVerifiedWord = { w -> suggester.isVerifiedWord(w) })
+        // A typed capital put on a word with inner capitals: the first letter's case is unknown.
+        repeat(2) { builder.addCorrection(PersonalTypingModel.CorrectionSample("auto_correct", "Mcphe", "McPhee")) }
+        // Two typos of one word, accepted in different casings: each keeps its own.
+        repeat(2) { builder.addCorrection(PersonalTypingModel.CorrectionSample("tap_suggestion_accepted", "polsih", "polish")) }
+        repeat(3) { builder.addCorrection(PersonalTypingModel.CorrectionSample("tap_suggestion_accepted", "polsihh", "Polish")) }
+        // Accepted only at sentence starts: written as the user saved it.
+        repeat(2) { builder.addCorrection(PersonalTypingModel.CorrectionSample("auto_correct", "Mya", "May")) }
+        val model = builder.build()
+        assertEquals("mcphee" to 2, model.verifiedCorrection("mcphe"))
+        assertEquals("polish" to 2, model.verifiedCorrection("polsih"))
+        assertEquals("Polish" to 3, model.verifiedCorrection("polsihh"))
+        assertEquals("may" to 2, model.verifiedCorrection("mya"))
+
+        suggester.updatePersonalModel(model)
+        assertEquals("McPhee", suggester.suggestForBoundary("mcphe", previousWord = "dear").first().word)
+        assertEquals("May", suggester.suggestForBoundary("mya", previousWord = "since").first().word)
+    }
+
 }
