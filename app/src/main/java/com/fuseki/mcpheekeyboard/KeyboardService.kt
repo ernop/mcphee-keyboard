@@ -2576,15 +2576,27 @@ class KeyboardService :
      * True, after saying so, during a Trainer drill: practice words and choices must not change the
      * personal dictionary or style rules that real typing uses.
      */
-    private fun refusePersonalEditDuringTrainer(controlId: String, action: String): Boolean {
-        if (activeTrainerSpec == null) return false
-        recordUiTelemetry(controlId, action, outcome = "aborted", errorCode = "TRAINER_SESSION")
-        showTransientNotice("Not saved during practice")
+    /**
+     * Personal knowledge is never changed from a Trainer drill, or from a private field (password,
+     * incognito, after a sensitive paste), whose words must not shape anything that outlasts it.
+     */
+    private fun refusePersonalEdit(controlId: String, action: String): Boolean {
+        when {
+            activeTrainerSpec != null -> {
+                recordUiTelemetry(controlId, action, outcome = "aborted", errorCode = "TRAINER_SESSION")
+                showTransientNotice("Not saved during practice")
+            }
+            isSensitiveFieldSession() -> {
+                recordUiTelemetry(controlId, action, outcome = "aborted", errorCode = "SENSITIVE_FIELD")
+                showTransientNotice("Not saved in a private field")
+            }
+            else -> return false
+        }
         return true
     }
 
     override fun onAddActiveWordToDict(word: String, generation: Long) {
-        if (refusePersonalEditDuringTrainer("active_strip_dict_add", "add")) return
+        if (refusePersonalEdit("active_strip_dict_add", "add")) return
         val bindingGen = activeSuggestionBinding?.generation
         if (generation != inputGeneration || (bindingGen != null && generation != bindingGen)) {
             recordUiTelemetry("active_strip_dict_add", "add", outcome = "aborted_stale", errorCode = "STALE_GENERATION")
@@ -2620,7 +2632,7 @@ class KeyboardService :
     }
 
     override fun onKeepRevertedWord(word: String) {
-        if (refusePersonalEditDuringTrainer("reverted_keep", "keep")) return
+        if (refusePersonalEdit("reverted_keep", "keep")) return
         val trimmed = word.trim()
         lastRevertedAutoCorrect = null
         if (trimmed.isEmpty()) {
@@ -2644,7 +2656,7 @@ class KeyboardService :
     }
 
     override fun onPreferRevertedWord(preferred: String, overWord: String) {
-        if (refusePersonalEditDuringTrainer("reverted_prefer", "prefer")) return
+        if (refusePersonalEdit("reverted_prefer", "prefer")) return
         val toClean = preferred.trim()
         val fromClean = overWord.trim()
         lastRevertedAutoCorrect = null
@@ -2675,7 +2687,7 @@ class KeyboardService :
     }
 
     override fun onLongPressSuggestionWord(word: String) {
-        if (refusePersonalEditDuringTrainer("suggestion_long_press", "protect")) return
+        if (refusePersonalEdit("suggestion_long_press", "protect")) return
         val trimmed = word.trim()
         if (trimmed.isEmpty()) return
         val pk = personalKnowledgeStore ?: return
@@ -3976,7 +3988,7 @@ class KeyboardService :
     }
 
     override fun onAddCustomWord(word: String) {
-        if (refusePersonalEditDuringTrainer("panel_dict", "add")) return
+        if (refusePersonalEdit("panel_dict", "add")) return
         val opId = TelemetryIds.newOperationId("da")
         recordCorrectionTelemetry(kind = "dict_add", beforeWord = word, afterWord = word, operationId = opId)
         recordUiTelemetry("panel_dict", "add", proseSummary = word, operationId = opId)
@@ -3996,7 +4008,7 @@ class KeyboardService :
     }
 
     override fun onRemoveCustomWord(word: String) {
-        if (refusePersonalEditDuringTrainer("panel_dict", "remove")) return
+        if (refusePersonalEdit("panel_dict", "remove")) return
         recordUiTelemetry("panel_dict", "remove", proseSummary = word)
         val pk = personalKnowledgeStore
         if (pk != null) {
@@ -4014,7 +4026,7 @@ class KeyboardService :
     }
 
     override fun onIgnoreWord(word: String) {
-        if (refusePersonalEditDuringTrainer("panel_dict", "ignore")) return
+        if (refusePersonalEdit("panel_dict", "ignore")) return
         val opId = TelemetryIds.newOperationId("di")
         recordCorrectionTelemetry(kind = "dict_ignore", beforeWord = word, afterWord = word, operationId = opId)
         recordUiTelemetry("panel_dict", "ignore", proseSummary = word, operationId = opId)
@@ -4034,7 +4046,7 @@ class KeyboardService :
     }
 
     override fun onUnignoreWord(word: String) {
-        if (refusePersonalEditDuringTrainer("panel_dict", "unignore")) return
+        if (refusePersonalEdit("panel_dict", "unignore")) return
         recordUiTelemetry("panel_dict", "unignore", proseSummary = word)
         val pk = personalKnowledgeStore
         if (pk != null) {
@@ -4052,7 +4064,7 @@ class KeyboardService :
     }
 
     override fun onUnignoreAll() {
-        if (refusePersonalEditDuringTrainer("panel_dict", "unignore_all")) return
+        if (refusePersonalEdit("panel_dict", "unignore_all")) return
         recordUiTelemetry("panel_dict", "unignore_all")
         val pk = personalKnowledgeStore
         if (pk != null) {
@@ -4081,7 +4093,7 @@ class KeyboardService :
     }
 
     override fun onMarkNotRare(word: String) {
-        if (refusePersonalEditDuringTrainer("panel_dict", "mark_not_rare")) return
+        if (refusePersonalEdit("panel_dict", "mark_not_rare")) return
         val opId = TelemetryIds.newOperationId("nr")
         recordCorrectionTelemetry(kind = "dict_not_rare", beforeWord = word, afterWord = word, operationId = opId)
         recordUiTelemetry("panel_dict", "mark_not_rare", proseSummary = word, operationId = opId)
@@ -4101,7 +4113,7 @@ class KeyboardService :
     }
 
     override fun onUnmarkNotRare(word: String) {
-        if (refusePersonalEditDuringTrainer("panel_dict", "unmark_not_rare")) return
+        if (refusePersonalEdit("panel_dict", "unmark_not_rare")) return
         recordUiTelemetry("panel_dict", "unmark_not_rare", proseSummary = word)
         val pk = personalKnowledgeStore
         if (pk != null) {
@@ -5980,7 +5992,7 @@ class KeyboardService :
                 lastCharBeforeBoundary = shadowWord[shadowWord.length - 1]
                 textBeforeForContext = shadowWord
                 localPrefixClause = localShadow.textBeforeActiveWord()
-                if (canAuto && suggester != null && suggester.needsBoundaryAutoCorrectCheck(shadowWord, currentProfile, sessionRevertedWords)) {
+                if (canAuto && suggester != null && suggester.needsBoundaryAutoCorrectCheck(shadowWord, currentProfile, sessionRevertedWords, autoShorthand = activeTrainerSpec == null)) {
                     // Always evaluate boundary auto-correct without prefix completions so fuzzy completions
                     // (e.g. "doctors"/"legal"/"so") never mask exact corrections ("doctor"/"leg"/"a").
                     val traceMatches = activeTapTrace.size == shadowWord.length &&
@@ -5998,6 +6010,8 @@ class KeyboardService :
                         leadingCapsAreAutomatic = fieldAutoCapitalizesWords(),
                         prefixClause = localPrefixClause,
                         grammarScorer = HarperGrammarBridge::scoreCandidatesIfLoaded,
+                        // Drills measure the layout, so personal shorthands do not rewrite their words.
+                        autoShorthand = activeTrainerSpec == null,
                     )
                     boundaryScoreLatencyMs = (SystemClock.uptimeMillis() - scoreT0).coerceAtLeast(0L)
                 } else if (shadowWord == prevActiveWord && activeSuggestions.isNotEmpty()) {
@@ -6027,7 +6041,7 @@ class KeyboardService :
                     prevBinding.charsBeforeCursor == slice.charsBeforeCursor &&
                     prevBinding.charsAfterCursor == slice.charsAfterCursor &&
                     (prevBinding.caret == null || boundaryLiveCaret == null || prevBinding.caret == boundaryLiveCaret)
-                if (suggester != null && suggester.needsBoundaryAutoCorrectCheck(slice.word, currentProfile, sessionRevertedWords)) {
+                if (suggester != null && suggester.needsBoundaryAutoCorrectCheck(slice.word, currentProfile, sessionRevertedWords, autoShorthand = activeTrainerSpec == null)) {
                     val traceMatches = activeTapTrace.size == slice.word.length &&
                         activeTapTrace.indices.all { i -> activeTapTrace[i].first == slice.word[i] }
                     val tapPoints = if (traceMatches) activeTapTrace.map { it.second } else null
@@ -6043,6 +6057,8 @@ class KeyboardService :
                         leadingCapsAreAutomatic = fieldAutoCapitalizesWords(),
                         prefixClause = localPrefixClause,
                         grammarScorer = HarperGrammarBridge::scoreCandidatesIfLoaded,
+                        // Drills measure the layout, so personal shorthands do not rewrite their words.
+                        autoShorthand = activeTrainerSpec == null,
                     )
                     boundaryScoreLatencyMs = (SystemClock.uptimeMillis() - scoreT0).coerceAtLeast(0L)
                 } else if (bindingMatchesBoundary && activeSuggestions.isNotEmpty()) {

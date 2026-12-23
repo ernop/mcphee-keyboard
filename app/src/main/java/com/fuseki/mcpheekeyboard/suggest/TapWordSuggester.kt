@@ -388,6 +388,7 @@ class TapWordSuggester private constructor(
         rawWord: String,
         profile: String = "standard",
         sessionReverted: Set<String> = emptySet(),
+        autoShorthand: Boolean = true,
     ): Boolean {
         if (rawWord.isEmpty()) return false
         val lower = rawWord.replace('\u2019', '\'').lowercase(Locale.US)
@@ -413,12 +414,14 @@ class TapWordSuggester private constructor(
         if (letterCount >= 2 && !hasLower) return false
         if (sessionReverted.contains(lower)) return false
         val formIdx = personalFormIndex
+        // An explicit automatic shorthand expands even though its trigger is protected (punctuated
+        // triggers such as `/sig` always are).
+        if (autoShorthand && formIdx.autoShorthandForExact(rawWord, profile, allowPrivate = false) != null) {
+            return true
+        }
         val exactProtected = formIdx.exactProtectedDisplay(rawWord)
         if (exactProtected != null) {
             return exactProtected != rawWord && exactProtected.any { it.isUpperCase() }
-        }
-        if (formIdx.autoShorthandForExact(rawWord, profile, allowPrivate = false) != null) {
-            return true
         }
         val overlay = userOverlay
         val customDisplay = overlay.customLowerToDisplay[lower]
@@ -467,6 +470,7 @@ class TapWordSuggester private constructor(
         prefixClause: String? = null,
         suffixClause: String? = null,
         grammarScorer: ((prefix: String, suffix: String, candidates: List<String>) -> FloatArray?)? = null,
+        autoShorthand: Boolean = true,
     ): List<TapSuggestion> = suggestInternal(
         rawWord = rawWord,
         previousWord = previousWord,
@@ -481,6 +485,7 @@ class TapWordSuggester private constructor(
         prefixClause = prefixClause,
         suffixClause = suffixClause,
         grammarScorer = grammarScorer,
+        autoShorthand = autoShorthand,
     )
 
     fun suggest(
@@ -506,6 +511,7 @@ class TapWordSuggester private constructor(
         prefixClause = null,
         suffixClause = null,
         grammarScorer = null,
+        autoShorthand = true,
     )
 
     private fun suggestInternal(
@@ -522,6 +528,7 @@ class TapWordSuggester private constructor(
         prefixClause: String?,
         suffixClause: String?,
         grammarScorer: ((prefix: String, suffix: String, candidates: List<String>) -> FloatArray?)?,
+        autoShorthand: Boolean,
     ): List<TapSuggestion> {
         if (rawWord.isEmpty() || maxResults <= 0) return emptyList()
 
@@ -531,6 +538,18 @@ class TapWordSuggester private constructor(
 
         val isAllCaps = letterCount >= 2 && rawWord.none { it.isLetter() && it.isLowerCase() }
         val formIdx = personalFormIndex
+        // An explicit automatic shorthand expands before protection, which covers its own trigger.
+        if (autoShorthand && !includeCompletions && !sessionReverted.contains(lower)) {
+            formIdx.autoShorthandForExact(rawWord, profile, allowPrivate = false)?.let { sh ->
+                return listOf(
+                    TapSuggestion(
+                        word = sh.expansion,
+                        autoCommit = true,
+                        kind = TapSuggestion.Kind.CORRECTION,
+                    ),
+                )
+            }
+        }
         val exactProtected = formIdx.exactProtectedDisplay(rawWord)
         if (exactProtected != null && !PersonalFormIndex.isPlainStandardToken(exactProtected)) {
             val shouldRestoreCase = !isAllCaps &&
@@ -544,17 +563,6 @@ class TapWordSuggester private constructor(
                     kind = TapSuggestion.Kind.LITERAL,
                 ),
             )
-        }
-        if (!includeCompletions && !sessionReverted.contains(lower)) {
-            formIdx.autoShorthandForExact(rawWord, profile, allowPrivate = false)?.let { sh ->
-                return listOf(
-                    TapSuggestion(
-                        word = sh.expansion,
-                        autoCommit = true,
-                        kind = TapSuggestion.Kind.CORRECTION,
-                    ),
-                )
-            }
         }
         val overlay = userOverlay
         val isCustomWord = overlay.customLowerToDisplay.containsKey(lower)
