@@ -5,11 +5,14 @@ import com.fuseki.mcpheekeyboard.mcphee.TextEditPlanner.VoiceInsertReadback
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-/** The field read after a voice insert decides whether its draft is deleted, kept, or marked unconfirmed. */
+/**
+ * The field read after a voice insert decides whether its draft is deleted (INSERTED), kept for
+ * a safe retry (NOT_APPLIED), or kept marked as possibly inserted (UNCONFIRMED).
+ */
 class VoiceInsertReadbackTest {
 
-    private fun surrounding(text: String, caret: Int, offset: Int = 0) =
-        TextEditPlanner.buildVoiceTargetFromSurrounding(text, offset, caret, caret)!!
+    private fun surrounding(text: String, caret: Int) =
+        TextEditPlanner.buildVoiceTargetFromSurrounding(text, 0, caret, caret)!!
 
     private fun extracted(text: String, start: Int, end: Int = start) =
         TextEditPlanner.buildVoiceTargetFromExtracted(text, 0, start, end)!!
@@ -20,69 +23,59 @@ class VoiceInsertReadbackTest {
         return field.substring((caret - n).coerceAtLeast(0), caret)
     }
 
+    private fun judge(pre: TextEditPlanner.VoiceTargetSnapshot, inserted: String, field: String, post: TextEditPlanner.VoiceTargetSnapshot) =
+        TextEditPlanner.classifyVoiceInsert(pre, inserted, post, before(field, post.selStart, pre, inserted))
+
     @Test
-    fun anIgnoredInsertIsNotTakenForTheWordsTheFieldAlreadyEndsWith() {
+    fun commitTextPathConfirmsOnlyACursorMovedOverTheWords() {
         val pre = surrounding("Say hello ", 10)
-        val inserted = "hello "
-        val result = TextEditPlanner.classifyVoiceInsert(pre, inserted, surrounding("Say hello ", 10), before("Say hello ", 10, pre, inserted))
-        assertEquals(VoiceInsertReadback.NOT_APPLIED, result)
+        assertEquals(VoiceInsertReadback.INSERTED, judge(pre, "hello ", "Say hello hello ", surrounding("Say hello hello ", 16)))
+        // Ignored, though the field already ends with the words: not deleted, and not called safe either,
+        // since a bounded read cannot see the whole field.
+        assertEquals(VoiceInsertReadback.UNCONFIRMED, judge(pre, "hello ", "Say hello ", surrounding("Say hello ", 10)))
+        // Rewritten by the editor (smart quotes): kept, marked.
+        val start = surrounding("", 0)
+        assertEquals(VoiceInsertReadback.UNCONFIRMED, judge(start, "Don't ", "Don’t ", surrounding("Don’t ", 6)))
     }
 
     @Test
-    fun anExactInsertIsConfirmed() {
-        val pre = surrounding("Say hello ", 10)
-        val inserted = "hello "
-        val field = "Say hello hello "
-        assertEquals(
-            VoiceInsertReadback.INSERTED,
-            TextEditPlanner.classifyVoiceInsert(pre, inserted, surrounding(field, 16), before(field, 16, pre, inserted)),
-        )
-        // Mid-text, through the extracted path that replaces a selection.
+    fun anInsertedDuplicateWithTheCursorLeftInPlaceIsNotCalledUntouched() {
+        val text = "Hello world. Hello world. "
+        val pre = surrounding(text, 0)
+        val doubled = text + text
+        assertEquals(VoiceInsertReadback.UNCONFIRMED, judge(pre, text, doubled, surrounding(doubled, 0)))
+    }
+
+    @Test
+    fun extractedPathDecidesFromTheWholeText() {
+        // Replacing a selection mid-text.
         val sel = extracted("one two three", 4, 7)
-        val field2 = "one 2 three"
-        assertEquals(
-            VoiceInsertReadback.INSERTED,
-            TextEditPlanner.classifyVoiceInsert(sel, "2", extracted(field2, 5), before(field2, 5, sel, "2")),
-        )
+        assertEquals(VoiceInsertReadback.INSERTED, judge(sel, "2", "one 2 three", extracted("one 2 three", 5)))
+        // Ignored: the keyboard moved the cursor past an unchanged selection of the same length.
+        val cat = extracted("Cat ", 0, 4)
+        assertEquals(VoiceInsertReadback.UNCONFIRMED, judge(cat, "Dog ", "Cat ", extracted("Cat ", 4)))
+        // Ignored with the selection still in place: the whole field reads as before.
+        assertEquals(VoiceInsertReadback.NOT_APPLIED, judge(cat, "Dog ", "Cat ", extracted("Cat ", 0, 4)))
+        // Ignored with the cursor moved inside text that differs from the words.
+        val mid = extracted("abc defgh ijk", 4)
+        assertEquals(VoiceInsertReadback.UNCONFIRMED, judge(mid, "xy ", "abc defgh ijk", extracted("abc defgh ijk", 7)))
+        // The doubled text at cursor 0 is visible in the whole text.
+        val text = "Hello world. Hello world. "
+        val doubled = text + text
+        assertEquals(VoiceInsertReadback.UNCONFIRMED, judge(extracted(text, 0), text, doubled, extracted(doubled, 0)))
+        assertEquals(VoiceInsertReadback.INSERTED, judge(extracted(text, 0), text, doubled, extracted(doubled, text.length)))
+        // Rewritten, shortened, or read only through the bounded fallback: kept, marked.
+        assertEquals(VoiceInsertReadback.UNCONFIRMED, judge(extracted("", 0), "Don't ", "Don’t ", extracted("Don’t ", 6)))
+        assertEquals(VoiceInsertReadback.UNCONFIRMED, judge(extracted("ab", 2), " hello ", "ab he", extracted("ab he", 5)))
+        assertEquals(VoiceInsertReadback.UNCONFIRMED, judge(extracted("ab", 2), " hello ", "ab hello ", surrounding("ab hello ", 9)))
     }
 
     @Test
-    fun anEditorRewritingCharactersInPlaceStillCountsAsInserted() {
-        val pre = surrounding("", 0)
-        val inserted = "Don't "
-        val field = "Don’t "
-        assertEquals(
-            VoiceInsertReadback.INSERTED_CHANGED,
-            TextEditPlanner.classifyVoiceInsert(pre, inserted, surrounding(field, 6), before(field, 6, pre, inserted)),
-        )
-    }
-
-    @Test
-    fun aCursorMovedWithoutTheTextIsNotAnInsert() {
-        // The replacement path sets the caret itself after commitText, even if the editor dropped the text.
-        val pre = extracted("abc defgh ijk", 4)
-        val inserted = "xy "
-        val field = "abc defgh ijk"
-        assertEquals(
-            VoiceInsertReadback.UNCONFIRMED,
-            TextEditPlanner.classifyVoiceInsert(pre, inserted, extracted(field, 7), before(field, 7, pre, inserted)),
-        )
-    }
-
-    @Test
-    fun aShortenedOrUnreadableInsertIsUnconfirmed() {
-        val pre = extracted("ab", 2)
-        val inserted = " hello "
-        // A length-limited field kept three characters.
-        assertEquals(
-            VoiceInsertReadback.UNCONFIRMED,
-            TextEditPlanner.classifyVoiceInsert(pre, inserted, extracted("ab he", 5), "ab he"),
-        )
-        assertEquals(VoiceInsertReadback.UNCONFIRMED, TextEditPlanner.classifyVoiceInsert(pre, inserted, null, "ab hello "))
-        val field = "ab hello "
-        assertEquals(VoiceInsertReadback.UNCONFIRMED, TextEditPlanner.classifyVoiceInsert(pre, inserted, extracted(field, 9), null))
-        // A read capped below the inserted length cannot show the words.
-        assertEquals(VoiceInsertReadback.UNCONFIRMED, TextEditPlanner.classifyVoiceInsert(pre, inserted, extracted(field, 9), "llo "))
+    fun anUnreadableOrCappedReadIsUnconfirmed() {
+        val pre = surrounding("ab", 2)
+        assertEquals(VoiceInsertReadback.UNCONFIRMED, TextEditPlanner.classifyVoiceInsert(pre, " hello ", null, "ab hello "))
+        assertEquals(VoiceInsertReadback.UNCONFIRMED, TextEditPlanner.classifyVoiceInsert(pre, " hello ", surrounding("ab hello ", 9), null))
+        assertEquals(VoiceInsertReadback.UNCONFIRMED, TextEditPlanner.classifyVoiceInsert(pre, " hello ", surrounding("ab hello ", 9), "llo "))
     }
 
     @Test
@@ -91,16 +84,12 @@ class VoiceInsertReadbackTest {
         val pre = surrounding(prefix, prefix.length)
         val inserted = "more words "
         val field = prefix + inserted
-        val capped = field.takeLast(inserted.length + 5)
         assertEquals(
             VoiceInsertReadback.INSERTED,
-            TextEditPlanner.classifyVoiceInsert(pre, inserted, surrounding(field, field.length), capped),
+            TextEditPlanner.classifyVoiceInsert(pre, inserted, surrounding(field, field.length), field.takeLast(inserted.length + 5)),
         )
         // But not when the text before the insertion point changed.
         val changed = "y".repeat(40) + " and them " + inserted
-        assertEquals(
-            VoiceInsertReadback.UNCONFIRMED,
-            TextEditPlanner.classifyVoiceInsert(pre, inserted, surrounding(changed, changed.length), before(changed, changed.length, pre, inserted)),
-        )
+        assertEquals(VoiceInsertReadback.UNCONFIRMED, judge(pre, inserted, changed, surrounding(changed, changed.length)))
     }
 }

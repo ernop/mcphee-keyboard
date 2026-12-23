@@ -3,6 +3,7 @@ package com.fuseki.mcpheekeyboard
 import android.speech.SpeechRecognizer
 import com.fuseki.mcpheekeyboard.mcphee.TextEditPlanner
 import com.fuseki.mcpheekeyboard.voice.VoiceDictationController
+import com.fuseki.mcpheekeyboard.voice.VoiceDraft
 import com.fuseki.mcpheekeyboard.voice.VoiceEngineFactory
 import com.fuseki.mcpheekeyboard.voice.VoiceRecognizerAdapter
 import com.fuseki.mcpheekeyboard.voice.VoiceRecognizerListener
@@ -713,7 +714,7 @@ class VoiceTextFormatterTest {
         val factory = FakeVoiceFactory()
         val rec = Recorder()
         val controller = controllerWith(factory, rec)
-        assertTrue(controller.restorePausedDraft("words from before", recovered = true))
+        assertTrue(controller.restorePausedDraft(VoiceDraft("words from before"), recovered = true))
         val snap = controller.snapshot()
         assertEquals(VoiceSessionState.PAUSED, snap.state)
         assertTrue(snap.recoveredDraft)
@@ -723,7 +724,7 @@ class VoiceTextFormatterTest {
 
         // A draft kept after a failed insert is not a recovered one.
         controller.cancel()
-        assertTrue(controller.restorePausedDraft("kept"))
+        assertTrue(controller.restorePausedDraft(VoiceDraft("kept")))
         assertFalse(controller.snapshot().recoveredDraft)
 
         // A fresh start never carries the flag.
@@ -745,14 +746,14 @@ class VoiceTextFormatterTest {
         factory.created[0].listener.onPartialText("not final")
         assertNull(rec.last.persistableDraft)
         factory.created[0].listener.onSegmentText("only segment")
-        assertEquals("only segment", rec.last.persistableDraft)
+        assertEquals(VoiceDraft("only segment"), rec.last.persistableDraft)
 
         // Undoing the only segment clears it from storage too.
         assertTrue(controller.undoLastSegment())
         assertNull(rec.last.persistableDraft)
 
         factory.created[0].listener.onSegmentText("again")
-        assertEquals("again", rec.last.persistableDraft)
+        assertEquals(VoiceDraft("again"), rec.last.persistableDraft)
         controller.cancel()
         assertNull(rec.last.persistableDraft)
     }
@@ -897,21 +898,45 @@ class VoiceTextFormatterTest {
     }
 
     @Test
+    fun lostWordsSurviveARestartOfTheDraft() {
+        val factory = FakeVoiceFactory()
+        val rec = Recorder()
+        val controller = controllerWith(factory, rec)
+        assertTrue(controller.start())
+        factory.created[0].listener.onReadyForSpeech()
+        factory.created[0].listener.onSegmentText("kept words")
+        factory.created[0].listener.onPartialText("gone")
+        factory.created[0].listener.onError(SpeechRecognizer.ERROR_NO_MATCH)
+        val stored = rec.last.persistableDraft
+        assertEquals(VoiceDraft("kept words", wordsLost = true), stored)
+
+        // A new process restores the stored draft; its first Insert still stops to say so.
+        val after = Recorder()
+        val restarted = controllerWith(FakeVoiceFactory(), after)
+        assertTrue(restarted.restorePausedDraft(stored!!, recovered = true))
+        restarted.stop()
+        assertTrue(after.finals.isEmpty())
+        assertEquals("VOICE_TAIL_LOST", restarted.snapshot().errorCode)
+        restarted.stop()
+        assertEquals(listOf("kept words"), after.finals)
+    }
+
+    @Test
     fun anUnconfirmedInsertMarkStaysWithItsDraftOnly() {
         val factory = FakeVoiceFactory()
         val rec = Recorder()
         val controller = controllerWith(factory, rec)
-        assertTrue(controller.restorePausedDraft("maybe sent", insertUnconfirmed = true))
+        assertTrue(controller.restorePausedDraft(VoiceDraft("maybe sent", insertUnconfirmed = true)))
         assertTrue(rec.last.insertUnconfirmed)
-        assertEquals("maybe sent", rec.last.persistableDraft)
+        assertEquals(VoiceDraft("maybe sent", insertUnconfirmed = true), rec.last.persistableDraft)
         controller.stop()
         assertEquals(listOf("maybe sent"), rec.finals)
         assertFalse(controller.snapshot().insertUnconfirmed)
 
-        assertTrue(controller.restorePausedDraft("kept"))
+        assertTrue(controller.restorePausedDraft(VoiceDraft("kept")))
         assertFalse(controller.snapshot().insertUnconfirmed)
         controller.cancel()
-        assertTrue(controller.restorePausedDraft("again", insertUnconfirmed = true))
+        assertTrue(controller.restorePausedDraft(VoiceDraft("again", insertUnconfirmed = true)))
         controller.cancel()
         assertTrue(controller.start())
         assertFalse(controller.snapshot().insertUnconfirmed)
@@ -925,9 +950,11 @@ class VoiceTextFormatterTest {
         assertFalse("an unanchored commit would accept any live cursor", "verifyVoiceStartTarget(" in commit)
         assertTrue("verifyVoiceCommitTarget(anchor!!.target, liveTarget)" in commit)
         // The transcript is saved before the editor is touched, and deleted only after a read shows it arrived.
-        val saved = commit.indexOf("saveVoiceDraft(spokenText, wasUnconfirmed)")
+        val saved = commit.indexOf("if (!saveVoiceDraft(unsent)) {")
+        val marked = commit.indexOf("if (!saveVoiceDraft(unsent.copy(insertUnconfirmed = true))) {")
         val firstEdit = minOf(commit.indexOf("commitPlannedReplacement("), commit.indexOf("ic.commitText("))
-        assertTrue(saved in 0 until firstEdit)
+        assertTrue(saved in 0 until commit.indexOf("readVoiceTargetSnapshot(ic)"))
+        assertTrue("the insert is marked unconfirmed on disk before the field is touched", marked in saved until firstEdit)
         val judged = commit.indexOf("TextEditPlanner.classifyVoiceInsert(")
         assertTrue(judged > firstEdit)
         assertEquals("only the private-field abort deletes before the read", 1, Regex("saveVoiceDraft\\(null\\)").findAll(commit.substring(0, judged)).count())

@@ -11,40 +11,41 @@ import com.fuseki.mcpheekeyboard.PrefsStore
 class VoiceDraftStore(context: Context) {
 
     private val prefs: SharedPreferences
-    private var saved: String?
-    private var savedUnconfirmed: Boolean
+    private var saved: VoiceDraft?
 
     init {
         val appContext = context.applicationContext
         check(!appContext.isDeviceProtectedStorage) { "Voice drafts need credential-protected storage" }
         prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        saved = prefs.getString(KEY_DRAFT, null)?.takeIf { it.isNotBlank() }
-        savedUnconfirmed = saved != null && prefs.getBoolean(KEY_INSERT_UNCONFIRMED, false)
+        saved = prefs.getString(KEY_DRAFT, null)?.takeIf { it.isNotBlank() }?.let { text ->
+            VoiceDraft(
+                text = text,
+                insertUnconfirmed = prefs.getBoolean(KEY_INSERT_UNCONFIRMED, false),
+                wordsLost = prefs.getBoolean(KEY_WORDS_LOST, false),
+            )
+        }
     }
 
-    val draft: String? get() = saved
-
-    /** Whether an insert of [draft] may already have reached a field (see `insertUnconfirmed`). */
-    val draftInsertUnconfirmed: Boolean get() = savedUnconfirmed
+    val draft: VoiceDraft? get() = saved
 
     /**
-     * Writes [text] (null or blank deletes the draft) with its [insertUnconfirmed] mark and returns
-     * whether it reached storage. Writes are synchronous so an acknowledged delete survives a
-     * process kill; an unchanged draft is not written again.
+     * Writes [draft] (null or blank text deletes it) and returns whether it reached storage.
+     * Writes are synchronous so an acknowledged write survives a process kill; an unchanged draft
+     * is not written again.
      */
-    fun save(text: String?, insertUnconfirmed: Boolean = false): Boolean {
-        val next = text?.takeIf { it.isNotBlank() }
-        val nextUnconfirmed = next != null && insertUnconfirmed
-        if (next == saved && nextUnconfirmed == savedUnconfirmed) return true
+    fun save(draft: VoiceDraft?): Boolean {
+        val next = draft?.takeIf { it.text.isNotBlank() }
+        if (next == saved) return true
         val editor = prefs.edit()
         if (next == null) {
-            editor.remove(KEY_DRAFT).remove(KEY_INSERT_UNCONFIRMED)
+            editor.remove(KEY_DRAFT).remove(KEY_INSERT_UNCONFIRMED).remove(KEY_WORDS_LOST)
         } else {
-            editor.putString(KEY_DRAFT, next).putBoolean(KEY_INSERT_UNCONFIRMED, nextUnconfirmed)
+            editor.putString(KEY_DRAFT, next.text)
+                .putBoolean(KEY_INSERT_UNCONFIRMED, next.insertUnconfirmed)
+                .putBoolean(KEY_WORDS_LOST, next.wordsLost)
         }
         if (!editor.commit()) return false
         saved = next
-        savedUnconfirmed = nextUnconfirmed
         return true
     }
 
@@ -52,7 +53,7 @@ class VoiceDraftStore(context: Context) {
     fun adoptLegacyDraft(prefsStore: PrefsStore) {
         val legacy = prefsStore.legacyVoiceDraft
         if (legacy != null && saved == null) {
-            check(save(legacy)) { "VOICE_DRAFT_MOVE_FAILED" }
+            check(save(VoiceDraft(legacy))) { "VOICE_DRAFT_MOVE_FAILED" }
         }
         prefsStore.removeLegacyVoiceDraft()
     }
@@ -61,5 +62,6 @@ class VoiceDraftStore(context: Context) {
         const val PREFS_NAME = "mcphee_voice_draft"
         const val KEY_DRAFT = "voice_draft_text"
         const val KEY_INSERT_UNCONFIRMED = "voice_draft_insert_unconfirmed"
+        const val KEY_WORDS_LOST = "voice_draft_words_lost"
     }
 }

@@ -55,8 +55,23 @@ data class VoiceSessionSnapshot(
     val hasAnyText: Boolean get() = finalizedSegments.isNotEmpty() || currentPartial.isNotBlank()
 
     /** What a restart should recover: exactly the finalized text of an active session, else nothing. */
-    val persistableDraft: String? get() = if (isActive) finalizedText.ifEmpty { null } else null
+    val persistableDraft: VoiceDraft?
+        get() = if (isActive && finalizedSegments.isNotEmpty()) {
+            finalizedText.ifEmpty { null }?.let { VoiceDraft(it, insertUnconfirmed, wordsLost) }
+        } else {
+            null
+        }
 }
+
+/**
+ * An unsent voice draft with what is known about it: [insertUnconfirmed] when an earlier insert
+ * may already have put it in a field, [wordsLost] when the recognizer dropped words it had shown.
+ */
+data class VoiceDraft(
+    val text: String,
+    val insertUnconfirmed: Boolean = false,
+    val wordsLost: Boolean = false,
+)
 
 /** Pure-Kotlin dictation text formatting, segment stitching, and SpeechRecognizer error mapping. */
 object VoiceTextFormatter {
@@ -285,16 +300,11 @@ class VoiceDictationController internal constructor(
     }
 
     /**
-     * Shows [draftText] paused, without opening the microphone, for an explicit Insert here.
-     * [recovered] marks a draft left by an earlier keyboard process rather than a failed insert;
-     * [insertUnconfirmed] marks one whose insert may have reached the field.
+     * Shows [draft] paused, without opening the microphone, for an explicit Insert here, with its
+     * marks. [recovered] marks a draft left by an earlier keyboard process rather than a failed insert.
      */
-    fun restorePausedDraft(
-        draftText: String,
-        recovered: Boolean = false,
-        insertUnconfirmed: Boolean = false,
-    ): Boolean {
-        val trimmed = draftText.trim()
+    fun restorePausedDraft(draft: VoiceDraft, recovered: Boolean = false): Boolean {
+        val trimmed = draft.text.trim()
         if (trimmed.isEmpty() || sessionState != VoiceSessionState.IDLE) return false
         currentSessionId++
         finalizedSegments.clear()
@@ -306,8 +316,8 @@ class VoiceDictationController internal constructor(
         errorMessage = null
         targetChanged = true
         recoveredDraft = recovered
-        wordsLost = false
-        this.insertUnconfirmed = insertUnconfirmed
+        wordsLost = draft.wordsLost
+        insertUnconfirmed = draft.insertUnconfirmed
         sessionState = VoiceSessionState.PAUSED
         emitSnapshot()
         return true
