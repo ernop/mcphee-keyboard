@@ -626,12 +626,21 @@ class TapWordSuggester private constructor(
             isMergedExact: Boolean,
             forcePersonName: Boolean = false,
             learnedCasing: Boolean = false,
+            wordKey: String? = null,
         ) {
             // Another word than the typed letters is written as the user saved it, whichever path
             // offers it, unless the user's accepts show its casing. The typed letters' own display is
-            // the exact-word paths' (literal, saved and learned case restore).
+            // the exact-word paths' (literal, saved and learned case restore). The saved spelling is
+            // found by the offered display, else by the word it spells ([wordKey], or the lexicon
+            // entry's own key, which has no apostrophe for a name like `O'Brien`).
             val offeredNorm = display.replace('\u2019', '\'').lowercase(Locale.US)
-            val saved = if (learnedCasing || offeredNorm == lower) null else savedSpelling(offeredNorm, overlay)
+            val identity = wordKey ?: entryByLower[offeredNorm]?.lower ?: offeredNorm
+            val saved = if (learnedCasing || offeredNorm == lower || identity == lower) {
+                null
+            } else {
+                savedSpelling(offeredNorm, overlay)
+                    ?: if (identity != offeredNorm) savedSpelling(identity, overlay) else null
+            }
             val shown = if (saved != null) styleCandidate(rawWord, saved) else display
             val casing = when {
                 learnedCasing -> CasingSource.LEARNED
@@ -765,6 +774,7 @@ class TapWordSuggester private constructor(
                     isCurated = false,
                     isMergedExact = false,
                     learnedCasing = learned.display != null,
+                    wordKey = targetLow,
                 )
             }
         }

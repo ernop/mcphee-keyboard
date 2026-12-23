@@ -520,4 +520,31 @@ class PersonalTypingModelTest {
         assertEquals(emptyList<String>(), suggester.suggestForBoundary("will", previousWord = "we").map { it.word }.filter { it == "Will" })
     }
 
+
+    @Test
+    fun aSavedSpellingIsFoundForALexiconNameShownWithAnApostrophe() {
+        // With the bundled names, whose `O'Brien` is keyed `obrien`.
+        val suggester = TapWordSuggester.fromAssets(
+            TestLexiconAssets.en30kText,
+            TestLexiconAssets.bigramsText,
+            TestLexiconAssets.lexiconFilter,
+            TestLexiconAssets.commonNamesText,
+        )
+        suggester.updateUserLists(listOf("OBRIEN"), emptySet())
+        val builder = PersonalTypingModel.Builder(isVerifiedWord = { w -> suggester.isVerifiedWord(w) })
+        // Two-edit typos, each kept twice with only capitals copied from the typed word: the casing is
+        // unknown, so the saved word spells the learned correction though the lexicon shows `O'Brien`,
+        // and Space applies it.
+        for (typo in listOf("Onrean", "Ibrian")) {
+            repeat(2) { builder.addCorrection(PersonalTypingModel.CorrectionSample("auto_correct", typo, "Obrien")) }
+        }
+        val model = builder.build()
+        assertEquals(PersonalTypingModel.VerifiedCorrection("obrien", null, 2), model.verifiedCorrection("onrean"))
+        suggester.updatePersonalModel(model)
+        for (typo in listOf("onrean", "ibrian")) {
+            val first = suggester.suggestForBoundary(typo, previousWord = "with").first()
+            assertEquals(typo, "OBRIEN", first.word)
+            assertTrue(typo, first.autoCommit)
+        }
+    }
 }
