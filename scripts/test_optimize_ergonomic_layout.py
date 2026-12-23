@@ -123,6 +123,21 @@ class MeasuredRowsTest(unittest.TestCase):
         centers, _, _ = self.measure(taps + self.session(9, "compact_16_arc", self.NEW, ts=900, mode="visible", active=0))
         self.assertAlmostEqual(586.86 / 700, centers[3])
 
+    def test_a_row_drawn_two_ways_in_one_session_or_split_across_sizes_is_left_out(self):
+        base = self.session(1, "compact_16_arc", self.OLD, ts=100)
+        for y, kh in ((586.86, 148), (577.86, 166)):  # the center alone, then the height alone, differs
+            taps = base + self.session(2, "compact_16_arc", self.NEW, ts=200)
+            taps.append((2, "compact_16_arc", 1008, 700, 3, y, kh, 203, "off", None, "QWERTY"))
+            centers, _, n = self.measure(taps)
+            self.assertEqual(1, n)
+            self.assertAlmostEqual(577.86 / 700, centers[3])
+        # One session's rows split across two keyboard sizes: neither size has every row.
+        split = self.session(3, "compact_16_arc", self.NEW[:2], ts=300)
+        split += [(3, "compact_16_arc", 1008, 632, r, y, kh, 300 + r, "off", None, "QWERTY") for r, (y, kh) in enumerate(self.NEW) if r >= 2]
+        centers, size, n = self.measure(base + split)
+        self.assertEqual(((1008, 700), 1), (size, n))
+        self.assertAlmostEqual(577.86 / 700, centers[3])
+
     def test_rows_at_other_positions_are_another_drawing(self):
         moved = [(y + 5, kh) for y, kh in self.NEW]
         taps = self.session(1, "compact_16_arc", self.NEW, ts=100) + self.session(2, "compact_16_arc", moved, ts=200)
