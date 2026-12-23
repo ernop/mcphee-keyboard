@@ -278,7 +278,7 @@ object TextEditPlanner {
      * How much text after the selection to read before an extracted-window insert
      * ([classifyVoiceInsert]'s `followingText`): the window's own text after the selection, plus as
      * much as the insert can lengthen the field, which is how far past the window a read of the field
-     * after the insert can reach.
+     * after the insert can reach. The editor may return less.
      */
     fun voiceFollowingTextLength(pre: VoiceTargetSnapshot, inserted: String): Int {
         val window = requireNotNull(pre.fullText) { "voiceFollowingTextLength needs an extracted window" }
@@ -310,7 +310,7 @@ object TextEditPlanner {
             val expected = before.substring(0, pre.localSelStart) + inserted + before.substring(pre.localSelEnd)
             return when {
                 after == expected && caretAfterWords ->
-                    if (unchangedFieldCouldRead(before, pre.localSelEnd, after, followingText, voiceFollowingTextLength(pre, inserted))) {
+                    if (unchangedFieldCouldRead(before, pre.localSelEnd, after, followingText)) {
                         VoiceInsertReadback.UNCONFIRMED
                     } else {
                         VoiceInsertReadback.INSERTED
@@ -336,21 +336,22 @@ object TextEditPlanner {
      * Whether a field the insert left unchanged could also give the [after] read. A window can end
      * before the field does (an editor that returns text only through the caret), and the planned
      * replacement moves the caret, so a later read can show text the first one did not. An unchanged
-     * field reads as the window through the selection plus the text the editor reported after it
-     * ([following], asked for [requested] characters; fewer means the field ended). Unknown or
-     * disagreeing coverage counts as could.
+     * field reads as the window through the selection followed by what the window and [following]
+     * (the editor's text after the selection, read before the edit) showed after it. A difference
+     * anywhere in that known text rules the unchanged field out. Past it, the field is known to end
+     * only when both showed nothing after the selection: an editor may return less than it was asked
+     * for. Reads that disagree with each other count as could.
      */
-    private fun unchangedFieldCouldRead(
-        window: String,
-        selEnd: Int,
-        after: String,
-        following: String?,
-        requested: Int,
-    ): Boolean {
-        if (following == null || !following.startsWith(window.substring(selEnd))) return true
-        val unchanged = window.substring(0, selEnd) + following
-        if (unchanged.length < after.length) return following.length >= requested
-        return unchanged.startsWith(after)
+    private fun unchangedFieldCouldRead(window: String, selEnd: Int, after: String, following: String?): Boolean {
+        val windowAfter = window.substring(selEnd)
+        if (following != null && !following.startsWith(windowAfter) && !windowAfter.startsWith(following)) return true
+        val seenAfter = if (following != null && following.length > windowAfter.length) following else windowAfter
+        val unchanged = window.substring(0, selEnd) + seenAfter
+        val overlap = minOf(unchanged.length, after.length)
+        if (!after.regionMatches(0, unchanged, 0, overlap)) return false
+        if (unchanged.length >= after.length) return true
+        val fieldEnded = windowAfter.isEmpty() && following != null && following.isEmpty()
+        return !fieldEnded
     }
 
     private fun voiceBeforeMatches(anchor: VoiceTargetSnapshot, live: VoiceTargetSnapshot): Boolean {

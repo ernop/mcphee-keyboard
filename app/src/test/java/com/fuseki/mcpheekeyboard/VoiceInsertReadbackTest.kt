@@ -76,11 +76,12 @@ class VoiceInsertReadbackTest {
         // Ignored with the cursor moved inside text that differs from the words.
         val mid = extracted("abc defgh ijk", 4)
         assertEquals(VoiceInsertReadback.UNCONFIRMED, judge(mid, "xy ", "abc defgh ijk", extracted("abc defgh ijk", 7)))
-        // The doubled text at cursor 0 is visible in the whole text.
+        // Words inserted in front of the same words: a field that went on with them would read the
+        // same, and a read that stops short does not show where the field ends, so the draft is kept.
         val text = "Hello world. Hello world. "
         val doubled = text + text
         assertEquals(VoiceInsertReadback.UNCONFIRMED, judge(extracted(text, 0), text, doubled, extracted(doubled, 0)))
-        assertEquals(VoiceInsertReadback.INSERTED, judge(extracted(text, 0), text, doubled, extracted(doubled, text.length)))
+        assertEquals(VoiceInsertReadback.UNCONFIRMED, judge(extracted(text, 0), text, doubled, extracted(doubled, text.length)))
         // Rewritten, shortened, or read only through the bounded fallback: kept, marked.
         assertEquals(VoiceInsertReadback.UNCONFIRMED, judge(extracted("", 0), "Don't ", "Don’t ", extracted("Don’t ", 6)))
         assertEquals(VoiceInsertReadback.UNCONFIRMED, judge(extracted("ab", 2), " hello ", "ab he", extracted("ab he", 5)))
@@ -134,6 +135,28 @@ class VoiceInsertReadbackTest {
         assertEquals(
             VoiceInsertReadback.UNCONFIRMED,
             TextEditPlanner.classifyVoiceInsert(mid, "hello ", extracted("say hello now", 10), "say hello ", "later"),
+        )
+    }
+
+
+    @Test
+    fun aShortReadOfWhatFollowsLeavesTheRestUnknownAndAVisibleDifferenceConfirms() {
+        val window = extracted("say ", 4)
+        val post = extracted("say hello ", 10)
+        // The field holds `say hello ` and the editor returns only `hel` of the six characters asked
+        // for: that is not the field's end, so an ignored insert is not taken for the words arriving.
+        assertEquals(VoiceInsertReadback.UNCONFIRMED, TextEditPlanner.classifyVoiceInsert(window, "hello ", post, "say hello ", "hel"))
+        // Nothing after the selection in the window or the read: the field ended, and the words arrived.
+        assertEquals(VoiceInsertReadback.INSERTED, TextEditPlanner.classifyVoiceInsert(window, "hello ", post, "say hello ", ""))
+        // A long note whose read after the cursor is capped: the insert shows in text already seen,
+        // which an unchanged field would not read as, so it is confirmed.
+        val note = "abc defgh " + "z".repeat(300)
+        val pre = extracted(note, 4)
+        val inserted = "xy "
+        val field = note.substring(0, 4) + inserted + note.substring(4)
+        assertEquals(
+            VoiceInsertReadback.INSERTED,
+            TextEditPlanner.classifyVoiceInsert(pre, inserted, extracted(field, 7), "abc xy ", note.substring(4, 20)),
         )
     }
 
