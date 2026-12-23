@@ -1,5 +1,6 @@
 package com.fuseki.mcpheekeyboard.suggest
 
+import android.text.InputType
 import com.fuseki.mcpheekeyboard.mcphee.McPheeSpec
 import com.fuseki.mcpheekeyboard.swipe.LexiconConstants
 import kotlinx.serialization.json.Json
@@ -130,6 +131,27 @@ class PersonalTypingModel private constructor(
         SESSION_FINAL_TEXT,
     }
 
+    /** What the text's field capitalized by itself, so that those capitals say nothing about a word's casing. */
+    enum class FieldCaps {
+        /** Only where a sentence starts (as in every field). */
+        SENTENCES,
+        /** Every word's first letter (names, titles). */
+        WORDS,
+        /** Every letter. */
+        CHARACTERS,
+        /** The field's type is not known, so no capital of a whole word or its first letter is evidence. */
+        UNKNOWN,
+        ;
+
+        companion object {
+            fun fromInputType(inputType: Int): FieldCaps = when {
+                inputType and InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS != 0 -> CHARACTERS
+                inputType and InputType.TYPE_TEXT_FLAG_CAP_WORDS != 0 -> WORDS
+                else -> SENTENCES
+            }
+        }
+    }
+
     class Builder(
         private val isVerifiedWord: (String) -> Boolean,
     ) {
@@ -158,7 +180,9 @@ class PersonalTypingModel private constructor(
 
         private val unknown = HashMap<String, Evidence>()
         private val lastDraftBySession = HashMap<Long, String>()
-        private val latestDraftByMessage = LinkedHashMap<String, Pair<Long, String>>()
+        private class PendingText(val sidKey: Long, val text: String, val fieldCaps: FieldCaps)
+
+        private val latestDraftByMessage = LinkedHashMap<String, PendingText>()
         private val distinctSessions = HashSet<Long>()
         private val bigramCounts = HashMap<String, HashMap<String, Int>>(1024)
         private val pendingAccepts = ArrayList<PendingCorrection>()
@@ -172,6 +196,7 @@ class PersonalTypingModel private constructor(
             sessionId: Long? = null,
             source: TextSource = TextSource.DRAFT_COMMIT,
             messageId: String? = null,
+            fieldCaps: FieldCaps = FieldCaps.SENTENCES,
         ) {
             if (finalText.isNullOrBlank()) return
             val trimmed = finalText.trim()
@@ -187,14 +212,14 @@ class PersonalTypingModel private constructor(
             if (fromClose && previous == trimmed) return
             val msgKey = messageId?.trim()?.takeIf { it.isNotEmpty() && !(fromClose && previous != null) }
             if (msgKey != null) {
-                latestDraftByMessage[msgKey] = sidKey to trimmed
+                latestDraftByMessage[msgKey] = PendingText(sidKey, trimmed, fieldCaps)
                 return
             }
-            countText(trimmed, sidKey)
+            countText(trimmed, sidKey, fieldCaps)
         }
 
-        private fun countText(trimmed: String, sidKey: Long) {
-            val tokens = extractCleanTokensWithSurface(McPheeSpec.get().coreExclusionRegex.replace(trimmed, " "))
+        private fun countText(trimmed: String, sidKey: Long, fieldCaps: FieldCaps) {
+            val tokens = extractCleanTokensWithSurface(trimmed, McPheeSpec.get().coreExclusionRegex)
             if (tokens.isEmpty()) return
             distinctSessions.add(sidKey)
             var prevVerified: String? = null
@@ -215,11 +240,7 @@ class PersonalTypingModel private constructor(
                         val evidence = unknown.getOrPut(tok) { Evidence() }
                         evidence.sessions.add(sidKey)
                         evidence.contexts.add(tokens.getOrNull(i - 1)?.lower to tokens.getOrNull(i + 1)?.lower)
-                        // A sentence's first capital (typed or automatic) says nothing about the word's
-                        // own casing; capitals inside it (McPhee) or all through it (NASA) do.
-                        val sentenceCapitalOnly = token.sentenceStart &&
-                            surface[0].isUpperCase() && surface.drop(1).none { it.isUpperCase() }
-                        if (!sentenceCapitalOnly) {
+                        if (!isAutomaticCapitals(surface, token.sentenceStart, fieldCaps)) {
                             // Ignore plain pure-letter ALL-CAPS shouting (> 4 letters) when recording canonical casing,
                             // while preserving acronyms (NASA, HTTP) and alphanumeric/hyphenated codes (GPT-6, USB-C, C16A).
                             val isAllCapsShouting = surface.length > 4 && surface.all { it in 'A'..'Z' }
@@ -307,7 +328,7 @@ class PersonalTypingModel private constructor(
         }
 
         fun build(): PersonalTypingModel {
-            for ((sidKey, text) in latestDraftByMessage.values) countText(text, sidKey)
+            for (pending in latestDraftByMessage.values) countText(pending.text, pending.sidKey, pending.fieldCaps)
             latestDraftByMessage.clear()
             val unigramCounts = HashMap<String, Int>(sessionUnigramCounts.size + 64)
             unigramCounts.putAll(sessionUnigramCounts)
@@ -541,10 +562,30 @@ class PersonalTypingModel private constructor(
             return if (bestCount * 2 >= total) bestForm else lower
         }
 
+        /**
+         * True when [surface]'s capitals may be the ones a sentence start or the field put there
+         * (typed or by automatic Shift), which say nothing about the word's own casing. Capitals
+         * inside a word (McPhee) always count.
+         */
+        internal fun isAutomaticCapitals(surface: String, sentenceStart: Boolean, fieldCaps: FieldCaps): Boolean {
+            if (surface.none { it.isUpperCase() }) return false
+            val firstOnly = surface[0].isUpperCase() && surface.drop(1).none { it.isUpperCase() }
+            val allCaps = surface.none { it.isLowerCase() }
+            return when (fieldCaps) {
+                FieldCaps.SENTENCES -> firstOnly && sentenceStart
+                FieldCaps.WORDS -> firstOnly
+                FieldCaps.CHARACTERS -> allCaps
+                FieldCaps.UNKNOWN -> firstOnly || allCaps
+            }
+        }
+
         /** A word of committed text: its lowercase key, its form as written, and whether a sentence starts with it. */
         internal data class SurfaceToken(val lower: String, val surface: String, val sentenceStart: Boolean)
 
-        internal fun extractCleanTokensWithSurface(text: String): List<SurfaceToken> {
+        /** The words of [original] outside [exclusions]; sentence position is read from [original] itself. */
+        internal fun extractCleanTokensWithSurface(original: String, exclusions: Regex): List<SurfaceToken> {
+            // Excluded spans keep their length, so a word after a link is not taken for a sentence start.
+            val text = exclusions.replace(original) { m -> EXCLUDED_CHAR.toString().repeat(m.value.length) }
             val out = ArrayList<SurfaceToken>(16)
             var i = 0
             val n = text.length
@@ -558,7 +599,7 @@ class PersonalTypingModel private constructor(
                         .trim('\'', '-')
                     val lower = surface.lowercase(Locale.US)
                     if (lower.isNotEmpty() && lower.any { it in 'a'..'z' }) {
-                        out.add(SurfaceToken(lower, surface, startsSentence(text, start)))
+                        out.add(SurfaceToken(lower, surface, startsSentence(original, start)))
                     }
                 }
             }
@@ -576,6 +617,7 @@ class PersonalTypingModel private constructor(
         }
 
         private const val SENTENCE_ENDS = ".!?\n"
+        private const val EXCLUDED_CHAR = '\u0000'
         private const val SENTENCE_QUOTES = "\"'()[]\u201C\u201D\u2018\u2019"
 
         private fun isTokenChar(ch: Char): Boolean =

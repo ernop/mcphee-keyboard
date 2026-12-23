@@ -26,7 +26,7 @@ import sys
 import time
 import unicodedata
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Set, Tuple
+from typing import Dict, FrozenSet, Iterable, List, Optional, Set, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ASSETS_DIR = REPO_ROOT / "app" / "src" / "main" / "assets"
@@ -41,6 +41,9 @@ URL_OR_EMAIL_RE = re.compile(
     r"https?://\S+|www\.\S+|\S+@\S+\.\S+|/[A-Za-z0-9_./-]{2,}|[A-Za-z0-9_]+(?:_[A-Za-z0-9_]+)+"
 )
 CODE_CAMEL_RE = re.compile(r"^[a-z]+[A-Z][A-Za-z]+$")
+# Where the keyboard (or the writer) capitalizes a word because a sentence starts there.
+SENTENCE_ENDS = ".!?\n"
+SENTENCE_SKIP = " \t\"'()[]\u201c\u201d\u2018\u2019"
 REPEATED_CHAR_RE = re.compile(r"(.)\1\1")
 
 CONTACT_SPLIT_RE = re.compile(r"[\s,/()\[\]{}|;:+\"\\-]+")
@@ -279,28 +282,48 @@ def strip_quoted_email_lines(body: str) -> str:
     return "\n".join(out)
 
 
-def tokenize_clean_prose(text: str) -> List[str]:
-    cleaned = URL_OR_EMAIL_RE.sub(" ", text)
-    return [m.group(0).replace("\u2019", "'") for m in TOKEN_RE.finditer(cleaned)]
+def starts_sentence(text: str, start: int) -> bool:
+    """True when the text before `start` is empty or ends a sentence, past spaces, quotes and brackets."""
+    i = start - 1
+    while i >= 0 and text[i] in SENTENCE_SKIP:
+        i -= 1
+    return i < 0 or text[i] in SENTENCE_ENDS
 
 
-def mine_pc_telemetry(db_path: Path) -> List[Tuple[str, List[str]]]:
+def tokenize_clean_prose(text: str) -> Tuple[List[str], FrozenSet[int]]:
+    """The prose tokens of `text`, and the indices of those that start a sentence."""
+    # Excluded spans keep their length, so sentence position is read from the original text.
+    cleaned = URL_OR_EMAIL_RE.sub(lambda m: "\0" * len(m.group(0)), text)
+    toks: List[str] = []
+    starts = set()
+    for m in TOKEN_RE.finditer(cleaned):
+        if starts_sentence(text, m.start()):
+            starts.add(len(toks))
+        toks.append(m.group(0).replace("\u2019", "'"))
+    return toks, frozenset(starts)
+
+
+# A document: its id, its prose tokens, and the indices of the tokens that start a sentence.
+Doc = Tuple[str, List[str], FrozenSet[int]]
+
+
+def mine_pc_telemetry(db_path: Path) -> List[Doc]:
     con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-    docs: List[Tuple[str, List[str]]] = []
+    docs: List[Doc] = []
     try:
         rows = con.execute(
             "SELECT id, reconstructed_text FROM typing_sessions WHERE reconstructed_text IS NOT NULL"
         ).fetchall()
         for sid, text in rows:
-            toks = tokenize_clean_prose(text)
+            toks, starts = tokenize_clean_prose(text)
             if toks:
-                docs.append((f"pc:{sid}", toks))
+                docs.append((f"pc:{sid}", toks, starts))
     finally:
         con.close()
     return docs
 
 
-def mine_phone_telemetry(db_path: Path) -> List[Tuple[str, List[str]]]:
+def mine_phone_telemetry(db_path: Path) -> List[Doc]:
     """Keep the latest revision per message and count a legacy close/final mirror once."""
     con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     by_msg: Dict[str, str] = {}
@@ -332,7 +355,8 @@ def mine_phone_telemetry(db_path: Path) -> List[Tuple[str, List[str]]]:
             last_draft[sid] = text
     finally:
         con.close()
-    return [(f"phone:{key}", toks) for key, text in by_msg.items() if (toks := tokenize_clean_prose(text))]
+    return [(f"phone:{key}", toks, starts) for key, text in by_msg.items()
+            for toks, starts in [tokenize_clean_prose(text)] if toks]
 
 
 def _decode_gmail_b64(data: str) -> str:
@@ -361,9 +385,9 @@ def _extract_gmail_plain_body(payload: dict) -> str:
     return ""
 
 
-def parse_gmail_messages(messages: List[dict]) -> Tuple[List[Tuple[str, List[str]]], List[str]]:
+def parse_gmail_messages(messages: List[dict]) -> Tuple[List[Doc], List[str]]:
     """Extracts user-authored sent-mail prose tokens and To/Cc recipient display names."""
-    docs: List[Tuple[str, List[str]]] = []
+    docs: List[Doc] = []
     raw_names: List[str] = []
     for idx, msg in enumerate(messages):
         if not isinstance(msg, dict):
@@ -386,9 +410,9 @@ def parse_gmail_messages(messages: List[dict]) -> Tuple[List[Tuple[str, List[str
                         raw_names.append(display_name.strip())
         body = _extract_gmail_plain_body(payload) or str(msg.get("body") or msg.get("snippet") or "")
         own_text = subj + "\n" + strip_quoted_email_lines(body)
-        toks = tokenize_clean_prose(own_text)
+        toks, starts = tokenize_clean_prose(own_text)
         if toks:
-            docs.append((f"gmail:{mid}", toks))
+            docs.append((f"gmail:{mid}", toks, starts))
     return docs, extract_contact_tokens(raw_names)
 
 
@@ -407,7 +431,7 @@ def covering_gmail_cache(cache_path: Path, max_messages: int) -> Optional[dict]:
 
 def mine_gmail_sent(
     max_messages: int, cache_path: Path, refresh: bool, now_ms: int,
-) -> Tuple[List[Tuple[str, List[str]]], List[str], Optional[dict]]:
+) -> Tuple[List[Doc], List[str], Optional[dict]]:
     """Reads sent emails via `gmail readonly read` (read-only) with private local cache (0600).
 
     The cache is reused only when it covers the requested count and `refresh` is off, so a dry
@@ -443,9 +467,9 @@ def mine_gmail_sent(
 
 
 def classify_candidates(
-    pc_docs: List[Tuple[str, List[str]]],
-    phone_docs: List[Tuple[str, List[str]]],
-    gmail_docs: List[Tuple[str, List[str]]],
+    pc_docs: List[Doc],
+    phone_docs: List[Doc],
+    gmail_docs: List[Doc],
     gmail_recipient_names: List[str],
     en30k_list: List[str],
     hunspell_lower: Set[str],
@@ -491,8 +515,8 @@ def classify_candidates(
 
     stats: Dict[str, dict] = {}
 
-    def ingest(source: str, docs: List[Tuple[str, List[str]]]) -> None:
-        for doc_id, toks in docs:
+    def ingest(source: str, docs: List[Doc]) -> None:
+        for doc_id, toks, starts in docs:
             for idx, tok in enumerate(toks):
                 low = tok.lower()
                 st = stats.get(low)
@@ -510,7 +534,8 @@ def classify_candidates(
                     stats[low] = st
                 st["total"] += 1
                 st["forms"][tok] += 1
-                if idx > 0 and tok[0].isupper() and not tok.isupper():
+                # A capital where a sentence starts says nothing about the word's own casing.
+                if idx not in starts and tok[0].isupper() and not tok.isupper():
                     st["internal_caps"][tok] += 1
                     st["capitalized_sources"].add(source)
                 if source == "phone":

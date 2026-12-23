@@ -92,17 +92,17 @@ class BackfillPersonalDictTest(unittest.TestCase):
         common_names_lower = {"brian", "sarah", "kowalski", "will", "may"}
 
         pc_docs = [
-            ("pc:1", ["testing", "fuseki", "mcphee", "tnas", "unplugged", "keybaord", "with", "Brian"]),
-            ("pc:2", ["deploying", "fuseki", "mcphee", "tnas", "keybaord", "with", "Brian"]),
-            ("pc:3", ["updated", "fuseki", "mcphee", "tnas", "with", "Brian"]),
+            ("pc:1", ["testing", "fuseki", "mcphee", "tnas", "unplugged", "keybaord", "with", "Brian"], frozenset({0})),
+            ("pc:2", ["deploying", "fuseki", "mcphee", "tnas", "keybaord", "with", "Brian"], frozenset({0})),
+            ("pc:3", ["updated", "fuseki", "mcphee", "tnas", "with", "Brian"], frozenset({0})),
         ]
         phone_docs = [
-            ("ph:1", ["fuseki", "shoudl", "typooo"]),
-            ("ph:2", ["shoudl", "typooo"]),
+            ("ph:1", ["fuseki", "shoudl", "typooo"], frozenset({0})),
+            ("ph:2", ["shoudl", "typooo"], frozenset({0})),
         ]
         gmail_docs = [
-            ("gm:1", ["Hi", "Sarah", "check", "tailscale", "and", "fuseki"]),
-            ("gm:2", ["Hi", "Sarah", "tailscale", "looks", "great"]),
+            ("gm:1", ["Hi", "Sarah", "check", "tailscale", "and", "fuseki"], frozenset({0})),
+            ("gm:2", ["Hi", "Sarah", "tailscale", "looks", "great"], frozenset({0})),
         ]
         plan = mod.classify_candidates(
             pc_docs=pc_docs,
@@ -135,6 +135,24 @@ class BackfillPersonalDictTest(unittest.TestCase):
         self.assertNotIn("sarah", custom)
 
 
+    def test_sentence_starts_are_read_from_the_original_text(self):
+        toks, starts = mod.tokenize_clean_prose(
+            'Done. Zorvexa works. "Again" (here)\nnext https://example.test Kelbrinx said hi a@b.com. Later on'
+        )
+        self.assertEqual(["Done", "Zorvexa", "works", "Again", "here", "next", "Kelbrinx", "said", "hi", "Later", "on"], toks)
+        self.assertEqual({0, 1, 3, 5, 9}, set(starts))
+
+    def test_a_capital_only_where_sentences_start_is_not_a_words_casing(self):
+        def docs(prefix, texts):
+            return [(f"{prefix}:{i}", *mod.tokenize_clean_prose(t)) for i, t in enumerate(texts)]
+        pc = docs("pc", ["Done. Zorvexa works", "We met. Zorvexa was there", "I met Kelbrinx today",
+                         "and Kelbrinx too"])
+        gmail = docs("gm", ["Hi.\nZorvexa is fine", "with Kelbrinx again"])
+        plan = mod.classify_candidates(pc, [], gmail, [], ["the"], {"the"}, set(), set())
+        words = {r["word"].lower(): r["word"] for r in plan["custom_words"]}
+        self.assertEqual("zorvexa", words["zorvexa"])
+        self.assertEqual("Kelbrinx", words["kelbrinx"])
+
     def test_phone_messages_use_latest_revision_and_do_not_duplicate_session_mirrors(self):
         with tempfile.TemporaryDirectory() as temp:
             db = Path(temp) / "synthetic.db"
@@ -154,15 +172,15 @@ class BackfillPersonalDictTest(unittest.TestCase):
             """)
             con.close()
             docs = mod.mine_phone_telemetry(db)
-        self.assertEqual([["kept"], ["legacy"], ["sent"], ["continued"]], [tokens for _, tokens in docs])
+        self.assertEqual([["kept"], ["legacy"], ["sent"], ["continued"]], [tokens for _, tokens, _ in docs])
 
     def test_phone_evidence_typos_names_and_acronyms(self):
         phone = [
-            (str(i), [context, "glimmerbox", "designn", "same", "typoxz", "phrase", "QXZ", "teh"])
+            (str(i), [context, "glimmerbox", "designn", "same", "typoxz", "phrase", "QXZ", "teh"], frozenset({0}))
             for i, context in enumerate(["new", "our", "the"])
         ]
-        pc = [("pc1", ["the", "Norter", "plx"]), ("pc2", ["with", "norter", "plx"])]
-        gmail = [("gm1", ["hello", "Norter", "plx"])]
+        pc = [("pc1", ["the", "Norter", "plx"], frozenset({0})), ("pc2", ["with", "norter", "plx"], frozenset({0}))]
+        gmail = [("gm1", ["hello", "Norter", "plx"], frozenset({0}))]
         plan = mod.classify_candidates(pc, phone, gmail, [], ["design", "porter"],
                                        {"design", "porter"}, set(), set())
         words = {r["word"] for r in plan["custom_words"]}
@@ -171,7 +189,7 @@ class BackfillPersonalDictTest(unittest.TestCase):
         self.assertEqual("repeated_phone_context", reasons["typoxz"])
         self.assertEqual("known_typo_or_noise", reasons["teh"])
         self.assertEqual("repeated_phone_context", reasons["designn"])
-        phone = [(str(i), [ctx, "glimmerbox", ctx, "designn", ctx, "QXZ"])
+        phone = [(str(i), [ctx, "glimmerbox", ctx, "designn", ctx, "QXZ"], frozenset({0}))
                  for i, ctx in enumerate(["new", "our", "the"])]
         plan = mod.classify_candidates([], phone, [], [], ["design"], {"design"}, set(), set())
         self.assertEqual({"glimmerbox", "QXZ"}, {r["word"] for r in plan["custom_words"]})
@@ -202,7 +220,7 @@ class BackfillPersonalDictTest(unittest.TestCase):
         words += "combinable autocompleter vibecoders lockin botlike calc doze slay gunk cron nav desc WIP pho".split()
         words += "GPT BTW FYI HTML SSH GitHub Kubernetes haha zram".split()
         noise = ["qzx" + a + b for a in "abcdefghijklmno" for b in "abcdefghijklmno"]
-        plan = mod.classify_candidates([], [("ph", words + noise)], [], [],
+        plan = mod.classify_candidates([], [("ph", words + noise, frozenset({0}))], [], [],
                                        *mod.load_bundled_dictionaries(mod.ASSETS_DIR))
         self.assertEqual({w.lower() for w in words}, {r["word"] for r in plan["covered"]})
         self.assertEqual(set(noise), {r["word"] for r in plan["rejected"]})

@@ -295,4 +295,29 @@ class ProperNounAndCollisionLearningTest {
         assertEquals("McFlurb", model.displayForLearnedWord("mcflurb"))
     }
 
+    @Test
+    fun aWordAfterALinkOrInATitleFieldIsJudgedByWhatReallyCameBefore() {
+        val suggester = newSuggester()
+        val builder = PersonalTypingModel.Builder { w -> suggester.isVerifiedWord(w) }
+        var sid = 0L
+        fun add(text: String, caps: PersonalTypingModel.FieldCaps = PersonalTypingModel.FieldCaps.SENTENCES) =
+            builder.addSessionText(text, ++sid, PersonalTypingModel.TextSource.SESSION_FINAL_TEXT, fieldCaps = caps)
+        // A removed link does not make the next word a sentence start.
+        add("https://example.test Quillon arrived")
+        add("https://example.test/a Quillon left early")
+        add("www.example.test Quillon again")
+        // A field that capitalizes every word puts those capitals there itself.
+        add("Notes On Vantrel Today", PersonalTypingModel.FieldCaps.WORDS)
+        add("Vantrel Planning", PersonalTypingModel.FieldCaps.WORDS)
+        add("the vantrel plan is fine")
+        add("New McVantrex Draft", PersonalTypingModel.FieldCaps.WORDS)
+        add("Old McVantrex Copy", PersonalTypingModel.FieldCaps.WORDS)
+        add("a McVantrex sketch")
+        val model = builder.build()
+        for (w in listOf("quillon", "vantrel", "mcvantrex")) assertTrue("$w learned", w in model.learnedWords)
+        assertEquals("Quillon", model.displayForLearnedWord("quillon"))
+        assertEquals(null, model.displayForLearnedWord("vantrel"))
+        assertEquals("inner capitals are never automatic", "McVantrex", model.displayForLearnedWord("mcvantrex"))
+    }
+
 }
