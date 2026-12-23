@@ -22,6 +22,11 @@ object TextEditPlanner {
         val newCaretStart: Int,
         val newCaretEnd: Int,
         val undoRecord: UndoRecord,
+        /**
+         * The new caret is where `commitText(replacement, 1)` over the selected range leaves it, so
+         * no separate cursor move follows; a voice insert's cursor then shows whether the words arrived.
+         */
+        val caretFromCommit: Boolean,
     )
 
     data class CursorWordContext(
@@ -268,58 +273,28 @@ object TextEditPlanner {
      * Judges an insert of [inserted] at [pre] from the field read afterwards: [post], and
      * [textBeforeCaret] as returned for `inserted.length + pre.beforeSnippet.length` characters.
      *
-     * The extracted-text path sets the cursor itself after `commitText`, so there the cursor proves
-     * nothing and only the extracted text decides: it must equal the old text with the words in
-     * place of the selection. The other path calls `commitText` alone, which moves the cursor only
-     * by inserting, so a cursor moved over exactly the words, with the text before and after them
-     * unchanged, shows the insert.
-     */
-    /**
-     * How much text after the selection to read before an extracted-window insert
-     * ([classifyVoiceInsert]'s `followingText`): the window's own text after the selection, plus as
-     * much as the insert can lengthen the field, which is how far past the window a read of the field
-     * after the insert can reach. The editor may return less.
-     */
-    fun voiceFollowingTextLength(pre: VoiceTargetSnapshot, inserted: String): Int {
-        val window = requireNotNull(pre.fullText) { "voiceFollowingTextLength needs an extracted window" }
-        val growth = inserted.length - (pre.localSelEnd - pre.localSelStart)
-        return window.length - pre.localSelEnd + growth.coerceAtLeast(0)
-    }
-
-    /**
-     * [followingText]: for an extracted window, what the editor returned before the insert for
-     * `getTextAfterCursor(voiceFollowingTextLength(pre, inserted))`; null when not read or unreadable.
+     * Both paths leave the cursor where `commitText` put it: the extracted-text path selects [pre]'s
+     * selection first and sets no cursor afterwards ([PlannedReplacement.caretFromCommit]), and the
+     * other path calls `commitText` alone. `commitText` moves the cursor only by inserting, so a
+     * collapsed cursor moved over exactly the words, with the text before and after them unchanged,
+     * shows the insert. A field read showing an extracted window and selection exactly as before is
+     * WINDOW_UNCHANGED.
      */
     fun classifyVoiceInsert(
         pre: VoiceTargetSnapshot,
         inserted: String,
         post: VoiceTargetSnapshot?,
         textBeforeCaret: String?,
-        followingText: String?,
     ): VoiceInsertReadback {
         require(inserted.isNotEmpty()) { "empty voice insert" }
         if (post == null) return VoiceInsertReadback.UNCONFIRMED
         val expectedCaret = pre.selStart + inserted.length
-        val caretAfterWords = post.selStart == expectedCaret && post.selEnd == expectedCaret
-        if (pre.source == VoiceTargetSource.EXTRACTED) {
-            val before = pre.fullText ?: return VoiceInsertReadback.UNCONFIRMED
-            val after = post.fullText
-            if (post.source != VoiceTargetSource.EXTRACTED || after == null || post.baseOffset != pre.baseOffset) {
-                return VoiceInsertReadback.UNCONFIRMED
-            }
-            val expected = before.substring(0, pre.localSelStart) + inserted + before.substring(pre.localSelEnd)
-            return when {
-                after == expected && caretAfterWords ->
-                    if (unchangedFieldCouldRead(before, pre.localSelEnd, after, followingText)) {
-                        VoiceInsertReadback.UNCONFIRMED
-                    } else {
-                        VoiceInsertReadback.INSERTED
-                    }
-                after == before && post.selStart == pre.selStart && post.selEnd == pre.selEnd -> VoiceInsertReadback.WINDOW_UNCHANGED
-                else -> VoiceInsertReadback.UNCONFIRMED
-            }
+        if (post.selStart != expectedCaret || post.selEnd != expectedCaret) {
+            val untouched = pre.fullText != null && post.fullText == pre.fullText && post.baseOffset == pre.baseOffset &&
+                post.selStart == pre.selStart && post.selEnd == pre.selEnd
+            return if (untouched) VoiceInsertReadback.WINDOW_UNCHANGED else VoiceInsertReadback.UNCONFIRMED
         }
-        if (!caretAfterWords || textBeforeCaret == null || textBeforeCaret.length < inserted.length) {
+        if (textBeforeCaret == null || textBeforeCaret.length < inserted.length) {
             return VoiceInsertReadback.UNCONFIRMED
         }
         val prefix = textBeforeCaret.substring(0, textBeforeCaret.length - inserted.length)
@@ -330,28 +305,6 @@ object TextEditPlanner {
         } else {
             VoiceInsertReadback.UNCONFIRMED
         }
-    }
-
-    /**
-     * Whether a field the insert left unchanged could also give the [after] read. A window can end
-     * before the field does (an editor that returns text only through the caret), and the planned
-     * replacement moves the caret, so a later read can show text the first one did not. An unchanged
-     * field reads as the window through the selection followed by what the window and [following]
-     * (the editor's text after the selection, read before the edit) showed after it. A difference
-     * anywhere in that known text rules the unchanged field out. Past it, the field is known to end
-     * only when both showed nothing after the selection: an editor may return less than it was asked
-     * for. Reads that disagree with each other count as could.
-     */
-    private fun unchangedFieldCouldRead(window: String, selEnd: Int, after: String, following: String?): Boolean {
-        val windowAfter = window.substring(selEnd)
-        if (following != null && !following.startsWith(windowAfter) && !windowAfter.startsWith(following)) return true
-        val seenAfter = if (following != null && following.length > windowAfter.length) following else windowAfter
-        val unchanged = window.substring(0, selEnd) + seenAfter
-        val overlap = minOf(unchanged.length, after.length)
-        if (!after.regionMatches(0, unchanged, 0, overlap)) return false
-        if (unchanged.length >= after.length) return true
-        val fieldEnded = windowAfter.isEmpty() && following != null && following.isEmpty()
-        return !fieldEnded
     }
 
     private fun voiceBeforeMatches(anchor: VoiceTargetSnapshot, live: VoiceTargetSnapshot): Boolean {
@@ -625,7 +578,7 @@ object TextEditPlanner {
     enum class SelectionPolicy {
         /** Adjust existing caret/selection relative to the edited range (background fixes, insert-below). */
         PRESERVE_ADJUSTED,
-        /** Place a collapsed caret immediately after the inserted/replaced text (voice, explicit insert). */
+        /** A collapsed caret immediately after the inserted text, where `commitText` leaves it (voice). */
         AFTER_INSERTED,
     }
 
@@ -674,6 +627,7 @@ object TextEditPlanner {
                 restoreCaretEnd = caretEnd.coerceIn(0, currentText.length),
                 baseOffset = baseOffset,
             ),
+            caretFromCommit = selectionPolicy == SelectionPolicy.AFTER_INSERTED,
         )
     }
 
@@ -1001,6 +955,7 @@ object TextEditPlanner {
                 newCaretStart = undoRecord.restoreCaretStart.coerceIn(0, revertedText.length),
                 newCaretEnd = undoRecord.restoreCaretEnd.coerceIn(0, revertedText.length),
                 undoRecord = undoRecord,
+                caretFromCommit = false,
             )
         }
         if (undoRecord.isFullFieldClear && effectiveFieldText(currentText, packageName).isBlank()) {
@@ -1013,6 +968,7 @@ object TextEditPlanner {
                 newCaretStart = undoRecord.restoreCaretStart.coerceIn(0, reverted.length),
                 newCaretEnd = undoRecord.restoreCaretEnd.coerceIn(0, reverted.length),
                 undoRecord = undoRecord,
+                caretFromCommit = false,
             )
         }
         return null

@@ -1064,4 +1064,18 @@ class VoiceTextFormatterTest {
         assertTrue(judged > firstEdit)
         assertEquals("only the private-field abort deletes before the read", 1, Regex("saveVoiceDraft\\(null\\)").findAll(commit.substring(0, judged)).count())
     }
+
+    @Test
+    fun theVoiceCursorIsLeftWhereTheCommitPutIt() {
+        // classifyVoiceInsert takes a cursor after the words as the insert's doing; a cursor move after
+        // commitText would put it there for an ignored insert too.
+        val src = listOf(java.io.File("src/main/java"), java.io.File("app/src/main/java")).first { it.isDirectory }
+        val text = java.io.File(src, "com/fuseki/mcpheekeyboard/KeyboardService.kt").readText()
+        val helper = text.substringAfter("private fun commitPlannedReplacement(").substringBefore("\n    private fun ")
+        val commit = helper.indexOf("ic.commitText(plan.replacement, 1)")
+        assertTrue(commit >= 0)
+        val after = helper.substring(commit)
+        assertEquals(1, Regex("setSelection\\(").findAll(after).count())
+        assertTrue("if (applied && !plan.caretFromCommit) {" in after)
+    }
 }

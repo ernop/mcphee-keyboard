@@ -645,4 +645,22 @@ class TextEditPlannerTest {
         assertEquals(10, insertAtSelectionStart.newCaretStart)
         assertEquals(15, insertAtSelectionStart.newCaretEnd)
     }
+
+    @Test
+    fun onlyAVoiceInsertLeavesTheCursorWhereTheCommitPutIt() {
+        val voice = TextEditPlanner.planReplacement(
+            currentText = "say ", caretStart = 4, caretEnd = 4, start = 4, end = 4, expectedOriginal = "",
+            replacement = "hello ", selectionPolicy = TextEditPlanner.SelectionPolicy.AFTER_INSERTED,
+        )!!
+        assertTrue(voice.caretFromCommit)
+        assertEquals(10, voice.newCaretStart)
+        assertEquals(10, voice.newCaretEnd)
+        // A fix elsewhere keeps the cursor it adjusts, which commitText does not.
+        val fix = TextEditPlanner.planReplacement(
+            currentText = "teh cat", caretStart = 7, caretEnd = 7, start = 0, end = 3, expectedOriginal = "teh", replacement = "the",
+        )!!
+        assertFalse(fix.caretFromCommit)
+        assertEquals(7, fix.newCaretStart)
+    }
+
 }

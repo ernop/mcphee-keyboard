@@ -3728,7 +3728,6 @@ class KeyboardService :
         var voiceExtraTransients: Set<Int> = pendingExpectedSelections.toSet()
         val preCaret = verifiedLive.selStart
         val inFlightCarets = voiceExtraTransients
-        var followingText: String? = null
 
         if (verifiedLive.source == TextEditPlanner.VoiceTargetSource.EXTRACTED) {
             val currentText = verifiedLive.fullText ?: run {
@@ -3756,12 +3755,6 @@ class KeyboardService :
                 showTransientNotice("Voice edit failed; draft kept")
                 return
             }
-            // What follows the selection, read before the edit, so the read after it can tell the
-            // words arriving from a window that now reaches further.
-            followingText = ic.getTextAfterCursor(
-                TextEditPlanner.voiceFollowingTextLength(verifiedLive, formatted),
-                0,
-            )?.toString()
             refreshJob?.cancel()
             refreshJob = null
             inputGeneration++
@@ -3816,7 +3809,6 @@ class KeyboardService :
             inserted = formatted,
             post = readVoiceTargetSnapshot(ic),
             textBeforeCaret = ic.getTextBeforeCursor(formatted.length + before.length, 0)?.toString(),
-            followingText = followingText,
         )
         if (readback != TextEditPlanner.VoiceInsertReadback.INSERTED) {
             Log.w(TAG, "VOICE_COMMIT_READBACK result=$readback chars=${formatted.length}")
@@ -7958,7 +7950,7 @@ class KeyboardService :
             val selected = ic.setSelection(baseOffset + plan.selectStart, baseOffset + plan.selectEnd)
             if (selected) {
                 applied = ic.commitText(plan.replacement, 1)
-                if (applied) {
+                if (applied && !plan.caretFromCommit) {
                     ic.setSelection(baseOffset + plan.newCaretStart, baseOffset + plan.newCaretEnd)
                 }
             }
