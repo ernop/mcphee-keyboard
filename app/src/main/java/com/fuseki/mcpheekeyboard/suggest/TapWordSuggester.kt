@@ -722,7 +722,13 @@ class TapWordSuggester private constructor(
                 val targetEntry = entryByLower[targetLow]
                 val rank = targetEntry?.rank ?: 1_500
                 val wid = targetEntry?.wordId ?: -1
-                val styled = styleCandidate(rawWord, target)
+                // Without casing of its own from the corrections, the word is written as the lexicon or the user's lists write it.
+                val display = if (target != targetLow) {
+                    target
+                } else {
+                    targetEntry?.display ?: overlay.customLowerToDisplay[targetLow] ?: overlay.contactLowerToDisplay[targetLow] ?: target
+                }
+                val styled = styleCandidate(rawWord, display)
                 val repeatBonus = (ln(1.0 + count.toDouble()).toFloat() * 0.65f).coerceAtMost(1.8f)
                 push(
                     styled,

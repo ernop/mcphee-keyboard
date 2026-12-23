@@ -167,6 +167,8 @@ class PersonalTypingModel private constructor(
         private data class PendingCorrection(
             val kind: String,
             val beforeLow: String,
+            /** The word as typed, whose capitals the correction copied. */
+            val beforeRaw: String,
             val afterDisplay: String,
             val afterLow: String,
             val operationId: String?,
@@ -281,7 +283,8 @@ class PersonalTypingModel private constructor(
                 return
             }
 
-            val before = sample.beforeWord?.trim()?.replace('\u2019', '\'')?.lowercase(Locale.US)
+            val beforeRaw = sample.beforeWord?.trim()?.replace('\u2019', '\'')
+            val before = beforeRaw?.lowercase(Locale.US)
             val after = sample.afterWord?.trim()?.replace('\u2019', '\'')
             val afterLow = after?.lowercase(Locale.US)
             if (before.isNullOrEmpty() || after.isNullOrEmpty() || afterLow.isNullOrEmpty()) return
@@ -301,6 +304,7 @@ class PersonalTypingModel private constructor(
                         PendingCorrection(
                             kind = sample.kind,
                             beforeLow = before,
+                            beforeRaw = beforeRaw!!,
                             afterDisplay = after,
                             afterLow = afterLow,
                             operationId = opId,
@@ -343,7 +347,9 @@ class PersonalTypingModel private constructor(
             unigramCounts.putAll(sessionUnigramCounts)
             var totalTokens = sessionTotalTokens
             val charConfusions = IntArray(26 * 26)
+            // Typo -> corrected word (lowercase) -> accepts; the corrected word's own casing is kept apart.
             val pairAccepts = HashMap<String, HashMap<String, Int>>()
+            val targetCasing = HashMap<String, HashMap<String, Int>>()
             val remainingLegacyReverts = HashMap(legacyRevertPairCounts)
             val restored = HashSet<String>()
             val manuallyCorrected = HashSet<String>()
@@ -433,7 +439,13 @@ class PersonalTypingModel private constructor(
                         manuallyCorrected.add(before)
                     }
                     val targets = pairAccepts.getOrPut(before) { HashMap() }
-                    targets[entry.afterDisplay] = (targets[entry.afterDisplay] ?: 0) + 1
+                    targets[afterLow] = (targets[afterLow] ?: 0) + 1
+                    // A correction takes the typed word's capitals (a sentence start, Shift), which say
+                    // nothing about the corrected word's own casing.
+                    if (!capitalsCopiedFromTyped(entry.beforeRaw, entry.afterDisplay)) {
+                        val forms = targetCasing.getOrPut(afterLow) { HashMap() }
+                        forms[entry.afterDisplay] = (forms[entry.afterDisplay] ?: 0) + 1
+                    }
                 }
             }
 
@@ -465,7 +477,8 @@ class PersonalTypingModel private constructor(
                     }
                 }
                 if (bestTarget != null && bestCount > 0) {
-                    verifiedPairs[beforeLow] = bestTarget to bestCount
+                    val display = targetCasing[bestTarget]?.let { selectCanonicalSurface(bestTarget, it) } ?: bestTarget
+                    verifiedPairs[beforeLow] = display to bestCount
                 }
             }
 
@@ -587,6 +600,17 @@ class PersonalTypingModel private constructor(
                 FieldCaps.CHARACTERS -> allCaps
                 FieldCaps.UNKNOWN -> firstOnly || allCaps
             }
+        }
+
+        /**
+         * True when [after]'s capitals are the ones a correction copies from [typed]: a first capital,
+         * or all capitals, that the typed word had too.
+         */
+        internal fun capitalsCopiedFromTyped(typed: String, after: String): Boolean {
+            if (after.none { it.isUpperCase() } || typed.isEmpty()) return false
+            val typedAllCaps = typed.count { it.isLetter() } >= 2 && typed.none { it.isLowerCase() }
+            if (typedAllCaps && after.none { it.isLowerCase() }) return true
+            return typed[0].isUpperCase() && after[0].isUpperCase() && after.drop(1).none { it.isUpperCase() }
         }
 
         /** A word of committed text: its lowercase key, its form as written, and whether a sentence starts with it. */

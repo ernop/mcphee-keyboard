@@ -386,4 +386,23 @@ class PersonalTypingModelTest {
         repeat(3) { twice.addCorrection(PersonalTypingModel.CorrectionSample("auto_correct", "florpix", "word", "ac$it")) }
         assertTrue(twice.build().learnedWords.isEmpty())
     }
+
+    @Test
+    fun aCorrectionCopiesTheTypedCapitalWithoutLearningItAsTheWordsCasing() {
+        val suggester = loadSuggester()
+        val builder = PersonalTypingModel.Builder(isVerifiedWord = { w -> suggester.isKnownWord(w) })
+        // Two corrections at sentence starts, where the typed word and so the correction had a capital.
+        repeat(2) { builder.addCorrection(PersonalTypingModel.CorrectionSample("auto_correct", "Calnedar", "Calendar")) }
+        builder.addCorrection(PersonalTypingModel.CorrectionSample("auto_correct", "CALNEDAR", "CALENDAR"))
+        // A capital chosen for a lowercase typed word is the word's own.
+        repeat(2) { builder.addCorrection(PersonalTypingModel.CorrectionSample("tap_suggestion_accepted", "tuesdya", "Tuesday")) }
+        val model = builder.build()
+        assertEquals("one word, its accepts counted together", "calendar" to 3, model.verifiedCorrection("calnedar"))
+        assertEquals("Tuesday" to 2, model.verifiedCorrection("tuesdya"))
+
+        suggester.updatePersonalModel(model)
+        assertEquals("calendar", suggester.suggestForBoundary("calnedar", previousWord = "my").first().word)
+        assertEquals("Calendar", suggester.suggestForBoundary("Calnedar").first().word)
+    }
+
 }
