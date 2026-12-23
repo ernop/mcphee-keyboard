@@ -13,7 +13,7 @@ import android.os.UserManager
  * dictionary imports and on-device Contacts name synchronization via `adb shell content call`.
  *
  * Supported methods:
- * - `summary`: returns current `custom_count`, `contact_count`, `ignored_count`, `typo_count`, `snippet_count`.
+ * - `summary`: returns current `custom_count`, `contact_count`, `ignored_count`, `typo_count`, `shorthand_count` (snippets are shorthands).
  * - `import_words`: merges newline-separated `custom_words` and/or `contact_names` extras into
  *   [PersonalKnowledgeStore] (optional boolean `replace_contacts`).
  * - `sync_contacts`: imports person-name tokens from Android Contacts if `READ_CONTACTS` is granted,
@@ -45,7 +45,7 @@ class PersonalKnowledgeSyncProvider : ContentProvider() {
                     putInt("contact_count", snap.contactNames.size)
                     putInt("ignored_count", snap.ignoredWords.size)
                     putInt("typo_count", snap.personalTypos.size)
-                    putInt("snippet_count", snap.snippets.size)
+                    putInt("shorthand_count", snap.shorthands.size)
                 }
             }
             METHOD_IMPORT_WORDS -> {

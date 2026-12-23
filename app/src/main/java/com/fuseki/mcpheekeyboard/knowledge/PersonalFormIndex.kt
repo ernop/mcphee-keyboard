@@ -583,38 +583,12 @@ class PersonalFormIndex private constructor(
             val customList = snap.customWords.entries.map { (k, disp) ->
                 PersonalCustomWordRule(id = "cw:$k", form = disp)
             }
-            val mergedShorthands = buildList {
-                val seen = HashSet<String>()
-                for (sh in snap.shorthands) {
-                    if (sh.deletedAtMs == null) {
-                        add(sh)
-                        seen.add(styleNorm(sh.trigger))
-                    }
-                }
-                for (sn in snap.snippets.values) {
-                    val norm = styleNorm(sn.trigger)
-                    if (norm !in seen) {
-                        add(
-                            PersonalShorthandRule(
-                                id = "sn:$norm",
-                                trigger = sn.trigger,
-                                expansion = sn.expansion,
-                                activation = PersonalShorthandRule.ACTIVATION_CHIP,
-                                profiles = PersonalShorthandRule.ALL_PROFILES,
-                                label = sn.label,
-                                isPrivate = sn.isPrivate,
-                                pinned = sn.pinned,
-                                updatedAtMs = sn.updatedAtMs,
-                            ),
-                        )
-                    }
-                }
-            }
+            val shorthands = snap.shorthands.filter { it.deletedAtMs == null }
             return fromBundle(
                 PersonalStyleBundle(
                     schemaVersion = 1,
                     customWords = customList,
-                    shorthands = mergedShorthands,
+                    shorthands = shorthands,
                     preferredForms = snap.preferredForms,
                     consistencyRules = snap.consistencyRules,
                 ),

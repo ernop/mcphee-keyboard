@@ -8,6 +8,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 class PersonalKnowledgeTest {
 
@@ -67,6 +68,33 @@ class PersonalKnowledgeTest {
             isPrivate = true,
         )
         assertEquals("pe\u2026@example.org", unlabeledPrivate.chipDisplayLabel())
+    }
+
+    @Test
+    fun snippetMadePrivateOrRemovedThroughShorthandsNeverResurfaces() {
+        val store = InMemoryPersonalKnowledge()
+        assertTrue(store.upsertSnippet(trigger = "homeaddr", expansion = "1 Example Road"))
+        val migrated = store.snapshot().shorthands.single()
+        assertEquals("sn:homeaddr", migrated.id)
+
+        // Settings edits a snippet through its shorthand id; nothing else may keep the public copy.
+        assertTrue(store.upsertShorthand(migrated.copy(isPrivate = true)).valid)
+        val privateSnap = store.snapshot()
+        assertTrue(privateSnap.matchSnippets("home", allowPrivate = false).isEmpty())
+        assertEquals(listOf(true), privateSnap.matchSnippets("home", allowPrivate = true).map { it.isPrivate })
+
+        assertTrue(store.removeShorthand("sn:homeaddr"))
+        assertTrue(store.snapshot().matchSnippets("home", allowPrivate = true).isEmpty())
+    }
+
+    @Test
+    fun legacySnippetsTableIsOnlyCopiedAndDropped() {
+        val src = listOf(File("src/main/java"), File("app/src/main/java")).first { it.isDirectory }
+        val text = File(src, "com/fuseki/mcpheekeyboard/knowledge/PersonalKnowledgeStore.kt").readText()
+        val uses = Regex("""\${'$'}TABLE_SNIPPETS\b""").findAll(text).map { m ->
+            text.substring(text.lastIndexOf('\n', m.range.first) + 1, text.indexOf('\n', m.range.first)).trim()
+        }.toList()
+        assertEquals(listOf("FROM \$TABLE_SNIPPETS", "db.execSQL(\"DROP TABLE IF EXISTS \$TABLE_SNIPPETS\")"), uses)
     }
 
     @Test

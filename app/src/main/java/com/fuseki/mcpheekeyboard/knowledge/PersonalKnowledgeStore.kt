@@ -64,7 +64,6 @@ data class PersonalKnowledgeSnapshot(
     val notRareWords: Set<String> = emptySet(),
     val repeatExemptWords: Set<String> = emptySet(),
     val personalTypos: Map<String, String> = emptyMap(), // wrong_lower -> right
-    val snippets: Map<String, PersonalSnippet> = emptyMap(), // trigger_lower -> snippet (legacy mirror)
     val shorthands: List<PersonalShorthandRule> = emptyList(),
     val preferredForms: List<PreferredFormRule> = emptyList(),
     val consistencyRules: List<ConsistencyRule> = emptyList(),
@@ -87,35 +86,16 @@ data class PersonalKnowledgeSnapshot(
 
     /**
      * Returns explicit shorthand/snippet matches whose trigger starts with [prefix] (case-insensitive,
-     * minimum length 2). Private entries are excluded whenever [allowPrivate] is false.
+     * minimum length 2). Private entries are excluded whenever [allowPrivate] is false. Shorthands
+     * are the only snippet store: a snippet is a shorthand with chip activation.
      */
     fun matchSnippets(
         prefix: String,
         allowPrivate: Boolean,
         limit: Int = 3,
         profile: String = "standard",
-    ): List<PersonalSnippet> {
-        val shHits = formIndex.matchShorthands(prefix, profile, allowPrivate, limit)
-        if (shHits.isNotEmpty()) {
-            return shHits.map { it.toSnippet() }
-        }
-        val key = PersonalKnowledgeNormalizer.spellingKey(prefix)
-        if (key.length < 2 || limit <= 0 || snippets.isEmpty()) return emptyList()
-        return snippets.values
-            .asSequence()
-            .filter { sn ->
-                (allowPrivate || !sn.isPrivate) &&
-                    sn.trigger.startsWith(key)
-            }
-            .sortedWith(
-                compareByDescending<PersonalSnippet> { it.trigger == key }
-                    .thenByDescending { it.pinned }
-                    .thenBy { it.trigger.length }
-                    .thenBy { it.trigger },
-            )
-            .take(limit)
-            .toList()
-    }
+    ): List<PersonalSnippet> =
+        formIndex.matchShorthands(prefix, profile, allowPrivate, limit).map { it.toSnippet() }
 }
 
 /** Pure-Kotlin canonical key normalizers matching McPheeEngine's spelling/plural normalization. */
@@ -154,7 +134,6 @@ class InMemoryPersonalKnowledge {
     private val notRareWords = LinkedHashSet<String>()
     private val repeatExemptWords = LinkedHashSet<String>()
     private val personalTypos = LinkedHashMap<String, String>()
-    private val snippets = LinkedHashMap<String, PersonalSnippet>()
     private val shorthands = LinkedHashMap<String, PersonalShorthandRule>()
     private val preferredForms = LinkedHashMap<String, PreferredFormRule>()
     private val consistencyRules = LinkedHashMap<String, ConsistencyRule>()
@@ -166,7 +145,6 @@ class InMemoryPersonalKnowledge {
         notRareWords = LinkedHashSet(notRareWords),
         repeatExemptWords = LinkedHashSet(repeatExemptWords),
         personalTypos = LinkedHashMap(personalTypos),
-        snippets = LinkedHashMap(snippets),
         shorthands = shorthands.values.toList(),
         preferredForms = preferredForms.values.toList(),
         consistencyRules = consistencyRules.values.toList(),
@@ -256,24 +234,33 @@ class InMemoryPersonalKnowledge {
         val key = PersonalKnowledgeNormalizer.spellingKey(trigger)
         val body = expansion.trim()
         if (key.length < 2 || body.isEmpty()) return false
-        val created = snippets[key]?.createdAtMs ?: nowMs
-        snippets[key] = PersonalSnippet(
-            trigger = key,
-            expansion = body,
-            label = label.trim(),
-            isPrivate = isPrivate,
-            pinned = pinned,
-            createdAtMs = created,
-            updatedAtMs = nowMs,
-        )
+        shorthands["sn:$key"] = snippetShorthand(key, body, label, isPrivate, pinned, nowMs)
         return true
     }
 
     fun removeSnippet(trigger: String): Boolean {
         val key = PersonalKnowledgeNormalizer.spellingKey(trigger)
-        shorthands.values.removeAll { PersonalFormIndex.styleNorm(it.trigger) == key }
-        return snippets.remove(key) != null
+        return shorthands.values.removeAll { PersonalFormIndex.styleNorm(it.trigger) == key }
     }
+
+    private fun snippetShorthand(
+        key: String,
+        body: String,
+        label: String,
+        isPrivate: Boolean,
+        pinned: Boolean,
+        nowMs: Long,
+    ) = PersonalShorthandRule(
+        id = "sn:$key",
+        trigger = key,
+        expansion = body,
+        activation = PersonalShorthandRule.ACTIVATION_CHIP,
+        profiles = PersonalShorthandRule.ALL_PROFILES,
+        label = label.trim(),
+        isPrivate = isPrivate,
+        pinned = pinned,
+        updatedAtMs = nowMs,
+    )
 
     fun upsertShorthand(rule: PersonalShorthandRule): StyleValidationResult {
         val candidateList = shorthands.values.filter { it.id != rule.id } + rule
@@ -431,19 +418,6 @@ class PersonalKnowledgeStore private constructor(
             )
             """.trimIndent(),
         )
-        db.execSQL(
-            """
-            CREATE TABLE $TABLE_SNIPPETS (
-                trigger_lower TEXT PRIMARY KEY,
-                expansion TEXT NOT NULL,
-                label TEXT NOT NULL DEFAULT '',
-                is_private INTEGER NOT NULL DEFAULT 0,
-                pinned INTEGER NOT NULL DEFAULT 0,
-                created_at_ms INTEGER NOT NULL,
-                updated_at_ms INTEGER NOT NULL
-            )
-            """.trimIndent(),
-        )
         createStyleTablesV3(db)
     }
 
@@ -527,6 +501,11 @@ class PersonalKnowledgeStore private constructor(
                 FROM $TABLE_SNIPPETS
                 """.trimIndent(),
             )
+        }
+        if (oldVersion < 4) {
+            // v3 kept the old snippets table as a mirror that edits made through shorthands never
+            // reached, so a snippet made private, renamed or deleted came back from it.
+            db.execSQL("DROP TABLE IF EXISTS $TABLE_SNIPPETS")
         }
     }
 
@@ -711,17 +690,10 @@ class PersonalKnowledgeStore private constructor(
         val key = PersonalKnowledgeNormalizer.spellingKey(trigger)
         val body = expansion.trim()
         if (key.length < 2 || body.isEmpty()) return@mutateLocked false
-        val existingCreated = _state.value.snippets[key]?.createdAtMs ?: now
-        val cv = ContentValues().apply {
-            put("trigger_lower", key)
-            put("expansion", body)
-            put("label", label.trim())
-            put("is_private", if (isPrivate) 1 else 0)
-            put("pinned", if (pinned) 1 else 0)
-            put("created_at_ms", existingCreated)
-            put("updated_at_ms", now)
-        }
-        db.insertWithOnConflict(TABLE_SNIPPETS, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        val existingCreated = db.rawQuery(
+            "SELECT created_at_ms FROM $TABLE_SHORTHANDS WHERE id = ?",
+            arrayOf("sn:$key"),
+        ).use { c -> if (c.moveToFirst()) c.getLong(0) else now }
         val shCv = ContentValues().apply {
             put("id", "sn:$key")
             put("trigger_text", key)
@@ -743,9 +715,7 @@ class PersonalKnowledgeStore private constructor(
     fun removeSnippet(trigger: String): PersonalKnowledgeSnapshot = mutateLocked { db, _ ->
         val key = PersonalKnowledgeNormalizer.spellingKey(trigger)
         if (key.isEmpty()) return@mutateLocked false
-        val d1 = db.delete(TABLE_SNIPPETS, "trigger_lower = ?", arrayOf(key))
-        val d2 = db.delete(TABLE_SHORTHANDS, "trigger_norm = ?", arrayOf(key))
-        d1 > 0 || d2 > 0
+        db.delete(TABLE_SHORTHANDS, "trigger_norm = ?", arrayOf(key)) > 0
     }
 
     fun upsertShorthand(rule: PersonalShorthandRule): Pair<StyleValidationResult, PersonalKnowledgeSnapshot> {
@@ -1133,24 +1103,6 @@ class PersonalKnowledgeStore private constructor(
         db.rawQuery("SELECT wrong_lower, right_text FROM $TABLE_PERSONAL_TYPOS ORDER BY wrong_lower ASC", null).use { c ->
             while (c.moveToNext()) typos[c.getString(0)] = c.getString(1)
         }
-        val snippets = LinkedHashMap<String, PersonalSnippet>()
-        db.rawQuery(
-            "SELECT trigger_lower, expansion, label, is_private, pinned, created_at_ms, updated_at_ms FROM $TABLE_SNIPPETS ORDER BY trigger_lower ASC",
-            null,
-        ).use { c ->
-            while (c.moveToNext()) {
-                val trig = c.getString(0)
-                snippets[trig] = PersonalSnippet(
-                    trigger = trig,
-                    expansion = c.getString(1),
-                    label = c.getString(2) ?: "",
-                    isPrivate = c.getInt(3) != 0,
-                    pinned = c.getInt(4) != 0,
-                    createdAtMs = c.getLong(5),
-                    updatedAtMs = c.getLong(6),
-                )
-            }
-        }
         val shorthands = ArrayList<PersonalShorthandRule>()
         db.rawQuery(
             "SELECT id, trigger_text, expansion, activation, profiles_csv, label, is_private, pinned, updated_at_ms, deleted_at_ms FROM $TABLE_SHORTHANDS WHERE deleted_at_ms IS NULL ORDER BY trigger_norm ASC",
@@ -1221,7 +1173,6 @@ class PersonalKnowledgeStore private constructor(
             notRareWords = notRare,
             repeatExemptWords = repeatExempt,
             personalTypos = typos,
-            snippets = snippets,
             shorthands = shorthands,
             preferredForms = preferredForms,
             consistencyRules = consistencyRules,
@@ -1230,7 +1181,7 @@ class PersonalKnowledgeStore private constructor(
 
     companion object {
         const val DB_NAME = "mcphee_personal_knowledge.db"
-        private const val DB_VERSION = 3
+        private const val DB_VERSION = 4
         private const val LEGACY_PREFS_NAME = "mcphee_local_storage"
         private const val META_MIGRATED_PREFS = "migrated_from_prefs"
 
@@ -1241,6 +1192,7 @@ class PersonalKnowledgeStore private constructor(
         private const val TABLE_NOT_RARE_WORDS = "not_rare_words"
         private const val TABLE_REPEAT_EXEMPT_WORDS = "repeat_exempt_words"
         private const val TABLE_PERSONAL_TYPOS = "personal_typos"
+        /** Dropped in v4; read only by the v3 upgrade that copies it into [TABLE_SHORTHANDS]. */
         private const val TABLE_SNIPPETS = "snippets"
         private const val TABLE_SHORTHANDS = "shorthands"
         private const val TABLE_STYLE_PREFERENCES = "style_preferences"
