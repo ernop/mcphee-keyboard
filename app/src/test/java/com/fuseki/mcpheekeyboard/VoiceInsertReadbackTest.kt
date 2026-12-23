@@ -88,16 +88,16 @@ class VoiceInsertReadbackTest {
     }
 
     @Test
-    fun aLongNoteAndAShorterReplacementAreConfirmed() {
+    fun aLongNoteIsConfirmedAndAShorterReplacementMatchingTheOldTextIsKept() {
         val note = "abc defgh " + "z".repeat(300)
         val pre = extracted(note, 4)
         val inserted = "xy "
         val field = note.substring(0, 4) + inserted + note.substring(4)
         assertEquals(VoiceInsertReadback.INSERTED, judge(pre, inserted, field, extracted(field, 7)))
-        // `hello hello ` selected and replaced with `hello `: the result matches the start of the
-        // old text, and the collapsed cursor after the words still shows the replacement.
+        // `hello hello ` selected and replaced with `hello `: the result matches the start of the old
+        // text, and a read ending sooner may be a short read, so the draft is kept.
         val sel = extracted("say hello hello ", 4, 16)
-        assertEquals(VoiceInsertReadback.INSERTED, judge(sel, "hello ", "say hello ", extracted("say hello ", 10)))
+        assertEquals(VoiceInsertReadback.UNCONFIRMED, judge(sel, "hello ", "say hello ", extracted("say hello ", 10)))
         assertEquals(VoiceInsertReadback.WINDOW_UNCHANGED, judge(sel, "hello ", "say hello hello ", extracted("say hello hello ", 4, 16)))
     }
 
@@ -136,6 +136,10 @@ class VoiceInsertReadbackTest {
         )) {
             assertEquals(VoiceInsertReadback.UNCONFIRMED, judge(pre, "hello ", field, post))
         }
+        // The editor returns only `hello ` after the moved cursor: a short read, not a change.
+        val cut = surrounding("say hello hello ", 10)
+        assertEquals(VoiceInsertReadback.UNCONFIRMED, judge(extracted(field, 4), "hello ", field, cut))
+        assertEquals(VoiceInsertReadback.UNCONFIRMED, judge(surrounding(field, 4), "hello ", field, cut))
         // A real insert there reads the same, so it is kept too.
         assertEquals(VoiceInsertReadback.UNCONFIRMED, judge(extracted(field, 4), "hello ", grown, extracted(grown, 10)))
         // Different words, or the same words in front of other text, show the change.
