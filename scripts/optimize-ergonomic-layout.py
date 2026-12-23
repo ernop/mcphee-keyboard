@@ -497,11 +497,22 @@ def report_accuracy(label, res):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--db", default=os.path.join(ROOT, "eval/data/latest.db"), help="pulled telemetry database")
+    parser.add_argument(
+        "--write-later-sentences",
+        metavar="PATH",
+        help="write the later sessions' sentences for ArcDecoderReplayTest (one per line, `_` for an unknown word) and stop",
+    )
     parser.add_argument("--optimize", action="store_true", help="also search new letter groups on the shipped C16E and C15E key positions")
     args = parser.parse_args()
 
     en30k, word_rank, bigrams = load_lexicon()
     train, held_out, (n_train, n_held) = load_corpus(word_rank, args.db)
+    if args.write_later_sentences:
+        with open(args.write_later_sentences, "w") as f:
+            for sent in held_out["sentences"]:
+                f.write(" ".join(w if w is not None else "_" for w in sent) + "\n")
+        print(f"wrote {len(held_out['sentences'])} sentences of {n_held} later sessions to {args.write_later_sentences}")
+        return
     # Every board is judged against the same vocabulary: the bundled frequency list.
     eval_vocab = sorted(word_rank, key=word_rank.get)
     for name, st, n in (("earlier", train, n_train), ("later", held_out, n_held)):

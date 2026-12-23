@@ -98,7 +98,16 @@ How the figures below were made: the script reads key positions across each row,
 - **Out of sample, a 10-key Arc board matches Astra's accuracy, not more:** with groups chosen from the earlier sessions only, the `C16E` positions score `98.17%` on the later sessions, the same as `C16 Astra`. They keep the other gains: same-key pairs `7.06% -> 2.51%`, letters lower and further right, and about `13%` less travel. With 11 keys, the `C15E` positions score `98.70%`.
 - The later sessions are easier for the shipped boards (`C16 Astra`: `97.49%` earlier vs `98.17%` later), while groups chosen on the earlier sessions score a little lower on the later ones (`98.36% -> 98.17%`, `98.87% -> 98.70%`), as groups fitted to one set of text do. Compare boards within one column, not across.
 - The optimizer's own groups for those runs: `C16E` positions Row 0 `IPJ | RM | CBV`, Row 1 `NK | ODQ | EF | UHY`, Row 2 `SWZ | AGX | TL`. `C15E` positions Row 0 `CPG | NWZ | UM`, Row 1 `HVX | AK | ODQ | RB`, Row 2 `S | IYJ | TL | EF`.
-- Not measured yet: the app's decoder replayed over the later sessions, real touch misses on these boards, and thumb strain.
+- **The app's own decoder** (`TapWordSuggester` with no personal data, in the opt-in `ArcDecoderReplayTest`; the script writes its input with `--write-later-sentences`) over the same `25,513` later words, each typed as its keys' letters at the key centers after the true previous word, ranks the boards the same way:
+
+  | Layout | First suggestion | Space leaves the word | Top 3 |
+  |---|---:|---:|---:|
+  | `C16A Astra` | `96.40%` | `97.54%` | `98.24%` |
+  | `C15E Arc` | `97.26%`* | `98.63%`* | `98.23%`* |
+  | `C16E Arc` | `96.86%`* | `98.08%`* | `98.22%`* |
+
+  `1.72%` of the words, the same on every board, are never offered at all. The shipped Arc groups were chosen with these sessions included.
+- Not measured yet: real touch misses on these boards, and thumb strain.
 
 - **`C15E Arc` (11 keys, pure `E`, single-line):** Row 0 `? | Del | UM | RC | SVZ` · Row 1 `, | NB | OLQ | E | HD` · Row 2 `. | GWP | IYJ | AFX | TK | ⌫` · Row 3 `?123 | ← | → | Shift | Space | ↵`.
 - **`C16E Arc` (10 giant 5/5/5 keys, zero 4-letter keys):** Row 0 `? | Del | NB | AFX | CM` · Row 1 `, | SVZ | IYP | OLQ | RGW` · Row 2 `. | TK | UHD | EJ | ⌫` · Row 3 `?123 | ← | → | Shift | Space | ↵`.
