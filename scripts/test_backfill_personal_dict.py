@@ -376,6 +376,12 @@ class BackfillPersonalDictTest(unittest.TestCase):
         self.assertEqual(("sync_contacts", [("exclude", "s", "Glorp,O'Example")]), calls[0])
         self.assertEqual(("sync_contacts", None), calls[2])
 
+    def test_word_edits_only_touch_the_words_named(self):
+        calls = []
+        with mock.patch.object(mod, "adb_content_call", lambda *a: calls.append(a) or "ok=true"):
+            self.assertEqual(mod.main(["--remove-word", "typpo", "--remove-word", "wrnog", "--save-word", "Zorvexa"]), 0)
+        self.assertEqual(calls, [("edit_words", [("remove", "s", "typpo,wrnog"), ("save", "s", "Zorvexa")])])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -71,6 +71,21 @@ class PersonalKnowledgeSyncProvider : ContentProvider() {
                     putInt("contact_count", snap.contactNames.size)
                 }
             }
+            METHOD_EDIT_WORDS -> {
+                val remove = parseWordLines(extras?.getString(EXTRA_REMOVE))
+                val save = parseWordLines(extras?.getString(EXTRA_SAVE))
+                val before = store.snapshot().customWords
+                val absent = remove.filter { PersonalKnowledgeNormalizer.spellingKey(it) !in before }
+                require(absent.isEmpty()) { "Not saved, so not removed: $absent" }
+                remove.forEach { store.removeCustomWord(it) }
+                save.forEach { store.addCustomWord(it) }
+                Bundle().apply {
+                    putBoolean("ok", true)
+                    putInt("removed", remove.size)
+                    putInt("saved", save.size)
+                    putInt("custom_count", store.snapshot().customWords.size)
+                }
+            }
             METHOD_IMPORT_TYPED_LANGUAGE -> importTypedLanguage(
                 appContext,
                 store,
@@ -174,6 +189,9 @@ class PersonalKnowledgeSyncProvider : ContentProvider() {
         const val METHOD_SUMMARY = "summary"
         const val METHOD_IMPORT_WORDS = "import_words"
         const val METHOD_SYNC_CONTACTS = "sync_contacts"
+        const val METHOD_EDIT_WORDS = "edit_words"
+        const val EXTRA_REMOVE = "remove"
+        const val EXTRA_SAVE = "save"
         const val METHOD_IMPORT_TYPED_LANGUAGE = "import_typed_language"
         const val PATH_TYPED_LANGUAGE = "typed_language"
         const val EXTRA_REQUEST_ID = "request_id"

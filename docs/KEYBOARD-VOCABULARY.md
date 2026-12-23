@@ -62,6 +62,9 @@ updates the phone (`--no-word-sync` leaves it unchanged). The phone receives:
   computer and in mail. `PersonalTypingModel` adds these to the phone's own counts. No sentence
   and no rejected spelling is sent.
 
+`--remove-word WORD` and `--save-word WORD` only edit the words saved on the phone, as if done by
+hand there: a removed word is not imported again, and a saved one keeps the given capitals.
+
 The computer's recorder also sees passwords. A word alone on its line, or alone between tabs, is
 therefore never evidence, never counted and never sent.
 

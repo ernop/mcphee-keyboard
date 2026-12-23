@@ -749,6 +749,12 @@ def adb_content_call(method: str, extras: Optional[List[Tuple[str, str, str]]] =
     return proc.stdout.strip()
 
 
+def edit_words(remove: List[str], save: List[str]) -> str:
+    """Removes and saves words on the phone as the user's own edits, which every later import respects."""
+    extras = [(key, "s", ",".join(words)) for key, words in (("remove", remove), ("save", save)) if words]
+    return adb_content_call("edit_words", extras)
+
+
 def apply_to_device(
     typed_language: bytes, contact_names: List[str], sync_contacts: bool, excluded: List[str],
 ) -> Dict[str, str]:
@@ -782,9 +788,16 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--sync-contacts", action="store_true", help="Also invoke on-device Android Contacts sync")
     parser.add_argument("--device", help="adb serial, when several devices are connected")
     parser.add_argument("--apply", action="store_true", help="Import selected entries into connected Android device")
+    parser.add_argument("--remove-word", action="append", default=[], metavar="WORD",
+                        help="Only remove this saved word from the phone, for good (repeatable)")
+    parser.add_argument("--save-word", action="append", default=[], metavar="WORD",
+                        help="Only save this word on the phone, spelled as given (repeatable)")
     args = parser.parse_args(argv)
     global DEVICE
     DEVICE = args.device
+    if args.remove_word or args.save_word:
+        print(edit_words(args.remove_word, args.save_word))
+        return 0
 
     en30k, hunspell_lower, hunspell_cap, common_names_lower = load_bundled_dictionaries(ASSETS_DIR)
     pc_docs = mine_pc_telemetry(args.pc_db)
