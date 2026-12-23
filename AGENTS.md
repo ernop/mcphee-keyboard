@@ -2,11 +2,14 @@
 
 Standalone Android input method (`com.fuseki.mcpheekeyboard`) written in native
 Kotlin + Rust JNI (ART AOT compiled + native `libharper_jni.so`, zero JavaScript/QuickJS runtime), combining precision-tap
-(`TapWordSuggester`), offline slide QWERTY (`SwipeDecoder`), persistent SQLite clipboard
-history (text + images), and a native McPhee engine (`HunspellDictionary` + `McPheeEngine` +
-offline Rust `harper-core 3.2` POS-tagged grammar engine via `HarperGrammarBridge`) over
-bundled Hunspell (`en_US` + `en_US_2026`), frequency (`en-30k`), bigram (`en-bigrams`),
-and etymology (`en-origins`) data assets.
+(`TapWordSuggester` with proper-noun adaptation, Bayesian collision preference learning, and Harper grammar tie-breaking),
+offline slide QWERTY (`SwipeDecoder`), persistent manual-stop buffered voice dictation (`VoiceDictationController`),
+in-app `KeyboardTrainerActivity` (`DRILL` telemetry isolated from personal models), persistent SQLite clipboard
+history (text + images), a 19-layout canonical catalog (`C<N> = 26 - letterKeyCount`, geometry-only `geometry_id`,
+telemetry schema v8 `layout_lineage`), and a native McPhee engine (`HunspellDictionary` + `McPheeEngine` +
+`PersonalFormIndex` DB v3 personal style rules + offline Rust `harper-core 3.3` POS-tagged grammar engine via
+`HarperGrammarBridge`) over bundled Hunspell (`en_US` + `en_US_2026`), frequency (`en-30k`), bigram (`en-bigrams`),
+and etymology (`en-origins`) data assets synced from `../mcphee` 3.18.0.
 
 All durable project decisions, measurements, and guides live in checked-in
 Markdown files linked through this index. Global workspace rules come from
