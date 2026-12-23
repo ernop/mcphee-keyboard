@@ -618,6 +618,35 @@ class EvalTelemetryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             eval_telemetry.analyze("unused.db", None, origin="drill")
 
+    def test_sessions_typed_in_this_app_are_playground_even_when_tagged_organic(self):
+        current = eval_telemetry.load_geometry_ids(MANIFEST_PATH)["a2_nav_strip"]
+        _, centers, _ = eval_telemetry.load_geometry_manifest(MANIFEST_PATH)
+        ex, _ = centers["a2_nav_strip"]["e"]
+        rows = [(1, ex + 0.1, current)] * 6 + [(3, ex + 0.4, current)] * 5
+        for with_origin in (False, True):
+            with tempfile.TemporaryDirectory() as tmp:
+                db_path = self._v7_db_with_taps(tmp, rows, with_origin=with_origin)
+                conn = sqlite3.connect(db_path)
+                # Typed in this app before v8: migration tagged it organic (or there is no tag at all).
+                conn.execute(
+                    "INSERT INTO typing_sessions (id, started_at_ms, app_package, profile, version_code, git_ref, height_preset) "
+                    "VALUES (3, 1700000009000, ?, 'standard', 120, 'old', 'tall')",
+                    (eval_telemetry.OWN_PACKAGE,),
+                )
+                conn.commit()
+                conn.close()
+                organic = self._report(db_path)
+                playground = self._report(db_path, origin="playground")
+            self.assertIn("playground=1", organic)
+            self.assertIn("'e': n=  6  mean_dx=+0.100", organic)
+            self.assertNotIn("mean_dx=+0.400", organic)
+            self.assertIn("'e': n=  5  mean_dx=+0.400", playground)
+
+    def test_the_own_package_constant_is_the_apps_id(self):
+        gradle = os.path.join(os.path.dirname(MANIFEST_PATH), "..", "app", "build.gradle.kts")
+        with open(gradle, "r", encoding="utf-8") as f:
+            self.assertIn(f'applicationId = "{eval_telemetry.OWN_PACKAGE}"', f.read())
+
     def test_every_design_names_its_layout_revision(self):
         with open(MANIFEST_PATH, "r", encoding="utf-8") as f:
             manifest = json.load(f)

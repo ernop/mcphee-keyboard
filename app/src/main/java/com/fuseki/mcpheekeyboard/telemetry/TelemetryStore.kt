@@ -168,6 +168,17 @@ data class TrainingKeyStatRecord(
  */
 class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
 
+    private val ownPackage: String = context.packageName
+
+    /**
+     * SQL condition: the session in [alias] is ordinary typing in another app. Before v8 every
+     * session was migrated to organic, this app's own playground included, so the recorded
+     * package tells those apart; a session with no recorded package stays organic.
+     */
+    private fun organicSession(alias: String): String =
+        "(COALESCE($alias.session_origin, '$SESSION_ORIGIN_ORGANIC') = '$SESSION_ORIGIN_ORGANIC'" +
+            " AND COALESCE($alias.app_package, '') != '$ownPackage')"
+
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
         db.enableWriteAheadLogging()
@@ -1111,7 +1122,7 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             LEFT JOIN $TABLE_SESSIONS s ON s.id = k.session_id
             LEFT JOIN $TABLE_LAYOUT_LINEAGE l ON l.recorded_design = COALESCE(k.qwerty_design, s.qwerty_design)
             WHERE COALESCE(k.qwerty_design, s.qwerty_design) IS NOT NULL
-              AND COALESCE(s.session_origin, '$SESSION_ORIGIN_ORGANIC') = '$SESSION_ORIGIN_ORGANIC'
+              AND ${organicSession("s")}
             GROUP BY design_id
             """.trimIndent(),
             null,
@@ -1146,7 +1157,7 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             LEFT JOIN $TABLE_LAYOUT_LINEAGE l ON l.recorded_design = COALESCE(c.qwerty_design, s.qwerty_design)
             LEFT JOIN $TABLE_CORRECTION_EVENTS orig ON orig.operation_id = c.target_operation_id
             WHERE COALESCE(c.qwerty_design, s.qwerty_design) IS NOT NULL
-              AND COALESCE(s.session_origin, '$SESSION_ORIGIN_ORGANIC') = '$SESSION_ORIGIN_ORGANIC'
+              AND ${organicSession("s")}
             GROUP BY design_id
             """.trimIndent(),
             null,
@@ -1196,7 +1207,7 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         val sameGeometryWhere = listOf(
             "k.geometry_id IN (${recordedIds.joinToString(",") { "?" }})",
             "k.height_preset = ?",
-            "COALESCE(s.session_origin, '$SESSION_ORIGIN_ORGANIC') = '$SESSION_ORIGIN_ORGANIC'",
+            organicSession("s"),
         )
         val fromOrganicKeyEvents = "FROM $TABLE_KEY_EVENTS k LEFT JOIN $TABLE_SESSIONS s ON s.id = k.session_id"
 
@@ -1287,11 +1298,11 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                    0 AS is_final, d.id AS row_id
             FROM $TABLE_DRAFT_COMMITS d LEFT JOIN $TABLE_SESSIONS s ON d.session_id = s.id
             WHERE length(d.text) > 0
-              AND COALESCE(s.session_origin, '$SESSION_ORIGIN_ORGANIC') = '$SESSION_ORIGIN_ORGANIC'
+              AND ${organicSession("s")}
             UNION ALL
             SELECT id, NULL, final_text, message_id, 1, id FROM $TABLE_SESSIONS
             WHERE length(final_text) > 0
-              AND COALESCE(session_origin, '$SESSION_ORIGIN_ORGANIC') = '$SESSION_ORIGIN_ORGANIC'
+              AND ${organicSession(TABLE_SESSIONS)}
             ORDER BY sid, is_final, row_id
             """.trimIndent(),
             null,
@@ -1319,7 +1330,7 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             LEFT JOIN $TABLE_SESSIONS s ON s.id = c.session_id
             WHERE ((c.before_word IS NOT NULL AND c.after_word IS NOT NULL)
                OR c.target_operation_id IS NOT NULL)
-              AND COALESCE(s.session_origin, '$SESSION_ORIGIN_ORGANIC') = '$SESSION_ORIGIN_ORGANIC'
+              AND ${organicSession("s")}
             ORDER BY c.id ASC
             """.trimIndent(),
             null,

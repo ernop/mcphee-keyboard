@@ -8,7 +8,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 
-class RecordedGeometryIdsTest {
+/** Practice (Trainer, playground) and old layout ids: what calibration and learning may count. */
+class PracticeIsolationTest {
 
     @Test
     fun pressesRecordedByBuild134OnAnUnchangedLayoutBelongToItsCurrentRevision() {
@@ -27,6 +28,16 @@ class RecordedGeometryIdsTest {
         // Another layout's old id names another geometry.
         assertFalse("c16_astra_c:a110c7549e0704fe" in KeyboardLayout.recordedGeometryIds(QwertyDesign.QWERTY_NAV))
         assertFalse("a2_nav_strip:0000000000000000" in KeyboardLayout.recordedGeometryIds(QwertyDesign.QWERTY_NAV))
+    }
+
+    @Test
+    fun everyTelemetryQueryJudgesOrganicSessionsByTheOneCondition() {
+        val src = listOf(File("src/main/java"), File("app/src/main/java")).first { it.isDirectory }
+        val text = File(src, "com/fuseki/mcpheekeyboard/telemetry/TelemetryStore.kt").readText()
+        // The only session_origin test is inside organicSession, which also checks the package.
+        assertEquals(1, Regex("""COALESCE\([^)]*session_origin""").findAll(text).count())
+        assertTrue("app_package, '') != '\$ownPackage'" in text)
+        assertEquals(6, Regex("""\borganicSession\((?!alias)""").findAll(text).count())
     }
 
     @Test
