@@ -123,6 +123,15 @@
             android:text="Open Full-Screen McPhee Writer"
             android:textColor="@color/text_on_accent" />
 
+        <Button
+            android:id="@+id/buttonOpenTrainer"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/spacing_small"
+            android:backgroundTint="@color/key_special_background"
+            android:text="Open Keyboard Trainer &amp; A/B Tester"
+            android:textColor="@color/text_primary" />
+
         <View
             android:layout_width="match_parent"
             android:layout_height="1dp"

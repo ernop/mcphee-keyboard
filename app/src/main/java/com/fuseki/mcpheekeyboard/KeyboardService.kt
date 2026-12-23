@@ -94,6 +94,10 @@ import com.fuseki.mcpheekeyboard.telemetry.MessageIdentity
 import com.fuseki.mcpheekeyboard.telemetry.TapSurvivalTracker
 import com.fuseki.mcpheekeyboard.telemetry.TelemetryIds
 import com.fuseki.mcpheekeyboard.telemetry.TelemetryRepository
+import com.fuseki.mcpheekeyboard.telemetry.TelemetryStore
+import com.fuseki.mcpheekeyboard.trainer.KeyboardTrainerActivity
+import com.fuseki.mcpheekeyboard.trainer.TrainerEngine
+import com.fuseki.mcpheekeyboard.trainer.TrainerLiveBridge
 import com.fuseki.mcpheekeyboard.ui.ClipboardPanelView
 import com.fuseki.mcpheekeyboard.ui.EditCommand
 import com.fuseki.mcpheekeyboard.ui.EditingRowState
@@ -243,6 +247,43 @@ class KeyboardService :
     private var currentFieldIsIncognito: Boolean = false
     private var currentFieldSawSensitivePaste: Boolean = false
     private var currentFieldDisabledReason: String? = null
+    private var activeTrainerSpec: TrainerEngine.PrivateImeSpec? = null
+    private var trainerWordRawTaps: Int = 0
+    private var trainerWordBkspTaps: Int = 0
+    private var trainerWordBkspRepeats: Int = 0
+    private val trainerWordKeys = ArrayList<String>(16)
+
+    private fun resetTrainerWordCounters() {
+        trainerWordRawTaps = 0
+        trainerWordBkspTaps = 0
+        trainerWordBkspRepeats = 0
+        trainerWordKeys.clear()
+    }
+
+    private fun emitTrainerWordCommitted(
+        rawTyped: String,
+        committedText: String,
+        offered: List<String>,
+        chipRescued: Boolean,
+    ) {
+        val spec = activeTrainerSpec ?: return
+        TrainerLiveBridge.publishWordCommitted(
+            TrainerLiveBridge.WordTelemetryEvent(
+                runId = spec.runId,
+                layoutId = spec.design.id,
+                rawTyped = rawTyped,
+                committedText = committedText,
+                top1Candidate = offered.firstOrNull(),
+                offeredCandidates = offered,
+                chipRescued = chipRescued,
+                rawTaps = trainerWordRawTaps,
+                backspaceTaps = trainerWordBkspTaps,
+                backspaceRepeats = trainerWordBkspRepeats,
+                touchedKeyLabels = trainerWordKeys.toList(),
+            ),
+        )
+        resetTrainerWordCounters()
+    }
 
     private var runtimeState: McPheeRuntimeHolder.RuntimeState = McPheeRuntimeHolder.RuntimeState()
     private var latestAnalysis: McPheeAnalysis? = null
@@ -624,14 +665,22 @@ class KeyboardService :
         val newPolicy = computeFieldPolicy(attribute)
         val newIsPassword = newPolicy.isPasswordField
         val newIsIncognito = newPolicy.isIncognitoField
+        val newTrainerSpec = TrainerEngine.parsePrivateImeOptions(
+            raw = attribute?.privateImeOptions,
+            callerPackage = newPkg,
+            ownPackage = packageName,
+        )
         val fieldChanged = !restarting ||
             newPkg != currentPackageName ||
             newFieldId != currentFieldId ||
             newIsPassword != currentFieldIsPassword ||
-            newIsIncognito != currentFieldIsIncognito
+            newIsIncognito != currentFieldIsIncognito ||
+            newTrainerSpec != activeTrainerSpec
 
         currentPackageName = newPkg
         currentFieldId = newFieldId
+        activeTrainerSpec = newTrainerSpec
+        resetTrainerWordCounters()
         currentProfile = prefsStore.profileForPackage(newPkg)
         currentFieldPolicy = newPolicy
         currentFieldIsPassword = newIsPassword
@@ -1075,6 +1124,12 @@ class KeyboardService :
             "portrait"
         }
         val posture = if (::postureTracker.isInitialized) postureTracker.currentPosture() else DevicePostureTracker.PostureSnapshot()
+        val activeDesign = effectiveQwertyDesign()
+        val sessionOrigin = when {
+            activeTrainerSpec != null -> TelemetryStore.SESSION_ORIGIN_TRAINER
+            currentPackageName == packageName -> TelemetryStore.SESSION_ORIGIN_PLAYGROUND
+            else -> TelemetryStore.SESSION_ORIGIN_ORGANIC
+        }
         telemetrySessionToken = repo.beginSession(
             startedAtMs = System.currentTimeMillis(),
             appPackage = currentPackageName,
@@ -1084,10 +1139,10 @@ class KeyboardService :
             versionCode = BuildConfig.VERSION_CODE,
             gitRef = BuildConfig.GIT_REF,
             heightPreset = prefsStore.heightPreset.id,
-            qwertyDesign = prefsStore.qwertyDesign.id,
-            touchAdaptMode = prefsStore.touchAdaptMode.id,
+            qwertyDesign = activeDesign.id,
+            touchAdaptMode = if (activeTrainerSpec?.freezeCalibration == true) PrefsStore.TouchAdaptMode.OFF.id else prefsStore.touchAdaptMode.id,
             numberRow = prefsStore.numberRowEnabled,
-            slideEnabled = prefsStore.slideTypingEnabled && prefsStore.qwertyDesign.supportsQwertySwipe,
+            slideEnabled = prefsStore.slideTypingEnabled && activeDesign.supportsQwertySwipe,
             autoCorrectEnabled = prefsStore.autoCorrectEnabled,
             autoCapEnabled = prefsStore.autoCapEnabled,
             kbWidthPx = kbW,
@@ -1101,6 +1156,8 @@ class KeyboardService :
             rollDeg = posture.rollDeg,
             rotationDeg = posture.rotationDeg ?: DevicePostureTracker.surfaceRotationToDegrees(currentDisplayRotation()),
             openReason = openReason,
+            sessionOrigin = sessionOrigin,
+            trainingRunId = activeTrainerSpec?.runId,
         )
     }
 
@@ -1182,13 +1239,14 @@ class KeyboardService :
                 text = liveText,
                 issueCount = latestAnalysis?.counts?.total,
                 shadowDiverged = null,
-                qwertyDesign = prefsStore.qwertyDesign.id,
+                qwertyDesign = effectiveQwertyDesign().id,
             )
         }
         if (
             allowCapture &&
             prefsStore.writingArchiveEnabled &&
             !finalText.isNullOrBlank() &&
+            activeTrainerSpec == null &&
             currentPackageName != packageName
         ) {
             val archivedText = finalText
@@ -1258,7 +1316,7 @@ class KeyboardService :
             downY = tapMetrics?.downY,
             upX = tapMetrics?.upX,
             upY = tapMetrics?.upY,
-            qwertyDesign = prefsStore.qwertyDesign.id,
+            qwertyDesign = effectiveQwertyDesign().id,
             heightPreset = prefsStore.heightPreset.id,
             touchAdaptMode = prefsStore.touchAdaptMode.id,
             numberRow = prefsStore.numberRowEnabled,
@@ -1326,7 +1384,7 @@ class KeyboardService :
             targetOperationId = targetOperationId,
             outcome = outcome,
             errorCode = errorCode,
-            qwertyDesign = prefsStore.qwertyDesign.id,
+            qwertyDesign = effectiveQwertyDesign().id,
             heightPreset = prefsStore.heightPreset.id,
             touchAdaptMode = prefsStore.touchAdaptMode.id,
             numberRow = prefsStore.numberRowEnabled,
@@ -1533,6 +1591,9 @@ class KeyboardService :
         if (handleNavKey(ic, keyCode, canonicalTap, tapMetrics)) return
         when (keyCode) {
             KeyCode.DELETE -> {
+                if (activeTrainerSpec != null) {
+                    if ((tapMetrics?.repeatIndex ?: 0) > 0) trainerWordBkspRepeats++ else trainerWordBkspTaps++
+                }
                 clearAutoInsertedSpace()
                 suppressedReSuggest = null
                 handleDelete(ic, canonicalTap, tapMetrics)
@@ -1618,6 +1679,11 @@ class KeyboardService :
                 val activeBefore = activeWord
                 val suggsBefore = if (shouldRecordTelemetry()) activeSuggestions.map { it.word } else emptyList()
                 val isWordCharTap = text.length == 1 && isTapWordChar(text[0])
+                if (activeTrainerSpec != null) {
+                    trainerWordRawTaps++
+                    val lbl = tapMetrics?.mergedChars?.takeIf { it.isNotEmpty() } ?: text
+                    if (lbl.isNotEmpty()) trainerWordKeys.add(lbl)
+                }
                 val tapToken = if (isWordCharTap) {
                     activeTapTrace.add(text[0] to canonicalTap)
                     tapStream.recordChar(text[0], canonicalTap)
@@ -2092,6 +2158,14 @@ class KeyboardService :
         tapStream.clear()
         invalidateLocalTypingState()
 
+        if (activeTrainerSpec != null && addSpace) {
+            emitTrainerWordCommitted(
+                rawTyped = slice.word,
+                committedText = suggestion.word,
+                offered = offeredWords,
+                chipRescued = chosenIdx != null && chosenIdx > 0,
+            )
+        }
         val editOutcome = replaceAroundCaretVerified(
             ic,
             TextEditPlanner.ReplacementExpectation(
@@ -3148,6 +3222,16 @@ class KeyboardService :
             settingSummary = design.id,
         )
         renderLayoutSwitcher()
+    }
+
+    override fun onTrainDesign(design: PrefsStore.QwertyDesign) {
+        recordUiTelemetry("layout_changer_train", "open", settingSummary = design.id)
+        val intent = Intent(this, KeyboardTrainerActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            putExtra(KeyboardTrainerActivity.EXTRA_LAYOUT_A, design.id)
+        }
+        runCatching { startActivity(intent) }
+            .onFailure { err -> Log.e(TAG, "OPEN_TRAINER_FAILED err=${err.javaClass.simpleName}", err) }
     }
 
     override fun onSelectHeightPreset(preset: PrefsStore.HeightPreset) {
@@ -5225,7 +5309,7 @@ class KeyboardService :
     }
 
     private fun effectiveQwertyDesign(): PrefsStore.QwertyDesign {
-        val chosen = prefsStore.qwertyDesign
+        val chosen = activeTrainerSpec?.design ?: prefsStore.qwertyDesign
         return if (currentFieldIsPassword && KeyboardLayout.computeKeyGeometry(chosen).hasMergedKeys) {
             PrefsStore.QwertyDesign.QWERTY_CLASSIC
         } else {
@@ -5235,7 +5319,7 @@ class KeyboardService :
 
     private fun applyPrefsToViews() {
         val design = effectiveQwertyDesign()
-        val usingPasswordFallback = design != prefsStore.qwertyDesign
+        val freezeAdaptation = design != prefsStore.qwertyDesign || activeTrainerSpec?.freezeCalibration == true
         lastAppliedTelemetryConfig = snapshotTelemetryConfig()
         SwipeEngineHolder.updateLayoutGeometry(KeyboardLayout.computeKeyGeometry(design))
         keyboardView?.apply {
@@ -5249,7 +5333,7 @@ class KeyboardService :
             setAlwaysUppercaseKeys(prefsStore.alwaysUppercaseKeys)
             setHeightScale(prefsStore.heightPreset.scale)
             setSlideTypingEnabled(prefsStore.slideTypingEnabled && !currentFieldIsPassword)
-            if (usingPasswordFallback) {
+            if (freezeAdaptation) {
                 setTouchAdaptation(PrefsStore.TouchAdaptMode.OFF, TouchCalibration.EMPTY)
             } else {
                 setTouchAdaptation(prefsStore.touchAdaptMode, latestTouchCalibration)
@@ -5265,6 +5349,7 @@ class KeyboardService :
     }
 
     private fun refreshTouchCalibrationAsync(force: Boolean) {
+        if (activeTrainerSpec?.freezeCalibration == true) return
         val mode = prefsStore.touchAdaptMode
         val repo = telemetryRepository ?: return
         if (!isUserUnlocked()) return
@@ -5761,6 +5846,15 @@ class KeyboardService :
             }
         } else {
             false
+        }
+        if (activeTrainerSpec != null && boundaryText == " " && currentWord != null) {
+            val committedWord = if (verifiedForAutoCorrect && candidate != null) candidate.word else currentWord
+            emitTrainerWordCommitted(
+                rawTyped = currentWord,
+                committedText = committedWord,
+                offered = currentSuggestions.map { it.word },
+                chipRescued = false,
+            )
         }
         if (
             verifiedForAutoCorrect &&

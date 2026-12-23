@@ -51,6 +51,7 @@ import com.fuseki.mcpheekeyboard.mcphee.McPheeRuntimeHolder
 import com.fuseki.mcpheekeyboard.swipe.SwipeEngineHolder
 import com.fuseki.mcpheekeyboard.telemetry.LayoutTelemetryStats
 import com.fuseki.mcpheekeyboard.telemetry.TelemetryRepository
+import com.fuseki.mcpheekeyboard.trainer.KeyboardTrainerActivity
 import com.fuseki.mcpheekeyboard.ui.KeyboardChangerState
 import com.fuseki.mcpheekeyboard.ui.LayoutMiniMapView
 import com.fuseki.mcpheekeyboard.writing.WritingArchiveStore
@@ -253,8 +254,18 @@ class SettingsActivity : AppCompatActivity() {
         findViewById<Button>(R.id.buttonSpellCheckerSettings).setOnClickListener {
             openSpellCheckerSettings()
         }
+        findViewById<Button>(R.id.buttonOpenTrainer).setOnClickListener {
+            openTrainerFor(prefsStore.qwertyDesign)
+        }
         updateKeyboardStatus()
         updateSpellCheckerStatus()
+    }
+
+    private fun openTrainerFor(design: PrefsStore.QwertyDesign) {
+        val intent = Intent(this, KeyboardTrainerActivity::class.java).apply {
+            putExtra(KeyboardTrainerActivity.EXTRA_LAYOUT_A, design.id)
+        }
+        startActivity(intent)
     }
 
     private fun openSpellCheckerSettings() {
@@ -624,7 +635,26 @@ class SettingsActivity : AppCompatActivity() {
                     renderLayoutCatalog()
                 }
             }
-            row.addView(pinBtn, LinearLayout.LayoutParams(dp(34), dp(32)))
+            row.addView(pinBtn, LinearLayout.LayoutParams(dp(34), dp(32)).apply { marginEnd = dp(4) })
+
+            val trainBg = GradientDrawable().apply {
+                setColor(cardBgColor)
+                setStroke(dp(1).coerceAtLeast(1), border)
+                cornerRadius = dp(6).toFloat()
+            }
+            val trainBtn = TextView(this).apply {
+                text = "Train"
+                textSize = 11.5f
+                setTypeface(null, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                setTextColor(accent)
+                background = trainBg
+                setPadding(dp(8), 0, dp(8), 0)
+                minHeight = dp(32)
+                contentDescription = "Train on ${design.shortLabel}"
+                setOnClickListener { openTrainerFor(design) }
+            }
+            row.addView(trainBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(32)))
 
             layoutCatalogContainer.addView(
                 row,

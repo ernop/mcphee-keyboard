@@ -69,6 +69,13 @@
             android:theme="@style/Theme.McPheeKeyboard" />
 
         <activity
+            android:name=".trainer.KeyboardTrainerActivity"
+            android:exported="false"
+            android:label="Keyboard Trainer"
+            android:windowSoftInputMode="adjustResize|stateVisible"
+            android:theme="@style/Theme.McPheeKeyboard" />
+
+        <activity
             android:name=".writing.WritingComposerActivity"
             android:exported="true"
             android:label="McPhee Writer"
