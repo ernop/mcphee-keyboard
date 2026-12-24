@@ -3554,7 +3554,7 @@ class KeyboardService :
             return
         }
         val vc = voiceController ?: return
-        if (vc.isListening) {
+        if (voiceDeckMode() != VoiceDeckMode.HIDDEN) {
             if (voiceSession.setAside) onShowVoiceDeck() else onToggleVoicePause()
             return
         }

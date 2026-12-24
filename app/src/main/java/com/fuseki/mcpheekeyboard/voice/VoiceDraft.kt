@@ -64,7 +64,7 @@ data class VoiceTiming(
 enum class VoiceEnd(val code: String) {
     CANCELED("canceled"),
 
-    /** It stopped, or gave way to the last dictation, before anything was said. */
+    /** It stopped, or another dictation took its place, before anything was said. */
     NO_WORDS("no_words"),
     ERROR("error"),
 }

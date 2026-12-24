@@ -414,6 +414,33 @@ class VoiceDictationControllerTest {
         assertEquals(VoiceSessionState.LISTENING, speaking.state)
     }
 
+    @Test
+    fun aDictationSetAsideBeforeAnyWordGivesWayToANewOne() {
+        val bench = Bench().listening()
+        bench.controller.setAside()
+        val old = bench.mic
+        assertTrue(bench.controller.start())
+        assertEquals(listOf(VoiceEnd.NO_WORDS to null), bench.ends)
+        old.final("late")
+        assertEquals(VoiceSessionState.STARTING, bench.state)
+        assertFalse(bench.now.setAside || bench.now.targetChanged || bench.now.hasAnyText)
+
+        // One with words, or on an open deck, is never replaced.
+        val keeps = listOf<Bench.() -> Unit>(
+            { listening("one"); controller.setAside() },
+            { listening(); mic.partial("on"); controller.setAside() },
+            { listening() },
+            { listening(); controller.pause() },
+        )
+        for (keep in keeps) {
+            val kept = Bench().also(keep)
+            val before = kept.now
+            assertFalse(kept.controller.start())
+            assertEquals(before, kept.now)
+            assertTrue(kept.ends.isEmpty())
+        }
+    }
+
     // ---- Listening, pausing, inserting ----
 
     @Test

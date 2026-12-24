@@ -74,6 +74,17 @@ class VoiceServiceWiringTest {
     }
 
     @Test
+    fun theMicKeyActsOnADictationOnlyWhileItIsShown() {
+        // One set aside before any word shows nowhere, and must not take the tap for a new dictation.
+        assertInOrder(
+            body("onToggleVoiceInput"),
+            "if (voiceDeckMode() != VoiceDeckMode.HIDDEN) {",
+            "if (voiceSession.setAside) onShowVoiceDeck() else onToggleVoicePause()",
+            "if (vc.start()) {",
+        )
+    }
+
+    @Test
     fun aPrivateFieldNeverShowsTheDraft() {
         assertTrue("if (isSensitiveFieldSession()) VoiceSessionSnapshot() else voiceSession" in body("shownVoiceSession"))
         assertTrue("voiceSession = shownVoiceSession()," in body("renderStrip"))

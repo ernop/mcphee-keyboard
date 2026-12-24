@@ -281,6 +281,7 @@ class VoiceDictationController internal constructor(
             sessionState == VoiceSessionState.LISTENING ||
             sessionState == VoiceSessionState.REARMING
     val activeSessionId: Long get() = currentSessionId
+    private val hasWords: Boolean get() = segments.isNotEmpty() || latestPartial.isNotEmpty()
 
     fun snapshot(): VoiceSessionSnapshot = VoiceSessionSnapshot(
         sessionId = currentSessionId,
@@ -298,14 +299,15 @@ class VoiceDictationController internal constructor(
 
     fun hasRecordAudioPermission(): Boolean = factory.hasRecordAudioPermission()
 
-    /** Starts a fresh persistent manual-stop dictation session. */
+    /** Starts a fresh persistent manual-stop dictation session. One set aside before any word gives way to it. */
     fun start(): Boolean {
-        if (sessionState != VoiceSessionState.IDLE) return false
+        if (sessionState != VoiceSessionState.IDLE && (!setAside || hasWords)) return false
         if (!hasRecordAudioPermission()) {
             logWarn("VOICE_START_REJECTED code=VOICE_PERMISSION")
             callback.onVoiceError("VOICE_PERMISSION", "Mic permission needed")
             return false
         }
+        if (sessionState != VoiceSessionState.IDLE) end(VoiceEnd.NO_WORDS)
         currentSessionId++
         startedAtElapsedMs = elapsedMs()
         timing = VoiceTiming(startedAtMs = clockMs())
@@ -317,7 +319,7 @@ class VoiceDictationController internal constructor(
      * in which nothing has been said gives way to them.
      */
     fun showPaused(words: List<VoiceSegment>, origin: VoiceDraftOrigin, timing: VoiceTiming?): Boolean {
-        if (words.isEmpty() || segments.isNotEmpty() || latestPartial.isNotEmpty()) return false
+        if (words.isEmpty() || hasWords) return false
         if (sessionState != VoiceSessionState.IDLE) end(VoiceEnd.NO_WORDS)
         currentSessionId++
         segments.addAll(words)
