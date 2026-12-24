@@ -259,39 +259,85 @@ before. The first result of 2026-12-23, which counted a reopened document four t
 
 `python3 scripts/replay-space.py --phone-words <copy of the phone's mcphee_personal_knowledge.db>` sends every
 word typed on the phone, with its recorded presses, through the app's Space check and says how often Space writes
-the word that was meant. That is the word that stood there in the end, so a wrong word nobody noticed counts as
-meant. The check knows what the keyboard knew when the session began: words and names saved by then, an import
-as of that morning, the learned model, touch calibration, the words before this one. `--since` and `--until` choose
-the days, so that a rule can be tuned on some and judged on others. `--json` writes the counts, which hold no words.
-`--candidates <file>` writes one line for each word with its presses, the key centers and every candidate with the
-parts of its score, for trying out rules without the app. That file is private text, so a path inside a git
-repository is refused. A run takes about half a minute.
+the word that was meant. A run takes less than a minute. The report and `--json` hold counts only. `--candidates`
+and `--differing` write typed text, so a path inside a git repository is refused.
+
+**The word that was meant** is the one that stood there in the end, so a wrong word nobody noticed counts as
+meant. On 2026-12-23 an independent reviewer (an AI agent) read the 126 words that had stayed as typed and that
+Space changed in the first version of this replay: 21 had been typed right, 90 were typing mistakes that Space
+corrects, 15 were neither. `--truth <file>` puts that right for the words somebody has read. It is a private file
+with a JSON line for each of them:
+
+- `session`, `ts` and `typed` name the word as in the file of `--candidates`;
+- `accepted` lists the words that count as right;
+- `kind` is `right`, `slip` (a typing mistake), `keys` (the right keys of a merged layout, which show other
+  letters), `reworded` (another word was put in its place later) or `unclear`. Unclear words are left out.
+
+The report says how many words were judged by the file and how many by what stood there in the end.
+
+**What the keyboard knew** is only what it could know when the word was typed:
+
+- the words before it, and from the phone's own records what it had learned about words and touches when it last
+  read them (at the start of a session, at most once a minute);
+- the words and names saved on the phone, each from when it was saved. Without `--phone-words` they are unknown;
+- an import from the computer as of that morning: the text typed on the phone and the words corrected by hand
+  until then, and mail from when it was sent. Mail without a time is left out. `overrides.json` keeps no dates,
+  so it counts from its last change on and is unknown before.
+
+The report says how much of this there was. On the recording of 2026-12-23 no word had mail or `overrides.json`
+behind it: no mail was stored that the import can read, and the list was last changed after the last word.
+
+**To compare two rules**, run the replay with each of them:
+
+- `--since` and `--until` choose the words to judge, so that a rule can be tuned on some days and judged on others.
+  A layout family can have its own day: `--since QWERTY=2026-12-17 --since 'ten keys=2026-12-21'`. Boards with
+  merged keys came into use on 2026-12-18, ten keys on 2026-12-19. Nine in ten words on the other merged boards
+  were typed on 2026-12-19, so no day divides those fairly.
+- `--candidates <file>` writes every word with all that Space weighed for it, for trying out rules without the app.
+- `--against <file>` compares this run with the file that another one wrote with `--candidates`, on the words in
+  both. It counts by layout family and class the words won and lost, apart for letters that were right and that
+  Space changed and for mistakes that it did not correct, and says how often chance alone splits as many words at
+  least as unevenly (exact two-sided sign test). `--differing <file>` writes these words, to be read.
+
+**How far to trust it.** The first lines of the report compare what today's code writes, knowing only what the
+phone knew, with what recorded builds wrote. On the recording of 2026-12-23 both write the same for 1,161 of 1,207
+words (96.2%) in builds 112, 134 and 187, all but one of them typed on merged keys. More than half of the words
+typed with one key per letter come from builds 35 and 49, whose rules differ more from today's: there it is 5,220 of
+5,611 (93.0%, `--compare-from 35`). Most of the rest is code changed since then. Run with each build's own code, the
+first version of the replay wrote the same for 1,200 of the 1,207 words and for about 99% of the 5,611. The reviewer
+measured that on 2026-12-23 with `SpaceReplayTest.kt` fitted into private copies of these builds; the repository has
+no script for it. In every build of the app `SpaceReplayTest.kt` also answers a small made-up recording, which
+`test_replay_space.py` makes.
 
 Words are counted by layout family (one key per letter, ten letter keys, other boards with merged keys) and by
 what happened to them (`CLASSES` in `scripts/recorded_typing.py`). A word whose letters were fixed before Space
 is replayed as if it had been typed on: the presses before the first deletion, then those for the rest of the
-word, and only where the slip leaves no doubt about the rest (`typed_on`). The script also measures how many
-seconds a repair costs and weighs the words that Space gets wrong now with it (method above `REPAIRS`).
+word, and only where the slip leaves no doubt about the rest (`typed_on`). In 18 of these 266 words the first
+letters had no slip after all.
 
-The first lines tell how far to trust the rest. They compare what the replay writes, knowing only what the phone
-knew, with what the recorded build wrote. On the recording of 2026-12-23 these agree for 1,160 of 1,207 words
-(96.1%) in builds 112, 134 and 187. The differences come from code changed since then: run with each build's own
-code, the replay agrees for 1,200, and the other 7 were typed while the keyboard held the names of contacts as
-lower-case words of the user. All but one of these words were typed on merged keys. More than half of the words
-typed with one key per letter come from builds 35 and 49. With their own code the replay agrees for 5,559 of
-5,611 (99.1%); 27 of the others are Spaces pressed inside a word, and those builds did not record the caret.
+**What a wrong word costs** is measured on the recording: the extra seconds of a tapped suggestion and of a fix
+after Space, only at words that Space gets wrong (the method stands in the script under "what repairs cost"). The
+range in brackets holds 95% of the results when as many repairs and words are drawn anew from the recorded ones.
 
-Result of 2026-12-23 for all days, 11,093 words judged and 3,730 left out (the script gives the reasons):
+Result of 2026-12-23 for all days, 11,089 words judged and 3,782 left out (the script gives the reasons):
 
 | Letter keys | Words | Space writes the word | or it is offered | Right letters changed | Known words changed | Repairs for 100 words |
 |---|---:|---:|---:|---:|---:|---:|
-| One per letter | 7,409 | 89.3% | 95.9% | 2.5% | 0.2% | 20.8 s |
-| Ten | 2,370 | 93.5% | 97.2% | 4.2% | 0.4% | 32.3 s |
-| Other merged keys | 1,314 | 90.6% | 97.5% | 1.6% | 0.1% | 25.4 s |
+| One per letter | 7,382 | 89.7% | 96.2% | 2.2% | 0.2% | 22.0 s (19.6 to 24.7) |
+| Ten | 2,401 | 93.8% | 97.4% | 3.6% | 0.4% | 47.9 s (28.0 to 71.6) |
+| Other merged keys | 1,306 | 90.7% | 97.2% | 1.6% | 0.1% | 25.3 s (18.8 to 40.8) |
 
-With one key per letter, about 70 of the 96 kept words that Space would change now are typos nobody noticed (an
-AI agent's reading). "Known words changed" counts only typed letters that are a word the keyboard knows. Few
-repairs were timed on merged keys: on ten keys 163 taps and 23 second attempts.
+"Known words changed" counts only typed letters that are a word the keyboard knows. The seconds on merged keys are
+rough: on ten keys they rest on 5 taps and 19 fixes after Space, on the other merged boards on 15 and 18.
+
+Not measured:
+
+- the words left out and those never finished: nearly a third of all letters typed. They can hold more mistakes
+  than the others;
+- how many overlooked mistakes Space leaves alone too, as long as no file for `--truth` covers them;
+- what would have been typed next, had Space written something else;
+- words that were swiped or dictated, and typing in number fields and in the keyboard's own app;
+- how the rules would do for anybody else: this is one person's typing.
 
 ### What `--candidates` writes
 

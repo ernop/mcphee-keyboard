@@ -14,6 +14,8 @@ import com.fuseki.mcpheekeyboard.ui.TouchCalibration
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
@@ -207,35 +209,73 @@ class SpaceReplayTest {
     fun answerForEveryRecordedWord() {
         val path = System.getenv("MCPHEE_SPACE_REPLAY")?.takeIf { it.isNotBlank() }
         assumeTrue("MCPHEE_SPACE_REPLAY not set: replay skipped", path != null)
+        val lines = answer(File(path!!).readLines(), keyboards = 8) { _, answers -> answers.map { Json.encodeToString(it) } }
+        File("$path.answers").writeText(lines.flatten().joinToString("\n", postfix = "\n"))
+    }
+
+    /**
+     * Two days of a made-up phone: `two_made_up_days` in scripts/test_replay_space.py says what is typed there and
+     * why, and makes the file. Each line has the words of one field, then what Space makes of them.
+     */
+    @Test
+    fun aMadeUpRecordingIsAnsweredWithWhatTheKeyboardKnewThen() {
+        val lines = checkNotNull(javaClass.getResource("/space-replay.jsonl")).readText().trim().lines()
+        val fields = answer(lines, keyboards = 1) { group, answers -> group.typed zip answers }.sortedBy { it.first().second.id }
+        assertEquals(
+            """
+            my glimmerbox is here thebcat blk -> my glimmerbox is here thebcat bulk
+            the glimmerbox was red -> the glimmerbox was red
+            imimmqqdoa my qqaa -> imimmqqdoa my qqaa
+            one fell -> one fell
+            thebcat blk zorblst wobblefisg -> the cat block zorblst wobblefisg
+            sone sone teh teh is s is s -> some done the teh is a is s
+            imimmqqdoa it is qqaa -> glimmerbox it is qqaa
+            doaqs qqaa -> boxes qqaa
+            zorblst wobblefisg -> zorblat wobblefish
+            doaqs qqaa a yqaq to yqaq to yqaq to yqaq -> foxes Wexa a year to hear to hear to year
+            dadq dadq too to too -> babe fade top to too
+            """.trimIndent(),
+            fields.joinToString("\n") { words ->
+                "${words.joinToString(" ") { it.first.word }} -> ${words.joinToString(" ") { it.second.written }}"
+            },
+        )
+        // All presses on this layout before the fifth field were to the right of their keys, so the keys have moved.
+        val middleOfE = fields.map { it.first().second.centers!!['e' - 'a'][0] }
+        assertTrue("$middleOfE", middleOfE[4] > middleOfE[0])
+        // The candidates tell why Space writes what it writes.
+        for ((typed, answer) in fields.flatten().filter { (typed, answer) -> answer.written != typed.word && typed.word != "s" }) {
+            assertEquals(answer.written, answer.candidates!!.single { it.place == 0 }.word)
+        }
+    }
+
+    /** What [form] makes of each group in [lines] and its answers, with as many [keyboards] at work at once. */
+    private fun <T> answer(lines: List<String>, keyboards: Int, form: (Group, List<Answer>) -> T): List<T> {
         HarperGrammarBridge.ensureLoaded()
-        val lines = File(path!!).readLines()
         val recording = Json.decodeFromString<Recording>(lines.first())
         val geometries = recording.boards.map { it.geometry() }
-        val keyboards = ThreadLocal.withInitial { Keyboard(recording, geometries) }
-        fun askAll(threads: Int): List<String> {
+        val ofThread = ThreadLocal.withInitial { Keyboard(recording, geometries) }
+        fun askAll(threads: Int): List<T> {
             val pool = Executors.newFixedThreadPool(threads)
             return try {
                 pool.invokeAll(
                     lines.drop(1).map { line ->
                         Callable {
                             val group = Json.decodeFromString<Group>(line)
-                            keyboards.get().run {
+                            ofThread.get().run {
                                 learn(group)
-                                group.typed.map { Json.encodeToString(space(it)) }
+                                form(group, group.typed.map { space(it) })
                             }
                         }
                     },
-                ).flatMap { it.get() }
+                ).map { it.get() }
             } finally {
                 pool.shutdown()
             }
         }
-        val answers = askAll(threads = 8).let { first ->
-            // Times count only alone on one thread, with the code compiled by the first round.
-            if (recording.times) askAll(threads = 1) else first
-        }
+        // Times count only alone on one thread, with the code compiled by the first round.
+        val answers = askAll(keyboards).let { first -> if (recording.times) askAll(threads = 1) else first }
         check(HarperGrammarBridge.scoringFailure == null) { "GRAMMAR_SCORING_FAILED ${HarperGrammarBridge.scoringFailure}" }
-        File("$path.answers").writeText(answers.joinToString("\n", postfix = "\n"))
+        return answers
     }
 
     private class Keyboard(private val recording: Recording, private val geometries: List<KeyGeometry>) {

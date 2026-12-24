@@ -25,7 +25,8 @@ DESIGNS = json.loads((SCRIPT_DIR.parent / "eval/layout-geometry.json").read_text
 DESIGNS["classic"] = DESIGNS["qwerty_classic"]
 DICTIONARIES = replay.backfill.load_bundled_dictionaries(replay.backfill.ASSETS_DIR)
 START = int(datetime.datetime(2026, 12, 20, 9).timestamp() * 1000)
-HOUR = 3_600_000
+MINUTE = 60_000
+HOUR = 60 * MINUTE
 SPACE_KEY = (5.0, 3.75)
 
 TABLES = """
@@ -90,7 +91,8 @@ class Phone:
         """Presses a key for each character, `<` for Backspace, `off` from the middle of the key."""
         for ch in keys:
             self.now += step
-            at = SPACE_KEY if ch == " " else DESIGNS[self.layout or "classic"]["keys"].get(ch.lower())
+            design = DESIGNS[self.layout or "classic"]
+            at = SPACE_KEY if ch == " " else design["keys"].get(ch.lower())
             kind = "backspace" if ch == "<" else "boundary" if ch in " .,!?" else "enter" if ch == "\n" else "tap"
             if self.added_space and ch in ".,!?":
                 self.before = self.before[:-1]
@@ -100,6 +102,7 @@ class Phone:
                 "session_id": self.session, "ts_ms": self.now, "event_type": kind, "key_label": "" if ch == "<" else ch,
                 "canonical_x": at and at[0] + off[0], "canonical_y": at and at[1] + off[1],
                 "active_word_before": self._word() or None, "qwerty_design": self.layout,
+                "merged_chars": design["mergedGroups"].get(ch.lower()),
                 "suggestions_json": json.dumps(list(offered)) if kind == "boundary" else None,
                 "key_changed": 0, "tap_token": self.now, **key})
             self.before = self.before[:-1] if ch == "<" else self.before + ch
@@ -173,13 +176,12 @@ class RecordingTest(unittest.TestCase):
         self.cases, self.left_out = recorded.cases_of(self.typist.messages)
         return self.cases
 
-    def sends_mail_on(self, *days, word):
-        """One mail that uses the word twice for each day; `None` for a mail without a time."""
+    def has_sent(self, *mails):
+        """The sent mails fetched for the import: the time of each, `None` when it is unknown, and the text."""
         self.private.joinpath("gmail-sent-cache.json").write_text(json.dumps({
             "query": "in:sent", "fetched_at_ms": START + 90 * 24 * HOUR, "messages": [
-                {"id": str(i), "body": f"Mail {i}: my {word} is here. The {word} was red.",
-                 **({} if day is None else {"internalDate": str(START + day * 24 * HOUR + HOUR)})}
-                for i, day in enumerate(days)]}), encoding="utf-8")
+                {"id": str(i), "body": text, **({} if ts is None else {"internalDate": str(ts)})}
+                for i, (ts, text) in enumerate(mails)]}), encoding="utf-8")
 
     def decides_at(self, ts, word):
         """The word is put into the list of the user's own decisions."""
@@ -501,14 +503,68 @@ class WhatAnImportKnewTest(RecordingTest):
         self.assertEqual([["glimmerbox"], []], [self.known(1), self.known(2)])
 
     def test_sent_mail(self):
-        self.sends_mail_on(1, None, word="wobblefish")
+        self.has_sent((START + 25 * HOUR, "My wobblefish is here. The wobblefish was red."),
+                      (None, "My quagglepot is here. The quagglepot was red."))
         self.assertEqual([[], ["wobblefish"]], [self.known(1), self.known(2)])
-        self.sends_mail_on(None, None, word="wobblefish")
-        self.assertEqual([], self.known(2))
 
     def test_the_users_own_list(self):
         self.decides_at(START + 26 * HOUR, "zorblat")
         self.assertEqual([[], ["zorblat"]], [self.known(1), self.known(2)])
+
+
+class TheKotlinHalfTest(RecordingTest):
+    """SpaceReplayTest.kt answers app/src/test/resources/space-replay.jsonl in every build and says what Space must
+    write. This is where the file comes from: two days of a made-up phone, as replay-space.py puts them to the app."""
+
+    FILE = SCRIPT_DIR.parent / "app/src/test/resources/space-replay.jsonl"
+
+    def two_made_up_days(self):
+        # In UTC, so that the file is the same everywhere.
+        day = int(datetime.datetime(2026, 12, 20, 9, tzinfo=datetime.timezone.utc).timestamp() * 1000)
+        phone, astra, right = self.phone, "compact_16_astra", {"off": (0.2, 0.0)}
+        phone.now = day
+
+        def opens(layout="qwerty_classic", at=0):
+            """The keyboard reads its own records again when a minute has passed."""
+            return phone.open(at=max(at, phone.now + 2 * MINUTE), layout=layout)
+
+        # A new word comes into three texts, the third time from a tapped suggestion, and "block" is tapped twice for
+        # "blk", which looks more like "bulk". These presses are all a little to the right of their keys.
+        opens().type("my glimmerbox is here thebcat blk blk", **right).picks("blk", "block")
+        opens().type("the glimmerbox was red blk", **right).picks("blk", "block")
+        # On ten keys a press shows the same letter for all letters of its key, so "qqaa" is no new word to the phone.
+        # (To an import from the computer it is, once it has stood between other words twice: here nothing follows it.)
+        opens(astra).type("imimmqqdoa my qqaa ")
+        opens().type("one glimm", **right).picks("glimm", "glimmerbox").type("fell ", **right)
+        opens().type("thebcat blk zorblst wobblefisg ")
+        # The same letters with a press between two keys, a correction that is undone, a slip that only Space corrects.
+        opens().type("so").type("n", off=(0.45, 0.0)).type("e ").type("s", off=(0.45, 0.0)).type("one ")
+        phone.type("teh ").corrects("teh", "the").undoes("the", "teh").type(" teh is s is s.")
+        opens(astra).type("imimmqqdoa it is qqaa ")
+        opens(astra).type("doaqs qqaa ")
+        # Until the next day two words are saved on the phone, and a mail is sent.
+        saved = {"custom_words": [(phone.now, "zorblat")], "contact_names": [(phone.now, "Wexa")]}
+        self.has_sent((phone.now, "My wobblefish is here. The wobblefish was red. " + "We saw foxes. " * 20))
+        opens(at=day + 24 * HOUR).type("zorblst wobblefisg ")
+        # The word before one counts, also where the keyboard has to read it from the text. A picked letter stays.
+        opens(astra).type("doaqs qqaa a yqaq to yqaq to ").pauses(caret=0).pauses().type("yqaq to ")
+        phone.type("y", event_type="long_press").type("qaq ")
+        # A word that is already in the text is likelier to come again, and one that was put in whole stays as it is.
+        opens(astra).type("dadq ").corrects("dadq", "fade").pauses().type("dadq too").picks("too", "too")
+        phone.type("to too").pauses(caret=0).pauses().type(" ")
+        asked = self.replayed(saved, self.evidence().before)
+        for case in self.cases:
+            asked.ask(case, case.word)
+        asked.write(self.folder / "questions.jsonl", candidates=True)
+        return (self.folder / "questions.jsonl").read_text(encoding="utf-8")
+
+    def test_the_kotlin_half_is_asked_what_the_script_asks(self):
+        questions = self.two_made_up_days()
+        if os.environ.get("MCPHEE_UPDATE_SPACE_REPLAY") == "true":
+            self.FILE.write_text(questions, encoding="utf-8")
+        self.assertTrue(self.FILE.read_text(encoding="utf-8") == questions,
+                        "replay-space.py asks the app something else now. MCPHEE_UPDATE_SPACE_REPLAY=true writes the file anew; "
+                        "then see what SpaceReplayTest.kt says to it.")
 
 
 class CountsTest(RecordingTest):
@@ -540,7 +596,7 @@ class CountsTest(RecordingTest):
         self.rebuild()
         words = self.typist.messages[0].words
         found = replay.compare([(word, {"written": written}) for word, written in zip(words, ("the", "act", "know", "ok"))])
-        self.assertEqual({150: {"words": 4, "same": 2, "changed_then": 2, "changed_alike": 1, "changed_only_now": 1}},
+        self.assertEqual({150: {"words": 4, "QWERTY": 4, "same": 2, "changed_then": 2, "changed_alike": 1, "changed_only_now": 1}},
                          {build: dict(n) for build, n in found.items()})
 
     def test_what_a_word_costs_that_space_gets_wrong(self):
@@ -581,7 +637,7 @@ class CountsTest(RecordingTest):
     def test_every_letter_is_accounted_for(self):
         self.phone.open().type("cat sta <<<<sat ").type("gone <<<<<").pauses().type("yes\n")
         cases = self.rebuild()
-        covered = replay.coverage(self.typist.messages[0].words, cases, self.left_out, self.typist.unfinished)
+        covered = replay.coverage(self.typist.messages[0].words, cases, self.left_out, self.typist.unfinished, self.recording.left_out)
         self.assertEqual({"judged": 6, "new attempts": 3, "left out": 4, "never ended as a word": 3}, dict(covered["letters"]))
         self.assertEqual({"deleted and not typed again": 1}, dict(covered["words_left_out"]))
         self.assertEqual({"ended by Enter": 1}, dict(covered["attempts_left_out"]))
@@ -658,7 +714,7 @@ class WholeRunTest(RunTest):
         for line in ("no sent mail: none is fetched that the import can read", "no overrides.json",
                      "not the words and names saved on the phone: --phone-words is not given"):
             self.assertIn(f"\n  {line}\n", printed)
-        self.sends_mail_on(0, 1, None, word="wobblefish")
+        self.has_sent((START + HOUR, "The first."), (START + 25 * HOUR, "The second."), (None, "The third."))
         self.decides_at(START + 12 * HOUR, "zorblat")
         with contextlib.closing(sqlite3.connect(self.folder / "words.db")) as con:
             for table in ("custom_words", "contact_names"):
@@ -673,6 +729,15 @@ class WholeRunTest(RunTest):
         known = json.loads((self.folder / "counts.json").read_text(encoding="utf-8"))["known"]
         self.assertEqual((1, 1, 2), (known["mail"]["messages_used"], known["words_with_overrides"], known["saved_on_phone"]))
 
+    def test_the_report_says_on_what_it_rests(self):
+        self.phone.open().type("one two ")
+        self.phone.open(layout="compact_16_astra").type("three ")
+        self.phone.open(app_package=replay.word_evidence.OWN_PACKAGE).type("four ")
+        self.phone.close()
+        _, printed = self.run_script()
+        self.assertIn("  build 200: the same for 3 of 3 words (100.0%; 2 on QWERTY, 1 on ten keys). ", printed)
+        self.assertIn("\nNot counted: 1 sessions of the whole recording (1 practice in the keyboard's own app).\n", printed)
+
     def test_the_counts_hold_no_typed_text(self):
         self.two_days()
         code, printed = self.run_script("--json", self.folder / "counts.json")
@@ -681,7 +746,7 @@ class WholeRunTest(RunTest):
         self.assertEqual({"words": 2, "written": 2, "with_its_capitals": 2, "offered": 2, "typed_right": 2,
                           "known_and_right": 2}, {k: n for k, n in counts["classes"]["QWERTY"]["kept"].items() if n})
         # The new attempt is no word of its own to judge, but its Space is compared.
-        self.assertEqual({"words": 4, "same": 4}, {k: n for k, n in counts["agreement"]["200"].items() if n})
+        self.assertEqual({"words": 4, "QWERTY": 4, "same": 4}, {k: n for k, n in counts["agreement"]["200"].items() if n})
         for word in ("glimmerbox", "wobblefish", "sta", "sat"):
             self.assertNotRegex(printed + text, rf"\b{word}\b")
 

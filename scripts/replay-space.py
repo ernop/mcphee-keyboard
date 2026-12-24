@@ -2,11 +2,11 @@
 """Replays every word typed on the phone through the app's Space check, with the recorded presses.
 
 `recorded_typing.py` rebuilds what was typed and which word was meant: the one that stood there in the
-end. `SpaceReplayTest.kt` then asks the check what it writes for the same presses, given only what the
-keyboard knew before the session began. Three things come out: how often the replay decides as the
-recorded build did, how often Space writes the word that was meant, by layout family and by what happened
-to the word, and what the wrong ones cost. The typed text stays in a private temporary folder and is
-removed afterwards; only `--candidates` keeps it, outside git.
+end, unless a file of `--truth` knows better. `SpaceReplayTest.kt` then asks the check what it writes for
+the same presses, given only what the keyboard knew before the session began. Three things come out: how
+often the replay decides as the recorded build did, how often Space writes the word that was meant, by
+layout family and by what happened to the word, and what the wrong ones cost. The typed text stays in a
+private temporary folder and is removed afterwards; only `--candidates` and `--differing` keep it, outside git.
 """
 
 from __future__ import annotations
@@ -422,7 +422,7 @@ class Replay:
         })
         return number
 
-    def write(self, path: Path, candidates: bool, times: bool) -> None:
+    def write(self, path: Path, candidates: bool, times: bool = False) -> None:
         """What SpaceReplayTest reads."""
         first = {"boards": [self.boards.to_kotlin(b) for b in self.boards.all], "words": list(self.words.values()),
                  **{part: [row for _, row in getattr(self.records, part)] for part in LEARNED_FROM},
@@ -436,7 +436,7 @@ def run_kotlin(path: Path) -> Dict[int, dict]:
     """Puts the questions in `path` to the app's code: its answers, by number."""
     proc = subprocess.run(
         ["bash", "-c", 'source "$0"; init_android_toolchain; exec ./gradlew :app:testDebugUnitTest '
-         '--tests com.fuseki.mcpheekeyboard.SpaceReplayTest', str(SCRIPTS / "toolchain-env.sh")],
+         '--tests com.fuseki.mcpheekeyboard.SpaceReplayTest.answerForEveryRecordedWord', str(SCRIPTS / "toolchain-env.sh")],
         cwd=SCRIPTS.parent, env={**os.environ, "MCPHEE_SPACE_REPLAY": str(path)}, capture_output=True, text=True)
     if proc.returncode != 0:
         raise SystemExit(proc.stdout[-3000:] + proc.stderr[-3000:])
@@ -677,12 +677,13 @@ def by_chance(won: int, lost: int) -> float:
 
 def compare(words: List[Tuple[typing_log.Word, dict]]) -> Dict[int, Counter[str]]:
     """By build: how often the replayed Space writes what the build wrote then, in all and for the words
-    the build changed."""
+    the build changed, and on how many words of each layout family that rests."""
     found: Dict[int, Counter[str]] = collections.defaultdict(collections.Counter)
     for word, answer in words:
         did, now = word.changed_to or word.typed, answer["written"]
         cell = found[word.build]
         cell["words"] += 1
+        cell[word.board.family] += 1
         cell["same"] += now == did
         cell["changed_then"] += did != word.typed
         cell["changed_alike"] += now == did != word.typed
@@ -691,8 +692,8 @@ def compare(words: List[Tuple[typing_log.Word, dict]]) -> Dict[int, Counter[str]
 
 
 def coverage(words: List[typing_log.Word], judged: List[typing_log.Case], left_out: List[Tuple[typing_log.Word, str]],
-             unfinished: List[typing_log.Attempt]) -> dict:
-    """What became of every letter typed in the period, and why words were left out."""
+             unfinished: List[typing_log.Attempt], sessions_left_out: Counter[str]) -> dict:
+    """What became of every letter typed in the period, and why words were left out, and whole sessions of the recording."""
     reasons = {id(word): why for word, why in left_out}
     counts = {part: collections.Counter() for part in ("words", "letters", "words_left_out", "attempts_left_out")}
     of_judged = {id(case.word) for case in judged}
@@ -705,7 +706,7 @@ def coverage(words: List[typing_log.Word], judged: List[typing_log.Case], left_o
     for attempt in unfinished:
         counts["letters"]["never ended as a word"] += attempt.letters
         counts["attempts_left_out"][attempt.why] += 1
-    return counts
+    return {**counts, "sessions_left_out": sessions_left_out}
 
 
 def share(count: int, of: int) -> str:
@@ -720,7 +721,8 @@ def report(found, typed, prices, agreement, covered, truth, known) -> None:
     if agreement:
         print("Today's code, knowing what the recorded build knew, against what that build did at Space:")
     for build, n in sorted(agreement.items()):
-        print(f"  build {build}: the same for {n['same']} of {n['words']} words ({n['same'] / n['words']:.1%}). "
+        boards = ", ".join(f"{n[family]} on {family}" for family in FAMILIES if n[family])
+        print(f"  build {build}: the same for {n['same']} of {n['words']} words ({n['same'] / n['words']:.1%}; {boards}). "
               f"Of the {n['changed_then']} the build changed, {n['changed_alike']} are changed to the same word; "
               f"{n['changed_only_now']} others are changed only now")
     row = "{:14} {:>7} {:>16} {:>17} {:>16} {:>12}".format
@@ -770,6 +772,10 @@ def report(found, typed, prices, agreement, covered, truth, known) -> None:
     print(*(f"  {n:6} {why}" for why, n in covered["words_left_out"].most_common()), sep="\n")
     print(f"{sum(covered['attempts_left_out'].values())} attempts never ended as a word:")
     print(*(f"  {n:6} {why}" for why, n in covered["attempts_left_out"].most_common()), sep="\n")
+    unused = covered["sessions_left_out"]
+    if unused:
+        print(f"Not counted: {sum(unused.values())} sessions of the whole recording ("
+              + ", ".join(f"{n} {why}" for why, n in unused.most_common()) + ").")
     if truth["by_file"] or truth["lines_without_a_word"]:
         kinds = ", ".join(f"{n} {kind}" for kind, n in truth["by_file"].most_common())
         print(f"{sum(truth['by_file'].values())} words are judged by the file of meant words ({kinds or 'none'}). "
@@ -923,7 +929,7 @@ def main() -> int:
     prices = repair_prices(typist.messages, recorded, found)
     agreement = compare([(word, answers[number]) for number, word in spaces.items()])
     unfinished = [attempt for attempt in typist.unfinished if in_period(attempt.ts, attempt.family)]
-    covered = coverage(words, [word.case for word in judged], left_out, unfinished)
+    covered = coverage(words, [word.case for word in judged], left_out, unfinished, recording.left_out)
     kinds = collections.Counter(word.truth for word in judged)
     by = {"by_final_text": kinds.pop(None, 0), "by_file": kinds, "lines_without_a_word": lines_without_a_word}
     times: Dict[str, List[int]] = collections.defaultdict(list)
@@ -954,8 +960,7 @@ def main() -> int:
     if args.json:
         counts = {"period_ms": period, "typed_ms": typed, "classes": found, "repairs": prices,
                   "agreement": agreement, "coverage": covered, "judged": by, "known": known, "against": comparison,
-                  "microseconds": spent,
-                  "sessions_left_out": recording.left_out}
+                  "microseconds": spent}
         args.json.parent.mkdir(parents=True, exist_ok=True)
         args.json.write_text(json.dumps(counts, indent=1) + "\n", encoding="utf-8")
     return 0
