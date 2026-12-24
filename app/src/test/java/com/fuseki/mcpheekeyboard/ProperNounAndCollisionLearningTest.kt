@@ -3,6 +3,7 @@ package com.fuseki.mcpheekeyboard
 import com.fuseki.mcpheekeyboard.mcphee.HarperGrammarBridge
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel.FieldCaps
+import com.fuseki.mcpheekeyboard.suggest.TapSuggestion
 import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
 import com.fuseki.mcpheekeyboard.swipe.SwipeDecoder
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
@@ -414,14 +415,65 @@ class ProperNounAndCollisionLearningTest {
         val texts = listOf("we said it was late", "we knew it was here", "it was what we had", "we thought it was fine")
         for (i in 0 until 40) builder.addTypedText(texts[i % texts.size], i + 1L, PersonalTypingModel.TextSource.SESSION_FINAL_TEXT)
         suggester.updatePersonalModel(builder.build())
-        val result = suggester.suggestForBoundary(raw, tapPoints = taps)
-        val shown = result.map { it.word }
-        assertTrue("the name and both words stay offered: $shown", shown.containsAll(listOf("Wes", "we", "was")))
-        assertFalse("Space writes no word: $result", result.any { it.autoCommit })
+        for (previous in listOf(null, "with")) {
+            val result = suggester.suggestForBoundary(raw, previousWord = previous, tapPoints = taps)
+            val shown = result.map { it.word }
+            assertEquals("the name stays first after $previous: $shown", "Wes", shown.first())
+            assertTrue("both words stay offered after $previous: $shown", shown.containsAll(listOf("we", "was")))
+            assertFalse("Space writes no word after $previous: $result", result.any { it.autoCommit })
+        }
 
-        // A capital the user typed mid-sentence still asks for the name.
-        val capital = suggester.suggestForBoundary(raw.replaceFirstChar { it.uppercaseChar() }, previousWord = "with", tapPoints = taps)
+        // A capital typed mid-sentence asks for the name; one the field put there does not.
+        val capitalRaw = raw.replaceFirstChar { it.uppercaseChar() }
+        val capital = suggester.suggestForBoundary(capitalRaw, previousWord = "with", tapPoints = taps)
         assertEquals("Wes", capital.first().word)
         assertTrue("a deliberate capital still writes the name", capital.first().autoCommit)
+        val automatic = suggester.suggestForBoundary(capitalRaw, previousWord = "with", tapPoints = taps, leadingCapsAreAutomatic = true)
+        assertEquals("Wes", automatic.first().word)
+        assertFalse("an automatic capital is no request for the name: $automatic", automatic.any { it.autoCommit })
+    }
+
+    @Test
+    fun aGrammarBonusToTheNamesAloneDoesNotWriteANameOverAnOrdinaryWord() {
+        // On C16X Local `dan` spells the names Dan and Han exactly. Grammar rescores only the close
+        // candidates of the top tier, both names; an ordinary word in a lower tier gets no score
+        // from it, so its bonus to the names does not count against the ordinary words.
+        val design = PrefsStore.QwertyDesign.COMPACT_16_LOCAL
+        val geom = KeyboardLayout.computeKeyGeometry(design)
+        val typed = HashMap<Char, Char>()
+        for (k in KeyboardLayout.QWERTY.getRows(false, design).flatten()) {
+            val p = k.primaryLetter ?: continue
+            for (ch in k.representedLetters()) typed[ch] = p
+        }
+        val raw = "dan".map { typed.getValue(it) }.joinToString("")
+        val taps = "dan".map { SwipePoint(geom.keyX(it - 'a'), geom.keyY(it - 'a')) }
+        fun suggester(ordinaryTexts: Int): TapWordSuggester {
+            val suggester = newSuggester().also { it.updateLayoutGeometry(geom) }
+            val builder = PersonalTypingModel.Builder { w -> suggester.isVerifiedWord(w) }
+            val texts = listOf("more than an hour", "better than an apple", "less than an inch", "rather than an end")
+            for (i in 0 until ordinaryTexts) builder.addTypedText(texts[i % texts.size], i + 1L, PersonalTypingModel.TextSource.SESSION_FINAL_TEXT)
+            suggester.updatePersonalModel(builder.build())
+            return suggester
+        }
+        fun graded(s: TapWordSuggester): Pair<List<String>, List<TapSuggestion>> {
+            var scored = emptyList<String>()
+            val result = s.suggestForBoundary(
+                raw, previousWord = "with", tapPoints = taps, prefixClause = "I went with ",
+                grammarScorer = { _, _, c -> scored = c; FloatArray(c.size) { i -> if (c[i][0].isUpperCase()) -2.5f else 0f } },
+            )
+            return scored to result
+        }
+
+        val (bareScored, bare) = graded(suggester(0))
+        assertEquals(listOf("Dan", "Han"), bareScored)
+        assertTrue("with nothing known of the user the name leads and is written: $bare", bare.first().autoCommit)
+
+        val typing = suggester(40)
+        val plain = typing.suggestForBoundary(raw, previousWord = "with", tapPoints = taps, prefixClause = "I went with ")
+        assertEquals("Dan", plain.first().word)
+        assertFalse("`an` and `than` score close to the name: $plain", plain.any { it.autoCommit })
+        val (scored, result) = graded(typing)
+        assertEquals("grammar rescored the two names", listOf("Dan", "Han"), scored)
+        assertFalse("a bonus to the names alone writes no name: $result", result.any { it.autoCommit })
     }
 }
