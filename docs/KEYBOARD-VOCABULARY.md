@@ -149,3 +149,10 @@ those keys spell on the same evidence: how common it is in English and in the us
 - a saved or learned word that equals the letters typed. Until 2026-12-23 it always won, so a saved `heh`
   kept `hey` from being written on Astra. A saved word counts as used at least once.
 - a word typed in capitals. On a board with one letter per key, capitals stay as typed.
+
+A letter picked from a key's long-press popup is the letter meant. Suggestions and Space keep it in its
+place and work out only the tapped letters around it, from the same keys: once a letter is picked, Space
+corrects no slips in that word. So a word in no dictionary can be typed on these boards. Picking the letters
+a tap does not type is usually enough: in a replay on Astra (2026-12-23) 2,281 of 2,360 uses of such words
+then stayed as spelled, against 1,131 before. Picking every letter always is. The picks stay with the word
+until the field is left, also when the caret moves away or a correction is undone (`TapStreamBuffer.keepWord`).

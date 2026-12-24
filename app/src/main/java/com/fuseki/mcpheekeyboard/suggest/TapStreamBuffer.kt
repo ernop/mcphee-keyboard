@@ -1,6 +1,7 @@
 package com.fuseki.mcpheekeyboard.suggest
 
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
+import java.util.Locale
 
 /**
  * Rolling ring buffer of raw touch coordinates preserved ACROSS Space boundaries (Section 5 Stage 1).
@@ -25,6 +26,9 @@ class TapStreamBuffer(private val capacity: Int = 32) {
 
     private val entries = ArrayDeque<Entry>(capacity)
 
+    /** By lowercase word, the presses of words with a letter picked from a popup, for when the caret comes back to them. */
+    private val keptWords = HashMap<String, List<Entry>>()
+
     val size: Int get() = entries.size
 
     fun recordChar(ch: Char, point: SwipePoint?, chosen: Boolean = false) {
@@ -37,8 +41,31 @@ class TapStreamBuffer(private val capacity: Int = 32) {
 
     fun popLast(): Entry? = if (entries.isEmpty()) null else entries.removeLast()
 
+    /** The caret is no longer just after the last press. */
     fun clear() {
         entries.clear()
+    }
+
+    /** Keeps the presses of [word] when the caret, after its first [caret] letters, leaves it or the word ends. */
+    fun keepWord(word: String, caret: Int = word.length) {
+        val earlier = keptPressesOf(word)
+        val presses = pressesOf(entries, word, caret).mapIndexed { i, press -> if (press.isKnown) press else earlier.getOrElse(i) { press } }
+        // A letter that was tapped reads the same without its press.
+        if (presses.any { it.chosen }) keptWords[word.lowercase(Locale.US)] = presses
+    }
+
+    /** Takes up the presses [keepWord] kept: the caret is back in [word], after its first [caret] letters. */
+    fun resumeWord(word: String, caret: Int = word.length) {
+        if (entries.isEmpty()) keptPressesOf(word).take(caret).forEach(::append)
+    }
+
+    /** The presses [keepWord] kept for [word], wherever the caret is; empty when none were. */
+    fun keptPressesOf(word: String): List<Entry> =
+        keptWords[word.lowercase(Locale.US)].orEmpty().mapIndexed { i, press -> press.copy(ch = word[i]) }
+
+    /** Another field begins: its words were not typed here. */
+    fun forgetWords() {
+        keptWords.clear()
     }
 
     fun snapshot(): List<Entry> = ArrayList(entries)

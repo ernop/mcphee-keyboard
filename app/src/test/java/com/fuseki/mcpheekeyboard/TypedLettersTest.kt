@@ -13,6 +13,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 /**
  * A tap on a key with several letters types the key's tap letter whichever was meant, so the letters
@@ -225,6 +226,22 @@ class TypedLettersTest {
         val work = type("work", picked = setOf(0))
         assertEquals("woeo", work.text())
         assertEquals("work", space(work))
+    }
+
+    @Test
+    fun everyDecodeInTheServiceGetsThePresses() {
+        val src = listOf(File("src/main/java"), File("app/src/main/java")).first { it.isDirectory }
+        val text = File(src, "com/fuseki/mcpheekeyboard/KeyboardService.kt").readText()
+        val calls = Regex("""suggester\.(suggest|suggestForBoundary|needsBoundaryAutoCorrectCheck)\(""").findAll(text).toList()
+        assertEquals(7, calls.size)
+        for (call in calls) {
+            var depth = 0
+            val end = (call.range.last until text.length).first { i ->
+                if (text[i] == '(') depth++ else if (text[i] == ')') depth--
+                depth == 0
+            }
+            assertTrue(call.value, "presses = " in text.substring(call.range.first, end))
+        }
     }
 
     @Test
