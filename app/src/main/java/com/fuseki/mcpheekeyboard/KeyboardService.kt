@@ -420,8 +420,11 @@ class KeyboardService :
     private var transientNotice: String? = null
     private var inputGeneration: Long = 0L
     private var selectMode = false
-    /** The selection a move or replacement of the keyboard's own will report, set once it succeeded; its echo skips analysis. */
-    private var ownSelectionPending: Pair<Int, Int>? = null
+    /**
+     * The selections moves and replacements of the keyboard's own will report, oldest first, each added
+     * once its call succeeded; their echoes skip analysis.
+     */
+    private val ownSelectionsPending = ArrayDeque<Pair<Int, Int>>()
     private data class TelemetryConfigSnapshot(
         val qwertyDesign: PrefsStore.QwertyDesign,
         val heightPreset: PrefsStore.HeightPreset,
@@ -892,6 +895,7 @@ class KeyboardService :
         lastSelectionStart = newSelStart
         lastSelectionEnd = newSelEnd
         hasSelection = newSelStart >= 0 && newSelEnd >= 0 && newSelStart != newSelEnd
+        val ownSelection = selectionChanged && consumeOwnSelection(newSelStart, newSelEnd)
         selectingAll?.let {
             it.observe(newSelStart, newSelEnd)
             // Typing stops there: the whole field is being selected to be read and replaced.
@@ -945,9 +949,7 @@ class KeyboardService :
                 }
             }
         }
-        val ownSelection = ownSelectionPending
-        if (selectionChanged && ownSelection != null) ownSelectionPending = null
-        if (selectionChanged && ownSelection == (newSelStart to newSelEnd)) {
+        if (ownSelection) {
             refreshJob?.cancel()
             refreshJob = null
             inputGeneration++
@@ -993,9 +995,28 @@ class KeyboardService :
         }
     }
 
-    /** A move or replacement of the keyboard's own succeeded; the editor reports its selection unless it is the current one. */
+    /**
+     * A move or replacement of the keyboard's own left the selection at [start]..[end]; the editor reports
+     * it unless the selection was already there after the moves before it.
+     */
     private fun expectOwnSelection(start: Int, end: Int) {
-        ownSelectionPending = if (start == lastSelectionStart && end == lastSelectionEnd) null else start to end
+        val before = ownSelectionsPending.lastOrNull() ?: (lastSelectionStart to lastSelectionEnd)
+        if (before != (start to end)) ownSelectionsPending.addLast(start to end)
+    }
+
+    /**
+     * Whether a selection change is the echo of a pending move of the keyboard's own: the editor may
+     * report several moves at once, so those before it go too. Any other change leaves none pending,
+     * since the field is no longer where those moves put it.
+     */
+    private fun consumeOwnSelection(newSelStart: Int, newSelEnd: Int): Boolean {
+        val i = ownSelectionsPending.indexOf(newSelStart to newSelEnd)
+        if (i < 0) {
+            ownSelectionsPending.clear()
+            return false
+        }
+        repeat(i + 1) { ownSelectionsPending.removeFirst() }
+        return true
     }
 
     /**
@@ -5360,7 +5381,7 @@ class KeyboardService :
         clearUndoExpiry = null
         editSession.begin()
         selectingAll = null
-        ownSelectionPending = null
+        ownSelectionsPending.clear()
         lastAutoCorrectState = null
     }
 
@@ -8005,6 +8026,7 @@ class KeyboardService :
     ): Boolean {
         invalidateLocalTypingState()
         var applied = false
+        var restored = false
         ic.beginBatchEdit()
         try {
             if (!composingWord.finish(ic)) ic.finishComposingText()
@@ -8013,14 +8035,20 @@ class KeyboardService :
             if (selected) {
                 applied = ic.commitText(plan.replacement, 1)
                 if (applied && !plan.caretFromCommit) {
-                    ic.setSelection(baseOffset + plan.newCaretStart, baseOffset + plan.newCaretEnd)
+                    restored = ic.setSelection(baseOffset + plan.newCaretStart, baseOffset + plan.newCaretEnd)
                 }
             }
         } finally {
             ic.endBatchEdit()
         }
         if (applied) {
-            expectOwnSelection(baseOffset + plan.newCaretStart, baseOffset + plan.newCaretEnd)
+            // Where the calls left the caret: the planned one if it was set, else after the committed text.
+            if (restored || plan.caretFromCommit) {
+                expectOwnSelection(baseOffset + plan.newCaretStart, baseOffset + plan.newCaretEnd)
+            } else {
+                val afterCommit = baseOffset + plan.selectStart + plan.replacement.length
+                expectOwnSelection(afterCommit, afterCommit)
+            }
         } else {
             Log.w(
                 TAG,
