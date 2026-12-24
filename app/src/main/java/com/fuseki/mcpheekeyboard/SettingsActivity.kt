@@ -116,6 +116,8 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var editAiEndpoint: EditText
     private lateinit var editAiModel: EditText
     private lateinit var editAiApiKey: EditText
+    private lateinit var buttonTestAi: Button
+    private var aiTestJob: Job? = null
     private lateinit var textImageGenStatus: TextView
     private lateinit var editImgModel: EditText
     private lateinit var editImgEndpoint: EditText
@@ -153,6 +155,7 @@ class SettingsActivity : AppCompatActivity() {
         editAiEndpoint = findViewById(R.id.editAiEndpoint)
         editAiModel = findViewById(R.id.editAiModel)
         editAiApiKey = findViewById(R.id.editAiApiKey)
+        buttonTestAi = findViewById(R.id.buttonTestAi)
         textImageGenStatus = findViewById(R.id.textImageGenStatus)
         editImgModel = findViewById(R.id.editImgModel)
         editImgEndpoint = findViewById(R.id.editImgEndpoint)
@@ -830,7 +833,14 @@ class SettingsActivity : AppCompatActivity() {
             }
         }
 
-        findViewById<Button>(R.id.buttonTestAi).setOnClickListener {
+        buttonTestAi.setOnClickListener {
+            if (aiTestJob?.isActive == true) {
+                aiTestJob?.cancel()
+                buttonTestAi.text = "Test"
+                textAiStatus.text = "Connection test cancelled."
+                textAiStatus.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
+                return@setOnClickListener
+            }
             val rawUrl = editAiEndpoint.text?.toString()?.trim().orEmpty()
             val err = LlmClient.validateEndpointUrl(rawUrl)
             if (err != null) {
@@ -844,8 +854,11 @@ class SettingsActivity : AppCompatActivity() {
             val candidate = buildConfigFromUi(currentLlmConfig)
             textAiStatus.text = "Testing connection to ${candidate.model.ifBlank { "(no model)" }}\u2026"
             textAiStatus.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
-            lifecycleScope.launch {
-                when (val res = LlmClient.testConnection(candidate)) {
+            buttonTestAi.text = "Cancel"
+            aiTestJob = lifecycleScope.launch {
+                val res = LlmClient.testConnection(candidate)
+                buttonTestAi.text = "Test"
+                when (res) {
                     is LlmResult.Success -> {
                         textAiStatus.text = "Connected (${res.latencyMs} ms · ${res.model}): ${res.outputText.take(40)}"
                         textAiStatus.setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.success))

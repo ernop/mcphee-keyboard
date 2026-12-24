@@ -47,7 +47,6 @@ data class LlmConfig(
     val apiKeyOrigin: String = "",
     val apiKeysByOrigin: Map<String, String> = emptyMap(),
     val wireFormat: LlmWireFormat = LlmWireFormat.OPENAI_CHAT,
-    val timeoutSeconds: Int = DEFAULT_TIMEOUT_SECONDS,
     val actions: List<LlmAction>? = null,
     val imageGen: ImageGenConfig? = null,
     /** Says what is wrong when the stored settings could not be read. This config is then empty. */
@@ -56,8 +55,6 @@ data class LlmConfig(
     fun effectiveImageGen(): ImageGenConfig = imageGen ?: ImageGenConfig()
     val isConfigured: Boolean
         get() = endpointUrl.trim().isNotEmpty() && model.trim().isNotEmpty()
-
-    fun effectiveTimeoutMs(): Int = (timeoutSeconds.coerceIn(5, 90)) * 1000
 
     fun effectiveActions(): List<LlmAction> =
         actions.orEmpty().filter { it.label.isNotBlank() && it.promptTemplate.isNotBlank() }
@@ -122,7 +119,6 @@ data class LlmConfig(
     }
 
     companion object {
-        const val DEFAULT_TIMEOUT_SECONDS = 30
         const val INPUT_PLACEHOLDER = "{{input}}"
         const val UNBOUND_KEY_ORIGIN = "__unbound__"
 

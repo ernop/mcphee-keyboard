@@ -60,6 +60,7 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
         fun onIgnoreOriginWord(word: String)
         fun onRequestWordChooser() {}
         fun onRequestContextualSynonyms() {}
+        fun onCancelContextualSynonyms() {}
         fun onApplySynonymChoice(
             word: String,
             start: Int,
@@ -1277,25 +1278,31 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
         headRow.addView(titleCol, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
 
         if (!targetWord.isNullOrBlank()) {
-            val aiLabel = when {
-                st.aiRunning -> "Asking\u2026"
-                else -> "Context (AI)"
-            }
-            val aiBtn = makeMiniBtn(
-                label = aiLabel,
-                bg = if (st.canUseAi && !st.aiRunning) accentColor else specialColor,
-                fg = if (st.canUseAi && !st.aiRunning) textOnAccent else textSecondary,
-            ) {
-                if (st.canUseAi && !st.aiRunning) {
+            val aiBtn = if (st.aiRunning) {
+                makeMiniBtn("Cancel", errColor, textOnAccent) { listener?.onCancelContextualSynonyms() }
+            } else {
+                makeMiniBtn(
+                    label = "Context (AI)",
+                    bg = if (st.canUseAi) accentColor else specialColor,
+                    fg = if (st.canUseAi) textOnAccent else textSecondary,
+                ) {
                     listener?.onRequestContextualSynonyms()
-                }
+                }.apply { isEnabled = st.canUseAi }
             }
-            aiBtn.isEnabled = st.canUseAi && !st.aiRunning
             headRow.addView(aiBtn, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
                 marginStart = dp(6)
             })
         }
         card.addView(headRow)
+
+        if (st.aiRunning) {
+            card.addView(TextView(context).apply {
+                text = "Asking ${currentAiState.config.model}\u2026"
+                setTextColor(textSecondary)
+                textSize = 11.5f
+                setPadding(0, dp(3), 0, 0)
+            })
+        }
 
         if (!st.aiDisabledReason.isNullOrBlank() && !targetWord.isNullOrBlank() && !st.canUseAi) {
             card.addView(TextView(context).apply {

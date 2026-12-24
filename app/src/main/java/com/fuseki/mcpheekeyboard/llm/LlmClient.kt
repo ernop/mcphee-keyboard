@@ -1,6 +1,7 @@
 package com.fuseki.mcpheekeyboard.llm
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -14,7 +15,6 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import java.io.IOException
 import java.net.HttpURLConnection
-import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.URL
 import java.net.UnknownHostException
@@ -50,7 +50,6 @@ sealed class LlmResult {
 object LlmClient {
 
     private val json = Json { ignoreUnknownKeys = true }
-    private const val MAX_RESPONSE_BYTES = 256 * 1024
 
     fun validateEndpointUrl(rawUrl: String): LlmResult.Error? {
         val trimmed = rawUrl.trim()
@@ -363,77 +362,73 @@ object LlmClient {
         model: String,
         renderedPrompt: String,
     ): LlmResult = withContext(Dispatchers.IO) {
-        coroutineContext.ensureActive()
         validateCredentials(config)?.let { return@withContext it }
-        val endpoint = config.endpointUrl.trim()
-        val payloadBytes = buildRequestPayload(model, renderedPrompt, config.wireFormat).toByteArray(Charsets.UTF_8)
-        val timeoutMs = config.effectiveTimeoutMs()
-        val startNs = System.nanoTime()
-        var conn: HttpURLConnection? = null
+        val payload = buildRequestPayload(model, renderedPrompt, config.wireFormat).toByteArray(Charsets.UTF_8)
+        val conn = (URL(config.endpointUrl.trim()).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            instanceFollowRedirects = false
+            // No time limit: a model may need minutes. Its answer, a lost connection or Cancel ends the request.
+            connectTimeout = 0
+            readTimeout = 0
+            doOutput = true
+            useCaches = false
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            setRequestProperty("Accept", "application/json")
+            authorizationHeaderFor(config)?.let { auth ->
+                setRequestProperty("Authorization", auth)
+            }
+        }
+        val answer = async {
+            try {
+                exchange(conn, payload, model, config.wireFormat)
+            } finally {
+                conn.disconnect()
+            }
+        }
         try {
-            conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                instanceFollowRedirects = false
-                connectTimeout = minOf(10_000, timeoutMs)
-                readTimeout = timeoutMs
-                doOutput = true
-                useCaches = false
-                setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                setRequestProperty("Accept", "application/json")
-                authorizationHeaderFor(config)?.let { auth ->
-                    setRequestProperty("Authorization", auth)
-                }
-            }
-            conn.outputStream.use { os ->
-                os.write(payloadBytes)
-            }
-            coroutineContext.ensureActive()
+            answer.await()
+        } finally {
+            // Only closing the connection ends a read that waits for the model, so Cancel does it from here.
+            conn.disconnect()
+        }
+    }
+
+    /** Sends [payload] and waits for the answer. Returns every failure as a result, never as an exception. */
+    private suspend fun exchange(
+        conn: HttpURLConnection,
+        payload: ByteArray,
+        model: String,
+        wireFormat: LlmWireFormat,
+    ): LlmResult {
+        val server = conn.url.run { if (port < 0) host else "$host:$port" }
+        val startNs = System.nanoTime()
+        try {
+            conn.connect()
+        } catch (e: UnknownHostException) {
+            return LlmResult.Error("LLM_DNS_ERROR", "No address found for $server. Nothing was sent.")
+        } catch (e: IOException) {
+            return LlmResult.Error(
+                "LLM_NETWORK_ERROR",
+                "No connection to $server (${e.javaClass.simpleName}). Nothing was sent.",
+            )
+        }
+        // Cancelled while connecting: nothing is sent.
+        coroutineContext.ensureActive()
+        return try {
+            conn.outputStream.use { it.write(payload) }
             val status = conn.responseCode
             // Never read inputStream on non-2xx responses: bodyless 4xx/5xx throws IOException on HttpURLConnection.
-            val stream = if (status in 200..299) {
-                runCatching { conn.inputStream }.getOrNull()
-            } else {
-                conn.errorStream
-            }
-            val rawBody = stream?.use { input ->
-                val buf = ByteArray(4096)
-                val out = java.io.ByteArrayOutputStream()
-                var total = 0
-                while (true) {
-                    coroutineContext.ensureActive()
-                    val read = input.read(buf)
-                    if (read <= 0) break
-                    val keep = minOf(read, MAX_RESPONSE_BYTES - total)
-                    if (keep > 0) {
-                        out.write(buf, 0, keep)
-                        total += keep
-                    }
-                    if (total >= MAX_RESPONSE_BYTES) break
-                }
-                out.toString(Charsets.UTF_8.name())
-            }.orEmpty()
+            val stream = if (status in 200..299) conn.inputStream else conn.errorStream
+            val rawBody = stream?.use { it.readBytes() }?.toString(Charsets.UTF_8).orEmpty()
             val latencyMs = (System.nanoTime() - startNs) / 1_000_000L
-            parseChatCompletionResponse(status, rawBody, model, latencyMs, config.wireFormat)
-        } catch (e: SocketTimeoutException) {
-            LlmResult.Error(
-                code = "LLM_TIMEOUT",
-                userMessage = "AI request timed out after ${config.timeoutSeconds}s. Check server reachability or retry.",
-                retryable = true,
-            )
-        } catch (e: UnknownHostException) {
-            LlmResult.Error(
-                code = "LLM_DNS_ERROR",
-                userMessage = "Could not resolve AI host. Check network connection and endpoint URL.",
-                retryable = true,
-            )
+            parseChatCompletionResponse(status, rawBody, model, latencyMs, wireFormat)
         } catch (e: IOException) {
+            val seconds = "%.1f".format(Locale.US, (System.nanoTime() - startNs) / 1e9)
             LlmResult.Error(
-                code = "LLM_NETWORK_ERROR",
-                userMessage = "Connection failed (${e.javaClass.simpleName}). Check server reachability and URL.",
-                retryable = true,
+                "LLM_CONNECTION_LOST",
+                "The connection to $server ended after $seconds s, before the answer was complete " +
+                    "(${e.javaClass.simpleName}). Nothing was changed.",
             )
-        } finally {
-            conn?.disconnect()
         }
     }
 }

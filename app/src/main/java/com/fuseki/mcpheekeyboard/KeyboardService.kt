@@ -4435,6 +4435,13 @@ class KeyboardService :
         }
     }
 
+    override fun onCancelContextualSynonyms() {
+        wordChooserAiJob?.cancel()
+        wordChooserAiJob = null
+        wordChooserState = wordChooserState.copy(aiRunning = false)
+        renderUi()
+    }
+
     override fun onApplySynonymChoice(
         word: String,
         start: Int,

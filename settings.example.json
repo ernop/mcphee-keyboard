@@ -2,7 +2,6 @@
   "endpointUrl": "http://192.168.1.50:11434/v1/chat/completions",
   "model": "qwen2.5:14b",
   "apiKey": "",
-  "timeoutSeconds": 30,
   "actions": [
     {
       "id": "polish",
