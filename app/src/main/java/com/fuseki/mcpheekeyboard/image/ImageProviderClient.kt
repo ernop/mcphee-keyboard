@@ -216,6 +216,14 @@ object ImageProviderClient {
                 retryable = false,
             )
         }
+        // A header would refuse such a key with an exception that quotes it.
+        if (apiKey.any { it.isISOControl() }) {
+            return@withContext ImageGenResult.Error(
+                code = "IMG_KEY_UNUSABLE",
+                userMessage = "The ${provider.displayName} key in Settings contains a line break or another control character. Nothing was sent.",
+                retryable = false,
+            )
+        }
         validatePromptLength(provider, model, renderedPrompt)?.let { return@withContext it }
 
         val wireReq = try {

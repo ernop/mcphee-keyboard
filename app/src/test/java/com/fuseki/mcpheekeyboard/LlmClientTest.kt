@@ -1,8 +1,13 @@
 package com.fuseki.mcpheekeyboard
 
+import com.fuseki.mcpheekeyboard.image.ImageGenConfig
+import com.fuseki.mcpheekeyboard.image.ImageGenResult
+import com.fuseki.mcpheekeyboard.image.ImageProvider
+import com.fuseki.mcpheekeyboard.image.ImageProviderClient
 import com.fuseki.mcpheekeyboard.llm.LlmClient
 import com.fuseki.mcpheekeyboard.llm.LlmConfig
 import com.fuseki.mcpheekeyboard.llm.LlmResult
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -13,6 +18,25 @@ import java.nio.file.Files
 import java.nio.file.Path
 
 class LlmClientTest {
+
+    /** A header refuses a line break with an exception that quotes the key, and nobody catches it. */
+    @Test
+    fun aKeyWithALineBreakIsRefusedBeforeItReachesAHeader() = runBlocking {
+        val key = "sk-one\nsk-two"
+        val url = "http://127.0.0.1:9/v1"
+        val text = LlmConfig(endpointUrl = url, model = "m").withApiKeyForCurrentOrigin(key)
+        val image = ImageGenConfig(activeProvider = ImageProvider.OPENAI_GPT_IMAGE)
+            .withProviderSettings(ImageProvider.OPENAI_GPT_IMAGE, model = "m", endpointUrl = url, apiKey = key)
+
+        val textError = LlmClient.runRawPrompt(text, "p") as LlmResult.Error
+        val imageError = ImageProviderClient.generateImage(image, "p") as ImageGenResult.Error
+        assertEquals("LLM_KEY_UNUSABLE", textError.code)
+        assertEquals("IMG_KEY_UNUSABLE", imageError.code)
+        for (message in listOf(textError.userMessage, imageError.userMessage)) {
+            assertFalse(message, "sk-" in message)
+            assertTrue(message, message.endsWith("Nothing was sent."))
+        }
+    }
 
     @Test
     fun parsesSettingsExampleJsonAndRendersPromptTemplates() {

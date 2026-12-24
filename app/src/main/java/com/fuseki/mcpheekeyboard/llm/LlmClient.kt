@@ -90,6 +90,14 @@ object LlmClient {
      * preventing credentials from leaking across manual URL changes or stale config copies.
      */
     fun validateCredentials(config: LlmConfig): LlmResult.Error? {
+        // A header would refuse such a key with an exception that quotes it.
+        if (config.effectiveApiKeyForCurrentOrigin().any { it.isISOControl() }) {
+            return LlmResult.Error(
+                code = "LLM_KEY_UNUSABLE",
+                userMessage = "The API key in AI Settings contains a line break or another control character. Nothing was sent.",
+                retryable = false,
+            )
+        }
         val key = config.apiKey.trim()
         if (key.isEmpty()) return null
         val boundOrigin = config.apiKeyOrigin.trim()
