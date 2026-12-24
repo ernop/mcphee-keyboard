@@ -385,4 +385,43 @@ class ProperNounAndCollisionLearningTest {
         assertEquals("typed under the same rule throughout, the capital is chosen", "Zorbix", learnedDisplay(FieldCaps.SENTENCES))
     }
 
+    @Test
+    fun aNameTheKeysSpellExactlyIsNotWrittenOverAnOrdinaryWordScoredAsWell() {
+        // On C16X Local, e and w share a key: "ees" pressed there spells the name Wes exactly, and
+        // "we" and "was" are one press away. The tiers show the name first; Space writes it only
+        // when no ordinary word offered scores within the auto margin of it.
+        val design = PrefsStore.QwertyDesign.COMPACT_16_LOCAL
+        val geom = KeyboardLayout.computeKeyGeometry(design)
+        assertTrue(geom.sameKey('e', 'w'))
+        assertFalse(geom.sameKey('e', 'a'))
+        val typed = HashMap<Char, Char>()
+        for (k in KeyboardLayout.QWERTY.getRows(false, design).flatten()) {
+            val p = k.primaryLetter ?: continue
+            for (ch in k.representedLetters()) typed[ch] = p
+        }
+        val raw = "wes".map { typed.getValue(it) }.joinToString("")
+        val taps = "wes".map { SwipePoint(geom.keyX(it - 'a'), geom.keyY(it - 'a')) }
+
+        // With nothing known of the user, the name the keys spell leads every ordinary word.
+        val bare = newSuggester().also { it.updateLayoutGeometry(geom) }
+        val bareResult = bare.suggestForBoundary(raw, tapPoints = taps)
+        assertEquals("Wes", bareResult.first().word)
+        assertTrue("a name well ahead is still written", bareResult.first().autoCommit)
+
+        // The user's own typing makes "we" and "was" score at least as well as the name.
+        val suggester = newSuggester().also { it.updateLayoutGeometry(geom) }
+        val builder = PersonalTypingModel.Builder { w -> suggester.isVerifiedWord(w) }
+        val texts = listOf("we said it was late", "we knew it was here", "it was what we had", "we thought it was fine")
+        for (i in 0 until 40) builder.addTypedText(texts[i % texts.size], i + 1L, PersonalTypingModel.TextSource.SESSION_FINAL_TEXT)
+        suggester.updatePersonalModel(builder.build())
+        val result = suggester.suggestForBoundary(raw, tapPoints = taps)
+        val shown = result.map { it.word }
+        assertTrue("the name and both words stay offered: $shown", shown.containsAll(listOf("Wes", "we", "was")))
+        assertFalse("Space writes no word: $result", result.any { it.autoCommit })
+
+        // A capital the user typed mid-sentence still asks for the name.
+        val capital = suggester.suggestForBoundary(raw.replaceFirstChar { it.uppercaseChar() }, previousWord = "with", tapPoints = taps)
+        assertEquals("Wes", capital.first().word)
+        assertTrue("a deliberate capital still writes the name", capital.first().autoCommit)
+    }
 }

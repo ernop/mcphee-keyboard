@@ -1248,7 +1248,13 @@ class TapWordSuggester private constructor(
             // mid-sentence OR when no real regular English word matched.
             val allowedByContext = isMidSentenceExplicitCap ||
                 (!hasExactMergedNonName && (top.isMergedExact || !hasSingleWordNonName))
+            // The tiers rank a name above ordinary words; without a deliberate capital, an ordinary
+            // word scored within the margin of the name, in any tier, leaves the choice to the user.
+            val ordinaryClose = !isMidSentenceExplicitCap && sorted.any {
+                !it.isPersonName && it.kind != TapSuggestion.Kind.COMPLETION && it.score - top.score < 0.45f
+            }
             allowedByContext &&
+                !ordinaryClose &&
                 isExactNameMatch(top) &&
                 !top.display.equals(rawWord, ignoreCase = false) &&
                 (!secondBlocksMargin || (secondScore - top.score) >= 0.45f)
