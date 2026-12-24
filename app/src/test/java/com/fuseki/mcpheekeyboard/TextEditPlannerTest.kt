@@ -144,7 +144,7 @@ class TextEditPlannerTest {
             applyAutoShift(true, caret = 6)
         })
         assertEquals("another field", ShiftMode.OFF, tapped().run {
-            reset()
+            onStartInput(sameField = false)
             applyAutoShift(false, caret = 6)
         })
         // The caret read of an earlier tap says nothing about the next one.
@@ -158,6 +158,31 @@ class TextEditPlannerTest {
             applyAutoShift(true, caret = 6)
             applyAutoShift(false, caret = 6)
         })
+    }
+
+    @Test
+    fun anAppThatRestartsInputInTheSameFieldLeavesAShiftSetByHandAlone() {
+        fun shifted() = ShiftStateMachine().apply {
+            onShiftTap(1_000L)
+            onTapCaretRead(6)
+            onStartInput(sameField = true)
+        }
+        assertEquals("nothing moved", ShiftMode.SHIFTED, shifted().applyAutoShift(false, caret = 6))
+        assertEquals("the app changed the text", ShiftMode.OFF, shifted().applyAutoShift(false, caret = 2))
+
+        val locked = ShiftStateMachine()
+        locked.onShiftTap(1_000L)
+        locked.onShiftTap(1_100L)
+        locked.onStartInput(sameField = true)
+        assertEquals(ShiftMode.CAPS_LOCK, locked.applyAutoShift(false, caret = 0))
+        locked.onStartInput(sameField = false)
+        assertEquals(ShiftMode.OFF, locked.mode)
+
+        // A capital nobody asked for by hand still follows the text.
+        val automatic = ShiftStateMachine()
+        automatic.applyAutoShift(true, caret = 0)
+        automatic.onStartInput(sameField = true)
+        assertEquals(ShiftMode.OFF, automatic.applyAutoShift(false, caret = 6))
     }
 
     @Test

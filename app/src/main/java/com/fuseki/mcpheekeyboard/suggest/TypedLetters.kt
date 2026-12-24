@@ -6,7 +6,8 @@ import kotlin.math.abs
 /**
  * What each letter of a typed word says on a board. Where a key carries several letters, a tap types
  * the key's one tap letter whichever was meant, so that letter only names the key: it is *open*. A
- * letter picked from the key's popup is *chosen*. Every other letter is the letter typed.
+ * letter picked from the key's popup is *chosen*. Every other letter is the letter typed, or the
+ * letter of a word put in whole.
  */
 class TypedLetters private constructor(
     private val open: BooleanArray,
@@ -28,6 +29,10 @@ class TypedLetters private constructor(
         }
         return true
     }
+
+    /** True when the same keys type [word] and it keeps every chosen letter of [typed] in its place. */
+    fun sameKeys(word: String, typed: String): Boolean =
+        typed.indices.all { word[it] == typed[it] || (!chosen[it] && geometry.sameKey(word[it], typed[it])) }
 
     /**
      * True when [word] keeps every chosen letter of [typed]. A [completion] or a word with as many
@@ -52,15 +57,16 @@ class TypedLetters private constructor(
         /**
          * The letters of [word], typed by [presses], one per letter ([TapStreamBuffer.pressesOf]), or none.
          * Letters whose press is not known count as tapped, unless one of them is a letter no tap types:
-         * then they were put there as a word (a correction, a suggestion, another board) and are decided.
+         * then they were put there as a word (a correction, a paste, another board) and are decided.
          */
         fun of(word: String, presses: List<TapStreamBuffer.Entry>, geometry: KeyGeometry): TypedLetters {
             check(presses.isEmpty() || presses.size == word.length) { "PRESSES_DO_NOT_MATCH_WORD" }
             val known = BooleanArray(word.length) { presses.isNotEmpty() && presses[it].isKnown }
             val chosen = BooleanArray(word.length) { presses.isNotEmpty() && presses[it].chosen }
+            val whole = BooleanArray(word.length) { presses.isNotEmpty() && presses[it].whole }
             val othersDecided = word.indices.any { !known[it] && geometry.isMergedChar(word[it]) && !geometry.isTapOnMergedKey(word[it]) }
             val open = BooleanArray(word.length) {
-                geometry.isTapOnMergedKey(word[it]) && !chosen[it] && (known[it] || !othersDecided)
+                geometry.isTapOnMergedKey(word[it]) && !chosen[it] && !whole[it] && (known[it] || !othersDecided)
             }
             val spelledOut = open.none { it } && word.indices.any { chosen[it] && geometry.isMergedChar(word[it]) }
             return TypedLetters(open, chosen, spelledOut, geometry)

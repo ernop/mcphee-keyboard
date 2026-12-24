@@ -61,6 +61,12 @@ class VoiceServiceWiringTest {
         assertFalse("an unanchored commit would accept any live cursor", "verifyVoiceStartTarget(" in commit)
     }
 
+    /** So that Space leaves them as said (TypedLettersTest, TapStreamBufferTest). */
+    @Test
+    fun dictatedWordsArePutInWhole() {
+        assertInOrder(body("commitVoiceDictation"), "tapStream.putWhole(formatted)", "ic.commitText(formatted, 1)", "refreshCursorWordContext(ic)")
+    }
+
     @Test
     fun onlyCancelDiscardsDictatedWords() {
         fun callers(call: Regex) = functions.filterValues { call.containsMatchIn(it) }.keys

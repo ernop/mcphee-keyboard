@@ -49,6 +49,31 @@ class TapSurvivalTrackerTest {
     }
 
     @Test
+    fun aLetterPickedFromAPopupHoldsItsPlaceAndIsNoTapToJudge() {
+        val tracker = TapSurvivalTracker()
+        // "work" with its w picked: the other taps hit the keys of o, r and k.
+        tracker.recordPickedChar('w')
+        val hits = tracker.taps('o' to "okp", 'e' to "qwer", 'o' to "okp")
+        tracker.onWordFinalized(typedWord = "woeo", finalWord = "work", isAutoCorrect = true).assertKept(hits)
+
+        // One of them misses: the o key has no a.
+        tracker.recordPickedChar('w')
+        val miss = tracker.taps('o' to "okp", 'e' to "qwer", 'n' to "n")
+        tracker.onWordFinalized(typedWord = "woen", finalWord = "warn", isAutoCorrect = true).assertFailed(miss)
+
+        // Backspace takes back the picked letter and not the tap before it.
+        val tap = tracker.taps('t' to "t")
+        tracker.recordPickedChar('w')
+        assertTrue(tracker.onSingleBackspaceIfApplied(applied = true).isEmpty)
+        tracker.onWordCommittedUnchangedIfApplied(applied = true).assertKept(tap)
+
+        // A word of picked letters has no tap to mark.
+        "work".forEach(tracker::recordPickedChar)
+        assertTrue(tracker.onWordFinalized(typedWord = "work", finalWord = "Work", isAutoCorrect = true).isEmpty)
+        assertEquals(0, tracker.activeTokenCount())
+    }
+
+    @Test
     fun anAutoCorrectionThatLengthensTheWordFailsItsTapsOnMergedKeysToo() {
         val tracker = TapSurvivalTracker()
         val ee = tracker.taps('e' to "qwer", 'e' to "qwer")

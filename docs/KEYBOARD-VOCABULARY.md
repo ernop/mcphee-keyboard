@@ -276,7 +276,13 @@ place and work out only the tapped letters around it, from the same keys: once a
 corrects no slips in that word. So a word in no dictionary can be typed on these boards. Picking the letters
 a tap does not type is usually enough: in a replay on Astra (2026-12-23) 2,281 of 2,360 uses of such words
 then stayed as spelled, against 1,131 before. Picking every letter always is. The picks stay with the word
-until the field is left, also when the caret moves away or a correction is undone (`TapStreamBuffer.keepWord`).
+until the field is left, also when the caret moves away, another letter of the word is changed or a correction
+is undone (`TapStreamBuffer`).
+
+A word put in by a chip, a swipe or dictation is the word meant, so Space leaves it as it is, also when taps
+alone could have typed its letters. When the caret comes back to a finished word, the strip offers the other
+words of its keys, since Space may have written the wrong one. Space never writes those; only choosing one
+changes the word.
 
 A string that taps alone may have typed is not known to be a word. No `+ word`, `+Dict` or `Keep` chip appears
 for it, and sent text does not teach it, on whichever board the message went on. One picked letter is enough
