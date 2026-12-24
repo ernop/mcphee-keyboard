@@ -132,19 +132,17 @@ class PublishSnapshotTest(SnapshotFolder):
                       publish_snapshot.describe(publish_snapshot.Published(2, 0, ("key_events",), dated), self.latest))
 
     def test_a_file_whose_rows_may_be_in_another_file_is_not_compared_or_replaced(self):
-        for beside in ("latest.db-wal", "latest.db-journal"):
-            with self.subTest(beside):
-                self.previous([100])
-                before = self.latest.read_bytes()
-                (self.data / beside).write_bytes(b"pages")
-                with self.assertRaises(publish_snapshot.NotStandalone):
-                    self.publish([100, 200])
-                # Not opened either: SQLite would read the pages beside it.
-                self.assertEqual(sorted(["latest.db", beside]), self.files())
-                self.assertEqual(before, self.latest.read_bytes())
-                self.assertTrue(self.new.exists())
-                for path in (self.data / beside, self.latest, self.new):
-                    path.unlink()
+        self.previous([100])
+        before = self.latest.read_bytes()
+        journal = self.data / "latest.db-journal"
+        journal.write_bytes(b"pages")
+        with self.assertRaises(publish_snapshot.NotStandalone):
+            self.publish([100, 200])
+        # Not opened either: SQLite would roll the journal back into it.
+        self.assertEqual(sorted(["latest.db", journal.name]), self.files())
+        self.assertEqual(before, self.latest.read_bytes())
+        for path in (journal, self.latest, self.new):
+            path.unlink()
         self.previous([100])
         con = sqlite3.connect(self.latest)
         self.assertEqual("wal", con.execute("PRAGMA journal_mode=WAL").fetchone()[0])
@@ -152,6 +150,15 @@ class PublishSnapshotTest(SnapshotFolder):
         with self.assertRaises(publish_snapshot.NotStandalone):
             self.publish([100, 200])
         self.assertEqual([100], starts(self.latest))
+
+    def test_log_files_left_from_an_earlier_file_do_not_stop_a_pull(self):
+        # As in eval/data: an empty -wal and a -shm from a write-ahead-log file the name once had, and
+        # an empty -journal; outside that mode SQLite reads none of them.
+        self.previous([100])
+        for name, data in (("latest.db-wal", b""), ("latest.db-shm", b"\0" * 32768), ("latest.db-journal", b"")):
+            (self.data / name).write_bytes(data)
+        self.assertEqual((2, 0, (), None), self.publish([100, 200]))
+        self.assertEqual([100, 200], starts(self.latest))
 
     def test_publishing_needs_the_folders_pull_lock(self):
         snapshot(self.new, [100])
