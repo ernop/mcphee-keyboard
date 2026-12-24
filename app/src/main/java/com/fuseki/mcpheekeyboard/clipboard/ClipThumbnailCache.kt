@@ -9,9 +9,14 @@ import java.io.File
 object ClipThumbnailCache {
     private val cache = object : LruCache<String, Bitmap>(24) {}
 
+    /** The thumbnail if it was decoded before; reads no file. */
+    fun cached(imagePath: String, targetPx: Int): Bitmap? = cache.get(key(imagePath, targetPx))
+
+    private fun key(imagePath: String, targetPx: Int) = "$imagePath@$targetPx"
+
     fun getOrDecode(imagePath: String?, targetPx: Int): Bitmap? {
         if (imagePath.isNullOrBlank()) return null
-        val key = "$imagePath@$targetPx"
+        val key = key(imagePath, targetPx)
         cache.get(key)?.let { bmp ->
             if (!bmp.isRecycled) return bmp
             cache.remove(key)

@@ -33,6 +33,12 @@ data class ClipItem(
         return formatPreview(content, category, maxLength)
     }
 
+    /** The clip's line in the history; an image has no text of its own, so its size stands there. */
+    fun historyText(): String = if (isImage) preview() else content
+
+    fun missingPictureText(fileExists: Boolean): String =
+        "${preview()} \u00b7 ${if (fileExists) "no preview" else "file no longer available"}"
+
     /** Relative path preview (omitting host) for URLs nested under a [ClipDisplayEntry.DomainGroup]. */
     fun pathPreview(maxLength: Int = 32): String {
         if (category != CATEGORY_URL) return preview(maxLength)
