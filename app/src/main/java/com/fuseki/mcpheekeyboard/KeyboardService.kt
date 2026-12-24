@@ -1904,7 +1904,7 @@ class KeyboardService :
                     null
                 }
                 val composedChar = if (isWordCharTap && canComposeActiveWord() && !hasSelection) {
-                    // A run that starts on a digit or `_` (`1990s`) is part of a token, never a word to compose.
+                    // A run that starts on a digit, `_` or accented letter (`1990s`) is part of a token, never a word to compose.
                     val canStartFresh = localTypingSynced && !localShadow.hasRun &&
                         localShadow.lastChar?.let { TapWordSuggester.joinsRunToToken(it) } != true
                     if (composingWord.isActive || canStartFresh) {
@@ -7560,8 +7560,7 @@ class KeyboardService :
         currentFieldLooksEmpty = fieldEmpty
 
         // Sync local shadow buffer whenever cursor is not inside a word or identifier.
-        val afterBlocksWordEnd = effectiveAfter.isNotEmpty() &&
-            (isTapWordChar(effectiveAfter[0]) || effectiveAfter[0].isDigit() || effectiveAfter[0] == '_')
+        val afterBlocksWordEnd = effectiveAfter.firstOrNull()?.let(TapWordSuggester::continuesWord) == true
         val syncCaret = TextEditPlanner.syncCaret(snap.caret, expectedSelPos)
         if (!afterBlocksWordEnd && syncCaret != null) {
             localShadow.syncFrom(effectiveBefore)

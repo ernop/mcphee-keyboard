@@ -74,6 +74,23 @@ class TypingShadowTest {
         typed("Back in the 1990s", "th") { _, shadow -> assertNull(shadow.activeWord()) }
     }
 
+    /** The letters behind an accent were changed as if they were a word: `mañana` became `mañAnd`. */
+    @Test
+    fun aPieceOfAWordWithAnAccentIsNoWord() {
+        for (word in listOf("mañana", "cafés", "naïve", "straße", "Åland")) {
+            typed("See ", word) { field, shadow ->
+                val live = TapWordSuggester.extractActiveWord(field, "")?.word
+                assertEquals("after <$field>", live, shadow.activeWord())
+                assertTrue("after <$field>: $live", live == null || field.substringAfter(' ').all { it in 'a'..'z' })
+            }
+            assertNull("the caret before the accent", TapWordSuggester.extractActiveWord(word.takeWhile { it in 'a'..'z' }, word.dropWhile { it in 'a'..'z' }))
+        }
+        // Scripts that are written without spaces end a word.
+        for (before in listOf("我用", "これは")) assertEquals("hello", TapWordSuggester.extractActiveWord(before + "hello", "")?.word)
+        assertTrue(listOf('a', '’', 'ñ', '7', '_').all(TapWordSuggester::continuesWord))
+        assertTrue(listOf(' ', '.', '-', '用').none(TapWordSuggester::continuesWord))
+    }
+
     @Test
     fun theShadowAgreesWithAFieldReadAfterEveryCharacter() {
         val texts = listOf(

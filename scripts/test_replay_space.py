@@ -344,6 +344,20 @@ class WhatBecameOfAWordTest(RecordingTest):
         field.replace(word, "in the", 3)
         self.assertEqual("see inthe", field.stood_before(word, 3))
 
+    def test_a_piece_of_a_token_or_of_a_word_with_an_accent_is_no_word(self):
+        """As TypingShadowTest.kt has it: the app does not judge the letters behind a digit or an accent."""
+        def at_the_caret(text, after=""):
+            field = recorded.FieldText()
+            field.write(text + after, 1)
+            field.caret = len(text)
+            word = field.active_word()
+            return word and "".join(c.ch for c in word)
+
+        for text, after in (("in 1990s", ""), ("x_y", ""), ("ma\u00f1ana", ""), ("caf\u00e9s", ""), ("caf", "\u00e9"), ("the", "1")):
+            self.assertIsNone(at_the_caret(text, after), text)
+        # Scripts that are written without spaces end a word.
+        self.assertEqual(["hello", "hello", "don't"], [at_the_caret(t) for t in ("\u6211\u7528hello", "\u3053\u308c\u306fhello", "I don't")])
+
     def test_letters_that_never_end_as_a_word_are_counted(self):
         self.phone.open().type("yes\nno")
         self.phone.open().type("ok dro<<<<")

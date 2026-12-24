@@ -19,6 +19,7 @@ import json
 import re
 import sqlite3
 import string
+import unicodedata
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Counter, Dict, Iterable, List, NamedTuple, Optional, Tuple
@@ -40,6 +41,11 @@ SLIDE_PX = 15  # farther outside the painted key than any rounding: the finger c
 
 def letters(text: str) -> str:
     return re.sub(r"[^a-z]", "", text.lower())
+
+
+def joins_run_to_token(ch: str) -> bool:
+    """As TapWordSuggester.joinsRunToToken: the letters beside it are a piece of something longer."""
+    return ch.isdigit() or ch == "_" or unicodedata.name(ch, "").startswith("LATIN ")
 
 
 # --- boards ---------------------------------------------------------------------------------------------
@@ -177,7 +183,7 @@ class FieldText:
             return None
         around = self.before(len(left) + 1)[:-len(left)] + "".join(
             c.ch for c, _ in zip(self._walk(1), range(len(right) + 1)))[len(right):]
-        return None if any(ch.isdigit() or ch == "_" for ch in around) else left + right
+        return None if any(map(joins_run_to_token, around)) else left + right
 
     def insert(self, chars: List[Char]) -> None:
         self.chars[self.caret:self.caret] = chars

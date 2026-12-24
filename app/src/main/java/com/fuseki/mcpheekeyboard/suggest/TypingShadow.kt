@@ -8,9 +8,9 @@ import com.fuseki.mcpheekeyboard.mcphee.TextEditPlanner
  * without reading the field: the last [TAIL_CHARS] characters, the same span a field read takes.
  *
  * Everything the keyboard derives from it uses the functions a field read uses on the same text:
- * the active word is [TapWordSuggester.extractActiveWord]'s (so a run attached to a digit or `_`
- * such as `1990s`, a run over the word length limit, or one without a letter is no word; a
- * punctuated personal form such as `w/o` or `/sig` is one word), and a
+ * the active word is [TapWordSuggester.extractActiveWord]'s (so a run attached to a digit, a `_` or an
+ * accented letter, such as `1990s`, a run over the word length limit, or one without a letter is no
+ * word; a punctuated personal form such as `w/o` or `/sig` is one word), and a
  * suggestion binding expects the literal text before the word
  * ([TextEditPlanner.ActiveSuggestionBinding.captureBeforeSuffix]).
  */

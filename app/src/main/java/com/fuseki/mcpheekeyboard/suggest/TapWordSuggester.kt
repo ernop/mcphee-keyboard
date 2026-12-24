@@ -2652,8 +2652,15 @@ class TapWordSuggester private constructor(
             return start
         }
 
-        /** A digit or `_` touching a run of word characters makes the run part of a token such as `1990s`. */
-        fun joinsRunToToken(ch: Char): Boolean = ch.isDigit() || ch == '_'
+        /**
+         * What makes a run of word characters that it touches no word: a digit or `_`, as in the token `1990s`, or a
+         * Latin letter outside a-z, as in `mañana`. Other scripts end a word: Chinese is written without spaces.
+         */
+        fun joinsRunToToken(ch: Char): Boolean =
+            ch.isDigit() || ch == '_' || (ch.isLetter() && Character.UnicodeScript.of(ch.code) == Character.UnicodeScript.LATIN)
+
+        /** True when a caret before [ch] stands inside a word or a token, unless it stands before the first letter. */
+        fun continuesWord(ch: Char): Boolean = isWordChar(ch) || joinsRunToToken(ch)
 
         /**
          * Extracts the word touched by the cursor, including mid-word edits (Issue 11: e.g.
