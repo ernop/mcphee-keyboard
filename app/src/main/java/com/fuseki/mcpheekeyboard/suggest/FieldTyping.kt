@@ -125,11 +125,15 @@ internal class FieldTyping(private val engine: () -> TapWordSuggester?) {
      */
     fun wordAt(textBefore: String, textAfter: String, forms: PersonalFormIndex): ActiveWordSlice? {
         val found = TapWordSuggester.extractActiveWord(textBefore, textAfter, forms)
-        val letters = textAfter.takeWhile(TapWordSuggester::isWordChar)
-        if (letters != behind.letters) behind = Behind(letters, isWord = found == null)
+        standsBehind(textAfter.takeWhile(TapWordSuggester::isWordChar), isWord = found == null)
         if (found == null) return null
         val parted = endedBy(SPACE, found)
         return if (behind.isWord && parted != null) parted else found
+    }
+
+    /** The field was read with [letters] directly behind the caret. [isWord] is how they look when they were not there before. */
+    private fun standsBehind(letters: String, isWord: Boolean) {
+        if (letters != behind.letters) behind = Behind(letters, isWord)
     }
 
     /** What the row asks about [word], typed just before the caret and behind [textBefore]. */
@@ -158,6 +162,8 @@ internal class FieldTyping(private val engine: () -> TapWordSuggester?) {
 
     /** The word that [end] ends where the field was read with [found] at the caret ([WordEnd.wordBefore]); null for none. */
     fun endedBy(end: WordEnd, found: ActiveWordSlice): ActiveWordSlice? {
+        // After a key pressed so fast that the row has not read the field, the next letters are typed in front of the same ones.
+        standsBehind(found.word.drop(found.charsBeforeCursor), isWord = false)
         presses.resumeWord(found.word, found.charsBeforeCursor)
         return end.wordBefore(found, presses.pressesOf(found.word, found.charsBeforeCursor).take(found.charsBeforeCursor))
     }

@@ -243,6 +243,11 @@ class FieldTypingTest {
             assertNull(parted.rowAsRead())
             parted.type("form").assertAlone("form")
         }
+        // Space was pressed there before the row had read the field: what is typed next has the same word behind it.
+        val fast = Field().type("form").apply { after = "house" }
+        fast.askAsRead()
+        fast.type(" ")
+        fast.type("orm").assertAlone("orm")
     }
 
     /** The word behind the caret lost its first letters, and gets others. */
