@@ -69,6 +69,13 @@ class TrainerCountsTest {
             beforeCaret = beforeCaret.removeSuffix(raw) + word + key
         }
 
+        /** Enter finishes the word typed last, which the decoder reads as [word]. */
+        fun decodedAtEnter(raw: String, word: String) = apply {
+            press(KeyCode.ENTER)
+            word(raw, word, word, listOf(word), null)
+            beforeCaret = beforeCaret.removeSuffix(raw) + word
+        }
+
         /** Space after [raw], which the field does not hold as a word of its own. */
         fun decodedPart(raw: String) = apply {
             press(KeyCode.SPACE, " ")
@@ -182,6 +189,23 @@ class TrainerCountsTest {
         assertEquals(4, c.wordsRight)
         assertEquals("Space alone corrected the second word", 100.0, c.decoderRightPct!!, 0.0)
         assertEquals(0.0, c.errorRatePct!!, 0.0)
+    }
+
+    @Test
+    fun aWordThatEnterReadsCountsLikeOneThatSpaceReads() {
+        val design = QwertyDesign.COMPACT_16_ASTRA
+        fun sentence() = Field("I can hear", design).word("I").word("can").type("heae")
+        for (read in listOf("hear", "year")) {
+            val space = sentence().decoded("heae", read).done()
+            val enter = sentence().decodedAtEnter("heae", read).done()
+            assertEquals(space.typedText, enter.typedText)
+            assertEquals(space.cause, enter.cause)
+            val withoutTheSpace = space.counts.copy(characterPresses = space.counts.characterPresses - 1)
+            assertEquals(withoutTheSpace, enter.counts)
+        }
+        // A word Enter ends without a reading, as builds before this one did, stands as it was typed.
+        val unread = sentence().enter().done().counts
+        assertEquals(listOf(2, 3, 2), listOf(unread.wordsRight, unread.wordsDecoded, unread.wordsDecodedRight))
     }
 
     @Test

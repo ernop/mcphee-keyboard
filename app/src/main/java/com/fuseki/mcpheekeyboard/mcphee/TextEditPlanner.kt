@@ -386,14 +386,6 @@ object TextEditPlanner {
     }
 
     /**
-     * The anchor for an edit of [deletedBefore] characters before [preCaret] replaced by [insertedText],
-     * or null when [preCaret] is unknown. [preCaret] must be read from the editor or tracked through
-     * the keyboard's own keystrokes ([anchorStartCaret]): the last reported caret alone may predate an
-     * edit of the keyboard's own. Before its caret settles, a callback may report the edit's own
-     * carets (where it started, after its deletion, the last report) or any keystroke caret in flight
-     * without dropping it.
-     */
-    /**
      * The caret an edit starts from, for its anchor: the one read from the editor, else the one the
      * keyboard tracks through its own keystrokes while it knows the field. The last reported caret is
      * not used, since the keyboard may have edited the field since that report.
@@ -410,6 +402,17 @@ object TextEditPlanner {
      */
     fun syncCaret(readCaret: Int?, trackedCaret: Int): Int? = readCaret ?: trackedCaret.takeIf { it >= 0 }
 
+    /**
+     * The anchor for an edit of [deletedBefore] characters before [preCaret] replaced by [insertedText],
+     * or null when [preCaret] is unknown. [preCaret] must be read from the editor or tracked through
+     * the keyboard's own keystrokes ([anchorStartCaret]): the last reported caret alone may predate an
+     * edit of the keyboard's own. Before its caret settles, a callback may report the edit's own
+     * carets (where it started, after its deletion, after [insertedFirst], the last report) or any
+     * keystroke caret in flight without dropping it.
+     *
+     * @param insertedFirst what went in with the deletion, when the rest of [insertedText] followed in
+     *   an edit of its own
+     */
     internal fun postEditAnchor(
         preCaret: Int?,
         deletedBefore: Int,
@@ -420,11 +423,12 @@ object TextEditPlanner {
         nowMs: Long,
         echoGraceMs: Long,
         maxLifetimeMs: Long? = null,
+        insertedFirst: String = insertedText,
     ): PendingCaretAnchor? {
         if (preCaret == null || preCaret < 0) return null
         val afterDelete = (preCaret - deletedBefore).coerceAtLeast(0)
         val expected = afterDelete + insertedText.length
-        val own = setOfNotNull(preCaret, afterDelete, lastReportedCaret)
+        val own = setOfNotNull(preCaret, afterDelete, afterDelete + insertedFirst.length, lastReportedCaret)
         return PendingCaretAnchor(
             expectedCaret = expected,
             allowedTransientCarets = own + inFlight - expected,

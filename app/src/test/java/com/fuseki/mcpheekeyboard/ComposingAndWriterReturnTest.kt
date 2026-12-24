@@ -5,6 +5,8 @@ import android.view.inputmethod.InputConnection
 import com.fuseki.mcpheekeyboard.mcphee.ComposingWordState
 import com.fuseki.mcpheekeyboard.mcphee.EditorWindow
 import com.fuseki.mcpheekeyboard.mcphee.InputBufferBorder
+import com.fuseki.mcpheekeyboard.mcphee.TextEditPlanner
+import com.fuseki.mcpheekeyboard.mcphee.WordEnd
 import com.fuseki.mcpheekeyboard.writing.WriterDraftSession
 import com.fuseki.mcpheekeyboard.writing.WriterHandoff
 import java.lang.reflect.Proxy
@@ -193,6 +195,33 @@ class ComposingAndWriterReturnTest {
         assertEquals(-1, editor.compEnd)
         assertEquals(1, editor.commitTextCalls)
         assertEquals(0, editor.deleteSurroundingCalls)
+    }
+
+    @Test
+    fun aWordCorrectedAtALineBreakGivesItsLettersBack() {
+        val editor = FakeEditor("well ")
+        val state = ComposingWordState()
+        "dont".forEachIndexed { i, ch ->
+            assertTrue(state.appendChar(editor.ic, ch, canStartFresh = i == 0))
+            editor.report(state)
+        }
+        val typedTo = editor.selEnd
+        val written = WordEnd.Enter.LINE_BREAK.written("don't")
+        assertTrue(state.commitReplacement(editor.ic, written))
+        assertEquals("the word stands before Enter acts", "well don't", editor.text)
+        assertTrue(editor.ic.commitText("\n", 1))
+
+        val undo = TextEditPlanner.postEditAnchor(
+            preCaret = typedTo, deletedBefore = 4, insertedText = "don't\n", insertedFirst = written,
+            lastReportedCaret = typedTo, inFlight = emptySet(), expectedPrecedingText = "don't\n",
+            nowMs = 0L, echoGraceMs = 600L,
+        )!!
+        assertTrue(undo.verifyAtExecution(editor.selEnd, editor.text.take(editor.selEnd), nowMs = 10L))
+        // Backspace then takes the line break back with the word, as it takes back the Space.
+        assertTrue(editor.ic.deleteSurroundingText("don't\n".length, 0))
+        assertTrue(editor.ic.commitText("dont", 1))
+        assertEquals("well dont", editor.text)
+        assertEquals(typedTo, editor.selEnd)
     }
 
     @Test

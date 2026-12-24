@@ -23,7 +23,7 @@ object TrainerLiveBridge {
         val downMs: Long,
     )
 
-    /** A word finished by Space, by punctuation, by a swipe or by tapping a suggestion. */
+    /** A word finished by Space, a mark or Enter, by a swipe or by tapping a suggestion. */
     data class FinishedWord(
         val runId: String,
         val layoutId: String,

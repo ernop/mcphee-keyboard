@@ -58,9 +58,17 @@ class FieldReadingWiringTest {
             "trigger = \"app_cleared\"", "messageId = currentMessageId", "startNewMessage()",
         )
         assertInOrder(
-            "handleEnter", "observeField(sending)", "ic.performEditorAction(action)", "trigger = \"enter_send\"",
+            "performEnter", "observeField(sending)", "ic.performEditorAction(action)", "trigger = \"enter_send\"",
             "afterSend?.let(enteredText::observe)", "messageIdentity.onSendResult(",
         )
+    }
+
+    /** A chat can send on a line break or a key as well as on the action ([EnteredTextTest]). */
+    @Test
+    fun theFieldIsReadBeforeEnterDoesAnythingOfItsKind() {
+        val before = ServiceSource.function("performEnter").substringBefore("WordEnd.Enter.ACTION")
+        for (step in listOf("shouldRecordTelemetry()", "readFieldNow(ic)", "observeField(sending)")) assertTrue(step, step in before)
+        for (act in listOf("performEditorAction(", "sendKeyEvent(", "commitText(")) assertFalse(act, act in before)
     }
 
     @Test

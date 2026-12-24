@@ -287,6 +287,27 @@ class EnteredTextTest {
         }
     }
 
+    /** Enter works out the last word, and a chat then sends on the line break that follows at once. */
+    @Test
+    fun aMessageSentByEnterIsKeptWithTheWordEnterWrote() {
+        fun sent(readBetween: Boolean, write: FakeField.() -> Unit) = FakeField().apply {
+            type("a ")
+            write()
+            if (readBetween) read()
+            commit("\n", seen = false)
+            app("")
+        }
+        val composed: FakeField.() -> Unit = { compose("ride"); commit("wide", seen = false) }
+        val typed: FakeField.() -> Unit = { type("ride"); backspace(4, seen = false); commit("wide", seen = false) }
+        for (write in listOf(composed, typed)) {
+            val field = sent(readBetween = true, write)
+            assertEquals(listOf("a wide"), field.left)
+            assertEquals(measured("a wide"), field.end())
+            // Without the reading, taking the typed letters out could have emptied the field as well.
+            assertEquals(emptyList<String>(), sent(readBetween = false, write).left)
+        }
+    }
+
     @Test
     fun aWordAnAppShowsLateIsNoMessage() {
         for ((typed, word) in listOf("yess" to "yes", "helo" to "hello", "teh" to "the", "no" to "")) {

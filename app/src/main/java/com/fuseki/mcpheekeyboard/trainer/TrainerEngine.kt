@@ -544,7 +544,7 @@ object TrainerEngine {
             readField(typedText)
             val targetWords = item.target.split(' ')
             val typedWords = wordsOf(typedText)
-            // A word that Space did not end stands as it was typed.
+            // A word that no key ended stands as it was typed.
             val readings = words.map { word -> word.readings.ifEmpty { listOf(asTyped(word.text)) } }
             val decoded = spaceGives(readings.flatten().distinct())
             val bareTargets = targetWords.map(::bare)

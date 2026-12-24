@@ -289,3 +289,8 @@ for it, and sent text does not teach it, on whichever board the message went on.
 to save a word, unless its keys also spell a word suggested for it. A letter that no tap types also shows that
 a word was meant, so such words are still learned from sent text (`TapWordSuggester.isUndecidedWord`,
 `PersonalTypingModel.TappedLetters`).
+
+What Space does here, the marks `. , ! ? ; :` and Enter do too. Enter writes the last word first and then breaks
+the line, searches or sends. Backspace right after a line break gives the typed letters back, as after Space;
+what was sent cannot be taken back. Until 2026-12-23 Enter left the last word as its keys' letters. In address,
+e-mail and private fields it still does (`WordEnd.Enter`).
