@@ -484,7 +484,7 @@ class CountsTest(RecordingTest):
         self.assertEqual(round(100 * (1.3 + 2 * 1.6) / 9, 2), prices["for_100_words"]["seconds"])
 
     def test_the_range_of_a_price_is_that_of_new_draws(self):
-        ranges = [replay.with_ranges({"tap": [1.0], "inside": [], "offered": ["again"], "to_fix": ["again"] * 5 + ["nothing"] * 95,
+        ranges = [replay.with_ranges({"before the tap": [0.8], "after the tap": [0.2], "inside": [], "offered": ["again"], "to_fix": ["again"] * 5 + ["nothing"] * 95,
                                       "again": [float(i % 25 + 1) for i in range(count)]}) for count in (25, 2500)]
         for wide, narrow in ((ranges[0][name], ranges[1][name]) for name in ("again", "offered")):
             self.assertEqual((13.0, 13.0), (wide["seconds"], narrow["seconds"]))
