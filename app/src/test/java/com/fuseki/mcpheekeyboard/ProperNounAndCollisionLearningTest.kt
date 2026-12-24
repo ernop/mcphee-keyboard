@@ -9,7 +9,6 @@ import com.fuseki.mcpheekeyboard.swipe.SwipePoint
 import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -19,6 +18,7 @@ class ProperNounAndCollisionLearningTest {
         en30kText = TestLexiconAssets.en30kText,
         bigramsText = TestLexiconAssets.bigramsText,
         lexiconFilter = TestLexiconAssets.lexiconFilter,
+        rule = TestLexiconAssets.meantWordRule,
         commonNamesText = TestLexiconAssets.commonNamesText,
     )
 
@@ -46,15 +46,8 @@ class ProperNounAndCollisionLearningTest {
         val suggester = newSuggester()
         suggester.updateUserLists(customWords = listOf("SpaceX"), ignoredWords = emptyList())
 
-        // Lowercase typed form should trigger boundary auto-restore to canonical "SpaceX".
-        assertTrue(
-            "Lowercase custom proper noun must request boundary check",
-            suggester.needsBoundaryAutoCorrectCheck("spacex", "standard", emptySet()),
-        )
-        assertFalse(
-            "Already-canonical custom proper noun needs no boundary check",
-            suggester.needsBoundaryAutoCorrectCheck("SpaceX", "standard", emptySet()),
-        )
+        assertEquals("SpaceX", suggester.written("SpaceX"))
+        // Space restores the capitals of the lowercase form.
         val restored = suggester.suggestForBoundary("spacex")
         assertEquals("SpaceX", restored.firstOrNull()?.word)
         assertTrue("spacex -> SpaceX should auto-commit", restored.first().autoCommit)
@@ -75,13 +68,13 @@ class ProperNounAndCollisionLearningTest {
         val c16Geom = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.COMPACT_16_ASTRA)
         suggester.updateLayoutGeometry(c16Geom)
         val (mergedRaw, mergedPts) = c16AstraPrimaryString("spacex")
-        val mergedRes = suggester.suggestForBoundary(mergedRaw, tapPoints = mergedPts)
+        val mergedRes = suggester.suggestForBoundary(mergedRaw, presses = pressesAt(mergedRaw, mergedPts))
         assertTrue(
             "C16 Astra merged taps '$mergedRaw' should decode SpaceX, got $mergedRes",
             mergedRes.any { it.word == "SpaceX" },
         )
         val (mergedPrefixRaw, mergedPrefixPts) = c16AstraPrimaryString("spac")
-        val mergedPrefix = suggester.suggest(mergedPrefixRaw, tapPoints = mergedPrefixPts)
+        val mergedPrefix = suggester.suggest(mergedPrefixRaw, presses = pressesAt(mergedPrefixRaw, mergedPrefixPts))
         assertTrue(
             "C16 Astra merged prefix '$mergedPrefixRaw' should suggest SpaceX, got $mergedPrefix",
             mergedPrefix.any { it.word == "SpaceX" },
@@ -131,7 +124,7 @@ class ProperNounAndCollisionLearningTest {
         // Verify 'year' and 'hear' truly collide on C16 Astra (H and Y share the HUY key).
         assertEquals(raw, c16AstraPrimaryString("hear").first)
 
-        val baseline = suggester.suggestForBoundary(raw, tapPoints = pts)
+        val baseline = suggester.suggestForBoundary(raw, presses = pressesAt(raw, pts))
         assertEquals("Baseline rank 0 on C16 Astra should be 'year', got $baseline", "year", baseline.firstOrNull()?.word)
         assertTrue("Baseline candidates must include 'hear', got $baseline", baseline.any { it.word == "hear" })
 
@@ -156,7 +149,7 @@ class ProperNounAndCollisionLearningTest {
             preferHearModel.signedPairwisePreferenceBits("hear", "year") > 1.0f,
         )
         suggester.updatePersonalModel(preferHearModel)
-        val reordered = suggester.suggestForBoundary(raw, tapPoints = pts)
+        val reordered = suggester.suggestForBoundary(raw, presses = pressesAt(raw, pts))
         assertEquals("After 3 choices, 'hear' must move ahead of 'year', got $reordered", "hear", reordered.firstOrNull()?.word)
 
         // Now user later picks 'year' over 'hear' 5 times -> recency decay flips rank 0 back to 'year'.
@@ -189,7 +182,7 @@ class ProperNounAndCollisionLearningTest {
         }
         val flipBackModel = flipBackBuilder.build()
         suggester.updatePersonalModel(flipBackModel)
-        val flipped = suggester.suggestForBoundary(raw, tapPoints = pts)
+        val flipped = suggester.suggestForBoundary(raw, presses = pressesAt(raw, pts))
         assertEquals("Recency decay must flip rank 0 back to 'year', got $flipped", "year", flipped.firstOrNull()?.word)
 
         // Auto-correct revert also teaches pairwise preference for the restored word.
@@ -238,34 +231,24 @@ class ProperNounAndCollisionLearningTest {
         val (hyRaw, hyPts) = c16AstraPrimaryString("year")
         val afterThis = suggester.suggestForBoundary(
             rawWord = hyRaw,
-            previousWord = "this",
-            tapPoints = hyPts,
-            prefixClause = "this",
+            textBefore = "this ",
+            presses = pressesAt(hyRaw, hyPts),
             grammarScorer = HarperGrammarBridge::scoreCandidates,
         )
         assertEquals("'this [year/hear]' should prefer 'year', got $afterThis", "year", afterThis.firstOrNull()?.word)
 
         val afterCan = suggester.suggestForBoundary(
             rawWord = hyRaw,
-            previousWord = "can",
-            tapPoints = hyPts,
-            prefixClause = "I can",
+            textBefore = "I can ",
+            presses = pressesAt(hyRaw, hyPts),
             grammarScorer = HarperGrammarBridge::scoreCandidates,
         )
         assertEquals("'I can [year/hear]' should prefer 'hear', got $afterCan", "hear", afterCan.firstOrNull()?.word)
 
-        val (rwRaw, rwPts) = c16AstraPrimaryString("wide")
-        assertEquals(rwRaw, c16AstraPrimaryString("ride").first)
-        val wideRoad = suggester.suggestForBoundary(
-            rawWord = rwRaw,
-            previousWord = "a",
-            tapPoints = rwPts,
-            prefixClause = "a",
-            suffixClause = "road",
-            grammarScorer = HarperGrammarBridge::scoreCandidates,
-        )
-        assertNotNull(wideRoad.firstOrNull())
-        assertEquals("'a [ride/wide] road' should prefer 'wide', got $wideRoad", "wide", wideRoad.firstOrNull()?.word)
+        // The next word tells more, once it is typed (KeyboardService.updateRetrospectiveCollisionAfterSpace).
+        assertEquals(c16AstraPrimaryString("wide").first, c16AstraPrimaryString("ride").first)
+        val (ride, wide) = HarperGrammarBridge.scoreCandidates("a", "road", listOf("ride", "wide")).toList()
+        assertTrue("a wide road ($wide) must beat a ride road ($ride)", wide < ride)
     }
 
     @Test

@@ -417,7 +417,6 @@ class KeyboardService :
     private var nextWordPredictions: List<String> = emptyList()
     private var activeCrossSpaceMerge: Triple<String, String, String>? = null
     private var currentFieldLooksEmpty: Boolean = true
-    private val activeTapTrace = ArrayList<Pair<Char, SwipePoint?>>(24)
     private val tapStream = TapStreamBuffer(capacity = 32)
     private var cursorWordContext: TextEditPlanner.CursorWordContext? = null
     private var hasSelection: Boolean = false
@@ -434,7 +433,6 @@ class KeyboardService :
     private var localTypingSynced: Boolean = false
     private val localShadow = TypingShadow()
     private val composingWord = ComposingWordState()
-    private var localPrevWord: String? = null
     private var expectedSelPos: Int = -1
     private val pendingExpectedSelections = KeystrokeEchoes()
 
@@ -798,7 +796,6 @@ class KeyboardService :
             lastAutoCorrectState = null
             lastRevertedAutoCorrect = null
             clearActiveSuggestions(clearNextWords = true)
-            activeTapTrace.clear()
             tapStream.clear()
             tapStream.forgetWords()
             cursorWordContext = null
@@ -929,7 +926,6 @@ class KeyboardService :
         wordChooserBaseOffset = 0
         wordChooserState = McpheePanelView.WordChooserState()
         clearActiveSuggestions()
-        activeTapTrace.clear()
         tapStream.clear()
         composingWord.finish(currentInputConnection)
         invalidateLocalTypingState()
@@ -1020,7 +1016,6 @@ class KeyboardService :
             refreshJob = null
             inputGeneration++
             clearActiveSuggestions(clearNextWords = hasSelection)
-            activeTapTrace.clear()
             tapStream.clear()
             invalidateLocalTypingState()
             renderStrip()
@@ -1045,7 +1040,6 @@ class KeyboardService :
             feedbackLatency.onInput(SystemClock.uptimeMillis())
             advanceWordBoundary()
             clearActiveSuggestions(clearNextWords = true)
-            activeTapTrace.clear()
             tapStream.clear()
             // The caret stays unknown until a field read: a report may be the late echo of an edit made
             // before one of the keyboard's own that it did not track, so it may already be stale.
@@ -1110,7 +1104,6 @@ class KeyboardService :
         closeTelemetrySession(currentInputConnection, closeReason = "view_finish")
         setAsideVoiceDictation()
         keyboardView?.dismissPopups()
-        activeTapTrace.clear()
         invalidateLocalTypingState()
         analyzeJob?.cancel()
         refreshJob?.cancel()
@@ -1889,12 +1882,10 @@ class KeyboardService :
                 val suggsBefore = if (shouldRecordTelemetry()) activeSuggestions.map { it.word } else emptyList()
                 val isWordCharTap = text.length == 1 && isTapWordChar(text[0])
                 val tapToken = if (isWordCharTap) {
-                    activeTapTrace.add(text[0] to canonicalTap)
                     tapStream.recordChar(text[0], canonicalTap)
                     keyboardView?.setInActiveTapWord(true)
                     tapSurvivalTracker.recordCharTap(text[0], keyLetters = tapMetrics?.mergedChars ?: text)
                 } else {
-                    activeTapTrace.clear()
                     if (text == " ") tapStream.recordSpace(canonicalTap) else tapStream.clear()
                     keyboardView?.setInActiveTapWord(false)
                     advanceWordBoundary()
@@ -1938,7 +1929,6 @@ class KeyboardService :
                         renderUtilityBar()
                         scheduleLocalSuggestionRefresh(LOCAL_SUGGEST_DEBOUNCE_MS)
                     } else {
-                        localPrevWord = if (localShadow.hasRun) localShadow.run else null
                         localShadow.type(text)
                         cursorWordContext = null
                         clearActiveSuggestions()
@@ -1974,11 +1964,9 @@ class KeyboardService :
         lastAutoCorrectState = null
         val isWordChar = charText.length == 1 && isTapWordChar(charText[0])
         if (isWordChar) {
-            activeTapTrace.add(charText[0] to canonicalTap)
             tapStream.recordChar(charText[0], canonicalTap, chosen = charText[0].isLetter())
             tapSurvivalTracker.recordPickedChar(charText[0])
         } else {
-            activeTapTrace.clear()
             tapStream.clear()
         }
         composingWord.finish(ic)
@@ -2114,7 +2102,6 @@ class KeyboardService :
         suppressedReSuggest = null
         clearActiveSuggestions()
         tapStream.putWhole(insertion.committedWord)
-        activeTapTrace.clear()
         suppressSwipeClearUntilMs = SystemClock.uptimeMillis() + SWIPE_SELECTION_GRACE_MS
         val edit = replaceAroundCaretVerified(
             ic,
@@ -2397,7 +2384,6 @@ class KeyboardService :
             emptyList()
         }
         currentFieldLooksEmpty = false
-        activeTapTrace.clear()
         tapStream.putWhole(suggestion.word)
         invalidateLocalTypingState()
 
@@ -2555,7 +2541,6 @@ class KeyboardService :
         discardUndo()
         lastSwipeState = null
         clearActiveSuggestions()
-        activeTapTrace.clear()
         tapStream.clear()
         invalidateLocalTypingState()
 
@@ -2949,7 +2934,6 @@ class KeyboardService :
         } else {
             emptyList()
         }
-        activeTapTrace.clear()
         tapStream.putWhole(word)
         invalidateLocalTypingState()
         advanceWordBoundary()
@@ -3045,7 +3029,6 @@ class KeyboardService :
         lastAutoCorrectState = null
         suppressedReSuggest = null
         clearActiveSuggestions()
-        activeTapTrace.clear()
         tapStream.clear()
         invalidateLocalTypingState()
         advanceWordBoundary()
@@ -3124,7 +3107,6 @@ class KeyboardService :
         lastAutoCorrectState = null
         suppressedReSuggest = null
         clearActiveSuggestions()
-        activeTapTrace.clear()
         tapStream.clear()
         invalidateLocalTypingState()
         replaceAroundCaretVerified(
@@ -3197,7 +3179,6 @@ class KeyboardService :
         } else {
             TextEditPlanner.SuppressedReSuggest(word = merged, expectedCaret = expectedPostCaret)
         }
-        activeTapTrace.clear()
         tapStream.putWhole(merged)
         invalidateLocalTypingState()
         advanceWordBoundary()
@@ -3958,7 +3939,6 @@ class KeyboardService :
         lastRevertedAutoCorrect = null
         clearActiveSuggestions()
         suppressedReSuggest = null
-        activeTapTrace.clear()
         tapStream.putWhole(formatted)
         invalidateLocalTypingState()
 
@@ -5355,7 +5335,6 @@ class KeyboardService :
         discardUndo()
         lastSwipeState = null
         lastAutoCorrectState = null
-        activeTapTrace.clear()
         tapStream.clear()
         invalidateLocalTypingState()
         composingWord.finish(ic)
@@ -5620,7 +5599,6 @@ class KeyboardService :
         val ic = currentInputConnection ?: return
         lastSwipeState = null
         lastAutoCorrectState = null
-        activeTapTrace.clear()
         advanceWordBoundary()
         invalidateLocalTypingState()
 
@@ -5879,7 +5857,6 @@ class KeyboardService :
                         errorCode = edit.errorCode,
                     )
                     lastSwipeState = null
-                    activeTapTrace.clear()
                     advanceWordBoundary()
                     invalidateLocalTypingState()
                     finishDeleteUpdateAsync(hadTransientStripState = true)
@@ -5895,7 +5872,6 @@ class KeyboardService :
         val deletedSelection = hasSelection
         // Tap evidence, the local word, and the expected caret follow only a deletion the editor accepted.
         val deletedOk = if (deletedSelection) {
-            if (activeTapTrace.isNotEmpty()) activeTapTrace.removeAt(activeTapTrace.lastIndex)
             tapStream.clear()
             hasSelection = false
             advanceWordBoundary()
@@ -5903,10 +5879,7 @@ class KeyboardService :
             ic.commitText("", 1)
         } else {
             val ok = composingWord.backspace(ic) ?: deleteCodePointBeforeCaret(ic)
-            if (ok) {
-                if (activeTapTrace.isNotEmpty()) activeTapTrace.removeAt(activeTapTrace.lastIndex)
-                tapStream.popLast()
-            }
+            if (ok) tapStream.popLast()
             applyTapSurvival(tapSurvivalTracker.onSingleBackspaceIfApplied(ok))
             ok
         }
@@ -5967,7 +5940,6 @@ class KeyboardService :
         val hadTransientStripState = lastSwipeState != null || lastAutoCorrectState != null
         lastSwipeState = null
         lastAutoCorrectState = null
-        activeTapTrace.clear()
         advanceWordBoundary()
         invalidateLocalTypingState()
         composingWord.finish(ic)
@@ -6047,7 +6019,6 @@ class KeyboardService :
             enterApplied = downOk && upOk
         } else {
             if (localTypingSynced && !hasSelection) {
-                localPrevWord = null
                 localShadow.type("\n")
                 recordExpectedSelectionDelta(1)
             } else {
@@ -6090,6 +6061,26 @@ class KeyboardService :
         val useLocalShadow = localTypingSynced && !hasSelection && localShadow.isSettled(boundaryFormIndex)
         var boundaryScoreLatencyMs: Long? = null
 
+        /** The word that the letters of [word] and their [presses] mean after [textBefore], first and marked when it is another one. */
+        fun meantFor(engine: TapWordSuggester, word: String, textBefore: String, presses: List<TapStreamBuffer.Entry>): List<TapSuggestion> {
+            val scoreT0 = SystemClock.uptimeMillis()
+            val words = engine.suggestForBoundary(
+                rawWord = word,
+                textBefore = textBefore,
+                profile = currentProfile,
+                sessionReverted = sessionRevertedWords,
+                recentContextWords = cachedContextSnapshot,
+                maxResults = 4,
+                leadingCapsAreAutomatic = fieldAutoCapitalizesWords(),
+                grammarScorer = HarperGrammarBridge::scoreCandidatesIfLoaded,
+                // Drills measure the layout, so personal shorthands do not rewrite their words.
+                autoShorthand = activeTrainerSpec == null,
+                presses = presses,
+            )
+            boundaryScoreLatencyMs = SystemClock.uptimeMillis() - scoreT0
+            return words
+        }
+
         if (useLocalShadow) {
             val shadowWord = localShadow.activeWord(boundaryFormIndex)
             currentWord = shadowWord
@@ -6099,30 +6090,8 @@ class KeyboardService :
                 localPrefixClause = localShadow.textBeforeActiveWord(boundaryFormIndex)
                 val presses = tapStream.pressesOf(shadowWord)
                 mayChange = canAuto && end.mayChangeWord(presses, suggester?.isUndecidedWord(shadowWord, presses) == true)
-                if (mayChange && suggester != null && suggester.needsBoundaryAutoCorrectCheck(shadowWord, currentProfile, sessionRevertedWords, presses = presses, autoShorthand = activeTrainerSpec == null)) {
-                    // Always evaluate boundary auto-correct without prefix completions so fuzzy completions
-                    // (e.g. "doctors"/"legal"/"so") never mask exact corrections ("doctor"/"leg"/"a").
-                    val traceMatches = activeTapTrace.size == shadowWord.length &&
-                        activeTapTrace.indices.all { i -> activeTapTrace[i].first == shadowWord[i] }
-                    val tapPoints = if (traceMatches) activeTapTrace.map { it.second } else null
-                    val scoreT0 = SystemClock.uptimeMillis()
-                    currentSuggestions = suggester.suggestForBoundary(
-                        rawWord = shadowWord,
-                        previousWord = localPrevWord,
-                        tapPoints = tapPoints,
-                        profile = currentProfile,
-                        sessionReverted = sessionRevertedWords,
-                        recentContextWords = cachedContextSnapshot,
-                        maxResults = 4,
-                        leadingCapsAreAutomatic = fieldAutoCapitalizesWords(),
-                        prefixClause = localPrefixClause,
-                        grammarScorer = HarperGrammarBridge::scoreCandidatesIfLoaded,
-                        // Drills measure the layout, so personal shorthands do not rewrite their words.
-                        autoShorthand = activeTrainerSpec == null,
-                        presses = presses,
-                        boundary = boundaryText,
-                    )
-                    boundaryScoreLatencyMs = (SystemClock.uptimeMillis() - scoreT0).coerceAtLeast(0L)
+                if (mayChange && suggester != null) {
+                    currentSuggestions = meantFor(suggester, shadowWord, localPrefixClause, presses)
                 } else if (shadowWord == prevActiveWord && activeSuggestions.isNotEmpty()) {
                     currentSuggestions = activeSuggestions
                 }
@@ -6152,28 +6121,8 @@ class KeyboardService :
                     (prevBinding.caret == null || boundaryLiveCaret == null || prevBinding.caret == boundaryLiveCaret)
                 val presses = tapStream.pressesOf(slice.word)
                 mayChange = end.mayChangeWord(presses, suggester?.isUndecidedWord(slice.word, presses) == true)
-                if (mayChange && suggester != null && suggester.needsBoundaryAutoCorrectCheck(slice.word, currentProfile, sessionRevertedWords, presses = presses, autoShorthand = activeTrainerSpec == null)) {
-                    val traceMatches = activeTapTrace.size == slice.word.length &&
-                        activeTapTrace.indices.all { i -> activeTapTrace[i].first == slice.word[i] }
-                    val tapPoints = if (traceMatches) activeTapTrace.map { it.second } else null
-                    val scoreT0 = SystemClock.uptimeMillis()
-                    currentSuggestions = suggester.suggestForBoundary(
-                        rawWord = slice.word,
-                        previousWord = slice.previousWord,
-                        tapPoints = tapPoints,
-                        profile = currentProfile,
-                        sessionReverted = sessionRevertedWords,
-                        recentContextWords = cachedContextSnapshot,
-                        maxResults = 4,
-                        leadingCapsAreAutomatic = fieldAutoCapitalizesWords(),
-                        prefixClause = localPrefixClause,
-                        grammarScorer = HarperGrammarBridge::scoreCandidatesIfLoaded,
-                        // Drills measure the layout, so personal shorthands do not rewrite their words.
-                        autoShorthand = activeTrainerSpec == null,
-                        presses = presses,
-                        boundary = boundaryText,
-                    )
-                    boundaryScoreLatencyMs = (SystemClock.uptimeMillis() - scoreT0).coerceAtLeast(0L)
+                if (mayChange && suggester != null) {
+                    currentSuggestions = meantFor(suggester, slice.word, localPrefixClause, presses)
                 } else if (bindingMatchesBoundary && activeSuggestions.isNotEmpty()) {
                     currentSuggestions = activeSuggestions
                 }
@@ -6252,7 +6201,6 @@ class KeyboardService :
                 emptyList()
             }
             currentFieldLooksEmpty = false
-            activeTapTrace.clear()
             if (boundaryText == " ") tapStream.recordSpace() else tapStream.clear()
             cursorWordContext = null
             hasSelection = false
@@ -6262,7 +6210,6 @@ class KeyboardService :
             val inserted = end.written(candidate.word)
 
             if (useLocalShadow) {
-                localPrevWord = if (boundaryText == " ") candidate.word else null
                 localShadow.replaceWord(currentWord, inserted, boundaryFormIndex)
                 recordExpectedSelectionDelta(inserted.length - currentWord.length)
                 // A long word replaced by a short one can leave too little kept text to settle the next word.
@@ -6388,7 +6335,6 @@ class KeyboardService :
         } else {
             emptyList()
         }
-        activeTapTrace.clear()
         if (boundaryText == " ") {
             tapStream.recordSpace()
         } else {
@@ -6404,7 +6350,6 @@ class KeyboardService :
             currentFieldLooksEmpty = false
             hasSelection = false
             if (useLocalShadow) {
-                localPrevWord = if (boundaryText == " ") currentWord else null
                 localShadow.type(boundaryText)
                 recordExpectedSelectionDelta(boundaryText.length)
             } else {
@@ -6696,7 +6641,6 @@ class KeyboardService :
             }
             lastAutoCorrectState = null
             setUndoRecord(restore, revOpId)
-            activeTapTrace.clear()
             invalidateLocalTypingState()
             refreshCursorAndSuggestions(ic)
             showTransientNotice(if (restore != null) "Revert left unexpected text; Undo restores it" else "Revert left unexpected text")
@@ -6717,7 +6661,6 @@ class KeyboardService :
         lastRevertedAutoCorrect = if (undecided) null else state.originalWord to state.correctedWord
         lastAutoCorrectState = null
         discardUndo()
-        activeTapTrace.clear()
         invalidateLocalTypingState()
         refreshCursorAndSuggestions(ic)
         renderStrip()
@@ -6737,7 +6680,6 @@ class KeyboardService :
         currentFieldLooksEmpty = before.isEmpty() && after.isEmpty()
         if (currentFieldDisabledReason != null) {
             clearActiveSuggestions(clearNextWords = true)
-            activeTapTrace.clear()
             return
         }
         val suggester = SwipeEngineHolder.suggesterOrNull()
@@ -6750,36 +6692,22 @@ class KeyboardService :
             suppressedReSuggest = null
             clearActiveSuggestions()
             nextWordPredictions = suggester.predictNextWords(SwipeTextHelper.extractPreviousWord(before), 3)
-            activeTapTrace.clear()
             return
         }
         val suppressed = suppressedReSuggest
         if (suppressed != null) {
             if (suppressed.shouldSuppress(slice.word, slice.charsAfterCursor, liveCaret)) {
                 clearActiveSuggestions(clearNextWords = true)
-                activeTapTrace.clear()
                 return
             }
             suppressedReSuggest = null
         }
         tapStream.resumeWord(slice.word, slice.charsBeforeCursor)
-        val traceMatches = !slice.isMidWord &&
-            activeTapTrace.size == slice.word.length &&
-            activeTapTrace.indices.all { i -> activeTapTrace[i].first == slice.word[i] }
-        val tapPoints = if (traceMatches) {
-            activeTapTrace.map { it.second }
-        } else {
-            activeTapTrace.clear()
-            null
-        }
-        val prefixLen = (before.length - slice.charsBeforeCursor).coerceAtLeast(0)
-        val mergedCtx = LinkedHashSet(cachedContextWords).apply {
-            addAll(TapWordSuggester.extractContextWords(before.substring(0, prefixLen)))
-        }
+        val textBefore = before.dropLast(slice.charsBeforeCursor)
+        val mergedCtx = LinkedHashSet(cachedContextWords).apply { addAll(TapWordSuggester.extractContextWords(textBefore)) }
         val suggestions = suggester.suggest(
             rawWord = slice.word,
-            previousWord = slice.previousWord,
-            tapPoints = tapPoints,
+            textBefore = textBefore,
             profile = currentProfile,
             sessionReverted = sessionRevertedWords,
             recentContextWords = mergedCtx,
@@ -6809,7 +6737,6 @@ class KeyboardService :
             cursorWordContext = null
             hasSelection = false
             clearActiveSuggestions(clearNextWords = true)
-            activeTapTrace.clear()
             return
         }
         val snap = readSurrounding(ic, 512, 64)
@@ -6818,7 +6745,6 @@ class KeyboardService :
             cursorWordContext = null
             clearActiveSuggestions(clearNextWords = true)
             currentFieldLooksEmpty = false
-            activeTapTrace.clear()
             return
         }
         cursorWordContext = TextEditPlanner.findCursorWord(snap.before, snap.after)
@@ -6851,7 +6777,6 @@ class KeyboardService :
         val ic = currentInputConnection ?: return
         lastSwipeState = null
         lastAutoCorrectState = null
-        activeTapTrace.clear()
         invalidateLocalTypingState()
 
         val extracted = readExtractedText(ic)
@@ -7023,7 +6948,6 @@ class KeyboardService :
         suppressedReSuggest = null
         clearActiveSuggestions(clearNextWords = true)
         currentFieldLooksEmpty = true
-        activeTapTrace.clear()
         tapStream.clear()
         latestAnalysis = null
         latestBackwardFix = null
@@ -7169,7 +7093,6 @@ class KeyboardService :
         lastAutoCorrectState = null
         suppressedReSuggest = null
         clearActiveSuggestions(clearNextWords = true)
-        activeTapTrace.clear()
         tapStream.clear()
         cursorWordContext = null
         hasSelection = false
@@ -7373,7 +7296,6 @@ class KeyboardService :
     private fun invalidateLocalTypingState() {
         localTypingSynced = false
         localShadow.clear()
-        localPrevWord = null
         expectedSelPos = -1
         pendingExpectedSelections.clear()
     }
@@ -7409,6 +7331,13 @@ class KeyboardService :
         }
     }
 
+    /** The word before [word] in the text before it, [word], and the one word they spell without the Space between them. */
+    private fun crossSpaceMerge(suggester: TapWordSuggester, textBefore: String, word: String): Triple<String, String, String>? {
+        if (!textBefore.endsWith(' ')) return null
+        val previous = textBefore.dropLast(1).takeLastWhile { it in 'a'..'z' || it in 'A'..'Z' }
+        return suggester.suggestCrossSpaceMerge(previous, word)?.let { Triple(previous, word, it) }
+    }
+
     /**
      * Zero-IPC local suggestion scoring for continuous forward typing using the shadow word buffer.
      * Runs scoring strictly on [Dispatchers.Default] with minimal coalescing delay.
@@ -7420,10 +7349,8 @@ class KeyboardService :
         val editMark = fieldEdits.mark()
         val wordSnapshot = localShadow.activeWord().orEmpty()
         val beforeSuffixSnapshot = localShadow.bindingBeforeSuffix()
-        val prevSnapshot = localPrevWord
+        val textBeforeSnapshot = localShadow.textBeforeActiveWord()
         val caretSnapshot = if (expectedSelPos >= 0) expectedSelPos else null
-        val traceSnapshot = ArrayList(activeTapTrace)
-        val streamSnapshot = tapStream.snapshot()
         val pressesSnapshot = tapStream.pressesOf(wordSnapshot)
         val ctxSnapshot = cachedContextSnapshot
         val revertedSnapshot = if (sessionRevertedWords.isEmpty()) emptySet() else HashSet(sessionRevertedWords)
@@ -7442,19 +7369,10 @@ class KeyboardService :
             }
             var nextSuggestions: List<TapSuggestion> = emptyList()
             var nextMerge: Triple<String, String, String>? = null
-            var traceMatched = false
             withContext(Dispatchers.Default) {
-                traceMatched = traceSnapshot.size == wordSnapshot.length &&
-                    traceSnapshot.indices.all { i -> traceSnapshot[i].first == wordSnapshot[i] }
-                val tapPoints = if (traceMatched) {
-                    traceSnapshot.map { it.second }
-                } else {
-                    TapStreamBuffer.traceForWord(streamSnapshot, wordSnapshot)
-                }
                 nextSuggestions = suggester.suggest(
                     rawWord = wordSnapshot,
-                    previousWord = prevSnapshot,
-                    tapPoints = tapPoints,
+                    textBefore = textBeforeSnapshot,
                     profile = profileSnapshot,
                     sessionReverted = revertedSnapshot,
                     recentContextWords = ctxSnapshot,
@@ -7462,11 +7380,7 @@ class KeyboardService :
                     leadingCapsAreAutomatic = autoCapsSnapshot,
                     presses = pressesSnapshot,
                 )
-                if (!prevSnapshot.isNullOrEmpty()) {
-                    suggester.suggestCrossSpaceMerge(prevSnapshot, wordSnapshot)?.let { merged ->
-                        nextMerge = Triple(prevSnapshot, wordSnapshot, merged)
-                    }
-                }
+                nextMerge = crossSpaceMerge(suggester, textBeforeSnapshot, wordSnapshot)
             }
             if (gen != inputGeneration || !fieldEdits.unchangedSince(editMark)) return@launch
             activeWord = wordSnapshot
@@ -7483,9 +7397,6 @@ class KeyboardService :
             activeCrossSpaceMerge = nextMerge
             nextWordPredictions = emptyList()
             currentFieldLooksEmpty = false
-            if (!traceMatched) {
-                activeTapTrace.clear()
-            }
             feedbackLatency.onComputed(SystemClock.uptimeMillis())
             renderStrip()
         }
@@ -7536,7 +7447,6 @@ class KeyboardService :
             cursorWordContext = null
             clearActiveSuggestions(clearNextWords = true)
             currentFieldLooksEmpty = false
-            activeTapTrace.clear()
             renderStrip()
             return
         }
@@ -7544,7 +7454,6 @@ class KeyboardService :
 
         val liveCaret = snap.caret ?: currentKnownCollapsedCaret()
         val suppressedSnapshot = suppressedReSuggest
-        val traceSnapshot = ArrayList(activeTapTrace)
         val ctxSnapshot = cachedContextSnapshot
         val revertedSnapshot = if (sessionRevertedWords.isEmpty()) emptySet() else HashSet(sessionRevertedWords)
         val profileSnapshot = currentProfile
@@ -7559,16 +7468,13 @@ class KeyboardService :
             tapStream.resumeWord(it.word, it.charsBeforeCursor)
             tapStream.pressesOf(it.word, it.charsBeforeCursor)
         }.orEmpty()
-        val streamSnapshot = tapStream.snapshot()
 
         var nextCursorCtx: TextEditPlanner.CursorWordContext? = null
         var nextActiveWord: String? = null
-        var nextPrevWord: String? = null
         var nextSuggestions: List<TapSuggestion> = emptyList()
         var nextBinding: TextEditPlanner.ActiveSuggestionBinding? = null
         var nextPredictions: List<String> = emptyList()
         var nextMerge: Triple<String, String, String>? = null
-        var traceMatched = false
         var wasSuppressed = false
 
         withContext(Dispatchers.Default) {
@@ -7576,32 +7482,16 @@ class KeyboardService :
             if (!fieldDisabled && suggester != null) {
                 val slice = TapWordSuggester.extractActiveWord(effectiveBefore, effectiveAfter)
                 if (slice != null) {
-                    nextPrevWord = slice.previousWord
                     if (suppressedSnapshot?.shouldSuppress(slice.word, slice.charsAfterCursor, liveCaret) == true) {
                         wasSuppressed = true
                     } else {
                         nextActiveWord = slice.word
-                        traceMatched = !slice.isMidWord &&
-                            traceSnapshot.size == slice.word.length &&
-                            traceSnapshot.indices.all { i -> traceSnapshot[i].first == slice.word[i] }
-                        val tapPoints = if (traceMatched) {
-                            traceSnapshot.map { it.second }
-                        } else if (!slice.isMidWord) {
-                            TapStreamBuffer.traceForWord(streamSnapshot, slice.word)
-                        } else {
-                            null
-                        }
-                        val prefixLen = (effectiveBefore.length - slice.charsBeforeCursor).coerceAtLeast(0)
-                        val mergedCtx = if (prefixLen > 0) {
-                            val beforeWords = TapWordSuggester.extractContextWords(effectiveBefore.substring(0, prefixLen))
-                            if (beforeWords.isEmpty()) ctxSnapshot else LinkedHashSet(ctxSnapshot).apply { addAll(beforeWords) }
-                        } else {
-                            ctxSnapshot
-                        }
+                        val textBefore = effectiveBefore.dropLast(slice.charsBeforeCursor)
+                        val beforeWords = TapWordSuggester.extractContextWords(textBefore)
+                        val mergedCtx = if (beforeWords.isEmpty()) ctxSnapshot else LinkedHashSet(ctxSnapshot).apply { addAll(beforeWords) }
                         nextSuggestions = suggester.suggest(
                             rawWord = slice.word,
-                            previousWord = slice.previousWord,
-                            tapPoints = tapPoints,
+                            textBefore = textBefore,
                             profile = profileSnapshot,
                             sessionReverted = revertedSnapshot,
                             recentContextWords = mergedCtx,
@@ -7621,19 +7511,10 @@ class KeyboardService :
                             generation = gen,
                             offeredWords = nextSuggestions.map { it.word },
                         )
-                        if (!slice.isMidWord && !slice.previousWord.isNullOrEmpty() &&
-                            effectiveBefore.endsWith("${slice.previousWord} ${slice.word}")
-                        ) {
-                            suggester.suggestCrossSpaceMerge(slice.previousWord, slice.word)?.let { merged ->
-                                nextMerge = Triple(slice.previousWord, slice.word, merged)
-                            }
-                        }
+                        if (!slice.isMidWord) nextMerge = crossSpaceMerge(suggester, textBefore, slice.word)
                     }
                 } else {
-                    nextPrevWord = SwipeTextHelper.extractPreviousWord(effectiveBefore)
-                    if (!nextPrevWord.isNullOrEmpty()) {
-                        nextPredictions = suggester.predictNextWords(nextPrevWord, 3)
-                    }
+                    nextPredictions = suggester.predictNextWords(SwipeTextHelper.extractPreviousWord(effectiveBefore), 3)
                 }
             }
         }
@@ -7645,7 +7526,6 @@ class KeyboardService :
         cursorWordContext = nextCursorCtx
         if (suppressNow) {
             clearActiveSuggestions(clearNextWords = true)
-            activeTapTrace.clear()
         } else {
             suppressedReSuggest = null
             activeWord = nextActiveWord
@@ -7653,9 +7533,6 @@ class KeyboardService :
             activeSuggestionBinding = nextBinding
             activeCrossSpaceMerge = nextMerge
             nextWordPredictions = nextPredictions
-            if (nextActiveWord == null || !traceMatched) {
-                activeTapTrace.clear()
-            }
         }
         currentFieldLooksEmpty = fieldEmpty
 
@@ -7664,7 +7541,7 @@ class KeyboardService :
             (isTapWordChar(effectiveAfter[0]) || effectiveAfter[0].isDigit() || effectiveAfter[0] == '_')
         val syncCaret = TextEditPlanner.syncCaret(snap.caret, expectedSelPos)
         if (!afterBlocksWordEnd && syncCaret != null) {
-            localPrevWord = localShadow.syncFrom(effectiveBefore)
+            localShadow.syncFrom(effectiveBefore)
             localTypingSynced = true
             pendingExpectedSelections.clear()
             expectedSelPos = syncCaret
@@ -7802,7 +7679,6 @@ class KeyboardService :
         clearAutoInsertedSpace()
         suppressedReSuggest = null
         clearActiveSuggestions()
-        activeTapTrace.clear()
         tapStream.clear()
         invalidateLocalTypingState()
         renderStrip()
@@ -8032,7 +7908,6 @@ class KeyboardService :
         lastSwipeState = null
         lastAutoCorrectState = null
         clearAutoInsertedSpace()
-        activeTapTrace.clear()
         if (expectedOriginal == null) {
             Log.w(TAG, "SPAN_EDIT_REJECTED_NO_EXPECTED start=$start end=$end")
             showTransientNotice("Edit skipped: text changed")

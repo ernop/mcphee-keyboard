@@ -4,21 +4,30 @@ import com.fuseki.mcpheekeyboard.knowledge.PersonalKnowledgeSnapshot
 import com.fuseki.mcpheekeyboard.knowledge.TypedCounts
 import com.fuseki.mcpheekeyboard.knowledge.TypedLanguageImport
 import com.fuseki.mcpheekeyboard.mcphee.HarperGrammarBridge
+import com.fuseki.mcpheekeyboard.suggest.Evidence
+import com.fuseki.mcpheekeyboard.suggest.MeantWordRule
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
 import com.fuseki.mcpheekeyboard.suggest.TapStreamBuffer
 import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
 import com.fuseki.mcpheekeyboard.suggest.TypingShadow
+import com.fuseki.mcpheekeyboard.suggest.WordOdds
+import com.fuseki.mcpheekeyboard.suggest.WordReading
 import com.fuseki.mcpheekeyboard.swipe.KeyGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
+import java.io.Closeable
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.Locale
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
@@ -41,7 +50,9 @@ class SpaceReplayTest {
         val writes: List<Write>,
         val texts: List<Text>,
         val corrections: List<Correction>,
-        /** Answer with every candidate and the parts of its score. */
+        /** The numbers of the rule, as in its file; null for those of the app. */
+        val rule: JsonObject?,
+        /** Answer with every word that could be meant and its evidence. */
         val candidates: Boolean,
         /** Also measure how long each answer takes. */
         val times: Boolean,
@@ -157,35 +168,13 @@ class SpaceReplayTest {
         val word: String,
         /** The last characters before the caret, the word included. */
         val before: String,
-        val boundary: String,
-        val previous: String?,
-        /** The keyboard had not kept the previous word and read it from the text. */
-        val previousFromText: Boolean,
-        /** The point of each press while the word was typed without a break; a press without one is null. */
-        val trace: List<List<Float>?>?,
+        /** The word that was meant, for the fit of the rule; null where nothing is fitted. */
+        val meant: String?,
         val held: List<Held>,
         val context: String,
         val takenBack: List<String>,
         val automaticCapitals: Boolean,
         val profile: String,
-    )
-
-    @Serializable
-    private class Weighed(
-        val word: String,
-        val kind: String,
-        val score: Float?,
-        val language: Float?,
-        val touch: Float?,
-        val other: Float?,
-        val rank: Int?,
-        val sameKeys: Boolean,
-        val known: Boolean,
-        val personName: Boolean,
-        val curated: Boolean,
-        val mayCommit: Boolean,
-        val tier: Int?,
-        val place: Int?,
     )
 
     @Serializable
@@ -195,24 +184,60 @@ class SpaceReplayTest {
         val written: String,
         /** The typed letters are a word the keyboard knew. */
         val known: Boolean,
-        /** The words the check weighed, best first; null when it did not need to. */
-        val weighed: List<String>?,
         /** The suggestions shown while the word stood there, before Space. */
         val row: List<String>,
-        val previous: String?,
+        /** The word before it in the sentence. */
+        val previous: String,
         /** Where each letter's key is taken to be pressed, from a to z. */
         val centers: List<List<Float>>? = null,
-        val candidates: List<Weighed>? = null,
+        /** The words that could be meant, the typed letters first; none where these stand whatever else fits. */
+        val candidates: List<String>? = null,
+        /** Where [EvidenceFile] has the numbers of the first of them. */
+        var evidenceAt: Int? = null,
+        /** What the odds of the meant word are made of. */
+        val estimates: List<Float>? = null,
         /** What the decision at Space and the row of suggestions took, in microseconds. */
         val times: List<Float>? = null,
-    )
+    ) {
+        @Transient
+        var readings: List<WordReading> = emptyList()
+
+        @Transient
+        lateinit var keys: MeantWordRule.Keys
+    }
+
+    /** The first line of the answers: what the numbers of a candidate in [EvidenceFile] and the estimates say, in their order. */
+    @Serializable
+    private class Columns(val evidence: List<Evidence>, val estimates: List<String>)
+
+    /** The evidence of every candidate, as floats one after another: too many to keep until the end, or to write as text. */
+    private class EvidenceFile(file: File) : Closeable {
+        private val out = file.outputStream().buffered()
+        private var candidates = 0
+
+        /** Returns the place of the first one, counted in candidates. */
+        @Synchronized
+        fun add(readings: List<WordReading>): Int {
+            val bytes = ByteBuffer.allocate(readings.sumOf { it.evidence.size } * Float.SIZE_BYTES).order(ByteOrder.nativeOrder())
+            for (reading in readings) reading.evidence.forEach(bytes::putFloat)
+            out.write(bytes.array())
+            return candidates.also { candidates += readings.size }
+        }
+
+        override fun close() = out.close()
+    }
 
     @Test
     fun answerForEveryRecordedWord() {
         val path = System.getenv("MCPHEE_SPACE_REPLAY")?.takeIf { it.isNotBlank() }
         assumeTrue("MCPHEE_SPACE_REPLAY not set: replay skipped", path != null)
-        val lines = answer(File(path!!).readLines(), keyboards = 8) { _, answers -> answers.map { Json.encodeToString(it) } }
-        File("$path.answers").writeText(lines.flatten().joinToString("\n", postfix = "\n"))
+        val lines = EvidenceFile(File("$path.evidence")).use { evidence ->
+            answer(File(path!!).readLines(), keyboards = 8) { _, answers ->
+                answers.map { Json.encodeToString(it.apply { evidenceAt = evidence.add(readings) }) }
+            }
+        }
+        val columns = Json.encodeToString(Columns(Evidence.entries, WordOdds.ESTIMATES))
+        File("$path.answers").writeText((listOf(columns) + lines.flatten()).joinToString("\n", postfix = "\n"))
     }
 
     /**
@@ -225,17 +250,17 @@ class SpaceReplayTest {
         val fields = answer(lines, keyboards = 1) { group, answers -> group.typed zip answers }.sortedBy { it.first().second.id }
         assertEquals(
             """
-            my glimmerbox is here thebcat blk -> my glimmerbox is here thebcat bulk
+            my glimmerbox is here inbthe blk -> my glimmerbox is here in the blk
             the glimmerbox was red -> the glimmerbox was red
-            imimmqqdoa my qqaa -> imimmqqdoa my qqaa
+            imimmqqdoa my qqaa -> imimmqqdoa my reach
             one fell -> one fell
-            thebcat blk zorblst wobblefisg -> the cat block zorblst wobblefisg
-            sone sone teh teh is s is s -> some done the teh is a is s
-            imimmqqdoa it is qqaa -> glimmerbox it is qqaa
-            doaqs qqaa -> boxes qqaa
+            inbthe blk zorblst wobblefisg -> in the block zorblst wobblefisg
+            sone sone teh teh is yhe is yhe -> some done the teh is the is the
+            imimmqqdoa it is qqaa -> glimmerbox it is reach
+            doaqs qqaa -> boxes reach
             zorblst wobblefisg -> zorblat wobblefish
             doaqs qqaa a yqaq to yqaq yqaq to yqaq -> foxes Wexa a year to hear year to year
-            dadq dadq too to too -> babe fade top to too
+            iomd iomd too to too -> gold golf top to too
             my Dqian -> my Brian
             My Dqian -> My Began
             one -> one
@@ -247,9 +272,13 @@ class SpaceReplayTest {
         // All presses on this layout before the fifth field were to the right of their keys, so the keys have moved.
         val middleOfE = fields.map { it.first().second.centers!!['e' - 'a'][0] }
         assertTrue("$middleOfE", middleOfE[4] > middleOfE[0])
-        // The candidates tell why Space writes what it writes.
-        for ((typed, answer) in fields.flatten().filter { (typed, answer) -> answer.written != typed.word && typed.word != "s" }) {
-            assertEquals(answer.written, answer.candidates!!.single { it.place == 0 }.word)
+        // The evidence says why Space writes what it writes: the fit of the rule rests on that.
+        val rule = TestLexiconAssets.meantWordRule
+        for (answer in fields.flatten().map { it.second }.filter { it.readings.isNotEmpty() }) {
+            val numbers = answer.readings.mapIndexed { i, reading ->
+                reading.evidence.zip(rule.weights(answer.keys)) { evidence, weight -> evidence * weight }.sum() - if (i == 0) 0f else rule.lead
+            }
+            assertEquals(answer.written, answer.readings[numbers.indexOf(numbers.max())].word)
         }
     }
 
@@ -288,6 +317,7 @@ class SpaceReplayTest {
             en30kText = TestLexiconAssets.en30kText,
             bigramsText = TestLexiconAssets.bigramsText,
             lexiconFilter = TestLexiconAssets.lexiconFilter,
+            rule = recording.rule?.let { MeantWordRule.parse(it.toString()) } ?: TestLexiconAssets.meantWordRule,
             commonNamesText = TestLexiconAssets.commonNamesText,
         )
         private var forms = PersonalKnowledgeSnapshot().formIndex
@@ -332,60 +362,42 @@ class SpaceReplayTest {
 
         fun space(typed: Typed): Answer {
             val shadow = TypingShadow()
-            val textPrevious = shadow.syncFrom(typed.before)
+            shadow.syncFrom(typed.before)
             val word = typed.word
             // A saved form with punctuation can make the app see more than these letters.
             check(shadow.activeWord(forms)?.endsWith(word) == true) { "REPLAY_WORD_NOT_AT_CARET id=${typed.id}" }
-            val previous = if (typed.previousFromText) textPrevious else typed.previous
-            val trace = typed.trace?.map { p -> p?.let { SwipePoint(it[0], it[1]) } }
+            val textBefore = shadow.textBeforeActiveWord(forms)
             val presses = typed.held.mapIndexed { i, p ->
                 val point = if (p.x != null && p.y != null) SwipePoint(p.x, p.y) else null
                 TapStreamBuffer.Entry(word[i], point, isSpace = false, chosen = p.chosen, whole = p.whole)
             }
             val takenBack = typed.takenBack.toSet()
             val context = TapWordSuggester.extractContextWords(typed.context).filterTo(HashSet(), suggester::isKnownWord)
-            val prefix = shadow.textBeforeActiveWord(forms)
-            fun atSpace() = if (suggester.needsBoundaryAutoCorrectCheck(word, typed.profile, takenBack, presses = presses)) {
-                suggester.suggestForBoundary(
-                    rawWord = word, previousWord = previous, tapPoints = trace, profile = typed.profile,
-                    sessionReverted = takenBack, recentContextWords = context, maxResults = 4,
-                    leadingCapsAreAutomatic = typed.automaticCapitals, prefixClause = prefix,
-                    grammarScorer = HarperGrammarBridge::scoreCandidatesIfLoaded, presses = presses, boundary = typed.boundary,
-                )
-            } else {
-                null
-            }
+            fun atSpace(readings: MutableList<WordReading>? = null) = suggester.suggestForBoundary(
+                rawWord = word, textBefore = textBefore, profile = typed.profile, sessionReverted = takenBack,
+                recentContextWords = context, maxResults = 4, leadingCapsAreAutomatic = typed.automaticCapitals,
+                grammarScorer = HarperGrammarBridge::scoreCandidatesIfLoaded, presses = presses, readings = readings,
+            )
             fun shown() = suggester.suggest(
-                rawWord = word, previousWord = previous,
-                tapPoints = trace ?: presses.map { it.point }.takeIf { null !in it }, profile = typed.profile,
-                sessionReverted = takenBack, recentContextWords = context, maxResults = 4,
-                leadingCapsAreAutomatic = typed.automaticCapitals, presses = presses,
+                rawWord = word, textBefore = textBefore, profile = typed.profile, sessionReverted = takenBack,
+                recentContextWords = context, maxResults = 4, leadingCapsAreAutomatic = typed.automaticCapitals, presses = presses,
             )
-            val weighed = atSpace()
-            val row = shown()
-            val candidates = if (!recording.candidates) null else suggester.weighForBoundary(
-                rawWord = word, previousWord = previous, tapPoints = trace, profile = typed.profile,
-                sessionReverted = takenBack, recentContextWords = context, leadingCapsAreAutomatic = typed.automaticCapitals,
-                prefixClause = prefix, grammarScorer = HarperGrammarBridge::scoreCandidatesIfLoaded,
-                presses = presses, boundary = typed.boundary,
-            )
+            val readings = if (recording.candidates) ArrayList<WordReading>() else null
+            val weighed = atSpace(readings)
             return Answer(
                 id = typed.id,
-                written = (weighed ?: row).firstOrNull { it.autoCommit }?.word ?: word,
+                written = weighed.firstOrNull { it.autoCommit }?.word ?: word,
                 known = suggester.isKnownWord(word),
-                weighed = weighed?.map { it.word },
-                row = row.map { it.word },
-                previous = previous,
-                centers = candidates?.let { ('a'..'z').map { ch -> suggester.calibratedKeyCenterForTest(ch).let { listOf(it.x, it.y) } } },
-                candidates = candidates?.map {
-                    Weighed(
-                        word = it.word, kind = it.kind.name, score = it.score, language = it.languageBits, touch = it.touchBits,
-                        other = it.otherBits, rank = it.rank, sameKeys = it.sameKeys, known = it.isKnown, personName = it.isPersonName,
-                        curated = it.isCurated, mayCommit = it.mayCommit, tier = it.tier, place = it.place,
-                    )
-                },
+                row = shown().map { it.word },
+                previous = PersonalTypingModel.contextOf(textBefore),
+                centers = readings?.let { ('a'..'z').map { ch -> suggester.calibratedKeyCenterForTest(ch).let { listOf(it.x, it.y) } } },
+                candidates = readings?.map { it.word },
+                estimates = typed.meant?.let { suggester.oddsEstimates(it, textBefore).toList() },
                 times = if (recording.times) listOf(microseconds { atSpace() }, microseconds { shown() }) else null,
-            )
+            ).apply {
+                this.readings = readings.orEmpty()
+                keys = if (suggester.activeLayoutGeometryForTest().hasMergedKeys) MeantWordRule.Keys.SEVERAL_LETTERS else MeantWordRule.Keys.ONE_LETTER
+            }
         }
 
         /** The shortest of three runs: what the code takes, without what else the computer did in between. */

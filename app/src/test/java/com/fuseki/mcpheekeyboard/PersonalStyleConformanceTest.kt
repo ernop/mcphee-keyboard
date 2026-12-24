@@ -251,21 +251,20 @@ class PersonalStyleConformanceTest {
             en30kText = TestLexiconAssets.en30kText,
             bigramsText = TestLexiconAssets.bigramsText,
             lexiconFilter = TestLexiconAssets.lexiconFilter,
+            rule = TestLexiconAssets.meantWordRule,
             commonNamesText = TestLexiconAssets.commonNamesText,
         )
         suggester.updateUserLists(snap.customWords.values, snap.ignoredWords)
         suggester.updatePersonalFormIndex(formIdx)
 
-        assertFalse("Exact protected to' must not trigger autocorrect", suggester.needsBoundaryAutoCorrectCheck("to'", "standard", emptySet()))
-        assertFalse("Curly protected to’ must not trigger autocorrect", suggester.needsBoundaryAutoCorrectCheck("to\u2019", "standard", emptySet()))
-        assertFalse("Exact protected w/o must not trigger autocorrect", suggester.needsBoundaryAutoCorrectCheck("w/o", "standard", emptySet()))
+        for (form in listOf("to'", "to\u2019", "w/o")) assertEquals("a protected form stays as typed", form, suggester.written(form))
         assertEquals("to'", suggester.suggestForBoundary("to'").firstOrNull()?.word)
         assertEquals("w/o", suggester.suggestForBoundary("w/o").firstOrNull()?.word)
 
         val slashSlice = TapWordSuggester.extractActiveWord("tea w/o", "", formIdx)
         assertNotNull(slashSlice)
         assertEquals("w/o", slashSlice!!.word)
-        assertEquals("tea", slashSlice.previousWord)
+        assertEquals(3, slashSlice.charsBeforeCursor)
 
         // Typing "to" keeps "to" at slot 0 and surfaces "to'" as an optional non-auto-commit chip.
         val liveTo = suggester.suggest("to")

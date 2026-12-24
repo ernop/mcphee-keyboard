@@ -74,6 +74,7 @@ class TypedLanguageImportTest {
             en30kText = TestLexiconAssets.en30kText,
             bigramsText = TestLexiconAssets.bigramsText,
             lexiconFilter = TestLexiconAssets.lexiconFilter,
+            rule = TestLexiconAssets.meantWordRule,
             commonNamesText = TestLexiconAssets.commonNamesText,
         )
         // The import has arrived; the suggester's own lists have not caught up yet.

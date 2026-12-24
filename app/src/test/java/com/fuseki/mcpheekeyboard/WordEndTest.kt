@@ -96,7 +96,7 @@ class WordEndTest {
     }
 
     private val suggester by lazy {
-        TapWordSuggester.fromAssets(TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter)
+        TapWordSuggester.fromAssets(TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter, TestLexiconAssets.meantWordRule)
     }
 
     /** What Space and Enter may do to [word] before the caret on [board], when [stream] holds what was typed here. */

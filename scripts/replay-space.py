@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Replays every word typed on the phone through the app's Space check, with the recorded presses.
+"""Replays every word typed on the phone through the rule by which the app chooses the word that was meant.
 
 `recorded_typing.py` rebuilds what was typed and which word was meant: the one that stood there in the
-end, unless a file of `--truth` knows better. `SpaceReplayTest.kt` then asks the check what it writes for
+end, unless a file of `--truth` knows better. `SpaceReplayTest.kt` then asks the app what Space writes for
 the same presses, given only what the keyboard knew before the session began. Three things come out: how
 often the replay decides as the recorded build did, how often Space writes the word that was meant, by
 layout family and by what happened to the word, and what the wrong ones cost. The typed text stays in a
 private temporary folder and is removed afterwards; only `--candidates` and `--differing` keep it, outside git.
+`fit-meant-word.py` fits the rule to the same words.
 """
 
 from __future__ import annotations
@@ -41,10 +42,13 @@ FAMILIES = ("QWERTY", "ten keys", "other merged")
 OLDEST_GEOMETRY = "b3ceb2b"
 # The first commit that also has the reach of the Space key below them.
 OLDEST_SPACE_REACH = "801c292"
+# The numbers of the app's rule (MeantWordRule.kt); a build whose commit has this file chose by the rule too.
+RULE = "app/src/main/assets/meant-word-rule.json"
+# It has a set of weights for each kind of keys (MeantWordRule.Keys).
+KEYS = {"one letter on each key": FAMILIES[:1], "several letters on a key": FAMILIES[1:]}
 CAPITALIZING_FIELD = 0x3000  # InputType.TYPE_TEXT_FLAG_CAP_WORDS and TYPE_TEXT_FLAG_CAP_CHARACTERS
 REFRESH_MS = 60_000  # KeyboardService.TOUCH_CALIBRATION_REFRESH_MS
 MAX_DX, MAX_DY = 0.85, 0.95  # TouchCalibration.MAX_CLEAN_ABS_DX, MAX_CLEAN_ABS_DY
-COMPARE_FROM = 112  # the first build whose Space check is close to today's
 
 
 # --- layouts --------------------------------------------------------------------------------------------
@@ -86,6 +90,13 @@ class Boards:
         if subprocess.run([*git, "merge-base", "--is-ancestor", commit, OLDEST_GEOMETRY]).returncode == 0:
             commit = OLDEST_GEOMETRY
         return json.loads(subprocess.check_output([*git, "show", f"{commit}:eval/layout-geometry.json"]))["designs"]
+
+    @staticmethod
+    @functools.lru_cache(None)
+    def had_the_rule(git_ref: str) -> bool:
+        """Whether the build made from this commit chose by the rule."""
+        commit = git_ref.replace("-dirty", "")
+        return subprocess.run(["git", "-C", str(SCRIPTS.parent), "cat-file", "-e", f"{commit}:{RULE}"], capture_output=True).returncode == 0
 
     def _of(self, git_ref: str, layout: Optional[str]) -> typing_log.Board:
         # Before 2026-12-18 no layout was recorded: there was only the plain one.
@@ -317,8 +328,16 @@ def day_of(ts: int) -> datetime.date:
 # --- the replay -----------------------------------------------------------------------------------------
 
 
+class Answers(NamedTuple):
+    """What the app answers. `evidence` holds the numbers of an answer's candidates one after another, as many for each as
+    there are names here."""
+    of: Dict[int, dict]
+    evidence: List[str]
+    estimates: List[str]  # the names of what the odds of a meant word are made of
+
+
 class Replay:
-    """Collects questions to the Space check, grouped by what the keyboard knew at the time."""
+    """Collects questions to the app, grouped by what the keyboard knew at the time."""
 
     def __init__(self, recording: typing_log.Recording, typist: typing_log.Typist, boards: Boards, records: Records,
                  saved: Dict[str, List[Tuple[int, str]]], evidence: Callable[[int], dict]):
@@ -412,7 +431,8 @@ class Replay:
             }
         return self.groups[key]
 
-    def ask(self, asked: Union[typing_log.Case, typing_log.Word], word: typing_log.Word, as_then: bool = False) -> int:
+    def ask(self, asked: Union[typing_log.Case, typing_log.Word], word: typing_log.Word, as_then: bool = False,
+            meant: Optional[str] = None) -> int:
         """Adds the question what Space writes for `asked`, and returns its number. With `as_then` the
         keyboard knows what the build of that day did: only the phone's own records, and also where a
         finger lifted that had slid over from another key."""
@@ -424,9 +444,7 @@ class Replay:
         field, seen = word.texts_seen
         number, self.count = self.count, self.count + 1
         self._group(session, as_then)["typed"].append({
-            "id": number, "word": asked.typed, "before": asked.before, "boundary": word.boundary,
-            "previous": asked.previous, "previousFromText": asked.previous_from_text,
-            "trace": None if asked.trace is None else [point(p) for p in asked.trace],
+            "id": number, "word": asked.typed, "before": asked.before, "meant": meant,
             "held": [dict(zip("xy", point(p) or (None, None)), chosen=p.chosen, whole=p.whole and not as_then)
                      for p in asked.held],
             "context": " ".join(w for words in self.new_words[field][:seen] for w in words),
@@ -437,26 +455,44 @@ class Replay:
         })
         return number
 
-    def write(self, path: Path, candidates: bool, times: bool = False) -> None:
-        """What SpaceReplayTest reads."""
+    def write(self, path: Path, rule: Optional[dict] = None, candidates: bool = False, times: bool = False) -> None:
+        """What SpaceReplayTest reads. Without `rule` it takes the numbers of the app."""
         first = {"boards": [self.boards.to_kotlin(board) for board in self.boards.width], "words": list(self.words.values()),
                  **{part: [row for _, row in getattr(self.records, part)] for part in LEARNED_FROM},
-                 "candidates": candidates, "times": times}
+                 "rule": rule, "candidates": candidates, "times": times}
         with path.open("w", encoding="utf-8") as out:
             for line in (first, *sorted(self.groups.values(), key=lambda g: -len(g["typed"]))):
                 out.write(json.dumps(line) + "\n")
 
+    def put(self, **how) -> Answers:
+        """The answers of the app to all questions; `how` as for `write`."""
+        with tempfile.TemporaryDirectory(prefix="space-replay-") as temp:  # mode 0700
+            path = Path(temp) / "input.jsonl"
+            self.write(path, **how)
+            return run_kotlin(path)
 
-def run_kotlin(path: Path) -> Dict[int, dict]:
-    """Puts the questions in `path` to the app's code: its answers, by number."""
+
+def run_kotlin(path: Path) -> Answers:
+    """Puts the questions in `path` to the app's code."""
     proc = subprocess.run(
         ["bash", "-c", 'source "$0"; init_android_toolchain; exec ./gradlew :app:testDebugUnitTest '
          '--tests com.fuseki.mcpheekeyboard.SpaceReplayTest.answerForEveryRecordedWord', str(SCRIPTS / "toolchain-env.sh")],
         cwd=SCRIPTS.parent, env={**os.environ, "MCPHEE_SPACE_REPLAY": str(path)}, capture_output=True, text=True)
     if proc.returncode != 0:
         raise SystemExit(proc.stdout[-3000:] + proc.stderr[-3000:])
+    return read_answers(path)
+
+
+def read_answers(path: Path) -> Answers:
+    """What SpaceReplayTest wrote for the questions in `path`."""
     with Path(f"{path}.answers").open(encoding="utf-8") as lines:
-        return {answer["id"]: answer for answer in map(json.loads, lines)}
+        columns, *answers = map(json.loads, lines)
+    numbers = memoryview(Path(f"{path}.evidence").read_bytes()).cast("f")
+    size = len(columns["evidence"])
+    for answer in answers:
+        at = (answer.pop("evidenceAt", None) or 0) * size
+        answer["evidence"] = numbers[at:at + size * len(answer.get("candidates") or [])]
+    return Answers({answer["id"]: answer for answer in answers}, columns["evidence"], columns["estimates"])
 
 
 # --- the words that were meant --------------------------------------------------------------------------
@@ -669,8 +705,7 @@ def against(judged: List[Judged], other: Dict[WordId, dict]) -> Tuple[Dict[str, 
         line = line_of(word)
         cell = found[line["family"]][line["class"]]
         cell["words"] += 1
-        cell["asked_differently"] += any(
-            line[part] != there[part] for part in ("before", "boundary", "previous", "presses", "taken_back"))
+        cell["asked_differently"] += any(line[part] != there[part] for part in ("before", "presses", "taken_back"))
         if line["written"] == there["written"]:
             continue
         cell["written_differently"] += 1
@@ -734,7 +769,7 @@ def in_seconds(price: dict) -> str:
 
 def report(found, typed, prices, agreement, covered, truth, known) -> None:
     if agreement:
-        print("Today's code, knowing what the recorded build knew, against what that build did at Space:")
+        print("Today's code, knowing what the recorded build knew, against what a build with the same rule did at Space:")
     for build, n in sorted(agreement.items()):
         boards = ", ".join(f"{n[family]} on {family}" for family in FAMILIES if n[family])
         print(f"  build {build}: the same for {n['same']} of {n['words']} words ({n['same'] / n['words']:.1%}; {boards}). "
@@ -813,7 +848,7 @@ def report_against(name: str, classes: Dict[str, Dict[str, Counter[str]]], only_
     everywhere = sum(totals.values(), collections.Counter())
     print(f"\nAgainst {name}: {everywhere['words']} words are in both runs, {only_here} only in this one, {only_there} only in "
           f"that one. {everywhere['written_differently']} are written differently; {everywhere['asked_differently']} were put to "
-          "Space with another text before them, other presses or another previous word.")
+          "Space with another text before them or other presses.")
     print("Won: only this run writes the meant word. Lost: only that one does; this one has changed letters that were "
           "right, or not corrected a mistake.")
     tested: Dict[str, Dict[str, float]] = {}
@@ -864,7 +899,18 @@ def line_of(judged: Judged) -> dict:
         "truth": judged.truth, "boundary": word.boundary,
         "previous": answer["previous"], "before": case.before, "taken_back": sorted(word.taken_back),
         "presses": [{"x": p.x, "y": p.y, "ts": p.ts, "slid": p.slid, "chosen": p.chosen} for p in case.presses],
-        "written": answer["written"], "checked": answer["weighed"] is not None, "row": answer["row"]}
+        "written": answer["written"], "row": answer["row"]}
+
+
+def weighed(judged: Judged, names: List[str], rule: dict) -> List[dict]:
+    """The words that could have been meant, best first, each with its number and the evidence behind it."""
+    weights = next(rule["weights"][keys] for keys, families in KEYS.items() if judged.case.word.board.family in families)
+    evidence, size, found = judged.answer["evidence"], len(names), []
+    for i, text in enumerate(judged.answer["candidates"]):
+        known = {name: value for name, value in zip(names, evidence[i * size:(i + 1) * size]) if value}
+        number = sum(weights[name] * value for name, value in known.items()) - (rule["lead"] if i else 0)
+        found.append({"word": text, "number": round(number, 3), "evidence": {name: round(value, 3) for name, value in known.items()}})
+    return sorted(found, key=lambda one: -one["number"])
 
 
 def write_private(path: Path, lines: Iterable[dict]) -> None:
@@ -874,24 +920,53 @@ def write_private(path: Path, lines: Iterable[dict]) -> None:
             out.write(json.dumps(line) + "\n")
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+def add_inputs(parser: argparse.ArgumentParser) -> None:
+    """The recording, what the keyboard knew besides, and the words that were meant."""
     parser.add_argument("--phone-db", type=Path, default=backfill.DEFAULT_PHONE_DB)
     parser.add_argument("--pc-db", type=Path, default=backfill.DEFAULT_PC_DB)
     parser.add_argument("--private-dir", type=Path, default=backfill.DEFAULT_OUT_DIR,
                         help="Folder with the sent-mail cache and overrides.json")
     parser.add_argument("--phone-words", type=Path, help="A copy of the phone's mcphee_personal_knowledge.db: the words and "
                         "names saved on it. Without it they are unknown and some recorded decisions cannot be repeated")
-    parser.add_argument("--since", type=edge, action="append", default=[], metavar="[FAMILY=]DAY",
-                        help="Judge the words typed from this day or minute on (local time): 2026-12-20 or '2026-12-20 14:30'. "
-                        "Again for a layout family with a date of its own: 'ten keys=2026-12-21'")
-    parser.add_argument("--until", type=edge, action="append", default=[], metavar="[FAMILY=]DAY", help="... and before this one")
-    parser.add_argument("--compare-from", type=int, default=COMPARE_FROM, metavar="BUILD",
-                        help="Compare the replay with what the builds from this one on wrote")
     parser.add_argument("--truth", type=Path, metavar="FILE", help="The words that were really meant, as JSON lines: "
                         '{"session": 1, "ts": 2, "typed": "teh", "accepted": ["the"], "kind": "slip"}, with the first three as '
                         f"in the file of --candidates, and the kind one of {', '.join(TRUTH_KINDS)}. A word that is not in it "
                         "is judged by what stood there in the end")
+
+
+class Recorded:
+    """The recorded words that can be judged, each with the word that was meant, as questions to the app."""
+
+    def __init__(self, args: argparse.Namespace):
+        self.truth = read_truth(args.truth) if args.truth else {}
+        self.recording = typing_log.load(args.phone_db)
+        self.boards = Boards(self.recording)
+        self.typist = typing_log.rebuild(self.recording, self.boards.of_session)
+        cases, self.left_out = typing_log.cases_of(self.typist.messages)
+        self.lines_without_a_word = len(self.truth.keys() - set(map(id_of, cases)))
+        self.evidence, self.saved = Evidence(args.pc_db, args.phone_db, args.private_dir), phone_words(args.phone_words)
+        self.replay = Replay(self.recording, self.typist, self.boards, own_records(args.phone_db), self.saved, self.evidence.before)
+        self.asked: Dict[int, Tuple[typing_log.Case, dict]] = {}
+        for case in cases:
+            meant = self.truth.get(id_of(case), {"accepted": [case.meant], "kind": None})
+            if meant["kind"] == "unclear":
+                self.left_out.append((case.word, "unclear, says the file of meant words"))
+            elif case.word.board not in self.boards.width:
+                self.left_out.append((case.word, "the width of its layout is not recorded"))
+            else:
+                self.asked[self.replay.ask(case, case.word, meant=meant["accepted"][0])] = case, meant
+
+    def judged(self, answers: Answers) -> List[Judged]:
+        return [Judged(case, answers.of[number], meant["accepted"], meant["kind"]) for number, (case, meant) in self.asked.items()]
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    add_inputs(parser)
+    parser.add_argument("--since", type=edge, action="append", default=[], metavar="[FAMILY=]DAY",
+                        help="Judge the words typed from this day or minute on (local time): 2026-12-20 or '2026-12-20 14:30'. "
+                        "Again for a layout family with a date of its own: 'ten keys=2026-12-21'")
+    parser.add_argument("--until", type=edge, action="append", default=[], metavar="[FAMILY=]DAY", help="... and before this one")
     parser.add_argument("--against", type=Path, metavar="FILE", help="Compare with another run on the same words: the file it "
                         "wrote with --candidates. Both are judged by the meant words of this run")
     parser.add_argument("--differing", type=private_file, metavar="FILE", help="With --against: write every word that the two "
@@ -900,23 +975,14 @@ def main() -> int:
                         "minutes, best while it does nothing else")
     parser.add_argument("--json", type=Path, help="Write the counts here; they hold no words")
     parser.add_argument("--candidates", type=private_file,
-                        help="Write every word with all the check weighed for it here: private text")
+                        help="Write every word with all the rule weighed for it here: private text")
     args = parser.parse_args()
     if args.differing and not args.against:
         parser.error("--differing needs --against")
 
-    truth = read_truth(args.truth) if args.truth else {}
     other = read_words(args.against) if args.against else {}
-    recording = typing_log.load(args.phone_db)
-    boards = Boards(recording)
-    typist = typing_log.rebuild(recording, boards.of_session)
-    cases, left_out = typing_log.cases_of(typist.messages)
-    lines_without_a_word = len(truth.keys() - set(map(id_of, cases)))
-    meant = {id(case): truth.get(id_of(case), {"accepted": [case.meant], "kind": None}) for case in cases}
-    left_out += [(case.word, "unclear, says the file of meant words") for case in cases if meant[id(case)]["kind"] == "unclear"]
-    cases = [case for case in cases if meant[id(case)]["kind"] != "unclear"]
-    left_out += [(case.word, "the width of its layout is not recorded") for case in cases if case.word.board not in boards.width]
-    cases = [case for case in cases if case.word.board in boards.width]
+    recorded = Recorded(args)
+    replay, typist = recorded.replay, recorded.typist
 
     since, until = dict(args.since), dict(args.until)
     period = {family: (since.get(family, since.get(None)), until.get(family, until.get(None))) for family in FAMILIES}
@@ -925,41 +991,35 @@ def main() -> int:
         first, end = period[family]
         return (first is None or ts >= first) and (end is None or ts < end)
 
-    evidence, saved = Evidence(args.pc_db, args.phone_db, args.private_dir), phone_words(args.phone_words)
-    replay = Replay(recording, typist, boards, own_records(args.phone_db), saved, evidence.before)
     words = [word for message in typist.messages for word in message.words if in_period(word.ts, word.board.family)]
-    # Also those outside the period: what a repair costs is taken from the whole recording.
-    asked = {replay.ask(case, case.word): case for case in cases}
     spaces = {replay.ask(word, word, as_then=True): word for word in words
-              if word.how == "space" and word.build >= args.compare_from and word.board in boards.width}
-    if not any(in_period(case.word.ts, case.word.board.family) for case in cases):
+              if word.how == "space" and word.board in recorded.boards.width
+              and recorded.boards.had_the_rule(replay.sessions[word.session]["git_ref"])}
+    if not any(in_period(case.word.ts, case.word.board.family) for case, _ in recorded.asked.values()):
         print("No words typed in this period.", file=sys.stderr)
         return 1
-    with tempfile.TemporaryDirectory(prefix="space-replay-") as temp:  # mode 0700
-        path = Path(temp) / "input.jsonl"
-        replay.write(path, candidates=args.candidates is not None, times=args.times)
-        answers = run_kotlin(path)
-    recorded = [Judged(case, answers[number], meant[id(case)]["accepted"], meant[id(case)]["kind"])
-                for number, case in asked.items()]
-    judged = [word for word in recorded if in_period(word.case.word.ts, word.case.word.board.family)]
+    answers = replay.put(candidates=args.candidates is not None, times=args.times)
+    # Also those outside the period: what a repair costs is taken from the whole recording.
+    everything = recorded.judged(answers)
+    judged = [word for word in everything if in_period(word.case.word.ts, word.case.word.board.family)]
     found = judge(judged)
-    prices = repair_prices(typist.messages, recorded, found)
-    agreement = compare([(word, answers[number]) for number, word in spaces.items()])
+    prices = repair_prices(typist.messages, everything, found)
+    agreement = compare([(word, answers.of[number]) for number, word in spaces.items()])
     unfinished = [attempt for attempt in typist.unfinished if in_period(attempt.ts, attempt.family)]
-    covered = coverage(words, [word.case for word in judged], left_out, unfinished, recording.left_out)
+    covered = coverage(words, [word.case for word in judged], recorded.left_out, unfinished, recorded.recording.left_out)
     kinds = collections.Counter(word.truth for word in judged)
-    by = {"by_final_text": kinds.pop(None, 0), "by_file": kinds, "lines_without_a_word": lines_without_a_word}
+    by = {"by_final_text": kinds.pop(None, 0), "by_file": kinds, "lines_without_a_word": recorded.lines_without_a_word}
     times: Dict[str, List[int]] = collections.defaultdict(list)
     for word in judged:
         times[word.case.word.board.family].append(word.case.word.ts)
     typed = {family: (min(moments), max(moments)) for family, moments in times.items()}
-    known = origins(evidence, saved if args.phone_words else None, [
+    known = origins(recorded.evidence, recorded.saved if args.phone_words else None, [
         replay.first_of_day[day_of(replay.sessions[word.case.word.session]["started_at_ms"])] for word in judged])
     report(found, typed, prices, agreement, covered, by, known)
     comparison = None
     if args.against:
         here = {id_of(word.case) for word in judged}
-        unclear = {word for word, row in truth.items() if row["kind"] == "unclear"}
+        unclear = {word for word, row in recorded.truth.items() if row["kind"] == "unclear"}
         there = {word for word, row in other.items() if word not in unclear and in_period(row["ts"], row["family"])}
         classes, differing = against(judged, other)
         only_here, only_there = len(here - there), len(there - here)
@@ -971,9 +1031,10 @@ def main() -> int:
     for place, micros in (spent or {}).items():
         print(f"One decision for {place}: " + ", ".join(f"{part} {value / 1000:.2f} ms" for part, value in micros.items()))
     if args.candidates:
+        rule = json.loads((SCRIPTS.parent / RULE).read_text(encoding="utf-8"))
         write_private(args.candidates, ({
             **line_of(word), "centers": dict(zip("abcdefghijklmnopqrstuvwxyz", word.answer["centers"])),
-            "candidates": word.answer["candidates"]} for word in judged))
+            "candidates": weighed(word, answers.evidence, rule)} for word in judged))
     if args.json:
         counts = {"period_ms": period, "typed_ms": typed, "classes": found, "repairs": prices,
                   "agreement": agreement, "coverage": covered, "judged": by, "known": known, "against": comparison,

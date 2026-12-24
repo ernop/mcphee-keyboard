@@ -131,7 +131,7 @@ class SwipeEngineCoordinatorTest {
     )
 
     private fun tapEngine() =
-        TapWordSuggester.fromAssets(TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter)
+        TapWordSuggester.fromAssets(TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter, TestLexiconAssets.meantWordRule)
 
     private fun swipeEngine() =
         SwipeDecoder.fromAssets(TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter)
@@ -214,7 +214,7 @@ class SwipeEngineCoordinatorTest {
 
     @Test
     fun aRemovedWordIsNeitherPredictedNorWrittenForATypoBeforeTheTextIsReadAgain() {
-        val tap = TapWordSuggester.fromAssets(TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter)
+        val tap = TapWordSuggester.fromAssets(TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter, TestLexiconAssets.meantWordRule)
         fun save(vararg words: String) = tap.updateUserLists(words.toList(), emptyList())
         fun afterSpace(typo: String) = tap.suggestForBoundary(typo).firstOrNull { it.autoCommit }?.word
         save("zorblax", "London")

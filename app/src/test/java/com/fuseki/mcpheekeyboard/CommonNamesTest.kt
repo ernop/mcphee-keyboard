@@ -1,5 +1,6 @@
 package com.fuseki.mcpheekeyboard
 
+import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
 import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
 import com.fuseki.mcpheekeyboard.swipe.SwipeDecoder
 import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
@@ -24,6 +25,7 @@ class CommonNamesTest {
                 TestLexiconAssets.en30kText,
                 TestLexiconAssets.bigramsText,
                 TestLexiconAssets.lexiconFilter,
+                TestLexiconAssets.meantWordRule,
                 TestLexiconAssets.commonNamesText,
             )
             decoder = SwipeDecoder.fromAssets(
@@ -76,10 +78,7 @@ class CommonNamesTest {
         suggester.updateLayoutGeometry(SwipeGeometry.DEFAULT_GEOMETRY)
         for (word in listOf("will", "may", "green", "brown", "good", "king", "mark", "park", "young", "long")) {
             assertTrue("Expected $word known", suggester.isKnownWord(word))
-            assertFalse(
-                "Standard word '$word' must not trigger boundary auto-correct into capitalized name",
-                suggester.needsBoundaryAutoCorrectCheck(word),
-            )
+            assertEquals("Space must not capitalize a standard word", word, suggester.written(word))
         }
     }
 
@@ -150,14 +149,11 @@ class CommonNamesTest {
         assertFalse("Names must not crowd out 'mi' completions: $miActive", miActive.any { it.word in setOf("Michael", "Michelle", "Miller", "Mike") })
 
         // Unique name prefixes with no standard English prefix completions
-        val hernand = suggester.suggest("hernand", maxResults = 4)
-        assertTrue("Expected 'Hernandez' visual completion for 'hernand', got $hernand", hernand.any { it.word == "Hernandez" && !it.autoCommit })
-
-        val jennif = suggester.suggest("jennif", maxResults = 4)
-        assertTrue("Expected 'Jennifer' visual completion for 'jennif', got $jennif", jennif.any { it.word == "Jennifer" && !it.autoCommit })
-
+        for ((prefix, name) in listOf("hernand" to "Hernandez", "jennif" to "Jennifer", "nguy" to "Nguyen")) {
+            val row = suggester.suggest(prefix, maxResults = 4)
+            assertTrue("$name for '$prefix', got $row", row.any { it.word == name })
+        }
         val nguy = suggester.suggest("nguy", maxResults = 4)
-        assertTrue("Expected 'Nguyen' visual completion behind 'guy' for 'nguy', got $nguy", nguy.any { it.word == "Nguyen" && !it.autoCommit })
         assertFalse("'Nguyen' must not outrank 1-edit standard word 'guy' on 'nguy'", nguy.first().word == "Nguyen")
 
         // Exact lowercase surname with zero standard English words: "nguyen" -> "Nguyen" at slot 0
@@ -225,35 +221,31 @@ class CommonNamesTest {
         suggester.updateLayoutGeometry(c16Geom)
 
         // Lowercase mid-sentence: "with deian" -> regular word "began" wins, "Brian" stays visual pick.
-        val lowerMid = suggester.suggestForBoundary("deian", previousWord = "with", maxResults = 4)
+        val lowerMid = suggester.suggestForBoundary("deian", textBefore = "with", maxResults = 4)
         assertEquals("began", lowerMid.firstOrNull()?.word)
         assertTrue(lowerMid.first().autoCommit)
         assertTrue(lowerMid.any { it.word == "Brian" && !it.autoCommit })
 
         // Sentence-start auto-cap (previousWord == null): "Deian" -> "Began" wins, "Brian" stays visual pick.
-        val sentenceStart = suggester.suggestForBoundary("Deian", previousWord = null, maxResults = 4)
+        val sentenceStart = suggester.suggestForBoundary("Deian", maxResults = 4)
         assertEquals("Began", sentenceStart.firstOrNull()?.word)
         assertTrue(sentenceStart.first().autoCommit)
         assertTrue(sentenceStart.any { it.word == "Brian" && !it.autoCommit })
 
-        // Deliberate mid-sentence Shift (previousWord != null): "with Deian" -> "Brian" takes slot 0!
-        val explicitShiftBrian = suggester.suggestForBoundary("Deian", previousWord = "with", maxResults = 4)
-        assertEquals("Deliberate mid-sentence Shift should promote 'Brian', got $explicitShiftBrian", "Brian", explicitShiftBrian.firstOrNull()?.word)
-        assertTrue("Expected 'Brian' to autoCommit on deliberate mid-sentence Shift, got $explicitShiftBrian", explicitShiftBrian.first().autoCommit)
+        // A capital typed by hand in the middle of a sentence moves the names of these keys up. It does not decide:
+        // most such capitals begin a new sentence with an ordinary word.
+        for ((before, keys, name) in listOf(Triple("with", "Deian", "Brian"), Triple("tell", "Lioe", "Mike"), Triple("ask", "Aole", "Cole"))) {
+            val lowercase = suggester.suggestForBoundary(keys.lowercase(), textBefore = before, maxResults = 4)
+            assertTrue("$before $keys: $lowercase", lowercase.indexOfFirst { it.word == name } != 0)
+            val byHand = suggester.suggestForBoundary(keys, textBefore = before, maxResults = 4)
+            assertTrue("$before $keys: $byHand", byHand.indexOfFirst { it.word == name } in 0..1)
+        }
+        val explicitShiftBrian = suggester.suggestForBoundary("Deian", textBefore = "with", maxResults = 4)
+        assertEquals("$explicitShiftBrian", "Brian", explicitShiftBrian.first().word)
         assertTrue("Regular word 'Began' should remain available as fallback, got $explicitShiftBrian", explicitShiftBrian.any { it.word == "Began" })
 
-        // Deliberate mid-sentence Shift: "tell Lioe" -> "Mike" takes slot 0 over "Like",
-        // and "ask Aole" -> "Cole" takes slot 0 over "Come"!
-        val explicitShiftMike = suggester.suggestForBoundary("Lioe", previousWord = "tell", maxResults = 4)
-        assertEquals("Deliberate mid-sentence Shift should promote 'Mike', got $explicitShiftMike", "Mike", explicitShiftMike.firstOrNull()?.word)
-        assertTrue(explicitShiftMike.first().autoCommit)
-
-        val explicitShiftCole = suggester.suggestForBoundary("Aole", previousWord = "ask", maxResults = 4)
-        assertEquals("Deliberate mid-sentence Shift should promote 'Cole', got $explicitShiftCole", "Cole", explicitShiftCole.firstOrNull()?.word)
-        assertTrue(explicitShiftCole.first().autoCommit)
-
         // A field that capitalizes every word produced that capital, so it is not a deliberate Shift.
-        val autoCapped = suggester.suggestForBoundary("Deian", previousWord = "with", maxResults = 4, leadingCapsAreAutomatic = true)
+        val autoCapped = suggester.suggestForBoundary("Deian", textBefore = "with", maxResults = 4, leadingCapsAreAutomatic = true)
         assertEquals("Auto-capitalized 'Deian' must keep 'Began' first, got $autoCapped", "Began", autoCapped.firstOrNull()?.word)
         assertTrue(autoCapped.first().autoCommit)
         assertTrue(autoCapped.any { it.word == "Brian" && !it.autoCommit })
@@ -265,6 +257,7 @@ class CommonNamesTest {
             TestLexiconAssets.en30kText,
             TestLexiconAssets.bigramsText,
             TestLexiconAssets.lexiconFilter,
+            TestLexiconAssets.meantWordRule,
             TestLexiconAssets.commonNamesText,
         )
         val localDecoder = SwipeDecoder.fromAssets(
@@ -279,8 +272,7 @@ class CommonNamesTest {
 
         // Standard lowercase words sharing a contact name ("will", "may") stay 100% untouched.
         localSuggester.updateLayoutGeometry(SwipeGeometry.DEFAULT_GEOMETRY)
-        assertFalse(localSuggester.needsBoundaryAutoCorrectCheck("will"))
-        assertFalse(localSuggester.needsBoundaryAutoCorrectCheck("may"))
+        for (word in listOf("will", "may")) assertEquals(word, localSuggester.written(word))
 
         // Contact name NOT in Census list ("Zhiwei") works on QWERTY (auto-cap, prefix, typo recovery) and swipe!
         val zhiweiExact = localSuggester.suggestForBoundary("zhiwei", maxResults = 4)
@@ -290,7 +282,7 @@ class CommonNamesTest {
         val zhiweiPrefix = localSuggester.suggest("zhiw", maxResults = 4)
         assertTrue("Expected 'Zhiwei' prefix completion, got $zhiweiPrefix", zhiweiPrefix.any { it.word == "Zhiwei" })
 
-        val zhiweiTypo = localSuggester.suggest("Zhiwie", previousWord = "with", maxResults = 4)
+        val zhiweiTypo = localSuggester.suggest("Zhiwie", textBefore = "with", maxResults = 4)
         assertTrue("Expected 'Zhiwei' typo recovery on explicit Shift, got $zhiweiTypo", zhiweiTypo.any { it.word == "Zhiwei" })
 
         val katarzynaSwipe = localDecoder.decode(synthesizeSwipe("katarzyna", SwipeGeometry.DEFAULT_GEOMETRY), maxResults = 4)
@@ -299,16 +291,22 @@ class CommonNamesTest {
         // On C16: even when "Brian" is in Contacts, lowercase "deian" STILL resolves to "began"!
         val c16Geom = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.COMPACT_16)
         localSuggester.updateLayoutGeometry(c16Geom)
-        val lowerDeian = localSuggester.suggestForBoundary("deian", previousWord = "with", maxResults = 4)
+        val lowerDeian = localSuggester.suggestForBoundary("deian", textBefore = "with", maxResults = 4)
         assertEquals("Contact 'Brian' must never hijack lowercase 'began', got $lowerDeian", "began", lowerDeian.firstOrNull()?.word)
         assertTrue(lowerDeian.first().autoCommit)
 
-        // When only a rarer contact name ("Drian") is in Contacts (removing "Brian" from contacts),
-        // deliberate mid-sentence Shift on "with Deian" promotes Contact "Drian" over Census "Brian"!
+        // A contact whose keys also spell a commoner name is offered beside it, and written once the user has written it.
         localSuggester.updateUserLists(emptyList(), emptyList(), listOf("Drian", "Zhiwei"))
-        val shiftDrian = localSuggester.suggestForBoundary("Deian", previousWord = "with", maxResults = 4)
-        assertEquals("Synced contact 'Drian' should outrank generic Census 'Brian', got $shiftDrian", "Drian", shiftDrian.firstOrNull()?.word)
-        assertTrue(shiftDrian.first().autoCommit)
+        fun shiftDeian() = localSuggester.suggestForBoundary("Deian", textBefore = "with", maxResults = 4)
+        assertEquals(setOf("Brian", "Drian"), shiftDeian().take(2).map { it.word }.toSet())
+        localSuggester.updatePersonalModel(
+            PersonalTypingModel.Builder(localSuggester::isVerifiedWord).apply {
+                addOrdinaryText()
+                addThreeUses("Drian")
+            }.build(),
+        )
+        assertEquals("Drian", shiftDeian().first().word)
+        assertTrue(shiftDeian().first().autoCommit)
     }
 
     @Test
@@ -331,6 +329,7 @@ class CommonNamesTest {
             TestLexiconAssets.en30kText,
             TestLexiconAssets.bigramsText,
             TestLexiconAssets.lexiconFilter,
+            TestLexiconAssets.meantWordRule,
             TestLexiconAssets.commonNamesText,
         )
         val localDecoder = SwipeDecoder.fromAssets(

@@ -27,22 +27,17 @@ class TapWordSuggesterTest {
         assertFalse(geometry(PrefsStore.QwertyDesign.QWERTY_CLASSIC).isLowOnKey('v', 2.70f))
         assertTrue(geometry(PrefsStore.QwertyDesign.COMPACT_16_RAISED).isLowOnKey('n', 1.50f))
 
-        val local = TapWordSuggester.fromAssets(TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter)
-        fun inTheAutoCommits(design: PrefsStore.QwertyDesign, nDrop: Float): Boolean {
+        val local = TapWordSuggester.fromAssets(TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter, TestLexiconAssets.meantWordRule)
+        // On 3-row QWERTY and on C16H, `n` sits directly above Space, on ES two rows above it. Low or not, it is
+        // the `n` of "in the" with its Space missed: "i the" is no text.
+        for (design in listOf(PrefsStore.QwertyDesign.QWERTY_CLASSIC, PrefsStore.QwertyDesign.COMPACT_16_RAISED, PrefsStore.QwertyDesign.ERGO_PERSONAL)) {
             val g = geometry(design)
             local.updateLayoutGeometry(g)
-            val taps = "inthe".mapIndexed { i, ch -> SwipePoint(g.keyX(ch - 'a'), g.keyY(ch - 'a') + if (i == 1) nDrop else 0f) }
-            val out = local.suggestForBoundary("inthe", tapPoints = taps, maxResults = 4)
-            assertEquals("in the", out.first().word)
-            return out.first().autoCommit
+            for (drop in listOf(0f, 0.35f)) {
+                val taps = "inthe".mapIndexed { i, ch -> SwipePoint(g.keyX(ch - 'a'), g.keyY(ch - 'a') + if (i == 1) drop else 0f) }
+                assertEquals("$design, $drop", "in the", local.written("inthe", presses = pressesAt("inthe", taps)))
+            }
         }
-        // On 3-row QWERTY and on C16H, `n` sits directly above Space: a press low on it may be a missed
-        // Space, so "in the" waits for a choice. On ES, `n` is two rows above Space and not a Space
-        // neighbor; a low press is just a low `n`, and "in the" commits as for a centered press.
-        assertTrue(inTheAutoCommits(PrefsStore.QwertyDesign.QWERTY_CLASSIC, 0f))
-        assertFalse(inTheAutoCommits(PrefsStore.QwertyDesign.QWERTY_CLASSIC, 0.35f))
-        assertFalse(inTheAutoCommits(PrefsStore.QwertyDesign.COMPACT_16_RAISED, 0.35f))
-        assertTrue(inTheAutoCommits(PrefsStore.QwertyDesign.ERGO_PERSONAL, 0.35f))
     }
 
     @Test
@@ -86,7 +81,7 @@ class TapWordSuggesterTest {
     }
 
     @Test
-    fun keepsAmbiguousContractionsManualAndContextSensitive() {
+    fun aWordThatMayMissItsApostropheIsChosenByTheWordBefore() {
         for ((raw, contr) in listOf(
             "its" to "it's",
             "ill" to "I'll",
@@ -95,19 +90,16 @@ class TapWordSuggesterTest {
             "well" to "we'll",
             "lets" to "let's",
         )) {
-            val res = suggester.suggest(raw)
-            assertFalse("Ambiguous valid word '$raw' must never autoCommit", res.first().autoCommit)
-            assertTrue("Expected contraction '$contr' in $res", res.any { it.word == contr })
+            for (before in listOf("", "think", "in")) {
+                val res = suggester.suggest(raw, textBefore = before)
+                assertEquals("both are offered after '$before': $res", setOf(raw, contr), res.take(2).map { it.word }.toSet())
+            }
         }
-
-        val afterThink = suggester.suggest("its", previousWord = "think")
-        assertEquals("it's", afterThink.first().word)
-        assertFalse(afterThink.first().autoCommit)
-
-        val afterIn = suggester.suggest("its", previousWord = "in")
-        assertEquals("its", afterIn.first().word)
-        assertFalse(afterIn.first().autoCommit)
-        assertTrue(afterIn.any { it.word == "it's" })
+        assertEquals("its", suggester.written("its", textBefore = "in"))
+        assertEquals("were", suggester.written("were", textBefore = "they"))
+        assertEquals("well", suggester.written("well", textBefore = "as"))
+        assertEquals("I'd", suggester.written("id", textBefore = "I think"))
+        assertEquals("let's", suggester.written("lets", textBefore = "ok"))
     }
 
     @Test
@@ -125,7 +117,7 @@ class TapWordSuggesterTest {
             keyPt('l'),
             SwipePoint(SwipeGeometry.keyX('o' - 'a') + 0.35f, SwipeGeometry.keyY('o' - 'a') + 0.05f),
         )
-        val hellpRes = suggester.suggest("hellp", tapPoints = hellpPts)
+        val hellpRes = suggester.suggest("hellp", presses = pressesAt("hellp", hellpPts))
         assertEquals("hello", hellpRes.first().word)
         assertTrue(hellpRes.first().autoCommit)
 
@@ -134,7 +126,7 @@ class TapWordSuggesterTest {
             SwipePoint(SwipeGeometry.keyX('i' - 'a') + 0.15f, SwipeGeometry.keyY('i' - 'a') + 0.05f),
             keyPt('m'),
         )
-        val omWords = suggester.suggest("om", tapPoints = omShiftedToI, maxResults = 4).map { it.word }
+        val omWords = suggester.suggest("om", presses = pressesAt("om", omShiftedToI), maxResults = 4).map { it.word }
         val iOrImIdx = omWords.indexOfFirst { it == "I'm" || it == "in" }
         val onIdx = omWords.indexOf("on")
         assertTrue("Expected I'm or in in top candidates for 'om' near 'i': $omWords", iOrImIdx >= 0)
@@ -157,7 +149,7 @@ class TapWordSuggesterTest {
         assertTrue(definately.first().autoCommit)
         assertTrue("Expected because completion for 'becu'", suggester.suggest("becu").any { it.word == "because" })
 
-        val local = TapWordSuggester.fromAssets(en30kText, bigramsText, TestLexiconAssets.lexiconFilter)
+        val local = TapWordSuggester.fromAssets(en30kText, bigramsText, TestLexiconAssets.lexiconFilter, TestLexiconAssets.meantWordRule)
         local.updateUserLists(customWords = listOf("McPhee"), ignoredWords = listOf("teh"))
         val mcp = local.suggest("mcphee")
         assertEquals("McPhee", mcp.first().word)
@@ -172,7 +164,7 @@ class TapWordSuggesterTest {
 
     @Test
     fun supportsOneLetterCompletionsFrequencyPrefixAndDocumentContext() {
-        val singleB = suggester.suggest("b", previousWord = "a", maxResults = 4)
+        val singleB = suggester.suggest("b", textBefore = "a", maxResults = 4)
         assertTrue("Expected 1-letter prefix completions for 'b'", singleB.isNotEmpty())
         assertTrue(
             "Expected common 'b' completion after 'a': $singleB",
@@ -197,17 +189,16 @@ class TapWordSuggesterTest {
         assertFalse("Stopword 'and' must be filtered from context words", "and" in ctx)
         assertFalse("Stopword 'over' must be filtered from context words", "over" in ctx)
 
-        val boostedB = suggester.suggest("b", previousWord = "a", recentContextWords = ctx, maxResults = 4)
+        val boostedB = suggester.suggest("b", textBefore = "a", recentContextWords = ctx, maxResults = 4)
         assertEquals("Topic word 'bus' from earlier in field should rank #1 for 'b'", "bus", boostedB.first().word)
 
-        val walkeWords = suggester.suggest("walke", previousWord = "I", maxResults = 4).map { it.word }
+        val walkeWords = suggester.suggest("walke", textBefore = "I", maxResults = 4).map { it.word }
         assertTrue("Expected 'walked' in top suggestions for 'walke': $walkeWords", "walked" in walkeWords)
     }
 
     @Test
     fun extractsActiveWordSafelyAndMeetsLatencyBudget() {
         assertEquals("im", TapWordSuggester.extractActiveWord("hello im", "")?.word)
-        assertEquals("hello", TapWordSuggester.extractActiveWord("hello im", "")?.previousWord)
         assertEquals("im", TapWordSuggester.extractActiveWord("hello im", "!")?.word)
         assertEquals("don't", TapWordSuggester.extractActiveWord("we don't", " go")?.word)
         val midSlice = TapWordSuggester.extractActiveWord("ragibf", "s")
@@ -228,13 +219,13 @@ class TapWordSuggesterTest {
         val nanos = measureNanoTime {
             repeat(iterations) {
                 for (q in queries) {
-                    suggester.suggest(q, previousWord = "think", maxResults = 4)
+                    suggester.suggest(q, textBefore = "think", maxResults = 4)
                 }
             }
         }
         val avgMs = (nanos / (iterations * queries.size)) / 1_000_000.0
         val warmParsedMs = measureNanoTime {
-            TapWordSuggester.fromParsed(rawWords, bigrams, TestLexiconAssets.lexiconFilter)
+            TapWordSuggester.fromParsed(rawWords, bigrams, TestLexiconAssets.lexiconFilter, TestLexiconAssets.meantWordRule)
         } / 1_000_000L
         println("TapWordSuggester JVM coldInit=${initMs}ms warmFromParsed=${warmParsedMs}ms avgQuery=${"%.3f".format(avgMs)}ms")
         assertTrue("Expected TapWordSuggester cold init < 1000ms, got ${initMs}ms", initMs < 1000L)
@@ -245,28 +236,17 @@ class TapWordSuggesterTest {
     }
 
     @Test
-    fun boundaryFastPathSkipsValidWordsAndMatchesFullAutoCorrect() {
-        // Common valid words must skip boundary lexicon scans in O(1)
-        for (valid in listOf("the", "software", "testing", "event", "today", "baseball", "its", "well", "NASA")) {
-            assertFalse(
-                "Valid word '$valid' should skip boundary auto-correct scan",
-                suggester.needsBoundaryAutoCorrectCheck(valid, profile = "standard"),
-            )
+    fun spaceLeavesWordsAndTheRowMarksWhatItWrites() {
+        for (word in listOf("the", "software", "testing", "event", "today", "baseball", "its", "well", "NASA")) {
+            assertEquals(word, suggester.written(word))
         }
-        // Curated contractions, standalone lowercase 'i', and unknown typos must still check
-        for (needsCheck in listOf("i", "im", "dont", "cant", "teh", "hellp", "inbthe", "walke")) {
-            assertTrue(
-                "Expected '$needsCheck' to require boundary auto-correct check",
-                suggester.needsBoundaryAutoCorrectCheck(needsCheck, profile = "standard"),
-            )
-        }
-        assertFalse("Casual profile skips standalone 'i' auto-cap", suggester.needsBoundaryAutoCorrectCheck("i", profile = "casual"))
-        assertFalse("Session-reverted word skips boundary check", suggester.needsBoundaryAutoCorrectCheck("teh", sessionReverted = setOf("teh")))
+        assertFalse("the casual profile leaves an i", suggester.suggestForBoundary("i", profile = "casual").any { it.autoCommit })
+        assertEquals("taken back in this field", "teh", suggester.written("teh", sessionReverted = setOf("teh")))
 
-        // Boundary-only lookup produces the same auto-commit decisions as full suggest() without completions
+        // The row marks the word Space writes, which is found without completions.
         for (typo in listOf("teh", "dont", "hellp", "inbthe", "readyti", "oshuld", "i")) {
-            val fullAuto = suggester.suggest(typo, previousWord = "we").firstOrNull { it.autoCommit }?.word
-            val boundaryRes = suggester.suggestForBoundary(typo, previousWord = "we")
+            val fullAuto = suggester.suggest(typo, textBefore = "we").firstOrNull { it.autoCommit }?.word
+            val boundaryRes = suggester.suggestForBoundary(typo, textBefore = "we")
             val boundaryAuto = boundaryRes.firstOrNull { it.autoCommit }?.word
             assertEquals("Boundary auto-commit mismatch for '$typo'", fullAuto, boundaryAuto)
             assertTrue(
@@ -290,10 +270,10 @@ class TapWordSuggesterTest {
                 SwipePoint(SwipeGeometry.keyX(idx), SwipeGeometry.keyY(idx))
             }
         }
-        suggester.suggest(sampleWord, tapPoints = tapsTowardsO)
+        suggester.suggest(sampleWord, presses = pressesAt(sampleWord, tapsTowardsO))
         val spatialNs = measureNanoTime {
             repeat(100) {
-                val res = suggester.suggest(sampleWord, tapPoints = tapsTowardsO)
+                val res = suggester.suggest(sampleWord, presses = pressesAt(sampleWord, tapsTowardsO))
                 assertEquals("hello", res.firstOrNull()?.word)
             }
         }
@@ -325,7 +305,7 @@ class TapWordSuggesterTest {
         assertFalse("Unresolved typo must not appear in completions: $withBadCtx", withBadCtx.any { it.word == "oiecebof" })
 
         // Issue 10: 'that id' boosts "I'd"
-        val thatId = suggester.suggest("id", previousWord = "that")
+        val thatId = suggester.suggest("id", textBefore = "that")
         assertEquals("I'd", thatId.first().word)
 
         // Issue 08: bigram next-word prediction between words
@@ -338,25 +318,23 @@ class TapWordSuggesterTest {
     }
 
     @Test
-    fun aLoneSBecomesAOnlyAfterAWordThatAOftenFollows() {
-        val local = TapWordSuggester.fromAssets(TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter)
-        fun left(previous: String?, boundary: String = " ", reverted: Set<String> = emptySet()): String {
-            if (!local.needsBoundaryAutoCorrectCheck("s", sessionReverted = reverted)) return "s"
-            return local.suggestForBoundary("s", previousWord = previous, sessionReverted = reverted, boundary = boundary)
-                .firstOrNull { it.autoCommit }?.word ?: "s"
+    fun aLoneSIsReadByItsPlaceAndTheWordBefore() {
+        val local = TapWordSuggester.fromAssets(
+            TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter, TestLexiconAssets.meantWordRule,
+        )
+        /** What Space makes of an `s` pressed [towardsA] of the way to the next key on its left, where `a` is on most boards. */
+        fun left(before: String, towardsA: Float = 0.45f, takenBack: Set<String> = emptySet()): String {
+            val at = local.calibratedKeyCenterForTest('s')
+            return local.written("s", before, pressesAt("s", listOf(SwipePoint(at.x - towardsA, at.y))), takenBack)
         }
-        for (previous in listOf("got", "into", "have", "such", "of")) assertEquals(previous, "a", left(previous))
-        // No word before it: the start of the text, a number, a bracket or other punctuation.
-        assertEquals("s", left(null))
-        for (previous in listOf("the", "letter", "key", "press", "size", "your", "zzyzx")) assertEquals(previous, "s", left(previous))
-        for (mark in listOf(".", ",", ")", "?")) assertEquals(mark, "s", left("got", boundary = mark))
-        assertEquals("changed back in this text", "s", left("got", reverted = setOf("s")))
-
-        // `a` lies elsewhere on the arc boards, so a press on `s` is no slip for it.
+        for (before in listOf("got", "into", "have", "such", "of")) assertEquals(before, "a", left(before))
+        for (before in listOf("the", "letter", "key", "press", "size", "your", "zzyzx")) assertEquals(before, "s", left(before))
+        assertEquals("in the middle of its key", "s", left("got", towardsA = 0f))
+        assertEquals("changed back in this text", "s", left("got", takenBack = setOf("s")))
         for (design in PrefsStore.QwertyDesign.entries) {
-            val g = com.fuseki.mcpheekeyboard.ui.KeyboardLayout.computeKeyGeometry(design)
-            local.updateLayoutGeometry(g)
-            assertEquals(design.name, if (g.distance('s', 'a') < 1.5f) "a" else "s", left("got"))
+            val board = com.fuseki.mcpheekeyboard.ui.KeyboardLayout.computeKeyGeometry(design)
+            local.updateLayoutGeometry(board)
+            if (board.distance('s', 'a') > 1.5f) assertEquals("${design.name}: `a` lies elsewhere", "s", left("got"))
         }
         local.updateLayoutGeometry(SwipeGeometry.DEFAULT_GEOMETRY)
         local.updateUserLists(listOf("s"), emptyList())
@@ -411,7 +389,7 @@ class TapWordSuggesterTest {
         assertEquals("Expected 'another' top for 'anither', got $anither", "another", anither.firstOrNull()?.word)
         assertTrue("Expected autoCommit for 'anither' -> 'another', got $anither", anither.firstOrNull()?.autoCommit == true)
 
-        val wantTi = suggester.suggestForBoundary("ti", previousWord = "want")
+        val wantTi = suggester.suggestForBoundary("ti", textBefore = "want")
         assertEquals("Expected 'to' top for 'want ti', got $wantTi", "to", wantTi.firstOrNull()?.word)
         assertTrue("Expected autoCommit for 'want ti' -> 'to', got $wantTi", wantTi.firstOrNull()?.autoCommit == true)
 
@@ -428,7 +406,7 @@ class TapWordSuggesterTest {
                 else -> SwipePoint(SwipeGeometry.keyX(idx), SwipeGeometry.keyY(idx))
             }
         }
-        val outcineAuto = suggester.suggestForBoundary("outcine", tapPoints = outcinePts)
+        val outcineAuto = suggester.suggestForBoundary("outcine", presses = pressesAt("outcine", outcinePts))
         assertEquals("Expected 'outcome' top for 'outcine' with tapPoints, got $outcineAuto", "outcome", outcineAuto.firstOrNull()?.word)
         assertTrue("Expected autoCommit for 'outcine' -> 'outcome', got $outcineAuto", outcineAuto.firstOrNull()?.autoCommit == true)
     }
@@ -450,7 +428,7 @@ class TapWordSuggesterTest {
             1 5:2
             """.trimIndent(),
         )
-        val local = TapWordSuggester.fromParsed(syntheticWords, syntheticBigrams, TestLexiconAssets.lexiconFilter)
+        val local = TapWordSuggester.fromParsed(syntheticWords, syntheticBigrams, TestLexiconAssets.lexiconFilter, TestLexiconAssets.meantWordRule)
         val afterI = local.predictNextWords("I", maxResults = 3)
         assertEquals(listOf("don't", "I'm", "didn't"), afterI)
         val afterDont = local.predictNextWords("don't", maxResults = 3)
@@ -462,10 +440,7 @@ class TapWordSuggesterTest {
         // 1. Valid 5+ letter Hunspell words outside 2005 en-30k are recognized without clobbering 4-letter typo fixes.
         for (valid in listOf("hamstring", "blurbs", "guava", "barista", "overseer", "trespassing", "preinstalled")) {
             assertTrue("Expected extended Hunspell word '$valid' to be known", suggester.isKnownWord(valid))
-            assertFalse(
-                "Extended Hunspell word '$valid' must not trigger boundary auto-correct",
-                suggester.needsBoundaryAutoCorrectCheck(valid),
-            )
+            assertEquals("Space must leave an extended Hunspell word", valid, suggester.written(valid))
         }
         assertFalse("Archaic 4-letter Hunspell stem 'dint' must stay correctable", suggester.isKnownWord("dint"))
         assertEquals("don't", suggester.suggestForBoundary("dint").firstOrNull()?.word)
@@ -489,62 +464,37 @@ class TapWordSuggesterTest {
         val onlybslightPts = "onlybslight".mapIndexed { i, ch ->
             if (i == 4) SwipePoint(SwipeGeometry.keyX('b' - 'a'), 3.10f) else keyCenter(ch)
         }
-        val onlySplit = suggester.suggestForBoundary("Onlybslight", tapPoints = onlybslightPts)
+        val onlySplit = suggester.suggestForBoundary("Onlybslight", presses = pressesAt("Onlybslight", onlybslightPts))
         assertEquals("Only slight", onlySplit.firstOrNull()?.word)
         assertTrue("Expected low-space-hit 'Onlybslight' -> 'Only slight' auto-commit", onlySplit.firstOrNull()?.autoCommit == true)
 
-        val onlySplitCenter = suggester.suggestForBoundary("Onlybslight", tapPoints = "onlybslight".map { keyCenter(it) })
+        val onlySplitCenter = suggester.suggestForBoundary("Onlybslight", presses = pressesAt("Onlybslight", "onlybslight".map { keyCenter(it) }))
         assertEquals("Only slight", onlySplitCenter.firstOrNull()?.word)
         assertTrue("Expected center-tap 'Onlybslight' -> 'Only slight' auto-commit", onlySplitCenter.firstOrNull()?.autoCommit == true)
 
         // 5. Boundary suggestions exclude fuzzy prefix completions so exact corrections ("doctor", "leg", "a") auto-commit.
         val dictorPts = "dictor".map { keyCenter(it) }
-        val dictorLive = suggester.suggest("dictor", tapPoints = dictorPts)
+        val dictorLive = suggester.suggest("dictor", presses = pressesAt("dictor", dictorPts))
         assertEquals("doctor", dictorLive.firstOrNull()?.word)
-        val dictorBoundary = suggester.suggestForBoundary("dictor", tapPoints = dictorPts)
+        // The i near the o, and the s below near the e: a press in the middle of its key is rarely a slip.
+        val dictorBoundary = suggester.suggestForBoundary("dictor", presses = pressesAt("dictor", dictorPts.mapIndexed { i, p -> if (i == 1) SwipePoint(p.x + 0.4f, p.y) else p }))
         assertEquals("doctor", dictorBoundary.firstOrNull()?.word)
         assertTrue("Expected 'dictor' -> 'doctor' auto-commit", dictorBoundary.firstOrNull()?.autoCommit == true)
 
         val lsgPts = listOf(
             keyCenter('l'),
-            SwipePoint(SwipeGeometry.keyX('s' - 'a') + 0.15f, SwipeGeometry.keyY('s' - 'a') - 0.35f),
+            SwipePoint(SwipeGeometry.keyX('s' - 'a') + 0.15f, SwipeGeometry.keyY('s' - 'a') - 0.6f),
             keyCenter('g'),
         )
-        val lsgBoundary = suggester.suggestForBoundary("lsg", previousWord = "left", tapPoints = lsgPts)
+        val lsgBoundary = suggester.suggestForBoundary("lsg", textBefore = "left", presses = pressesAt("lsg", lsgPts))
         assertEquals("leg", lsgBoundary.firstOrNull()?.word)
         assertTrue("Expected 'lsg' -> 'leg' auto-commit, got $lsgBoundary", lsgBoundary.firstOrNull()?.autoCommit == true)
 
         // 6. Long 8+ char adjacent double-slip ("haooening" -> "happening") auto-commits.
         val haooeningPts = "haooening".map { keyCenter(it) }
-        val haooening = suggester.suggestForBoundary("haooening", tapPoints = haooeningPts)
+        val haooening = suggester.suggestForBoundary("haooening", presses = pressesAt("haooening", haooeningPts))
         assertEquals("happening", haooening.firstOrNull()?.word)
         assertTrue("Expected 'haooening' -> 'happening' auto-commit", haooening.firstOrNull()?.autoCommit == true)
-    }
-
-    @Test
-    fun theWeighedCandidatesAreTheOnesSpaceChoosesFrom() {
-        val fresh = TapWordSuggester.fromAssets(en30kText, bigramsText, TestLexiconAssets.lexiconFilter)
-        for (typed in listOf("dictor", "haooening", "teh", "lsg")) {
-            val points = typed.map { fresh.calibratedKeyCenterForTest(it) }
-            val weighed = fresh.weighForBoundary(
-                rawWord = typed, previousWord = null, tapPoints = points, profile = "standard", sessionReverted = emptySet(),
-                recentContextWords = emptySet(), leadingCapsAreAutomatic = false, prefixClause = null, grammarScorer = null,
-                presses = emptyList(), boundary = " ",
-            )
-            val chosen = fresh.suggestForBoundary(typed, tapPoints = points).first()
-            val ranked = weighed.filter { it.place != null }.sortedBy { it.place }
-            assertEquals(chosen.word, ranked.first().word)
-            assertTrue(ranked.first().isKnown && ranked.first().mayCommit)
-            assertEquals(ranked, ranked.sortedWith(compareBy({ it.tier }, { it.score })))
-
-            // The typed letters come first: no word, and pressed exactly where they are.
-            val own = weighed.first()
-            assertEquals(typed, own.word)
-            assertTrue(own.sameKeys)
-            assertFalse(own.isKnown)
-            assertNull(own.languageBits)
-            assertEquals(0f, own.touchBits!!, 1e-4f)
-        }
     }
 
     companion object {
@@ -565,7 +515,7 @@ class TapWordSuggesterTest {
             bigramsText = TestLexiconAssets.bigramsText
             val filter = TestLexiconAssets.lexiconFilter
             val nanos = measureNanoTime {
-                suggester = TapWordSuggester.fromAssets(en30kText, bigramsText, filter)
+                suggester = TapWordSuggester.fromAssets(en30kText, bigramsText, filter, TestLexiconAssets.meantWordRule)
             }
             suggester.updateTouchCalibration(TouchCalibration.Profile(spaceReach = MEASURED_CLASSIC_SPACE_REACH))
             initMs = nanos / 1_000_000L

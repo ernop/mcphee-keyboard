@@ -36,7 +36,7 @@ class MergedKeyTouchCalibrationTest {
     }
 
     private fun suggester() =
-        TapWordSuggester.fromAssets(TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter)
+        TapWordSuggester.fromAssets(TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter, TestLexiconAssets.meantWordRule)
 
     @Test
     fun everyLetterOfAMergedKeySitsWhereThatKeyIsPressed() {

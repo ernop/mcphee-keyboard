@@ -88,8 +88,6 @@ class TapStreamBuffer(private val capacity: Int = 32) {
         keptWords.clear()
     }
 
-    fun snapshot(): List<Entry> = ArrayList(entries)
-
     /**
      * The press behind each letter of [word], with the caret after its first [caret] letters: the one
      * just typed, else the one kept for the word, else one that is not known ([Entry.isKnown]).
@@ -103,12 +101,6 @@ class TapStreamBuffer(private val capacity: Int = 32) {
             press?.takeIf { it.isKnown } ?: kept.getOrNull(i) ?: Entry(ch = ch, point = null, isSpace = false)
         }
     }
-
-    /**
-     * Returns the exact trailing touch trace for [word] when the buffer's tail matches
-     * [word] character-for-character; returns `null` if cursor jumps or edits broke alignment.
-     */
-    fun traceForWord(word: String): List<SwipePoint>? = traceForWord(entries, word)
 
     private fun append(entry: Entry) {
         if (entries.size >= capacity) {
@@ -140,16 +132,5 @@ class TapStreamBuffer(private val capacity: Int = 32) {
     companion object {
         /** A word as [TapWordSuggester.extractActiveWord] finds it at the caret. */
         private val WORD = Regex("[A-Za-z'\u2019]+")
-
-        fun traceForWord(stream: List<Entry>, word: String): List<SwipePoint>? {
-            val len = word.length
-            if (len == 0 || stream.size < len) return null
-            val offset = stream.size - len
-            return List(len) { i ->
-                val e = stream[offset + i]
-                if (e.isSpace || !e.ch.equals(word[i], ignoreCase = false)) return null
-                e.point ?: return null
-            }
-        }
     }
 }

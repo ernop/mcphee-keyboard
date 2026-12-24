@@ -2,7 +2,6 @@ package com.fuseki.mcpheekeyboard.suggest
 
 import com.fuseki.mcpheekeyboard.knowledge.PersonalFormIndex
 import com.fuseki.mcpheekeyboard.mcphee.TextEditPlanner
-import com.fuseki.mcpheekeyboard.swipe.SwipeTextHelper
 
 /**
  * The end of the field text before the caret, as the keyboard keeps it while typing forward
@@ -78,18 +77,12 @@ class TypingShadow {
         mayHaveTextBefore = false
     }
 
-    /**
-     * Takes [textBefore], the field text before the caret, and returns the word before the run
-     * that ends it, as [TapWordSuggester.extractActiveWord] gives it for a run that is a word. It is
-     * the word before the run even when the run is no word yet, because Backspace can trim the run
-     * into one (a run over the length limit) without another field read.
-     */
-    fun syncFrom(textBefore: String): String? {
+    /** Takes [textBefore], the field text before the caret. */
+    fun syncFrom(textBefore: String) {
         clear()
         type(textBefore.takeLast(TAIL_CHARS))
         // A read shorter than its span reached the start of the field.
         mayHaveTextBefore = textBefore.length >= TAIL_CHARS
-        return SwipeTextHelper.extractPreviousWord(textBefore.substring(0, TapWordSuggester.wordRunStart(textBefore)))
     }
 
     /**

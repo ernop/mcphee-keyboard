@@ -23,7 +23,8 @@ class KeyboardVocabularyTest {
 
     private val tap = TapWordSuggester.fromAssets(
         TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText,
-        TestLexiconAssets.lexiconFilter, TestLexiconAssets.commonNamesText,
+        TestLexiconAssets.lexiconFilter,
+        TestLexiconAssets.meantWordRule, TestLexiconAssets.commonNamesText,
     )
 
     @Test
@@ -32,22 +33,21 @@ class KeyboardVocabularyTest {
             "HTML", "BTW", "tats", "vape", "kale", "yawn", "zest", "ssh")) {
             val lower = word.lowercase()
             assertTrue(word, tap.isKnownWord(lower))
-            assertFalse(word, tap.needsBoundaryAutoCorrectCheck(lower))
+            assertEquals(lower, tap.written(lower))
             val choices = tap.suggest(lower)
             assertTrue("$word: $choices", choices.any { it.word == word && !it.autoCommit })
         }
         assertEquals("SSH", tap.suggest("SSH").first().word)
         for (ac in listOf("AI", "UI", "UX", "SF", "OS", "PC", "IP")) {
             assertTrue(ac, tap.isKnownWord(ac))
-            assertFalse(ac, tap.needsBoundaryAutoCorrectCheck(ac))
+            assertEquals(ac, tap.written(ac))
             assertEquals(ac, tap.suggest(ac).first().word)
             val lowChoices = tap.suggest(ac.lowercase())
             assertTrue("$ac lowercase: $lowChoices", lowChoices.any { it.word == ac && !it.autoCommit })
         }
-        assertTrue("lowercase 'os' still allows typo recovery", tap.needsBoundaryAutoCorrectCheck("os"))
+        assertFalse("lowercase 'os' may be a typo", tap.isKnownWord("os"))
         for (junk in "teh taht dont http www nbsp href gif abbr advt xxiv amongst colour".split(' ')) {
             assertFalse(junk, tap.isKnownWord(junk))
-            assertTrue(junk, tap.needsBoundaryAutoCorrectCheck(junk))
         }
         assertEquals("don't", tap.suggestForBoundary("dint").first().word)
         assertTrue(tap.suggest("dint").any { it.word == "dint" && !it.autoCommit })
@@ -98,7 +98,7 @@ class KeyboardVocabularyTest {
         for (target in publicWords + listOf("GitHub", "Kubernetes", "tats")) {
             val keys = target.lowercase().map { geom.tapLetterOf(it) }.joinToString("")
             val points = keys.map { SwipePoint(geom.keyX(it - 'a'), geom.keyY(it - 'a')) }
-            val options = tap.suggest(keys, tapPoints = points, maxResults = 4)
+            val options = tap.suggest(keys, presses = pressesAt(keys, points), maxResults = 4)
             assertTrue("$target from $keys: $options", options.any { it.word == target })
             val boundary = tap.suggestForBoundary(keys, maxResults = 4)
             assertTrue("$target from $keys: $boundary", boundary.any { it.word == target })
@@ -126,7 +126,7 @@ class KeyboardVocabularyTest {
         assertEquals(LexiconWordTier.NO_SUGGEST, filter.classify("secretbrand"))
         assertEquals(LexiconWordTier.STANDARD, filter.classify("lumen"))
         val local = TapWordSuggester.fromParsed(
-            listOf("lumen", "hidden"), SwipeBigramTable.parse(""), filter,
+            listOf("lumen", "hidden"), SwipeBigramTable.parse(""), filter, TestLexiconAssets.meantWordRule,
         )
         assertTrue(local.isKnownWord("XYZ"))
         assertTrue(local.isKnownWord("secretbrand"))

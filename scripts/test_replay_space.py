@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests for scripts/replay-space.py and scripts/recorded_typing.py on a made-up recording."""
 
+import array
 import contextlib
 import datetime
 import importlib.util
@@ -153,14 +154,17 @@ class Phone:
 
 
 class RecordingTest(unittest.TestCase):
+    script = replay  # as the test loaded it
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
         self.phone = Phone(self.folder / "phone.db")
         self.addCleanup(self.phone.con.close)
-        for patch in (mock.patch.object(replay.Boards, "_designs", staticmethod(lambda commit: DESIGNS)),
-                      mock.patch.object(replay.backfill, "load_bundled_dictionaries", lambda assets: DICTIONARIES)):
+        for patch in (mock.patch.object(self.script.Boards, "_designs", staticmethod(lambda commit: DESIGNS)),
+                      mock.patch.object(self.script.Boards, "had_the_rule", staticmethod(lambda git_ref: git_ref == "abc")),
+                      mock.patch.object(self.script.backfill, "load_bundled_dictionaries", lambda assets: DICTIONARIES)):
             patch.start()
             self.addCleanup(patch.stop)
         # What an import from the computer reads besides the phone's recording.
@@ -383,26 +387,21 @@ class WhatTheKeyboardRememberedTest(RecordingTest):
         self.phone.open().type("the ").type("cat ", off=(0.25, 0.5)).pauses().type("sat. on ")
         _, asked = self.questions()
         x, y = DESIGNS["qwerty_classic"]["keys"]["c"]
-        self.assertEqual([x + 0.25, y + 0.5], asked["cat"]["trace"][0])
-        self.assertEqual("the cat", asked["cat"]["before"])
-        self.assertEqual([None, "the", "cat"], [asked[w]["previous"] for w in ("the", "cat", "sat")])
-        self.assertEqual(".", asked["sat"]["boundary"])
-        # After a full stop there is no previous word.
-        self.assertIsNone(asked["on"]["previous"])
+        self.assertEqual({"x": x + 0.25, "y": y + 0.5, "chosen": False, "whole": False}, asked["cat"]["held"][0])
+        self.assertEqual(["the", "the cat", "the cat sat", "the cat sat. on"], [asked[w]["before"] for w in ("the", "cat", "sat", "on")])
         # What the keyboard had analysed counts as context only from then on.
         self.assertEqual(["", "", "the cat"], [asked[w]["context"] for w in ("the", "cat", "sat")])
 
     def test_a_moved_caret_loses_the_presses(self):
         self.phone.open().type("cat").pauses(caret=0).pauses(caret=3).type("s ")
         _, asked = self.questions()
-        self.assertIsNone(asked["cats"]["trace"])
         self.assertEqual([False, False, False, True], [held["x"] is not None for held in asked["cats"]["held"]])
 
     def test_a_picked_letter_is_kept_until_the_caret_comes_back(self):
         self.phone.open().type("ca").type("t", event_type="long_press").type(" on").pauses(caret=3).type("s ")
         asked = self.replayed()
         word = self.typist.messages[0].words[-1]
-        self.assertEqual(("cats", None), (word.typed, word.trace))
+        self.assertEqual("cats", word.typed)
         asked.ask(word, word)
         held = list(asked.groups.values())[0]["typed"][0]["held"]
         self.assertEqual([False, False, True, False], [letter["chosen"] for letter in held])
@@ -424,9 +423,9 @@ class WhatTheKeyboardRememberedTest(RecordingTest):
         (word,) = self.typist.messages[0].words
         asked.ask(word, word)
         asked.ask(word, word, as_then=True)
-        now, then = ([typed["trace"][2] for typed in group["typed"]] for group in asked.groups.values())
-        self.assertEqual([None], now)
-        self.assertEqual([list(DESIGNS["qwerty_classic"]["keys"]["t"])], then)
+        now, then = ([typed["held"][2] for typed in group["typed"]] for group in asked.groups.values())
+        self.assertEqual([(None, None)], [(held["x"], held["y"]) for held in now])
+        self.assertEqual([tuple(DESIGNS["qwerty_classic"]["keys"]["t"])], [(held["x"], held["y"]) for held in then])
 
     def test_nothing_from_after_the_session_began_is_known(self):
         self.phone.open().type("teh ").corrects("teh", "the").type("dog ")
@@ -484,6 +483,19 @@ class WhatTheKeyboardRememberedTest(RecordingTest):
                          {board.name: round(width, 3) for board, width in self.boards.width.items()})
 
 
+class TheAnswersTest(unittest.TestCase):
+    def test_each_answer_gets_the_evidence_of_its_candidates(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "input.jsonl"
+            lines = ({"evidence": ["touch", "odds"], "estimates": ["own word"]}, {"id": 4, "candidates": ["sta", "sat"], "evidenceAt": 1},
+                     {"id": 2, "candidates": ["the"], "evidenceAt": 0}, {"id": 3})
+            Path(f"{path}.answers").write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+            Path(f"{path}.evidence").write_bytes(array.array("f", [1, 2, 3, 4, 5, 6]).tobytes())
+            answers = replay.read_answers(path)
+        self.assertEqual((["touch", "odds"], ["own word"]), (answers.evidence, answers.estimates))
+        self.assertEqual({2: [1, 2], 3: [], 4: [3, 4, 5, 6]}, {number: list(answer["evidence"]) for number, answer in answers.of.items()})
+
+
 class WhatAnImportKnewTest(RecordingTest):
     """The evidence for a day comes from what was typed, sent, corrected and decided before it, and from
     nothing later."""
@@ -539,16 +551,16 @@ class TheKotlinHalfTest(RecordingTest):
 
         # A new word comes into three texts, the third time from a tapped suggestion, and "block" is tapped twice for
         # "blk", which looks more like "bulk". These presses are all a little to the right of their keys.
-        opens().type("my glimmerbox is here thebcat blk blk", **right).picks("blk", "block")
+        opens().type("my glimmerbox is here inbthe blk blk", **right).picks("blk", "block")
         opens().type("the glimmerbox was red blk", **right).picks("blk", "block")
         # On ten keys a press shows the same letter for all letters of its key, so "qqaa" is no new word to the phone.
         # (To an import from the computer it is, once it has stood between other words twice: here nothing follows it.)
         opens(astra).type("imimmqqdoa my qqaa ")
         opens().type("one glimm", **right).picks("glimm", "glimmerbox").type("fell ", **right)
-        opens().type("thebcat blk zorblst wobblefisg ")
+        opens().type("inbthe blk zorblst wobblefisg ")
         # The same letters with a press between two keys, a correction that is undone, a slip that only Space corrects.
         opens().type("so").type("n", off=(0.45, 0.0)).type("e ").type("s", off=(0.45, 0.0)).type("one ")
-        phone.type("teh ").corrects("teh", "the").undoes("the", "teh").type(" teh is s is s.")
+        phone.type("teh ").corrects("teh", "the").undoes("the", "teh").type(" teh is yhe is yhe.")
         opens(astra).type("imimmqqdoa it is qqaa ")
         opens(astra).type("doaqs qqaa ")
         # Until the next day two words are saved on the phone, and a mail is sent.
@@ -560,7 +572,7 @@ class TheKotlinHalfTest(RecordingTest):
         opens(astra).type("doaqs qqaa a yqaq to yqaq to ").pauses("doaqs qqaa a yqaq to yqaq a ", caret=0).pauses().type("yqaq to ")
         phone.type("y", event_type="long_press").type("qaq ")
         # A word that is already in the text is likelier to come again, and one that was put in whole stays as it is.
-        opens(astra).type("dadq ").corrects("dadq", "fade").pauses().type("dadq too").picks("too", "too")
+        opens(astra).type("iomd ").corrects("iomd", "golf").pauses().type("iomd too").picks("too", "too")
         phone.type("to too").pauses(caret=0).pauses().type(" ")
         # A capital can be the sign of a name, but not in a field that begins every word with one.
         opens(astra).type("my Dqian ")
@@ -569,7 +581,7 @@ class TheKotlinHalfTest(RecordingTest):
         opens(message_id="message 2").pauses("the glimmerbox was red block ").type("<" * 25 + "one ")
         asked = self.replayed(saved, self.evidence().before)
         for case in self.cases:
-            asked.ask(case, case.word)
+            asked.ask(case, case.word, meant=case.meant)
         asked.write(self.folder / "questions.jsonl", candidates=True)
         return (self.folder / "questions.jsonl").read_text(encoding="utf-8")
 
@@ -660,6 +672,7 @@ class CountsTest(RecordingTest):
 
 class RunTest(RecordingTest):
     writes = {}  # what the app makes of a word; any other stays as typed
+    names, weighs = [], {}  # the kinds of evidence, and the words that a typed one could mean with theirs
 
     def run_script(self, *args):
         """Runs the script; returns (exit code, printed text)."""
@@ -668,8 +681,11 @@ class RunTest(RecordingTest):
         def answers(path):
             lines = [json.loads(line) for line in Path(path).read_text(encoding="utf-8").splitlines()]
             self.questions = [typed for group in lines[1:] for typed in group["typed"]]
-            return {q["id"]: {"written": self.writes.get(q["word"], q["word"]), "row": [], "known": True, "weighed": None, "previous": q["previous"],
-                              "centers": [[0, 0]] * 26, "candidates": []} for q in self.questions}
+            return replay.Answers({q["id"]: {
+                "written": self.writes.get(q["word"], q["word"]), "row": [], "known": True, "previous": "",
+                "centers": [[0, 0]] * 26, "candidates": list(self.weighs.get(q["word"], {})),
+                "evidence": [value for values in self.weighs.get(q["word"], {}).values() for value in values]}
+                for q in self.questions}, self.names, [])
 
         printed = io.StringIO()
         with (mock.patch.object(replay, "run_kotlin", answers),
@@ -748,10 +764,13 @@ class WholeRunTest(RunTest):
         self.phone.open().type("one two ")
         self.phone.open(layout="compact_16_astra").type("three ")
         self.phone.open(app_package=replay.word_evidence.OWN_PACKAGE).type("four ")
+        self.phone.open(git_ref="before the rule", build=190).type("five ")
         self.phone.open(layout="merge_06").type("six ", key_center_x=None)
         self.phone.close()
         _, printed = self.run_script("--json", self.folder / "counts.json")
+        # Only a build with the same rule can be compared.
         self.assertIn("  build 200: the same for 3 of 3 words (100.0%; 2 on QWERTY, 1 on ten keys). ", printed)
+        self.assertNotIn("build 190", printed)
         self.assertIn("\nNot counted: 1 sessions of the whole recording (1 practice in the keyboard's own app).\n", printed)
         covered = json.loads((self.folder / "counts.json").read_text(encoding="utf-8"))["coverage"]
         self.assertEqual({"the width of its layout is not recorded": 1}, covered["words_left_out"])
@@ -767,6 +786,20 @@ class WholeRunTest(RunTest):
         self.assertEqual({"words": 4, "QWERTY": 4, "same": 4}, {k: n for k, n in counts["agreement"]["200"].items() if n})
         for word in ("glimmerbox", "wobblefish", "sta", "sat"):
             self.assertNotRegex(printed + text, rf"\b{word}\b")
+
+    def test_the_words_come_with_what_was_weighed(self):
+        self.two_days()
+        self.names, self.weighs = ["touch", "odds", "typed"], {"sta": {"sta": [-1.0, -30.0, 1.0], "sat": [-2.0, -5.0, 0.0]}}
+        rule = json.loads((SCRIPT_DIR.parent / replay.RULE).read_text(encoding="utf-8"))
+        weight = rule["weights"]["one letter on each key"]
+        words = {word["typed"]: word["candidates"] for word in self.words()}
+        # Best first, only with the evidence there is. Another word than the typed one has to be better by the lead.
+        self.assertEqual([("sat", {"touch": -2.0, "odds": -5.0}), ("sta", {"touch": -1.0, "odds": -30.0, "typed": 1.0})],
+                         [(word["word"], word["evidence"]) for word in words["sta"]])
+        for number, word in zip((-2 * weight["touch"] - 5 * weight["odds"] - rule["lead"],
+                                 -weight["touch"] - 30 * weight["odds"] + weight["typed"]), words["sta"]):
+            self.assertAlmostEqual(number, word["number"], delta=0.001)
+        self.assertEqual([], words["wobblefish"])
 
     def test_the_words_go_only_to_a_private_file_outside_git(self):
         self.two_days()

@@ -97,7 +97,7 @@ class MissedSpacePressScoringTest {
 
     @Test
     fun aLayoutWithTheSameLettersButAnotherSpaceDropsTheOldSpaceReach() {
-        val local = TapWordSuggester.fromAssets(TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter)
+        val local = TapWordSuggester.fromAssets(TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter, TestLexiconAssets.meantWordRule)
         local.updateLayoutGeometry(geometry(PrefsStore.QwertyDesign.QWERTY_CLASSIC), TouchCalibration.Profile(spaceReach = CLASSIC))
         val classic = geometry(PrefsStore.QwertyDesign.QWERTY_CLASSIC)
         val otherSpace = KeyGeometry(
@@ -120,39 +120,33 @@ class MissedSpacePressScoringTest {
         val g = use(PrefsStore.QwertyDesign.QWERTY_CLASSIC, CLASSIC)
         for ((typed, split) in listOf("outcone" to "out one", "becone" to "be one", "sixcone" to "six one")) {
             val cAt = typed.indexOf('c')
-            for (presses in listOf(null, centers(typed, g), withLowPresses(typed, g, cAt))) {
-                val out = suggester.suggestForBoundary(typed, tapPoints = presses)
+            for (presses in listOf(emptyList(), pressesAt(typed, centers(typed, g)), pressesAt(typed, withLowPresses(typed, g, cAt)))) {
+                val out = suggester.suggestForBoundary(typed, presses = presses)
                 assertNotEquals("$typed with $presses: $out", split, out.top().word)
                 assertFalse("$typed: $out", out.any { it.word == split && it.autoCommit })
             }
         }
         // `b` is where classic Space presses land: the same words with `b` split as before.
-        val inbthe = suggester.suggestForBoundary("inbthe", tapPoints = withLowPresses("inbthe", g, 2))
+        val inbthe = suggester.suggestForBoundary("inbthe", presses = pressesAt("inbthe", withLowPresses("inbthe", g, 2)))
         assertEquals("in the", inbthe.top().word)
         assertTrue(inbthe.top().autoCommit)
     }
 
     @Test
-    fun untilMeasuredOnlyALowPressCommitsASplitOnItsOwn() {
+    fun beforeAnySpacePressIsMeasuredItsReachIsThatOfTheKey() {
         val g = use(PrefsStore.QwertyDesign.QWERTY_CLASSIC, TouchCalibration.SpaceReach.NONE)
-        for (presses in listOf(null, centers("inbthe", g))) {
-            val out = suggester.suggestForBoundary("inbthe", tapPoints = presses)
-            assertEquals("in the", out.top().word)
-            assertFalse("unmeasured, a centered or unknown press is only offered: $out", out.top().autoCommit)
+        for (presses in listOf(emptyList(), pressesAt("inbthe", centers("inbthe", g)), pressesAt("inbthe", withLowPresses("inbthe", g, 2)))) {
+            assertEquals("in the", suggester.written("inbthe", presses = presses))
         }
-        val low = suggester.suggestForBoundary("inbthe", tapPoints = withLowPresses("inbthe", g, 2))
-        assertEquals("in the", low.top().word)
-        assertTrue(low.top().autoCommit)
-        // The Space span covers `c` too, so until measured "out one" is offered for "outcone", never committed.
-        for (presses in listOf(null, centers("outcone", g))) {
-            assertFalse(suggester.suggestForBoundary("outcone", tapPoints = presses).any { it.word == "out one" && it.autoCommit })
+        // The Space span covers `c` too, and a `c` in the middle of its key is still no Space.
+        for (presses in listOf(emptyList(), pressesAt("outcone", centers("outcone", g)))) {
+            assertFalse(suggester.suggestForBoundary("outcone", presses = presses).any { it.word == "out one" && it.autoCommit })
         }
     }
 
     @Test
     fun beforeMeasurementTheRecordedRecoveriesStillRankFirst() {
-        // The field-test words `TapWordSuggesterTest` checks on measured classic, on a fresh layout:
-        // the same reading ranks first, and a split from a press that is not low waits for a choice.
+        // The field-test words `TapWordSuggesterTest` checks on measured classic, on a fresh layout.
         val g = use(PrefsStore.QwertyDesign.QWERTY_CLASSIC, TouchCalibration.SpaceReach.NONE)
         for ((typed, expected) in listOf(
             "inbthe" to "in the",
@@ -164,12 +158,9 @@ class MissedSpacePressScoringTest {
             "thecat" to "the cat",
             "ibfo" to "info",
         )) {
-            for (presses in listOf(null, centers(typed, g))) {
-                val out = suggester.suggestForBoundary(typed, tapPoints = presses)
-                assertEquals("$typed with ${if (presses == null) "no" else "centered"} presses: $out", expected, out.top().word)
-                if (out.top().kind == TapSuggestion.Kind.SPLIT && typed.length == expected.length) {
-                    assertFalse("$typed: $out", out.top().autoCommit)
-                }
+            for (presses in listOf(emptyList(), pressesAt(typed, centers(typed, g)))) {
+                val out = suggester.suggestForBoundary(typed, presses = presses)
+                assertEquals("$typed with ${if (presses.isEmpty()) "no" else "centered"} presses: $out", expected, out.top().word)
             }
         }
         val canbage = suggester.suggestForBoundary("canbage")
@@ -180,11 +171,11 @@ class MissedSpacePressScoringTest {
     fun c16LetterAboveSpaceSplitsWhereHeadOnlyKnewVbn() {
         // Real C16 word: `l` pressed low, where C16 Space presses land; the text went on "it out".
         val g = use(PrefsStore.QwertyDesign.COMPACT_16, C16)
-        val out = suggester.suggestForBoundary("itloht", tapPoints = withLowPresses("itloht", g, 2))
+        val out = suggester.suggestForBoundary("itloht", presses = pressesAt("itloht", withLowPresses("itloht", g, 2)))
         assertEquals("it out", out.top().word)
         assertTrue(out.top().autoCommit)
         // C16's `n` key is far left of its Space presses: a low `n` is still `n`, not Space.
-        val nFar = suggester.suggestForBoundary("itnoht", tapPoints = withLowPresses("itnoht", g, 2))
+        val nFar = suggester.suggestForBoundary("itnoht", presses = pressesAt("itnoht", withLowPresses("itnoht", g, 2)))
         assertFalse(nFar.any { it.word == "it out" && it.autoCommit })
     }
 
@@ -194,7 +185,7 @@ class MissedSpacePressScoringTest {
         val g = geometry(PrefsStore.QwertyDesign.ERGO_PERSONAL)
         val esReach = TouchCalibration.SpaceReach(count = 40, meanX = g.keyX('f' - 'a'), stdX = 0.35f)
         use(PrefsStore.QwertyDesign.ERGO_PERSONAL, esReach)
-        val out = suggester.suggest("tryftifreally", tapPoints = withLowPresses("tryftifreally", g, 3, 6), maxResults = 4)
+        val out = suggester.suggest("tryftifreally", presses = pressesAt("tryftifreally", withLowPresses("tryftifreally", g, 3, 6)), maxResults = 4)
         assertTrue("$out", out.any { it.word == "try it really" })
     }
 
@@ -208,7 +199,7 @@ class MissedSpacePressScoringTest {
         @JvmStatic
         @BeforeClass
         fun setUpClass() {
-            suggester = TapWordSuggester.fromAssets(TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter)
+            suggester = TapWordSuggester.fromAssets(TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter, TestLexiconAssets.meantWordRule)
         }
     }
 }

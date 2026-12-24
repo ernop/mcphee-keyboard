@@ -23,6 +23,7 @@ class AutoShorthandTest {
             en30kText = TestLexiconAssets.en30kText,
             bigramsText = TestLexiconAssets.bigramsText,
             lexiconFilter = TestLexiconAssets.lexiconFilter,
+            rule = TestLexiconAssets.meantWordRule,
             commonNamesText = TestLexiconAssets.commonNamesText,
         ).also {
             it.updateUserLists(snap.customWords.values, snap.ignoredWords)
@@ -41,12 +42,11 @@ class AutoShorthandTest {
     @Test
     fun aPunctuatedAutomaticTriggerExpandsThoughItIsProtected() {
         val suggester = suggesterWith(sig)
-        assertTrue(suggester.needsBoundaryAutoCorrectCheck("/sig", "standard", emptySet()))
         val top = suggester.suggestForBoundary("/sig", profile = "standard").first()
         assertEquals("Best regards", top.word)
         assertTrue(top.autoCommit)
         // A protected form without a rule stays as typed.
-        assertFalse(suggester.needsBoundaryAutoCorrectCheck("w/o", "standard", emptySet()))
+        assertEquals("w/o", suggester.written("w/o"))
         // A reverted expansion is not offered again in the session.
         assertFalse(suggester.suggestForBoundary("/sig", profile = "standard", sessionReverted = setOf("/sig")).any { it.word == "Best regards" })
     }
@@ -61,8 +61,7 @@ class AutoShorthandTest {
         for (ch in "see you /sig") shadow.type(ch.toString())
         val word = shadow.activeWord(idx)
         assertEquals("/sig", word)
-        assertTrue(suggester.needsBoundaryAutoCorrectCheck(word!!, "standard", emptySet()))
-        val top = suggester.suggestForBoundary(word, profile = "standard", prefixClause = shadow.textBeforeActiveWord(idx)).first()
+        val top = suggester.suggestForBoundary(word!!, profile = "standard", textBefore = shadow.textBeforeActiveWord(idx)).first()
         assertEquals("Best regards", top.word)
         assertTrue(TypingShadow.matchesLiveText(word, "you /sig", "", idx))
         shadow.replaceWord(word, top.word + " ", idx)
@@ -86,6 +85,5 @@ class AutoShorthandTest {
                     .any { it.word == "on my way" || it.word == "Best regards" },
             )
         }
-        assertFalse(suggester.needsBoundaryAutoCorrectCheck("/sig", "standard", emptySet(), autoShorthand = false))
     }
 }

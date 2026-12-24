@@ -16,7 +16,7 @@ class WordEndWiringTest {
     @Test
     fun spaceMarksAndEnterEndAWordInTheSamePlace() {
         val steps = listOf(
-            "needsBoundaryAutoCorrectCheck(", "suggestForBoundary(", "matchesLiveText(",
+            "suggestForBoundary(", "matchesLiveText(",
             "kind = \"auto_correct\"", "kind = \"suggestion_ignored\"",
         )
         for (step in steps) {
@@ -32,10 +32,9 @@ class WordEndWiringTest {
     @Test
     fun aWordIsChangedOnlyWhereItsEndMayChangeIt() {
         val body = ServiceSource.function("handleBoundaryCommit")
-        val check = "needsBoundaryAutoCorrectCheck("
-        val asked = Regex("""mayChange = .*\bend\.mayChangeWord\(presses, .*\n\s*if \(mayChange && .*""" + Regex.escape(check))
+        val asked = Regex("""mayChange = .*\bend\.mayChangeWord\(presses, .*\n\s*if \(mayChange && suggester != null\) \{\n.*= meantFor\(""")
         assertEquals(2, asked.findAll(body).count())
-        assertEquals("no other check", 2, body.split(check).size - 1)
+        assertEquals("asked nowhere else", 2, body.split("= meantFor(").size - 1)
         assertTrue("nor do the suggestions shown while typing", "val candidate = if (mayChange && currentWord != null) {" in body)
     }
 
@@ -53,7 +52,8 @@ class WordEndWiringTest {
     @Test
     fun theNextEnterActsOnTheTextAsItIs() {
         assertInOrder(
-            "handleBoundaryCommit", "!end.actsAfter(autoEdit)", "sessionRevertedWords.add(", "Enter skipped", "return",
+            "handleBoundaryCommit", "!end.actsAfter(autoEdit)", "sessionRevertedWords.add(", "Enter skipped",
+            "scheduleAnalyze(delayMs = BOUNDARY_ANALYZE_DEBOUNCE_MS)\n                return\n",
             "performEnter(ic, end)",
         )
     }

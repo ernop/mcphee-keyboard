@@ -89,10 +89,6 @@ class TypingShadowTest {
                     val captured = live?.let { TextEditPlanner.ActiveSuggestionBinding.captureBeforeSuffix(field, it.charsBeforeCursor) }
                     assertEquals("text before the word after \"$field\"", captured, shadow.bindingBeforeSuffix())
                 }
-                // A field read gives the previous word a field read's word has.
-                val read = text.substring(0, cut)
-                val previous = TypingShadow().syncFrom(read)
-                TapWordSuggester.extractActiveWord(read, "")?.let { assertEquals("read \"$read\"", it.previousWord, previous) }
             }
         }
     }
@@ -114,13 +110,12 @@ class TypingShadowTest {
             // 25 letters are no word; one Backspace makes them a 24-letter word without a field read.
             val field = lead + "helo" + "x".repeat(21)
             val shadow = TypingShadow()
-            val previous = shadow.syncFrom(field)
+            shadow.syncFrom(field)
             assertNull(shadow.activeWord())
             shadow.deleteLast()
             val liveBefore = field.dropLast(1)
             val live = TapWordSuggester.extractActiveWord(liveBefore, "")!!
             assertEquals(live.word, shadow.activeWord())
-            assertEquals(live.previousWord, previous)
             assertTrue("lead \"$lead\"", tapIsTaken(shadow, liveBefore))
         }
     }

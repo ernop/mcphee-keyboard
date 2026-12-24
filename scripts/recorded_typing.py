@@ -7,7 +7,7 @@ removed from it, only marked deleted, so a word can be followed to the text that
 `cases_of` then gives each word its class and the word that was meant.
 
 It also keeps what the keyboard itself remembered while typing (`Typist`): the presses it still had for
-the word at the caret, the word before it, the words taken back. The names follow KeyboardService.kt.
+the word at the caret and the words taken back. The names follow KeyboardService.kt.
 """
 
 from __future__ import annotations
@@ -385,11 +385,7 @@ class Word:
     ts: int
     typed: str
     before: str  # the text before the caret, this word included
-    trace: Optional[List[Press]]  # the presses of its letters, when the keyboard still held them all
-    held: List[Press]  # each letter's press in the longer buffer (PressBuffer.of)
-    previous: Optional[str]  # the word before it as the keyboard had kept it
-    previous_from_text: bool  # it had to read that word from the text instead
-    previous_at_start: Tuple[Optional[str], bool]  # the same two when its first letter was typed
+    held: List[Press]  # each letter's press as the keyboard still had it (PressBuffer.of)
     taken_back: frozenset  # the words whose correction was undone in this field
     texts_seen: Tuple[int, int]  # the field, and how many of its analysed texts were known by then
     typed_chars: List[Char]
@@ -444,11 +440,8 @@ class Typist:
 
     # What the keyboard forgets when another field takes the focus.
     def new_field(self) -> None:
-        self.trace: List[Press] = []
         self.buffer = PressBuffer()
         self.follows_text = False
-        self.previous: Optional[str] = None
-        self.previous_from_text = True
         self.taken_back: set = set()
         self.texts.append([])
         self.start_message()
@@ -458,7 +451,6 @@ class Typist:
         self.messages.append(self.message)
         self.field = self.message.field
         self.steps, self.whole = [], False
-        self.previous_at_start: Tuple[Optional[str], bool] = (None, True)
         self.last_word: Optional[Word] = None
 
     def drop_attempt(self, why: str) -> None:
@@ -476,13 +468,13 @@ class Typist:
     def forget_caret(self) -> None:
         """The caret is somewhere else; the keyboard finds out where when it reads the field."""
         self.buffer.clear()
-        self.trace, self.follows_text = [], False
+        self.follows_text = False
 
     def read_field(self, ts: int) -> None:
         """After a short pause the keyboard has read what stands at the caret, where it did not know."""
         if self.follows_text or ts - self.last_ts <= FIELD_READ_MS:
             return
-        self.follows_text, self.previous_from_text = True, True
+        self.follows_text = True
         before, after = ("".join(c.ch for c in run) for run in (self.field.run_before(), self.field.run_after()))
         if self.field.active_word():
             self.buffer.resume(before + after, len(before))
@@ -578,21 +570,16 @@ class Typist:
         cut = self.field.chars.index(alive[count - 1]) + 1
         while self.field.chars[cut].born <= last:
             cut += 1
-        steps, whole, start, last = self.steps, self.whole, self.previous_at_start, self.last_word
+        steps, whole, last = self.steps, self.whole, self.last_word
         self.start_message()
         self.field.chars, self.field.caret = ended.field.chars[cut:], ended.field.caret - cut
         ended.field.chars = ended.field.chars[:cut]
         sent = {id(c) for c in ended.field.chars}
         self.message.words = [w for w in ended.words if not any(id(c) in sent for c in w.chars)]
         ended.words = [w for w in ended.words if w not in self.message.words]
-        self.steps, self.whole, self.previous_at_start, self.last_word = steps, whole, start, last
+        self.steps, self.whole, self.last_word = steps, whole, last
         for word in self.message.words:
             word.before = self.field.stood_before(word.typed_chars, word.ts)
-        # The keyboard saw the text change and read the previous word from the empty field.
-        if self.message.words:
-            self.message.words[0].previous, self.message.words[0].previous_from_text = None, True
-        else:
-            self.previous, self.previous_from_text, self.previous_at_start = None, True, (None, True)
 
     def see_word(self, shown: Optional[str], ts: int) -> None:
         """A key recorded another word at the caret than this one: the caret was moved by touch."""
@@ -623,8 +610,7 @@ class Typist:
         self.steps = [step for step in self.steps if step[1] not in letters]
         self.drop_attempt("the text was sent or cleared")
         self.steps, self.whole = own, True
-        self.trace, self.buffer.presses = self.trace[-len(letters):], self.buffer.presses[-len(letters):]
-        self.previous, self.previous_from_text, self.previous_at_start = None, True, (None, True)
+        self.buffer.presses = self.buffer.presses[-len(letters):]
         self.field.chars.insert(self.field.chars.index(letters[0]), Char(" ", letters[0].born))
         self.field.caret += 1
 
@@ -642,13 +628,10 @@ class Typist:
             return
         if self.field.run_before():
             self.drop_attempt("ended by another character")
-        self.trace = []
         if label == " ":
             self.buffer.add_space()
         else:
             self.buffer.clear()
-        self.previous = "".join(c.ch for c in self.field.run_before()) or None
-        self.previous_from_text = False
         self.field.write(label, ts)
 
     def key_long_press(self, r, ts: int, label: str) -> None:
@@ -669,8 +652,6 @@ class Typist:
                 self.texts[-1].append(self.field.text())  # analysed in the pause after each word
             if not any(op == "+" for op, _ in self.steps):
                 self.steps, self.whole = [], True  # only letters of an earlier word were deleted
-                self.previous_at_start = (self.previous, self.previous_from_text or not self.follows_text)
-        self.trace.append(char.press)
         self.buffer.add(char.press)
         self.steps.append(("+", char))
         self.field.insert([char])
@@ -681,7 +662,6 @@ class Typist:
             return
         run = self.field.run_before()
         deleted = self.field.backspace(ts)
-        self.trace = self.trace[:-1]
         self.buffer.drop_last()
         if deleted is None:
             return
@@ -693,7 +673,7 @@ class Typist:
             self.follows_text = False
 
     def key_forward_delete(self, r, ts: int, label: str) -> None:
-        self.trace, self.follows_text = [], False
+        self.follows_text = False
         self.buffer.after_caret = self.buffer.after_caret[1:]
         self.field.forward_delete(ts)
         self.drop_attempt("edited in the middle")
@@ -701,7 +681,6 @@ class Typist:
     def key_enter(self, r, ts: int, label: str) -> None:
         if self.field.run_before():
             self.drop_attempt("ended by Enter")
-        self.trace, self.previous, self.previous_from_text = [], None, False
         self.buffer.clear()
         self.field.write("\n", ts)
 
@@ -729,21 +708,17 @@ class Typist:
         if shown is not None and shown != "".join(c.ch for c in active or []):
             self.drop_attempt("the text was changed by something else")
             self.correct_word(self.field.run_before() + self.field.run_after(), shown, ts)
-            self.trace = []
             self.buffer.clear()
             active = self.field.active_word()
         if active and not self.field.run_after() and label in CHECKED_BOUNDARIES:
             word = self.end_word("space", label, active, ts)
             word.offered = tuple(json.loads(r["suggestions_json"] or "[]"))
         else:
-            word = None
             self.drop_attempt("the caret stood inside the word" if active else "ended by another character")
-        self.trace = []
         if label == " ":
             self.buffer.add_space()
         else:
             self.buffer.clear()
-        self.previous, self.previous_from_text = word.typed if word and label == " " else None, False
         self.field.write(label, ts)
 
     def key_ignored(self, r, ts: int, label: str) -> None:
@@ -755,11 +730,7 @@ class Typist:
         typed = "".join(c.ch for c in active)
         word = Word(
             session=self.id, build=self.build, board=self.board, how=how, boundary=boundary, ts=ts, typed=typed,
-            before=self.field.before(),
-            trace=list(self.trace) if [p.ch for p in self.trace] == list(typed) else None,
-            held=self.buffer.of(typed),
-            previous=self.previous, previous_from_text=self.previous_from_text or not self.follows_text,
-            previous_at_start=self.previous_at_start, taken_back=frozenset(self.taken_back),
+            before=self.field.before(), held=self.buffer.of(typed), taken_back=frozenset(self.taken_back),
             texts_seen=(len(self.texts) - 1, len(self.texts[-1])),
             typed_chars=list(active), chars=list(active), steps=self.steps, whole=self.whole, written=typed)
         self.message.words.append(word)
@@ -790,8 +761,6 @@ class Typist:
             return
         word.chars = word.chars + self.field.replace(old, after, ts)
         word.written = word.changed_to = after
-        if word.boundary == " ":
-            self.previous = after
 
     def taken_back_by_hand(self, before: str, after: str, ts: int) -> None:
         alive = [c for c in self.field.chars[:self.field.caret] if c.alive]
@@ -811,7 +780,7 @@ class Typist:
         if word:
             word.chars = word.chars + new
         self.taken_back.add(after.replace("\u2019", "'").lower())
-        self.trace, self.follows_text, self.undo_ts = [], False, ts
+        self.follows_text, self.undo_ts = False, ts
 
     def picked(self, before: str, after: str, ts: int) -> None:
         run = self.field.run_before() + self.field.run_after()
@@ -1077,10 +1046,7 @@ class Case:
     typed: str
     before: str
     presses: List[Press]
-    trace: Optional[List[Press]]
     held: List[Optional[Press]]
-    previous: Optional[str]
-    previous_from_text: bool
 
 
 def same_word(a: str, b: str) -> bool:
@@ -1180,8 +1146,7 @@ def cases_of(messages: List[Message]) -> Tuple[List[Case], List[Tuple[Word, str]
                 left_out.append((word, meant))
                 continue
             typed, before = word.typed, word.before
-            presses, trace, held = word.presses, word.trace, word.held
-            previous, from_text = word.previous, word.previous_from_text
+            presses, held = word.presses, word.held
             if kind == "fixed_inside":
                 on = typed_on(word)
                 if on is None:
@@ -1189,7 +1154,6 @@ def cases_of(messages: List[Message]) -> Tuple[List[Case], List[Tuple[Word, str]
                     continue
                 typed, presses = on
                 before = (before[:len(before) - len(word.typed)] + typed)[-KEPT_BEFORE_CARET:]
-                trace, held = presses, list(presses)
-                previous, from_text = word.previous_at_start
-            cases.append(Case(word, kind, meant, typed, before, presses, trace, held, previous, from_text))
+                held = list(presses)
+            cases.append(Case(word, kind, meant, typed, before, presses, held))
     return cases, left_out

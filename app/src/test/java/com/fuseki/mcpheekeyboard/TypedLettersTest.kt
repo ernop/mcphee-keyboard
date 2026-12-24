@@ -29,41 +29,27 @@ class TypedLettersTest {
             TestLexiconAssets.en30kText,
             TestLexiconAssets.bigramsText,
             TestLexiconAssets.lexiconFilter,
+            TestLexiconAssets.meantWordRule,
             commonNamesText = TestLexiconAssets.commonNamesText,
         ).also { it.updateLayoutGeometry(astra) }
     }
 
-    /** Types [word] on [geometry]: a tap per letter, or a pick from the popup for the letters at [picked]. */
-    private fun type(word: String, geometry: KeyGeometry = astra, picked: Set<Int> = emptySet()): List<TapStreamBuffer.Entry> {
-        val stream = TapStreamBuffer()
-        word.forEachIndexed { i, ch ->
-            val low = ch.lowercaseChar()
-            val letter = if (i in picked) low else geometry.tapLetterOf(low)
-            val at = SwipePoint(geometry.keyX(low - 'a'), geometry.keyY(low - 'a'))
-            stream.recordChar(if (ch.isUpperCase()) letter.uppercaseChar() else letter, at, chosen = i in picked)
-        }
-        return stream.snapshot()
-    }
+    private fun type(word: String, geometry: KeyGeometry = astra, picked: Set<Int> = emptySet()) = typedOn(geometry, word, picked)
 
     private fun List<TapStreamBuffer.Entry>.text() = joinToString("") { it.ch.toString() }
 
     /** What Space leaves in the text for these presses. */
-    private fun space(presses: List<TapStreamBuffer.Entry>, previous: String? = null, reverted: Set<String> = emptySet()): String {
-        val raw = presses.text()
-        if (!tap.needsBoundaryAutoCorrectCheck(raw, sessionReverted = reverted, presses = presses)) return raw
-        return boundary(presses, previous, reverted).firstOrNull { it.autoCommit }?.word ?: raw
-    }
+    private fun space(presses: List<TapStreamBuffer.Entry>, previous: String = "", reverted: Set<String> = emptySet()): String =
+        tap.written(presses.text(), previous, presses, reverted)
 
     private fun boundary(
         presses: List<TapStreamBuffer.Entry>,
-        previous: String? = null,
+        previous: String = "",
         reverted: Set<String> = emptySet(),
-    ): List<TapSuggestion> = tap.suggestForBoundary(
-        presses.text(), previousWord = previous, tapPoints = presses.map { it.point }, sessionReverted = reverted, presses = presses,
-    )
+    ): List<TapSuggestion> = tap.suggestForBoundary(presses.text(), textBefore = previous, sessionReverted = reverted, presses = presses)
 
     private fun live(presses: List<TapStreamBuffer.Entry>): List<TapSuggestion> =
-        tap.suggest(presses.text(), tapPoints = presses.map { it.point }, presses = presses)
+        tap.suggest(presses.text(), presses = presses)
 
     private fun modelWithUses(word: String, uses: Int): PersonalTypingModel {
         val builder = PersonalTypingModel.Builder(tap::isVerifiedWord)
@@ -167,7 +153,7 @@ class TypedLettersTest {
 
     @Test
     fun aLearnedWordEqualToTheTapLettersCompetesToo() {
-        val builder = PersonalTypingModel.Builder(tap::isVerifiedWord)
+        val builder = PersonalTypingModel.Builder(tap::isVerifiedWord).apply { addOrdinaryText() }
         for (context in listOf("new", "a", "the")) builder.addTypedText("$context hoh there")
         val model = builder.build()
         assertEquals(setOf("hoh"), model.learnedWords)
@@ -180,7 +166,7 @@ class TypedLettersTest {
     @Test
     fun aLearnedWordOfTapLettersGetsItsCapitals() {
         fun learn(word: String) {
-            val builder = PersonalTypingModel.Builder(tap::isVerifiedWord)
+            val builder = PersonalTypingModel.Builder(tap::isVerifiedWord).apply { addOrdinaryText() }
             for (context in listOf("new", "a", "the")) builder.addTypedText("$context $word there")
             tap.updatePersonalModel(builder.build())
             assertEquals(setOf(word.lowercase()), builder.build().learnedWords)
@@ -271,7 +257,6 @@ class TypedLettersTest {
     fun aWordInNoDictionaryIsLeftAloneAndCanBeSavedOnceSpelledOut() {
         val all = type("hokol", picked = setOf(0, 1, 2, 3, 4))
         assertFalse(tap.isKnownWord("hokol"))
-        assertFalse(tap.needsBoundaryAutoCorrectCheck("hokol", presses = all))
         assertEquals("hokol", space(all))
         assertFalse(tap.isUndecidedWord("hokol", all, live(all).map { it.word }))
         // Saved, its keys alone write it.
@@ -368,8 +353,8 @@ class TypedLettersTest {
     fun everyDecodeInTheServiceGetsThePresses() {
         val src = listOf(File("src/main/java"), File("app/src/main/java")).first { it.isDirectory }
         val text = File(src, "com/fuseki/mcpheekeyboard/KeyboardService.kt").readText()
-        val calls = Regex("""suggester\.(suggest|suggestForBoundary|needsBoundaryAutoCorrectCheck)\(""").findAll(text).toList()
-        assertEquals(8, calls.size)
+        val calls = Regex("""(suggester|engine)\.(suggest|suggestForBoundary)\(""").findAll(text).toList()
+        assertEquals(5, calls.size)
         for (call in calls) {
             var depth = 0
             val end = (call.range.last until text.length).first { i ->

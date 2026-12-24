@@ -8,6 +8,7 @@ import com.fuseki.mcpheekeyboard.knowledge.PersonalKnowledgeSnapshot
 import com.fuseki.mcpheekeyboard.knowledge.PersonalKnowledgeStore
 import com.fuseki.mcpheekeyboard.mcphee.AndroidMcPheeAssetLoader
 import com.fuseki.mcpheekeyboard.mcphee.SharedHunspellCache
+import com.fuseki.mcpheekeyboard.suggest.MeantWordRule
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
 import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
@@ -309,7 +310,8 @@ object SwipeEngineHolder {
                     )
                 }
                 val builtDecoder = SwipeDecoder.fromParsed(rawWords, bigrams, lexiconFilter, commonNames)
-                val builtSuggester = TapWordSuggester.fromParsed(rawWords, bigrams, lexiconFilter, commonNames)
+                val rule = MeantWordRule.parse(appContext.assets.open(MeantWordRule.ASSET).bufferedReader().use { it.readText() })
+                val builtSuggester = TapWordSuggester.fromParsed(rawWords, bigrams, lexiconFilter, rule, commonNames)
                 val elapsed = SystemClock.elapsedRealtime() - t0
                 val published = coordinator.publishIfCurrent(generation, builtDecoder, builtSuggester) {
                     _state.value = RuntimeState(

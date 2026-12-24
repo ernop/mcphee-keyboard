@@ -5,7 +5,6 @@ import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
 import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
 import java.nio.file.Files
@@ -24,15 +23,13 @@ class TapStreamBufferTest {
         for (i in word.indices) {
             buf.recordChar(word[i], pts[i])
         }
-        // Commit a Space; trace for "hellp" doesn't match while trailing Space is at tail.
+        // After a Space the caret is no longer behind "hellp".
         buf.recordSpace()
-        assertNull(buf.traceForWord("hellp"))
+        assertEquals(List(5) { null }, buf.pressesOf("hellp").map { it.point })
 
         // Backspace across the Space restores all 5 exact tap coordinates for "hellp".
         buf.popLast()
-        val restored = buf.traceForWord("hellp")
-        assertNotNull("Expected tap coordinates preserved after backspacing Space", restored)
-        assertEquals(pts, restored)
+        assertEquals(pts, buf.pressesOf("hellp").map { it.point })
     }
 
     private fun at(x: Float) = SwipePoint(x, 0f)
@@ -69,7 +66,7 @@ class TapStreamBufferTest {
         assertEquals("a word typed elsewhere", "cold", chosenIn("cold", buf.pressesOf("cold")))
         buf.resumeWord("hot")
         assertEquals("Hot", chosenIn("hot", buf.pressesOf("hot")))
-        assertEquals("the touches are back too", listOf(1f, 2f, 3f), buf.traceForWord("hot")?.map { it.x })
+        assertEquals("the touches are back too", listOf(1f, 2f, 3f), buf.pressesOf("hot").map { it.point?.x })
         // Deleting and typing on goes on from there.
         buf.popLast()
         buf.recordChar('p', at(4f), chosen = true)
@@ -135,7 +132,7 @@ class TapStreamBufferTest {
         buf.clear()
         buf.resumeWord("Hole")
         assertEquals(List(4) { true }, whole("Hole"))
-        assertNull("it has no touches", buf.traceForWord("Hole"))
+        assertEquals("it has no touches", List(4) { null }, buf.pressesOf("Hole").map { it.point })
         // A letter typed after it is a tap like any other, and Backspace leaves the rest as it was.
         buf.recordChar('s', at(3f))
         assertEquals(listOf(true, true, true, true, false), whole("Holes"))
@@ -166,7 +163,6 @@ class TapStreamBufferTest {
         buf.clear()
         buf.resumeWord("hi")
         assertEquals(listOf(false, false), buf.pressesOf("hi").map { it.isKnown })
-        assertNull("no touches either", buf.traceForWord("hi"))
         // Tapping the letters of a word that was spelled out does not undo its picks, nor take them over.
         buf.clear()
         buf.recordChar('h', at(3f), chosen = true)
@@ -201,7 +197,7 @@ class TapStreamBufferTest {
         buf.recordSpace()
         buf.resumeWord("ho")
         assertEquals("Ho", chosenIn("ho", buf.pressesOf("ho")))
-        assertEquals(listOf(1f, 2f), buf.traceForWord("ho")?.map { it.x })
+        assertEquals(listOf(1f, 2f), buf.pressesOf("ho").map { it.point?.x })
         buf.recordChar('t', at(3f))
         assertEquals("Hot", chosenIn("hot", buf.pressesOf("hot")))
         // The same after a comma or Enter, and when the editor reported the change in between.
@@ -216,6 +212,7 @@ class TapStreamBufferTest {
             TestLexiconAssets.en30kText,
             TestLexiconAssets.bigramsText,
             TestLexiconAssets.lexiconFilter,
+            TestLexiconAssets.meantWordRule,
         )
 
         assertEquals("beautiful", suggester.suggestCrossSpaceMerge("beauti", "ful"))

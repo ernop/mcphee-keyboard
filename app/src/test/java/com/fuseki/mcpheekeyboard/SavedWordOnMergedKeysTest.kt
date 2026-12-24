@@ -19,7 +19,7 @@ class SavedWordOnMergedKeysTest {
 
     private fun suggester(design: PrefsStore.QwertyDesign): Pair<TapWordSuggester, KeyGeometry> {
         val geom = KeyboardLayout.computeKeyGeometry(design)
-        val s = TapWordSuggester.fromAssets(TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter)
+        val s = TapWordSuggester.fromAssets(TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter, TestLexiconAssets.meantWordRule)
         s.updateLayoutGeometry(geom, TouchCalibration.EMPTY)
         return s to geom
     }
@@ -34,8 +34,8 @@ class SavedWordOnMergedKeysTest {
         return word.map { typed.getValue(it) }.joinToString("") to word.map { SwipePoint(geom.keyX(it - 'a'), geom.keyY(it - 'a')) }
     }
 
-    private fun spaceWrites(s: TapWordSuggester, raw: String, taps: List<SwipePoint>, previous: String?): String {
-        val res = s.suggestForBoundary(raw, previousWord = previous, tapPoints = taps)
+    private fun spaceWrites(s: TapWordSuggester, raw: String, taps: List<SwipePoint>, previous: String): String {
+        val res = s.suggestForBoundary(raw, textBefore = previous, presses = pressesAt(raw, taps))
         return res.firstOrNull()?.takeIf { it.autoCommit }?.word ?: raw
     }
 
@@ -56,6 +56,7 @@ class SavedWordOnMergedKeysTest {
         val (s, geom) = suggester(design)
         val (raw, taps) = type(design, geom, "you")
         val learned = PersonalTypingModel.Builder(s::isVerifiedWord).apply {
+            addOrdinaryText()
             for ((i, before) in listOf("well", "and", "so", "but").withIndex()) {
                 addTypedText("$before $raw ${listOf("then", "now", "too", "again")[i]}", sessionId = i + 1L)
             }
