@@ -266,7 +266,9 @@ class BackfillPersonalDictTest(unittest.TestCase):
                         (3, 7, None, "session_close", "legacy"), (4, 8, None, "enter_send", "sent"),
                         (5, 8, None, "session_close", "sent")])
             docs, _ = mod.mine_phone_telemetry(db)
-        self.assertEqual([["kept"], ["legacy"], ["sent"], ["continued"]], [tokens for _, tokens, _ in docs])
+        self.assertEqual([["kept"], ["legacy"], ["sent"], ["continued"]], [typed.doc[1] for typed in docs])
+        # A message lasts from its first session's start to its last one's end.
+        self.assertEqual([(10, 21), (30, 31), (40, 41), (50, 61)], [(t.start_ms, t.end_ms) for t in docs])
 
     def test_only_the_words_the_keyboard_wrote_in_another_app_count(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -286,7 +288,7 @@ class BackfillPersonalDictTest(unittest.TestCase):
                              (4, "voice_commit", "gone", "pasted text", "unverified")])
             docs, left_out = mod.mine_phone_telemetry(db)
         self.assertEqual([["typed", "here"], [None, "long", None, None, None],
-                          ["hello", "swiped", "and", "dictated", "words"]], [d[1] for d in docs])
+                          ["hello", "swiped", "and", "dictated", "words"]], [typed.doc[1] for typed in docs])
         self.assertEqual({"no_session": {"texts": 1, "words": 4}, "practice_or_own_app": {"texts": 2, "words": 6},
                           "spans_the_window": {"texts": 0, "words": 0},
                           "nothing_the_keyboard_wrote": {"texts": 1, "words": 2},
@@ -309,7 +311,8 @@ class BackfillPersonalDictTest(unittest.TestCase):
             docs, _ = mod.mine_phone_telemetry(phone_db(Path(temp), sessions, drafts, corrections))
         # A text of which the keyboard wrote nothing is no document.
         self.assertEqual({m: kept for m, kept in expected.items() if any(kept)},
-                         {doc_id.removeprefix("phone:msg:"): [t and t.lower() for t in toks] for doc_id, toks, _ in docs})
+                         {doc_id.removeprefix("phone:msg:"): [t and t.lower() for t in toks]
+                          for _, _, (doc_id, toks, _) in docs})
 
     def test_a_spec_pattern_matches_what_it_matches_in_javascript(self):
         for space in " \t\x0b\u00a0\u2009\u2028\u3000\ufeff":
@@ -341,6 +344,7 @@ class BackfillPersonalDictTest(unittest.TestCase):
         for name in ("WRITTEN_KINDS", "PRESS_EVENTS", "EDIT_EVENTS", "DOUBT_EVENTS"):
             listed = model.split(f"val {name} = listOf(", 1)[1].split(")", 1)[0]
             self.assertEqual(list(getattr(mod, name)), re.findall(r'"([a-z_]+)"', listed), name)
+        self.assertEqual(mod.word_evidence.SELECTION_EVENTS, set(mod.DOUBT_EVENTS))
 
     def test_a_message_typed_across_the_cutoff_is_in_neither_window(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -352,8 +356,8 @@ class BackfillPersonalDictTest(unittest.TestCase):
                 (5, 400, "continued later on", "d", None, "organic", "app", 410)])
             before, left_before = mod.mine_phone_telemetry(db, (0, 200))
             after, left_after = mod.mine_phone_telemetry(db, (200, 2**62))
-        self.assertEqual([["before", "the", "cutoff"]], [d[1] for d in before])
-        self.assertEqual([["after", "the", "cutoff"]], [d[1] for d in after])
+        self.assertEqual([["before", "the", "cutoff"]], [typed.doc[1] for typed in before])
+        self.assertEqual([["after", "the", "cutoff"]], [typed.doc[1] for typed in after])
         self.assertEqual({"texts": 2, "words": 6}, left_before["spans_the_window"])
         self.assertEqual({"texts": 2, "words": 6}, left_after["spans_the_window"])
 
@@ -366,7 +370,7 @@ class BackfillPersonalDictTest(unittest.TestCase):
                              (2, "backward_fix_accepted", "teh", "the")])
             pc = pc_db(Path(temp), edits=[("hte", "the")])
             corrected = mod.word_evidence.load_hand_corrections(pc, phone)
-        self.assertEqual({"wrold": 1, "hte": 1}, dict(corrected))
+        self.assertEqual([(1, "hte"), (1, "wrold")], sorted(corrected))
 
     def test_the_phones_rule_for_ordinary_typing_is_the_apps_own(self):
         kotlin = (mod.REPO_ROOT / "app/src/main/java/com/fuseki/mcpheekeyboard/telemetry/TelemetryStore.kt").read_text()

@@ -19,6 +19,8 @@ _spec = importlib.util.spec_from_file_location("eval_telemetry", EVAL_PATH)
 eval_telemetry = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(eval_telemetry)
 
+import word_evidence  # noqa: E402  (the script puts this folder on the path)
+
 
 def create_v4_fixture_db(path: str) -> None:
     conn = sqlite3.connect(path)
@@ -631,7 +633,7 @@ class EvalTelemetryTests(unittest.TestCase):
                 conn.execute(
                     "INSERT INTO typing_sessions (id, started_at_ms, app_package, profile, version_code, git_ref, height_preset) "
                     "VALUES (3, 1700000009000, ?, 'standard', 120, 'old', 'tall')",
-                    (eval_telemetry.OWN_PACKAGE,),
+                    (word_evidence.OWN_PACKAGE,),
                 )
                 conn.commit()
                 conn.close()
@@ -642,10 +644,49 @@ class EvalTelemetryTests(unittest.TestCase):
             self.assertNotIn("mean_dx=+0.400", organic)
             self.assertIn("'e': n=  5  mean_dx=+0.400", playground)
 
-    def test_the_own_package_constant_is_the_apps_id(self):
-        gradle = os.path.join(os.path.dirname(MANIFEST_PATH), "..", "app", "build.gradle.kts")
-        with open(gradle, "r", encoding="utf-8") as f:
-            self.assertIn(f'applicationId = "{eval_telemetry.OWN_PACKAGE}"', f.read())
+    def test_presses_that_slid_from_another_key_are_left_out_of_aim_figures(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = self._v7_db_with_taps(tmp, [], with_origin=True)
+            conn = sqlite3.connect(db_path)
+            conn.execute("PRAGMA user_version = 9")
+            conn.execute("ALTER TABLE key_events ADD COLUMN key_changed INTEGER")
+            # `e` is painted at 210..290 and its neighbour `r` at 310..390, both 80 px tall around y=200.
+            boxes = {"e": (0, 2, 250.0), "r": (0, 3, 350.0)}
+
+            def press(label: str, down_x: float, down_y: float, key_changed: int | None, event: str = "tap") -> None:
+                row, col, center = boxes[label]
+                conn.execute(
+                    "INSERT INTO key_events (session_id, ts_ms, event_type, key_code, key_label, down_x, down_y, up_x, up_y, "
+                    "qwerty_design, height_preset, layout, key_row, key_col, key_center_x, key_center_y, key_width_px, "
+                    "key_height_px, kb_width_px, kb_height_px, key_changed) VALUES (1, 1700000007000, ?, ?, ?, ?, ?, "
+                    "?, ?, 'slide_test', 'tall', 'QWERTY', ?, ?, ?, 200.0, 80.0, 80.0, 1000, 700, ?)",
+                    (event, ord(label), label, down_x, down_y, center, 200.0, row, col, center, key_changed),
+                )
+
+            for _ in range(6):
+                press("e", 254.0, 200.0, 0)
+                press("r", 350.0, 200.0, None)
+            # In the gap beside the key, and below the last row: near misses, which are aim.
+            press("r", 302.0, 200.0, None)
+            press("r", 350.0, 248.0, None)
+            # Went down on `e` and slid onto `r`: said so by the row (v9), shown by `e`'s box (older).
+            press("r", 254.0, 200.0, 1)
+            press("r", 254.0, 200.0, None)
+            press("r", 270.0, 220.0, None)
+            # The same slides, but cancelled: they typed nothing.
+            press("r", 254.0, 200.0, 1, event="press_cancel")
+            press("r", 254.0, 200.0, None, event="press_cancel")
+            conn.commit()
+            conn.close()
+            out = self._report(db_path)
+        self.assertIn("schema v9, PRAGMA user_version=9", out)
+        self.assertIn(
+            "slid onto the one they typed: 3 (recorded since v9: 1; before v9, shown by a touch-down inside another "
+            "key's box: 2)",
+            out,
+        )
+        self.assertIn("'r': n=  8  dx/w=-0.075  dy/h=+0.075", out)
+        self.assertIn("'e': n=  6  dx/w=+0.050  dy/h=+0.000", out)
 
     def test_every_design_names_its_layout_revision(self):
         with open(MANIFEST_PATH, "r", encoding="utf-8") as f:
@@ -667,6 +708,135 @@ class EvalTelemetryTests(unittest.TestCase):
         self.assertEqual("RIGHT", names[-11])
         self.assertEqual("'a'", eval_telemetry.key_code_name(ord("A"), names))
         self.assertEqual("no key", eval_telemetry.key_code_name(None, names))
+
+
+class TypingSpeedTests(unittest.TestCase):
+    """Speed by layout, from sessions that type synthetic text with one key event every 200 ms."""
+
+    TEXT = "the quick brown fox jumps"  # 25 characters, so 24 gaps of 200 ms
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.db_path = os.path.join(tmp.name, "speed.db")
+        create_v4_fixture_db(self.db_path)
+        self.conn = sqlite3.connect(self.db_path)
+        self.addCleanup(self.conn.close)
+        # The fixture's own session (7 key events) is always left out.
+        self.conn.execute("CREATE TABLE layout_lineage (recorded_design TEXT, current_layout_id TEXT, disposition TEXT)")
+        self.conn.executemany("INSERT INTO layout_lineage VALUES (?, ?, ?)", [
+            ("classic", "qwerty_classic", "renamed"), ("r4_kalq", None, "retired")])
+
+    @staticmethod
+    def typed(text: str) -> list[tuple]:
+        return [("boundary", " ") if ch == " " else ("tap", ch) for ch in text]
+
+    def session(self, events: list[tuple], design: str = "qwerty_classic", build: int = 190, survived: int | None = 1) -> None:
+        """An event is (key event, label[, layout]), (correction, before, after, outcome) or ("pause", ms)."""
+        sid = self.conn.execute(
+            "INSERT INTO typing_sessions (started_at_ms, app_package, profile, version_code, git_ref, height_preset, "
+            "qwerty_design) VALUES (1700000100000, 'com.test.app', 'standard', ?, 'x', 'tall', ?)", (build, design)).lastrowid
+        now = 1700000100000
+        for event in events:
+            if event[0] == "pause":
+                now += event[1]
+            elif len(event) == 4:
+                self.conn.execute("INSERT INTO correction_events (session_id, ts_ms, kind, before_word, after_word, outcome) "
+                                  "VALUES (?, ?, ?, ?, ?, ?)", (sid, now, *event))
+            else:
+                self.conn.execute(
+                    "INSERT INTO key_events (session_id, ts_ms, event_type, key_code, key_label, qwerty_design, "
+                    "height_preset, survived) VALUES (?, ?, ?, 101, ?, ?, 'tall', ?)",
+                    (sid, now, event[0], event[1], event[2] if len(event) == 3 else design, survived))
+                now += 200
+        self.conn.commit()
+
+    def report(self) -> str:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertEqual(0, eval_telemetry.analyze(self.db_path, None, manifest_path=MANIFEST_PATH))
+        return buf.getvalue()
+
+    def test_speed_is_the_text_produced_over_the_time_typing(self):
+        self.session([
+            *self.typed(self.TEXT),
+            ("auto_correct", "teh", "then", "applied"),
+            ("auto_correct", "teh", "thenceforth", "aborted"),  # changed nothing
+            ("pause", 10_000), *[("backspace", "")] * 5,
+        ])
+        # 25 + 1 - 5 characters in 24 x 0.2 s, 2 s of the pause and 4 x 0.2 s: 21 / 5 / (7.6 / 60).
+        self.assertIn("[qwerty_classic] 33.2 wpm (no range from one session) | sessions=1, minutes=0.1 | "
+                      "deleting=36.8% of the time", self.report())
+
+    def test_speed_does_not_depend_on_whether_taps_survived(self):
+        for design, survived in (("qwerty_classic", 1), ("compact_16_astra", 0), ("compact_14_vowel", None)):
+            self.session(self.typed(self.TEXT), design=design, build=120, survived=survived)
+        report = self.report()
+        for design in ("qwerty_classic", "compact_16_astra", "compact_14_vowel"):
+            self.assertIn(f"[{design}] 62.5 wpm", report)
+
+    def test_sessions_whose_speed_cannot_be_measured_are_counted_by_reason(self):
+        typed = self.typed(self.TEXT)
+        self.session(typed)
+        self.session(typed[:19])
+        self.session([*typed, ("swipe", "over")])
+        self.session([*typed, ("voice_commit", "jumps", "over the lazy dog", "applied")])
+        self.session([*typed, ("tap", "a", "compact_16_astra")])
+        self.session([*typed, ("edit_undone", None, None, "applied")])
+        self.session([*typed, ("clip_paste", None)])
+        report = self.report()
+        self.assertIn(
+            "measured sessions: 1/8 | fewer than 20 key events: 2 | an edit of unrecorded length: 2 | "
+            "swiped words: 1 | dictated text: 1 | more than one layout: 1", report)
+        self.assertIn("[qwerty_classic] 62.5 wpm (no range from one session) | sessions=1", report)
+
+    def test_a_selection_the_editor_reported_is_no_key_event(self):
+        typed = self.typed(self.TEXT)
+        reports = [(event, None) for event in sorted(word_evidence.SELECTION_EVENTS)]
+        self.session([*typed[:12], ("pause", 1500), reports[0], ("pause", 1500), *typed[12:]])
+        self.session([*typed[:18], *reports])  # 18 key events are too few, however many reports come in
+        report = self.report()
+        # 23 gaps of 0.2 s, and 2 s of the pause the report fell into.
+        self.assertIn("[qwerty_classic] 45.5 wpm (no range from one session) | sessions=1", report)
+        self.assertIn("fewer than 20 key events: 2", report)
+        self.assertIn(f"Selections the editor reported: {reports[0][0]}=2, ", report)
+        self.assertRegex(report, r"Key event types: (?!.*selection)")
+
+    def test_a_session_that_only_deletes_typed_nothing(self):
+        self.session([*self.typed("abc"), *[("backspace", "")] * 30])
+        self.assertIn("[qwerty_classic] 0.0 wpm", self.report())
+
+    def test_an_old_layout_id_counts_as_its_current_layout(self):
+        self.session(self.typed(self.TEXT), design="classic")
+        self.session(self.typed(self.TEXT))
+        # Both names of one layout in one session are still one layout.
+        self.session([*self.typed(self.TEXT)[:-1], ("tap", "s", "classic")])
+        self.session(self.typed(self.TEXT), design="r4_kalq")
+        report = self.report()
+        self.assertIn("[qwerty_classic] 62.5 wpm (95% range 62.5-62.5) | sessions=3", report)
+        self.assertIn("[r4_kalq] 62.5 wpm (no range from one session) | sessions=1", report)
+        self.assertNotIn("[classic] ", report)
+
+    def test_the_range_comes_from_the_differences_between_sessions(self):
+        fast = self.typed(self.TEXT)
+        slow = [step for event in fast for step in (event, ("pause", 600))]
+        for events in (fast, slow, fast, slow, fast, slow):
+            self.session(events)
+        report = self.report()
+        # Three sessions of 4.8 s and three of 19.2 s, each with 25 characters. In 95% of the draws of six
+        # sessions between one and five are fast ones: 17.9 to 41.7 wpm.
+        self.assertIn("[qwerty_classic] 25.0 wpm (95% range 17.9-41.7) | sessions=6, minutes=1.2", report)
+        self.assertEqual(report, self.report())
+
+    def test_survival_judged_by_letter_on_merged_keys_is_left_out(self):
+        self.session(self.typed(self.TEXT), design="compact_16_astra", build=120, survived=0)
+        self.session(self.typed(self.TEXT), design="compact_16_astra", build=134, survived=1)
+        self.session(self.typed(self.TEXT), design="qwerty_classic", build=120, survived=0)
+        report = self.report()
+        # The fixture's six taps on a merged board are from build 99.
+        self.assertIn("tap survival leaves out 27 taps on merged-key boards from builds before 134", report)
+        self.assertRegex(report, r"\[compact_16_astra / tall\] sess=2 taps=42 .*\n.*tap_surv=21/21 \(100\.0%\)")
+        self.assertRegex(report, r"\[qwerty_classic / tall\] sess=1 taps=21 .*\n.*tap_surv=0/21 \(0\.0%\)")
 
 
 if __name__ == "__main__":

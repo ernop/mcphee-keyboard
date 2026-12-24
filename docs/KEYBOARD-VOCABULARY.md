@@ -143,6 +143,35 @@ builds since 110 and 91% on earlier ones; in the others, 1 to 8%. On earlier bui
 contradicts the presses mostly after a Backspace past the typed letters, or where letters joined a
 word already in the field. The plan's summary gives these counts under `phone_left_out`.
 
+### Which phone text was entered
+
+The layout optimizer needs whole sentences, so it uses a session's text whole or not at all. When a
+session ends, the phone records all the text its field holds (`final_text`), which may be a document
+written long before. `session_texts` in [`scripts/word_evidence.py`](../scripts/word_evidence.py) says
+which text was entered in a session. The import and the score of every typed word do not use it: they
+count single words, as above, also those typed into a reopened document.
+
+- Since telemetry schema v9 the app measures it: `entered_text`, valid where `entered_text_basis` is
+  `measured`. Sessions with an `unknown:` basis or a `content_withheld` reason are left out.
+- A session from before v9 counts when its text, white space at both ends aside, is no longer than
+  what its recorded events can leave in an empty field; one character more and it is left out whole.
+  Typed characters and Enter add their length, and Backspace and Del take one away, never below 0. A
+  swiped word adds its length and one space, and a correction the difference it made. A tapped
+  suggestion may add one space more, and a predicted word or dictated text two.
+- A session from before v9 is left out when text of unrecorded length was put in: a paste, a snippet,
+  a return from Writer, an AI edit, "fix all" or an undo.
+- Text typed in this app itself (Trainer, playground) never counts.
+
+The optimizer prints how many sessions and words it used and left out, and why. On the pull of
+2026-12-23 the rule uses 857 sessions with 8,530 words. It leaves out 830 sessions (53,434 words)
+longer than their events account for, 27 (562 words) with text of unrecorded length and 8 (128 words)
+typed in the app; 131 more had something typed but no text recorded.
+
+Check against the app's own snapshots of the field during typing, which 290 of the 857 sessions have:
+268 show no earlier text, in 21 the earlier text was gone at the end, and one may still hold 37
+characters of it. Of the 335 checkable sessions left out as too long, 312 did hold earlier text; the
+other 23 were probably typed whole.
+
 ### When a spelling counts as a word
 
 [`scripts/word_evidence.py`](../scripts/word_evidence.py) decides for each spelling the bundled
@@ -192,15 +221,17 @@ and leave existing device entries in place. A Contacts read that fails reports
 ## Scoring every typed word
 
 `python3 scripts/score-typed-words.py` types every word the keyboard wrote in phone texts of the
-last `--days` days through the app's Space check, which knows only what was typed and sent before
-that. The words are those the import counts (above); a message typed across the cutoff is in neither
-part, and mail counts as known only when it was sent before the cutoff. `overrides.json` records no
-dates, so it judges which spellings are words but teaches the check nothing before the cutoff. It scores words outside the dictionaries as
+last `--days` days through the app's Space check. For the words of a text the check knows what had
+been typed on the phone, corrected by hand and sent as mail when that text was begun: no word is
+scored with knowledge of itself or of later text. The words are those the import counts (above); a
+message begun before the period is not scored. `overrides.json` records no dates, so it judges which
+spellings are words but teaches the check nothing. The script scores words outside the dictionaries as
 their own group and states how many typed words it left out, so a word the keyboard lacks lowers the
 score instead of vanishing from it. Quote this score, not one over dictionary words only, when
 comparing layouts or decoder changes.
 
-Result of 2026-12-23 for the 3 days from 2026-12-20 18:34: the keyboard wrote 2,271 words in phone
+Result of 2026-12-23 for the 3 days from 2026-12-20 18:34, when the script still froze the knowledge at
+the start of the 3 days: the keyboard wrote 2,271 words in phone
 texts, 2,072 scored (91.2%); left out are 154 typos, unproven spellings or single letters outside the
 dictionaries, and 45 with an apostrophe, digit or hyphen. Not counted are 48 texts of which it wrote
 nothing (11,716 words), 13,122 words it did not write in 67 others, and 2 practice texts. Share of

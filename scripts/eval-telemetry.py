@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline analyzer for pulled McPhee Keyboard telemetry SQLite databases (schema v1..v6).
+"""Offline analyzer for pulled McPhee Keyboard telemetry SQLite databases (schema v1..v9).
 
 Reads `mcphee_telemetry.db` in read-only URI mode and loads canonical 2D letter coordinates for
 ALL keyboard designs from the single authoritative manifest `eval/layout-geometry.json` (verified
@@ -12,21 +12,28 @@ Key guarantees:
   from mixed clock domains, and reports exact exclusion counts alongside every aggregate.
 - Never pools rendered key-box fractions (`dx/w`) with canonical key-unit offsets (`cx - kx`).
 - Reports v4 UI feedback impressions & latency (`feedback_impressions`), physical touch contact
-  ellipse / posture (`touch_angle_rad`, `touch_major_px`, `pitch_deg`, `roll_deg`), net throughput
-  and repair-time share, and message progression / shadow-buffer integrity (`message_revisions`).
+  ellipse / posture (`touch_angle_rad`, `touch_major_px`, `pitch_deg`, `roll_deg`), and message
+  progression / shadow-buffer integrity (`message_revisions`).
+- Reports typing speed per layout from what sessions typed, deleted and corrected, with the number
+  of sessions and minutes behind it, a 95% range and the sessions left out.
 - Reports v6 cancelled key presses (`press_cancel` rows): why each press typed nothing, which key
   the finger ended on, and how often that key's presses end this way in sessions that record them.
+- Aim figures leave out presses whose finger went down on another key than the one they typed.
 """
 
 import argparse
 import json
 import math
 import os
+import random
 import sqlite3
 import sys
 from collections import Counter, defaultdict
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, SCRIPT_DIR)
+from word_evidence import SELECTION_EVENTS, correction_length_change, key_length_change, session_origin  # noqa: E402
+
 DEFAULT_MANIFEST_PATH = os.path.normpath(os.path.join(SCRIPT_DIR, "..", "eval", "layout-geometry.json"))
 
 LEGACY_QWERTY_DESIGNS = {
@@ -97,6 +104,16 @@ def load_geometry_ids(manifest_path: str = DEFAULT_MANIFEST_PATH) -> dict[str, s
     return out
 
 
+def load_merged_design_ids(manifest_path: str = DEFAULT_MANIFEST_PATH) -> set[str]:
+    """Every current or archived design that puts several letters on one key."""
+    out: set[str] = set()
+    archive_path = os.path.join(os.path.dirname(manifest_path), "layout-geometry-archive.json")
+    for path in (manifest_path, archive_path):
+        with open(path, "r", encoding="utf-8") as f:
+            out.update(design_id for design_id, spec in json.load(f)["designs"].items() if spec["hasMergedKeys"])
+    return out
+
+
 def load_historical_design_ids(manifest_path: str = DEFAULT_MANIFEST_PATH) -> set[str]:
     """Every layout id recorded before the reorganization, renamed or retired (`LayoutLineage`)."""
     with open(manifest_path, "r", encoding="utf-8") as f:
@@ -116,21 +133,6 @@ def current_form_geometry_id(stored: str | None, historical_design_ids: set[str]
 
 
 SESSION_ORIGINS = ("organic", "trainer", "playground")
-OWN_PACKAGE = "com.fuseki.mcpheekeyboard"
-
-
-def session_origin(row: sqlite3.Row, sess_cols: set[str]) -> str:
-    """Where a session was typed, as the keyboard's own queries classify it (`organicSession`).
-
-    Before v8 no origin was recorded, and the v8 migration tags every older session organic,
-    this app's own playground included, so a session typed in this app is playground practice.
-    A session with no recorded package stays organic."""
-    recorded = row["session_origin"] if "session_origin" in sess_cols else None
-    if recorded and recorded != "organic":
-        return recorded
-    if row["app_package"] == OWN_PACKAGE:
-        return "playground"
-    return "organic"
 
 
 def load_key_code_names(manifest_path: str = DEFAULT_MANIFEST_PATH) -> dict[int, str]:
@@ -153,11 +155,8 @@ def key_code_name(code: int | None, names: dict[int, str]) -> str:
 
 
 # Rows that are not one completed press of their key_code: long_press stores the chosen
-# character, swipe/trackpad/backspace_swipe are drags, press_cancel typed nothing, and
-# unexpected_selection, selection_at_known_caret, unsynced_selection and own_move_selection are
-# selection changes with no press.
-NOT_A_COMPLETED_PRESS = {"press_cancel", "long_press", "swipe", "swipe_failed", "trackpad", "backspace_swipe",
-                         "unexpected_selection", "selection_at_known_caret", "unsynced_selection", "own_move_selection"}
+# character, swipe/trackpad/backspace_swipe are drags, and press_cancel typed nothing.
+NOT_A_COMPLETED_PRESS = {"press_cancel", "long_press", "swipe", "swipe_failed", "trackpad", "backspace_swipe"}
 # Slide-typing traces that reached release (decoded or not).
 COMPLETED_SLIDE = {"swipe", "swipe_failed"}
 
@@ -282,6 +281,74 @@ def report_press_cancels(
         )
 
 
+# The first installed build that judges a tap on a merged key by the key (75b01d1).
+MERGED_SURVIVAL_BUILD = 134
+
+
+def tap_survival(row: sqlite3.Row, session: sqlite3.Row | None, merged_designs: set[str]) -> int | None:
+    """1 when what a tap typed was kept, 0 when it was deleted or replaced, None when that is not known.
+
+    Older builds compared letters, so on a board with merged keys a word that came out with another
+    letter of the same key marked its taps as replaced; there the recorded value says nothing."""
+    if row["qwerty_design"] in merged_designs and (
+        session is None or session["version_code"] < MERGED_SURVIVAL_BUILD
+    ):
+        return None
+    return row["survived"]
+
+
+KEY_BOX_COLUMNS = {"key_row", "key_col", "key_center_x", "key_center_y", "key_width_px", "key_height_px"}
+
+
+def presses_begun_on_another_key(
+    key_events: list[sqlite3.Row],
+    session_by_id: dict[int, sqlite3.Row],
+    key_cols: set[str],
+) -> tuple[set[int], set[int]]:
+    """Row ids of presses whose touch-down was on another key than the one they typed, so that it says
+    nothing about aim at that key: those v9 recorded so (`key_changed`), and older ones shown so.
+
+    Before v9 a finger that slid onto a neighbour was stored like any press. Its touch-down shows the
+    slide when it is outside the recorded key's painted box and inside another key's, as painted on the
+    same board. In a gap, or past the last row, it shows nothing, and the press stays."""
+    has_flag = "key_changed" in key_cols
+    typed = [r for r in key_events if r["event_type"] != "press_cancel"]
+    recorded = {r["id"] for r in typed if has_flag and r["key_changed"] == 1}
+    if not KEY_BOX_COLUMNS <= key_cols:
+        return recorded, set()
+
+    def board(r: sqlite3.Row) -> tuple:
+        session = session_by_id.get(r["session_id"])
+        return (
+            session["version_code"] if session is not None else None,
+            r["qwerty_design"], r["height_preset"], r["number_row"],
+            (r["layer_before"] if "layer_before" in key_cols else None) or r["layout"],
+            r["kb_width_px"], r["kb_height_px"],
+            r["adapted_active"] if "adapted_active" in key_cols else None,
+        )
+
+    def inside(r: sqlite3.Row, box: tuple[float, float, float, float]) -> bool:
+        cx, cy, w, h = box
+        return abs(r["down_x"] - cx) <= w / 2 and abs(r["down_y"] - cy) <= h / 2
+
+    boxed = [
+        (r, (r["key_row"], r["key_col"]), (r["key_center_x"], r["key_center_y"], r["key_width_px"], r["key_height_px"]))
+        for r in typed
+        if not any(r[c] is None for c in KEY_BOX_COLUMNS | {"down_x", "down_y"})
+    ]
+    painted: dict[tuple, dict[tuple[int, int], set[tuple]]] = defaultdict(lambda: defaultdict(set))
+    for r, key, box in boxed:
+        painted[board(r)][key].add(box)
+    shown = {
+        r["id"]
+        for r, key, box in boxed
+        if not (has_flag and r["key_changed"] is not None)
+        and not inside(r, box)
+        and any(inside(r, b) for other, boxes in painted[board(r)].items() if other != key for b in boxes)
+    }
+    return recorded, shown
+
+
 def connect_ro(db_path: str) -> sqlite3.Connection:
     abs_path = os.path.abspath(db_path)
     return sqlite3.connect(f"file:{abs_path}?mode=ro", uri=True)
@@ -334,6 +401,88 @@ def key_event_clock_and_ts(row: sqlite3.Row, key_cols: set[str]) -> tuple[str, i
     return None
 
 
+# Of a longer pause between two key events, this much counts as typing.
+SPEED_PAUSE_MS = 2000
+SPEED_MIN_KEY_EVENTS = 20
+BOOTSTRAP_DRAWS = 2000
+DELETING = {"backspace", "forward_delete", "backspace_swipe"}
+
+
+def typing_speed_samples(
+    key_events: list[sqlite3.Row],
+    corr_events: list[sqlite3.Row],
+    corr_cols: set[str],
+    current_layouts: dict[str, str],
+) -> tuple[dict[str, list[tuple[int, int, int]]], Counter[str]]:
+    """For each layout, one (characters, active ms, ms of it deleting) per session whose speed can be
+    measured, and how many sessions were left out for which reason.
+
+    Characters are those the key events put in, minus those they deleted, plus what applied
+    corrections added or took away, never below 0. The space the keyboard adds after a tapped
+    suggestion is not recorded and not counted. An old layout id counts as its current one."""
+    keys_of: dict[int, list[sqlite3.Row]] = defaultdict(list)
+    for r in key_events:
+        keys_of[r["session_id"]].append(r)
+    corrections_of: dict[int, list[sqlite3.Row]] = defaultdict(list)
+    for r in corr_events:
+        if "outcome" not in corr_cols or r["outcome"] in (None, "applied", "unverified"):
+            corrections_of[r["session_id"]].append(r)
+
+    samples: dict[str, list[tuple[int, int, int]]] = defaultdict(list)
+    left_out: Counter[str] = Counter()
+    for sid, keys in keys_of.items():
+        kinds = {r["event_type"] for r in keys} | {r["kind"] for r in corrections_of[sid]}
+        layouts = {current_layouts.get(r["qwerty_design"], r["qwerty_design"] or "<not recorded>") for r in keys}
+        changes = [key_length_change(r["event_type"], r["key_label"]) for r in keys] + [
+            correction_length_change(r["kind"], r["before_word"], r["after_word"]) for r in corrections_of[sid]]
+        if len(keys) < SPEED_MIN_KEY_EVENTS:
+            left_out[f"fewer than {SPEED_MIN_KEY_EVENTS} key events"] += 1
+        elif kinds & {"swipe", "swipe_commit"}:
+            left_out["swiped words"] += 1
+        elif "voice_commit" in kinds:
+            left_out["dictated text"] += 1
+        elif len(layouts) > 1:
+            left_out["more than one layout"] += 1
+        elif None in changes:
+            left_out["an edit of unrecorded length"] += 1
+        else:
+            active_ms = deleting_ms = 0
+            for before, r in zip(keys, keys[1:]):
+                gap = min(max(r["ts_ms"] - before["ts_ms"], 0), SPEED_PAUSE_MS)
+                active_ms += gap
+                if r["event_type"] in DELETING:
+                    deleting_ms += gap
+            samples[layouts.pop()].append((max(sum(changes), 0), active_ms, deleting_ms))
+    return samples, left_out
+
+
+def words_per_minute(samples: list[tuple[int, int, int]]) -> float:
+    return sum(chars for chars, _, _ in samples) / 5 / (sum(active for _, active, _ in samples) / 60000)
+
+
+def report_typing_speed(samples: dict[str, list[tuple[int, int, int]]], left_out: Counter[str]) -> None:
+    measured = sum(len(rows) for rows in samples.values())
+    print(
+        "\n--- Typing Speed by Layout ---\n"
+        "  Characters typed minus those deleted, corrections included, / 5 per minute; "
+        f"a pause counts for at most {SPEED_PAUSE_MS / 1000:g} s\n"
+        f"  measured sessions: {measured}/{measured + sum(left_out.values())}"
+        + "".join(f" | {reason}: {n}" for reason, n in left_out.most_common())
+    )
+    draws = random.Random(0)  # the same database gives the same ranges
+    for layout, rows in sorted(samples.items(), key=lambda kv: -sum(active for _, active, _ in kv[1])):
+        active_ms = sum(active for _, active, _ in rows)
+        if len(rows) > 1:
+            redrawn = [words_per_minute(draws.choices(rows, k=len(rows))) for _ in range(BOOTSTRAP_DRAWS)]
+            spread = f"95% range {percentile(redrawn, 0.025):.1f}-{percentile(redrawn, 0.975):.1f}"
+        else:
+            spread = "no range from one session"
+        print(
+            f"  [{layout}] {words_per_minute(rows):.1f} wpm ({spread}) | sessions={len(rows)}, "
+            f"minutes={active_ms / 60000:.1f} | deleting={100 * sum(ms for _, _, ms in rows) / active_ms:.1f}% of the time"
+        )
+
+
 def analyze(
     db_path: str,
     export_cases_path: str | None,
@@ -351,6 +500,7 @@ def analyze(
     geometry_ids = load_geometry_ids(manifest_path)
     historical_design_ids = load_historical_design_ids(manifest_path)
     key_code_names = load_key_code_names(manifest_path)
+    merged_design_ids = load_merged_design_ids(manifest_path)
 
     conn = connect_ro(db_path)
     conn.row_factory = sqlite3.Row
@@ -392,6 +542,10 @@ def analyze(
     all_session_count = len(sessions)
     sessions = [r for r in sessions if origin_by_session[r["id"]] == origin]
     key_events = in_origin(key_events)
+    # A selection the editor reported is stored among the key events but has no key behind it, so it
+    # is counted here and enters no figure about keys.
+    selection_reports = Counter(r["event_type"] for r in key_events if r["event_type"] in SELECTION_EVENTS)
+    key_events = [r for r in key_events if r["event_type"] not in SELECTION_EVENTS]
     corr_events = in_origin(corr_events)
     ui_events = in_origin(ui_events)
     draft_commits = in_origin(draft_commits)
@@ -401,7 +555,9 @@ def analyze(
     session_by_id = {r["id"]: r for r in sessions}
     sessions_with_keys = len({r["session_id"] for r in key_events})
     sessions_with_text = sum(1 for r in sessions if r["final_text"] and r["final_text"].strip())
-    if "session_origin" in sess_cols:
+    if "key_changed" in key_cols:
+        schema_ver = 9
+    elif "session_origin" in sess_cols:
         schema_ver = 8
     elif "geometry_id" in key_cols:
         schema_ver = 7
@@ -448,6 +604,8 @@ def analyze(
         bks = key_types.get("backspace", 0)
         if taps > 0:
             print(f"Backspace-to-tap ratio: {bks}/{taps} ({100.0 * bks / taps:.1f}%)")
+    if selection_reports:
+        print("Selections the editor reported:", ", ".join(f"{k}={v}" for k, v in selection_reports.most_common()))
 
     has_repeat = "repeat_index" in key_cols
     if "duration_ms" in key_cols:
@@ -712,12 +870,29 @@ def analyze(
         report_press_cancels(key_events, sessions, sess_cols, key_code_names)
 
     has_geom = "qwerty_design" in key_cols and "height_preset" in key_cols
-    has_survived = "survived" in key_cols
+    survival = (
+        {
+            r["id"]: tap_survival(r, session_by_id.get(r["session_id"]), merged_design_ids)
+            for r in key_events
+            if r["event_type"] == "tap"
+        }
+        if "survived" in key_cols and has_geom
+        else {}
+    )
     has_key_box = "key_center_x" in key_cols and "key_width_px" in key_cols
     has_geometry_id = "geometry_id" in key_cols
     has_merged_col = "merged_chars" in key_cols
     has_kb_dim = "kb_width_px" in key_cols
     has_corr_geom = "qwerty_design" in corr_cols and "height_preset" in corr_cols
+
+    slid_recorded, slid_shown = presses_begun_on_another_key(key_events, session_by_id, key_cols)
+    slid = slid_recorded | slid_shown
+    if slid:
+        print(
+            f"\nPresses that began on another key and slid onto the one they typed: {len(slid)} "
+            f"(recorded since v9: {len(slid_recorded)}; before v9, shown by a touch-down inside another key's box: "
+            f"{len(slid_shown)}); the aim figures below leave them out"
+        )
 
     def corr_geom(r: sqlite3.Row) -> tuple[str, str]:
         if has_corr_geom and r["qwerty_design"]:
@@ -727,19 +902,24 @@ def analyze(
             return (sess["qwerty_design"] or "<legacy_untagged>", sess["height_preset"] or "<unknown>")
         return ("<legacy_untagged>", "<unknown>")
 
-    # --- Per-Layout Comparison Scorecard (Strict Same-Clock Timing + Net Throughput + Repair Share) ---
+    if has_geom:
+        current_layouts = (
+            dict(conn.execute("SELECT recorded_design, current_layout_id FROM layout_lineage "
+                              "WHERE current_layout_id IS NOT NULL"))
+            if table_exists(conn, "layout_lineage")
+            else {}
+        )
+        report_typing_speed(*typing_speed_samples(key_events, corr_events, corr_cols, current_layouts))
+
+    # --- Per-Layout Comparison Scorecard (strict same-clock timing) ---
     if has_geom:
         geom_counts: dict[tuple[str, str], Counter[str]] = defaultdict(Counter)
         geom_sessions: dict[tuple[str, str], set[int]] = defaultdict(set)
         geom_survived: dict[tuple[str, str], list[int]] = defaultdict(lambda: [0, 0])  # [kept, known]
         geom_ikis: dict[tuple[str, str], list[int]] = defaultdict(list)
         geom_clock_skips: Counter[tuple[str, str]] = Counter()
-        geom_active_ms: Counter[tuple[str, str]] = Counter()
-        geom_repair_ms: Counter[tuple[str, str]] = Counter()
-        geom_net_chars: Counter[tuple[str, str]] = Counter()
 
         last_tap_by_sess: dict[int, tuple[tuple[str, str], str, int]] = {}
-        last_any_by_sess: dict[int, tuple[tuple[str, str], str, int]] = {}
 
         for row in key_events:
             g = (row["qwerty_design"] or "<legacy_untagged>", row["height_preset"] or "<unknown>")
@@ -747,39 +927,21 @@ def analyze(
             sid = row["session_id"]
             geom_counts[g][et] += 1
             geom_sessions[g].add(sid)
-            if et == "tap" and has_survived and row["survived"] is not None:
+            if survival.get(row["id"]) is not None:
                 geom_survived[g][1] += 1
-                if row["survived"] == 1:
-                    geom_survived[g][0] += 1
-            if et == "tap" and (not has_survived or row["survived"] != 0):
-                geom_net_chars[g] += len(row["key_label"] or "")
-            elif et == "boundary":
-                geom_net_chars[g] += len(row["key_label"] or " ")
-            elif et == "swipe" and row["key_label"]:
-                geom_net_chars[g] += len(row["key_label"]) + 1
-
+                geom_survived[g][0] += survival[row["id"]]
             clk_ts = key_event_clock_and_ts(row, key_cols)
-            if clk_ts is not None:
+            if clk_ts is not None and et in ("tap", "boundary"):
                 domain, ts = clk_ts
-                prev_any = last_any_by_sess.get(sid)
-                if prev_any is not None and prev_any[0] == g and prev_any[1] == domain:
-                    dt_any = ts - prev_any[2]
-                    if 0 <= dt_any <= 5000:
-                        geom_active_ms[g] += dt_any
-                        if et in ("backspace", "forward_delete", "backspace_swipe"):
-                            geom_repair_ms[g] += dt_any
-                last_any_by_sess[sid] = (g, domain, ts)
-
-                if et in ("tap", "boundary"):
-                    prev_tap = last_tap_by_sess.get(sid)
-                    if prev_tap is not None and prev_tap[0] == g:
-                        if prev_tap[1] != domain:
-                            geom_clock_skips[g] += 1
-                        else:
-                            dt = ts - prev_tap[2]
-                            if 25 <= dt <= 1500:
-                                geom_ikis[g].append(dt)
-                    last_tap_by_sess[sid] = (g, domain, ts)
+                prev_tap = last_tap_by_sess.get(sid)
+                if prev_tap is not None and prev_tap[0] == g:
+                    if prev_tap[1] != domain:
+                        geom_clock_skips[g] += 1
+                    else:
+                        dt = ts - prev_tap[2]
+                        if 25 <= dt <= 1500:
+                            geom_ikis[g].append(dt)
+                last_tap_by_sess[sid] = (g, domain, ts)
 
         geom_auto: dict[tuple[str, str], list[int]] = defaultdict(lambda: [0, 0])  # [survived, total]
         geom_sugg: dict[tuple[str, str], list[int]] = defaultdict(lambda: [0, 0])  # [rank0, total_accept]
@@ -796,6 +958,12 @@ def analyze(
                     geom_sugg[g][0] += 1
 
         print("\n--- Per-Layout Comparison Scorecard (same-clock timing) ---")
+        unusable = sum(1 for r in key_events if r["id"] in survival and survival[r["id"]] is None and r["survived"] is not None)
+        if unusable:
+            print(
+                f"  tap survival leaves out {unusable} taps on merged-key boards from builds before "
+                f"{MERGED_SURVIVAL_BUILD}, which judged them by letter instead of by key"
+            )
         for g, c in sorted(geom_counts.items(), key=lambda kv: -sum(kv[1].values())):
             t = c.get("tap", 0)
             b = c.get("backspace", 0)
@@ -806,22 +974,11 @@ def analyze(
             med_iki = median(geom_ikis[g])
             skips = geom_clock_skips[g]
             skip_note = f", clk_skip={skips}" if skips > 0 else ""
-            if med_iki and med_iki > 0:
-                burst_wpm = 60000.0 / (5.0 * med_iki)
-                speed_str = f"iki={med_iki:.0f}ms (~{burst_wpm:.0f}wpm, n={len(geom_ikis[g])}{skip_note})"
-            else:
-                speed_str = f"iki=n/a{skip_note}"
-            active_ms = geom_active_ms[g]
-            if active_ms >= 5000:
-                net_wpm = (geom_net_chars[g] / 5.0) / (active_ms / 60000.0)
-                repair_pct = 100.0 * geom_repair_ms[g] / active_ms
-                net_str = f" | net={net_wpm:.1f}wpm, repair_time={repair_pct:.1f}%"
-            else:
-                net_str = ""
+            iki_str = f"{med_iki:.0f}ms (n={len(geom_ikis[g])}{skip_note})" if med_iki else f"n/a{skip_note}"
             a_ok, a_tot = geom_auto[g]
             s_r0, s_tot = geom_sugg[g]
             print(
-                f"  [{g[0]} / {g[1]}] sess={len(geom_sessions[g])} taps={t} {speed_str}{net_str}\n"
+                f"  [{g[0]} / {g[1]}] sess={len(geom_sessions[g])} taps={t} iki={iki_str}\n"
                 f"    bksp={pct(b, t)} | fdel={fd} | tap_surv={pct(surv_kept, surv_known)} "
                 f"| auto_surv={pct(a_ok, a_tot)} | sugg_r0={pct(s_r0, s_tot)}\n"
                 f"    boundary={c.get('boundary', 0)} (abs={c.get('boundary_absorbed', 0)}) "
@@ -871,6 +1028,8 @@ def analyze(
         non_letter_hits: dict[tuple[str, str], list[tuple[float, float, int | None]]] = defaultdict(list)
 
         for row in key_events:
+            if row["id"] in slid:
+                continue
             et = row["event_type"]
             design = (row["qwerty_design"] or "<legacy_untagged>") if has_geom else "<legacy_v1>"
             dx_px, dy_px = row["down_x"], row["down_y"]
@@ -936,10 +1095,9 @@ def analyze(
             st = merged_stats[(design, mc)]
             if row["event_type"] == "tap":
                 st["taps"] += 1
-                if has_survived and row["survived"] is not None:
+                if survival.get(row["id"]) is not None:
                     st["surv_known"] += 1
-                    if row["survived"] == 1:
-                        st["surv_ok"] += 1
+                    st["surv_ok"] += survival[row["id"]]
             elif row["event_type"] == "long_press":
                 st["long_press"] += 1
         if merged_stats:
@@ -969,11 +1127,11 @@ def analyze(
             (row["qwerty_design"] or "<legacy_untagged>") if has_geom else "<legacy_v1>",
             (row["height_preset"] or "<unknown>") if has_geom else "<unknown>",
         )
-        if has_survived and row["survived"] == 0:
+        if survival.get(row["id"]) == 0:
             excluded_failed_taps[geom] += 1
             continue
-
-        if has_key_box:
+        began_on_its_key = row["id"] not in slid
+        if has_key_box and began_on_its_key:
             dx_px, dy_px = row["down_x"], row["down_y"]
             cx_px, cy_px = row["key_center_x"], row["key_center_y"]
             kw, kh = row["key_width_px"], row["key_height_px"]
@@ -981,7 +1139,7 @@ def analyze(
                 box_deltas_by_geom[geom][label].append(((dx_px - cx_px) / kw, (dy_px - cy_px) / kh))
 
         cx, cy = row["canonical_x"], row["canonical_y"]
-        if cx is not None and cy is not None:
+        if cx is not None and cy is not None and began_on_its_key:
             centers = design_key_centers.get(geom[0])
             if centers is None:
                 unknown_design_taps[geom[0]] += 1
