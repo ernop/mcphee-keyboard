@@ -34,15 +34,17 @@ WIDTH_PX = 1000
 TABLES = """
     CREATE TABLE typing_sessions(id INTEGER PRIMARY KEY, started_at_ms, ended_at_ms, app_package, session_origin,
         git_ref, version_code, qwerty_design, height_preset, profile, auto_correct_enabled, auto_cap_enabled, input_type,
-        message_id, final_text, content_withheld);
+        message_id, final_text, content_withheld, schema_version);
     CREATE TABLE key_events(id INTEGER PRIMARY KEY, session_id, ts_ms, event_type, key_code, key_label, canonical_x,
         canonical_y, down_x, down_y, key_center_x, key_center_y, key_width_px, key_height_px, kb_width_px, active_word_before,
         suggestions_json, word_seq, merged_chars, qwerty_design, geometry_id, survived, tap_token, key_changed, rule_json);
     CREATE TABLE correction_events(id INTEGER PRIMARY KEY, session_id, ts_ms, kind, before_word, after_word, context_after,
         outcome, operation_id, target_operation_id, offered_json, chosen_rank, rule_json);
-    CREATE TABLE message_revisions(id INTEGER PRIMARY KEY, session_id, ts_ms, text, caret_end, reason);
+    CREATE TABLE message_revisions(id INTEGER PRIMARY KEY, session_id, message_id, ts_ms, text, text_len, caret_end, reason,
+        base_revision_id, prefix_len, suffix_len);
     CREATE TABLE ui_events(id INTEGER PRIMARY KEY, session_id, ts_ms, control_id, outcome);
     CREATE TABLE draft_commits(id INTEGER PRIMARY KEY, session_id, ts_ms, trigger, message_id, text);
+    PRAGMA user_version = 10;
 """
 
 
@@ -63,6 +65,7 @@ class Phone:
         self.path, self.now, self.session, self.count = Path(path), START, None, 0
         self.before, self.after = "", ""  # the text on both sides of the caret
         self.added_space = False  # by a tapped suggestion just now; punctuation takes its place
+        self.stored = None, None, ""  # the text recorded last: of which message, in which row
         self.con = sqlite3.connect(path)
         self.con.executescript(TABLES)
 
@@ -184,7 +187,14 @@ class Phone:
         text = self.text if text is None else text
         caret = len(text) if caret is None else caret
         self.before, self.after = text[:caret], text[caret:]
-        self._add("message_revisions", session_id=self.session, ts_ms=self.now, text=text, caret_end=caret, reason="analyze")
+        message, base, old = self.stored
+        change = {"text": text}
+        if message == self.message:
+            start, end = recorded.common_ends(old, text)
+            change = {"text": text[start:len(text) - end], "base_revision_id": base, "prefix_len": start, "suffix_len": end}
+        row = self._add("message_revisions", session_id=self.session, message_id=self.message, ts_ms=self.now, text_len=len(text),
+                        caret_end=caret, reason="analyze", **change)
+        self.stored = self.message, row, text
         return self
 
 
@@ -390,6 +400,12 @@ class WhatBecameOfAWordTest(RecordingTest):
         self.assertEqual(([("kept", "ok", "ok")], [("yes", "ended by Enter")]), self.judged())
         self.assertEqual([("the field was left without a Space behind it", 2), ("deleted before the word was finished", 3)],
                          [(attempt.why, attempt.letters) for attempt in self.typist.unfinished])
+
+    def test_a_recorded_text_that_does_not_come_back_stops_the_run(self):
+        self.phone.open().type("one two ").pauses().type("three ").pauses()
+        self.phone.con.execute("UPDATE message_revisions SET text_len = text_len + 1 WHERE base_revision_id IS NOT NULL")
+        with self.assertRaisesRegex(ValueError, "message_revisions 2 "):
+            self.rebuild()
 
     def test_a_sent_message_is_not_a_deleted_one(self):
         self.phone.open().type("see you ").pauses().pauses(text="").type("later ")

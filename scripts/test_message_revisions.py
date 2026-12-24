@@ -107,8 +107,12 @@ class MessageRevisionsTest(DatabaseTest):
         self.assertIn("Texts given back: 2/2 (15 characters stored, 25 in full)", printed)
         self.assertNotIn("SECRETWORD", printed)
 
-    def test_a_database_from_before_changes_is_refused(self):
-        code, printed = run(self.create(8))
+    def test_a_database_from_before_changes_gives_its_texts_and_leaves_nothing_to_check(self):
+        db = self.create(8)
+        add_session(db, 1, 8)
+        add_revision(db, 1, "before", 6)
+        self.assertEqual([("before", False)], [(r.text, r.is_change) for r in message_revisions.revisions(db)])
+        code, printed = run(db)
         self.assertEqual(1, code)
         self.assertIn("schema 8", printed)
 

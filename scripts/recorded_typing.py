@@ -24,6 +24,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Counter, Dict, Iterable, List, NamedTuple, Optional, Tuple
 
+import message_revisions
 import word_evidence
 
 LETTERS = frozenset(string.ascii_letters)
@@ -921,8 +922,11 @@ def load(phone_db: Path) -> Recording:
         for r in con.execute("SELECT * FROM correction_events WHERE outcome IN ('applied', 'unverified')"):
             undo = r["kind"] in ("auto_correct_reverted", "suggestion_reverted")
             events[r["session_id"]].append((r["ts_ms"], 0 if undo else 2, r["id"], "correction", r))
+        whole_texts = {revision.id: revision.text for revision in message_revisions.revisions(con)}
         for r in con.execute("SELECT * FROM message_revisions"):
-            events[r["session_id"]].append((r["ts_ms"], 3, r["id"], "text", r))
+            if whole_texts[r["id"]] is None:
+                raise ValueError(f"message_revisions {r['id']} does not give back a text of its recorded length")
+            events[r["session_id"]].append((r["ts_ms"], 3, r["id"], "text", {**dict(r), "text": whole_texts[r["id"]]}))
         for r in con.execute("SELECT * FROM ui_events WHERE outcome IN ('applied', 'dispatched')"):
             events[r["session_id"]].append((r["ts_ms"], 4, r["id"], "ui", r))
         rows = con.execute("SELECT * FROM typing_sessions ORDER BY started_at_ms, id").fetchall()

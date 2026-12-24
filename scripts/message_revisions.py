@@ -32,13 +32,18 @@ def _text(units):
     return units.decode("utf-16-le", "surrogatepass")
 
 
+def _schema(conn):
+    return conn.execute("PRAGMA user_version").fetchone()[0]
+
+
 def revisions(conn):
     """Every revision in the order it was written, with its whole text."""
     texts = {}
+    # An earlier database has no columns for changes, for it holds none.
+    change = "r.base_revision_id, r.prefix_len, r.suffix_len" if _schema(conn) >= FIRST_DELTA_SCHEMA else "NULL, NULL, NULL"
     rows = conn.execute(
-        """
-        SELECT r.id, r.session_id, r.message_id, r.text, r.text_len,
-               r.base_revision_id, r.prefix_len, r.suffix_len, s.schema_version
+        f"""
+        SELECT r.id, r.session_id, r.message_id, r.text, r.text_len, {change}, s.schema_version
         FROM message_revisions r LEFT JOIN typing_sessions s ON s.id = r.session_id
         ORDER BY r.id
         """
@@ -61,9 +66,8 @@ def main(argv):
         print("Usage: message_revisions.py <telemetry.db>", file=sys.stderr)
         return 2
     conn = sqlite3.connect(Path(argv[1]).resolve().as_uri() + "?mode=ro", uri=True)
-    user_version = conn.execute("PRAGMA user_version").fetchone()[0]
-    if user_version < FIRST_DELTA_SCHEMA:
-        print(f"ERROR: schema {user_version}; revisions are stored as changes from schema {FIRST_DELTA_SCHEMA}", file=sys.stderr)
+    if _schema(conn) < FIRST_DELTA_SCHEMA:
+        print(f"ERROR: schema {_schema(conn)}; revisions are stored as changes from schema {FIRST_DELTA_SCHEMA}", file=sys.stderr)
         return 1
     found = list(revisions(conn))
     broken = [r for r in found if r.text is None]
