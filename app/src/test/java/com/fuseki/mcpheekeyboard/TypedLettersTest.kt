@@ -178,6 +178,31 @@ class TypedLettersTest {
     }
 
     @Test
+    fun aLearnedWordOfTapLettersGetsItsCapitals() {
+        fun learn(word: String) {
+            val builder = PersonalTypingModel.Builder(tap::isVerifiedWord)
+            for (context in listOf("new", "a", "the")) builder.addSessionText("$context $word there")
+            tap.updatePersonalModel(builder.build())
+            assertEquals(setOf(word.lowercase()), builder.build().learnedWords)
+        }
+        for (word in listOf("Tehdoh", "TehDoh")) {
+            learn(word)
+            assertEquals("a tap types each of its letters", "tehdoh", type("tehdoh").text())
+            assertEquals(word, space(type("tehdoh")))
+            assertEquals("changed back in this text", "tehdoh", space(type("tehdoh"), reverted = setOf("tehdoh")))
+            tap.updateLayoutGeometry(classic)
+            assertEquals("one letter on every key", word, space(type("tehdoh", classic)))
+            tap.updateLayoutGeometry(astra)
+        }
+        learn("tehdoh")
+        assertEquals("tehdoh", space(type("tehdoh")))
+        assertEquals("the first of a sentence", "Tehdoh", space(type("Tehdoh")))
+        // Its capitals do not make it likelier than another word of the same keys.
+        learn("Hoh")
+        assertEquals("you", space(type("you")))
+    }
+
+    @Test
     fun wordsInCapitalsAreWorkedOutFromTheKeysToo() {
         assertEquals("EOEO", type("WORK").text())
         assertEquals("WORK", space(type("WORK")))

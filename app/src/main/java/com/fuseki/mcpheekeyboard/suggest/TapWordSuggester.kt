@@ -1296,7 +1296,10 @@ class TapWordSuggester private constructor(
                 word in overlay.customLowerToDisplay || word in overlay.contactLettersToDisplay
             ) continue
             val score = lmBits(EXTENDED_HUNSPELL_RANK, -1, word, ctx) - 2.6f
-            pushMerged(word, TapSuggestion.Kind.CORRECTION, score, word != lower, false)
+            val form = ctx.personal.displayForLearnedWord(word) ?: word
+            val styled = styleCandidate(rawWord, form)
+            val autoEligible = word != lower || (styled != rawWord && form.any { it.isUpperCase() })
+            pushMerged(styled, TapSuggestion.Kind.CORRECTION, score, autoEligible, false)
         }
 
         // An ignored word is one the user accepts, but only as it is typed.
