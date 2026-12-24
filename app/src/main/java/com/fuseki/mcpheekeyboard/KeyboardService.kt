@@ -6083,6 +6083,7 @@ class KeyboardService :
         var lastCharBeforeBoundary: Char? = localShadow.lastChar
         var boundaryLiveCaret: Int? = null
         val canAuto = prefsStore.autoCorrectEnabled && end.mayChangeWordIn(currentFieldPolicy)
+        var mayChange = false
         val suggester = SwipeEngineHolder.suggesterOrNull()
         // Punctuated personal forms (`w/o`, `/sig`) are one word at Space, on both paths.
         val boundaryFormIndex = latestPersonalKnowledge.formIndex
@@ -6097,7 +6098,8 @@ class KeyboardService :
                 textBeforeForContext = shadowWord
                 localPrefixClause = localShadow.textBeforeActiveWord(boundaryFormIndex)
                 val presses = tapStream.pressesOf(shadowWord)
-                if (canAuto && suggester != null && suggester.needsBoundaryAutoCorrectCheck(shadowWord, currentProfile, sessionRevertedWords, presses = presses, autoShorthand = activeTrainerSpec == null)) {
+                mayChange = canAuto && end.mayChangeWord(presses, suggester?.isUndecidedWord(shadowWord, presses) == true)
+                if (mayChange && suggester != null && suggester.needsBoundaryAutoCorrectCheck(shadowWord, currentProfile, sessionRevertedWords, presses = presses, autoShorthand = activeTrainerSpec == null)) {
                     // Always evaluate boundary auto-correct without prefix completions so fuzzy completions
                     // (e.g. "doctors"/"legal"/"so") never mask exact corrections ("doctor"/"leg"/"a").
                     val traceMatches = activeTapTrace.size == shadowWord.length &&
@@ -6149,7 +6151,8 @@ class KeyboardService :
                     prevBinding.charsAfterCursor == slice.charsAfterCursor &&
                     (prevBinding.caret == null || boundaryLiveCaret == null || prevBinding.caret == boundaryLiveCaret)
                 val presses = tapStream.pressesOf(slice.word)
-                if (suggester != null && suggester.needsBoundaryAutoCorrectCheck(slice.word, currentProfile, sessionRevertedWords, presses = presses, autoShorthand = activeTrainerSpec == null)) {
+                mayChange = end.mayChangeWord(presses, suggester?.isUndecidedWord(slice.word, presses) == true)
+                if (mayChange && suggester != null && suggester.needsBoundaryAutoCorrectCheck(slice.word, currentProfile, sessionRevertedWords, presses = presses, autoShorthand = activeTrainerSpec == null)) {
                     val traceMatches = activeTapTrace.size == slice.word.length &&
                         activeTapTrace.indices.all { i -> activeTapTrace[i].first == slice.word[i] }
                     val tapPoints = if (traceMatches) activeTapTrace.map { it.second } else null
@@ -6197,7 +6200,7 @@ class KeyboardService :
             )
         }
 
-        val candidate = if (canAuto && currentWord != null) {
+        val candidate = if (mayChange && currentWord != null) {
             currentSuggestions.firstOrNull { it.autoCommit }
         } else {
             null
