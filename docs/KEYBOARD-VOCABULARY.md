@@ -333,10 +333,9 @@ stands when the letters are left, the likeliest other word, how far that one was
 off (above 0 it is written), and the chance that the word chosen was the one that was meant (`RuleVerdict`). It is empty
 where the rule was not asked. A field whose text may not be stored has no such rows.
 
-The chance means what it says, at least on the words the weights come from (in the replay below, by the numbers in the
-file of `--candidates`): the word chosen was the meant one in 73% of the cases with a chance of 70 to 80%, in 85% with 80
-to 90%, in 91% with 90 to 95% and in 97% with 95 to 99%. Three words in four have a chance above 99%, and 99.5% of these
-were right.
+The chance means what it says, also on days the weights do not come from: the word chosen was the meant one in 74% of
+the cases with a chance of 70 to 80%, in 81% with 80 to 90%, in 93% with 90 to 95% and in 97% with 95 to 99%. Of all
+words 73% have a chance above 99%, and 99.6% of these were right.
 
 **What was measured** on the words recorded from 2026-12-11 to 2026-12-23, replayed with the old and the new rule (next
 sections). An AI agent had two independent readers label what was meant for 1,808 of them, 1,608 doubtful ones and 200
@@ -346,27 +345,57 @@ mistakes that stay, "other" are mistakes that became another wrong word.
 
 | Letters per key, days | Words | Old rule: wrong | New rule: wrong | Won / lost |
 |---|---:|---:|---:|---:|
-| One, all | 7,362 | 742 | 295 | 491 / 44 |
-| One, from 12-17 | 2,122 | 237 | 97 | 155 / 15 |
-| Several, all | 3,700 | 262 | 152 | 135 / 25 |
-| Several, from 12-21 | 1,372 | 88 | 53 | 42 / 7 |
+| One, all | 7,371 | 747 | 294 | 494 / 41 |
+| One, from 12-17 | 2,122 | 237 | 95 | 156 / 14 |
+| Several, all | 3,701 | 264 | 154 | 135 / 25 |
+| Several, from 12-21 | 1,374 | 90 | 54 | 42 / 6 |
 
 | Letters per key, days | Old: changed / left / other | New: changed / left / other |
 |---|---:|---:|
-| One, all | 31 / 648 / 63 | 36 / 167 / 92 |
-| One, from 12-17 | 13 / 205 / 19 | 12 / 59 / 26 |
-| Several, all | 16 / 183 / 63 | 15 / 36 / 101 |
-| Several, from 12-21 | 4 / 54 / 30 | 0 / 9 / 44 |
+| One, all | 31 / 651 / 65 | 33 / 167 / 94 |
+| One, from 12-17 | 13 / 205 / 19 | 11 / 59 / 25 |
+| Several, all | 16 / 184 / 64 | 14 / 35 / 105 |
+| Several, from 12-21 | 4 / 55 / 31 | 0 / 10 / 44 |
 
-Of the 51 words typed right and changed, 32 are in no dictionary (short forms, names of things, playful spellings) with
-a common word one slip away, and 19 are known words next to a commoner one, five of them different only by an
-apostrophe. Nobody has read 20 of the 51, so some of these may be mistakes that were not noticed. Saving such a word
+One of the 3,701 words was not replayed with the old rule.
+
+Of the 47 words typed right and changed, 31 are in no dictionary (short forms, names of things, playful spellings) with
+a common word one slip away, and 16 are known words next to a commoner one, five of them different only by an
+apostrophe. Nobody has read 16 of the 47, so some of these may be mistakes that were not noticed. Saving such a word
 settles it on boards with one letter per key.
+
+Without anything learned about the user, as on a new phone, 411 of the 7,371 words are wrong and 200 of the 3,701 (the
+old rule: 826 and 312).
 
 Tried and left out, because the words of other days came out no better: the user's own sequences of three words, a
 mixture for each kind of context, a second look once the next word is typed, finer models of the touches, one spread
-for each family of layouts, signs of deliberate typing, earlier corrections as evidence of their own, counting an
-unknown string from its first use, and leads of 0, 0.5, 1.5 and 2.
+for each family of layouts, signs of deliberate typing, earlier corrections as evidence of their own, and counting an
+unknown string from its first use. How often the user wrote the letters typed is no evidence of its own either, beside
+its part in the odds: it gave 3 more right words among the 7,371, but with nothing learned about the user 79 words typed
+right were changed instead of 65.
+
+**Chosen by hand**, not fitted, are
+
+- *the lead*, 1.0. It says how sure the rule must be before it replaces what was typed. By weights of other days:
+
+  | Lead | One letter per key: wrong (changed / left / other) | Several: wrong (changed / left / other) |
+  |---|---:|---:|
+  | 0 | 276 (61 / 112 / 103) | 153 (17 / 29 / 107) |
+  | 0.5 | 283 (49 / 135 / 99) | 153 (15 / 32 / 106) |
+  | 1.0 | 294 (33 / 167 / 94) | 154 (14 / 35 / 105) |
+  | 1.5 | 326 (29 / 209 / 88) | 163 (12 / 52 / 99) |
+  | 2.0 | 363 (20 / 264 / 79) | 173 (10 / 64 / 99) |
+
+  With 0.5 there are 11 wrong words fewer among the 7,371, but 16 more that were typed right and changed. 1.0 was taken
+  because a right word that changes is worse than a mistake that stays;
+- *the share of presses that land anywhere*, 2%;
+- *how many words are weighed*: of those nearest to the presses 30 with as many letters, 8 with two of them swapped, 15
+  with a press too many and 15 with a letter missed, and the 12 nearest pairs, made of the 5 best halves at each place.
+  With four times as many of each nothing is written differently;
+- *how far behind* the best one the score of a word counts: up to 12. Without this bound as many words are right, but
+  the chances fit a little worse;
+- a few constants in the models of spellings and presses, which stand in the source (`GeneralWords.kt`,
+  `TouchChances.kt`, `PressReading.kt`).
 
 ### Fitting the rule again
 
@@ -388,7 +417,7 @@ three minutes and needs Python 3.12 or later and what the build needs.
   `--truth` learns the rule's own mistakes. The doubtful words to have read are those where the replay writes something
   else than what stood there in the end, words left as typed that no list has, and words changed afterwards. The file
   used so far has 1,608 of these and 200 others drawn at random, to see how often an undoubtful word is wrong too.
-- The lead and the share of stray presses are not fitted; they are kept from the file.
+- The numbers chosen by hand (above) are not fitted. The lead and the share of stray presses are kept from the file.
 - A new kind of evidence goes into `Evidence`, with any weight in the file for the first run.
 - Then `./scripts/build.sh`. Words that are nearly as likely as each other can swap places, so the made-up recording
   (`SpaceReplayTest`) and a few single words in other tests can need another look; the test of listed names
@@ -491,18 +520,18 @@ letters had no slip after all.
 after Space, only at words that Space gets wrong (the method stands in the script under "what repairs cost"). The
 range in brackets holds 95% of the results when as many repairs and words are drawn anew from the recorded ones.
 
-Result of 2026-12-24 for all days, 11,075 words judged, 1,733 of them by the file of meant words, and 3,796 left out
+Result of 2026-12-24 for all days, 11,072 words judged, 1,730 of them by the file of meant words, and 3,906 left out
 (the script gives the reasons):
 
 | Letter keys | Words | Space writes the word | or it is offered | Right letters changed | Known words changed | Repairs for 100 words |
 |---|---:|---:|---:|---:|---:|---:|
-| One per letter | 7,371 | 96.0% | 98.4% | 0.7% | 0.3% | 9.5 s (7.6 to 12.2) |
-| Ten | 2,400 | 96.7% | 98.8% | 0.4% | 0.1% | 19.5 s (12.0 to 35.3) |
-| Other merged keys | 1,304 | 94.6% | 97.7% | 1.2% | 0.3% | 16.2 s (10.5 to 28.9) |
+| One per letter | 7,371 | 96.1% | 98.5% | 0.7% | 0.2% | 9.2 s (7.6 to 11.7) |
+| Ten | 2,398 | 96.7% | 98.8% | 0.6% | 0.3% | 21.4 s (13.2 to 38.7) |
+| Other merged keys | 1,303 | 94.5% | 97.6% | 1.4% | 0.3% | 16.8 s (11.0 to 29.7) |
 
 With the rule before, Space wrote 89.8%, 94.5% and 90.0% of these words, and repairs took 21.9, 43.8 and 29.8 s. The
-numbers of the new rule come from the same words, which favors it a little: on days its weights do not come from, 95.9%
-of the words with one letter per key and 95.9% of the others (see "How the word is chosen").
+numbers of the new rule come from the same words, which favors it a little: on days its weights do not come from, 96.0%
+of the words with one letter per key and 95.8% of the others (see "How the word is chosen").
 
 "Known words changed" counts only typed letters that are a word the keyboard knows. The seconds on merged keys are
 rough: on ten keys they rest on 11 words fixed after Space, on the other merged boards on 9.
@@ -546,14 +575,16 @@ one slip away. This holds for
 - a word typed in capitals. On a board with one letter per key, capitals stay as typed.
 
 A saved word not yet typed on the phone can therefore lose to a commoner word of the same keys. It stays on
-offer, and every use counts. The recording has only 16 later uses of saved words on these boards; Space writes 15
-of them. An accepted word that displaces a common word belongs in `exclude` in `overrides.json`.
+offer, and every use counts, also one tapped in the row: of the 78 words saved on the phone, typed with exact taps on
+ten letter keys at the start of a text, 9 were not written, 4 after one more use of each and none after 30. The recording
+has only 17 later uses of saved words on boards with several letters per key; Space writes 16 of them. An accepted word
+that displaces a common word belongs in `exclude` in `overrides.json`.
 
 A letter picked from a key's long-press popup is the letter meant. Suggestions and Space keep it in its
 place and work out only the tapped letters around it, from the same keys: once a letter is picked, Space
 corrects no slips in that word. So a word in no dictionary can be typed on these boards. Picking the letters
-a tap does not type is usually enough: of 162 uses of such words in the recorded typing, put in that way on Astra,
-161 stay as spelled. Picking every letter always is. The picks stay with the word
+a tap does not type is usually enough: of 155 uses of such words in the recorded typing, put in that way on Astra,
+154 stay as spelled. Picking every letter always is. The picks stay with the word
 until the field is left, also when the caret moves away, another letter of the word is changed or a correction
 is undone (`TapStreamBuffer`).
 
