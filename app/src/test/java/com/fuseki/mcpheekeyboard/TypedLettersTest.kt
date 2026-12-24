@@ -228,6 +228,23 @@ class TypedLettersTest {
         assertEquals("work", space(type("work", picked = setOf(3))))
     }
 
+    /** The presses of a word put in from a chip or by a swipe. */
+    private fun chosen(word: String) = TapStreamBuffer().run {
+        putWhole(word)
+        pressesOf(word)
+    }
+
+    @Test
+    fun aWordChosenFromTheStripIsNotWorkedOutAgain() {
+        assertEquals("the likelier word of these keys", "home", space(type("hole")))
+        assertEquals("hole", space(chosen("hole")))
+        assertEquals("HOLE", space(chosen("HOLE")))
+        assertFalse(tap.isUndecidedWord("hole", chosen("hole"), listOf("home")))
+        // Letters typed on after it are still worked out from their keys: `hole` + d·f·b, `as` + o·k·p.
+        assertEquals("ask", space(chosen("as") + type("k")))
+        assertEquals("holed", space(chosen("hole") + type("d")))
+    }
+
     @Test
     fun aWordInNoDictionaryIsLeftAloneAndCanBeSavedOnceSpelledOut() {
         val all = type("hokol", picked = setOf(0, 1, 2, 3, 4))

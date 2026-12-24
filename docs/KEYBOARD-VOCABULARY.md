@@ -172,6 +172,9 @@ then stayed as spelled, against 1,131 before. Picking every letter always is. Th
 until the field is left, also when the caret moves away, another letter of the word is changed or a correction
 is undone (`TapStreamBuffer`).
 
+A word put in by a chip or a swipe is the word meant, so Space leaves it as it is, also when taps alone could
+have typed its letters.
+
 A string that taps alone may have typed is not known to be a word. No `+ word`, `+Dict` or `Keep` chip appears
 for it, and sent text does not teach it, on whichever board the message went on. One picked letter is enough
 to save a word, unless its keys also spell a word suggested for it. A letter that no tap types also shows that

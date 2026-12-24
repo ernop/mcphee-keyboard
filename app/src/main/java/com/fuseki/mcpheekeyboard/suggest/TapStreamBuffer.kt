@@ -11,7 +11,7 @@ import java.util.Locale
  * - Tracks Space taps alongside letter taps so accidental mid-word Spaces (`"beauti ful"`) can be
  *   detected and offered as 1-tap merges (`"beautiful"`) live during typing.
  * - Keeps the presses of each word with a letter picked from a popup when the caret leaves it, so the
- *   letter is still a picked one when the caret comes back.
+ *   letter is still a picked one when the caret comes back, and the words put in whole.
  */
 class TapStreamBuffer(private val capacity: Int = 32) {
 
@@ -21,9 +21,11 @@ class TapStreamBuffer(private val capacity: Int = 32) {
         val isSpace: Boolean,
         /** Picked from the key's long-press popup, so it is the letter meant, not only the key's tap letter. */
         val chosen: Boolean = false,
+        /** Put into the text with its whole word, from a chip or a swipe, so the word is the one meant. */
+        val whole: Boolean = false,
     ) {
-        /** False when only the letter is known, and not how it was typed. */
-        val isKnown: Boolean get() = chosen || point != null
+        /** False when only the letter is known, and not how it got there. */
+        val isKnown: Boolean get() = chosen || whole || point != null
     }
 
     private val entries = ArrayDeque<Entry>(capacity)
@@ -31,7 +33,7 @@ class TapStreamBuffer(private val capacity: Int = 32) {
     /** The rest of the word the caret is in. */
     private var afterCaret: List<Entry> = emptyList()
 
-    /** By lowercase word, the presses of the words with a picked letter that the caret has left. */
+    /** By lowercase word, the presses of the words with a picked letter that the caret has left, and the words put in whole. */
     private val keptWords = HashMap<String, List<Entry>>()
 
     val size: Int get() = entries.size
@@ -46,6 +48,12 @@ class TapStreamBuffer(private val capacity: Int = 32) {
     }
 
     fun popLast(): Entry? = if (entries.isEmpty()) null else entries.removeLast()
+
+    /** The words of [text] were put in whole, from a chip or a swipe, where the caret was. */
+    fun putWhole(text: String) {
+        clear()
+        text.split(' ').forEach { word -> keep(word.map { Entry(ch = it, point = null, isSpace = false, whole = true) }) }
+    }
 
     /** The letter after the caret was deleted. */
     fun deleteAfterCaret() {
@@ -119,13 +127,13 @@ class TapStreamBuffer(private val capacity: Int = 32) {
     private fun spells(presses: List<Entry>, text: String): Boolean =
         presses.size == text.length && text.indices.all { presses[it].ch == text[it] }
 
-    /** A letter that was tapped reads the same without its press, so only words with a picked one are kept. */
+    /** A letter that was tapped reads the same without its press, so a word of only such letters is not kept. */
     private fun keep(word: List<Entry>) {
-        if (word.any { it.chosen }) keptWords[word.joinToString("") { it.ch.toString() }.lowercase(Locale.US)] = word
+        if (word.any { it.chosen || it.whole }) keptWords[word.joinToString("") { it.ch.toString() }.lowercase(Locale.US)] = word
     }
 
     private fun keptOf(word: String): List<Entry> =
-        keptWords[word.lowercase(Locale.US)].orEmpty().mapIndexed { i, press -> press.copy(ch = word[i]) }
+        keptWords[word.lowercase(Locale.US)]?.takeIf { it.size == word.length }.orEmpty().mapIndexed { i, press -> press.copy(ch = word[i]) }
 
     companion object {
         fun traceForWord(stream: List<Entry>, word: String): List<SwipePoint>? {

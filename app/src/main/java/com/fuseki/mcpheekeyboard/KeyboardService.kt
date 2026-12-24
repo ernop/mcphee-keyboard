@@ -1935,6 +1935,7 @@ class KeyboardService :
         clearAutoInsertedSpace()
         suppressedReSuggest = null
         clearActiveSuggestions()
+        tapStream.putWhole(insertion.committedWord)
         activeTapTrace.clear()
         composingWord.finish(ic)
         suppressSwipeClearUntilMs = SystemClock.uptimeMillis() + SWIPE_SELECTION_GRACE_MS
@@ -2211,7 +2212,7 @@ class KeyboardService :
         }
         currentFieldLooksEmpty = false
         activeTapTrace.clear()
-        tapStream.clear()
+        tapStream.putWhole(suggestion.word)
         invalidateLocalTypingState()
 
         if (activeTrainerSpec != null && addSpace) {
@@ -2455,6 +2456,7 @@ class KeyboardService :
         var altOutcome = "applied"
         var altErr: String? = null
 
+        tapStream.putWhole(word)
         suppressSwipeClearUntilMs = SystemClock.uptimeMillis() + SWIPE_SELECTION_GRACE_MS
         // An alternative of the same length leaves the caret in place, so no selection update would expire the shadow.
         invalidateLocalTypingState()
@@ -2752,6 +2754,7 @@ class KeyboardService :
             emptyList()
         }
         activeTapTrace.clear()
+        tapStream.putWhole(word)
         invalidateLocalTypingState()
         advanceWordBoundary()
         composingWord.finish(ic)
@@ -2997,7 +3000,7 @@ class KeyboardService :
             TextEditPlanner.SuppressedReSuggest(word = merged, expectedCaret = expectedPostCaret)
         }
         activeTapTrace.clear()
-        tapStream.clear()
+        tapStream.putWhole(merged)
         invalidateLocalTypingState()
         advanceWordBoundary()
         val mergeEdit = replaceAroundCaretVerified(

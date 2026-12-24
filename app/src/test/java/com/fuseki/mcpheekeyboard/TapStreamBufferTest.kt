@@ -125,6 +125,36 @@ class TapStreamBufferTest {
     }
 
     @Test
+    fun aWordPutInWholeStaysOneWhenTheCaretComesBack() {
+        val buf = TapStreamBuffer()
+        fun whole(word: String) = buf.pressesOf(word).map { it.whole }
+        buf.recordChar('h', at(1f))
+        buf.recordChar('o', at(2f))
+        // A chip finished the word; the editor reports that, and the field is read again.
+        buf.putWhole("Hole")
+        buf.clear()
+        buf.resumeWord("Hole")
+        assertEquals(List(4) { true }, whole("Hole"))
+        assertNull("it has no touches", buf.traceForWord("Hole"))
+        // A letter typed after it is a tap like any other, and Backspace leaves the rest as it was.
+        buf.recordChar('s', at(3f))
+        assertEquals(listOf(true, true, true, true, false), whole("Holes"))
+        buf.popLast()
+        buf.popLast()
+        assertEquals(List(3) { true }, whole("Hol"))
+        // Each word of a chip with two.
+        buf.putWhole("a lot")
+        assertEquals(List(3) { true }, whole("lot"))
+        // The same letters tapped are only tapped.
+        buf.clear()
+        "hole".forEachIndexed { i, ch -> buf.recordChar(ch, at(i.toFloat())) }
+        assertEquals(List(4) { false }, whole("hole"))
+        buf.clear()
+        buf.forgetWords()
+        assertEquals("another field", List(4) { false }, whole("hole"))
+    }
+
+    @Test
     fun aWordOfTappedLettersIsNotKept() {
         val buf = TapStreamBuffer()
         buf.recordChar('h', at(1f))
