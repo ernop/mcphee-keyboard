@@ -46,9 +46,15 @@ class Phone:
     """A made-up phone: a text field, and the recording its keyboard makes of what is typed into it."""
 
     def __init__(self, path):
-        self.path, self.now, self.text, self.session, self.count = Path(path), START, "", None, 0
+        self.path, self.now, self.session, self.count = Path(path), START, None, 0
+        self.before, self.after = "", ""  # the text on both sides of the caret
+        self.added_space = False  # by a tapped suggestion just now; punctuation takes its place
         self.con = sqlite3.connect(path)
         self.con.executescript(TABLES)
+
+    @property
+    def text(self):
+        return self.before + self.after
 
     def _add(self, table, **row):
         return self.con.execute(f"INSERT INTO {table}({', '.join(row)}) VALUES ({', '.join('?' * len(row))})",
@@ -60,21 +66,24 @@ class Phone:
             self.close()
         self.now = max(self.now + 1000, at or 0)
         self.count += 1
-        self.layout, self.text = layout, ""
+        self.layout, self.before, self.after = layout, "", ""
         self.session = self._add("typing_sessions", **{
             "started_at_ms": self.now, "app_package": "com.example.notes", "session_origin": "organic", "git_ref": "abc",
             "version_code": build, "qwerty_design": layout, "height_preset": "normal", "profile": "standard",
             "auto_cap_enabled": 1, "input_type": 0x4001, "message_id": f"message {self.count}", **session})
         return self
 
-    def close(self):
+    def close(self, **stored):
+        """The session ends, with the text of the field unless `stored` has another."""
         self.now += 1000
-        self.con.execute("UPDATE typing_sessions SET ended_at_ms = ?, final_text = ? WHERE id = ?",
-                         (self.now, self.text, self.session))
+        stored = {"ended_at_ms": self.now, "final_text": self.text, **stored}
+        self.con.execute(f"UPDATE typing_sessions SET {', '.join(f'{name} = ?' for name in stored)} WHERE id = ?",
+                         (*stored.values(), self.session))
         self.con.commit()
+        self.session = None
 
     def _word(self):
-        return self.text[len(self.text.rstrip("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'")):]
+        return self.before[len(self.before.rstrip("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'")):]
 
     def type(self, keys, step=100, off=(0.0, 0.0), offered=(), **key):
         """Presses a key for each character, `<` for Backspace, `off` from the middle of the key."""
@@ -82,28 +91,32 @@ class Phone:
             self.now += step
             at = SPACE_KEY if ch == " " else DESIGNS[self.layout or "classic"]["keys"].get(ch.lower())
             kind = "backspace" if ch == "<" else "boundary" if ch in " .,!?" else "enter" if ch == "\n" else "tap"
+            if self.added_space and ch in ".,!?":
+                self.before = self.before[:-1]
+                key = {"active_word_before": None, **key}
+            self.added_space = False
             self._add("key_events", **{
                 "session_id": self.session, "ts_ms": self.now, "event_type": kind, "key_label": "" if ch == "<" else ch,
                 "canonical_x": at and at[0] + off[0], "canonical_y": at and at[1] + off[1],
                 "active_word_before": self._word() or None, "qwerty_design": self.layout,
                 "suggestions_json": json.dumps(list(offered)) if kind == "boundary" else None,
                 "key_changed": 0, "tap_token": self.now, **key})
-            self.text = self.text[:-1] if ch == "<" else self.text + ch
+            self.before = self.before[:-1] if ch == "<" else self.before + ch
         return self
 
     def corrects(self, before, after, outcome="applied"):
         """Space has changed the word before it."""
-        assert self.text.endswith(before + " ")
-        self.text = self.text[:-len(before) - 1] + after + " "
+        assert self.before.endswith(before + " ")
+        self.before = self.before[:-len(before) - 1] + after + " "
         self._add("correction_events", session_id=self.session, ts_ms=self.now, kind="auto_correct", before_word=before,
                   after_word=after, outcome=outcome)
         return self
 
     def undoes(self, before, after):
         """Backspace takes the correction back, and the Space with it."""
-        assert self.text.endswith(before + " ")
+        assert self.before.endswith(before + " ")
         self.now += 100
-        self.text = self.text[:-len(before) - 1] + after
+        self.before = self.before[:-len(before) - 1] + after
         self._add("correction_events", session_id=self.session, ts_ms=self.now, kind="auto_correct_reverted",
                   before_word=before, after_word=after, outcome="applied")
         self._add("key_events", session_id=self.session, ts_ms=self.now, event_type="backspace", key_label="")
@@ -111,19 +124,25 @@ class Phone:
 
     def picks(self, before, after, wait=100):
         """A suggestion is tapped for the word."""
-        assert self.text.endswith(before)
+        assert self.before.endswith(before)
         self.now += wait
-        self.text = self.text[:len(self.text) - len(before)] + after + " "
+        self.before, self.added_space = self.before[:len(self.before) - len(before)] + after + " ", True
         self._add("correction_events", session_id=self.session, ts_ms=self.now, kind="tap_suggestion_accepted",
                   before_word=before, after_word=after, outcome="applied")
         return self
 
+    def sends(self):
+        """The app sends the text and empties the field; the keyboard sees that when it next reads the text."""
+        self.before = self.after = ""
+        return self
+
     def pauses(self, text=None, caret=None):
-        """The keyboard records the whole text, which the app may have changed."""
+        """The keyboard records the whole text, which the app may have changed, and the caret, which may have moved."""
         self.now += 500
-        self.text = self.text if text is None else text
-        self._add("message_revisions", session_id=self.session, ts_ms=self.now, text=self.text,
-                  caret_end=len(self.text) if caret is None else caret, reason="analyze")
+        text = self.text if text is None else text
+        caret = len(text) if caret is None else caret
+        self.before, self.after = text[:caret], text[caret:]
+        self._add("message_revisions", session_id=self.session, ts_ms=self.now, text=text, caret_end=caret, reason="analyze")
         return self
 
 
@@ -139,7 +158,8 @@ class RecordingTest(unittest.TestCase):
         self.addCleanup(designs.stop)
 
     def rebuild(self):
-        self.phone.close()
+        if self.phone.session:
+            self.phone.close()
         self.recording = recorded.load(self.phone.path)
         self.boards = replay.Boards(self.recording)
         self.typist = recorded.rebuild(self.recording, self.boards.of_session)
@@ -249,12 +269,8 @@ class WhatBecameOfAWordTest(RecordingTest):
         self.assertEqual(2, len(self.typist.messages))
 
     def test_a_word_changed_after_the_last_recorded_text_is_unknown(self):
-        self.phone.open().type("one two ")
-        self.phone.close()
-        self.phone.con.execute("UPDATE typing_sessions SET final_text = NULL")
-        self.phone.con.commit()
-        with mock.patch.object(self.phone, "close"):
-            self.assertEqual(([], [(word, "the text was not recorded after it") for word in ("one", "two")]), self.judged())
+        self.phone.open().type("one two ").close(final_text=None)
+        self.assertEqual(([], [(word, "the text was not recorded after it") for word in ("one", "two")]), self.judged())
 
     def test_a_slid_press_has_a_letter_but_no_place(self):
         self.phone.open().type("ca").type("t", canonical_x=None, canonical_y=None, key_changed=1).type(" ")
@@ -293,7 +309,27 @@ class WhatTheKeyboardRememberedTest(RecordingTest):
         self.phone.open().type("cat").pauses(caret=0).pauses(caret=3).type("s ")
         _, asked = self.questions()
         self.assertIsNone(asked["cats"]["trace"])
-        self.assertEqual([None, None, None, False], [held and held["chosen"] for held in asked["cats"]["held"]])
+        self.assertEqual([False, False, False, True], [held["x"] is not None for held in asked["cats"]["held"]])
+
+    def test_a_picked_letter_is_kept_until_the_caret_comes_back(self):
+        self.phone.open().type("ca").type("t", event_type="long_press").type(" on").pauses(caret=3).type("s ")
+        asked = self.replayed()
+        word = self.typist.messages[0].words[-1]
+        self.assertEqual(("cats", None), (word.typed, word.trace))
+        asked.ask(word, word)
+        held = list(asked.groups.values())[0]["typed"][0]["held"]
+        self.assertEqual([False, False, True, False], [letter["chosen"] for letter in held])
+        self.assertNotIn(None, [letter["x"] for letter in held])
+
+    def test_a_word_put_in_whole_is_known_as_one(self):
+        # The same word is typed later, and its presses are lost with a moved caret.
+        self.phone.open().type("hosue").picks("hosue", "house").type("or house").pauses(caret=0).pauses(caret=14).type(" ")
+        asked, typed = self.questions()
+        self.assertEqual([True] * 5, [letter["whole"] for letter in typed["house"]["held"]])
+        self.assertIn("or", typed)
+        # The recorded builds did not know that.
+        asked.ask(self.cases[-1], self.cases[-1].word, as_then=True)
+        self.assertEqual([False] * 5, [letter["whole"] for letter in list(asked.groups.values())[-1]["typed"][-1]["held"]])
 
     def test_a_slid_press_has_no_place_for_todays_code_and_one_for_the_recorded_build(self):
         self.phone.open().type("ca").type("t", key_changed=1).type(" ")

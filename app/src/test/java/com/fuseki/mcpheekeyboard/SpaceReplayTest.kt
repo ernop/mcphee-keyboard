@@ -139,8 +139,9 @@ class SpaceReplayTest {
         val typed: List<Typed>,
     )
 
+    /** What TapStreamBuffer.pressesOf gives for a letter: its place, when that is known, and how it got there. */
     @Serializable
-    private class Held(val x: Float?, val y: Float?, val chosen: Boolean)
+    private class Held(val x: Float?, val y: Float?, val chosen: Boolean, val whole: Boolean)
 
     /** A word at the moment of Space, as KeyboardService.handleBoundaryCommit hands it to the check. */
     @Serializable
@@ -155,8 +156,7 @@ class SpaceReplayTest {
         val previousFromText: Boolean,
         /** The point of each press while the word was typed without a break; a press without one is null. */
         val trace: List<List<Float>?>?,
-        /** What the longer buffer still held of each letter. */
-        val held: List<Held?>,
+        val held: List<Held>,
         val context: String,
         val takenBack: List<String>,
         val automaticCapitals: Boolean,
@@ -282,8 +282,8 @@ class SpaceReplayTest {
             val previous = if (typed.previousFromText) textPrevious else typed.previous
             val trace = typed.trace?.map { p -> p?.let { SwipePoint(it[0], it[1]) } }
             val presses = typed.held.mapIndexed { i, p ->
-                val point = if (p?.x != null && p.y != null) SwipePoint(p.x, p.y) else null
-                TapStreamBuffer.Entry(word[i], point, isSpace = false, chosen = p?.chosen == true)
+                val point = if (p.x != null && p.y != null) SwipePoint(p.x, p.y) else null
+                TapStreamBuffer.Entry(word[i], point, isSpace = false, chosen = p.chosen, whole = p.whole)
             }
             val takenBack = typed.takenBack.toSet()
             val context = TapWordSuggester.extractContextWords(typed.context).filterTo(HashSet(), suggester::isKnownWord)
@@ -300,7 +300,7 @@ class SpaceReplayTest {
             }
             val row = suggester.suggest(
                 rawWord = word, previousWord = previous,
-                tapPoints = trace ?: presses.map { it.point }.takeIf { null !in typed.held }, profile = typed.profile,
+                tapPoints = trace ?: presses.map { it.point }.takeIf { null !in it }, profile = typed.profile,
                 sessionReverted = takenBack, recentContextWords = context, maxResults = 4,
                 leadingCapsAreAutomatic = typed.automaticCapitals, presses = presses,
             )

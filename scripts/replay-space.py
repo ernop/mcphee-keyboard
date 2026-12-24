@@ -401,7 +401,7 @@ class Replay:
             "id": number, "word": asked.typed, "before": asked.before, "boundary": word.boundary,
             "previous": asked.previous, "previousFromText": asked.previous_from_text,
             "trace": None if asked.trace is None else [point(p) for p in asked.trace],
-            "held": [None if p is None else dict(zip("xy", point(p) or (None, None)), chosen=p.chosen)
+            "held": [dict(zip("xy", point(p) or (None, None)), chosen=p.chosen, whole=p.whole and not as_then)
                      for p in asked.held],
             "context": " ".join(w for words in self.new_words[field][:seen] for w in words),
             "takenBack": sorted(word.taken_back),
