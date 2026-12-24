@@ -28,6 +28,9 @@ import sys
 from collections import Counter, defaultdict
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, SCRIPT_DIR)
+from word_evidence import session_origin  # noqa: E402
+
 DEFAULT_MANIFEST_PATH = os.path.normpath(os.path.join(SCRIPT_DIR, "..", "eval", "layout-geometry.json"))
 
 LEGACY_QWERTY_DESIGNS = {
@@ -117,21 +120,6 @@ def current_form_geometry_id(stored: str | None, historical_design_ids: set[str]
 
 
 SESSION_ORIGINS = ("organic", "trainer", "playground")
-OWN_PACKAGE = "com.fuseki.mcpheekeyboard"
-
-
-def session_origin(row: sqlite3.Row, sess_cols: set[str]) -> str:
-    """Where a session was typed, as the keyboard's own queries classify it (`organicSession`).
-
-    Before v8 no origin was recorded, and the v8 migration tags every older session organic,
-    this app's own playground included, so a session typed in this app is playground practice.
-    A session with no recorded package stays organic."""
-    recorded = row["session_origin"] if "session_origin" in sess_cols else None
-    if recorded and recorded != "organic":
-        return recorded
-    if row["app_package"] == OWN_PACKAGE:
-        return "playground"
-    return "organic"
 
 
 def load_key_code_names(manifest_path: str = DEFAULT_MANIFEST_PATH) -> dict[int, str]:

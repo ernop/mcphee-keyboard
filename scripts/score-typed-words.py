@@ -87,10 +87,11 @@ def main() -> int:
         None, args.private_dir / "gmail-sent-cache.json", refresh=False, now_ms=0)
     cutoff = int(time.time() * 1000 - args.days * DAY_MS)
     before, after = (0, cutoff), (cutoff, 2**62)
-    pc_before, phone_before = (backfill.mine_pc_telemetry(args.pc_db, before),
-                               backfill.mine_phone_telemetry(args.phone_db, before))
-    pc_after, phone_after = (backfill.mine_pc_telemetry(args.pc_db, after),
-                             backfill.mine_phone_telemetry(args.phone_db, after))
+    pc_before, pc_after = (backfill.mine_pc_telemetry(args.pc_db, window) for window in (before, after))
+    sessions = word_evidence.session_texts(args.phone_db)
+    sessions_after = [session for session in sessions if session.started_at_ms >= cutoff]
+    phone_before = backfill.mine_phone_telemetry(s for s in sessions if s.started_at_ms < cutoff)
+    phone_after = backfill.mine_phone_telemetry(sessions_after)
 
     # What counts as a word is judged on everything typed; what the keyboard knows, only on the past.
     everything = plan_for((pc_before + pc_after, phone_before + phone_after, (mail, recipients)),
@@ -124,6 +125,7 @@ def main() -> int:
             return proc.returncode
         rows = json.loads(Path(f"{path}.scores").read_text(encoding="utf-8"))
 
+    print(word_evidence.describe_coverage(sessions_after))
     typed = len(scored) + sum(left_out.values())
     print(f"Words typed since {time.strftime('%Y-%m-%d %H:%M', time.localtime(cutoff / 1000))}: {typed}. "
           f"Scored {len(scored)} ({len(scored) / typed:.1%}); left out "

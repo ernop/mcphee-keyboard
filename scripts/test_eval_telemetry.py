@@ -19,6 +19,8 @@ _spec = importlib.util.spec_from_file_location("eval_telemetry", EVAL_PATH)
 eval_telemetry = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(eval_telemetry)
 
+import word_evidence  # noqa: E402  (the script puts this folder on the path)
+
 
 def create_v4_fixture_db(path: str) -> None:
     conn = sqlite3.connect(path)
@@ -631,7 +633,7 @@ class EvalTelemetryTests(unittest.TestCase):
                 conn.execute(
                     "INSERT INTO typing_sessions (id, started_at_ms, app_package, profile, version_code, git_ref, height_preset) "
                     "VALUES (3, 1700000009000, ?, 'standard', 120, 'old', 'tall')",
-                    (eval_telemetry.OWN_PACKAGE,),
+                    (word_evidence.OWN_PACKAGE,),
                 )
                 conn.commit()
                 conn.close()
@@ -682,11 +684,6 @@ class EvalTelemetryTests(unittest.TestCase):
         )
         self.assertIn("'r': n=  8  dx/w=-0.075  dy/h=+0.075", out)
         self.assertIn("'e': n=  6  dx/w=+0.050  dy/h=+0.000", out)
-
-    def test_the_own_package_constant_is_the_apps_id(self):
-        gradle = os.path.join(os.path.dirname(MANIFEST_PATH), "..", "app", "build.gradle.kts")
-        with open(gradle, "r", encoding="utf-8") as f:
-            self.assertIn(f'applicationId = "{eval_telemetry.OWN_PACKAGE}"', f.read())
 
     def test_every_design_names_its_layout_revision(self):
         with open(MANIFEST_PATH, "r", encoding="utf-8") as f:

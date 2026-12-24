@@ -12,7 +12,8 @@ What it measures and what it assumes:
     manifest does not hold, so each row's vertical center and the keyboard's size in px are measured
     from the newest session that tapped every row on drawn (not adaptation-reshaped) keys of a design
     with the same row heights.
-  - The corpus is split by session start time: the earlier sessions train the optimizer, the later
+  - The corpus is the text entered in each phone session where that is known (word_evidence.session_texts),
+    split by session start time: the earlier sessions train the optimizer, the later
     HELD_OUT_SHARE are only evaluated. Accuracy is reported on both. A shipped board's groups may
     have been chosen using the later sessions too (the Arc groups were), so only groups chosen with
     --optimize get an out-of-sample score.
@@ -30,7 +31,11 @@ import random
 import re
 import sqlite3
 import statistics
+import sys
 from collections import Counter, defaultdict
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import word_evidence  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GEOMETRY_PATH = os.path.join(ROOT, "eval/layout-geometry.json")
@@ -105,17 +110,10 @@ def corpus_stats(texts, word_rank):
     return stats
 
 
-def load_corpus(word_rank, db_path):
-    """(train, held_out, session counts): sessions split by start time, the latest HELD_OUT_SHARE held out."""
-    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-    texts = [
-        r[0]
-        for r in con.execute(
-            "SELECT final_text FROM typing_sessions WHERE final_text IS NOT NULL AND length(final_text) > 0 "
-            "ORDER BY started_at_ms, id"
-        ).fetchall()
-    ]
-    con.close()
+def load_corpus(word_rank, sessions):
+    """(train, held_out, session counts) from the sessions whose entered text is known, oldest first:
+    the latest HELD_OUT_SHARE of them is held out."""
+    texts = [session.text for session in sessions if session.text is not None]
     cut = len(texts) - round(len(texts) * HELD_OUT_SHARE)
     return corpus_stats(texts[:cut], word_rank), corpus_stats(texts[cut:], word_rank), (cut, len(texts) - cut)
 
@@ -506,7 +504,9 @@ def main():
     args = parser.parse_args()
 
     en30k, word_rank, bigrams = load_lexicon()
-    train, held_out, (n_train, n_held) = load_corpus(word_rank, args.db)
+    sessions = word_evidence.session_texts(args.db)
+    print(word_evidence.describe_coverage(sessions))
+    train, held_out, (n_train, n_held) = load_corpus(word_rank, sessions)
     if args.write_later_sentences:
         with open(args.write_later_sentences, "w") as f:
             for sent in held_out["sentences"]:

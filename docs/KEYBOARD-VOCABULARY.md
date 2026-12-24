@@ -50,8 +50,7 @@ stays available in both even when ignored.
 `python3 scripts/backfill-personal-dict.py` previews a private import from the computer's
 typing records, the last phone pull and sent mail. Sent mail is whatever was fetched before;
 `--gmail-sent-max N` fetches more when the private cache holds fewer than N messages, and
-`--gmail-refresh` picks up newly sent mail. The script counts the latest revision per phone
-message, keeps separate sends distinct and ignores duplicate closing snapshots.
+`--gmail-refresh` picks up newly sent mail. Phone text counts once, in the session that entered it.
 
 `./scripts/pull-telemetry.sh` ends with `backfill-personal-dict.py --apply`, so every pull also
 updates the phone (`--no-word-sync` leaves it unchanged). The phone receives:
@@ -67,6 +66,33 @@ hand there: a removed word is not imported again, and a saved one keeps the give
 
 A word alone on its line, or alone between tabs, is never evidence, never counted and never sent.
 
+### Which phone text was entered
+
+When a session ends, the phone records all the text its field holds (`final_text`), which may be a
+document written long before. `session_texts` in [`scripts/word_evidence.py`](../scripts/word_evidence.py)
+says for every script which text was entered in a session:
+
+- Since telemetry schema v9 the app measures it: `entered_text`, valid where `entered_text_basis` is
+  `measured`. Sessions with an `unknown:` basis or a `content_withheld` reason are left out.
+- A session from before v9 counts when its text, white space at both ends aside, is no longer than
+  what its recorded events can leave in an empty field; one character more and it is left out whole.
+  Typed characters and Enter add their length, and Backspace and Del take one away, never below 0. A
+  swiped word adds its length and one space, and a correction the difference it made. A tapped
+  suggestion may add one space more, and a predicted word or dictated text two.
+- A session from before v9 is left out when text of unrecorded length was put in: a paste, a snippet,
+  a return from Writer, an AI edit, "fix all" or an undo.
+- Text typed in this app itself (Trainer, playground) never counts.
+
+Every script prints how many sessions and words it used and left out, and why. On the pull of
+2026-12-23 the rule uses 857 sessions with 8,530 words. It leaves out 830 sessions (53,434 words)
+longer than their events account for, 27 (562 words) with text of unrecorded length and 8 (128 words)
+typed in the app; 131 more had something typed but no text recorded.
+
+Check against the app's own snapshots of the field during typing, which 290 of the 857 sessions have:
+268 show no earlier text, in 21 the earlier text was gone at the end, and one may still hold 37
+characters of it. Of the 335 checkable sessions left out as too long, 312 did hold earlier text; the
+other 23 were probably typed whole.
+
 ### When a spelling counts as a word
 
 [`scripts/word_evidence.py`](../scripts/word_evidence.py) decides for each spelling the bundled
@@ -80,7 +106,7 @@ dictionaries lack. In order:
    on both devices is no excuse, since the same slip happens on both. Repeated capitals of its
    own (`SpaceX`) are.
 3. Accepted after 2 independent uses. Phone and mail uses count as independent only when both
-   neighboring words differ, because drafts are saved many times.
+   neighboring words differ, because the same message may be typed again.
 4. Accepted after 1 use when it has 4 or more letters and stands in the broad web frequency list
    (`scripts/data/en-30k-unverified.txt`, the rows the shipped list drops because Hunspell lacks
    them). For these the ratios in rule 2 are 10 times higher.
@@ -89,6 +115,8 @@ The numbers were chosen on spellings from the corpus of 2026-12-23 that an AI ag
 hand (146 words, 109 typos), using the half that starts with a-l and checking on the other half.
 On all of them the rule accepts 100 words and 9 typos; the previous rule accepted 43 and 6. Most
 accepted typos have no more frequent neighbor to give them away. `overrides.json` corrects any of them.
+These counts are from before text that was already in a field was left out. Leaving it out takes the
+import of that day from 126 accepted words to 92, `overrides.json` aside.
 
 The default private directory is `~/.local/state/mcphee-personal-backfill/`.
 An optional `overrides.json` there takes priority over corpus decisions. A
