@@ -1,7 +1,9 @@
 package com.fuseki.mcpheekeyboard
 
 import android.view.inputmethod.EditorInfo
+import com.fuseki.mcpheekeyboard.mcphee.TextEditPlanner.ReplacementOutcome
 import com.fuseki.mcpheekeyboard.ui.EnterKeyAction
+import com.fuseki.mcpheekeyboard.ui.EnterKeyAction.Step
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -38,5 +40,30 @@ class EnterKeyActionTest {
         assertEquals("\n", EnterKeyAction.NEWLINE.textAfterCorrection)
         assertEquals("", EnterKeyAction.EDITOR_ACTION.textAfterCorrection)
         assertEquals("", EnterKeyAction.KEY_EVENT.textAfterCorrection)
+    }
+
+    @Test
+    fun aCorrectionThatLeftUnexpectedTextHoldsEveryEnterAction() {
+        for (action in EnterKeyAction.entries) {
+            assertEquals("$action after a mismatch", Step.HOLD, action.stepAfter(ReplacementOutcome.MISMATCH))
+        }
+    }
+
+    @Test
+    fun aNewLineTypedWithTheCorrectionIsNotTypedAgain() {
+        for (outcome in listOf(ReplacementOutcome.APPLIED, ReplacementOutcome.UNREADABLE, ReplacementOutcome.AMBIGUOUS)) {
+            assertEquals(Step.TYPED_WITH_CORRECTION, EnterKeyAction.NEWLINE.stepAfter(outcome))
+            assertEquals("a send follows the correction", Step.RUN, EnterKeyAction.EDITOR_ACTION.stepAfter(outcome))
+            assertEquals(Step.RUN, EnterKeyAction.KEY_EVENT.stepAfter(outcome))
+        }
+    }
+
+    @Test
+    fun anUncorrectedWordOrAnEditThatChangedNothingLeavesEnterAsPlanned() {
+        for (action in EnterKeyAction.entries) {
+            for (outcome in listOf(null, ReplacementOutcome.NO_OP, ReplacementOutcome.EDITOR_REJECTED)) {
+                assertEquals("$action after $outcome", Step.RUN, action.stepAfter(outcome))
+            }
+        }
     }
 }

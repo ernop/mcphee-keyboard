@@ -5965,7 +5965,8 @@ class KeyboardService :
         // last word is not sent as typed. A new line goes in the same edit, so Backspace undoes both.
         val correction = handleBoundaryCommit(ic, enterAction.textAfterCorrection, canonicalTap, tapMetrics, enterKey = true)
         val corrected = correction?.editorAccepted == true
-        val newlineUndo = if (enterAction == EnterKeyAction.NEWLINE && corrected) lastAutoCorrectState else null
+        val step = enterAction.stepAfter(correction)
+        val newlineUndo = if (step == EnterKeyAction.Step.TYPED_WITH_CORRECTION) lastAutoCorrectState else null
         discardUndo()
         lastSwipeState = null
         lastAutoCorrectState = null
@@ -5976,7 +5977,13 @@ class KeyboardService :
         composingWord.finish(ic)
 
         val enterApplied: Boolean
-        if (enterAction == EnterKeyAction.EDITOR_ACTION) {
+        if (step == EnterKeyAction.Step.HOLD) {
+            // The edit already showed its notice; a send would carry text nobody checked.
+            Log.w(TAG, "ENTER_HELD reason=correction_mismatch action=${enterAction.name}")
+            enterApplied = false
+        } else if (step == EnterKeyAction.Step.TYPED_WITH_CORRECTION) {
+            enterApplied = true
+        } else if (enterAction == EnterKeyAction.EDITOR_ACTION) {
             val sendExtracted = if (shouldRecordTelemetry()) readExtractedText(ic) else null
             val sentDraft = sendExtracted?.text?.toString()
                 ?.let { InputBufferBorder.scrub(it, currentPackageName) }
@@ -6026,12 +6033,6 @@ class KeyboardService :
             val downOk = ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
             val upOk = ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
             enterApplied = downOk && upOk
-        } else if (corrected) {
-            // The new line went in with the correction.
-            enterApplied = true
-        } else if (correction == TextEditPlanner.ReplacementOutcome.MISMATCH) {
-            // The field shows neither the word nor its correction, so no new line is typed into it.
-            enterApplied = false
         } else {
             // A correction the editor refused or left unchanged moved nothing the local state knows.
             if (correction != null) invalidateLocalTypingState()

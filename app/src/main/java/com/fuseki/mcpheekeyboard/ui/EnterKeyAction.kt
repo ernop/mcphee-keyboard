@@ -1,6 +1,7 @@
 package com.fuseki.mcpheekeyboard.ui
 
 import android.view.inputmethod.EditorInfo
+import com.fuseki.mcpheekeyboard.mcphee.TextEditPlanner
 
 /** What the Enter key does in a field, from the field's editor options and input type. */
 enum class EnterKeyAction {
@@ -14,6 +15,23 @@ enum class EnterKeyAction {
 
     /** Text typed with a correction of the word before the caret: only a new line is typed. */
     val textAfterCorrection: String get() = if (this == NEWLINE) "\n" else ""
+
+    /** What Enter still does after the check of the word before the caret. */
+    enum class Step {
+        /** The action runs as planned. */
+        RUN,
+        /** The new line went in with the correction. */
+        TYPED_WITH_CORRECTION,
+        /** The field shows neither the word nor its correction, so nothing is sent or typed into it. */
+        HOLD,
+    }
+
+    /** [correction] is the correction's outcome, or null when the word was left as typed. */
+    fun stepAfter(correction: TextEditPlanner.ReplacementOutcome?): Step = when {
+        correction == TextEditPlanner.ReplacementOutcome.MISMATCH -> Step.HOLD
+        correction?.editorAccepted == true && this == NEWLINE -> Step.TYPED_WITH_CORRECTION
+        else -> Step.RUN
+    }
 
     companion object {
         fun of(imeOptions: Int, inputType: Int): EnterKeyAction {
