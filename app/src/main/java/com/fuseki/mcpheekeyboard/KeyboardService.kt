@@ -755,7 +755,8 @@ class KeyboardService :
         endEditSession(sameField = !fieldChanged && attribute?.inputType == currentInputType)
 
         if (fieldChanged) {
-            // Closed while the app, field and policy are still the ones the session belongs to.
+            // While the app, field and policy are still the ones that the session and the text belong to.
+            if (isContentWithheld()) tapStream.forgetWords()
             closeTelemetrySession(ic = null, closeReason = "field_change")
         }
         currentPackageName = newPkg
@@ -799,8 +800,7 @@ class KeyboardService :
             lastRevertedAutoCorrect = null
             clearActiveSuggestions(clearNextWords = true)
             activeTapTrace.clear()
-            tapStream.clear()
-            tapStream.forgetWords()
+            tapStream.enterField("$newPkg/$newFieldId")
             cursorWordContext = null
             clearTransientNotice(render = false)
             resetSelectMode()
@@ -3051,7 +3051,7 @@ class KeyboardService :
         suppressedReSuggest = null
         clearActiveSuggestions()
         activeTapTrace.clear()
-        tapStream.clear()
+        tapStream.putWhole(snippet.expansion)
         invalidateLocalTypingState()
         advanceWordBoundary()
         // Strict no-leak guardrail: poison field telemetry BEFORE inserting any private snippet so
@@ -3130,7 +3130,7 @@ class KeyboardService :
         suppressedReSuggest = null
         clearActiveSuggestions()
         activeTapTrace.clear()
-        tapStream.clear()
+        tapStream.putWhole(phrase.body)
         invalidateLocalTypingState()
         replaceAroundCaretVerified(
             ic,
@@ -3404,6 +3404,7 @@ class KeyboardService :
         val ic = currentInputConnection ?: return
         composingWord.finish(ic)
         val field = WriterField(ic)
+        tapStream.putWhole(pending.editedText)
         startWriterReturnJob {
             val result = field.editing().rewriteWhole(pending.editedText) { true }
             if (!field.live()) return@startWriterReturnJob
@@ -3450,6 +3451,7 @@ class KeyboardService :
         val ic = currentInputConnection ?: return
         composingWord.finish(ic)
         val field = WriterField(ic)
+        tapStream.putWhole(pending.editedText)
         startWriterReturnJob {
             val first = field.editing().rewriteWhole(pending.editedText, passive = true) { it == pending.originalText }
             if (!field.live()) return@startWriterReturnJob
@@ -5371,7 +5373,7 @@ class KeyboardService :
         lastSwipeState = null
         lastAutoCorrectState = null
         activeTapTrace.clear()
-        tapStream.clear()
+        tapStream.putWhole(phrase.body)
         invalidateLocalTypingState()
         composingWord.finish(ic)
         ic.commitText(phrase.body, 1)
@@ -6097,7 +6099,7 @@ class KeyboardService :
         var localPrefixClause = ""
         var lastCharBeforeBoundary: Char? = localShadow.lastChar
         var boundaryLiveCaret: Int? = null
-        val canAuto = prefsStore.autoCorrectEnabled && end.mayChangeWordIn(currentFieldPolicy)
+        val canAuto = prefsStore.autoCorrectEnabled && currentFieldPolicy.allowAutoCorrect
         var mayChange = false
         val suggester = SwipeEngineHolder.suggesterOrNull()
         // Punctuated personal forms (`w/o`, `/sig`) are one word at Space, on both paths.
@@ -6113,7 +6115,7 @@ class KeyboardService :
                 textBeforeForContext = shadowWord
                 localPrefixClause = localShadow.textBeforeActiveWord(boundaryFormIndex)
                 val presses = tapStream.pressesOf(shadowWord)
-                mayChange = canAuto && end.mayChangeWord(presses, suggester?.isUndecidedWord(shadowWord, presses) == true)
+                mayChange = canAuto && end.mayChangeWord(currentFieldPolicy, presses, suggester?.isUndecidedWord(shadowWord, presses) == true)
                 if (mayChange && suggester != null && suggester.needsBoundaryAutoCorrectCheck(shadowWord, currentProfile, sessionRevertedWords, presses = presses, autoShorthand = activeTrainerSpec == null)) {
                     // Always evaluate boundary auto-correct without prefix completions so fuzzy completions
                     // (e.g. "doctors"/"legal"/"so") never mask exact corrections ("doctor"/"leg"/"a").
@@ -6166,7 +6168,7 @@ class KeyboardService :
                     prevBinding.charsAfterCursor == slice.charsAfterCursor &&
                     (prevBinding.caret == null || boundaryLiveCaret == null || prevBinding.caret == boundaryLiveCaret)
                 val presses = tapStream.pressesOf(slice.word)
-                mayChange = end.mayChangeWord(presses, suggester?.isUndecidedWord(slice.word, presses) == true)
+                mayChange = end.mayChangeWord(currentFieldPolicy, presses, suggester?.isUndecidedWord(slice.word, presses) == true)
                 if (mayChange && suggester != null && suggester.needsBoundaryAutoCorrectCheck(slice.word, currentProfile, sessionRevertedWords, presses = presses, autoShorthand = activeTrainerSpec == null)) {
                     val traceMatches = activeTapTrace.size == slice.word.length &&
                         activeTapTrace.indices.all { i -> activeTapTrace[i].first == slice.word[i] }
@@ -7240,6 +7242,8 @@ class KeyboardService :
         }
         val ic = currentInputConnection ?: return
         clearAutoInsertedSpace()
+        activeTapTrace.clear()
+        tapStream.putWhole(clip.content)
         invalidateLocalTypingState()
         composingWord.finish(ic)
         commitTextWithUndoClear(ic, clip.content)

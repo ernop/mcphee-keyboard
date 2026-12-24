@@ -50,11 +50,14 @@ class WordEndTest {
             isUserUnlocked = unlocked,
         )
 
-    private fun assertMayChange(space: Boolean, enter: Boolean, policy: FieldPolicy) {
+    private val tapped = listOf(TapStreamBuffer.Entry('e', SwipePoint(0f, 0f), isSpace = false))
+
+    /** What Space and the marks, and what Enter may do to a word typed here; [undecided] when its letters may only name keys. */
+    private fun assertMayChange(space: Boolean, enter: Boolean, policy: FieldPolicy, undecided: Boolean = false) {
         for (typed in listOf(" ", ".", ",", "!", "?", ";", ":")) {
-            assertEquals("'$typed' in $policy", space, WordEnd.Typed(typed).mayChangeWordIn(policy))
+            assertEquals("'$typed' in $policy", space, WordEnd.Typed(typed).mayChangeWord(policy, tapped, undecided))
         }
-        for (kind in Enter.entries) assertEquals("$kind in $policy", enter, kind.mayChangeWordIn(policy))
+        for (kind in Enter.entries) assertEquals("$kind in $policy", enter, kind.mayChangeWord(policy, tapped, undecided))
         assertEquals("Space may where the policy says so", policy.disabledReason == null, space)
     }
 
@@ -72,27 +75,28 @@ class WordEndTest {
         assertMayChange(space = false, enter = false, policy(text or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS, honor = true))
     }
 
+    /** Except letters that only name keys: those are no word yet, wherever they are typed. */
     @Test
     fun enterLeavesAddressesAndPrivateFieldsAsTyped() {
         val addresses = listOf(
             InputType.TYPE_TEXT_VARIATION_URI,
             InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS,
             InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS,
-        )
-        for (variation in addresses) {
-            assertMayChange(space = true, enter = false, policy(text or variation))
-            assertMayChange(space = false, enter = false, policy(text or variation, honor = true))
+        ).map { text or it }
+        for (type in addresses) {
+            assertMayChange(space = true, enter = false, policy(type))
+            assertMayChange(space = true, enter = true, policy(type), undecided = true)
         }
-        assertMayChange(space = true, enter = false, policy(text, imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING))
+        val private = policy(text, imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING)
+        assertMayChange(space = true, enter = false, private)
+        assertMayChange(space = true, enter = true, private, undecided = true)
         val noWords = listOf(
             text or InputType.TYPE_TEXT_VARIATION_PASSWORD,
             text or InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD,
             text or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
             InputType.TYPE_CLASS_NUMBER, InputType.TYPE_CLASS_PHONE, InputType.TYPE_CLASS_DATETIME,
-        )
-        for (type in noWords) assertMayChange(space = false, enter = false, policy(type))
-        assertMayChange(space = false, enter = false, policy(text, unlocked = false))
-        assertMayChange(space = false, enter = false, FieldPolicy.fromEditorInfo(null))
+        ).map(::policy) + addresses.map { policy(it, honor = true) } + policy(text, unlocked = false) + FieldPolicy.fromEditorInfo(null)
+        for (policy in noWords) for (undecided in listOf(false, true)) assertMayChange(space = false, enter = false, policy, undecided)
     }
 
     private val suggester by lazy {
@@ -104,28 +108,49 @@ class WordEndTest {
         suggester.updateLayoutGeometry(board)
         val presses = TapStreamBuffer().apply(stream).pressesOf(word)
         val undecided = suggester.isUndecidedWord(word, presses)
-        assertTrue(word, space.mayChangeWord(presses, undecided))
-        for (kind in Enter.entries) assertEquals("$kind after $word", enter, kind.mayChangeWord(presses, undecided))
+        assertTrue(word, space.mayChangeWord(FieldPolicy.DEFAULT, presses, undecided))
+        for (kind in Enter.entries) {
+            assertEquals("$kind after $word", enter, kind.mayChangeWord(FieldPolicy.DEFAULT, presses, undecided))
+        }
     }
 
     private fun TapStreamBuffer.type(letters: String) = letters.forEach { recordChar(it, SwipePoint(0f, 0f)) }
 
+    private val classic = SwipeGeometry.DEFAULT_GEOMETRY
+    private val astra = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.COMPACT_16_ASTRA)
+
+    /** Also where every letter is one that a tap types on a board with several letters on a key, as in `dad`. */
     @Test
     fun enterLeavesAWordWithNoLetterTypedHere() {
-        val astra = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.COMPACT_16_ASTRA)
-        for (board in listOf(SwipeGeometry.DEFAULT_GEOMETRY, astra)) {
-            assertMayChangeWord(enter = true, "tradgic", board) { type("tradgic") }
-            assertMayChangeWord(enter = true, "tradgic", board) { type("c") }
-            assertMayChangeWord(enter = true, "tradgic", board) { putWhole("tradgi"); type("c") }
-            // Picked from the strip, swiped or dictated, also over the same letters typed.
-            assertMayChangeWord(enter = false, "tradgic", board) { type("tradgic"); putWhole("tradgic") }
-            // Pasted, there from before, or filled in by the app while "tr" was being typed.
-            assertMayChangeWord(enter = false, "tradgic", board) { }
-            assertMayChangeWord(enter = false, "tradgic", board) { type("tr") }
+        for (board in listOf(classic, astra)) for (word in listOf("tradgic", "dad")) {
+            assertMayChangeWord(enter = true, word, board) { type(word) }
+            assertMayChangeWord(enter = true, word, board) { type(word.takeLast(1)) }
+            assertMayChangeWord(enter = true, word, board) { putWhole(word.dropLast(1)); type(word.takeLast(1)) }
+            // Picked from the strip, swiped, dictated or put in from a phrase, also over the same letters typed.
+            assertMayChangeWord(enter = false, word, board) { type(word); putWhole(word) }
+            // Pasted, there from before, or filled in by the app while its first letters were being typed.
+            assertMayChangeWord(enter = false, word, board) { }
+            assertMayChangeWord(enter = false, word, board) { type(word.dropLast(1)) }
         }
-        // `you` on Astra: letters that only name keys are worked out, also when their presses are forgotten.
-        assertMayChangeWord(enter = true, "hoh", astra) { type("hoh"); clear() }
-        assertMayChangeWord(enter = false, "hoh", SwipeGeometry.DEFAULT_GEOMETRY) { type("hoh"); clear() }
+    }
+
+    /** Typed here is typed here, whatever the keyboard forgets of the touches: Space corrects each of these. */
+    @Test
+    fun enterStillKnowsAWordTypedHere() {
+        for (board in listOf(classic, astra)) {
+            // The view starts again in the same field, or the app reports a caret nobody expected.
+            assertMayChangeWord(enter = true, "tradgic", board) { type("tradgic"); clear() }
+            assertMayChangeWord(enter = true, "tradgic", board) { type("tradgic"); clear(); resumeWord("tradgic"); clear() }
+            // A pick, a slide or a dictation that the app refused.
+            assertMayChangeWord(enter = true, "tradgic", board) { type("tradgic"); putWhole("tragic") }
+            // No position is known for a letter that the finger slid to from the key beside it.
+            assertMayChangeWord(enter = true, "i", board) { recordChar('i', null) }
+            // The field was left with the word unfinished, and typing goes on in it.
+            assertMayChangeWord(enter = true, "tradgic", board) {
+                enterField("chat"); type("tradgic"); enterField("search"); enterField("chat")
+            }
+            assertMayChangeWord(enter = false, "tradgic", board) { enterField("chat"); type("tradgic"); enterField("search") }
+        }
     }
 
     @Test

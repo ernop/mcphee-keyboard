@@ -13,14 +13,11 @@ internal sealed interface WordEnd {
     /** The character the key stands for: words are scored, and capitals and layers follow, by it. */
     val boundary: String
 
-    /** Whether the key may change the word before it in a field with [policy]. */
-    fun mayChangeWordIn(policy: FieldPolicy): Boolean
-
     /**
-     * Whether the key may change a word with these [presses] ([TapStreamBuffer.pressesOf]), which is
-     * [undecided] when its letters may only name keys.
+     * Whether the key may change a word with these [presses] ([TapStreamBuffer.pressesOf]) in a field with
+     * [policy]. The word is [undecided] when its letters may only name keys.
      */
-    fun mayChangeWord(presses: List<TapStreamBuffer.Entry>, undecided: Boolean): Boolean
+    fun mayChangeWord(policy: FieldPolicy, presses: List<TapStreamBuffer.Entry>, undecided: Boolean): Boolean
 
     /** What goes into the field in place of the typed word when [word] was meant. */
     fun written(word: String): String
@@ -30,8 +27,8 @@ internal sealed interface WordEnd {
 
     /** Space or a mark. It goes into the field in one edit with the word. */
     data class Typed(override val boundary: String) : WordEnd {
-        override fun mayChangeWordIn(policy: FieldPolicy) = policy.allowAutoCorrect
-        override fun mayChangeWord(presses: List<TapStreamBuffer.Entry>, undecided: Boolean) = true
+        override fun mayChangeWord(policy: FieldPolicy, presses: List<TapStreamBuffer.Entry>, undecided: Boolean) =
+            policy.allowAutoCorrect
         override fun written(word: String) = word + boundary
         override val canBeTakenBack get() = true
     }
@@ -51,19 +48,16 @@ internal sealed interface WordEnd {
         override val boundary get() = "\n"
 
         /**
+         * Only a word with a letter typed here can hold a slip. One that was picked, swiped, dictated, pasted or
+         * put in from a saved text, was there before or was filled in by the app stays.
+         *
          * Space can change a word of an address or in a private field, where it is seen and can be taken
-         * back. Enter opens or sends it at once, so there it leaves the word as typed.
+         * back. Enter opens or sends it at once, so there it leaves the letters typed, unless they only name
+         * keys and still have to become a word.
          */
-        override fun mayChangeWordIn(policy: FieldPolicy) =
-            policy.allowAutoCorrect && !policy.isUriOrEmailField && !policy.isIncognitoField
-
-        /**
-         * Only a word with a letter typed here can hold a slip. One that was picked, swiped, dictated or
-         * pasted, was there before or was filled in by the app stays. Letters that may only name keys still
-         * have to become a word.
-         */
-        override fun mayChangeWord(presses: List<TapStreamBuffer.Entry>, undecided: Boolean) =
-            undecided || presses.any { it.isKnown && !it.whole }
+        override fun mayChangeWord(policy: FieldPolicy, presses: List<TapStreamBuffer.Entry>, undecided: Boolean) =
+            policy.allowAutoCorrect && presses.any { it.typed } &&
+                (undecided || !(policy.isUriOrEmailField || policy.isIncognitoField))
 
         override fun written(word: String) = word
 

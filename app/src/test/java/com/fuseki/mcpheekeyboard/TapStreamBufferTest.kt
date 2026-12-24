@@ -83,7 +83,7 @@ class TapStreamBufferTest {
         assertEquals("the word being typed", "H", chosenIn("h", buf.pickedPressesOf("h")))
         buf.recordChar('i', at(9f))
         assertEquals("no word of its own", emptyList<TapStreamBuffer.Entry>(), buf.pickedPressesOf("h"))
-        buf.forgetWords()
+        buf.enterField("another")
         assertEquals("another field", "hot", chosenIn("hot", buf.pressesOf("hot")))
         assertEquals(emptyList<TapStreamBuffer.Entry>(), buf.pickedPressesOf("hot"))
     }
@@ -151,13 +151,12 @@ class TapStreamBufferTest {
         buf.clear()
         "hole".forEachIndexed { i, ch -> buf.recordChar(ch, at(i.toFloat())) }
         assertEquals(List(4) { false }, whole("hole"))
-        buf.clear()
-        buf.forgetWords()
+        buf.enterField("another")
         assertEquals("another field", List(4) { false }, whole("hole"))
     }
 
     @Test
-    fun aWordOfTappedLettersIsNotKept() {
+    fun aTappedWordStaysKnownAsTypedWithoutItsTouches() {
         val buf = TapStreamBuffer()
         buf.recordChar('h', at(1f))
         buf.recordChar('i', at(2f))
@@ -165,8 +164,9 @@ class TapStreamBufferTest {
         assertEquals(emptyList<TapStreamBuffer.Entry>(), buf.pickedPressesOf("hi"))
         buf.clear()
         buf.resumeWord("hi")
-        assertEquals(listOf(false, false), buf.pressesOf("hi").map { it.isKnown })
-        assertNull("no touches either", buf.traceForWord("hi"))
+        assertEquals(listOf(true, true), buf.pressesOf("hi").map { it.typed })
+        assertNull("no touches", buf.traceForWord("hi"))
+        assertEquals("no picked letter either", emptyList<TapStreamBuffer.Entry>(), buf.pickedPressesOf("hi"))
         // Tapping the letters of a word that was spelled out does not undo its picks, nor take them over.
         buf.clear()
         buf.recordChar('h', at(3f), chosen = true)
@@ -177,6 +177,31 @@ class TapStreamBufferTest {
         assertEquals("hi", chosenIn("hi", buf.pressesOf("hi")))
         buf.clear()
         assertEquals("Hi", chosenIn("hi", buf.pressesOf("hi")))
+    }
+
+    @Test
+    fun eachFieldHasItsOwnWordsAndAPrivateOneHasNoneOnceItIsLeft() {
+        val buf = TapStreamBuffer()
+        fun typed(word: String) = buf.pressesOf(word).map { it.typed }
+        fun type(word: String) = word.forEachIndexed { i, ch -> buf.recordChar(ch, at(i.toFloat())) }
+        buf.enterField("chat")
+        type("lost")
+        buf.enterField("search")
+        assertEquals(List(4) { false }, typed("lost"))
+        type("cake")
+        buf.enterField("chat")
+        assertEquals("the word left unfinished", List(4) { true }, typed("lost"))
+        assertEquals(List(4) { false }, typed("cake"))
+        buf.resumeWord("lost")
+        type("s")
+        assertEquals(List(5) { true }, typed("losts"))
+        buf.enterField("password")
+        type("secret")
+        buf.forgetWords()
+        assertEquals(List(6) { false }, typed("secret"))
+        buf.enterField("chat")
+        buf.enterField("password")
+        assertEquals(List(6) { false }, typed("secret"))
     }
 
     @Test

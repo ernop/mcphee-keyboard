@@ -286,14 +286,14 @@ A letter picked from a key's long-press popup is the letter meant. Suggestions a
 place and work out only the tapped letters around it, from the same keys: once a letter is picked, Space
 corrects no slips in that word. So a word in no dictionary can be typed on these boards. Picking the letters
 a tap does not type is usually enough: in a replay on Astra (2026-12-23) 2,281 of 2,360 uses of such words
-then stayed as spelled, against 1,131 before. Picking every letter always is. The picks stay with the word
-until the field is left, also when the caret moves away, another letter of the word is changed or a correction
-is undone (`TapStreamBuffer`).
+then stayed as spelled, against 1,131 before. Picking every letter always is. The picks stay with the word,
+also when the caret moves away, another letter of the word is changed, a correction is undone or the field is
+left and entered again; only a private field forgets them once it is left (`TapStreamBuffer`).
 
-A word put in by a chip, a swipe or dictation is the word meant, so Space leaves it as it is, also when taps
-alone could have typed its letters. When the caret comes back to a finished word, the strip offers the other
-words of its keys, since Space may have written the wrong one. Space never writes those; only choosing one
-changes the word.
+A word put in by a chip, a swipe, dictation, a saved phrase, shortcut or snippet, a clip or Writer is the word
+meant, so Space leaves it as it is, also when taps alone could have typed its letters. When the caret comes back
+to a finished word, the strip offers the other words of its keys, since Space may have written the wrong one.
+Space never writes those; only choosing one changes the word.
 
 A string that taps alone may have typed is not known to be a word. No `+ word`, `+Dict` or `Keep` chip appears
 for it, and sent text does not teach it, on whichever board the message went on. One picked letter is enough
@@ -303,7 +303,8 @@ a word was meant, so such words are still learned from sent text (`TapWordSugges
 
 What Space does here, the marks `. , ! ? ; :` and Enter do too. Enter writes the last word first and then breaks
 the line, searches or sends. Backspace right after a line break gives the typed letters back, as after Space;
-what was sent cannot be taken back. Until 2026-12-23 Enter left the last word as its keys' letters. In address,
-e-mail and private fields it still does (`WordEnd.Enter`). Everywhere it leaves a word of which no letter
-was typed here, such as a picked or dictated word, a paste, a draft or what a search box filled in, unless its
-letters may only name keys.
+what was sent cannot be taken back. Until 2026-12-23 Enter left the last word as its keys' letters. It changes only
+a word with a letter typed in this field, also when the touches are forgotten because the keyboard was hidden or
+the field was left in between. A picked or dictated word, a saved phrase, a paste, a draft or what a search box
+filled in goes out as it is. In address, e-mail and private fields Enter corrects no slips either; there it only
+works out letters that name keys (`WordEnd.Enter`).

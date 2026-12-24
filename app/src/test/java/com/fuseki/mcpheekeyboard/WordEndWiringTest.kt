@@ -33,7 +33,7 @@ class WordEndWiringTest {
     fun aWordIsChangedOnlyWhereItsEndMayChangeIt() {
         val body = ServiceSource.function("handleBoundaryCommit")
         val check = "needsBoundaryAutoCorrectCheck("
-        val asked = Regex("""mayChange = .*\bend\.mayChangeWord\(presses, .*\n\s*if \(mayChange && .*""" + Regex.escape(check))
+        val asked = Regex("""mayChange = .*\bend\.mayChangeWord\(currentFieldPolicy, presses, .*\n\s*if \(mayChange && .*""" + Regex.escape(check))
         assertEquals(2, asked.findAll(body).count())
         assertEquals("no other check", 2, body.split(check).size - 1)
         assertTrue("nor do the suggestions shown while typing", "val candidate = if (mayChange && currentWord != null) {" in body)
