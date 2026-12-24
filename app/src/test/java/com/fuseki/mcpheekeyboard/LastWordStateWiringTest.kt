@@ -44,7 +44,16 @@ class LastWordStateWiringTest {
     @Test
     fun keepAndPreferGoOnceTheFieldShowsAnotherWordAtTheCaret() {
         assertTrue("forgetRevertedWordUnlessAt(before, after)" in ServiceSource.function("updateActiveSuggestionsFromText"))
-        assertTrue("TypingShadow.matchesLiveText(word, textBefore, textAfter" in ServiceSource.function("forgetRevertedWordUnlessAt"))
+        assertTrue("TypingShadow.matchesLiveText(back.word, textBefore, textAfter" in ServiceSource.function("forgetRevertedWordUnlessAt"))
+    }
+
+    /** A tap on the typed letters puts them back in front of the Space, so the word they are about is not at the caret. */
+    @Test
+    fun keepAndPreferStayWhenTheWordWasPutBackInFrontOfItsSpace() {
+        assertTrue(", back.end))" in ServiceSource.function("forgetRevertedWordUnlessAt"))
+        val revert = ServiceSource.function("revertAutoCorrectState")
+        assertTrue("val end = if (keepsEnd) state.trailingText else \"\"" in revert)
+        assertTrue("RevertedAutoCorrect(state.originalWord, state.correctedWord, end)" in revert)
     }
 
     /** An edit without an id of its own, such as Spaces, is not named by the correction before it. */

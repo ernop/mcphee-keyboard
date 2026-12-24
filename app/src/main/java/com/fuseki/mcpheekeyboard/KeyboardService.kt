@@ -211,6 +211,9 @@ class KeyboardService :
         val offersOriginal: Boolean = false,
     )
 
+    /** [word] is back in the place of its [correction]; [end], the Space or mark after it, still stands there. */
+    private data class RevertedAutoCorrect(val word: String, val correction: String, val end: String)
+
     private data class SurroundingSnapshot(
         val before: String,
         val after: String,
@@ -439,7 +442,7 @@ class KeyboardService :
     private var lastSelectionStart: Int = -1
     private var lastSelectionEnd: Int = -1
     private var lastAutoCorrectState: LastAutoCorrectState? = null
-    private var lastRevertedAutoCorrect: Pair<String, String>? = null
+    private var lastRevertedAutoCorrect: RevertedAutoCorrect? = null
         set(value) { field = value?.takeUnless { isSensitiveFieldSession() } }
 
     /**
@@ -455,8 +458,8 @@ class KeyboardService :
 
     /** Keep and Prefer are about the word at the caret, and go with it. */
     private fun forgetRevertedWordUnlessAt(textBefore: String, textAfter: String) {
-        val word = lastRevertedAutoCorrect?.first ?: return
-        if (!TypingShadow.matchesLiveText(word, textBefore, textAfter, latestPersonalKnowledge.formIndex)) lastRevertedAutoCorrect = null
+        val back = lastRevertedAutoCorrect ?: return
+        if (!TypingShadow.matchesLiveText(back.word, textBefore, textAfter, latestPersonalKnowledge.formIndex, back.end)) lastRevertedAutoCorrect = null
     }
 
     private val cachedContextWords = LinkedHashSet<String>()
@@ -6471,7 +6474,8 @@ class KeyboardService :
     ): RevertResult {
         val revOpId = undoOperationId ?: TelemetryIds.newOperationId("rv")
         val full = state.correctedWord + state.trailingText
-        val restored = if (keepsEnd) state.originalWord + state.trailingText else state.originalWord
+        val end = if (keepsEnd) state.trailingText else ""
+        val restored = state.originalWord + end
         // The text before the correction too: [full] ends with the typed boundary, so a read-back
         // ending with the restored word proves the deletion landed only when it also shows the
         // text that preceded the correction (or the caret moved back by the length change).
@@ -6554,7 +6558,7 @@ class KeyboardService :
             return RevertResult.NOT_APPLIED
         }
         typing.tookBack(state.originalWord, atCaret = !keepsEnd)
-        lastRevertedAutoCorrect = (state.originalWord to state.correctedWord).takeIf {
+        lastRevertedAutoCorrect = RevertedAutoCorrect(state.originalWord, state.correctedWord, end).takeIf {
             state.offersOriginal || !typing.namesKeys(state.originalWord, state.correctedWord)
         }
         lastAutoCorrectState = null
@@ -8133,7 +8137,7 @@ class KeyboardService :
             crossSpaceMerge = activeCrossSpaceMerge,
             selectedWordForSynonyms = selectedSynWord,
             pendingWriterDraftWords = pendingDraftWords,
-            revertedAutoCorrect = lastRevertedAutoCorrect,
+            revertedAutoCorrect = lastRevertedAutoCorrect?.let { it.word to it.correction },
         )
     }
 

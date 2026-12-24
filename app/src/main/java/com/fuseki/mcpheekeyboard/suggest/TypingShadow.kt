@@ -110,14 +110,17 @@ class TypingShadow {
          * True when [word], the active word just before the caret, is still the word there in the
          * field: [liveBefore] ends with its letters, which an app may turn into capitals, under the same
          * rule ([TapWordSuggester.extractActiveWord]) and [liveAfter] does not continue or join it.
+         * With an [end], the Space or mark that ended the word still stands between it and the caret.
          */
         fun matchesLiveText(
             word: String,
             liveBefore: String,
             liveAfter: String,
             formIndex: PersonalFormIndex,
+            end: String = "",
         ): Boolean {
-            val live = TapWordSuggester.extractActiveWord(liveBefore, liveAfter, formIndex) ?: return false
+            if (!liveBefore.endsWith(end)) return false
+            val live = TapWordSuggester.extractActiveWord(liveBefore.removeSuffix(end), end + liveAfter, formIndex) ?: return false
             return live.word.equals(word, ignoreCase = true) && live.charsAfterCursor == 0
         }
     }

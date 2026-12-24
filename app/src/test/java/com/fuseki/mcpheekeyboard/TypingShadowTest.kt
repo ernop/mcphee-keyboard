@@ -369,4 +369,16 @@ class TypingShadowTest {
         assertFalse(matches("he", " the", ""))
         assertFalse(matches("the", " the", "y"))
     }
+
+    /** The letters typed were put back by a tap: the Space or mark that ended them still stands before the caret. */
+    @Test
+    fun aWordThatIsEndedIsFoundInFrontOfItsEnd() {
+        fun matches(before: String, after: String, end: String) = TypingShadow.matchesLiveText("teh", before, after, noForms, end)
+        assertTrue(matches("see teh ", "", " "))
+        assertTrue("another word follows", matches("see teh ", "next", " "))
+        assertTrue(matches("see teh.", "", "."))
+        assertFalse("the Space is gone", matches("see teh", "", " "))
+        assertFalse("typing went on", matches("see teh a ", "", " "))
+        assertFalse("another word stands there", matches("see the ", "", " "))
+    }
 }
