@@ -3,14 +3,16 @@ package com.fuseki.mcpheekeyboard
 import com.fuseki.mcpheekeyboard.knowledge.PersonalKnowledgeSnapshot
 import com.fuseki.mcpheekeyboard.knowledge.TypedCounts
 import com.fuseki.mcpheekeyboard.knowledge.TypedLanguageImport
-import com.fuseki.mcpheekeyboard.mcphee.HarperGrammarBridge
 import com.fuseki.mcpheekeyboard.suggest.Evidence
+import com.fuseki.mcpheekeyboard.suggest.KeptWords
 import com.fuseki.mcpheekeyboard.suggest.MeantWordRule
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
+import com.fuseki.mcpheekeyboard.suggest.RuleVerdict
 import com.fuseki.mcpheekeyboard.suggest.TapStreamBuffer
 import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
 import com.fuseki.mcpheekeyboard.suggest.TypingShadow
 import com.fuseki.mcpheekeyboard.suggest.WordOdds
+import com.fuseki.mcpheekeyboard.suggest.WordQuestion
 import com.fuseki.mcpheekeyboard.suggest.WordReading
 import com.fuseki.mcpheekeyboard.swipe.KeyGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
@@ -180,12 +182,16 @@ class SpaceReplayTest {
     @Serializable
     private class Answer(
         val id: Int,
-        /** What stands in front of the boundary after Space. */
+        /** What stands in front of the boundary after Space, when Space works it out from the field. */
         val written: String,
+        /** What the row of suggestions, worked out from the typing, marks as the word that Space will write. */
+        val marked: String?,
         /** The typed letters are a word the keyboard knew. */
         val known: Boolean,
         /** The suggestions shown while the word stood there, before Space. */
         val row: List<String>,
+        /** How the rule decided; none where it was not asked. */
+        val verdict: RuleVerdict?,
         /** The word before it in the sentence. */
         val previous: String,
         /** Where each letter's key is taken to be pressed, from a to z. */
@@ -269,6 +275,7 @@ class SpaceReplayTest {
                 "${words.joinToString(" ") { it.first.word }} -> ${words.joinToString(" ") { it.second.written }}"
             },
         )
+        for ((typed, answer) in fields.flatten()) assertEquals("the row marks it", answer.written, answer.marked ?: typed.word)
         // All presses on this layout before the fifth field were to the right of their keys, so the keys have moved.
         val middleOfE = fields.map { it.first().second.centers!!['e' - 'a'][0] }
         assertTrue("$middleOfE", middleOfE[4] > middleOfE[0])
@@ -284,7 +291,6 @@ class SpaceReplayTest {
 
     /** What [form] makes of each group in [lines] and its answers, with as many [keyboards] at work at once. */
     private fun <T> answer(lines: List<String>, keyboards: Int, form: (Group, List<Answer>) -> T): List<T> {
-        HarperGrammarBridge.ensureLoaded()
         val recording = Json.decodeFromString<Recording>(lines.first())
         val geometries = recording.boards.map { it.geometry() }
         val ofThread = ThreadLocal.withInitial { Keyboard(recording, geometries) }
@@ -307,9 +313,7 @@ class SpaceReplayTest {
             }
         }
         // Times count only alone on one thread, with the code compiled by the first round.
-        val answers = askAll(keyboards).let { first -> if (recording.times) askAll(threads = 1) else first }
-        check(HarperGrammarBridge.scoringFailure == null) { "GRAMMAR_SCORING_FAILED ${HarperGrammarBridge.scoringFailure}" }
-        return answers
+        return askAll(keyboards).let { first -> if (recording.times) askAll(threads = 1) else first }
     }
 
     private class Keyboard(private val recording: Recording, private val geometries: List<KeyGeometry>) {
@@ -361,39 +365,44 @@ class SpaceReplayTest {
         }
 
         fun space(typed: Typed): Answer {
-            val shadow = TypingShadow()
-            shadow.syncFrom(typed.before)
             val word = typed.word
-            // A saved form with punctuation can make the app see more than these letters.
-            check(shadow.activeWord(forms)?.endsWith(word) == true) { "REPLAY_WORD_NOT_AT_CARET id=${typed.id}" }
-            val textBefore = shadow.textBeforeActiveWord(forms)
             val presses = typed.held.mapIndexed { i, p ->
                 val point = if (p.x != null && p.y != null) SwipePoint(p.x, p.y) else null
                 TapStreamBuffer.Entry(word[i], point, isSpace = false, chosen = p.chosen, whole = p.whole)
             }
-            val takenBack = typed.takenBack.toSet()
-            val context = TapWordSuggester.extractContextWords(typed.context).filterTo(HashSet(), suggester::isKnownWord)
-            fun atSpace(readings: MutableList<WordReading>? = null) = suggester.suggestForBoundary(
-                rawWord = word, textBefore = textBefore, profile = typed.profile, sessionReverted = takenBack,
-                recentContextWords = context, maxResults = 4, leadingCapsAreAutomatic = typed.automaticCapitals,
-                grammarScorer = HarperGrammarBridge::scoreCandidatesIfLoaded, presses = presses, readings = readings,
+            val keptWords = KeptWords().apply { typed.takenBack.forEach(::add) }
+            fun questionAfter(textBefore: String) = WordQuestion(
+                word = word, previous = PersonalTypingModel.contextOf(textBefore), presses = presses, mayChange = true,
+                kept = word in keptWords, automaticCapitals = typed.automaticCapitals, expandsShorthands = true, profile = typed.profile,
             )
-            fun shown() = suggester.suggest(
-                rawWord = word, textBefore = textBefore, profile = typed.profile, sessionReverted = takenBack,
-                recentContextWords = context, maxResults = 4, leadingCapsAreAutomatic = typed.automaticCapitals, presses = presses,
-            )
+            val seen = TapWordSuggester.extractContextWords(typed.context).filterTo(HashSet(), suggester::isKnownWord)
+
+            // The row asks from what the keyboard keeps of the text while it is typed.
+            val shadow = TypingShadow().apply { syncFrom(typed.before) }
+            // A saved form with punctuation can make the app see more than these letters.
+            check(shadow.activeWord(forms)?.endsWith(word) == true) { "REPLAY_WORD_NOT_AT_CARET id=${typed.id}" }
+            val shownQuestion = questionAfter(shadow.textBeforeActiveWord(forms))
+            fun shown() = suggester.decide(shownQuestion, seen).row
+            val row = shown()
+
+            // A Space that is faster than the row asks by itself, here from the text in the field.
+            val live = checkNotNull(TapWordSuggester.extractActiveWord(typed.before, "", forms))
+            val textBefore = typed.before.dropLast(live.charsBeforeCursor)
+            val question = questionAfter(textBefore)
             val readings = if (recording.candidates) ArrayList<WordReading>() else null
-            val weighed = atSpace(readings)
+            val decision = suggester.decide(question, seen, readings = readings)
             return Answer(
                 id = typed.id,
-                written = weighed.firstOrNull { it.autoCommit }?.word ?: word,
+                written = decision.written,
+                marked = row.firstOrNull { it.autoCommit }?.word,
                 known = suggester.isKnownWord(word),
-                row = shown().map { it.word },
-                previous = PersonalTypingModel.contextOf(textBefore),
+                row = row.map { it.word },
+                verdict = decision.verdict,
+                previous = question.previous,
                 centers = readings?.let { ('a'..'z').map { ch -> suggester.calibratedKeyCenterForTest(ch).let { listOf(it.x, it.y) } } },
                 candidates = readings?.map { it.word },
                 estimates = typed.meant?.let { suggester.oddsEstimates(it, textBefore).toList() },
-                times = if (recording.times) listOf(microseconds { atSpace() }, microseconds { shown() }) else null,
+                times = if (recording.times) listOf(microseconds { suggester.decide(question, seen) }, microseconds { shown() }) else null,
             ).apply {
                 this.readings = readings.orEmpty()
                 keys = if (suggester.activeLayoutGeometryForTest().hasMergedKeys) MeantWordRule.Keys.SEVERAL_LETTERS else MeantWordRule.Keys.ONE_LETTER

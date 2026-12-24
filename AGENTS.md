@@ -2,7 +2,8 @@
 
 Standalone Android input method (`com.fuseki.mcpheekeyboard`) written in native
 Kotlin + Rust JNI (ART AOT compiled + native `libharper_jni.so`, zero JavaScript/QuickJS runtime), combining precision-tap
-(`TapWordSuggester` with proper-noun adaptation, Bayesian collision preference learning, and Harper grammar tie-breaking),
+(`TapWordSuggester`: one rule fitted to recorded typing, `MeantWord`, chooses the word that Space writes, and the row of
+suggestions marks it beforehand),
 offline slide QWERTY (`SwipeDecoder`), persistent manual-stop buffered voice dictation (`VoiceDictationController`),
 in-app `KeyboardTrainerActivity` (`DRILL` telemetry isolated from personal models), persistent SQLite clipboard
 history (text + images), a 21-layout canonical catalog (`C<N> = 26 - letterKeyCount`, geometry-only `geometry_id`,

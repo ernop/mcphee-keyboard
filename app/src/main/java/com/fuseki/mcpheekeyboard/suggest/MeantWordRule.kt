@@ -2,8 +2,10 @@ package com.fuseki.mcpheekeyboard.suggest
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import java.security.MessageDigest
 
 /** What speaks for or against a word being the one that was meant. The rule has a weight for each. */
 @Serializable
@@ -98,6 +100,11 @@ class MeantWordRule(
         @SerialName("several letters on a key") SEVERAL_LETTERS,
     }
 
+    /** Says which file the numbers are from: the start of the name that git has for its contents (`git hash-object`). */
+    @Transient
+    lateinit var version: String
+        private set
+
     private val byKeys: Array<FloatArray> = Array(Keys.entries.size) { i ->
         val known = requireNotNull(weights[Keys.entries[i]]) { "MEANT_WORD_WEIGHTS_MISSING ${Keys.entries[i]}" }
         FloatArray(Evidence.entries.size) { requireNotNull(known[Evidence.entries[it]]) { "MEANT_WORD_WEIGHT_MISSING ${Evidence.entries[it]}" } }
@@ -110,6 +117,17 @@ class MeantWordRule(
         const val ASSET = "meant-word-rule.json"
 
         /** Fails on a file with a number missing or one that is not known. */
-        fun parse(text: String): MeantWordRule = Json.decodeFromString(text)
+        fun parse(text: String): MeantWordRule = Json.decodeFromString<MeantWordRule>(text).also { it.version = versionOf(text) }
+
+        internal fun versionOf(text: String): String {
+            val bytes = text.toByteArray()
+            val name = MessageDigest.getInstance("SHA-1").run {
+                update("blob ${bytes.size}\u0000".toByteArray())
+                digest(bytes)
+            }
+            return name.joinToString("") { "%02x".format(it) }.take(VERSION_DIGITS)
+        }
+
+        private const val VERSION_DIGITS = 12
     }
 }

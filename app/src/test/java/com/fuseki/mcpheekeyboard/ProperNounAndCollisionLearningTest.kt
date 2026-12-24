@@ -55,7 +55,7 @@ class ProperNounAndCollisionLearningTest {
         // Contrasting cases: ALL-CAPS and session-reverted must NOT auto-commit.
         val allCaps = suggester.suggestForBoundary("SPACEX")
         assertFalse("SPACEX must not auto-commit to SpaceX", allCaps.any { it.autoCommit && it.word == "SpaceX" })
-        val reverted = suggester.suggestForBoundary("spacex", sessionReverted = setOf("spacex"))
+        val reverted = suggester.suggestForBoundary("spacex", kept = true)
         assertFalse("Session-reverted spacex must not auto-commit", reverted.any { it.autoCommit && it.word == "SpaceX" })
 
         // Fuzzy typo recovery and prefix completion.
@@ -216,7 +216,7 @@ class ProperNounAndCollisionLearningTest {
     }
 
     @Test
-    fun harperGrammarTieBreakerDisambiguatesMergedKeyCollisionsBySyntax() {
+    fun theWordBeforeAndTheNextOneTellWordsOfTheSameKeysApart() {
         val ver = HarperGrammarBridge.ensureLoaded()
         assertTrue("Expected harper-core version, got $ver", ver.startsWith("harper-core-"))
 
@@ -229,21 +229,8 @@ class ProperNounAndCollisionLearningTest {
         suggester.updateLayoutGeometry(c16Geom)
 
         val (hyRaw, hyPts) = c16AstraPrimaryString("year")
-        val afterThis = suggester.suggestForBoundary(
-            rawWord = hyRaw,
-            textBefore = "this ",
-            presses = pressesAt(hyRaw, hyPts),
-            grammarScorer = HarperGrammarBridge::scoreCandidates,
-        )
-        assertEquals("'this [year/hear]' should prefer 'year', got $afterThis", "year", afterThis.firstOrNull()?.word)
-
-        val afterCan = suggester.suggestForBoundary(
-            rawWord = hyRaw,
-            textBefore = "I can ",
-            presses = pressesAt(hyRaw, hyPts),
-            grammarScorer = HarperGrammarBridge::scoreCandidates,
-        )
-        assertEquals("'I can [year/hear]' should prefer 'hear', got $afterCan", "hear", afterCan.firstOrNull()?.word)
+        assertEquals("year", suggester.written(hyRaw, "this ", pressesAt(hyRaw, hyPts)))
+        assertEquals("hear", suggester.written(hyRaw, "I can ", pressesAt(hyRaw, hyPts)))
 
         // The next word tells more, once it is typed (KeyboardService.updateRetrospectiveCollisionAfterSpace).
         assertEquals(c16AstraPrimaryString("wide").first, c16AstraPrimaryString("ride").first)

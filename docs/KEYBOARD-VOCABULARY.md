@@ -229,9 +229,24 @@ and leave existing device entries in place. A Contacts read that fails reports
 At Space, at the marks `. , ! ? ; :` and at Enter the keyboard writes the word that was most likely meant. Every word
 that could be meant gets one number, the sum of weight times evidence, and the highest wins. The letters typed are one
 of these words, and another one takes their place only when its number is higher by the *lead* (1.0). No other margin
-decides, and being a word already does not exempt a string. The suggestion row asks the same question at every key
-press, so its first word is the one Space writes. Only the grammar check, which Space alone asks about close calls, can
-make a difference: in the replay below the two differ in one of 5,025 changes.
+decides, and being a word already does not exempt a string.
+
+**The row of suggestions says beforehand what Space will write.** Both ask one function, `TapWordSuggester.decide`, with
+one input, a `WordQuestion`: the letters, the word before them, the presses, and what the field and the settings allow.
+The answer, a `WordDecision`, holds the word to be written and the row, so the two cannot differ:
+
+- When another word takes the place of the letters, it stands first in the row and is marked, and the letters stand
+  second. When the letters stay, nothing is marked and the words keep the order the scorer gives them, also when that
+  puts another word than the letters first.
+- The keyboard keeps the answer the row shows. Space uses it when its own question is equal: the same letters, presses
+  and word before. When Space comes before the row has caught up with the last letter, it works out the answer by
+  itself. So nothing is worked out twice, and a mark that is shown is what gets written, also when the learned words
+  were loaded anew in between.
+- In the replay below the row is worked out from the text the keyboard keeps while typing and Space from the text in the
+  field. The row marks what Space writes for all 11,075 words; Space changes 5,025 of them.
+
+The Harper grammar check used to have a say in close calls, for Space alone. On the recorded words it changed one word of
+11,075, to another wrong one, and made the row and Space differ there, so it was removed.
 
 The rule is [`MeantWord.kt`](../app/src/main/java/com/fuseki/mcpheekeyboard/suggest/MeantWord.kt), and all its numbers
 are in [`meant-word-rule.json`](../app/src/main/assets/meant-word-rule.json): the weights, one set for boards with one

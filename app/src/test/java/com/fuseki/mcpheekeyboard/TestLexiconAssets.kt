@@ -117,12 +117,3 @@ internal fun PersonalTypingModel.Builder.addThreeUses(vararg words: String) {
         for ((message, text) in listOf("the $word is here", "one $word more", "about $word again").withIndex()) addTypedText(text, sessionId = 20_000L + i * 3 + message)
     }
 }
-
-/** What Space makes of [typed]: another word where the keyboard writes one, or these letters. */
-internal fun TapWordSuggester.written(
-    typed: String,
-    textBefore: String = "",
-    presses: List<TapStreamBuffer.Entry> = emptyList(),
-    sessionReverted: Set<String> = emptySet(),
-): String = suggestForBoundary(typed, textBefore = textBefore, presses = presses, sessionReverted = sessionReverted)
-    .firstOrNull { it.autoCommit }?.word ?: typed

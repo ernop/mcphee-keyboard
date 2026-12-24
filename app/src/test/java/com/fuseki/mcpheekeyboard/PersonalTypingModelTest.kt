@@ -71,7 +71,7 @@ class PersonalTypingModelTest {
         val gerssWords = suggester.suggest("gerss", maxResults = 4).map { it.word.lowercase() }
         assertTrue("Expected 'gets' for 'gerss', got $gerssWords", "gets" in gerssWords)
 
-        val kabesWords = suggester.suggest("kabes", textBefore = "highway", recentContextWords = setOf("lanes"), maxResults = 4)
+        val kabesWords = suggester.suggest("kabes", textBefore = "highway", seenWords = setOf("lanes"), maxResults = 4)
             .map { it.word.lowercase() }
         assertTrue("Expected 'lanes' for 'kabes' in context, got $kabesWords", "lanes" in kabesWords)
 

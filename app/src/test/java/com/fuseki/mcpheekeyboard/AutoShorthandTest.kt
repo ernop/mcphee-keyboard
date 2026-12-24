@@ -48,7 +48,7 @@ class AutoShorthandTest {
         // A protected form without a rule stays as typed.
         assertEquals("w/o", suggester.written("w/o"))
         // A reverted expansion is not offered again in the session.
-        assertFalse(suggester.suggestForBoundary("/sig", profile = "standard", sessionReverted = setOf("/sig")).any { it.word == "Best regards" })
+        assertFalse(suggester.suggestForBoundary("/sig", profile = "standard", kept = true).any { it.word == "Best regards" })
     }
 
     @Test
@@ -81,7 +81,7 @@ class AutoShorthandTest {
         assertEquals("on my way", suggester.suggestForBoundary("omw", profile = "standard").first().word)
         for (word in listOf("omw", "/sig")) {
             assertFalse(
-                suggester.suggestForBoundary(word, profile = "standard", autoShorthand = false)
+                suggester.suggestForBoundary(word, profile = "standard", expandsShorthands = false)
                     .any { it.word == "on my way" || it.word == "Best regards" },
             )
         }

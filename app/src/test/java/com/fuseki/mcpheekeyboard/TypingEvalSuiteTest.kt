@@ -100,7 +100,7 @@ class TypingEvalSuiteTest {
         fun queryTap(word: String, prev: String? = null, ctx: Set<String> = emptySet(), maxResults: Int = 4): List<TapSuggestion> {
             lateinit var res: List<TapSuggestion>
             totalTapNs += measureNanoTime {
-                res = suggester.suggest(word, textBefore = prev.orEmpty(), recentContextWords = ctx, maxResults = maxResults)
+                res = suggester.suggest(word, textBefore = prev.orEmpty(), seenWords = ctx, maxResults = maxResults)
             }
             tapQueries++
             return res

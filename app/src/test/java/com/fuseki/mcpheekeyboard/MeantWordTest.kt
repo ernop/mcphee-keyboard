@@ -16,9 +16,11 @@ import kotlinx.serialization.SerializationException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.exp
 import kotlin.math.ln
 
 /** The evidence for every word that could be meant, and the choice between them. */
@@ -166,20 +168,6 @@ class MeantWordTest {
     }
 
     @Test
-    fun howFarBehindAWordIsCountsTheGrammarToo() {
-        val local = engine().apply { updateLayoutGeometry(astra) }
-        val keys = "year".map { astra.tapLetterOf(it) }.joinToString("")
-        fun behind(word: String, lessLikely: String?): Float {
-            val readings = ArrayList<WordReading>()
-            local.suggestForBoundary(keys, textBefore = "I can", presses = presses(keys, astra), readings = readings, grammarScorer = { _, _, words ->
-                FloatArray(words.size) { if (words[it] == lessLikely) 1.5f else 0f }
-            })
-            return readings.single { it.word == word }.evidence[Evidence.SCORED_BEHIND]
-        }
-        assertEquals("the second word, not far behind", behind("year", lessLikely = null) + 1.5f, behind("year", lessLikely = "year"), 1e-3f)
-    }
-
-    @Test
     fun theWordsThatCouldBeMeantComeFromTheTouchesToo() {
         val local = engine()
         local.updatePersonalModel(
@@ -223,6 +211,39 @@ class MeantWordTest {
         val ahead = numbers.getValue("world") - numbers.getValue("wrold")
         assertEquals("world", written("wrold", lead = ahead - 0.01f))
         assertEquals("wrold", written("wrold", lead = ahead + 0.01f))
+    }
+
+    /** What is recorded with a word: enough to compare the decision with a replay of the same typing. */
+    @Test
+    fun theVerdictSaysHowSureTheRuleWasAndWhatItWouldHaveLeft() {
+        for (typed in listOf("wrold", "form", "teh", "Hte", "hoise", "ofthe", "zorbaxing", "sarah")) {
+            val readings = ArrayList<WordReading>()
+            val decision = tap.decide(typed, presses = presses(typed), readings = readings)
+            val verdict = checkNotNull(decision.verdict) { typed }
+            val numbers = readings.map { reading -> reading.evidence.zip(rule.weights(MeantWordRule.Keys.ONE_LETTER)) { e, w -> (e * w).toDouble() }.sum() }
+            val best = (1 until numbers.size).maxBy { numbers[it] }
+            assertEquals(rule.version, verdict.version)
+            assertEquals("$typed: the letters, in the capitals of the word", readings[0].word, verdict.letters)
+            assertEquals(typed, readings[best].word, verdict.other)
+            assertEquals(typed, numbers[best] - numbers[0] - rule.lead, verdict.margin!!.toDouble(), 1e-3)
+            val changes = verdict.margin > 0f
+            assertEquals("$typed: above 0 the other word is written", if (changes) verdict.other else verdict.letters, decision.written)
+            // The weights are fitted so that a word's share of all odds is the chance that it was meant.
+            val most = numbers.max()
+            val share = exp(numbers[if (changes) best else 0] - most) / numbers.sumOf { exp(it - most) }
+            assertEquals(typed, share, verdict.chance.toDouble(), 1e-3)
+        }
+        assertEquals("Sarah", tap.decide("sarah", presses = presses("sarah")).verdict!!.letters)
+        assertNull("what was taken back is not weighed", tap.decide("wrold", presses = presses("wrold"), kept = true).verdict)
+        assertNull("nor a word in capitals further in", tap.decide("wrOld", presses = presses("wrOld")).verdict)
+    }
+
+    @Test
+    fun aVersionOfTheRuleHasTheNameThatGitGivesItsFile() {
+        // `printf 'hello\n' | git hash-object --stdin`
+        assertEquals("ce013625030b", MeantWordRule.versionOf("hello\n"))
+        assertEquals(MeantWordRule.versionOf(TestLexiconAssets.meantWordRuleText), rule.version)
+        assertNotEquals("other numbers, another version", rule.version, ruleWith(lead = 2f).version)
     }
 
     @Test

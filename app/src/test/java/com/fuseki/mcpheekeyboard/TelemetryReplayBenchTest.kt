@@ -268,7 +268,7 @@ class TelemetryReplayBenchTest {
                 rawWord = erased,
                 textBefore = prev,
                 presses = presses,
-                recentContextWords = ctxWords,
+                seenWords = ctxWords,
                 maxResults = 4,
             )
             val persWords = persRes.map { it.word.lowercase() }

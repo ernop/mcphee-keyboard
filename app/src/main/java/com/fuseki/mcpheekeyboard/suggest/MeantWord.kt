@@ -1,6 +1,7 @@
 package com.fuseki.mcpheekeyboard.suggest
 
 import com.fuseki.mcpheekeyboard.swipe.SwipeBigramTable
+import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.min
 
@@ -51,11 +52,20 @@ internal class MeantWord(
         val mayBeMeant: (String) -> Boolean,
     )
 
-    /**
-     * The word that was meant, in lowercase; [Question.typed] when the letters stay. [readings], for the fit of
-     * the rule and for tests, takes every word that was weighed, the letters typed first.
-     */
-    fun choose(question: Question, readings: MutableList<WordReading>? = null): String = Choice(question, readings).run()
+    /** Words are in lowercase. */
+    class Chosen(
+        /** The word that was meant; [Question.typed] when the letters stay. */
+        val word: String,
+        /** The likeliest word other than the letters typed; null when no other could be meant. */
+        val other: String?,
+        /** How far the number of [other] is above that of the letters with the lead it needs; null without one. */
+        val margin: Float?,
+        /** The share of [word] in the odds of all words weighed: the weights are fitted to make this the chance that it is right. */
+        val chance: Float,
+    )
+
+    /** [readings], for the fit of the rule and for tests, takes every word that was weighed, the letters typed first. */
+    fun choose(question: Question, readings: MutableList<WordReading>? = null): Chosen = Choice(question, readings).run()
 
     /** What the odds of [word] after [previous] are made of ([WordOdds.ESTIMATES]), to fit their mixture. */
     fun estimates(word: String, previous: String, personal: PersonalTypingModel, isListed: (String) -> Boolean): FloatArray =
@@ -67,8 +77,13 @@ internal class MeantWord(
         private val weights = rule.weights(q.keys)
         private val evidence = FloatArray(Evidence.entries.size)
         private val seen = HashSet<String>()
-        private var best = q.typed
-        private var bestNumber = 0f
+        private var typedNumber = 0f
+        private var other: String? = null
+        private var otherNumber = Float.NEGATIVE_INFINITY
+
+        /** The odds of all words weighed, added up, as a multiple of those of a word with the number [most]. */
+        private var allOdds = 0.0
+        private var most = Float.NEGATIVE_INFINITY
 
         private fun set(kind: Evidence, value: Float) {
             evidence[kind.ordinal] = value
@@ -80,7 +95,15 @@ internal class MeantWord(
             return sum
         }
 
-        fun run(): String {
+        private fun count(number: Float) {
+            if (number > most) {
+                allOdds *= exp((most - number).toDouble())
+                most = number
+            }
+            allOdds += exp((number - most).toDouble())
+        }
+
+        fun run(): Chosen {
             weighTyped()
             val scores = q.scored
             if (scores.isNotEmpty()) {
@@ -97,7 +120,14 @@ internal class MeantWord(
                 }
             }
             for (pair in pairs()) weigh(pair)
-            return best
+            val margin = if (other == null) null else otherNumber - rule.lead - typedNumber
+            val changes = margin != null && margin > 0f
+            return Chosen(
+                word = if (changes) other!! else q.typed,
+                other = other,
+                margin = margin,
+                chance = (exp(((if (changes) otherNumber else typedNumber) - most).toDouble()) / allOdds).toFloat(),
+            )
         }
 
         private fun weighTyped() {
@@ -115,7 +145,8 @@ internal class MeantWord(
             set(Evidence.TYPED_OWN_USES, ln(1f + q.personal.uses(word)))
             if (q.isPersonName(word)) set(Evidence.PERSON, 1f)
             q.scored.firstOrNull { it.word == word }?.let { scored(it, q.scored.minOf { other -> other.score }) }
-            bestNumber = number()
+            typedNumber = number()
+            count(typedNumber)
             done(word)
         }
 
@@ -126,11 +157,12 @@ internal class MeantWord(
             if (' ' in word) set(Evidence.TWO_WORDS, 1f)
             if (q.isPersonName(word)) set(Evidence.PERSON, 1f)
             if (scored != null) scored(scored, top)
-            val number = number() - rule.lead
-            if (number > bestNumber) {
-                best = word
-                bestNumber = number
+            val number = number()
+            if (number > otherNumber) {
+                other = word
+                otherNumber = number
             }
+            count(number)
             done(word)
         }
 

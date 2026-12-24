@@ -245,7 +245,7 @@ class CommonNamesTest {
         assertTrue("Regular word 'Began' should remain available as fallback, got $explicitShiftBrian", explicitShiftBrian.any { it.word == "Began" })
 
         // A field that capitalizes every word produced that capital, so it is not a deliberate Shift.
-        val autoCapped = suggester.suggestForBoundary("Deian", textBefore = "with", maxResults = 4, leadingCapsAreAutomatic = true)
+        val autoCapped = suggester.suggestForBoundary("Deian", textBefore = "with", maxResults = 4, automaticCapitals = true)
         assertEquals("Auto-capitalized 'Deian' must keep 'Began' first, got $autoCapped", "Began", autoCapped.firstOrNull()?.word)
         assertTrue(autoCapped.first().autoCommit)
         assertTrue(autoCapped.any { it.word == "Brian" && !it.autoCommit })

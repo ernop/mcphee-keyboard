@@ -156,7 +156,7 @@ class TapWordSuggesterTest {
         assertTrue("Lowercase custom proper noun must auto-restore canonical casing", mcp.first().autoCommit)
         val mcpExact = local.suggest("McPhee")
         assertFalse("Already-canonical custom proper noun needs no autoCommit", mcpExact.firstOrNull()?.autoCommit == true)
-        val mcpReverted = local.suggest("mcphee", sessionReverted = setOf("mcphee"))
+        val mcpReverted = local.suggest("mcphee", kept = true)
         assertFalse("Session-reverted custom word must not autoCommit", mcpReverted.firstOrNull()?.autoCommit == true)
         val tehIgnored = local.suggest("teh")
         assertFalse("Ignored word must not autoCommit away", tehIgnored.firstOrNull()?.autoCommit == true)
@@ -189,7 +189,7 @@ class TapWordSuggesterTest {
         assertFalse("Stopword 'and' must be filtered from context words", "and" in ctx)
         assertFalse("Stopword 'over' must be filtered from context words", "over" in ctx)
 
-        val boostedB = suggester.suggest("b", textBefore = "a", recentContextWords = ctx, maxResults = 4)
+        val boostedB = suggester.suggest("b", textBefore = "a", seenWords = ctx, maxResults = 4)
         assertEquals("Topic word 'bus' from earlier in field should rank #1 for 'b'", "bus", boostedB.first().word)
 
         val walkeWords = suggester.suggest("walke", textBefore = "I", maxResults = 4).map { it.word }
@@ -241,7 +241,7 @@ class TapWordSuggesterTest {
             assertEquals(word, suggester.written(word))
         }
         assertFalse("the casual profile leaves an i", suggester.suggestForBoundary("i", profile = "casual").any { it.autoCommit })
-        assertEquals("taken back in this field", "teh", suggester.written("teh", sessionReverted = setOf("teh")))
+        assertEquals("taken back in this field", "teh", suggester.written("teh", kept = true))
 
         // The row marks the word Space writes, which is found without completions.
         for (typo in listOf("teh", "dont", "hellp", "inbthe", "readyti", "oshuld", "i")) {
@@ -301,7 +301,7 @@ class TapWordSuggesterTest {
         assertTrue("Expected 'thank' for 'rhabj', got $rhabj", "thank" in rhabj)
 
         // Issue 02: unresolved typos in context cache must never leak into autocomplete
-        val withBadCtx = suggester.suggest("oie", recentContextWords = setOf("oiecebof", "zxqgarbage"), maxResults = 4)
+        val withBadCtx = suggester.suggest("oie", seenWords = setOf("oiecebof", "zxqgarbage"), maxResults = 4)
         assertFalse("Unresolved typo must not appear in completions: $withBadCtx", withBadCtx.any { it.word == "oiecebof" })
 
         // Issue 10: 'that id' boosts "I'd"
@@ -323,14 +323,14 @@ class TapWordSuggesterTest {
             TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter, TestLexiconAssets.meantWordRule,
         )
         /** What Space makes of an `s` pressed [towardsA] of the way to the next key on its left, where `a` is on most boards. */
-        fun left(before: String, towardsA: Float = 0.45f, takenBack: Set<String> = emptySet()): String {
+        fun left(before: String, towardsA: Float = 0.45f, kept: Boolean = false): String {
             val at = local.calibratedKeyCenterForTest('s')
-            return local.written("s", before, pressesAt("s", listOf(SwipePoint(at.x - towardsA, at.y))), takenBack)
+            return local.written("s", before, pressesAt("s", listOf(SwipePoint(at.x - towardsA, at.y))), kept)
         }
         for (before in listOf("got", "into", "have", "such", "of")) assertEquals(before, "a", left(before))
         for (before in listOf("the", "letter", "key", "press", "size", "your", "zzyzx")) assertEquals(before, "s", left(before))
         assertEquals("in the middle of its key", "s", left("got", towardsA = 0f))
-        assertEquals("changed back in this text", "s", left("got", takenBack = setOf("s")))
+        assertEquals("changed back in this text", "s", left("got", kept = true))
         for (design in PrefsStore.QwertyDesign.entries) {
             val board = com.fuseki.mcpheekeyboard.ui.KeyboardLayout.computeKeyGeometry(design)
             local.updateLayoutGeometry(board)

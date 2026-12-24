@@ -13,7 +13,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
 
 /**
  * A tap on a key with several letters types the key's tap letter whichever was meant, so the letters
@@ -39,14 +38,10 @@ class TypedLettersTest {
     private fun List<TapStreamBuffer.Entry>.text() = joinToString("") { it.ch.toString() }
 
     /** What Space leaves in the text for these presses. */
-    private fun space(presses: List<TapStreamBuffer.Entry>, previous: String = "", reverted: Set<String> = emptySet()): String =
-        tap.written(presses.text(), previous, presses, reverted)
+    private fun space(presses: List<TapStreamBuffer.Entry>, previous: String = "", kept: Boolean = false): String =
+        tap.written(presses.text(), previous, presses, kept)
 
-    private fun boundary(
-        presses: List<TapStreamBuffer.Entry>,
-        previous: String = "",
-        reverted: Set<String> = emptySet(),
-    ): List<TapSuggestion> = tap.suggestForBoundary(presses.text(), textBefore = previous, sessionReverted = reverted, presses = presses)
+    private fun boundary(presses: List<TapStreamBuffer.Entry>): List<TapSuggestion> = tap.suggestForBoundary(presses.text(), presses = presses)
 
     private fun live(presses: List<TapStreamBuffer.Entry>): List<TapSuggestion> =
         tap.suggest(presses.text(), presses = presses)
@@ -175,7 +170,7 @@ class TypedLettersTest {
             learn(word)
             assertEquals("a tap types each of its letters", "tehdoh", type("tehdoh").text())
             assertEquals(word, space(type("tehdoh")))
-            assertEquals("changed back in this text", "tehdoh", space(type("tehdoh"), reverted = setOf("tehdoh")))
+            assertEquals("changed back in this text", "tehdoh", space(type("tehdoh"), kept = true))
             tap.updateLayoutGeometry(classic)
             assertEquals("one letter on every key", word, space(type("tehdoh", classic)))
             tap.updateLayoutGeometry(astra)
@@ -195,7 +190,7 @@ class TypedLettersTest {
         assertEquals("THANKS", space(type("THANKS")))
         assertEquals("letters typed as such stay", "TNT", space(type("TNT")))
         assertEquals("spelled out", "HEH", space(type("HEH", picked = setOf(0, 1, 2))))
-        assertEquals("undone in this field", "EOEO", space(type("WORK"), reverted = setOf("eoeo")))
+        assertEquals("undone in this field", "EOEO", space(type("WORK"), kept = true))
         // Where each key has one letter, capitals are the user's own and stay.
         tap.updateLayoutGeometry(classic)
         for (word in listOf("WORK", "NASA", "TEH")) assertEquals(word, space(type(word, classic)))
@@ -346,22 +341,6 @@ class TypedLettersTest {
                     assertEquals("$text on ${design.id}", TypedLetters.of(text, emptyList(), geometry).hasOpen, tapped.mayBeOnlyKeys(text))
                 }
             }
-        }
-    }
-
-    @Test
-    fun everyDecodeInTheServiceGetsThePresses() {
-        val src = listOf(File("src/main/java"), File("app/src/main/java")).first { it.isDirectory }
-        val text = File(src, "com/fuseki/mcpheekeyboard/KeyboardService.kt").readText()
-        val calls = Regex("""(suggester|engine)\.(suggest|suggestForBoundary)\(""").findAll(text).toList()
-        assertEquals(5, calls.size)
-        for (call in calls) {
-            var depth = 0
-            val end = (call.range.last until text.length).first { i ->
-                if (text[i] == '(') depth++ else if (text[i] == ')') depth--
-                depth == 0
-            }
-            assertTrue(call.value, "presses = " in text.substring(call.range.first, end))
         }
     }
 

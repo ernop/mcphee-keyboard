@@ -3,6 +3,7 @@ package com.fuseki.mcpheekeyboard
 import com.fuseki.mcpheekeyboard.knowledge.InMemoryPersonalKnowledge
 import com.fuseki.mcpheekeyboard.knowledge.PersonalFormIndex
 import com.fuseki.mcpheekeyboard.knowledge.PersonalShorthandRule
+import com.fuseki.mcpheekeyboard.suggest.KeptWords
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
 import com.fuseki.mcpheekeyboard.suggest.TapStreamBuffer
 import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
@@ -38,8 +39,8 @@ class CertainWordsTest {
 
     private fun type(word: String, board: KeyGeometry = classic, picked: Set<Int> = emptySet()) = typedOn(board, word, picked)
 
-    private fun TapWordSuggester.space(presses: List<TapStreamBuffer.Entry>, takenBack: Set<String> = emptySet()): String =
-        written(presses.joinToString("") { it.ch.toString() }, presses = presses, sessionReverted = takenBack)
+    private fun TapWordSuggester.space(presses: List<TapStreamBuffer.Entry>, kept: Boolean = false): String =
+        written(presses.joinToString("") { it.ch.toString() }, presses = presses, kept = kept)
 
     @Test
     fun theTwoRulesDoWhatTheirNamesSay() {
@@ -50,10 +51,21 @@ class CertainWordsTest {
     }
 
     @Test
-    fun whatWasTakenBackInThisFieldStays() {
-        assertEquals("teh", eager.space(type("teh"), takenBack = setOf("teh")))
-        assertEquals("Teh", eager.space(type("Teh"), takenBack = setOf("teh")))
-        assertNotEquals("another word", "hte", eager.space(type("hte"), takenBack = setOf("teh")))
+    fun whatIsKeptInThisFieldStays() {
+        for (word in listOf("teh", "Teh", "form", "house")) {
+            assertNotEquals(word, eager.space(type(word)))
+            assertEquals(word, eager.space(type(word), kept = true))
+        }
+    }
+
+    @Test
+    fun aKeptWordIsKeptWithAnyCapitalsAndApostrophe() {
+        val words = KeptWords()
+        words.add("Zorbax\u2019s")
+        assertTrue("zorbax's" in words && "ZORBAX\u2019S" in words)
+        assertFalse("zorbax" in words)
+        words.clear()
+        assertFalse("another field", "zorbax's" in words)
     }
 
     @Test
@@ -94,7 +106,7 @@ class CertainWordsTest {
         for (engine in listOf(eager, idle)) {
             engine.updatePersonalFormIndex(shorthand)
             assertEquals("on my way", engine.space(type("omw")))
-            assertNotEquals("taken back", "on my way", engine.space(type("omw"), takenBack = setOf("omw")))
+            assertNotEquals("taken back", "on my way", engine.space(type("omw"), kept = true))
             engine.updatePersonalFormIndex(PersonalFormIndex.EMPTY)
             assertNotEquals("on my way", engine.space(type("omw")))
         }
@@ -119,7 +131,7 @@ class CertainWordsTest {
         for (engine in listOf(eager, idle)) {
             assertEquals("I", engine.space(type("i")))
             assertEquals("I", engine.space(type("I")))
-            assertEquals("i", engine.space(type("i"), takenBack = setOf("i")))
+            assertEquals("i", engine.space(type("i"), kept = true))
             assertFalse("a profile without capitals", engine.suggestForBoundary("i", profile = "casual").any { it.autoCommit })
         }
     }
@@ -202,7 +214,7 @@ class CertainWordsTest {
         idle.updateUserLists(emptyList(), emptyList(), contactNames = listOf("LeBlanc", "Zhiwei"))
         for ((typed, name) in listOf("obrien" to "O'Brien", "sarah" to "Sarah", "leblanc" to "LeBlanc", "zhiwei" to "Zhiwei")) {
             assertEquals(name, idle.space(type(typed)))
-            assertEquals("taken back", typed, idle.space(type(typed), takenBack = setOf(typed)))
+            assertEquals("taken back", typed, idle.space(type(typed), kept = true))
         }
         // Not where the letters are an ordinary word as well.
         idle.updateUserLists(emptyList(), emptyList(), contactNames = listOf("Will"))

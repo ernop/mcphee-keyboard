@@ -91,11 +91,14 @@ import com.fuseki.mcpheekeyboard.mcphee.SpaceCleaner
 import com.fuseki.mcpheekeyboard.mcphee.TargetWordSpan
 import com.fuseki.mcpheekeyboard.mcphee.TextEditPlanner
 import com.fuseki.mcpheekeyboard.mcphee.WordEnd
+import com.fuseki.mcpheekeyboard.suggest.KeptWords
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
 import com.fuseki.mcpheekeyboard.suggest.TapStreamBuffer
 import com.fuseki.mcpheekeyboard.suggest.TapSuggestion
 import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
 import com.fuseki.mcpheekeyboard.suggest.TypingShadow
+import com.fuseki.mcpheekeyboard.suggest.WordDecision
+import com.fuseki.mcpheekeyboard.suggest.WordQuestion
 import com.fuseki.mcpheekeyboard.swipe.KeyGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipeEngineHolder
 import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
@@ -322,8 +325,7 @@ class KeyboardService :
     }
 
     /** What Space alone would make of [word] at the caret, as the strip marks it. */
-    private fun automaticWordFor(word: String): String =
-        activeSuggestions.firstOrNull { it.autoCommit && prefsStore.autoCorrectEnabled }?.word ?: word
+    private fun automaticWordFor(word: String): String = shownDecision?.written ?: word
 
     /** Reports a tap that changes the text other than by finishing the word at the caret. */
     private fun publishTrainerEditTap() {
@@ -411,8 +413,11 @@ class KeyboardService :
     private var activeVoiceAnchor: VoiceSessionAnchor? = null
     private var lastSwipeState: LastSwipeState? = null
     private var suppressSwipeClearUntilMs: Long = 0L
-    private var activeWord: String? = null
-    private var activeSuggestions: List<TapSuggestion> = emptyList()
+
+    /** About the word at the caret, as the strip shows it; the key that ends the word writes what is marked there. */
+    private var shownDecision: WordDecision? = null
+    private val activeWord: String? get() = shownDecision?.question?.word
+    private val activeSuggestions: List<TapSuggestion> get() = shownDecision?.row.orEmpty()
     private var activeSuggestionBinding: TextEditPlanner.ActiveSuggestionBinding? = null
     private var nextWordPredictions: List<String> = emptyList()
     private var activeCrossSpaceMerge: Triple<String, String, String>? = null
@@ -425,7 +430,7 @@ class KeyboardService :
     private var lastAutoCorrectState: LastAutoCorrectState? = null
     private var lastRevertedAutoCorrect: Pair<String, String>? = null
         set(value) { field = value?.takeUnless { isSensitiveFieldSession() } }
-    private val sessionRevertedWords = HashSet<String>()
+    private val keptWords = KeptWords()
     private val cachedContextWords = LinkedHashSet<String>()
     private var cachedContextSnapshot: Set<String> = emptySet()
 
@@ -499,10 +504,10 @@ class KeyboardService :
         applyPrefsToViews()
         syncDrawerVisibility()
         renderUtilityBar()
-        if (prevDisabledReason != currentFieldDisabledReason) {
-            scheduleSuggestionRefresh(delayMs = 0L)
-            scheduleAnalyze(delayMs = 0L, force = true)
-        }
+        val fieldChanged = prevDisabledReason != currentFieldDisabledReason
+        // The strip marks what Space writes, which the layout and the switches for corrections and capitals decide too.
+        if (fieldChanged || configChanged) scheduleSuggestionRefresh(delayMs = 0L)
+        if (fieldChanged) scheduleAnalyze(delayMs = 0L, force = true)
         if (telemetryDisabledNow) {
             closeTelemetrySession(ic = null, captureFinalText = false, closeReason = "telemetry_disabled")
         } else if (configChanged) {
@@ -801,7 +806,7 @@ class KeyboardService :
             cursorWordContext = null
             clearTransientNotice(render = false)
             resetSelectMode()
-            sessionRevertedWords.clear()
+            keptWords.clear()
             cachedContextWords.clear()
             cachedContextSnapshot = emptySet()
             latestAnalysis = null
@@ -2312,7 +2317,7 @@ class KeyboardService :
         val isGhost = TextEditPlanner.isHostGhostPlaceholder(snap.before + snap.after, currentPackageName)
         val effectiveBefore = if (isGhost) "" else TextEditPlanner.effectiveFieldText(snap.before, currentPackageName)
         val effectiveAfter = if (isGhost) "" else TextEditPlanner.effectiveFieldText(snap.after, currentPackageName)
-        val slice = TapWordSuggester.extractActiveWord(effectiveBefore, effectiveAfter)
+        val slice = TapWordSuggester.extractActiveWord(effectiveBefore, effectiveAfter, latestPersonalKnowledge.formIndex)
         val liveCaret = snap.caret ?: resolveLiveExtractedCaret(ic)
         val liveBeforePrefix = if (slice != null) {
             effectiveBefore.substring(0, (effectiveBefore.length - slice.charsBeforeCursor).coerceAtLeast(0))
@@ -2491,7 +2496,7 @@ class KeyboardService :
         val isGhost = TextEditPlanner.isHostGhostPlaceholder(snap.before + snap.after, currentPackageName)
         val effectiveBefore = if (isGhost) "" else TextEditPlanner.effectiveFieldText(snap.before, currentPackageName)
         val effectiveAfter = if (isGhost) "" else TextEditPlanner.effectiveFieldText(snap.after, currentPackageName)
-        val slice = TapWordSuggester.extractActiveWord(effectiveBefore, effectiveAfter)
+        val slice = TapWordSuggester.extractActiveWord(effectiveBefore, effectiveAfter, latestPersonalKnowledge.formIndex)
         val liveCaret = snap.caret ?: resolveLiveExtractedCaret(ic)
         val liveBeforePrefix = if (slice != null) {
             effectiveBefore.substring(0, (effectiveBefore.length - slice.charsBeforeCursor).coerceAtLeast(0))
@@ -2993,7 +2998,7 @@ class KeyboardService :
         val ic = currentInputConnection ?: return
         val binding = activeSuggestionBinding
         val snap = readSurrounding(ic, 64, 32)
-        val slice = TapWordSuggester.extractActiveWord(snap.before, snap.after)
+        val slice = TapWordSuggester.extractActiveWord(snap.before, snap.after, latestPersonalKnowledge.formIndex)
         val liveCaret = snap.caret ?: resolveLiveExtractedCaret(ic)
         val liveBeforePrefix = if (slice != null) {
             snap.before.substring(0, (snap.before.length - slice.charsBeforeCursor).coerceAtLeast(0))
@@ -3071,7 +3076,7 @@ class KeyboardService :
         val isGhost = TextEditPlanner.isHostGhostPlaceholder(snap.before + snap.after, currentPackageName)
         val effectiveBefore = if (isGhost) "" else TextEditPlanner.effectiveFieldText(snap.before, currentPackageName)
         val effectiveAfter = if (isGhost) "" else TextEditPlanner.effectiveFieldText(snap.after, currentPackageName)
-        val slice = TapWordSuggester.extractActiveWord(effectiveBefore, effectiveAfter)
+        val slice = TapWordSuggester.extractActiveWord(effectiveBefore, effectiveAfter, latestPersonalKnowledge.formIndex)
         val liveCaret = snap.caret ?: resolveLiveExtractedCaret(ic)
         val liveBeforePrefix = if (slice != null) {
             effectiveBefore.substring(0, (effectiveBefore.length - slice.charsBeforeCursor).coerceAtLeast(0))
@@ -4143,7 +4148,11 @@ class KeyboardService :
     override fun isUndecidedWord(word: String): Boolean {
         val suggester = SwipeEngineHolder.suggesterOrNull() ?: return false
         val presses = tapStream.pickedPressesOf(word)
-        val offered = if (presses.isEmpty()) emptyList() else suggester.suggest(word, presses = presses).map { it.word }
+        val offered = if (presses.isEmpty()) {
+            emptyList()
+        } else {
+            suggester.decide(questionAbout(word, textBefore = "", presses), cachedContextSnapshot).row.map { it.word }
+        }
         return suggester.isUndecidedWord(word, presses, offered)
     }
 
@@ -5895,7 +5904,7 @@ class KeyboardService :
             localShadow.deleteLast()
             recordExpectedSelectionDelta(-1)
             // A trimmed run can need text from before the kept span; the field read below gives it.
-            if (localShadow.hasRun && localShadow.isSettled) {
+            if (localShadow.hasRun && localShadow.isSettled(latestPersonalKnowledge.formIndex)) {
                 val curW = localShadow.run
                 cursorWordContext = TextEditPlanner.CursorWordContext(curW, curW.length, 0)
                 if (hadTransientStripState) renderStrip() else renderUtilityBar()
@@ -6045,40 +6054,29 @@ class KeyboardService :
         inputGeneration++
         lastRevertedAutoCorrect = null
 
-        val prevActiveWord = activeWord
+        val shown = shownDecision
         val prevBinding = activeSuggestionBinding
         var currentWord: String? = null
+        var decision: WordDecision? = null
         var currentSuggestions: List<TapSuggestion> = emptyList()
         var textBeforeForContext = ""
         var localPrefixClause = ""
         var lastCharBeforeBoundary: Char? = localShadow.lastChar
         var boundaryLiveCaret: Int? = null
         val canAuto = prefsStore.autoCorrectEnabled && end.mayChangeWordIn(currentFieldPolicy)
-        var mayChange = false
         val suggester = SwipeEngineHolder.suggesterOrNull()
         // Punctuated personal forms (`w/o`, `/sig`) are one word at Space, on both paths.
         val boundaryFormIndex = latestPersonalKnowledge.formIndex
         val useLocalShadow = localTypingSynced && !hasSelection && localShadow.isSettled(boundaryFormIndex)
         var boundaryScoreLatencyMs: Long? = null
 
-        /** The word that the letters of [word] and their [presses] mean after [textBefore], first and marked when it is another one. */
-        fun meantFor(engine: TapWordSuggester, word: String, textBefore: String, presses: List<TapStreamBuffer.Entry>): List<TapSuggestion> {
-            val scoreT0 = SystemClock.uptimeMillis()
-            val words = engine.suggestForBoundary(
-                rawWord = word,
-                textBefore = textBefore,
-                profile = currentProfile,
-                sessionReverted = sessionRevertedWords,
-                recentContextWords = cachedContextSnapshot,
-                maxResults = 4,
-                leadingCapsAreAutomatic = fieldAutoCapitalizesWords(),
-                grammarScorer = HarperGrammarBridge::scoreCandidatesIfLoaded,
-                // Drills measure the layout, so personal shorthands do not rewrite their words.
-                autoShorthand = activeTrainerSpec == null,
-                presses = presses,
-            )
-            boundaryScoreLatencyMs = SystemClock.uptimeMillis() - scoreT0
-            return words
+        /** What becomes of [word]: as the strip shows it, or worked out now where it has not caught up with the typing. */
+        fun decisionFor(engine: TapWordSuggester, word: String, textBefore: String, presses: List<TapStreamBuffer.Entry>): WordDecision {
+            val askedAt = SystemClock.uptimeMillis()
+            val question = questionAbout(word, textBefore, presses)
+            val answer = shown?.takeIf { it.question == question } ?: engine.decide(question, cachedContextSnapshot)
+            boundaryScoreLatencyMs = SystemClock.uptimeMillis() - askedAt
+            return answer
         }
 
         if (useLocalShadow) {
@@ -6089,15 +6087,16 @@ class KeyboardService :
                 textBeforeForContext = shadowWord
                 localPrefixClause = localShadow.textBeforeActiveWord(boundaryFormIndex)
                 val presses = tapStream.pressesOf(shadowWord)
-                mayChange = canAuto && end.mayChangeWord(presses, suggester?.isUndecidedWord(shadowWord, presses) == true)
+                val mayChange = canAuto && end.mayChangeWord(presses, suggester?.isUndecidedWord(shadowWord, presses) == true)
                 if (mayChange && suggester != null) {
-                    currentSuggestions = meantFor(suggester, shadowWord, localPrefixClause, presses)
-                } else if (shadowWord == prevActiveWord && activeSuggestions.isNotEmpty()) {
+                    decision = decisionFor(suggester, shadowWord, localPrefixClause, presses)
+                    currentSuggestions = decision.candidates
+                } else if (shadowWord == activeWord) {
                     currentSuggestions = activeSuggestions
                 }
             }
         } else if (canAuto) {
-            val snap = readSurrounding(ic, 64, 16)
+            val snap = readSurrounding(ic, TypingShadow.TAIL_CHARS, 16)
             boundaryLiveCaret = snap.caret
             textBeforeForContext = snap.before
             lastCharBeforeBoundary = snap.before.lastOrNull()
@@ -6120,10 +6119,11 @@ class KeyboardService :
                     prevBinding.charsAfterCursor == slice.charsAfterCursor &&
                     (prevBinding.caret == null || boundaryLiveCaret == null || prevBinding.caret == boundaryLiveCaret)
                 val presses = tapStream.pressesOf(slice.word)
-                mayChange = end.mayChangeWord(presses, suggester?.isUndecidedWord(slice.word, presses) == true)
+                val mayChange = end.mayChangeWord(presses, suggester?.isUndecidedWord(slice.word, presses) == true)
                 if (mayChange && suggester != null) {
-                    currentSuggestions = meantFor(suggester, slice.word, localPrefixClause, presses)
-                } else if (bindingMatchesBoundary && activeSuggestions.isNotEmpty()) {
+                    decision = decisionFor(suggester, slice.word, localPrefixClause, presses)
+                    currentSuggestions = decision.candidates
+                } else if (bindingMatchesBoundary) {
                     currentSuggestions = activeSuggestions
                 }
             }
@@ -6149,16 +6149,8 @@ class KeyboardService :
             )
         }
 
-        val candidate = if (mayChange && currentWord != null) {
-            currentSuggestions.firstOrNull { it.autoCommit }
-        } else {
-            null
-        }
-        val verifiedForAutoCorrect = if (
-            candidate != null &&
-            currentWord != null &&
-            !candidate.word.equals(currentWord, ignoreCase = false)
-        ) {
+        val candidate = decision?.change
+        val verifiedForAutoCorrect = if (candidate != null && currentWord != null) {
             if (!useLocalShadow) {
                 true
             } else {
@@ -6186,12 +6178,7 @@ class KeyboardService :
                 offered = currentSuggestions.map { it.word },
             )
         }
-        if (
-            verifiedForAutoCorrect &&
-            candidate != null &&
-            currentWord != null &&
-            !candidate.word.equals(currentWord, ignoreCase = false)
-        ) {
+        if (verifiedForAutoCorrect && candidate != null && currentWord != null) {
             discardUndo()
             lastSwipeState = null
             clearActiveSuggestions()
@@ -6213,7 +6200,7 @@ class KeyboardService :
                 localShadow.replaceWord(currentWord, inserted, boundaryFormIndex)
                 recordExpectedSelectionDelta(inserted.length - currentWord.length)
                 // A long word replaced by a short one can leave too little kept text to settle the next word.
-                if (!localShadow.isSettled) invalidateLocalTypingState()
+                if (!localShadow.isSettled(boundaryFormIndex)) invalidateLocalTypingState()
             } else {
                 invalidateLocalTypingState()
             }
@@ -6267,7 +6254,7 @@ class KeyboardService :
 
             if (end is WordEnd.Enter && !end.actsAfter(autoEdit)) {
                 // The next Enter takes the text as it stands now, also where the editor garbles every change.
-                wordBeforeCaret(ic, boundaryFormIndex)?.let { sessionRevertedWords.add(it.replace('\u2019', '\'').lowercase(Locale.US)) }
+                wordBeforeCaret(ic, boundaryFormIndex)?.let(keptWords::add)
                 lastAutoCorrectState = null
                 showTransientNotice("Enter skipped: edit left unexpected text")
                 renderStrip()
@@ -6526,6 +6513,25 @@ class KeyboardService :
         )
     }
 
+    /** What is asked about [word] at the caret, after [textBefore]: by the strip while it is typed, and by the key that ends it. */
+    private fun questionAbout(
+        word: String,
+        textBefore: String,
+        presses: List<TapStreamBuffer.Entry>,
+        caretIsInside: Boolean = false,
+    ) = WordQuestion(
+        word = word,
+        previous = PersonalTypingModel.contextOf(textBefore),
+        presses = presses,
+        // Space inside a word parts it and changes neither half.
+        mayChange = prefsStore.autoCorrectEnabled && currentFieldPolicy.allowAutoCorrect && !caretIsInside,
+        kept = word in keptWords,
+        automaticCapitals = fieldAutoCapitalizesWords(),
+        // Drills measure the layout, so personal shorthands do not rewrite their words.
+        expandsShorthands = activeTrainerSpec == null,
+        profile = currentProfile,
+    )
+
     /** In these fields every word starts shifted, so a leading capital is not a deliberate Shift. */
     private fun fieldAutoCapitalizesWords(): Boolean {
         if (!prefsStore.autoCapEnabled || currentFieldDisabledReason != null) return false
@@ -6654,7 +6660,7 @@ class KeyboardService :
             renderStrip()
             return RevertResult.NOT_APPLIED
         }
-        sessionRevertedWords.add(state.originalWord.replace('\u2019', '\'').lowercase(Locale.US))
+        keptWords.add(state.originalWord)
         tapStream.resumeWord(state.originalWord)
         val undecided = SwipeEngineHolder.suggesterOrNull()
             ?.isUndecidedWord(state.originalWord, tapStream.pressesOf(state.originalWord), listOf(state.correctedWord)) == true
@@ -6687,7 +6693,7 @@ class KeyboardService :
             clearActiveSuggestions(clearNextWords = true)
             return
         }
-        val slice = TapWordSuggester.extractActiveWord(before, after)
+        val slice = TapWordSuggester.extractActiveWord(before, after, latestPersonalKnowledge.formIndex)
         if (slice == null) {
             suppressedReSuggest = null
             clearActiveSuggestions()
@@ -6703,21 +6709,14 @@ class KeyboardService :
             suppressedReSuggest = null
         }
         tapStream.resumeWord(slice.word, slice.charsBeforeCursor)
-        val textBefore = before.dropLast(slice.charsBeforeCursor)
-        val mergedCtx = LinkedHashSet(cachedContextWords).apply { addAll(TapWordSuggester.extractContextWords(textBefore)) }
-        val suggestions = suggester.suggest(
-            rawWord = slice.word,
-            textBefore = textBefore,
-            profile = currentProfile,
-            sessionReverted = sessionRevertedWords,
-            recentContextWords = mergedCtx,
-            maxResults = 4,
-            leadingCapsAreAutomatic = fieldAutoCapitalizesWords(),
-            presses = tapStream.pressesOf(slice.word, slice.charsBeforeCursor),
+        val question = questionAbout(
+            slice.word,
+            textBefore = before.dropLast(slice.charsBeforeCursor),
+            tapStream.pressesOf(slice.word, slice.charsBeforeCursor),
+            caretIsInside = slice.isMidWord,
         )
-        activeWord = slice.word
+        shownDecision = suggester.decide(question, cachedContextSnapshot)
         nextWordPredictions = emptyList()
-        activeSuggestions = suggestions
         activeSuggestionBinding = TextEditPlanner.ActiveSuggestionBinding(
             sourceWord = slice.word,
             charsBeforeCursor = slice.charsBeforeCursor,
@@ -6728,7 +6727,7 @@ class KeyboardService :
                 slice.charsBeforeCursor,
             ),
             generation = inputGeneration,
-            offeredWords = suggestions.map { it.word },
+            offeredWords = activeSuggestions.map { it.word },
         )
     }
 
@@ -6739,7 +6738,7 @@ class KeyboardService :
             clearActiveSuggestions(clearNextWords = true)
             return
         }
-        val snap = readSurrounding(ic, 512, 64)
+        val snap = readSurrounding(ic, TypingShadow.TAIL_CHARS, 64)
         if (hasSelection || snap.hasSelection) {
             if (snap.hasSelection) hasSelection = true
             cursorWordContext = null
@@ -6920,8 +6919,7 @@ class KeyboardService :
     }
 
     private fun clearActiveSuggestions(clearNextWords: Boolean = false) {
-        activeWord = null
-        activeSuggestions = emptyList()
+        shownDecision = null
         activeSuggestionBinding = null
         activeCrossSpaceMerge = null
         if (clearNextWords) {
@@ -7343,56 +7341,48 @@ class KeyboardService :
      * Runs scoring strictly on [Dispatchers.Default] with minimal coalescing delay.
      */
     private fun scheduleLocalSuggestionRefresh(delayMs: Long = LOCAL_SUGGEST_DEBOUNCE_MS) {
+        val formIndex = latestPersonalKnowledge.formIndex
+        // A form saved since the last letter may begin before the text kept.
+        if (!localShadow.isSettled(formIndex)) {
+            invalidateLocalTypingState()
+            scheduleSuggestionRefresh()
+            return
+        }
         refreshJob?.cancel()
         val gen = inputGeneration
         // The snapshots below are stale once the keyboard edits the field (a Writer rewrite, a paste).
         val editMark = fieldEdits.mark()
-        val wordSnapshot = localShadow.activeWord().orEmpty()
-        val beforeSuffixSnapshot = localShadow.bindingBeforeSuffix()
-        val textBeforeSnapshot = localShadow.textBeforeActiveWord()
+        val wordSnapshot = localShadow.activeWord(formIndex)
+        val beforeSuffixSnapshot = localShadow.bindingBeforeSuffix(formIndex)
+        val textBeforeSnapshot = localShadow.textBeforeActiveWord(formIndex)
         val caretSnapshot = if (expectedSelPos >= 0) expectedSelPos else null
-        val pressesSnapshot = tapStream.pressesOf(wordSnapshot)
+        val question = wordSnapshot?.let { questionAbout(it, textBeforeSnapshot, tapStream.pressesOf(it)) }
         val ctxSnapshot = cachedContextSnapshot
-        val revertedSnapshot = if (sessionRevertedWords.isEmpty()) emptySet() else HashSet(sessionRevertedWords)
-        val profileSnapshot = currentProfile
-        val autoCapsSnapshot = fieldAutoCapitalizesWords()
         val fieldDisabled = currentFieldDisabledReason != null
         val suggester = SwipeEngineHolder.suggesterOrNull()
 
         refreshJob = serviceScope.launch {
             if (delayMs > 0L) delay(delayMs)
             if (gen != inputGeneration || !fieldEdits.unchangedSince(editMark)) return@launch
-            if (fieldDisabled || suggester == null || wordSnapshot.isEmpty()) {
+            if (fieldDisabled || suggester == null || question == null) {
                 clearActiveSuggestions()
                 renderStrip()
                 return@launch
             }
-            var nextSuggestions: List<TapSuggestion> = emptyList()
-            var nextMerge: Triple<String, String, String>? = null
-            withContext(Dispatchers.Default) {
-                nextSuggestions = suggester.suggest(
-                    rawWord = wordSnapshot,
-                    textBefore = textBeforeSnapshot,
-                    profile = profileSnapshot,
-                    sessionReverted = revertedSnapshot,
-                    recentContextWords = ctxSnapshot,
-                    maxResults = 4,
-                    leadingCapsAreAutomatic = autoCapsSnapshot,
-                    presses = pressesSnapshot,
-                )
-                nextMerge = crossSpaceMerge(suggester, textBeforeSnapshot, wordSnapshot)
+            val (nextDecision, nextMerge) = withContext(Dispatchers.Default) {
+                val decided = suggester.decide(question, ctxSnapshot).also { it.row }
+                decided to crossSpaceMerge(suggester, textBeforeSnapshot, question.word)
             }
             if (gen != inputGeneration || !fieldEdits.unchangedSince(editMark)) return@launch
-            activeWord = wordSnapshot
-            activeSuggestions = nextSuggestions
+            shownDecision = nextDecision
             activeSuggestionBinding = TextEditPlanner.ActiveSuggestionBinding(
-                sourceWord = wordSnapshot,
-                charsBeforeCursor = wordSnapshot.length,
+                sourceWord = question.word,
+                charsBeforeCursor = question.word.length,
                 charsAfterCursor = 0,
                 caret = caretSnapshot,
                 expectedBeforeSuffix = beforeSuffixSnapshot,
                 generation = gen,
-                offeredWords = nextSuggestions.map { it.word },
+                offeredWords = nextDecision.row.map { it.word },
             )
             activeCrossSpaceMerge = nextMerge
             nextWordPredictions = emptyList()
@@ -7455,23 +7445,21 @@ class KeyboardService :
         val liveCaret = snap.caret ?: currentKnownCollapsedCaret()
         val suppressedSnapshot = suppressedReSuggest
         val ctxSnapshot = cachedContextSnapshot
-        val revertedSnapshot = if (sessionRevertedWords.isEmpty()) emptySet() else HashSet(sessionRevertedWords)
-        val profileSnapshot = currentProfile
-        val autoCapsSnapshot = fieldAutoCapitalizesWords()
         val fieldDisabled = currentFieldDisabledReason != null
         val suggester = SwipeEngineHolder.suggesterOrNull()
         val isGhostSnap = TextEditPlanner.isHostGhostPlaceholder(snap.before + snap.after, currentPackageName)
         val effectiveBefore = if (isGhostSnap) "" else TextEditPlanner.effectiveFieldText(snap.before, currentPackageName)
         val effectiveAfter = if (isGhostSnap) "" else TextEditPlanner.effectiveFieldText(snap.after, currentPackageName)
         val fieldEmpty = effectiveBefore.isEmpty() && effectiveAfter.isEmpty() && (liveCaret ?: 0) <= 0
-        val pressesSnapshot = TapWordSuggester.extractActiveWord(effectiveBefore, effectiveAfter)?.let {
+        val slice = TapWordSuggester.extractActiveWord(effectiveBefore, effectiveAfter, latestPersonalKnowledge.formIndex)
+        val textBefore = effectiveBefore.dropLast(slice?.charsBeforeCursor ?: 0)
+        val question = slice?.let {
             tapStream.resumeWord(it.word, it.charsBeforeCursor)
-            tapStream.pressesOf(it.word, it.charsBeforeCursor)
-        }.orEmpty()
+            questionAbout(it.word, textBefore, tapStream.pressesOf(it.word, it.charsBeforeCursor), caretIsInside = it.isMidWord)
+        }
 
         var nextCursorCtx: TextEditPlanner.CursorWordContext? = null
-        var nextActiveWord: String? = null
-        var nextSuggestions: List<TapSuggestion> = emptyList()
+        var nextDecision: WordDecision? = null
         var nextBinding: TextEditPlanner.ActiveSuggestionBinding? = null
         var nextPredictions: List<String> = emptyList()
         var nextMerge: Triple<String, String, String>? = null
@@ -7480,25 +7468,12 @@ class KeyboardService :
         withContext(Dispatchers.Default) {
             nextCursorCtx = TextEditPlanner.findCursorWord(effectiveBefore, effectiveAfter)
             if (!fieldDisabled && suggester != null) {
-                val slice = TapWordSuggester.extractActiveWord(effectiveBefore, effectiveAfter)
-                if (slice != null) {
+                if (slice != null && question != null) {
                     if (suppressedSnapshot?.shouldSuppress(slice.word, slice.charsAfterCursor, liveCaret) == true) {
                         wasSuppressed = true
                     } else {
-                        nextActiveWord = slice.word
-                        val textBefore = effectiveBefore.dropLast(slice.charsBeforeCursor)
-                        val beforeWords = TapWordSuggester.extractContextWords(textBefore)
-                        val mergedCtx = if (beforeWords.isEmpty()) ctxSnapshot else LinkedHashSet(ctxSnapshot).apply { addAll(beforeWords) }
-                        nextSuggestions = suggester.suggest(
-                            rawWord = slice.word,
-                            textBefore = textBefore,
-                            profile = profileSnapshot,
-                            sessionReverted = revertedSnapshot,
-                            recentContextWords = mergedCtx,
-                            maxResults = 4,
-                            leadingCapsAreAutomatic = autoCapsSnapshot,
-                            presses = pressesSnapshot,
-                        )
+                        val decided = suggester.decide(question, ctxSnapshot)
+                        nextDecision = decided
                         nextBinding = TextEditPlanner.ActiveSuggestionBinding(
                             sourceWord = slice.word,
                             charsBeforeCursor = slice.charsBeforeCursor,
@@ -7509,7 +7484,7 @@ class KeyboardService :
                                 slice.charsBeforeCursor,
                             ),
                             generation = gen,
-                            offeredWords = nextSuggestions.map { it.word },
+                            offeredWords = decided.row.map { it.word },
                         )
                         if (!slice.isMidWord) nextMerge = crossSpaceMerge(suggester, textBefore, slice.word)
                     }
@@ -7528,8 +7503,7 @@ class KeyboardService :
             clearActiveSuggestions(clearNextWords = true)
         } else {
             suppressedReSuggest = null
-            activeWord = nextActiveWord
-            activeSuggestions = nextSuggestions
+            shownDecision = nextDecision
             activeSuggestionBinding = nextBinding
             activeCrossSpaceMerge = nextMerge
             nextWordPredictions = nextPredictions
@@ -7762,14 +7736,10 @@ class KeyboardService :
                 lastAnalyzedProfile = profileSnapshot
                 lastAnalyzedWithCaps = includeCaps
                 if (text.isNotBlank() && shouldRecordTelemetry()) {
-                    val shadowDiverged = if (localTypingSynced && caret != null) {
-                        val liveSlice = TapWordSuggester.extractActiveWord(
-                            text.substring(0, caret),
-                            text.substring(caret),
-                        )
-                        val expectedWord = localShadow.activeWord()
-                        val liveWord = liveSlice?.word
-                        expectedWord != liveWord
+                    val formIndex = latestPersonalKnowledge.formIndex
+                    val shadowDiverged = if (localTypingSynced && caret != null && localShadow.isSettled(formIndex)) {
+                        val liveSlice = TapWordSuggester.extractActiveWord(text.substring(0, caret), text.substring(caret), formIndex)
+                        localShadow.activeWord(formIndex) != liveSlice?.word
                     } else {
                         null
                     }
@@ -8163,8 +8133,10 @@ class KeyboardService :
         val tapWordActive = lastSwipeState == null &&
             (curWord != null || (localTypingSynced && localShadow.hasRun))
         keyboardView?.setInActiveTapWord(tapWordActive)
+        // A saved form with punctuation (`w/o`, `/sig`) is nothing to save again.
         val activeUnknown = curWord != null &&
-            SwipeEngineHolder.suggesterOrNull()?.isVerifiedWord(curWord) == false
+            SwipeEngineHolder.suggesterOrNull()?.isVerifiedWord(curWord) == false &&
+            latestPersonalKnowledge.formIndex.exactProtectedDisplay(curWord) == null
         val activeUndecided = curWord != null && SwipeEngineHolder.suggesterOrNull()?.isUndecidedWord(
             curWord,
             tapStream.pressesOf(curWord, activeSuggestionBinding?.charsBeforeCursor ?: curWord.length),
@@ -8313,7 +8285,7 @@ class KeyboardService :
     }
 
     /** The word that ends at the caret, read from the field; null with a selection or inside a word. */
-    private fun wordBeforeCaret(ic: InputConnection, formIndex: PersonalFormIndex?): String? {
+    private fun wordBeforeCaret(ic: InputConnection, formIndex: PersonalFormIndex): String? {
         val snap = readSurrounding(ic, 64, 16)
         if (snap.hasSelection) return null
         val slice = TapWordSuggester.extractActiveWord(snap.before, snap.after, formIndex) ?: return null
