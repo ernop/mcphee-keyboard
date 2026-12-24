@@ -812,6 +812,8 @@ class KeyboardService :
             resetAnalysisDedupe()
             composingWord.finish(currentInputConnection)
             invalidateLocalTypingState()
+            // Typing credit too: presses on either side of the restart may not be next to each other.
+            recordKeyTelemetry("input_restart", 0, keyLabel = null, activeWordBefore = null, suggestions = emptyList())
         }
         clipboardRepository?.setAutomaticCaptureSuppressed(isSensitiveFieldSession())
         currentInputType = attribute?.inputType ?: 0

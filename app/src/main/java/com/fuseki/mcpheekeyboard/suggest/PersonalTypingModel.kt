@@ -817,7 +817,9 @@ class PersonalTypingModel private constructor(
         )
 
         /** Key events where the field may have changed without the keyboard. */
-        val DOUBT_EVENTS = listOf("unexpected_selection", "selection_at_known_caret", "unsynced_selection", "own_move_selection")
+        val DOUBT_EVENTS = listOf(
+            "unexpected_selection", "selection_at_known_caret", "unsynced_selection", "own_move_selection", "input_restart",
+        )
 
         /** Characters of the word the editor shows as being typed. */
         private val WORD_CHARS = ('a'..'z').toSet() + ('A'..'Z').toSet() + setOf('\'', '\u2019')

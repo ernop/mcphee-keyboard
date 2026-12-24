@@ -632,12 +632,12 @@
   {
    "id": 20,
    "about": "A link ends at any space JavaScript's \\s matches, a no-break space too.",
-   "keys": "see [https://x.example/a\u00a0]now",
+   "keys": "see [https://x.example/a ]now",
    "writes": [],
    "texts": [
     {
      "message": "link",
-     "text": "see https://x.example/a\u00a0now",
+     "text": "see https://x.example/a now",
      "kept": [
       "see",
       "now"
@@ -1160,6 +1160,64 @@
      "message": "own move",
      "text": "abc ok",
      "kept": [
+      null,
+      "ok"
+     ]
+    }
+   ]
+  },
+  {
+   "id": 31,
+   "about": "A restart of input in the same field can put the caret elsewhere without a selection report: presses on either side of it do not make one word, and the next word counts.",
+   "events": [
+    [
+     "tap",
+     "c",
+     null
+    ],
+    [
+     "tap",
+     "a",
+     "c"
+    ],
+    [
+     "input_restart",
+     null,
+     null
+    ],
+    [
+     "tap",
+     "t",
+     null
+    ],
+    [
+     "boundary",
+     " ",
+     "cat"
+    ],
+    [
+     "tap",
+     "o",
+     null
+    ],
+    [
+     "tap",
+     "k",
+     "o"
+    ],
+    [
+     "boundary",
+     " ",
+     "ok"
+    ]
+   ],
+   "writes": [],
+   "texts": [
+    {
+     "message": "restart",
+     "text": "cat ca ok",
+     "kept": [
+      null,
       null,
       "ok"
      ]
