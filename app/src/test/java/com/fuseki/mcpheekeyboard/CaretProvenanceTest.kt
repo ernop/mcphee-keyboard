@@ -62,9 +62,9 @@ class CaretProvenanceTest {
     @Test
     fun everyEditTicksTheClockAndTheRefreshChecksItAfterEachWait() {
         val text = service()
-        // Every edit either drops the tracked caret or moves it, and both tick the clock.
+        // Every edit goes through the counting connection; dropping what the keyboard knew ticks too.
+        assertTrue(body(text, "override fun getCurrentInputConnection()").contains("EditCountingInputConnection(target, fieldEdits)"))
         assertTrue(body(text, "private fun invalidateLocalTypingState()").contains("fieldEdits.edited()"))
-        assertTrue(body(text, "private fun recordExpectedSelectionDelta(").lines()[1].trim() == "fieldEdits.edited()")
         val refresh = body(text, "private suspend fun runSuggestionRefresh()")
         val mark = refresh.indexOf("fieldEdits.mark()")
         val read = refresh.indexOf("withContext(icReadDispatcher)")
@@ -77,5 +77,36 @@ class CaretProvenanceTest {
         waits.zip(checks).forEach { (wait, check) -> assertTrue(check > wait) }
         // A running refresh stays cancellable by the next edit's schedule.
         assertFalse(refresh.contains("refreshJob = null"))
+    }
+
+    @Test
+    fun everyCallThatCanChangeTheFieldTicksAndReadsDoNot() {
+        // Unit tests run against stub Android classes, so only the ticks are observable here.
+        val clock = FieldEditClock()
+        val ic = com.fuseki.mcpheekeyboard.mcphee.EditCountingInputConnection(
+            android.view.inputmethod.BaseInputConnection(android.view.View(null), false),
+            clock,
+        )
+        fun ticks(call: () -> Unit): Boolean {
+            val mark = clock.mark()
+            call()
+            return !clock.unchangedSince(mark)
+        }
+        assertTrue(ticks { ic.commitText(" teh", 1) })
+        assertTrue(ticks { ic.setComposingText("te", 1) })
+        assertTrue(ticks { ic.setComposingRegion(0, 2) })
+        assertTrue(ticks { ic.finishComposingText() })
+        assertTrue(ticks { ic.setSelection(3, 3) })
+        assertTrue(ticks { ic.deleteSurroundingText(1, 0) })
+        assertTrue(ticks { ic.sendKeyEvent(null) })
+        assertTrue(ticks { ic.performEditorAction(0) })
+        assertTrue(ticks { ic.performContextMenuAction(android.R.id.paste) })
+        assertFalse(ticks { ic.getTextBeforeCursor(8, 0) })
+        assertFalse(ticks { ic.getTextAfterCursor(8, 0) })
+        assertFalse(ticks { ic.getExtractedText(null, 0) })
+        assertFalse(ticks { ic.getSurroundingText(8, 8, 0) })
+        assertFalse(ticks { ic.getSelectedText(0) })
+        assertFalse(ticks { ic.beginBatchEdit() })
+        assertFalse(ticks { ic.endBatchEdit() })
     }
 }

@@ -64,6 +64,7 @@ import com.fuseki.mcpheekeyboard.mcphee.FieldEditing
 import com.fuseki.mcpheekeyboard.mcphee.SelectAllObservation
 import com.fuseki.mcpheekeyboard.mcphee.FieldPolicy
 import com.fuseki.mcpheekeyboard.mcphee.HarperGrammarBridge
+import com.fuseki.mcpheekeyboard.mcphee.EditCountingInputConnection
 import com.fuseki.mcpheekeyboard.mcphee.FieldEditClock
 import com.fuseki.mcpheekeyboard.mcphee.InputBufferBorder
 import com.fuseki.mcpheekeyboard.mcphee.KeystrokeEchoes
@@ -417,6 +418,14 @@ class KeyboardService :
     private var analyzeJob: Job? = null
     private var refreshJob: Job? = null
     private val fieldEdits = FieldEditClock()
+    private var countedConnection: EditCountingInputConnection? = null
+
+    /** The editor's connection, counting each edit sent through it ([fieldEdits]); one per editor connection. */
+    override fun getCurrentInputConnection(): InputConnection? {
+        val target = super.getCurrentInputConnection() ?: return null
+        countedConnection?.takeIf { it.target === target }?.let { return it }
+        return EditCountingInputConnection(target, fieldEdits).also { countedConnection = it }
+    }
     private var capsJob: Job? = null
     private var writerReturnJob: Job? = null
     private var writerLaunchJob: Job? = null
@@ -3238,17 +3247,19 @@ class KeyboardService :
         startWriterReturnJob {
             val result = field.editing().rewriteWhole(pending.editedText) { true }
             if (!field.live()) return@startWriterReturnJob
+            // The rewrite may have changed the field or its selection whatever its outcome says.
+            invalidateLocalTypingState()
             result.undo?.let { setUndoRecord(it, null) }
             when (result.outcome) {
                 Rewrite.MATCHES, Rewrite.APPLIED -> {
                     WriterHandoff.clearPendingReturnIfMatches(pending)
                     recordUiTelemetry("strip_writer_return", "insert_manual")
                     showTransientNotice("Updated from McPhee Writer")
-                    invalidateLocalTypingState()
                     refreshCursorAndSuggestions(ic)
                     scheduleAnalyze(delayMs = 0L)
                 }
                 else -> {
+                    scheduleSuggestionRefresh(delayMs = 0L)
                     recordUiTelemetry("strip_writer_return", "insert_manual", outcome = "failed", errorCode = result.outcome.name)
                     showTransientNotice(
                         if (result.outcome == Rewrite.INCOMPLETE) {
@@ -3281,6 +3292,9 @@ class KeyboardService :
         startWriterReturnJob {
             val first = field.editing().rewriteWhole(pending.editedText, passive = true) { it == pending.originalText }
             if (!field.live()) return@startWriterReturnJob
+            // The rewrite may have changed the field or its selection whatever its outcome says.
+            invalidateLocalTypingState()
+            scheduleSuggestionRefresh(delayMs = 0L)
             first.undo?.let { setUndoRecord(it, null) }
             when (first.outcome) {
                 Rewrite.MATCHES -> {
@@ -7294,7 +7308,6 @@ class KeyboardService :
     }
 
     private fun recordExpectedSelectionDelta(delta: Int) {
-        fieldEdits.edited()
         if (expectedSelPos < 0) return
         val next = expectedSelPos + delta
         if (next < 0) {
