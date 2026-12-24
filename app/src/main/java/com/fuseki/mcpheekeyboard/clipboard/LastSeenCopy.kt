@@ -16,4 +16,8 @@ class LastSeenCopy {
         seen = copy
         return true
     }
+
+    /** Whether this is the copy marked last. */
+    @Synchronized
+    fun isLastSeen(copiedAtMs: Long?, content: String?): Boolean = (copiedAtMs to content) == seen
 }

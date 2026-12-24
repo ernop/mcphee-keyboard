@@ -93,7 +93,10 @@ class ClipboardRepository private constructor(context: Context) {
         suppressAutomaticCapture = suppressed
     }
 
-    /** Records the current OS primary clip's timestamp and digest so it stays excluded across field changes. */
+    /**
+     * Records the current OS primary clip's timestamp and digest so it stays excluded across field changes.
+     * A copy already seen in an ordinary field is not private: copied again, it has to be taken again.
+     */
     fun markCurrentClipboardSuppressed() {
         val descTimestamp = try {
             systemClipboard.primaryClipDescription?.timestamp?.takeIf { it > 0L }
@@ -112,6 +115,7 @@ class ClipboardRepository private constructor(context: Context) {
         } catch (_: Throwable) {
             null
         }
+        if (lastCopy.isLastSeen(descTimestamp, fingerprintText)) return
         if (descTimestamp != null || !fingerprintText.isNullOrBlank()) {
             suppressionTracker.suppressClip(timestampMs = descTimestamp, text = fingerprintText)
         }
