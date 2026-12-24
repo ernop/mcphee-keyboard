@@ -105,6 +105,8 @@ python3 scripts/message_revisions.py eval/data/latest.db
 `entered_text_basis` is `measured`, or names the reason why it cannot be told and `entered_text` is NULL.
 `draft_commits` has a row per message: sent with Enter (`enter_send`), taken out of the field by the app
 (`app_cleared`, its own Send button), or still there at the end (`session_close_unsent`).
+The personal model learns from `entered_text` only. Sessions from before schema 9 do not have it; of
+those it takes the texts that are no longer than what the keyboard put in (`LearningQueries.kt`).
 
 A failed write never disturbs typing. While writes fail, the keyboard's strip and Settings say so,
 with the reason; once writing works again, a `ui_events` row (`recording` / `gap`) holds since when and

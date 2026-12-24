@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 import message_revisions
-from test_telemetry_schema import SCHEMAS, create, upgrade
+from test_telemetry_schema import SCHEMAS, DatabaseTest, upgrade
 
 SMILE = "\U0001F600"
 GRIN = "\U0001F601"
@@ -49,9 +49,9 @@ def run(db):
     return code, out.getvalue() + err.getvalue()
 
 
-class MessageRevisionsTest(unittest.TestCase):
+class MessageRevisionsTest(DatabaseTest):
     def test_changes_give_back_whole_texts(self):
-        db = create(9)
+        db = self.create(9)
         add_session(db, 1, 9)
         first = add_revision(db, 1, "one two three", 13)
         second = add_revision(db, 1, "2", 11, base=first, prefix=4, suffix=6)
@@ -61,14 +61,14 @@ class MessageRevisionsTest(unittest.TestCase):
         self.assertEqual(["one two three", "one 2 three", "one 2 three", ""], texts)
 
     def test_lengths_count_utf16_units(self):
-        db = create(9)
+        db = self.create(9)
         add_session(db, 1, 9)
         first = add_revision(db, 1, f"{SMILE} a", utf16_len(f"{SMILE} a"))
         add_revision(db, 1, GRIN, utf16_len(f"{SMILE}{GRIN} a"), base=first, prefix=2, suffix=2)
         self.assertEqual([f"{SMILE} a", f"{SMILE}{GRIN} a"], [r.text for r in message_revisions.revisions(db)])
 
     def test_rows_from_before_an_upgrade_stay_readable_next_to_new_ones(self):
-        db = create(8)
+        db = self.create(8)
         add_session(db, 1, None)
         add_session(db, 2, 8)
         cut = "x" * message_revisions.OLD_CUT
@@ -84,7 +84,7 @@ class MessageRevisionsTest(unittest.TestCase):
         self.assertEqual([False, True, False, False], [r.may_be_cut for r in found])
 
     def test_a_text_that_does_not_come_back_is_reported_not_guessed(self):
-        db = create(9)
+        db = self.create(9)
         add_session(db, 1, 9)
         first = add_revision(db, 1, "SECRETWORD", 11)
         add_revision(db, 1, "b", 12, base=first, prefix=11, suffix=0)
@@ -97,7 +97,7 @@ class MessageRevisionsTest(unittest.TestCase):
         self.assertNotIn("SECRETWORD", printed)
 
     def test_the_command_counts_and_never_prints_text(self):
-        db = create(max(SCHEMAS))
+        db = self.create(max(SCHEMAS))
         add_session(db, 1, 9)
         first = add_revision(db, 1, "SECRETWORD", 10)
         add_revision(db, 1, " more", 15, base=first, prefix=10, suffix=0)
@@ -108,7 +108,7 @@ class MessageRevisionsTest(unittest.TestCase):
         self.assertNotIn("SECRETWORD", printed)
 
     def test_a_database_from_before_changes_is_refused(self):
-        code, printed = run(create(8))
+        code, printed = run(self.create(8))
         self.assertEqual(1, code)
         self.assertIn("schema 8", printed)
 

@@ -43,6 +43,9 @@ data class FieldPolicy(
     companion object {
         val DEFAULT = FieldPolicy()
 
+        /** Input classes of [ContentWithheld.NUMBER]. */
+        val NUMBER_CLASSES = setOf(InputType.TYPE_CLASS_NUMBER, InputType.TYPE_CLASS_PHONE, InputType.TYPE_CLASS_DATETIME)
+
         fun fromEditorInfo(
             info: EditorInfo?,
             honorAppNoSuggestions: Boolean = false,
@@ -73,9 +76,7 @@ data class FieldPolicy(
 
             val isIncognito = (info.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0
 
-            val isNumeric = inputClass == InputType.TYPE_CLASS_NUMBER ||
-                inputClass == InputType.TYPE_CLASS_PHONE ||
-                inputClass == InputType.TYPE_CLASS_DATETIME
+            val isNumeric = inputClass in NUMBER_CLASSES
 
             val isUriOrEmail = inputClass == InputType.TYPE_CLASS_TEXT && (
                 variation == InputType.TYPE_TEXT_VARIATION_URI ||

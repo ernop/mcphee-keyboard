@@ -193,22 +193,13 @@ class TelemetryStore private constructor(context: Context, private val damaged: 
 
     constructor(context: Context) : this(context, DamagedDatabaseKeeper(System::currentTimeMillis))
 
-    private val ownPackage: String = context.packageName
+    private val learning = LearningQueries(context.packageName)
     private val databaseFile: File = context.getDatabasePath(DB_NAME)
 
     /** Changes when a damaged database file was set aside and a new one is in use. */
     val databaseGeneration: Int get() = damaged.generation
 
     fun damagedDatabases(): List<File> = DamagedDatabaseKeeper.kept(databaseFile)
-
-    /**
-     * SQL condition: the session in [alias] is ordinary typing in another app. Before v8 every
-     * session was migrated to organic, this app's own playground included, so the recorded
-     * package tells those apart; a session with no recorded package stays organic.
-     */
-    private fun organicSession(alias: String): String =
-        "(COALESCE($alias.session_origin, '$SESSION_ORIGIN_ORGANIC') = '$SESSION_ORIGIN_ORGANIC'" +
-            " AND COALESCE($alias.app_package, '') != '$ownPackage')"
 
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
@@ -738,7 +729,7 @@ class TelemetryStore private constructor(context: Context, private val damaged: 
             LEFT JOIN $TABLE_SESSIONS s ON s.id = k.session_id
             LEFT JOIN $TABLE_LAYOUT_LINEAGE l ON l.recorded_design = COALESCE(k.qwerty_design, s.qwerty_design)
             WHERE COALESCE(k.qwerty_design, s.qwerty_design) IS NOT NULL
-              AND ${organicSession("s")}
+              AND ${learning.organicSession("s")}
             GROUP BY design_id
             """.trimIndent(),
             null,
@@ -773,7 +764,7 @@ class TelemetryStore private constructor(context: Context, private val damaged: 
             LEFT JOIN $TABLE_LAYOUT_LINEAGE l ON l.recorded_design = COALESCE(c.qwerty_design, s.qwerty_design)
             LEFT JOIN $TABLE_CORRECTION_EVENTS orig ON orig.operation_id = c.target_operation_id
             WHERE COALESCE(c.qwerty_design, s.qwerty_design) IS NOT NULL
-              AND ${organicSession("s")}
+              AND ${learning.organicSession("s")}
             GROUP BY design_id
             """.trimIndent(),
             null,
@@ -823,7 +814,7 @@ class TelemetryStore private constructor(context: Context, private val damaged: 
         val sameGeometryWhere = listOf(
             "k.geometry_id IN (${recordedIds.joinToString(",") { "?" }})",
             "k.height_preset = ?",
-            organicSession("s"),
+            learning.organicSession("s"),
         )
         val fromOrganicKeyEvents = "FROM $TABLE_KEY_EVENTS k LEFT JOIN $TABLE_SESSIONS s ON s.id = k.session_id"
 
@@ -896,9 +887,9 @@ class TelemetryStore private constructor(context: Context, private val damaged: 
     }
 
     /**
-     * Trains a local-only [PersonalTypingModel] from ALL border-scrubbed committed drafts,
-     * session-end `final_text` snapshots (deduplicated per real `session_id` so one session never
-     * double-counts), and ALL causally linked `correction_events` (no silent row cap).
+     * Trains a local-only [PersonalTypingModel] from what the user entered and from ALL causally
+     * linked `correction_events` (no silent row cap). Text that was already in a field, or that an
+     * app wrote, teaches nothing ([LearningQueries.enteredTexts]).
      */
     @Synchronized
     fun computePersonalTypingModel(
@@ -909,33 +900,14 @@ class TelemetryStore private constructor(context: Context, private val damaged: 
         val builder = PersonalTypingModel.Builder(isVerifiedWord)
         builder.addTypedElsewhere(typedElsewhere)
 
-        db.rawQuery(
-            """
-            SELECT d.session_id AS sid, d.trigger, d.text,
-                   CASE WHEN d.trigger = 'session_close' THEN s.message_id ELSE d.message_id END,
-                   0 AS is_final, d.id AS row_id, s.input_type, s.auto_cap_enabled
-            FROM $TABLE_DRAFT_COMMITS d LEFT JOIN $TABLE_SESSIONS s ON d.session_id = s.id
-            WHERE length(d.text) > 0
-              AND ${organicSession("s")}
-            UNION ALL
-            SELECT id, NULL, final_text, message_id, 1, id, input_type, auto_cap_enabled FROM $TABLE_SESSIONS
-            WHERE length(final_text) > 0
-              AND ${organicSession(TABLE_SESSIONS)}
-            ORDER BY sid, is_final, row_id
-            """.trimIndent(),
-            null,
-        ).use { cursor ->
+        db.rawQuery(learning.enteredTexts, null).use { cursor ->
             while (cursor.moveToNext()) {
-                val source = when {
-                    cursor.getInt(4) != 0 -> PersonalTypingModel.TextSource.SESSION_FINAL_TEXT
-                    cursor.getString(1) == "session_close" -> PersonalTypingModel.TextSource.LEGACY_SESSION_CLOSE_DRAFT
-                    else -> PersonalTypingModel.TextSource.DRAFT_COMMIT
-                }
-                builder.addSessionText(
-                    cursor.getString(2),
+                LearningQueries.learn(
+                    into = builder,
                     sessionId = cursor.getLong(0),
-                    source = source,
-                    messageId = cursor.getString(3),
+                    source = cursor.getString(3)?.let(PersonalTypingModel.TextSource::valueOf),
+                    text = cursor.getString(4),
+                    messageId = cursor.getString(5),
                     fieldCaps = PersonalTypingModel.FieldCaps.of(
                         inputType = if (cursor.isNull(6)) null else cursor.getInt(6),
                         autoCapEnabled = if (cursor.isNull(7)) null else cursor.getInt(7) != 0,
@@ -944,19 +916,7 @@ class TelemetryStore private constructor(context: Context, private val damaged: 
             }
         }
 
-        db.rawQuery(
-            """
-            SELECT c.kind, c.before_word, c.after_word, c.operation_id, c.target_operation_id,
-                   c.outcome, c.offered_json, c.chosen_rank, c.ts_ms
-            FROM $TABLE_CORRECTION_EVENTS c
-            LEFT JOIN $TABLE_SESSIONS s ON s.id = c.session_id
-            WHERE ((c.before_word IS NOT NULL AND c.after_word IS NOT NULL)
-               OR c.target_operation_id IS NOT NULL)
-              AND ${organicSession("s")}
-            ORDER BY c.id ASC
-            """.trimIndent(),
-            null,
-        ).use { cursor ->
+        db.rawQuery(learning.corrections, null).use { cursor ->
             while (cursor.moveToNext()) {
                 builder.addCorrection(
                     PersonalTypingModel.CorrectionSample(

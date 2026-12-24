@@ -18,13 +18,15 @@ SCHEMAS = {
 NEWEST = max(SCHEMAS)
 
 
-def create(version):
-    """The database a new installation of [version] starts with."""
-    db = sqlite3.connect(":memory:")
-    for sql in SCHEMAS[version]["create"]:
-        db.execute(sql)
-    db.execute(f"PRAGMA user_version = {version}")
-    return db
+class DatabaseTest(unittest.TestCase):
+    def create(self, version):
+        """The database a new installation of [version] starts with."""
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        for sql in SCHEMAS[version]["create"]:
+            db.execute(sql)
+        db.execute(f"PRAGMA user_version = {version}")
+        return db
 
 
 def upgrade(db):
@@ -87,20 +89,20 @@ def rows_by_column(db, table):
     return [dict(zip(names, row)) for row in cursor]
 
 
-class TelemetrySchemaTest(unittest.TestCase):
+class TelemetrySchemaTest(DatabaseTest):
     def test_every_upgrade_ends_with_the_tables_of_a_new_installation(self):
-        fresh = shape(create(NEWEST))
+        fresh = shape(self.create(NEWEST))
         self.assertIn("typing_sessions", fresh["tables"])
         for version in SCHEMAS:
             with self.subTest(version=version):
-                db = create(version)
+                db = self.create(version)
                 upgrade(db)
                 self.assertEqual(fresh, shape(db))
 
     def test_every_upgrade_keeps_every_row_and_leaves_new_columns_empty(self):
         for version in SCHEMAS:
             with self.subTest(version=version):
-                db = create(version)
+                db = self.create(version)
                 fill(db)
                 before = {table: rows_by_column(db, table) for table in tables(db)}
                 upgrade(db)
@@ -114,7 +116,7 @@ class TelemetrySchemaTest(unittest.TestCase):
                 self.assertEqual("ok", db.execute("PRAGMA integrity_check").fetchone()[0])
 
     def test_an_upgrade_that_already_happened_changes_nothing(self):
-        db = create(NEWEST)
+        db = self.create(NEWEST)
         fill(db)
         before = "\n".join(db.iterdump())
         upgrade(db)

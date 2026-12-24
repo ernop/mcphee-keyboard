@@ -33,11 +33,14 @@ class PracticeIsolationTest {
     @Test
     fun everyTelemetryQueryJudgesOrganicSessionsByTheOneCondition() {
         val src = listOf(File("src/main/java"), File("app/src/main/java")).first { it.isDirectory }
-        val text = File(src, "com/fuseki/mcpheekeyboard/telemetry/TelemetryStore.kt").readText()
-        // The only session_origin test is inside organicSession, which also checks the package.
-        assertEquals(1, Regex("""COALESCE\([^)]*session_origin""").findAll(text).count())
-        assertTrue("app_package, '') != '\$ownPackage'" in text)
-        assertEquals(6, Regex("""\borganicSession\((?!alias)""").findAll(text).count())
+        val telemetry = File(src, "com/fuseki/mcpheekeyboard/telemetry").listFiles()!!.associate { it.name to it.readText() }
+        // The only session_origin test is inside organicSession, which also checks the package and the field's class.
+        val tests = telemetry.filterValues { Regex("""COALESCE\([^)]*session_origin""").containsMatchIn(it) }
+        assertEquals(setOf("LearningQueries.kt"), tests.keys)
+        assertEquals(1, Regex("""COALESCE\([^)]*session_origin""").findAll(tests.values.single()).count())
+        fun uses(file: String) = Regex("""\borganicSession\((?!alias)""").findAll(telemetry.getValue(file)).count()
+        assertEquals("layout statistics, calibration", 3, uses("TelemetryStore.kt"))
+        assertEquals("entered texts, old drafts, old final texts, corrections", 4, uses("LearningQueries.kt"))
     }
 
     @Test
