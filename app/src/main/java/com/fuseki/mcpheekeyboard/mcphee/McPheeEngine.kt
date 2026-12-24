@@ -461,8 +461,8 @@ class McPheeEngine(
                     }
                 }
             }
-            if (op != null && !op.spacing && starts.contains(op.start) && op.to.isNotEmpty()) {
-                op = op.copy(to = op.to[0].uppercaseChar() + op.to.substring(1))
+            if (op != null && !op.spacing && starts.contains(op.start) && !hasInnerCapital(op.to.substringBefore(' '))) {
+                op = op.copy(to = titleCase(op.to))
             }
             if (op != null) rawEdits.add(op)
         }
@@ -2940,10 +2940,7 @@ class McPheeEngine(
     // ---- Caps Observation, Report & Conversion ----
 
     private fun capsStartCase(engineData: EngineData, word: String, snap: UserSetsSnapshot): String {
-        if (word.isEmpty()) return "neutral"
-        for (i in 1 until word.length) {
-            if (word[i] in 'A'..'Z') return "neutral"
-        }
+        if (word.isEmpty() || hasInnerCapital(word)) return "neutral"
         val first = word[0]
         if (first == first.lowercaseChar()) return "lower"
         if (PRONOUN_I_CAP_RE.matches(word)) return "neutral"
@@ -3007,7 +3004,7 @@ class McPheeEngine(
     private fun strictSentenceStarts(text: String, obs: CapsObs, excluded: List<Pair<Int, Int>>): Set<Int> {
         val offsets = HashSet<Int>()
         for (s in obs.starts) {
-            if (s.value.isEmpty() || s.value[0] !in 'a'..'z') continue
+            if (s.startCase != "lower" || s.value[0] !in 'a'..'z') continue
             if (!s.fromLineStart) {
                 offsets.add(s.start)
                 continue
@@ -3425,6 +3422,9 @@ class McPheeEngine(
 
         private fun titleCase(s: String): String =
             if (s.isEmpty()) s else s[0].uppercaseChar() + s.substring(1)
+
+        /** A word with a capital further in (`iPhone`) has a form of its own, which a sentence start does not change. */
+        private fun hasInnerCapital(word: String): Boolean = word.drop(1).any { it in 'A'..'Z' }
 
         private fun isTitleCase(s: String): Boolean {
             if (s.length < 2 || s[0] !in 'A'..'Z') return false

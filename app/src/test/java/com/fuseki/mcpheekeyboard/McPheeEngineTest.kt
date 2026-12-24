@@ -283,6 +283,32 @@ class McPheeEngineTest {
     }
 
     @Test
+    fun strictSentenceStartsKeepWordsWithACapitalFurtherIn() = runBlocking {
+        engine.initialize()
+        suspend fun fixed(text: String) = engine.planLocalFix(text, profile = "strict").text
+
+        // The form of the word itself is what a sentence starts with.
+        for (text in listOf(
+            "iPhone sales rose.",
+            "We compared them. iPhone sales rose. eBay did not change.",
+            "\"iPhone\" is a name.\n\niPad is another.",
+        )) {
+            assertEquals(text, fixed(text))
+            val flagged = engine.analyze(text, profile = "strict", caret = null, includeFixes = true).issues.filter { it.kind == "capitalization" }
+            assertEquals("$text: $flagged", 0, flagged.size)
+        }
+        // A correction that puts such a word there keeps its form too.
+        engine.setPersonalTypo("ifone", "iPhone")
+        assertEquals("iPhone sales rose.", fixed("ifone sales rose."))
+        // Every other word still gets its capital, typed or corrected.
+        assertEquals("The phone rang. Nobody was there.", fixed("the phone rang. nobody was there."))
+        assertEquals("The phone rang. The iPhone too.", fixed("teh phone rang. teh iPhone too."))
+        assertEquals("I think so.", fixed("i think so."))
+        // The other profiles never capitalize sentence starts.
+        assertEquals("the phone rang.", engine.planLocalFix("the phone rang.", profile = "standard").text)
+    }
+
+    @Test
     fun catchesStandaloneSContextualIdAndAcceptsModernWords() = runBlocking {
         engine.initialize()
 
