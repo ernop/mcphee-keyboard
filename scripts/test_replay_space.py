@@ -268,6 +268,19 @@ class WhatBecameOfAWordTest(RecordingTest):
         self.assertEqual([("kept", "see", "see"), ("kept", "you", "you"), ("kept", "later", "later")], found)
         self.assertEqual(2, len(self.typist.messages))
 
+    def test_a_sent_message_is_told_by_the_text_that_follows_it(self):
+        self.phone.open().type("see you tomorow").picks("tomorow", "tomorrow").type(".").sends().type("later ").pauses()
+        found, left_out = self.judged()
+        self.assertEqual([("kept", "see", "see"), ("kept", "you", "you"), ("picked", "tomorow", "tomorrow"),
+                          ("kept", "later", "later")], found)
+        self.assertEqual(([], 2), (left_out, len(self.typist.messages)))
+
+    def test_a_text_that_was_being_deleted_is_not_a_sent_message(self):
+        # Letters of it were deleted just before the rest was gone.
+        self.phone.open().type("see you tomorrow ").pauses(caret=3).type("<<<").pauses(caret=14).sends().type("later ").pauses()
+        self.assertEqual([("kept", "later", "later")], self.judged()[0])
+        self.assertEqual(1, len(self.typist.messages))
+
     def test_a_word_changed_after_the_last_recorded_text_is_unknown(self):
         self.phone.open().type("one two ").close(final_text=None)
         self.assertEqual(([], [(word, "the text was not recorded after it") for word in ("one", "two")]), self.judged())

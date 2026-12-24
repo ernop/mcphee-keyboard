@@ -527,13 +527,15 @@ class Typist:
 
     def sent_characters(self, have: str, text: str) -> int:
         """How many characters at the start of the field were sent or cleared, by the app or a button,
-        before the rest was typed: `text` lacks them, and no Backspace reached them in between."""
+        before the rest was typed: `text` lacks them, and no Backspace reached their letters in between.
+        A deleted Space tells nothing: punctuation takes the place of the one behind a tapped suggestion."""
         count = lost_start(have, text)
         if count in (0, len(have)):
             return count
         alive = self.field.alive()
         last, following = max(c.born for c in alive[:count] if c.ch in WORD_CHARS), alive[count].born
-        deleted = any(c.died is not None and last < c.died <= following and c.born <= last for c in self.field.chars)
+        deleted = any(c.died is not None and last < c.died <= following and c.born <= last and c.ch in WORD_CHARS
+                      for c in self.field.chars)
         return 0 if deleted or following <= last else count
 
     def end_message(self, count: int, ts: int) -> None:
