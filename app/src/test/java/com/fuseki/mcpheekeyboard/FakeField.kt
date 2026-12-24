@@ -33,8 +33,33 @@ internal class FakeField(var text: String = "", private var caret: IntRange? = n
     /** The app reports its selection, and the field is read. */
     fun read(asked: EditMeter.Mark = meter.mark) {
         meter.onReport(from, to, composingStart = if (composing > 0) from - composing else -1)
-        val reading = FieldReading(text.substring(hidden), hidden, from - hidden, to - hidden, whole && hidden == 0, asked, meter.mark)
+        observe(reading(asked))
+    }
+
+    /** A slow app answers with the text it had when it was asked, after [meanwhile]. */
+    fun readDuring(meanwhile: () -> Unit) {
+        val shown = reading(asked = meter.mark)
+        meanwhile()
+        observe(shown.copy(answered = meter.mark))
+    }
+
+    /** An app that applies [edits] late answers a read asked for after them without them. */
+    fun readBefore(edits: () -> Unit) {
+        val shown = reading(asked = meter.mark)
+        edits()
+        observe(shown.copy(asked = meter.mark, answered = meter.mark))
+    }
+
+    private fun reading(asked: EditMeter.Mark) =
+        FieldReading(text.substring(hidden), hidden, from - hidden, to - hidden, whole && hidden == 0, asked, meter.mark)
+
+    private fun observe(reading: FieldReading) {
         entered.observe(reading)?.let { left += it }
+    }
+
+    /** The read that follows one during which something was sent. */
+    fun readIfBehind() {
+        if (!entered.isCurrent(meter.mark)) read()
     }
 
     /** Only the field's text from [offset] on can be read from now. */
@@ -62,14 +87,14 @@ internal class FakeField(var text: String = "", private var caret: IntRange? = n
         }
     }
 
-    fun backspace(times: Int = 1) = repeat(times) {
+    fun backspace(times: Int = 1, seen: Boolean = true) = repeat(times) {
         finishComposing()
         if (from != to) {
-            commit("")
+            commit("", seen)
         } else {
             meter.onDelete(1)
             replace(from - 1, to, "")
-            read()
+            if (seen) read()
         }
     }
 

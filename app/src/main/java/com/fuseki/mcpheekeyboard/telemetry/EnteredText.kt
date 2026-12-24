@@ -58,7 +58,7 @@ internal class EnteredText(private val startedAt: Mark) {
     /** Edits that may still show up: an app can apply one after answering the read that follows it. */
     private var late = Mark()
 
-    /** Visible characters sent since the last reading that showed a change. */
+    /** Visible characters that should have shown since the last reading with a change, and did not. */
     private var unseen = 0L
 
     val text: String? get() = content?.text
@@ -79,6 +79,7 @@ internal class EnteredText(private val startedAt: Mark) {
             return null
         }
         val sent = now.answered - previous.answered
+        val due = dueBy(now, previous)
         if (now.offset != previous.offset) {
             doubt("part_of_field")
             content = before.copy(text = now.text, marks = theirs(now.text))
@@ -88,7 +89,7 @@ internal class EnteredText(private val startedAt: Mark) {
         }
         if (now.text == before.text) {
             late = sent
-            unseen += sent.inserted
+            unseen += due.inserted
             return null
         }
 
@@ -97,7 +98,7 @@ internal class EnteredText(private val startedAt: Mark) {
         val put = atCaret.inserted.visibleCount()
         val byUser = put <= budget.inserted && (put > 0L || budget.edits > 0L)
         val change = if (byUser) atCaret else TextChange.betweenWords(before.text, now.text)
-        val outByApp = sent.removed == 0L && change.removed.visibleCount() > late.removed
+        val outByApp = change.removed.visibleCount() > removable(now, previous, put)
 
         // Undo, or a message the app gave back. After a send, the same words typed again are new ones.
         val back = taken?.takeIf { it.from.text == now.text && !(it.byApp && byUser) }?.from
@@ -106,7 +107,7 @@ internal class EnteredText(private val startedAt: Mark) {
         content = when {
             back != null -> back
             left -> {
-                if (unseen + sent.inserted > now.text.visibleCount()) doubt("last_edits_not_seen")
+                if (unseen + due.inserted > now.text.visibleCount() || due.removed > 0L) doubt("last_edits_not_seen")
                 Content(
                     text = now.text,
                     marks = if (now.text.visibleCount() <= budget.inserted) ours(now.text) else theirs(now.text),
@@ -115,7 +116,7 @@ internal class EnteredText(private val startedAt: Mark) {
                 )
             }
             else -> {
-                reasonForDoubt(before, change, byUser, sent)?.let(::doubt)
+                reasonForDoubt(before, change, byUser, typing = sent.inserted + due.inserted > 0L)?.let(::doubt)
                 before.copy(
                     text = now.text,
                     marks = before.marks.take(change.prefixLen) +
@@ -151,6 +152,27 @@ internal class EnteredText(private val startedAt: Mark) {
     }
 
     /**
+     * The edits that [now] is the first reading to show for certain: those sent since [previous], and
+     * those sent while it was under way, as far as they were not needed to explain what it showed.
+     */
+    private fun dueBy(now: FieldReading, previous: FieldReading): Mark {
+        val during = previous.answered - previous.asked
+        val since = now.asked - previous.answered
+        return since + Mark(inserted = minOf(late.inserted, during.inserted), removed = minOf(late.removed, during.removed))
+    }
+
+    /** How much of the text in [previous] the keyboard can have taken out; [put] is what [now] shows in its place. */
+    private fun removable(now: FieldReading, previous: FieldReading, put: Long): Long {
+        val since = now.asked - previous.answered
+        // One deletion can take a whole mention.
+        if (since.removed > 0L) return EditMeter.ANY_AMOUNT
+        // Late letters that do not show were deleted again, and that much of the late deletions went to them.
+        val lateShown = (put - since.inserted).coerceAtLeast(0L)
+        val deletedAgain = (late.inserted - lateShown).coerceAtLeast(0L)
+        return (late.removed - deletedAgain).coerceAtLeast(0L) + (now.answered - now.asked).removed
+    }
+
+    /**
      * The app took text out: a message left when nothing of it stayed, when what is there now can
      * have been typed since, or when all the user had entered is gone and only the app's own text stays.
      */
@@ -161,8 +183,8 @@ internal class EnteredText(private val startedAt: Mark) {
         return visible == put || visible <= budget.inserted || (put == 0L && OURS in before.marks && !keptOurs)
     }
 
-    /** Why the entered text can no longer be told apart after [change]; null when it can. */
-    private fun reasonForDoubt(before: Content, change: TextChange, byUser: Boolean, sent: Mark): String? {
+    /** Why the entered text can no longer be told apart after [change], which can hold letters [typing] put in; null when it can. */
+    private fun reasonForDoubt(before: Content, change: TextChange, byUser: Boolean, typing: Boolean): String? {
         val removedMarks = before.marks.substring(change.prefixLen, before.marks.length - change.suffixLen)
         val put = change.inserted.isNotBlank()
         if (byUser) {
@@ -171,7 +193,7 @@ internal class EnteredText(private val startedAt: Mark) {
             val wereThere = runs(change.removed, removedMarks, THEIRS).flatMap(::wordsOf)
             return if (words.size > 1 && words.any { it in wereThere }) "not_separable" else null
         }
-        if (put && sent.inserted > 0L) return "not_separable"
+        if (put && typing) return "not_separable"
         val replacedOurs = put && runs(change.removed, removedMarks, OURS).any { it.isNotBlank() }
         val insideOurWord = isOurLetter(before, change.prefixLen - 1) &&
             isOurLetter(before, before.text.length - change.suffixLen)

@@ -264,6 +264,85 @@ class EnteredTextTest {
         assertEquals(SessionEntry(null, 0, "unknown:last_edits_not_seen"), field.end())
     }
 
+    /** The keyboard deletes and writes the whole word, the reading shows only the letters that differ. */
+    @Test
+    fun aMessageOfOneCorrectedWordIsKeptWhenTheAppTakesIt() {
+        for ((typed, word) in listOf("yess " to "yes ", "helo " to "hello ", "teh " to "the ")) {
+            val replaced = FakeField()
+            replaced.type(typed)
+            replaced.select(0, typed.length)
+            replaced.commit(word)
+            replaced.app("")
+            assertEquals(listOf(word), replaced.left)
+            assertEquals(measured(word), replaced.end())
+            val rewritten = FakeField()
+            rewritten.type(typed)
+            rewritten.backspace(typed.length, seen = false)
+            rewritten.commit(word)
+            rewritten.app("", seen = false)
+            rewritten.commit("no")
+            assertEquals("the next message is begun before the reading", listOf(word), rewritten.left)
+            assertEquals(measured("$word\nno"), rewritten.end())
+        }
+    }
+
+    @Test
+    fun aWordAnAppShowsLateIsNoMessage() {
+        for ((typed, word) in listOf("yess" to "yes", "helo" to "hello", "teh" to "the", "no" to "")) {
+            val field = FakeField()
+            field.type(typed)
+            field.readBefore {
+                field.backspace(typed.length, seen = false)
+                field.commit(word, seen = false)
+            }
+            field.read()
+            assertEquals(emptyList<String>(), field.left)
+            assertEquals(measured(word), field.end())
+        }
+    }
+
+    /** In a slow app typing goes on during a read, which then shows the field without those letters. */
+    @Test
+    fun lettersTypedDuringTheLastReadBeforeSendMakeTheSessionUnknown() {
+        fun typeOnDuringARead() = FakeField().apply {
+            type("see you s")
+            commit("o", seen = false)
+            readDuring { commit("on", seen = false) }
+        }
+        val sent = typeOnDuringARead()
+        sent.app("")
+        assertEquals("the last text seen is kept", listOf("see you so"), sent.left)
+        assertEquals(SessionEntry(null, 0, "unknown:last_edits_not_seen"), sent.end())
+        val seen = typeOnDuringARead()
+        seen.read()
+        seen.app("")
+        assertEquals(listOf("see you soon"), seen.left)
+        assertEquals("the next read showed them", measured("see you soon"), seen.end())
+    }
+
+    @Test
+    fun aDeletionSentDuringTheReadThatShowsAnEmptiedFieldDidNotEmptyIt() {
+        val field = FakeField()
+        field.type("see you soon")
+        field.app("", seen = false)
+        field.readDuring {
+            field.commit("p", seen = false)
+            field.backspace(seen = false)
+        }
+        assertEquals(listOf("see you soon"), field.left)
+        field.type("ok")
+        assertEquals(measured("see you soon\nok"), field.end())
+        val cleared = FakeField()
+        cleared.type("no")
+        val asked = cleared.meter.mark
+        cleared.select(0, 2)
+        cleared.commit("", seen = false)
+        cleared.read(asked)
+        assertEquals("a deletion as large as the text explains it", emptyList<String>(), cleared.left)
+        cleared.read()
+        assertEquals(measured(""), cleared.end())
+    }
+
     @Test
     fun aMessageTheAppGivesBackIsStillTheUsers() {
         val field = FakeField()
@@ -323,6 +402,19 @@ class EnteredTextTest {
     }
 
     @Test
+    fun aLetterTypedDuringAReadIsNotTakenForTextTheAppAddsNextToIt() {
+        val field = FakeField()
+        field.readDuring { field.commit("w", seen = false) }
+        field.app("www.example.org")
+        assertEquals(SessionEntry(null, 0, "unknown:not_separable"), field.end())
+        val later = FakeField()
+        later.readDuring { later.commit("w", seen = false) }
+        later.read()
+        later.app("www.example.org")
+        assertEquals("seen before the app added to it", measured("w"), later.end())
+    }
+
+    @Test
     fun blanksAndInvisibleMarksOfTheAppAreNoDoubt() {
         val field = FakeField()
         field.meter.onCommit("a")
@@ -339,27 +431,35 @@ class EnteredTextTest {
         val reasons = HashMap<String, Int>()
         repeat(4_000) { round ->
             val field = FakeField(listOf("", "OLD DRAFT", "X Y").random(random))
+            val slowApp = random.nextBoolean()
             val sent = ArrayList<String>()
             val steps = ArrayList<String>()
             repeat(random.nextInt(1, 14)) {
                 val length = field.text.length
-                when (random.nextInt(9)) {
+                when (random.nextInt(10)) {
                     0, 1 -> field.type(listOf("a", "ab ", " b", "ba").random(random))
                     2 -> field.commit(listOf("abba ", "ab", "bb a").random(random))
                     3 -> field.compose(listOf("a", "aab", "bab").random(random))
                     4 -> if (field.from > 0) field.backspace()
                     5 -> field.caretAt(random.nextInt(length + 1))
                     6 -> if (length > 0) random.nextInt(length).let { field.select(it, random.nextInt(it, length + 1)) }
-                    7 -> field.appInserts(random.nextInt(length + 1), listOf("X", " YZ ", "X Y").random(random))
-                    8 -> if (field.text.isNotBlank()) {
+                    7 -> if (!slowApp) field.appInserts(random.nextInt(length + 1), listOf("X", " YZ ", "X Y").random(random))
+                    // Who took out a single letter cannot be told where one was typed and deleted during a read.
+                    8 -> if (field.text.count { it.isLetter() } > if (slowApp) 1 else 0) {
+                        // Of a message typed and sent during one read nothing can be known.
+                        if (field.entered.text.isNullOrBlank()) field.readIfBehind()
                         sent += field.text
                         field.app("")
+                    }
+                    9 -> if (slowApp) field.readDuring {
+                        if (field.from > 0 && random.nextBoolean()) field.backspace(seen = false) else field.commit("a", seen = false)
                     }
                 }
                 steps += field.text
             }
+            field.readIfBehind()
             val entry = field.end()
-            assertEquals("round $round: $steps", sent, field.left)
+            if (entry.text != null) assertEquals("round $round: $steps", sent, field.left)
             val truth = (sent + field.text).joinToString("").filter { it.isLowerCase() }
             entry.text?.let { assertEquals("round $round: $steps", truth, it.filterNot { ch -> ch.isWhitespace() }) }
             if (entry.basis == "measured") measured++ else reasons.merge(entry.basis, 1, Int::plus)
