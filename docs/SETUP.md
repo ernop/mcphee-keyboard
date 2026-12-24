@@ -92,7 +92,8 @@ suggestions, accepts, reverts, undos, and session outcomes in `mcphee_telemetry.
 
 ```bash
 # Replaces eval/data/latest.db. The file it replaces stays, as latest-<date it was pulled>.db, only when
-# the phone no longer has all of its sessions (the app's data was reset)
+# the new snapshot lacks sessions or rows of it (the app's data was reset). Pulls run one at a time: a
+# second one, such as the hourly copy, waits until the one running has ended
 ./scripts/pull-telemetry.sh
 python3 scripts/eval-telemetry.py eval/data/latest.db --export-cases eval/data/cases.json
 ```

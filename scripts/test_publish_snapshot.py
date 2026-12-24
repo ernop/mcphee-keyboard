@@ -51,48 +51,50 @@ class SnapshotFolder(unittest.TestCase):
         os.utime(self.latest, (PULLED, PULLED))
 
     def files(self):
-        return sorted(path.name for path in self.data.iterdir())
+        return sorted(path.name for path in self.data.iterdir() if path.name != publish_snapshot.LOCK_NAME)
 
     def dated(self):
         return self.data / publish_snapshot.dated_name(self.latest).name
 
 
 class PublishSnapshotTest(SnapshotFolder):
-    def publish(self, session_starts):
-        return publish_snapshot.publish(snapshot(self.new, session_starts), self.latest)
+    def publish(self, session_starts, new=None):
+        new = new or snapshot(self.new, session_starts)
+        with publish_snapshot.folder_lock(self.data) as lock:
+            return publish_snapshot.publish(new, self.latest, lock)
 
     def test_a_snapshot_with_every_earlier_session_replaces_the_file(self):
         self.previous([100, 200])
-        self.assertEqual((3, 0, None), self.publish([100, 200, 300]))
+        self.assertEqual((3, 0, (), None), self.publish([100, 200, 300]))
         self.assertEqual(["latest.db"], self.files())
         self.assertEqual([100, 200, 300], starts(self.latest))
         self.assertFalse(self.new.exists())
 
     def test_a_pull_without_new_typing_leaves_no_copy(self):
         self.previous([100, 200])
-        self.assertEqual((2, 0, None), self.publish([100, 200]))
+        self.assertEqual((2, 0, (), None), self.publish([100, 200]))
         self.assertEqual(["latest.db"], self.files())
 
     def test_the_first_pull_needs_no_earlier_file(self):
-        self.assertEqual((1, 0, None), self.publish([100]))
+        self.assertEqual((1, 0, (), None), self.publish([100]))
         self.assertEqual(["latest.db"], self.files())
 
     def test_after_a_reset_the_earlier_file_stays_under_its_date(self):
         self.previous([100, 200])
         dated = self.dated()
         # The app numbers sessions from 1 again, so only the start times tell the two recordings apart.
-        self.assertEqual((3, 2, dated), self.publish([900, 910, 920]))
+        self.assertEqual((3, 2, (), dated), self.publish([900, 910, 920]))
         self.assertEqual(sorted(["latest.db", dated.name]), self.files())
         self.assertEqual([100, 200], starts(dated))
         self.assertEqual([900, 910, 920], starts(self.latest))
         # The next pull has everything again and adds no further copy.
-        self.assertEqual((4, 0, None), self.publish([900, 910, 920, 930]))
+        self.assertEqual((4, 0, (), None), self.publish([900, 910, 920, 930]))
         self.assertEqual(sorted(["latest.db", dated.name]), self.files())
 
     def test_one_missing_session_is_enough_to_keep_the_earlier_file(self):
         self.previous([100, 200, 300])
         dated = self.dated()
-        self.assertEqual((3, 1, dated), self.publish([100, 200, 301]))
+        self.assertEqual((3, 1, (), dated), self.publish([100, 200, 301]))
         self.assertEqual([100, 200, 300], starts(dated))
 
     def test_no_existing_file_is_overwritten(self):
@@ -109,15 +111,65 @@ class PublishSnapshotTest(SnapshotFolder):
     def test_a_file_that_is_no_recording_changes_nothing(self):
         self.previous([100])
         self.new.write_bytes(b"")
-        with self.assertRaises(sqlite3.OperationalError):
-            publish_snapshot.publish(self.new, self.latest)
+        with self.assertRaises(publish_snapshot.NotStandalone):
+            self.publish(None, new=self.new)
         self.assertEqual(["latest.db"], self.files())
         self.assertEqual([100], starts(self.latest))
+
+    def test_the_same_sessions_with_fewer_events_keep_the_earlier_file(self):
+        # An export can have every session of an earlier one and still lack some of what it recorded.
+        self.previous([100, 200])
+        dated = self.dated()
+        new = snapshot(self.new, [100, 200])
+        con = sqlite3.connect(new)
+        con.execute("DELETE FROM key_events WHERE id = (SELECT max(id) FROM key_events)")
+        con.commit()
+        con.close()
+        self.assertEqual((2, 0, ("key_events",), dated), self.publish(None, new=new))
+        self.assertEqual(sorted(["latest.db", dated.name]), self.files())
+        self.assertEqual(7, sqlite3.connect(dated).execute("SELECT count(*) FROM key_events").fetchone()[0])
+        self.assertIn("has fewer rows of key_events than the one pulled on",
+                      publish_snapshot.describe(publish_snapshot.Published(2, 0, ("key_events",), dated), self.latest))
+
+    def test_a_file_whose_rows_may_be_in_another_file_is_not_compared_or_replaced(self):
+        for beside in ("latest.db-wal", "latest.db-journal"):
+            with self.subTest(beside):
+                self.previous([100])
+                before = self.latest.read_bytes()
+                (self.data / beside).write_bytes(b"pages")
+                with self.assertRaises(publish_snapshot.NotStandalone):
+                    self.publish([100, 200])
+                # Not opened either: SQLite would read the pages beside it.
+                self.assertEqual(sorted(["latest.db", beside]), self.files())
+                self.assertEqual(before, self.latest.read_bytes())
+                self.assertTrue(self.new.exists())
+                for path in (self.data / beside, self.latest, self.new):
+                    path.unlink()
+        self.previous([100])
+        con = sqlite3.connect(self.latest)
+        self.assertEqual("wal", con.execute("PRAGMA journal_mode=WAL").fetchone()[0])
+        con.close()
+        with self.assertRaises(publish_snapshot.NotStandalone):
+            self.publish([100, 200])
+        self.assertEqual([100], starts(self.latest))
+
+    def test_publishing_needs_the_folders_pull_lock(self):
+        snapshot(self.new, [100])
+        with publish_snapshot.folder_lock(self.data) as lock:
+            pass
+        with self.assertRaises(RuntimeError):
+            publish_snapshot.publish(self.new, self.latest, lock)
+        with publish_snapshot.folder_lock(self.root) as other_folder:
+            with self.assertRaises(RuntimeError):
+                publish_snapshot.publish(self.new, self.latest, other_folder)
+        self.assertEqual([], self.files())
 
 
 STAND_IN_ADB = f'''#!{sys.executable}
 import hashlib, os, sqlite3, sys
 args = sys.argv[1:]
+with open(os.environ["ADB_LOG"], "a") as log:
+    print(" ".join(args), file=log)
 if args == ["get-state"]:
     print("device")
 elif args[:4] == ["exec-out", "content", "read", "--uri"]:
@@ -148,15 +200,36 @@ class PullTelemetryTest(SnapshotFolder):
         adb.write_text(STAND_IN_ADB, encoding="utf-8")
         adb.chmod(0o755)
 
-    def pull(self, session_starts, bytes_lost=0):
+    def start_pull(self, session_starts, bytes_lost=0):
         snapshot(self.new, session_starts)
         # Without --copy-only the script goes on to the word import, which reads this computer's own records.
-        done = subprocess.run(
-            ["bash", str(self.root / "scripts/pull-telemetry.sh"), "--copy-only"], capture_output=True, text=True,
+        return subprocess.Popen(
+            ["bash", str(self.root / "scripts/pull-telemetry.sh"), "--copy-only"], stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, text=True,
             env={**os.environ, "ANDROID_HOME": str(self.root / "sdk"), "SNAPSHOT": str(self.new),
-                 "BYTES_LOST": str(bytes_lost)})
+                 "BYTES_LOST": str(bytes_lost), "ADB_LOG": str(self.root / "adb.log")})
+
+    def pull(self, session_starts, bytes_lost=0):
+        running = self.start_pull(session_starts, bytes_lost)
+        stdout, stderr = running.communicate()
         self.new.unlink()
-        return done
+        return subprocess.CompletedProcess(running.args, running.returncode, stdout, stderr)
+
+    def adb_calls(self):
+        return (self.root / "adb.log").read_text().splitlines()
+
+    def test_a_pull_waits_for_one_that_is_running_before_it_asks_the_phone(self):
+        self.previous([100])
+        with publish_snapshot.folder_lock(self.data):
+            running = self.start_pull([100, 200])
+            self.assertIn(f"Another telemetry pull into {self.data} is running", running.stdout.readline())
+            self.assertEqual(["get-state"], self.adb_calls())
+            self.assertEqual([100], starts(self.latest))
+        stdout, stderr = running.communicate()
+        self.assertEqual(0, running.returncode, stderr)
+        self.assertEqual(2, len(self.adb_calls()))
+        self.assertIn("Telemetry saved to", stdout)
+        self.assertEqual([100, 200], starts(self.latest))
 
     def test_pulls_leave_one_file_until_the_app_was_reset(self):
         for session_starts in ([100], [100, 200], [100, 200]):

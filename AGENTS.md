@@ -67,8 +67,9 @@ Run from the repository root:
 ./scripts/logcat-filter.sh
 
 # Pull local typing telemetry from an ADB device into eval/data/latest.db (the file it replaces stays,
-# under its date, only when the phone no longer has all of its sessions) and summarize, then send accepted
-# words and sent-mail word counts to the phone (--copy-only to stop after the copy)
+# under its date, only when the new snapshot lacks sessions or rows of it) and summarize, then send accepted
+# words and sent-mail word counts to the phone (--copy-only to stop after the copy); a second pull waits
+# until the one running has ended
 ./scripts/pull-telemetry.sh
 
 # Score the decoder on every word typed on the phone lately, including words outside the dictionaries

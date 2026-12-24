@@ -1,17 +1,12 @@
-#!/usr/bin/env python3
 """Splits the telemetry snapshot stream from `content read` into its status header and SQLite bytes.
 
 Stream format (TelemetrySnapshotProvider): one ASCII line, `SNAPSHOT_OK k=v ...` or
 `SNAPSHOT_ERROR <reason>`, then on success exactly `bytes=` snapshot bytes. Anything else (for
-example the `content` tool's own error text) is reported as a failure.
-
-Usage: snapshot_stream.py <request_id> <stream_file> <out_db>
-Prints a tab-separated line: v, sessions, keys, bytes, sha256, stale_removed.
+example the `content` tool's own error text) is reported as a failure. Used by pull_snapshot.py.
 """
 
 import re
 import shutil
-import sys
 
 NUMERIC_FIELDS = ("v", "sessions", "keys", "bytes", "stale_removed")
 
@@ -67,17 +62,3 @@ def split_snapshot_stream(req_id: str, stream_path: str, out_db: str) -> dict:
             shutil.copyfileobj(stream, out)
     return kv
 
-
-def main(argv: list) -> int:
-    req_id, stream_path, out_db = argv[1:4]
-    try:
-        kv = split_snapshot_stream(req_id, stream_path, out_db)
-    except SnapshotStreamError as e:
-        print(f"ERROR: {e}", file=sys.stderr)
-        return 1
-    print("\t".join([kv["v"], kv["sessions"], kv["keys"], kv["bytes"], kv["sha256"], kv["stale_removed"]]))
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main(sys.argv))
