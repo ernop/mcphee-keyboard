@@ -101,10 +101,12 @@ only the words the keyboard wrote in its sessions count:
   older builds recorded the word last known. The text starts over when a swipe, the cursor keys, the trackpad, a swipe on
   Backspace, a forward delete, an inserted image, or (from the next build) a pasted clip changes the field outside the
   presses (`EDIT_EVENTS`), and at a Backspace with no token to erase, which can undo a correction.
-  From the next build the keyboard also records a selection it did not queue as its own while it
-  knew the field (`DOUBT_EVENTS`): a paste from the app's menu, a tap in the text, or a late echo of
-  its own typing, which it cannot tell apart, noting whether the caret is the one it knew, as a late
-  echo's is. The token being typed then, or the next one if none is, does not count, even when the
+  From the next build the keyboard also records every selection it did not queue as its own
+  (`DOUBT_EVENTS`): a paste from the app's menu, a tap in the text, or an echo of its own typing it
+  did not queue, which it cannot tell apart, noting whether it knew the field then and whether the
+  caret is the one it knew, as a late echo's is. While it does not know the field (before its first
+  read, after a long press, or typing in front of a word) every echo of its own typing is such a
+  selection, so those words do not count either; the next build's data shows how many that is. The token being typed then, or the next one if none is, does not count, even when the
   words known after it fit, since a paste can put the same letters back. Builds so far record
   neither, so a paste between presses is caught only when a later recorded word shows it.
 - what corrections, swipes, merges, chosen synonyms and dictation wrote (`WRITTEN_KINDS`). A whole-field

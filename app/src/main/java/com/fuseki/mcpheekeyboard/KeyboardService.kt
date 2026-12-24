@@ -965,20 +965,17 @@ class KeyboardService :
                 )
                 return
             }
-            if (localTypingSynced) {
-                // A selection the keyboard did not queue as its own while it knew the field: a paste, a tap
-                // in the text, the app's own edit, or a late echo of the keyboard's own edit from before its
-                // last field read. The cause is unknown here; the record says whether the editor's caret is
-                // the one the keyboard knew, as a late echo's is.
-                val atKnownCaret = newSelStart == newSelEnd && newSelStart == expectedSelPos
-                recordKeyTelemetry(
-                    if (atKnownCaret) "selection_at_known_caret" else "unexpected_selection",
-                    0,
-                    keyLabel = null,
-                    activeWordBefore = null,
-                    suggestions = emptyList(),
-                )
+            // A selection the keyboard did not queue as its own: a paste, a tap in the text, the app's own
+            // edit, or an echo of the keyboard's own edit that it did not queue, as when it does not know the
+            // field or the echo comes after its last field read. The cause is unknown here; the record says
+            // whether the keyboard knew the field and, if so, whether the editor's caret is the one it knew,
+            // as a late echo's is.
+            val selectionEvent = when {
+                !localTypingSynced -> "unsynced_selection"
+                newSelStart == newSelEnd && newSelStart == expectedSelPos -> "selection_at_known_caret"
+                else -> "unexpected_selection"
             }
+            recordKeyTelemetry(selectionEvent, 0, keyLabel = null, activeWordBefore = null, suggestions = emptyList())
             composingWord.finish(currentInputConnection)
             refreshJob?.cancel()
             refreshJob = null

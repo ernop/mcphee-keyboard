@@ -1066,6 +1066,48 @@
      ]
     }
    ]
+  },
+  {
+   "id": 29,
+   "about": "The same paste while the keyboard does not know the field (ca with no word known, then t ca, then t and Enter): the selection is still a doubt, so neither cat counts.",
+   "events": [
+    [
+     "tap",
+     "c",
+     null
+    ],
+    [
+     "tap",
+     "a",
+     null
+    ],
+    [
+     "unsynced_selection",
+     null,
+     null
+    ],
+    [
+     "tap",
+     "t",
+     "ca"
+    ],
+    [
+     "enter",
+     "\n",
+     "cat"
+    ]
+   ],
+   "writes": [],
+   "texts": [
+    {
+     "message": "paste unsynced",
+     "text": "cat cat",
+     "kept": [
+      null,
+      null
+     ]
+    }
+   ]
   }
  ]
 }

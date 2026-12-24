@@ -154,9 +154,9 @@ def key_code_name(code: int | None, names: dict[int, str]) -> str:
 
 # Rows that are not one completed press of their key_code: long_press stores the chosen
 # character, swipe/trackpad/backspace_swipe are drags, press_cancel typed nothing, and
-# unexpected_selection and selection_at_known_caret are selection changes with no press.
+# unexpected_selection, selection_at_known_caret and unsynced_selection are selection changes with no press.
 NOT_A_COMPLETED_PRESS = {"press_cancel", "long_press", "swipe", "swipe_failed", "trackpad", "backspace_swipe",
-                         "unexpected_selection", "selection_at_known_caret"}
+                         "unexpected_selection", "selection_at_known_caret", "unsynced_selection"}
 # Slide-typing traces that reached release (decoded or not).
 COMPLETED_SLIDE = {"swipe", "swipe_failed"}
 
