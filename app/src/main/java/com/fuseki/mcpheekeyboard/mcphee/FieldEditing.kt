@@ -90,9 +90,10 @@ internal class FieldEditing(
         val live = border.selectedField(observation, selected)
         // A partial extraction is still evidence. It must agree with the host's whole selection.
         if (live == null || (prior != null && !live.text.startsWith(prior.text, prior.offset))) {
-            if (original != null && current() && !observation.conflicted) {
-                ic.setSelection(original.first, original.second)
-            }
+            // A late report of the key typed just before conflicts too. A field left all selected would lose
+            // its text to the next key; any other selection is the user's.
+            val ours = !observation.conflicted || border.neighbors()?.allSelected == true
+            if (original != null && ours && current()) ic.setSelection(original.first, original.second)
             return null
         }
         return Field(live, original ?: (live.start to live.end), selectedAll = true)
