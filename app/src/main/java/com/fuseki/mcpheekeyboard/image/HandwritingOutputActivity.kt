@@ -932,7 +932,7 @@ class HandwritingOutputActivity : AppCompatActivity() {
                             },
                         )
                         // An AI picture was paid for, so it is stored whether it is used or not.
-                        withContext(Dispatchers.IO) { rendered.file }
+                        storedFile(rendered)
                         currentAiOutput = rendered
                         errorCard.visibility = View.GONE
                         if (activeMode == OutputMode.AI) {
@@ -1023,17 +1023,21 @@ class HandwritingOutputActivity : AppCompatActivity() {
             Toast.makeText(this, noneText, Toast.LENGTH_SHORT).show()
             return
         }
-        lifecycleScope.launch {
-            val stored = withContext(Dispatchers.IO) { runCatching { out.file } }
-            stored.onSuccess { file -> use(out, file) }.onFailure { err ->
-                Log.e(TAG, "PNG_STORE_FAILED err=${err.javaClass.simpleName}")
-                Toast.makeText(
-                    this@HandwritingOutputActivity,
-                    "PNG could not be stored (${err.javaClass.simpleName})",
-                    Toast.LENGTH_LONG,
-                ).show()
-            }
+        lifecycleScope.launch { storedFile(out)?.let { use(out, it) } }
+    }
+
+    /** The file of [out], or null after reporting that it could not be written. */
+    private suspend fun storedFile(out: RenderedPngOutput): File? {
+        val stored = withContext(Dispatchers.IO) { runCatching { out.file } }
+        stored.onFailure { err ->
+            Log.e(TAG, "PNG_STORE_FAILED err=${err.javaClass.simpleName}")
+            Toast.makeText(
+                this,
+                "PNG could not be stored (${err.javaClass.simpleName}). It is only on this screen.",
+                Toast.LENGTH_LONG,
+            ).show()
         }
+        return stored.getOrNull()
     }
 
     private fun sendPngBackToHost() {

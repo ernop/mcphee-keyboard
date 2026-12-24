@@ -71,6 +71,13 @@ class StudioPictureStorageTest {
         assertFalse(Regex("""\.file\b""").containsMatchIn(body("private fun showOutputPreview(")))
     }
 
+    /** A full phone refuses the write. That must cost neither the app nor an AI picture that was paid for. */
+    @Test
+    fun aFailedWriteIsHandledWhereverTheStudioStoresAPicture() {
+        val reads = studio.lines().filter { Regex("""\.file\b""").containsMatchIn(it) }
+        assertTrue("$reads", reads.isNotEmpty() && reads.all { "runCatching { " in it })
+    }
+
     /** `getStringExtra` answers null for styled text, and the shared text is lost. */
     @Test
     fun sharedTextIsReadWithItsStylesInEveryScreen() {
