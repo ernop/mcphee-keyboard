@@ -308,3 +308,7 @@ a word with a letter typed in this field, also when the touches are forgotten be
 the field was left in between. A picked or dictated word, a saved phrase, a paste, a draft or what a search box
 filled in goes out as it is. In address, e-mail and private fields Enter corrects no slips either; there it only
 works out letters that name keys (`WordEnd.Enter`).
+
+With the cursor directly in front of another word, Space, a mark or a line break ends the letters before the
+cursor as a word of their own, if all of them were typed there. A word that was there before, swiped or pasted
+is parted as it stands, and sending changes no part of a word (`WordEnd.wordBefore`).

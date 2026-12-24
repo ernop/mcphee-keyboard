@@ -6144,17 +6144,14 @@ class KeyboardService :
             boundaryLiveCaret = snap.caret
             textBeforeForContext = snap.before
             lastCharBeforeBoundary = snap.before.lastOrNull()
-            val slice = if (!snap.hasSelection) {
+            val found = if (!snap.hasSelection) {
                 TapWordSuggester.extractActiveWord(snap.before, snap.after, boundaryFormIndex)
             } else {
                 null
             }
-            // Never auto-correct across the right side of the caret when splitting/editing mid-word
-            // (e.g. `better|Please` + Space must insert a space, not delete `charsAfterCursor` left of caret).
-            if (slice == null || slice.isMidWord) {
-                currentWord = null
-                currentSuggestions = emptyList()
-            } else {
+            val presses = found?.let { tapStream.pressesOf(it.word, it.charsBeforeCursor).take(it.charsBeforeCursor) }.orEmpty()
+            val slice = found?.let { end.wordBefore(found, presses) }
+            if (slice != null) {
                 currentWord = slice.word
                 localPrefixClause = snap.before.dropLast(slice.charsBeforeCursor)
                 val bindingMatchesBoundary = prevBinding != null &&
@@ -6162,7 +6159,6 @@ class KeyboardService :
                     prevBinding.charsBeforeCursor == slice.charsBeforeCursor &&
                     prevBinding.charsAfterCursor == slice.charsAfterCursor &&
                     (prevBinding.caret == null || boundaryLiveCaret == null || prevBinding.caret == boundaryLiveCaret)
-                val presses = tapStream.pressesOf(slice.word)
                 mayChange = end.mayChangeWord(currentFieldPolicy, presses, suggester?.isUndecidedWord(slice.word, presses) == true)
                 if (mayChange && suggester != null && suggester.needsBoundaryAutoCorrectCheck(slice.word, currentProfile, sessionRevertedWords, presses = presses, autoShorthand = activeTrainerSpec == null)) {
                     val traceMatches = activeTapTrace.size == slice.word.length &&

@@ -3,6 +3,7 @@ package com.fuseki.mcpheekeyboard.mcphee
 import android.text.InputType
 import android.view.inputmethod.EditorInfo
 import com.fuseki.mcpheekeyboard.mcphee.TextEditPlanner.ReplacementOutcome
+import com.fuseki.mcpheekeyboard.suggest.ActiveWordSlice
 import com.fuseki.mcpheekeyboard.suggest.TapStreamBuffer
 
 /**
@@ -19,6 +20,21 @@ internal sealed interface WordEnd {
      */
     fun mayChangeWord(policy: FieldPolicy, presses: List<TapStreamBuffer.Entry>, undecided: Boolean): Boolean
 
+    /** Whether the key puts [boundary] into the text, so that a word the caret is in ends before it. */
+    val partsText: Boolean
+
+    /**
+     * The word that the key ends where [found] is at the caret, with the [presses] of its letters before the caret.
+     * Directly in front of another word that is the part before the caret, if every letter of it was typed here; a word
+     * that was there before, swiped or pasted is parted as it stands (`better|Please`). Null for none.
+     */
+    fun wordBefore(found: ActiveWordSlice, presses: List<TapStreamBuffer.Entry>): ActiveWordSlice? = when {
+        !found.isMidWord -> found
+        partsText && presses.all { it.typed } ->
+            found.copy(word = found.word.take(found.charsBeforeCursor), charsAfterCursor = 0)
+        else -> null
+    }
+
     /** What goes into the field in place of the typed word when [word] was meant. */
     fun written(word: String): String
 
@@ -29,6 +45,7 @@ internal sealed interface WordEnd {
     data class Typed(override val boundary: String) : WordEnd {
         override fun mayChangeWord(policy: FieldPolicy, presses: List<TapStreamBuffer.Entry>, undecided: Boolean) =
             policy.allowAutoCorrect
+        override val partsText get() = true
         override fun written(word: String) = word + boundary
         override val canBeTakenBack get() = true
     }
@@ -46,6 +63,8 @@ internal sealed interface WordEnd {
         ;
 
         override val boundary get() = "\n"
+
+        override val partsText get() = this == LINE_BREAK
 
         /**
          * Only a word with a letter typed here can hold a slip. One that was picked, swiped, dictated, pasted or

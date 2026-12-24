@@ -153,6 +153,41 @@ class WordEndTest {
         }
     }
 
+    /** The word that [end] ends between [textBefore] and [textAfter], when [stream] holds what was typed here. */
+    private fun ended(end: WordEnd, textBefore: String, textAfter: String, stream: TapStreamBuffer.() -> Unit): Pair<String, Int>? {
+        val presses = TapStreamBuffer().apply(stream)
+        val found = TapWordSuggester.extractActiveWord(textBefore, textAfter) ?: return null
+        val before = presses.pressesOf(found.word, found.charsBeforeCursor).take(found.charsBeforeCursor)
+        return end.wordBefore(found, before)?.let { it.word to it.charsAfterCursor }
+    }
+
+    /** "wotd" typed directly in front of "next" is a word of its own once Space parts the two. */
+    @Test
+    fun aWordTypedInFrontOfAnotherOneIsEndedToo() {
+        val breaks = listOf(space, WordEnd.Typed(","), Enter.LINE_BREAK)
+        for (end in breaks) {
+            assertEquals("wotd" to 0, ended(end, "the wotd", "next one") { type("wotd") })
+            // The app reports the caret after a letter before the field is read again, and once it was.
+            assertEquals("wotd" to 0, ended(end, "the wotd", "next one") { type("wotd"); clear() })
+            assertEquals("wotd" to 0, ended(end, "the wotd", "next one") { type("wo"); clear(); resumeWord("wonext", 2); type("td"); clear() })
+            assertEquals("the end of the text", "wotd" to 0, ended(end, "the wotd", "") { type("wotd") })
+        }
+        assertEquals("what was there goes on as it was", "next" to 0, ended(space, "the next", "") { })
+        for (end in listOf(Enter.ACTION, Enter.KEY)) {
+            assertEquals("sending parts nothing", null, ended(end, "the wotd", "next one") { type("wotd") })
+            assertEquals("wotd" to 0, ended(end, "the wotd", "") { type("wotd") })
+        }
+    }
+
+    /** `better|Please`: a swiped, pasted or older word that Space parts keeps both halves. */
+    @Test
+    fun aWordThatWasNotTypedHereIsPartedAsItStands() {
+        assertEquals(null, ended(space, "see tradgic", "word") { })
+        assertEquals(null, ended(space, "see tradgic", "word") { putWhole("tradgicword") })
+        assertEquals(null, ended(space, "see tradgic", "word") { putWhole("tradgic") })
+        assertEquals("only its end was typed", null, ended(space, "see tradgic", "word") { putWhole("tradg"); type("ic") })
+    }
+
     @Test
     fun onlyEnterActsOnTheWordAfterItIsWritten() {
         assertEquals("wide ", space.written("wide"))

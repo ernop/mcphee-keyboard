@@ -40,6 +40,15 @@ class WordEndWiringTest {
     }
 
     @Test
+    fun theWordReadFromTheFieldIsTheOneTheKeyEnds() {
+        assertInOrder(
+            "handleBoundaryCommit", "TapWordSuggester.extractActiveWord(snap.before, snap.after, boundaryFormIndex)",
+            "tapStream.pressesOf(it.word, it.charsBeforeCursor).take(it.charsBeforeCursor)", "end.wordBefore(found, presses)",
+            "currentWord = slice.word",
+        )
+    }
+
+    @Test
     fun enterActsOnceTheWordStandsInTheField() {
         assertInOrder(
             "handleBoundaryCommit", "recordKeyTelemetry(", "publishTrainerWord(", "replaceAroundCaretVerified(",
