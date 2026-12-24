@@ -380,7 +380,14 @@ object TextEditPlanner {
      */
     data class PendingCaretAnchor(
         val expectedCaret: Int?,
+        /** Carets a callback may report before [expectedCaret] settles without dropping the anchor. */
         val allowedTransientCarets: Set<Int> = emptySet(),
+        /**
+         * Carets a cached caret may show when the follow-up runs before [expectedCaret] settles: the
+         * edit's own carets and keystroke carets whose report would prove the keyboard's own echo
+         * ([CaretsInFlight.certain]), never one a type-and-erase round trip left in doubt.
+         */
+        val executionTransientCarets: Set<Int> = emptySet(),
         val expectedPrecedingText: String,
         val createdAtMs: Long,
         val echoGraceMs: Long,
@@ -424,12 +431,52 @@ object TextEditPlanner {
             if (liveCaret == expected) return true
             if (!caretIsLiveFromEditor && !settled) {
                 val age = nowMs - createdAtMs
-                if (age in 0L..echoGraceMs && liveCaret in allowedTransientCarets) {
+                if (age in 0L..echoGraceMs && liveCaret in executionTransientCarets) {
                     return true
                 }
             }
             return false
         }
+    }
+
+    /**
+     * The anchor for an edit of [deletedBefore] characters before [preCaret] replaced by [insertedText].
+     * Before its caret settles, a callback may report the edit's own carets (where it started, after
+     * its deletion, the last report) or any keystroke caret in flight, and a cached caret at execution
+     * may show the edit's own carets or a keystroke caret certain to be the keyboard's own echo.
+     */
+    internal fun postEditAnchor(
+        preCaret: Int?,
+        deletedBefore: Int,
+        insertedText: String,
+        lastReportedCaret: Int?,
+        inFlight: CaretsInFlight,
+        expectedPrecedingText: String,
+        nowMs: Long,
+        echoGraceMs: Long,
+        maxLifetimeMs: Long? = null,
+    ): PendingCaretAnchor {
+        if (preCaret == null || preCaret < 0) {
+            return PendingCaretAnchor(
+                expectedCaret = null,
+                expectedPrecedingText = expectedPrecedingText,
+                createdAtMs = nowMs,
+                echoGraceMs = echoGraceMs,
+                maxLifetimeMs = maxLifetimeMs,
+            )
+        }
+        val afterDelete = (preCaret - deletedBefore).coerceAtLeast(0)
+        val expected = afterDelete + insertedText.length
+        val own = setOfNotNull(preCaret, afterDelete, lastReportedCaret)
+        return PendingCaretAnchor(
+            expectedCaret = expected,
+            allowedTransientCarets = own + inFlight.all - expected,
+            executionTransientCarets = own + inFlight.certain - expected,
+            expectedPrecedingText = expectedPrecedingText,
+            createdAtMs = nowMs,
+            echoGraceMs = echoGraceMs,
+            maxLifetimeMs = maxLifetimeMs,
+        )
     }
 
     /**

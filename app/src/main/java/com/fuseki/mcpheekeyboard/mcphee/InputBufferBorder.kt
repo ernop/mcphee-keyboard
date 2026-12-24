@@ -72,6 +72,19 @@ internal class OwnSelections {
 }
 
 /**
+ * The carets the keyboard's keystrokes have set but the editor has not reported yet, taken when an
+ * edit is made. [all] may still arrive as echoes, so an anchor survives a callback at one of them;
+ * only [certain] carets, each of which would prove a keystroke's echo, may stand for the caret when
+ * the edit's follow-up runs on a cached caret, since the rest are also where someone else's move
+ * could put it.
+ */
+internal data class CaretsInFlight(val all: Set<Int>, val certain: Set<Int>) {
+    companion object {
+        val NONE = CaretsInFlight(emptySet(), emptySet())
+    }
+}
+
+/**
  * The carets the keyboard's own keystrokes will report, oldest first, while it knows the field. As
  * with [OwnSelections], an echo that could belong to more than one keystroke proves none of them its
  * own, so a later move of someone else's to that place is not taken for an echo; those carets may
@@ -88,7 +101,7 @@ internal class KeystrokeEchoes {
     val isEmpty get() = inFlight.isEmpty()
 
     /** The carets still to be reported, which a read or a callback may show before or after an edit. */
-    fun carets(): Set<Int> = inFlight.toSet()
+    fun inFlight(): CaretsInFlight = CaretsInFlight(all = inFlight.toSet(), certain = proving.toSet())
 
     /** A keystroke put the caret at [caret]; [reported] is the editor's last collapsed caret, if any. */
     fun expect(caret: Int, reported: Int?) {
