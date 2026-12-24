@@ -59,6 +59,22 @@ class TextChangeTest {
         assertEquals("$smile[>$smile]", change(smile, smile + smile))
     }
 
+    /** Most emoji share their first unit, some their second, so the texts agree inside the characters that changed. */
+    @Test
+    fun aCharacterNextToOneThatSharesAUnitWithItStays() {
+        val smile = "\uD83D\uDE00"
+        val grin = "\uD83D\uDE01"
+        val otherPlane = "\uD83E\uDE00"
+        for (caret in 0..4) {
+            assertEquals("[>$grin]$smile", change(smile, grin + smile, caret))
+            assertEquals("$smile[>$grin]", change(smile, smile + grin, caret))
+            assertEquals("$smile[>$otherPlane]", change(smile, smile + otherPlane, caret))
+            assertEquals("[$grin>]$smile", change(grin + smile, smile, caret))
+        }
+        assertEquals("[>$grin]$smile", shown(smile, TextChange.betweenWords(smile, grin + smile)))
+        assertEquals("[$otherPlane>]$smile", shown(otherPlane + smile, TextChange.betweenWords(otherPlane + smile, smile)))
+    }
+
     @Test
     fun rebuildsTheNewTextFromTheOldOne() {
         val random = Random(7)
@@ -73,7 +89,16 @@ class TextChangeTest {
                 for (part in listOf(c.removed, c.inserted)) {
                     assertEquals(part, String(part.toByteArray(Charsets.UTF_8), Charsets.UTF_8))
                 }
+                assertEquals("the most that can stay of $old in $new", mostThatStays(old, new), c.prefixLen + c.suffixLen)
             }
         }
+    }
+
+    /** Found by trying every start and end made of whole characters. */
+    private fun mostThatStays(old: String, new: String): Int {
+        fun ends(text: String) = (0..text.length).filter { it == 0 || it == text.length || !text[it].isLowSurrogate() }
+        val starts = ends(old).filter { new.startsWith(old.take(it)) }
+        val tails = ends(old).map { old.length - it }.filter { new.endsWith(old.takeLast(it)) }
+        return starts.maxOf { start -> start + tails.filter { start + it <= minOf(old.length, new.length) }.max() }
     }
 }
