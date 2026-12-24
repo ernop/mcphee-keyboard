@@ -1807,6 +1807,7 @@ class KeyboardService :
         if (isWordChar) {
             activeTapTrace.add(charText[0] to canonicalTap)
             tapStream.recordChar(charText[0], canonicalTap, chosen = charText[0].isLetter())
+            tapSurvivalTracker.recordPickedChar(charText[0])
         } else {
             activeTapTrace.clear()
             tapStream.clear()
