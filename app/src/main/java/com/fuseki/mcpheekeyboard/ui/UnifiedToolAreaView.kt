@@ -1470,10 +1470,9 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
 
     private fun compactIssueLabel(iss: McPheeIssue): String {
         val fix = iss.bestFix?.to ?: iss.suggestions.firstOrNull()?.to
-        val orig = iss.value.trim().take(12)
+        val orig = iss.shownAs.take(12)
         return when {
             !fix.isNullOrBlank() && fix != orig -> "$orig\u2192${fix.take(12)}"
-            iss.category == McPheeIssueCategory.DOUBLE_SPACE -> "2 spaces"
             iss.category == McPheeIssueCategory.ECHO -> "repeat: $orig"
             else -> orig.ifEmpty { iss.category.name.lowercase(Locale.US) }
         }

@@ -282,6 +282,24 @@ class McPheeEngineTest {
         assertFalse("Cache must invalidate after addCustomWord", afterDict.analysis.issues.any { it.value == "zxqtest" })
     }
 
+    /** Web editors hold a picture as one character of the text, and put characters without a width behind it. */
+    @Test
+    fun aPictureNeedsNoEndMarkBehindIt() = runBlocking {
+        engine.initialize()
+        suspend fun missingAt(text: String): List<Int> =
+            engine.analyzeForIme(text, "strict", caret = text.length).analysis.issues.filter { it.kind == "punctuation" }.map { it.start }
+        val picture = "\uFFFC"
+        val finished = listOf(
+            "We saw the river. $picture", "We saw the river.$picture$picture\n", "We saw the river.\uFEFF",
+            "We saw the river.\n$picture\u200B", picture, "$picture\n", "\u200B",
+        )
+        for (text in finished) assertEquals(text, emptyList<Int>(), missingAt(text))
+        // A sentence without its mark is found with a picture behind it as without.
+        for (text in listOf("We saw the river", "We saw the river ", "We saw the river $picture", "$picture We saw it\uFEFF")) {
+            assertEquals(text, listOf(text.indexOfLast(Char::isLetter)), missingAt(text))
+        }
+    }
+
     @Test
     fun strictSentenceStartsKeepWordsWithACapitalFurtherIn() = runBlocking {
         engine.initialize()

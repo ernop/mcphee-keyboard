@@ -236,4 +236,18 @@ class UnifiedToolAndWriterTest {
         assertEquals("rep", WritingSpanHighlighter.stepIssue(analysis, 25, +1)?.id)
         assertEquals("ds", WritingSpanHighlighter.stepIssue(analysis, 0, -1)?.id)
     }
+
+    /** The place of a missing end mark is one letter, that of two spaces blank: neither says what is wrong there. */
+    @Test
+    fun aChipNamesWhatIsWrongWhereNoWordIs() {
+        fun shown(kind: String, value: String) =
+            McPheeIssue(id = "i", kind = kind, classification = kind, value = value, start = 0, end = value.length).shownAs
+        assertEquals("no end mark", shown("punctuation", "r"))
+        assertEquals("2 spaces", shown("doublespace", "  "))
+        assertEquals("river", shown("echo", " river"))
+        val ui = ServiceSource.main.resolve("ui")
+        val chip = ui.resolve("UnifiedToolAreaView.kt").readText().substringAfter("private fun compactIssueLabel(").substringBefore("\n    }\n")
+        assertTrue("iss.shownAs" in chip && "iss.value" !in chip)
+        assertTrue("\"\${issue.shownAs}  [\${issue.classification}]\"" in ui.resolve("McpheePanelView.kt").readText())
+    }
 }

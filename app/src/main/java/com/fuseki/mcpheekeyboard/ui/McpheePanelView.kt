@@ -1008,7 +1008,7 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
                     "${issue.value} (\u00d7${issue.count} $dist)".trim()
                 }
                 McPheeIssueCategory.OBSCURE_REPEAT -> "${issue.value} (rare \u00d7${issue.count})"
-                else -> "${issue.value}  [${issue.classification}]"
+                else -> "${issue.shownAs}  [${issue.classification}]"
             }
             val title = TextView(context).apply {
                 text = titleText

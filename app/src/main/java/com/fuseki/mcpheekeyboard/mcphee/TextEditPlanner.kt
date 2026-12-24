@@ -691,7 +691,8 @@ object TextEditPlanner {
         )
     }
 
-    private val INVISIBLE_PLACEHOLDER_CHARS = charArrayOf('\u200B', '\u200C', '\u200D', '\uFEFF', '\uFFFC')
+    /** Characters that stand in a field's text for no text: those without a width, and the one that holds a picture. */
+    val PLACEHOLDER_CHARS = charArrayOf('\u200B', '\u200C', '\u200D', '\uFEFF', '\uFFFC')
     private val GMAIL_HELP_ME_WRITE_RE =
         Regex("^Help\\s+me\\s+write\\s*(?:Swipe\\s*[\\u2192\\u279e\\u2794>]?)?$", RegexOption.IGNORE_CASE)
     private val NO_AUTO_SPACE_AFTER =
@@ -1000,12 +1001,12 @@ object TextEditPlanner {
         if (text.isEmpty()) return false
         val stripped = buildString(text.length) {
             for (ch in text) {
-                if (ch !in INVISIBLE_PLACEHOLDER_CHARS) append(ch)
+                if (ch !in PLACEHOLDER_CHARS) append(ch)
             }
         }.trim()
         if (stripped.isEmpty()) {
             // Only invisible markers (ZWSP/BOM/ImageSpan replacement) with zero visible text.
-            return text.any { it in INVISIBLE_PLACEHOLDER_CHARS }
+            return text.any { it in PLACEHOLDER_CHARS }
         }
         val isGmail = packageName != null && packageName.startsWith("com.google.android.gm")
         val hasZeroWidthPrefix = text[0] == '\u200B' || text[0] == '\uFEFF'

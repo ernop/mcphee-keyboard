@@ -1068,7 +1068,7 @@ class McPheeEngine(
         }
         checkCancelled()
         if (rules.terminalPunctuation) {
-            val trimmed = text.trimEnd()
+            val trimmed = text.trimEnd { it.isWhitespace() || it in TextEditPlanner.PLACEHOLDER_CHARS }
             if (trimmed.isNotEmpty() && !TERMINAL_PUNCT_RE.containsMatchIn(trimmed) &&
                 !isRangeExcluded(excluded, trimmed.length - 1, trimmed.length)
             ) {

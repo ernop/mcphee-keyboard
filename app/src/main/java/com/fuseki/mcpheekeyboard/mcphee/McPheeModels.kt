@@ -113,6 +113,14 @@ data class McPheeIssue(
 ) {
     val category: McPheeIssueCategory
         get() = McPheeIssueCategory.fromKindAndClassification(kind, classification)
+
+    /** What the user reads of the place: its words, or what is wrong there where it has none. */
+    val shownAs: String
+        get() = when (category) {
+            McPheeIssueCategory.DOUBLE_SPACE -> "2 spaces"
+            McPheeIssueCategory.PUNCTUATION -> "no end mark"
+            else -> value.trim()
+        }
 }
 
 @Serializable
