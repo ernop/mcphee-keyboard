@@ -377,9 +377,12 @@ object TextEditPlanner {
      * Location-bound anchor for post-edit state (1-tap auto-correct revert, auto-inserted space)
      * so cursor jumps to another occurrence or unrelated separator invalidate immediately while
      * tolerating known async batch-edit echoes from WebView/Compose editors until [expectedCaret] settles.
+     * The follow-up itself runs only at [expectedCaret] ([verifyAtExecution]); an edit whose caret is
+     * unknown gets no anchor, so it has no follow-up.
      */
     data class PendingCaretAnchor(
-        val expectedCaret: Int?,
+        val expectedCaret: Int,
+        /** Carets a callback may report before [expectedCaret] settles without dropping the anchor. */
         val allowedTransientCarets: Set<Int> = emptySet(),
         val expectedPrecedingText: String,
         val createdAtMs: Long,
@@ -396,40 +399,80 @@ object TextEditPlanner {
         fun onSelectionUpdate(newSelStart: Int, newSelEnd: Int, nowMs: Long): PendingCaretAnchor? {
             if (newSelStart != newSelEnd) return null
             if (isExpired(nowMs)) return null
-            val expected = expectedCaret
-            if (expected != null) {
-                if (newSelStart == expected) {
-                    return if (settled) this else copy(settled = true)
-                }
-                val age = nowMs - createdAtMs
-                if (!settled && age in 0L..echoGraceMs && newSelStart in allowedTransientCarets) {
-                    return this
-                }
-                return null
+            if (newSelStart == expectedCaret) {
+                return if (settled) this else copy(settled = true)
             }
             val age = nowMs - createdAtMs
-            return if (age in 0L..echoGraceMs) this else null
+            if (!settled && age in 0L..echoGraceMs && newSelStart in allowedTransientCarets) {
+                return this
+            }
+            return null
         }
 
+        /**
+         * Whether the follow-up may run at [liveCaret], read from the editor or the last one it reported.
+         * Only [expectedCaret] will do: a transient caret is also where someone else's move may have
+         * put it, and text that repeats can match [expectedPrecedingText] there too.
+         */
         fun verifyAtExecution(
             liveCaret: Int?,
-            caretIsLiveFromEditor: Boolean,
             textBeforeCursor: String?,
             nowMs: Long,
         ): Boolean {
             if (isExpired(nowMs)) return false
             if (textBeforeCursor == null || !textBeforeCursor.endsWith(expectedPrecedingText)) return false
-            val expected = expectedCaret ?: return true
-            if (liveCaret == null) return false
-            if (liveCaret == expected) return true
-            if (!caretIsLiveFromEditor && !settled) {
-                val age = nowMs - createdAtMs
-                if (age in 0L..echoGraceMs && liveCaret in allowedTransientCarets) {
-                    return true
-                }
-            }
-            return false
+            return liveCaret == expectedCaret
         }
+    }
+
+    /**
+     * The anchor for an edit of [deletedBefore] characters before [preCaret] replaced by [insertedText],
+     * or null when [preCaret] is unknown. [preCaret] must be read from the editor or tracked through
+     * the keyboard's own keystrokes ([anchorStartCaret]): the last reported caret alone may predate an
+     * edit of the keyboard's own. Before its caret settles, a callback may report the edit's own
+     * carets (where it started, after its deletion, the last report) or any keystroke caret in flight
+     * without dropping it.
+     */
+    /**
+     * The caret an edit starts from, for its anchor: the one read from the editor, else the one the
+     * keyboard tracks through its own keystrokes while it knows the field. The last reported caret is
+     * not used, since the keyboard may have edited the field since that report.
+     */
+    fun anchorStartCaret(readCaret: Int?, typingSynced: Boolean, trackedCaret: Int): Int? =
+        readCaret ?: trackedCaret.takeIf { typingSynced && it >= 0 }
+
+    /**
+     * The caret a field read syncs typing to: the one read with the text, else the one the keyboard
+     * tracks ([trackedCaret], -1 when it lost it). The last reported caret is not used: an edit of
+     * the keyboard's own that it did not track may have moved the caret since that report, and a
+     * caret taken from it would then be trusted as tracked. With neither, typing stays unsynced
+     * until a report or a read gives the caret.
+     */
+    fun syncCaret(readCaret: Int?, trackedCaret: Int): Int? = readCaret ?: trackedCaret.takeIf { it >= 0 }
+
+    internal fun postEditAnchor(
+        preCaret: Int?,
+        deletedBefore: Int,
+        insertedText: String,
+        lastReportedCaret: Int?,
+        inFlight: Set<Int>,
+        expectedPrecedingText: String,
+        nowMs: Long,
+        echoGraceMs: Long,
+        maxLifetimeMs: Long? = null,
+    ): PendingCaretAnchor? {
+        if (preCaret == null || preCaret < 0) return null
+        val afterDelete = (preCaret - deletedBefore).coerceAtLeast(0)
+        val expected = afterDelete + insertedText.length
+        val own = setOfNotNull(preCaret, afterDelete, lastReportedCaret)
+        return PendingCaretAnchor(
+            expectedCaret = expected,
+            allowedTransientCarets = own + inFlight - expected,
+            expectedPrecedingText = expectedPrecedingText,
+            createdAtMs = nowMs,
+            echoGraceMs = echoGraceMs,
+            maxLifetimeMs = maxLifetimeMs,
+        )
     }
 
     /**

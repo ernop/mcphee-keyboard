@@ -764,6 +764,8 @@ class KeyboardService :
             latestBackwardFix = null
             pendingRetroCollision = null
             pendingRetrospectiveSwap = null
+            // The editor's caret at the start of a new field predates any edit of the keyboard's there.
+            expectedSelPos = if (lastSelectionStart >= 0 && lastSelectionStart == lastSelectionEnd) lastSelectionStart else -1
             latestOriginReport = null
             latestOriginSourceText = null
             latestOriginBaseOffset = 0
@@ -2234,6 +2236,7 @@ class KeyboardService :
         val addSpace = TextEditPlanner.shouldAppendTrailingSpace(afterRemainder)
         val trailing = if (addSpace) " " else ""
         val preCaret = liveCaret ?: currentKnownCollapsedCaret()
+        val anchorStart = anchorStartCaret(liveCaret)
         val inFlightCarets = pendingExpectedSelections.carets()
 
         refreshJob?.cancel()
@@ -2327,33 +2330,35 @@ class KeyboardService :
         )
 
         lastAutoCorrectState = if (applied && suggestion.word != slice.word) {
-            LastAutoCorrectState(
-                originalWord = slice.word,
-                correctedWord = suggestion.word,
-                trailingText = trailing,
-                anchor = buildPostEditAnchor(
-                    preCaret = preCaret,
-                    deletedBefore = beforePart.length,
-                    insertedText = inserted,
-                    expectedPrecedingText = inserted,
-                    echoGraceMs = SWIPE_SELECTION_GRACE_MS,
-                    extraTransientCarets = inFlightCarets,
-                ),
-                operationId = suggOpId,
-                revertKind = "suggestion_reverted",
-            )
+            buildPostEditAnchor(
+                preCaret = anchorStart,
+                deletedBefore = beforePart.length,
+                insertedText = inserted,
+                expectedPrecedingText = inserted,
+                echoGraceMs = SWIPE_SELECTION_GRACE_MS,
+                inFlight = inFlightCarets,
+            )?.let { anchor ->
+                LastAutoCorrectState(
+                    originalWord = slice.word,
+                    correctedWord = suggestion.word,
+                    trailingText = trailing,
+                    anchor = anchor,
+                    operationId = suggOpId,
+                    revertKind = "suggestion_reverted",
+                )
+            }
         } else {
             null
         }
         if (applied && addSpace) {
             markAutoInsertedSpace(
                 buildPostEditAnchor(
-                    preCaret = preCaret,
+                    preCaret = anchorStart,
                     deletedBefore = beforePart.length,
                     insertedText = inserted,
                     expectedPrecedingText = inserted.takeLast(32),
                     echoGraceMs = AUTO_SPACE_SELECTION_GRACE_MS,
-                    extraTransientCarets = inFlightCarets,
+                    inFlight = inFlightCarets,
                 ),
             )
         } else {
@@ -2410,6 +2415,7 @@ class KeyboardService :
         inputGeneration++
         lastRevertedAutoCorrect = null
         val preCaret = liveCaret ?: currentKnownCollapsedCaret()
+        val anchorStart = anchorStartCaret(liveCaret)
         val inFlightCarets = pendingExpectedSelections.carets()
         clearAutoInsertedSpace()
         suppressedReSuggest = null
@@ -2441,21 +2447,23 @@ class KeyboardService :
 
         val capOpId = TelemetryIds.newOperationId("cap")
         lastAutoCorrectState = if (capApplied) {
-            LastAutoCorrectState(
-                originalWord = slice.word,
-                correctedWord = capitalized,
-                trailingText = "",
-                anchor = buildPostEditAnchor(
-                    preCaret = preCaret,
-                    deletedBefore = beforePart.length,
-                    insertedText = capitalized,
-                    expectedPrecedingText = capitalized,
-                    echoGraceMs = SWIPE_SELECTION_GRACE_MS,
-                    extraTransientCarets = inFlightCarets,
-                ),
-                operationId = capOpId,
-                revertKind = "capitalize_reverted",
-            )
+            buildPostEditAnchor(
+                preCaret = anchorStart,
+                deletedBefore = beforePart.length,
+                insertedText = capitalized,
+                expectedPrecedingText = capitalized,
+                echoGraceMs = SWIPE_SELECTION_GRACE_MS,
+                inFlight = inFlightCarets,
+            )?.let { anchor ->
+                LastAutoCorrectState(
+                    originalWord = slice.word,
+                    correctedWord = capitalized,
+                    trailingText = "",
+                    anchor = anchor,
+                    operationId = capOpId,
+                    revertKind = "capitalize_reverted",
+                )
+            }
         } else {
             null
         }
@@ -2781,6 +2789,7 @@ class KeyboardService :
         val addSpace = TextEditPlanner.shouldAppendTrailingSpace(after)
         val commit = (if (needsLeadingSpace) " " else "") + word + (if (addSpace) " " else "")
         val preCaret = snap.caret ?: currentKnownCollapsedCaret()
+        val anchorStart = anchorStartCaret(snap.caret)
         val inFlightCarets = pendingExpectedSelections.carets()
         refreshJob?.cancel()
         refreshJob = null
@@ -2810,12 +2819,12 @@ class KeyboardService :
         if (committed && addSpace) {
             markAutoInsertedSpace(
                 buildPostEditAnchor(
-                    preCaret = preCaret,
+                    preCaret = anchorStart,
                     deletedBefore = 0,
                     insertedText = commit,
                     expectedPrecedingText = commit.takeLast(32),
                     echoGraceMs = AUTO_SPACE_SELECTION_GRACE_MS,
-                    extraTransientCarets = inFlightCarets,
+                    inFlight = inFlightCarets,
                 ),
             )
         } else {
@@ -3031,6 +3040,7 @@ class KeyboardService :
         val addSpace = TextEditPlanner.shouldAppendTrailingSpace(after)
         val trailing = if (addSpace) " " else ""
         val preCaret = snap.caret ?: currentKnownCollapsedCaret()
+        val anchorStart = anchorStartCaret(snap.caret)
         val inFlightCarets = pendingExpectedSelections.carets()
         refreshJob?.cancel()
         refreshJob = null
@@ -3067,12 +3077,12 @@ class KeyboardService :
         if (mergedApplied && addSpace) {
             markAutoInsertedSpace(
                 buildPostEditAnchor(
-                    preCaret = preCaret,
+                    preCaret = anchorStart,
                     deletedBefore = expectedTail.length,
                     insertedText = inserted,
                     expectedPrecedingText = inserted.takeLast(32),
                     echoGraceMs = AUTO_SPACE_SELECTION_GRACE_MS,
-                    extraTransientCarets = inFlightCarets,
+                    inFlight = inFlightCarets,
                 ),
             )
         } else {
@@ -3930,7 +3940,7 @@ class KeyboardService :
                     insertedText = formatted,
                     expectedPrecedingText = formatted.takeLast(32),
                     echoGraceMs = AUTO_SPACE_SELECTION_GRACE_MS,
-                    extraTransientCarets = inFlightCarets,
+                    inFlight = inFlightCarets,
                 )
             }
             markAutoInsertedSpace(spaceAnchor)
@@ -6250,6 +6260,7 @@ class KeyboardService :
             cursorWordContext = null
             hasSelection = false
             val preCaret = boundaryLiveCaret ?: currentKnownCollapsedCaret()
+            val anchorStart = anchorStartCaret(boundaryLiveCaret)
             val inFlightCarets = pendingExpectedSelections.carets()
 
             if (useLocalShadow) {
@@ -6322,21 +6333,23 @@ class KeyboardService :
             }
 
             lastAutoCorrectState = if (autoApplied) {
-                LastAutoCorrectState(
-                    originalWord = currentWord,
-                    correctedWord = candidate.word,
-                    trailingText = boundaryText,
-                    anchor = buildPostEditAnchor(
-                        preCaret = preCaret,
-                        deletedBefore = currentWord.length,
-                        insertedText = inserted,
-                        expectedPrecedingText = inserted,
-                        echoGraceMs = SWIPE_SELECTION_GRACE_MS,
-                        extraTransientCarets = inFlightCarets,
-                    ),
-                    operationId = acOpId,
-                    revertKind = "auto_correct_reverted",
-                )
+                buildPostEditAnchor(
+                    preCaret = anchorStart,
+                    deletedBefore = currentWord.length,
+                    insertedText = inserted,
+                    expectedPrecedingText = inserted,
+                    echoGraceMs = SWIPE_SELECTION_GRACE_MS,
+                    inFlight = inFlightCarets,
+                )?.let { anchor ->
+                    LastAutoCorrectState(
+                        originalWord = currentWord,
+                        correctedWord = candidate.word,
+                        trailingText = boundaryText,
+                        anchor = anchor,
+                        operationId = acOpId,
+                        revertKind = "auto_correct_reverted",
+                    )
+                }
             } else {
                 null
             }
@@ -6607,7 +6620,6 @@ class KeyboardService :
         val (liveCaret, caretIsLive) = resolveAnchorCaret(extracted)
         val verified = state.anchor.verifyAtExecution(
             liveCaret = liveCaret,
-            caretIsLiveFromEditor = caretIsLive,
             textBeforeCursor = textBefore,
             nowMs = SystemClock.uptimeMillis(),
         )
@@ -6995,6 +7007,9 @@ class KeyboardService :
         hasSelection = false
     }
 
+    private fun anchorStartCaret(readCaret: Int?): Int? =
+        TextEditPlanner.anchorStartCaret(readCaret, localTypingSynced, expectedSelPos)
+
     private fun currentKnownCollapsedCaret(): Int? {
         if (localTypingSynced && expectedSelPos >= 0) return expectedSelPos
         if (lastSelectionStart >= 0 && lastSelectionStart == lastSelectionEnd) return lastSelectionStart
@@ -7025,41 +7040,21 @@ class KeyboardService :
         expectedPrecedingText: String,
         echoGraceMs: Long,
         maxLifetimeMs: Long? = null,
-        extraTransientCarets: Set<Int> = emptySet(),
-    ): TextEditPlanner.PendingCaretAnchor {
-        val nowMs = SystemClock.uptimeMillis()
-        if (preCaret == null || preCaret < 0) {
-            return TextEditPlanner.PendingCaretAnchor(
-                expectedCaret = null,
-                allowedTransientCarets = emptySet(),
-                expectedPrecedingText = expectedPrecedingText,
-                createdAtMs = nowMs,
-                echoGraceMs = echoGraceMs,
-                maxLifetimeMs = maxLifetimeMs,
-            )
-        }
-        val afterDelete = (preCaret - deletedBefore).coerceAtLeast(0)
-        val expected = afterDelete + insertedText.length
-        val transients = LinkedHashSet<Int>(4 + extraTransientCarets.size).apply {
-            add(preCaret)
-            add(afterDelete)
-            if (lastSelectionStart >= 0 && lastSelectionStart == lastSelectionEnd) {
-                add(lastSelectionStart)
-            }
-            addAll(extraTransientCarets)
-            remove(expected)
-        }
-        return TextEditPlanner.PendingCaretAnchor(
-            expectedCaret = expected,
-            allowedTransientCarets = transients,
-            expectedPrecedingText = expectedPrecedingText,
-            createdAtMs = nowMs,
-            echoGraceMs = echoGraceMs,
-            maxLifetimeMs = maxLifetimeMs,
-        )
-    }
+        inFlight: Set<Int> = emptySet(),
+    ): TextEditPlanner.PendingCaretAnchor? = TextEditPlanner.postEditAnchor(
+        preCaret = preCaret,
+        deletedBefore = deletedBefore,
+        insertedText = insertedText,
+        lastReportedCaret = lastSelectionStart.takeIf { it >= 0 && it == lastSelectionEnd },
+        inFlight = inFlight,
+        expectedPrecedingText = expectedPrecedingText,
+        nowMs = SystemClock.uptimeMillis(),
+        echoGraceMs = echoGraceMs,
+        maxLifetimeMs = maxLifetimeMs,
+    )
 
-    private fun markAutoInsertedSpace(anchor: TextEditPlanner.PendingCaretAnchor) {
+    /** A null [anchor] (the edit's caret is unknown) leaves no added space to clean up. */
+    private fun markAutoInsertedSpace(anchor: TextEditPlanner.PendingCaretAnchor?) {
         autoInsertedSpaceAnchor = anchor
     }
 
@@ -7081,11 +7076,10 @@ class KeyboardService :
         clearAutoInsertedSpace()
         val checkLen = anchor.expectedPrecedingText.length.coerceAtLeast(1)
         val before = runCatching { ic.getTextBeforeCursor(checkLen, 0)?.toString() }.getOrNull()
-        val (liveCaret, caretIsLive) = resolveAnchorCaret(readExtractedText(ic))
+        val (liveCaret, _) = resolveAnchorCaret(readExtractedText(ic))
         if (
             !anchor.verifyAtExecution(
                 liveCaret = liveCaret,
-                caretIsLiveFromEditor = caretIsLive,
                 textBeforeCursor = before,
                 nowMs = SystemClock.uptimeMillis(),
             )
@@ -7124,11 +7118,10 @@ class KeyboardService :
         val anchor = autoInsertedSpaceAnchor ?: return false
         if (text.length != 1) return false
         val before = runCatching { ic.getTextBeforeCursor(64, 0)?.toString() }.getOrNull() ?: return false
-        val (liveCaret, caretIsLive) = resolveAnchorCaret(readExtractedText(ic))
+        val (liveCaret, _) = resolveAnchorCaret(readExtractedText(ic))
         if (
             !anchor.verifyAtExecution(
                 liveCaret = liveCaret,
-                caretIsLiveFromEditor = caretIsLive,
                 textBeforeCursor = before,
                 nowMs = SystemClock.uptimeMillis(),
             )
@@ -7626,15 +7619,12 @@ class KeyboardService :
         // Sync local shadow buffer whenever cursor is not inside a word or identifier.
         val afterBlocksWordEnd = effectiveAfter.isNotEmpty() &&
             (isTapWordChar(effectiveAfter[0]) || effectiveAfter[0].isDigit() || effectiveAfter[0] == '_')
-        if (!afterBlocksWordEnd) {
+        val syncCaret = TextEditPlanner.syncCaret(snap.caret, expectedSelPos)
+        if (!afterBlocksWordEnd && syncCaret != null) {
             localPrevWord = localShadow.syncFrom(effectiveBefore)
             localTypingSynced = true
             pendingExpectedSelections.clear()
-            expectedSelPos = liveCaret ?: if (lastSelectionStart >= 0 && lastSelectionStart == lastSelectionEnd) {
-                lastSelectionStart
-            } else {
-                -1
-            }
+            expectedSelPos = syncCaret
         } else {
             invalidateLocalTypingState()
         }

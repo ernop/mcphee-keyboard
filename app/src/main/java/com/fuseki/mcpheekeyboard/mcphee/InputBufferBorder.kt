@@ -87,7 +87,7 @@ internal class KeystrokeEchoes {
     /** No keystroke's caret is still to be reported. */
     val isEmpty get() = inFlight.isEmpty()
 
-    /** The carets still to be reported, which a read or a callback may show before or after an edit. */
+    /** The carets still to be reported, which a callback may show before or after an edit. */
     fun carets(): Set<Int> = inFlight.toSet()
 
     /** A keystroke put the caret at [caret]; [reported] is the editor's last collapsed caret, if any. */

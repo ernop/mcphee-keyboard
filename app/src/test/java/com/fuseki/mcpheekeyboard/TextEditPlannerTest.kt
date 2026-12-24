@@ -483,9 +483,9 @@ class TextEditPlannerTest {
         assertTrue(settled!!.settled)
         assertNull(settled.onSelectionUpdate(0, 0, nowMs = 1200L))
         // Execution verification enforces both caret and exact preceding text.
-        assertTrue(settled.verifyAtExecution(liveCaret = 4, caretIsLiveFromEditor = true, textBeforeCursor = "the ", nowMs = 1500L))
-        assertFalse(settled.verifyAtExecution(liveCaret = 12, caretIsLiveFromEditor = true, textBeforeCursor = "the ", nowMs = 1500L))
-        assertFalse(settled.verifyAtExecution(liveCaret = 4, caretIsLiveFromEditor = true, textBeforeCursor = "cat ", nowMs = 1500L))
+        assertTrue(settled.verifyAtExecution(liveCaret = 4, textBeforeCursor = "the ", nowMs = 1500L))
+        assertFalse(settled.verifyAtExecution(liveCaret = 12, textBeforeCursor = "the ", nowMs = 1500L))
+        assertFalse(settled.verifyAtExecution(liveCaret = 4, textBeforeCursor = "cat ", nowMs = 1500L))
 
         assertNull(TextEditPlanner.sliceOrNull("\uD83D\uDE00", 0, 1))
         assertEquals("\uD83D\uDE00", TextEditPlanner.sliceOrNull("\uD83D\uDE00", 0, 2))
@@ -710,4 +710,110 @@ class TextEditPlannerTest {
         assertEquals(7, fix.newCaretStart)
     }
 
+
+    private fun anchorAfterFix(preCaret: Int, deletedBefore: Int, inserted: String, lastReported: Int?, inFlight: Set<Int>) =
+        TextEditPlanner.postEditAnchor(
+            preCaret = preCaret,
+            deletedBefore = deletedBefore,
+            insertedText = inserted,
+            lastReportedCaret = lastReported,
+            inFlight = inFlight,
+            expectedPrecedingText = inserted,
+            nowMs = 1000L,
+            echoGraceMs = 600L,
+        )!!
+
+    @Test
+    fun aReportAtTheFixsOwnEarlierCaretKeepsItsAnchorButCannotRunTheRevert() {
+        // "the teh|" with teh -> the gives "the the|" (caret 7). A report at 4 (after the deletion)
+        // may be the fix's own echo, so the anchor stays; but a move to "the |the" reports the same
+        // caret, and with no live read the revert must not turn the first "the" into "teh".
+        val anchor = anchorAfterFix(preCaret = 7, deletedBefore = 3, inserted = "the", lastReported = 7, inFlight = emptySet())
+        val after = anchor.onSelectionUpdate(4, 4, nowMs = 1100L)
+        assertNotNull(after)
+        assertFalse(after!!.settled)
+        assertFalse(after.verifyAtExecution(liveCaret = 4, textBeforeCursor = "the ", nowMs = 1200L))
+        assertTrue(after.verifyAtExecution(liveCaret = 7, textBeforeCursor = "the the", nowMs = 1200L))
+    }
+
+    @Test
+    fun aReportAtAnErasedLettersCaretKeepsTheAnchorButCannotRunTheRevert() {
+        // "teh| the": four letters typed and erased before any report leave 4..7 in flight; then
+        // teh -> the (caret 3). A move to "the the|" reports 7, the same caret as a late echo.
+        val anchor = anchorAfterFix(preCaret = 3, deletedBefore = 3, inserted = "the", lastReported = 3, inFlight = setOf(4, 5, 6, 7))
+        val after = anchor.onSelectionUpdate(7, 7, nowMs = 1100L)
+        assertNotNull(after)
+        assertFalse(after!!.verifyAtExecution(liveCaret = 7, textBeforeCursor = "the the", nowMs = 1200L))
+    }
+
+    @Test
+    fun theRevertRunsBeforeAnyReportOnlyAtTheFixsCaret() {
+        // Before the editor reports the fix, only a read at its caret lets the revert run; the
+        // caret before the fix or its deletion point proves nothing about where the caret is now.
+        val anchor = anchorAfterFix(preCaret = 7, deletedBefore = 3, inserted = "the", lastReported = 7, inFlight = emptySet())
+        assertTrue(anchor.verifyAtExecution(liveCaret = 7, textBeforeCursor = "the the", nowMs = 1050L))
+        assertFalse(anchor.verifyAtExecution(liveCaret = 4, textBeforeCursor = "the ", nowMs = 1050L))
+        assertFalse(anchor.verifyAtExecution(liveCaret = null, textBeforeCursor = "the the", nowMs = 1050L))
+    }
+
+    @Test
+    fun anEditWhoseCaretIsUnknownGetsNoAnchor() {
+        // With no caret to check, a revert could match "the " at another copy of the word.
+        assertNull(
+            TextEditPlanner.postEditAnchor(
+                preCaret = null,
+                deletedBefore = 3,
+                insertedText = "the",
+                lastReportedCaret = 3,
+                inFlight = emptySet(),
+                expectedPrecedingText = "the",
+                nowMs = 1000L,
+                echoGraceMs = 600L,
+            ),
+        )
+    }
+
+    @Test
+    fun anAnchorStartsFromAReadOrTrackedCaretNeverFromTheLastReportAlone() {
+        // "the|" reported at 3, then the keyboard pastes " teh" while it does not know the field: the
+        // caret is 7 but nothing reported it, so a correction at Space has no caret to anchor to.
+        assertNull(TextEditPlanner.anchorStartCaret(readCaret = null, typingSynced = false, trackedCaret = -1))
+        assertNull(TextEditPlanner.anchorStartCaret(readCaret = null, typingSynced = false, trackedCaret = 3))
+        assertEquals(7, TextEditPlanner.anchorStartCaret(readCaret = 7, typingSynced = false, trackedCaret = -1))
+        assertEquals(7, TextEditPlanner.anchorStartCaret(readCaret = null, typingSynced = true, trackedCaret = 7))
+        assertEquals(8, TextEditPlanner.anchorStartCaret(readCaret = 8, typingSynced = true, trackedCaret = 7))
+    }
+
+    @Test
+    fun aReadWithNoCaretSyncsOnlyToATrackedCaret() {
+        assertEquals(9, TextEditPlanner.syncCaret(readCaret = 9, trackedCaret = 3))
+        assertEquals(9, TextEditPlanner.syncCaret(readCaret = 9, trackedCaret = -1))
+        assertEquals(3, TextEditPlanner.syncCaret(readCaret = null, trackedCaret = 3))
+        assertNull(TextEditPlanner.syncCaret(readCaret = null, trackedCaret = -1))
+    }
+
+    @Test
+    fun anUntrackedInsertThenARefreshWithNoCaretLeavesTheNextCorrectionWithoutAnAnchor() {
+        // "the|" reported at 3; the keyboard inserts " teh" without tracking it (tracked caret lost)
+        // and no report comes. A refresh reads "the teh" with no absolute caret: typing stays unsynced
+        // rather than taking 3, so Space's correction of "teh" has no caret to anchor to, and a later
+        // reported move to "the |the " cannot settle an anchor at a wrong caret.
+        val tracked = -1
+        val synced = TextEditPlanner.syncCaret(readCaret = null, trackedCaret = tracked) != null
+        assertFalse(synced)
+        val start = TextEditPlanner.anchorStartCaret(readCaret = null, typingSynced = synced, trackedCaret = tracked)
+        assertNull(start)
+        assertNull(
+            TextEditPlanner.postEditAnchor(
+                preCaret = start,
+                deletedBefore = 3,
+                insertedText = "the",
+                lastReportedCaret = 3,
+                inFlight = emptySet(),
+                expectedPrecedingText = "the",
+                nowMs = 1000L,
+                echoGraceMs = 600L,
+            ),
+        )
+    }
 }
