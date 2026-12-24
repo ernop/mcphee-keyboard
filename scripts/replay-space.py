@@ -257,8 +257,8 @@ class Evidence:
     """The accepted words, names and counts an import from the computer would have sent on a given day,
     as `score-typed-words.py` works them out, from what was typed before the day's first session.
 
-    Mail counts from when it was sent. overrides.json records no dates, only when it was last changed:
-    from then on it is known as it stands, and before then not at all."""
+    Mail counts from when it was sent, and not at all when that is unknown. overrides.json records no dates,
+    only the file when it was last changed: from then on it is known as it stands, and before then not at all."""
 
     def __init__(self, pc_db: Path, phone_db: Path, private_dir: Path):
         self.dictionaries = backfill.load_bundled_dictionaries(backfill.ASSETS_DIR)
@@ -286,6 +286,15 @@ class Evidence:
                 "contacts": [row["display"] for row in plan["contact_names"]]}
 
 
+def origins(evidence: Evidence, saved: Optional[Dict[str, List[Tuple[int, str]]]], mornings: List[int]) -> dict:
+    """What the keyboard knew of the user's words besides the text typed on the phone. `mornings` has for each
+    judged word the moment as of which its evidence was collected."""
+    since = evidence.overrides_since
+    return {"mail": evidence.sent_before(max(mornings))[2], "overrides_since_ms": since,
+            "words_with_overrides": sum(since is not None and since < morning for morning in mornings),
+            "saved_on_phone": None if saved is None else sum(map(len, saved.values()))}
+
+
 def day_of(ts: int) -> datetime.date:
     return datetime.datetime.fromtimestamp(ts / 1000).date()
 
@@ -304,7 +313,7 @@ class Replay:
         self.words: Dict[tuple, dict] = {}
         self.groups: Dict[tuple, dict] = {}
         self.count = 0
-        self.first_of_day: Dict[datetime.date, int] = {}
+        self.first_of_day: Dict[datetime.date, int] = {}  # as of when the evidence of a day is collected
         # When the keyboard last read its own records: at the start of a session, at most once a minute.
         self.read_at: Dict[int, int] = {}
         last, layout = 0, None
@@ -707,7 +716,7 @@ def in_seconds(price: dict) -> str:
     return f"{price['seconds']:.2f} s ({price['range'][0]:.2f} to {price['range'][1]:.2f})"
 
 
-def report(found, typed, prices, agreement, covered, truth) -> None:
+def report(found, typed, prices, agreement, covered, truth, known) -> None:
     if agreement:
         print("Today's code, knowing what the recorded build knew, against what that build did at Space:")
     for build, n in sorted(agreement.items()):
@@ -738,6 +747,22 @@ def report(found, typed, prices, agreement, covered, truth) -> None:
     on_merged_keys = [prices[family].get("again", {"count": 0})["count"] for family in FAMILIES[1:]]
     print(f"The seconds on merged keys are rough: they rest on {on_merged_keys[0]} (ten keys) and {on_merged_keys[1]} "
           "(other merged) words fixed after Space.")
+    mail, since = known["mail"], known["overrides_since_ms"]
+    print("\nBesides the text typed on the phone before the day of a word, the keyboard knew:")
+    if "messages_without_send_time" in mail:
+        print(f"  {mail['messages_used']} sent mails, each from when it was sent. {mail['messages_without_send_time']} without a "
+              "time are left out")
+    else:
+        print("  no sent mail: none is fetched that the import can read")
+    if since:
+        print(f"  overrides.json from its last change on, {datetime.datetime.fromtimestamp(since / 1000):%Y-%m-%d %H:%M}: for "
+              f"{known['words_with_overrides']} of the words. When its entries were made is not recorded")
+    else:
+        print("  no overrides.json")
+    if known["saved_on_phone"] is None:
+        print("  not the words and names saved on the phone: --phone-words is not given")
+    else:
+        print(f"  {known['saved_on_phone']} words and names saved on the phone, each from when it was saved")
     words, letters = covered["words"], covered["letters"]
     print(f"\n{sum(letters.values())} letters typed: "
           + ", ".join(f"{share(n, sum(letters.values())).strip()} {what}" for what, n in letters.most_common()) + ".")
@@ -866,8 +891,8 @@ def main() -> int:
         first, end = period[family]
         return (first is None or ts >= first) and (end is None or ts < end)
 
-    replay = Replay(recording, typist, boards, own_records(args.phone_db), phone_words(args.phone_words),
-                    Evidence(args.pc_db, args.phone_db, args.private_dir).before)
+    evidence, saved = Evidence(args.pc_db, args.phone_db, args.private_dir), phone_words(args.phone_words)
+    replay = Replay(recording, typist, boards, own_records(args.phone_db), saved, evidence.before)
     words = [word for message in typist.messages for word in message.words if in_period(word.ts, word.board.family)]
     # Also those outside the period: what a repair costs is taken from the whole recording.
     asked = {replay.ask(case, case.word): case for case in cases}
@@ -894,7 +919,9 @@ def main() -> int:
     for word in judged:
         times[word.case.word.board.family].append(word.case.word.ts)
     typed = {family: (min(moments), max(moments)) for family, moments in times.items()}
-    report(found, typed, prices, agreement, covered, by)
+    known = origins(evidence, saved if args.phone_words else None, [
+        replay.first_of_day[day_of(replay.sessions[word.case.word.session]["started_at_ms"])] for word in judged])
+    report(found, typed, prices, agreement, covered, by, known)
     comparison = None
     if args.against:
         here = {id_of(word.case) for word in judged}
@@ -912,7 +939,7 @@ def main() -> int:
             "candidates": word.answer["candidates"]} for word in judged))
     if args.json:
         counts = {"period_ms": period, "typed_ms": typed, "classes": found, "repairs": prices,
-                  "agreement": agreement, "coverage": covered, "judged": by, "against": comparison,
+                  "agreement": agreement, "coverage": covered, "judged": by, "known": known, "against": comparison,
                   "sessions_left_out": recording.left_out}
         args.json.parent.mkdir(parents=True, exist_ok=True)
         args.json.write_text(json.dumps(counts, indent=1) + "\n", encoding="utf-8")

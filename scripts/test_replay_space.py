@@ -6,11 +6,11 @@ import datetime
 import importlib.util
 import io
 import json
+import os
 import sqlite3
 import subprocess
 import sys
 import tempfile
-import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -23,6 +23,7 @@ recorded = replay.typing_log
 
 DESIGNS = json.loads((SCRIPT_DIR.parent / "eval/layout-geometry.json").read_text(encoding="utf-8"))["designs"]
 DESIGNS["classic"] = DESIGNS["qwerty_classic"]
+DICTIONARIES = replay.backfill.load_bundled_dictionaries(replay.backfill.ASSETS_DIR)
 START = int(datetime.datetime(2026, 12, 20, 9).timestamp() * 1000)
 HOUR = 3_600_000
 SPACE_KEY = (5.0, 3.75)
@@ -153,9 +154,15 @@ class RecordingTest(unittest.TestCase):
         self.folder = Path(folder.name)
         self.phone = Phone(self.folder / "phone.db")
         self.addCleanup(self.phone.con.close)
-        designs = mock.patch.object(replay.Boards, "_designs", staticmethod(lambda commit: DESIGNS))
-        designs.start()
-        self.addCleanup(designs.stop)
+        for patch in (mock.patch.object(replay.Boards, "_designs", staticmethod(lambda commit: DESIGNS)),
+                      mock.patch.object(replay.backfill, "load_bundled_dictionaries", lambda assets: DICTIONARIES)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        # What an import from the computer reads besides the phone's recording.
+        self.private, self.pc = self.folder / "import", self.folder / "pc.db"
+        self.private.mkdir()
+        with contextlib.closing(sqlite3.connect(self.pc)) as con:
+            con.execute("CREATE TABLE edit_episodes(ts_us, word_before_erase, retyped_word)")
 
     def rebuild(self):
         if self.phone.session:
@@ -165,6 +172,23 @@ class RecordingTest(unittest.TestCase):
         self.typist = recorded.rebuild(self.recording, self.boards.of_session)
         self.cases, self.left_out = recorded.cases_of(self.typist.messages)
         return self.cases
+
+    def sends_mail_on(self, *days, word):
+        """One mail that uses the word twice for each day; `None` for a mail without a time."""
+        self.private.joinpath("gmail-sent-cache.json").write_text(json.dumps({
+            "query": "in:sent", "fetched_at_ms": START + 90 * 24 * HOUR, "messages": [
+                {"id": str(i), "body": f"Mail {i}: my {word} is here. The {word} was red.",
+                 **({} if day is None else {"internalDate": str(START + day * 24 * HOUR + HOUR)})}
+                for i, day in enumerate(days)]}), encoding="utf-8")
+
+    def decides_at(self, ts, word):
+        """The word is put into the list of the user's own decisions."""
+        overrides = self.private / "overrides.json"
+        overrides.write_text(json.dumps({"custom_words": [word]}), encoding="utf-8")
+        os.utime(overrides, (ts / 1000, ts / 1000))
+
+    def evidence(self):
+        return replay.Evidence(self.pc, self.phone.path, self.private)
 
     def replayed(self, saved=None, evidence=None):
         self.rebuild()
@@ -430,6 +454,44 @@ class WhatTheKeyboardRememberedTest(RecordingTest):
         self.assertEqual(["QWERTY", "QWERTY", "ten keys", "other merged"], [c.word.board.family for c in self.rebuild()])
 
 
+class WhatAnImportKnewTest(RecordingTest):
+    """The evidence for a day comes from what was typed, sent, corrected and decided before it, and from
+    nothing later."""
+
+    def known(self, day):
+        """The words an import would have accepted on that morning."""
+        return self.evidence().before(START + day * 24 * HOUR)["words"]
+
+    def types_on(self, day, word):
+        """Twice, between other words: that makes it a word of the user's."""
+        self.phone.open(at=START + day * 24 * HOUR + HOUR).type(f"my {word} is here ")
+        self.phone.open().type(f"the {word} was red ")
+
+    def test_text_typed_on_the_phone(self):
+        self.types_on(0, "glimmerbox")
+        self.phone.close()
+        self.assertEqual([[], ["glimmerbox"]], [self.known(0), self.known(1)])
+
+    def test_words_corrected_by_hand(self):
+        self.types_on(0, "glimmerbox")
+        self.phone.close()
+        with sqlite3.connect(self.pc) as con:
+            con.executemany("INSERT INTO edit_episodes VALUES (?, 'glimmerbox', 'glitterbox')",
+                            [((START + (24 + i) * HOUR) * 1000,) for i in range(1, 5)])
+        # On the second day the word is corrected on the computer more often than it was used.
+        self.assertEqual([["glimmerbox"], []], [self.known(1), self.known(2)])
+
+    def test_sent_mail(self):
+        self.sends_mail_on(1, None, word="wobblefish")
+        self.assertEqual([[], ["wobblefish"]], [self.known(1), self.known(2)])
+        self.sends_mail_on(None, None, word="wobblefish")
+        self.assertEqual([], self.known(2))
+
+    def test_the_users_own_list(self):
+        self.decides_at(START + 26 * HOUR, "zorblat")
+        self.assertEqual([[], ["zorblat"]], [self.known(1), self.known(2)])
+
+
 class CountsTest(RecordingTest):
     def judged(self, *answers, known=(), accepted=None):
         """Each word of the recording with what Space writes for it, or (that, the suggestions shown)."""
@@ -517,11 +579,10 @@ class RunTest(RecordingTest):
             return {q["id"]: {"written": self.writes.get(q["word"], q["word"]), "row": [], "known": True, "weighed": None, "previous": q["previous"],
                               "centers": [[0, 0]] * 26, "candidates": []} for q in self.questions}
 
-        evidence = types.SimpleNamespace(before=lambda ts: {"typedLanguage": None, "words": [], "contacts": []})
         printed = io.StringIO()
-        with (mock.patch.object(replay, "Evidence", lambda *paths: evidence),
-              mock.patch.object(replay, "run_kotlin", answers),
-              mock.patch.object(sys, "argv", ["replay-space.py", "--phone-db", str(self.phone.path), *map(str, args)]),
+        with (mock.patch.object(replay, "run_kotlin", answers),
+              mock.patch.object(sys, "argv", ["replay-space.py", "--phone-db", str(self.phone.path), "--pc-db", str(self.pc),
+                                              "--private-dir", str(self.private), *map(str, args)]),
               contextlib.redirect_stdout(printed), contextlib.redirect_stderr(printed)):
             return replay.main(), printed.getvalue()
 
@@ -569,6 +630,27 @@ class WholeRunTest(RunTest):
         self.assertIn("ten keys, typed from 2026-12-21 to 2026-12-21\n", printed)
         with self.assertRaises(SystemExit):
             self.run_script("--since", "Dvorak=2026-12-22")
+
+    def test_the_report_says_what_the_keyboard_knew(self):
+        self.two_days()
+        _, printed = self.run_script()
+        for line in ("no sent mail: none is fetched that the import can read", "no overrides.json",
+                     "not the words and names saved on the phone: --phone-words is not given"):
+            self.assertIn(f"\n  {line}\n", printed)
+        self.sends_mail_on(0, 1, None, word="wobblefish")
+        self.decides_at(START + 12 * HOUR, "zorblat")
+        with contextlib.closing(sqlite3.connect(self.folder / "words.db")) as con:
+            for table in ("custom_words", "contact_names"):
+                con.execute(f"CREATE TABLE {table}(created_at_ms, display)")
+                con.execute(f"INSERT INTO {table} VALUES (?, 'Quorl')", (START,))
+            con.commit()
+        _, printed = self.run_script("--phone-words", self.folder / "words.db", "--json", self.folder / "counts.json")
+        for line in ("1 sent mails, each from when it was sent. 1 without a time are left out",
+                     "overrides.json from its last change on, 2026-12-20 21:00: for 1 of the words. When its entries were made "
+                     "is not recorded", "2 words and names saved on the phone, each from when it was saved"):
+            self.assertIn(f"\n  {line}\n", printed)
+        known = json.loads((self.folder / "counts.json").read_text(encoding="utf-8"))["known"]
+        self.assertEqual((1, 1, 2), (known["mail"]["messages_used"], known["words_with_overrides"], known["saved_on_phone"]))
 
     def test_the_counts_hold_no_typed_text(self):
         self.two_days()
