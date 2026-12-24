@@ -6,7 +6,8 @@
 # bytes. The phone removes the snapshot's file name before sending, so concurrent or interrupted
 # pulls cannot remove each other's data and nothing is left on the phone to clean up.
 # Afterwards the accepted words and the counts of words in sent mail go to the phone
-# (`backfill-personal-dict.py --apply`); `--no-word-sync` leaves the phone unchanged.
+# (`backfill-personal-dict.py --apply`). With `--copy-only` it stops after the copy: no summary,
+# and the phone stays unchanged.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -19,7 +20,7 @@ init_android_toolchain --no-jdk
 
 DEVICE=""
 EXTRA_EVAL_ARGS=()
-WORD_SYNC=true
+COPY_ONLY=false
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -d|--device)
@@ -30,8 +31,8 @@ while [[ $# -gt 0 ]]; do
       EXTRA_EVAL_ARGS+=("--show-samples")
       shift
       ;;
-    --no-word-sync)
-      WORD_SYNC=false
+    --copy-only)
+      COPY_ONLY=true
       shift
       ;;
     *)
@@ -133,10 +134,11 @@ PY
 
 # 3. One rename puts the snapshot in place, so eval/data/latest.db is never half-written or corrupt.
 python3 "$SCRIPT_DIR/publish_snapshot.py" "$(adb_host_path "$NEW_DB")" "$(adb_host_path "$LATEST_DB")"
+if [[ "$COPY_ONLY" == "true" ]]; then
+  exit 0
+fi
+
 echo "---"
 python3 "$SCRIPT_DIR/eval-telemetry.py" "$LATEST_DB" "${EXTRA_EVAL_ARGS[@]}"
-
-if [[ "$WORD_SYNC" == "true" ]]; then
-  echo "---"
-  python3 "$SCRIPT_DIR/backfill-personal-dict.py" --phone-db "$LATEST_DB" --apply ${DEVICE:+--device "$DEVICE"}
-fi
+echo "---"
+python3 "$SCRIPT_DIR/backfill-personal-dict.py" --phone-db "$LATEST_DB" --apply ${DEVICE:+--device "$DEVICE"}

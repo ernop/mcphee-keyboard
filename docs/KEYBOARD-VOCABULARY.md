@@ -54,7 +54,7 @@ sent mail. Sent mail is whatever was fetched before;
 message, keeps separate sends distinct and ignores duplicate closing snapshots.
 
 `./scripts/pull-telemetry.sh` ends with `backfill-personal-dict.py --apply`, so every pull also
-updates the phone (`--no-word-sync` leaves it unchanged). The phone receives:
+updates the phone (`--copy-only` leaves it unchanged). The phone receives:
 
 - the accepted words, which replace those of the previous import. Words saved on the phone stay,
   and a word removed on the phone is not imported again unless it is saved there by hand.
