@@ -82,15 +82,16 @@ phone checks the whole request first (each removal names a saved word, each save
 then applies it in one transaction. A removal is remembered even when it arrives, by a style bundle,
 before the import that would add the word.
 
-Only phone and mail text vouches for a word or a count. The phone never records a password,
-incognito or no-learning field, and sent mail went to another person. The computer's recorder logs
+Only phone and mail text vouches for a word or a count. The phone never records what is typed in a
+password, incognito or no-learning field, nor since telemetry schema v9 in a number field, and sent mail
+went to another person. The computer's recorder logs
 every key, passwords included, and records nothing that tells a password prompt from prose: a
 passphrase typed with spaces reads like any sentence. Nothing typed on the computer therefore
 reaches the phone; its erased-and-retyped words count only against the word erased.
 
 The phone records a field's whole content, which can hold a reopened document or a paste. Of a
-text typed in another app (the phone's own rule, so not in the app's playground or practice),
-only the words the keyboard wrote in its sessions count:
+text typed in another app (the phone's own rule, so not in the app's playground or practice, and not
+in a number field), only the words the keyboard wrote in its sessions count:
 
 - the tokens its presses typed. Letters, digits, apostrophes and hyphens build a token, and Space,
   punctuation, Enter or any other character ends it. Each press records the word before the caret
@@ -160,7 +161,7 @@ count single words, as above, also those typed into a reopened document.
   suggestion may add one space more, and a predicted word or dictated text two.
 - A session from before v9 is left out when text of unrecorded length was put in: a paste, a snippet,
   a return from Writer, an AI edit, "fix all" or an undo.
-- Text typed in this app itself (Trainer, playground) never counts.
+- Text typed in this app itself (Trainer, playground) or in a number field never counts.
 
 The optimizer prints how many sessions and words it used and left out, and why. On the pull of
 2026-12-23 the rule uses 857 sessions with 8,530 words. It leaves out 830 sessions (53,434 words)

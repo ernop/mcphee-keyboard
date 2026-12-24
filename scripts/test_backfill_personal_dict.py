@@ -289,7 +289,49 @@ class BackfillPersonalDictTest(unittest.TestCase):
             docs, left_out = mod.mine_phone_telemetry(db)
         self.assertEqual([["typed", "here"], [None, "long", None, None, None],
                           ["hello", "swiped", "and", "dictated", "words"]], [typed.doc[1] for typed in docs])
-        self.assertEqual({"no_session": {"texts": 1, "words": 4}, "practice_or_own_app": {"texts": 2, "words": 6},
+        self.assertEqual({"no_session": {"texts": 1, "words": 4}, "practice_or_number_field": {"texts": 2, "words": 6},
+                          "spans_the_window": {"texts": 0, "words": 0},
+                          "nothing_the_keyboard_wrote": {"texts": 1, "words": 2},
+                          "words_the_keyboard_did_not_write": {"texts": 1, "words": 4}}, left_out)
+
+    def test_sessions_of_schema_9_count_what_was_typed_in_them_once(self):
+        """In the phone's own tables, with the rows the app writes when a message is sent and when a session ends."""
+        schema = json.loads((mod.REPO_ROOT / "eval/telemetry-schema/v9.json").read_text())
+        text_field, number_field = 0x20001, 2
+        # (keys, final text, entered text, input type, drafts as (trigger, message, text))
+        sessions = [
+            ("see you", "a long quoted text, see you", "see you", text_field,
+             [("session_close_unsent", "a", "a long quoted text, see you")]),
+            # The app's own button took the first message; the second one was sent with Enter.
+            ("one two\nthree four\n", "three four", "one two\nthree four", text_field,
+             [("app_cleared", "b", "one two"), ("enter_send", "c", "three four")]),
+            # What was entered could not be told from what the app wrote; the keys still can.
+            ("still counts", "still counts", None, text_field, [("session_close_unsent", "d", "still counts")]),
+            ("", "written yesterday", "", text_field, [("session_close_unsent", "e", "written yesterday")]),
+            ("forty two", "forty two", None, number_field, [("session_close_unsent", "f", "forty two")]),
+            ("", None, None, number_field, []),  # content withheld: the session's row alone
+        ]
+        with tempfile.TemporaryDirectory() as temp:
+            db = Path(temp) / "phone.db"
+            con = sqlite3.connect(db)
+            for statement in schema["create"]:
+                con.execute(statement)
+            for sid, (keys, final, entered, input_type, drafts) in enumerate(sessions, 1):
+                con.execute("INSERT INTO typing_sessions(id, started_at_ms, app_package, profile, version_code, git_ref,"
+                            " height_preset, schema_version, input_type, auto_cap_enabled, final_text, entered_text)"
+                            " VALUES (?, ?, 'com.example.mail', '', 1, '', '', 9, ?, 1, ?, ?)",
+                            (sid, sid * 10, input_type, final, entered))
+                con.executemany("INSERT INTO key_events(session_id, ts_ms, key_code, event_type, key_label,"
+                                " active_word_before) VALUES (?, 1, 0, ?, ?, ?)",
+                                [(sid, *row) for row in key_presses(keys)])
+                con.executemany("INSERT INTO draft_commits(session_id, ts_ms, word_count, trigger, message_id, text)"
+                                " VALUES (?, 1, 1, ?, ?, ?)", [(sid, *draft) for draft in drafts])
+            con.commit()
+            con.close()
+            docs, left_out = mod.mine_phone_telemetry(db)
+        self.assertEqual([[None, None, None, None, "see", "you"], ["one", "two"], ["three", "four"], ["still", "counts"]],
+                         [typed.doc[1] for typed in docs])
+        self.assertEqual({"no_session": {"texts": 0, "words": 0}, "practice_or_number_field": {"texts": 1, "words": 2},
                           "spans_the_window": {"texts": 0, "words": 0},
                           "nothing_the_keyboard_wrote": {"texts": 1, "words": 2},
                           "words_the_keyboard_did_not_write": {"texts": 1, "words": 4}}, left_out)
@@ -373,11 +415,9 @@ class BackfillPersonalDictTest(unittest.TestCase):
         self.assertEqual([(1, "hte"), (1, "wrold")], sorted(corrected))
 
     def test_the_phones_rule_for_ordinary_typing_is_the_apps_own(self):
-        kotlin = (mod.REPO_ROOT / "app/src/main/java/com/fuseki/mcpheekeyboard/telemetry/TelemetryStore.kt").read_text()
-        self.assertIn("\"(COALESCE($alias.session_origin, '$SESSION_ORIGIN_ORGANIC') = '$SESSION_ORIGIN_ORGANIC'\" +", kotlin)
-        self.assertIn("\" AND COALESCE($alias.app_package, '') != '$ownPackage')\"", kotlin)
-        self.assertIn('const val SESSION_ORIGIN_ORGANIC = "organic"', kotlin)
-        self.assertIn(f'"{mod.word_evidence.OWN_PACKAGE}"', (mod.REPO_ROOT / "app/build.gradle.kts").read_text())
+        # LearningQueriesTest keeps the file equal to what the phone runs.
+        phone = json.loads((mod.REPO_ROOT / "eval/telemetry-schema/learning-queries.json").read_text())
+        self.assertEqual(phone["organic_session"], mod.word_evidence.organic_session("s"))
 
     def test_nothing_typed_on_the_computer_reaches_the_phone(self):
         sent = []

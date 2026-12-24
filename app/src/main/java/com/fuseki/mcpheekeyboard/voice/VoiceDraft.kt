@@ -3,8 +3,11 @@ package com.fuseki.mcpheekeyboard.voice
 import com.fuseki.mcpheekeyboard.telemetry.VoiceDictationRecord
 import com.fuseki.mcpheekeyboard.writing.WritingArchiveHelper
 
-/** One stretch of dictated words. [confirmed] is false for words the recognizer showed but never finished. */
-data class VoiceSegment(val text: String, val confirmed: Boolean = true)
+/**
+ * One stretch of dictated words. [confirmed] is false for words the recognizer showed but never
+ * finished, and [withheld] true for words of a field whose content may not be stored (`ContentWithheld`).
+ */
+data class VoiceSegment(val text: String, val confirmed: Boolean = true, val withheld: Boolean = false)
 
 /** Dictated words as one text; [unconfirmed] marks the parts of [text] that no final result confirmed. */
 data class VoiceDraft(val text: String, val unconfirmed: List<IntRange> = emptyList()) {

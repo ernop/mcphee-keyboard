@@ -101,12 +101,8 @@ class Step5ModelsAndPoliciesTest {
         val def = FieldPolicy.DEFAULT
         assertFalse(def.isSensitiveField)
         assertTrue(def.allowPrivateSnippets)
-        assertTrue(def.allowTelemetry)
-
-        val priv = def.copy(isIncognitoField = true, allowPrivateSnippets = false, allowTelemetry = false)
-        assertTrue(priv.isSensitiveField)
-        assertFalse(priv.allowPrivateSnippets)
-        assertFalse(priv.allowTelemetry)
+        assertNull(def.contentWithheld)
+        assertTrue(def.copy(isIncognitoField = true).isSensitiveField)
     }
 
     @Test
@@ -187,9 +183,6 @@ class Step5ModelsAndPoliciesTest {
             assertFalse(pw.allowSuggestions)
             assertFalse(pw.allowAutoCorrect)
             assertFalse(pw.allowAnalysis)
-            assertFalse(pw.allowTelemetry)
-            assertFalse(pw.allowAi)
-            assertFalse(pw.allowClipboardCapture)
             assertFalse(pw.allowPrivateSnippets)
             assertNotNull(pw.disabledReason)
         }
@@ -206,8 +199,6 @@ class Step5ModelsAndPoliciesTest {
         )
         assertTrue(incog.isIncognitoField)
         assertTrue(incog.isSensitiveField)
-        assertFalse(incog.allowTelemetry)
-        assertFalse(incog.allowAi)
         assertFalse(incog.allowPrivateSnippets)
         assertTrue(incog.allowSuggestions)
         assertTrue(incog.allowAutoCorrect)

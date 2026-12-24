@@ -6,7 +6,7 @@ Kotlin + Rust JNI (ART AOT compiled + native `libharper_jni.so`, zero JavaScript
 offline slide QWERTY (`SwipeDecoder`), persistent manual-stop buffered voice dictation (`VoiceDictationController`),
 in-app `KeyboardTrainerActivity` (`DRILL` telemetry isolated from personal models), persistent SQLite clipboard
 history (text + images), a 21-layout canonical catalog (`C<N> = 26 - letterKeyCount`, geometry-only `geometry_id`,
-telemetry schema v8 `layout_lineage`, including lower-right `C15E Arc` and `C16E Arc` grouped and placed by
+telemetry `layout_lineage`, including lower-right `C15E Arc` and `C16E Arc` grouped and placed by
 `scripts/optimize-ergonomic-layout.py`), and a native McPhee engine (`HunspellDictionary` + `McPheeEngine` +
 `PersonalFormIndex` DB v3 personal style rules + offline Rust `harper-core 3.3` POS-tagged grammar engine via
 `HarperGrammarBridge`) over bundled Hunspell (`en_US` + `en_US_2026`), frequency (`en-30k`), bigram (`en-bigrams`),
@@ -23,8 +23,8 @@ and cross-platform McPhee architectural principles live in
 This project exists to build and continually improve `@ernop`'s personal input
 and correction system across every device (Android phone now, then Linux PC on
 Ubuntu and Windows laptop) using a closed telemetry-and-evaluation loop: collect
-structured typing/correction telemetry on device (skipping password fields and
-locked Direct Boot), pull and analyze real accepts/reverts/ignores/offsets in
+structured typing/correction telemetry on device (nothing typed in password, number,
+no-learning or still-locked fields), pull and analyze real accepts/reverts/ignores/offsets in
 `eval/data/` outside git, convert real failures into automated tests, and keep
 improving unrestricted multi-edit, length-changing, real-word neighbor, and
 contextual algorithms per modality. See [PLAN.md](PLAN.md) for the full north
@@ -120,10 +120,15 @@ python3 ../mybrowser/utilities/pc-typing-telemetry/eval_pc_telemetry.py
   unloaded content in any UI panel or strip.
 - **Causal telemetry, schema/geometry parity, and decoupled personal knowledge.** Every
   correction, revert, undo, and UI click carries a causal `operation_id` (and `target_operation_id`
-  on reverts/undos) with verified post-commit `outcome` (`applied`, `no_op`, `editor_rejected`,
-  `aborted_*`) and monotonic `event_mono_ms`. Whenever adding/editing a `QwertyDesign`, regenerate
-  `eval/layout-geometry.json` (`LayoutGeometryParityTest` enforces Kotlin↔Python parity). Keep
-  durable user knowledge (`PersonalKnowledgeStore`) strictly separate from diagnostic telemetry
+  on reverts/undos), monotonic `event_mono_ms`, and the `outcome` the field showed after the edit:
+  `applied`, `no_op`, `editor_rejected`, `unverified`, or `aborted*` when nothing was sent. An edit
+  goes through `replaceAroundCaretVerified` or `replacePlannedVerified`, and a dictation through
+  `commitVoiceDictation`, which read the field back; an editor's `true` proves nothing. Whenever
+  adding/editing a `QwertyDesign`, regenerate
+  `eval/layout-geometry.json` (`LayoutGeometryParityTest` enforces Kotlin↔Python parity). A change
+  to the telemetry tables gets a new version and step in `TelemetrySchema.kt` and its exported
+  `eval/telemetry-schema/v<n>.json`; `scripts/test_telemetry_schema.py` runs every upgrade in real
+  SQLite. Keep durable user knowledge (`PersonalKnowledgeStore`) strictly separate from diagnostic telemetry
   (`TelemetryStore`), and pull device DBs exclusively via `./scripts/pull-telemetry.sh` (atomic
   on-device snapshot + `PRAGMA integrity_check`).
 - **Never auto-fix repetitions.** `echo` and `obscure` chips jump between
@@ -131,6 +136,14 @@ python3 ../mybrowser/utilities/pc-typing-telemetry/eval_pc_telemetry.py
   stays the author's job.
 - **Fail closed on text edits.** Always verify the live `ExtractedText` slice
   matches `expectedOriginal` before calling `setSelection` + `commitText`.
+- **One decision about field content.** `FieldPolicy.contentWithheld` alone decides whether a
+  field's text may be stored, learned from, or sent to an AI provider (withheld: password; number,
+  phone and date-time; no-learning; locked; plus any field a private clip was pasted into). Every new
+  path that takes text out of a field asks `isContentWithheld()` first (`ContentWithheldTest`).
+- **Every edit goes through `currentInputConnection`.** It ticks the edit clock
+  (`EditCountingInputConnection`), so a field read that an edit overtook is not applied, and it counts
+  what the keyboard sends (`MeteredInputConnection`), which is how `EnteredText` tells the user's text
+  from text the app put into the field. An edit that reaches the app another way is recorded as the app's.
 - **Privacy-safe logging.** Never log typed prose, field contents, private snippets, or clipboard
   items to Logcat; log only structured error codes, counts, and timings.
 - **No silent fallbacks or env-var config.** Keep configuration in

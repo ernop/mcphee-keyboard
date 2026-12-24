@@ -618,7 +618,7 @@ def keep_written(toks: List[str], sids: Iterable[int], remaining: Dict[int, Coun
 
 
 # Why phone text was left out: a whole text for the first four, single words of a text otherwise.
-PHONE_LEFT_OUT = ("no_session", "practice_or_own_app", "spans_the_window", "nothing_the_keyboard_wrote",
+PHONE_LEFT_OUT = ("no_session", "practice_or_number_field", "spans_the_window", "nothing_the_keyboard_wrote",
                   "words_the_keyboard_did_not_write")
 
 
@@ -684,7 +684,7 @@ def mine_phone_telemetry(
             if end < lo or start >= hi:
                 continue
             if not sids <= organic:
-                reason = "practice_or_own_app"
+                reason = "practice_or_number_field"
             elif start < lo or end >= hi:
                 reason = "spans_the_window"
             else:

@@ -22,6 +22,9 @@ from pathlib import Path
 from typing import Callable, Counter, Dict, Iterable, List, Optional, Set, Tuple
 
 OWN_PACKAGE = "com.fuseki.mcpheekeyboard"
+# Input classes of number, phone and date-time fields (`FieldPolicy.NUMBER_CLASSES`): codes and card
+# numbers are typed there, and the app recorded them before schema v9.
+NUMBER_CLASSES = (2, 3, 4)
 
 # What an applied correction does to the length of the field: its word replaces the one before it, is
 # put in beside it, or takes it away. A Space or Backspace pressed for it is a key event of its own.
@@ -79,13 +82,15 @@ _PHONE_HAND_KINDS = ("tap_suggestion_accepted", "backward_fix_accepted", "backwa
 
 def organic_session(alias: str) -> str:
     """SQL condition: the phone session `alias` is ordinary typing in another app, the phone's own rule
-    (`TelemetryStore.organicSession`). Practice in the app and its playground are left out."""
+    (`LearningQueries.organicSession`). Practice in the app, its playground and number fields are left out."""
     return (f"(COALESCE({alias}.session_origin, 'organic') = 'organic'"
-            f" AND COALESCE({alias}.app_package, '') != '{OWN_PACKAGE}')")
+            f" AND COALESCE({alias}.app_package, '') != '{OWN_PACKAGE}'"
+            f" AND COALESCE({alias}.input_type, 0) & 15 NOT IN ({', '.join(map(str, NUMBER_CLASSES))}))")
 
 
 def session_origin(row: sqlite3.Row, sess_cols: Set[str]) -> str:
-    """Where a session was typed: "organic" exactly where `organic_session` holds, else where in this app.
+    """Where a session was typed: "organic" exactly where `organic_session` holds, else where in this app,
+    or "number_field".
 
     Before v8 no origin was recorded, and the v8 migration tags every older session organic,
     this app's own playground included, so a session typed in this app is playground practice.
@@ -95,6 +100,8 @@ def session_origin(row: sqlite3.Row, sess_cols: Set[str]) -> str:
         return recorded
     if row["app_package"] == OWN_PACKAGE:
         return "playground"
+    if (row["input_type"] or 0) & 15 in NUMBER_CLASSES:
+        return "number_field"
     return "organic"
 
 
@@ -206,7 +213,8 @@ def session_texts(phone_db: Path) -> List[SessionText]:
     Since schema v9 the app measures it: `entered_text`, valid where `entered_text_basis` is 'measured'.
     Before that only the field's whole text at the end was recorded. It counts as entered when it is no
     longer, white space at both ends aside, than the `accounted_length` of the session's own events, and
-    is left out whole otherwise. Text typed in this app itself (practice) is always left out.
+    is left out whole otherwise. Text typed in this app itself (practice) or in a number field is always
+    left out.
     A session in which nothing was entered is not listed."""
     con = sqlite3.connect(f"file:{phone_db}?mode=ro", uri=True)
     con.row_factory = sqlite3.Row
@@ -232,8 +240,9 @@ def session_texts(phone_db: Path) -> List[SessionText]:
         if text is not None and not text.strip():
             continue
         origin = session_origin(row, columns)
-        if origin != "organic":
-            text, left_out = None, f"typed in this app ({origin})"
+        if origin != "organic" and not withheld:
+            where = "a number field" if origin == "number_field" else f"this app ({origin})"
+            text, left_out = None, f"typed in {where}"
         stored = final_text if text is None else text
         out.append(SessionText(row["id"], text, left_out, len(stored.split()) if stored.strip() else None))
     return out

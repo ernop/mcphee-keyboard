@@ -40,7 +40,7 @@ class VoiceServiceWiringTest {
         assertEquals(1, commit.count("ic.commitText("))
         val after = commit.substringAfter("ic.commitText(")
         assertEquals(1, after.count("readVoiceTargetSnapshot(ic)"))
-        assertInOrder(after, "readVoiceTargetSnapshot(ic)", "TextEditPlanner.judgeVoiceInsert(target, formatted, post)", "keepOnDeck(", "moveDraftToLast(spoken)")
+        assertInOrder(after, "readVoiceTargetSnapshot(ic)", "TextEditPlanner.judgeVoiceInsert(target, formatted, post)", "keepOnDeck(", "moveDraftToLast(")
         // Only a refused commit or an unchanged field keeps the words on the deck.
         assertEquals(1, after.count("keepOnDeck("))
         assertTrue("if (!accepted || outcome == TextEditPlanner.ReplacementOutcome.NO_OP) {" in after)
@@ -95,6 +95,17 @@ class VoiceServiceWiringTest {
         assertInOrder(body("onToggleVoiceInput"), "if (currentFieldIsPassword) {", "if (currentFieldIsIncognito || currentFieldSawSensitivePaste) {", "voiceDraftStore.draft")
     }
 
+    /** VoiceDictationControllerTest and VoiceDraftStoreTest: such words never reach storage. */
+    @Test
+    fun wordsSpokenOrInsertedWhereContentIsWithheldAreMarked() {
+        assertTrue("isContentWithheld = ::isContentWithheld," in body("onCreate"))
+        assertInOrder(
+            body("commitVoiceDictation"),
+            "val withheld = isContentWithheld() || finished.segments.any { it.withheld }",
+            "moveDraftToLast(VoiceSegment(spoken, withheld = withheld))",
+        )
+    }
+
     @Test
     fun aNoticeIsShownOnTheDeckAmongTheSuggestionsOrAsAToast() {
         assertInOrder(
@@ -123,7 +134,7 @@ class VoiceServiceWiringTest {
         assertInOrder(
             body("recordVoiceDictation"),
             "if (dictation.origin == VoiceDraftOrigin.LAST_DICTATION) return",
-            "if (!shouldRecordTelemetry() || currentFieldPolicy.isNumericOrCodeField) return",
+            "if (!shouldRecordTelemetry()) return",
             "telemetryRepository?.recordVoiceDictation(",
         )
     }

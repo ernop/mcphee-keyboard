@@ -25,9 +25,9 @@ central direction of the project:
 
 1. **Continuous telemetry collection:** Record structured session, touch
    coordinate, glide trajectory, offered suggestion, accept, ignore, revert,
-   undo, and manual edit outcomes locally on device (never inside password
-   fields or locked Direct Boot state, and never committing private databases or
-   logging prose to Logcat). Live on Android in `mcphee_telemetry.db` via
+   undo, and manual edit outcomes locally on device (never the content of password,
+   number, no-learning or still-locked fields, and never committing private databases
+   or logging prose to Logcat). Live on Android in `mcphee_telemetry.db` via
    `TelemetryStore` and `TelemetryRepository`, pulled privately to `eval/data/`
    with `./scripts/pull-telemetry.sh` and inspected via `scripts/eval-telemetry.py`.
 2. **Data-driven failure mining and evaluation:** Measure auto-correct survival,

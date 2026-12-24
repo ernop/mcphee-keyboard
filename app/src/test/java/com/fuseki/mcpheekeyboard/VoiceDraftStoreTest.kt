@@ -3,6 +3,7 @@ package com.fuseki.mcpheekeyboard
 import android.content.SharedPreferences
 import com.fuseki.mcpheekeyboard.voice.VoiceDraft
 import com.fuseki.mcpheekeyboard.voice.VoiceDraftStore
+import com.fuseki.mcpheekeyboard.voice.VoiceSegment
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -86,20 +87,34 @@ class VoiceDraftStoreTest {
         val store = VoiceDraftStore(prefs)
         store.save(marked)
         val before = prefs.commits
-        assertTrue(store.moveDraftToLast(marked.text))
+        assertTrue(store.moveDraftToLast(VoiceSegment(marked.text)))
         assertEquals("no moment without the words in storage", 1, prefs.commits - before)
         for (s in listOf(store, VoiceDraftStore(prefs))) {
             assertNull(s.draft)
-            assertEquals(marked.text, s.lastDictation)
+            assertEquals(VoiceSegment(marked.text), s.lastDictation)
         }
 
         // The next draft, and discarding it, leave the last dictation alone; the next insert replaces it.
         store.save(VoiceDraft("next"))
         store.save(null)
-        assertEquals(marked.text, VoiceDraftStore(prefs).lastDictation)
+        assertEquals(VoiceSegment(marked.text), VoiceDraftStore(prefs).lastDictation)
         store.save(VoiceDraft("next"))
-        store.moveDraftToLast("next")
-        assertEquals("next", VoiceDraftStore(prefs).lastDictation)
+        store.moveDraftToLast(VoiceSegment("next"))
+        assertEquals(VoiceSegment("next"), VoiceDraftStore(prefs).lastDictation)
+    }
+
+    @Test
+    fun aWithheldDictationIsTheLastOneWithoutReachingStorage() {
+        val prefs = FakePrefs()
+        val store = VoiceDraftStore(prefs)
+        store.moveDraftToLast(VoiceSegment("said before"))
+        store.save(VoiceDraft("one two"))
+        val code = VoiceSegment("forty two", withheld = true)
+        assertTrue(store.moveDraftToLast(code))
+        assertEquals(code, store.lastDictation)
+        // It took the place of the one before, which is no longer the last.
+        assertEquals(emptyMap<String, String?>(), prefs.stored)
+        assertNull(VoiceDraftStore(prefs).lastDictation)
     }
 
     @Test
@@ -109,7 +124,7 @@ class VoiceDraftStoreTest {
         store.save(VoiceDraft("one"))
         prefs.writable = false
         assertFalse(store.save(VoiceDraft("one two")))
-        assertFalse(store.moveDraftToLast("one two"))
+        assertFalse(store.moveDraftToLast(VoiceSegment("one two")))
         assertEquals("what storage holds, not what was asked of it", VoiceDraft("one"), store.draft)
         assertNull(store.lastDictation)
         prefs.writable = true

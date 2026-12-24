@@ -1,5 +1,6 @@
 package com.fuseki.mcpheekeyboard
 
+import com.fuseki.mcpheekeyboard.telemetry.TelemetrySchema
 import com.fuseki.mcpheekeyboard.telemetry.VoiceDictationTable
 import com.fuseki.mcpheekeyboard.voice.VoiceSegment
 import com.fuseki.mcpheekeyboard.voice.VoiceSessionSnapshot
@@ -11,11 +12,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
 
 class VoiceDictationTableTest {
-
-    private val source = listOf(File("src/main/java"), File("app/src/main/java")).first { it.isDirectory }
 
     private val said = VoiceSessionSnapshot(
         sessionId = 1L,
@@ -89,11 +87,8 @@ class VoiceDictationTableTest {
 
     @Test
     fun newAndExistingDatabasesGetTheSameTable() {
-        val store = File(source, "com/fuseki/mcpheekeyboard/telemetry/TelemetryStore.kt").readText()
-        val create = store.substringAfter("override fun onCreate(").substringBefore("\n    }\n")
-        val upgrade = store.substringAfter("override fun onUpgrade(").substringBefore("\n    }\n")
-        assertTrue("db.execSQL(VoiceDictationTable.CREATE)" in create)
-        assertTrue("if (oldVersion < 9) db.execSQL(VoiceDictationTable.CREATE)" in upgrade)
+        assertEquals(1, TelemetrySchema.create.count { it == VoiceDictationTable.CREATE })
+        assertEquals(listOf(9), TelemetrySchema.steps.filter { VoiceDictationTable.CREATE in it.statements }.map { it.version })
         assertTrue(VoiceDictationTable.CREATE.startsWith("CREATE TABLE IF NOT EXISTS voice_dictations ("))
     }
 }

@@ -61,11 +61,15 @@ data class VoiceSessionSnapshot(
     val wordCount: Int get() = draft.wordCount + WritingArchiveHelper.countWords(currentPartial)
 
     /**
-     * What a restart should recover: exactly the unsent words of an active session, else nothing.
-     * The last dictation was inserted before, and is stored as that.
+     * What a restart should recover: exactly the unsent words of an active session that may be
+     * stored, else nothing. The last dictation was inserted before, and is stored as that.
      */
     val persistableDraft: VoiceDraft?
-        get() = if (isActive && origin != VoiceDraftOrigin.LAST_DICTATION) draft.takeIf { it.text.isNotEmpty() } else null
+        get() = if (isActive && origin != VoiceDraftOrigin.LAST_DICTATION) {
+            VoiceTextFormatter.joinSegments(segments.filterNot { it.withheld }).takeIf { it.text.isNotEmpty() }
+        } else {
+            null
+        }
 }
 
 /** Pure-Kotlin dictation text formatting, segment stitching, and SpeechRecognizer error mapping. */
@@ -230,19 +234,34 @@ class VoiceDictationController internal constructor(
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     private val elapsedMs: () -> Long = { System.nanoTime() / 1_000_000L },
     private val isOrdinaryWord: (String) -> Boolean = { false },
+    private val isContentWithheld: () -> Boolean = { false },
 ) {
 
-    /** [isOrdinaryWord] as in [VoiceTextFormatter.caseFirstWord]. */
-    constructor(context: Context, isOrdinaryWord: (String) -> Boolean, callback: Callback) :
-        this(context, isOrdinaryWord, callback, Handler(Looper.getMainLooper()))
+    /**
+     * [isOrdinaryWord] as in [VoiceTextFormatter.caseFirstWord]; [isContentWithheld]: the field in
+     * use now keeps its content out of storage.
+     */
+    constructor(
+        context: Context,
+        isOrdinaryWord: (String) -> Boolean,
+        isContentWithheld: () -> Boolean,
+        callback: Callback,
+    ) : this(context, isOrdinaryWord, isContentWithheld, callback, Handler(Looper.getMainLooper()))
 
     // A Handler removes only the callbacks it posted itself, so posting and removal share one.
-    private constructor(context: Context, isOrdinaryWord: (String) -> Boolean, callback: Callback, handler: Handler) : this(
+    private constructor(
+        context: Context,
+        isOrdinaryWord: (String) -> Boolean,
+        isContentWithheld: () -> Boolean,
+        callback: Callback,
+        handler: Handler,
+    ) : this(
         factory = AndroidVoiceEngineFactory(context),
         callback = callback,
         scheduleDelay = { delayMs, r -> handler.postDelayed(r, delayMs) },
         cancelDelay = { r -> handler.removeCallbacks(r) },
         isOrdinaryWord = isOrdinaryWord,
+        isContentWithheld = isContentWithheld,
     )
 
     interface Callback {
@@ -276,6 +295,9 @@ class VoiceDictationController internal constructor(
     private var finishIntent: FinishIntent = FinishIntent.COMMIT
     private val segments = ArrayList<VoiceSegment>()
     private var latestPartial: String = ""
+
+    /** Of the field the microphone opened in. Its last words can arrive after another field has taken over. */
+    private var withheld: Boolean = false
     private var stopTimeoutRunnable: Runnable? = null
     private var rearmRunnable: Runnable? = null
 
@@ -543,6 +565,7 @@ class VoiceDictationController internal constructor(
         } ?: return fail("VOICE_SERVICE_UNAVAILABLE", "No speech recognition service available")
 
         recognizer = rec
+        withheld = isContentWithheld()
         timing = timing?.copy(engine = rec.engine)
         sessionState = if (isRearm) VoiceSessionState.REARMING else VoiceSessionState.STARTING
         emitSnapshot()
@@ -595,7 +618,7 @@ class VoiceDictationController internal constructor(
     private fun addSegment(words: String, confirmed: Boolean) {
         val before = VoiceTextFormatter.joinSegments(segments).text
         val cased = if (before.isEmpty()) words else VoiceTextFormatter.caseFirstWord(words, before, isOrdinaryWord)
-        segments.add(VoiceSegment(cased, confirmed))
+        segments.add(VoiceSegment(cased, confirmed, withheld))
         latestPartial = ""
     }
 

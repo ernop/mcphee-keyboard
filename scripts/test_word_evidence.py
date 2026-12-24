@@ -176,6 +176,14 @@ class SessionTextsTest(unittest.TestCase):
         self.assertEqual((None, "typed in this app (trainer)"), self.judge(
             "quick brown", typed, schema=9, origin="trainer", entered_text="quick brown", entered_text_basis="measured"))
 
+    def test_number_fields_are_left_out_whoever_recorded_them(self):
+        typed = presses("4111 1111")
+        for input_type in (2, 0x2002, 3, 4):
+            self.assertEqual((None, "typed in a number field"), self.judge("4111 1111", typed, input_type=input_type))
+        # Since v9 the app stores nothing of them but this row.
+        self.assertEqual((None, "content not stored (number)"),
+                         self.judge(None, schema=9, input_type=2, content_withheld="number"))
+
     def test_sessions_in_which_nothing_was_entered_are_not_listed(self):
         db = self.db()
         db.session("", ())
@@ -254,6 +262,8 @@ class SessionTextsTest(unittest.TestCase):
         for origin in ("organic", "trainer", "playground"):
             for package in ("com.example.notes", word_evidence.OWN_PACKAGE, None):
                 db.session("hello", package=package, origin=origin)
+        for number_field in (2, 0x2002, 3, 4, 0x24):
+            db.session("4111", input_type=number_field)
         db.con.row_factory = sqlite3.Row
         columns = word_evidence._session_columns(db.con)
         ordinary = {row["id"] for row in db.con.execute(

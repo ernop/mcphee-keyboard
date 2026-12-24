@@ -56,6 +56,7 @@ class VoiceDictationControllerTest {
     private class Bench : VoiceEngineFactory, VoiceDictationController.Callback {
         var permission = true
         var available = true
+        var withheld = false
         var stopError: Throwable? = null
         var onStart: (Mic) -> Unit = {}
         val mics = mutableListOf<Mic>()
@@ -106,6 +107,7 @@ class VoiceDictationControllerTest {
             clockMs = { wallMs },
             elapsedMs = { upMs },
             isOrdinaryWord = { VoiceTextFormatter.isOrdinaryWord(it, TestLexiconAssets.dict2026Hunspell) },
+            isContentWithheld = { withheld },
         )
         val now: VoiceSessionSnapshot get() = controller.snapshot()
         val state: VoiceSessionState get() = now.state
@@ -731,6 +733,32 @@ class VoiceDictationControllerTest {
         val recovered = Bench()
         assertTrue(recovered.controller.showPaused(listOf(VoiceSegment("never sent")), VoiceDraftOrigin.RECOVERED, timing = null))
         assertEquals(VoiceDraft("never sent"), recovered.snapshots.last().persistableDraft)
+    }
+
+    @Test
+    fun wordsOfAWithheldFieldStayOnTheDeckAndOutOfTheSavedDraft() {
+        val bench = Bench().listening("one")
+        val saved = { bench.snapshots.last().persistableDraft }
+        // A number field takes over before the recognizer has finished the last words.
+        bench.controller.setAside()
+        bench.withheld = true
+        bench.mic.final("two")
+        assertEquals(VoiceDraft("one two"), saved())
+        assertTrue(bench.controller.resume())
+        bench.mic.ready()
+        bench.mic.segment("forty")
+        assertEquals(VoiceDraft("one two"), saved())
+        // And the other way round.
+        bench.controller.setAside()
+        bench.withheld = false
+        bench.mic.final("five")
+        assertEquals("one two forty five", bench.text)
+        assertEquals(VoiceDraft("one two"), saved())
+        assertTrue(bench.controller.resume())
+        bench.mic.ready()
+        bench.mic.segment("three")
+        assertEquals(VoiceDraft("one two three"), saved())
+        assertEquals(listOf("forty", "five"), bench.now.segments.filter { it.withheld }.map { it.text })
     }
 
     // ---- How long it took ----

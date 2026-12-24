@@ -21,8 +21,11 @@ class VoiceDraftStore internal constructor(private val prefs: SharedPreferences)
     }
         private set
 
-    /** Insertable again until the next dictation replaces it, since no read of a field proves what it kept. */
-    var lastDictation: String? = prefs.getString(KEY_LAST, null)
+    /**
+     * Insertable again until the next dictation replaces it, since no read of a field proves what it
+     * kept. A withheld one is known to this process only.
+     */
+    var lastDictation: VoiceSegment? = prefs.getString(KEY_LAST, null)?.let { VoiceSegment(it) }
         private set
 
     /** Writes [next], or deletes the draft when null, and returns whether that reached storage. */
@@ -33,11 +36,13 @@ class VoiceDraftStore internal constructor(private val prefs: SharedPreferences)
         return true
     }
 
-    /** The draft was inserted: [text] becomes the last dictation in the same write that deletes the draft. */
-    fun moveDraftToLast(text: String): Boolean {
-        if (!prefs.edit().putDraft(null).putString(KEY_LAST, text).commit()) return false
+    /** The draft was inserted: [inserted] becomes the last dictation in the same write that deletes the draft. */
+    fun moveDraftToLast(inserted: VoiceSegment): Boolean {
+        val write = prefs.edit().putDraft(null)
+        if (inserted.withheld) write.remove(KEY_LAST) else write.putString(KEY_LAST, inserted.text)
+        if (!write.commit()) return false
         draft = null
-        lastDictation = text
+        lastDictation = inserted
         return true
     }
 
