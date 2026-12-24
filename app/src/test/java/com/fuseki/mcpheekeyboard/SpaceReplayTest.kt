@@ -232,8 +232,11 @@ class SpaceReplayTest {
             imimmqqdoa it is qqaa -> glimmerbox it is qqaa
             doaqs qqaa -> boxes qqaa
             zorblst wobblefisg -> zorblat wobblefish
-            doaqs qqaa a yqaq to yqaq to yqaq to yqaq -> foxes Wexa a year to hear to hear to year
+            doaqs qqaa a yqaq to yqaq yqaq to yqaq -> foxes Wexa a year to hear year to year
             dadq dadq too to too -> babe fade top to too
+            my Dqian -> my Brian
+            My Dqian -> My Began
+            one -> one
             """.trimIndent(),
             fields.joinToString("\n") { words ->
                 "${words.joinToString(" ") { it.first.word }} -> ${words.joinToString(" ") { it.second.written }}"
