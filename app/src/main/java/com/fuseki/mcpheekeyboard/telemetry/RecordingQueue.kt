@@ -39,7 +39,7 @@ data class RecordingProblem(val reason: String, val sinceMs: Long, val lost: Int
  *
  * A session's row is written by the first of its writes that succeeds, so a session that could not
  * start is recorded from the moment writing works again. [R] holds what the session's later rows
- * refer to, all of it in one database file.
+ * refer to, all of it in one database file. A session whose content is withheld is its row alone.
  */
 internal class RecordingQueue<R : Any>(
     private val executor: Executor,
@@ -50,7 +50,7 @@ internal class RecordingQueue<R : Any>(
     /** Writes into the recording itself that a part of it is missing. */
     private val recordGap: (RecordingProblem) -> Unit,
 ) {
-    private inner class Session(val token: Long, val insert: () -> R) {
+    private inner class Session(val token: Long, val withheld: Boolean, val insert: () -> R) {
         private var rows: R? = null
         private var generation = 0
 
@@ -78,34 +78,41 @@ internal class RecordingQueue<R : Any>(
     val problems: SharedFlow<RecordingProblem> = startedProblems.asSharedFlow()
 
     /** Starts the session whose row [insert] writes; [supersede] ends one that is still open. */
-    fun open(supersede: (R) -> Unit, insert: () -> R): Long {
+    fun open(withheld: Boolean, supersede: (R) -> Unit, insert: () -> R): Long {
         val token = tokens.incrementAndGet()
         executor.execute {
             session?.let { previous -> attempt("session_superseded") { supersede(previous.rows()) } }
-            val next = Session(token, insert)
+            val next = Session(token, withheld, insert)
             session = next
             attempt("session_start") { next.rows() }
         }
         return token
     }
 
-    /** Runs [write] unless session [token] is over; 0 is no session. */
+    /** Runs [write] unless session [token] is over or its content withheld; 0 is no session. */
     fun inSession(token: Long, what: String, write: (R) -> Unit) {
         if (token == 0L) return
         executor.execute {
             val open = session?.takeIf { it.token == token }
-            if (open == null) {
-                log("TELEMETRY_DROPPED_SESSION_MISMATCH what=$what", null)
-            } else {
-                attempt(what) { write(open.rows()) }
+            when {
+                open == null -> log("TELEMETRY_DROPPED_SESSION_MISMATCH what=$what", null)
+                open.withheld -> log("TELEMETRY_DROPPED_CONTENT_WITHHELD what=$what", null)
+                else -> attempt(what) { write(open.rows()) }
             }
         }
     }
 
     /** Runs [end], after which the session takes no more writes. */
     fun close(token: Long, end: (R) -> Unit) {
-        inSession(token, "session_end", end)
-        executor.execute { session = session?.takeIf { it.token != token } }
+        executor.execute {
+            val open = session?.takeIf { it.token == token }
+            if (open == null) {
+                log("TELEMETRY_DROPPED_SESSION_MISMATCH what=session_end", null)
+            } else {
+                attempt("session_end") { end(open.rows()) }
+                session = null
+            }
+        }
     }
 
     /** Runs a write that belongs to no session. */

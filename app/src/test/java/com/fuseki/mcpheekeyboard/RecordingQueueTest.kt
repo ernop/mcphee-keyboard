@@ -48,7 +48,7 @@ class RecordingQueueTest {
         },
     )
 
-    private fun open(): Long = queue.open(supersede = { put("$it: superseded") }) {
+    private fun open(withheld: Boolean = false): Long = queue.open(withheld, supersede = { put("$it: superseded") }) {
         put("session ${sessions + 1}")
         ++sessions
     }
@@ -138,6 +138,18 @@ class RecordingQueueTest {
         val second = open()
         key(second, "b")
         assertEquals(listOf("session 1", "1: superseded", "session 2", "2: b"), database.rows)
+    }
+
+    @Test
+    fun aSessionWithWithheldContentIsItsRowAlone() {
+        val code = open(withheld = true)
+        key(code, "1")
+        queue.inSession(code, "draft") { put("$it: 123456") }
+        close(code)
+        key(open(), "a")
+        assertEquals(listOf("session 1", "1: end", "session 2", "2: a"), database.rows)
+        assertNull(queue.problem.value)
+        assertEquals(listOf("key", "draft").map { "TELEMETRY_DROPPED_CONTENT_WITHHELD what=$it" }, log)
     }
 
     @Test

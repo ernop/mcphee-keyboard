@@ -153,7 +153,8 @@ data class TrainingKeyStatRecord(
  *   keyboard configuration (layout, height, number row, touch adaptation, calibration readiness,
  *   haptics, slide, autocorrect, autocap, viewport, orientation, phone tilt), open/close reasons,
  *   border-scrubbed final text, and the `schema_version` it was recorded under (NULL before v6),
- *   which says what that session could record (e.g. `press_cancel` rows need 6)
+ *   which says what that session could record (e.g. `press_cancel` rows need 6). In a field whose
+ *   content is withheld this row is the only one, and `content_withheld` says why (`ContentWithheld`)
  * - `key_events`: full press/release timestamps (`event_mono_ms`, `down_ts_ms`, `up_ts_ms`,
  *   `duration_ms`), touch coordinates, contact ellipse (`touch_angle_rad`, `touch_major_px`,
  *   `touch_minor_px`, `touch_pressure`), `pointer_id`, `gesture_id`, `repeat_index`,
@@ -275,6 +276,7 @@ class TelemetryStore private constructor(context: Context, private val damaged: 
         openReason: String? = null,
         sessionOrigin: String = SESSION_ORIGIN_ORGANIC,
         trainingRunId: String? = null,
+        contentWithheld: String? = null,
     ): Long {
         val values = ContentValues().apply {
             put("started_at_ms", startedAtMs)
@@ -305,6 +307,9 @@ class TelemetryStore private constructor(context: Context, private val damaged: 
             put("schema_version", TelemetrySchema.VERSION)
             put("session_origin", sessionOrigin)
             if (trainingRunId != null) put("training_run_id", trainingRunId)
+            put("content_withheld", contentWithheld)
+            // The row's own end replaces this, unless the session is never closed.
+            put("entered_text_basis", if (contentWithheld != null) "unknown:content_withheld" else "unknown:session_not_closed")
         }
         return writableDatabase.insertOrThrow(TABLE_SESSIONS, null, values)
     }

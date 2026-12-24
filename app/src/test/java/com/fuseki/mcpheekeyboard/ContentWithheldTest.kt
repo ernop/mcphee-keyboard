@@ -105,6 +105,28 @@ class ContentWithheldTest {
         assertEquals(setOf("KeyboardService.kt", "HandwritingOutputActivity.kt"), callers)
     }
 
+    /** RecordingQueueTest: such a session takes no write but its own row. */
+    @Test
+    fun aWithheldFieldIsRecordedAsASessionThatSaysWhy() {
+        val open = ServiceSource.function("openTelemetrySessionIfNeeded")
+        assertTrue("contentWithheld = currentFieldPolicy.contentWithheld," in open)
+        assertTrue("a private paste is not followed by another session", "currentFieldSawSensitivePaste) return" in open)
+        val repository = ServiceSource.main.resolve("telemetry/TelemetryRepository.kt").readText()
+        assertTrue("withheld = contentWithheld != null," in repository)
+        assertTrue("contentWithheld = contentWithheld?.code," in repository)
+    }
+
+    @Test
+    fun everythingElseIsRecordedOnlyWhereContentMayBeStored() {
+        assertTrue("!isContentWithheld() &&" in ServiceSource.function("shouldRecordTelemetry"))
+        val writes = Regex("""telemetryRepository\?\.(record|mark|resolve)\w+\(""")
+        val asks = Regex("""shouldRecordTelemetry\(\)|recordTelem\b""")
+        for ((name, body) in ServiceSource.functions) {
+            val write = writes.find(body)?.range?.first ?: continue
+            assertTrue("$name records without asking", (asks.find(body)?.range?.first ?: Int.MAX_VALUE) < write)
+        }
+    }
+
     @Test
     fun aPrivatePasteStopsEveryAiRequestStillRunning() {
         val body = ServiceSource.function("markSensitivePasteForCurrentField")

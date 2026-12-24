@@ -5,6 +5,7 @@ import android.os.Looper
 import com.fuseki.mcpheekeyboard.PrefsStore
 import com.fuseki.mcpheekeyboard.knowledge.TypedCounts
 import com.fuseki.mcpheekeyboard.mcphee.AndroidMcPheeLogger
+import com.fuseki.mcpheekeyboard.mcphee.ContentWithheld
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
@@ -111,8 +112,10 @@ class TelemetryRepository private constructor(context: Context) {
         openReason: String? = null,
         sessionOrigin: String = TelemetryStore.SESSION_ORIGIN_ORGANIC,
         trainingRunId: String? = null,
+        contentWithheld: ContentWithheld? = null,
     ): Long {
         return queue.open(
+            withheld = contentWithheld != null,
             supersede = { old -> store.endSession(old.sessionId, startedAtMs, null, null, closeReason = "superseded") },
         ) {
             val sessionId = store.startSession(
@@ -143,6 +146,7 @@ class TelemetryRepository private constructor(context: Context) {
                 openReason = openReason,
                 sessionOrigin = sessionOrigin,
                 trainingRunId = trainingRunId,
+                contentWithheld = contentWithheld?.code,
             )
             SessionRows(sessionId)
         }

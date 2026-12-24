@@ -1163,8 +1163,10 @@ class KeyboardService :
         }
     }
 
+    /** A field whose content is withheld gets its session row and nothing else ([shouldRecordTelemetry]). */
     private fun openTelemetrySessionIfNeeded(openReason: String = "lazy") {
-        if (!shouldRecordTelemetry()) return
+        // The session a private clip was pasted into has ended; its field is recorded no further.
+        if (!isUserUnlocked() || !prefsStore.telemetryEnabled || currentFieldSawSensitivePaste) return
         val repo = telemetryRepository ?: return
         telemetrySessionOpen = true
         currentWordSeq = 1
@@ -1214,6 +1216,7 @@ class KeyboardService :
             openReason = openReason,
             sessionOrigin = sessionOrigin,
             trainingRunId = activeTrainerSpec?.runId,
+            contentWithheld = currentFieldPolicy.contentWithheld,
         )
     }
 
