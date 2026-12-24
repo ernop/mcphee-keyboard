@@ -111,12 +111,14 @@ class WordEndTest {
     private fun TapStreamBuffer.type(letters: String) = letters.forEach { recordChar(it, SwipePoint(0f, 0f)) }
 
     @Test
-    fun enterLeavesAWordThatWasNotTypedHere() {
+    fun enterLeavesAWordWithNoLetterTypedHere() {
         val astra = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.COMPACT_16_ASTRA)
         for (board in listOf(SwipeGeometry.DEFAULT_GEOMETRY, astra)) {
             assertMayChangeWord(enter = true, "tradgic", board) { type("tradgic") }
             assertMayChangeWord(enter = true, "tradgic", board) { type("c") }
-            assertMayChangeWord(enter = true, "tradgic", board) { putWhole("tradgic") }
+            assertMayChangeWord(enter = true, "tradgic", board) { putWhole("tradgi"); type("c") }
+            // Picked from the strip, swiped or dictated, also over the same letters typed.
+            assertMayChangeWord(enter = false, "tradgic", board) { type("tradgic"); putWhole("tradgic") }
             // Pasted, there from before, or filled in by the app while "tr" was being typed.
             assertMayChangeWord(enter = false, "tradgic", board) { }
             assertMayChangeWord(enter = false, "tradgic", board) { type("tr") }

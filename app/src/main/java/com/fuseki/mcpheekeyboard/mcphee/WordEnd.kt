@@ -58,11 +58,12 @@ internal sealed interface WordEnd {
             policy.allowAutoCorrect && !policy.isUriOrEmailField && !policy.isIncognitoField
 
         /**
-         * A word that was pasted, was there before or was filled in by the app holds no slip made here, so
-         * it stays. Letters that may only name keys still have to become a word.
+         * Only a word with a letter typed here can hold a slip. One that was picked, swiped, dictated or
+         * pasted, was there before or was filled in by the app stays. Letters that may only name keys still
+         * have to become a word.
          */
         override fun mayChangeWord(presses: List<TapStreamBuffer.Entry>, undecided: Boolean) =
-            undecided || presses.any { it.isKnown }
+            undecided || presses.any { it.isKnown && !it.whole }
 
         override fun written(word: String) = word
 
