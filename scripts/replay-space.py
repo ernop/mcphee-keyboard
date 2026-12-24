@@ -436,7 +436,7 @@ def run_kotlin(path: Path) -> Dict[int, dict]:
     """Puts the questions in `path` to the app's code: its answers, by number."""
     proc = subprocess.run(
         ["bash", "-c", 'source "$0"; init_android_toolchain; exec ./gradlew :app:testDebugUnitTest '
-         '--tests com.fuseki.mcpheekeyboard.SpaceReplayTest', str(SCRIPTS / "toolchain-env.sh")],
+         '--tests com.fuseki.mcpheekeyboard.SpaceReplayTest.answerForEveryRecordedWord', str(SCRIPTS / "toolchain-env.sh")],
         cwd=SCRIPTS.parent, env={**os.environ, "MCPHEE_SPACE_REPLAY": str(path)}, capture_output=True, text=True)
     if proc.returncode != 0:
         raise SystemExit(proc.stdout[-3000:] + proc.stderr[-3000:])
