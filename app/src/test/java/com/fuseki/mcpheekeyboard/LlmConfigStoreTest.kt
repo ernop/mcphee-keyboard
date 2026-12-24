@@ -142,6 +142,16 @@ class LlmConfigStoreTest {
         }
     }
 
+    /** Saving fields filled before a repair from the computer would undo it, keys included. */
+    @Test
+    fun settingsRepairedMeanwhileReplaceTheFieldsNobodyTypedIn() {
+        val resume = listOf(File("src/main/java"), File("app/src/main/java")).first { it.isDirectory }
+            .resolve("com/fuseki/mcpheekeyboard/SettingsActivity.kt").readText()
+            .substringAfter("override fun onResume()").substringBefore("\n    }\n")
+        assertTrue("if (aiFieldEntries() == filledAi) populateAiFields(currentLlmConfig)" in resume)
+        assertTrue("else renderAiStatus(currentLlmConfig)" in resume)
+    }
+
     private companion object {
         const val KEY = "sk-not-a-real-key-1234"
     }

@@ -220,7 +220,12 @@ class SettingsActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        val before = currentLlmConfig
         currentLlmConfig = llmConfigStore.load()
+        if (currentLlmConfig.copy(imageGen = null) != before.copy(imageGen = null)) {
+            // Repaired or pushed from the computer meanwhile: saving the old fields would undo that.
+            if (aiFieldEntries() == filledAi) populateAiFields(currentLlmConfig) else renderAiStatus(currentLlmConfig)
+        }
         populateImageGenFields(currentLlmConfig.effectiveImageGen(), selectedImgProvider)
         updateBuildInfo()
         updateKeyboardStatus()
