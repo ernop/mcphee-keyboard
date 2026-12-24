@@ -412,11 +412,11 @@ class Replay:
         })
         return number
 
-    def write(self, path: Path, candidates: bool) -> None:
+    def write(self, path: Path, candidates: bool, times: bool) -> None:
         """What SpaceReplayTest reads."""
         first = {"boards": [self.boards.to_kotlin(b) for b in self.boards.all], "words": list(self.words.values()),
                  **{part: [row for _, row in getattr(self.records, part)] for part in LEARNED_FROM},
-                 "candidates": candidates}
+                 "candidates": candidates, "times": times}
         with path.open("w", encoding="utf-8") as out:
             for line in (first, *sorted(self.groups.values(), key=lambda g: -len(g["typed"]))):
                 out.write(json.dumps(line) + "\n")
@@ -708,6 +708,15 @@ def report(found, prices, agreement, covered, truth) -> None:
     print(f"{truth['by_final_text']} words are judged by what stood there in the end: a wrong one nobody noticed counts as meant.")
 
 
+def time_spent(judged: List[Judged]) -> Dict[str, Dict[str, float]]:
+    """The microseconds that one decision took on this computer, at Space and for the row of suggestions."""
+    found = {}
+    for place, name in enumerate(("Space", "the row")):
+        times = sorted(word.answer["times"][place] for word in judged)
+        found[name] = {"middle": times[len(times) // 2], "99 of 100": times[len(times) * 99 // 100], "longest": times[-1]}
+    return found
+
+
 def moment(text: str) -> int:
     return int(datetime.datetime.fromisoformat(text).timestamp() * 1000)
 
@@ -755,6 +764,8 @@ def main() -> int:
                         '{"session": 1, "ts": 2, "typed": "teh", "accepted": ["the"], "kind": "slip"}, with the first three as '
                         f"in the file of --candidates, and the kind one of {', '.join(TRUTH_KINDS)}. A word that is not in it "
                         "is judged by what stood there in the end")
+    parser.add_argument("--times", action="store_true", help="Also measure how long one decision takes on this computer: a few "
+                        "minutes, best while it does nothing else")
     parser.add_argument("--json", type=Path, help="Write the counts here; they hold no words")
     parser.add_argument("--candidates", type=private_file,
                         help="Write every word with all the check weighed for it here: private text")
@@ -785,7 +796,7 @@ def main() -> int:
         return 1
     with tempfile.TemporaryDirectory(prefix="space-replay-") as temp:  # mode 0700
         path = Path(temp) / "input.jsonl"
-        replay.write(path, candidates=args.candidates is not None)
+        replay.write(path, candidates=args.candidates is not None, times=args.times)
         answers = run_kotlin(path)
     recorded = [Judged(case, answers[number], meant[id(case)]["accepted"], meant[id(case)]["kind"])
                 for number, case in asked.items()]
@@ -798,11 +809,14 @@ def main() -> int:
     kinds = collections.Counter(word.truth for word in judged)
     by = {"by_final_text": kinds.pop(None, 0), "by_file": kinds, "lines_without_a_word": lines_without_a_word}
     report(found, prices, agreement, covered, by)
+    times = time_spent(judged) if args.times else None
+    for place, spent in (times or {}).items():
+        print(f"One decision for {place}: " + ", ".join(f"{part} {micros / 1000:.2f} ms" for part, micros in spent.items()))
     if args.candidates:
         dump(args.candidates, judged)
     if args.json:
         counts = {"since_ms": args.since, "until_ms": args.until, "classes": found, "repairs": prices,
-                  "agreement": agreement, "coverage": covered, "judged": by,
+                  "agreement": agreement, "coverage": covered, "judged": by, "microseconds": times,
                   "sessions_left_out": recording.left_out}
         args.json.parent.mkdir(parents=True, exist_ok=True)
         args.json.write_text(json.dumps(counts, indent=1) + "\n", encoding="utf-8")

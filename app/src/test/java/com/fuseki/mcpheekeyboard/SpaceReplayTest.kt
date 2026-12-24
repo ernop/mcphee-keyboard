@@ -20,6 +20,7 @@ import java.io.File
 import java.util.Locale
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
+import kotlin.system.measureNanoTime
 
 /**
  * Asks the app's Space check about words as they were typed on the phone, with the recorded presses
@@ -40,6 +41,8 @@ class SpaceReplayTest {
         val corrections: List<Correction>,
         /** Answer with every candidate and the parts of its score. */
         val candidates: Boolean,
+        /** Also measure how long each answer takes. */
+        val times: Boolean,
     )
 
     /** The keys of one layout as one build painted them (eval/layout-geometry.json). */
@@ -195,6 +198,8 @@ class SpaceReplayTest {
         /** Where each letter's key is taken to be pressed, from a to z. */
         val centers: List<List<Float>>? = null,
         val candidates: List<Weighed>? = null,
+        /** What the decision at Space and the row of suggestions took, in microseconds. */
+        val times: List<Float>? = null,
     )
 
     @Test
@@ -206,21 +211,27 @@ class SpaceReplayTest {
         val recording = Json.decodeFromString<Recording>(lines.first())
         val geometries = recording.boards.map { it.geometry() }
         val keyboards = ThreadLocal.withInitial { Keyboard(recording, geometries) }
-        val pool = Executors.newFixedThreadPool(8)
-        val answers = try {
-            pool.invokeAll(
-                lines.drop(1).map { line ->
-                    Callable {
-                        val group = Json.decodeFromString<Group>(line)
-                        keyboards.get().run {
-                            learn(group)
-                            group.typed.map { Json.encodeToString(space(it)) }
+        fun askAll(threads: Int): List<String> {
+            val pool = Executors.newFixedThreadPool(threads)
+            return try {
+                pool.invokeAll(
+                    lines.drop(1).map { line ->
+                        Callable {
+                            val group = Json.decodeFromString<Group>(line)
+                            keyboards.get().run {
+                                learn(group)
+                                group.typed.map { Json.encodeToString(space(it)) }
+                            }
                         }
-                    }
-                },
-            ).flatMap { it.get() }
-        } finally {
-            pool.shutdown()
+                    },
+                ).flatMap { it.get() }
+            } finally {
+                pool.shutdown()
+            }
+        }
+        val answers = askAll(threads = 8).let { first ->
+            // Times count only alone on one thread, with the code compiled by the first round.
+            if (recording.times) askAll(threads = 1) else first
         }
         check(HarperGrammarBridge.scoringFailure == null) { "GRAMMAR_SCORING_FAILED ${HarperGrammarBridge.scoringFailure}" }
         File("$path.answers").writeText(answers.joinToString("\n", postfix = "\n"))
@@ -288,7 +299,7 @@ class SpaceReplayTest {
             val takenBack = typed.takenBack.toSet()
             val context = TapWordSuggester.extractContextWords(typed.context).filterTo(HashSet(), suggester::isKnownWord)
             val prefix = shadow.textBeforeActiveWord(forms)
-            val weighed = if (suggester.needsBoundaryAutoCorrectCheck(word, typed.profile, takenBack, presses = presses)) {
+            fun atSpace() = if (suggester.needsBoundaryAutoCorrectCheck(word, typed.profile, takenBack, presses = presses)) {
                 suggester.suggestForBoundary(
                     rawWord = word, previousWord = previous, tapPoints = trace, profile = typed.profile,
                     sessionReverted = takenBack, recentContextWords = context, maxResults = 4,
@@ -298,12 +309,14 @@ class SpaceReplayTest {
             } else {
                 null
             }
-            val row = suggester.suggest(
+            fun shown() = suggester.suggest(
                 rawWord = word, previousWord = previous,
                 tapPoints = trace ?: presses.map { it.point }.takeIf { null !in it }, profile = typed.profile,
                 sessionReverted = takenBack, recentContextWords = context, maxResults = 4,
                 leadingCapsAreAutomatic = typed.automaticCapitals, presses = presses,
             )
+            val weighed = atSpace()
+            val row = shown()
             val candidates = if (!recording.candidates) null else suggester.weighForBoundary(
                 rawWord = word, previousWord = previous, tapPoints = trace, profile = typed.profile,
                 sessionReverted = takenBack, recentContextWords = context, leadingCapsAreAutomatic = typed.automaticCapitals,
@@ -325,7 +338,11 @@ class SpaceReplayTest {
                         curated = it.isCurated, mayCommit = it.mayCommit, tier = it.tier, place = it.place,
                     )
                 },
+                times = if (recording.times) listOf(microseconds { atSpace() }, microseconds { shown() }) else null,
             )
         }
+
+        /** The shortest of three runs: what the code takes, without what else the computer did in between. */
+        private inline fun microseconds(run: () -> Unit): Float = (1..3).minOf { measureNanoTime { run() } } / 1000f
     }
 }
