@@ -75,6 +75,7 @@ import com.fuseki.mcpheekeyboard.mcphee.McPheeIssueCategory
 import com.fuseki.mcpheekeyboard.mcphee.McPheeOriginReport
 import com.fuseki.mcpheekeyboard.mcphee.McPheeRuntimeHolder
 import com.fuseki.mcpheekeyboard.mcphee.McPheeThesaurus
+import com.fuseki.mcpheekeyboard.mcphee.SharedHunspellCache
 import com.fuseki.mcpheekeyboard.mcphee.ShiftMode
 import com.fuseki.mcpheekeyboard.mcphee.ShiftStateMachine
 import com.fuseki.mcpheekeyboard.mcphee.SpaceCleaner
@@ -3715,6 +3716,9 @@ class KeyboardService :
             spokenText = spokenText,
             textBeforeCursor = before,
             appendTrailingSpace = addTrailingSpace,
+            isOrdinaryWord = { word ->
+                SharedHunspellCache.loaded?.let { VoiceTextFormatter.isOrdinaryWord(word, it.dict2026) } == true
+            },
         )
         if (formatted.isEmpty()) return
 

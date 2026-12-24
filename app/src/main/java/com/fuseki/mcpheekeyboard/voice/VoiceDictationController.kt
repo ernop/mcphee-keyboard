@@ -15,6 +15,8 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.fuseki.mcpheekeyboard.mcphee.HunspellDictionary
+import com.fuseki.mcpheekeyboard.mcphee.McPheeSpec
 import com.fuseki.mcpheekeyboard.swipe.SwipeTextHelper
 import java.util.Locale
 
@@ -77,6 +79,9 @@ data class VoiceDraft(
 object VoiceTextFormatter {
 
     private val SENTENCE_END = charArrayOf('.', '!', '?', '\n')
+    private val APOSTROPHES = charArrayOf('\'', '\u2019')
+    private val CLOSING_MARKS = charArrayOf('"', '\'', '\u201d', '\u2019', ')', ']', '}')
+    private val DASHES = charArrayOf('-', '\u2013', '\u2014')
 
     /**
      * Joins finalized speech segments into one continuous utterance without heuristic word stripping
@@ -111,26 +116,61 @@ object VoiceTextFormatter {
      * Formats [spokenText] for clean insertion after [textBeforeCursor]:
      * - Trims outer whitespace.
      * - Capitalizes the leading letter when at the start of a field or sentence.
-     * - Prepends a space when [SwipeTextHelper.needsLeadingSpace] requires separation.
+     * - Inside a sentence, takes back the capital the recognizer gives the first word of every
+     *   transcript, when [isOrdinaryWord] says the word has none of its own.
+     * - Prepends a space when the text before needs separation.
      * - Appends a trailing space so the user can keep typing or speaking immediately.
      */
     fun formatDictationInsertion(
         spokenText: String,
         textBeforeCursor: String,
         appendTrailingSpace: Boolean = true,
+        isOrdinaryWord: (String) -> Boolean = { false },
     ): String {
-        val trimmed = spokenText.trim()
-        if (trimmed.isEmpty()) return ""
-        val atSentenceStart = shouldCapitalizeAfter(textBeforeCursor)
-        val cased = if (atSentenceStart && trimmed[0].isLowerCase()) {
-            trimmed.replaceFirstChar { it.titlecase(Locale.US) }
-        } else {
-            trimmed
+        val words = spokenText.trim()
+        if (words.isEmpty()) return ""
+        val first = words.takeWhile { it.isLetter() || it in APOSTROPHES }
+        val cased = when {
+            shouldCapitalizeAfter(textBeforeCursor) -> capitalizeFirst(words)
+            isInsideSentence(textBeforeCursor) && first.drop(1).none { it.isUpperCase() } &&
+                isOrdinaryWord(first.lowercase(Locale.US).replace('\u2019', '\'')) -> words.replaceFirstChar { it.lowercase(Locale.US) }
+            else -> words
         }
-        val leading = if (SwipeTextHelper.needsLeadingSpace(textBeforeCursor)) " " else ""
+        val needsSpace = SwipeTextHelper.needsLeadingSpace(textBeforeCursor) || endsWithLooseDash(textBeforeCursor)
+        val leading = if (needsSpace) " " else ""
         val trailing = if (appendTrailingSpace) " " else ""
         return leading + cased + trailing
     }
+
+    /**
+     * Whether [lower] is normally written in lowercase, so a capital on it only marks a sentence
+     * start. A word that can also be a name ("mark") does not count, except a function word ("will").
+     */
+    internal fun isOrdinaryWord(lower: String, dictionary: HunspellDictionary): Boolean {
+        val functionWords = McPheeSpec.get().stopwords
+        fun ordinary(word: String) = word != "i" && dictionary.hasLowercaseWord(word) &&
+            (word in functionWords || !dictionary.hasCapitalizedForm(word))
+        return ordinary(lower) || ordinary(lower.substringBefore('\''))
+    }
+
+    private fun capitalizeFirst(words: String): String = words.replaceFirstChar { it.titlecase(Locale.US) }
+
+    /**
+     * The text before the cursor stops in the middle of a sentence: at a word, a comma or a
+     * semicolon, looked for behind dashes and closing marks. An opening quote starts something new.
+     */
+    private fun isInsideSentence(textBeforeCursor: String): Boolean {
+        var text = textBeforeCursor.trimEnd(' ', '\t')
+        while (text.isNotEmpty() && (text.last() in DASHES || (text.last() in CLOSING_MARKS && SwipeTextHelper.needsLeadingSpace(text)))) {
+            text = text.dropLast(1).trimEnd(' ', '\t')
+        }
+        val last = text.lastOrNull() ?: return false
+        return last.isLetterOrDigit() || last == ',' || last == ';'
+    }
+
+    /** A dash attached to no word stands between two words or marks a list item, and takes a space. */
+    private fun endsWithLooseDash(text: String): Boolean =
+        text.isNotEmpty() && text.last() in DASHES && (text.length == 1 || text[text.length - 2].isWhitespace())
 
     fun shouldCapitalizeAfter(textBeforeCursor: String): Boolean {
         val trimmedEnd = textBeforeCursor.trimEnd(' ', '\t')

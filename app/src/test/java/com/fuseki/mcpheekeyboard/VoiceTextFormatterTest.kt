@@ -74,6 +74,50 @@ class VoiceTextFormatterTest {
         assertFalse(VoiceTextFormatter.shouldCapitalizeAfter("hello, "))
     }
 
+    /** As the keyboard inserts it: with the word list deciding which first words are ordinary. */
+    private fun inserted(spoken: String, before: String) =
+        VoiceTextFormatter.formatDictationInsertion(spoken, before) {
+            VoiceTextFormatter.isOrdinaryWord(it, TestLexiconAssets.dict2026Hunspell)
+        }
+
+    @Test
+    fun aTranscriptsFirstCapitalIsTakenBackOnlyInsideASentence() {
+        // The recognizer starts every transcript with a capital, also when it continues a sentence.
+        for (before in listOf("we met ", "first, ", "it rained; ", "at 5 ", "the \"door\" ", "(as planned) ", "well \u2014 ", "go home - ")) {
+            assertEquals(before, "then we left. ", inserted("Then we left.", before))
+        }
+        // A new sentence, paragraph, list item or quotation keeps or gets it.
+        for (before in listOf("", "Done. ", "Really? ", "Stop! ", "Done.\n", "a line\n", "- ", "Note: ", "he said \"", "he said \u201c", "he said \"stop.\" ")) {
+            assertEquals(before, "Then we left. ", inserted("Then we left.", before))
+        }
+        for (before in listOf("", "Done. ", "a line\n")) {
+            assertEquals(before, "Then we left. ", inserted("then we left.", before))
+        }
+    }
+
+    @Test
+    fun wordsWithACapitalOfTheirOwnKeepItInsideASentence() {
+        for (spoken in listOf("Paris is far", "I think so", "I'm late", "I\u2019ll go", "Monday works", "NASA said so", "McDonald's is open", "Mark it down", "3 of them", "\"Yes\" was all")) {
+            assertEquals("$spoken ", inserted(spoken, "and "))
+        }
+        // Function words are also names or months, and mean the ordinary word at a sentence start.
+        for ((spoken, expected) in listOf("Will you come" to "will you come ", "It's late" to "it's late ", "Don\u2019t go" to "don\u2019t go ")) {
+            assertEquals(expected, inserted(spoken, "and "))
+        }
+        // Until the word list has loaded no word counts as ordinary, so the capital stays.
+        assertEquals("Then we left ", VoiceTextFormatter.formatDictationInsertion("Then we left", "and "))
+    }
+
+    @Test
+    fun aSpaceSeparatesDictationFromAWordAMarkOrAClosingQuote() {
+        for (before in listOf("word", "word,", "word.", "word)", "\"word\"", "\"word.\"", "the dogs'", "\u201cword\u201d", "50%", "-", "word -", "word \u2014")) {
+            assertTrue(before, inserted("next", before).startsWith(" "))
+        }
+        for (before in listOf("", "word ", "word\n", "(", "\"", "(\"", "say \"", "say '", "\u201c", "well-", "word\u2014", "and/", "@", "#")) {
+            assertFalse(before, inserted("next", before).startsWith(" "))
+        }
+    }
+
     @Test
     fun mapsSpeechRecognizerErrorsToStructuredCodes() {
         val (permCode, permMsg) = VoiceTextFormatter.describeError(SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS)
