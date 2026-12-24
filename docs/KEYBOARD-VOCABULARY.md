@@ -158,6 +158,12 @@ those keys spell on the same evidence: how common it is in English and in the us
   kept `hey` from being written on Astra. A saved word counts as used at least once.
 - a word typed in capitals. On a board with one letter per key, capitals stay as typed.
 
+A saved word not yet typed on the phone can therefore lose to a commoner word of the same keys. It stays on
+offer, and every use counts. In a replay on Astra (2026-12-23) Space wrote 125 of 132 later uses of words
+already saved, against 128 before, and 59 more dictionary words of 37,865. Counting a save as anything from
+0.3 to 5 uses changed the words written correctly by at most 7 of 42,182. Words saved but not yet used were
+later used less often than one use predicts, so a save counts as no more than that.
+
 A letter picked from a key's long-press popup is the letter meant. Suggestions and Space keep it in its
 place and work out only the tapped letters around it, from the same keys: once a letter is picked, Space
 corrects no slips in that word. So a word in no dictionary can be typed on these boards. Picking the letters
