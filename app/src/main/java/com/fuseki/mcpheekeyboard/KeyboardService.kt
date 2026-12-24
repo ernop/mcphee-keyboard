@@ -4314,6 +4314,8 @@ class KeyboardService :
         serviceScope.launch {
             try {
                 val res = engine.convertCaps(currentText, styleId, currentProfile)
+                // The field was left, and the rewrite is about its text.
+                if (currentInputConnection !== ic) return@launch
                 if (res.text != currentText) {
                     applyFullRewrite(ic, currentText, selStart, selEnd, res.text)
                     scheduleAnalyze(delayMs = 0L)
