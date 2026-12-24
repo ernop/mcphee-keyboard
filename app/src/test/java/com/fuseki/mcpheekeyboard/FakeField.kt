@@ -78,14 +78,18 @@ internal class FakeField(var text: String = "", private var caret: IntRange? = n
     }
 
     /** One word written letter by letter as a composing span, as the keyboard does. */
-    fun compose(word: String) {
-        for (length in 1..word.length) {
-            meter.onCompose(word.take(length))
-            replace(from - composing, to, word.take(length))
-            composing = length
-            read()
-        }
+    fun compose(word: String) = (1..word.length).forEach { composeAs(word.take(it)) }
+
+    /** The word being composed is written again as [word]. */
+    fun composeAs(word: String, seen: Boolean = true) {
+        meter.onCompose(word)
+        replace(from - composing, to, word)
+        composing = word.length
+        if (seen) read()
     }
+
+    /** A slow app's report from before the word was begun arrives while it is written. */
+    fun reportFromBeforeTheWord() = meter.onReport(from - composing, from - composing, composingStart = -1)
 
     fun backspace(times: Int = 1, seen: Boolean = true) = repeat(times) {
         finishComposing()
@@ -114,10 +118,10 @@ internal class FakeField(var text: String = "", private var caret: IntRange? = n
     }
 
     /** The app's own paste, asked for by the keyboard. */
-    fun paste(clip: String) {
+    fun paste(clip: String, seen: Boolean = true) {
         meter.onUnknownEdit()
         replace(from, to, clip)
-        read()
+        if (seen) read()
     }
 
     /** The keyboard replaces [old] in place, as a correction or a rewrite does, with the caret after it. */

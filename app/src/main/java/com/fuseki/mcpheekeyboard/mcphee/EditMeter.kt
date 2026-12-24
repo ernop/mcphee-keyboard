@@ -15,13 +15,21 @@ internal fun CharSequence.visibleCount(): Long =
  */
 internal class EditMeter {
 
-    /** Running totals: calls that can change text, visible characters put in, characters taken out. */
-    data class Mark(val edits: Long = 0L, val inserted: Long = 0L, val removed: Long = 0L) {
+    /**
+     * Running totals: calls that can change text, the most visible characters they put in, the most
+     * characters they took out. [sure] is the least they put in, provided the app took every call.
+     */
+    data class Mark(
+        val edits: Long = 0L,
+        val inserted: Long = 0L,
+        val removed: Long = 0L,
+        val sure: Long = inserted,
+    ) {
         operator fun minus(earlier: Mark) =
-            Mark(edits - earlier.edits, inserted - earlier.inserted, removed - earlier.removed)
+            Mark(edits - earlier.edits, inserted - earlier.inserted, removed - earlier.removed, sure - earlier.sure)
 
         operator fun plus(other: Mark) =
-            Mark(edits + other.edits, inserted + other.inserted, removed + other.removed)
+            Mark(edits + other.edits, inserted + other.inserted, removed + other.removed, sure + other.sure)
     }
 
     @Volatile
@@ -81,7 +89,7 @@ internal class EditMeter {
 
     /** A change whose size only the app knows, such as its own paste. */
     fun onUnknownEdit() {
-        add(inserted = ANY_AMOUNT, removed = ANY_AMOUNT)
+        add(inserted = ANY_AMOUNT, removed = ANY_AMOUNT, sure = 0L)
         composing = ""
         selected = 0L
     }
@@ -97,16 +105,17 @@ internal class EditMeter {
     private fun write(text: CharSequence?, stillComposing: Boolean) {
         val next = text?.toString().orEmpty()
         val change = TextChange.between(composing, next)
+        val sure = change.inserted.visibleCount()
         // Without its span the word stays, and the write adds all of its text.
-        val inserted = if (spanInDoubt) next else change.inserted
-        add(inserted = inserted.visibleCount(), removed = change.removed.length + selected)
+        val inserted = if (spanInDoubt) next.visibleCount() else sure
+        add(inserted, removed = change.removed.length + selected, sure)
         composing = if (stillComposing) next else ""
         spanInDoubt = false
         selected = 0L
     }
 
-    private fun add(inserted: Long, removed: Long) {
-        mark = Mark(mark.edits + 1, mark.inserted + inserted, mark.removed + removed)
+    private fun add(inserted: Long, removed: Long, sure: Long = inserted) {
+        mark += Mark(edits = 1L, inserted, removed, sure)
     }
 
     companion object {

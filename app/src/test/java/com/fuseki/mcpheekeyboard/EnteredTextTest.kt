@@ -344,6 +344,59 @@ class EnteredTextTest {
         assertEquals(measured(""), cleared.end())
     }
 
+    /** Until the app reports the word being composed, a write of it may have added all of its letters. */
+    @Test
+    fun aLetterDeletedFromAWordTheAppHasNotReportedYetIsNoMessage() {
+        for ((typed, word) in listOf("te" to "t", "hello" to "hi", "no" to "")) {
+            val field = FakeField()
+            field.compose(typed)
+            field.reportFromBeforeTheWord()
+            field.readDuring { field.composeAs(word, seen = false) }
+            field.read()
+            assertEquals("$typed to $word", emptyList<String>(), field.left)
+            assertEquals(measured(word), field.end())
+        }
+    }
+
+    /** A letter typed twice and deleted again in a slow app: the deletion took nothing out that a read had shown. */
+    @Test
+    fun aMessageIsKeptWhenLettersWereDeletedBeforeTheAppShowedThem() {
+        for ((shown, extra) in listOf("o" to "kkk", "ok" to "k")) {
+            val field = FakeField()
+            field.type(shown)
+            field.readDuring { extra.forEach { field.commit(it.toString(), seen = false) } }
+            field.backspace(field.text.length - 2, seen = false)
+            field.read()
+            field.app("")
+            assertEquals(listOf("ok"), field.left)
+            assertEquals(measured("ok"), field.end())
+        }
+        val deleted = FakeField()
+        deleted.type("ok")
+        deleted.readDuring { deleted.commit("k", seen = false) }
+        deleted.readDuring { deleted.backspace(3, seen = false) }
+        deleted.read()
+        assertEquals("the rest went the same way", emptyList<String>(), deleted.left)
+        assertEquals(measured(""), deleted.end())
+    }
+
+    @Test
+    fun aPasteSentDuringAReadIsTheUsers() {
+        val over = FakeField()
+        over.type("a long text")
+        over.select(0, 11)
+        over.readDuring { over.paste("short", seen = false) }
+        over.read()
+        assertEquals("the clip took the text out", emptyList<String>(), over.left)
+        assertEquals(measured("short"), over.end())
+        val after = FakeField()
+        after.type("see")
+        after.commit(" ", seen = false)
+        after.readDuring { after.paste("you soon", seen = false) }
+        after.read()
+        assertEquals("the read showed only what was typed before", measured("see you soon"), after.end())
+    }
+
     @Test
     fun goingToTheEndOfTheTextBeforeSendingChangesNothing() {
         val field = FakeField()
@@ -444,7 +497,7 @@ class EnteredTextTest {
         var measured = 0
         val reasons = HashMap<String, Int>()
         repeat(4_000) { round ->
-            val field = FakeField(listOf("", "OLD DRAFT", "X Y").random(random))
+            val field = FakeField(listOf("", "OLD NOTES", "X Y").random(random))
             val slowApp = random.nextBoolean()
             val sent = ArrayList<String>()
             val steps = ArrayList<String>()
@@ -453,7 +506,14 @@ class EnteredTextTest {
                 when (random.nextInt(10)) {
                     0, 1 -> field.type(listOf("a", "ab ", " b", "ba").random(random))
                     2 -> field.commit(listOf("abba ", "ab", "bb a").random(random))
-                    3 -> field.compose(listOf("a", "aab", "bab").random(random))
+                    3 -> {
+                        field.compose(listOf("a", "aab", "bab").random(random))
+                        if (slowApp && random.nextBoolean()) {
+                            field.reportFromBeforeTheWord()
+                            val word = listOf("b", "aa", "baba", "babab").random(random)
+                            if (random.nextBoolean()) field.composeAs(word) else field.readDuring { field.composeAs(word, seen = false) }
+                        }
+                    }
                     4 -> if (field.from > 0) field.backspace()
                     5 -> field.caretAt(random.nextInt(length + 1))
                     6 -> if (length > 0) random.nextInt(length).let { field.select(it, random.nextInt(it, length + 1)) }
@@ -536,6 +596,33 @@ class EnteredTextTest {
             capped.read()
         }
         assertEquals("typed where the app shows nothing", "unknown:last_edits_not_seen", capped.end().basis)
+    }
+
+    @Test
+    fun editsThatChangeNothingAreNotMissed() {
+        val erased = FakeField()
+        erased.type("see")
+        erased.commit("x", seen = false)
+        erased.backspace()
+        assertEquals(measured("see"), erased.end())
+        val again = FakeField()
+        again.type("see")
+        again.select(0, 3)
+        again.commit("see")
+        assertEquals("the same word put in over itself", measured("see"), again.end())
+        val picture = FakeField()
+        picture.type("see")
+        picture.paste("")
+        assertEquals("a picture is no text", measured("see"), picture.end())
+        val composed = FakeField()
+        composed.commit("to ")
+        composed.compose("w")
+        composed.reportFromBeforeTheWord()
+        val asked = composed.meter.mark
+        composed.composeAs("wo", seen = false)
+        composed.read(asked)
+        composed.read()
+        assertEquals("a write that could have added the whole word", measured("to wo"), composed.end())
     }
 
     @Test

@@ -89,7 +89,8 @@ internal class EnteredText(private val startedAt: Mark) {
         }
         if (now.text == before.text) {
             late = sent
-            unseen += due.inserted
+            // What was typed and deleted again changes nothing.
+            unseen += (due.sure - due.removed).coerceAtLeast(0L)
             return null
         }
 
@@ -107,7 +108,7 @@ internal class EnteredText(private val startedAt: Mark) {
         content = when {
             back != null -> back
             left -> {
-                if (unseen + due.inserted > now.text.visibleCount() || due.removed > 0L) doubt("last_edits_not_seen")
+                if (unseen + due.sure > now.text.visibleCount() || due.removed > 0L) doubt("last_edits_not_seen")
                 Content(
                     text = now.text,
                     marks = if (now.text.visibleCount() <= budget.inserted) ours(now.text) else theirs(now.text),
@@ -125,11 +126,16 @@ internal class EnteredText(private val startedAt: Mark) {
                 )
             }
         }
-        val seenAtOnce = maxOf(sent.inserted, sent.removed) >= EditMeter.ANY_AMOUNT
-        late = if (seenAtOnce) Mark() else Mark(
+        // Letters due by now that do not show were deleted again, which took that many of the deletions.
+        val deletedAgain = (due.sure - change.inserted.visibleCount()).coerceAtLeast(0L)
+        val duringRead = now.answered - now.asked
+        // What an edit of unknown size put in is not told from the letters sent before the read, which show too.
+        val sizeUnknown = (sent - duringRead).removed >= EditMeter.ANY_AMOUNT
+        late = if (sizeUnknown) duringRead else Mark(
             edits = overdue(budget.edits - 1, sent.edits),
             inserted = overdue(budget.inserted - change.inserted.visibleCount(), sent.inserted),
-            removed = overdue(budget.removed - change.removed.length, sent.removed),
+            removed = overdue(budget.removed - change.removed.length - deletedAgain, sent.removed),
+            sure = overdue(budget.sure - change.inserted.visibleCount(), sent.sure),
         )
         unseen = 0L
         return before.text.takeIf { left }
@@ -158,7 +164,11 @@ internal class EnteredText(private val startedAt: Mark) {
     private fun dueBy(now: FieldReading, previous: FieldReading): Mark {
         val during = previous.answered - previous.asked
         val since = now.asked - previous.answered
-        return since + Mark(inserted = minOf(late.inserted, during.inserted), removed = minOf(late.removed, during.removed))
+        return since + Mark(
+            inserted = minOf(late.inserted, during.inserted),
+            removed = minOf(late.removed, during.removed),
+            sure = minOf(late.sure, during.sure),
+        )
     }
 
     /** How much of the text in [previous] the keyboard can have taken out; [put] is what [now] shows in its place. */
@@ -167,8 +177,8 @@ internal class EnteredText(private val startedAt: Mark) {
         // One deletion can take a whole mention.
         if (since.removed > 0L) return EditMeter.ANY_AMOUNT
         // Late letters that do not show were deleted again, and that much of the late deletions went to them.
-        val lateShown = (put - since.inserted).coerceAtLeast(0L)
-        val deletedAgain = (late.inserted - lateShown).coerceAtLeast(0L)
+        val lateShown = (put - since.sure).coerceAtLeast(0L)
+        val deletedAgain = (late.sure - lateShown).coerceAtLeast(0L)
         return (late.removed - deletedAgain).coerceAtLeast(0L) + (now.answered - now.asked).removed
     }
 

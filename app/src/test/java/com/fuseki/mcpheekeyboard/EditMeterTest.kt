@@ -48,7 +48,7 @@ class EditMeterTest {
     @Test
     fun aWordTheAppNoLongerComposesIsNotReplaced() {
         assertEquals(
-            Mark(2, 2, 0),
+            Mark(2, 2, 0, sure = 1),
             counted({ onCompose("h") }, { onReport(1, 1, composingStart = -1) }, { onCommit("h") }),
         )
         assertEquals(
@@ -90,7 +90,7 @@ class EditMeterTest {
     fun deletionsAndReplacementsCount() {
         assertEquals(Mark(1, 0, 3), counted({ onDelete(3) }))
         assertEquals(Mark(1, 5, 4), counted({ onReplace(10, 14, "hello") }))
-        assertEquals(Mark(1, ANY_AMOUNT, ANY_AMOUNT), counted({ onUnknownEdit() }))
+        assertEquals(Mark(1, ANY_AMOUNT, ANY_AMOUNT, sure = 0), counted({ onUnknownEdit() }))
     }
 
     @Test
@@ -101,7 +101,7 @@ class EditMeterTest {
         )
         for (key in moves) assertEquals("key $key", Mark(), counted({ onKey(key) }))
         assertEquals(Mark(1, 0, 0), counted({ onKey(KeyEvent.KEYCODE_ENTER) }))
-        assertEquals("not known", Mark(1, ANY_AMOUNT, ANY_AMOUNT), counted({ onKey(KeyEvent.KEYCODE_DEL) }))
+        assertEquals("not known", Mark(1, ANY_AMOUNT, ANY_AMOUNT, sure = 0), counted({ onKey(KeyEvent.KEYCODE_DEL) }))
     }
 
     private val host = Proxy.newProxyInstance(
