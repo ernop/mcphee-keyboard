@@ -17,6 +17,7 @@
 1. **`ACTION_MOVE` lets a Spacebar press mutate into a letter key:**
    - [`KeyboardView.kt`](../../app/src/main/java/com/fuseki/mcpheekeyboard/ui/KeyboardView.kt) (lines 478–490) reassigns `pressedRow`/`pressedCol` to whichever key the thumb rolls onto once displacement exceeds `0.45 * unitW`.
    - When the thumb lands on Spacebar (`downY` in Spacebar band) and rolls slightly upward as it lifts, `ACTION_MOVE` switches `pressedKey` to `b`/`v`/`n`, and `ACTION_UP` commits that letter (while logging the original Spacebar `downY` as `canonicalTap`!).
+   - Since telemetry schema v9 a press that slid onto another key is recorded as such (`key_changed`) and gives no canonical position.
 2. **Short `44dp` key height amplifies upward roll across row boundaries:**
    - Commit `a3a4477` reduced `key_height` from `52dp` to `44dp` in [`dimens.xml`](../../app/src/main/res/values/dimens.xml), shrinking vertical margin between Spacebar and `v`/`b`/`n`.
 

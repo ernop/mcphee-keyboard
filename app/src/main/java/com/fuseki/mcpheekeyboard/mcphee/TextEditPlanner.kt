@@ -22,12 +22,11 @@ object TextEditPlanner {
         val newCaretStart: Int,
         val newCaretEnd: Int,
         val undoRecord: UndoRecord,
-        /**
-         * The new caret is where `commitText(replacement, 1)` over the selected range leaves it, so
-         * no separate cursor move follows; a voice insert's cursor then shows whether the words arrived.
-         */
-        val caretFromCommit: Boolean,
-    )
+    ) {
+        /** The text the edit was planned on. */
+        val oldText: String
+            get() = newText.replaceRange(undoRecord.afterStart, undoRecord.afterEnd, undoRecord.beforeSlice)
+    }
 
     data class CursorWordContext(
         val word: String,
@@ -132,21 +131,20 @@ object TextEditPlanner {
         selectionStart: Int,
         selectionEnd: Int,
         isPartialWindow: Boolean = false,
-        beforeChars: Int = VOICE_BEFORE_CAPTURE_CHARS,
     ): VoiceTargetSnapshot? {
         if (text == null || startOffset < 0 || selectionStart < 0 || selectionEnd < 0) return null
         if (selectionStart > text.length || selectionEnd > text.length) return null
         val lo = minOf(selectionStart, selectionEnd)
         val hi = maxOf(selectionStart, selectionEnd)
         if (!isValidUtf16Boundary(text, lo) || !isValidUtf16Boundary(text, hi)) return null
-        val beforeStart = (lo - beforeChars).coerceAtLeast(0)
+        val beforeStart = (lo - VOICE_BEFORE_CAPTURE_CHARS).coerceAtLeast(0)
         val afterEnd = (hi + VOICE_AFTER_CAPTURE_CHARS).coerceAtMost(text.length)
         return VoiceTargetSnapshot(
             source = VoiceTargetSource.EXTRACTED,
             selStart = startOffset + lo,
             selEnd = startOffset + hi,
             beforeSnippet = text.substring(beforeStart, lo),
-            beforeComplete = !isPartialWindow && startOffset == 0 && lo <= beforeChars,
+            beforeComplete = !isPartialWindow && startOffset == 0 && lo <= VOICE_BEFORE_CAPTURE_CHARS,
             afterSnippet = text.substring(hi, afterEnd),
             afterComplete = !isPartialWindow && (text.length - hi) < VOICE_AFTER_CAPTURE_CHARS,
             selectedText = text.substring(lo, hi),
@@ -162,21 +160,20 @@ object TextEditPlanner {
         offset: Int,
         selectionStart: Int,
         selectionEnd: Int,
-        beforeChars: Int = VOICE_BEFORE_CAPTURE_CHARS,
     ): VoiceTargetSnapshot? {
         if (text == null || offset < 0 || selectionStart < 0 || selectionEnd < 0) return null
         if (selectionStart > text.length || selectionEnd > text.length) return null
         val lo = minOf(selectionStart, selectionEnd)
         val hi = maxOf(selectionStart, selectionEnd)
         if (!isValidUtf16Boundary(text, lo) || !isValidUtf16Boundary(text, hi)) return null
-        val beforeStart = (lo - beforeChars).coerceAtLeast(0)
+        val beforeStart = (lo - VOICE_BEFORE_CAPTURE_CHARS).coerceAtLeast(0)
         val afterEnd = (hi + VOICE_AFTER_CAPTURE_CHARS).coerceAtMost(text.length)
         return VoiceTargetSnapshot(
             source = VoiceTargetSource.SURROUNDING,
             selStart = offset + lo,
             selEnd = offset + hi,
             beforeSnippet = text.substring(beforeStart, lo),
-            beforeComplete = offset == 0 && lo <= beforeChars,
+            beforeComplete = offset == 0 && lo <= VOICE_BEFORE_CAPTURE_CHARS,
             afterSnippet = text.substring(hi, afterEnd),
             // A short SurroundingText window can still be host-truncated; treat only an empty tail
             // (after cursor == EOF for a full capture) or full ExtractedText as strictly complete.
@@ -201,7 +198,7 @@ object TextEditPlanner {
         if (start.hasSelection && start.source != VoiceTargetSource.EXTRACTED) {
             return VoiceTargetVerification.Rejected(
                 reason = "selection_without_extracted",
-                userMessage = "Clear selection before voice input",
+                userMessage = "Selected text not readable in this field",
             )
         }
         return VoiceTargetVerification.Verified
@@ -238,7 +235,7 @@ object TextEditPlanner {
         if (live.hasSelection && live.source != VoiceTargetSource.EXTRACTED) {
             return VoiceTargetVerification.Rejected(
                 reason = "selection_without_extracted",
-                userMessage = "Voice edit failed; try again",
+                userMessage = "Voice not inserted: selection not readable",
             )
         }
         if (!voiceBeforeMatches(anchor, live)) {
@@ -257,83 +254,46 @@ object TextEditPlanner {
     }
 
     /**
-     * What a field read after a voice insert shows. Only [INSERTED] is proof; the others keep the
-     * draft marked as possibly inserted, since no read of a window can show the whole field.
+     * What one read of the field after a voice insert shows. The draft stays on the deck only for
+     * [ReplacementOutcome.NO_OP], where text and selection read exactly as before. Editors differ in
+     * what else they change around new words (a browser's empty box can gain or lose the line break
+     * it reports after the cursor), so [ReplacementOutcome.APPLIED] asks only that the text changed
+     * and shows the words before the cursor, as far as [post] reaches back and without the spaces
+     * around them, which editors drop or replace.
      */
-    enum class VoiceInsertReadback {
-        /** The words are in the field where they were sent, as sent. */
-        INSERTED,
-
-        /** The extracted window and selection read exactly as before (most likely ignored). */
-        WINDOW_UNCHANGED,
-
-        /** Anything else: the words may be in the field, whole, partly or rewritten. */
-        UNCONFIRMED,
-    }
-
-    /** Whether [read] shows the field from [insertionPoint] up to its cursor, as a read judging an insert there must. */
-    fun voiceReadReachesBack(read: VoiceTargetSnapshot, insertionPoint: Int): Boolean {
-        val shownBefore = read.fullText?.substring(0, read.localSelStart) ?: read.beforeSnippet
-        return read.selStart - shownBefore.length <= insertionPoint
+    fun judgeVoiceInsert(pre: VoiceTargetSnapshot, inserted: String, post: VoiceTargetSnapshot?): ReplacementOutcome {
+        if (post == null || post.source != pre.source) return ReplacementOutcome.UNREADABLE
+        if (post == pre) return ReplacementOutcome.NO_OP
+        val onlyCursorMoved = post.fullText != null && post.fullText == pre.fullText
+        val words = inserted.trim()
+        val shown = (post.fullText?.substring(0, post.localSelStart) ?: post.beforeSnippet).trimEnd()
+        val reachesBack = if (post.fullText != null) post.baseOffset <= pre.selStart else post.beforeComplete
+        val covered = if (reachesBack) words.length else minOf(shown.length, words.length)
+        val wordsShown = covered > 0 && shown.regionMatches(shown.length - covered, words, words.length - covered, covered)
+        return if (wordsShown && !onlyCursorMoved) ReplacementOutcome.APPLIED else ReplacementOutcome.MISMATCH
     }
 
     /**
-     * Judges an insert of [inserted] at [pre] from one read of the field afterwards, [post], which
-     * must reach back over the words ([voiceReadReachesBack]). One
-     * read leaves no gap in which the field could change between what is checked before the cursor
-     * and what is checked after it.
-     *
-     * Both paths leave the cursor where `commitText` put it: the extracted-text path selects [pre]'s
-     * selection first and sets no cursor afterwards ([PlannedReplacement.caretFromCommit]), and the
-     * other path calls `commitText` alone. `commitText` moves the cursor only by inserting, so a
-     * collapsed cursor moved over exactly the words, with the text before and after them as [pre]
-     * read it, shows the insert. An editor may still move the cursor and keep the text, so where [pre]
-     * saw text at the insertion point, the field must also read differently from an unchanged one
-     * there: over repeated words (`hello hello hello`) a moved cursor and new words read the same,
-     * and the draft is kept. A field read showing an extracted window and selection exactly as
-     * before is WINDOW_UNCHANGED.
+     * Undo for a voice insert, taken from what [post] shows between the old cursor and the new one,
+     * so that whatever else the editor changed around the words stays its own. Null unless both
+     * reads show the whole edit.
      */
-    fun classifyVoiceInsert(
-        pre: VoiceTargetSnapshot,
-        inserted: String,
-        post: VoiceTargetSnapshot?,
-    ): VoiceInsertReadback {
-        require(inserted.isNotEmpty()) { "empty voice insert" }
-        if (post == null) return VoiceInsertReadback.UNCONFIRMED
-        val expectedCaret = pre.selStart + inserted.length
-        if (post.selStart != expectedCaret || post.selEnd != expectedCaret) {
-            val untouched = pre.fullText != null && post.fullText == pre.fullText && post.baseOffset == pre.baseOffset &&
-                post.selStart == pre.selStart && post.selEnd == pre.selEnd
-            return if (untouched) VoiceInsertReadback.WINDOW_UNCHANGED else VoiceInsertReadback.UNCONFIRMED
-        }
-        // Each read as far as it reaches: an extracted window past its snippets, else the snippets.
-        val heldBefore = pre.fullText?.substring(0, pre.localSelStart) ?: pre.beforeSnippet
-        val heldAfter = pre.fullText?.substring(pre.localSelEnd) ?: pre.afterSnippet
-        val shownBefore = post.fullText?.substring(0, post.localSelStart) ?: post.beforeSnippet
-        val shownAfter = post.fullText?.substring(post.localSelEnd) ?: post.afterSnippet
-        if (!shownBefore.endsWith(inserted)) return VoiceInsertReadback.UNCONFIRMED
-        val prefix = shownBefore.substring(0, shownBefore.length - inserted.length)
-        val shared = minOf(prefix.length, heldBefore.length)
-        val beforeIntact = prefix.length <= pre.selStart &&
-            prefix.regionMatches(prefix.length - shared, heldBefore, heldBefore.length - shared, shared)
-        // From the insertion point on, over what both reads cover: the field must read as the insert
-        // makes it, and an unchanged field must read differently within that same stretch, so text
-        // only one read reaches neither confirms nor contradicts. A read that ends sooner proves
-        // nothing, since an editor may return less. When [pre] saw nothing there, the cursor alone
-        // decides: an editor whose read stopped at the cursor although text followed, and that then
-        // moved the cursor by exactly the words' length without inserting them, would pass.
-        val shownFrom = inserted + shownAfter
-        val expectedFrom = inserted + heldAfter
-        val unchangedFrom = pre.selectedText + heldAfter
-        val checked = minOf(shownFrom.length, expectedFrom.length)
-        val readsExpected = shownFrom.regionMatches(0, expectedFrom, 0, checked)
-        val distinguishable = minOf(checked, unchangedFrom.length)
-        val readsUnchanged = distinguishable > 0 && shownFrom.regionMatches(0, unchangedFrom, 0, distinguishable)
-        return if (beforeIntact && readsExpected && voiceAfterMatches(pre, post) && !readsUnchanged) {
-            VoiceInsertReadback.INSERTED
-        } else {
-            VoiceInsertReadback.UNCONFIRMED
-        }
+    fun voiceInsertUndo(pre: VoiceTargetSnapshot, inserted: String, post: VoiceTargetSnapshot?): UndoRecord? {
+        val before = pre.fullText ?: return null
+        val after = post?.fullText ?: return null
+        val start = pre.localSelStart
+        val end = post.localSelStart
+        if (post.baseOffset != pre.baseOffset || end < start || !after.startsWith(before.substring(0, start))) return null
+        if (after.substring(start, end).trim() != inserted.trim()) return null
+        return UndoRecord(
+            expectedAfterText = after,
+            beforeSlice = pre.selectedText,
+            afterStart = start,
+            afterEnd = end,
+            restoreCaretStart = start,
+            restoreCaretEnd = pre.localSelEnd,
+            baseOffset = pre.baseOffset,
+        )
     }
 
     private fun voiceBeforeMatches(anchor: VoiceTargetSnapshot, live: VoiceTargetSnapshot): Boolean {
@@ -426,14 +386,6 @@ object TextEditPlanner {
     }
 
     /**
-     * The anchor for an edit of [deletedBefore] characters before [preCaret] replaced by [insertedText],
-     * or null when [preCaret] is unknown. [preCaret] must be read from the editor or tracked through
-     * the keyboard's own keystrokes ([anchorStartCaret]): the last reported caret alone may predate an
-     * edit of the keyboard's own. Before its caret settles, a callback may report the edit's own
-     * carets (where it started, after its deletion, the last report) or any keystroke caret in flight
-     * without dropping it.
-     */
-    /**
      * The caret an edit starts from, for its anchor: the one read from the editor, else the one the
      * keyboard tracks through its own keystrokes while it knows the field. The last reported caret is
      * not used, since the keyboard may have edited the field since that report.
@@ -450,6 +402,17 @@ object TextEditPlanner {
      */
     fun syncCaret(readCaret: Int?, trackedCaret: Int): Int? = readCaret ?: trackedCaret.takeIf { it >= 0 }
 
+    /**
+     * The anchor for an edit of [deletedBefore] characters before [preCaret] replaced by [insertedText],
+     * or null when [preCaret] is unknown. [preCaret] must be read from the editor or tracked through
+     * the keyboard's own keystrokes ([anchorStartCaret]): the last reported caret alone may predate an
+     * edit of the keyboard's own. Before its caret settles, a callback may report the edit's own
+     * carets (where it started, after its deletion, after [insertedFirst], the last report) or any
+     * keystroke caret in flight without dropping it.
+     *
+     * @param insertedFirst what went in with the deletion, when the rest of [insertedText] followed in
+     *   an edit of its own
+     */
     internal fun postEditAnchor(
         preCaret: Int?,
         deletedBefore: Int,
@@ -460,11 +423,12 @@ object TextEditPlanner {
         nowMs: Long,
         echoGraceMs: Long,
         maxLifetimeMs: Long? = null,
+        insertedFirst: String = insertedText,
     ): PendingCaretAnchor? {
         if (preCaret == null || preCaret < 0) return null
         val afterDelete = (preCaret - deletedBefore).coerceAtLeast(0)
         val expected = afterDelete + insertedText.length
-        val own = setOfNotNull(preCaret, afterDelete, lastReportedCaret)
+        val own = setOfNotNull(preCaret, afterDelete, afterDelete + insertedFirst.length, lastReportedCaret)
         return PendingCaretAnchor(
             expectedCaret = expected,
             allowedTransientCarets = own + inFlight - expected,
@@ -647,13 +611,6 @@ object TextEditPlanner {
         return !(text[index - 1].isHighSurrogate() && text[index].isLowSurrogate())
     }
 
-    enum class SelectionPolicy {
-        /** Adjust existing caret/selection relative to the edited range (background fixes, insert-below). */
-        PRESERVE_ADJUSTED,
-        /** A collapsed caret immediately after the inserted text, where `commitText` leaves it (voice). */
-        AFTER_INSERTED,
-    }
-
     /**
      * Verifies that [currentText] still holds [expectedOriginal] at [start]..[end] (on valid UTF-16
      * boundaries) before any edit. Returns null (fail-closed) when text has drifted since the snapshot.
@@ -667,7 +624,6 @@ object TextEditPlanner {
         expectedOriginal: String,
         replacement: String,
         baseOffset: Int = 0,
-        selectionPolicy: SelectionPolicy = SelectionPolicy.PRESERVE_ADJUSTED,
     ): PlannedReplacement? {
         if (start < 0 || end < start || end > currentText.length) return null
         if (!isValidUtf16Boundary(currentText, start) || !isValidUtf16Boundary(currentText, end)) return null
@@ -681,7 +637,7 @@ object TextEditPlanner {
         }
         val delta = replacement.length - (end - start)
         val afterEnd = start + replacement.length
-        val (newStart, newEnd) = adjustSelection(caretStart, caretEnd, start, end, delta, afterEnd, selectionPolicy)
+        val (newStart, newEnd) = adjustSelection(caretStart, caretEnd, start, end, delta, afterEnd)
 
         return PlannedReplacement(
             selectStart = start,
@@ -699,7 +655,6 @@ object TextEditPlanner {
                 restoreCaretEnd = caretEnd.coerceIn(0, currentText.length),
                 baseOffset = baseOffset,
             ),
-            caretFromCommit = selectionPolicy == SelectionPolicy.AFTER_INSERTED,
         )
     }
 
@@ -769,7 +724,8 @@ object TextEditPlanner {
     enum class ReplacementOutcome(val code: String, val errorCode: String?) {
         APPLIED("applied", null),
         NO_OP("no_op", "READBACK_UNCHANGED"),
-        EDITOR_REJECTED("editor_rejected", "IC_COMMIT_FALSE"),
+        /** A call of the edit returned false, and the field does not show the replacement. */
+        EDITOR_REJECTED("editor_rejected", "IC_EDIT_FALSE"),
         UNREADABLE("unverified", "READBACK_UNAVAILABLE"),
         /** The read-back fits both the replaced and the unchanged text, so it proves neither. */
         AMBIGUOUS("unverified", "READBACK_AMBIGUOUS"),
@@ -785,7 +741,8 @@ object TextEditPlanner {
     }
 
     /**
-     * What a replacement around the caret is expected to leave behind.
+     * What an edit around the caret is expected to leave behind. Text only inserted deletes
+     * nothing, and text only deleted inserts nothing.
      *
      * @param precedingText text known to sit immediately before [deletedBefore], or null when
      *   unknown; then only a word boundary before the span is required
@@ -796,6 +753,8 @@ object TextEditPlanner {
      * @param caretBefore the editor's collapsed caret (absolute offset) before the edit, or null when
      *   unknown. With the caret read after the edit it shows whether the deletion landed where the
      *   text alone cannot, such as a span at the start of the field.
+     * @param precedingIsFieldStart true when [precedingText] is everything before the span in the
+     *   field. An insertion or deletion there can only be told by nothing else standing before it.
      */
     data class ReplacementExpectation(
         val precedingText: String?,
@@ -805,6 +764,7 @@ object TextEditPlanner {
         val followingText: String?,
         val followingIsFieldEnd: Boolean,
         val caretBefore: Int?,
+        val precedingIsFieldStart: Boolean = false,
     ) {
         init {
             require(deletedAfter.isEmpty() || followingText != null) {
@@ -817,6 +777,30 @@ object TextEditPlanner {
 
         /** Characters after the caret the read-back needs (0 when nothing after the caret was deleted). */
         val afterWindow: Int get() = if (deletedAfter.isEmpty()) 0 else followingText.orEmpty().length + deletedAfter.length
+
+        companion object {
+            /**
+             * [inserted] in place of [deleted], which ends [textBefore], the text read before the
+             * caret. A read that did not reach the field's start ([isFieldStart]) is cut from the
+             * front so the read-back asks for no more than the editor returned.
+             */
+            fun atCaret(textBefore: String, isFieldStart: Boolean, deleted: String, inserted: String): ReplacementExpectation {
+                require(textBefore.endsWith(deleted)) { "The text before the caret does not end with the deleted span" }
+                val preceding = textBefore.dropLast(deleted.length)
+                val room = (textBefore.length - maxOf(deleted.length, inserted.length)).coerceAtLeast(0)
+                return ReplacementExpectation(
+                    // Some editors return no half of a two-unit character, so the cut leaves none.
+                    precedingText = if (isFieldStart) preceding else preceding.takeLast(room).trimStart { it.isLowSurrogate() },
+                    deletedBefore = deleted,
+                    deletedAfter = "",
+                    inserted = inserted,
+                    followingText = null,
+                    followingIsFieldEnd = false,
+                    caretBefore = null,
+                    precedingIsFieldStart = isFieldStart,
+                )
+            }
+        }
     }
 
     /** What one side of the caret shows after a replacement. */
@@ -857,14 +841,22 @@ object TextEditPlanner {
         readAfter: String?,
         caretAfter: Int?,
         expect: ReplacementExpectation,
+        packageName: String? = null,
     ): ReplacementOutcome {
         val callsOk = deletedOk && committedOk
         val before = readBefore?.let {
             sideReadback(
-                replaced = spanEndsReadback(it, expect.precedingText, expect.inserted),
-                unchanged = spanEndsReadback(it, expect.precedingText, expect.deletedBefore),
+                replaced = spanEndsReadback(it, expect, expect.inserted, packageName),
+                unchanged = spanEndsReadback(it, expect, expect.deletedBefore, packageName),
             )
         }
+        // An edit after the caret only: the text before it is the same either way, no evidence.
+        val onlyAfter = expect.deletedAfter.isNotEmpty() && expect.inserted == expect.deletedBefore
+        val beforeSays = before?.takeUnless { it == SideReadback.EITHER && onlyAfter }
+        // No text before the insertion and none after it: an editor that never shows its text (a
+        // terminal) reads the same as one that ignored the edit.
+        val neverShown = readBefore.isNullOrEmpty() && expect.precedingText.isNullOrEmpty() &&
+            expect.deletedBefore.isEmpty() && expect.deletedAfter.isEmpty()
         val after = if (expect.deletedAfter.isEmpty()) {
             null
         } else {
@@ -890,11 +882,11 @@ object TextEditPlanner {
             null
         }
         val afterUnread = expect.deletedAfter.isNotEmpty() && readAfter == null
-        val sides = listOfNotNull(before, after, position)
+        val sides = listOfNotNull(beforeSays, after, position)
         return when {
             SideReadback.NEITHER in sides -> ReplacementOutcome.MISMATCH
             SideReadback.REPLACED in sides && SideReadback.UNCHANGED in sides -> ReplacementOutcome.MISMATCH
-            before == null || afterUnread ->
+            before == null || afterUnread || neverShown ->
                 if (callsOk) ReplacementOutcome.UNREADABLE else ReplacementOutcome.EDITOR_REJECTED
             SideReadback.EITHER in sides -> ReplacementOutcome.AMBIGUOUS
             SideReadback.REPLACED in sides -> ReplacementOutcome.APPLIED
@@ -902,11 +894,92 @@ object TextEditPlanner {
         }
     }
 
+    /**
+     * Some editors show a line break of their own before the first word, and none in an empty field.
+     * Left out only to compare: offsets into the text need it.
+     */
+    private fun fromFirstWord(fieldText: String): String = fieldText.trimStart('\n')
+
+    /**
+     * Classifies a planned replacement from the editor's return value and the window read afterwards.
+     * As in [classifyReplacementReadback] the read decides. The window may end elsewhere than the
+     * planned one: an editor can add a line break at the field's end, or show another part of a long
+     * text. So the two are compared where both show text, and that must include the edited place.
+     */
+    fun classifyPlannedReadback(
+        committedOk: Boolean,
+        plan: PlannedReplacement,
+        readText: String?,
+        readOffset: Int,
+    ): ReplacementOutcome {
+        val untouched = if (committedOk) ReplacementOutcome.NO_OP else ReplacementOutcome.EDITOR_REJECTED
+        val unreadable = if (committedOk) ReplacementOutcome.UNREADABLE else ReplacementOutcome.EDITOR_REJECTED
+        if (readText == null) return unreadable
+        val edit = plan.undoRecord
+        val oldText = plan.oldText
+        if (readOffset == edit.baseOffset) {
+            val isNew = isNewText(readText, plan.newText, oldText)
+                ?: isNewText(fromFirstWord(readText), fromFirstWord(plan.newText), fromFirstWord(oldText))
+            if (isNew != null) return if (isNew) ReplacementOutcome.APPLIED else untouched
+            if (edit.beforeSlice.isNotEmpty() && onlyPutIn(readText.trimEnd('\n'), oldText.trimEnd('\n'), plan.replacement)) {
+                return ReplacementOutcome.MISMATCH
+            }
+        }
+        val skipped = readOffset - edit.baseOffset
+        val replaced = showsPlace(readText, skipped, plan.newText, edit.afterStart, edit.afterEnd)
+        val unchanged = showsPlace(readText, skipped, oldText, edit.afterStart, edit.afterStart + edit.beforeSlice.length)
+        return when {
+            replaced == null && unchanged == null -> unreadable
+            replaced == true && unchanged == true -> ReplacementOutcome.AMBIGUOUS
+            // A window from the same start that ends before the old text did shows that text gone;
+            // from another start it only does not reach that far.
+            replaced == true -> if (unchanged == false || skipped == 0) ReplacementOutcome.APPLIED else unreadable
+            unchanged == true -> untouched
+            else -> ReplacementOutcome.MISMATCH
+        }
+    }
+
+    /** Whether [readText] is [new] (true) or [old] (false); null when it is neither or they are the same. */
+    private fun isNewText(readText: String, new: String, old: String): Boolean? = when {
+        new == old -> null
+        readText == new -> true
+        readText == old -> false
+        else -> null
+    }
+
+    /** Whether [readText] is all of [old] with [replacement] beside it: the editor ignored the selection. */
+    private fun onlyPutIn(readText: String, old: String, replacement: String): Boolean {
+        if (readText.length != old.length + replacement.length) return false
+        val first = old.length - old.commonSuffixWith(readText).length
+        return (first..old.commonPrefixWith(readText).length).any { readText.startsWith(replacement, it) }
+    }
+
+    /**
+     * Whether [readText], which starts [skipped] characters into [expected], agrees with it wherever
+     * both show text; null when it does not reach [from]..[to] and the character on each side.
+     */
+    private fun showsPlace(readText: String, skipped: Int, expected: String, from: Int, to: Int): Boolean? {
+        val low = maxOf(0, skipped)
+        val high = minOf(expected.length, skipped + readText.length)
+        if (low > maxOf(0, from - 1) || high < minOf(expected.length, to + 1)) return null
+        return expected.regionMatches(low, readText, low - skipped, high - low)
+    }
+
     private fun followingMatches(readAfter: String, expected: String, isFieldEnd: Boolean): Boolean =
         if (isFieldEnd) readAfter == expected else readAfter.startsWith(expected)
 
-    private fun spanEndsReadback(readBack: String, precedingText: String?, span: String): Boolean {
-        if (precedingText != null) return readBack.endsWith(precedingText + span)
+    private fun spanEndsReadback(
+        readBack: String,
+        expect: ReplacementExpectation,
+        span: String,
+        packageName: String?,
+    ): Boolean {
+        if (expect.precedingText != null) {
+            val expected = expect.precedingText + span
+            if (!expect.precedingIsFieldStart) return readBack.endsWith(expected)
+            // The read-back came through the border scrub, so the expected text goes through it too.
+            return fromFirstWord(readBack) == fromFirstWord(effectiveFieldText(expected, packageName))
+        }
         if (!readBack.endsWith(span)) return false
         val beforeIdx = readBack.length - span.length - 1
         if (beforeIdx < 0) return true
@@ -1027,7 +1100,6 @@ object TextEditPlanner {
                 newCaretStart = undoRecord.restoreCaretStart.coerceIn(0, revertedText.length),
                 newCaretEnd = undoRecord.restoreCaretEnd.coerceIn(0, revertedText.length),
                 undoRecord = undoRecord,
-                caretFromCommit = false,
             )
         }
         if (undoRecord.isFullFieldClear && effectiveFieldText(currentText, packageName).isBlank()) {
@@ -1040,7 +1112,6 @@ object TextEditPlanner {
                 newCaretStart = undoRecord.restoreCaretStart.coerceIn(0, reverted.length),
                 newCaretEnd = undoRecord.restoreCaretEnd.coerceIn(0, reverted.length),
                 undoRecord = undoRecord,
-                caretFromCommit = false,
             )
         }
         return null
@@ -1071,11 +1142,7 @@ object TextEditPlanner {
         editEnd: Int,
         delta: Int,
         afterEnd: Int,
-        policy: SelectionPolicy = SelectionPolicy.PRESERVE_ADJUSTED,
     ): Pair<Int, Int> {
-        if (policy == SelectionPolicy.AFTER_INSERTED) {
-            return afterEnd to afterEnd
-        }
         val lo = minOf(caretStart, caretEnd)
         val hi = maxOf(caretStart, caretEnd)
         return when {
@@ -1102,10 +1169,19 @@ class ShiftStateMachine(
 
     private var lastShiftTapMs: Long = Long.MIN_VALUE
 
+    /** True from a Shift tap until a character is typed or the caret is elsewhere: automatic capitals leave [mode] alone. */
+    var isSetByHand: Boolean = false
+        private set
+
+    /** Where the caret was at that tap; null while that is not known. */
+    private var tapCaret: Int? = null
+
     val isUpperCase: Boolean
         get() = mode != ShiftMode.OFF
 
     fun onShiftTap(nowMs: Long): ShiftMode {
+        isSetByHand = true
+        tapCaret = null
         val withinDoubleTap = lastShiftTapMs != Long.MIN_VALUE && (nowMs - lastShiftTapMs) in 0..doubleTapWindowMs
         mode = when (mode) {
             ShiftMode.OFF -> {
@@ -1129,21 +1205,37 @@ class ShiftStateMachine(
         return mode
     }
 
+    /** The caret at the last Shift tap, which the editor reports later than the tap. */
+    fun onTapCaretRead(caret: Int?) {
+        tapCaret = caret
+    }
+
     fun onCharacterCommitted(): ShiftMode {
+        isSetByHand = false
         if (mode == ShiftMode.SHIFTED) {
             mode = ShiftMode.OFF
         }
         return mode
     }
 
-    fun applyAutoShift(shouldShift: Boolean): ShiftMode {
+    /** Applies what the text before [caret] (null when not known) calls for. */
+    fun applyAutoShift(shouldShift: Boolean, caret: Int? = null): ShiftMode {
         if (mode == ShiftMode.CAPS_LOCK) return mode
+        val tappedAt = tapCaret
+        if (isSetByHand && (caret == null || tappedAt == null || caret == tappedAt)) return mode
+        isSetByHand = false
         mode = if (shouldShift) ShiftMode.SHIFTED else ShiftMode.OFF
         return mode
     }
 
-    fun reset() {
+    /**
+     * Input starts. An app that changed its text restarts it in the [sameField]: whether a Shift
+     * tap still counts is then for the caret to tell, in [applyAutoShift].
+     */
+    fun onStartInput(sameField: Boolean) {
+        if (sameField) return
         mode = ShiftMode.OFF
         lastShiftTapMs = Long.MIN_VALUE
+        isSetByHand = false
     }
 }

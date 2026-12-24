@@ -1,0 +1,66 @@
+package com.fuseki.mcpheekeyboard
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** One place works out the word before the caret, and the service runs its steps in this order. */
+class WordEndWiringTest {
+
+    private fun assertInOrder(function: String, vararg parts: String) {
+        val body = ServiceSource.function(function)
+        val places = parts.map { part -> body.indexOf(part).also { assertTrue("$function has no $part", it >= 0) } }
+        assertEquals(parts.zip(places).joinToString("\n"), places.sorted(), places)
+    }
+
+    @Test
+    fun spaceMarksAndEnterEndAWordInTheSamePlace() {
+        val steps = listOf(
+            "needsBoundaryAutoCorrectCheck(", "suggestForBoundary(", "matchesLiveText(",
+            "kind = \"auto_correct\"", "kind = \"suggestion_ignored\"",
+        )
+        for (step in steps) {
+            assertEquals(step, setOf("handleBoundaryCommit"), ServiceSource.functions.filterValues { step in it }.keys)
+        }
+        val press = ServiceSource.function("onKeyPress")
+        for (key in listOf("WordEnd.Enter.of(", "WordEnd.Typed(\" \")", "WordEnd.Typed(text)")) {
+            assertTrue(key, "handleBoundaryCommit(ic, $key" in press)
+        }
+    }
+
+    /** Whether the text is known from the typing or read from the field. */
+    @Test
+    fun aWordIsChangedOnlyWhereItsEndMayChangeIt() {
+        val body = ServiceSource.function("handleBoundaryCommit")
+        val check = "needsBoundaryAutoCorrectCheck("
+        val asked = Regex("""mayChange = .*\bend\.mayChangeWord\(presses, .*\n\s*if \(mayChange && .*""" + Regex.escape(check))
+        assertEquals(2, asked.findAll(body).count())
+        assertEquals("no other check", 2, body.split(check).size - 1)
+        assertTrue("nor do the suggestions shown while typing", "val candidate = if (mayChange && currentWord != null) {" in body)
+    }
+
+    @Test
+    fun enterActsOnceTheWordStandsInTheField() {
+        assertInOrder(
+            "handleBoundaryCommit", "recordKeyTelemetry(", "publishTrainerWord(", "replaceAroundCaretVerified(",
+            "onWordFinalizedIfApplied(", "kind = \"auto_correct\"", "end.actsAfter(autoEdit)", "performEnter(ic, end)",
+            "lastAutoCorrectState = if (",
+        )
+        assertEquals(setOf("handleBoundaryCommit"), ServiceSource.functions.filterValues { "performEnter(ic, end)" in it }.keys)
+    }
+
+    /** An editor that garbles every change must not hold Enter back a second time. */
+    @Test
+    fun theNextEnterActsOnTheTextAsItIs() {
+        assertInOrder(
+            "handleBoundaryCommit", "!end.actsAfter(autoEdit)", "sessionRevertedWords.add(", "Enter skipped", "return",
+            "performEnter(ic, end)",
+        )
+    }
+
+    /** Else the line break after a refused change would follow a word the field does not show. */
+    @Test
+    fun whatTheKeyboardKnowsOfTheTextIsDroppedWithAChangeTheEditorRefused() {
+        assertInOrder("handleBoundaryCommit", "val autoApplied = autoEdit.editorAccepted", "if (!autoApplied) invalidateLocalTypingState()")
+    }
+}

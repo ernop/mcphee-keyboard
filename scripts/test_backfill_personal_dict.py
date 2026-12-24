@@ -250,7 +250,7 @@ class BackfillPersonalDictTest(unittest.TestCase):
             with tempfile.TemporaryDirectory() as temp:
                 docs, _ = mod.mine_phone_telemetry(phone_db(Path(temp), sessions))
             self.assertEqual([("phone:msg:m1", ["Meet", "Zorbix", "today"], automatic)],
-                             [(d[0], d[1], set(d[2])) for d in docs], first_type)
+                             [(key, toks, set(auto)) for _, _, (key, toks, auto) in docs], first_type)
 
     def test_field_caps_follow_the_editor_type_and_the_setting(self):
         self.assertEqual("words", mod.field_caps(0x2001, 1))
@@ -286,7 +286,9 @@ class BackfillPersonalDictTest(unittest.TestCase):
                         (3, 7, None, "session_close", "legacy"), (4, 8, None, "enter_send", "sent"),
                         (5, 8, None, "session_close", "sent")])
             docs, _ = mod.mine_phone_telemetry(db)
-        self.assertEqual([["kept"], ["legacy"], ["sent"], ["continued"]], [tokens for _, tokens, _ in docs])
+        self.assertEqual([["kept"], ["legacy"], ["sent"], ["continued"]], [typed.doc[1] for typed in docs])
+        # A message lasts from its first session's start to its last one's end.
+        self.assertEqual([(10, 21), (30, 31), (40, 41), (50, 61)], [(t.start_ms, t.end_ms) for t in docs])
 
     def test_only_the_words_the_keyboard_wrote_in_another_app_count(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -306,8 +308,50 @@ class BackfillPersonalDictTest(unittest.TestCase):
                              (4, "voice_commit", "gone", "pasted text", "unverified")])
             docs, left_out = mod.mine_phone_telemetry(db)
         self.assertEqual([["typed", "here"], [None, "long", None, None, None],
-                          ["hello", "swiped", "and", "dictated", "words"]], [d[1] for d in docs])
-        self.assertEqual({"no_session": {"texts": 1, "words": 4}, "practice_or_own_app": {"texts": 2, "words": 6},
+                          ["hello", "swiped", "and", "dictated", "words"]], [typed.doc[1] for typed in docs])
+        self.assertEqual({"no_session": {"texts": 1, "words": 4}, "practice_or_number_field": {"texts": 2, "words": 6},
+                          "spans_the_window": {"texts": 0, "words": 0},
+                          "nothing_the_keyboard_wrote": {"texts": 1, "words": 2},
+                          "words_the_keyboard_did_not_write": {"texts": 1, "words": 4}}, left_out)
+
+    def test_sessions_of_schema_9_count_what_was_typed_in_them_once(self):
+        """In the phone's own tables, with the rows the app writes when a message is sent and when a session ends."""
+        schema = json.loads((mod.REPO_ROOT / "eval/telemetry-schema/v9.json").read_text())
+        text_field, number_field = 0x20001, 2
+        # (keys, final text, entered text, input type, drafts as (trigger, message, text))
+        sessions = [
+            ("see you", "a long quoted text, see you", "see you", text_field,
+             [("session_close_unsent", "a", "a long quoted text, see you")]),
+            # The app's own button took the first message; the second one was sent with Enter.
+            ("one two\nthree four\n", "three four", "one two\nthree four", text_field,
+             [("app_cleared", "b", "one two"), ("enter_send", "c", "three four")]),
+            # What was entered could not be told from what the app wrote; the keys still can.
+            ("still counts", "still counts", None, text_field, [("session_close_unsent", "d", "still counts")]),
+            ("", "written yesterday", "", text_field, [("session_close_unsent", "e", "written yesterday")]),
+            ("forty two", "forty two", None, number_field, [("session_close_unsent", "f", "forty two")]),
+            ("", None, None, number_field, []),  # content withheld: the session's row alone
+        ]
+        with tempfile.TemporaryDirectory() as temp:
+            db = Path(temp) / "phone.db"
+            con = sqlite3.connect(db)
+            for statement in schema["create"]:
+                con.execute(statement)
+            for sid, (keys, final, entered, input_type, drafts) in enumerate(sessions, 1):
+                con.execute("INSERT INTO typing_sessions(id, started_at_ms, app_package, profile, version_code, git_ref,"
+                            " height_preset, schema_version, input_type, auto_cap_enabled, final_text, entered_text)"
+                            " VALUES (?, ?, 'com.example.mail', '', 1, '', '', 9, ?, 1, ?, ?)",
+                            (sid, sid * 10, input_type, final, entered))
+                con.executemany("INSERT INTO key_events(session_id, ts_ms, key_code, event_type, key_label,"
+                                " active_word_before) VALUES (?, 1, 0, ?, ?, ?)",
+                                [(sid, *row) for row in key_presses(keys)])
+                con.executemany("INSERT INTO draft_commits(session_id, ts_ms, word_count, trigger, message_id, text)"
+                                " VALUES (?, 1, 1, ?, ?, ?)", [(sid, *draft) for draft in drafts])
+            con.commit()
+            con.close()
+            docs, left_out = mod.mine_phone_telemetry(db)
+        self.assertEqual([[None, None, None, None, "see", "you"], ["one", "two"], ["three", "four"], ["still", "counts"]],
+                         [typed.doc[1] for typed in docs])
+        self.assertEqual({"no_session": {"texts": 0, "words": 0}, "practice_or_number_field": {"texts": 1, "words": 2},
                           "spans_the_window": {"texts": 0, "words": 0},
                           "nothing_the_keyboard_wrote": {"texts": 1, "words": 2},
                           "words_the_keyboard_did_not_write": {"texts": 1, "words": 4}}, left_out)
@@ -329,7 +373,8 @@ class BackfillPersonalDictTest(unittest.TestCase):
             docs, _ = mod.mine_phone_telemetry(phone_db(Path(temp), sessions, drafts, corrections))
         # A text of which the keyboard wrote nothing is no document.
         self.assertEqual({m: kept for m, kept in expected.items() if any(kept)},
-                         {doc_id.removeprefix("phone:msg:"): [t and t.lower() for t in toks] for doc_id, toks, _ in docs})
+                         {doc_id.removeprefix("phone:msg:"): [t and t.lower() for t in toks]
+                          for _, _, (doc_id, toks, _) in docs})
 
     def test_a_spec_pattern_matches_what_it_matches_in_javascript(self):
         for space in " \t\x0b\u00a0\u2009\u2028\u3000\ufeff":
@@ -361,6 +406,7 @@ class BackfillPersonalDictTest(unittest.TestCase):
         for name in ("WRITTEN_KINDS", "PRESS_EVENTS", "EDIT_EVENTS", "DOUBT_EVENTS"):
             listed = model.split(f"val {name} = listOf(", 1)[1].split(")", 1)[0]
             self.assertEqual(list(getattr(mod, name)), re.findall(r'"([a-z_]+)"', listed), name)
+        self.assertEqual(mod.word_evidence.EDITOR_EVENTS, set(mod.DOUBT_EVENTS))
 
     def test_a_message_typed_across_the_cutoff_is_in_neither_window(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -372,8 +418,8 @@ class BackfillPersonalDictTest(unittest.TestCase):
                 (5, 400, "continued later on", "d", None, "organic", "app", 410)])
             before, left_before = mod.mine_phone_telemetry(db, (0, 200))
             after, left_after = mod.mine_phone_telemetry(db, (200, 2**62))
-        self.assertEqual([["before", "the", "cutoff"]], [d[1] for d in before])
-        self.assertEqual([["after", "the", "cutoff"]], [d[1] for d in after])
+        self.assertEqual([["before", "the", "cutoff"]], [typed.doc[1] for typed in before])
+        self.assertEqual([["after", "the", "cutoff"]], [typed.doc[1] for typed in after])
         self.assertEqual({"texts": 2, "words": 6}, left_before["spans_the_window"])
         self.assertEqual({"texts": 2, "words": 6}, left_after["spans_the_window"])
 
@@ -386,14 +432,12 @@ class BackfillPersonalDictTest(unittest.TestCase):
                              (2, "backward_fix_accepted", "teh", "the")])
             pc = pc_db(Path(temp), edits=[("hte", "the")])
             corrected = mod.word_evidence.load_hand_corrections(pc, phone)
-        self.assertEqual({"wrold": 1, "hte": 1}, dict(corrected))
+        self.assertEqual([(1, "hte"), (1, "wrold")], sorted(corrected))
 
     def test_the_phones_rule_for_ordinary_typing_is_the_apps_own(self):
-        kotlin = (mod.REPO_ROOT / "app/src/main/java/com/fuseki/mcpheekeyboard/telemetry/TelemetryStore.kt").read_text()
-        self.assertIn("\"(COALESCE($alias.session_origin, '$SESSION_ORIGIN_ORGANIC') = '$SESSION_ORIGIN_ORGANIC'\" +", kotlin)
-        self.assertIn("\" AND COALESCE($alias.app_package, '') != '$ownPackage')\"", kotlin)
-        self.assertIn('const val SESSION_ORIGIN_ORGANIC = "organic"', kotlin)
-        self.assertIn(f'"{mod.word_evidence.OWN_PACKAGE}"', (mod.REPO_ROOT / "app/build.gradle.kts").read_text())
+        # LearningQueriesTest keeps the file equal to what the phone runs.
+        phone = json.loads((mod.REPO_ROOT / "eval/telemetry-schema/learning-queries.json").read_text())
+        self.assertEqual(phone["organic_session"], mod.word_evidence.organic_session("s"))
 
     def test_nothing_typed_on_the_computer_reaches_the_phone(self):
         sent = []

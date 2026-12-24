@@ -12,6 +12,8 @@ _spec = importlib.util.spec_from_file_location("optimize_ergonomic_layout", os.p
 opt = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(opt)
 
+from test_word_evidence import PhoneDb, presses  # noqa: E402  (the script puts this folder on the path)
+
 
 ROWS = [0.123, 0.355, 0.586, 0.838]
 MANIFEST = opt.load_manifest()
@@ -169,21 +171,20 @@ class CorpusTest(unittest.TestCase):
         # read as the word after `cat`, the bigram would have picked it.
         self.assertAlmostEqual(200.0 / 3.0, res["bg_top1_acc"])
 
-    def test_the_latest_sessions_are_held_out(self):
+    def test_the_latest_sessions_with_a_known_text_are_held_out(self):
         with tempfile.TemporaryDirectory() as tmp:
-            db = os.path.join(tmp, "t.db")
-            con = sqlite3.connect(db)
-            con.execute("CREATE TABLE typing_sessions (id INTEGER PRIMARY KEY, started_at_ms INTEGER, final_text TEXT)")
+            db = PhoneDb(os.path.join(tmp, "t.db"))
             for i in range(10):
-                con.execute("INSERT INTO typing_sessions VALUES (?, ?, ?)", (i, 1000 - i, "cat" if i < 2 else "the"))
-            con.execute("INSERT INTO typing_sessions VALUES (99, 5, '')")
-            con.commit()
-            con.close()
-            train, held, (n_train, n_held) = opt.load_corpus({"the": 0, "cat": 1}, db)
+                word = "the" if i < 8 else "cat"
+                db.session(word, presses(word))
+                # A reopened note between them is in neither part and moves no session to the other.
+                db.session("the cat sat on the mat", presses("mat"))
+            db.con.close()
+            sessions = opt.word_evidence.session_texts(db.path)
+        train, held, (n_train, n_held) = opt.load_corpus({"the": 0, "cat": 1, "sat": 2}, sessions)
         self.assertEqual((8, 2), (n_train, n_held))
-        # Sessions 0 and 1 started last.
-        self.assertEqual(2, held["word_freq"]["cat"])
-        self.assertEqual(0, train["word_freq"]["cat"])
+        self.assertEqual({"the": 8}, dict(train["word_freq"]))
+        self.assertEqual({"cat": 2}, dict(held["word_freq"]))
 
 
 if __name__ == "__main__":

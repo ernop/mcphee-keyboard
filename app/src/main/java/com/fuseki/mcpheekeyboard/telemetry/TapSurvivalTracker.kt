@@ -22,8 +22,11 @@ class TapSurvivalTracker {
         val isEmpty: Boolean get() = keptTokens.isEmpty() && failedTokens.isEmpty()
     }
 
-    /** One tracked tap: the character it typed and every letter its key types, lowercase. */
-    private class TrackedTap(val ch: Char, val keyLetters: String, val token: Int)
+    /**
+     * One tracked tap: the character it typed and every letter its key types, lowercase. A letter
+     * picked from a popup has no [token], because no tap of it can hit or miss.
+     */
+    private class TrackedTap(val ch: Char, val keyLetters: String, val token: Int?)
 
     private var nextToken: Int = 1
     private val activeTokens = ArrayDeque<TrackedTap>(24)
@@ -49,11 +52,13 @@ class TapSurvivalTracker {
         return token
     }
 
-    /** Pops and returns the single tap token deleted by Backspace, or null if none is tracked. */
-    fun onSingleBackspace(): Int? {
-        if (activeTokens.isEmpty()) return null
-        return activeTokens.removeLast().token
+    /** Tracks a letter picked from a popup, so that the taps around it keep their places in the word. */
+    fun recordPickedChar(ch: Char) {
+        activeTokens.addLast(TrackedTap(ch, ch.lowercase(), token = null))
     }
+
+    /** Pops and returns the single tap token deleted by Backspace, or null if it deleted no tracked tap. */
+    fun onSingleBackspace(): Int? = activeTokens.removeLastOrNull()?.token
 
     /**
      * Resolves a single-character Backspace ONLY when the editor applied the deletion; otherwise
@@ -104,7 +109,7 @@ class TapSurvivalTracker {
     ): SurvivalUpdate {
         val taps = drainTaps()
         if (taps.isEmpty()) return SurvivalUpdate()
-        val tokens = taps.map { it.token }
+        val tokens = taps.mapNotNull { it.token }
         val typedLow = typedWord.trim().lowercase(Locale.US)
         val finalLow = finalWord.trim().lowercase(Locale.US)
         val kept = typedLow.isNotEmpty() && keysTypedFinalWord(taps, typedLow, finalLow, allowCompletion = !isAutoCorrect)
@@ -156,7 +161,7 @@ class TapSurvivalTracker {
         return true
     }
 
-    private fun drainTokens(): List<Int> = drainTaps().map { it.token }
+    private fun drainTokens(): List<Int> = drainTaps().mapNotNull { it.token }
 
     private fun drainTaps(): List<TrackedTap> {
         if (activeTokens.isEmpty()) return emptyList()

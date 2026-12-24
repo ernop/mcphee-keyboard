@@ -3,6 +3,7 @@ package com.fuseki.mcpheekeyboard.swipe
 import com.fuseki.mcpheekeyboard.knowledge.PersonalFormIndex
 import com.fuseki.mcpheekeyboard.mcphee.HunspellDictionary
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
+import com.fuseki.mcpheekeyboard.suggest.UserOverlay
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -55,6 +56,7 @@ class SwipeDecoder private constructor(
     /** Custom, contact and learned words' resampled paths over [positions]' letter positions. */
     private class CustomOverlay(
         val positions: KeyGeometry,
+        val userWords: UserOverlay,
         val entries: Array<CustomEntry>,
         val bucketEntries: Array<Array<CustomEntry>?>,
     )
@@ -68,6 +70,8 @@ class SwipeDecoder private constructor(
 
     private val stateLock = Any()
 
+    private val isOrdinaryWord: (String) -> Boolean = { it in standardLowerWords }
+
     @Volatile
     private var activeGeometry: KeyGeometry = SwipeGeometry.DEFAULT_GEOMETRY
 
@@ -76,9 +80,7 @@ class SwipeDecoder private constructor(
     private var builtBase: BaseTemplates? = null
     private var builtOverlay: CustomOverlay? = null
 
-    private var lastCustomWords: List<String> = emptyList()
-    private var lastContactNames: List<String> = emptyList()
-    private var lastIgnoredWords: Set<String> = emptySet()
+    private var userWords: UserOverlay = UserOverlay.EMPTY
 
     data class ScoringConfig(
         val stage1EndDistWeight: Float = 0.55f,
@@ -132,11 +134,7 @@ class SwipeDecoder private constructor(
 
     fun updatePersonalModel(model: PersonalTypingModel) {
         synchronized(stateLock) {
-            if (model.learnedWords != personalModel.learnedWords ||
-                model.learnedWordDisplay != personalModel.learnedWordDisplay
-            ) {
-                builtOverlay = null
-            }
+            if (model.learnedWords != personalModel.learnedWords) builtOverlay = null
             personalModel = model
         }
     }
@@ -185,12 +183,9 @@ class SwipeDecoder private constructor(
     /** Caller holds [stateLock] and has called [dropSetsBuiltElsewhere] for [geom]. */
     private fun overlayFor(geom: KeyGeometry): CustomOverlay {
         builtOverlay?.let { return it }
-        // Ignored spellings are never offered, as in tap; preserve observed proper-noun casing.
-        val learned = (personalModel.learnedWords - lastIgnoredWords).mapTo(LinkedHashSet()) {
-            personalModel.displayForLearnedWord(it) ?: it
-        }
-        val contacts = lastContactNames.filter { LexiconConstants.userListKey(it) !in lastIgnoredWords }
-        return buildCustomOverlay(lastCustomWords, contacts, learned, geom).also { builtOverlay = it }
+        // Ignored spellings are never offered, as in tap.
+        val learned = personalModel.learnedWords - userWords.ignoredLower
+        return buildCustomOverlay(userWords, learned, geom).also { builtOverlay = it }
     }
 
     private fun buildBaseTemplates(geom: KeyGeometry): BaseTemplates {
@@ -230,36 +225,28 @@ class SwipeDecoder private constructor(
             overlayFor(geom)
         }.entries.count { it.rank == CUSTOM_WORD_RANK }
 
-    fun updateCustomWords(words: Collection<String>) {
-        val snap = words.toList()
-        synchronized(stateLock) {
-            lastCustomWords = snap
-            builtOverlay = null
-        }
-    }
-
     fun updateUserLists(
         customWords: Collection<String>,
         contactNames: Collection<String> = emptyList(),
         ignoredWords: Collection<String> = emptyList(),
     ) {
+        val lists = UserOverlay(customWords, ignoredWords, contactNames)
         synchronized(stateLock) {
-            lastCustomWords = customWords.toList()
-            lastContactNames = contactNames.toList()
-            lastIgnoredWords = ignoredWords.mapTo(HashSet()) { LexiconConstants.userListKey(it) }
+            userWords = lists
             builtOverlay = null
         }
     }
 
     private fun buildCustomOverlay(
-        words: List<String>,
-        contactNames: List<String>,
+        words: UserOverlay,
         learned: Set<String>,
         geom: KeyGeometry,
     ): CustomOverlay {
-        val list = ArrayList<CustomEntry>(words.size + contactNames.size)
+        val customWords = words.customLowerToDisplay.values
+        val contactNames = words.contactLowerToDisplay.values
+        val list = ArrayList<CustomEntry>(customWords.size + contactNames.size)
         val bucketLists = arrayOfNulls<ArrayList<CustomEntry>>(BUCKET_COUNT)
-        val seen = HashSet<String>(words.size + contactNames.size)
+        val seen = HashSet<String>(customWords.size + contactNames.size)
 
         fun appendEntries(source: Collection<String>, rank: Int, isPersonName: Boolean) {
             for (raw in source) {
@@ -309,7 +296,7 @@ class SwipeDecoder private constructor(
             }
         }
 
-        appendEntries(words, CUSTOM_WORD_RANK, isPersonName = false)
+        appendEntries(customWords, CUSTOM_WORD_RANK, isPersonName = false)
         appendEntries(contactNames, CONTACT_NAME_RANK, isPersonName = true)
         appendEntries(learned, EXTENDED_HUNSPELL_RANK, isPersonName = false)
 
@@ -320,7 +307,7 @@ class SwipeDecoder private constructor(
                 frozenBuckets[i] = b.toTypedArray()
             }
         }
-        return CustomOverlay(geom, list.toTypedArray(), frozenBuckets)
+        return CustomOverlay(geom, words, list.toTypedArray(), frozenBuckets)
     }
 
     fun decode(
@@ -464,7 +451,7 @@ class SwipeDecoder private constructor(
         for (k in 0 until limit) {
             val hit = stage1Pool[k]
             val custom = hit.customEntry
-            val display: String
+            val offered: String
             val collapsed: String
             val rank: Int
             val wid: Int
@@ -474,7 +461,7 @@ class SwipeDecoder private constructor(
             val tmplOffset: Int
 
             if (custom != null) {
-                display = custom.display
+                offered = custom.display
                 collapsed = custom.collapsed
                 rank = custom.rank
                 wid = custom.wordId
@@ -484,7 +471,7 @@ class SwipeDecoder private constructor(
                 tmplOffset = 0
             } else {
                 val idx = hit.baseIdx
-                display = displayWords[idx]
+                offered = displayWords[idx]
                 collapsed = collapsedWords[idx]
                 rank = ranks[idx]
                 wid = wordIds[idx]
@@ -493,6 +480,9 @@ class SwipeDecoder private constructor(
                 tmplArr = templatesXY
                 tmplOffset = idx * STRIDE
             }
+            val key = LexiconConstants.userListKey(offered)
+            val letters = if (personName) LexiconConstants.nameLettersKey(offered) else key
+            val display = overlay.userWords.formOf(key, letters, personal, isOrdinaryWord) ?: offered
 
             SwipeGeometry.normalizeShape(tmplArr, tmplOffset, tShape)
             val shape = meanShapeDistance(uShape, tShape)

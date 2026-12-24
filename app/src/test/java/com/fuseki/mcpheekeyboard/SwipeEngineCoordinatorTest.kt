@@ -1,7 +1,12 @@
 package com.fuseki.mcpheekeyboard
 
+import com.fuseki.mcpheekeyboard.knowledge.InMemoryPersonalKnowledge
+import com.fuseki.mcpheekeyboard.knowledge.PersonalKnowledgeSnapshot
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
+import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
+import com.fuseki.mcpheekeyboard.swipe.SwipeDecoder
 import com.fuseki.mcpheekeyboard.swipe.SwipeEngineCoordinator
+import com.fuseki.mcpheekeyboard.swipe.SwipePoint
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -84,9 +89,12 @@ class SwipeEngineCoordinatorTest {
         // Personalization and user lists arrive while background initialization is still building.
         val touch1 = buildTouchProfile(0.05f)
         val model1 = buildPersonalModel("alpha")
-        coord.updateUserLists(listOf("McPhee"), listOf("teh"), listOf("Zhiwei"))
+        val before = PersonalKnowledgeSnapshot(
+            customWords = mapOf("mcphee" to "McPhee"), ignoredWords = setOf("teh"), contactNames = mapOf("zhiwei" to "Zhiwei"),
+        )
+        coord.updateKnowledge(before)
         coord.updatePersonalization(touch1, CLASSIC, model1)
-        coord.updateCustomWords(listOf("McPhee", "Fuseki"))
+        coord.updateKnowledge(before.copy(customWords = before.customWords + ("fuseki" to "Fuseki")))
 
         val touch2 = buildTouchProfile(0.12f)
         val model2 = buildPersonalModel("beta")
@@ -100,8 +108,7 @@ class SwipeEngineCoordinatorTest {
         assertSame(builtDec, coord.decoderOrNull())
         assertSame(builtSug, coord.suggesterOrNull())
 
-        // Published instances must carry the latest updates (never clobbered by older snapshots)
-        // and updateCustomWords must preserve pendingIgnoredWords and pendingContactNames.
+        // Published instances must carry the latest updates (never clobbered by older snapshots).
         assertEquals(listOf("McPhee", "Fuseki"), builtDec.customWords)
         assertEquals(listOf("McPhee", "Fuseki"), builtSug.customWords)
         assertEquals(listOf("teh"), builtSug.ignoredWords)
@@ -110,6 +117,128 @@ class SwipeEngineCoordinatorTest {
         assertSame(touch2, builtSug.touchProfile)
         assertSame(model2, builtDec.personalModel)
         assertSame(model2, builtSug.personalModel)
+    }
+
+    private fun realEngines() = SwipeEngineCoordinator<SwipeDecoder, TapWordSuggester>(
+        applyUserLists = { dec, sug, custom, ignored, contacts ->
+            dec.updateUserLists(custom, contacts, ignored)
+            sug.updateUserLists(custom, ignored, contacts)
+        },
+        applyPersonalization = { dec, sug, _, personal ->
+            dec.updatePersonalModel(personal)
+            sug.updatePersonalModel(personal)
+        },
+    )
+
+    private fun tapEngine() =
+        TapWordSuggester.fromAssets(TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter)
+
+    private fun swipeEngine() =
+        SwipeDecoder.fromAssets(TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter)
+
+    private fun SwipeDecoder.swiped(word: String) =
+        decode(word.map { SwipePoint(CLASSIC.keyX(it - 'a'), CLASSIC.keyY(it - 'a')) }).map { it.word }
+
+    /** A contact handed on among the saved words, by its lowercase key, was written `zhiwei` until the next change. */
+    @Test
+    fun namesKeepTheirCapitalsWhicheverIsReadyFirst() {
+        val old = InMemoryPersonalKnowledge().apply { addCustomWord("McPhee") }.snapshot()
+        val now = InMemoryPersonalKnowledge().apply { addCustomWord("McPhee"); addContactName("Zhiwei") }.snapshot()
+        for (order in listOf("store, engines", "engines, store", "older, store, engines", "older, engines, store", "store, engines, retry, engines")) {
+            val coord = realEngines()
+            var generation = coord.beginStart {}!!
+            for (step in order.split(", ")) {
+                when (step) {
+                    "older" -> coord.updateKnowledge(old)
+                    "store" -> coord.updateKnowledge(now)
+                    "retry" -> generation = coord.beginRetry {}
+                    "engines" -> assertTrue(coord.publishIfCurrent(generation, swipeEngine(), tapEngine()) {})
+                }
+            }
+            val tap = coord.suggesterOrNull()!!
+            for ((typed, written) in listOf("zhiwei" to "Zhiwei", "mcphee" to "McPhee")) {
+                assertEquals("$order: typed", written, tap.suggestForBoundary(typed).first { it.autoCommit }.word)
+                val swiped = coord.decoderOrNull()!!.swiped(typed).filter { it.equals(typed, ignoreCase = true) }
+                assertEquals("$order: swiped", listOf(written), swiped)
+            }
+        }
+    }
+
+    @Test
+    fun aRemovedWordStaysUnknownWhateverSentTextTeachesUntilItIsSavedAgain() {
+        val knowledge = InMemoryPersonalKnowledge()
+        val coord = realEngines()
+        val tap = tapEngine()
+        val swipe = swipeEngine()
+        assertTrue(coord.publishIfCurrent(coord.beginStart {}!!, swipe, tap) {})
+
+        fun publishKnowledge() = coord.updateKnowledge(knowledge.snapshot())
+        // What the keyboard learns from the same sent messages, every time it reads them again.
+        fun learn() {
+            val builder = PersonalTypingModel.Builder(tap::isVerifiedWord)
+            listOf("a", "the", "new", "my").forEachIndexed { i, before ->
+                builder.addTypedText("$before zorblax there", sessionId = i + 1L)
+                builder.addTypedText("$before quixblot there", sessionId = i + 11L)
+            }
+            coord.updatePersonalization(TouchCalibration.EMPTY, CLASSIC, builder.build())
+        }
+        fun known(word: String): Boolean {
+            assertEquals("tap and swipe agree about $word", tap.isKnownWord(word), word in swipe.swiped(word))
+            return tap.isKnownWord(word)
+        }
+
+        knowledge.addCustomWord("zorblax")
+        publishKnowledge()
+        learn()
+        assertTrue(known("zorblax"))
+
+        knowledge.removeCustomWord("zorblax")
+        publishKnowledge()
+        assertFalse(known("zorblax"))
+        learn()
+        assertFalse("sent text still contains it", known("zorblax"))
+        assertTrue("never removed", known("quixblot"))
+
+        // A word that was only learned is gone at once, before the text is read again.
+        knowledge.removeCustomWord("quixblot")
+        publishKnowledge()
+        assertFalse(known("quixblot"))
+
+        knowledge.addCustomWord("zorblax")
+        publishKnowledge()
+        assertTrue(known("zorblax"))
+        learn()
+        assertTrue(known("zorblax"))
+        assertFalse(known("quixblot"))
+    }
+
+    @Test
+    fun aRemovedWordIsNeitherPredictedNorWrittenForATypoBeforeTheTextIsReadAgain() {
+        val tap = TapWordSuggester.fromAssets(TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter)
+        fun save(vararg words: String) = tap.updateUserLists(words.toList(), emptyList())
+        fun afterSpace(typo: String) = tap.suggestForBoundary(typo).firstOrNull { it.autoCommit }?.word
+        save("zorblax", "London")
+        val builder = PersonalTypingModel.Builder(tap::isVerifiedWord)
+        repeat(3) { builder.addTypedText("dear zorblax or dear london", sessionId = it + 1L) }
+        for ((typo, word) in listOf("zorblxa" to "zorblax", "lodnon" to "London")) {
+            repeat(2) { builder.addCorrection(PersonalTypingModel.CorrectionSample("tap_suggestion_accepted", typo, word)) }
+        }
+        tap.updatePersonalModel(builder.build())
+        assertEquals(setOf("zorblax", "London"), tap.predictNextWords("dear", 2).toSet())
+        assertEquals("zorblax", afterSpace("zorblxa"))
+        assertEquals("London", afterSpace("lodnon"))
+
+        // Both are removed from the saved words; one of them is still a word of the dictionary.
+        save()
+        assertEquals("London", tap.predictNextWords("dear", 1).single())
+        assertFalse("zorblax" in tap.predictNextWords("dear", 5))
+        assertNull(afterSpace("zorblxa"))
+        assertFalse(tap.suggestForBoundary("zorblxa", maxResults = 8).any { it.word == "zorblax" })
+        assertEquals("London", afterSpace("lodnon"))
+
+        save("Zorblax")
+        assertTrue("Zorblax" in tap.predictNextWords("dear", 2))
+        assertEquals("Zorblax", afterSpace("zorblxa"))
     }
 
     @Test

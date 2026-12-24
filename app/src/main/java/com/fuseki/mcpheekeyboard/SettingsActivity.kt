@@ -54,12 +54,14 @@ import com.fuseki.mcpheekeyboard.mcphee.McPheeRuntimeHolder
 import com.fuseki.mcpheekeyboard.swipe.SwipeEngineHolder
 import com.fuseki.mcpheekeyboard.telemetry.LayoutTelemetryStats
 import com.fuseki.mcpheekeyboard.telemetry.TelemetryRepository
+import com.fuseki.mcpheekeyboard.telemetry.telemetryStatusText
 import com.fuseki.mcpheekeyboard.trainer.KeyboardTrainerActivity
 import com.fuseki.mcpheekeyboard.ui.KeyboardChangerState
 import com.fuseki.mcpheekeyboard.ui.LayoutMiniMapView
 import com.fuseki.mcpheekeyboard.writing.WritingArchiveStore
 import com.fuseki.mcpheekeyboard.writing.WritingComposerActivity
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
+import java.text.DateFormat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -1175,24 +1177,21 @@ class SettingsActivity : AppCompatActivity() {
     private fun updateTelemetryStatus() {
         lifecycleScope.launch {
             val repo = TelemetryRepository.getInstance(this@SettingsActivity)
-            if (!prefsStore.telemetryEnabled) {
-                textTelemetryStatus.text = "Telemetry: paused"
-            } else {
-                val stats = try {
-                    repo.getStats()
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (err: Throwable) {
-                    logger.error("TELEMETRY_STATS_LOAD_FAILED", err)
-                    null
-                }
-                textTelemetryStatus.text = if (stats != null) {
-                    "Telemetry: ${stats.sessionCount} sess \u00b7 ${stats.keyEventCount} keys \u00b7 " +
-                        "${stats.correctionCount} corr \u00b7 ${stats.feedbackImpressionCount} imp \u00b7 ${stats.messageRevisionCount} rev"
-                } else {
-                    "Telemetry: failed to read local stats"
-                }
+            val stats = try {
+                repo.getStats()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                logger.error("TELEMETRY_STATS_LOAD_FAILED", err)
+                null
             }
+            textTelemetryStatus.text = telemetryStatusText(
+                enabled = prefsStore.telemetryEnabled,
+                stats = stats,
+                problem = repo.problem.value,
+                damagedDatabases = repo.damagedDatabases(),
+                formatTime = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)::format,
+            )
 
             val profile = try {
                 val activeDesign = prefsStore.qwertyDesign

@@ -28,7 +28,7 @@ import sys
 import time
 import unicodedata
 from pathlib import Path
-from typing import Counter, Dict, FrozenSet, Iterable, List, Optional, Set, Tuple
+from typing import Counter, Dict, FrozenSet, Iterable, List, NamedTuple, Optional, Set, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import word_evidence  # noqa: E402
@@ -424,6 +424,13 @@ def tokenize_clean_prose(text: str, caps: str) -> Tuple[List[str], FrozenSet[int
 Doc = Tuple[str, List[Optional[str]], FrozenSet[int]]
 
 
+class TypedDoc(NamedTuple):
+    """A phone text, and when its first session began and its last one ended."""
+    start_ms: int
+    end_ms: int
+    doc: Doc
+
+
 # Which text may vouch for a word or a count that goes to the phone. The phone never records a
 # password, incognito or no-learning field, and sent mail went to another person. The computer's
 # recorder logs every key, passwords included, and records nothing that tells a password prompt
@@ -622,11 +629,13 @@ def keep_written(toks: List[str], sids: Iterable[int], remaining: Dict[int, Coun
 
 
 # Why phone text was left out: a whole text for the first four, single words of a text otherwise.
-PHONE_LEFT_OUT = ("no_session", "practice_or_own_app", "spans_the_window", "nothing_the_keyboard_wrote",
+PHONE_LEFT_OUT = ("no_session", "practice_or_number_field", "spans_the_window", "nothing_the_keyboard_wrote",
                   "words_the_keyboard_did_not_write")
 
 
-def mine_phone_telemetry(db_path: Path, window: Window = ALL_TIME) -> Tuple[List[Doc], Dict[str, Dict[str, int]]]:
+def mine_phone_telemetry(
+    db_path: Path, window: Window = ALL_TIME,
+) -> Tuple[List[TypedDoc], Dict[str, Dict[str, int]]]:
     """The latest revision of each message typed in another app within `window`, a legacy
     close/final mirror counted once, and how many texts and words were left out and why.
 
@@ -676,7 +685,7 @@ def mine_phone_telemetry(db_path: Path, window: Window = ALL_TIME) -> Tuple[List
             last_draft[sid] = text
     finally:
         con.close()
-    docs: List[Doc] = []
+    docs: List[TypedDoc] = []
     left_out = {reason: {"texts": 0, "words": 0} for reason in PHONE_LEFT_OUT}
     lo, hi = window
     for key, (text, caps) in by_msg.items():
@@ -689,7 +698,7 @@ def mine_phone_telemetry(db_path: Path, window: Window = ALL_TIME) -> Tuple[List
             if end < lo or start >= hi:
                 continue
             if not sids <= organic:
-                reason = "practice_or_own_app"
+                reason = "practice_or_number_field"
             elif start < lo or end >= hi:
                 reason = "spans_the_window"
             else:
@@ -701,7 +710,7 @@ def mine_phone_telemetry(db_path: Path, window: Window = ALL_TIME) -> Tuple[List
                     if dropped:
                         left_out["words_the_keyboard_did_not_write"]["texts"] += 1
                         left_out["words_the_keyboard_did_not_write"]["words"] += dropped
-                    docs.append((f"phone:{key}", kept, automatic))
+                    docs.append(TypedDoc(start, end, (f"phone:{key}", kept, automatic)))
                     continue
         if toks:
             left_out[reason]["texts"] += 1
@@ -1117,7 +1126,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     en30k, hunspell_lower, hunspell_cap, common_names_lower = load_bundled_dictionaries(ASSETS_DIR)
-    phone_docs, phone_left_out = mine_phone_telemetry(args.phone_db)
+    phone_texts, phone_left_out = mine_phone_telemetry(args.phone_db)
     gmail_cache = args.out_dir / "gmail-sent-cache.json"
     gmail_docs, gmail_recipients, gmail_coverage = mine_gmail_sent(
         args.gmail_sent_max, gmail_cache, refresh=args.gmail_refresh, now_ms=int(time.time() * 1000)
@@ -1125,7 +1134,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     overrides = load_overrides(args.out_dir / "overrides.json")
 
     plan = classify_candidates(
-        phone_docs=phone_docs,
+        phone_docs=[typed.doc for typed in phone_texts],
         gmail_docs=gmail_docs,
         gmail_recipient_names=gmail_recipients,
         en30k_list=en30k,
@@ -1133,7 +1142,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         hunspell_cap=hunspell_cap,
         common_names_lower=common_names_lower,
         overrides=overrides,
-        hand_corrections=word_evidence.load_hand_corrections(args.pc_db, args.phone_db),
+        hand_corrections=collections.Counter(
+            word for _, word in word_evidence.load_hand_corrections(args.pc_db, args.phone_db)),
         broad_list=frozenset(word_evidence.load_broad_list()),
     )
     plan["summary"]["phone_left_out"] = phone_left_out

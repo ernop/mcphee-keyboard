@@ -619,7 +619,7 @@ class SwipeDecoderTest {
     @Test
     fun includesCustomDictionaryWordsAndPreservesCasing() {
         val localDecoder = SwipeDecoder.fromAssets(en30kText, bigramsText, TestLexiconAssets.lexiconFilter)
-        localDecoder.updateCustomWords(listOf("McPhee", "Fuseki", "obstreperous", "invalid word", "1234", "x"))
+        localDecoder.updateUserLists(listOf("McPhee", "Fuseki", "obstreperous", "invalid word", "1234", "x"))
         assertEquals(3, localDecoder.customWordCount)
 
         for (custom in listOf("McPhee", "Fuseki", "obstreperous")) {
@@ -725,6 +725,20 @@ class SwipeDecoderTest {
             maxAlternatives = 4,
         )
         assertEquals(listOf("Help", "HELL", "Hero", "Here"), alts)
+    }
+
+    @Test
+    fun aStraightQuoteClosesAfterAWordAndOpensElsewhere() {
+        for (closed in listOf("say \"hello\"", "\"done.\"", "(\"hello\"", "the dogs'", "'hello'", "'done.'")) {
+            assertEquals(closed, " word", SwipeTextHelper.formatSwipeInsertion("word", closed, ShiftMode.OFF).fullText)
+        }
+        for (opened in listOf("\"", "say \"", "say '", "(\"", "line\n'", "say \"'")) {
+            assertEquals(opened, "word", SwipeTextHelper.formatSwipeInsertion("word", opened, ShiftMode.OFF).fullText)
+        }
+        // An apostrophe after a lone letter waits for the rest of its word.
+        for ((begun, rest) in listOf("at ten o'" to "clock", "y'" to "all", "Mr. O'" to "Brien")) {
+            assertEquals(begun, rest, SwipeTextHelper.formatSwipeInsertion(rest, begun, ShiftMode.OFF).fullText)
+        }
     }
 
     @Test

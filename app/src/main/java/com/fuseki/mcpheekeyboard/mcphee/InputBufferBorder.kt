@@ -140,24 +140,23 @@ internal class InputBufferBorder(
         return EditorWindow(text, e.startOffset, e.selectionStart, e.selectionEnd).takeIf { it.valid }
     }
 
-    // Request one character beyond BOTH candidate edges. A prefix with startOffset=0 fails here.
     // The selection must end at the text's end, so the probe past the end asks for exactly one
     // character: a host that caps long reads can return the same prefix to every long request.
-    fun complete(candidate: EditorWindow? = extracted()): EditorWindow? {
-        val w = candidate ?: return null
-        if (w.offset != 0 || !w.valid || w.text.length == Int.MAX_VALUE || w.high != w.text.length) return null
+    fun complete(candidate: EditorWindow? = extracted()): EditorWindow? =
+        candidate?.takeIf { it.high == it.text.length && nothingBeyond(it) }
+
+    // Request one character beyond BOTH candidate edges. A prefix with startOffset=0 fails here.
+    private fun nothingBeyond(w: EditorWindow): Boolean {
+        if (w.offset != 0 || !w.valid || w.text.length == Int.MAX_VALUE) return false
         val before = w.low + 1
         val after = w.text.length - w.high + 1
         if (sdk >= 31) {
-            val live = surrounding(before, after) ?: return null
-            if (live.offset != 0 || live.text != w.text || !live.matchesRange(w.start, w.end)) return null
-        } else {
-            if (ic.getTextBeforeCursor(before, 0)?.toString() != w.text.substring(0, w.low) ||
-                ic.getTextAfterCursor(after, 0)?.toString() != w.text.substring(w.high) ||
-                ic.getSelectedText(0)?.toString().orEmpty() != w.selected
-            ) return null
+            val live = surrounding(before, after) ?: return false
+            return live.offset == 0 && live.text == w.text && live.matchesRange(w.start, w.end)
         }
-        return w
+        return ic.getTextBeforeCursor(before, 0)?.toString() == w.text.substring(0, w.low) &&
+            ic.getTextAfterCursor(after, 0)?.toString() == w.text.substring(w.high) &&
+            ic.getSelectedText(0)?.toString().orEmpty() == w.selected
     }
 
     fun neighbors(): EditorWindow? =
@@ -170,12 +169,18 @@ internal class InputBufferBorder(
         return w
     }
 
-    /** A complete field holding nothing but whitespace, as Clear can leave it (a lone newline). */
-    fun blank(): EditorWindow? {
-        val w = extracted() ?: if (sdk >= 31) surrounding(1, 1) else null
-        if (w == null || scrub(w.text, packageName).isNotBlank()) return null
-        return complete(w)
+    /**
+     * A blank field as Clear can leave it. After the caret only what the host keeps there itself may
+     * follow, a last newline or its placeholder ([scrub]); both are too short for a capped read.
+     */
+    fun cleared(): EditorWindow? {
+        val w = extracted() ?: (if (sdk >= 31) surrounding(1, 1) else null) ?: return null
+        val left = scrub(w.text, packageName)
+        return w.takeIf { left.isBlank() && it.high >= left.removeSuffix("\n").length && nothingBeyond(it) }
     }
+
+    /** A [complete] field holding nothing but whitespace. */
+    fun blank(): EditorWindow? = cleared()?.takeIf { it.high == it.text.length }
 
     /** The ordered read following Select All is also a completion signal for already selected text. */
     fun selectedField(observed: SelectAllObservation, selected: String?): EditorWindow? {

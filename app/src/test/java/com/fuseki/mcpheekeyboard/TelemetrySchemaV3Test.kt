@@ -4,6 +4,7 @@ import com.fuseki.mcpheekeyboard.swipe.SwipeDecoder
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
 import com.fuseki.mcpheekeyboard.telemetry.DevicePostureTracker
 import com.fuseki.mcpheekeyboard.telemetry.TapSurvivalTracker
+import com.fuseki.mcpheekeyboard.telemetry.TelemetrySchema
 import com.fuseki.mcpheekeyboard.telemetry.TelemetryStore
 import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
 import com.fuseki.mcpheekeyboard.ui.KeyboardView
@@ -19,8 +20,8 @@ import kotlin.math.abs
 class TelemetrySchemaV3Test {
 
     @Test
-    fun telemetrySchemaVersionIsV8AndVacuumVersionCheckWorks() {
-        assertEquals(8, TelemetryStore.DB_VERSION)
+    fun telemetrySchemaVersionIsV9AndVacuumVersionCheckWorks() {
+        assertEquals(9, TelemetrySchema.VERSION)
         assertTrue(TelemetryStore.supportsVacuumInto("3.42.0"))
         assertTrue(TelemetryStore.supportsVacuumInto("3.27.0"))
         assertTrue(TelemetryStore.supportsVacuumInto("4.0.1"))
@@ -86,8 +87,9 @@ class TelemetrySchemaV3Test {
             upY = 2f,
         )
         assertNull(minimal.keyRow)
-        // A press off the letter layout has no layout revision.
+        // A press off the letter layout has no layout revision, and one on no key cannot have changed keys.
         assertNull(minimal.geometryId)
+        assertNull(minimal.keyChanged)
         assertNull(minimal.mergedChars)
         assertNull(minimal.kbWidthPx)
         assertNull(minimal.touchAngleRad)

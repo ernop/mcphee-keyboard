@@ -47,6 +47,8 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
         fun onApplyFix(issue: McPheeIssue, fix: McPheeFix)
         fun onJumpOccurrence(issue: McPheeIssue)
         fun onAddCustomWord(word: String)
+        /** True when [word] in the text is only the letters of the keys pressed, which is nothing to save. */
+        fun isUndecidedWord(word: String): Boolean
         fun onRemoveCustomWord(word: String)
         fun onIgnoreWord(word: String)
         fun onUnignoreWord(word: String)
@@ -109,8 +111,8 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
         val hasSelection: Boolean = false,
         val selectionWords: Int = 0,
         val fieldWords: Int = 0,
-        val isPasswordField: Boolean = false,
-        val isIncognitoField: Boolean = false,
+        /** Completes "... are disabled": where the field's text may not be used; null when it may. */
+        val disabledWhere: String? = null,
         val runningLabel: String? = null,
         val previewFilePath: String? = null,
         val previewWidthPx: Int = 0,
@@ -129,8 +131,8 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
         val hasSelection: Boolean = false,
         val selectionWords: Int = 0,
         val fieldWords: Int = 0,
-        val isPasswordField: Boolean = false,
-        val isIncognitoField: Boolean = false,
+        /** Completes "... are disabled": where the field's text may not be used; null when it may. */
+        val disabledWhere: String? = null,
         val runningActionLabel: String? = null,
         val resultActionLabel: String? = null,
         val resultText: String? = null,
@@ -378,12 +380,8 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
 
     private fun renderAiTab() {
         val ai = currentAiState
-        if (ai.isPasswordField) {
-            contentContainer.addView(makeEmptyNote("AI writing tools are disabled in password fields."))
-            return
-        }
-        if (ai.isIncognitoField) {
-            contentContainer.addView(makeEmptyNote("AI writing tools are disabled in private/incognito fields."))
+        if (ai.disabledWhere != null) {
+            contentContainer.addView(makeEmptyNote("AI writing tools are disabled ${ai.disabledWhere}."))
             return
         }
         if (!ai.config.isConfigured) {
@@ -635,12 +633,8 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
 
     private fun renderPngTab() {
         val png = currentPngState
-        if (png.isPasswordField) {
-            contentContainer.addView(makeEmptyNote("Handwritten PNG output is disabled in password fields."))
-            return
-        }
-        if (png.isIncognitoField) {
-            contentContainer.addView(makeEmptyNote("Handwritten PNG output is disabled in private/incognito fields."))
+        if (png.disabledWhere != null) {
+            contentContainer.addView(makeEmptyNote("Handwritten PNG output is disabled ${png.disabledWhere}."))
             return
         }
 
@@ -1070,9 +1064,7 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
                 McPheeIssueCategory.UNKNOWN_WORD,
                 McPheeIssueCategory.CULTURE,
                 -> {
-                    actionsRow.addView(makeMiniBtn("+Dict", bgColor) {
-                        listener?.onAddCustomWord(issue.value)
-                    }, pillParams(marginEnd = dp(5)))
+                    addDictButton(actionsRow, issue.value)
                     actionsRow.addView(makeMiniBtn("Ignore", bgColor) {
                         listener?.onIgnoreWord(issue.value)
                     }, pillParams(marginEnd = dp(5)))
@@ -1091,11 +1083,7 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
                     actionsRow.addView(makeMiniBtn("Dismiss repeat", bgColor) {
                         listener?.onIgnoreRepeat(key)
                     }, pillParams(marginEnd = dp(5)))
-                    if (issue.phraseWords == null) {
-                        actionsRow.addView(makeMiniBtn("+Dict", bgColor) {
-                            listener?.onAddCustomWord(issue.value)
-                        }, pillParams(marginEnd = dp(5)))
-                    }
+                    if (issue.phraseWords == null) addDictButton(actionsRow, issue.value)
                 }
                 McPheeIssueCategory.OBSCURE_REPEAT -> {
                     val key = issue.norm ?: issue.value
@@ -1484,6 +1472,11 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
             stylePill(this, bg, false, fg)
             setOnClickListener { onClick() }
         }
+    }
+
+    private fun addDictButton(row: LinearLayout, word: String) {
+        if (listener?.isUndecidedWord(word) == true) return
+        row.addView(makeMiniBtn("+Dict", bgColor) { listener?.onAddCustomWord(word) }, pillParams(marginEnd = dp(5)))
     }
 
     private fun makeMiniBtn(label: String, bg: Int, fg: Int = textPrimary, onClick: () -> Unit): TextView {

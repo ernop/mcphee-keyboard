@@ -96,14 +96,14 @@ class KeyboardVocabularyTest {
         val geom = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.COMPACT_16)
         tap.updateLayoutGeometry(geom)
         for (target in publicWords + listOf("GitHub", "Kubernetes", "tats")) {
-            val keys = target.lowercase().map { geom.mergedGroupOf(it)[0] }.joinToString("")
+            val keys = target.lowercase().map { geom.tapLetterOf(it) }.joinToString("")
             val points = keys.map { SwipePoint(geom.keyX(it - 'a'), geom.keyY(it - 'a')) }
             val options = tap.suggest(keys, tapPoints = points, maxResults = 4)
             assertTrue("$target from $keys: $options", options.any { it.word == target })
             val boundary = tap.suggestForBoundary(keys, maxResults = 4)
             assertTrue("$target from $keys: $boundary", boundary.any { it.word == target })
         }
-        val collision = tap.suggestForBoundary("junk")
+        val collision = tap.suggestForBoundary("junk".map { geom.tapLetterOf(it) }.joinToString(""))
         assertEquals("junk", collision.first().word)
         assertTrue(collision.any { it.word == "gunk" && !it.autoCommit })
         tap.updateLayoutGeometry(SwipeGeometry.DEFAULT_GEOMETRY)

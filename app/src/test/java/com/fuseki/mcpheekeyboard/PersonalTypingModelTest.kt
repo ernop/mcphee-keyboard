@@ -327,8 +327,9 @@ class PersonalTypingModelTest {
         assertEquals(model.learnedWords, train().learnedWords)
         val geom = com.fuseki.mcpheekeyboard.ui.KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.COMPACT_16)
         tap.updateLayoutGeometry(geom)
-        val code = "glimmerbox".map { geom.mergedGroupOf(it)[0] }.joinToString("")
-        assertTrue(tap.suggestForBoundary(code).any { it.word == "glimmerbox" && !it.autoCommit })
+        val code = "glimmerbox".map { geom.tapLetterOf(it) }.joinToString("")
+        // Its keys spell no other word, so Space writes it, as it writes any other word.
+        assertTrue(tap.suggestForBoundary(code).first().let { it.word == "glimmerbox" && it.autoCommit })
         tap.updateUserLists(listOf("GlimmerBox"), emptyList())
         assertTrue(tap.isVerifiedWord("glimmerbox"))
         assertEquals("GlimmerBox", tap.suggestForBoundary(code).first().word)
@@ -451,21 +452,24 @@ class PersonalTypingModelTest {
 
 
     @Test
-    fun anAcceptedLowercaseIsCasingAndLearnedCasingSurvivesADuplicateCandidate() {
+    fun anAcceptedFormWritesTheWordOverTheDictionaryButNotOverASavedOne() {
         val knowledge = com.fuseki.mcpheekeyboard.knowledge.InMemoryPersonalKnowledge()
         knowledge.addCustomWord("May")
         val snap = knowledge.snapshot()
         val suggester = loadSuggester()
         suggester.updateUserLists(snap.customWords.values, snap.ignoredWords)
         val builder = PersonalTypingModel.Builder(isVerifiedWord = { w -> suggester.isVerifiedWord(w) })
-        // Accepted in lowercase, typed in lowercase: that is the word's casing here, saved `May` or not.
+        // Accepted in lowercase, typed in lowercase: a form like any other, for a name of the dictionary too.
         repeat(2) { builder.addCorrection(PersonalTypingModel.CorrectionSample("tap_suggestion_accepted", "mya", "may")) }
-        // A built-in correction (`teh` -> `the`) offers the same word; the accepted casing is kept.
+        repeat(2) { builder.addCorrection(PersonalTypingModel.CorrectionSample("tap_suggestion_accepted", "lodnon", "london")) }
+        // A built-in correction (`teh` -> `the`) offers the same word; the accepted form is kept.
         repeat(2) { builder.addCorrection(PersonalTypingModel.CorrectionSample("tap_suggestion_accepted", "teh", "THE")) }
         val model = builder.build()
         assertEquals(PersonalTypingModel.VerifiedCorrection("may", "may", 2), model.verifiedCorrection("mya"))
+        assertEquals("London", suggester.suggestForBoundary("lodnon", previousWord = "in").first().word)
         suggester.updatePersonalModel(model)
-        assertEquals("may", suggester.suggestForBoundary("mya", previousWord = "it").first().word)
+        assertEquals("May", suggester.suggestForBoundary("mya", previousWord = "it").first().word)
+        assertEquals("london", suggester.suggestForBoundary("lodnon", previousWord = "in").first().word)
         assertEquals("THE", suggester.suggestForBoundary("teh", previousWord = "on").first().word)
     }
 
@@ -567,14 +571,14 @@ class PersonalTypingModelTest {
 
 
     @Test
-    fun learnedCasingWritesTheWordItSpellsUnderEitherKeyBeforeASavedSpelling() {
+    fun aSavedFormWritesTheWordUnderEitherKeyBeforeAnAcceptedOne() {
         val suggester = TapWordSuggester.fromAssets(
             TestLexiconAssets.en30kText,
             TestLexiconAssets.bigramsText,
             TestLexiconAssets.lexiconFilter,
             TestLexiconAssets.commonNamesText,
         )
-        // Saved `OBRIEN` (keyed `obrien`), but the user's accepts, typed in lowercase, chose `O'Brien`.
+        // Saved `OBRIEN` (keyed `obrien`), and accepts, typed in lowercase, that chose `O'Brien`.
         suggester.updateUserLists(listOf("OBRIEN"), emptySet())
         val builder = PersonalTypingModel.Builder(isVerifiedWord = { w -> suggester.isVerifiedWord(w) })
         for (typo in listOf("ibrian", "onrean")) {
@@ -585,9 +589,9 @@ class PersonalTypingModelTest {
         suggester.updatePersonalModel(model)
         for (typo in listOf("ibrian", "onrean")) {
             val out = suggester.suggestForBoundary(typo, previousWord = "with")
-            assertEquals(typo, "O'Brien", out.first().word)
+            assertEquals(typo, "OBRIEN", out.first().word)
             assertTrue(typo, out.first().autoCommit)
-            assertFalse("one suggestion for the word: $out", out.any { it.word == "OBRIEN" })
+            assertFalse("one suggestion for the word: $out", out.any { it.word == "O'Brien" })
         }
     }
 

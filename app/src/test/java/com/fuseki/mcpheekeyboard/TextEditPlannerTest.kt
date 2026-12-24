@@ -114,6 +114,78 @@ class TextEditPlannerTest {
     }
 
     @Test
+    fun aLateAutomaticCapitalReadLeavesAShiftSetByHandAlone() {
+        // After "hello " the text calls for no capital, and that answer arrives after the tap.
+        val on = ShiftStateMachine()
+        on.onShiftTap(1_000L)
+        assertEquals("the caret of the tap is not known yet", ShiftMode.SHIFTED, on.applyAutoShift(false, caret = 6))
+        on.onTapCaretRead(6)
+        assertEquals(ShiftMode.SHIFTED, on.applyAutoShift(false, caret = 6))
+        assertEquals("nor is a caret that the editor does not tell a move", ShiftMode.SHIFTED, on.applyAutoShift(false, caret = null))
+        assertEquals("used by the letter", ShiftMode.OFF, on.onCharacterCommitted())
+
+        // At a sentence start the capital was turned off by hand.
+        val off = ShiftStateMachine()
+        assertEquals(ShiftMode.SHIFTED, off.applyAutoShift(true))
+        assertEquals(ShiftMode.OFF, off.onShiftTap(1_000L))
+        off.onTapCaretRead(12)
+        assertEquals(ShiftMode.OFF, off.applyAutoShift(true, caret = 12))
+    }
+
+    @Test
+    fun automaticCapitalsComeBackAfterACharacterACaretMoveOrAnotherField() {
+        fun tapped() = ShiftStateMachine().apply {
+            onShiftTap(1_000L)
+            onTapCaretRead(6)
+        }
+        assertEquals("the caret moved", ShiftMode.OFF, tapped().applyAutoShift(false, caret = 2))
+        assertEquals("a sentence start typed since", ShiftMode.SHIFTED, tapped().run {
+            onCharacterCommitted()
+            applyAutoShift(true, caret = 6)
+        })
+        assertEquals("another field", ShiftMode.OFF, tapped().run {
+            onStartInput(sameField = false)
+            applyAutoShift(false, caret = 6)
+        })
+        // The caret read of an earlier tap says nothing about the next one.
+        val again = tapped()
+        again.onCharacterCommitted()
+        again.onShiftTap(9_000L)
+        assertEquals(ShiftMode.SHIFTED, again.applyAutoShift(false, caret = 7))
+        // Nobody touched Shift: the text decides.
+        assertEquals(ShiftMode.SHIFTED, ShiftStateMachine().applyAutoShift(true, caret = 6))
+        assertEquals(ShiftMode.OFF, ShiftStateMachine().run {
+            applyAutoShift(true, caret = 6)
+            applyAutoShift(false, caret = 6)
+        })
+    }
+
+    @Test
+    fun anAppThatRestartsInputInTheSameFieldLeavesAShiftSetByHandAlone() {
+        fun shifted() = ShiftStateMachine().apply {
+            onShiftTap(1_000L)
+            onTapCaretRead(6)
+            onStartInput(sameField = true)
+        }
+        assertEquals("nothing moved", ShiftMode.SHIFTED, shifted().applyAutoShift(false, caret = 6))
+        assertEquals("the app changed the text", ShiftMode.OFF, shifted().applyAutoShift(false, caret = 2))
+
+        val locked = ShiftStateMachine()
+        locked.onShiftTap(1_000L)
+        locked.onShiftTap(1_100L)
+        locked.onStartInput(sameField = true)
+        assertEquals(ShiftMode.CAPS_LOCK, locked.applyAutoShift(false, caret = 0))
+        locked.onStartInput(sameField = false)
+        assertEquals(ShiftMode.OFF, locked.mode)
+
+        // A capital nobody asked for by hand still follows the text.
+        val automatic = ShiftStateMachine()
+        automatic.applyAutoShift(true, caret = 0)
+        automatic.onStartInput(sameField = true)
+        assertEquals(ShiftMode.OFF, automatic.applyAutoShift(false, caret = 6))
+    }
+
+    @Test
     fun findCursorWordHandlesInteriorBoundariesContractionsHyphensAndQuotes() {
         val mid = TextEditPlanner.findCursorWord("prefix he", "llo suffix")
         assertNotNull(mid)
@@ -570,54 +642,7 @@ class TextEditPlannerTest {
     }
 
     @Test
-    fun afterInsertedPolicyAppendsSequentialVoiceChunksAndEmojiInOrder() {
-        val chunks = listOf(
-            "First chunk. ",
-            "Second chunk. ",
-            "Third chunk. ",
-            "Fourth chunk. ",
-            "Fifth chunk. ",
-            "Sixth chunk 😀 ",
-            "Seventh chunk.",
-        )
-        var text = ""
-        var caret = 0
-        for (chunk in chunks) {
-            val plan = TextEditPlanner.planReplacement(
-                currentText = text,
-                caretStart = caret,
-                caretEnd = caret,
-                start = caret,
-                end = caret,
-                expectedOriginal = "",
-                replacement = chunk,
-                selectionPolicy = TextEditPlanner.SelectionPolicy.AFTER_INSERTED,
-            )!!
-            text = plan.newText
-            assertEquals(caret + chunk.length, plan.newCaretStart)
-            assertEquals(caret + chunk.length, plan.newCaretEnd)
-            caret = plan.newCaretEnd
-        }
-        assertEquals(chunks.joinToString(""), text)
-        assertEquals(text.length, caret)
-
-        // Replacing an active selection with voice also places caret after the inserted text.
-        val replaceSel = TextEditPlanner.planReplacement(
-            currentText = "Hello old world",
-            caretStart = 6,
-            caretEnd = 9,
-            start = 6,
-            end = 9,
-            expectedOriginal = "old",
-            replacement = "new 😀",
-            selectionPolicy = TextEditPlanner.SelectionPolicy.AFTER_INSERTED,
-        )!!
-        assertEquals("Hello new 😀 world", replaceSel.newText)
-        assertEquals(6 + "new 😀".length, replaceSel.newCaretStart)
-        assertEquals(6 + "new 😀".length, replaceSel.newCaretEnd)
-
-        // PRESERVE_ADJUSTED keeps caret at start of an edit starting at caret, and keeps active selection intact
-        // when inserting at selection start.
+    fun anEditKeepsTheCursorOrSelectionWhereTheUserLeftIt() {
         val fixAtCaretStart = TextEditPlanner.planReplacement(
             currentText = "teh fox",
             caretStart = 0,
@@ -626,7 +651,6 @@ class TextEditPlannerTest {
             end = 3,
             expectedOriginal = "teh",
             replacement = "the",
-            selectionPolicy = TextEditPlanner.SelectionPolicy.PRESERVE_ADJUSTED,
         )!!
         assertEquals(0, fixAtCaretStart.newCaretStart)
         assertEquals(0, fixAtCaretStart.newCaretEnd)
@@ -639,30 +663,23 @@ class TextEditPlannerTest {
             end = 6,
             expectedOriginal = "",
             replacement = "big ",
-            selectionPolicy = TextEditPlanner.SelectionPolicy.PRESERVE_ADJUSTED,
         )!!
         assertEquals("hello big world", insertAtSelectionStart.newText)
         assertEquals(10, insertAtSelectionStart.newCaretStart)
         assertEquals(15, insertAtSelectionStart.newCaretEnd)
-    }
 
-    @Test
-    fun onlyAVoiceInsertLeavesTheCursorWhereTheCommitPutIt() {
-        val voice = TextEditPlanner.planReplacement(
-            currentText = "say ", caretStart = 4, caretEnd = 4, start = 4, end = 4, expectedOriginal = "",
-            replacement = "hello ", selectionPolicy = TextEditPlanner.SelectionPolicy.AFTER_INSERTED,
+        val fixElsewhere = TextEditPlanner.planReplacement(
+            currentText = "teh cat",
+            caretStart = 7,
+            caretEnd = 7,
+            start = 0,
+            end = 3,
+            expectedOriginal = "teh",
+            replacement = "the",
         )!!
-        assertTrue(voice.caretFromCommit)
-        assertEquals(10, voice.newCaretStart)
-        assertEquals(10, voice.newCaretEnd)
-        // A fix elsewhere keeps the cursor it adjusts, which commitText does not.
-        val fix = TextEditPlanner.planReplacement(
-            currentText = "teh cat", caretStart = 7, caretEnd = 7, start = 0, end = 3, expectedOriginal = "teh", replacement = "the",
-        )!!
-        assertFalse(fix.caretFromCommit)
-        assertEquals(7, fix.newCaretStart)
+        assertEquals(7, fixElsewhere.newCaretStart)
+        assertEquals(7, fixElsewhere.newCaretEnd)
     }
-
 
     private fun anchorAfterFix(preCaret: Int, deletedBefore: Int, inserted: String, lastReported: Int?, inFlight: Set<Int>) =
         TextEditPlanner.postEditAnchor(

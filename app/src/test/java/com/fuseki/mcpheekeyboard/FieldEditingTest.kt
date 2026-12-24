@@ -27,6 +27,8 @@ class FieldEditingTest {
         var cap: Int? = null
         /** What a whole-field deletion leaves behind (a host keeping a lone newline). */
         var residue = ""
+        /** Where the caret stands in what is left; after it when null. */
+        var residueCaret: Int? = null
         var afterReplace: () -> Unit = {}
         var selectRequests = 0
         var replaces = 0
@@ -43,7 +45,7 @@ class FieldEditingTest {
             if (ignoreReplace) return
             val wipe = a == 0 && b == text.length && replacement.isEmpty()
             text = if (wipe) residue else text.replaceRange(a, b, replacement)
-            start = if (wipe) residue.length else a + replacement.length
+            start = if (wipe) residueCaret ?: residue.length else a + replacement.length
             end = start
             afterReplace()
         }
@@ -353,6 +355,83 @@ class FieldEditingTest {
         assertEquals("", h.text)
         assertNull(ended.undo)
         assertNull(h.session.undo)
+    }
+
+    /** An app can restart input right after a Clear and leave a newline or its placeholder in the field. */
+    @Test fun aClearIsUndoneExactlyAfterInputStartedAgainInItsField() = runBlocking {
+        for (sdk in listOf(28, 37)) for (left in listOf("", "\n", "\u200bHelp me writeSwipe \u279e")) for (caret in setOf(0, left.length)) {
+            val case = "sdk $sdk, ${left.length} left, caret $caret"
+            val text = "Dear Sam,\nsee you \uD83C\uDF19 soon "
+            val h = Host(text, sdk)
+            h.start = 12
+            h.end = 7
+            h.residue = left
+            h.residueCaret = caret
+            val cleared = h.editor().clear()
+            assertEquals(case, EditOutcome.APPLIED, cleared.outcome)
+            assertEquals(case, left, h.text)
+            h.session.remember(cleared.undo, "clear", sensitive = false)
+            h.activeConnection = Host("").activeConnection
+            h.session.begin(sameField = true)
+            assertEquals(case, "clear", h.session.operationId)
+            val outcome = h.editor().undo(h.session.undo!!)
+            assertEquals(case, EditOutcome.APPLIED, outcome)
+            assertEquals(case, text, h.text)
+            assertEquals("$case: the selection as it was", 12 to 7, h.start to h.end)
+            h.session.afterUndo(outcome)
+            assertNull(case, h.session.undo)
+            h.assertNoClipboard()
+        }
+    }
+
+    /** What reads as blank at first can be the start of a text. */
+    @Test fun aBlankStartOfATextIsNoClearedField() = runBlocking {
+        for (blank in listOf("\n", "\u200b")) {
+            val h = Host("a draft")
+            val record = h.editor().clear().undo!!
+            h.text = blank + "something new"
+            h.prefix = blank.length
+            assertEquals(EditOutcome.INCOMPLETE, h.editor().undo(record))
+            assertEquals(blank + "something new", h.text)
+        }
+    }
+
+    @Test fun whatPutsNothingInEndsTheUndoOfAnEditButNotOfAClear() {
+        val clear = TextEditPlanner.UndoRecord("", "a draft", 0, 0, 7, 7, isFullFieldClear = true)
+        val edit = TextEditPlanner.UndoRecord("a draught", "ft", 5, 9, 7, 7)
+        fun left(record: TextEditPlanner.UndoRecord, step: EditSession.() -> Unit): Boolean {
+            val h = Host("")
+            h.session.remember(record, "id", sensitive = false)
+            h.session.step()
+            assertEquals(h.session.undo != null, h.session.operationId != null)
+            return h.session.undo != null
+        }
+        val harmless = listOf<EditSession.() -> Unit>({ forgetEdit() }, { begin(sameField = true) })
+        for (step in harmless) {
+            assertTrue(left(clear, step))
+            assertFalse(left(edit, step))
+        }
+        assertFalse("another field", left(clear) { begin() })
+        // An Undo that failed: the cleared text has not come back, and may be nowhere else.
+        for (outcome in EditOutcome.entries) {
+            assertEquals("$outcome", outcome != EditOutcome.APPLIED, left(clear) { afterUndo(outcome) })
+            assertEquals("$outcome", outcome == EditOutcome.INCOMPLETE, left(edit) { afterUndo(outcome) })
+        }
+    }
+
+    @Test fun aSecondClearKeepsTheUndoOfTheFirst() = runBlocking {
+        val h = Host("note to self")
+        h.start = h.text.length
+        h.end = h.text.length
+        h.residue = "\n"
+        val first = h.editor().clear().undo!!
+        h.residue = ""
+        val second = h.editor().clear()
+        assertEquals(EditOutcome.APPLIED, second.outcome)
+        assertEquals("", h.text)
+        assertNull("the line break it took out is no text", second.undo)
+        assertEquals(EditOutcome.APPLIED, h.editor().undo(first))
+        assertEquals("note to self", h.text)
     }
 
     @Test fun onlyAFieldReadShowingTextOrASelectionEndsClearUndo() {

@@ -128,19 +128,16 @@ class CaretProvenanceTest {
     }
 
     @Test
-    fun theAnalyzedTextStandsForTheFieldOnlyIfNoEditFollowedIt() {
+    fun theLastReadingStandsForTheFieldOnlyIfNoEditFollowedIt() {
         // Closing after a same-length Writer rewrite at the same caret must read the field, not save
-        // the text analyzed before the rewrite.
-        val text = service()
-        assertTrue(text.contains("lastAnalyzedGen == inputGeneration && fieldEdits.unchangedSince(lastAnalyzedEditMark)"))
-        assertEquals(
-            Regex("""lastAnalyzedGen = genAtStart""").findAll(text).count(),
-            Regex("""lastAnalyzedEditMark = editMark""").findAll(text).count(),
-        )
+        // what was read before the rewrite.
+        val close = body(service(), "private fun closeTelemetrySession(")
+        assertTrue(close.contains("val readingIsCurrent = fieldReadJob?.isActive != true && enteredText.isCurrent(editMeter.mark)"))
+        assertTrue(close.contains("if (allowCapture && ic != null && !readingIsCurrent) readFieldNow(ic)?.let(::observeField)"))
     }
 
     @Test
-    fun aRestartInTheSameFieldMakesEarlierResultsAndTheAnalyzedTextStale() {
+    fun aRestartInTheSameFieldMakesEarlierResultsAndReadingsStale() {
         // The host can change the text and restart input in the same field with no editor call from
         // the keyboard; closing before the next check must then read the field.
         val start = body(service(), "override fun onStartInput(")
@@ -148,6 +145,7 @@ class CaretProvenanceTest {
             .substringBefore("clipboardRepository?.setAutomaticCaptureSuppressed")
         assertTrue(sameField.contains("inputGeneration++"))
         assertTrue(sameField.contains("resetAnalysisDedupe()"))
+        assertTrue("a read under way makes the last reading old", sameField.contains("readFieldSoon()"))
     }
 
     @Test

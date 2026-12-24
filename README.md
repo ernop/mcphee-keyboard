@@ -4,7 +4,7 @@
 
 # McPhee Keyboard
 
-An offline Android keyboard with larger keys, direct editing controls, and built-in spelling, grammar, and repetition checking (paired with [McPhee](https://github.com/ernop/mcphee)). Everything runs locally on the phone with no account, cloud sync, or password-field logging.
+An offline Android keyboard with larger keys, direct editing controls, and built-in spelling, grammar, and repetition checking (paired with [McPhee](https://github.com/ernop/mcphee)). Everything runs locally on the phone with no account or cloud sync, and nothing typed in a password field is recorded.
 
 <img src="docs/screenshots/keyboard-c10.png" width="420" alt="McPhee Keyboard showing the C10 layout with larger keys, dedicated Backspace and Delete, cursor arrows, and the tools and suggestions rows">
 
@@ -26,7 +26,7 @@ On first install, the keyboard starts on a standard QWERTY layout so you can typ
 
 ## Typing, Navigation & Editing
 
-The editing row keeps **Copy All · All · Copy · Paste · Cut · Undo · Clear** in fixed positions. Unavailable commands stay dimmed. **All** selects the field. **Copy** and **Cut** require selected text. **Clear** leaves the clipboard and clipboard history alone. A brief Undo is available in the same non-private editor session. Password fields disable the row.
+The editing row keeps **Copy All · All · Copy · Paste · Cut · Undo · Clear** in fixed positions. Unavailable commands stay dimmed. **All** selects the field. **Copy** and **Cut** require selected text. **Clear** leaves the clipboard and clipboard history alone. **Undo** gives the cleared text back until something else is typed or pasted or another field starts; private fields have no Undo. Password fields disable the row.
 
 - **Typing and touch adaptation:** Offline word prediction and autocorrect, optional glide typing across keys, and optional touch calibration that adapts tap targets to where your thumbs actually land over time.
 - **Direct cursor and delete controls:** Character (`←` / `→`) and word-jumping (`◀W` / `W▶`) arrows, horizontal Spacebar drag to move the cursor, swipe left from Backspace (or `✕w`) to delete a whole word, plus a dedicated navigation pad with sticky text selection.

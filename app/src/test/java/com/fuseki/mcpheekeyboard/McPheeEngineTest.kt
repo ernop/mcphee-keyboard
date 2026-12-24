@@ -283,6 +283,61 @@ class McPheeEngineTest {
     }
 
     @Test
+    fun strictSentenceStartsKeepWordsWithACapitalFurtherIn() = runBlocking {
+        engine.initialize()
+        suspend fun fixed(text: String) = engine.planLocalFix(text, profile = "strict").text
+
+        // The form of the word itself is what a sentence starts with.
+        for (text in listOf(
+            "iPhone sales rose.",
+            "We compared them. iPhone sales rose. eBay did not change.",
+            "\"iPhone\" is a name.\n\niPad is another.",
+        )) {
+            assertEquals(text, fixed(text))
+            val flagged = engine.analyze(text, profile = "strict", caret = null, includeFixes = true).issues.filter { it.kind == "capitalization" }
+            assertEquals("$text: $flagged", 0, flagged.size)
+        }
+        // A correction that puts such a word there keeps its form too.
+        engine.setPersonalTypo("ifone", "iPhone")
+        assertEquals("iPhone sales rose.", fixed("ifone sales rose."))
+        // Every other word still gets its capital, typed or corrected.
+        assertEquals("The phone rang. Nobody was there.", fixed("the phone rang. nobody was there."))
+        assertEquals("The phone rang. The iPhone too.", fixed("teh phone rang. teh iPhone too."))
+        assertEquals("I think so.", fixed("i think so."))
+        // The other profiles never capitalize sentence starts.
+        assertEquals("the phone rang.", engine.planLocalFix("the phone rang.", profile = "standard").text)
+    }
+
+    @Test
+    fun spellingFixesWriteAWordAsTheUserDoes() = runBlocking {
+        engine.initialize()
+        fun lists(saved: List<String> = emptyList(), contacts: List<String> = emptyList()) = engine.applyPersonalKnowledge(
+            custom = saved, contacts = contacts, ignored = emptySet(), notRare = emptySet(), typos = emptyMap(), repeatExempt = emptySet(),
+        )
+        suspend fun offered(text: String, typo: String): List<String> =
+            engine.analyze(text, profile = "standard", caret = null, includeFixes = true).issues
+                .single { it.value == typo }.suggestions.map { it.to }
+        suspend fun fixed(text: String) = engine.planLocalFix(text, profile = "standard").text
+
+        assertEquals("The kitchen is big.", fixed("The kitchne is big."))
+        lists(saved = listOf("McPhee", "iPhone", "Kitchen"), contacts = listOf("LeBlanc", "Will"))
+        assertEquals("McPhee", offered("Ask mcphe about it.", "mcphe").first())
+        assertEquals("LeBlanc", offered("Ask leblnac about it.", "leblnac").first())
+        assertEquals("The Kitchen is big.", fixed("The kitchne is big."))
+        // The first capital of a sentence is copied, except onto a word with a capital further in.
+        assertEquals("McPhee", offered("Mcphe knows about it.", "Mcphe").first())
+        assertEquals(listOf("iPhone"), offered("Iphoen sales rose.", "Iphoen").filter { it.equals("iphone", ignoreCase = true) })
+        assertEquals("The iPhone rang.", fixed("Teh iPhone rang."))
+        // A contact does not respell an ordinary word with its letters.
+        assertEquals("It will work.", fixed("It wlil work."))
+        lists(contacts = listOf("Kitchen"))
+        assertEquals("The kitchen is big.", fixed("The kitchne is big."))
+        // A typo the user taught is written as it was taught.
+        engine.setPersonalTypo("wil", "WILL")
+        assertEquals("It WILL work.", fixed("It wil work."))
+    }
+
+    @Test
     fun catchesStandaloneSContextualIdAndAcceptsModernWords() = runBlocking {
         engine.initialize()
 
@@ -297,6 +352,31 @@ class McPheeEngineTest {
         val idIssues = analysis.issues.filter { it.value == "id" }
         assertEquals("Only contextual 'that id love' should be flagged, not 'your id card'", 1, idIssues.size)
         assertEquals("I'd", idIssues.first().bestFix?.to)
+    }
+
+    @Test
+    fun aLoneSIsASlipForAOnlyBetweenWordsThatAStandsBetween() = runBlocking {
+        engine.initialize()
+        suspend fun fixes(text: String, caret: Int? = null) =
+            engine.analyze(text, profile = "standard", caret = caret, includeFixes = true).issues
+                .filter { it.value == "s" && it.kind == "word" }.map { it.bestFix?.to }
+
+        for (slip in listOf("I've got s pickleball event.", "We made s list of them.", "She turned into s great cook.")) {
+            assertEquals(slip, listOf("a"), fixes(slip))
+        }
+        for (meant in listOf(
+            "Add the file(s) to the list.", "The key (s) is broken.", "It took 10 s longer.", "The s key is broken.",
+            "Press s to save it.", "We have s, t and n.", "This is s.", "The word s are here.", "\"s\" is a letter.", "s",
+        )) {
+            assertEquals(meant, emptyList<String?>(), fixes(meant))
+            assertEquals(meant, engine.planLocalFix(meant, profile = "standard").text)
+        }
+        // The word after it is still being typed.
+        val typing = "We made s list"
+        assertEquals(emptyList<String?>(), fixes(typing, caret = typing.length))
+        assertEquals(listOf("a"), fixes("$typing ", caret = typing.length + 1))
+        engine.addCustomWord("s")
+        assertEquals(emptyList<String?>(), fixes("We made s list of them."))
     }
 
     @Test

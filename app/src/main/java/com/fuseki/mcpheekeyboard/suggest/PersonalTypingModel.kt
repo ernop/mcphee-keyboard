@@ -20,7 +20,7 @@ import kotlin.math.ln
  * Verified words train unigrams and bigrams. Unknown words (including mixed-case proper nouns like
  * `SpaceX` and hyphenated/alphanumeric terms like `GPT-6`) need three independent sessions, plus
  * varied contexts or an applied undo, before promoting into [learnedWords] while preserving their
- * majority observed casing in [learnedWordDisplay]. Pairwise collision preferences (`B` chosen over
+ * majority observed casing ([displayForLearnedWord]). Pairwise collision preferences (`B` chosen over
  * higher-ranked `A`, or `A` reverted in favor of `B`) accumulate with recency decay so preferences
  * reorder merged-key collisions automatically and reverse smoothly if usage changes.
  */
@@ -31,8 +31,8 @@ class PersonalTypingModel private constructor(
     private val verifiedCorrections: Map<String, VerifiedCorrection>,
     /** Recomputed from telemetry, never copied to the persistent user dictionary. */
     val learnedWords: Set<String>,
-    /** Canonical observed display casing for learned words (e.g. `"spacex" -> "SpaceX"`). */
-    val learnedWordDisplay: Map<String, String>,
+    /** The usual form of each learned word that is not written in lowercase (`"spacex" -> "SpaceX"`). */
+    private val learnedWordDisplay: Map<String, String>,
     /** Ordered pair `(lowA, lowB)` (`lowA < lowB`) -> `(weightedWinsA, weightedWinsB)`. */
     private val pairwiseCollisionStats: Map<Pair<String, String>, Pair<Double, Double>>,
     val sessionCount: Int,
@@ -45,14 +45,36 @@ class PersonalTypingModel private constructor(
 
     private val charConfusionTotal: Int = charConfusions.sum()
 
-    fun displayForLearnedWord(wordLower: String): String? = learnedWordDisplay[wordLower]
+    /** How the user usually writes a learned word, null for any other word. */
+    fun displayForLearnedWord(wordLower: String): String? =
+        if (wordLower in learnedWords) learnedWordDisplay[wordLower] ?: wordLower else null
+
+    /** This model without the learned words among [removed]: the text it was built from still contains them. */
+    fun without(removed: Set<String>): PersonalTypingModel {
+        if (learnedWords.none { it in removed }) return this
+        return PersonalTypingModel(
+            unigramCounts, bigramCounts, charConfusions, verifiedCorrections, learnedWords - removed,
+            learnedWordDisplay - removed, pairwiseCollisionStats, sessionCount, totalTokens,
+        )
+    }
+
+    /**
+     * How many bits likelier than in general English, where it has [rank], the user's own uses make
+     * [wordLower]. The uses and the general share of the word (about 1 / 8(rank + 10) of all words)
+     * are one estimate, in which general English counts as [GENERAL_ENGLISH_WORDS] words the user typed.
+     */
+    fun usageBits(wordLower: String, rank: Int, leastUses: Int = 0): Float {
+        val uses = maxOf(unigramCounts[wordLower] ?: 0, leastUses)
+        if (uses == 0) return 0f
+        return (ln(1.0 + uses * 8.0 * (rank + 10) / GENERAL_ENGLISH_WORDS) / ln(2.0)).toFloat()
+    }
 
     /** How often the verified word was counted, for tests of what the model learns from. */
     internal fun unigramCount(wordLower: String): Int = unigramCounts[wordLower] ?: 0
 
     internal fun bigramCount(prevLower: String, wordLower: String): Int = bigramCounts[prevLower]?.get(wordLower) ?: 0
 
-    /** Bayesian log-boost (in score bits to subtract) for words the user actually writes. */
+    /** Bayesian log-boost (in score bits to subtract) for words the user actually writes, as swipes score them. */
     fun unigramBoostBits(wordLower: String): Float {
         val c = unigramCounts[wordLower] ?: return 0f
         if (c <= 0) return 0f
@@ -185,6 +207,15 @@ class PersonalTypingModel private constructor(
                 inputType and InputType.TYPE_TEXT_FLAG_CAP_WORDS != 0 -> WORDS
                 else -> SENTENCES
             }
+        }
+    }
+
+    /** The letters taps typed on a board, and those of them on keys that carry several letters. */
+    class TappedLetters(private val typed: Set<Char>, private val onMergedKeys: Set<Char>) {
+        /** True when taps alone may have typed [word]: then it can be only the keys pressed, and no word. */
+        fun mayBeOnlyKeys(word: String): Boolean {
+            val letters = word.filter { it in 'a'..'z' }
+            return letters.all { it in typed } && letters.any { it in onMergedKeys }
         }
     }
 
@@ -375,7 +406,13 @@ class PersonalTypingModel private constructor(
         private val lastDraftBySession = HashMap<Long, String>()
 
         /** A text to count at [build]: [sessions] are those whose written words it may use. */
-        private class PendingText(val sidKey: Long, val sessions: Set<Long>, val text: String, val fieldCaps: FieldCaps)
+        private class PendingText(
+            val sidKey: Long,
+            val sessions: Set<Long>,
+            val text: String,
+            val fieldCaps: FieldCaps,
+            val boards: Set<TappedLetters>,
+        )
 
         /**
          * Texts to count at [build], in the order first added: each message's latest draft (keyed by
@@ -440,6 +477,7 @@ class PersonalTypingModel private constructor(
             source: TextSource = TextSource.DRAFT_COMMIT,
             messageId: String? = null,
             fieldCaps: FieldCaps = FieldCaps.SENTENCES,
+            board: TappedLetters? = null,
         ) {
             if (finalText.isNullOrBlank()) return
             val trimmed = finalText.trim()
@@ -457,10 +495,12 @@ class PersonalTypingModel private constructor(
             if (msgKey != null) {
                 val sessions = sessionsByMessage.getOrPut(msgKey) { HashSet() }.apply { add(sidKey) }
                 val messageCaps = capsByMessage.merge(msgKey, fieldCaps, FieldCaps::union) ?: fieldCaps
-                pendingTexts[msgKey] = PendingText(sidKey, sessions, trimmed, messageCaps)
+                // A message can go on in another session, on another board.
+                val boards = pendingTexts[msgKey]?.boards.orEmpty() + setOfNotNull(board)
+                pendingTexts[msgKey] = PendingText(sidKey, sessions, trimmed, messageCaps, boards)
                 return
             }
-            val alone = PendingText(sidKey, setOf(sidKey), trimmed, fieldCaps)
+            val alone = PendingText(sidKey, setOf(sidKey), trimmed, fieldCaps, setOfNotNull(board))
             pendingTexts[alone] = alone
         }
 
@@ -477,6 +517,7 @@ class PersonalTypingModel private constructor(
             if (kept.none { it }) return
             val sidKey = pending.sidKey
             val fieldCaps = pending.fieldCaps
+            val boards = pending.boards
             distinctSessions.add(sidKey)
             var prevVerified: String? = null
             for ((i, token) in tokens.withIndex()) {
@@ -496,7 +537,7 @@ class PersonalTypingModel private constructor(
                     }
                     prevVerified = tok
                 } else {
-                    if (isEligibleUnknownToken(tok)) {
+                    if (isEligibleUnknownToken(tok) && boards.none { it.mayBeOnlyKeys(tok) }) {
                         val evidence = unknown.getOrPut(tok) { Evidence() }
                         evidence.sessions.add(sidKey)
                         val before = if (i > 0 && kept[i - 1]) tokens[i - 1].lower else null
@@ -801,6 +842,9 @@ class PersonalTypingModel private constructor(
 
         private val MASH = Regex("""(.)\1\1""")
         private val json = Json { ignoreUnknownKeys = true }
+        // Any value from 3,000 to 30,000 predicts the user's later words within 0.1 bit of the best one, and
+        // 20,000 and 40,000 decode the same number of them right on Classic and Astra (replay of 2026-12-23).
+        private const val GENERAL_ENGLISH_WORDS = 20_000.0
         private const val MAX_UNIGRAM_BOOST = 2.4f
         private const val MAX_BIGRAM_BOOST = 2.6f
         private const val MAX_CONFUSION_DISCOUNT = 0.65f

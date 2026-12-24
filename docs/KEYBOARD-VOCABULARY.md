@@ -43,9 +43,19 @@ text contains it (sent drafts and unsent closing text): each kept correction
 counts as evidence of a typo. On the pulled phone corpus of 2026-12-20 this
 blocks no spelling that would otherwise be learned. For example, `jacky`
 appears in 16 sessions against 4 kept corrections. Rebuilding the model
-never treats its own candidates as explicit saves. Neither tap nor swipe offers
+never treats its own candidates as explicit saves. A word the user removed is
+not learned again until the user saves it (`PersonalKnowledgeSnapshot.removedWords`),
+although the sent text still contains it. Neither tap nor swipe offers
 an ignored spelling from the contact or learned lists. A bundled dictionary word
 stays available in both even when ignored.
+
+One rule writes a word, whichever way it was typed (`UserOverlay.formOf`): as the user saved it,
+else as the user's own texts or accepted corrections show it, else as a contact's name is written,
+else as in the dictionary. A contact does not respell an ordinary word with its letters (`will`).
+The start of a sentence adds a capital to any of these forms except a word with a capital further
+in (`iPhone`). The tap and swipe engines get saved words and contacts' names from the personal store
+alone, both at once (`SwipeEngineCoordinator.updateKnowledge`), so it does not matter whether the
+engines or the store are ready first. The checker keeps lowercase keys only and hands no words on.
 
 `python3 scripts/backfill-personal-dict.py` previews a private import from the last phone pull and
 sent mail. Sent mail is whatever was fetched before;
@@ -74,15 +84,16 @@ phone checks the whole request first (each removal names a saved word, each save
 then applies it in one transaction. A removal is remembered even when it arrives, by a style bundle,
 before the import that would add the word.
 
-Only phone and mail text vouches for a word or a count. The phone never records a password,
-incognito or no-learning field, and sent mail went to another person. The computer's recorder logs
+Only phone and mail text vouches for a word or a count. The phone never records what is typed in a
+password, incognito or no-learning field, nor since telemetry schema v9 in a number field, and sent mail
+went to another person. The computer's recorder logs
 every key, passwords included, and records nothing that tells a password prompt from prose: a
 passphrase typed with spaces reads like any sentence. Nothing typed on the computer therefore
 reaches the phone; its erased-and-retyped words count only against the word erased.
 
 The phone records a field's whole content, which can hold a reopened document or a paste. Of a
-text typed in another app (the phone's own rule, so not in the app's playground or practice),
-only the words the keyboard wrote in its sessions count:
+text typed in another app (the phone's own rule, so not in the app's playground or practice, and not
+in a number field), only the words the keyboard wrote in its sessions count:
 
 - the tokens its presses typed. Letters, digits, apostrophes and hyphens build a token, and Space,
   punctuation, Enter or any other character ends it. Each press records the word before the caret
@@ -137,6 +148,36 @@ builds since 110 and 91% on earlier ones; in the others, 1 to 8%. On earlier bui
 contradicts the presses mostly after a Backspace past the typed letters, or where letters joined a
 word already in the field. The plan's summary gives these counts under `phone_left_out`.
 
+### Which phone text was entered
+
+The layout optimizer needs whole sentences, so it uses a session's text whole or not at all. When a
+session ends, the phone records all the text its field holds (`final_text`), which may be a document
+written long before. `session_texts` in [`scripts/word_evidence.py`](../scripts/word_evidence.py) says
+which text was entered in a session. The import and the score of every typed word do not use it: they
+count single words, as above, also those typed into a reopened document.
+
+- Since telemetry schema v9 the app measures it: `entered_text`, valid where `entered_text_basis` is
+  `measured`. Sessions with an `unknown:` basis or a `content_withheld` reason are left out.
+- A session from before v9 counts when its text, white space at both ends aside, is no longer than
+  what its recorded events can leave in an empty field; one character more and it is left out whole.
+  Typed characters and Enter add their length, and Backspace and Del take one away, never below 0. A
+  swiped word adds its length and one space, and a correction the difference it made. A tapped
+  suggestion may add one space more, and a predicted word or dictated text two.
+- A session from before v9 is left out when text of unrecorded length was put in: a paste, a snippet,
+  a return from Writer, an AI edit, "fix all" or an undo.
+- Text typed in this app itself (Trainer, playground) or in a number field never counts.
+
+The optimizer prints how many sessions and words it used and left out, and why. On the pull of
+2026-12-23 the rule uses 850 sessions with 8,523 words. It leaves out 830 sessions (53,434 words)
+longer than their events account for, 26 (561 words) with text of unrecorded length, 8 (128 words)
+typed in the app and 11 (8 words) typed in a number field; 128 more had something typed but no text
+recorded.
+
+Check against the app's own snapshots of the field during typing, which 289 of the 850 sessions have:
+267 show no earlier text, in 21 the earlier text was gone at the end, and one may still hold 37
+characters of it. Of the 335 checkable sessions left out as too long, 312 did hold earlier text; the
+other 23 were probably typed whole.
+
 ### When a spelling counts as a word
 
 [`scripts/word_evidence.py`](../scripts/word_evidence.py) decides for each spelling the bundled
@@ -186,10 +227,11 @@ and leave existing device entries in place. A Contacts read that fails reports
 ## Scoring every typed word
 
 `python3 scripts/score-typed-words.py` types every word the keyboard wrote in phone texts of the
-last `--days` days through the app's Space check, which knows only what was typed and sent before
-that. The words are those the import counts (above); a message typed across the cutoff is in neither
-part, and mail counts as known only when it was sent before the cutoff. `overrides.json` records no
-dates, so it judges which spellings are words but teaches the check nothing before the cutoff. It scores words outside the dictionaries as
+last `--days` days through the app's Space check. For the words of a text the check knows what had
+been typed on the phone, corrected by hand and sent as mail when that text was begun: no word is
+scored with knowledge of itself or of later text. The words are those the import counts (above); a
+message begun before the period is not scored. `overrides.json` records no dates, so it judges which
+spellings are words but teaches the check nothing. The script scores words outside the dictionaries as
 their own group and states how many typed words it left out, so a word the keyboard lacks lowers the
 score instead of vanishing from it. Quote this score, not one over dictionary words only, when
 comparing layouts or decoder changes.
@@ -204,21 +246,55 @@ words Space leaves as typed:
 |---|---:|---:|---:|
 | Bundled dictionaries | 99.42% | 96.86% | 0.00% |
 | + accepted words | 99.76% | 97.30% | 75.00% |
-| + phone text | 99.66% | 97.73% | 75.00% |
-| + mail counts | 99.66% | 97.73% | 75.00% |
+| + phone text | 99.81% | 97.92% | 75.00% |
+| + mail counts | 99.81% | 97.92% | 75.00% |
 
-"Other words" are only 12 uses of 5 accepted words outside the dictionaries; 3 of the 5 could be
-accepted from the earlier text. Limits: taps are at key centers with no touch errors, which favors
+"Other words" are only 12 uses of 5 accepted words outside the dictionaries; 9 of the uses came after
+the word was accepted. Limits: taps are at key centers with no touch errors, which favors
 boards with small keys; the phone's own corrections are not in the model; which spellings are words is
 judged by the rule above on all the text; no mail was available, so the last row repeats the one
 before. The first result of 2026-12-23, which counted a reopened document four times, is withdrawn.
 
-On merged keys the typed letters are one reading of the keys pressed. A saved, ignored or learned
-spelling equal to them is weighed with the other readings before it is protected: another reading
-that wins is written. Replayed over all 9,071 typed phone words with the 125 words the earlier import
-accepted (in sample), this writes 17 to 29 more dictionary words correctly on Astra and the Arc
-boards once the phone text is known, keeps every saved word on Astra and C16E Arc, and loses 2 on C15E Arc.
-A saved word the dictionaries lack still counts as a common word there, so a saved `heh` still wins
-over `hey`. Counting it as a rare word instead wrote 4 more dictionary words on Astra but lost 8 of the
-102 uses of saved words; that was not taken. An accepted word that displaces a common word this way
-belongs in `exclude` in `overrides.json`.
+## Words on keys that carry several letters
+
+A tap on a key with several letters types the same letter of that key whichever was meant (`h` for Astra's
+`y`, `u` and `h`). The letters typed then name keys and are no evidence of a word. Space weighs every word
+those keys spell on the same evidence: how common it is in English and in the user's own writing
+(`PersonalTypingModel.usageBits`), and the words around it. This holds for
+
+- a saved or learned word that equals the letters typed. Until 2026-12-23 it always won, so a saved `heh`
+  kept `hey` from being written on Astra. A saved word counts as used at least once.
+- a word typed in capitals. On a board with one letter per key, capitals stay as typed.
+
+A saved word not yet typed on the phone can therefore lose to a commoner word of the same keys. It stays on
+offer, and every use counts. In a replay on Astra (2026-12-23) Space wrote 125 of 132 later uses of words
+already saved, against 128 before, and 59 more dictionary words of 37,865. Counting a save as anything from
+0.3 to 5 uses changed the words written correctly by at most 7 of 42,182. Words saved but not yet used were
+later used less often than one use predicts, so a save counts as no more than that.
+An accepted word that displaces a common word belongs in `exclude` in `overrides.json`.
+
+A letter picked from a key's long-press popup is the letter meant. Suggestions and Space keep it in its
+place and work out only the tapped letters around it, from the same keys: once a letter is picked, Space
+corrects no slips in that word. So a word in no dictionary can be typed on these boards. Picking the letters
+a tap does not type is usually enough: in a replay on Astra (2026-12-23) 2,281 of 2,360 uses of such words
+then stayed as spelled, against 1,131 before. Picking every letter always is. The picks stay with the word
+until the field is left, also when the caret moves away, another letter of the word is changed or a correction
+is undone (`TapStreamBuffer`).
+
+A word put in by a chip, a swipe or dictation is the word meant, so Space leaves it as it is, also when taps
+alone could have typed its letters. When the caret comes back to a finished word, the strip offers the other
+words of its keys, since Space may have written the wrong one. Space never writes those; only choosing one
+changes the word.
+
+A string that taps alone may have typed is not known to be a word. No `+ word`, `+Dict` or `Keep` chip appears
+for it, and sent text does not teach it, on whichever board the message went on. One picked letter is enough
+to save a word, unless its keys also spell a word suggested for it. A letter that no tap types also shows that
+a word was meant, so such words are still learned from sent text (`TapWordSuggester.isUndecidedWord`,
+`PersonalTypingModel.TappedLetters`).
+
+What Space does here, the marks `. , ! ? ; :` and Enter do too. Enter writes the last word first and then breaks
+the line, searches or sends. Backspace right after a line break gives the typed letters back, as after Space;
+what was sent cannot be taken back. Until 2026-12-23 Enter left the last word as its keys' letters. In address,
+e-mail and private fields it still does (`WordEnd.Enter`). Everywhere it leaves a word of which no letter
+was typed here, such as a picked or dictated word, a paste, a draft or what a search box filled in, unless its
+letters may only name keys.

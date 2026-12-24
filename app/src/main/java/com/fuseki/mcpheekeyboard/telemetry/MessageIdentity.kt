@@ -16,10 +16,8 @@ class MessageIdentity(private val newId: () -> String) {
     var currentId: String = newId()
         private set
 
+    /** Text of an applied send that stayed (or may have stayed) in the field, until the field changes. */
     private var retainedSentText: String? = null
-
-    /** True after an applied send whose text stayed (or may have stayed) in the field; cleared once the field changes. */
-    val awaitingFieldChange: Boolean get() = retainedSentText != null
 
     /** Starts a fresh message (new field, Clear all, or a consumed send). */
     fun startNew() {
@@ -54,15 +52,13 @@ class MessageIdentity(private val newId: () -> String) {
     }
 
     /**
-     * Reports field text observed after a pending send (on selection updates, and just before the
-     * next send or session-close draft is recorded). Unreadable text ([text] == null) proves
-     * nothing, so the message stays open.
+     * Reports what each read of the field shows.
      *
-     * @return true when a new message started
+     * @return true when it ended a pending send, so that a new message started
      */
-    fun onFieldTextObserved(text: String?): Boolean {
+    fun onFieldTextObserved(text: String): Boolean {
         val retained = retainedSentText ?: return false
-        if (text == null || text.trim() == retained) return false
+        if (text.trim() == retained) return false
         startNew()
         return true
     }

@@ -88,7 +88,8 @@ text or clipboard contents.
 
 McPhee Keyboard records local-only tap coordinates, swipe trajectories, offered
 suggestions, accepts, reverts, undos, and session outcomes in `mcphee_telemetry.db`
-(strictly disabled in password fields and Direct Boot, and gitignored under `eval/data/`):
+(never the content of password, number, no-learning or still-locked fields; pulled files are
+gitignored under `eval/data/`):
 
 ```bash
 # Replaces eval/data/latest.db. The file it replaces stays, as latest-<date it was pulled>.db, only when
@@ -96,4 +97,24 @@ suggestions, accepts, reverts, undos, and session outcomes in `mcphee_telemetry.
 # second one, such as the hourly copy, waits until the one running has ended
 ./scripts/pull-telemetry.sh
 python3 scripts/eval-telemetry.py eval/data/latest.db --export-cases eval/data/cases.json
+
+# message_revisions rows hold only what changed; this gives whole texts back to scripts and,
+# as a command, checks that every row still does (counts only)
+python3 scripts/message_revisions.py eval/data/latest.db
 ```
+
+`typing_sessions.final_text` is what the field showed last, including a draft that was there before.
+`entered_text` holds only what was entered through the keyboard in that session, and
+`entered_text_basis` is `measured`, or names the reason why it cannot be told and `entered_text` is NULL.
+`draft_commits` has a row per message: sent with Enter (`enter_send`), taken out of the field by the app
+(`app_cleared`, its own Send button), or still there at the end (`session_close_unsent`).
+The personal model does not read `entered_text`. In sessions of every schema it learns the words of the
+stored texts that the keyboard wrote, told from the recorded keys and corrections
+([KEYBOARD-VOCABULARY.md](KEYBOARD-VOCABULARY.md), queries in `LearningQueries.kt`). `voice_dictations`
+has a row per dictation with its times and counts, and no words.
+
+A failed write never disturbs typing. While writes fail, the keyboard's strip and Settings say so,
+with the reason; once writing works again, a `ui_events` row (`recording` / `gap`) holds since when and
+how many writes were lost, so a hole in the data is not mistaken for a pause in typing. A database that
+SQLite finds damaged is not deleted: it stays next to the new one as
+`databases/mcphee_telemetry.damaged-<ms>.db`, with its `-wal` file, and Settings lists it.
