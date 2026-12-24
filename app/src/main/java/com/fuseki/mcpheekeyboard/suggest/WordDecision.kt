@@ -1,5 +1,6 @@
 package com.fuseki.mcpheekeyboard.suggest
 
+import com.fuseki.mcpheekeyboard.knowledge.PersonalFormIndex
 import kotlinx.serialization.Serializable
 import java.util.Locale
 
@@ -40,6 +41,8 @@ data class WordQuestion(
     /** Whether the user's automatic shorthands are written out. */
     val expandsShorthands: Boolean,
     val profile: String,
+    /** The saved forms and shorthands by which [word] was cut out of the text: `w/o` is one word only while it is saved. */
+    val forms: PersonalFormIndex,
 ) {
     init {
         check(presses.isEmpty() || presses.size == word.length) { "PRESSES_DO_NOT_MATCH_WORD" }

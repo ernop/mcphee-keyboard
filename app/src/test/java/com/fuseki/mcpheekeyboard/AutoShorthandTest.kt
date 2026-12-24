@@ -17,18 +17,14 @@ class AutoShorthandTest {
         for (r in rules) assertTrue(knowledge.upsertShorthand(r).valid)
     }
 
-    private fun suggesterWith(vararg rules: PersonalShorthandRule): TapWordSuggester {
-        val snap = knowledgeWith(*rules).snapshot()
-        return TapWordSuggester.fromAssets(
+    private val suggester by lazy {
+        TapWordSuggester.fromAssets(
             en30kText = TestLexiconAssets.en30kText,
             bigramsText = TestLexiconAssets.bigramsText,
             lexiconFilter = TestLexiconAssets.lexiconFilter,
             rule = TestLexiconAssets.meantWordRule,
             commonNamesText = TestLexiconAssets.commonNamesText,
-        ).also {
-            it.updateUserLists(snap.customWords.values, snap.ignoredWords)
-            it.updatePersonalFormIndex(snap.formIndex)
-        }
+        ).also { it.updateUserLists(listOf("w/o"), emptyList()) }
     }
 
     private val sig = PersonalShorthandRule(
@@ -41,27 +37,26 @@ class AutoShorthandTest {
 
     @Test
     fun aPunctuatedAutomaticTriggerExpandsThoughItIsProtected() {
-        val suggester = suggesterWith(sig)
-        val top = suggester.suggestForBoundary("/sig", profile = "standard").first()
+        val forms = knowledgeWith(sig).snapshot().formIndex
+        val top = suggester.suggestForBoundary("/sig", profile = "standard", forms = forms).first()
         assertEquals("Best regards", top.word)
         assertTrue(top.autoCommit)
         // A protected form without a rule stays as typed.
-        assertEquals("w/o", suggester.written("w/o"))
+        assertEquals("w/o", suggester.written("w/o", forms = forms))
         // A reverted expansion is not offered again in the session.
-        assertFalse(suggester.suggestForBoundary("/sig", profile = "standard", kept = true).any { it.word == "Best regards" })
+        assertFalse(suggester.suggestForBoundary("/sig", profile = "standard", kept = true, forms = forms).any { it.word == "Best regards" })
     }
 
     @Test
     fun typingForwardExpandsAPunctuatedTriggerAtSpace() {
         val idx = knowledgeWith(sig).snapshot().formIndex
-        val suggester = suggesterWith(sig)
         // Space on the typing path: the word comes from what the keyboard kept, not a field read.
         val shadow = TypingShadow()
         shadow.syncFrom("")
         for (ch in "see you /sig") shadow.type(ch.toString())
         val word = shadow.activeWord(idx)
         assertEquals("/sig", word)
-        val top = suggester.suggestForBoundary(word!!, profile = "standard", textBefore = shadow.textBeforeActiveWord(idx)).first()
+        val top = suggester.suggestForBoundary(word!!, profile = "standard", textBefore = shadow.textBeforeActiveWord(idx), forms = idx).first()
         assertEquals("Best regards", top.word)
         assertTrue(TypingShadow.matchesLiveText(word, "you /sig", "", idx))
         shadow.replaceWord(word, top.word + " ", idx)
@@ -77,11 +72,11 @@ class AutoShorthandTest {
             activation = PersonalShorthandRule.ACTIVATION_AUTO,
             profiles = PersonalShorthandRule.ALL_PROFILES,
         )
-        val suggester = suggesterWith(sig, omw)
-        assertEquals("on my way", suggester.suggestForBoundary("omw", profile = "standard").first().word)
+        val forms = knowledgeWith(sig, omw).snapshot().formIndex
+        assertEquals("on my way", suggester.suggestForBoundary("omw", profile = "standard", forms = forms).first().word)
         for (word in listOf("omw", "/sig")) {
             assertFalse(
-                suggester.suggestForBoundary(word, profile = "standard", expandsShorthands = false)
+                suggester.suggestForBoundary(word, profile = "standard", expandsShorthands = false, forms = forms)
                     .any { it.word == "on my way" || it.word == "Best regards" },
             )
         }

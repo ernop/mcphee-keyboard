@@ -1,8 +1,9 @@
 package com.fuseki.mcpheekeyboard
 
-import com.fuseki.mcpheekeyboard.knowledge.InMemoryPersonalKnowledge
 import com.fuseki.mcpheekeyboard.knowledge.PersonalFormIndex
+import com.fuseki.mcpheekeyboard.knowledge.PersonalKnowledgeSnapshot
 import com.fuseki.mcpheekeyboard.knowledge.PersonalShorthandRule
+import com.fuseki.mcpheekeyboard.knowledge.PreferredFormRule
 import com.fuseki.mcpheekeyboard.suggest.KeptWords
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
 import com.fuseki.mcpheekeyboard.suggest.TapStreamBuffer
@@ -39,8 +40,16 @@ class CertainWordsTest {
 
     private fun type(word: String, board: KeyGeometry = classic, picked: Set<Int> = emptySet()) = typedOn(board, word, picked)
 
-    private fun TapWordSuggester.space(presses: List<TapStreamBuffer.Entry>, kept: Boolean = false): String =
-        written(presses.joinToString("") { it.ch.toString() }, presses = presses, kept = kept)
+    private fun TapWordSuggester.space(
+        presses: List<TapStreamBuffer.Entry>,
+        kept: Boolean = false,
+        forms: PersonalFormIndex = PersonalFormIndex.EMPTY,
+    ): String = written(presses.joinToString("") { it.ch.toString() }, presses = presses, kept = kept, forms = forms)
+
+    private fun whole(word: String): List<TapStreamBuffer.Entry> = TapStreamBuffer().run {
+        putWhole(word)
+        pressesOf(word)
+    }
 
     @Test
     fun theTwoRulesDoWhatTheirNamesSay() {
@@ -98,23 +107,59 @@ class CertainWordsTest {
         assertEquals("work".map(astra::tapLetterOf), inner.lowercase().map(astra::tapLetterOf))
     }
 
+    private fun shorthand(trigger: String, expansion: String, isPrivate: Boolean = false) = PersonalShorthandRule(
+        id = "sh_$trigger",
+        trigger = trigger,
+        expansion = expansion,
+        activation = PersonalShorthandRule.ACTIVATION_AUTO,
+        isPrivate = isPrivate,
+    )
+
     @Test
     fun aSavedShorthandIsAlwaysWrittenOut() {
-        val saved = PersonalShorthandRule(
-            id = "sh_omw",
-            trigger = "omw",
-            expansion = "on my way",
-            activation = PersonalShorthandRule.ACTIVATION_AUTO,
-            profiles = PersonalShorthandRule.ALL_PROFILES,
-        )
-        val shorthand = InMemoryPersonalKnowledge().apply { assertTrue(upsertShorthand(saved).valid) }.snapshot().formIndex
+        val forms = PersonalKnowledgeSnapshot(
+            shorthands = listOf(shorthand("omw", "on my way"), shorthand("w/", "with"), shorthand("zdoor", "1234", isPrivate = true)),
+        ).formIndex
         for (engine in listOf(eager, idle)) {
-            engine.updatePersonalFormIndex(shorthand)
-            assertEquals("on my way", engine.space(type("omw")))
-            assertNotEquals("taken back", "on my way", engine.space(type("omw"), kept = true))
-            engine.updatePersonalFormIndex(PersonalFormIndex.EMPTY)
-            assertNotEquals("on my way", engine.space(type("omw")))
+            assertEquals("on my way", engine.space(type("omw"), forms = forms))
+            assertEquals("a mark in it is no end of it", "with", engine.written("w/", forms = forms))
+            for ((why, stays) in listOf(
+                "taken back" to engine.decide("omw", presses = type("omw"), forms = forms, kept = true),
+                "put in whole" to engine.decide("omw", presses = whole("omw"), forms = forms),
+                "where nothing may change" to engine.decide("omw", presses = type("omw"), forms = forms, mayChange = false),
+            )) {
+                assertEquals(why, "omw", stays.written)
+                assertTrue(why, stays.row.none { it.autoCommit })
+            }
+            assertNotEquals("not saved", "on my way", engine.space(type("omw")))
+            // A private one is never written or shown unasked.
+            assertTrue(engine.decide("zdoor", presses = type("zdoor"), forms = forms).row.none { "1234" in it.word })
         }
+    }
+
+    /** `Zor/Bax` is one word only while it is saved: the engine judges it by the forms that cut it out of the text. */
+    @Test
+    fun aSavedFormWithAMarkStaysInItsForm() {
+        val forms = PersonalKnowledgeSnapshot(customWords = mapOf("zor/bax" to "Zor/Bax", "to'" to "to'")).formIndex
+        for (engine in listOf(eager, idle)) {
+            for (typed in listOf("zor/bax", "Zor/bax")) {
+                val decision = engine.decide(typed, forms = forms)
+                assertEquals("Zor/Bax", decision.written)
+                assertEquals("marked", listOf("Zor/Bax"), decision.row.filter { it.autoCommit }.map { it.word })
+                for (stays in listOf(engine.decide(typed, forms = forms, kept = true), engine.decide(typed, forms = forms, mayChange = false))) {
+                    assertEquals(typed, stays.written)
+                    assertTrue("nothing is marked", stays.row.none { it.autoCommit })
+                }
+            }
+            for (typed in listOf("Zor/Bax", "ZOR/BAX", "to'")) assertEquals(typed, engine.written(typed, forms = forms))
+        }
+    }
+
+    @Test
+    fun theSpellingThatTheUserPrefersStays() {
+        val forms = PersonalKnowledgeSnapshot(preferredForms = listOf(PreferredFormRule("p", from = "zorbax", to = "zorblat"))).formIndex
+        assertEquals("zorblat", eager.space(type("zorblat"), forms = forms))
+        assertNotEquals("zorblat", eager.space(type("zorblat")))
     }
 
     @Test
@@ -136,8 +181,15 @@ class CertainWordsTest {
         for (engine in listOf(eager, idle)) {
             assertEquals("I", engine.space(type("i")))
             assertEquals("I", engine.space(type("I")))
-            assertEquals("i", engine.space(type("i"), kept = true))
-            assertFalse("a profile without capitals", engine.suggestForBoundary("i", profile = "casual").any { it.autoCommit })
+            for ((why, stays) in listOf(
+                "taken back" to engine.decide("i", presses = type("i"), kept = true),
+                "put in whole" to engine.decide("i", presses = whole("i")),
+                "where nothing may change" to engine.decide("i", presses = type("i"), mayChange = false),
+                "a profile without capitals" to engine.decide("i", presses = type("i"), profile = "casual"),
+            )) {
+                assertEquals(why, "i", stays.written)
+                assertEquals("$why: the capital is offered", listOf("I" to false), stays.row.map { it.word to it.autoCommit })
+            }
         }
     }
 
@@ -220,6 +272,10 @@ class CertainWordsTest {
         for ((typed, name) in listOf("obrien" to "O'Brien", "sarah" to "Sarah", "leblanc" to "LeBlanc", "zhiwei" to "Zhiwei")) {
             assertEquals(name, idle.space(type(typed)))
             assertEquals("taken back", typed, idle.space(type(typed), kept = true))
+            assertEquals("put in whole", typed, idle.space(whole(typed)))
+            assertEquals("a profile without capitals", typed, idle.decide(typed, presses = type(typed), profile = "casual").written)
+            val inner = typed.replaceRange(1, 2, typed.substring(1, 2).uppercase())
+            assertEquals("capitals typed inside it", inner, idle.space(type(inner)))
         }
         // Not where the letters are an ordinary word as well.
         idle.updateUserLists(emptyList(), emptyList(), contactNames = listOf("Will"))
@@ -252,10 +308,6 @@ class CertainWordsTest {
 
     @Test
     fun aWordPutInWholeStays() {
-        fun whole(word: String) = TapStreamBuffer().run {
-            putWhole(word)
-            pressesOf(word)
-        }
         for (word in listOf("form", "teh", "zorbax")) assertEquals(word, eager.space(whole(word)))
         // Letters typed after it are open again, its own are not.
         eager.updateLayoutGeometry(astra)

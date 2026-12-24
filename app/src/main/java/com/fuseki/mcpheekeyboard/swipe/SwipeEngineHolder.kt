@@ -34,7 +34,7 @@ internal class SwipeEngineCoordinator<D, S>(
     private val applyUserLists: (D, S, List<String>, List<String>, List<String>) -> Unit,
     private val applyPersonalization: (D, S, TouchCalibration.Profile, PersonalTypingModel) -> Unit,
     private val applyGeometry: (D, S, KeyGeometry) -> Unit = { _, _, _ -> },
-    private val applyFormIndex: (D, S, PersonalFormIndex) -> Unit = { _, _, _ -> },
+    private val applyFormIndex: (D, PersonalFormIndex) -> Unit = { _, _ -> },
 ) {
     private val lock = Any()
 
@@ -85,6 +85,7 @@ internal class SwipeEngineCoordinator<D, S>(
     /**
      * Saved words, contacts' names and word forms come only this way, always as one state of the personal
      * store: a list passed alone would leave the others older, and a name out of its list loses its capitals.
+     * The suggester gets the forms with each word it is asked about ([TapWordSuggester.decide]).
      */
     fun updateKnowledge(knowledge: PersonalKnowledgeSnapshot) {
         val formIndex = knowledge.formIndex // Built on first use, which is not to hold the lock.
@@ -98,7 +99,7 @@ internal class SwipeEngineCoordinator<D, S>(
                 if (knowledge.removedWords != removedBefore) {
                     applyPersonalization(d, s, activeTouchProfile, activePersonalModel)
                 }
-                applyFormIndex(d, s, formIndex)
+                applyFormIndex(d, formIndex)
             }
         }
     }
@@ -161,7 +162,7 @@ internal class SwipeEngineCoordinator<D, S>(
     ): Boolean = synchronized(lock) {
         if (generation != initGeneration) return@synchronized false
         applyWordLists(builtDecoder, builtSuggester)
-        applyFormIndex(builtDecoder, builtSuggester, pendingKnowledge.formIndex)
+        applyFormIndex(builtDecoder, pendingKnowledge.formIndex)
         applyGeometry(builtDecoder, builtSuggester, pendingGeometry)
         val touch = activeTouchProfile
         if (touch.isReady || touch.spaceReach.isReady || pendingPersonalModel.isReady) {
@@ -229,10 +230,7 @@ object SwipeEngineHolder {
             dec.updateLayoutGeometry(geom)
             sug.updateLayoutGeometry(geom)
         },
-        applyFormIndex = { dec, sug, idx ->
-            dec.updatePersonalFormIndex(idx)
-            sug.updatePersonalFormIndex(idx)
-        },
+        applyFormIndex = { dec, idx -> dec.updatePersonalFormIndex(idx) },
     )
 
     fun decoderOrNull(): SwipeDecoder? = if (_state.value.status == Status.READY) coordinator.decoderOrNull() else null

@@ -6563,6 +6563,7 @@ class KeyboardService :
         // Drills measure the layout, so personal shorthands do not rewrite their words.
         expandsShorthands = activeTrainerSpec == null,
         profile = currentProfile,
+        forms = latestPersonalKnowledge.formIndex,
     )
 
     /** In these fields every word starts shifted, so a leading capital is not a deliberate Shift. */

@@ -24,6 +24,7 @@ internal fun TapWordSuggester.decide(
     presses: List<TapStreamBuffer.Entry> = emptyList(),
     mayChange: Boolean = true,
     readings: MutableList<WordReading>? = null,
+    forms: PersonalFormIndex = PersonalFormIndex.EMPTY,
 ): WordDecision {
     val question = WordQuestion(
         word = typed,
@@ -34,6 +35,7 @@ internal fun TapWordSuggester.decide(
         automaticCapitals = automaticCapitals,
         expandsShorthands = expandsShorthands,
         profile = profile,
+        forms = forms,
     )
     return decide(question, seenWords, maxResults, readings)
 }
@@ -49,9 +51,10 @@ internal fun TapWordSuggester.suggestForBoundary(
     expandsShorthands: Boolean = true,
     presses: List<TapStreamBuffer.Entry> = emptyList(),
     readings: MutableList<WordReading>? = null,
+    forms: PersonalFormIndex = PersonalFormIndex.EMPTY,
 ): List<TapSuggestion> = decide(
     rawWord, textBefore, profile, kept, maxResults = maxResults, automaticCapitals = automaticCapitals,
-    expandsShorthands = expandsShorthands, presses = presses, readings = readings,
+    expandsShorthands = expandsShorthands, presses = presses, readings = readings, forms = forms,
 ).candidates
 
 /** The row of suggestions while [rawWord] is typed. */
@@ -63,8 +66,9 @@ internal fun TapWordSuggester.suggest(
     seenWords: Set<String> = emptySet(),
     maxResults: Int = TapWordSuggester.ROW_WORDS,
     presses: List<TapStreamBuffer.Entry> = emptyList(),
+    forms: PersonalFormIndex = PersonalFormIndex.EMPTY,
 ): List<TapSuggestion> = decide(
-    rawWord, textBefore, profile, kept, seenWords = seenWords, maxResults = maxResults, presses = presses,
+    rawWord, textBefore, profile, kept, seenWords = seenWords, maxResults = maxResults, presses = presses, forms = forms,
 ).row
 
 /** What Space makes of [typed]: another word where the keyboard writes one, or these letters. */
@@ -73,7 +77,8 @@ internal fun TapWordSuggester.written(
     textBefore: String = "",
     presses: List<TapStreamBuffer.Entry> = emptyList(),
     kept: Boolean = false,
-): String = decide(typed, textBefore, kept = kept, presses = presses).written
+    forms: PersonalFormIndex = PersonalFormIndex.EMPTY,
+): String = decide(typed, textBefore, kept = kept, presses = presses, forms = forms).written
 
 /** The word at the caret for a user who saved no forms with punctuation. */
 internal fun TapWordSuggester.Companion.extractActiveWord(before: String, after: String): ActiveWordSlice? =

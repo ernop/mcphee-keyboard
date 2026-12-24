@@ -295,13 +295,15 @@ that file (below).
 - a word on the ignore list. It is also never written for other letters nor offered, not even as one of two words or
   as the next word;
 - a typed apostrophe: only words that have one can take the place of the letters;
-- strings without a letter; anything when auto-correct is off, the field does not allow it, or the caret is inside
-  the word.
+- strings without a letter, and letters that touch a digit, a `_` or an accented letter: they are a piece of something
+  longer (`1990s`, `mañana`);
+- anything when auto-correct is off, the field does not allow it, or the caret is inside the word.
 
-Always written: a saved shorthand that is set to expand by itself, and `I` for `i` (not in the casual profile). Never
-written for other letters: words the dictionary only accepts and never suggests (`!`), known typos of the word list, and
-spellings that are only recognized when typed exactly (on keys with several letters, by their keys). A name typed by its
-letters gets its spelling (`obrien`, `O'Brien`), except where the letters are an ordinary word.
+Always written: a saved shorthand that is set to expand by itself, and `I` for `i`. Never written for other letters:
+words the dictionary only accepts and never suggests (`!`), known typos of the word list, and spellings that are only
+recognized when typed exactly (on keys with several letters, by their keys). A name typed by its letters gets its
+spelling (`obrien`, `O'Brien`), except where the letters are an ordinary word. In the casual profile `i` and names stay
+as they are typed.
 
 **Taking a change back** is one tap, for a real word as for any other string:
 

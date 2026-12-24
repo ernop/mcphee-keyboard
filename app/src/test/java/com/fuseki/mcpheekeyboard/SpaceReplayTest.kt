@@ -332,7 +332,6 @@ class SpaceReplayTest {
             val saved = recording.words[group.words]
             suggester.updateUserLists(saved.words, emptyList(), saved.contacts)
             forms = PersonalKnowledgeSnapshot(customWords = byKey(saved.words), contactNames = byKey(saved.contacts)).formIndex
-            suggester.updatePersonalFormIndex(forms)
             val calibration = TouchCalibration.buildProfile(
                 group.letterPresses.map {
                     TouchCalibration.RawKeyAggregate(it.ch.single(), it.count, it.sumDx, it.sumDy, it.sumDxSq, it.sumDySq)
@@ -374,6 +373,7 @@ class SpaceReplayTest {
             fun questionAfter(textBefore: String) = WordQuestion(
                 word = word, previous = PersonalTypingModel.contextOf(textBefore), presses = presses, mayChange = true,
                 kept = word in keptWords, automaticCapitals = typed.automaticCapitals, expandsShorthands = true, profile = typed.profile,
+                forms = forms,
             )
             val seen = TapWordSuggester.extractContextWords(typed.context).filterTo(HashSet(), suggester::isKnownWord)
 

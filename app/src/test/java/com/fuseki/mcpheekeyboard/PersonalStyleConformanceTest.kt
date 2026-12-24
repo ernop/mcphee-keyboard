@@ -255,11 +255,10 @@ class PersonalStyleConformanceTest {
             commonNamesText = TestLexiconAssets.commonNamesText,
         )
         suggester.updateUserLists(snap.customWords.values, snap.ignoredWords)
-        suggester.updatePersonalFormIndex(formIdx)
 
-        for (form in listOf("to'", "to\u2019", "w/o")) assertEquals("a protected form stays as typed", form, suggester.written(form))
-        assertEquals("to'", suggester.suggestForBoundary("to'").firstOrNull()?.word)
-        assertEquals("w/o", suggester.suggestForBoundary("w/o").firstOrNull()?.word)
+        for (form in listOf("to'", "to\u2019", "w/o")) assertEquals("a protected form stays as typed", form, suggester.written(form, forms = formIdx))
+        assertEquals("to'", suggester.suggestForBoundary("to'", forms = formIdx).firstOrNull()?.word)
+        assertEquals("w/o", suggester.suggestForBoundary("w/o", forms = formIdx).firstOrNull()?.word)
 
         val slashSlice = TapWordSuggester.extractActiveWord("tea w/o", "", formIdx)
         assertNotNull(slashSlice)
@@ -267,21 +266,21 @@ class PersonalStyleConformanceTest {
         assertEquals(3, slashSlice.charsBeforeCursor)
 
         // Typing "to" keeps "to" at slot 0 and surfaces "to'" as an optional non-auto-commit chip.
-        val liveTo = suggester.suggest("to")
+        val liveTo = suggester.suggest("to", forms = formIdx)
         assertEquals("to", liveTo.firstOrNull()?.word)
         assertTrue("Expected to' chip when typing 'to', got $liveTo", liveTo.any { it.word == "to'" && !it.autoCommit })
 
         // Auto shorthand expands in 'casual' but NOT in 'strict'.
-        val casualAuto = suggester.suggestForBoundary("omw", profile = "casual")
+        val casualAuto = suggester.suggestForBoundary("omw", profile = "casual", forms = formIdx)
         assertEquals("on my way", casualAuto.firstOrNull()?.word)
         assertTrue("Auto shorthand must autoCommit in active profile", casualAuto.first().autoCommit)
-        val strictAuto = suggester.suggestForBoundary("omw", profile = "strict")
+        val strictAuto = suggester.suggestForBoundary("omw", profile = "strict", forms = formIdx)
         assertFalse("Auto shorthand must NOT fire outside its profile", strictAuto.any { it.word == "on my way" && it.autoCommit })
 
         // Merged-key C16 Astra taps for "wo" surface "w/o" as a chip.
         val c16Geom = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.COMPACT_16_ASTRA)
         suggester.updateLayoutGeometry(c16Geom)
-        val mergedWo = suggester.suggest("eo") // a tap on QWER types 'e', a tap on OKP types 'o'
+        val mergedWo = suggester.suggest("eo", forms = formIdx) // a tap on QWER types 'e', a tap on OKP types 'o'
         assertTrue("C16 Astra merged taps 'eo' should surface 'w/o' chip, got $mergedWo", mergedWo.any { it.word == "w/o" && !it.autoCommit })
 
         // SwipeDecoder surfaces punctuated personal form "to'" when swiping "to", without displacing "to".

@@ -198,13 +198,6 @@ class TapWordSuggester private constructor(
     @Volatile
     private var personalModel: PersonalTypingModel = PersonalTypingModel.EMPTY
 
-    @Volatile
-    private var personalFormIndex: PersonalFormIndex = PersonalFormIndex.EMPTY
-
-    fun updatePersonalFormIndex(index: PersonalFormIndex) {
-        personalFormIndex = index
-    }
-
     fun updateTouchCalibration(profile: TouchCalibration.Profile) {
         synchronized(geometryCalibrationLock) {
             currentTouchProfile = profile
@@ -447,7 +440,8 @@ class TapWordSuggester private constructor(
     ): WordDecision {
         val rawWord = question.word
         val presses = question.presses
-        val kept = question.kept
+        // Taken back, tapped or put in whole: it is the word that was meant, with the capitals it has.
+        val stays = question.kept || (presses.isNotEmpty() && presses.all { it.whole })
 
         /** The letters as typed, for the row beside a marked word that takes their place: one tap keeps them. */
         fun lettersBeside(words: List<TapSuggestion>): TapSuggestion? =
@@ -468,17 +462,16 @@ class TapWordSuggester private constructor(
         val cal = calibratedCenters
         val typed = TypedLetters.of(rawWord, presses, cal.geometry)
         val undecided = isUndecided(lower, typed)
-        val formIdx = personalFormIndex
         // An explicit automatic shorthand expands before protection, which covers its own trigger.
-        if (question.expandsShorthands && !kept) {
-            formIdx.autoShorthandForExact(rawWord, question.profile, allowPrivate = false)?.let { sh ->
+        if (question.expandsShorthands && !stays) {
+            question.forms.autoShorthandForExact(rawWord, question.profile, allowPrivate = false)?.let { sh ->
                 val isWritten = question.mayChange && sh.expansion != rawWord
                 return certain(TapSuggestion(sh.expansion, isWritten, TapSuggestion.Kind.CORRECTION, label = sh.toSnippet().chipDisplayLabel()))
             }
         }
-        val exactProtected = formIdx.exactProtectedDisplay(rawWord)
+        val exactProtected = question.forms.exactProtectedDisplay(rawWord)
         if (exactProtected != null && !PersonalFormIndex.isPlainStandardToken(exactProtected)) {
-            val shouldRestoreCase = !isAllCaps && !kept && exactProtected != rawWord && exactProtected.any { it.isUpperCase() }
+            val shouldRestoreCase = !isAllCaps && !stays && exactProtected != rawWord && exactProtected.any { it.isUpperCase() }
             return certain(TapSuggestion(word = exactProtected, autoCommit = question.mayChange && shouldRestoreCase, kind = TapSuggestion.Kind.LITERAL))
         }
         val overlay = userOverlay
@@ -487,7 +480,7 @@ class TapWordSuggester private constructor(
         // Standalone lowercase "i"
         if (lower == "i") {
             if (rawWord == "I") return certain(null)
-            val isWritten = question.mayChange && question.profile != "casual" && !kept
+            val isWritten = question.mayChange && question.profile != "casual" && !stays
             return certain(TapSuggestion(word = "I", autoCommit = isWritten, kind = TapSuggestion.Kind.CORRECTION))
         }
         val isIgnoredWord = overlay.ignoredLower.contains(lower)
@@ -857,8 +850,7 @@ class TapWordSuggester private constructor(
 
         // Capitals further in are typed on purpose. Where letters only name keys, the word is still to be found.
         val hasInnerCapital = hasInnerCapital(rawWord)
-        val stands = kept || (!undecided && (hasInnerCapital || isCustomWord || isIgnoredWord || exactProtected != null)) ||
-            (presses.isNotEmpty() && presses.all { it.whole })
+        val stands = stays || (!undecided && (hasInnerCapital || isCustomWord || isIgnoredWord || exactProtected != null))
         fun shownAs(word: String): String = meant[word]?.display ?: ownFormOf(word) ?: styleCandidate(
             rawWord,
             if (' ' in word) word.split(' ').joinToString(" ") { splitDisplay(entryByLower.getValue(it), ctx) } else entryByLower[word]?.display ?: word,
@@ -873,8 +865,10 @@ class TapWordSuggester private constructor(
         }
         // The letters typed, in the user's form of the word or as the name is written.
         val lettersAs = when {
-            kept || isAllCaps -> rawWord
+            stays || isAllCaps -> rawWord
             restoresCapitals -> styleCandidate(rawWord, ownForm)
+            // A name gets no capital in the profile that leaves a lone `i` small either.
+            hasInnerCapital || question.profile == "casual" -> rawWord
             else -> personForm ?: rawWord
         }
         val weighed = readings?.let { ArrayList<WordReading>() }
@@ -981,8 +975,8 @@ class TapWordSuggester private constructor(
             val beside = lettersBeside(candidates)
             val words = list(ranked(), beside)
             val places = if (beside == null) maxResults else maxResults + 1
-            if (formIdx.isEmpty || lower.length < 2 || (manualLiteral && words.size >= places)) return words
-            val forms = formIdx.punctuatedProtectedForms().filter { form ->
+            if (question.forms.isEmpty || lower.length < 2 || (manualLiteral && words.size >= places)) return words
+            val forms = question.forms.punctuatedProtectedForms().filter { form ->
                 val skel = PersonalFormIndex.styleNorm(form).filter { it in 'a'..'z' }
                 skel.length == lower.length && typed.reads(skel, lower) && words.none { it.word.equals(form, ignoreCase = true) }
             }.take(2)
