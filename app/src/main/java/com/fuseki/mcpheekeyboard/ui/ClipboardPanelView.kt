@@ -62,6 +62,7 @@ class ClipboardPanelView(context: Context) : LinearLayout(context) {
     private val saveFieldBtn: TextView
     private val saveClipBtn: TextView
     private val listContainer: LinearLayout
+    private val listScroll: ScrollView
 
     private var activeTab: Tab = Tab.CLIPS
     private var targetHeightPx: Int = dp(240)
@@ -85,17 +86,9 @@ class ClipboardPanelView(context: Context) : LinearLayout(context) {
             disarmClearConfirmation()
             listener?.onCloseClipboardPanel()
         }, btnParams(dp(5)))
-        clipsTabBtn = makeBtn("Clips", accentColor, textOnAccent) {
-            disarmClearConfirmation()
-            activeTab = Tab.CLIPS
-            renderBody()
-        }
+        clipsTabBtn = makeBtn("Clips", accentColor, textOnAccent) { openTab(Tab.CLIPS) }
         topRow.addView(clipsTabBtn, btnParams(dp(4)))
-        phrasesTabBtn = makeBtn("Phrases", cardColor) {
-            disarmClearConfirmation()
-            activeTab = Tab.PHRASES
-            renderBody()
-        }
+        phrasesTabBtn = makeBtn("Phrases", cardColor) { openTab(Tab.PHRASES) }
         topRow.addView(phrasesTabBtn, btnParams(dp(4)))
         topRow.addView(View(context), LayoutParams(0, 1, 1f))
 
@@ -122,11 +115,21 @@ class ClipboardPanelView(context: Context) : LinearLayout(context) {
             orientation = VERTICAL
             setPadding(0, dp(6), 0, 0)
         }
-        val scroll = ScrollView(context).apply {
+        listScroll = ScrollView(context).apply {
             addView(listContainer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         }
-        addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+        addView(listScroll, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
     }
+
+    private fun openTab(tab: Tab) {
+        disarmClearConfirmation()
+        activeTab = tab
+        renderBody()
+        showNewest()
+    }
+
+    /** The lists have the newest entry at their beginning, below the pinned ones. */
+    private fun showNewest() = listScroll.scrollTo(0, 0)
 
     fun setPanelHeightPx(heightPx: Int) {
         if (heightPx > 0 && heightPx != targetHeightPx) {
@@ -146,8 +149,9 @@ class ClipboardPanelView(context: Context) : LinearLayout(context) {
         if (visibility != View.VISIBLE) {
             disarmClearConfirmation()
         }
-        if (!wasVisible && visibility == View.VISIBLE && dirty) {
-            renderBody()
+        if (!wasVisible && visibility == View.VISIBLE) {
+            if (dirty) renderBody()
+            showNewest()
         }
     }
 

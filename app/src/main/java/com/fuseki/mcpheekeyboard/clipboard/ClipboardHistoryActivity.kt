@@ -121,16 +121,11 @@ class ClipboardHistoryActivity : AppCompatActivity() {
         val gen = ++reloadGeneration
         val query = currentQuery
         scope.launch {
-            val result = runCatching {
-                if (query.isBlank()) {
-                    repository.getAllClips()
-                } else {
-                    repository.searchClips(query)
-                }
-            }
+            val result = runCatching { repository.searchClips(query) }
             if (gen != reloadGeneration) return@launch
             result.onSuccess { items ->
                 adapter.submit(items)
+                textEmpty.setText(if (query.isBlank()) R.string.clipboard_empty else R.string.clipboard_nothing_found)
                 textEmpty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
                 recyclerClips.visibility = if (items.isEmpty()) View.GONE else View.VISIBLE
             }.onFailure { err ->

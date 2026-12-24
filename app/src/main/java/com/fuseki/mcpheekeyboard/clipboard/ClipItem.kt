@@ -36,6 +36,9 @@ data class ClipItem(
     /** The clip's line in the history; an image has no text of its own, so its size stands there. */
     fun historyText(): String = if (isImage) preview() else content
 
+    /** Whether the history's search for [query] shows this clip: its line there contains the text. */
+    fun isFoundBy(query: String): Boolean = historyText().contains(query.trim(), ignoreCase = true)
+
     fun missingPictureText(fileExists: Boolean): String =
         "${preview()} \u00b7 ${if (fileExists) "no preview" else "file no longer available"}"
 

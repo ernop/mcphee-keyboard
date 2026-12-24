@@ -5,5 +5,6 @@
     <string name="clipboard_history_title">Paste History</string>
     <string name="subtype_en_us">English (US)</string>
     <string name="clipboard_empty">No clips saved yet</string>
+    <string name="clipboard_nothing_found">No clip contains this text</string>
     <string name="clipboard_search_hint">Search clipboard history</string>
 </resources>

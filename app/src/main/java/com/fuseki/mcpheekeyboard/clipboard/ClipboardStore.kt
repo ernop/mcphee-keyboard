@@ -254,23 +254,6 @@ class ClipboardStore private constructor(context: Context, private val damaged: 
     }
 
     @Synchronized
-    fun search(query: String): List<ClipItem> {
-        val trimmed = query.trim()
-        if (trimmed.isEmpty()) return getAll()
-        val db = readableDatabase
-        val escaped = trimmed.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        return db.query(
-            TABLE_CLIPS,
-            COLUMNS,
-            "content LIKE ? ESCAPE '\\'",
-            arrayOf("%$escaped%"),
-            null,
-            null,
-            "is_pinned DESC, timestamp DESC",
-        ).use(::readAll)
-    }
-
-    @Synchronized
     fun getLastClip(): ClipItem? {
         val db = readableDatabase
         return db.query(

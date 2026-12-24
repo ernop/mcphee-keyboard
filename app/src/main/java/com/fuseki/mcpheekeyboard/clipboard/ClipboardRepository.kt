@@ -344,16 +344,13 @@ class ClipboardRepository private constructor(context: Context) {
         }
     }
 
-    suspend fun getAllClips(): List<ClipItem> = withContext(Dispatchers.IO) {
-        store.getAll()
-    }
-
     suspend fun getRecentClips(limit: Int = 8): List<ClipItem> = withContext(Dispatchers.IO) {
         store.getRecent(limit)
     }
 
+    /** The clips whose line in the history contains [query]; all of them for a blank one. */
     suspend fun searchClips(query: String): List<ClipItem> = withContext(Dispatchers.IO) {
-        store.search(query)
+        store.getAll().filter { it.isFoundBy(query) }
     }
 
     suspend fun getLastClip(): ClipItem? = withContext(Dispatchers.IO) {
