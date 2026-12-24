@@ -258,12 +258,13 @@ class PersonalTypingModel private constructor(
         }
 
         /**
-         * The field may have changed without a press: a recorded word must match the presses' text from
-         * now on, and the token being typed counts only if its last one does.
+         * The field may have changed without a press, so the token being typed, or the next one if none
+         * is, may hold text the presses did not type: it does not count. A later recorded word that fits
+         * does not show the token whole, since the change may have put the same letters there.
          */
         fun doubt() {
-            seen = since.size - 1
-            fresh = false
+            contradicted.set(tokenStart(), text.length)
+            bad = true
         }
 
         fun endToken() {
@@ -816,7 +817,7 @@ class PersonalTypingModel private constructor(
         )
 
         /** Key events where the field may have changed without the keyboard. */
-        val DOUBT_EVENTS = listOf("unexpected_selection")
+        val DOUBT_EVENTS = listOf("unexpected_selection", "selection_at_known_caret")
 
         /** Characters of the word the editor shows as being typed. */
         private val WORD_CHARS = ('a'..'z').toSet() + ('A'..'Z').toSet() + setOf('\'', '\u2019')

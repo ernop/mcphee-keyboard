@@ -966,10 +966,18 @@ class KeyboardService :
                 return
             }
             if (localTypingSynced) {
-                // A selection the keyboard did not expect while it knew the field: a paste, a tap in the
-                // text, the app's own edit, or a late echo of the keyboard's own edit from before its last
-                // field read. Which one is unknown here, so the record says only that.
-                recordKeyTelemetry("unexpected_selection", 0, keyLabel = null, activeWordBefore = null, suggestions = emptyList())
+                // A selection the keyboard did not queue as its own while it knew the field: a paste, a tap
+                // in the text, the app's own edit, or a late echo of the keyboard's own edit from before its
+                // last field read. The cause is unknown here; the record says whether the editor's caret is
+                // the one the keyboard knew, as a late echo's is.
+                val atKnownCaret = newSelStart == newSelEnd && newSelStart == expectedSelPos
+                recordKeyTelemetry(
+                    if (atKnownCaret) "selection_at_known_caret" else "unexpected_selection",
+                    0,
+                    keyLabel = null,
+                    activeWordBefore = null,
+                    suggestions = emptyList(),
+                )
             }
             composingWord.finish(currentInputConnection)
             refreshJob?.cancel()
@@ -5889,6 +5897,15 @@ class KeyboardService :
         inputGeneration++
         lastRevertedAutoCorrect = null
         val activeBefore = activeWord
+        // Enter records the word before the caret now, not the word last known, which lags the last letter.
+        val formIndex = latestPersonalKnowledge.formIndex
+        val wordNow = if (!shouldRecordTelemetry()) {
+            null
+        } else if (localTypingSynced && !hasSelection && localShadow.isSettled(formIndex)) {
+            localShadow.activeWord(formIndex)
+        } else {
+            wordBeforeCaret(ic, formIndex)
+        }
         discardUndo()
         lastSwipeState = null
         lastAutoCorrectState = null
@@ -5902,7 +5919,7 @@ class KeyboardService :
             keyCode = KeyCode.ENTER,
             keyLabel = "\n",
             canonicalTap = canonicalTap,
-            activeWordBefore = activeBefore,
+            activeWordBefore = wordNow,
             tapMetrics = tapMetrics,
         )
         val info = currentInputEditorInfo

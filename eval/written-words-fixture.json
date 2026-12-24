@@ -860,7 +860,7 @@
   },
   {
    "id": 25,
-   "about": "A selection the keyboard did not expect, here a late echo of its own typing: the words it knows after it still match the presses, so the word counts.",
+   "about": "A selection at the caret the keyboard knew, as a late echo of its own typing would be: it may also be a change, so the word being typed does not count, though the words known after it fit.",
    "events": [
     [
      "tap",
@@ -873,7 +873,7 @@
      "t"
     ],
     [
-     "unexpected_selection",
+     "selection_at_known_caret",
      null,
      null
     ],
@@ -899,14 +899,14 @@
      "message": "late echo",
      "text": "test",
      "kept": [
-      "test"
+      null
      ]
     }
    ]
   },
   {
    "id": 26,
-   "about": "A selection the keyboard did not expect, here a paste: the word it knows after it does not match the presses, so neither the pasted word nor the one before counts.",
+   "about": "A selection the keyboard did not expect, here a paste: neither the pasted word nor the one being typed counts.",
    "events": [
     [
      "tap",
@@ -959,17 +959,22 @@
   },
   {
    "id": 27,
-   "about": "A selection the keyboard did not expect and no word known after it: the token is not counted.",
+   "about": "A selection the keyboard did not expect with no word being typed: the next token does not count, the one after a typed Space does.",
    "events": [
     [
      "tap",
-     "t",
+     "a",
      null
     ],
     [
      "tap",
-     "e",
-     "t"
+     "b",
+     "a"
+    ],
+    [
+     "boundary",
+     " ",
+     "ab"
     ],
     [
      "unexpected_selection",
@@ -978,21 +983,85 @@
     ],
     [
      "tap",
-     "s",
+     "c",
      null
     ],
     [
      "tap",
-     "t",
+     "d",
      null
+    ],
+    [
+     "boundary",
+     " ",
+     null
+    ],
+    [
+     "tap",
+     "e",
+     null
+    ],
+    [
+     "tap",
+     "f",
+     "e"
+    ],
+    [
+     "boundary",
+     " ",
+     "ef"
     ]
    ],
    "writes": [],
    "texts": [
     {
-     "message": "unconfirmed",
-     "text": "test",
+     "message": "doubt between words",
+     "text": "ab xcd ef",
      "kept": [
+      "ab",
+      null,
+      "ef"
+     ]
+    }
+   ]
+  },
+  {
+   "id": 28,
+   "about": "A paste that puts back the letters being typed (ca, then t ca, then t): the words known after it fit, and still neither cat counts.",
+   "events": [
+    [
+     "tap",
+     "c",
+     null
+    ],
+    [
+     "tap",
+     "a",
+     "c"
+    ],
+    [
+     "unexpected_selection",
+     null,
+     null
+    ],
+    [
+     "tap",
+     "t",
+     "ca"
+    ],
+    [
+     "boundary",
+     " ",
+     "cat"
+    ]
+   ],
+   "writes": [],
+   "texts": [
+    {
+     "message": "paste puts letters back",
+     "text": "cat cat",
+     "kept": [
+      null,
       null
      ]
     }

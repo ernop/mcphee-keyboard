@@ -97,15 +97,16 @@ only the words the keyboard wrote in its sessions count:
   it, and only the letters after count. A token counts only if its last recorded word was the text
   at that press: a paste no key event shows can make an earlier press's word fit again, so an
   earlier one does not show the token whole. Space and punctuation record the word they read from
-  the field (from the next build also when auto-correct is off, where older builds recorded the word
-  last known). The text starts over when a swipe, the cursor keys, the trackpad, a swipe on
+  the field; from the next build they do so also when auto-correct is off, and Enter does too, where
+  older builds recorded the word last known. The text starts over when a swipe, the cursor keys, the trackpad, a swipe on
   Backspace, a forward delete, an inserted image, or (from the next build) a pasted clip changes the field outside the
   presses (`EDIT_EVENTS`), and at a Backspace with no token to erase, which can undo a correction.
-  From the next build the keyboard also records a selection it did not expect while it knew the
-  field (`DOUBT_EVENTS`): a paste from the app's menu, a tap in the text, or a late echo of its own
-  typing, which it cannot tell apart. After one, a recorded word must match the presses' text from
-  that point, and the token being typed needs one to count. Builds so far record neither, so a
-  paste between presses is caught only when a later recorded word shows it.
+  From the next build the keyboard also records a selection it did not queue as its own while it
+  knew the field (`DOUBT_EVENTS`): a paste from the app's menu, a tap in the text, or a late echo of
+  its own typing, which it cannot tell apart, noting whether the caret is the one it knew, as a late
+  echo's is. The token being typed then, or the next one if none is, does not count, even when the
+  words known after it fit, since a paste can put the same letters back. Builds so far record
+  neither, so a paste between presses is caught only when a later recorded word shows it.
 - what corrections, swipes, merges, chosen synonyms and dictation wrote (`WRITTEN_KINDS`). A whole-field
   fix records only the start of the field, so it is not one.
 
