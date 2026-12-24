@@ -8194,8 +8194,9 @@ class KeyboardService :
             activeWordIsUnknown = activeUnknown,
             suggestionGeneration = activeSuggestionBinding?.generation ?: inputGeneration,
             nextWordPredictions = nextWordPredictions,
-            matchingPhrases = matchingPhrases,
-            matchingSnippets = matchingSnippets,
+            // Drills measure the layout and store what they typed, so they offer no personal shortcuts.
+            matchingPhrases = if (activeTrainerSpec == null) matchingPhrases else emptyList(),
+            matchingSnippets = if (activeTrainerSpec == null) matchingSnippets else emptyList(),
             crossSpaceMerge = activeCrossSpaceMerge,
             selectedWordForSynonyms = selectedSynWord,
             pendingWriterDraftWords = pendingDraftWords,

@@ -59,5 +59,10 @@ class PracticeIsolationTest {
         // Drills do not let personal shorthands rewrite their words.
         assertEquals(2, Regex("""needsBoundaryAutoCorrectCheck\([^)]*autoShorthand = activeTrainerSpec == null\)""").findAll(text).count())
         assertEquals(2, Regex("""autoShorthand = activeTrainerSpec == null,""").findAll(text).count())
+        // Nor do their chips, whose text (some of it private) the drill's result would store.
+        val strip = text.substringAfter("private fun renderStrip() {").substringBefore("\n    }\n")
+        for (chips in listOf("matchingPhrases", "matchingSnippets")) {
+            assertTrue(chips, "$chips = if (activeTrainerSpec == null) $chips else emptyList()" in strip)
+        }
     }
 }
