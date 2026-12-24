@@ -210,6 +210,7 @@ class TelemetryRepository private constructor(context: Context) {
         cancelReason: String? = null,
         cancelTargetCode: Int? = null,
         geometryId: String?,
+        keyChanged: Boolean?,
     ) {
         if (sessionToken <= 0L) return
         val suggSnap = if (suggestions.isEmpty()) emptyList() else ArrayList(suggestions)
@@ -279,6 +280,7 @@ class TelemetryRepository private constructor(context: Context) {
                     cancelReason = cancelReason,
                     cancelTargetCode = cancelTargetCode,
                     geometryId = geometryId,
+                    keyChanged = keyChanged,
                 )
             }.onFailure { err ->
                 logger.error("TELEMETRY_KEY_FAILED err=${err.javaClass.simpleName}", err)

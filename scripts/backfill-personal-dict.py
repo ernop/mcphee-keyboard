@@ -27,7 +27,7 @@ import sys
 import time
 import unicodedata
 from pathlib import Path
-from typing import Counter, Dict, FrozenSet, Iterable, List, Optional, Set, Tuple
+from typing import Counter, Dict, FrozenSet, Iterable, List, NamedTuple, Optional, Set, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import word_evidence  # noqa: E402
@@ -342,65 +342,42 @@ def without_one_word_lines(text: str) -> str:
                    for part in re.split(r"([\n\t])", text))
 
 
-# Text typed from the first millisecond up to, not including, the second.
-Window = Tuple[int, int]
-ALL_TIME: Window = (0, 2**62)
+class TypedDoc(NamedTuple):
+    """The document of one session and when that session began and ended."""
+    start_ms: int
+    end_ms: int
+    doc: Doc
 
 
-def mine_pc_telemetry(db_path: Path, window: Window = ALL_TIME) -> List[Doc]:
+def mine_pc_telemetry(db_path: Path) -> List[TypedDoc]:
     con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-    docs: List[Doc] = []
     try:
         rows = con.execute(
-            "SELECT id, reconstructed_text FROM typing_sessions WHERE reconstructed_text IS NOT NULL "
-            "AND started_at_us / 1000 >= ? AND started_at_us / 1000 < ?", window
-        ).fetchall()
-        for sid, text in rows:
-            # Typed on a PC keyboard, which capitalizes nothing by itself.
-            toks, automatic = tokenize_clean_prose(without_one_word_lines(text), "sentences")
-            if toks:
-                docs.append((f"pc:{sid}", toks, automatic))
+            "SELECT id, started_at_us, ended_at_us, reconstructed_text FROM typing_sessions "
+            "WHERE reconstructed_text IS NOT NULL").fetchall()
     finally:
         con.close()
+    docs: List[TypedDoc] = []
+    for sid, start_us, end_us, text in rows:
+        # Typed on a PC keyboard, which capitalizes nothing by itself.
+        toks, automatic = tokenize_clean_prose(without_one_word_lines(text), "sentences")
+        if toks:
+            docs.append(TypedDoc(start_us // 1000, end_us // 1000, (f"pc:{sid}", toks, automatic)))
     return docs
 
 
-def mine_phone_telemetry(db_path: Path, window: Window = ALL_TIME) -> List[Doc]:
-    """Keep the latest revision per message and count a legacy close/final mirror once.
-
-    `window` selects whole sessions by when they started."""
-    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-    by_msg: Dict[str, Tuple[str, str]] = {}
-    last_draft: Dict[int, str] = {}
-    try:
-        for sid, trigger, text, mid, is_final, row_id, input_type, auto_cap in con.execute("""
-            SELECT d.session_id AS sid, d.trigger, d.text,
-                   CASE WHEN d.trigger = 'session_close' THEN s.message_id ELSE d.message_id END,
-                   0 AS is_final, d.id AS row_id, s.input_type, s.auto_cap_enabled
-            FROM draft_commits d LEFT JOIN typing_sessions s ON d.session_id = s.id
-            WHERE length(d.text) > 0 AND (s.id IS NULL OR (s.started_at_ms >= ? AND s.started_at_ms < ?))
-            UNION ALL
-            SELECT id, NULL, final_text, message_id, 1, id, input_type, auto_cap_enabled FROM typing_sessions
-            WHERE length(final_text) > 0 AND started_at_ms >= ? AND started_at_ms < ?
-            ORDER BY sid, is_final, row_id
-        """, window * 2):
-            text = text.strip()
-            if not text:
-                continue
-            previous = last_draft.get(sid)
-            if is_final or trigger == "session_close":
-                if previous == text:
-                    continue
-                # Focus-time identity is only reliable until the first send or clear.
-                if previous is not None:
-                    mid = None
-            key = f"msg:{mid}" if mid else (f"session:{sid}" if is_final else f"commit:{row_id}")
-            by_msg[key] = (text, field_caps(input_type, auto_cap))
-            last_draft[sid] = text
-    finally:
-        con.close()
-    return [(f"phone:{key}", toks, automatic) for key, (text, caps) in by_msg.items()
-            for toks, automatic in [tokenize_clean_prose(text, caps)] if toks]
+def mine_phone_telemetry(sessions: Iterable[word_evidence.SessionText]) -> List[TypedDoc]:
+    """One document per phone session whose entered text is known."""
+    docs: List[TypedDoc] = []
+    for session in sessions:
+        if session.text is None:
+            continue
+        toks, automatic = tokenize_clean_prose(
+            session.text, field_caps(session.input_type, session.auto_cap_enabled))
+        if toks:
+            docs.append(TypedDoc(session.started_at_ms, session.ended_at_ms,
+                                 (f"phone:{session.session_id}", toks, automatic)))
+    return docs
 
 
 def _decode_gmail_b64(data: str) -> str:
@@ -800,8 +777,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     en30k, hunspell_lower, hunspell_cap, common_names_lower = load_bundled_dictionaries(ASSETS_DIR)
-    pc_docs = mine_pc_telemetry(args.pc_db)
-    phone_docs = mine_phone_telemetry(args.phone_db)
+    pc_docs = [typed.doc for typed in mine_pc_telemetry(args.pc_db)]
+    phone_sessions = word_evidence.session_texts(args.phone_db)
+    phone_docs = [typed.doc for typed in mine_phone_telemetry(phone_sessions)]
     gmail_cache = args.out_dir / "gmail-sent-cache.json"
     gmail_docs, gmail_recipients, gmail_coverage = mine_gmail_sent(
         args.gmail_sent_max, gmail_cache, refresh=args.gmail_refresh, now_ms=int(time.time() * 1000)
@@ -818,9 +796,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         hunspell_cap=hunspell_cap,
         common_names_lower=common_names_lower,
         overrides=overrides,
-        hand_corrections=word_evidence.load_hand_corrections(args.pc_db, args.phone_db),
+        hand_corrections=collections.Counter(
+            word for _, word in word_evidence.load_hand_corrections(args.pc_db, args.phone_db)),
         broad_list=frozenset(word_evidence.load_broad_list()),
     )
+    plan["summary"]["phone_text"] = word_evidence.text_coverage(phone_sessions)
     plan["summary"]["gmail"] = gmail_coverage
     # The phone counts its own text; it receives only what was typed elsewhere.
     payload = typed_language_payload(plan, pc_docs + gmail_docs)

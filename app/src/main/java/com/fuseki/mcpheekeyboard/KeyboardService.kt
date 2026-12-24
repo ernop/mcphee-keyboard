@@ -253,41 +253,53 @@ class KeyboardService :
     private var currentFieldSawSensitivePaste: Boolean = false
     private var currentFieldDisabledReason: String? = null
     private var activeTrainerSpec: TrainerEngine.PrivateImeSpec? = null
-    private var trainerWordRawTaps: Int = 0
-    private var trainerWordBkspTaps: Int = 0
-    private var trainerWordBkspRepeats: Int = 0
-    private val trainerWordKeys = ArrayList<String>(16)
 
-    private fun resetTrainerWordCounters() {
-        trainerWordRawTaps = 0
-        trainerWordBkspTaps = 0
-        trainerWordBkspRepeats = 0
-        trainerWordKeys.clear()
+    /** Reports a press, or a swipe ([keyCode] 0), to the running drill before it changes the field. */
+    private fun publishTrainerKey(keyCode: Int, text: String, tapMetrics: KeyboardView.KeyTapMetrics?) {
+        val spec = activeTrainerSpec ?: return
+        TrainerLiveBridge.publishKey(
+            TrainerLiveBridge.KeyInput(
+                runId = spec.runId,
+                layoutId = spec.design.id,
+                keyCode = keyCode,
+                text = text,
+                repeatIndex = tapMetrics?.repeatIndex ?: 0,
+                downMs = tapMetrics?.downTsMs ?: SystemClock.uptimeMillis(),
+            ),
+        )
     }
 
-    private fun emitTrainerWordCommitted(
+    private fun publishTrainerWord(
         rawTyped: String,
+        decoderWord: String,
         committedText: String,
         offered: List<String>,
-        chipRescued: Boolean,
+        suggestionTapMs: Long? = null,
     ) {
         val spec = activeTrainerSpec ?: return
-        TrainerLiveBridge.publishWordCommitted(
-            TrainerLiveBridge.WordTelemetryEvent(
+        TrainerLiveBridge.publishWord(
+            TrainerLiveBridge.FinishedWord(
                 runId = spec.runId,
                 layoutId = spec.design.id,
                 rawTyped = rawTyped,
+                decoderWord = decoderWord,
                 committedText = committedText,
-                top1Candidate = offered.firstOrNull(),
                 offeredCandidates = offered,
-                chipRescued = chipRescued,
-                rawTaps = trainerWordRawTaps,
-                backspaceTaps = trainerWordBkspTaps,
-                backspaceRepeats = trainerWordBkspRepeats,
-                touchedKeyLabels = trainerWordKeys.toList(),
+                suggestionTapMs = suggestionTapMs,
             ),
         )
-        resetTrainerWordCounters()
+    }
+
+    /** What Space alone would make of [word] at the caret, as the strip marks it. */
+    private fun automaticWordFor(word: String): String =
+        activeSuggestions.firstOrNull { it.autoCommit && prefsStore.autoCorrectEnabled }?.word ?: word
+
+    /** Reports a tap that puts [to] in place of [from], a word that stands in the field already. */
+    private fun publishTrainerReplacement(from: String, to: String) {
+        val spec = activeTrainerSpec ?: return
+        TrainerLiveBridge.publishReplacement(
+            TrainerLiveBridge.ReplacedWord(spec.runId, spec.design.id, from, to, tapMs = SystemClock.uptimeMillis()),
+        )
     }
 
     private var runtimeState: McPheeRuntimeHolder.RuntimeState = McPheeRuntimeHolder.RuntimeState()
@@ -709,7 +721,6 @@ class KeyboardService :
         currentPackageName = newPkg
         currentFieldId = newFieldId
         activeTrainerSpec = newTrainerSpec
-        resetTrainerWordCounters()
         currentProfile = prefsStore.profileForPackage(newPkg)
         currentFieldPolicy = newPolicy
         currentFieldIsPassword = newIsPassword
@@ -1384,6 +1395,7 @@ class KeyboardService :
             cancelReason = cancelReason,
             cancelTargetCode = cancelTargetCode,
             geometryId = tapMetrics?.geometryId,
+            keyChanged = tapMetrics?.keyChanged,
         )
     }
 
@@ -1615,6 +1627,11 @@ class KeyboardService :
         tapMetrics: KeyboardView.KeyTapMetrics?,
     ) {
         val ic = currentInputConnection ?: return
+        publishTrainerKey(
+            keyCode,
+            text = if (keyCode == KeyCode.SPACE) " " else if (keyCode > 0) keyLabel else "",
+            tapMetrics,
+        )
         setAsideVoiceDictation()
         val isNonMutatingUiKey = keyCode == KeyCode.SHIFT ||
             keyCode == KeyCode.SYMBOLS ||
@@ -1629,9 +1646,6 @@ class KeyboardService :
         if (handleNavKey(ic, keyCode, canonicalTap, tapMetrics)) return
         when (keyCode) {
             KeyCode.DELETE -> {
-                if (activeTrainerSpec != null) {
-                    if ((tapMetrics?.repeatIndex ?: 0) > 0) trainerWordBkspRepeats++ else trainerWordBkspTaps++
-                }
                 clearAutoInsertedSpace()
                 suppressedReSuggest = null
                 handleDelete(ic, canonicalTap, tapMetrics)
@@ -1718,11 +1732,6 @@ class KeyboardService :
                 val activeBefore = activeWord
                 val suggsBefore = if (shouldRecordTelemetry()) activeSuggestions.map { it.word } else emptyList()
                 val isWordCharTap = text.length == 1 && isTapWordChar(text[0])
-                if (activeTrainerSpec != null) {
-                    trainerWordRawTaps++
-                    val lbl = tapMetrics?.mergedChars?.takeIf { it.isNotEmpty() } ?: text
-                    if (lbl.isNotEmpty()) trainerWordKeys.add(lbl)
-                }
                 val tapToken = if (isWordCharTap) {
                     activeTapTrace.add(text[0] to canonicalTap)
                     tapStream.recordChar(text[0], canonicalTap)
@@ -1795,6 +1804,7 @@ class KeyboardService :
         tapMetrics: KeyboardView.KeyTapMetrics?,
     ) {
         val ic = currentInputConnection ?: return
+        publishTrainerKey(charText.firstOrNull()?.code ?: 0, charText, tapMetrics)
         inputGeneration++
         refreshJob?.cancel()
         refreshJob = null
@@ -1894,6 +1904,7 @@ class KeyboardService :
         tapMetrics: KeyboardView.KeyTapMetrics?,
     ) {
         val ic = currentInputConnection ?: return
+        publishTrainerKey(keyCode = 0, text = "", tapMetrics)
         setAsideVoiceDictation()
         val decoder = SwipeEngineHolder.decoderOrNull() ?: return
         inputGeneration++
@@ -2205,6 +2216,13 @@ class KeyboardService :
         feedbackLatency.onInput(clickMonoMs)
         discardUndo()
         lastSwipeState = null
+        publishTrainerWord(
+            rawTyped = slice.word,
+            decoderWord = automaticWordFor(slice.word),
+            committedText = suggestion.word,
+            offered = offeredWords,
+            suggestionTapMs = clickMonoMs,
+        )
         clearActiveSuggestions()
         val beforePart = slice.word.substring(0, slice.charsBeforeCursor)
         val afterPart = slice.word.substring(slice.charsBeforeCursor)
@@ -2226,14 +2244,6 @@ class KeyboardService :
         tapStream.clear()
         invalidateLocalTypingState()
 
-        if (activeTrainerSpec != null && addSpace) {
-            emitTrainerWordCommitted(
-                rawTyped = slice.word,
-                committedText = suggestion.word,
-                offered = offeredWords,
-                chipRescued = chosenIdx != null && chosenIdx > 0,
-            )
-        }
         val editOutcome = replaceAroundCaretVerified(
             ic,
             TextEditPlanner.ReplacementExpectation(
@@ -2367,6 +2377,13 @@ class KeyboardService :
         val capitalized = slice.word.replaceFirstChar { it.titlecase(Locale.US) }
         if (capitalized == slice.word) return
 
+        publishTrainerWord(
+            rawTyped = slice.word,
+            decoderWord = automaticWordFor(slice.word),
+            committedText = capitalized,
+            offered = binding.offeredWords,
+            suggestionTapMs = SystemClock.uptimeMillis(),
+        )
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
@@ -2472,6 +2489,7 @@ class KeyboardService :
         // An alternative of the same length leaves the caret in place, so no selection update would expire the shadow.
         invalidateLocalTypingState()
 
+        publishTrainerReplacement(state.committedWord, word)
         if (state.wordStart != null && state.wordEnd != null) {
             val extracted = readExtractedText(ic)
             val currentText = extracted?.text?.toString()
@@ -2744,6 +2762,13 @@ class KeyboardService :
         val commit = (if (needsLeadingSpace) " " else "") + word + (if (addSpace) " " else "")
         val preCaret = snap.caret ?: currentKnownCollapsedCaret()
         val inFlightCarets = pendingExpectedSelections.toSet()
+        publishTrainerWord(
+            rawTyped = "",
+            decoderWord = "",
+            committedText = word,
+            offered = emptyList(),
+            suggestionTapMs = SystemClock.uptimeMillis(),
+        )
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
@@ -3013,6 +3038,7 @@ class KeyboardService :
         tapStream.clear()
         invalidateLocalTypingState()
         advanceWordBoundary()
+        publishTrainerReplacement(expectedTail, merged)
         val mergeEdit = replaceAroundCaretVerified(
             ic,
             TextEditPlanner.ReplacementExpectation(
@@ -6168,13 +6194,13 @@ class KeyboardService :
         } else {
             false
         }
-        if (activeTrainerSpec != null && boundaryText == " " && currentWord != null) {
+        if (currentWord != null) {
             val committedWord = if (verifiedForAutoCorrect && candidate != null) candidate.word else currentWord
-            emitTrainerWordCommitted(
+            publishTrainerWord(
                 rawTyped = currentWord,
+                decoderWord = committedWord,
                 committedText = committedWord,
                 offered = currentSuggestions.map { it.word },
-                chipRescued = false,
             )
         }
         if (
@@ -7940,6 +7966,7 @@ class KeyboardService :
             replacement = replacement,
             baseOffset = extracted.startOffset,
         )
+        if (plan != null) publishTrainerReplacement(expectedOriginal, replacement)
         if (plan == null) {
             Log.w(TAG, "Skipped stale McPhee span edit")
             scheduleAnalyze(delayMs = 0L)
@@ -8237,8 +8264,9 @@ class KeyboardService :
             activeWordIsUndecided = activeUndecided,
             suggestionGeneration = activeSuggestionBinding?.generation ?: inputGeneration,
             nextWordPredictions = nextWordPredictions,
-            matchingPhrases = matchingPhrases,
-            matchingSnippets = matchingSnippets,
+            // Drills measure the layout and store what they typed, so they offer no personal shortcuts.
+            matchingPhrases = if (activeTrainerSpec == null) matchingPhrases else emptyList(),
+            matchingSnippets = if (activeTrainerSpec == null) matchingSnippets else emptyList(),
             crossSpaceMerge = activeCrossSpaceMerge,
             selectedWordForSynonyms = selectedSynWord,
             pendingWriterDraftWords = pendingDraftWords,

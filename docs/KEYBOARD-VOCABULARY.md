@@ -52,8 +52,7 @@ stays available in both even when ignored.
 `python3 scripts/backfill-personal-dict.py` previews a private import from the computer's
 typing records, the last phone pull and sent mail. Sent mail is whatever was fetched before;
 `--gmail-sent-max N` fetches more when the private cache holds fewer than N messages, and
-`--gmail-refresh` picks up newly sent mail. The script counts the latest revision per phone
-message, keeps separate sends distinct and ignores duplicate closing snapshots.
+`--gmail-refresh` picks up newly sent mail. Phone text counts once, in the session that entered it.
 
 `./scripts/pull-telemetry.sh` ends with `backfill-personal-dict.py --apply`, so every pull also
 updates the phone (`--no-word-sync` leaves it unchanged). The phone receives:
@@ -69,6 +68,33 @@ hand there: a removed word is not imported again, and a saved one keeps the give
 
 A word alone on its line, or alone between tabs, is never evidence, never counted and never sent.
 
+### Which phone text was entered
+
+When a session ends, the phone records all the text its field holds (`final_text`), which may be a
+document written long before. `session_texts` in [`scripts/word_evidence.py`](../scripts/word_evidence.py)
+says for every script which text was entered in a session:
+
+- Since telemetry schema v9 the app measures it: `entered_text`, valid where `entered_text_basis` is
+  `measured`. Sessions with an `unknown:` basis or a `content_withheld` reason are left out.
+- A session from before v9 counts when its text, white space at both ends aside, is no longer than
+  what its recorded events can leave in an empty field; one character more and it is left out whole.
+  Typed characters and Enter add their length, and Backspace and Del take one away, never below 0. A
+  swiped word adds its length and one space, and a correction the difference it made. A tapped
+  suggestion may add one space more, and a predicted word or dictated text two.
+- A session from before v9 is left out when text of unrecorded length was put in: a paste, a snippet,
+  a return from Writer, an AI edit, "fix all" or an undo.
+- Text typed in this app itself (Trainer, playground) never counts.
+
+Every script prints how many sessions and words it used and left out, and why. On the pull of
+2026-12-23 the rule uses 857 sessions with 8,530 words. It leaves out 830 sessions (53,434 words)
+longer than their events account for, 27 (562 words) with text of unrecorded length and 8 (128 words)
+typed in the app; 131 more had something typed but no text recorded.
+
+Check against the app's own snapshots of the field during typing, which 290 of the 857 sessions have:
+268 show no earlier text, in 21 the earlier text was gone at the end, and one may still hold 37
+characters of it. Of the 335 checkable sessions left out as too long, 312 did hold earlier text; the
+other 23 were probably typed whole.
+
 ### When a spelling counts as a word
 
 [`scripts/word_evidence.py`](../scripts/word_evidence.py) decides for each spelling the bundled
@@ -82,7 +108,7 @@ dictionaries lack. In order:
    on both devices is no excuse, since the same slip happens on both. Repeated capitals of its
    own (`SpaceX`) are.
 3. Accepted after 2 independent uses. Phone and mail uses count as independent only when both
-   neighboring words differ, because drafts are saved many times.
+   neighboring words differ, because the same message may be typed again.
 4. Accepted after 1 use when it has 4 or more letters and stands in the broad web frequency list
    (`scripts/data/en-30k-unverified.txt`, the rows the shipped list drops because Hunspell lacks
    them). For these the ratios in rule 2 are 10 times higher.
@@ -91,6 +117,8 @@ The numbers were chosen on spellings from the corpus of 2026-12-23 that an AI ag
 hand (146 words, 109 typos), using the half that starts with a-l and checking on the other half.
 On all of them the rule accepts 100 words and 9 typos; the previous rule accepted 43 and 6. Most
 accepted typos have no more frequent neighbor to give them away. `overrides.json` corrects any of them.
+These counts are from before text that was already in a field was left out. Leaving it out takes the
+import of that day from 126 accepted words to 92, `overrides.json` aside.
 
 The default private directory is `~/.local/state/mcphee-personal-backfill/`.
 An optional `overrides.json` there takes priority over corpus decisions. A
@@ -114,30 +142,38 @@ and leave existing device entries in place. A Contacts read that fails reports
 ## Scoring every typed word
 
 `python3 scripts/score-typed-words.py` types every word of the last `--days` days (phone and
-computer) through the app's Space check, which knows only what was typed before that. It scores words
-outside the dictionaries as their own group and states how many typed words it left out, so a
-word the keyboard lacks lowers the score instead of vanishing from it. Quote this score, not
-one over dictionary words only, when comparing layouts or decoder changes.
+computer) through the app's Space check. For the words of a session the check knows what had been
+typed on both devices, and corrected by hand, when that session began: no word is scored with
+knowledge of itself or of later text. The script scores words outside the dictionaries as their own
+group and states how many typed words it left out, so a word the keyboard lacks lowers the score
+instead of vanishing from it. Quote this score, not one over dictionary words only, when comparing
+layouts or decoder changes.
 
-**The script does not yet separate typed text from text that was already in the field.** The phone
-records a field's whole content, so one reopened document of 5,600 words entered the first result
-(2026-12-23) four times with 84 taps. That result is withdrawn. The figures below leave out field texts
-with more than 3 letters per tap, dictated ones excepted; that filter was applied by hand and is not in the script.
+Result of 2026-12-23 for 3 days: 7,850 words typed, 7,248 scored (92.3%), from 243 sessions; left out
+are 415 typos or unproven spellings and 187 with an apostrophe. Of the phone's text only what was
+[entered in the session](#which-phone-text-was-entered) counts, here 1,814 words in 170 sessions.
+Share of words Space leaves as typed:
 
-Result of 2026-12-23 for 3 days: 8,330 words typed, 7,690 scored (92.3%); left out are 437 typos or
-unproven spellings and 203 with an apostrophe. Share of words Space leaves as typed:
-
-| Knowledge | Classic, all | Astra, all | Astra, other words |
+| Knowledge | Classic | C16A Astra | C16X Local |
 |---|---:|---:|---:|
-| Bundled dictionaries | 99.71% | 96.10% | 10.45% |
-| + accepted words | 99.88% | 96.61% | 79.10% |
-| + phone text | 99.83% | 97.10% | 76.12% |
-| + computer counts | 99.84% | 97.17% | 76.12% |
+| Bundled dictionaries | 99.68% | 96.03% | 96.25% |
+| + accepted words | 99.88% | 96.67% | 96.92% |
+| + phone text | 99.82% | 97.10% | 97.45% |
+| + computer counts | 99.82% | 97.42% | 97.70% |
 
-"Other words" are only 67 uses of 31 accepted words outside the dictionaries; 19 of the 31 could be
-accepted from the earlier text. Limits: taps are at key centers with no touch errors, which favors
-boards with small keys; the phone's own corrections are not in the model; which spellings are words is
-judged by the rule above on all the text; no mail was available.
+Of the accepted words outside the dictionaries (33 words, 70 uses, 52 of them after the word was
+accepted):
+
+| Knowledge | Classic | C16A Astra | C16X Local |
+|---|---:|---:|---:|
+| Bundled dictionaries | 72.86% | 11.43% | 7.14% |
+| + accepted words | 92.86% | 78.57% | 77.14% |
+| + phone text | 91.43% | 75.71% | 77.14% |
+| + computer counts | 90.00% | 75.71% | 77.14% |
+
+Limits: taps are at key centers with no touch errors, which favors boards with small keys; computer
+text counts as if an import had run just before each session; the phone's own corrections are not in
+the model; which spellings are words is judged by the rule above on all the text; no mail was available.
 
 The table was made before saved words competed with the other words of their keys (next section).
 

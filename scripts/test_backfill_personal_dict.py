@@ -19,11 +19,14 @@ mod = importlib.util.module_from_spec(spec)
 assert spec and spec.loader
 spec.loader.exec_module(mod)
 
+import word_evidence  # noqa: E402  (the script puts this folder on the path)
+from test_word_evidence import PhoneDb, presses  # noqa: E402
 
 
 def doc(doc_id, toks):
     """A hand-written document whose first token starts a sentence."""
     return (doc_id, toks, frozenset(i for i in [0] if toks and mod.automatic_capitals(toks[0], True, "sentences")))
+
 
 class BackfillPersonalDictTest(unittest.TestCase):
     def test_extract_contact_tokens_filters_noise_and_keeps_mixed_case(self):
@@ -178,26 +181,22 @@ class BackfillPersonalDictTest(unittest.TestCase):
         self.assertEqual("McFlurb", words["mcflurb"])
         self.assertEqual("quillonx", words["quillonx"])
 
-    def test_phone_messages_use_latest_revision_and_do_not_duplicate_session_mirrors(self):
+    def test_a_phone_document_is_the_text_entered_in_one_session(self):
         with tempfile.TemporaryDirectory() as temp:
-            db = Path(temp) / "synthetic.db"
-            con = sqlite3.connect(db)
-            con.executescript("""
-                CREATE TABLE draft_commits(id, session_id, message_id, trigger, text);
-                CREATE TABLE typing_sessions(id, started_at_ms, final_text, message_id, input_type, auto_cap_enabled);
-                INSERT INTO draft_commits VALUES
-                (1, 5, 'msg', 'enter_send', 'kept removed'),
-                (2, 6, 'msg', 'session_close_unsent', 'kept'),
-                (3, 7, NULL, 'session_close', 'legacy'),
-                (4, 8, NULL, 'enter_send', 'sent'),
-                (5, 8, NULL, 'session_close', 'sent');
-                INSERT INTO typing_sessions VALUES
-                (5, 10, 'kept removed ', 'msg', 1, 1), (6, 20, 'kept', 'msg', 1, 1), (7, 30, 'legacy', NULL, 1, 1),
-                (8, 40, 'sent', NULL, 1, 1), (9, 50, 'continued outdated', 'next', 1, 1), (10, 60, 'continued', 'next', 1, 1);
-            """)
-            con.close()
-            docs = mod.mine_phone_telemetry(db)
-        self.assertEqual([["kept"], ["legacy"], ["sent"], ["continued"]], [tokens for _, tokens, _ in docs])
+            db = PhoneDb(Path(temp) / "synthetic.db")
+            first = db.session("kept removed", presses("kept removed"))
+            # The same message opened again: its first words were there already.
+            db.session("kept removed later", presses(" later"))
+            second = db.session("kept later", entered_text="Later", entered_text_basis="measured",
+                                input_type=mod.TYPE_CLASS_TEXT | mod.TYPE_TEXT_FLAG_CAP_WORDS)
+            db.session("...", presses("..."))
+            db.con.close()
+            sessions = word_evidence.session_texts(db.path)
+            typed = mod.mine_phone_telemetry(sessions)
+        # A field that capitalizes every word says nothing about the capital of `Later`.
+        self.assertEqual([(f"phone:{first}", ["kept", "removed"], frozenset()),
+                          (f"phone:{second}", ["Later"], frozenset({0}))], [t.doc for t in typed])
+        self.assertEqual((sessions[0].started_at_ms, sessions[0].ended_at_ms), (typed[0].start_ms, typed[0].end_ms))
 
     def test_phone_evidence_typos_names_and_acronyms(self):
         vocabulary = (["design", "porter"], {"design", "porter", "same", "phrase", "the", "with", "hello"}, set(), set())
@@ -247,15 +246,15 @@ class BackfillPersonalDictTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             db = Path(temp) / "pc.db"
             con = sqlite3.connect(db)
-            con.execute("CREATE TABLE typing_sessions(id, started_at_us, reconstructed_text)")
-            con.execute("INSERT INTO typing_sessions VALUES (1, 5000, ?)",
+            con.execute("CREATE TABLE typing_sessions(id, started_at_us, ended_at_us, reconstructed_text)")
+            con.execute("INSERT INTO typing_sessions VALUES (1, 5000, 9000, ?)",
                         ("open the door\nhunterpass\nsome user\thunterfield\t\nThen close it",))
             con.commit()
             con.close()
-            docs = mod.mine_pc_telemetry(db)
-            self.assertEqual([], mod.mine_pc_telemetry(db, (6, 100)))
-        self.assertEqual([["open", "the", "door", "some", "user", "Then", "close", "it"]], [d[1] for d in docs])
-        self.assertEqual({5}, set(docs[0][2]))
+            (typed,) = mod.mine_pc_telemetry(db)
+        self.assertEqual((5, 9), (typed.start_ms, typed.end_ms))
+        self.assertEqual(["open", "the", "door", "some", "user", "Then", "close", "it"], typed.doc[1])
+        self.assertEqual({5}, set(typed.doc[2]))
 
     def test_the_payload_holds_counts_of_accepted_words_only(self):
         docs = [doc("pc1", ["the", "glimmerbox", "opens", "qqtypo", "the", "glimmerbox"])]

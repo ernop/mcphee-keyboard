@@ -7,7 +7,6 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
-import android.os.SystemClock
 import android.provider.Settings
 import android.text.Editable
 import android.text.InputType
@@ -31,9 +30,10 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.fuseki.mcpheekeyboard.PrefsStore
 import com.fuseki.mcpheekeyboard.R
+import com.fuseki.mcpheekeyboard.mcphee.AndroidMcPheeAssetLoader
 import com.fuseki.mcpheekeyboard.swipe.SwipeEngineHolder
 import com.fuseki.mcpheekeyboard.telemetry.TelemetryRepository
-import com.fuseki.mcpheekeyboard.telemetry.TrainingResultRecord
+import com.fuseki.mcpheekeyboard.telemetry.TrainingKeyStatRecord
 import com.fuseki.mcpheekeyboard.telemetry.TrainingRunRecord
 import com.fuseki.mcpheekeyboard.ui.KeyboardChangerState
 import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
@@ -41,8 +41,6 @@ import com.fuseki.mcpheekeyboard.ui.LayoutMiniMapView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonArray
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -65,10 +63,9 @@ class KeyboardTrainerActivity : AppCompatActivity(), TrainerLiveBridge.Listener 
     private var activeRunId: String? = null
     private var activePlan: TrainerEngine.DrillPlan? = null
     private var activeItemIdx: Int = 0
-    private var itemStartedMonoMs: Long = 0L
     private var runStartedEpochMs: Long = 0L
     private val outcomes = ArrayList<TrainerEngine.ItemOutcome>()
-    private var lastImeWordEvent: TrainerLiveBridge.WordTelemetryEvent? = null
+    private var itemInput: TrainerEngine.ItemInput? = null
     private var isProgrammaticEdit: Boolean = false
     private var isImeActive: Boolean = false
 
@@ -143,10 +140,23 @@ class KeyboardTrainerActivity : AppCompatActivity(), TrainerLiveBridge.Listener 
         }
     }
 
-    override fun onTrainerWordCommitted(event: TrainerLiveBridge.WordTelemetryEvent) {
-        if (event.runId != activeRunId) return
-        lastImeWordEvent = event
+    override fun onTrainerKey(key: TrainerLiveBridge.KeyInput) {
+        if (!isForCurrentItem(key.runId, key.layoutId)) return
+        itemInput?.onKey(key, editDrillInput.text.toString().take(editDrillInput.selectionStart))
     }
+
+    override fun onTrainerWord(word: TrainerLiveBridge.FinishedWord) {
+        if (!isForCurrentItem(word.runId, word.layoutId)) return
+        itemInput?.onWord(word)
+    }
+
+    override fun onTrainerReplacement(change: TrainerLiveBridge.ReplacedWord) {
+        if (!isForCurrentItem(change.runId, change.layoutId)) return
+        itemInput?.onReplacement(change)
+    }
+
+    private fun isForCurrentItem(runId: String, layoutId: String): Boolean =
+        runId == activeRunId && layoutId == activePlan?.items?.getOrNull(activeItemIdx)?.design?.id
 
     private fun buildContentView(): View {
         val bgPrimary = ContextCompat.getColor(this, R.color.primary)
@@ -546,9 +556,7 @@ class KeyboardTrainerActivity : AppCompatActivity(), TrainerLiveBridge.Listener 
         lifecycleScope.launch {
             val plan = withContext(Dispatchers.IO) {
                 val lexLines = if (mode == TrainerEngine.DrillMode.COLLISION_LAB) {
-                    runCatching {
-                        assets.open("en-30k.txt").bufferedReader().useLines { it.toList() }
-                    }.getOrDefault(emptyList()).asSequence()
+                    AndroidMcPheeAssetLoader(this@KeyboardTrainerActivity).readText("vendor/wordfreq/en-30k.txt").lineSequence()
                 } else {
                     emptySequence()
                 }
@@ -571,22 +579,8 @@ class KeyboardTrainerActivity : AppCompatActivity(), TrainerLiveBridge.Listener 
         activePlan = plan
         activeItemIdx = 0
         outcomes.clear()
-        lastImeWordEvent = null
         runStartedEpochMs = System.currentTimeMillis()
-
-        telemetryRepo.recordTrainingRun(
-            TrainingRunRecord(
-                runId = runId,
-                startedAtMs = runStartedEpochMs,
-                mode = plan.mode.id,
-                layoutA = plan.layoutA.id,
-                geometryA = KeyboardLayout.geometryId(plan.layoutA),
-                layoutB = plan.layoutB?.id,
-                geometryB = plan.layoutB?.let { KeyboardLayout.geometryId(it) },
-                seed = plan.seed,
-                itemCount = plan.items.size,
-            ),
-        )
+        telemetryRepo.recordTrainingRun(TrainerEngine.runRecord(runId, plan, outcomes, runStartedEpochMs))
 
         if (plan.note.isNotBlank()) {
             textPlanNote.text = plan.note
@@ -636,103 +630,36 @@ class KeyboardTrainerActivity : AppCompatActivity(), TrainerLiveBridge.Listener 
         }
         imm.showSoftInput(editDrillInput, InputMethodManager.SHOW_IMPLICIT)
 
-        lastImeWordEvent = null
-        itemStartedMonoMs = SystemClock.uptimeMillis()
+        itemInput = TrainerEngine.ItemInput(item)
     }
 
     private fun submitCurrentItem(rawFieldText: String, forcedSkip: Boolean = false) {
         val plan = activePlan ?: return
         val runId = activeRunId ?: return
-        val item = plan.items.getOrNull(activeItemIdx) ?: return
-        val typed = if (forcedSkip) "" else rawFieldText.trim()
-        val durationMs = (SystemClock.uptimeMillis() - itemStartedMonoMs).coerceAtLeast(80L)
-        val imeEv = lastImeWordEvent?.takeIf { it.runId == runId && it.layoutId == item.design.id }
-        lastImeWordEvent = null
-
+        val input = itemInput ?: return
+        itemInput = null
         val suggester = SwipeEngineHolder.suggesterOrNull()
-        val isVerified: (String) -> Boolean = { w -> suggester?.isVerifiedWord(w) ?: true }
-
-        val rawTyped = imeEv?.rawTyped ?: typed
-        val top1 = imeEv?.top1Candidate ?: typed
-        val offered = imeEv?.offeredCandidates.orEmpty()
-        val cause = TrainerEngine.classifyOutcome(
-            design = item.design,
-            target = item.target,
-            typedText = typed,
-            rawTyped = rawTyped,
-            top1Candidate = top1,
-            offeredCandidates = offered,
-            isVerifiedWord = isVerified,
-        )
-        val matchedExact = cause == TrainerEngine.MissCause.EXACT
-        val top1Matched = if (item.submitOnSpace) {
-            top1.equals(item.target, ignoreCase = false) || (matchedExact && imeEv?.chipRescued != true)
-        } else {
-            matchedExact
-        }
-        val chipRescued = matchedExact && (imeEv?.chipRescued == true)
-        val rawTaps = imeEv?.rawTaps?.takeIf { it > 0 } ?: typed.length.coerceAtLeast(1)
-        val bkspTaps = imeEv?.backspaceTaps ?: 0
-        val bkspRepeats = imeEv?.backspaceRepeats ?: 0
-
-        val outcome = TrainerEngine.ItemOutcome(
-            item = item,
-            typedText = typed,
-            rawTyped = rawTyped,
-            top1Candidate = top1,
-            offeredCandidates = offered,
-            matchedExact = matchedExact,
-            top1Matched = top1Matched,
-            chipRescued = chipRescued,
-            cause = cause,
-            rawTaps = rawTaps,
-            expectedTaps = item.target.length,
-            backspaceTaps = bkspTaps,
-            backspaceRepeats = bkspRepeats,
-            durationMs = durationMs,
-            touchedKeyLabels = imeEv?.touchedKeyLabels.orEmpty(),
+        val outcome = input.outcome(
+            typedText = if (forcedSkip) "" else rawFieldText.trim(),
+            isVerifiedWord = { w -> suggester?.isVerifiedWord(w) ?: true },
         )
         outcomes.add(outcome)
+        telemetryRepo.recordTrainingResult(TrainerEngine.resultRecord(runId, outcome, System.currentTimeMillis()))
 
-        val offeredJson = if (offered.isEmpty()) null else buildJsonArray {
-            for (c in offered) add(JsonPrimitive(c))
-        }.toString()
-
-        telemetryRepo.recordTrainingResult(
-            TrainingResultRecord(
-                runId = runId,
-                blockIndex = item.blockIndex,
-                itemIndex = item.itemIndex,
-                layoutId = item.design.id,
-                geometryId = KeyboardLayout.geometryId(item.design),
-                targetText = item.target,
-                typedText = typed,
-                top1Candidate = top1,
-                offeredJson = offeredJson,
-                matchedExact = matchedExact,
-                top1Matched = top1Matched,
-                chipRescued = chipRescued,
-                causeCode = cause.code,
-                rawTaps = rawTaps,
-                backspaceTaps = bkspTaps,
-                backspaceRepeats = bkspRepeats,
-                durationMs = durationMs,
-                tsMs = System.currentTimeMillis(),
-            ),
-        )
-
-        if (matchedExact) {
-            val tag = if (chipRescued) "Chip rescue" else "Exact"
-            textLastFeedback.text = "\u2713 ${item.target} ($tag)"
+        val target = outcome.item.target
+        if (outcome.matchedExact) {
+            val tag = if (outcome.counts.fixesTapped > 0) "Fix tapped" else "Exact"
+            textLastFeedback.text = "\u2713 $target ($tag)"
             textLastFeedback.setTextColor(ContextCompat.getColor(this, R.color.success))
         } else {
-            val got = typed.ifEmpty { "(skipped)" }
-            textLastFeedback.text = "\u2717 $got \u2260 ${item.target} \u00b7 ${cause.label}"
+            textLastFeedback.text = "\u2717 ${missText(outcome)} \u2260 $target"
             textLastFeedback.setTextColor(ContextCompat.getColor(this, R.color.error))
         }
 
         activeItemIdx++
         if (activeItemIdx < plan.items.size) {
+            // A run that is left keeps the counts of the items done so far.
+            telemetryRepo.recordTrainingRun(TrainerEngine.runRecord(runId, plan, outcomes, runStartedEpochMs))
             showCurrentItem(forceRestartIme = false)
         } else {
             finishRun(runId, plan)
@@ -740,91 +667,70 @@ class KeyboardTrainerActivity : AppCompatActivity(), TrainerLiveBridge.Listener 
     }
 
     private fun finishRun(runId: String, plan: TrainerEngine.DrillPlan) {
-        val endedAtMs = System.currentTimeMillis()
-        val scorecard = TrainerEngine.computeScorecard(runId, plan, outcomes)
-
         // Clear privateImeOptions so KeyboardService drops session override immediately.
         editDrillInput.privateImeOptions = null
         val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
         imm.hideSoftInputFromWindow(editDrillInput.windowToken, 0)
 
         telemetryRepo.recordTrainingRun(
-            TrainingRunRecord(
-                runId = runId,
-                startedAtMs = runStartedEpochMs,
-                endedAtMs = endedAtMs,
-                mode = plan.mode.id,
-                layoutA = plan.layoutA.id,
-                geometryA = KeyboardLayout.geometryId(plan.layoutA),
-                layoutB = plan.layoutB?.id,
-                geometryB = plan.layoutB?.let { KeyboardLayout.geometryId(it) },
-                seed = plan.seed,
-                itemCount = plan.items.size,
-                completedCount = outcomes.size,
-                netWpm = scorecard.overall.netWpm,
-                rawKeyAccPct = scorecard.overall.rawKeyAccPct,
-                decoderTop1Pct = scorecard.overall.decoderTop1Pct,
-                finalWordAccPct = scorecard.overall.finalWordAccPct,
-                chipRescuePct = scorecard.overall.chipRescuePct,
-                backspaceTaps = scorecard.overall.backspaceTaps,
-                backspaceRepeats = scorecard.overall.backspaceRepeats,
-            ),
+            TrainerEngine.runRecord(runId, plan, outcomes, runStartedEpochMs, endedAtMs = System.currentTimeMillis()),
         )
-        if (scorecard.keyStats.isNotEmpty()) {
-            telemetryRepo.recordTrainingKeyStats(runId, scorecard.keyStats)
+        val keyStats = TrainerEngine.keyStats(runId, outcomes)
+        if (keyStats.isNotEmpty()) {
+            telemetryRepo.recordTrainingKeyStats(runId, keyStats)
         }
 
         activeRunId = null
         activePlan = null
         drillPanel.visibility = View.GONE
         scorecardPanel.visibility = View.VISIBLE
-        textScorecardBody.text = formatScorecardText(plan, scorecard)
+        textScorecardBody.text = formatScorecardText(plan, keyStats)
         loadRecentHistory()
     }
 
-    private fun formatScorecardText(
-        plan: TrainerEngine.DrillPlan,
-        sc: TrainerEngine.RunScorecard,
-    ): String {
+    /** What was typed for a missed item, and why it was missed. */
+    private fun missText(outcome: TrainerEngine.ItemOutcome): String =
+        if (outcome.typedText.isEmpty()) "[${outcome.cause.label}]" else "${outcome.typedText} [${outcome.cause.label}]"
+
+    private fun shown(v: Double?, unit: String = ""): String = v?.let { String.format(Locale.US, "%.1f%s", it, unit) } ?: "-"
+
+    private fun chipCode(layoutId: String): String = PrefsStore.QwertyDesign.findByIdOrNull(layoutId)?.chipCode.orEmpty()
+
+    private fun formatScorecardText(plan: TrainerEngine.DrillPlan, keyStats: List<TrainingKeyStatRecord>): String {
+        val counts = TrainerEngine.countsByLayout(plan, outcomes)
         val sb = StringBuilder()
-        val bScore = sc.layoutBScore
-        if (bScore != null) {
-            val a = sc.layoutAScore
-            sb.appendLine(String.format(Locale.US, "%-16s %10s %10s", "Metric", a.design.chipCode, bScore.design.chipCode))
-            sb.appendLine("--------------------------------------")
-            sb.appendLine(String.format(Locale.US, "%-16s %9.1f %10.1f", "Net WPM", a.netWpm, bScore.netWpm))
-            sb.appendLine(String.format(Locale.US, "%-16s %8.1f%% %9.1f%%", "Raw Key Acc", a.rawKeyAccPct, bScore.rawKeyAccPct))
-            sb.appendLine(String.format(Locale.US, "%-16s %8.1f%% %9.1f%%", "Decoder Top-1", a.decoderTop1Pct, bScore.decoderTop1Pct))
-            sb.appendLine(String.format(Locale.US, "%-16s %8.1f%% %9.1f%%", "Final Word Acc", a.finalWordAccPct, bScore.finalWordAccPct))
-            sb.appendLine(String.format(Locale.US, "%-16s %8.1f%% %9.1f%%", "Chip Rescue", a.chipRescuePct, bScore.chipRescuePct))
-            sb.appendLine(String.format(Locale.US, "%-16s %6d/%-3d %6d/%-3d", "Bksp tap/hold", a.backspaceTaps, a.backspaceRepeats, bScore.backspaceTaps, bScore.backspaceRepeats))
-        } else {
-            val o = sc.overall
-            sb.appendLine("${plan.mode.label} \u00b7 ${o.design.shortLabel} (${o.exactCount}/${o.itemCount} exact)")
-            sb.appendLine(String.format(Locale.US, "Net WPM:        %.1f", o.netWpm))
-            sb.appendLine(String.format(Locale.US, "Raw Key Acc:    %.1f%%", o.rawKeyAccPct))
-            sb.appendLine(String.format(Locale.US, "Decoder Top-1:  %.1f%%", o.decoderTop1Pct))
-            sb.appendLine(String.format(Locale.US, "Final Word Acc: %.1f%%", o.finalWordAccPct))
-            sb.appendLine(String.format(Locale.US, "Chip Rescue:    %.1f%%", o.chipRescuePct))
-            sb.appendLine("Backspace:      ${o.backspaceTaps} taps, ${o.backspaceRepeats} hold repeats")
+        fun row(label: String, value: (TrainerEngine.DrillCounts) -> String) {
+            sb.append(label.padEnd(18))
+            for (c in counts.values) sb.append(value(c).padStart(10))
+            sb.appendLine()
         }
+        sb.append(plan.mode.label.padEnd(18))
+        for (id in counts.keys) sb.append(chipCode(id).padStart(10))
+        sb.appendLine().appendLine("-".repeat(18 + 10 * counts.size))
+        row("Speed (WPM)") { shown(it.wordsPerMinute) }
+        row("Error rate") { shown(it.errorRatePct, "%") }
+        row("Right words") { shown(it.rightWordPct, "%") }
+        row("Right letter keys") { shown(it.rightLetterKeyPct, "%") }
+        row("Decoder right") { shown(it.decoderRightPct, "%") }
+        row("Fixes tapped") { "${it.fixesTapped}" }
+        row("Completions tapped") { "${it.completionsTapped}" }
+        row("Backspace taps") { "${it.backspaceTaps}" }
+        row("Backspace repeats") { "${it.backspaceRepeats}" }
 
         val misses = outcomes.filterNot { it.matchedExact }
         if (misses.isNotEmpty()) {
             sb.appendLine()
-            sb.appendLine("Misses (${misses.size}):")
-            for (m in misses.take(12)) {
-                val got = m.typedText.ifEmpty { "(skip)" }
-                sb.appendLine("  ${m.item.target} <- $got [${m.cause.label}]")
+            sb.appendLine("Misses (${misses.size} of ${outcomes.size}):")
+            for (m in misses) {
+                sb.appendLine("  ${m.item.target} <- ${missText(m)}")
             }
         }
 
-        val friction = sc.keyStats.filter { it.misses > 0 || it.backspaces > 0 }.take(6)
-        if (friction.isNotEmpty()) {
+        for ((layoutId, keys) in TrainerEngine.keysWithErrors(keyStats)) {
             sb.appendLine()
-            sb.appendLine("Highest-friction keys:")
-            for (k in friction) {
-                sb.appendLine("  ${k.keyLabel}: ${k.misses} miss, ${k.backspaces} bksp (${k.taps} taps)")
+            sb.appendLine("Keys with most errors on ${chipCode(layoutId)}:")
+            for (k in keys.take(6)) {
+                sb.appendLine("  ${k.keyLabel}: ${k.misses} of ${k.taps} taps wrong, ${k.backspaces} deleted")
             }
         }
         return sb.toString().trimEnd()
@@ -833,22 +739,24 @@ class KeyboardTrainerActivity : AppCompatActivity(), TrainerLiveBridge.Listener 
     private fun loadRecentHistory() {
         val geomId = KeyboardLayout.geometryId(layoutA)
         lifecycleScope.launch {
-            val runs = runCatching { telemetryRepo.loadRecentTrainingRuns(geometryId = geomId, limit = 10) }
-                .getOrDefault(emptyList())
-            renderHistory(runs)
+            renderHistory(runCatching { telemetryRepo.loadRecentTrainingRuns(geometryId = geomId, limit = 10) })
         }
     }
 
-    private fun renderHistory(runs: List<TrainingRunRecord>) {
+    private fun renderHistory(read: Result<List<TrainingRunRecord>>) {
         historyContainer.removeAllViews()
         val textSecondary = ContextCompat.getColor(this, R.color.text_secondary)
         val textPrimary = ContextCompat.getColor(this, R.color.text_primary)
         val cardBg = ContextCompat.getColor(this, R.color.key_background)
         val border = ContextCompat.getColor(this, R.color.key_border)
 
+        val runs = read.getOrNull().orEmpty()
         if (runs.isEmpty()) {
             val empty = TextView(this).apply {
-                text = "No completed training runs recorded on ${layoutA.shortLabel} yet."
+                text = read.fold(
+                    onSuccess = { "No training runs recorded on ${layoutA.shortLabel} yet." },
+                    onFailure = { "The training runs could not be read: ${it.javaClass.simpleName}" },
+                )
                 textSize = 12.5f
                 setTextColor(textSecondary)
             }
@@ -881,10 +789,10 @@ class KeyboardTrainerActivity : AppCompatActivity(), TrainerLiveBridge.Listener 
                 } else {
                     append(" (${miniDesign.chipCode})")
                 }
-                if (r.netWpm != null && r.finalWordAccPct != null) {
-                    append(String.format(Locale.US, " \u00b7 %.1f WPM \u00b7 %.0f%% acc", r.netWpm, r.finalWordAccPct))
-                } else {
-                    append(" \u00b7 ${r.completedCount}/${r.itemCount}")
+                append(" \u00b7 ${r.completedCount}/${r.itemCount} items")
+                TrainerEngine.storedCounts(r)?.values?.let { counts ->
+                    append(" \u00b7 " + counts.joinToString(" vs ") { shown(it.wordsPerMinute) } + " WPM")
+                    append(" \u00b7 " + counts.joinToString(" vs ") { shown(it.errorRatePct, "%") } + " errors")
                 }
             }
             val tv = TextView(this).apply {
