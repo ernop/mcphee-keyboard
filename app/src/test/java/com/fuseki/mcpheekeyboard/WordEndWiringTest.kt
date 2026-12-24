@@ -177,7 +177,8 @@ class WordEndWiringTest {
     fun enterActsOnceTheWordStandsInTheField() {
         assertInOrder(
             "handleBoundaryCommit", "recordKeyTelemetry(", "publishTrainerWord(", "replaceAroundCaretVerified(",
-            "onWordFinalizedIfApplied(", "kind = \"auto_correct\"", "end.actsAfter(autoEdit)", "performEnterAfterChange(ic, end, candidate.word)",
+            "onWordFinalizedIfApplied(", "kind = \"auto_correct\"", "end.actsAfter(autoEdit, currentWord, candidate.word) { ic.getTextBeforeCursor(it, 0)",
+            "performEnterAfterChange(ic, end, candidate.word)",
             "lastAutoCorrectState = if (",
         )
         assertEquals(setOf("handleBoundaryCommit"), functionsWith("performEnter(ic, end)"))
@@ -201,7 +202,7 @@ class WordEndWiringTest {
     @Test
     fun theNextEnterActsOnTheTextAsItIs() {
         assertInOrder(
-            "handleBoundaryCommit", "!end.actsAfter(autoEdit)", "?.let(typing::keep)", "Enter skipped",
+            "handleBoundaryCommit", "!end.actsAfter(autoEdit, ", "?.let(typing::keep)", "Enter skipped",
             "scheduleAnalyze(delayMs = BOUNDARY_ANALYZE_DEBOUNCE_MS)\n                return\n",
             "performEnterAfterChange(ic, end, candidate.word)",
         )
@@ -221,6 +222,7 @@ class WordEndWiringTest {
     @Test
     fun howTheRuleDecidedIsRecordedWithTheWord() {
         assertEquals(setOf("handleBoundaryCommit"), functionsWith("verdict = decision?.verdict,\n"))
+        assertTrue("with what the row offered, at Enter too", "suggestions = offeredWords,\n" in ServiceSource.function("handleBoundaryCommit"))
         assertInOrder("handleBoundaryCommit", "typing.atEnd(", "recordKeyTelemetry(", "verdict = decision?.verdict,", "val candidate = ")
         assertInOrder(
             "onActiveSuggestionClicked", "val verdict = typing.shown?.verdict", "clearActiveSuggestions()\n        val beforePart",

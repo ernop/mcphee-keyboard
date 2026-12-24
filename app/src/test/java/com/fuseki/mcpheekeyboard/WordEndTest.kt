@@ -232,13 +232,21 @@ class WordEndTest {
     @Test
     fun enterNeverActsOnHalfAWord() {
         for (kind in Enter.entries) {
-            assertTrue("written", kind.actsAfter(change(" wide")))
-            assertTrue("refused: the typed word stands", kind.actsAfter(change(" ride", deleted = false, committed = false)))
-            assertTrue("shown late: both edits reach the editor before Enter does", kind.actsAfter(change(" ride")))
-            assertTrue("cannot be read", kind.actsAfter(change(null)))
-            assertFalse("deleted, then refused", kind.actsAfter(change("is a ", committed = false)))
-            assertFalse("deleted, not written yet", kind.actsAfter(change("is a ")))
-            assertFalse("partly written", kind.actsAfter(change("a wi")))
+            /** Whether Enter acts where the field showed [first] right after the change and shows [then] now. */
+            fun acts(first: String?, then: String? = first, deleted: Boolean = true, committed: Boolean = true) =
+                kind.actsAfter(change(first, deleted, committed), "ride", "wide") { length -> then?.takeLast(length) }
+            assertTrue("written", acts(" wide"))
+            assertTrue("refused: the typed word stands", acts(" ride", deleted = false, committed = false))
+            assertTrue("shown late: both edits reach the editor before Enter does", acts(" ride"))
+            assertFalse("deleted, then refused", acts("is a ", committed = false))
+            assertFalse("deleted, not written yet", acts("is a "))
+            assertFalse("partly written", acts("a wi"))
+            // Nothing was read back right after the change, so what the field shows now decides, also after a refusal.
+            for (committed in listOf(true, false)) {
+                assertTrue("no answer at all: the app begins its input anew", acts(null, committed = committed))
+                for (whole in listOf("a wide", "a Wide", "a ride")) assertTrue(whole, acts(null, then = whole, committed = committed))
+                for (half in listOf("is a ", "a wi", "")) assertFalse(half, acts(null, then = half, committed = committed))
+            }
         }
     }
 

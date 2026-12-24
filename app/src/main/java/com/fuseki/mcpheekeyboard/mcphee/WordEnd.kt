@@ -91,10 +91,20 @@ internal sealed interface WordEnd {
         override val canBeWrittenAgain get() = false
 
         /**
-         * Whether Enter still acts once the editor has answered the [change] of the word. A refused or
-         * ignored change leaves the typed word whole; after a mismatch the field may show half a word.
+         * Whether Enter still acts once the editor has answered the [change] of the word from [typed] to [meant]. It
+         * never acts on half a word, which a mismatch may have left. A change that could not be read back may have
+         * done so too, also a refused one, so what [shown] reads before the caret now decides. An app that gives no
+         * answer begins its input anew, and Enter waits for that.
          */
-        fun actsAfter(change: ReplacementOutcome) = change != ReplacementOutcome.MISMATCH
+        fun actsAfter(change: ReplacementOutcome, typed: String, meant: String, shown: (length: Int) -> String?): Boolean =
+            when (change) {
+                ReplacementOutcome.APPLIED, ReplacementOutcome.AMBIGUOUS, ReplacementOutcome.NO_OP -> true
+                ReplacementOutcome.UNREADABLE, ReplacementOutcome.EDITOR_REJECTED -> {
+                    val now = shown(maxOf(typed.length, meant.length))
+                    now == null || now.endsWith(meant, ignoreCase = true) || now.endsWith(typed, ignoreCase = true)
+                }
+                ReplacementOutcome.MISMATCH -> false
+            }
 
         companion object {
             /** What Enter does in a field with these `EditorInfo` values. */

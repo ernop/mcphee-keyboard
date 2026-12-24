@@ -6056,7 +6056,7 @@ class KeyboardService :
                 canonicalTap = canonicalTap,
                 // The word this boundary read, never the word last known, which can be older than the field.
                 activeWordBefore = if (useLocalShadow || readsField) currentWord else wordBeforeCaret(ic, rules.forms),
-                suggestions = if (end is WordEnd.Enter) emptyList() else offeredWords,
+                suggestions = offeredWords,
                 tapMetrics = tapMetrics,
                 verdict = decision?.verdict,
             )
@@ -6165,7 +6165,7 @@ class KeyboardService :
                 )
             }
 
-            if (end is WordEnd.Enter && !end.actsAfter(autoEdit)) {
+            if (end is WordEnd.Enter && !end.actsAfter(autoEdit, currentWord, candidate.word) { ic.getTextBeforeCursor(it, 0)?.toString() }) {
                 // The next Enter takes the text as it stands now, also where the editor garbles every change.
                 wordBeforeCaret(ic, rules.forms)?.let(typing::keep)
                 lastAutoCorrectState = null

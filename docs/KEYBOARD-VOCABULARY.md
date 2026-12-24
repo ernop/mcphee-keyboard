@@ -613,11 +613,13 @@ have it. The audit lists a word with no other evidence under `only_key_letters`,
 such uses of every word (`TappedLetters` in `scripts/backfill-personal-dict.py`).
 
 What Space does here, the marks `. , ! ? ; :` and Enter do too. Enter writes the last word first and then breaks
-the line, searches or sends. Backspace right after a line break gives the typed letters back, as after Space;
-what was sent cannot be taken back. Until 2026-12-23 Enter left the last word as its keys' letters. It changes only
-a word with a letter typed in this field, also when the touches are forgotten because the keyboard was hidden or
-the field was left in between. A picked or dictated word, a saved phrase, a paste, a draft or what a search box
-filled in goes out as it is. In address and e-mail fields and in private text Enter corrects no slips either; there it
+the line, searches or sends. Where the field may show only half of that word after the change, Enter does nothing more,
+a notice says so, and the next Enter takes the text as it stands. Backspace right after a line break gives the typed
+letters back, as after Space; what was sent cannot be taken back. An app's own send button tells the keyboard nothing
+before it sends, so the last word of a message sent with it stays as typed. Until 2026-12-23 Enter left the last word
+as its keys' letters. It changes only a word with a letter typed in this field, also when the touches are forgotten
+because the keyboard was hidden or the field was left in between. A picked or dictated word, a saved phrase, a paste, a
+draft or what a search box filled in goes out as it is. In address and e-mail fields and in private text Enter corrects no slips either; there it
 only works out letters that name keys (`WordEnd.Enter`). A text is private because of its field or because a private
 clip was pasted into it.
 
