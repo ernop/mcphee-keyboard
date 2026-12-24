@@ -25,6 +25,7 @@ import os
 import sqlite3
 import sys
 from collections import Counter, defaultdict
+from typing import List, Optional
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_MANIFEST_PATH = os.path.normpath(os.path.join(SCRIPT_DIR, "..", "eval", "layout-geometry.json"))
@@ -1122,7 +1123,7 @@ def analyze(
     return 0
 
 
-def main() -> int:
+def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Evaluate pulled McPhee Keyboard telemetry SQLite data.")
     parser.add_argument("db_path", nargs="?", default="eval/data/latest.db", help="Path to telemetry SQLite file")
     parser.add_argument("--export-cases", default=None, help="Optional JSON path to write mined failure/accept cases")
@@ -1142,7 +1143,7 @@ def main() -> int:
         default="organic",
         help="Which sessions to report: ordinary typing (default), Trainer drills, or the in-app playground",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     return analyze(
         args.db_path,
         args.export_cases,

@@ -132,17 +132,19 @@ class PublishSnapshotTest(SnapshotFolder):
                       publish_snapshot.describe(publish_snapshot.Published(2, 0, ("key_events",), dated), self.latest))
 
     def test_a_file_whose_rows_may_be_in_another_file_is_not_compared_or_replaced(self):
-        self.previous([100])
-        before = self.latest.read_bytes()
-        journal = self.data / "latest.db-journal"
-        journal.write_bytes(b"pages")
-        with self.assertRaises(publish_snapshot.NotStandalone):
-            self.publish([100, 200])
-        # Not opened either: SQLite would roll the journal back into it.
-        self.assertEqual(sorted(["latest.db", journal.name]), self.files())
-        self.assertEqual(before, self.latest.read_bytes())
-        for path in (journal, self.latest, self.new):
-            path.unlink()
+        for name in ("latest.db-wal", "latest.db-journal"):
+            with self.subTest(name):
+                self.previous([100])
+                before = self.latest.read_bytes()
+                beside = self.data / name
+                beside.write_bytes(b"pages")
+                with self.assertRaises(publish_snapshot.NotStandalone):
+                    self.publish([100, 200])
+                # Not opened either: SQLite would read those pages as part of it.
+                self.assertEqual(sorted(["latest.db", name]), self.files())
+                self.assertEqual(before, self.latest.read_bytes())
+                for path in (beside, self.latest, self.new):
+                    path.unlink()
         self.previous([100])
         con = sqlite3.connect(self.latest)
         self.assertEqual("wal", con.execute("PRAGMA journal_mode=WAL").fetchone()[0])
@@ -179,6 +181,10 @@ with open(os.environ["ADB_LOG"], "a") as log:
     print(" ".join(args), file=log)
 if args == ["get-state"]:
     print("device")
+elif args[:4] == ["exec-out", "content", "read", "--uri"] and os.environ.get("ADB_SAYS"):
+    print("adb: starting the content tool", file=sys.stderr)
+    print(os.environ["ADB_SAYS"], file=sys.stderr)
+    sys.exit(1)
 elif args[:4] == ["exec-out", "content", "read", "--uri"]:
     path = os.environ["SNAPSHOT"]
     with open(path, "rb") as f:
@@ -207,17 +213,17 @@ class PullTelemetryTest(SnapshotFolder):
         adb.write_text(STAND_IN_ADB, encoding="utf-8")
         adb.chmod(0o755)
 
-    def start_pull(self, session_starts, bytes_lost=0):
+    def start_pull(self, session_starts, bytes_lost=0, adb_says=""):
         snapshot(self.new, session_starts)
         # Without --copy-only the script goes on to the word import, which reads this computer's own records.
         return subprocess.Popen(
             ["bash", str(self.root / "scripts/pull-telemetry.sh"), "--copy-only"], stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, text=True,
             env={**os.environ, "ANDROID_HOME": str(self.root / "sdk"), "SNAPSHOT": str(self.new),
-                 "BYTES_LOST": str(bytes_lost), "ADB_LOG": str(self.root / "adb.log")})
+                 "BYTES_LOST": str(bytes_lost), "ADB_LOG": str(self.root / "adb.log"), "ADB_SAYS": adb_says})
 
-    def pull(self, session_starts, bytes_lost=0):
-        running = self.start_pull(session_starts, bytes_lost)
+    def pull(self, session_starts, bytes_lost=0, adb_says=""):
+        running = self.start_pull(session_starts, bytes_lost, adb_says)
         stdout, stderr = running.communicate()
         self.new.unlink()
         return subprocess.CompletedProcess(running.args, running.returncode, stdout, stderr)
@@ -252,6 +258,24 @@ class PullTelemetryTest(SnapshotFolder):
         self.assertIn("This snapshot lacks 2 sessions of the one pulled on", done.stdout)
         self.assertIn(str(dated), done.stdout)
         self.assertEqual(([100, 200], [900]), (starts(dated), starts(self.latest)))
+
+    def test_adbs_own_reason_ends_the_error_a_caller_shows(self):
+        # input-stats shows the last line of the error output.
+        self.previous([100])
+        done = self.pull([100, 200], adb_says="error: device unauthorized.")
+        self.assertEqual(1, done.returncode)
+        self.assertEqual("ERROR: adb could not read the snapshot (code 1): adb: starting the content tool; "
+                         "error: device unauthorized.", done.stderr.strip().splitlines()[-1])
+        self.assertEqual(["latest.db"], self.files())
+        self.assertEqual([100], starts(self.latest))
+        self.assertEqual([], [p.name for p in self.data.iterdir() if p.name.startswith((".stream", ".snapshot"))])
+
+    def test_the_summary_and_the_word_import_run_in_the_pulls_own_process(self):
+        # Killing the pull then ends them too, so none goes on after its lock is free.
+        script = self.root / "step-script.py"
+        script.write_text("import os\ndef main(argv):\n    return (os.getpid(), argv)\n", encoding="utf-8")
+        import pull_snapshot
+        self.assertEqual((os.getpid(), ["a", "b"]), pull_snapshot.run_script(script, ["a", "b"]))
 
     def test_an_incomplete_snapshot_leaves_the_earlier_one_in_place(self):
         self.previous([100])

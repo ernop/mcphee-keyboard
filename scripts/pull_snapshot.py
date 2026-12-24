@@ -10,17 +10,19 @@ Under the folder's pull lock, held until the pull ends, so a second pull waits f
    written; the previous file stays under its date when the snapshot lacks recordings of it.
 4. Unless --copy-only, the summary (`eval-telemetry.py`) and the word import
    (`backfill-personal-dict.py --apply`, which sends accepted words and sent-mail word counts to the
-   phone) read it.
+   phone) read it, in this process, so they end with the pull and its lock.
 """
 
 import argparse
 import hashlib
+import importlib.util
 import os
 import secrets
 import sqlite3
 import subprocess
 import sys
 from pathlib import Path
+from typing import List
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
@@ -72,9 +74,10 @@ def pull(adb: list, lock: publish_snapshot.HeldLock) -> None:
             # `exec-out` keeps the stream binary-safe; Git Bash's own programs would rewrite the URI as a path.
             done = subprocess.run([*adb, "exec-out", "content", "read", "--uri",
                                    f"content://{AUTHORITY}/snapshot/{req_id}"],
-                                  stdout=out, env={**os.environ, "MSYS_NO_PATHCONV": "1"})
+                                  stdout=out, stderr=subprocess.PIPE, env={**os.environ, "MSYS_NO_PATHCONV": "1"})
         if done.returncode:
-            raise PullError(f"adb exec-out content read ended with code {done.returncode}")
+            said = "; ".join(line.strip() for line in done.stderr.decode(errors="replace").splitlines() if line.strip())
+            raise PullError(f"adb could not read the snapshot (code {done.returncode}): {said or 'adb gave no reason'}")
         header = split_snapshot_stream(req_id, str(stream), str(new_db))
         stream.unlink()
         print(f"Received atomic snapshot: request_id={req_id} v={header['v']} sessions={header['sessions']} "
@@ -88,6 +91,14 @@ def pull(adb: list, lock: publish_snapshot.HeldLock) -> None:
     finally:
         stream.unlink(missing_ok=True)
         new_db.unlink(missing_ok=True)
+
+
+def run_script(path: Path, argv: List[str]) -> int:
+    """Runs a script's main(argv) in this process, so it cannot outlive the pull's lock."""
+    spec = importlib.util.spec_from_file_location(path.stem.replace("-", "_"), path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.main(argv)
 
 
 def main(argv=None) -> int:
@@ -105,9 +116,9 @@ def main(argv=None) -> int:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     latest = str(DATA_DIR / "latest.db")
     steps = [] if args.copy_only else [
-        [sys.executable, str(SCRIPT_DIR / "eval-telemetry.py"), latest, *(["--show-samples"] if args.show_samples else [])],
-        [sys.executable, str(SCRIPT_DIR / "backfill-personal-dict.py"), "--phone-db", latest, "--apply",
-         *(["--device", args.device] if args.device else [])],
+        (SCRIPT_DIR / "eval-telemetry.py", [latest, *(["--show-samples"] if args.show_samples else [])]),
+        (SCRIPT_DIR / "backfill-personal-dict.py",
+         ["--phone-db", latest, "--apply", *(["--device", args.device] if args.device else [])]),
     ]
     with publish_snapshot.folder_lock(DATA_DIR) as lock:
         try:
@@ -115,9 +126,9 @@ def main(argv=None) -> int:
         except (PullError, SnapshotStreamError, publish_snapshot.NotStandalone) as e:
             print(f"ERROR: {e}", file=sys.stderr)
             return 1
-        for step in steps:
+        for script, script_args in steps:
             print("---")
-            code = subprocess.run(step).returncode
+            code = run_script(script, script_args)
             if code:
                 return code
     return 0

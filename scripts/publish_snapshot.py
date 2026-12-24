@@ -91,10 +91,11 @@ def folder_lock(folder: Path) -> Iterator[HeldLock]:
 
 
 def standalone(db: Path) -> None:
-    """Fails unless `db` is a SQLite database wholly in its own file. In write-ahead-log mode committed
-    rows can be in its -wal file; a -journal file with content (left by a program that stopped while
-    writing) is rolled back into whichever file has the name next. Outside that mode SQLite never reads
-    a -wal or -shm file, so ones left from an earlier file with the name do not matter."""
+    """Fails unless `db` is a SQLite database wholly in its own file. SQLite reads a -wal file with
+    content beside a database in any mode, and in write-ahead-log mode committed rows can be there; a
+    -journal file with content (left by a program that stopped while writing) is rolled back into
+    whichever file has the name next. Empty ones, and a -shm, left from an earlier file with the name
+    do not matter."""
     with open(db, "rb") as file:
         header = file.read(20)
     if header[:16] != b"SQLite format 3\x00":
@@ -102,9 +103,11 @@ def standalone(db: Path) -> None:
     # Bytes 18 and 19 are 2 in write-ahead-log mode, 1 otherwise.
     if header[18:20] != b"\x01\x01":
         raise NotStandalone(f"{db} is in write-ahead-log mode, so part of it may be in its -wal file")
-    journal = db.with_name(db.name + "-journal")
-    if journal.exists() and journal.stat().st_size:
-        raise NotStandalone(f"{journal} holds an unfinished write to {db.name}, so {db.name} is left as it is")
+    for suffix in ("-wal", "-journal"):
+        beside = db.with_name(db.name + suffix)
+        if beside.exists() and beside.stat().st_size:
+            raise NotStandalone(f"{beside} holds pages that SQLite would read as part of {db.name}, so "
+                                f"{db.name} is left as it is")
 
 
 def _connect(db: Path) -> sqlite3.Connection:
