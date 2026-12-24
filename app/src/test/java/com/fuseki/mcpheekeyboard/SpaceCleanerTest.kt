@@ -64,4 +64,57 @@ class SpaceCleanerTest {
         )
         assertTrue(res.changeCount > 0)
     }
+
+    /** With something attached on its right a mark begins something new; the space before it is no slip. */
+    @Test
+    fun keepsTheSpaceBeforeAMarkThatBeginsSomething() {
+        val texts = listOf(
+            // Faces
+            "ok :)", "ok :-) see you", "I lost it :( so sad", "no :(( why", "no :'( why", "no ): why",
+            "fun :D", "nice ;P", "love you :*", "hm :/ maybe",
+            // File names, numbers, paths, ellipses
+            "the .env file", "a .50 bolt", "run ./gradlew or ../x", "the .NET one", "wait ... ok", "wait .. ok",
+            // Code and short codes
+            "use !important here", "use \"!important\" here", "!important", "a != b", "x := 5",
+            "done :tada: today", "on :8080",
+            // Marks that close no word: an empty box, a mark between separators
+            "- [ ] task", "- [x] task", "f( )", "yes / ? / no", "- ? maybe",
+            // Never part of the pass
+            "either / or", "he said \"hi\" there",
+        )
+        for (text in texts) {
+            assertEquals(SpaceCleaner.CleanResult(text, 0), SpaceCleaner.clean(text))
+        }
+    }
+
+    @Test
+    fun removesTheSpaceBeforeAMarkThatClosesTheWordBefore() {
+        val slips = listOf(
+            "hello , world" to "hello, world",
+            "hello ,world" to "hello, world",
+            "world !" to "world!",
+            "really ?! yes" to "really?! yes",
+            "really ? ! yes" to "really?! yes",
+            "note : this" to "note: this",
+            "wait ; then" to "wait; then",
+            "\"the end .\" he said" to "\"the end.\" he said",
+            "**wow !** yes" to "**wow!** yes",
+            "( really ?), yes" to "(really?), yes",
+            "a ) first" to "a) first",
+            "👍 !" to "👍!",
+            "see https://example.com/x ." to "see https://example.com/x.",
+        )
+        for ((typed, expected) in slips) {
+            assertEquals(expected, SpaceCleaner.clean(typed).text)
+        }
+    }
+
+    /** A sentence end typed after the space: the space goes to its other side, it does not vanish. */
+    @Test
+    fun movesTheSpaceBehindASentenceEndThatTouchesTheNextSentence() {
+        assertEquals("done. Next one", SpaceCleaner.clean("done .Next one").text)
+        assertEquals("done. I'm off", SpaceCleaner.clean("done .I'm off").text)
+        assertEquals("at 5? Then go", SpaceCleaner.clean("at 5 ?Then go").text)
+        assertEquals("at 5. Then go", SpaceCleaner.clean("at 5 .Then go").text)
+    }
 }
