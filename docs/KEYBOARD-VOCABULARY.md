@@ -291,6 +291,34 @@ With one key per letter, about 70 of the 96 kept words that Space would change n
 AI agent's reading). "Known words changed" counts only typed letters that are a word the keyboard knows. Few
 repairs were timed on merged keys: on ten keys 163 taps and 23 second attempts.
 
+### What `--candidates` writes
+
+One JSON line for each judged word:
+
+- `session`, `ts` (the time of the key or tap that ended the word) and `typed` name the word in every file about
+  it. `class`, `family`, `layout` and `build` say what became of it and where it was typed.
+- `meant` is the word that stood there in the end. `accepted` holds the words that count as right, and `truth`
+  their kind in the file of `--truth`, or null when they come from the text.
+- `before` is the text before the caret, the typed letters included; `previous` the word before; `boundary` the
+  key that ended the word; `taken_back` the words whose correction was undone in this text.
+- `presses` has the place of each press in units of keys, `slid` when the finger came from another key, `chosen`
+  when the letter was picked with a long press. `centers` is where each key is taken to be pressed.
+- `written` is what Space writes, `row` the suggestions shown before it. `checked` is false when Space did not
+  look for another word.
+- `candidates` are the words Space weighed, the typed letters first. A score is in bits, and the lowest is best:
+  `score` = `language` + `touch` + `other`.
+  - `language`: what the word costs in this context, whatever was pressed.
+  - `touch`: what the app added for the presses: their distances from the word's letters and a price for each
+    slip, be it a press on another key, two swapped, one too many, one missing or a missed Space. It is 0 for a
+    word on exactly the pressed merged keys, where the app does not look at the distances.
+  - `other`: the rest. A word on exactly the pressed merged keys gets -2.6; the fixed list of common slips, the
+    user's own corrections, the names of contacts and the grammar check change the score too.
+  - The typed letters as they stand have no `score` and no `other`, only the distances of the presses from them.
+  - `mayCommit`: whether Space may write it; `tier` and `place`: ranked by tier first, then by score, place 0
+    first, and null for words that were found and then ruled out. `rank` is the word's place in the English word
+    list, `sameKeys` says that its letters are on the pressed keys, `known`, `personName` and `curated` (from the
+    fixed list) speak for themselves.
+
 ## Words on keys that carry several letters
 
 A tap on a key with several letters types the same letter of that key whichever was meant (`h` for Astra's
