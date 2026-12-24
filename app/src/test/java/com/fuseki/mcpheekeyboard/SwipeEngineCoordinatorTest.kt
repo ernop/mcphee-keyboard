@@ -1,6 +1,7 @@
 package com.fuseki.mcpheekeyboard
 
 import com.fuseki.mcpheekeyboard.knowledge.InMemoryPersonalKnowledge
+import com.fuseki.mcpheekeyboard.knowledge.PersonalKnowledgeSnapshot
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
 import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
 import com.fuseki.mcpheekeyboard.swipe.SwipeDecoder
@@ -88,9 +89,12 @@ class SwipeEngineCoordinatorTest {
         // Personalization and user lists arrive while background initialization is still building.
         val touch1 = buildTouchProfile(0.05f)
         val model1 = buildPersonalModel("alpha")
-        coord.updateUserLists(listOf("McPhee"), listOf("teh"), listOf("Zhiwei"))
+        val before = PersonalKnowledgeSnapshot(
+            customWords = mapOf("mcphee" to "McPhee"), ignoredWords = setOf("teh"), contactNames = mapOf("zhiwei" to "Zhiwei"),
+        )
+        coord.updateKnowledge(before)
         coord.updatePersonalization(touch1, CLASSIC, model1)
-        coord.updateCustomWords(listOf("McPhee", "Fuseki"))
+        coord.updateKnowledge(before.copy(customWords = before.customWords + ("fuseki" to "Fuseki")))
 
         val touch2 = buildTouchProfile(0.12f)
         val model2 = buildPersonalModel("beta")
@@ -104,8 +108,7 @@ class SwipeEngineCoordinatorTest {
         assertSame(builtDec, coord.decoderOrNull())
         assertSame(builtSug, coord.suggesterOrNull())
 
-        // Published instances must carry the latest updates (never clobbered by older snapshots)
-        // and updateCustomWords must preserve pendingIgnoredWords and pendingContactNames.
+        // Published instances must carry the latest updates (never clobbered by older snapshots).
         assertEquals(listOf("McPhee", "Fuseki"), builtDec.customWords)
         assertEquals(listOf("McPhee", "Fuseki"), builtSug.customWords)
         assertEquals(listOf("teh"), builtSug.ignoredWords)
@@ -116,28 +119,60 @@ class SwipeEngineCoordinatorTest {
         assertSame(model2, builtSug.personalModel)
     }
 
+    private fun realEngines() = SwipeEngineCoordinator<SwipeDecoder, TapWordSuggester>(
+        applyUserLists = { dec, sug, custom, ignored, contacts ->
+            dec.updateUserLists(custom, contacts, ignored)
+            sug.updateUserLists(custom, ignored, contacts)
+        },
+        applyPersonalization = { dec, sug, _, personal ->
+            dec.updatePersonalModel(personal)
+            sug.updatePersonalModel(personal)
+        },
+    )
+
+    private fun tapEngine() =
+        TapWordSuggester.fromAssets(TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter)
+
+    private fun swipeEngine() =
+        SwipeDecoder.fromAssets(TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter)
+
+    private fun SwipeDecoder.swiped(word: String) =
+        decode(word.map { SwipePoint(CLASSIC.keyX(it - 'a'), CLASSIC.keyY(it - 'a')) }).map { it.word }
+
+    /** A contact handed on among the saved words, by its lowercase key, was written `zhiwei` until the next change. */
+    @Test
+    fun namesKeepTheirCapitalsWhicheverIsReadyFirst() {
+        val old = InMemoryPersonalKnowledge().apply { addCustomWord("McPhee") }.snapshot()
+        val now = InMemoryPersonalKnowledge().apply { addCustomWord("McPhee"); addContactName("Zhiwei") }.snapshot()
+        for (order in listOf("store, engines", "engines, store", "older, store, engines", "older, engines, store", "store, engines, retry, engines")) {
+            val coord = realEngines()
+            var generation = coord.beginStart {}!!
+            for (step in order.split(", ")) {
+                when (step) {
+                    "older" -> coord.updateKnowledge(old)
+                    "store" -> coord.updateKnowledge(now)
+                    "retry" -> generation = coord.beginRetry {}
+                    "engines" -> assertTrue(coord.publishIfCurrent(generation, swipeEngine(), tapEngine()) {})
+                }
+            }
+            val tap = coord.suggesterOrNull()!!
+            for ((typed, written) in listOf("zhiwei" to "Zhiwei", "mcphee" to "McPhee")) {
+                assertEquals("$order: typed", written, tap.suggestForBoundary(typed).first { it.autoCommit }.word)
+                val swiped = coord.decoderOrNull()!!.swiped(typed).filter { it.equals(typed, ignoreCase = true) }
+                assertEquals("$order: swiped", listOf(written), swiped)
+            }
+        }
+    }
+
     @Test
     fun aRemovedWordStaysUnknownWhateverSentTextTeachesUntilItIsSavedAgain() {
         val knowledge = InMemoryPersonalKnowledge()
-        val coord = SwipeEngineCoordinator<SwipeDecoder, TapWordSuggester>(
-            applyUserLists = { dec, sug, custom, ignored, contacts ->
-                dec.updateUserLists(custom, contacts, ignored)
-                sug.updateUserLists(custom, ignored, contacts)
-            },
-            applyPersonalization = { dec, sug, _, personal ->
-                dec.updatePersonalModel(personal)
-                sug.updatePersonalModel(personal)
-            },
-        )
-        val tap = TapWordSuggester.fromAssets(TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter)
-        val swipe = SwipeDecoder.fromAssets(TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter)
+        val coord = realEngines()
+        val tap = tapEngine()
+        val swipe = swipeEngine()
         assertTrue(coord.publishIfCurrent(coord.beginStart {}!!, swipe, tap) {})
 
-        fun publishKnowledge() {
-            val snap = knowledge.snapshot()
-            coord.updateUserLists(snap.customWords.values, snap.ignoredWords, snap.contactNames.values)
-            coord.updateRemovedWords(snap.removedWords)
-        }
+        fun publishKnowledge() = coord.updateKnowledge(knowledge.snapshot())
         // What the keyboard learns from the same sent messages, every time it reads them again.
         fun learn() {
             val builder = PersonalTypingModel.Builder(tap::isVerifiedWord)
@@ -147,9 +182,8 @@ class SwipeEngineCoordinatorTest {
             }
             coord.updatePersonalization(TouchCalibration.EMPTY, CLASSIC, builder.build())
         }
-        fun swiped(word: String) = swipe.decode(word.map { SwipePoint(CLASSIC.keyX(it - 'a'), CLASSIC.keyY(it - 'a')) }).any { it.word == word }
         fun known(word: String): Boolean {
-            assertEquals("tap and swipe agree about $word", tap.isKnownWord(word), swiped(word))
+            assertEquals("tap and swipe agree about $word", tap.isKnownWord(word), word in swipe.swiped(word))
             return tap.isKnownWord(word)
         }
 

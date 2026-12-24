@@ -13,7 +13,6 @@ import kotlinx.serialization.json.Json
 import java.text.Normalizer
 import java.util.Locale
 import java.util.UUID
-import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * A user-defined personal expansion snippet (such as an email address, mailing address,
@@ -363,7 +362,7 @@ class PersonalKnowledgeStore private constructor(
 
     private val lock = Any()
     private val json = Json { ignoreUnknownKeys = true }
-    private val listeners = CopyOnWriteArrayList<(PersonalKnowledgeSnapshot) -> Unit>()
+    private val listeners = OrderedListeners(::snapshot)
     private val _state = MutableStateFlow(PersonalKnowledgeSnapshot())
     val state: StateFlow<PersonalKnowledgeSnapshot> = _state.asStateFlow()
 
@@ -563,12 +562,7 @@ class PersonalKnowledgeStore private constructor(
     fun snapshot(): PersonalKnowledgeSnapshot = _state.value
 
     fun addListener(listener: (PersonalKnowledgeSnapshot) -> Unit) {
-        listeners.addIfAbsent(listener)
-        listener(_state.value)
-    }
-
-    fun removeListener(listener: (PersonalKnowledgeSnapshot) -> Unit) {
-        listeners.remove(listener)
+        listeners.add(listener)
     }
 
     fun addCustomWord(word: String): PersonalKnowledgeSnapshot = mutateLocked { db, now ->
@@ -1114,9 +1108,7 @@ class PersonalKnowledgeStore private constructor(
             }
         }
         if (changed) {
-            for (listener in listeners) {
-                runCatching { listener(snap) }
-            }
+            listeners.tell()
         }
         return snap
     }

@@ -599,13 +599,6 @@ class KeyboardService :
         serviceScope.launch {
             SwipeEngineHolder.state.collectLatest { state ->
                 if (state.status == SwipeEngineHolder.Status.READY) {
-                    if (personalKnowledgeStore != null) {
-                        SwipeEngineHolder.updateUserLists(
-                            latestPersonalKnowledge.customWords.values,
-                            latestPersonalKnowledge.ignoredWords,
-                            latestPersonalKnowledge.contactNames.values,
-                        )
-                    }
                     SwipeEngineHolder.updatePersonalization(latestTouchCalibration, latestTouchGeometry, latestPersonalModel)
                     refreshTouchCalibrationAsync(force = !latestPersonalModel.isReady)
                     scheduleSuggestionRefresh(delayMs = 0L)
@@ -8204,26 +8197,14 @@ class KeyboardService :
     }
 
     private fun refreshDictSummary() {
-        val pk = personalKnowledgeStore
-        if (pk != null) {
-            val snap = pk.snapshot()
-            latestPersonalKnowledge = snap
-            latestDictSummary = dictSummaryFromKnowledge(snap)
-            resetAnalysisDedupe()
-            scheduleSuggestionRefresh(delayMs = 0L)
-            renderUi()
-            return
+        // Until the personal store is open there is nothing to show: the checker's lists hold lowercase keys only.
+        personalKnowledgeStore?.let {
+            latestPersonalKnowledge = it.snapshot()
+            latestDictSummary = dictSummaryFromKnowledge(latestPersonalKnowledge)
         }
-        val engine = McPheeRuntimeHolder.engineOrNull() ?: return
-        serviceScope.launch {
-            runCatching { engine.dictSummary() }
-                .onSuccess {
-                    latestDictSummary = it
-                    resetAnalysisDedupe()
-                    scheduleSuggestionRefresh(delayMs = 0L)
-                    renderUi()
-                }
-        }
+        resetAnalysisDedupe()
+        scheduleSuggestionRefresh(delayMs = 0L)
+        renderUi()
     }
 
     private fun renderUi() {

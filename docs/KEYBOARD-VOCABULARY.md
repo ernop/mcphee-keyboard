@@ -53,7 +53,9 @@ One rule writes a word, whichever way it was typed (`UserOverlay.formOf`): as th
 else as the user's own texts or accepted corrections show it, else as a contact's name is written,
 else as in the dictionary. A contact does not respell an ordinary word with its letters (`will`).
 The start of a sentence adds a capital to any of these forms except a word with a capital further
-in (`iPhone`).
+in (`iPhone`). The tap and swipe engines get saved words and contacts' names from the personal store
+alone, both at once (`SwipeEngineCoordinator.updateKnowledge`), so it does not matter whether the
+engines or the store are ready first. The checker keeps lowercase keys only and hands no words on.
 
 `python3 scripts/backfill-personal-dict.py` previews a private import from the last phone pull and
 sent mail. Sent mail is whatever was fetched before;

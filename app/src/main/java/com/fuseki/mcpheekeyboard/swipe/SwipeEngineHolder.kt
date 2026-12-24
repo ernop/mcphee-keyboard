@@ -46,15 +46,11 @@ internal class SwipeEngineCoordinator<D, S>(
     private var started = false
     private var initGeneration = 0L
 
-    private var pendingCustomWords: List<String> = emptyList()
-    private var pendingIgnoredWords: List<String> = emptyList()
-    private var pendingContactNames: List<String> = emptyList()
+    private var pendingKnowledge = PersonalKnowledgeSnapshot()
     private var pendingTouchProfile: TouchCalibration.Profile = TouchCalibration.EMPTY
     private var pendingTouchGeometry: KeyGeometry? = null
     private var pendingPersonalModel: PersonalTypingModel = PersonalTypingModel.EMPTY
-    private var pendingRemovedWords: Set<String> = emptySet()
     private var pendingGeometry: KeyGeometry = SwipeGeometry.DEFAULT_GEOMETRY
-    private var pendingFormIndex: PersonalFormIndex = PersonalFormIndex.EMPTY
 
     /** Presses measured on one geometry say nothing about another, which decodes uncalibrated. */
     private val activeTouchProfile: TouchCalibration.Profile
@@ -62,7 +58,7 @@ internal class SwipeEngineCoordinator<D, S>(
 
     /** Text already sent teaches a word again that the user removed, so removals are applied to what was learned. */
     private val activePersonalModel: PersonalTypingModel
-        get() = pendingPersonalModel.without(pendingRemovedWords)
+        get() = pendingPersonalModel.without(pendingKnowledge.removedWords)
 
     fun decoderOrNull(): D? = decoder
 
@@ -85,49 +81,29 @@ internal class SwipeEngineCoordinator<D, S>(
         gen
     }
 
-    fun updateCustomWords(words: Collection<String>) {
-        val customSnap = words.toList()
+    /**
+     * Saved words, contacts' names and word forms come only this way, always as one state of the personal
+     * store: a list passed alone would leave the others older, and a name out of its list loses its capitals.
+     */
+    fun updateKnowledge(knowledge: PersonalKnowledgeSnapshot) {
+        val formIndex = knowledge.formIndex // Built on first use, which is not to hold the lock.
         synchronized(lock) {
-            pendingCustomWords = customSnap
+            val removedBefore = pendingKnowledge.removedWords
+            pendingKnowledge = knowledge
             val d = decoder
             val s = suggester
             if (d != null && s != null) {
-                applyUserLists(d, s, customSnap, pendingIgnoredWords, pendingContactNames)
+                applyWordLists(d, s)
+                if (knowledge.removedWords != removedBefore) {
+                    applyPersonalization(d, s, activeTouchProfile, activePersonalModel)
+                }
+                applyFormIndex(d, s, formIndex)
             }
         }
     }
 
-    fun updateUserLists(
-        customWords: Collection<String>,
-        ignoredWords: Collection<String>,
-        contactNames: Collection<String> = emptyList(),
-    ) {
-        val customSnap = customWords.toList()
-        val ignoredSnap = ignoredWords.toList()
-        val contactSnap = contactNames.toList()
-        synchronized(lock) {
-            pendingCustomWords = customSnap
-            pendingIgnoredWords = ignoredSnap
-            pendingContactNames = contactSnap
-            val d = decoder
-            val s = suggester
-            if (d != null && s != null) {
-                applyUserLists(d, s, customSnap, ignoredSnap, contactSnap)
-            }
-        }
-    }
-
-    /** [words] are lowercase: those the user removed and has not saved since. */
-    fun updateRemovedWords(words: Set<String>) {
-        synchronized(lock) {
-            if (words == pendingRemovedWords) return
-            pendingRemovedWords = words
-            val d = decoder
-            val s = suggester
-            if (d != null && s != null) {
-                applyPersonalization(d, s, activeTouchProfile, activePersonalModel)
-            }
-        }
+    private fun applyWordLists(d: D, s: S) = with(pendingKnowledge) {
+        applyUserLists(d, s, customWords.values.toList(), ignoredWords.toList(), contactNames.values.toList())
     }
 
     /** [touchGeometry] is the geometry [touchProfile]'s presses were measured on. */
@@ -176,17 +152,6 @@ internal class SwipeEngineCoordinator<D, S>(
         }
     }
 
-    fun updateFormIndex(index: PersonalFormIndex) {
-        synchronized(lock) {
-            pendingFormIndex = index
-            val d = decoder
-            val s = suggester
-            if (d != null && s != null) {
-                applyFormIndex(d, s, index)
-            }
-        }
-    }
-
     fun publishIfCurrent(
         generation: Long,
         builtDecoder: D,
@@ -194,12 +159,8 @@ internal class SwipeEngineCoordinator<D, S>(
         onPublished: () -> Unit,
     ): Boolean = synchronized(lock) {
         if (generation != initGeneration) return@synchronized false
-        if (pendingCustomWords.isNotEmpty() || pendingIgnoredWords.isNotEmpty() || pendingContactNames.isNotEmpty()) {
-            applyUserLists(builtDecoder, builtSuggester, pendingCustomWords, pendingIgnoredWords, pendingContactNames)
-        }
-        if (!pendingFormIndex.isEmpty) {
-            applyFormIndex(builtDecoder, builtSuggester, pendingFormIndex)
-        }
+        applyWordLists(builtDecoder, builtSuggester)
+        applyFormIndex(builtDecoder, builtSuggester, pendingKnowledge.formIndex)
         applyGeometry(builtDecoder, builtSuggester, pendingGeometry)
         val touch = activeTouchProfile
         if (touch.isReady || touch.spaceReach.isReady || pendingPersonalModel.isReady) {
@@ -249,15 +210,7 @@ object SwipeEngineHolder {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val knowledgeSubscribed = java.util.concurrent.atomic.AtomicBoolean(false)
-    private val knowledgeListener: (PersonalKnowledgeSnapshot) -> Unit = { snap ->
-        coordinator.updateUserLists(
-            customWords = snap.customWords.values,
-            ignoredWords = snap.ignoredWords,
-            contactNames = snap.contactNames.values,
-        )
-        coordinator.updateRemovedWords(snap.removedWords)
-        coordinator.updateFormIndex(snap.formIndex)
-    }
+    private val knowledgeListener: (PersonalKnowledgeSnapshot) -> Unit = { coordinator.updateKnowledge(it) }
     private val _state = MutableStateFlow(RuntimeState())
     val state: StateFlow<RuntimeState> = _state.asStateFlow()
 
@@ -310,18 +263,6 @@ object SwipeEngineHolder {
         if (knowledgeSubscribed.compareAndSet(false, true)) {
             PersonalKnowledgeStore.getInstance(appContext).addListener(knowledgeListener)
         }
-    }
-
-    fun updateCustomWords(words: Collection<String>) {
-        coordinator.updateCustomWords(words)
-    }
-
-    fun updateUserLists(
-        customWords: Collection<String>,
-        ignoredWords: Collection<String>,
-        contactNames: Collection<String> = emptyList(),
-    ) {
-        coordinator.updateUserLists(customWords, ignoredWords, contactNames)
     }
 
     fun updatePersonalization(
