@@ -1058,7 +1058,10 @@ def adb_content_call(method: str, extras: Optional[List[Tuple[str, str, str]]] =
             cmd.extend(["--extra", shlex.quote(f"{key}:{typ}:{val}")])
     proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
     if proc.returncode != 0 or not re.search(r"\bok=true\b", proc.stdout):
-        raise RuntimeError(f"Personal dictionary sync failed at {method} (exit {proc.returncode})")
+        # The phone's error code, never the words sent.
+        code = re.search(r"\berror=([A-Z_:]+)", proc.stdout)
+        raise RuntimeError(f"Personal dictionary sync failed at {method} (exit {proc.returncode}"
+                           f"{', ' + code.group(1) if code else ''})")
     return proc.stdout.strip()
 
 

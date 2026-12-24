@@ -9,7 +9,6 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.os.UserManager
-import java.io.File
 import java.security.MessageDigest
 
 /**
@@ -22,7 +21,9 @@ import java.security.MessageDigest
  *   (optional boolean `replace_contacts`).
  * - `import_typed_language`: replaces the last [TypedLanguageImport] with the payload that
  *   `content write --uri content://<authority>/typed_language/<request_id>` just stored, once its
- *   `sha256` extra matches. The payload file is removed whatever the outcome.
+ *   `sha256` extra matches. The payload file is removed whatever the outcome. Payloads are applied in
+ *   the order they were written ([TypedLanguageInbox]): one a later write replaced returns `ok=false`
+ *   with `TYPED_LANGUAGE_PAYLOAD_GONE`, as does one imported already.
  * - `sync_contacts`: imports person-name tokens from Android Contacts if `READ_CONTACTS` is granted,
  *   skipping spellings in the optional comma-separated `exclude` extra. Returns `ok=false` with
  *   `READ_CONTACTS_DENIED` or `CONTACTS_QUERY_FAILED` when nothing could be read.
@@ -118,17 +119,12 @@ class PersonalKnowledgeSyncProvider : ContentProvider() {
             "Expected a write to $PATH_TYPED_LANGUAGE/<request_id>"
         }
         check(ctx.getSystemService(UserManager::class.java)?.isUserUnlocked == true) { "USER_LOCKED" }
-        // A send cut off before its import left its file; it can no longer be asked for.
-        ctx.cacheDir.listFiles { f -> f.name.startsWith(PAYLOAD_PREFIX) }?.forEach { it.delete() }
-        return ParcelFileDescriptor.open(
-            payloadFile(ctx.applicationContext, segments[1]),
-            ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_CREATE or ParcelFileDescriptor.MODE_TRUNCATE,
-        )
-    }
-
-    private fun payloadFile(appContext: Context, requestId: String?): File {
-        require(requestId != null && REQUEST_ID.matches(requestId)) { "Invalid request id" }
-        return File(appContext.cacheDir, "$PAYLOAD_PREFIX$requestId.json")
+        return TypedLanguageInbox(ctx.applicationContext.cacheDir).store(segments[1]) { file ->
+            ParcelFileDescriptor.open(
+                file,
+                ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_CREATE or ParcelFileDescriptor.MODE_TRUNCATE,
+            )
+        }
     }
 
     private fun importTypedLanguage(
@@ -137,22 +133,21 @@ class PersonalKnowledgeSyncProvider : ContentProvider() {
         requestId: String?,
         sha256: String?,
     ): Bundle {
-        val file = payloadFile(appContext, requestId)
-        val bytes = try {
-            file.readBytes()
-        } finally {
-            file.delete()
-        }
-        val actual = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
-        require(actual == sha256) { "Typed language payload is incomplete" }
-        val import = TypedLanguageImport.parse(String(bytes, Charsets.UTF_8))
-        val snap = store.replaceTypedLanguage(import)
-        return Bundle().apply {
-            putBoolean("ok", true)
-            putInt("words_submitted", import.words.size)
-            putInt("custom_count", snap.customWords.size)
-            putInt("counted_words", import.counts.words.size)
-            putInt("counted_pairs", import.counts.pairs.values.sumOf { it.size })
+        return TypedLanguageInbox(appContext.cacheDir).take(requestId) { bytes ->
+            val actual = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+            require(actual == sha256) { "Typed language payload is incomplete" }
+            val import = TypedLanguageImport.parse(String(bytes, Charsets.UTF_8))
+            val snap = store.replaceTypedLanguage(import)
+            Bundle().apply {
+                putBoolean("ok", true)
+                putInt("words_submitted", import.words.size)
+                putInt("custom_count", snap.customWords.size)
+                putInt("counted_words", import.counts.words.size)
+                putInt("counted_pairs", import.counts.pairs.values.sumOf { it.size })
+            }
+        } ?: Bundle().apply {
+            putBoolean("ok", false)
+            putString("error", "TYPED_LANGUAGE_PAYLOAD_GONE")
         }
     }
 
@@ -180,8 +175,6 @@ class PersonalKnowledgeSyncProvider : ContentProvider() {
     ): Int = throw UnsupportedOperationException("Use call() on PersonalKnowledgeSyncProvider")
 
     companion object {
-        private const val PAYLOAD_PREFIX = "typed-language-"
-        private val REQUEST_ID = Regex("[0-9a-f]{24}")
         const val METHOD_SUMMARY = "summary"
         const val METHOD_IMPORT_WORDS = "import_words"
         const val METHOD_SYNC_CONTACTS = "sync_contacts"
