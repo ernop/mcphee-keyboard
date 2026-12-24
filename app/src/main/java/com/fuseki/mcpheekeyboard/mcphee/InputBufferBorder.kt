@@ -35,24 +35,31 @@ internal class SelectAllObservation {
 
 /**
  * The selections moves and replacements of the keyboard's own will report, oldest first, each added
- * once its call succeeded, so their echoes are known as its own.
+ * once its call succeeded, so their echoes are known as its own. Where an echo could belong to more
+ * than one move, none of those moves is left to claim a later selection.
  */
 internal class OwnSelections {
     private val pending = ArrayDeque<Pair<Int, Int>>()
 
     /** A move of the keyboard's own left the selection at [start]..[end]; [current] is the editor's last report. */
     fun expect(start: Int, end: Int, current: Pair<Int, Int>) {
-        // The editor reports nothing for a selection that is already there after the moves before it.
-        if ((pending.lastOrNull() ?: current) != (start to end)) pending.addLast(start to end)
+        val selection = start to end
+        when (selection) {
+            // Back where the editor last reported: it may report none of the moves, so none stays pending.
+            current -> pending.clear()
+            // Already there after the moves before it: the editor reports nothing for it.
+            pending.lastOrNull() -> Unit
+            else -> pending.addLast(selection)
+        }
     }
 
     /**
      * Whether a selection change is the echo of a pending move: the editor may report several moves at
-     * once, so those before it go too. Any other change leaves none pending, since the field is no
-     * longer where those moves put it.
+     * once, so those before it go too, up to the last move to that selection. Any other change leaves
+     * none pending, since the field is no longer where those moves put it.
      */
     fun consume(start: Int, end: Int): Boolean {
-        val i = pending.indexOf(start to end)
+        val i = pending.lastIndexOf(start to end)
         if (i < 0) {
             pending.clear()
             return false

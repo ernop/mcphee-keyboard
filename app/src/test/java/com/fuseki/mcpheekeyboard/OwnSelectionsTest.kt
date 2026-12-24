@@ -46,12 +46,30 @@ class OwnSelectionsTest {
     }
 
     @Test
-    fun aMoveBackAfterAnotherIsExpected() {
+    fun aRoundTripBackToTheLastReportLeavesNoneExpected() {
         val own = OwnSelections()
         own.expect(5, 5, current = 2 to 2)
         own.expect(2, 2, current = 2 to 2)
+        assertFalse(own.consume(5, 5))
+    }
+
+    @Test
+    fun aMoveBackAfterItsEchoIsExpected() {
+        val own = OwnSelections()
+        own.expect(5, 5, current = 2 to 2)
         assertTrue(own.consume(5, 5))
+        own.expect(2, 2, current = 5 to 5)
         assertTrue(own.consume(2, 2))
+    }
+
+    @Test
+    fun aRepeatedSelectionTakesEveryMoveUpToItsLast() {
+        val own = OwnSelections()
+        own.expect(5, 5, current = 0 to 0)
+        own.expect(9, 9, current = 0 to 0)
+        own.expect(5, 5, current = 0 to 0)
+        assertTrue(own.consume(5, 5))
+        assertFalse(own.consume(9, 9))
     }
 
     @Test
