@@ -34,6 +34,15 @@ object TextEditPlanner {
         /** The text the edit was planned on. */
         val oldText: String
             get() = newText.replaceRange(undoRecord.afterStart, undoRecord.afterEnd, undoRecord.beforeSlice)
+
+        /** The [replacement] with the rest of the words it begins and ends in. */
+        val wordsPutIn: String
+            get() {
+                val end = selectStart + replacement.length
+                val before = newText.substring(0, selectStart).takeLastWhile { !it.isWhitespace() }
+                val after = newText.substring(end).takeWhile { !it.isWhitespace() }
+                return before + replacement + after
+            }
     }
 
     data class CursorWordContext(

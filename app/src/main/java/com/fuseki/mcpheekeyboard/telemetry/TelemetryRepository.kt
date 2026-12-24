@@ -7,6 +7,7 @@ import com.fuseki.mcpheekeyboard.knowledge.TypedCounts
 import com.fuseki.mcpheekeyboard.mcphee.AndroidMcPheeLogger
 import com.fuseki.mcpheekeyboard.mcphee.ContentWithheld
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
+import com.fuseki.mcpheekeyboard.suggest.RuleVerdict
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
 import kotlinx.coroutines.CancellationException
@@ -14,6 +15,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -233,6 +236,7 @@ class TelemetryRepository private constructor(context: Context) {
         cancelTargetCode: Int? = null,
         geometryId: String?,
         keyChanged: Boolean?,
+        verdict: RuleVerdict?,
     ) {
         val suggSnap = if (suggestions.isEmpty()) emptyList() else ArrayList(suggestions)
         val swipeSnap = if (swipePoints.isNullOrEmpty()) null else ArrayList(swipePoints)
@@ -294,6 +298,7 @@ class TelemetryRepository private constructor(context: Context) {
                 cancelTargetCode = cancelTargetCode,
                 geometryId = geometryId,
                 keyChanged = keyChanged,
+                ruleJson = verdict?.let { Json.encodeToString(it) },
             )
         }
     }
@@ -328,6 +333,7 @@ class TelemetryRepository private constructor(context: Context) {
         heightPreset: String? = null,
         touchAdaptMode: String? = null,
         numberRow: Boolean? = null,
+        verdict: RuleVerdict?,
     ) {
         val offeredSnap = if (offered.isEmpty()) emptyList() else ArrayList(offered)
         val trimmedBefore = contextBefore?.takeLast(MAX_CONTEXT_CHARS)
@@ -355,6 +361,7 @@ class TelemetryRepository private constructor(context: Context) {
                 numberRow = numberRow,
                 eventMonoMs = eventMonoMs,
                 messageId = messageId,
+                ruleJson = verdict?.let { Json.encodeToString(it) },
             )
         }
     }

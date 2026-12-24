@@ -5,6 +5,7 @@ import android.view.inputmethod.EditorInfo
 import com.fuseki.mcpheekeyboard.mcphee.TextEditPlanner.ReplacementOutcome
 import com.fuseki.mcpheekeyboard.suggest.ActiveWordSlice
 import com.fuseki.mcpheekeyboard.suggest.TapStreamBuffer
+import com.fuseki.mcpheekeyboard.suggest.WordRules
 
 /**
  * The key that ends the word before the caret. Which word was meant is worked out and written in the
@@ -15,10 +16,10 @@ internal sealed interface WordEnd {
     val boundary: String
 
     /**
-     * Whether the key may change a word with these [presses] ([TapStreamBuffer.pressesOf]) in a field with
-     * [policy]. The word is [undecided] when its letters may only name keys.
+     * Whether the key may change a word with these [presses] ([TapStreamBuffer.pressesOf]) under these [rules].
+     * The word is [undecided] when its letters may only name keys.
      */
-    fun mayChangeWord(policy: FieldPolicy, presses: List<TapStreamBuffer.Entry>, undecided: Boolean): Boolean
+    fun mayChangeWord(rules: WordRules, presses: List<TapStreamBuffer.Entry>, undecided: Boolean): Boolean
 
     /** Whether the key puts [boundary] into the text, so that a word the caret is in ends before it. */
     val partsText: Boolean
@@ -41,13 +42,16 @@ internal sealed interface WordEnd {
     /** Whether Backspace right after the key gives the typed word back. */
     val canBeTakenBack: Boolean
 
+    /** Whether the typed word can be put back in front of it as well, which writes [boundary] a second time. */
+    val canBeWrittenAgain: Boolean
+
     /** Space or a mark. It goes into the field in one edit with the word. */
     data class Typed(override val boundary: String) : WordEnd {
-        override fun mayChangeWord(policy: FieldPolicy, presses: List<TapStreamBuffer.Entry>, undecided: Boolean) =
-            policy.allowAutoCorrect
+        override fun mayChangeWord(rules: WordRules, presses: List<TapStreamBuffer.Entry>, undecided: Boolean) = rules.mayChange
         override val partsText get() = true
         override fun written(word: String) = word + boundary
         override val canBeTakenBack get() = true
+        override val canBeWrittenAgain get() = true
     }
 
     /** Enter. It acts on what the field shows, so the word goes in first, by itself. */
@@ -67,21 +71,24 @@ internal sealed interface WordEnd {
         override val partsText get() = this == LINE_BREAK
 
         /**
-         * Only a word with a letter typed here can hold a slip. One that was picked, swiped, dictated, pasted or
-         * put in from a saved text, was there before or was filled in by the app stays.
+         * Only a word with a letter typed here can hold a slip. One that was put in whole, was there before or
+         * was filled in by the app stays.
          *
-         * Space can change a word of an address or in a private field, where it is seen and can be taken
-         * back. Enter opens or sends it at once, so there it leaves the letters typed, unless they only name
-         * keys and still have to become a word.
+         * Space can change a word of an address or of private text, where it is seen and can be taken back.
+         * Enter opens or sends it at once, so there it leaves the letters typed, unless they only name keys and
+         * still have to become a word.
          */
-        override fun mayChangeWord(policy: FieldPolicy, presses: List<TapStreamBuffer.Entry>, undecided: Boolean) =
-            policy.allowAutoCorrect && presses.any { it.typed } &&
-                (undecided || !(policy.isUriOrEmailField || policy.isIncognitoField))
+        override fun mayChangeWord(rules: WordRules, presses: List<TapStreamBuffer.Entry>, undecided: Boolean) =
+            rules.mayChange && presses.any { it.typed } &&
+                (undecided || !(rules.policy.isUriOrEmailField || rules.contentWithheld))
 
         override fun written(word: String) = word
 
         /** What was sent cannot be taken back. */
         override val canBeTakenBack get() = this == LINE_BREAK
+
+        /** Where a line break counts as the Enter key, a second one could send the text. */
+        override val canBeWrittenAgain get() = false
 
         /**
          * Whether Enter still acts once the editor has answered the [change] of the word. A refused or

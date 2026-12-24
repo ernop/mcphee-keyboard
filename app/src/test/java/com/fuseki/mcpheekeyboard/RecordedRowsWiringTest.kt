@@ -30,7 +30,7 @@ class RecordedRowsWiringTest {
     @Test
     fun textPutInAsAWholeInterruptsThePresses() {
         for (name in listOf("pasteClipContent", "onInsertPhrase", "onPhraseShortcutClicked", "onPersonalSnippetClicked")) {
-            assertInOrder(name, "tapStream.putWhole(", "recordInsertedText()")
+            assertInOrder(name, "typing.putIn(", "recordInsertedText()")
         }
     }
 

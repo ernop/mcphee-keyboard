@@ -94,6 +94,7 @@ class TypedWordScoreTest {
             en30kText = TestLexiconAssets.en30kText,
             bigramsText = TestLexiconAssets.bigramsText,
             lexiconFilter = TestLexiconAssets.lexiconFilter,
+            rule = TestLexiconAssets.meantWordRule,
             commonNamesText = TestLexiconAssets.commonNamesText,
         )
         private val design = PrefsStore.QwertyDesign.entries.single { it.id == layout }
@@ -141,7 +142,7 @@ class TypedWordScoreTest {
         private fun judge(w: Word): Pair<Boolean, Boolean> {
             val raw = String(CharArray(w.word.length) { primary[w.word[it] - 'a'] })
             val taps = w.word.map { ch -> SwipePoint(geom.keyX(ch - 'a'), geom.keyY(ch - 'a')) }
-            val offered = suggester.suggestForBoundary(raw, previousWord = w.previous, tapPoints = taps)
+            val offered = suggester.suggestForBoundary(raw, textBefore = w.previous.orEmpty(), presses = pressesAt(raw, taps))
             val committed = offered.firstOrNull()?.takeIf { it.autoCommit }?.word ?: raw
             val left = committed.lowercase(Locale.US) == w.word
             return left to (left || offered.any { it.word.lowercase(Locale.US) == w.word })

@@ -28,6 +28,7 @@ class ArcDecoderReplayTest {
             en30kText = TestLexiconAssets.en30kText,
             bigramsText = TestLexiconAssets.bigramsText,
             lexiconFilter = TestLexiconAssets.lexiconFilter,
+            rule = TestLexiconAssets.meantWordRule,
             commonNamesText = TestLexiconAssets.commonNamesText,
         )
         val boards = listOf(
@@ -52,16 +53,16 @@ class ArcDecoderReplayTest {
             var space = 0
             var offered = 0
             for (sentence in sentences) {
-                var prev: String? = null
+                var prev = ""
                 for (word in sentence) {
                     if (word == "_") {
                         skipped++
-                        prev = null
+                        prev = ""
                         continue
                     }
                     val raw = String(CharArray(word.length) { primary[word[it] - 'a'] })
                     val taps = word.map { ch -> SwipePoint(geom.keyX(ch - 'a'), geom.keyY(ch - 'a')) }
-                    val res = suggester.suggestForBoundary(raw, previousWord = prev, tapPoints = taps)
+                    val res = suggester.suggestForBoundary(raw, textBefore = prev, presses = pressesAt(raw, taps))
                     val shown = res.map { it.word.lowercase(Locale.US) }
                     val committed = res.firstOrNull()?.takeIf { it.autoCommit }?.word?.lowercase(Locale.US) ?: raw
                     words++

@@ -1,0 +1,168 @@
+package com.fuseki.mcpheekeyboard.suggest
+
+import com.fuseki.mcpheekeyboard.knowledge.PersonalFormIndex
+import com.fuseki.mcpheekeyboard.mcphee.FieldPolicy
+import com.fuseki.mcpheekeyboard.mcphee.WordEnd
+import com.fuseki.mcpheekeyboard.swipe.KeyGeometry
+import com.fuseki.mcpheekeyboard.swipe.SwipePoint
+
+/** What the settings and the field say about every word typed now, each as the service finds it. */
+internal data class WordRules(
+    /** Auto-correct is switched on. */
+    val autoCorrects: Boolean,
+    /** Automatic capitals are switched on. */
+    val autoCapitalizes: Boolean,
+    val policy: FieldPolicy,
+    /** The text here is private, because of the field or of what was put into it. */
+    val contentWithheld: Boolean,
+    val isDrill: Boolean,
+    val profile: String,
+    val forms: PersonalFormIndex,
+) {
+    /** False where every word stays as typed. */
+    val mayChange: Boolean get() = autoCorrects && policy.allowAutoCorrect
+}
+
+/**
+ * What the keyboard knows of the typing in a field beside the text itself: the press behind each letter, the words
+ * that were put in whole, the words that stay as they were typed, and what the row of suggestions shows about the word
+ * at the caret.
+ *
+ * The service reports what happens and hands over the text it reads. The row and the key that ends a word then ask one
+ * question, and that key takes the answer that the row shows. All of it runs on the main thread; only the row's answer
+ * may be worked out elsewhere ([TapWordSuggester.decide]).
+ */
+internal class FieldTyping(private val engine: () -> TapWordSuggester?) {
+    private val presses = TapStreamBuffer()
+    private val kept = KeptWords()
+    private var board: KeyGeometry? = null
+
+    /** About the word at the caret, as the row shows it; the key that ends the word writes what is marked there. */
+    var shown: WordDecision? = null
+
+    // --- what happens ---
+
+    /** Typing goes on in [field], with what is known of the words typed and put in there before. */
+    fun startField(field: String) {
+        presses.enterField(field)
+        kept.clear()
+        shown = null
+    }
+
+    /** The text of the field that is left is private: how it was typed is not kept for the way back. */
+    fun forgetField() = presses.forgetWords()
+
+    /** The letters are typed on [board] from now on. */
+    fun useBoard(board: KeyGeometry) {
+        if (board === this.board) return
+        this.board = board
+        presses.forgetPlaces()
+        shown = null
+    }
+
+    /** A key has put [text] into the field: by a tap at [place], or with a choice from its popup. */
+    fun typed(text: String, place: SwipePoint?, fromPopup: Boolean = false) {
+        val ch = text.singleOrNull()
+        when {
+            ch != null && TapWordSuggester.isWordChar(ch) -> presses.recordChar(ch, place, chosen = fromPopup && ch.isLetter())
+            text == " " -> presses.recordSpace()
+            else -> presses.clear()
+        }
+    }
+
+    /** [text] was put into the field in one piece, so its words are the ones that were meant. */
+    fun putIn(text: String) = presses.putWhole(text)
+
+    /**
+     * [chosen] was tapped in the row and takes the place of the word at the caret. When it is the letters as typed, they
+     * stay like letters that were taken back, unless they only name keys: then the tap says which word they were.
+     */
+    fun tapped(chosen: String) {
+        if (chosen == shown?.question?.word && !shownNamesKeys) kept.add(chosen)
+        putIn(chosen)
+    }
+
+    /** What was written for [word] was taken back. It is at the caret again, unless what ended it still stands behind it. */
+    fun tookBack(word: String, atCaret: Boolean) {
+        kept.add(word)
+        if (atCaret) presses.resumeWord(word)
+    }
+
+    /** [word] stays as it stands for the rest of the field. */
+    fun keep(word: String) = kept.add(word)
+
+    fun deletedBeforeCaret() {
+        presses.popLast()
+    }
+
+    fun deletedAfterCaret() = presses.deleteAfterCaret()
+
+    /** The caret is no longer just behind the last press. */
+    fun caretMoved() = presses.clear()
+
+    // --- the word at the caret ---
+
+    /** What the row asks about [word], typed just before the caret and behind [textBefore]. */
+    fun question(word: String, textBefore: String, rules: WordRules): WordQuestion =
+        question(word, textBefore, rules, presses.pressesOf(word))
+
+    /** As [question], for the word that was [found] at the caret when the field was read: typing goes on from what is known of it. */
+    fun question(found: ActiveWordSlice, textBefore: String, rules: WordRules): WordQuestion {
+        presses.resumeWord(found.word, found.charsBeforeCursor)
+        val question = question(found.word, textBefore, rules, presses.pressesOf(found.word, found.charsBeforeCursor))
+        // Space inside a word parts it and changes neither half.
+        return if (found.isMidWord) question.copy(mayChange = false) else question
+    }
+
+    private fun question(word: String, textBefore: String, rules: WordRules, presses: List<TapStreamBuffer.Entry>) = WordQuestion(
+        word = word,
+        previous = PersonalTypingModel.contextOf(textBefore),
+        presses = presses,
+        mayChange = rules.mayChange,
+        kept = word in kept,
+        automaticCapitals = rules.autoCapitalizes && rules.policy.allowAutoCap && rules.policy.capitalizesWords,
+        // Drills measure the layout, so personal shorthands do not rewrite their words.
+        expandsShorthands = !rules.isDrill,
+        profile = rules.profile,
+        forms = rules.forms,
+    )
+
+    /** The word that [end] ends where the field was read with [found] at the caret ([WordEnd.wordBefore]); null for none. */
+    fun endedBy(end: WordEnd, found: ActiveWordSlice): ActiveWordSlice? {
+        presses.resumeWord(found.word, found.charsBeforeCursor)
+        return end.wordBefore(found, presses.pressesOf(found.word, found.charsBeforeCursor).take(found.charsBeforeCursor))
+    }
+
+    /**
+     * What [end] makes of [word] before the caret, behind [textBefore]: as the row shows it, or worked out now where the
+     * row has not caught up with the typing. Null when this key leaves the word as it is.
+     */
+    fun atEnd(end: WordEnd, word: String, textBefore: String, rules: WordRules, seenWords: Set<String>): WordDecision? {
+        val engine = engine() ?: return null
+        val question = question(word, textBefore, rules)
+        if (!end.mayChangeWord(rules, question.presses, engine.isUndecidedWord(word, question.presses))) return null
+        return shownFor(question) ?: engine.decide(question, seenWords)
+    }
+
+    /** What the row offers for [word] before the caret, behind [textBefore]; nothing where it has not caught up with the typing. */
+    fun offered(word: String, textBefore: String, rules: WordRules): List<TapSuggestion> =
+        shownFor(question(word, textBefore, rules))?.row.orEmpty()
+
+    private fun shownFor(question: WordQuestion): WordDecision? = shown?.takeIf { it.question == question }
+
+    /** Whether the letters of the word that the row is about say no more than which keys were pressed. */
+    val shownNamesKeys: Boolean
+        get() = shown?.let { engine()?.isUndecidedWord(it.question.word, it.question.presses, it.row.map(TapSuggestion::word)) } == true
+
+    /** Whether the letters of [word] before the caret say no more than that where [written] took their place. */
+    fun namesKeys(word: String, written: String): Boolean =
+        engine()?.isUndecidedWord(word, presses.pressesOf(word), listOf(written)) == true
+
+    /** Whether [word], wherever it stands in the field, is no word to save, because its letters only name keys. */
+    fun isUndecidedWord(word: String, rules: WordRules, seenWords: Set<String>): Boolean {
+        val engine = engine() ?: return false
+        val picked = presses.pickedPressesOf(word)
+        val offered = if (picked.isEmpty()) emptyList() else engine.decide(question(word, "", rules, picked), seenWords).row
+        return engine.isUndecidedWord(word, picked, offered.map { it.word })
+    }
+}

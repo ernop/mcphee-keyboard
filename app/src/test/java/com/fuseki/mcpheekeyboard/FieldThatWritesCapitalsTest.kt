@@ -1,5 +1,6 @@
 package com.fuseki.mcpheekeyboard
 
+import com.fuseki.mcpheekeyboard.knowledge.PersonalFormIndex
 import com.fuseki.mcpheekeyboard.mcphee.TextEditPlanner
 import com.fuseki.mcpheekeyboard.mcphee.TextEditPlanner.ReplacementExpectation
 import com.fuseki.mcpheekeyboard.mcphee.TextEditPlanner.ReplacementOutcome
@@ -69,8 +70,8 @@ class FieldThatWritesCapitalsTest {
 
     @Test
     fun theWordTypedIsTheOneInTheField() {
-        assertTrue(TypingShadow.matchesLiveText("teh", " TEH", ""))
-        assertFalse(TypingShadow.matchesLiveText("teh", " THE", ""))
+        assertTrue(TypingShadow.matchesLiveText("teh", " TEH", "", PersonalFormIndex.EMPTY))
+        assertFalse(TypingShadow.matchesLiveText("teh", " THE", "", PersonalFormIndex.EMPTY))
         val typed = TapStreamBuffer().apply { "teh".forEach { recordChar(it, SwipePoint(1f, 1f)) } }
         assertEquals(listOf(true, true, true), typed.pressesOf("TEH").map { it.typed })
         assertEquals("the letters are those in the field", "TEH", typed.pressesOf("TEH").joinToString("") { it.ch.toString() })

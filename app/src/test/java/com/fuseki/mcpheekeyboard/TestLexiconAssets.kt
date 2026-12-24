@@ -2,9 +2,21 @@ package com.fuseki.mcpheekeyboard
 
 import com.fuseki.mcpheekeyboard.mcphee.HunspellDictionary
 import com.fuseki.mcpheekeyboard.mcphee.McPheeAssetLoader
+import com.fuseki.mcpheekeyboard.suggest.Evidence
+import com.fuseki.mcpheekeyboard.suggest.MeantWordRule
+import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
+import com.fuseki.mcpheekeyboard.suggest.TapStreamBuffer
+import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
+import com.fuseki.mcpheekeyboard.swipe.KeyGeometry
 import com.fuseki.mcpheekeyboard.swipe.LexiconFilter
+import com.fuseki.mcpheekeyboard.swipe.SwipePoint
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import java.nio.file.Files
 import java.nio.file.Path
+import kotlin.math.pow
 
 internal object TestLexiconAssets {
 
@@ -26,6 +38,10 @@ internal object TestLexiconAssets {
         com.fuseki.mcpheekeyboard.swipe.LexiconConstants.parseCommonNames(commonNamesText)
     }
 
+    val meantWordRuleText: String by lazy { Files.readString(Path.of("src/main/assets").resolve(MeantWordRule.ASSET)) }
+
+    val meantWordRule: MeantWordRule by lazy { MeantWordRule.parse(meantWordRuleText) }
+
     private val loader = object : McPheeAssetLoader {
         override fun readBytes(relativePath: String): ByteArray =
             Files.readAllBytes(mcpheeRoot.resolve(relativePath))
@@ -46,5 +62,63 @@ internal object TestLexiconAssets {
 
     val lexiconFilter: LexiconFilter by lazy {
         LexiconFilter.fromHunspell(dict2026Hunspell)
+    }
+}
+
+/** The app's rule with another [lead], and with other weights where [weight] gives one. */
+internal fun ruleWith(lead: Float = TestLexiconAssets.meantWordRule.lead, weight: (MeantWordRule.Keys, Evidence) -> Float? = { _, _ -> null }): MeantWordRule {
+    fun numbers(keys: MeantWordRule.Keys) = JsonObject(
+        Evidence.entries.associate { kind ->
+            Evidence.serializer().descriptor.getElementName(kind.ordinal) to
+                JsonPrimitive(weight(keys, kind) ?: TestLexiconAssets.meantWordRule.weights(keys)[kind.ordinal])
+        },
+    )
+    val weights = MeantWordRule.Keys.entries.associate { MeantWordRule.Keys.serializer().descriptor.getElementName(it.ordinal) to numbers(it) }
+    val file = Json.parseToJsonElement(TestLexiconAssets.meantWordRuleText).jsonObject
+    return MeantWordRule.parse(JsonObject(file + mapOf("lead" to JsonPrimitive(lead), "weights" to JsonObject(weights))).toString())
+}
+
+/** [word] typed on [board]: a tap in the middle of the key for each letter, or a pick from its popup for those at [picked]. */
+internal fun typedOn(board: KeyGeometry, word: String, picked: Set<Int> = emptySet()): List<TapStreamBuffer.Entry> {
+    val stream = TapStreamBuffer()
+    val typed = word.mapIndexed { i, ch ->
+        val low = ch.lowercaseChar()
+        val letter = if (i in picked) low else board.tapLetterOf(low)
+        val shown = if (ch.isUpperCase()) letter.uppercaseChar() else letter
+        stream.recordChar(shown, SwipePoint(board.keyX(low - 'a'), board.keyY(low - 'a')), chosen = i in picked)
+        shown
+    }
+    return stream.pressesOf(typed.joinToString(""))
+}
+
+/** The presses behind [typed] at these places, one for each letter; null for a letter whose place is not known. */
+internal fun pressesAt(typed: String, points: List<SwipePoint?>): List<TapStreamBuffer.Entry> {
+    require(points.size == typed.length) { "${points.size} presses for ${typed.length} letters" }
+    return typed.indices.map { TapStreamBuffer.Entry(typed[it], points[it], isSpace = false) }
+}
+
+/** Made-up messages of ordinary words, as most of what anyone writes: beside them a few uses of a word are few. */
+internal fun PersonalTypingModel.Builder.addOrdinaryText() {
+    val words = TestLexiconAssets.en30kText.lineSequence().filter { line -> line.length > 1 && line.all { it in 'a'..'z' } }.take(500).toList()
+    var at = 0.0
+    repeat(400) { message ->
+        val text = List(10) {
+            at = (at + 0.6180339887) % 1.0
+            // As in any text, the first word of the list stands twice as often as the second.
+            words[words.size.toDouble().pow(at).toInt() - 1]
+        }
+        addTypedText(text.joinToString(" "), sessionId = 10_000L + message)
+    }
+}
+
+/** Three made-up messages, each of [words] between other words, so that those the dictionary lacks are learned. */
+internal fun PersonalTypingModel.Builder.addThreeUses(vararg words: String) = addUses(3, *words)
+
+/** As [addThreeUses], with only the first [count] messages. */
+internal fun PersonalTypingModel.Builder.addUses(count: Int, vararg words: String) {
+    words.forEachIndexed { i, word ->
+        for ((message, text) in listOf("the $word is here", "one $word more", "about $word again").take(count).withIndex()) {
+            addTypedText(text, sessionId = 20_000L + i * 3 + message)
+        }
     }
 }

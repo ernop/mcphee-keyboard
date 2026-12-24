@@ -8,6 +8,7 @@ import os
 import sqlite3
 import tempfile
 import unittest
+from pathlib import Path
 
 import importlib.util
 
@@ -643,6 +644,19 @@ class EvalTelemetryTests(unittest.TestCase):
             self.assertIn("'e': n=  6  mean_dx=+0.100", organic)
             self.assertNotIn("mean_dx=+0.400", organic)
             self.assertIn("'e': n=  5  mean_dx=+0.400", playground)
+
+    def test_the_report_knows_the_tables_of_every_version_in_use(self):
+        for path in Path(SCRIPT_DIR, "..", "eval", "telemetry-schema").glob("v*.json"):
+            schema = json.loads(path.read_text())
+            with self.subTest(version=schema["version"]), tempfile.TemporaryDirectory() as tmp:
+                db_path = os.path.join(tmp, "new.db")
+                conn = sqlite3.connect(db_path)
+                for sql in schema["create"]:
+                    conn.execute(sql)
+                conn.execute(f"PRAGMA user_version = {schema['version']}")
+                conn.commit()
+                conn.close()
+                self.assertIn(f"schema v{schema['version']}, PRAGMA user_version={schema['version']}", self._report(db_path))
 
     def test_presses_that_slid_from_another_key_are_left_out_of_aim_figures(self):
         with tempfile.TemporaryDirectory() as tmp:

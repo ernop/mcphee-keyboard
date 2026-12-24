@@ -111,6 +111,26 @@ sensitive flag and skip history. Password fields disable the editing row.
 - What the user set by hand stays until a letter is typed or the cursor moves, and a lock set by hand until
   the next tap or another field (`ShiftStateMachine`).
 
+### Current suggestion row
+
+While a word is typed, the words it could be stand under the right thumb, the best one at the far right. The row
+scrolls sideways when they do not fit.
+
+- **Filled with the blue of the Enter key** is the word that Space or a mark will write in place of the letters. An open
+  tool has the same look: it is what is in effect. The letters as typed stand to its left, unless they only name keys,
+  and a tap keeps them. Where Space leaves the letters, no word is filled or bold.
+- Enter writes the filled word too, except in address, e-mail and private fields, unless the letters only name keys,
+  and where no letter of the word was typed here. There it leaves the word as it stands (`WordEnd.Enter`).
+- **`↶` with the letters as typed**, on a plain chip left of the next words, is there when Space or a mark has just
+  written another word, until the next key. A tap puts the letters back and leaves the Space or mark. The filled chip
+  alone often comes too late to stop Space: in the recorded typing Space follows the last letter after 0.18 s on QWERTY
+  and 0.27 s on ten keys (medians). How else a change is taken back, and for how long the letters stay, is told in the
+  same place as how the word is chosen (below).
+- **Light blue** chips offer something else than another word for these letters: a shorthand or phrase to write out, two
+  words to join, the other readings of a swipe, a draft to insert.
+- How the word is chosen, and why the row and Space cannot differ, is described in
+  [KEYBOARD-VOCABULARY.md](KEYBOARD-VOCABULARY.md#how-the-word-is-chosen).
+
 ### Current dictation deck
 
 Dictation listens until Insert, Pause or Cancel. Its deck takes the place of the tools strip and the

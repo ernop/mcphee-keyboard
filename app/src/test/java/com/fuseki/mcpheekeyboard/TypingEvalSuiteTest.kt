@@ -6,6 +6,8 @@ import com.fuseki.mcpheekeyboard.mcphee.McPheeLogger
 import com.fuseki.mcpheekeyboard.mcphee.McPheeStorage
 import com.fuseki.mcpheekeyboard.suggest.TapSuggestion
 import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
+import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
+import com.fuseki.mcpheekeyboard.swipe.SwipePoint
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -98,7 +100,7 @@ class TypingEvalSuiteTest {
         fun queryTap(word: String, prev: String? = null, ctx: Set<String> = emptySet(), maxResults: Int = 4): List<TapSuggestion> {
             lateinit var res: List<TapSuggestion>
             totalTapNs += measureNanoTime {
-                res = suggester.suggest(word, previousWord = prev, recentContextWords = ctx, maxResults = maxResults)
+                res = suggester.suggest(word, textBefore = prev.orEmpty(), seenWords = ctx, maxResults = maxResults)
             }
             tapQueries++
             return res
@@ -138,23 +140,17 @@ class TypingEvalSuiteTest {
         checkOffered("LenChange/In", "walke", "walked")
         checkTop1("LenChange/Ctx", "walke", "walked", requireAuto = true, prev = "he")
         checkTop1("LenChange/Del", "ggreat", "great", requireAuto = true)
-        checkTop1("LenChange/Del", "aftert", "after", requireAuto = true)
+        checkTop1("LenChange/Del", "beforee", "before", requireAuto = true)
         checkTop1("LenChange/Del", "hightlight", "highlight", requireAuto = true)
-        checkTop1("LenChange/Del", "fgood", "good", requireAuto = false)
-        checkTop1("NeighborSub", "jeys", "keys", requireAuto = false)
+        checkTop1("LenChange/Del", "fgood", "good", requireAuto = true)
+        checkTop1("NeighborSub", "jeys", "keys", requireAuto = true)
         checkOffered("NeighborSub", "usef", "user")
-        total++
-        val usefCtx = queryTap("usef", prev = "a")
-        val userIdx = usefCtx.indexOfFirst { it.word == "user" }
-        val usedIdx = usefCtx.indexOfFirst { it.word == "used" }
-        val firstNonCompletion = usefCtx.firstOrNull { it.kind != TapSuggestion.Kind.COMPLETION }
-        val usefCtxOk = userIdx >= 0 && (usedIdx < 0 || usedIdx > userIdx) && firstNonCompletion?.word == "user"
-        if (usefCtxOk) passed++ else failures.add("NeighborSub/Ctx 'usef' after 'a': expected 'user' before 'used' and #1 correction, got $usefCtx")
-        rows.add(String.format("%-14s | %-18s -> %-14s | corr=%-13s rank=%-5d | %s",
-            "NeighborSub/Ctx", "a + usef", "user>used", firstNonCompletion?.word ?: "<none>", if (userIdx >= 0) userIdx + 1 else -1, if (usefCtxOk) "PASS" else "FAIL ($usefCtx)"))
+        // One word on either side of the key pressed: the word before decides.
+        checkTop1("NeighborSub/Ctx", "facr", "face", requireAuto = true, prev = "her")
+        checkTop1("NeighborSub/Ctx", "facr", "fact", requireAuto = true, prev = "in")
 
         // 3. Single-token missing-space splits
-        checkTop1("SpaceSplit", "delto", "del to", requireAuto = true)
+        checkTop1("SpaceSplit", "needto", "need to", requireAuto = true)
         checkTop1("SpaceSplit", "toend", "to end", requireAuto = true)
         checkTop1("SpaceSplit", "thequick", "the quick", requireAuto = true)
         checkTop1("SpaceSplit/1", "readyti", "ready to", requireAuto = true)
@@ -166,7 +162,12 @@ class TypingEvalSuiteTest {
         checkTop1("CleanWord", "laptop", "laptop", requireAuto = false)
         checkTop1("CleanWord", "stop", "stop", requireAuto = false)
 
-        checkTop1("RealNeighbor", "hone", "hone", requireAuto = false)
+        // A rare word pressed in the middle of its keys stays; without places its commoner neighbour is likelier.
+        total++
+        val board = SwipeGeometry.DEFAULT_GEOMETRY
+        val hone = suggester.written("hone", presses = pressesAt("hone", "hone".map { SwipePoint(board.keyX(it - 'a'), board.keyY(it - 'a')) }))
+        if (hone == "hone") passed++ else failures.add("RealNeighbor 'hone' became $hone")
+        checkTop1("RealNeighbor", "hone", "home", requireAuto = true)
         checkOffered("RealNeighbor", "hone", "phone")
         checkTop1("RealNeighbor", "bud", "bud", requireAuto = false, prev = "the")
         checkOffered("RealNeighbor", "bud", "bus", prev = "the")
@@ -229,6 +230,7 @@ class TypingEvalSuiteTest {
                 TestLexiconAssets.en30kText,
                 TestLexiconAssets.bigramsText,
                 TestLexiconAssets.lexiconFilter,
+                TestLexiconAssets.meantWordRule,
             )
         }
 

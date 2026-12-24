@@ -2,7 +2,8 @@
 
 Standalone Android input method (`com.fuseki.mcpheekeyboard`) written in native
 Kotlin + Rust JNI (ART AOT compiled + native `libharper_jni.so`, zero JavaScript/QuickJS runtime), combining precision-tap
-(`TapWordSuggester` with proper-noun adaptation, Bayesian collision preference learning, and Harper grammar tie-breaking),
+(`TapWordSuggester`: one rule fitted to recorded typing, `MeantWord`, chooses the word that Space writes, and the row of
+suggestions marks it beforehand),
 offline slide QWERTY (`SwipeDecoder`), persistent manual-stop buffered voice dictation (`VoiceDictationController`),
 in-app `KeyboardTrainerActivity` (`DRILL` telemetry isolated from personal models), persistent SQLite clipboard
 history (text + images), a 21-layout canonical catalog (`C<N> = 26 - letterKeyCount`, geometry-only `geometry_id`,
@@ -76,6 +77,14 @@ Run from the repository root:
 # Score the decoder on every word typed on the phone lately, including words outside the dictionaries
 python3 scripts/score-typed-words.py --days 3
 
+# Replay every recorded word through the Space check with its real presses (--since/--until: only some days;
+# --truth: the words that were really meant; --against: word by word against another run's --candidates file)
+python3 scripts/replay-space.py --phone-words <copy of the phone's mcphee_personal_knowledge.db>
+
+# Fit the numbers by which Space chooses a word (app/src/main/assets/meant-word-rule.json) to the same words and
+# print how they do on days they do not come from; before that, read docs/KEYBOARD-VOCABULARY.md on fitting again
+python3 scripts/fit-meant-word.py --phone-words <the same> --truth <file of meant words> --later <day>
+
 # Re-run offline analysis against the latest pulled Android database
 python3 scripts/eval-telemetry.py eval/data/latest.db
 
@@ -125,7 +134,9 @@ python3 ../mybrowser/utilities/pc-typing-telemetry/eval_pc_telemetry.py
   on reverts/undos), monotonic `event_mono_ms`, and the `outcome` the field showed after the edit:
   `applied`, `no_op`, `editor_rejected`, `unverified`, or `aborted*` when nothing was sent. An edit
   goes through `replaceAroundCaretVerified` or `replacePlannedVerified`, and a dictation through
-  `commitVoiceDictation`, which read the field back; an editor's `true` proves nothing. Whenever
+  `commitVoiceDictation`, which read the field back; an editor's `true` proves nothing. The row of the
+  key or tapped suggestion that ended a word says how the rule decided (`rule_json`, a `RuleVerdict`), so that
+  `scripts/replay-space.py` can hold the replay against it. Whenever
   adding/editing a `QwertyDesign`, regenerate
   `eval/layout-geometry.json` (`LayoutGeometryParityTest` enforces Kotlin↔Python parity). A change
   to the telemetry tables gets a new version and step in `TelemetrySchema.kt` and its exported

@@ -3,14 +3,12 @@ package com.fuseki.mcpheekeyboard
 import com.fuseki.mcpheekeyboard.mcphee.HarperGrammarBridge
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel.FieldCaps
-import com.fuseki.mcpheekeyboard.suggest.TapSuggestion
 import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
 import com.fuseki.mcpheekeyboard.swipe.SwipeDecoder
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
 import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -20,6 +18,7 @@ class ProperNounAndCollisionLearningTest {
         en30kText = TestLexiconAssets.en30kText,
         bigramsText = TestLexiconAssets.bigramsText,
         lexiconFilter = TestLexiconAssets.lexiconFilter,
+        rule = TestLexiconAssets.meantWordRule,
         commonNamesText = TestLexiconAssets.commonNamesText,
     )
 
@@ -47,15 +46,8 @@ class ProperNounAndCollisionLearningTest {
         val suggester = newSuggester()
         suggester.updateUserLists(customWords = listOf("SpaceX"), ignoredWords = emptyList())
 
-        // Lowercase typed form should trigger boundary auto-restore to canonical "SpaceX".
-        assertTrue(
-            "Lowercase custom proper noun must request boundary check",
-            suggester.needsBoundaryAutoCorrectCheck("spacex", "standard", emptySet()),
-        )
-        assertFalse(
-            "Already-canonical custom proper noun needs no boundary check",
-            suggester.needsBoundaryAutoCorrectCheck("SpaceX", "standard", emptySet()),
-        )
+        assertEquals("SpaceX", suggester.written("SpaceX"))
+        // Space restores the capitals of the lowercase form.
         val restored = suggester.suggestForBoundary("spacex")
         assertEquals("SpaceX", restored.firstOrNull()?.word)
         assertTrue("spacex -> SpaceX should auto-commit", restored.first().autoCommit)
@@ -63,7 +55,7 @@ class ProperNounAndCollisionLearningTest {
         // Contrasting cases: ALL-CAPS and session-reverted must NOT auto-commit.
         val allCaps = suggester.suggestForBoundary("SPACEX")
         assertFalse("SPACEX must not auto-commit to SpaceX", allCaps.any { it.autoCommit && it.word == "SpaceX" })
-        val reverted = suggester.suggestForBoundary("spacex", sessionReverted = setOf("spacex"))
+        val reverted = suggester.suggestForBoundary("spacex", kept = true)
         assertFalse("Session-reverted spacex must not auto-commit", reverted.any { it.autoCommit && it.word == "SpaceX" })
 
         // Fuzzy typo recovery and prefix completion.
@@ -76,13 +68,13 @@ class ProperNounAndCollisionLearningTest {
         val c16Geom = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.COMPACT_16_ASTRA)
         suggester.updateLayoutGeometry(c16Geom)
         val (mergedRaw, mergedPts) = c16AstraPrimaryString("spacex")
-        val mergedRes = suggester.suggestForBoundary(mergedRaw, tapPoints = mergedPts)
+        val mergedRes = suggester.suggestForBoundary(mergedRaw, presses = pressesAt(mergedRaw, mergedPts))
         assertTrue(
             "C16 Astra merged taps '$mergedRaw' should decode SpaceX, got $mergedRes",
             mergedRes.any { it.word == "SpaceX" },
         )
         val (mergedPrefixRaw, mergedPrefixPts) = c16AstraPrimaryString("spac")
-        val mergedPrefix = suggester.suggest(mergedPrefixRaw, tapPoints = mergedPrefixPts)
+        val mergedPrefix = suggester.suggest(mergedPrefixRaw, presses = pressesAt(mergedPrefixRaw, mergedPrefixPts))
         assertTrue(
             "C16 Astra merged prefix '$mergedPrefixRaw' should suggest SpaceX, got $mergedPrefix",
             mergedPrefix.any { it.word == "SpaceX" },
@@ -132,7 +124,7 @@ class ProperNounAndCollisionLearningTest {
         // Verify 'year' and 'hear' truly collide on C16 Astra (H and Y share the HUY key).
         assertEquals(raw, c16AstraPrimaryString("hear").first)
 
-        val baseline = suggester.suggestForBoundary(raw, tapPoints = pts)
+        val baseline = suggester.suggestForBoundary(raw, presses = pressesAt(raw, pts))
         assertEquals("Baseline rank 0 on C16 Astra should be 'year', got $baseline", "year", baseline.firstOrNull()?.word)
         assertTrue("Baseline candidates must include 'hear', got $baseline", baseline.any { it.word == "hear" })
 
@@ -157,7 +149,7 @@ class ProperNounAndCollisionLearningTest {
             preferHearModel.signedPairwisePreferenceBits("hear", "year") > 1.0f,
         )
         suggester.updatePersonalModel(preferHearModel)
-        val reordered = suggester.suggestForBoundary(raw, tapPoints = pts)
+        val reordered = suggester.suggestForBoundary(raw, presses = pressesAt(raw, pts))
         assertEquals("After 3 choices, 'hear' must move ahead of 'year', got $reordered", "hear", reordered.firstOrNull()?.word)
 
         // Now user later picks 'year' over 'hear' 5 times -> recency decay flips rank 0 back to 'year'.
@@ -190,7 +182,7 @@ class ProperNounAndCollisionLearningTest {
         }
         val flipBackModel = flipBackBuilder.build()
         suggester.updatePersonalModel(flipBackModel)
-        val flipped = suggester.suggestForBoundary(raw, tapPoints = pts)
+        val flipped = suggester.suggestForBoundary(raw, presses = pressesAt(raw, pts))
         assertEquals("Recency decay must flip rank 0 back to 'year', got $flipped", "year", flipped.firstOrNull()?.word)
 
         // Auto-correct revert also teaches pairwise preference for the restored word.
@@ -224,7 +216,7 @@ class ProperNounAndCollisionLearningTest {
     }
 
     @Test
-    fun harperGrammarTieBreakerDisambiguatesMergedKeyCollisionsBySyntax() {
+    fun theWordBeforeAndTheNextOneTellWordsOfTheSameKeysApart() {
         val ver = HarperGrammarBridge.ensureLoaded()
         assertTrue("Expected harper-core version, got $ver", ver.startsWith("harper-core-"))
 
@@ -237,36 +229,13 @@ class ProperNounAndCollisionLearningTest {
         suggester.updateLayoutGeometry(c16Geom)
 
         val (hyRaw, hyPts) = c16AstraPrimaryString("year")
-        val afterThis = suggester.suggestForBoundary(
-            rawWord = hyRaw,
-            previousWord = "this",
-            tapPoints = hyPts,
-            prefixClause = "this",
-            grammarScorer = HarperGrammarBridge::scoreCandidates,
-        )
-        assertEquals("'this [year/hear]' should prefer 'year', got $afterThis", "year", afterThis.firstOrNull()?.word)
+        assertEquals("year", suggester.written(hyRaw, "this ", pressesAt(hyRaw, hyPts)))
+        assertEquals("hear", suggester.written(hyRaw, "I can ", pressesAt(hyRaw, hyPts)))
 
-        val afterCan = suggester.suggestForBoundary(
-            rawWord = hyRaw,
-            previousWord = "can",
-            tapPoints = hyPts,
-            prefixClause = "I can",
-            grammarScorer = HarperGrammarBridge::scoreCandidates,
-        )
-        assertEquals("'I can [year/hear]' should prefer 'hear', got $afterCan", "hear", afterCan.firstOrNull()?.word)
-
-        val (rwRaw, rwPts) = c16AstraPrimaryString("wide")
-        assertEquals(rwRaw, c16AstraPrimaryString("ride").first)
-        val wideRoad = suggester.suggestForBoundary(
-            rawWord = rwRaw,
-            previousWord = "a",
-            tapPoints = rwPts,
-            prefixClause = "a",
-            suffixClause = "road",
-            grammarScorer = HarperGrammarBridge::scoreCandidates,
-        )
-        assertNotNull(wideRoad.firstOrNull())
-        assertEquals("'a [ride/wide] road' should prefer 'wide', got $wideRoad", "wide", wideRoad.firstOrNull()?.word)
+        // The next word tells more, once it is typed (KeyboardService.updateRetrospectiveCollisionAfterSpace).
+        assertEquals(c16AstraPrimaryString("wide").first, c16AstraPrimaryString("ride").first)
+        val (ride, wide) = HarperGrammarBridge.scoreCandidates("a", "road", listOf("ride", "wide")).toList()
+        assertTrue("a wide road ($wide) must beat a ride road ($ride)", wide < ride)
     }
 
     @Test
@@ -385,93 +354,27 @@ class ProperNounAndCollisionLearningTest {
     }
 
     @Test
-    fun aNameTheKeysSpellExactlyIsNotWrittenOverAnOrdinaryWordScoredAsWell() {
-        // On C16X Local, e and w share a key: "ees" pressed there spells the name Wes exactly, and
-        // "we" and "was" are one press away. The tiers show the name first; Space writes it only
-        // when no ordinary word offered scores within the auto margin of it.
-        val design = PrefsStore.QwertyDesign.COMPACT_16_LOCAL
-        val geom = KeyboardLayout.computeKeyGeometry(design)
+    fun aNameTheKeysSpellExactlyGivesWayToAWordTheUserWrites() {
+        // On C16X Local, e and w share a key: "ees" pressed there spells the name Wes exactly, and "was" is one press away.
+        val geom = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.COMPACT_16_LOCAL)
         assertTrue(geom.sameKey('e', 'w'))
         assertFalse(geom.sameKey('e', 'a'))
-        val typed = HashMap<Char, Char>()
-        for (k in KeyboardLayout.QWERTY.getRows(false, design).flatten()) {
-            val p = k.primaryLetter ?: continue
-            for (ch in k.representedLetters()) typed[ch] = p
-        }
-        val raw = "wes".map { typed.getValue(it) }.joinToString("")
-        val taps = "wes".map { SwipePoint(geom.keyX(it - 'a'), geom.keyY(it - 'a')) }
+        val raw = "wes".map { geom.tapLetterOf(it) }.joinToString("")
+        val presses = pressesAt(raw, "wes".map { SwipePoint(geom.keyX(it - 'a'), geom.keyY(it - 'a')) })
 
         // With nothing known of the user, the name the keys spell leads every ordinary word.
         val bare = newSuggester().also { it.updateLayoutGeometry(geom) }
-        val bareResult = bare.suggestForBoundary(raw, tapPoints = taps)
-        assertEquals("Wes", bareResult.first().word)
-        assertTrue("a name well ahead is still written", bareResult.first().autoCommit)
+        assertEquals("Wes", bare.written(raw, presses = presses))
 
-        // The user's own typing makes "we" and "was" score at least as well as the name.
         val suggester = newSuggester().also { it.updateLayoutGeometry(geom) }
         val builder = PersonalTypingModel.Builder { w -> suggester.isVerifiedWord(w) }
         val texts = listOf("we said it was late", "we knew it was here", "it was what we had", "we thought it was fine")
-        for (i in 0 until 400) builder.addTypedText(texts[i % texts.size], i + 1L, PersonalTypingModel.TextSource.SESSION_FINAL_TEXT)
+        for (i in 0 until 40) builder.addTypedText(texts[i % texts.size], i + 1L, PersonalTypingModel.TextSource.SESSION_FINAL_TEXT)
         suggester.updatePersonalModel(builder.build())
-        for (previous in listOf(null, "with")) {
-            val result = suggester.suggestForBoundary(raw, previousWord = previous, tapPoints = taps)
-            val shown = result.map { it.word }
-            assertEquals("the name stays first after $previous: $shown", "Wes", shown.first())
-            assertTrue("both words stay offered after $previous: $shown", shown.containsAll(listOf("we", "was")))
-            assertFalse("Space writes no word after $previous: $result", result.any { it.autoCommit })
+        for (before in listOf("", "with ")) {
+            val decision = suggester.decide(raw, before, presses = presses)
+            assertEquals("after '$before'", "was", decision.written)
+            assertTrue("the name stays offered after '$before'", decision.row.any { it.word == "Wes" })
         }
-
-        // A capital typed mid-sentence asks for the name; one the field put there does not.
-        val capitalRaw = raw.replaceFirstChar { it.uppercaseChar() }
-        val capital = suggester.suggestForBoundary(capitalRaw, previousWord = "with", tapPoints = taps)
-        assertEquals("Wes", capital.first().word)
-        assertTrue("a deliberate capital still writes the name", capital.first().autoCommit)
-        val automatic = suggester.suggestForBoundary(capitalRaw, previousWord = "with", tapPoints = taps, leadingCapsAreAutomatic = true)
-        assertEquals("Wes", automatic.first().word)
-        assertFalse("an automatic capital is no request for the name: $automatic", automatic.any { it.autoCommit })
-    }
-
-    @Test
-    fun aGrammarBonusToTheNamesAloneDoesNotWriteANameOverAnOrdinaryWord() {
-        // On C16X Local `dan` spells the names Dan and Han exactly. Grammar rescores only the close
-        // candidates of the top tier, both names; an ordinary word in a lower tier gets no score
-        // from it, so its bonus to the names does not count against the ordinary words.
-        val design = PrefsStore.QwertyDesign.COMPACT_16_LOCAL
-        val geom = KeyboardLayout.computeKeyGeometry(design)
-        val typed = HashMap<Char, Char>()
-        for (k in KeyboardLayout.QWERTY.getRows(false, design).flatten()) {
-            val p = k.primaryLetter ?: continue
-            for (ch in k.representedLetters()) typed[ch] = p
-        }
-        val raw = "dan".map { typed.getValue(it) }.joinToString("")
-        val taps = "dan".map { SwipePoint(geom.keyX(it - 'a'), geom.keyY(it - 'a')) }
-        fun suggester(ordinaryTexts: Int): TapWordSuggester {
-            val suggester = newSuggester().also { it.updateLayoutGeometry(geom) }
-            val builder = PersonalTypingModel.Builder { w -> suggester.isVerifiedWord(w) }
-            val texts = listOf("more than an hour", "better than an apple", "less than an inch", "rather than an end")
-            for (i in 0 until ordinaryTexts) builder.addTypedText(texts[i % texts.size], i + 1L, PersonalTypingModel.TextSource.SESSION_FINAL_TEXT)
-            suggester.updatePersonalModel(builder.build())
-            return suggester
-        }
-        fun graded(s: TapWordSuggester): Pair<List<String>, List<TapSuggestion>> {
-            var scored = emptyList<String>()
-            val result = s.suggestForBoundary(
-                raw, previousWord = "with", tapPoints = taps, prefixClause = "I went with ",
-                grammarScorer = { _, _, c -> scored = c; FloatArray(c.size) { i -> if (c[i][0].isUpperCase()) -2.5f else 0f } },
-            )
-            return scored to result
-        }
-
-        val (bareScored, bare) = graded(suggester(0))
-        assertEquals(listOf("Dan", "Han"), bareScored)
-        assertTrue("with nothing known of the user the name leads and is written: $bare", bare.first().autoCommit)
-
-        val typing = suggester(1600)
-        val plain = typing.suggestForBoundary(raw, previousWord = "with", tapPoints = taps, prefixClause = "I went with ")
-        assertEquals("Dan", plain.first().word)
-        assertFalse("`an` and `than` score close to the name: $plain", plain.any { it.autoCommit })
-        val (scored, result) = graded(typing)
-        assertEquals("grammar rescored the two names", listOf("Dan", "Han"), scored)
-        assertFalse("a bonus to the names alone writes no name: $result", result.any { it.autoCommit })
     }
 }

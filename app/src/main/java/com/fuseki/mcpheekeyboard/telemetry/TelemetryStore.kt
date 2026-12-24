@@ -194,13 +194,16 @@ data class TrainingKeyStatRecord(
  *   box belong to (`KeyboardLayout.geometryId`; NULL off the letter layout and before v7).
  *   `key_code`, `key_label` and the key box name the key a press ended on; `down_x/y` is where the finger
  *   went down. `key_changed` is 1 when that was on another key and the finger slid onto this one, 0 when it
- *   was on this key, NULL on a slide trace and before v9. A changed press has no canonical position
+ *   was on this key, NULL on a slide trace and before v9. A changed press has no canonical position.
+ *   `rule_json` on the row of a key that ended a word (`boundary`, `enter`) is how the rule decided about
+ *   that word (`RuleVerdict`); NULL where it was not asked, and before v10
  * - `correction_events`: every auto-correct, suggestion accept, swipe, voice commit, McPhee fix,
  *   and revert/undo linked causally via `operation_id` and `target_operation_id` with monotonic
  *   timing, real `latency_ms`, active layout/config, and `outcome` / `error_code`: what the field
  *   showed after the edit (`applied`, `no_op`, `unverified`), `editor_rejected`, or `aborted*` when
  *   nothing was sent to it. Before v9 `applied` in rows of swipes (and their alternatives and
- *   reverts), next words, word deletions, and McPhee and AI edits is only the editor's return value
+ *   reverts), next words, word deletions, and McPhee and AI edits is only the editor's return value.
+ *   `rule_json` as in `key_events`, for a word that a tapped suggestion ended
  * - `ui_events`: every button click, chip tap, drawer tab switch, and dismiss with monotonic timing
  * - `draft_commits`: one border-scrubbed draft per message, with its `message_id`: `enter_send`,
  *   with the editor action `outcome` (`applied` / `editor_rejected`; NULL for the others),
@@ -421,6 +424,7 @@ class TelemetryStore private constructor(context: Context, private val damaged: 
         cancelTargetCode: Int? = null,
         geometryId: String? = null,
         keyChanged: Boolean? = null,
+        ruleJson: String?,
     ): Long {
         val values = ContentValues().apply {
             put("session_id", sessionId)
@@ -478,6 +482,7 @@ class TelemetryStore private constructor(context: Context, private val damaged: 
             if (cancelTargetCode != null) put("cancel_target_code", cancelTargetCode)
             if (geometryId != null) put("geometry_id", geometryId)
             if (keyChanged != null) put("key_changed", if (keyChanged) 1 else 0)
+            if (ruleJson != null) put("rule_json", ruleJson)
         }
         return writableDatabase.insertOrThrow(TABLE_KEY_EVENTS, null, values)
     }
@@ -535,6 +540,7 @@ class TelemetryStore private constructor(context: Context, private val damaged: 
         numberRow: Boolean? = null,
         eventMonoMs: Long? = null,
         messageId: String? = null,
+        ruleJson: String?,
     ): Long {
         val values = ContentValues().apply {
             put("session_id", sessionId)
@@ -558,6 +564,7 @@ class TelemetryStore private constructor(context: Context, private val damaged: 
             if (numberRow != null) put("number_row", if (numberRow) 1 else 0)
             if (eventMonoMs != null) put("event_mono_ms", eventMonoMs)
             if (messageId != null) put("message_id", messageId)
+            if (ruleJson != null) put("rule_json", ruleJson)
         }
         return writableDatabase.insertOrThrow(TABLE_CORRECTION_EVENTS, null, values)
     }

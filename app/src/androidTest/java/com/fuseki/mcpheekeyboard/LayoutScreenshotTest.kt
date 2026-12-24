@@ -111,6 +111,7 @@ class LayoutScreenshotTest {
 
         val sampleSuggestions = listOf(
             TapSuggestion("everything", autoCommit = true, kind = TapSuggestion.Kind.CORRECTION),
+            TapSuggestion("egerhthing", autoCommit = false, kind = TapSuggestion.Kind.LITERAL),
             TapSuggestion("everyday", autoCommit = false, kind = TapSuggestion.Kind.COMPLETION),
         )
 

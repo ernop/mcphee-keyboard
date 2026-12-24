@@ -2,26 +2,32 @@
 
 - **Observed on:** Build `a3a4477` (Screenshots 5 & 6)
 - **Example input:** `... that id love to ... I've got s pickleball event ...` (intended: `that I'd love`, `got a pickleball event`)
-- **Status:** Fixed for `s` and `id`; other lone letters and contractions open
+- **Status:** Lone letters and contractions are weighed at Space like any other word
 
 ## Current rules
 
-- **Space** writes `a` for a lone `s` after a word that `a` often follows (`got`, `into`), on boards where the two
-  keys are side by side. After a number, a bracket or a word like `the`, and before punctuation, `s` stays
-  (`TapWordSuggester.isSlipForA`).
+- **Space** weighs every word that could be meant, one of a single letter too ("How the word is chosen" in
+  [KEYBOARD-VOCABULARY.md](../KEYBOARD-VOCABULARY.md)): `a` or `I` takes the place of a lone letter beside it when
+  the press was near the edge between the two keys and the word often follows the one before. `id`, `its` or `were`
+  become `I'd`, `it's` or `we're` the same way, by the word before them.
 - **The checker** changes `s` to `a` only between two words that `a` stands between (`McPheeEngine.isPlaceForA`),
   and `id` to `I'd` only before a verb and not after a word like `user` or `your`.
 
-Until 2026-12-23 every lone `s` became `a`, also in `(s)`. Measured on the user's own texts (2026-12-23), with
-every lone letter read as if `s` had been typed there:
+Until 2026-12-23 every lone `s` became `a`, also in `(s)`; then, until 2026-12-24, only after words that `a` often
+follows, wherever the key was pressed. Measured on the user's own texts (2026-12-24), as if `s` had been typed for
+every lone letter there, by where the press was on the way from the middle of `s` to the middle of `a`:
 
-| Letter in the text | Space writes `a` | Checker reads `a` |
-|---|---:|---:|
-| `a` | 492 of 663 | 510 of 615 |
-| another letter | 14 of 129 | 4 of 98 |
-| `s` | 0 of 16 | 0 of 28 |
+| Letter in the text | Space writes `a`: up to 0.3 | 0.35 | 0.4 | 0.45 |
+|---|---:|---:|---:|---:|
+| `a` | 8 of 1,071 | 182 | 586 | 784 |
+| another letter | 0 of 245 | 2 | 14 | 34 |
+| `s` | 0 of 29 | 4 | 4 | 4 |
 
-The checker's first two rows count letters between two words; elsewhere it changes none. Its `id` rule is unchanged:
+The recording has 10 lone letters typed for `a` or `I` on boards with one letter per key: Space corrects one of them,
+the rule before none. Of 21 others typed there it changes one.
+
+What the checker reads as `a` (2026-12-23, letters between two words; elsewhere it changes none): 510 of 615 `a`, 4 of
+98 other letters, 0 of 28 `s`. Its `id` rule is unchanged:
 it applies to 8 of the 17 `id` in those texts, all meant as `I'd`, and misreads 2 of 329 nouns used like `id`
 (`name`, `number`).
 

@@ -7,7 +7,6 @@ import com.fuseki.mcpheekeyboard.swipe.SwipePoint
 import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -19,7 +18,7 @@ class SavedWordOnMergedKeysTest {
 
     private fun suggester(design: PrefsStore.QwertyDesign): Pair<TapWordSuggester, KeyGeometry> {
         val geom = KeyboardLayout.computeKeyGeometry(design)
-        val s = TapWordSuggester.fromAssets(TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter)
+        val s = TapWordSuggester.fromAssets(TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter, TestLexiconAssets.meantWordRule)
         s.updateLayoutGeometry(geom, TouchCalibration.EMPTY)
         return s to geom
     }
@@ -34,8 +33,8 @@ class SavedWordOnMergedKeysTest {
         return word.map { typed.getValue(it) }.joinToString("") to word.map { SwipePoint(geom.keyX(it - 'a'), geom.keyY(it - 'a')) }
     }
 
-    private fun spaceWrites(s: TapWordSuggester, raw: String, taps: List<SwipePoint>, previous: String?): String {
-        val res = s.suggestForBoundary(raw, previousWord = previous, tapPoints = taps)
+    private fun spaceWrites(s: TapWordSuggester, raw: String, taps: List<SwipePoint>, previous: String): String {
+        val res = s.suggestForBoundary(raw, textBefore = previous, presses = pressesAt(raw, taps))
         return res.firstOrNull()?.takeIf { it.autoCommit }?.word ?: raw
     }
 
@@ -43,11 +42,11 @@ class SavedWordOnMergedKeysTest {
     fun anIgnoredSpellingOfTheTypedLettersDoesNotHoldBackTheWordTheKeysMean() {
         val design = PrefsStore.QwertyDesign.COMPACT_16_ASTRA
         val (s, geom) = suggester(design)
-        val (raw, taps) = type(design, geom, "hey")
-        assertNotEquals("the fixture needs merged letters", "hey", raw)
-        assertEquals("hey", spaceWrites(s, raw, taps, previous = "oh"))
+        val (raw, taps) = type(design, geom, "shop")
+        assertTrue("the fixture needs letters that spell another word", raw != "shop" && s.isVerifiedWord(raw))
+        assertEquals("shop", spaceWrites(s, raw, taps, previous = "oh"))
         s.updateUserLists(customWords = emptyList(), ignoredWords = listOf(raw))
-        assertEquals("hey", spaceWrites(s, raw, taps, previous = "oh"))
+        assertEquals("shop", spaceWrites(s, raw, taps, previous = "oh"))
     }
 
     @Test
@@ -56,6 +55,7 @@ class SavedWordOnMergedKeysTest {
         val (s, geom) = suggester(design)
         val (raw, taps) = type(design, geom, "you")
         val learned = PersonalTypingModel.Builder(s::isVerifiedWord).apply {
+            addOrdinaryText()
             for ((i, before) in listOf("well", "and", "so", "but").withIndex()) {
                 addTypedText("$before $raw ${listOf("then", "now", "too", "again")[i]}", sessionId = i + 1L)
             }

@@ -8,7 +8,7 @@ package com.fuseki.mcpheekeyboard.telemetry
  * [VERSION] and a new [Step].
  */
 object TelemetrySchema {
-    const val VERSION = 9
+    const val VERSION = 10
 
     const val TABLE_SESSIONS = "typing_sessions"
     const val TABLE_KEY_EVENTS = "key_events"
@@ -133,7 +133,8 @@ object TelemetrySchema {
             cancel_reason TEXT,
             cancel_target_code INTEGER,
             geometry_id TEXT,
-            key_changed INTEGER
+            key_changed INTEGER,
+            rule_json TEXT
         )
         """.trimIndent(),
         """
@@ -159,7 +160,8 @@ object TelemetrySchema {
             touch_adapt_mode TEXT,
             number_row INTEGER,
             event_mono_ms INTEGER,
-            message_id TEXT
+            message_id TEXT,
+            rule_json TEXT
         )
         """.trimIndent(),
     )
@@ -473,6 +475,14 @@ object TelemetrySchema {
                 Column(TABLE_TRAINING_RESULTS, "letter_presses_right INTEGER"),
             ),
             statements = listOf(VoiceDictationTable.CREATE),
+        ),
+        Step(
+            version = 10,
+            // How the word was chosen that a key or a tapped suggestion ended.
+            columns = listOf(
+                Column(TABLE_KEY_EVENTS, "rule_json TEXT"),
+                Column(TABLE_CORRECTION_EVENTS, "rule_json TEXT"),
+            ),
         ),
     )
 

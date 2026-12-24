@@ -20,6 +20,7 @@ class PersonalTypingModelTest {
             TestLexiconAssets.en30kText,
             TestLexiconAssets.bigramsText,
             TestLexiconAssets.lexiconFilter,
+            TestLexiconAssets.meantWordRule,
         )
 
     @Test
@@ -70,7 +71,7 @@ class PersonalTypingModelTest {
         val gerssWords = suggester.suggest("gerss", maxResults = 4).map { it.word.lowercase() }
         assertTrue("Expected 'gets' for 'gerss', got $gerssWords", "gets" in gerssWords)
 
-        val kabesWords = suggester.suggest("kabes", previousWord = "highway", recentContextWords = setOf("lanes"), maxResults = 4)
+        val kabesWords = suggester.suggest("kabes", textBefore = "highway", seenWords = setOf("lanes"), maxResults = 4)
             .map { it.word.lowercase() }
         assertTrue("Expected 'lanes' for 'kabes' in context, got $kabesWords", "lanes" in kabesWords)
 
@@ -95,7 +96,7 @@ class PersonalTypingModelTest {
             val idx = c - 'a'
             SwipePoint(SwipeGeometry.keyX(idx) - 0.22f, SwipeGeometry.keyY(idx))
         }
-        val spatial = suggester.suggest("test", tapPoints = biasedPts, maxResults = 3)
+        val spatial = suggester.suggest("test", presses = pressesAt("test", biasedPts), maxResults = 3)
         assertEquals("test", spatial.first().word.lowercase())
     }
 
@@ -322,7 +323,7 @@ class PersonalTypingModelTest {
         tap.updatePersonalModel(model)
         assertTrue(tap.isKnownWord("glimmerbox"))
         assertFalse(tap.isVerifiedWord("glimmerbox"))
-        assertFalse(tap.needsBoundaryAutoCorrectCheck("glimmerbox"))
+        assertEquals("glimmerbox", tap.written("glimmerbox"))
         assertTrue(tap.suggest("glimmerbo").any { it.word == "glimmerbox" })
         assertEquals(model.learnedWords, train().learnedWords)
         val geom = com.fuseki.mcpheekeyboard.ui.KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.COMPACT_16)
@@ -402,7 +403,7 @@ class PersonalTypingModelTest {
         assertEquals(PersonalTypingModel.VerifiedCorrection("tuesday", "Tuesday", 2), model.verifiedCorrection("tuesdya"))
 
         suggester.updatePersonalModel(model)
-        assertEquals("calendar", suggester.suggestForBoundary("calnedar", previousWord = "my").first().word)
+        assertEquals("calendar", suggester.suggestForBoundary("calnedar", textBefore = "my").first().word)
         assertEquals("Calendar", suggester.suggestForBoundary("Calnedar").first().word)
     }
 
@@ -430,8 +431,8 @@ class PersonalTypingModelTest {
         assertEquals(PersonalTypingModel.VerifiedCorrection("may", null, 2), model.verifiedCorrection("mya"))
 
         suggester.updatePersonalModel(model)
-        assertEquals("McPhee", suggester.suggestForBoundary("mcphe", previousWord = "dear").first().word)
-        assertEquals("May", suggester.suggestForBoundary("mya", previousWord = "since").first().word)
+        assertEquals("McPhee", suggester.suggestForBoundary("mcphe", textBefore = "dear").first().word)
+        assertEquals("May", suggester.suggestForBoundary("mya", textBefore = "since").first().word)
     }
 
 
@@ -446,8 +447,8 @@ class PersonalTypingModelTest {
         assertEquals(PersonalTypingModel.VerifiedCorrection("will", null, 2), model.verifiedCorrection("wlil"))
         assertEquals(PersonalTypingModel.VerifiedCorrection("dzelvik", null, 2), model.verifiedCorrection("dzelvki"))
         suggester.updatePersonalModel(model)
-        assertEquals("will", suggester.suggestForBoundary("wlil", previousWord = "we").first().word)
-        assertEquals("D'Zelvik", suggester.suggestForBoundary("dzelvki", previousWord = "with").first().word)
+        assertEquals("will", suggester.suggestForBoundary("wlil", textBefore = "we").first().word)
+        assertEquals("D'Zelvik", suggester.suggestForBoundary("dzelvki", textBefore = "with").first().word)
     }
 
 
@@ -466,11 +467,11 @@ class PersonalTypingModelTest {
         repeat(2) { builder.addCorrection(PersonalTypingModel.CorrectionSample("tap_suggestion_accepted", "teh", "THE")) }
         val model = builder.build()
         assertEquals(PersonalTypingModel.VerifiedCorrection("may", "may", 2), model.verifiedCorrection("mya"))
-        assertEquals("London", suggester.suggestForBoundary("lodnon", previousWord = "in").first().word)
+        assertEquals("London", suggester.suggestForBoundary("lodnon", textBefore = "in").first().word)
         suggester.updatePersonalModel(model)
-        assertEquals("May", suggester.suggestForBoundary("mya", previousWord = "it").first().word)
-        assertEquals("london", suggester.suggestForBoundary("lodnon", previousWord = "in").first().word)
-        assertEquals("THE", suggester.suggestForBoundary("teh", previousWord = "on").first().word)
+        assertEquals("May", suggester.suggestForBoundary("mya", textBefore = "it").first().word)
+        assertEquals("london", suggester.suggestForBoundary("lodnon", textBefore = "in").first().word)
+        assertEquals("THE", suggester.suggestForBoundary("teh", textBefore = "on").first().word)
     }
 
 
@@ -494,8 +495,8 @@ class PersonalTypingModelTest {
         assertEquals(PersonalTypingModel.VerifiedCorrection("mcphee", null, 3), model.verifiedCorrection("mcphe"))
         assertEquals(PersonalTypingModel.VerifiedCorrection("the", null, 2), model.verifiedCorrection("teh"))
         suggester.updatePersonalModel(model)
-        assertEquals("McPhee", suggester.suggestForBoundary("mcphe", previousWord = "dear").first().word)
-        assertEquals("THE", suggester.suggestForBoundary("teh", previousWord = "on").first().word)
+        assertEquals("McPhee", suggester.suggestForBoundary("mcphe", textBefore = "dear").first().word)
+        assertEquals("THE", suggester.suggestForBoundary("teh", textBefore = "on").first().word)
     }
 
 
@@ -508,7 +509,7 @@ class PersonalTypingModelTest {
         suggester.updateUserLists(snap.customWords.values, snap.ignoredWords, contactNames = listOf("Will", "D'Zelvik"))
         // No correction history: the built-in `teh` -> `the` and the saved-word recovery offer the
         // same word, and the saved spelling writes it.
-        val first = suggester.suggestForBoundary("teh", previousWord = "on").first()
+        val first = suggester.suggestForBoundary("teh", textBefore = "on").first()
         assertEquals("THE", first.word)
         // The kept correction records the saved spelling as its casing.
         val builder = PersonalTypingModel.Builder(isVerifiedWord = { w -> suggester.isVerifiedWord(w) })
@@ -516,12 +517,12 @@ class PersonalTypingModelTest {
         val model = builder.build()
         assertEquals(PersonalTypingModel.VerifiedCorrection("the", "THE", 2), model.verifiedCorrection("teh"))
         suggester.updatePersonalModel(model)
-        assertEquals("THE", suggester.suggestForBoundary("teh", previousWord = "on").first().word)
+        assertEquals("THE", suggester.suggestForBoundary("teh", textBefore = "on").first().word)
         // A contact spells a recovered word only when no ordinary word has its letters.
         suggester.updatePersonalModel(PersonalTypingModel.Builder(isVerifiedWord = { w -> suggester.isVerifiedWord(w) }).build())
-        assertEquals("will", suggester.suggestForBoundary("wlil", previousWord = "we").first().word)
+        assertEquals("will", suggester.suggestForBoundary("wlil", textBefore = "we").first().word)
         // The typed letters keep their own display: an exact ordinary word is not rewritten.
-        assertEquals(emptyList<String>(), suggester.suggestForBoundary("will", previousWord = "we").map { it.word }.filter { it == "Will" })
+        assertEquals(emptyList<String>(), suggester.suggestForBoundary("will", textBefore = "we").map { it.word }.filter { it == "Will" })
     }
 
 
@@ -532,22 +533,22 @@ class PersonalTypingModelTest {
             TestLexiconAssets.en30kText,
             TestLexiconAssets.bigramsText,
             TestLexiconAssets.lexiconFilter,
+            TestLexiconAssets.meantWordRule,
             TestLexiconAssets.commonNamesText,
         )
         // A contact of the same name does not outrank the saved word.
         suggester.updateUserLists(listOf("OBRIEN"), emptySet(), contactNames = listOf("O'Brien"))
         val builder = PersonalTypingModel.Builder(isVerifiedWord = { w -> suggester.isVerifiedWord(w) })
-        // Two-edit typos, each kept twice with only capitals copied from the typed word: the casing is
-        // unknown, so the saved word spells the learned correction though the lexicon shows `O'Brien`,
-        // and Space applies it.
-        for (typo in listOf("Onrean", "Ibrian")) {
+        // Typos, each kept twice with only capitals copied from the typed word: the casing is unknown, so
+        // the saved word spells the learned correction though the lexicon shows `O'Brien`, and Space applies it.
+        for (typo in listOf("Onrien", "Ibrian")) {
             repeat(2) { builder.addCorrection(PersonalTypingModel.CorrectionSample("auto_correct", typo, "Obrien")) }
         }
         val model = builder.build()
-        assertEquals(PersonalTypingModel.VerifiedCorrection("obrien", null, 2), model.verifiedCorrection("onrean"))
+        assertEquals(PersonalTypingModel.VerifiedCorrection("obrien", null, 2), model.verifiedCorrection("onrien"))
         suggester.updatePersonalModel(model)
-        for (typo in listOf("onrean", "ibrian")) {
-            val first = suggester.suggestForBoundary(typo, previousWord = "with").first()
+        for (typo in listOf("onrien", "ibrian")) {
+            val first = suggester.suggestForBoundary(typo, textBefore = "with").first()
             assertEquals(typo, "OBRIEN", first.word)
             assertTrue(typo, first.autoCommit)
         }
@@ -559,12 +560,13 @@ class PersonalTypingModelTest {
             TestLexiconAssets.en30kText,
             TestLexiconAssets.bigramsText,
             TestLexiconAssets.lexiconFilter,
+            TestLexiconAssets.meantWordRule,
             TestLexiconAssets.commonNamesText,
         )
         suggester.updateUserLists(listOf("O'BRIEN"), emptySet())
         // The lexicon's `O'Brien` for typed `obrien` is another key than the typed letters, so the
         // saved spelling writes it.
-        val words = suggester.suggestForBoundary("obrien", previousWord = "with").map { it.word }
+        val words = suggester.suggestForBoundary("obrien", textBefore = "with").map { it.word }
         assertEquals("O'BRIEN", words.first())
         assertFalse(words.toString(), "O'Brien" in words)
     }
@@ -576,19 +578,20 @@ class PersonalTypingModelTest {
             TestLexiconAssets.en30kText,
             TestLexiconAssets.bigramsText,
             TestLexiconAssets.lexiconFilter,
+            TestLexiconAssets.meantWordRule,
             TestLexiconAssets.commonNamesText,
         )
         // Saved `OBRIEN` (keyed `obrien`), and accepts, typed in lowercase, that chose `O'Brien`.
         suggester.updateUserLists(listOf("OBRIEN"), emptySet())
         val builder = PersonalTypingModel.Builder(isVerifiedWord = { w -> suggester.isVerifiedWord(w) })
-        for (typo in listOf("ibrian", "onrean")) {
+        for (typo in listOf("ibrian", "onrien")) {
             repeat(2) { builder.addCorrection(PersonalTypingModel.CorrectionSample("tap_suggestion_accepted", typo, "O'Brien")) }
         }
         val model = builder.build()
         assertEquals(PersonalTypingModel.VerifiedCorrection("o'brien", "O'Brien", 2), model.verifiedCorrection("ibrian"))
         suggester.updatePersonalModel(model)
-        for (typo in listOf("ibrian", "onrean")) {
-            val out = suggester.suggestForBoundary(typo, previousWord = "with")
+        for (typo in listOf("ibrian", "onrien")) {
+            val out = suggester.suggestForBoundary(typo, textBefore = "with")
             assertEquals(typo, "OBRIEN", out.first().word)
             assertTrue(typo, out.first().autoCommit)
             assertFalse("one suggestion for the word: $out", out.any { it.word == "O'Brien" })

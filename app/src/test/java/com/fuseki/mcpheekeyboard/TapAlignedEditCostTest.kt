@@ -34,10 +34,10 @@ class TapAlignedEditCostTest {
             return SwipePoint(a.x + 0.6f * (b.x - a.x), a.y + 0.6f * (b.y - a.y))
         }
         val suggester: TapWordSuggester =
-            TapWordSuggester.fromAssets(TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter)
+            TapWordSuggester.fromAssets(TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter, TestLexiconAssets.meantWordRule)
                 .also { it.updateLayoutGeometry(geom, TouchCalibration.EMPTY) }
         fun committedAtSpace(raw: String, taps: List<SwipePoint>): String? {
-            val sugs = suggester.suggestForBoundary(raw, tapPoints = taps, maxResults = 4)
+            val sugs = suggester.suggestForBoundary(raw, presses = pressesAt(raw, taps), maxResults = 4)
             return sugs.firstOrNull { it.autoCommit }?.word
         }
     }
@@ -91,13 +91,13 @@ class TapAlignedEditCostTest {
 
     @Test
     fun aWordTypedOnItsKeysIsNotChangedToAWordOneEditAway() {
-        // Each word has a neighbour one swap, missed or extra press, or slip away. (Words sharing every
-        // key with a commoner word, as `quite` and `white` do on C16 Astra, are a different question.)
+        // Each word has a neighbour one swap, missed or extra press, or slip away. (Between words that share
+        // every key, as `angle` and `anime` do on C16 Astra, the taps cannot decide.)
         val words = listOf("form", "from", "trail", "trial", "united", "untied", "angel", "angle", "lose", "loose", "quiet", "bear", "clothes", "cloths")
         for (board in listOf(classic, c16)) {
             for (word in words) {
                 val committed = board.committedAtSpace(board.typed(word), board.scatteredTaps(word))
-                assertTrue("${board.design.id} $word committed $committed", committed == null || committed == word)
+                assertTrue("${board.design.id} $word committed $committed", committed == null || board.typed(committed) == board.typed(word))
             }
         }
     }
@@ -108,7 +108,7 @@ class TapAlignedEditCostTest {
         assertEquals(20, word.length)
         val missed = c16.suggester.suggestForBoundary(
             c16.typed(word).removeRange(9, 10),
-            tapPoints = word.map { c16.center(it) }.toMutableList().also { it.removeAt(9) },
+            presses = pressesAt(c16.typed(word).removeRange(9, 10), word.map { c16.center(it) }.toMutableList().also { it.removeAt(9) }),
             maxResults = 4,
         )
         assertEquals(word, missed.firstOrNull { it.autoCommit }?.word)
@@ -116,7 +116,7 @@ class TapAlignedEditCostTest {
         assertTrue(!c16.geom.sameKey('o', 'n'))
         val swapped = c16.suggester.suggestForBoundary(
             c16.typed(word).let { it.dropLast(2) + it.last() + it[it.lastIndex - 1] },
-            tapPoints = word.map { c16.center(it) }.toMutableList().also { val t = it[18]; it[18] = it[19]; it[19] = t },
+            presses = pressesAt(c16.typed(word).let { it.dropLast(2) + it.last() + it[it.lastIndex - 1] }, word.map { c16.center(it) }.toMutableList().also { val t = it[18]; it[18] = it[19]; it[19] = t }),
             maxResults = 4,
         )
         assertEquals(word, swapped.firstOrNull { it.autoCommit }?.word)
@@ -124,7 +124,7 @@ class TapAlignedEditCostTest {
 
     @Test
     fun withoutTapsTheFixedEditCostsStillFindTheWord() {
-        val sugs = c16.suggester.suggestForBoundary(c16.typed("because").removeRange(1, 2), tapPoints = null, maxResults = 4)
+        val sugs = c16.suggester.suggestForBoundary(c16.typed("because").removeRange(1, 2), maxResults = 4)
         assertEquals("because without taps, got ${sugs.map { it.word }}", "because", sugs.firstOrNull()?.word)
     }
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline analyzer for pulled McPhee Keyboard telemetry SQLite databases (schema v1..v9).
+"""Offline analyzer for pulled McPhee Keyboard telemetry SQLite databases (schema v1..v10).
 
 Reads `mcphee_telemetry.db` in read-only URI mode and loads canonical 2D letter coordinates for
 ALL keyboard designs from the single authoritative manifest `eval/layout-geometry.json` (verified
@@ -556,7 +556,9 @@ def analyze(
     session_by_id = {r["id"]: r for r in sessions}
     sessions_with_keys = len({r["session_id"] for r in key_events})
     sessions_with_text = sum(1 for r in sessions if r["final_text"] and r["final_text"].strip())
-    if "key_changed" in key_cols:
+    if "rule_json" in key_cols:
+        schema_ver = 10
+    elif "key_changed" in key_cols:
         schema_ver = 9
     elif "session_origin" in sess_cols:
         schema_ver = 8

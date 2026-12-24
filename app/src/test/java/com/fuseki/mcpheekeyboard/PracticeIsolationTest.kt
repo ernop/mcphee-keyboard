@@ -59,9 +59,9 @@ class PracticeIsolationTest {
         }
         val guard = text.substringAfter("private fun refusePersonalEdit(").substringBefore("\n    }\n")
         assertTrue("activeTrainerSpec != null" in guard && "contentWithheldWhere()" in guard)
-        // Drills do not let personal shorthands rewrite their words.
-        assertEquals(2, Regex("""needsBoundaryAutoCorrectCheck\([^)]*autoShorthand = activeTrainerSpec == null\)""").findAll(text).count())
-        assertEquals(2, Regex("""autoShorthand = activeTrainerSpec == null,""").findAll(text).count())
+        // Drills do not let personal shorthands rewrite their words (FieldTypingTest).
+        assertEquals(1, Regex("""\bWordRules\(""").findAll(text).count())
+        assertEquals(1, Regex("""isDrill = activeTrainerSpec != null,""").findAll(text).count())
         // Nor do their chips, whose text (some of it private) the drill's result would store.
         val strip = text.substringAfter("private fun renderStrip() {").substringBefore("\n    }\n")
         for (chips in listOf("matchingPhrases", "matchingSnippets")) {

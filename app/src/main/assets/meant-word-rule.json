@@ -1,0 +1,75 @@
+{
+  "fitted": {
+    "by": "scripts/fit-meant-word.py",
+    "words": {
+      "one letter on each key": {
+        "fitted": 7170,
+        "judged": 7371,
+        "from": "2026-12-11",
+        "to": "2026-12-22",
+        "meant word read by someone": 1360
+      },
+      "several letters on a key": {
+        "fitted": 3614,
+        "judged": 3701,
+        "from": "2026-12-18",
+        "to": "2026-12-23",
+        "meant word read by someone": 370
+      }
+    }
+  },
+  "spread": {
+    "share of the board's width": 0.0265,
+    "share of a row's height": 0.1533
+  },
+  "strayPresses": 0.02,
+  "odds": {
+    "own pair of words": 0.0978,
+    "own word": 0.2778,
+    "general pair of words": 0.251,
+    "general word": 0.3368,
+    "rare word": 0.0114,
+    "spelling": 0.0253
+  },
+  "lead": 1.0,
+  "weights": {
+    "one letter on each key": {
+      "touch": 0.5449,
+      "swapped letters": -3.8117,
+      "extra presses": -5.1197,
+      "missed letters": -1.9539,
+      "slips per letter": -3.8755,
+      "odds": 0.6384,
+      "typed": 0.5268,
+      "typed, unknown": -4.7336,
+      "typed, unknown: letters": 0.4375,
+      "typed, unknown: spelling": -2.0424,
+      "two words": -2.4207,
+      "Space on a letter": -2.163,
+      "person's name": 0.4545,
+      "scored, behind the best": -0.3919,
+      "scored first": 2.9883,
+      "scored second": 2.717,
+      "scored later": 2.5633
+    },
+    "several letters on a key": {
+      "touch": 0.3891,
+      "swapped letters": -7.1853,
+      "extra presses": -5.3176,
+      "missed letters": -3.3843,
+      "slips per letter": -1.5037,
+      "odds": 0.7443,
+      "typed": 0.6483,
+      "typed, unknown": -4.7017,
+      "typed, unknown: letters": 0.6146,
+      "typed, unknown: spelling": -2.4406,
+      "two words": -2.9413,
+      "Space on a letter": -2.6546,
+      "person's name": 0.2521,
+      "scored, behind the best": -0.2721,
+      "scored first": 4.518,
+      "scored second": 4.0796,
+      "scored later": 3.1072
+    }
+  }
+}

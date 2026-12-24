@@ -20,7 +20,7 @@ class MergedKeyTypoRecoveryTest {
     private val geom: KeyGeometry = KeyboardLayout.computeKeyGeometry(design)
 
     private fun suggester(g: KeyGeometry = geom): TapWordSuggester =
-        TapWordSuggester.fromAssets(TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter)
+        TapWordSuggester.fromAssets(TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter, TestLexiconAssets.meantWordRule)
             .also { it.updateLayoutGeometry(g, TouchCalibration.EMPTY) }
 
     /** The letter each key types on [design]. */
@@ -80,21 +80,21 @@ class MergedKeyTypoRecoveryTest {
         // Letters differ twice (c/a, s/a); presses differ once.
         val (coastRaw, coastTaps) = typeWithSlip("coast", 3, 'a')
         assertEquals("aoaat", coastRaw)
-        val coast = s.suggest(coastRaw, tapPoints = coastTaps, maxResults = 4).map { it.word }
+        val coast = s.suggest(coastRaw, presses = pressesAt(coastRaw, coastTaps), maxResults = 4).map { it.word }
         assertEquals("one slip on 'coast' leads the strip, got $coast", "coast", coast.firstOrNull())
 
         // "because" types "deaahse" (b/d, c/a, u/h share keys); the first e press lands on the a key.
         // Four letters differ, more than a two-slip search admits; one press differs.
         val (becauseRaw, becauseTaps) = typeWithSlip("because", 1, 'a')
         assertEquals("daaahse", becauseRaw)
-        val because = s.suggestForBoundary(becauseRaw, tapPoints = becauseTaps, maxResults = 4)
+        val because = s.suggestForBoundary(becauseRaw, presses = pressesAt(becauseRaw, becauseTaps), maxResults = 4)
         assertEquals("one slip on 'because' is corrected at Space, got $because", "because", because.first().word)
         assertTrue(because.first().autoCommit)
 
         // "family" types "dalilh"; the a press lands on the s key.
         val (familyRaw, familyTaps) = typeWithSlip("family", 1, 's')
         assertEquals("dslilh", familyRaw)
-        val family = s.suggestForBoundary(familyRaw, tapPoints = familyTaps, maxResults = 4)
+        val family = s.suggestForBoundary(familyRaw, presses = pressesAt(familyRaw, familyTaps), maxResults = 4)
         assertEquals("one slip on 'family' is corrected at Space, got $family", "family", family.first().word)
         assertTrue(family.first().autoCommit)
     }
@@ -106,10 +106,10 @@ class MergedKeyTypoRecoveryTest {
         // A word reached without its taps (a field read, a Backspace edit) has no slip search.
         val raw = "could".mapIndexed { i, c -> if (i == 4) 's' else typedLetter.getValue(c) }.joinToString("")
         assertEquals("aohls", raw)
-        val noTaps = s.suggestForBoundary(raw, tapPoints = null, maxResults = 4).map { it.word }
+        val noTaps = s.suggestForBoundary(raw, maxResults = 4).map { it.word }
         assertTrue("could is offered without taps, got $noTaps", "could" in noTaps)
         val partialTaps = listOf(center('c'), center('o'), null, center('l'), center('s'))
-        val partial = s.suggestForBoundary(raw, tapPoints = partialTaps, maxResults = 4).map { it.word }
+        val partial = s.suggestForBoundary(raw, presses = pressesAt(raw, partialTaps), maxResults = 4).map { it.word }
         assertTrue("could is offered with a tap missing, got $partial", "could" in partial)
     }
 
@@ -118,7 +118,7 @@ class MergedKeyTypoRecoveryTest {
         val s = suggester()
         val raw = "block".map { typedLetter.getValue(it) }.joinToString("")
         assertEquals("dloao", raw)
-        val sugs = s.suggest(raw, tapPoints = "block".map { center(it) }, maxResults = 4)
+        val sugs = s.suggest(raw, presses = pressesAt(raw, "block".map { center(it) }), maxResults = 4)
         assertEquals("block", sugs.first().word)
         assertEquals(TapSuggestion.Kind.CORRECTION, sugs.first().kind)
     }
@@ -129,7 +129,7 @@ class MergedKeyTypoRecoveryTest {
         // w types 'e' on this layout: "eell" is the keys of "well" and of "we'll".
         val raw = "well".map { typedLetter.getValue(it) }.joinToString("")
         assertEquals("eell", raw)
-        val strip = s.suggest(raw, tapPoints = "well".map { center(it) }, maxResults = 4).map { it.word.lowercase() }
+        val strip = s.suggest(raw, presses = pressesAt(raw, "well".map { center(it) }), maxResults = 4).map { it.word.lowercase() }
         assertTrue("we'll is on the strip, got $strip", "we'll" in strip)
     }
 
@@ -139,7 +139,7 @@ class MergedKeyTypoRecoveryTest {
         val s = suggester(classic)
         fun pt(ch: Char) = SwipePoint(classic.keyX(ch - 'a'), classic.keyY(ch - 'a'))
         // "rhe" -> "the": one slip on a single-letter-key layout.
-        val sugs = s.suggestForBoundary("rhe", tapPoints = "rhe".map { pt(it) }, maxResults = 4)
+        val sugs = s.suggestForBoundary("rhe", presses = pressesAt("rhe", "rhe".map { pt(it) }), maxResults = 4)
         assertEquals("the", sugs.first().word)
     }
 }

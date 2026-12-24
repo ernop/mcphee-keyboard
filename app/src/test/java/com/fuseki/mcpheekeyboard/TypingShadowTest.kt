@@ -14,6 +14,7 @@ import org.junit.Test
 
 /** What the keyboard keeps while typing forward matches what a field read of the same text finds. */
 class TypingShadowTest {
+    private val noForms = PersonalFormIndex.EMPTY
 
     /** Types [text] one character at a time into a shadow that read [synced] from the field. */
     private fun typed(synced: String, text: String, check: (field: String, shadow: TypingShadow) -> Unit) {
@@ -42,7 +43,7 @@ class TypingShadowTest {
     private fun tapIsTaken(shadow: TypingShadow, field: String): Boolean {
         val live = TapWordSuggester.extractActiveWord(field, "")!!
         val word = shadow.activeWord()!!
-        return binding(word, shadow.bindingBeforeSuffix(), field.length).verifyForAcceptance(
+        return binding(word, shadow.bindingBeforeSuffix(noForms), field.length).verifyForAcceptance(
             clickedGeneration = 1L,
             currentGeneration = 1L,
             liveWord = live.word,
@@ -73,6 +74,23 @@ class TypingShadowTest {
         typed("Back in the 1990s", "th") { _, shadow -> assertNull(shadow.activeWord()) }
     }
 
+    /** The letters behind an accent were changed as if they were a word: `mañana` became `mañAnd`. */
+    @Test
+    fun aPieceOfAWordWithAnAccentIsNoWord() {
+        for (word in listOf("mañana", "cafés", "naïve", "straße", "Åland")) {
+            typed("See ", word) { field, shadow ->
+                val live = TapWordSuggester.extractActiveWord(field, "")?.word
+                assertEquals("after <$field>", live, shadow.activeWord())
+                assertTrue("after <$field>: $live", live == null || field.substringAfter(' ').all { it in 'a'..'z' })
+            }
+            assertNull("the caret before the accent", TapWordSuggester.extractActiveWord(word.takeWhile { it in 'a'..'z' }, word.dropWhile { it in 'a'..'z' }))
+        }
+        // Scripts that are written without spaces end a word.
+        for (before in listOf("我用", "これは")) assertEquals("hello", TapWordSuggester.extractActiveWord(before + "hello", "")?.word)
+        assertTrue(listOf('a', '’', 'ñ', '7', '_').all(TapWordSuggester::continuesWord))
+        assertTrue(listOf(' ', '.', '-', '用').none(TapWordSuggester::continuesWord))
+    }
+
     @Test
     fun theShadowAgreesWithAFieldReadAfterEveryCharacter() {
         val texts = listOf(
@@ -87,12 +105,8 @@ class TypingShadowTest {
                     val live = TapWordSuggester.extractActiveWord(field, "")
                     assertEquals("word after \"$field\"", live?.word, shadow.activeWord())
                     val captured = live?.let { TextEditPlanner.ActiveSuggestionBinding.captureBeforeSuffix(field, it.charsBeforeCursor) }
-                    assertEquals("text before the word after \"$field\"", captured, shadow.bindingBeforeSuffix())
+                    assertEquals("text before the word after \"$field\"", captured, shadow.bindingBeforeSuffix(noForms))
                 }
-                // A field read gives the previous word a field read's word has.
-                val read = text.substring(0, cut)
-                val previous = TypingShadow().syncFrom(read)
-                TapWordSuggester.extractActiveWord(read, "")?.let { assertEquals("read \"$read\"", it.previousWord, previous) }
             }
         }
     }
@@ -114,13 +128,12 @@ class TypingShadowTest {
             // 25 letters are no word; one Backspace makes them a 24-letter word without a field read.
             val field = lead + "helo" + "x".repeat(21)
             val shadow = TypingShadow()
-            val previous = shadow.syncFrom(field)
+            shadow.syncFrom(field)
             assertNull(shadow.activeWord())
             shadow.deleteLast()
             val liveBefore = field.dropLast(1)
             val live = TapWordSuggester.extractActiveWord(liveBefore, "")!!
             assertEquals(live.word, shadow.activeWord())
-            assertEquals(live.previousWord, previous)
             assertTrue("lead \"$lead\"", tapIsTaken(shadow, liveBefore))
         }
     }
@@ -134,16 +147,16 @@ class TypingShadowTest {
         for (ch in "helo" + "x".repeat(60)) {
             shadow.type(ch.toString())
             field += ch
-            assertTrue(shadow.isSettled)
+            assertTrue(shadow.isSettled(noForms))
         }
-        while (shadow.isSettled) {
+        while (shadow.isSettled(noForms)) {
             shadow.deleteLast()
             field = field.dropLast(1)
         }
         // Unsettled once the run is short enough to be a word (24 letters) and the text before it is gone.
         assertEquals("say helo" + "x".repeat(20), field)
         shadow.syncFrom(field.takeLast(TypingShadow.TAIL_CHARS))
-        assertTrue(shadow.isSettled)
+        assertTrue(shadow.isSettled(noForms))
         assertTrue(tapIsTaken(shadow, field))
     }
 
@@ -188,7 +201,7 @@ class TypingShadowTest {
         assertEquals("sig", shadow.activeWord())
         assertEquals("see you ", shadow.textBeforeActiveWord(idx))
         assertTrue(TypingShadow.matchesLiveText("/sig", "you /sig", "", idx))
-        assertFalse(TypingShadow.matchesLiveText("/sig", "you /sig", ""))
+        assertFalse(TypingShadow.matchesLiveText("/sig", "you /sig", "", noForms))
         assertFalse("a form joined to a letter is not that form", TypingShadow.matchesLiveText("/sig", "x/sig", "", idx))
         shadow.replaceWord("/sig", "Best regards ", idx)
         assertEquals("see you Best regards ", shadow.textBeforeActiveWord(idx))
@@ -214,12 +227,12 @@ class TypingShadowTest {
         shadow.syncFrom("x".repeat(100) + " " + trigger)
         assertEquals(trigger, shadow.activeWord(idx))
         shadow.replaceWord(trigger, "ok ", idx)
-        assertFalse("the keyboard must read the field before the next word", shadow.isSettled)
+        assertFalse("the keyboard must read the field before the next word", shadow.isSettled(idx))
         // The service reads the field again after such a replacement.
         val src = listOf(java.io.File("src/main/java"), java.io.File("app/src/main/java")).first { it.isDirectory }
         val service = java.io.File(src, "com/fuseki/mcpheekeyboard/KeyboardService.kt").readText()
         val after = service.substringAfter("localShadow.replaceWord(").substringBefore("} else {")
-        assertTrue("if (!localShadow.isSettled) invalidateLocalTypingState()" in after)
+        assertTrue("if (!localShadow.isSettled(rules.forms)) invalidateLocalTypingState()" in after)
     }
 
     @Test
@@ -285,14 +298,14 @@ class TypingShadowTest {
             shadow.syncFrom(field.takeLast(TypingShadow.TAIL_CHARS))
             fun agree() {
                 // The keyboard reads the field again whenever the shadow is not settled.
-                if (!shadow.isSettled) {
+                if (!shadow.isSettled(noForms)) {
                     reads++
                     shadow.syncFrom(field.takeLast(TypingShadow.TAIL_CHARS))
                 }
                 val live = TapWordSuggester.extractActiveWord(field, "")
                 assertEquals("word after \"$field\"", live?.word, shadow.activeWord())
                 val captured = live?.let { TextEditPlanner.ActiveSuggestionBinding.captureBeforeSuffix(field, it.charsBeforeCursor) }
-                assertEquals("text before the word after \"$field\"", captured, shadow.bindingBeforeSuffix())
+                assertEquals("text before the word after \"$field\"", captured, shadow.bindingBeforeSuffix(noForms))
                 compared++
             }
             repeat(100) {
@@ -308,7 +321,7 @@ class TypingShadowTest {
                         }
                     }
                     else -> shadow.activeWord()?.let { word ->
-                        shadow.replaceWord(word, "Word ")
+                        shadow.replaceWord(word, "Word ", noForms)
                         field = field.dropLast(word.length) + "Word "
                     }
                 }
@@ -323,12 +336,12 @@ class TypingShadowTest {
     fun anAutoCorrectionReplacesTheWordBeforeTheCaret() {
         val shadow = TypingShadow()
         shadow.syncFrom("I sed")
-        shadow.replaceWord("sed", "said ")
+        shadow.replaceWord("sed", "said ", noForms)
         assertEquals(' ', shadow.lastChar)
         assertFalse(shadow.hasRun)
         shadow.type("x")
         assertEquals("x", shadow.activeWord())
-        assertEquals("I said ", shadow.bindingBeforeSuffix())
+        assertEquals("I said ", shadow.bindingBeforeSuffix(noForms))
     }
 
     @Test
@@ -345,14 +358,15 @@ class TypingShadowTest {
 
     @Test
     fun aShadowWordMatchesTheFieldOnlyWhenTheFieldHasThatWordAtTheCaret() {
-        assertTrue(TypingShadow.matchesLiveText("the", " the", ""))
-        assertTrue(TypingShadow.matchesLiveText("the", "the", " "))
+        fun matches(word: String, before: String, after: String) = TypingShadow.matchesLiveText(word, before, after, noForms)
+        assertTrue(matches("the", " the", ""))
+        assertTrue(matches("the", "the", " "))
         // A digit or `_` on either side joins the letters to a token.
-        assertFalse(TypingShadow.matchesLiveText("s", "99s", ""))
-        assertFalse(TypingShadow.matchesLiveText("the", "_the", ""))
-        assertFalse(TypingShadow.matchesLiveText("the", " the", "1"))
+        assertFalse(matches("s", "99s", ""))
+        assertFalse(matches("the", "_the", ""))
+        assertFalse(matches("the", " the", "1"))
         // The field's word is longer than the shadow's, or goes on after the caret.
-        assertFalse(TypingShadow.matchesLiveText("he", " the", ""))
-        assertFalse(TypingShadow.matchesLiveText("the", " the", "y"))
+        assertFalse(matches("he", " the", ""))
+        assertFalse(matches("the", " the", "y"))
     }
 }

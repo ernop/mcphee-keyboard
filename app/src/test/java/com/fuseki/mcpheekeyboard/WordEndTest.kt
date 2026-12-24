@@ -2,12 +2,14 @@ package com.fuseki.mcpheekeyboard
 
 import android.text.InputType
 import android.view.inputmethod.EditorInfo
+import com.fuseki.mcpheekeyboard.knowledge.PersonalFormIndex
 import com.fuseki.mcpheekeyboard.mcphee.FieldPolicy
 import com.fuseki.mcpheekeyboard.mcphee.TextEditPlanner
 import com.fuseki.mcpheekeyboard.mcphee.WordEnd
 import com.fuseki.mcpheekeyboard.mcphee.WordEnd.Enter
 import com.fuseki.mcpheekeyboard.suggest.TapStreamBuffer
 import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
+import com.fuseki.mcpheekeyboard.suggest.WordRules
 import com.fuseki.mcpheekeyboard.swipe.KeyGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
@@ -52,12 +54,22 @@ class WordEndTest {
 
     private val tapped = listOf(TapStreamBuffer.Entry('e', SwipePoint(0f, 0f), isSpace = false))
 
+    private fun rules(policy: FieldPolicy, autoCorrects: Boolean = true, contentWithheld: Boolean = policy.contentWithheld != null) = WordRules(
+        autoCorrects = autoCorrects, autoCapitalizes = true, policy = policy, contentWithheld = contentWithheld,
+        isDrill = false, profile = "standard", forms = PersonalFormIndex.EMPTY,
+    )
+
     /** What Space and the marks, and what Enter may do to a word typed here; [undecided] when its letters may only name keys. */
-    private fun assertMayChange(space: Boolean, enter: Boolean, policy: FieldPolicy, undecided: Boolean = false) {
+    private fun assertMayChange(space: Boolean, enter: Boolean, rules: WordRules, undecided: Boolean = false) {
         for (typed in listOf(" ", ".", ",", "!", "?", ";", ":")) {
-            assertEquals("'$typed' in $policy", space, WordEnd.Typed(typed).mayChangeWord(policy, tapped, undecided))
+            assertEquals("'$typed' in $rules", space, WordEnd.Typed(typed).mayChangeWord(rules, tapped, undecided))
         }
-        for (kind in Enter.entries) assertEquals("$kind in $policy", enter, kind.mayChangeWord(policy, tapped, undecided))
+        for (kind in Enter.entries) assertEquals("$kind in $rules", enter, kind.mayChangeWord(rules, tapped, undecided))
+    }
+
+    private fun assertMayChange(space: Boolean, enter: Boolean, policy: FieldPolicy, undecided: Boolean = false) {
+        assertMayChange(space, enter, rules(policy), undecided)
+        assertMayChange(space = false, enter = false, rules(policy, autoCorrects = false), undecided)
         assertEquals("Space may where the policy says so", policy.disabledReason == null, space)
     }
 
@@ -77,7 +89,7 @@ class WordEndTest {
 
     /** Except letters that only name keys: those are no word yet, wherever they are typed. */
     @Test
-    fun enterLeavesAddressesAndPrivateFieldsAsTyped() {
+    fun enterLeavesAddressesAndPrivateTextAsTyped() {
         val addresses = listOf(
             InputType.TYPE_TEXT_VARIATION_URI,
             InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS,
@@ -90,6 +102,8 @@ class WordEndTest {
         val private = policy(text, imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING)
         assertMayChange(space = true, enter = false, private)
         assertMayChange(space = true, enter = true, private, undecided = true)
+        // An ordinary field into which a private clip was pasted.
+        assertMayChange(space = true, enter = false, rules(policy(text), contentWithheld = true))
         val noWords = listOf(
             text or InputType.TYPE_TEXT_VARIATION_PASSWORD,
             text or InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD,
@@ -100,7 +114,7 @@ class WordEndTest {
     }
 
     private val suggester by lazy {
-        TapWordSuggester.fromAssets(TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter)
+        TapWordSuggester.fromAssets(TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter, TestLexiconAssets.meantWordRule)
     }
 
     /** What Space and Enter may do to [word] before the caret on [board], when [stream] holds what was typed here. */
@@ -108,9 +122,9 @@ class WordEndTest {
         suggester.updateLayoutGeometry(board)
         val presses = TapStreamBuffer().apply(stream).pressesOf(word)
         val undecided = suggester.isUndecidedWord(word, presses)
-        assertTrue(word, space.mayChangeWord(FieldPolicy.DEFAULT, presses, undecided))
+        assertTrue(word, space.mayChangeWord(rules(FieldPolicy.DEFAULT), presses, undecided))
         for (kind in Enter.entries) {
-            assertEquals("$kind after $word", enter, kind.mayChangeWord(FieldPolicy.DEFAULT, presses, undecided))
+            assertEquals("$kind after $word", enter, kind.mayChangeWord(rules(FieldPolicy.DEFAULT), presses, undecided))
         }
     }
 
@@ -198,6 +212,7 @@ class WordEndTest {
         }
         assertEquals("what is sent is gone", listOf(Enter.LINE_BREAK), Enter.entries.filter { it.canBeTakenBack })
         assertTrue(space.canBeTakenBack)
+        assertEquals("a second line break could send", listOf(space), (Enter.entries + space).filter { it.canBeWrittenAgain })
     }
 
     /** What the editor makes of "ride" written over by "wide", when it then [shows] this before the caret. */

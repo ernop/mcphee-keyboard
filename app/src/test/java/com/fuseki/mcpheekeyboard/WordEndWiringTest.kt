@@ -4,8 +4,13 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** One place works out the word before the caret, and the service runs its steps in this order. */
+/**
+ * What happens to the words of a field is FieldTyping's part, which FieldTypingTest tries. Here: the service tells it of
+ * everything that happens to the text, and runs the steps of the end of a word in this order.
+ */
 class WordEndWiringTest {
+
+    private fun functionsWith(part: String): Set<String> = ServiceSource.functions.filterValues { part in it }.keys
 
     private fun assertInOrder(function: String, vararg parts: String) {
         val body = ServiceSource.function(function)
@@ -16,11 +21,11 @@ class WordEndWiringTest {
     @Test
     fun spaceMarksAndEnterEndAWordInTheSamePlace() {
         val steps = listOf(
-            "needsBoundaryAutoCorrectCheck(", "suggestForBoundary(", "matchesLiveText(currentWord",
+            "typing.atEnd(", "matchesLiveText(currentWord",
             "kind = \"auto_correct\"", "kind = \"suggestion_ignored\"",
         )
         for (step in steps) {
-            assertEquals(step, setOf("handleBoundaryCommit"), ServiceSource.functions.filterValues { step in it }.keys)
+            assertEquals(step, setOf("handleBoundaryCommit"), functionsWith(step))
         }
         val press = ServiceSource.function("onKeyPress")
         for (key in listOf("enterOf(info)", "WordEnd.Typed(\" \")")) {
@@ -32,7 +37,7 @@ class WordEndWiringTest {
     @Test
     fun aMarkDoesTheSameFromAKeyAndFromAPopup() {
         for (mark in listOf("tryCommitPunctuationWithAutoSpaceRetract(ic", "in AUTO_CORRECT_PUNCTUATION")) {
-            assertEquals(mark, setOf("commitMark"), ServiceSource.functions.filterValues { mark in it }.keys)
+            assertEquals(mark, setOf("commitMark"), functionsWith(mark))
         }
         assertInOrder("commitMark", "tryCommitPunctuationWithAutoSpaceRetract(ic", "handleBoundaryCommit(ic, WordEnd.Typed(text), canonicalTap, tapMetrics, eventType)")
         // Before anything else is done with the text as a letter or a sign of its own.
@@ -40,22 +45,113 @@ class WordEndWiringTest {
         assertInOrder("onKeyLongPressCommit", "if (commitMark(ic, charText, ", "commitTextWithUndoClear(ic, charText)")
     }
 
-    /** Whether the text is known from the typing or read from the field. */
+    /** The text kept while typing is checked against the field, and a word the caret is inside does not end. */
     @Test
-    fun aWordIsChangedOnlyWhereItsEndMayChangeIt() {
+    fun onlyTheWordThatTheFieldShowsIsChanged() {
         val body = ServiceSource.function("handleBoundaryCommit")
-        val check = "needsBoundaryAutoCorrectCheck("
-        val asked = Regex("""mayChange = .*\bend\.mayChangeWord\(currentFieldPolicy, presses, .*\n\s*if \(mayChange && .*""" + Regex.escape(check))
-        assertEquals(2, asked.findAll(body).count())
-        assertEquals("no other check", 2, body.split(check).size - 1)
-        assertTrue("nor do the suggestions shown while typing", "val candidate = if (mayChange && currentWord != null) {" in body)
+        assertInOrder(
+            "handleBoundaryCommit", "if (slice != null) {\n                currentWord = slice.word\n", "typing.atEnd(end, it, ",
+            "val candidate = decision?.change\n", "TypingShadow.matchesLiveText(currentWord, liveBefore, liveAfter.orEmpty(), rules.forms)\n",
+            "                wordMatchesLive\n", "if (verifiedForAutoCorrect && candidate != null) {\n",
+        )
+        assertEquals("no other word", listOf("null", "shadowWord", "slice.word"), Regex("""currentWord(?:: String\?)? = (\S+)""").findAll(body).map { it.groupValues[1] }.toList())
+    }
+
+    /** What the row marks is what is written: both ask what FieldTyping makes of the settings and the field at this moment. */
+    @Test
+    fun theRowAndTheEndOfAWordAskTheSameQuestion() {
+        val rows = setOf("updateActiveSuggestionsFromText", "scheduleLocalSuggestionRefresh", "runSuggestionRefresh")
+        assertEquals(rows, functionsWith("typing.question("))
+        assertEquals(rows, functionsWith(".decide(question, "))
+        assertEquals("nothing else is decided", rows, functionsWith(".decide("))
+        assertEquals("shown until the word changes or ends", rows + "clearActiveSuggestions", functionsWith("typing.shown = "))
+        assertInOrder(
+            "handleBoundaryCommit", "refreshJob?.cancel()", "inputGeneration++", "val rules = wordRules()", "typing.atEnd(end, ", "clearActiveSuggestions()",
+        )
+        assertEquals(setOf("wordRules"), functionsWith("WordRules(\n"))
+        val rules = ServiceSource.function("wordRules")
+        for (
+            fact in listOf(
+                "autoCorrects = prefsStore.autoCorrectEnabled,", "autoCapitalizes = prefsStore.autoCapEnabled,", "policy = currentFieldPolicy,",
+                "contentWithheld = isContentWithheld(),", "isDrill = activeTrainerSpec != null,", "profile = currentProfile,",
+                "forms = latestPersonalKnowledge.formIndex,",
+            )
+        ) assertTrue(fact, fact in rules)
+    }
+
+    /** Whoever writes into the field says what: letters by their keys, words put in whole, or the typed letters given back. */
+    @Test
+    fun everyEditOfTheTextIsReported() {
+        val writes = Regex(
+            """\b(commitText|commitTextWithUndoClear|replaceAroundCaretVerified|commitPlannedReplacement|rewriteWhole|appendChar)\(|android\.R\.id\.paste\b""",
+        )
+        val reports = mapOf(
+            "onKeyPress" to "typing.typed(text, canonicalTap)\n",
+            "onKeyLongPressCommit" to "typing.typed(charText, canonicalTap, fromPopup = true)\n",
+            "handleBoundaryCommit" to "typing.typed(boundaryText, place = null)\n",
+            "tryCommitPunctuationWithAutoSpaceRetract" to "typing.typed(text, canonicalTap)\n",
+            "handleDelete" to "if (ok) typing.deletedBeforeCaret()\n",
+            "handleForwardDelete" to "} else if (deleteSignAfterCaret(ic)) {\n            typing.deletedAfterCaret()\n",
+            "revertAutoCorrectState" to "typing.tookBack(state.originalWord, atCaret = !keepsEnd)\n",
+            "onActiveSuggestionClicked" to "typing.tapped(suggestion.word)\n",
+            "onSwipeGesture" to "typing.putIn(insertion.committedWord)\n",
+            "onSwipeAlternativeClicked" to "typing.putIn(word)\n",
+            "onNextWordClicked" to "typing.putIn(word)\n",
+            "onCrossSpaceMergeClicked" to "typing.putIn(merged)\n",
+            "onPersonalSnippetClicked" to "typing.putIn(snippet.expansion)\n",
+            "onPhraseShortcutClicked" to "typing.putIn(phrase.body)\n",
+            "onInsertPhrase" to "typing.putIn(phrase.body)\n",
+            "commitVoiceDictation" to "typing.putIn(formatted)\n",
+            "pasteClipContent" to "typing.putIn(clip.content)\n",
+            "pasteCurrent" to "repo.primaryClipText()?.let(typing::putIn)\n",
+            "onApplyPendingWriterDraft" to "typing.putIn(pending.editedText)\n",
+            "maybeApplyPendingWriterReturn" to "typing.putIn(pending.editedText)\n",
+            "commitPlannedReplacement" to "if (plan.replacement.isNotEmpty()) typing.putIn(plan.wordsPutIn)\n",
+        )
+        val withoutWords = setOf(
+            "onCapitalizeActiveWord", // a capital says nothing about the letters
+            "handleWordDelete",
+            "performEnter", // a line break behind a word that has ended
+            "commitPngFile", "pasteImageClip",
+            "commitTextWithUndoClear", "replaceAroundCaretVerified", "replacePlannedVerified", // for the functions above
+        )
+        assertEquals(reports.keys + withoutWords, ServiceSource.functions.filterValues(writes::containsMatchIn).keys)
+        for ((function, report) in reports) assertTrue("$function: $report", report in ServiceSource.function(function))
+        assertEquals("both ways Space goes on", 2, ServiceSource.function("handleBoundaryCommit").split("typing.typed(").size - 1)
+        for (moved in listOf("onStartInputView", "onUpdateSelection", "prepareForCaretMove", "clearFieldTransientStateAfterWipe")) {
+            assertTrue(moved, "typing.caretMoved()\n" in ServiceSource.function(moved))
+        }
+        assertEquals("moved by the keyboard, and by anyone else", 2, ServiceSource.function("onUpdateSelection").split("typing.caretMoved()\n").size - 1)
+        assertInOrder("onStartInput", "if (fieldChanged) {", "typing.startField(", "useBoard(activeDesign)")
+    }
+
+    /** The places of the keys are those the words are found by, and a change of the layout in the settings works out the row anew. */
+    @Test
+    fun theLettersAreReadOnTheBoardTheyAreTypedOn() {
+        assertEquals(setOf("useBoard"), functionsWith("updateLayoutGeometry("))
+        assertInOrder("useBoard", "SwipeEngineHolder.updateLayoutGeometry(board)", "typing.useBoard(board)")
+        assertEquals(setOf("onCreate", "onStartInput", "applyPrefsToViews"), functionsWith(" useBoard(") - "useBoard")
+        assertInOrder("applyPrefsToViews", "val design = effectiveQwertyDesign()", "useBoard(design)", "setQwertyDesign(design)")
+        assertInOrder("onStartInput", "val activeDesign = effectiveQwertyDesign()", "useBoard(activeDesign)", "kb.setQwertyDesign(activeDesign)")
+        assertTrue("qwertyDesign = prefsStore.qwertyDesign," in ServiceSource.function("snapshotTelemetryConfig"))
+        val listener = ServiceSource.main.resolve("KeyboardService.kt").readText().substringAfter("private val prefsChangeListener").substringBefore("\n    }\n")
+        val steps = listOf("val configChanged = prevConfig != null && prevConfig != nextConfig\n", "applyPrefsToViews()\n", "if (fieldChanged || configChanged) scheduleSuggestionRefresh(delayMs = 0L)\n")
+        assertEquals(steps, steps.filter { it in listener })
+        assertEquals(steps.map(listener::indexOf).sorted(), steps.map(listener::indexOf))
+    }
+
+    /** `w/` ends in a character that Space does not write: the row marks what it stands for before Space writes it. */
+    @Test
+    fun theRowIsWorkedOutBehindEveryCharacter() {
+        assertInOrder("onKeyPress", "if (isWordCharTap) {\n                        localShadow.type(text)", "scheduleLocalSuggestionRefresh(", "} else {\n                        localShadow.type(text)", "clearActiveSuggestions()")
+        val behindACharacter = ServiceSource.function("onKeyPress").substringAfter("} else {\n                        localShadow.type(text)").substringBefore("} else {")
+        assertTrue(behindACharacter, "scheduleLocalSuggestionRefresh(LOCAL_SUGGEST_DEBOUNCE_MS)\n" in behindACharacter)
     }
 
     @Test
     fun theWordReadFromTheFieldIsTheOneTheKeyEnds() {
         assertInOrder(
-            "handleBoundaryCommit", "TapWordSuggester.extractActiveWord(snap.before, snap.after, boundaryFormIndex)",
-            "tapStream.pressesOf(it.word, it.charsBeforeCursor).take(it.charsBeforeCursor)", "end.wordBefore(found, presses)",
+            "handleBoundaryCommit", "TapWordSuggester.extractActiveWord(snap.before, snap.after, rules.forms)", "typing.endedBy(end, it)",
             "currentWord = slice.word",
         )
     }
@@ -67,7 +163,7 @@ class WordEndWiringTest {
             "onWordFinalizedIfApplied(", "kind = \"auto_correct\"", "end.actsAfter(autoEdit)", "performEnterAfterChange(ic, end, candidate.word)",
             "lastAutoCorrectState = if (",
         )
-        assertEquals(setOf("handleBoundaryCommit"), ServiceSource.functions.filterValues { "performEnter(ic, end)" in it }.keys)
+        assertEquals(setOf("handleBoundaryCommit"), functionsWith("performEnter(ic, end)"))
     }
 
     /**
@@ -88,9 +184,59 @@ class WordEndWiringTest {
     @Test
     fun theNextEnterActsOnTheTextAsItIs() {
         assertInOrder(
-            "handleBoundaryCommit", "!end.actsAfter(autoEdit)", "sessionRevertedWords.add(", "Enter skipped", "return",
+            "handleBoundaryCommit", "!end.actsAfter(autoEdit)", "?.let(typing::keep)", "Enter skipped",
+            "scheduleAnalyze(delayMs = BOUNDARY_ANALYZE_DEBOUNCE_MS)\n                return\n",
             "performEnterAfterChange(ic, end, candidate.word)",
         )
+    }
+
+    /** Backspace, Undo and a tap on the typed letters: each gives them back in one step, and none asks what kind of word they are. */
+    @Test
+    fun typedLettersThatWereGivenBackOrTappedStayInTheField() {
+        assertEquals(setOf("handleDelete", "undoCurrent", "onOriginalWordClicked"), functionsWith("revertAutoCorrectState(ic, "))
+        assertInOrder("revertAutoCorrectState", "if (!revertEdit.editorAccepted) {", "typing.tookBack(state.originalWord, ")
+        assertInOrder("onActiveSuggestionClicked", "STALE_SUGGESTION_REJECTED", "typing.tapped(suggestion.word)\n", "clearActiveSuggestions()\n        val beforePart")
+        assertEquals(setOf("revertAutoCorrectState"), functionsWith("typing.tookBack("))
+        assertEquals("until another field starts", setOf("onStartInput"), functionsWith("typing.startField("))
+    }
+
+    /** On the one row of the key or tap that ended the word, also where the rule left the letters. */
+    @Test
+    fun howTheRuleDecidedIsRecordedWithTheWord() {
+        assertEquals(setOf("handleBoundaryCommit"), functionsWith("verdict = decision?.verdict,\n"))
+        assertInOrder("handleBoundaryCommit", "typing.atEnd(", "recordKeyTelemetry(", "verdict = decision?.verdict,", "val candidate = ")
+        assertInOrder(
+            "onActiveSuggestionClicked", "val verdict = typing.shown?.verdict", "clearActiveSuggestions()\n        val beforePart",
+            "kind = \"tap_suggestion_accepted\"", "verdict = verdict,",
+        )
+        // A field whose content is withheld has no such rows (ContentWithheldTest).
+        for (record in listOf("recordKeyTelemetry", "recordCorrectionTelemetry")) {
+            assertInOrder(record, "if (!shouldRecordTelemetry()) return\n", "verdict = verdict,")
+        }
+    }
+
+    /** Only the tap leaves the Space or mark behind them. */
+    @Test
+    fun theTypedLettersAreOfferedUntilTheNextKey() {
+        assertEquals(setOf("onOriginalWordClicked"), functionsWith("keepsEnd = true"))
+        assertInOrder(
+            "handleBoundaryCommit", "val offersOriginal = end.canBeWrittenAgain && !typing.namesKeys(currentWord, candidate.word)\n",
+            "typing.typed(boundaryText, ", "offersOriginal = offersOriginal,",
+        )
+        assertEquals("not after a tapped word", setOf("handleBoundaryCommit"), functionsWith("offersOriginal = offersOriginal,"))
+        assertTrue("originalWord = lastAutoCorrectState?.takeIf { it.offersOriginal }?.originalWord," in ServiceSource.function("renderStrip"))
+        assertInOrder("onTextPutIn", "lastAutoCorrectState?.offersOriginal == true", "forgetLastWord()", "if (shown) renderStrip()")
+        assertTrue("lastAutoCorrectState = null" in ServiceSource.function("forgetLastWord"))
+    }
+
+    /** A word saved from the strip: what the strip said of it before is no longer what Space goes by. */
+    @Test
+    fun theStripIsWorkedOutAgainAtOnceForAWordSavedFromIt() {
+        assertEquals(setOf("onAddActiveWordToDict", "onLongPressSuggestionWord"), functionsWith(" refreshSuggestionsNow()\n"))
+        for (function in listOf("onAddActiveWordToDict", "onLongPressSuggestionWord")) {
+            assertInOrder(function, "it.addCustomWord(trimmed)", "refreshSuggestionsNow()", "showTransientNotice(")
+        }
+        assertInOrder("refreshSuggestionsNow", "refreshJob?.cancel()", "refreshCursorAndSuggestions(currentInputConnection)")
     }
 
     /** Else the line break after a refused change would follow a word the field does not show. */

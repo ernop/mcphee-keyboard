@@ -11,8 +11,6 @@ import com.fuseki.mcpheekeyboard.swipe.SwipePoint
 import com.fuseki.mcpheekeyboard.swipe.SwipeTextHelper
 import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** One rule decides how a word is written: saved, else learned, else a contact's name, else the dictionary's. */
@@ -22,7 +20,7 @@ class WordFormTest {
     private val astra = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.COMPACT_16_ASTRA)
 
     private val tap = TapWordSuggester.fromAssets(
-        TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter, TestLexiconAssets.commonNamesText,
+        TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter, TestLexiconAssets.meantWordRule, TestLexiconAssets.commonNamesText,
     )
     private val swipe = SwipeDecoder.fromAssets(
         TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter, TestLexiconAssets.commonNamesText,
@@ -49,10 +47,6 @@ class WordFormTest {
         return swipe.decode(pts, maxResults = 5).map { it.word }
     }
 
-    private fun afterSpace(word: String): String =
-        if (!tap.needsBoundaryAutoCorrectCheck(word)) word
-        else tap.suggestForBoundary(word).firstOrNull()?.takeIf { it.autoCommit }?.word ?: word
-
     /** The forms [word] is offered in, by the way of typing it. */
     private fun offered(word: String, typo: String): Map<String, List<String>> {
         fun onBoard(geom: KeyGeometry, typed: () -> List<String>): List<String> {
@@ -60,7 +54,7 @@ class WordFormTest {
             return typed().filter { LexiconConstants.nameLettersKey(it) == word }
         }
         return linkedMapOf(
-            "its letters" to onBoard(classic) { listOf(afterSpace(word)) },
+            "its letters" to onBoard(classic) { listOf(tap.written(word)) },
             "a typo" to onBoard(classic) { tap.suggestForBoundary(typo, maxResults = 8).map { it.word } },
             "a prefix" to onBoard(classic) { tap.suggest(word.dropLast(1), maxResults = 8).map { it.word } },
             "merged keys" to onBoard(astra) {
@@ -91,11 +85,11 @@ class WordFormTest {
         for (word in listOf("will", "may")) assertEquals(word, swiped(word).first())
         lists(contacts = listOf("Will", "May"))
         for (word in listOf("will", "may")) {
-            assertEquals(word, afterSpace(word))
+            assertEquals(word, tap.written(word))
             assertEquals(word, swiped(word).first())
         }
         lists(saved = listOf("May"), contacts = listOf("Will"))
-        assertEquals("May", afterSpace("may"))
+        assertEquals("May", tap.written("may"))
         assertEquals("a very common word too", "May", swiped("may").first())
         assertEquals("will", swiped("will").first())
         // Also where the word is one of two typed without a space, and not only offered alone.
@@ -104,14 +98,13 @@ class WordFormTest {
 
     @Test
     fun spaceComparesABundledNameWithTheFormTheKeyboardWouldWrite() {
-        assertEquals("Leblanc", afterSpace("Leblanc"))
+        assertEquals("Leblanc", tap.written("Leblanc"))
         lists(contacts = listOf("LeBlanc"))
-        assertTrue(tap.needsBoundaryAutoCorrectCheck("Leblanc"))
-        assertEquals("LeBlanc", afterSpace("Leblanc"))
-        assertFalse("written as the contact is", tap.needsBoundaryAutoCorrectCheck("LeBlanc"))
+        assertEquals("LeBlanc", tap.written("Leblanc"))
+        assertEquals("written as the contact is", "LeBlanc", tap.written("LeBlanc"))
         // An ignored word stays as typed, whoever else has a form of it.
         lists(ignored = listOf("leblanc"), contacts = listOf("LeBlanc"))
-        assertFalse(tap.needsBoundaryAutoCorrectCheck("leblanc"))
+        assertEquals("leblanc", tap.written("leblanc"))
     }
 
     @Test
@@ -129,13 +122,13 @@ class WordFormTest {
     @Test
     fun theFirstCapitalOfASentenceLeavesAWordWithACapitalFurtherIn() {
         lists(saved = listOf("iPhone", "eBay", "May"))
-        assertEquals("iPhone", afterSpace("Iphone"))
-        assertEquals("eBay", afterSpace("Ebay"))
+        assertEquals("iPhone", tap.written("Iphone"))
+        assertEquals("eBay", tap.written("Ebay"))
         assertEquals("eBay", SwipeTextHelper.applyShiftMode(swiped("ebay").first(), ShiftMode.SHIFTED))
-        assertEquals("typed in capitals", "IPHONE", afterSpace("IPHONE"))
+        assertEquals("typed in capitals", "IPHONE", tap.written("IPHONE"))
         // Every other word gets it, and of two words only the first counts.
-        assertEquals("Don't", afterSpace("Dont"))
-        assertEquals("The", afterSpace("Teh"))
+        assertEquals("Don't", tap.written("Dont"))
+        assertEquals("The", tap.written("Teh"))
         assertEquals("In May", tap.suggestForBoundary("Inmay").first().word)
         assertEquals("Hello", SwipeTextHelper.applyShiftMode("hello", ShiftMode.SHIFTED))
     }

@@ -151,6 +151,7 @@ class RelayoutAndMergedKeyTest {
             TestLexiconAssets.en30kText,
             TestLexiconAssets.bigramsText,
             TestLexiconAssets.lexiconFilter,
+            TestLexiconAssets.meantWordRule,
         )
         val r2Geom = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.MERGE_03_JK)
         assertTrue(r2Geom.hasMergedKeys)
@@ -213,6 +214,7 @@ class RelayoutAndMergedKeyTest {
             TestLexiconAssets.en30kText,
             TestLexiconAssets.bigramsText,
             TestLexiconAssets.lexiconFilter,
+            TestLexiconAssets.meantWordRule,
         )
         val splitGeom = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.ERGO_PERSONAL)
         val qwertyGeom = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.QWERTY_NAV)
@@ -228,12 +230,12 @@ class RelayoutAndMergedKeyTest {
             splitGeom.keyY('e' - 'a'),
         )
         // Short 3-letter slip "thi" ranks "the" #1 on ES:
-        val thiSugs = suggester.suggest("thi", tapPoints = listOf(splitPt('t'), splitPt('h'), nearEPt))
+        val thiSugs = suggester.suggest("thi", presses = pressesAt("thi", listOf(splitPt('t'), splitPt('h'), nearEPt)))
         assertEquals("ES spatial slip 'thi' -> 'the'", "the", thiSugs.firstOrNull()?.word)
 
         // Longer neighbor slip "thire" -> "there" auto-commits at Space boundary:
         val thirePts = listOf(splitPt('t'), splitPt('h'), nearEPt, splitPt('r'), splitPt('e'))
-        val thireSugs = suggester.suggestForBoundary("thire", tapPoints = thirePts)
+        val thireSugs = suggester.suggestForBoundary("thire", presses = pressesAt("thire", thirePts))
         assertEquals("ES spatial slip 'thire' -> 'there'", "there", thireSugs.firstOrNull()?.word)
         assertTrue("Expected 'thire' -> 'there' to auto-commit on ES", thireSugs.first().autoCommit)
     }
@@ -244,12 +246,12 @@ class RelayoutAndMergedKeyTest {
             TestLexiconAssets.en30kText,
             TestLexiconAssets.bigramsText,
             TestLexiconAssets.lexiconFilter,
+            TestLexiconAssets.meantWordRule,
         )
         suggester.updateUserLists(customWords = listOf("zram", "jing", "shaq"), ignoredWords = emptyList())
 
         // C6 (7-col 6 pairs: a·q, w·e, i·j, o·k, y·u, z·x)
         suggester.updateLayoutGeometry(KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.MERGE_06))
-        assertTrue("needsBoundaryAutoCorrectCheck must allow merged 'mu'", suggester.needsBoundaryAutoCorrectCheck("mu"))
         assertEquals("my", suggester.suggestForBoundary("mu").firstOrNull()?.word)
         assertEquals("we", suggester.suggestForBoundary("ee").firstOrNull()?.word)
         assertTrue(suggester.suggestForBoundary("ee").first().autoCommit)
@@ -308,21 +310,21 @@ class RelayoutAndMergedKeyTest {
     }
 
     @Test
-    fun tiedMergedCandidatesDoNotAutoCommitWithoutMargin() {
+    fun ofTwoEquallyLikelyWordsOneIsWrittenAndTheOtherOffered() {
         val suggester = TapWordSuggester.fromAssets(
             TestLexiconAssets.en30kText,
             TestLexiconAssets.bigramsText,
             TestLexiconAssets.lexiconFilter,
+            TestLexiconAssets.meantWordRule,
         )
         suggester.updateLayoutGeometry(KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.MERGE_06))
-        // Two equally scored custom words ("eew" and "wew", which the lexicon lacks, so neither has a
-        // frequency of its own) share the exact C6 tap key sequence "eee".
-        suggester.updateUserLists(customWords = listOf("eew", "wew"), ignoredWords = emptyList())
-        val sugs = suggester.suggestForBoundary("eee")
-        assertTrue("Expected both tied custom candidates visible", sugs.any { it.word == "eew" } && sugs.any { it.word == "wew" })
-        assertFalse(
-            "Tied merged custom candidates with zero score margin must never auto-commit arbitrarily",
-            sugs.first().autoCommit,
-        )
+        // Two saved words that the dictionary lacks, so that neither has a frequency of its own, on the same C6 keys.
+        suggester.updateUserLists(customWords = listOf("kwewek", "keweek"), ignoredWords = emptyList())
+        val geom = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.MERGE_06)
+        val keys = "kwewek".map(geom::tapLetterOf).joinToString("")
+        assertEquals(keys, "keweek".map(geom::tapLetterOf).joinToString(""))
+        val sugs = suggester.suggestForBoundary(keys)
+        assertEquals(setOf("kwewek", "keweek"), sugs.take(2).map { it.word }.toSet())
+        assertTrue(sugs.first().autoCommit)
     }
 }

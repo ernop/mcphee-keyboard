@@ -168,6 +168,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         fun onCrossSpaceMergeClicked(prevWord: String, currentWord: String, merged: String, generation: Long)
         fun onOpenSynonymsForWord(word: String) {}
         fun onApplyPendingWriterDraft() {}
+        fun onOriginalWordClicked() {}
         fun onKeepRevertedWord(word: String) {}
         fun onPreferRevertedWord(preferred: String, overWord: String) {}
         fun onLongPressSuggestionWord(word: String) {}
@@ -182,6 +183,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         var onClick: (() -> Unit)? = null,
         var onLongClick: (() -> Unit)? = null,
         var isBold: Boolean = false,
+        var isCompact: Boolean = false,
         var lastBgColor: Int = 0,
         var lastFgColor: Int = 0,
         var lastStrokeColor: Int = 0,
@@ -317,6 +319,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         val activeWordIsUndecided: Boolean,
         val suggestionGeneration: Long,
         val nextWordPredictions: List<String>,
+        val originalWord: String?,
         val matchingPhrases: List<PhraseItem>,
         val matchingSnippets: List<PersonalSnippet>,
         val crossSpaceMerge: Triple<String, String, String>?,
@@ -934,6 +937,8 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         activeWordIsUndecided: Boolean = false,
         suggestionGeneration: Long = 0L,
         nextWordPredictions: List<String> = emptyList(),
+        /** What was typed where Space or a mark has just written another word. */
+        originalWord: String? = null,
         matchingPhrases: List<PhraseItem> = emptyList(),
         matchingSnippets: List<PersonalSnippet> = emptyList(),
         crossSpaceMerge: Triple<String, String, String>? = null,
@@ -965,6 +970,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             activeWordIsUndecided = activeWordIsUndecided,
             suggestionGeneration = suggestionGeneration,
             nextWordPredictions = nextWordPredictions,
+            originalWord = originalWord,
             matchingPhrases = matchingPhrases,
             matchingSnippets = matchingSnippets,
             crossSpaceMerge = crossSpaceMerge,
@@ -1004,8 +1010,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
                 c
             }
             !selectedWordForSynonyms.isNullOrBlank() -> 1
-            nextWordPredictions.isNotEmpty() -> nextWordPredictions.size.coerceAtMost(3)
-            else -> 0
+            else -> (nextWordPredictions.size + if (originalWord != null) 1 else 0).coerceAtMost(3)
         }
 
         val urgentNoticeActive = transientNotice != null || runtimeState.status == McPheeRuntimeHolder.Status.ERROR
@@ -1025,7 +1030,6 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         lastScrollKey = scrollKey
 
         var lowerUsed = 0
-        val compactFlags = BooleanArray(MAX_LOWER_CHIPS)
 
         fun bindLower(
             label: String,
@@ -1039,8 +1043,6 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             onLongClick: (() -> Unit)? = null,
             onClick: (() -> Unit)? = null,
         ) {
-            if (lowerUsed >= MAX_LOWER_CHIPS) return
-            compactFlags[lowerUsed] = compact
             bindPooledChip(
                 pool = lowerPool,
                 container = lowerChipRow,
@@ -1054,6 +1056,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
                 highlighted = highlighted,
                 strokeColor = strokeColor,
                 padH = padH,
+                compact = compact,
                 onClick = onClick,
                 onLongClick = onLongClick,
             )
@@ -1258,14 +1261,15 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
                         }
                     }
                     val sug = activeSuggestions[idx]
-                    val isAutoTop = idx == 0 && sug.autoCommit
+                    // The word that Space writes is filled, as the Enter key and an open tool are: what is in effect.
+                    // Where Space leaves the letters, no word is told from the others.
+                    val isWritten = sug.autoCommit
                     bindLower(
-                        label = sug.word,
-                        bgColor = if (isAutoTop) swipeCandidateBg else btnSurface,
-                        fgColor = textPrimary,
-                        bold = (idx == 0),
-                        highlighted = isAutoTop,
-                        strokeColor = if (!isAutoTop) keyBorderColor else null,
+                        label = sug.label,
+                        bgColor = if (isWritten) accentColor else btnSurface,
+                        fgColor = if (isWritten) textOnAccent else textPrimary,
+                        bold = isWritten,
+                        strokeColor = if (isWritten) null else keyBorderColor,
                         onLongClick = { listener?.onLongPressSuggestionWord(sug.word) },
                     ) {
                         listener?.onActiveSuggestionClicked(sug, boundGen)
@@ -1294,8 +1298,19 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
                 ) {
                     listener?.onOpenSynonymsForWord(selectedWordForSynonyms)
                 }
-            } else if (nextWordPredictions.isNotEmpty()) {
-                val preds = nextWordPredictions.take(3)
+            } else {
+                if (originalWord != null) {
+                    bindLower(
+                        label = "\u21b6 $originalWord",
+                        bgColor = btnSurface,
+                        fgColor = textPrimary,
+                        strokeColor = keyBorderColor,
+                        compact = true,
+                    ) {
+                        listener?.onOriginalWordClicked()
+                    }
+                }
+                val preds = nextWordPredictions.take(if (originalWord == null) 3 else 2)
                 for (i in preds.indices.reversed()) {
                     val nextWord = preds[i]
                     bindLower(
@@ -1311,7 +1326,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             }
         }
 
-        finishLowerSlots(lowerUsed, compactFlags)
+        finishLowerSlots(lowerUsed)
         currentLowerUsed = lowerUsed
         currentFeedbackGeneration = suggestionGeneration
         currentFeedbackActiveWord = curActive
@@ -1534,6 +1549,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         highlighted: Boolean,
         strokeColor: Int?,
         padH: Int,
+        compact: Boolean,
         onClick: (() -> Unit)?,
         onLongClick: (() -> Unit)? = null,
     ) {
@@ -1541,6 +1557,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             createPooledSlot(pool, container, heightPx, textSp)
         }
         val slot = pool[index]
+        slot.isCompact = compact
         val tv = slot.view
         tv.setPadding(padH, 0, padH, 0)
         if (tv.text?.toString() != label) tv.text = label
@@ -1578,14 +1595,14 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         if (tv.visibility != View.VISIBLE) tv.visibility = View.VISIBLE
     }
 
-    private fun finishLowerSlots(used: Int, compactFlags: BooleanArray) {
+    private fun finishLowerSlots(used: Int) {
         val stretchToFill = used in 1..3
         for (i in 0 until used) {
             val tv = lowerPool[i].view
             val lp = tv.layoutParams as LayoutParams
-            val compact = compactFlags[i]
-            val targetW = if (stretchToFill && !compact) 0 else LayoutParams.WRAP_CONTENT
-            val targetWeight = if (stretchToFill && !compact) 1f else 0f
+            val stretches = stretchToFill && !lowerPool[i].isCompact
+            val targetW = if (stretches) 0 else LayoutParams.WRAP_CONTENT
+            val targetWeight = if (stretches) 1f else 0f
             val targetMarginEnd = if (i == used - 1) 0 else dp(5)
             if (lp.width != targetW || lp.weight != targetWeight || lp.marginEnd != targetMarginEnd) {
                 lp.width = targetW
@@ -1727,7 +1744,6 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
     private fun dp(v: Float): Int = (v * density).toInt()
 
     companion object {
-        private const val MAX_LOWER_CHIPS = 12
         private const val WORD_NONE = 0
         private const val WORD_START = 1
         private const val WORD_INSIDE = 2

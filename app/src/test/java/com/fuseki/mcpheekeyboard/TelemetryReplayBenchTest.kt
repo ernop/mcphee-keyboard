@@ -156,8 +156,8 @@ class TelemetryReplayBenchTest {
         val wordfreqRoot = Path.of("src/main/assets/mcphee/vendor/wordfreq")
         val rawWords = Files.readString(wordfreqRoot.resolve("en-30k.txt"))
         val rawBigrams = Files.readString(wordfreqRoot.resolve("en-bigrams.txt"))
-        val baselineSuggester = TapWordSuggester.fromAssets(rawWords, rawBigrams, LexiconFilter.UNFILTERED)
-        val personalSuggester = TapWordSuggester.fromAssets(rawWords, rawBigrams, TestLexiconAssets.lexiconFilter)
+        val baselineSuggester = TapWordSuggester.fromAssets(rawWords, rawBigrams, LexiconFilter.UNFILTERED, TestLexiconAssets.meantWordRule)
+        val personalSuggester = TapWordSuggester.fromAssets(rawWords, rawBigrams, TestLexiconAssets.lexiconFilter, TestLexiconAssets.meantWordRule)
         personalSuggester.updateTouchCalibration(trainedTouchProfile)
 
         // Load chronological sessions and correction events so PersonalTypingModel trains strictly BEFORE each episode.
@@ -210,7 +210,7 @@ class TelemetryReplayBenchTest {
             val sid = parts[0].toLongOrNull() ?: 0L
             val erased = parts[1].trim()
             val target = parts[2].trim()
-            val prev = parts[3].trim().ifEmpty { null }
+            val prev = parts[3].trim()
             val ptsRaw = parts.getOrNull(4).orEmpty().trim()
             val ctxRaw = parts.getOrNull(5).orEmpty().trim()
             if (erased.length < 2 || target.length < 2 || erased.equals(target, ignoreCase = true)) continue
@@ -231,7 +231,7 @@ class TelemetryReplayBenchTest {
                 personalSuggester.updatePersonalModel(personalBuilder.build())
             }
 
-            val tapPoints: List<SwipePoint?>? = if (ptsRaw.isNotEmpty()) {
+            val presses = if (ptsRaw.isNotEmpty()) {
                 val parsed = ptsRaw.split(';').mapNotNull { pair ->
                     val xy = pair.split(',')
                     if (xy.size == 2) {
@@ -240,9 +240,9 @@ class TelemetryReplayBenchTest {
                         if (x != null && y != null) SwipePoint(x, y) else null
                     } else null
                 }
-                if (parsed.size == erased.length) parsed else null
+                if (parsed.size == erased.length) pressesAt(erased, parsed) else emptyList()
             } else {
-                null
+                emptyList()
             }
             val ctxWords = if (ctxRaw.isEmpty()) emptySet() else ctxRaw.split(',').filterTo(HashSet()) { it.isNotEmpty() }
 
@@ -256,7 +256,7 @@ class TelemetryReplayBenchTest {
             if (!isTrueTypoRetype) continue
             trueTypoTotal++
 
-            val baseRes = baselineSuggester.suggest(erased, previousWord = prev, tapPoints = tapPoints, maxResults = 4)
+            val baseRes = baselineSuggester.suggest(erased, textBefore = prev, presses = presses, maxResults = 4)
             val baseWords = baseRes.map { it.word.lowercase() }
             if (baseWords.firstOrNull() == tLow) baseTop1++
             if (tLow in baseWords) baseTop4++
@@ -266,9 +266,9 @@ class TelemetryReplayBenchTest {
 
             val persRes = personalSuggester.suggest(
                 rawWord = erased,
-                previousWord = prev,
-                tapPoints = tapPoints,
-                recentContextWords = ctxWords,
+                textBefore = prev,
+                presses = presses,
+                seenWords = ctxWords,
                 maxResults = 4,
             )
             val persWords = persRes.map { it.word.lowercase() }
@@ -305,7 +305,7 @@ class TelemetryReplayBenchTest {
         val wordfreqRoot = Path.of("src/main/assets/mcphee/vendor/wordfreq")
         val rawWords = Files.readString(wordfreqRoot.resolve("en-30k.txt"))
         val rawBigrams = Files.readString(wordfreqRoot.resolve("en-bigrams.txt"))
-        val knownSuggester = TapWordSuggester.fromAssets(rawWords, rawBigrams, TestLexiconAssets.lexiconFilter)
+        val knownSuggester = TapWordSuggester.fromAssets(rawWords, rawBigrams, TestLexiconAssets.lexiconFilter, TestLexiconAssets.meantWordRule)
         val baselineDecoder = SwipeDecoder.fromAssets(rawWords, rawBigrams, LexiconFilter.UNFILTERED).apply {
             updateScoringConfig(SwipeDecoder.ScoringConfig.V34_BASELINE)
         }

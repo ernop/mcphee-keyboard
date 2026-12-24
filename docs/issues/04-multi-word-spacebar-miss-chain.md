@@ -45,6 +45,10 @@ measured and rejected:
 
 ## Press scoring for a letter typed in place of Space (2026-12-21)
 
+Since 2026-12-24 this scoring finds and orders the splits, and no longer decides which of them Space writes: a split
+is one of the words that could be meant, weighed like the others ("How the word is chosen" in
+[KEYBOARD-VOCABULARY.md](../KEYBOARD-VOCABULARY.md)). The notes on automatic commits below describe the rule before.
+
 Both split decoders (`addSpaceSplits`, and transition A of `addMultiWordChainSplits`) now take
 each layout's `spaceNeighbors` as candidates and score the replaced press itself
 (`TapWordSuggester.missedSpaceEvidence`):

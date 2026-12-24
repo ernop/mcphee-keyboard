@@ -68,11 +68,7 @@ class HarperScoringFailureTest {
         val src = listOf(File("src/main/java"), File("app/src/main/java")).first { it.isDirectory }
         val service = File(src, "com/fuseki/mcpheekeyboard/KeyboardService.kt").readText()
         assertFalse("the input thread must not call the throwing variant", "HarperGrammarBridge.scoreCandidates(" in service)
-        assertEquals(3, Regex("""HarperGrammarBridge(::|\.)scoreCandidatesIfLoaded""").findAll(service).count())
+        assertEquals(1, Regex("""HarperGrammarBridge(::|\.)scoreCandidatesIfLoaded""").findAll(service).count())
         assertTrue("HarperGrammarBridge.setScoringFailureListener {" in service)
-        val suggester = File(src, "com/fuseki/mcpheekeyboard/suggest/TapWordSuggester.kt").readText()
-        val call = suggester.indexOf("grammarScorer(prefixClause")
-        assertTrue(call > 0)
-        assertFalse("runCatching" in suggester.substring(call - 200, call))
     }
 }
