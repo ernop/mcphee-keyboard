@@ -9,6 +9,7 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.text.Editable
+import android.text.InputType
 import android.text.TextUtils
 import android.text.TextWatcher
 import android.util.Log
@@ -439,6 +440,7 @@ class HandwritingOutputActivity : AppCompatActivity() {
             textSize = 14f
             setTextColor(textPrimary)
             hint = "Write or paste the exact text to render..."
+            inputType = inputType or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
             setHintTextColor(textSecondary)
             minLines = 2
             maxLines = 5

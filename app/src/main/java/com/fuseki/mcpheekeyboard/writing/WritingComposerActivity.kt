@@ -10,6 +10,7 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.text.Editable
+import android.text.InputType
 import android.text.Spannable
 import android.text.TextUtils
 import android.text.TextWatcher
@@ -357,7 +358,7 @@ class WritingComposerActivity : AppCompatActivity() {
         statsBadge = TextView(this).apply {
             textSize = 12f
             setTextColor(textSecondary)
-            maxLines = 1
+            maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
         }
         topBar.addView(statsBadge, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
@@ -482,6 +483,7 @@ class WritingComposerActivity : AppCompatActivity() {
             gravity = Gravity.TOP or Gravity.START
             setPadding(dp(14), dp(12), dp(14), dp(24))
             minHeight = dp(240)
+            inputType = inputType or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
             onSelectionMoved = { selStart, _ ->
                 updateInspectorForCaret(selStart)
             }
@@ -1099,7 +1101,7 @@ class WritingComposerActivity : AppCompatActivity() {
         val issueCount = findings?.issueCount ?: 0
         statsBadge.text = when {
             issueCount > 0 -> "${words}w · $issueCount issue${if (issueCount == 1) "" else "s"}"
-            findings?.grammarFailureNote != null -> "${words}w · no grammar check"
+            findings?.grammarFailureNote != null -> "${words}w · partly checked"
             else -> "${words}w · clean"
         }
     }
