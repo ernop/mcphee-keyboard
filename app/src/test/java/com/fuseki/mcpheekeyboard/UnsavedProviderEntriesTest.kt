@@ -92,7 +92,8 @@ class UnsavedProviderEntriesTest {
         assertTrue("askAboutUnsaved(" in body("private fun applyAiPreset("))
         assertTrue("askAboutUnsaved(" in body("private val unsavedGuard = "))
         val permission = body("override fun onRequestPermissionsResult(")
-        assertTrue(Regex("""if \(.*!unsavedGuard\.isEnabled\) \{\s+finish\(\)""").containsMatchIn(permission))
+        // The question before Back waits for the keyboard to close, so what is unsaved is asked itself.
+        assertTrue(Regex("""if \(.*unsavedEntries\(\)\.isEmpty\(\)\) \{\s+finish\(\)""").containsMatchIn(permission))
         // A screen that Android ended behind the permission question gets the answer before onResume.
         assertTrue("updateUnsavedGuard()" in body("override fun onRestoreInstanceState("))
     }

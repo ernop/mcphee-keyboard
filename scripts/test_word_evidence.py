@@ -240,7 +240,11 @@ class SessionTextsTest(unittest.TestCase):
             r'-> "([a-z_]+)"', source.split("val selectionEvent = when {", 1)[1].split("\n        }\n", 1)[0]))
         self.assertEqual(3, len(selections))
         kinds = names("recordCorrectionTelemetry", "kind", {"state.revertKind": reverts})
-        events = names("recordKeyTelemetry", "eventType", {"selectionEvent": selections})
+        # What ends a word: Enter, Space, and a mark, tapped or picked from the popup of a held key.
+        word_ends = set(re.findall(r'"([a-z_]+)"', "".join(
+            re.findall(r"eventType: String = ([^\n]+)", source) + re.findall(r"(?<!fun )commitMark\(([^\n]+)", source))))
+        self.assertEqual({"enter", "boundary", "long_press"}, word_ends)
+        events = names("recordKeyTelemetry", "eventType", {"selectionEvent": selections, "eventType": word_ends})
         self.assertLessEqual(word_evidence.EDITOR_EVENTS, events)
         self.assertLess(20, len(kinds))
         self.assertLess(10, len(events))
