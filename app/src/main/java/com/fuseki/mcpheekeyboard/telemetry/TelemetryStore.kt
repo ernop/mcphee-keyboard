@@ -1295,18 +1295,19 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         builder.addTypedElsewhere(typedElsewhere)
 
         // What the keyboard itself wrote, the only words a field's text may teach.
+        val keyEventTypes = PersonalTypingModel.PRESS_EVENTS + PersonalTypingModel.EDIT_EVENTS
         db.rawQuery(
             """
             SELECT k.session_id, k.event_type, k.key_label, k.active_word_before
             FROM $TABLE_KEY_EVENTS k JOIN $TABLE_SESSIONS s ON s.id = k.session_id
-            WHERE k.event_type IN ('tap', 'long_press', 'boundary', 'enter', 'backspace')
+            WHERE k.event_type IN (${keyEventTypes.joinToString(",") { "?" }})
               AND ${organicSession("s")}
             ORDER BY k.session_id, k.id
             """.trimIndent(),
-            null,
+            keyEventTypes.toTypedArray(),
         ).use { cursor ->
             while (cursor.moveToNext()) {
-                builder.addKeyPress(
+                builder.addKeyEvent(
                     sessionId = cursor.getLong(0),
                     eventType = cursor.getString(1),
                     label = cursor.getString(2),

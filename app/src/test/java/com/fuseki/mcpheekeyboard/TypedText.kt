@@ -1,6 +1,7 @@
 package com.fuseki.mcpheekeyboard
 
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
+import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
 import java.util.concurrent.atomic.AtomicLong
 
 private val sessionsOfTheirOwn = AtomicLong(1_000_000L)
@@ -22,39 +23,37 @@ internal fun PersonalTypingModel.Builder.addTypedText(
 }
 
 /**
- * The key presses of typing [keys] key by key in session [sessionId], with the word the editor shows
- * as being typed before each, as `key_events.active_word_before` records it. A letter or apostrophe
- * is a tap that continues that word, a digit or hyphen a tap that ends it, `\b` a Backspace, `\n`
- * Enter, text in [brackets] enters the field with no press (a paste), and anything else a Space or
- * punctuation press.
+ * The key presses of typing [keys] key by key in session [sessionId], each with the word before the
+ * caret as the phone finds it ([TapWordSuggester.extractActiveWord]) and as `key_events.active_word_before`
+ * records it when the keyboard knows the field at once. A letter, digit, apostrophe or hyphen is a
+ * tap, `\b` a Backspace, `\n` Enter, text in [brackets] enters the field with no press (a paste), and
+ * anything else a Space or punctuation press.
  */
 internal fun PersonalTypingModel.Builder.pressKeys(sessionId: Long, keys: String) {
-    var word = ""
+    val field = StringBuilder()
     var pasting = false
     for (ch in keys) {
-        val before = word.ifEmpty { null }
+        if (ch == '[' || ch == ']') {
+            pasting = ch == '['
+            continue
+        }
+        if (pasting) {
+            field.append(ch)
+            continue
+        }
+        val before = TapWordSuggester.extractActiveWord(field.toString(), "")?.word
         when {
-            ch == '[' || ch == ']' -> pasting = ch == '['
-            pasting -> word += ch
             ch == '\b' -> {
-                addKeyPress(sessionId, "backspace", "⌫", before)
-                word = word.dropLast(1)
+                addKeyEvent(sessionId, "backspace", "⌫", before)
+                field.setLength(field.length - 1)
             }
-            ch in 'a'..'z' || ch in 'A'..'Z' || ch == '\'' -> {
-                addKeyPress(sessionId, "tap", ch.toString(), before)
-                word += ch
-            }
-            ch in '0'..'9' || ch == '-' -> {
-                addKeyPress(sessionId, "tap", ch.toString(), before)
-                word = ""
-            }
-            ch == '\n' -> {
-                addKeyPress(sessionId, "enter", "\n", before)
-                word = ""
+            ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9' || ch == '\'' || ch == '-' -> {
+                addKeyEvent(sessionId, "tap", ch.toString(), before)
+                field.append(ch)
             }
             else -> {
-                addKeyPress(sessionId, "boundary", ch.toString(), before)
-                word = ""
+                addKeyEvent(sessionId, if (ch == '\n') "enter" else "boundary", ch.toString(), before)
+                field.append(ch)
             }
         }
     }

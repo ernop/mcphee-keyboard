@@ -25,7 +25,14 @@ class WrittenWordsTest {
         val texts = ArrayList<String>()
         for (session in root.getValue("sessions").jsonArray.map { it.jsonObject }) {
             val sid = session.getValue("id").jsonPrimitive.long
-            builder.pressKeys(sid, session.getValue("keys").jsonPrimitive.content)
+            val events = session["events"]?.jsonArray
+            if (events == null) {
+                builder.pressKeys(sid, session.getValue("keys").jsonPrimitive.content)
+            } else {
+                for (row in events.map { e -> e.jsonArray.map { if (it is JsonNull) null else it.jsonPrimitive.content } }) {
+                    builder.addKeyEvent(sid, row[0]!!, row[1], row[2])
+                }
+            }
             for (write in session.getValue("writes").jsonArray.map { w -> w.jsonArray.map { it.jsonPrimitive.content } }) {
                 val (kind, after, outcome) = write
                 // As TelemetryStore selects them.

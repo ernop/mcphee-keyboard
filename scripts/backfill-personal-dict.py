@@ -46,10 +46,43 @@ GMAIL_SENT_QUERY = "in:sent"
 # outside the spec's non-prose spans (links, addresses, code), trimmed of apostrophes and hyphens,
 # holding a letter.
 TOKEN_RUN_RE = re.compile(r"[A-Za-z0-9'\u2019-]+")
+# JavaScript's `\s`: McPhee compiles the spec's patterns as JavaScript (`new RegExp(pattern, "gi")`),
+# whose `\s` Python's and the JVM's differ from. The phone spells it the same way
+# (`McPheeSpec.JS_WHITESPACE`).
+JS_WHITESPACE = r"\t\n\u000b\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+
+
+def js_pattern(pattern: str) -> str:
+    """A spec pattern, written for JavaScript, with `\\s` spelled out as `JS_WHITESPACE`. A class that
+    means different characters on other engines (`\\w`, `\\d`, `\\b` and their opposites) fails, so it is
+    spelled out when the spec first uses it (`McPheeSpec.jsPattern`)."""
+    out, in_class, i = [], False, 0
+    while i < len(pattern):
+        c = pattern[i]
+        if c == "\\" and i + 1 < len(pattern):
+            escaped = pattern[i + 1]
+            if escaped == "s":
+                out.append(JS_WHITESPACE if in_class else f"[{JS_WHITESPACE}]")
+            elif escaped in "SwWdDbB":
+                raise ValueError(f"SPEC_PATTERN_CLASS_DIFFERS_BY_ENGINE \\{escaped}")
+            else:
+                out.append(c + escaped)
+            i += 2
+            continue
+        if c == "[" and not in_class:
+            in_class = True
+        elif c == "]" and in_class:
+            in_class = False
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+# As JavaScript's "i" flag without "u": ASCII letters match their other case.
 NON_PROSE_RE = re.compile("|".join(
-    f"(?:{pattern})" for pattern in json.loads(
+    f"(?:{js_pattern(pattern)})" for pattern in json.loads(
         (REPO_ROOT / "app/src/main/assets/mcphee/spec/rules.json").read_text(encoding="utf-8"))["nonProseExclusions"]["core"]),
-    re.IGNORECASE)
+    re.IGNORECASE | re.ASCII)
 # A spelling the phone can save or count: letters and apostrophes.
 PLAIN_WORD_RE = re.compile(r"[a-z']*[a-z][a-z']*")
 CODE_CAMEL_RE = re.compile(r"^[a-z]+[A-Z][A-Za-z]+$")
@@ -368,56 +401,134 @@ WRITTEN_KINDS = ("auto_correct", "auto_correct_reverted", "tap_suggestion_accept
                  "next_word_accepted", "issue_chip_accepted", "panel_fix_accepted", "word_capitalized",
                  "capitalize_reverted", "cross_space_merge", "synonym_chosen", "synonym_ai_chosen", "voice_commit")
 
-# How presses build a token: letters and apostrophes continue the word the editor shows as being
-# typed, digits and hyphens stay in the token but end that word, and any other press ends the token.
-COMPOSING_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'\u2019")
-JOINING_CHARS = frozenset("0123456789-")
+# Key events that type or erase one character before the caret, each with the editor's word before
+# the caret as the keyboard last knew it (`active_word_before`), and key events that change the field
+# or move the caret without typing before it. The phone's model reads the same lists
+# (`PersonalTypingModel.PRESS_EVENTS`, `EDIT_EVENTS`).
+PRESS_EVENTS = ("tap", "long_press", "boundary", "enter", "backspace")
+EDIT_EVENTS = ("swipe", "nav", "trackpad", "forward_delete", "backspace_swipe", "image_paste")
+# Letters and apostrophes make the word the editor shows as being typed; digits and hyphens stay in
+# the token but end that word; any other character ends the token.
+WORD_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'\u2019")
+TOKEN_CHARS = WORD_CHARS | frozenset("0123456789-")
 
 
 def word_keys(fragment: Optional[str]) -> List[str]:
     return [tok.lower() for tok, _ in prose_tokens(fragment or "")]
 
 
-def composing_tail(run: str) -> str:
-    """The part of a typed token the editor shows as the word being typed."""
-    i = len(run)
-    while i and run[i - 1] in COMPOSING_CHARS:
-        i -= 1
-    return run[i:]
+class TypedTokens:
+    """The tokens one session's presses typed that the editor never contradicted, counted into `out`.
+
+    The presses' text is kept from the session's start or the last edit event. The editor's word
+    recorded with a press proves nothing when empty. Otherwise it must be the word that text ended
+    with at this press or, because the keyboard updates the word it knows only after scoring, at an
+    earlier press of the same word. If it is not, but the text ends with it from inside letters the
+    presses typed, something they did not type (an accepted suggestion, a correction) changed the
+    text before it, and the letters before it are dropped. Any other word means the editor holds
+    text the presses did not type, so the token being typed is not counted. Backspace erases a character of the token being
+    typed; with none, it may undo a correction or a swipe, so the presses' text starts over. The
+    phone's model uses the same rule (`PersonalTypingModel.TypedTokens`)."""
+
+    def __init__(self, out: Counter[str]):
+        self.out = out
+        self.clear()
+
+    def clear(self) -> None:
+        self.text = ""          # what the presses typed
+        self.ok: List[bool] = []  # per character: its token was never contradicted
+        self.bad = False        # the token being typed was contradicted
+        self.start = 0          # where `text` stood when the word being typed began
+        self.since = [""]       # the part of `text` after `start` at each press since then
+
+    def _token_start(self) -> int:
+        i = len(self.text)
+        while i and self.text[i - 1] in TOKEN_CHARS:
+            i -= 1
+        return i
+
+    def _ends(self, part: str, word: str) -> Optional[bool]:
+        """Whether the text before `start`, followed by `part`, ends with `word`: None if not, else
+        whether `word` starts a word there (no letter or apostrophe before it)."""
+        k = len(word) - len(part)
+        if k <= 0:
+            if not part.endswith(word):
+                return None
+            before = part[-len(word) - 1] if k < 0 else (self.text[self.start - 1] if self.start else None)
+        else:
+            if k > self.start or not word.endswith(part) or self.text[self.start - k:self.start] != word[:k]:
+                return None
+            before = self.text[self.start - k - 1] if self.start > k else None
+        return before is None or before not in WORD_CHARS
+
+    def _restart(self) -> None:
+        self.start, self.since = len(self.text), [""]
+
+    def end_token(self) -> None:
+        i = self._token_start()
+        if i < len(self.text) and all(self.ok[i:]):
+            self.out.update(word_keys(self.text[i:]))
+        self.bad = False
+
+    def press(self, event: str, label: Optional[str], word: Optional[str]) -> None:
+        """One press of `PRESS_EVENTS`, with the editor's word before the caret as `key_events` records it."""
+        if event not in PRESS_EVENTS:
+            raise ValueError(f"NOT_A_PRESS {event}")
+        if word:
+            found = [self._ends(part, word) for part in self.since]  # the last is the text now
+            if True in found:
+                pass
+            elif found[-1] is False:
+                p = len(self.text) - len(word)
+                self.text, self.ok = self.text[p:], self.ok[p:]
+                self._restart()
+            elif False not in found:
+                i = self._token_start()
+                self.ok[i:] = [False] * (len(self.text) - i)
+                self.bad = True
+        if event == "backspace":
+            if self._token_start() == len(self.text):
+                self.clear()
+                return
+            self.text, self.ok = self.text[:-1], self.ok[:-1]
+            if len(self.text) < self.start:
+                self._restart()
+            else:
+                self.since.append(self.text[self.start:])
+        elif event in ("tap", "long_press") and label is not None and len(label) == 1 and label in TOKEN_CHARS:
+            continues = bool(self.text) and self.text[-1] in TOKEN_CHARS
+            self.ok.append(not self.bad and (self.ok[-1] if continues else True))
+            self.text += label
+            self.since.append(self.text[self.start:])
+        else:
+            self.end_token()
+            typed = "\n" if event == "enter" else label
+            if typed is None:
+                raise ValueError(f"KEY_EVENT_WITHOUT_LABEL {event}")
+            self.text += typed
+            self.ok += [True] * len(typed)
+            self._restart()
 
 
 def written_words(con: sqlite3.Connection) -> Dict[int, Counter[str]]:
     """Per phone session, how many times the keyboard itself wrote each word: the tokens its presses
-    built, and what corrections, swipes and dictation wrote. A token counts only when, at each of its
-    presses, the editor showed as the word being typed exactly what the presses had built, so a word
-    pasted or already in the field is not taken for typed. The phone's model uses the same rule
-    (`PersonalTypingModel.Builder.addKeyPress`)."""
+    typed (`TypedTokens`), and what corrections, swipes and dictation wrote."""
     out: Dict[int, Counter[str]] = collections.defaultdict(collections.Counter)
-    runs: Dict[int, Tuple[str, bool]] = {}
+    typed: Dict[int, TypedTokens] = {}
+    marks = ",".join("?" * (len(PRESS_EVENTS) + len(EDIT_EVENTS)))
     for sid, event, label, word in con.execute(
             "SELECT session_id, event_type, key_label, active_word_before FROM key_events "
-            "WHERE event_type IN ('tap', 'long_press', 'boundary', 'enter', 'backspace') ORDER BY session_id, id"):
-        run, built = runs.get(sid, ("", True))
-        before = word or ""
-        if not before and (not built or composing_tail(run)):
-            # No word at the cursor: the cursor left the token being built, and a new one starts.
-            run, built = "", True
-        built = built and before == composing_tail(run)
-        presses_a_character = event in ("tap", "long_press") and label is not None and len(label) == 1
-        if event == "backspace":
-            run = run[:-1]
-        elif presses_a_character and (label in COMPOSING_CHARS or label in JOINING_CHARS):
-            run += label
-        elif event in ("tap", "long_press") and not presses_a_character:
-            pass  # a key that writes no single character
+            f"WHERE event_type IN ({marks}) ORDER BY session_id, id", PRESS_EVENTS + EDIT_EVENTS):
+        tokens = typed.get(sid)
+        if tokens is None:
+            tokens = typed[sid] = TypedTokens(out[sid])
+        if event in EDIT_EVENTS:
+            tokens.end_token()
+            tokens.clear()
         else:
-            if built:
-                out[sid].update(word_keys(run))
-            run, built = "", True
-        runs[sid] = (run, built)
-    for sid, (run, built) in runs.items():
-        if built:
-            out[sid].update(word_keys(run))
+            tokens.press(event, label, word)
+    for tokens in typed.values():
+        tokens.end_token()
     marks = ",".join("?" * len(WRITTEN_KINDS))
     for sid, after in con.execute(
             "SELECT session_id, after_word FROM correction_events WHERE after_word IS NOT NULL "

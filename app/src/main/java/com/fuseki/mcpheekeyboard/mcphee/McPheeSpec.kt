@@ -209,7 +209,7 @@ class McPheeSpec private constructor(val raw: McPheeSpecJson, val vocabulary: Mc
         if (pair.size >= 2) pair[0] to pair[1] else null
     }
     val coreExclusionRegex: Regex = Regex(
-        raw.nonProseExclusions.core.joinToString("|") { "(?:$it)" },
+        raw.nonProseExclusions.core.joinToString("|") { "(?:${jsPattern(it)})" },
         RegexOption.IGNORE_CASE,
     )
     val viterbi: ViterbiScoringSpec = raw.viterbiScoring
@@ -242,6 +242,40 @@ class McPheeSpec private constructor(val raw: McPheeSpecJson, val vocabulary: Mc
     }
 
     companion object {
+        /**
+         * JavaScript's `\s`: its white space and line terminators. McPhee compiles the spec's patterns
+         * as JavaScript (`new RegExp(pattern, "gi")`), whose `\s` the JVM's, Android's and Python's
+         * each differ from. `scripts/backfill-personal-dict.py` spells it the same way.
+         */
+        const val JS_WHITESPACE = "\\t\\n\\u000b\\f\\r \\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff"
+
+        /**
+         * A spec pattern, written for JavaScript, with `\s` spelled out as [JS_WHITESPACE]. A class
+         * that means different characters on other engines (`\w`, `\d`, `\b` and their opposites)
+         * fails, so it is spelled out when the spec first uses it.
+         */
+        internal fun jsPattern(pattern: String): String {
+            val out = StringBuilder(pattern.length + 64)
+            var inClass = false
+            var i = 0
+            while (i < pattern.length) {
+                val c = pattern[i]
+                if (c == '\\' && i + 1 < pattern.length) {
+                    when (val escaped = pattern[i + 1]) {
+                        's' -> out.append(if (inClass) JS_WHITESPACE else "[$JS_WHITESPACE]")
+                        'S', 'w', 'W', 'd', 'D', 'b', 'B' -> error("SPEC_PATTERN_CLASS_DIFFERS_BY_ENGINE \\$escaped")
+                        else -> out.append(c).append(escaped)
+                    }
+                    i += 2
+                    continue
+                }
+                if (c == '[' && !inClass) inClass = true else if (c == ']' && inClass) inClass = false
+                out.append(c)
+                i++
+            }
+            return out.toString()
+        }
+
         const val ASSET_PATH = "spec/rules.json"
         const val VOCABULARY_PATH = "spec/vocabulary.json"
         private val json = Json { ignoreUnknownKeys = true }

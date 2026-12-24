@@ -84,25 +84,34 @@ The phone records a field's whole content, which can hold a reopened document or
 text typed in another app (the phone's own rule, so not in the app's playground or practice),
 only the words the keyboard wrote in its sessions count:
 
-- the tokens its presses built. Letters and apostrophes continue the word the editor shows as being
-  typed, digits and hyphens stay in the token but end that word, and Space, punctuation, Enter or
-  any other character ends the token. A token counts only when, at each of its presses, the editor
-  showed exactly what the presses had built, so a pasted word, or one finished by a single tap, is
-  not taken for typed.
+- the tokens its presses typed. Letters, digits, apostrophes and hyphens build a token, and Space,
+  punctuation, Enter or any other character ends it. Each press records the word before the caret
+  as the keyboard knows it, which can be the word of a few presses earlier: the keyboard learns the
+  word only after scoring it, and on builds before 110 it was late at 1 letter in 23 (1 in 10 when
+  letters came under 100 ms apart). A recorded word must be one the presses' text ended with, now or
+  at an earlier press of the same word; an empty one proves nothing. Otherwise the editor holds text
+  the presses did not type, and the token is not counted, so a pasted word, or one finished by a
+  single tap, is not taken for typed. A word that ends the presses' text from inside their letters
+  means a suggestion or correction changed the text before it, and only the letters after count.
+  The text starts over when a swipe, the cursor keys, the trackpad, a swipe on Backspace, a forward
+  delete or an inserted image changes the field outside the presses (`EDIT_EVENTS`), and at a
+  Backspace with no token to erase, which can undo a correction.
 - what corrections, swipes, merges, chosen synonyms and dictation wrote (`WRITTEN_KINDS`). A whole-field
   fix records only the start of the field, so it is not one.
 
 Each written word vouches for one use, in the first text of its session that has it. Every other word
 is left out and breaks the text there, so no pair is counted across it. The import and the phone's own
 model split text into words the same way (letters, digits, apostrophes and hyphens outside the spec's
-links, addresses and code) and use this rule; `eval/written-words-fixture.json` checks that both keep
-the same words. A spelling with digits or hyphens can be a neighbor but is never imported.
+links, addresses and code, with the spec's patterns matching as in JavaScript, where McPhee compiles
+them) and use this rule; `eval/written-words-fixture.json` checks that both keep the same words. A
+spelling with digits or hyphens can be a neighbor but is never imported.
 
-On the pull of 2026-12-23 this keeps words of 1,080 texts. It leaves out 370 texts of which the
-keyboard wrote nothing (about 24,000 words), about 24,000 words from 530 texts it partly wrote, and
+On the pull of 2026-12-23 this keeps words of 1,114 texts. It leaves out 336 texts of which the
+keyboard wrote nothing (about 24,000 words), about 24,000 words from 537 texts it partly wrote, and
 8 practice texts. In texts holding no more letters than were typed, it keeps 98% of the words on
-builds since 110 and 90% on earlier ones, which recorded the word being typed less often; in the
-others, 1 to 8%. The plan's summary gives these counts under `phone_left_out`.
+builds since 110 and 91% on earlier ones; in the others, 1 to 8%. On earlier builds a recorded word
+contradicts the presses mostly after a Backspace past the typed letters, or where letters joined a
+word already in the field. The plan's summary gives these counts under `phone_left_out`.
 
 ### When a spelling counts as a word
 
@@ -128,7 +137,7 @@ On all of them the rule accepts 100 words and 9 typos; the previous rule accepte
 accepted typos have no more frequent neighbor to give them away. `overrides.json` corrects any of them.
 That check counted each computer session as a use and every phone text. The labels were not kept,
 so it has not been repeated on phone and mail text only. On the pull of 2026-12-23 the rule accepts
-21 words and 1 name from the words the keyboard wrote; it accepted 84 words and 7 names with the
+22 words and 1 name from the words the keyboard wrote; it accepted 84 words and 7 names with the
 computer's text, and 125 and 5 with every phone text as well.
 
 The default private directory is `~/.local/state/mcphee-personal-backfill/`.
@@ -161,18 +170,18 @@ their own group and states how many typed words it left out, so a word the keybo
 score instead of vanishing from it. Quote this score, not one over dictionary words only, when
 comparing layouts or decoder changes.
 
-Result of 2026-12-23 for 3 days: the keyboard wrote 2,295 words in phone texts, 2,100 scored
-(91.5%); left out are 148 typos, unproven spellings or single letters outside the dictionaries, and
-47 with an apostrophe, digit or hyphen. Not counted are 55 texts of which it wrote nothing (11,740
-words), 13,117 words it did not write in 65 others, and 2 practice texts. Share of words Space
-leaves as typed:
+Result of 2026-12-23 for the 3 days from 2026-12-20 18:07: the keyboard wrote 2,275 words in phone
+texts, 2,076 scored (91.3%); left out are 154 typos, unproven spellings or single letters outside the
+dictionaries, and 45 with an apostrophe, digit or hyphen. Not counted are 50 texts of which it wrote
+nothing (11,724 words), 13,122 words it did not write in 67 others, 1 text begun before the window,
+and 2 practice texts. Share of words Space leaves as typed:
 
 | Knowledge | Classic, all | Astra, all | Astra, other words |
 |---|---:|---:|---:|
-| Bundled dictionaries | 99.43% | 96.86% | 0.00% |
-| + accepted words | 99.76% | 97.29% | 75.00% |
-| + phone text | 99.67% | 97.71% | 75.00% |
-| + mail counts | 99.67% | 97.71% | 75.00% |
+| Bundled dictionaries | 99.42% | 96.87% | 0.00% |
+| + accepted words | 99.76% | 97.30% | 75.00% |
+| + phone text | 99.66% | 97.74% | 75.00% |
+| + mail counts | 99.66% | 97.74% | 75.00% |
 
 "Other words" are only 12 uses of 5 accepted words outside the dictionaries; 3 of the 5 could be
 accepted from the earlier text. Limits: taps are at key centers with no touch errors, which favors

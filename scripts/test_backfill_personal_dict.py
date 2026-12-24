@@ -26,30 +26,42 @@ def doc(doc_id, toks):
     """A hand-written document whose first token starts a sentence."""
     return (doc_id, toks, frozenset(i for i in [0] if toks and mod.automatic_capitals(toks[0], True, "sentences")))
 
+def phone_word(field):
+    """The word before the caret as the phone finds it (`TapWordSuggester.extractActiveWord`): letters
+    and apostrophes, at most 24, not joined to a digit or `_` before them."""
+    i = len(field)
+    while i and field[i - 1] in mod.WORD_CHARS:
+        i -= 1
+    run = field[i:]
+    return run if run and len(run) <= 24 and not (i and (field[i - 1].isdigit() or field[i - 1] == "_")) else None
+
+
 def key_presses(keys):
-    """Key events for typing `keys` key by key, with the word the editor shows as being typed before
-    each, as the phone records it: a letter or apostrophe is a tap that continues that word, a digit or
-    hyphen a tap that ends it, "\b" a Backspace, "\n" Enter, text in [brackets] enters the field with no
-    press, and anything else a Space or punctuation press."""
-    rows, word, pasting = [], "", False
+    """Key events for typing `keys` key by key, each with the word before the caret as the phone
+    finds it (`phone_word`) and records it when the keyboard knows the field at once: a letter, digit,
+    apostrophe or hyphen is a tap, "\b" a Backspace, "\n" Enter, text in [brackets] enters the field
+    with no press (a paste), and anything else a Space or punctuation press. A list is already the
+    key events, as (event, label, word) rows."""
+    if isinstance(keys, list):
+        return keys
+    rows, field, pasting = [], "", False
     for ch in keys:
-        before = word or None
         if ch in "[]":
             pasting = ch == "["
-        elif pasting:
-            word += ch
-        elif ch == "\b":
+            continue
+        if pasting:
+            field += ch
+            continue
+        before = phone_word(field)
+        if ch == "\b":
             rows.append(("backspace", "\u232b", before))
-            word = word[:-1]
-        elif ch.isascii() and (ch.isalpha() or ch == "'"):
+            field = field[:-1]
+        elif ch.isascii() and (ch.isalnum() or ch in "'-"):
             rows.append(("tap", ch, before))
-            word += ch
-        elif ch.isdigit() or ch == "-":
-            rows.append(("tap", ch, before))
-            word = ""
+            field += ch
         else:
             rows.append(("enter" if ch == "\n" else "boundary", ch, before))
-            word = ""
+            field += ch
     return rows
 
 
@@ -285,7 +297,7 @@ class BackfillPersonalDictTest(unittest.TestCase):
         sessions, drafts, corrections, expected = [], [], [], {}
         for session in fixture["sessions"]:
             sid = session["id"]
-            sessions.append((sid, sid * 10, None, None, session["keys"]))
+            sessions.append((sid, sid * 10, None, None, session["events"] if "events" in session else session["keys"]))
             corrections += [(sid, kind, None, after, outcome) for kind, after, outcome in session["writes"]]
             for text in session["texts"]:
                 drafts.append((len(drafts) + 1, sid, text["message"], "draft", text["text"]))
@@ -299,10 +311,25 @@ class BackfillPersonalDictTest(unittest.TestCase):
         self.assertEqual({m: kept for m, kept in expected.items() if any(kept)},
                          {doc_id.removeprefix("phone:msg:"): [t and t.lower() for t in toks] for doc_id, toks, _ in docs})
 
-    def test_the_import_reads_the_phones_list_of_corrections_that_write(self):
+    def test_a_spec_pattern_matches_what_it_matches_in_javascript(self):
+        for space in " \t\x0b\u00a0\u2009\u2028\u3000\ufeff":
+            self.assertEqual("https://x.example/a", mod.NON_PROSE_RE.search(f"see https://x.example/a{space}now").group(),
+                             hex(ord(space)))
+        # Spaces to some engines, not to JavaScript.
+        for other in "\x1c\x85\u200b":
+            self.assertEqual(f"https://x.example/a{other}now",
+                             mod.NON_PROSE_RE.search(f"see https://x.example/a{other}now").group(), hex(ord(other)))
+        with self.assertRaises(ValueError):
+            mod.js_pattern("[@#][\\w']+")
+        spec = (mod.REPO_ROOT / "app/src/main/java/com/fuseki/mcpheekeyboard/mcphee/McPheeSpec.kt").read_text()
+        phone = spec.split('const val JS_WHITESPACE = "', 1)[1].split('"', 1)[0]
+        self.assertEqual(mod.JS_WHITESPACE, phone.replace("\\\\", "\\"))
+
+    def test_the_import_reads_the_phones_lists_of_corrections_that_write_and_of_key_events(self):
         model = (mod.REPO_ROOT / "app/src/main/java/com/fuseki/mcpheekeyboard/suggest/PersonalTypingModel.kt").read_text()
-        listed = model.split("val WRITTEN_KINDS = listOf(", 1)[1].split(")", 1)[0]
-        self.assertEqual(list(mod.WRITTEN_KINDS), re.findall(r'"([a-z_]+)"', listed))
+        for name in ("WRITTEN_KINDS", "PRESS_EVENTS", "EDIT_EVENTS"):
+            listed = model.split(f"val {name} = listOf(", 1)[1].split(")", 1)[0]
+            self.assertEqual(list(getattr(mod, name)), re.findall(r'"([a-z_]+)"', listed), name)
 
     def test_a_message_typed_across_the_cutoff_is_in_neither_window(self):
         with tempfile.TemporaryDirectory() as temp:

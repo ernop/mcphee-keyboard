@@ -1,5 +1,5 @@
 {
- "about": "Phone texts and what the keyboard wrote in their sessions. `kept` lists, for each of the phone's words of a text (PersonalTypingModel.extractCleanTokensWithSurface), what both the import (scripts/backfill-personal-dict.py) and the phone's model learn: the word in lowercase, or null where the keyboard did not write it. `keys` are pressed one by one: a letter or apostrophe is a tap that continues the word the editor shows as being typed, a digit or hyphen a tap that ends it, \\b a Backspace, \\n Enter, text in [brackets] enters the field with no press (a paste), and anything else is a Space or punctuation press. A write is [kind, after_word, outcome]. Each text is a draft of its message; a text without `kept` is replaced by a later draft of its message, and only the last is learned. Texts are learned in the order given, and each written word vouches for one use.",
+ "about": "Phone texts and what the keyboard wrote in their sessions. `kept` lists, for each of the phone's words of a text (PersonalTypingModel.extractCleanTokensWithSurface), what both the import (scripts/backfill-personal-dict.py) and the phone's model learn: the word in lowercase, or null where the keyboard did not write it. `keys` are pressed one by one, each recorded with the word before the caret as the phone finds it: a letter, digit, apostrophe or hyphen is a tap, \\b a Backspace, \\n Enter, text in [brackets] enters the field with no press (a paste), and anything else is a Space or punctuation press. `events` are instead the key events as recorded, [event_type, key_label, active_word_before], for what typing at once cannot show: a word the keyboard knows only after scoring, a saved form, a text change no press made. A write is [kind, after_word, outcome]. Each text is a draft of its message; a text without `kept` is replaced by a later draft of its message, and only the last is learned. Texts are learned in the order given, and each written word vouches for one use.",
  "sessions": [
   {
    "id": 1,
@@ -258,6 +258,389 @@
       "into",
       "glad",
       null
+     ]
+    }
+   ]
+  },
+  {
+   "id": 14,
+   "about": "Fast typing: the keyboard learns the word only after scoring, so presses record it late.",
+   "events": [
+    [
+     "tap",
+     "f",
+     null
+    ],
+    [
+     "tap",
+     "a",
+     null
+    ],
+    [
+     "tap",
+     "s",
+     null
+    ],
+    [
+     "tap",
+     "t",
+     "fa"
+    ],
+    [
+     "boundary",
+     " ",
+     "fast"
+    ]
+   ],
+   "writes": [],
+   "texts": [
+    {
+     "message": "fast",
+     "text": "fast",
+     "kept": [
+      "fast"
+     ]
+    }
+   ]
+  },
+  {
+   "id": 15,
+   "about": "Letters joined to a digit are no word, and a saved form is one word at Space.",
+   "events": [
+    [
+     "tap",
+     "c",
+     null
+    ],
+    [
+     "tap",
+     "1",
+     null
+    ],
+    [
+     "tap",
+     "6",
+     null
+    ],
+    [
+     "tap",
+     "a",
+     null
+    ],
+    [
+     "boundary",
+     " ",
+     null
+    ],
+    [
+     "tap",
+     "w",
+     null
+    ],
+    [
+     "tap",
+     "e",
+     "w"
+    ],
+    [
+     "tap",
+     "l",
+     "we"
+    ],
+    [
+     "tap",
+     "l",
+     "wel"
+    ],
+    [
+     "tap",
+     "-",
+     "well"
+    ],
+    [
+     "tap",
+     "b",
+     null
+    ],
+    [
+     "tap",
+     "e",
+     "b"
+    ],
+    [
+     "tap",
+     "i",
+     "be"
+    ],
+    [
+     "tap",
+     "n",
+     "bei"
+    ],
+    [
+     "tap",
+     "g",
+     "bein"
+    ],
+    [
+     "boundary",
+     " ",
+     "well-being"
+    ]
+   ],
+   "writes": [],
+   "texts": [
+    {
+     "message": "joined",
+     "text": "c16a well-being",
+     "kept": [
+      "c16a",
+      "well-being"
+     ]
+    }
+   ]
+  },
+  {
+   "id": 16,
+   "about": "An accepted suggestion writes the word typed so far and a space, so the next word starts inside the presses' letters.",
+   "events": [
+    [
+     "tap",
+     "h",
+     null
+    ],
+    [
+     "tap",
+     "e",
+     "h"
+    ],
+    [
+     "tap",
+     "l",
+     "he"
+    ],
+    [
+     "tap",
+     "o",
+     "hel"
+    ],
+    [
+     "tap",
+     "w",
+     null
+    ],
+    [
+     "tap",
+     "o",
+     null
+    ],
+    [
+     "tap",
+     "r",
+     "wo"
+    ],
+    [
+     "tap",
+     "l",
+     "wor"
+    ],
+    [
+     "tap",
+     "d",
+     "worl"
+    ],
+    [
+     "boundary",
+     " ",
+     "world"
+    ]
+   ],
+   "writes": [
+    [
+     "tap_suggestion_accepted",
+     "hello",
+     "applied"
+    ]
+   ],
+   "texts": [
+    {
+     "message": "accepted",
+     "text": "hello world",
+     "kept": [
+      "hello",
+      "world"
+     ]
+    }
+   ]
+  },
+  {
+   "id": 17,
+   "about": "A late word that also ends the text inside letters is still the earlier word.",
+   "events": [
+    [
+     "tap",
+     "p",
+     null
+    ],
+    [
+     "tap",
+     "a",
+     null
+    ],
+    [
+     "tap",
+     "p",
+     "p"
+    ],
+    [
+     "tap",
+     "a",
+     "p"
+    ],
+    [
+     "boundary",
+     " ",
+     "papa"
+    ]
+   ],
+   "writes": [],
+   "texts": [
+    {
+     "message": "late",
+     "text": "papa",
+     "kept": [
+      "papa"
+     ]
+    }
+   ]
+  },
+  {
+   "id": 18,
+   "about": "Backspace after Space undoes the auto-correction, so the presses' text starts over.",
+   "events": [
+    [
+     "tap",
+     "t",
+     null
+    ],
+    [
+     "tap",
+     "e",
+     "t"
+    ],
+    [
+     "tap",
+     "h",
+     "te"
+    ],
+    [
+     "boundary",
+     " ",
+     "teh"
+    ],
+    [
+     "backspace",
+     "⌫",
+     "the"
+    ],
+    [
+     "tap",
+     "o",
+     null
+    ],
+    [
+     "tap",
+     "k",
+     "o"
+    ],
+    [
+     "boundary",
+     ".",
+     "ok"
+    ]
+   ],
+   "writes": [
+    [
+     "auto_correct",
+     "the",
+     "applied"
+    ],
+    [
+     "auto_correct_reverted",
+     "teh",
+     "applied"
+    ]
+   ],
+   "texts": [
+    {
+     "message": "reverted",
+     "text": "teh ok.",
+     "kept": [
+      "teh",
+      "ok"
+     ]
+    }
+   ]
+  },
+  {
+   "id": 19,
+   "about": "A token ends when the caret moves; letters typed onto a word already there are not typed.",
+   "events": [
+    [
+     "tap",
+     "c",
+     null
+    ],
+    [
+     "tap",
+     "a",
+     "c"
+    ],
+    [
+     "tap",
+     "t",
+     "ca"
+    ],
+    [
+     "nav",
+     "←",
+     "cat"
+    ],
+    [
+     "tap",
+     "s",
+     "dog"
+    ],
+    [
+     "boundary",
+     " ",
+     "dogs"
+    ]
+   ],
+   "writes": [],
+   "texts": [
+    {
+     "message": "moved",
+     "text": "dogs cat",
+     "kept": [
+      null,
+      "cat"
+     ]
+    }
+   ]
+  },
+  {
+   "id": 20,
+   "about": "A link ends at any space JavaScript's \\s matches, a no-break space too.",
+   "keys": "see [https://x.example/a\u00a0]now",
+   "writes": [],
+   "texts": [
+    {
+     "message": "link",
+     "text": "see https://x.example/a\u00a0now",
+     "kept": [
+      "see",
+      "now"
      ]
     }
    ]
