@@ -235,9 +235,9 @@ decides, and being a word already does not exempt a string.
 one input, a `WordQuestion`: the letters, the word before them, the presses, and what the field and the settings allow.
 The answer, a `WordDecision`, holds the word to be written and the row, so the two cannot differ:
 
-- When another word takes the place of the letters, it stands first in the row and is marked, and the letters stand
-  second. When the letters stay, nothing is marked and the words keep the order the scorer gives them, also when that
-  puts another word than the letters first.
+- When another word takes the place of the letters, it stands first in the row, on a filled blue chip, and the letters
+  stand second, unless they only name keys. When the letters stay, nothing is marked and the words keep the order the
+  scorer gives them, also when that puts another word than the letters first.
 - The keyboard keeps the answer the row shows. Space uses it when its own question is equal: the same letters, presses
   and word before. When Space comes before the row has caught up with the last letter, it works out the answer by
   itself. So nothing is worked out twice, and a mark that is shown is what gets written, also when the learned words

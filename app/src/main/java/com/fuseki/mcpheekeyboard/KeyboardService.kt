@@ -8149,13 +8149,14 @@ class KeyboardService :
             emptyList()
         }
         val allowPrivateSnippets = currentFieldPolicy.allowPrivateSnippets && !currentFieldSawSensitivePaste
+        // A shorthand that Space writes out stands among the words already.
         val matchingSnippets = if (curWord != null) {
             latestPersonalKnowledge.matchSnippets(
                 curWord,
                 allowPrivate = allowPrivateSnippets,
                 limit = 2,
                 profile = currentProfile,
-            )
+            ).filterNot { snippet -> activeSuggestions.any { it.word == snippet.expansion } }
         } else {
             emptyList()
         }

@@ -101,6 +101,18 @@ class RowAndSpaceTest {
         tap.updateLayoutGeometry(classic)
     }
 
+    /** Every other chip of the row is plain or tinted, so a filled one means one thing. */
+    @Test
+    fun onlyTheMarkedWordIsDrawnFilled() {
+        val row = ServiceSource.main.resolve("ui/UnifiedToolAreaView.kt").readText()
+            .substringAfter("fun bindLower(").substringBefore("finishLowerSlots(lowerUsed)")
+        assertTrue("val isWritten = sug.autoCommit\n" in row)
+        assertEquals(
+            listOf("if (isWritten) accentColor else btnSurface,"),
+            Regex("""bgColor = (.*\baccentColor\b.*)""").findAll(row).map { it.groupValues[1] }.toList(),
+        )
+    }
+
     /** With corrections switched off, inside a word, and for a word that was taken back. */
     @Test
     fun nothingIsMarkedWhereTheLettersStay() {

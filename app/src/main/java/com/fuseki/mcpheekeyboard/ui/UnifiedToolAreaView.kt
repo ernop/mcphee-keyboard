@@ -172,6 +172,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         var onClick: (() -> Unit)? = null,
         var onLongClick: (() -> Unit)? = null,
         var isBold: Boolean = false,
+        var isCompact: Boolean = false,
         var lastBgColor: Int = 0,
         var lastFgColor: Int = 0,
         var lastStrokeColor: Int = 0,
@@ -995,7 +996,6 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         lastScrollKey = scrollKey
 
         var lowerUsed = 0
-        val compactFlags = BooleanArray(MAX_LOWER_CHIPS)
 
         fun bindLower(
             label: String,
@@ -1009,8 +1009,6 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             onLongClick: (() -> Unit)? = null,
             onClick: (() -> Unit)? = null,
         ) {
-            if (lowerUsed >= MAX_LOWER_CHIPS) return
-            compactFlags[lowerUsed] = compact
             bindPooledChip(
                 pool = lowerPool,
                 container = lowerChipRow,
@@ -1024,6 +1022,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
                 highlighted = highlighted,
                 strokeColor = strokeColor,
                 padH = padH,
+                compact = compact,
                 onClick = onClick,
                 onLongClick = onLongClick,
             )
@@ -1248,14 +1247,15 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
                         }
                     }
                     val sug = activeSuggestions[idx]
-                    val isAutoTop = idx == 0 && sug.autoCommit
+                    // The word that Space writes is filled, as the Enter key and an open tool are: what is in effect.
+                    // Where Space leaves the letters, no word is told from the others.
+                    val isWritten = sug.autoCommit
                     bindLower(
-                        label = sug.word,
-                        bgColor = if (isAutoTop) swipeCandidateBg else btnSurface,
-                        fgColor = textPrimary,
-                        bold = (idx == 0),
-                        highlighted = isAutoTop,
-                        strokeColor = if (!isAutoTop) keyBorderColor else null,
+                        label = sug.label,
+                        bgColor = if (isWritten) accentColor else btnSurface,
+                        fgColor = if (isWritten) textOnAccent else textPrimary,
+                        bold = isWritten,
+                        strokeColor = if (isWritten) null else keyBorderColor,
                         onLongClick = { listener?.onLongPressSuggestionWord(sug.word) },
                     ) {
                         listener?.onActiveSuggestionClicked(sug, boundGen)
@@ -1301,7 +1301,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             }
         }
 
-        finishLowerSlots(lowerUsed, compactFlags)
+        finishLowerSlots(lowerUsed)
         currentLowerUsed = lowerUsed
         currentFeedbackGeneration = suggestionGeneration
         currentFeedbackActiveWord = curActive
@@ -1524,6 +1524,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         highlighted: Boolean,
         strokeColor: Int?,
         padH: Int,
+        compact: Boolean,
         onClick: (() -> Unit)?,
         onLongClick: (() -> Unit)? = null,
     ) {
@@ -1531,6 +1532,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             createPooledSlot(pool, container, heightPx, textSp)
         }
         val slot = pool[index]
+        slot.isCompact = compact
         val tv = slot.view
         tv.setPadding(padH, 0, padH, 0)
         if (tv.text?.toString() != label) tv.text = label
@@ -1568,14 +1570,14 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         if (tv.visibility != View.VISIBLE) tv.visibility = View.VISIBLE
     }
 
-    private fun finishLowerSlots(used: Int, compactFlags: BooleanArray) {
+    private fun finishLowerSlots(used: Int) {
         val stretchToFill = used in 1..3
         for (i in 0 until used) {
             val tv = lowerPool[i].view
             val lp = tv.layoutParams as LayoutParams
-            val compact = compactFlags[i]
-            val targetW = if (stretchToFill && !compact) 0 else LayoutParams.WRAP_CONTENT
-            val targetWeight = if (stretchToFill && !compact) 1f else 0f
+            val stretches = stretchToFill && !lowerPool[i].isCompact
+            val targetW = if (stretches) 0 else LayoutParams.WRAP_CONTENT
+            val targetWeight = if (stretches) 1f else 0f
             val targetMarginEnd = if (i == used - 1) 0 else dp(5)
             if (lp.width != targetW || lp.weight != targetWeight || lp.marginEnd != targetMarginEnd) {
                 lp.width = targetW
@@ -1718,7 +1720,6 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
     private fun dp(v: Float): Int = (v * density).toInt()
 
     companion object {
-        private const val MAX_LOWER_CHIPS = 12
         private const val WORD_NONE = 0
         private const val WORD_START = 1
         private const val WORD_INSIDE = 2
