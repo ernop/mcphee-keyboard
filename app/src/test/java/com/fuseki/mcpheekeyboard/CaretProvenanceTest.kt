@@ -1,6 +1,8 @@
 package com.fuseki.mcpheekeyboard
 
+import com.fuseki.mcpheekeyboard.mcphee.EditMeter
 import com.fuseki.mcpheekeyboard.mcphee.FieldEditClock
+import com.fuseki.mcpheekeyboard.mcphee.MeteredInputConnection
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -64,7 +66,7 @@ class CaretProvenanceTest {
         val text = service()
         // Every edit goes through the counting connection. Dropping what the keyboard knew is no edit:
         // ticking there let a refresh that saw a selection discard a field check none replaced.
-        assertTrue(body(text, "override fun getCurrentInputConnection()").contains("EditCountingInputConnection(target, fieldEdits)"))
+        assertTrue(body(text, "override fun getCurrentInputConnection()").contains("MeteredInputConnection(host, editMeter, fieldEdits)"))
         assertFalse(text.contains("fieldEdits.edited()"))
         // A selection the keyboard did not make or expect advances the generation the checks compare.
         val update = body(text, "override fun onUpdateSelection(")
@@ -88,8 +90,9 @@ class CaretProvenanceTest {
     fun everyCallThatCanChangeTheFieldTicksAndReadsDoNot() {
         // Unit tests run against stub Android classes, so only the ticks are observable here.
         val clock = FieldEditClock()
-        val ic = com.fuseki.mcpheekeyboard.mcphee.EditCountingInputConnection(
+        val ic = MeteredInputConnection(
             android.view.inputmethod.BaseInputConnection(android.view.View(null), false),
+            EditMeter(),
             clock,
         )
         fun ticks(call: () -> Unit): Boolean {
@@ -103,9 +106,11 @@ class CaretProvenanceTest {
         assertTrue(ticks { ic.finishComposingText() })
         assertTrue(ticks { ic.setSelection(3, 3) })
         assertTrue(ticks { ic.deleteSurroundingText(1, 0) })
-        assertTrue(ticks { ic.sendKeyEvent(null) })
+        assertTrue(ticks { ic.sendKeyEvent(android.view.KeyEvent(0, 0)) })
         assertTrue(ticks { ic.performEditorAction(0) })
         assertTrue(ticks { ic.performContextMenuAction(android.R.id.paste) })
+        assertTrue(ticks { ic.deleteSurroundingTextInCodePoints(1, 0) })
+        assertTrue(ticks { ic.commitCorrection(null) })
         assertFalse(ticks { ic.getTextBeforeCursor(8, 0) })
         assertFalse(ticks { ic.getTextAfterCursor(8, 0) })
         assertFalse(ticks { ic.getExtractedText(null, 0) })

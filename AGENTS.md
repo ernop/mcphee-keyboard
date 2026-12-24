@@ -142,10 +142,10 @@ python3 ../mybrowser/utilities/pc-typing-telemetry/eval_pc_telemetry.py
   field's text may be stored, learned from, or sent to an AI provider (withheld: password; number,
   phone and date-time; no-learning; locked; plus any field a private clip was pasted into). Every new
   path that takes text out of a field asks `isContentWithheld()` first (`ContentWithheldTest`).
-- **Every edit goes through `currentInputConnection`.** It ticks the edit clock
-  (`EditCountingInputConnection`), so a field read that an edit overtook is not applied, and it counts
-  what the keyboard sends (`MeteredInputConnection`), which is how `EnteredText` tells the user's text
-  from text the app put into the field. An edit that reaches the app another way is recorded as the app's.
+- **Every edit goes through `currentInputConnection`.** It (`MeteredInputConnection`) ticks the edit
+  clock, so a field read that an edit overtook is not applied, and it counts what the keyboard sends,
+  which is how `EnteredText` tells the user's text from text the app put into the field. An edit that
+  reaches the app another way is recorded as the app's.
 - **Privacy-safe logging.** Never log typed prose, field contents, private snippets, or clipboard
   items to Logcat; log only structured error codes, counts, and timings.
 - **No silent fallbacks or env-var config.** Keep configuration in

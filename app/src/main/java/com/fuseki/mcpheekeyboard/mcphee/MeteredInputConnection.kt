@@ -4,6 +4,7 @@ import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.inputmethod.CompletionInfo
+import android.view.inputmethod.CorrectionInfo
 import android.view.inputmethod.HandwritingGesture
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputConnectionWrapper
@@ -13,55 +14,78 @@ import androidx.annotation.RequiresApi
 import java.util.concurrent.Executor
 import java.util.function.IntConsumer
 
-/** The app's connection, with every call that can change its text counted before it is sent. */
-internal class MeteredInputConnection(val host: InputConnection, private val meter: EditMeter) :
-    InputConnectionWrapper(host, false) {
+/**
+ * The app's connection as the keyboard uses it, and the one list of the calls that can change the field. Each
+ * ticks [clock], and [meter] counts what it can change of the text, before it is sent and whatever the app
+ * answers. Reads pass through unchanged.
+ */
+internal class MeteredInputConnection(
+    val host: InputConnection,
+    private val meter: EditMeter,
+    private val clock: FieldEditClock,
+) : InputConnectionWrapper(host, false) {
+
+    private inline fun sending(count: EditMeter.() -> Unit) {
+        clock.edited()
+        meter.count()
+    }
 
     override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
-        meter.onCompose(text)
+        sending { onCompose(text) }
         return super.setComposingText(text, newCursorPosition)
     }
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     override fun setComposingText(text: CharSequence, newCursorPosition: Int, textAttribute: TextAttribute?): Boolean {
-        meter.onCompose(text)
+        sending { onCompose(text) }
         return super.setComposingText(text, newCursorPosition, textAttribute)
     }
 
     override fun setComposingRegion(start: Int, end: Int): Boolean {
-        meter.onComposingRegion(start, end)
+        sending { onComposingRegion(start, end) }
         return super.setComposingRegion(start, end)
     }
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     override fun setComposingRegion(start: Int, end: Int, textAttribute: TextAttribute?): Boolean {
-        meter.onComposingRegion(start, end)
+        sending { onComposingRegion(start, end) }
         return super.setComposingRegion(start, end, textAttribute)
     }
 
     override fun finishComposingText(): Boolean {
-        meter.onComposingFinished()
+        sending { onComposingFinished() }
         return super.finishComposingText()
     }
 
     override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
-        meter.onCommit(text)
+        sending { onCommit(text) }
         return super.commitText(text, newCursorPosition)
     }
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     override fun commitText(text: CharSequence, newCursorPosition: Int, textAttribute: TextAttribute?): Boolean {
-        meter.onCommit(text)
+        sending { onCommit(text) }
         return super.commitText(text, newCursorPosition, textAttribute)
     }
 
     override fun commitCompletion(text: CompletionInfo?): Boolean {
-        meter.onUnknownEdit()
+        sending { onUnknownEdit() }
         return super.commitCompletion(text)
     }
 
+    override fun commitCorrection(correctionInfo: CorrectionInfo?): Boolean {
+        sending { }
+        return super.commitCorrection(correctionInfo)
+    }
+
+    /** What the app does to its text at an action, such as emptying a sent message, is the app's own change. */
+    override fun performEditorAction(editorAction: Int): Boolean {
+        sending { }
+        return super.performEditorAction(editorAction)
+    }
+
     override fun commitContent(inputContentInfo: InputContentInfo, flags: Int, opts: Bundle?): Boolean {
-        meter.onPicture()
+        sending { onPicture() }
         return super.commitContent(inputContentInfo, flags, opts)
     }
 
@@ -73,47 +97,49 @@ internal class MeteredInputConnection(val host: InputConnection, private val met
         newCursorPosition: Int,
         textAttribute: TextAttribute?,
     ): Boolean {
-        meter.onReplace(start, end, text)
+        sending { onReplace(start, end, text) }
         return super.replaceText(start, end, text, newCursorPosition, textAttribute)
     }
 
     override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
-        meter.onDelete(beforeLength.toLong() + afterLength)
+        sending { onDelete(beforeLength.toLong() + afterLength) }
         return super.deleteSurroundingText(beforeLength, afterLength)
     }
 
     override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int): Boolean {
-        meter.onDelete((beforeLength.toLong() + afterLength) * 2)
+        sending { onDelete((beforeLength.toLong() + afterLength) * 2) }
         return super.deleteSurroundingTextInCodePoints(beforeLength, afterLength)
     }
 
     override fun setSelection(start: Int, end: Int): Boolean {
-        meter.onSelection(start, end)
+        sending { onSelection(start, end) }
         return super.setSelection(start, end)
     }
 
     override fun performContextMenuAction(id: Int): Boolean {
-        when (id) {
-            android.R.id.copy -> Unit
-            android.R.id.selectAll -> meter.onEverythingSelected()
-            else -> meter.onUnknownEdit()
+        sending {
+            when (id) {
+                android.R.id.copy -> Unit
+                android.R.id.selectAll -> onEverythingSelected()
+                else -> onUnknownEdit()
+            }
         }
         return super.performContextMenuAction(id)
     }
 
     override fun sendKeyEvent(event: KeyEvent): Boolean {
-        if (event.action == KeyEvent.ACTION_DOWN) meter.onKey(event.keyCode)
+        sending { if (event.action == KeyEvent.ACTION_DOWN) onKey(event.keyCode) }
         return super.sendKeyEvent(event)
     }
 
     override fun performPrivateCommand(action: String?, data: Bundle?): Boolean {
-        meter.onUnknownEdit()
+        sending { onUnknownEdit() }
         return super.performPrivateCommand(action, data)
     }
 
     @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
     override fun performHandwritingGesture(gesture: HandwritingGesture, executor: Executor?, consumer: IntConsumer?) {
-        meter.onUnknownEdit()
+        sending { onUnknownEdit() }
         super.performHandwritingGesture(gesture, executor, consumer)
     }
 }

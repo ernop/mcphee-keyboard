@@ -5,6 +5,7 @@ import android.view.inputmethod.InputConnection
 import com.fuseki.mcpheekeyboard.mcphee.EditMeter
 import com.fuseki.mcpheekeyboard.mcphee.EditMeter.Companion.ANY_AMOUNT
 import com.fuseki.mcpheekeyboard.mcphee.EditMeter.Mark
+import com.fuseki.mcpheekeyboard.mcphee.FieldEditClock
 import com.fuseki.mcpheekeyboard.mcphee.MeteredInputConnection
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -111,7 +112,7 @@ class EditMeterTest {
     @Test
     fun theKeyboardsCallsAreCountedAndItsReadsAreNot() {
         val meter = EditMeter()
-        val ic = MeteredInputConnection(host, meter)
+        val ic = MeteredInputConnection(host, meter, FieldEditClock())
         ic.getTextBeforeCursor(10, 0)
         ic.getExtractedText(null, 0)
         ic.beginBatchEdit()
@@ -141,8 +142,8 @@ class EditMeterTest {
             "getExtractedText", "requestCursorUpdates", "requestTextBoundsInfo", "takeSnapshot", "getHandler",
         )
         val noChange = setOf(
-            "beginBatchEdit", "endBatchEdit", "commitCorrection", "performEditorAction", "clearMetaKeyStates",
-            "reportFullscreenMode", "closeConnection", "setImeConsumesInput", "performSpellCheck", "previewHandwritingGesture",
+            "beginBatchEdit", "endBatchEdit", "clearMetaKeyStates", "reportFullscreenMode", "closeConnection",
+            "setImeConsumesInput", "performSpellCheck", "previewHandwritingGesture",
         )
         val changing = InputConnection::class.java.methods
             .filter { it.name !in reads && it.name !in noChange }
@@ -152,8 +153,10 @@ class EditMeterTest {
         assertEquals(emptySet<Any>(), changing - counted)
 
         val source = ServiceSource.main.resolve("mcphee/MeteredInputConnection.kt").readText()
-        val overrides = Regex("""override fun (\w+)\(""").findAll(source).map { it.groupValues[1] }.toList()
+        val overrides = source.split("override fun ").drop(1)
+        val names = overrides.map { it.substringBefore("(") }
         val forwards = Regex("""super\.(\w+)\(""").findAll(source).map { it.groupValues[1] }.toList()
-        assertEquals("each call goes on to the app", overrides, forwards)
+        assertEquals("each call goes on to the app", names, forwards)
+        for (call in overrides) assertTrue(call.substringBefore("("), "        sending {" in call.substringBefore("super."))
     }
 }

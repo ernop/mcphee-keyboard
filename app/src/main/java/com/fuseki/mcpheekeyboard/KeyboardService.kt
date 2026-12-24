@@ -70,7 +70,6 @@ import com.fuseki.mcpheekeyboard.mcphee.HeldEnter
 import com.fuseki.mcpheekeyboard.mcphee.SelectAllObservation
 import com.fuseki.mcpheekeyboard.mcphee.FieldPolicy
 import com.fuseki.mcpheekeyboard.mcphee.HarperGrammarBridge
-import com.fuseki.mcpheekeyboard.mcphee.EditCountingInputConnection
 import com.fuseki.mcpheekeyboard.mcphee.FieldEditClock
 import com.fuseki.mcpheekeyboard.mcphee.InputBufferBorder
 import com.fuseki.mcpheekeyboard.mcphee.KeystrokeEchoes
@@ -476,7 +475,6 @@ class KeyboardService :
     private var analyzeJob: Job? = null
     private var refreshJob: Job? = null
     private val fieldEdits = FieldEditClock()
-    private var countedConnection: EditCountingInputConnection? = null
     private var capsJob: Job? = null
     private var shiftCaretJob: Job? = null
     private var writerReturnJob: Job? = null
@@ -755,10 +753,8 @@ class KeyboardService :
      */
     override fun getCurrentInputConnection(): InputConnection? {
         val host = super.getCurrentInputConnection() ?: return null
-        val target = meteredConnection?.takeIf { it.host === host }
-            ?: MeteredInputConnection(host, editMeter).also { meteredConnection = it }
-        return countedConnection?.takeIf { it.target === target }
-            ?: EditCountingInputConnection(target, fieldEdits).also { countedConnection = it }
+        return meteredConnection?.takeIf { it.host === host }
+            ?: MeteredInputConnection(host, editMeter, fieldEdits).also { meteredConnection = it }
     }
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
