@@ -38,6 +38,7 @@ import com.fuseki.mcpheekeyboard.telemetry.TrainingRunRecord
 import com.fuseki.mcpheekeyboard.ui.KeyboardChangerState
 import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
 import com.fuseki.mcpheekeyboard.ui.LayoutMiniMapView
+import com.fuseki.mcpheekeyboard.ui.framed
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -160,7 +161,6 @@ class KeyboardTrainerActivity : AppCompatActivity(), TrainerLiveBridge.Listener 
         runId == activeRunId && layoutId == activePlan?.items?.getOrNull(activeItemIdx)?.design?.id
 
     private fun buildContentView(): View {
-        val bgPrimary = ContextCompat.getColor(this, R.color.primary)
         val bgCard = ContextCompat.getColor(this, R.color.key_background)
         val bgSpecial = ContextCompat.getColor(this, R.color.key_special_background)
         val accent = ContextCompat.getColor(this, R.color.secondary)
@@ -171,8 +171,6 @@ class KeyboardTrainerActivity : AppCompatActivity(), TrainerLiveBridge.Listener 
         val errorColor = ContextCompat.getColor(this, R.color.error)
 
         val scroll = ScrollView(this).apply {
-            setBackgroundColor(bgPrimary)
-            fitsSystemWindows = true
             isFillViewport = true
         }
         val root = LinearLayout(this).apply {
@@ -461,7 +459,7 @@ class KeyboardTrainerActivity : AppCompatActivity(), TrainerLiveBridge.Listener 
         root.addView(histHeader)
         root.addView(historyContainer)
 
-        return scroll
+        return framed(scroll)
     }
 
     private fun updateModeAndLayoutControls() {

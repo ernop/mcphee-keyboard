@@ -32,6 +32,8 @@ import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.core.widget.doAfterTextChanged
 import com.fuseki.mcpheekeyboard.clipboard.ClipboardHistoryActivity
 import com.fuseki.mcpheekeyboard.clipboard.ClipboardStore
@@ -65,6 +67,7 @@ import com.fuseki.mcpheekeyboard.writing.WritingArchiveHelper
 import com.fuseki.mcpheekeyboard.writing.WritingArchiveStore
 import com.fuseki.mcpheekeyboard.writing.WritingComposerActivity
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
+import com.fuseki.mcpheekeyboard.ui.framed
 import java.text.DateFormat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -138,7 +141,9 @@ class SettingsActivity : AppCompatActivity() {
     /** What this screen itself last put into the text AI fields. Anything else in them was typed. */
     private var filledAi = ProviderEntries()
 
-    /** Takes Back only while typed provider entries would be lost. */
+    private var keyboardShown = false
+
+    /** Takes Back only while typed provider entries would be lost, and after Back has closed the keyboard. */
     private val unsavedGuard = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() = askAboutUnsaved(unsavedEntries().joinToString("\n"), "Discard") { finish() }
     }
@@ -155,7 +160,13 @@ class SettingsActivity : AppCompatActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             setRecentsScreenshotEnabled(false)
         }
-        setContentView(R.layout.activity_settings)
+        val page = framed(layoutInflater.inflate(R.layout.activity_settings, null) as ScrollView)
+        ViewCompat.setOnApplyWindowInsetsListener(page) { v, insets ->
+            keyboardShown = insets.isVisible(WindowInsetsCompat.Type.ime())
+            updateUnsavedGuard()
+            ViewCompat.onApplyWindowInsets(v, insets)
+        }
+        setContentView(page)
         prefsStore = PrefsStore(this)
         llmConfigStore = LlmConfigStore(this)
         McPheeRuntimeHolder.ensureStarted(this, prefsStore.defaultProfile)
@@ -1217,7 +1228,7 @@ class SettingsActivity : AppCompatActivity() {
     )
 
     private fun updateUnsavedGuard() {
-        unsavedGuard.isEnabled = unsavedEntries().isNotEmpty()
+        unsavedGuard.isEnabled = !keyboardShown && unsavedEntries().isNotEmpty()
     }
 
     private fun noteTypedImgEntries() {
@@ -1891,7 +1902,7 @@ class SettingsActivity : AppCompatActivity() {
             val granted = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
             if (granted) {
                 Toast.makeText(this, "Microphone permission granted. Voice typing is available.", Toast.LENGTH_LONG).show()
-                if (intent?.getBooleanExtra(EXTRA_REQUEST_MIC_PERMISSION, false) == true && !unsavedGuard.isEnabled) {
+                if (intent?.getBooleanExtra(EXTRA_REQUEST_MIC_PERMISSION, false) == true && unsavedEntries().isEmpty()) {
                     finish()
                 }
             } else {
