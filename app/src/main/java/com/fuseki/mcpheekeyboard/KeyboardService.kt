@@ -1215,12 +1215,12 @@ class KeyboardService :
      * one more read after it, so a slow app is asked no faster than it answers.
      */
     private fun readFieldSoon() {
-        if (!telemetrySessionOpen || !shouldRecordTelemetry()) return
         fieldReadWanted = true
         if (fieldReadJob?.isActive == true) return
         fieldReadJob = serviceScope.launch {
             while (fieldReadWanted) {
                 fieldReadWanted = false
+                if (!telemetrySessionOpen || !shouldRecordTelemetry()) return@launch
                 val ic = currentInputConnection ?: return@launch
                 val session = enteredText
                 val appPackage = currentPackageName

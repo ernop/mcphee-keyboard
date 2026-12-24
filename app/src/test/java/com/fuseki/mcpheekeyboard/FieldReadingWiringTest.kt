@@ -43,7 +43,12 @@ class FieldReadingWiringTest {
     fun aReadThatOutlivesItsSessionOrItsPrivacyIsDropped() {
         assertTrue("session === enteredText" in ServiceSource.function("readFieldSoon"))
         assertInOrder("observeField", "if (!shouldRecordTelemetry()) return", "enteredText.observe(reading)")
-        assertInOrder("readFieldSoon", "!shouldRecordTelemetry()) return", "serviceScope.launch")
+    }
+
+    /** Between two reads of one loop the user can have gone on to a password field. */
+    @Test
+    fun everyReadAsksFirstWhetherTheFieldMayBeRead() {
+        assertInOrder("readFieldSoon", "while (", "!telemetrySessionOpen || !shouldRecordTelemetry()) return@launch", "readField(ic")
     }
 
     @Test
