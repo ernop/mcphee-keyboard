@@ -49,7 +49,8 @@ class TheWeightsTest(unittest.TestCase):
             self.assertAlmostEqual(weight, again, places=3)
 
     def test_evidence_that_says_the_same_of_every_word_gets_no_weight(self):
-        self.assertEqual(0.0, fitting.fit(self.choices(200, blind=[2]), 3)[2])
+        for start in (None, [1.0, -1.0, 2.0]):  # nor does it keep the one that other words gave it
+            self.assertEqual(0.0, fitting.fit(self.choices(200, blind=[2]), 3, start)[2])
 
     def test_words_that_nobody_could_choose_right_say_nothing(self):
         words = self.choices(200)

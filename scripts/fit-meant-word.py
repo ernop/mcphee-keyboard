@@ -124,7 +124,7 @@ def fit(words: List[Options], size: int, start: Optional[List[float]] = None) ->
             total += top + math.log(sum(math.exp(number - top) for number in numbers)) - numbers[word.right[0]]
         return total
 
-    weights = start or [0.0] * size
+    weights = [start[k] if start and k in used else 0.0 for k in range(size)]
     now = loss(weights)
     while True:
         slope = [v * w for v, w in zip(variance, weights)]
