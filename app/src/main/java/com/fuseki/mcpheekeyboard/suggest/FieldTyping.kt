@@ -40,6 +40,15 @@ internal class FieldTyping(private val engine: () -> TapWordSuggester?) {
     /** About the word at the caret, as the row shows it; the key that ends the word writes what is marked there. */
     var shown: WordDecision? = null
 
+    /**
+     * The letters directly behind the caret when the field was last read, and whether they are a word of their own: then
+     * what is typed in front of them is another word. Else it goes on with theirs, also after the letters before the caret
+     * were deleted.
+     */
+    private data class Behind(val letters: String, val isWord: Boolean)
+
+    private var behind = NOT_READ
+
     // --- what happens ---
 
     /** Typing goes on in [field], with what is known of the words typed and put in there before. */
@@ -47,6 +56,7 @@ internal class FieldTyping(private val engine: () -> TapWordSuggester?) {
         presses.enterField(field)
         kept.clear()
         shown = null
+        behind = NOT_READ
     }
 
     /** The text of the field that is left is private: how it was typed is not kept for the way back. */
@@ -63,15 +73,16 @@ internal class FieldTyping(private val engine: () -> TapWordSuggester?) {
     /** A key has put [text] into the field: by a tap at [place], or with a choice from its popup. */
     fun typed(text: String, place: SwipePoint?, fromPopup: Boolean = false) {
         val ch = text.singleOrNull()
-        when {
-            ch != null && TapWordSuggester.isWordChar(ch) -> presses.recordChar(ch, place, chosen = fromPopup && ch.isLetter())
-            text == " " -> presses.recordSpace()
-            else -> presses.clear()
-        }
+        if (ch != null && TapWordSuggester.isWordChar(ch)) return presses.recordChar(ch, place, chosen = fromPopup && ch.isLetter())
+        if (text == " ") presses.recordSpace() else presses.clear()
+        behind = behind.copy(isWord = true)
     }
 
     /** [text] was put into the field in one piece, so its words are the ones that were meant. */
-    fun putIn(text: String) = presses.putWhole(text)
+    fun putIn(text: String) {
+        presses.putWhole(text)
+        behind = NOT_READ
+    }
 
     /**
      * [chosen] was tapped in the row and takes the place of the word at the caret. When it is the letters as typed, they
@@ -95,23 +106,41 @@ internal class FieldTyping(private val engine: () -> TapWordSuggester?) {
         presses.popLast()
     }
 
-    fun deletedAfterCaret() = presses.deleteAfterCaret()
+    fun deletedAfterCaret() {
+        presses.deleteAfterCaret()
+        behind = Behind(behind.letters.drop(1), isWord = false)
+    }
 
     /** The caret is no longer just behind the last press. */
     fun caretMoved() = presses.clear()
 
     // --- the word at the caret ---
 
+    /**
+     * The word that the row is about and that a tap in it replaces, where the field was read with [textBefore] and
+     * [textAfter] around the caret; null for none. Typing goes on from what is known of it.
+     *
+     * With the caret inside a word that is the whole of it. Letters typed directly in front of another word are one of
+     * their own, for Space parts them from the other and works them out alone.
+     */
+    fun wordAt(textBefore: String, textAfter: String, forms: PersonalFormIndex): ActiveWordSlice? {
+        val found = TapWordSuggester.extractActiveWord(textBefore, textAfter, forms)
+        val letters = textAfter.takeWhile(TapWordSuggester::isWordChar)
+        if (letters != behind.letters) behind = Behind(letters, isWord = found == null)
+        if (found == null) return null
+        val parted = endedBy(SPACE, found)
+        return if (behind.isWord && parted != null) parted else found
+    }
+
     /** What the row asks about [word], typed just before the caret and behind [textBefore]. */
     fun question(word: String, textBefore: String, rules: WordRules): WordQuestion =
         question(word, textBefore, rules, presses.pressesOf(word))
 
-    /** As [question], for the word that was [found] at the caret when the field was read: typing goes on from what is known of it. */
-    fun question(found: ActiveWordSlice, textBefore: String, rules: WordRules): WordQuestion {
-        presses.resumeWord(found.word, found.charsBeforeCursor)
-        val question = question(found.word, textBefore, rules, presses.pressesOf(found.word, found.charsBeforeCursor))
-        // Space inside a word parts it and changes neither half.
-        return if (found.isMidWord) question.copy(mayChange = false) else question
+    /** As [question], for the word [at] the caret ([wordAt]). */
+    fun question(at: ActiveWordSlice, textBefore: String, rules: WordRules): WordQuestion {
+        val question = question(at.word, textBefore, rules, presses.pressesOf(at.word, at.charsBeforeCursor))
+        // No key ends a word that goes on behind the caret, so nothing the row says of it is what will be written.
+        return if (at.isMidWord) question.copy(mayChange = false) else question
     }
 
     private fun question(word: String, textBefore: String, rules: WordRules, presses: List<TapStreamBuffer.Entry>) = WordQuestion(
@@ -164,5 +193,10 @@ internal class FieldTyping(private val engine: () -> TapWordSuggester?) {
         val picked = presses.pickedPressesOf(word)
         val offered = if (picked.isEmpty()) emptyList() else engine.decide(question(word, "", rules, picked), seenWords).row
         return engine.isUndecidedWord(word, picked, offered.map { it.word })
+    }
+
+    private companion object {
+        val SPACE = WordEnd.Typed(" ")
+        val NOT_READ = Behind("", isWord = false)
     }
 }

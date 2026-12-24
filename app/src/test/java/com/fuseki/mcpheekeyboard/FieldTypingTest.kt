@@ -50,10 +50,11 @@ class FieldTypingTest {
 
     private val space = WordEnd.Typed(" ")
 
-    /** A field that shows [text] before the caret and nothing behind it, typed into on [board]. */
+    /** A field that shows [text] before the caret and [after] behind it, typed into on [board]. */
     private inner class Field(val engine: TapWordSuggester = eager, var board: KeyGeometry = qwerty, var rules: WordRules = ordinary) {
         val typing = FieldTyping { engine }
         var text = ""
+        var after = ""
 
         init {
             typing.startField("a field")
@@ -95,7 +96,22 @@ class FieldTypingTest {
         /** The caret is behind the text now, and the keyboard has read the field again. */
         fun read() = apply {
             typing.caretMoved()
-            typing.question(checkNotNull(TapWordSuggester.extractActiveWord(text, "", rules.forms)), before, rules)
+            typing.wordAt(text, after, rules.forms)
+        }
+
+        /** The row where the caret is directly in front of letters: the keyboard does not follow it there, and reads the field at every key. */
+        fun rowAsRead(): WordDecision? {
+            typing.caretMoved()
+            val at = typing.wordAt(text, after, rules.forms)
+            typing.shown = at?.let { engine.decide(typing.question(it, text.dropLast(it.charsBeforeCursor), rules), emptySet()) }
+            return typing.shown
+        }
+
+        /** What Space makes of the letters before the caret there. */
+        fun askAsRead(): WordDecision? {
+            val found = TapWordSuggester.extractActiveWord(text, after, rules.forms) ?: return null
+            val ended = typing.endedBy(space, found) ?: return null
+            return typing.atEnd(space, ended.word, text.dropLast(ended.charsBeforeCursor), rules, emptySet())
         }
 
         val word get() = checkNotNull(TapWordSuggester.extractActiveWord(text, "", rules.forms)).word
@@ -170,10 +186,93 @@ class FieldTypingTest {
             assertFalse("$why: the row marks nothing", field.row().row.any { it.autoCommit })
             assertEquals("$why: what the row offered is known", field.typing.shown!!.row, field.typing.offered(field.word, field.before, rules))
         }
-        val field = Field().type("one form")
-        val inside = field.typing.question(checkNotNull(TapWordSuggester.extractActiveWord("one form", "al", PersonalFormIndex.EMPTY)), "one ", ordinary)
-        assertEquals("formal", inside.word)
-        assertFalse("Space parts the word and changes neither half", inside.mayChange)
+    }
+
+    /** With the caret inside a word the row is about the whole of it, for a tap to replace. No key writes that, so it marks nothing. */
+    @Test
+    fun insideAWordTheRowIsAboutTheWholeWord() {
+        val typed = Field().type("one formal")
+        typed.text = "one form"
+        typed.after = "al, two"
+        val there = Field()
+        there.text = "one form"
+        there.after = "al"
+        val putIn = Field().putIn("one formal")
+        putIn.text = "one form"
+        putIn.after = "al"
+        for ((how, field) in listOf("typed here" to typed, "there before" to there, "put in" to putIn)) {
+            val row = field.rowAsRead()!!
+            assertEquals(how, "formal", row.question.word)
+            assertFalse(how, row.question.mayChange || row.row.any { it.autoCommit })
+        }
+        assertNull("no word behind the caret", Field().apply { text = "one "; after = "form" }.rowAsRead())
+    }
+
+    /** Space parts them from the word behind and works them out by themselves, so that is what the row marks. */
+    @Test
+    fun lettersTypedInFrontOfAnotherWordAreAWordOfTheirOwn() {
+        fun Field.assertAlone(letters: String) {
+            val row = rowAsRead()!!
+            assertEquals(letters, row.question.word)
+            assertEquals("the row marks what Space writes", askAsRead()!!.written, row.row.firstOrNull { it.autoCommit }?.word ?: letters)
+            assertSame(row, askAsRead())
+        }
+        val field = Field().apply { text = "one "; after = "house (two)" }
+        assertNull(field.rowAsRead())
+        for (letters in listOf("f", "fo", "for", "form")) field.tap(letters.last()).assertAlone(letters)
+        assertNotEquals("form", field.askAsRead()!!.written)
+        // A letter of theirs taken back, and all of them.
+        field.backspace().assertAlone("for")
+        repeat(3) { field.backspace().rowAsRead() }
+        field.tap('t').assertAlone("t")
+        // The Space between two words was deleted: they are still two.
+        val joined = Field().type("one form ").apply { after = "house" }
+        joined.rowAsRead()
+        joined.backspace().assertAlone("form")
+        // The letters before were there already. What is typed in their place is a word of its own.
+        val replaced = Field().apply { text = "one so "; after = "house" }
+        replaced.rowAsRead()
+        assertEquals("nobody typed them here", "sohouse", replaced.backspace().rowAsRead()!!.question.word)
+        repeat(2) { replaced.backspace().rowAsRead() }
+        replaced.type("form").assertAlone("form")
+        // A Space typed inside a word leaves another one behind it, and so does a swiped word, which brings its own.
+        for (part in listOf<Field.() -> Unit>({ type(" ") }, { putIn("two"); text += " " })) {
+            val parted = Field().apply { text = "one ho"; after = "use" }
+            parted.rowAsRead()
+            parted.part()
+            assertNull(parted.rowAsRead())
+            parted.type("form").assertAlone("form")
+        }
+    }
+
+    /** The word behind the caret lost its first letters, and gets others. */
+    @Test
+    fun lettersTypedForDeletedOnesGoOnWithTheWordBehind() {
+        fun Field.assertWhole(word: String) = assertEquals(word, rowAsRead()!!.question.word)
+        val backspace = Field().apply { text = "one x"; after = "orbax" }
+        backspace.assertWhole("xorbax")
+        assertNull(backspace.backspace().rowAsRead())
+        backspace.tap('z').assertWhole("zorbax")
+        val quickly = Field().apply { text = "one xy"; after = "orbax" }
+        quickly.assertWhole("xyorbax")
+        quickly.backspace().backspace().tap('z').assertWhole("zorbax")
+        val delete = Field().apply { text = "one "; after = "xorbax" }
+        delete.rowAsRead()
+        delete.typing.deletedAfterCaret()
+        delete.after = "orbax"
+        assertNull(delete.rowAsRead())
+        delete.tap('z').assertWhole("zorbax")
+        // Put in there in one piece, so Space parts it as it stands.
+        val putIn = Field().apply { text = "one "; after = "bax" }
+        putIn.rowAsRead()
+        putIn.putIn("zor").assertWhole("zorbax")
+        // The same letters behind the caret of another field.
+        val field = Field().apply { text = "one x"; after = "house" }
+        field.assertWhole("xhouse")
+        field.typing.startField("another field")
+        field.text = ""
+        assertNull(field.rowAsRead())
+        assertEquals("form", field.type("form").rowAsRead()!!.question.word)
     }
 
     /** What the settings and the field say reaches the rule. */
@@ -302,10 +401,8 @@ class FieldTypingTest {
     @Test
     fun aLetterDeletedBehindTheCaretTakesItsPressAlong() {
         val field = Field().type("fo").pick('r').type("m")
-        fun places(before: String, after: String): List<SwipePoint?> {
-            val found = checkNotNull(TapWordSuggester.extractActiveWord(before, after, PersonalFormIndex.EMPTY))
-            return field.typing.question(found, "", ordinary).presses.map { it.point }
-        }
+        fun places(before: String, after: String): List<SwipePoint?> =
+            field.typing.question(field.typing.wordAt(before, after, PersonalFormIndex.EMPTY)!!, "", ordinary).presses.map { it.point }
         field.typing.caretMoved()
         assertEquals("form".map(field::placeOf), places("fo", "rm"))
         field.typing.deletedAfterCaret()

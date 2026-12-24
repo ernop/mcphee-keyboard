@@ -306,7 +306,9 @@ that file (below).
 - a typed apostrophe: only words that have one can take the place of the letters;
 - strings without a letter, and letters that touch a digit, a `_` or an accented letter: they are a piece of something
   longer (`1990s`, `mañana`);
-- anything when auto-correct is off, the field does not allow it, or the caret is inside the word.
+- anything when auto-correct is off or the field does not allow it;
+- with the caret inside a word: what stands behind the caret, and what stands before it unless every letter of that was
+  typed here.
 
 Always written: a saved shorthand that is set to expand by itself (the row marks it too, also one that ends in a mark,
 as `w/` does), and `I` for `i`. Never written for other letters:
@@ -329,9 +331,10 @@ From then on these letters stay in this field, however often they are typed (`Ke
 
 **What the keyboard knows of the typing in a field** is in one place, `FieldTyping.kt`: the press behind each letter, the
 words that came in one piece, the letters that stay, and the answer the row shows. The service only reports what happens
-and hands over the text it reads. All of it is forgotten when another field starts. When the layout is switched inside a
-word, the places of its presses are forgotten too, since they belong to the keys of the other layout; the letters count
-from then on as pressed somewhere on their keys.
+and hands over the text it reads. When another field starts, the letters that stay and the answer of the row are
+forgotten. How the words of a field got there is kept for the way back to it, unless its text is private. When the
+layout is switched inside a word, the places of its presses are forgotten, since they belong to the keys of the other
+layout; the letters count from then on as pressed somewhere on their keys.
 
 **The phone records how each word was decided**, from version 10 of its database on: in `rule_json`, on the row in
 `key_events` of the Space, mark or Enter that ended the word, or on the row in `correction_events` of the tapped
@@ -620,4 +623,7 @@ clip was pasted into it.
 
 With the cursor directly in front of another word, Space, a mark or a line break ends the letters before the
 cursor as a word of their own, if all of them were typed there. A word that was there before, swiped or pasted
-is parted as it stands, and sending changes no part of a word (`WordEnd.wordBefore`).
+is parted as it stands, and sending changes no part of a word (`WordEnd.wordBefore`). The row is about these letters
+too: it marks what Space makes of them, and a tap in it replaces them alone (`FieldTyping.wordAt`). With the cursor
+inside a word, also one whose first letters were deleted and are typed anew, the row is about the whole word, for a tap
+to replace it, and marks nothing. Space there still works out the letters before the cursor if they were all typed there.

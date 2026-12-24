@@ -118,6 +118,10 @@ class WordEndWiringTest {
         assertEquals(reports.keys + withoutWords, ServiceSource.functions.filterValues(writes::containsMatchIn).keys)
         for ((function, report) in reports) assertTrue("$function: $report", report in ServiceSource.function(function))
         assertEquals("both ways Space goes on", 2, ServiceSource.function("handleBoundaryCommit").split("typing.typed(").size - 1)
+        // The draft goes in after the screen has changed, and what is typed before that is not part of it.
+        for (writer in listOf("onApplyPendingWriterDraft", "maybeApplyPendingWriterReturn")) {
+            assertTrue(writer, "typing.putIn(pending.editedText)\n        startWriterReturnJob {\n" in ServiceSource.function(writer))
+        }
         for (moved in listOf("onStartInputView", "onUpdateSelection", "prepareForCaretMove", "clearFieldTransientStateAfterWipe")) {
             assertTrue(moved, "typing.caretMoved()\n" in ServiceSource.function(moved))
         }
@@ -138,6 +142,19 @@ class WordEndWiringTest {
         val steps = listOf("val configChanged = prevConfig != null && prevConfig != nextConfig\n", "applyPrefsToViews()\n", "if (fieldChanged || configChanged) scheduleSuggestionRefresh(delayMs = 0L)\n")
         assertEquals(steps, steps.filter { it in listener })
         assertEquals(steps.map(listener::indexOf).sorted(), steps.map(listener::indexOf))
+    }
+
+    /** Letters typed in front of another word are one of their own for the row, as for Space, and for a tap in the row. */
+    @Test
+    fun aTapReplacesTheWordTheRowIsAbout() {
+        val tapped = setOf("onActiveSuggestionClicked", "onCapitalizeActiveWord", "onPersonalSnippetClicked", "onPhraseShortcutClicked")
+        assertEquals(tapped + setOf("updateActiveSuggestionsFromText", "runSuggestionRefresh"), functionsWith("typing.wordAt("))
+        assertEquals(
+            "the key that ends a word, and two that only look", setOf("handleBoundaryCommit", "wordBeforeCaret", "scheduleAnalyze"),
+            functionsWith("TapWordSuggester.extractActiveWord("),
+        )
+        // A tap on a merge is refused where a letter follows.
+        assertInOrder("runSuggestionRefresh", "val afterBlocksWordEnd = ", "if (!afterBlocksWordEnd) nextMerge = crossSpaceMerge(")
     }
 
     /** `w/` ends in a character that Space does not write: the row marks what it stands for before Space writes it. */

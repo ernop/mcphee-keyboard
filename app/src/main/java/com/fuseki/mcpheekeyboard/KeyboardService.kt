@@ -2335,7 +2335,7 @@ class KeyboardService :
         val isGhost = TextEditPlanner.isHostGhostPlaceholder(snap.before + snap.after, currentPackageName)
         val effectiveBefore = if (isGhost) "" else TextEditPlanner.effectiveFieldText(snap.before, currentPackageName)
         val effectiveAfter = if (isGhost) "" else TextEditPlanner.effectiveFieldText(snap.after, currentPackageName)
-        val slice = TapWordSuggester.extractActiveWord(effectiveBefore, effectiveAfter, latestPersonalKnowledge.formIndex)
+        val slice = typing.wordAt(effectiveBefore, effectiveAfter, latestPersonalKnowledge.formIndex)
         val liveCaret = snap.caret ?: resolveLiveExtractedCaret(ic)
         val liveBeforePrefix = if (slice != null) {
             effectiveBefore.substring(0, (effectiveBefore.length - slice.charsBeforeCursor).coerceAtLeast(0))
@@ -2512,7 +2512,7 @@ class KeyboardService :
         val isGhost = TextEditPlanner.isHostGhostPlaceholder(snap.before + snap.after, currentPackageName)
         val effectiveBefore = if (isGhost) "" else TextEditPlanner.effectiveFieldText(snap.before, currentPackageName)
         val effectiveAfter = if (isGhost) "" else TextEditPlanner.effectiveFieldText(snap.after, currentPackageName)
-        val slice = TapWordSuggester.extractActiveWord(effectiveBefore, effectiveAfter, latestPersonalKnowledge.formIndex)
+        val slice = typing.wordAt(effectiveBefore, effectiveAfter, latestPersonalKnowledge.formIndex)
         val liveCaret = snap.caret ?: resolveLiveExtractedCaret(ic)
         val liveBeforePrefix = if (slice != null) {
             effectiveBefore.substring(0, (effectiveBefore.length - slice.charsBeforeCursor).coerceAtLeast(0))
@@ -3009,7 +3009,7 @@ class KeyboardService :
         val ic = currentInputConnection ?: return
         val binding = activeSuggestionBinding
         val snap = readSurrounding(ic, 64, 32)
-        val slice = TapWordSuggester.extractActiveWord(snap.before, snap.after, latestPersonalKnowledge.formIndex)
+        val slice = typing.wordAt(snap.before, snap.after, latestPersonalKnowledge.formIndex)
         val liveCaret = snap.caret ?: resolveLiveExtractedCaret(ic)
         val liveBeforePrefix = if (slice != null) {
             snap.before.substring(0, (snap.before.length - slice.charsBeforeCursor).coerceAtLeast(0))
@@ -3085,7 +3085,7 @@ class KeyboardService :
         val isGhost = TextEditPlanner.isHostGhostPlaceholder(snap.before + snap.after, currentPackageName)
         val effectiveBefore = if (isGhost) "" else TextEditPlanner.effectiveFieldText(snap.before, currentPackageName)
         val effectiveAfter = if (isGhost) "" else TextEditPlanner.effectiveFieldText(snap.after, currentPackageName)
-        val slice = TapWordSuggester.extractActiveWord(effectiveBefore, effectiveAfter, latestPersonalKnowledge.formIndex)
+        val slice = typing.wordAt(effectiveBefore, effectiveAfter, latestPersonalKnowledge.formIndex)
         val liveCaret = snap.caret ?: resolveLiveExtractedCaret(ic)
         val liveBeforePrefix = if (slice != null) {
             effectiveBefore.substring(0, (effectiveBefore.length - slice.charsBeforeCursor).coerceAtLeast(0))
@@ -6590,7 +6590,7 @@ class KeyboardService :
             clearActiveSuggestions(clearNextWords = true)
             return
         }
-        val slice = TapWordSuggester.extractActiveWord(before, after, latestPersonalKnowledge.formIndex)
+        val slice = typing.wordAt(before, after, latestPersonalKnowledge.formIndex)
         if (slice == null) {
             suppressedReSuggest = null
             clearActiveSuggestions()
@@ -7357,7 +7357,8 @@ class KeyboardService :
         val effectiveBefore = if (isGhostSnap) "" else TextEditPlanner.effectiveFieldText(snap.before, currentPackageName)
         val effectiveAfter = if (isGhostSnap) "" else TextEditPlanner.effectiveFieldText(snap.after, currentPackageName)
         val fieldEmpty = effectiveBefore.isEmpty() && effectiveAfter.isEmpty() && (liveCaret ?: 0) <= 0
-        val slice = TapWordSuggester.extractActiveWord(effectiveBefore, effectiveAfter, latestPersonalKnowledge.formIndex)
+        val afterBlocksWordEnd = effectiveAfter.firstOrNull()?.let(TapWordSuggester::continuesWord) == true
+        val slice = typing.wordAt(effectiveBefore, effectiveAfter, latestPersonalKnowledge.formIndex)
         val textBefore = effectiveBefore.dropLast(slice?.charsBeforeCursor ?: 0)
         val question = slice?.let { typing.question(it, textBefore, wordRules()) }
 
@@ -7389,7 +7390,7 @@ class KeyboardService :
                             generation = gen,
                             offeredWords = decided.row.map { it.word },
                         )
-                        if (!slice.isMidWord) nextMerge = crossSpaceMerge(suggester, textBefore, slice.word)
+                        if (!afterBlocksWordEnd) nextMerge = crossSpaceMerge(suggester, textBefore, slice.word)
                     }
                 } else {
                     nextPredictions = suggester.predictNextWords(SwipeTextHelper.extractPreviousWord(effectiveBefore), 3)
@@ -7414,7 +7415,6 @@ class KeyboardService :
         currentFieldLooksEmpty = fieldEmpty
 
         // Sync local shadow buffer whenever cursor is not inside a word or identifier.
-        val afterBlocksWordEnd = effectiveAfter.firstOrNull()?.let(TapWordSuggester::continuesWord) == true
         val syncCaret = TextEditPlanner.syncCaret(snap.caret, expectedSelPos)
         if (!afterBlocksWordEnd && syncCaret != null) {
             localShadow.syncFrom(effectiveBefore)
