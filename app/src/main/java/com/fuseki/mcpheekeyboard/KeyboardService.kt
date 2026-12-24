@@ -58,8 +58,10 @@ import com.fuseki.mcpheekeyboard.llm.LlmConfigStore
 import com.fuseki.mcpheekeyboard.llm.LlmResult
 import com.fuseki.mcpheekeyboard.mcphee.ComposingWordState
 import com.fuseki.mcpheekeyboard.mcphee.ContentWithheld
+import com.fuseki.mcpheekeyboard.mcphee.EditMeter
 import com.fuseki.mcpheekeyboard.mcphee.EditOutcome
 import com.fuseki.mcpheekeyboard.mcphee.EditSession
+import com.fuseki.mcpheekeyboard.mcphee.EditorWindow
 import com.fuseki.mcpheekeyboard.mcphee.FieldEditing
 import com.fuseki.mcpheekeyboard.mcphee.SelectAllObservation
 import com.fuseki.mcpheekeyboard.mcphee.FieldPolicy
@@ -76,6 +78,7 @@ import com.fuseki.mcpheekeyboard.mcphee.McPheeIssueCategory
 import com.fuseki.mcpheekeyboard.mcphee.McPheeOriginReport
 import com.fuseki.mcpheekeyboard.mcphee.McPheeRuntimeHolder
 import com.fuseki.mcpheekeyboard.mcphee.McPheeThesaurus
+import com.fuseki.mcpheekeyboard.mcphee.MeteredInputConnection
 import com.fuseki.mcpheekeyboard.mcphee.ShiftMode
 import com.fuseki.mcpheekeyboard.mcphee.ShiftStateMachine
 import com.fuseki.mcpheekeyboard.mcphee.SpaceCleaner
@@ -92,10 +95,13 @@ import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
 import com.fuseki.mcpheekeyboard.swipe.SwipeTextHelper
 import com.fuseki.mcpheekeyboard.telemetry.DevicePostureTracker
+import com.fuseki.mcpheekeyboard.telemetry.EnteredText
 import com.fuseki.mcpheekeyboard.telemetry.FeedbackLatencyClock
+import com.fuseki.mcpheekeyboard.telemetry.FieldReading
 import com.fuseki.mcpheekeyboard.telemetry.LayoutTelemetryStats
 import com.fuseki.mcpheekeyboard.telemetry.MessageIdentity
 import com.fuseki.mcpheekeyboard.telemetry.RecordingProblem
+import com.fuseki.mcpheekeyboard.telemetry.SessionEntry
 import com.fuseki.mcpheekeyboard.telemetry.TapSurvivalTracker
 import com.fuseki.mcpheekeyboard.telemetry.TelemetryIds
 import com.fuseki.mcpheekeyboard.telemetry.TelemetryRepository
@@ -223,6 +229,12 @@ class KeyboardService :
     private var telemetrySessionToken: Long = 0L
     /** The board the open session is typed on; prefs already hold the next one when a change closes it. */
     private var telemetrySessionDesign: String? = null
+    private val editMeter = EditMeter()
+    private var meteredConnection: MeteredInputConnection? = null
+    /** What the open session's field shows, and what of it the user entered. */
+    private var enteredText = EnteredText(editMeter.mark)
+    private var fieldReadJob: Job? = null
+    private var fieldReadWanted: Boolean = false
     private val messageIdentity = MessageIdentity { TelemetryIds.newOperationId("msg") }
     private val currentMessageId: String get() = messageIdentity.currentId
     private var currentWordSeq: Int = 1
@@ -411,8 +423,6 @@ class KeyboardService :
     private var lastAnalyzedProfile: String? = null
     private var lastAnalyzedWithCaps: Boolean = false
     private var lastAnalyzedGen: Long = -1L
-    private var lastNonEmptySessionText: String? = null
-    private var lastNonEmptySessionIssueCount: Int? = null
 
     private var analyzeJob: Job? = null
     private var refreshJob: Job? = null
@@ -689,6 +699,13 @@ class KeyboardService :
         return root
     }
 
+    /** The app's connection. What the keyboard sends through it is counted, for [enteredText]. */
+    override fun getCurrentInputConnection(): InputConnection? {
+        val host = super.getCurrentInputConnection() ?: return null
+        return meteredConnection?.takeIf { it.host === host }
+            ?: MeteredInputConnection(host, editMeter).also { meteredConnection = it }
+    }
+
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
         endEditSession()
@@ -728,6 +745,7 @@ class KeyboardService :
         lastSelectionStart = attribute?.initialSelStart ?: -1
         lastSelectionEnd = attribute?.initialSelEnd ?: -1
         hasSelection = lastSelectionStart >= 0 && lastSelectionEnd >= 0 && lastSelectionStart != lastSelectionEnd
+        editMeter.onReport(lastSelectionStart, lastSelectionEnd, composingStart = -1)
         // Caret at 0 or -1 does not prove the field is empty; wait for a confirmed surrounding read.
         currentFieldLooksEmpty = false
         if (activeVoiceAnchor != null && currentInputConnection !== activeVoiceAnchor?.inputConnection) {
@@ -833,6 +851,7 @@ class KeyboardService :
         if (!telemetrySessionOpen) {
             openTelemetrySessionIfNeeded(openReason = "view_start")
         }
+        readFieldSoon()
         layoutChangerOpen = prefsStore.layoutChangerOpen
         val retiredNotice = prefsStore.pendingRetiredLayoutNotice
         if (retiredNotice != null) {
@@ -899,16 +918,12 @@ class KeyboardService :
         lastSelectionStart = newSelStart
         lastSelectionEnd = newSelEnd
         hasSelection = newSelStart >= 0 && newSelEnd >= 0 && newSelStart != newSelEnd
+        editMeter.onReport(newSelStart, newSelEnd, candidatesStart)
         selectingAll?.let {
             it.observe(newSelStart, newSelEnd)
             return
         }
-        if (selectionChanged && messageIdentity.awaitingFieldChange) {
-            // A send left its text in the field; the message ends once the field text changes.
-            val fieldText = currentInputConnection?.let { readExtractedText(it) }?.text?.toString()
-                ?.let { InputBufferBorder.scrub(it, currentPackageName) }
-            if (messageIdentity.onFieldTextObserved(fieldText)) lastRecordedRevisionKey = null
-        }
+        readFieldSoon()
 
         val activeSwipe = lastSwipeState
         if (selectionChanged && activeSwipe != null) {
@@ -964,7 +979,7 @@ class KeyboardService :
             return
         }
         if (selectionChanged) {
-            // Absorb expected host-app selection echoes from our own local keystrokes so typing never re-triggers IPC.
+            // Absorb expected host-app selection echoes from our own local keystrokes so typing never restarts the suggestions.
             if (localTypingSynced && newSelStart == newSelEnd && consumeExpectedSelectionEcho(newSelStart)) {
                 composingWord.observeEditorCandidates(
                     candidatesStart = candidatesStart,
@@ -1111,8 +1126,6 @@ class KeyboardService :
         currentFieldSawSensitivePaste = true
         discardUndo()
         lastAutoCorrectState = null
-        lastNonEmptySessionText = null
-        lastNonEmptySessionIssueCount = null
         cancelVoiceDictation()
         clipboardRepository?.setAutomaticCaptureSuppressed(true)
         aiJob?.cancel()
@@ -1163,6 +1176,86 @@ class KeyboardService :
         }
     }
 
+    /**
+     * What the field shows now. [proveWhole] asks the app more, to know that nothing is hidden.
+     * [asked] is what the keyboard had sent when the read was asked for.
+     */
+    private fun readField(
+        ic: InputConnection,
+        appPackage: String? = currentPackageName,
+        proveWhole: Boolean = false,
+        asked: EditMeter.Mark = editMeter.mark,
+    ): FieldReading? {
+        val extracted = readExtractedText(ic) ?: return null
+        val raw = extracted.text?.toString() ?: return null
+        val answered = editMeter.mark
+        val window = EditorWindow(raw, extracted.startOffset, extracted.selectionStart, extracted.selectionEnd)
+        val whole = proveWhole && runCatching { InputBufferBorder(ic, appPackage).complete(window) }.getOrNull() != null
+        return FieldReading(
+            text = InputBufferBorder.scrub(raw, appPackage),
+            offset = window.offset,
+            selectionStart = window.start,
+            selectionEnd = window.end,
+            whole = whole,
+            asked = asked,
+            answered = answered,
+        )
+    }
+
+    /** [readField] where the next step cannot wait. A read under way was asked earlier and must not follow it. */
+    private fun readFieldNow(ic: InputConnection): FieldReading? {
+        fieldReadJob?.cancel()
+        return readField(ic)
+    }
+
+    /**
+     * Reads the field off the UI thread, for [enteredText]. A request during a read is answered by
+     * one more read after it, so a slow app is asked no faster than it answers.
+     */
+    private fun readFieldSoon() {
+        if (!telemetrySessionOpen || !shouldRecordTelemetry()) return
+        fieldReadWanted = true
+        if (fieldReadJob?.isActive == true) return
+        fieldReadJob = serviceScope.launch {
+            while (fieldReadWanted) {
+                fieldReadWanted = false
+                val ic = currentInputConnection ?: return@launch
+                val session = enteredText
+                val appPackage = currentPackageName
+                val asked = editMeter.mark
+                val reading = withContext(icReadDispatcher) { readField(ic, appPackage, proveWhole = !session.begun, asked) }
+                if (reading != null && session === enteredText) observeField(reading)
+            }
+        }
+    }
+
+    /** Takes in what the field shows. A message that left it through the app is kept as a draft row. */
+    private fun observeField(reading: FieldReading) {
+        // A private clip may have been pasted since the read began.
+        if (!shouldRecordTelemetry()) return
+        val left = enteredText.observe(reading)
+        if (messageIdentity.onFieldTextObserved(reading.text)) {
+            // Enter sent the text that was there, and wrote its row then.
+            lastRecordedRevisionKey = null
+        } else if (left != null && activeTrainerSpec == null) {
+            telemetryRepository?.recordDraftCommit(
+                sessionToken = telemetrySessionToken,
+                tsMs = System.currentTimeMillis(),
+                appPackage = currentPackageName,
+                trigger = "app_cleared",
+                text = left,
+                issueCount = issueCountOf(left),
+                messageId = currentMessageId,
+                outcome = null,
+            )
+            startNewMessage()
+        }
+    }
+
+    /** The shown analysis' issue count, when [text] is what was analyzed. */
+    private fun issueCountOf(text: String?): Int? =
+        latestAnalysis?.counts?.total?.takeIf { text != null && text == lastAnalyzedText }
+
     /** A field whose content is withheld gets its session row and nothing else ([shouldRecordTelemetry]). */
     private fun openTelemetrySessionIfNeeded(openReason: String = "lazy") {
         // The session a private clip was pasted into has ended; its field is recorded no further.
@@ -1171,8 +1264,8 @@ class KeyboardService :
         telemetrySessionOpen = true
         currentWordSeq = 1
         tapSurvivalTracker.resetSession()
-        lastNonEmptySessionText = null
-        lastNonEmptySessionIssueCount = null
+        // Opened by a key, the session begins after an edit: what was there before is not known.
+        enteredText = EnteredText(startedAt = if (openReason == "lazy") EditMeter.Mark() else editMeter.mark)
         val kbW = keyboardView?.width?.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
         val kbH = keyboardView?.height?.takeIf { it > 0 } ?: keyboardView?.currentKeyboardHeightPx()
         val orient = if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
@@ -1218,6 +1311,7 @@ class KeyboardService :
             trainingRunId = activeTrainerSpec?.runId,
             contentWithheld = currentFieldPolicy.contentWithheld,
         )
+        if (isInputViewShown) readFieldSoon()
     }
 
     private fun closeTelemetrySession(
@@ -1227,63 +1321,34 @@ class KeyboardService :
     ) {
         feedbackLatency.onSessionClosed()
         if (!telemetrySessionOpen) return
+        val allowCapture = captureFinalText && shouldRecordTelemetry()
+        val readingIsCurrent = fieldReadJob?.isActive != true && enteredText.isCurrent(editMeter.mark)
+        if (allowCapture && ic != null && !readingIsCurrent) readFieldNow(ic)?.let(::observeField)
         val closingToken = telemetrySessionToken
         telemetrySessionOpen = false
         telemetrySessionToken = 0L
+        val session = enteredText
+        enteredText = EnteredText(editMeter.mark)
         val repo = telemetryRepository ?: return
-        val cachedPreSendText = lastNonEmptySessionText
-        val cachedPreSendIssues = lastNonEmptySessionIssueCount
-        lastNonEmptySessionText = null
-        lastNonEmptySessionIssueCount = null
-
-        val allowCapture = captureFinalText && shouldRecordTelemetry()
-        val rawLiveText = if (allowCapture) {
-            if (lastAnalyzedText != null && lastAnalyzedGen == inputGeneration) {
-                lastAnalyzedText
-            } else if (ic != null) {
-                readExtractedText(ic)?.text?.toString()
-            } else {
-                null
-            }
-        } else {
-            null
+        val entry = when {
+            currentFieldPolicy.contentWithheld != null -> null
+            allowCapture -> session.end(editMeter.mark)
+            else -> SessionEntry.unknown(closeReason)
         }
-        val liveText = rawLiveText?.let { InputBufferBorder.scrub(it, currentPackageName) }
-        // Chat/search apps often clear the compose box on Send before onFinishInputView() runs;
-        // retain the last non-empty snapshot from this session when capture is still permitted.
-        val finalText = if (allowCapture) {
-            when {
-                !liveText.isNullOrBlank() -> liveText
-                !cachedPreSendText.isNullOrBlank() -> cachedPreSendText
-                else -> liveText
-            }
-        } else {
-            null
-        }
-        val finalIssueCount = if (allowCapture) {
-            when {
-                !liveText.isNullOrBlank() -> latestAnalysis?.counts?.total
-                !cachedPreSendText.isNullOrBlank() -> cachedPreSendIssues
-                else -> null
-            }
-        } else {
-            null
-        }
+        val liveText = if (allowCapture) session.text else null
+        // In a field the app has emptied, the last message it took is what the user saw last.
+        val finalText = if (allowCapture && liveText.isNullOrBlank()) session.lastMessage ?: liveText else liveText
         val nowMs = System.currentTimeMillis()
         val nowMonoMs = SystemClock.uptimeMillis()
-        // Only record a closing draft commit when genuinely unsent text remains in the live field;
-        // if finalText came solely from cachedPreSendText, that message was already committed via
-        // `enter_send` and must not be echoed as a duplicate draft_commits row.
-        if (!liveText.isNullOrBlank() && allowCapture) {
-            // Unsent text that differs from a pending earlier send is a new message.
-            messageIdentity.onFieldTextObserved(liveText)
+        // Text still in the field was not sent; a message that left it has its own row already.
+        if (!liveText.isNullOrBlank()) {
             repo.recordDraftCommit(
                 sessionToken = closingToken,
                 tsMs = nowMs,
                 appPackage = currentPackageName,
                 trigger = "session_close_unsent",
                 text = liveText,
-                issueCount = latestAnalysis?.counts?.total,
+                issueCount = issueCountOf(liveText),
                 messageId = currentMessageId,
                 outcome = null,
             )
@@ -1296,15 +1361,16 @@ class KeyboardService :
                 caretStart = lastSelectionStart.takeIf { it >= 0 },
                 caretEnd = lastSelectionEnd.takeIf { it >= 0 },
                 text = liveText,
-                issueCount = latestAnalysis?.counts?.total,
+                issueCount = issueCountOf(liveText),
                 shadowDiverged = null,
                 qwertyDesign = telemetrySessionDesign,
             )
         }
         if (
-            allowCapture &&
             prefsStore.writingArchiveEnabled &&
             !finalText.isNullOrBlank() &&
+            // A text the user only looked at is not the user's writing.
+            entry?.text != "" &&
             activeTrainerSpec == null &&
             currentPackageName != packageName
         ) {
@@ -1323,7 +1389,8 @@ class KeyboardService :
             sessionToken = closingToken,
             endedAtMs = nowMs,
             finalText = finalText,
-            finalIssueCount = finalIssueCount,
+            finalIssueCount = finalText?.takeIf { it.isNotBlank() }?.let(::issueCountOf),
+            entry = entry,
             closeReason = closeReason,
             endMonoMs = nowMonoMs,
         )
@@ -5906,18 +5973,13 @@ class KeyboardService :
             !noEnterAction &&
             (explicitSearchOrNavAction || (!multiLine && action != EditorInfo.IME_ACTION_NONE && action != EditorInfo.IME_ACTION_UNSPECIFIED))
         ) {
-            val sendExtracted = if (shouldRecordTelemetry()) readExtractedText(ic) else null
-            val sentDraft = sendExtracted?.text?.toString()
-                ?.let { InputBufferBorder.scrub(it, currentPackageName) }
-                ?.takeIf { it.isNotBlank() }
+            val sending = if (shouldRecordTelemetry()) readFieldNow(ic) else null
+            val sentDraft = sending?.text?.takeIf { it.isNotBlank() }
             val sendIssueCount = latestAnalysis?.counts?.total
             if (sentDraft != null) {
-                // Opening a session resets the cached pre-send text, so open it first.
                 if (!telemetrySessionOpen) openTelemetrySessionIfNeeded()
-                lastNonEmptySessionText = sentDraft
-                lastNonEmptySessionIssueCount = sendIssueCount
                 // Text that differs from a pending earlier send is a new message.
-                if (messageIdentity.onFieldTextObserved(sentDraft)) lastRecordedRevisionKey = null
+                observeField(sending)
             }
             invalidateLocalTypingState()
             enterApplied = ic.performEditorAction(action)
@@ -5937,17 +5999,15 @@ class KeyboardService :
                 recordMessageRevisionIfChanged(
                     reason = "enter_send",
                     text = sentDraft,
-                    caretStart = sendExtracted.selectionStart.takeIf { it >= 0 },
-                    caretEnd = sendExtracted.selectionEnd.takeIf { it >= 0 },
+                    caretStart = sending.selectionStart.takeIf { it >= 0 },
+                    caretEnd = sending.selectionEnd.takeIf { it >= 0 },
                     issueCount = sendIssueCount,
                 )
             }
-            val fieldTextAfterSend = if (enterApplied && sentDraft != null) {
-                readExtractedText(ic)?.text?.toString()?.let { InputBufferBorder.scrub(it, currentPackageName) }
-            } else {
-                null
-            }
-            if (messageIdentity.onSendResult(enterApplied, sentDraft, fieldTextAfterSend)) {
+            val afterSend = if (enterApplied && sentDraft != null) readFieldNow(ic) else null
+            // The row above keeps this message, so it needs none for leaving the field.
+            afterSend?.let(enteredText::observe)
+            if (messageIdentity.onSendResult(enterApplied, sentDraft, afterSend?.text)) {
                 lastRecordedRevisionKey = null
             }
         } else if (!multiLine && noEnterAction) {
@@ -6875,8 +6935,6 @@ class KeyboardService :
     }
 
     private fun clearFieldTransientStateAfterWipe() {
-        lastNonEmptySessionText = null
-        lastNonEmptySessionIssueCount = null
         lastSelectionStart = 0
         lastSelectionEnd = 0
         inputGeneration++
@@ -7747,8 +7805,6 @@ class KeyboardService :
                 lastAnalyzedWithCaps = includeCaps
                 lastAnalyzedGen = genAtStart
                 if (text.isNotBlank() && shouldRecordTelemetry()) {
-                    lastNonEmptySessionText = text
-                    lastNonEmptySessionIssueCount = imeCheck.analysis.counts.total
                     val shadowDiverged = if (localTypingSynced && caret != null) {
                         val liveSlice = TapWordSuggester.extractActiveWord(
                             text.substring(0, caret),

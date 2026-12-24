@@ -19,8 +19,8 @@ class MessageIdentityTest {
         val ids = identity()
         val first = ids.currentId
         assertFalse(ids.onSendResult(applied = false, sentText = "see you soon", fieldTextAfter = null))
+        assertFalse("nothing is pending", ids.onFieldTextObserved("see you then"))
         assertEquals(first, ids.currentId)
-        assertFalse(ids.awaitingFieldChange)
     }
 
     @Test
@@ -41,15 +41,13 @@ class MessageIdentityTest {
         val first = ids.currentId
         assertFalse(ids.onSendResult(applied = true, sentText = "weather tomorrow", fieldTextAfter = "weather tomorrow "))
         assertEquals(first, ids.currentId)
-        assertTrue(ids.awaitingFieldChange)
-        // Cursor moves over the same text, or unreadable text, prove nothing.
+        // Cursor moves over the same text prove nothing.
         assertFalse(ids.onFieldTextObserved("weather tomorrow"))
-        assertFalse(ids.onFieldTextObserved(null))
         assertEquals(first, ids.currentId)
         // The app clears the field later (asynchronous send) or the user edits the query.
         assertTrue(ids.onFieldTextObserved(""))
         assertNotEquals(first, ids.currentId)
-        assertFalse(ids.awaitingFieldChange)
+        assertFalse("ended once", ids.onFieldTextObserved("another query"))
     }
 
     @Test
@@ -68,7 +66,6 @@ class MessageIdentityTest {
         // Retry where the pre-send read also failed: no evidence, so the pending send stands.
         assertFalse(ids.onSendResult(applied = true, sentText = null, fieldTextAfter = null))
         assertEquals(first, ids.currentId)
-        assertTrue(ids.awaitingFieldChange)
         // Session close still sees the unchanged draft: it belongs to the same message.
         assertFalse(ids.onFieldTextObserved("see you soon"))
         assertEquals(first, ids.currentId)
@@ -81,7 +78,6 @@ class MessageIdentityTest {
         // The read-back right after the send failed: no proof the text left the field.
         assertFalse(ids.onSendResult(applied = true, sentText = "see you soon", fieldTextAfter = null))
         assertEquals(first, ids.currentId)
-        assertTrue(ids.awaitingFieldChange)
         // A later read shows the same draft still there (e.g. at session close): same message.
         assertFalse(ids.onFieldTextObserved("see you soon"))
         assertEquals(first, ids.currentId)
@@ -94,8 +90,7 @@ class MessageIdentityTest {
     fun startNewClearsARetainedSend() {
         val ids = identity()
         ids.onSendResult(applied = true, sentText = "query", fieldTextAfter = "query")
-        assertTrue(ids.awaitingFieldChange)
         ids.startNew()
-        assertFalse(ids.awaitingFieldChange)
+        assertFalse(ids.onFieldTextObserved("another query"))
     }
 }

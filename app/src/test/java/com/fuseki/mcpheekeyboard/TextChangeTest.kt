@@ -7,8 +7,10 @@ import kotlin.random.Random
 
 class TextChangeTest {
 
-    private fun change(old: String, new: String, caret: Int = new.length) =
-        TextChange.between(old, new, caret).let { "${old.take(it.prefixLen)}[${it.removed}>${it.inserted}]${old.takeLast(it.suffixLen)}" }
+    private fun change(old: String, new: String, caret: Int = new.length) = shown(old, TextChange.between(old, new, caret))
+
+    private fun shown(old: String, change: TextChange) =
+        "${old.take(change.prefixLen)}[${change.removed}>${change.inserted}]${old.takeLast(change.suffixLen)}"
 
     @Test
     fun findsTheChangedMiddle() {
@@ -35,6 +37,18 @@ class TextChangeTest {
     }
 
     @Test
+    fun aChangeAwayFromTheCaretCutsNoWordWhereItsPlaceIsOpen() {
+        fun change(old: String, new: String) = shown(old, TextChange.betweenWords(old, new))
+        assertEquals("one [two >]three", change("one two three", "one three"))
+        assertEquals("one [>two ]three", change("one three", "one two three"))
+        assertEquals("one [>the ]three", change("one three", "one the three"))
+        assertEquals("ab ab[ ab>]", change("ab ab ab", "ab ab"))
+        assertEquals("a letter inside a word has no such place", "hel[>l]o", change("helo", "hello"))
+        assertEquals("a place that is not open stays", "a [cat>dog] sat", change("a cat sat", "a dog sat"))
+        assertEquals("same[>]", change("same", "same"))
+    }
+
+    @Test
     fun neverSplitsACharacterOfTwoUnits() {
         val smile = "\uD83D\uDE00"
         val grin = "\uD83D\uDE01"
@@ -53,11 +67,12 @@ class TextChangeTest {
         repeat(20_000) {
             val old = text()
             val new = text()
-            val c = TextChange.between(old, new, caret = random.nextInt(new.length + 1))
-            assertEquals(new, old.take(c.prefixLen) + c.inserted + old.takeLast(c.suffixLen))
-            assertEquals(old, old.take(c.prefixLen) + c.removed + old.takeLast(c.suffixLen))
-            for (part in listOf(c.removed, c.inserted)) {
-                assertEquals(part, String(part.toByteArray(Charsets.UTF_8), Charsets.UTF_8))
+            for (c in listOf(TextChange.between(old, new, random.nextInt(new.length + 1)), TextChange.betweenWords(old, new))) {
+                assertEquals(new, old.take(c.prefixLen) + c.inserted + old.takeLast(c.suffixLen))
+                assertEquals(old, old.take(c.prefixLen) + c.removed + old.takeLast(c.suffixLen))
+                for (part in listOf(c.removed, c.inserted)) {
+                    assertEquals(part, String(part.toByteArray(Charsets.UTF_8), Charsets.UTF_8))
+                }
             }
         }
     }

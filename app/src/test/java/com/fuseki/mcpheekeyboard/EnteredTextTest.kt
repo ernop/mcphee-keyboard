@@ -1,0 +1,435 @@
+package com.fuseki.mcpheekeyboard
+
+import com.fuseki.mcpheekeyboard.mcphee.EditMeter
+import com.fuseki.mcpheekeyboard.telemetry.EnteredText
+import com.fuseki.mcpheekeyboard.telemetry.FieldReading
+import com.fuseki.mcpheekeyboard.telemetry.SessionEntry
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.random.Random
+
+/** What the user entered in a session is told from what was there and from what the app wrote. */
+class EnteredTextTest {
+
+    private fun measured(text: String, startLength: Int? = 0) = SessionEntry(text, startLength, "measured")
+
+    // Text that was there before the session.
+
+    @Test
+    fun aSessionInAnEmptyFieldEntersAllOfItsText() {
+        val field = FakeField()
+        field.type("see you soon")
+        assertEquals(measured("see you soon"), field.end())
+        assertEquals(emptyList<String>(), field.left)
+    }
+
+    @Test
+    fun aSessionOnADraftEntersOnlyWhatItAdds() {
+        val field = FakeField("see you")
+        field.type(" soon")
+        assertEquals(measured(" soon", startLength = 7), field.end())
+    }
+
+    @Test
+    fun twoSessionsOnOneDraftEachKeepTheirOwnPart() {
+        val field = FakeField()
+        field.type("see you")
+        assertEquals(measured("see you"), field.end())
+        field.newSession()
+        field.type(" soon")
+        assertEquals(measured(" soon", startLength = 7), field.end())
+        field.newSession()
+        assertEquals("looking at the draft enters nothing", measured("", startLength = 12), field.end())
+    }
+
+    @Test
+    fun typingInTheMiddleKeepsTheTextAroundItOut() {
+        val field = FakeField("see you at noon")
+        field.caretAt(7)
+        field.type(" on Friday")
+        assertEquals(measured(" on Friday", startLength = 15), field.end())
+    }
+
+    @Test
+    fun aRepeatedLetterCountsWhereTheCaretPutIt() {
+        val field = FakeField("a ball")
+        field.caretAt(3)
+        field.type("al")
+        field.caretAt(8)
+        field.type("s")
+        assertEquals("a balalls", field.text)
+        assertEquals(measured("al\ns", startLength = 6), field.end())
+    }
+
+    @Test
+    fun twoPlacesOfOneDraftAreTwoLines() {
+        val field = FakeField("one two three")
+        field.caretAt(3)
+        field.type(" and a half,")
+        field.caretAt(field.text.length)
+        field.type(" four")
+        assertEquals(measured(" and a half,\n four", startLength = 13), field.end())
+    }
+
+    @Test
+    fun aReplacedSelectionIsWhatWasTypedOverIt() {
+        val field = FakeField("my cat sat")
+        field.select(3, 6)
+        field.type("car")
+        assertEquals("my car sat", field.text)
+        assertEquals("the letters both words share were typed too", measured("car", startLength = 10), field.end())
+    }
+
+    @Test
+    fun textDeletedFromADraftIsNotEntered() {
+        val field = FakeField("see you soon")
+        field.backspace(5)
+        assertEquals(measured("", startLength = 12), field.end())
+        field.type(" later")
+        assertEquals(measured(" later", startLength = 12), field.end())
+    }
+
+    @Test
+    fun wordsTypedAndDeletedAgainAreNotEntered() {
+        val field = FakeField()
+        field.type("maybe not")
+        field.backspace(4)
+        assertEquals(measured("maybe"), field.end())
+    }
+
+    // Everything the keyboard can put in.
+
+    @Test
+    fun composedCorrectedPastedAndSwipedTextIsEntered() {
+        val field = FakeField("Hi ")
+        field.compose("teh")
+        field.commit("the ")
+        field.commit("quick ")
+        field.paste("brown fox")
+        assertEquals(measured("the quick brown fox", startLength = 3), field.end())
+    }
+
+    @Test
+    fun aCorrectionElsewhereInOwnTextLosesNothing() {
+        val field = FakeField()
+        field.type("teh quick fox")
+        field.correct("teh", "the")
+        field.type(" ran")
+        assertEquals(measured("the quick fox ran"), field.end())
+    }
+
+    @Test
+    fun rewritingADraftIsNotSeparable() {
+        val field = FakeField("the quick fox")
+        field.correct("the quick fox", "a very quick fox jumps")
+        assertEquals(SessionEntry(null, 13, "unknown:not_separable"), field.end())
+    }
+
+    @Test
+    fun replacingADraftByOtherWordsIsSeparable() {
+        val field = FakeField("the quick fox")
+        field.correct("the quick fox", "hello")
+        assertEquals(measured("hello", startLength = 13), field.end())
+    }
+
+    @Test
+    fun aWordSwipedOverItselfIsEntered() {
+        val field = FakeField("a cat sat")
+        field.select(0, 5)
+        field.commit("a")
+        field.type(" dog")
+        assertEquals("a dog sat", field.text)
+        assertEquals(measured("a dog", startLength = 9), field.end())
+    }
+
+    @Test
+    fun undoGivesADraftBackAsItWas() {
+        val field = FakeField("the old draft")
+        field.type(" and more")
+        val whole = field.text
+        field.select(0, whole.length)
+        field.commit("")
+        assertEquals("", field.text)
+        field.commit(whole)
+        assertEquals(measured(" and more", startLength = 13), field.end())
+        assertEquals("clearing by the keyboard sends nothing", emptyList<String>(), field.left)
+    }
+
+    // Messages that leave through the app.
+
+    @Test
+    fun aMessageTheAppTakesIsKeptWithItsLastLetters() {
+        val field = FakeField()
+        field.type("see you soon")
+        field.app("")
+        field.type("ok")
+        field.app("")
+        assertEquals(listOf("see you soon", "ok"), field.left)
+        assertEquals("ok", field.entered.lastMessage)
+        assertEquals(measured("see you soon\nok"), field.end())
+    }
+
+    @Test
+    fun theSameWordsSentTwiceAreTwoMessages() {
+        val field = FakeField()
+        repeat(2) {
+            field.commit("ok")
+            field.app("")
+        }
+        assertEquals(listOf("ok", "ok"), field.left)
+        assertEquals(measured("ok\nok"), field.end())
+    }
+
+    @Test
+    fun aDraftSentAsItWasIsAMessageButNotEntered() {
+        val field = FakeField("written yesterday")
+        field.app("")
+        assertEquals(listOf("written yesterday"), field.left)
+        assertEquals(measured("", startLength = 17), field.end())
+    }
+
+    @Test
+    fun deletingEverythingByHandSendsNothing() {
+        val field = FakeField()
+        field.type("no")
+        field.backspace(2)
+        field.type("yes")
+        field.select(0, 3)
+        field.commit("")
+        assertEquals("", field.text)
+        assertEquals(emptyList<String>(), field.left)
+        assertNull(field.entered.lastMessage)
+        assertEquals(measured(""), field.end())
+    }
+
+    @Test
+    fun oneBackspaceThatTakesAWholeMentionSendsNothing() {
+        val field = FakeField("@somebody")
+        field.meter.onDelete(1)
+        field.app("")
+        assertEquals(emptyList<String>(), field.left)
+    }
+
+    @Test
+    fun anAppThatPutsItsOwnTextBackAfterSendingHasTakenTheMessage() {
+        val field = FakeField("@bob ")
+        field.type("thanks")
+        field.app("@bob ")
+        assertEquals(listOf("@bob thanks"), field.left)
+        field.type("bye")
+        field.app("Write a reply")
+        assertEquals(listOf("@bob thanks", "@bob bye"), field.left)
+        assertEquals(measured("thanks\nbye", startLength = 5), field.end())
+    }
+
+    @Test
+    fun theNextMessageBegunBeforeTheReadingIsNotPartOfTheLastOne() {
+        val field = FakeField()
+        field.type("Hello there")
+        field.app("", seen = false)
+        field.commit("H", seen = false)
+        field.commit("e")
+        field.type("y")
+        assertEquals(listOf("Hello there"), field.left)
+        assertEquals(measured("Hello there\nHey"), field.end())
+    }
+
+    @Test
+    fun lettersThatLeftBeforeAnyReadingMakeTheSessionUnknown() {
+        val field = FakeField()
+        field.type("see you so")
+        field.commit("on", seen = false)
+        field.app("")
+        assertEquals("the last text seen is kept", listOf("see you so"), field.left)
+        assertEquals(SessionEntry(null, 0, "unknown:last_edits_not_seen"), field.end())
+    }
+
+    @Test
+    fun aMessageTheAppGivesBackIsStillTheUsers() {
+        val field = FakeField()
+        field.type("see you soon")
+        field.app("")
+        field.app("see you soon")
+        assertEquals(measured("see you soon"), field.end())
+    }
+
+    // Text the app writes.
+
+    @Test
+    fun aDraftTheAppLoadsAfterTheStartIsNotEntered() {
+        val field = FakeField()
+        field.app("written yesterday")
+        assertEquals(measured(""), field.end())
+        field.type(" and today")
+        assertEquals(measured(" and today"), field.end())
+    }
+
+    @Test
+    fun aMentionTheAppCompletesIsNotEntered() {
+        val field = FakeField()
+        field.type("hi @er")
+        field.app("hi @ernop ")
+        field.type("look")
+        assertEquals(measured("hi @er\nlook"), field.end())
+    }
+
+    @Test
+    fun wordsTheAppChangesAreNotGuessed() {
+        val rewritten = FakeField()
+        rewritten.type("a cat sat")
+        rewritten.app("a dog sat")
+        assertEquals(SessionEntry(null, 0, "unknown:app_changed_text"), rewritten.end())
+        val respelled = FakeField()
+        respelled.type("helo you")
+        respelled.app("hello you")
+        assertEquals(SessionEntry(null, 0, "unknown:app_changed_text"), respelled.end())
+    }
+
+    @Test
+    fun anAppThatRemovesWholeWordsLeavesTheRestEntered() {
+        val field = FakeField()
+        field.type("one two three ")
+        field.app("one three ")
+        assertEquals(measured("one three "), field.end())
+        assertEquals(emptyList<String>(), field.left)
+    }
+
+    @Test
+    fun moreTextThanTheKeyboardSentIsNotSeparable() {
+        val field = FakeField()
+        field.meter.onCommit("w")
+        field.app("www.example.org")
+        assertEquals(SessionEntry(null, 0, "unknown:not_separable"), field.end())
+    }
+
+    @Test
+    fun blanksAndInvisibleMarksOfTheAppAreNoDoubt() {
+        val field = FakeField()
+        field.meter.onCommit("a")
+        field.app("\u200ba\n")
+        field.type("b")
+        assertEquals("measured", field.end().basis)
+    }
+
+    /** The user writes small letters, the draft and the app capitals, so the right answer is known. */
+    @Test
+    fun anyMixOfEditsSeparatesTheUsersLettersOrSaysItCannot() {
+        val random = Random(11)
+        var measured = 0
+        val reasons = HashMap<String, Int>()
+        repeat(4_000) { round ->
+            val field = FakeField(listOf("", "OLD DRAFT", "X Y").random(random))
+            val sent = ArrayList<String>()
+            val steps = ArrayList<String>()
+            repeat(random.nextInt(1, 14)) {
+                val length = field.text.length
+                when (random.nextInt(9)) {
+                    0, 1 -> field.type(listOf("a", "ab ", " b", "ba").random(random))
+                    2 -> field.commit(listOf("abba ", "ab", "bb a").random(random))
+                    3 -> field.compose(listOf("a", "aab", "bab").random(random))
+                    4 -> if (field.from > 0) field.backspace()
+                    5 -> field.caretAt(random.nextInt(length + 1))
+                    6 -> if (length > 0) random.nextInt(length).let { field.select(it, random.nextInt(it, length + 1)) }
+                    7 -> field.appInserts(random.nextInt(length + 1), listOf("X", " YZ ", "X Y").random(random))
+                    8 -> if (field.text.isNotBlank()) {
+                        sent += field.text
+                        field.app("")
+                    }
+                }
+                steps += field.text
+            }
+            val entry = field.end()
+            assertEquals("round $round: $steps", sent, field.left)
+            val truth = (sent + field.text).joinToString("").filter { it.isLowerCase() }
+            entry.text?.let { assertEquals("round $round: $steps", truth, it.filterNot { ch -> ch.isWhitespace() }) }
+            if (entry.basis == "measured") measured++ else reasons.merge(entry.basis, 1, Int::plus)
+        }
+        // Doubt is for an app that writes into one of the user's words, and for a letter typed over itself.
+        assertEquals(setOf("unknown:app_changed_text", "unknown:last_edits_not_seen"), reasons.keys)
+        assertTrue("$measured of 4000 measured, $reasons", measured > 3_500)
+    }
+
+    // What cannot be seen.
+
+    @Test
+    fun typingBeforeTheFirstReadingLeavesTheStartUnknown() {
+        val meter = EditMeter()
+        val entered = EnteredText(meter.mark)
+        meter.onCommit("s")
+        entered.observe(FieldReading("a drafts", 0, 8, 8, true, meter.mark, meter.mark))
+        assertEquals(SessionEntry(null, null, "unknown:start_not_seen"), entered.end(meter.mark))
+    }
+
+    @Test
+    fun aStartThatIsNotProvenWholeHasNoLength() {
+        val field = FakeField("a very long text", whole = false)
+        field.type(" more")
+        assertEquals(measured(" more", startLength = null), field.end())
+    }
+
+    @Test
+    fun aFieldThatCannotBeReadIsUnknownUnlessNothingWasSent() {
+        val meter = EditMeter()
+        val entered = EnteredText(meter.mark)
+        assertEquals(measured("", startLength = null), entered.end(meter.mark))
+        meter.onCommit("ls")
+        assertEquals(SessionEntry(null, null, "unknown:field_not_readable"), entered.end(meter.mark))
+    }
+
+    @Test
+    fun aWindowThatMovesAlongTheTextIsUnknown() {
+        val field = FakeField("a very long text")
+        field.type(" more")
+        field.hideBefore(7)
+        field.type(" text")
+        assertEquals(SessionEntry(null, 16, "unknown:part_of_field"), field.end())
+    }
+
+    @Test
+    fun editsNoReadingShowsAreUnknown() {
+        val behind = FakeField()
+        behind.type("see you")
+        behind.commit(" soon", seen = false)
+        assertFalse(behind.entered.isCurrent(behind.meter.mark))
+        assertEquals(SessionEntry(null, 0, "unknown:last_edits_not_seen"), behind.end())
+        behind.read()
+        assertTrue(behind.entered.isCurrent(behind.meter.mark))
+        assertEquals(measured("see you soon"), behind.end())
+
+        val capped = FakeField("the first page of a document")
+        repeat(3) {
+            capped.meter.onCommit("x")
+            capped.read()
+        }
+        assertEquals("typed where the app shows nothing", "unknown:last_edits_not_seen", capped.end().basis)
+    }
+
+    @Test
+    fun anAppThatAppliesEditsAfterAnsweringIsStillTheUsersText() {
+        val field = FakeField()
+        field.meter.onCommit("a")
+        field.read()
+        field.app("a")
+        field.meter.onCommit("b")
+        field.meter.onCommit("c")
+        field.app("ab")
+        field.app("abc")
+        assertEquals(measured("abc"), field.end())
+    }
+
+    @Test
+    fun aRefusedLetterDoesNotCoverWhatTheAppWritesLater() {
+        val field = FakeField("full")
+        repeat(4) {
+            field.meter.onCommit("x")
+            field.read()
+        }
+        field.read()
+        field.app("full mail")
+        field.backspace(1)
+        assertEquals(measured("", startLength = 4), field.end())
+    }
+}

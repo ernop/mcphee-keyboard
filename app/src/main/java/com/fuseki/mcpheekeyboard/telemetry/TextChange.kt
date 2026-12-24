@@ -9,14 +9,27 @@ data class TextChange(val prefixLen: Int, val suffixLen: Int, val removed: Strin
          * (an "l" typed into "hello"); the place whose new text ends at [caret] is then the one edited.
          * A character of two UTF-16 units is never split.
          */
-        fun between(old: String, new: String, caret: Int = new.length): TextChange {
+        fun between(old: String, new: String, caret: Int = new.length): TextChange =
+            smallest(old, new) { least, most -> (new.length - caret).coerceIn(least, most) }
+
+        /** [between] for a change made away from the caret: where its place is open, no word is cut. */
+        fun betweenWords(old: String, new: String): TextChange {
+            val (shorter, longer) = if (old.length < new.length) old to new else new to old
+            return smallest(old, new) { least, most ->
+                (least..most).firstOrNull { !cutsWord(longer, shorter.length - it) && !cutsWord(longer, longer.length - it) }
+                    ?: least
+            }
+        }
+
+        /** [suffixIn] picks how much of the end stays where repeated letters leave that open between two lengths. */
+        private inline fun smallest(old: String, new: String, suffixIn: (least: Int, most: Int) -> Int): TextChange {
             val shorter = minOf(old.length, new.length)
             var prefix = 0
             while (prefix < shorter && old[prefix] == new[prefix]) prefix++
             var suffix = 0
             while (suffix < shorter && old[old.length - 1 - suffix] == new[new.length - 1 - suffix]) suffix++
             if (prefix + suffix > shorter) {
-                suffix = (new.length - caret).coerceIn(shorter - prefix, suffix)
+                suffix = suffixIn(shorter - prefix, suffix)
                 prefix = shorter - suffix
             }
             if (splitsPair(old, prefix) || splitsPair(new, prefix)) prefix--
@@ -31,5 +44,8 @@ data class TextChange(val prefixLen: Int, val suffixLen: Int, val removed: Strin
 
         private fun splitsPair(text: String, at: Int): Boolean =
             at in 1 until text.length && text[at - 1].isHighSurrogate() && text[at].isLowSurrogate()
+
+        private fun cutsWord(text: String, at: Int): Boolean =
+            at in 1 until text.length && text[at - 1].isLetterOrDigit() && text[at].isLetterOrDigit()
     }
 }

@@ -152,9 +152,14 @@ data class TrainingKeyStatRecord(
  * - `typing_sessions`: per-focus/per-config session metadata, stable `message_id`, full active
  *   keyboard configuration (layout, height, number row, touch adaptation, calibration readiness,
  *   haptics, slide, autocorrect, autocap, viewport, orientation, phone tilt), open/close reasons,
- *   border-scrubbed final text, and the `schema_version` it was recorded under (NULL before v6),
- *   which says what that session could record (e.g. `press_cancel` rows need 6). In a field whose
- *   content is withheld this row is the only one, and `content_withheld` says why (`ContentWithheld`)
+ *   and the `schema_version` it was recorded under (NULL before v6), which says what that session
+ *   could record (e.g. `press_cancel` rows need 6). `final_text` is what the field showed last,
+ *   border-scrubbed, or the last message the app took out of a field left empty. `entered_text` is
+ *   what of it, and of earlier messages, the user put in through the keyboard ([EnteredText]; one
+ *   piece per line), from v9 on: NULL with `entered_text_basis` = `unknown:<reason>` where that
+ *   cannot be told, never a guess. `start_text_len` is NULL where the start was not seen whole. In
+ *   a field whose content is withheld this row is the only one, and `content_withheld` says why
+ *   (`ContentWithheld`)
  * - `key_events`: full press/release timestamps (`event_mono_ms`, `down_ts_ms`, `up_ts_ms`,
  *   `duration_ms`), touch coordinates, contact ellipse (`touch_angle_rad`, `touch_major_px`,
  *   `touch_minor_px`, `touch_pressure`), `pointer_id`, `gesture_id`, `repeat_index`,
@@ -171,9 +176,11 @@ data class TrainingKeyStatRecord(
  *   and revert/undo linked causally via `operation_id` and `target_operation_id` with monotonic
  *   timing, real `latency_ms`, active layout/config, and verified `outcome` / `error_code`
  * - `ui_events`: every button click, chip tap, drawer tab switch, and dismiss with monotonic timing
- * - `draft_commits`: border-scrubbed committed drafts per send / clear / session close, with the
- *   `message_id` the text belongs to and, for `enter_send`, the editor action `outcome`
- *   (`applied` / `editor_rejected`; NULL for triggers that are not editor actions)
+ * - `draft_commits`: one border-scrubbed draft per message, with its `message_id`: `enter_send`,
+ *   with the editor action `outcome` (`applied` / `editor_rejected`; NULL for the others),
+ *   `app_cleared` for a message the app took out of the field (its own Send button; from v9 on),
+ *   and `session_close_unsent` for text still there at the end. Old rows also have `session_close`
+ *   and `clear_all`
  * - `feedback_impressions`: confirmed rendered UI feedback state (visible vs clipped lower/upper
  *   chips, exact compute and render latency, visible dwell duration, and resolution outcome)
  * - `message_revisions`: confirmed border-scrubbed textarea snapshots across message progression,
@@ -320,6 +327,7 @@ class TelemetryStore private constructor(context: Context, private val damaged: 
         endedAtMs: Long,
         finalText: String?,
         finalIssueCount: Int?,
+        entry: SessionEntry?,
         closeReason: String? = null,
     ) {
         if (sessionId <= 0L) return
@@ -328,6 +336,11 @@ class TelemetryStore private constructor(context: Context, private val damaged: 
             if (finalText != null) put("final_text", finalText)
             if (finalIssueCount != null) put("final_issue_count", finalIssueCount)
             if (closeReason != null) put("close_reason", closeReason)
+            if (entry != null) {
+                put("entered_text", entry.text)
+                put("start_text_len", entry.startLength)
+                put("entered_text_basis", entry.basis)
+            }
         }
         writableDatabase.update(TABLE_SESSIONS, values, "id = ?", arrayOf(sessionId.toString()))
     }

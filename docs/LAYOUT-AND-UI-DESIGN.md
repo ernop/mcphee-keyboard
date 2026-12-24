@@ -229,8 +229,9 @@ Current `TapWordSuggester` fails on `oiecebof` → `piece of`, `Ibjustvjee` → 
 
 Telemetry evaluation is a **living foundation that evolves with the data**, not a frozen script:
 
-- **Android collector (`mcphee_telemetry.db`):** Pre-Send `final_text` retention fixed
-  (2026-12-11) so chat/search apps that clear the box on Send no longer drop typed text.
+- **Android collector (`mcphee_telemetry.db`):** A message that leaves the field on Send is kept,
+  whether Enter or the app's own button sent it (`draft_commits`). `final_text` is what the field
+  showed last, text of earlier sessions included; what was typed in this one is `entered_text`.
   Baseline (`eval/data/latest.db`): `35.3%` backspace-to-tap ratio (`2,174 / 6,160`, vs typical
   smartphone `10–15%`).
 - **PC collector (`~/proj/mybrowser/utilities/pc-typing-telemetry/`):** Hardened `evdev`

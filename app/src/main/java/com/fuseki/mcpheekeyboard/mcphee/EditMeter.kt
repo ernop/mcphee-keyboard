@@ -1,0 +1,101 @@
+package com.fuseki.mcpheekeyboard.mcphee
+
+import com.fuseki.mcpheekeyboard.telemetry.TextChange
+
+/** Characters that show: apps add and trim blanks and zero-width marks by themselves. */
+internal fun CharSequence.visibleCount(): Long =
+    count { !it.isWhitespace() && it.category != CharCategory.FORMAT }.toLong()
+
+/**
+ * How much the keyboard's own calls can have changed the field, so that a change of its text can be
+ * told from one the app made. The amounts are upper bounds: an editor may refuse a call or apply a
+ * part of it. Fed on the main thread, like the calls it counts ([MeteredInputConnection]); [mark]
+ * may be read on any.
+ */
+internal class EditMeter {
+
+    /** Running totals: calls that can change text, visible characters put in, characters taken out. */
+    data class Mark(val edits: Long = 0L, val inserted: Long = 0L, val removed: Long = 0L) {
+        operator fun minus(earlier: Mark) =
+            Mark(edits - earlier.edits, inserted - earlier.inserted, removed - earlier.removed)
+
+        operator fun plus(other: Mark) =
+            Mark(edits + other.edits, inserted + other.inserted, removed + other.removed)
+    }
+
+    @Volatile
+    var mark = Mark()
+        private set
+
+    /** The word being composed: every write sends it again as a whole. */
+    private var composing = ""
+
+    /** Characters the next write replaces besides [composing]: the selection. */
+    private var selected = 0L
+
+    /**
+     * The app's own report. Where it shows no composing span, the next write adds all of its text,
+     * whatever the keyboard believes it is composing.
+     */
+    fun onReport(selectionStart: Int, selectionEnd: Int, composingStart: Int) {
+        if (composingStart < 0) composing = ""
+        onSelection(selectionStart, selectionEnd)
+    }
+
+    fun onSelection(start: Int, end: Int) {
+        selected = Math.abs(end.toLong() - start)
+    }
+
+    fun onEverythingSelected() {
+        selected = ANY_AMOUNT
+    }
+
+    fun onCompose(text: CharSequence?) = write(text, stillComposing = true)
+
+    fun onCommit(text: CharSequence?) = write(text, stillComposing = false)
+
+    fun onComposingFinished() {
+        composing = ""
+    }
+
+    /** Text already in the field is composed from now on, so the next write replaces it. */
+    fun onComposingRegion(start: Int, end: Int) {
+        composing = ""
+        onSelection(start, end)
+    }
+
+    fun onDelete(count: Long) = add(inserted = 0L, removed = count)
+
+    fun onReplace(start: Int, end: Int, text: CharSequence?) {
+        onSelection(start, end)
+        composing = ""
+        onCommit(text)
+    }
+
+    /** A change whose size only the app knows, such as its own paste. */
+    fun onUnknownEdit() {
+        add(inserted = ANY_AMOUNT, removed = ANY_AMOUNT)
+        composing = ""
+        selected = 0L
+    }
+
+    /** Enter as a key: a line break, or whatever the app does with it. */
+    fun onEnterKey() = add(inserted = 0L, removed = 0L)
+
+    private fun write(text: CharSequence?, stillComposing: Boolean) {
+        val next = text?.toString().orEmpty()
+        val change = TextChange.between(composing, next)
+        add(inserted = change.inserted.visibleCount(), removed = change.removed.length + selected)
+        composing = if (stillComposing) next else ""
+        selected = 0L
+    }
+
+    private fun add(inserted: Long, removed: Long) {
+        mark = Mark(mark.edits + 1, mark.inserted + inserted, mark.removed + removed)
+    }
+
+    companion object {
+        /** More than any text; sums of it stay far from overflow. */
+        const val ANY_AMOUNT = 1L shl 40
+    }
+}

@@ -116,7 +116,7 @@ class TelemetryRepository private constructor(context: Context) {
     ): Long {
         return queue.open(
             withheld = contentWithheld != null,
-            supersede = { old -> store.endSession(old.sessionId, startedAtMs, null, null, closeReason = "superseded") },
+            supersede = { old -> store.endSession(old.sessionId, startedAtMs, null, null, entry = null, closeReason = "superseded") },
         ) {
             val sessionId = store.startSession(
                 startedAtMs = startedAtMs,
@@ -157,12 +157,13 @@ class TelemetryRepository private constructor(context: Context) {
         endedAtMs: Long,
         finalText: String?,
         finalIssueCount: Int?,
+        entry: SessionEntry?,
         closeReason: String? = null,
         endMonoMs: Long? = null,
     ) {
         queue.close(sessionToken) { rows ->
             if (endMonoMs != null) resolveOpenImpression(rows, endMonoMs, outcome = "dismissed")
-            store.endSession(rows.sessionId, endedAtMs, finalText, finalIssueCount, closeReason = closeReason)
+            store.endSession(rows.sessionId, endedAtMs, finalText, finalIssueCount, entry, closeReason = closeReason)
         }
     }
 

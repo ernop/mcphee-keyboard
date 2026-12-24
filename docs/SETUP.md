@@ -100,6 +100,12 @@ python3 scripts/eval-telemetry.py eval/data/latest.db --export-cases eval/data/c
 python3 scripts/message_revisions.py eval/data/latest.db
 ```
 
+`typing_sessions.final_text` is what the field showed last, including a draft that was there before.
+`entered_text` holds only what was entered through the keyboard in that session, and
+`entered_text_basis` is `measured`, or names the reason why it cannot be told and `entered_text` is NULL.
+`draft_commits` has a row per message: sent with Enter (`enter_send`), taken out of the field by the app
+(`app_cleared`, its own Send button), or still there at the end (`session_close_unsent`).
+
 A failed write never disturbs typing. While writes fail, the keyboard's strip and Settings say so,
 with the reason; once writing works again, a `ui_events` row (`recording` / `gap`) holds since when and
 how many writes were lost, so a hole in the data is not mistaken for a pause in typing. A database that
