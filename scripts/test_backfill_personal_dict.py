@@ -338,7 +338,7 @@ class BackfillPersonalDictTest(unittest.TestCase):
 
     def test_the_import_reads_the_phones_lists_of_corrections_that_write_and_of_key_events(self):
         model = (mod.REPO_ROOT / "app/src/main/java/com/fuseki/mcpheekeyboard/suggest/PersonalTypingModel.kt").read_text()
-        for name in ("WRITTEN_KINDS", "PRESS_EVENTS", "EDIT_EVENTS"):
+        for name in ("WRITTEN_KINDS", "PRESS_EVENTS", "EDIT_EVENTS", "DOUBT_EVENTS"):
             listed = model.split(f"val {name} = listOf(", 1)[1].split(")", 1)[0]
             self.assertEqual(list(getattr(mod, name)), re.findall(r'"([a-z_]+)"', listed), name)
 

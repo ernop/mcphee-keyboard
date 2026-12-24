@@ -90,15 +90,21 @@ only the words the keyboard wrote in its sessions count:
   word only after scoring it, and on builds before 110 it was late at 1 letter in 23 (1 in 10 when
   letters came under 100 ms apart). A recorded word must be one the presses' text ended with, now or
   at an earlier press of the same word, and never earlier than the press the last recorded word
-  matched, since the word the keyboard knows only moves forward; at Space or punctuation, which
-  reads the word at once, it must be the word now. An empty one proves nothing. Otherwise the editor holds text the
-  presses did not type, and the token is not counted, so a pasted word, or one finished by a single
-  tap, is not taken for typed. A word that ends the presses' text from inside their letters means a
-  suggestion or correction changed the text before it, and only the letters after count. The text
-  starts over when a swipe, the cursor keys, the trackpad, a swipe on Backspace, a forward delete, a
-  pasted clip or image, or (from the next build) any change the keyboard did not make while it knew
-  the field alters it outside the presses (`EDIT_EVENTS`), and at a Backspace with no token to
-  erase, which can undo a correction. Builds so far record no paste from the app's own menu, so a
+  matched, since the word the keyboard knows only moves forward. An empty one proves nothing.
+  Otherwise the editor holds text the presses did not type, and the token is not counted, so a
+  pasted word, or one finished by a single tap, is not taken for typed. A word that ends the
+  presses' text from inside their letters means a suggestion or correction changed the text before
+  it, and only the letters after count. A token counts only if its last recorded word was the text
+  at that press: a paste no key event shows can make an earlier press's word fit again, so an
+  earlier one does not show the token whole. Space and punctuation record the word they read from
+  the field (from the next build also when auto-correct is off, where older builds recorded the word
+  last known). The text starts over when a swipe, the cursor keys, the trackpad, a swipe on
+  Backspace, a forward delete, an inserted image, or (from the next build) a pasted clip changes the field outside the
+  presses (`EDIT_EVENTS`), and at a Backspace with no token to erase, which can undo a correction.
+  From the next build the keyboard also records a selection it did not expect while it knew the
+  field (`DOUBT_EVENTS`): a paste from the app's menu, a tap in the text, or a late echo of its own
+  typing, which it cannot tell apart. After one, a recorded word must match the presses' text from
+  that point, and the token being typed needs one to count. Builds so far record neither, so a
   paste between presses is caught only when a later recorded word shows it.
 - what corrections, swipes, merges, chosen synonyms and dictation wrote (`WRITTEN_KINDS`). A whole-field
   fix records only the start of the field, so it is not one.
@@ -111,7 +117,7 @@ them: its white space, and each ASCII letter in both cases and no other letter) 
 spelling with digits or hyphens can be a neighbor but is never imported.
 
 On the pull of 2026-12-23 this keeps words of 1,114 texts. It leaves out 336 texts of which the
-keyboard wrote nothing (about 24,000 words), about 24,000 words from 537 texts it partly wrote, and
+keyboard wrote nothing (about 24,000 words), about 24,000 words from 538 texts it partly wrote, and
 8 practice texts. In texts holding no more letters than were typed, it keeps 98% of the words on
 builds since 110 and 91% on earlier ones; in the others, 1 to 8%. On earlier builds a recorded word
 contradicts the presses mostly after a Backspace past the typed letters, or where letters joined a
@@ -174,10 +180,10 @@ their own group and states how many typed words it left out, so a word the keybo
 score instead of vanishing from it. Quote this score, not one over dictionary words only, when
 comparing layouts or decoder changes.
 
-Result of 2026-12-23 for the 3 days from 2026-12-20 18:21: the keyboard wrote 2,271 words in phone
+Result of 2026-12-23 for the 3 days from 2026-12-20 18:34: the keyboard wrote 2,271 words in phone
 texts, 2,072 scored (91.2%); left out are 154 typos, unproven spellings or single letters outside the
-dictionaries, and 45 with an apostrophe, digit or hyphen. Not counted are 50 texts of which it wrote
-nothing (11,724 words), 13,122 words it did not write in 67 others, and 2 practice texts. Share of
+dictionaries, and 45 with an apostrophe, digit or hyphen. Not counted are 48 texts of which it wrote
+nothing (11,716 words), 13,122 words it did not write in 67 others, and 2 practice texts. Share of
 words Space leaves as typed:
 
 | Knowledge | Classic, all | Astra, all | Astra, other words |

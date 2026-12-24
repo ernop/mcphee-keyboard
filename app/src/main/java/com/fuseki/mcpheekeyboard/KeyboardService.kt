@@ -47,6 +47,7 @@ import com.fuseki.mcpheekeyboard.image.ImageProviderClient
 import com.fuseki.mcpheekeyboard.image.LocalHandwritingPreset
 import com.fuseki.mcpheekeyboard.image.LocalHandwritingRenderer
 import com.fuseki.mcpheekeyboard.image.PngStorageHelper
+import com.fuseki.mcpheekeyboard.knowledge.PersonalFormIndex
 import com.fuseki.mcpheekeyboard.knowledge.PersonalKnowledgeSnapshot
 import com.fuseki.mcpheekeyboard.knowledge.PersonalKnowledgeStore
 import com.fuseki.mcpheekeyboard.knowledge.PersonalSnippet
@@ -965,9 +966,10 @@ class KeyboardService :
                 return
             }
             if (localTypingSynced) {
-                // The keyboard knew the field and did not make this change: a paste, a tap in the text, or
-                // the app's own edit. Its presses before it no longer tell what precedes the caret.
-                recordKeyTelemetry("outside_change", 0, keyLabel = null, activeWordBefore = null, suggestions = emptyList())
+                // A selection the keyboard did not expect while it knew the field: a paste, a tap in the
+                // text, the app's own edit, or a late echo of the keyboard's own edit from before its last
+                // field read. Which one is unknown here, so the record says only that.
+                recordKeyTelemetry("unexpected_selection", 0, keyLabel = null, activeWordBefore = null, suggestions = emptyList())
             }
             composingWord.finish(currentInputConnection)
             refreshJob?.cancel()
@@ -6112,7 +6114,8 @@ class KeyboardService :
                 keyCode = boundaryKeyCode,
                 keyLabel = boundaryText,
                 canonicalTap = canonicalTap,
-                activeWordBefore = currentWord ?: prevActiveWord,
+                // The word this boundary read, never the word last known, which can be older than the field.
+                activeWordBefore = if (useLocalShadow || canAuto) currentWord else wordBeforeCaret(ic, boundaryFormIndex),
                 suggestions = offeredWords,
                 tapMetrics = tapMetrics,
             )
@@ -8276,6 +8279,14 @@ class KeyboardService :
             isPartialWindow = isPartial,
             beforeChars = beforeChars,
         )
+    }
+
+    /** The word that ends at the caret, read from the field; null with a selection or inside a word. */
+    private fun wordBeforeCaret(ic: InputConnection, formIndex: PersonalFormIndex?): String? {
+        val snap = readSurrounding(ic, 64, 16)
+        if (snap.hasSelection) return null
+        val slice = TapWordSuggester.extractActiveWord(snap.before, snap.after, formIndex) ?: return null
+        return if (slice.isMidWord) null else slice.word
     }
 
     private fun readSurroundingVoiceTarget(ic: InputConnection, beforeChars: Int): TextEditPlanner.VoiceTargetSnapshot? {

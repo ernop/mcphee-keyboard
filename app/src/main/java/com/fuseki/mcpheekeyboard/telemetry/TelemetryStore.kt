@@ -1295,7 +1295,7 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         builder.addTypedElsewhere(typedElsewhere)
 
         // What the keyboard itself wrote, the only words a field's text may teach.
-        val keyEventTypes = PersonalTypingModel.PRESS_EVENTS + PersonalTypingModel.EDIT_EVENTS
+        val keyEventTypes = PersonalTypingModel.PRESS_EVENTS + PersonalTypingModel.EDIT_EVENTS + PersonalTypingModel.DOUBT_EVENTS
         db.rawQuery(
             """
             SELECT k.session_id, k.event_type, k.key_label, k.active_word_before

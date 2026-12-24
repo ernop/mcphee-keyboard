@@ -743,7 +743,7 @@
   },
   {
    "id": 23,
-   "about": "A build that records the paste: the token before it ends there, and the presses' text starts over.",
+   "about": "A build that records the keyboard's own paste: the token before it ends there, and the presses' text starts over.",
    "events": [
     [
      "tap",
@@ -776,9 +776,9 @@
      "te"
     ],
     [
-     "outside_change",
-     null,
-     null
+     "boundary",
+     " ",
+     "tes"
     ],
     [
      "tap",
@@ -806,6 +806,194 @@
       null,
       null,
       "ok"
+     ]
+    }
+   ]
+  },
+  {
+   "id": 24,
+   "about": "A paste between presses that no key event shows, ended by Enter: the last word the keyboard knew is an earlier press's, so the token is not counted.",
+   "events": [
+    [
+     "tap",
+     "t",
+     null
+    ],
+    [
+     "tap",
+     "e",
+     "t"
+    ],
+    [
+     "tap",
+     "s",
+     "te"
+    ],
+    [
+     "tap",
+     "t",
+     "te"
+    ],
+    [
+     "tap",
+     "s",
+     "te"
+    ],
+    [
+     "enter",
+     "\n",
+     "tes"
+    ]
+   ],
+   "writes": [],
+   "texts": [
+    {
+     "message": "pasted before enter",
+     "text": "test tests tes",
+     "kept": [
+      null,
+      null,
+      null
+     ]
+    }
+   ]
+  },
+  {
+   "id": 25,
+   "about": "A selection the keyboard did not expect, here a late echo of its own typing: the words it knows after it still match the presses, so the word counts.",
+   "events": [
+    [
+     "tap",
+     "t",
+     null
+    ],
+    [
+     "tap",
+     "e",
+     "t"
+    ],
+    [
+     "unexpected_selection",
+     null,
+     null
+    ],
+    [
+     "tap",
+     "s",
+     "te"
+    ],
+    [
+     "tap",
+     "t",
+     "tes"
+    ],
+    [
+     "boundary",
+     " ",
+     "test"
+    ]
+   ],
+   "writes": [],
+   "texts": [
+    {
+     "message": "late echo",
+     "text": "test",
+     "kept": [
+      "test"
+     ]
+    }
+   ]
+  },
+  {
+   "id": 26,
+   "about": "A selection the keyboard did not expect, here a paste: the word it knows after it does not match the presses, so neither the pasted word nor the one before counts.",
+   "events": [
+    [
+     "tap",
+     "t",
+     null
+    ],
+    [
+     "tap",
+     "e",
+     "t"
+    ],
+    [
+     "tap",
+     "s",
+     "te"
+    ],
+    [
+     "tap",
+     "t",
+     "tes"
+    ],
+    [
+     "unexpected_selection",
+     null,
+     null
+    ],
+    [
+     "tap",
+     "s",
+     "te"
+    ],
+    [
+     "boundary",
+     " ",
+     "tes"
+    ]
+   ],
+   "writes": [],
+   "texts": [
+    {
+     "message": "paste seen",
+     "text": "test tests tes",
+     "kept": [
+      null,
+      null,
+      null
+     ]
+    }
+   ]
+  },
+  {
+   "id": 27,
+   "about": "A selection the keyboard did not expect and no word known after it: the token is not counted.",
+   "events": [
+    [
+     "tap",
+     "t",
+     null
+    ],
+    [
+     "tap",
+     "e",
+     "t"
+    ],
+    [
+     "unexpected_selection",
+     null,
+     null
+    ],
+    [
+     "tap",
+     "s",
+     null
+    ],
+    [
+     "tap",
+     "t",
+     null
+    ]
+   ],
+   "writes": [],
+   "texts": [
+    {
+     "message": "unconfirmed",
+     "text": "test",
+     "kept": [
+      null
      ]
     }
    ]

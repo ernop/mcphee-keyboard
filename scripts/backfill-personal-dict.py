@@ -433,12 +433,14 @@ WRITTEN_KINDS = ("auto_correct", "auto_correct_reverted", "tap_suggestion_accept
                  "capitalize_reverted", "cross_space_merge", "synonym_chosen", "synonym_ai_chosen", "voice_commit")
 
 # Key events that type or erase one character before the caret, each with the editor's word before
-# the caret as the keyboard last knew it (`active_word_before`), and key events that change the field
-# or move the caret without typing before it. The phone's model reads the same lists
-# (`PersonalTypingModel.PRESS_EVENTS`, `EDIT_EVENTS`).
+# the caret as the keyboard last knew it (`active_word_before`); key events that change the field or
+# move the caret without typing before it; and key events where the field may have changed without
+# the keyboard. The phone's model reads the same lists (`PersonalTypingModel.PRESS_EVENTS`,
+# `EDIT_EVENTS`, `DOUBT_EVENTS`).
 PRESS_EVENTS = ("tap", "long_press", "boundary", "enter", "backspace")
 EDIT_EVENTS = ("swipe", "nav", "trackpad", "forward_delete", "backspace_swipe", "image_paste", "image_paste_menu",
-               "png_commit", "png_paste_menu", "clip_paste", "outside_change")
+               "png_commit", "png_paste_menu", "clip_paste")
+DOUBT_EVENTS = ("unexpected_selection",)
 # Letters and apostrophes make the word the editor shows as being typed; digits and hyphens stay in
 # the token but end that word; any other character ends the token.
 WORD_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'\u2019")
@@ -456,13 +458,15 @@ class TypedTokens:
     recorded with a press proves nothing when empty. Otherwise it must be the word that text ended
     with at this press or, because the keyboard updates the word it knows only after scoring, at an
     earlier press of the same word, no earlier than the press the last recorded word matched: the
-    word the keyboard knows only moves forward. At Space or punctuation, which reads the word at once,
-    it must be the word now. If it is not, but the text ends with it from inside letters the presses typed,
-    something they did not type (an accepted suggestion, a correction) changed the text before it,
-    and the letters before it are dropped. Any other word means the editor holds text the presses
-    did not type, so the token being typed is not counted. Backspace erases a character of the token being
-    typed; with none, it may undo a correction or a swipe, so the presses' text starts over. The
-    phone's model uses the same rule (`PersonalTypingModel.TypedTokens`)."""
+    word the keyboard knows only moves forward. If it is neither, but the text ends with it from
+    inside letters the presses typed, something they did not type (an accepted suggestion, a
+    correction) changed the text before it, and the letters before it are dropped. Any other word
+    means the editor holds text the presses did not type, so the token being typed is not counted.
+    Nor is one whose last recorded word was an earlier press's: a paste no key event shows can bring
+    back an earlier word, and only a word that is the text now shows the token whole. Backspace erases
+    a character of the token being typed; with none, it may undo a correction or a swipe, so the
+    presses' text starts over.
+    The phone's model uses the same rule (`PersonalTypingModel.TypedTokens`)."""
 
     def __init__(self, out: Counter[str]):
         self.out = out
@@ -475,6 +479,7 @@ class TypedTokens:
         self.start = 0          # where `text` stood when the word being typed began
         self.since = [""]       # the part of `text` after `start` at each press since then
         self.seen = 0           # the first of `since` a recorded word may still be
+        self.fresh: Optional[bool] = None  # the last recorded word was the text now (None: none recorded)
 
     def _token_start(self) -> int:
         i = len(self.text)
@@ -499,27 +504,35 @@ class TypedTokens:
     def _restart(self) -> None:
         self.start, self.since, self.seen = len(self.text), [""], 0
 
+    def doubt(self) -> None:
+        """The field may have changed without a press: a recorded word must match the presses' text
+        from now on, and the token being typed counts only if its last one does."""
+        self.seen, self.fresh = len(self.since) - 1, False
+
     def end_token(self) -> None:
         i = self._token_start()
         if i < len(self.text) and all(self.ok[i:]):
-            self.out.update(word_keys(self.text[i:]))
-        self.bad = False
+            if self.fresh is not False:
+                self.out.update(word_keys(self.text[i:]))
+        self.bad, self.fresh = False, None
 
     def press(self, event: str, label: Optional[str], word: Optional[str]) -> None:
         """One press of `PRESS_EVENTS`, with the editor's word before the caret as `key_events` records it."""
         if event not in PRESS_EVENTS:
             raise ValueError(f"NOT_A_PRESS {event}")
         if word:
-            first = len(self.since) - 1 if event == "boundary" else self.seen  # the last is the text now
-            found = [self._ends(part, word) for part in self.since[first:]]
+            found = [self._ends(part, word) for part in self.since[self.seen:]]  # the last is the text now
             if True in found:
-                self.seen = first + found.index(True)
+                self.seen += found.index(True)
+                self.fresh = found[-1] is True
             elif found[-1] is False:
                 p = len(self.text) - len(word)
                 self.text, self.ok = self.text[p:], self.ok[p:]
                 self._restart()
+                self.fresh = True
             elif False in found:
-                self.seen = first + found.index(False)
+                self.seen += found.index(False)
+                self.fresh = False
             else:
                 i = self._token_start()
                 self.ok[i:] = [False] * (len(self.text) - i)
@@ -553,16 +566,19 @@ def written_words(con: sqlite3.Connection) -> Dict[int, Counter[str]]:
     typed (`TypedTokens`), and what corrections, swipes and dictation wrote."""
     out: Dict[int, Counter[str]] = collections.defaultdict(collections.Counter)
     typed: Dict[int, TypedTokens] = {}
-    marks = ",".join("?" * (len(PRESS_EVENTS) + len(EDIT_EVENTS)))
+    events = PRESS_EVENTS + EDIT_EVENTS + DOUBT_EVENTS
+    marks = ",".join("?" * len(events))
     for sid, event, label, word in con.execute(
             "SELECT session_id, event_type, key_label, active_word_before FROM key_events "
-            f"WHERE event_type IN ({marks}) ORDER BY session_id, id", PRESS_EVENTS + EDIT_EVENTS):
+            f"WHERE event_type IN ({marks}) ORDER BY session_id, id", events):
         tokens = typed.get(sid)
         if tokens is None:
             tokens = typed[sid] = TypedTokens(out[sid])
         if event in EDIT_EVENTS:
             tokens.end_token()
             tokens.clear()
+        elif event in DOUBT_EVENTS:
+            tokens.doubt()
         else:
             tokens.press(event, label, word)
     for tokens in typed.values():

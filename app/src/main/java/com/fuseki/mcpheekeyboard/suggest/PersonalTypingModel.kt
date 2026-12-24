@@ -184,14 +184,15 @@ class PersonalTypingModel private constructor(
      * editor's word recorded with a press proves nothing when empty. Otherwise it must be the word that
      * text ended with at this press or, because the keyboard updates the word it knows only after
      * scoring, at an earlier press of the same word, no earlier than the press the last recorded word
-     * matched: the word the keyboard knows only moves forward. At Space or punctuation, which reads the
-     * word at once, it must be the word now. If it is not, but the text ends with it from inside letters the presses
-     * typed, something they did not type (an accepted suggestion, a correction) changed the text before
-     * it, and the letters before it are dropped. Any other word
+     * matched: the word the keyboard knows only moves forward. If it is neither, but the text ends with
+     * it from inside letters the presses typed, something they did not type (an accepted suggestion, a
+     * correction) changed the text before it, and the letters before it are dropped. Any other word
      * means the editor holds text the presses did not type, so the token being typed is not counted.
-     * Backspace erases a character of the token being typed; with none, it may undo a correction or a
-     * swipe, so the presses' text starts over. `scripts/backfill-personal-dict.py` (`TypedTokens`)
-     * uses the same rule.
+     * Nor is one whose last recorded word was an earlier press's: a paste no key event shows can bring
+     * back an earlier word, and only a word that is the text now shows the token whole. Backspace erases
+     * a character of the token being typed; with none, it may undo a correction or a swipe, so the
+     * presses' text starts over.
+     * `scripts/backfill-personal-dict.py` (`TypedTokens`) uses the same rule.
      */
     internal class TypedTokens(private val count: (String) -> Unit) {
         /** What the presses typed. */
@@ -212,6 +213,9 @@ class PersonalTypingModel private constructor(
         /** The first of [since] a recorded word may still be. */
         private var seen = 0
 
+        /** The last recorded word was the text now; null while none was recorded. */
+        private var fresh: Boolean? = null
+
         fun clear() {
             text.setLength(0)
             contradicted.clear()
@@ -220,6 +224,7 @@ class PersonalTypingModel private constructor(
             since.clear()
             since.add("")
             seen = 0
+            fresh = null
         }
 
         private fun tokenStart(): Int {
@@ -252,21 +257,35 @@ class PersonalTypingModel private constructor(
             seen = 0
         }
 
+        /**
+         * The field may have changed without a press: a recorded word must match the presses' text from
+         * now on, and the token being typed counts only if its last one does.
+         */
+        fun doubt() {
+            seen = since.size - 1
+            fresh = false
+        }
+
         fun endToken() {
             val i = tokenStart()
             val firstContradicted = contradicted.nextSetBit(i)
-            if (i < text.length && (firstContradicted == -1 || firstContradicted >= text.length)) count(text.substring(i))
+            if (i < text.length && (firstContradicted == -1 || firstContradicted >= text.length) && fresh != false) {
+                count(text.substring(i))
+            }
             bad = false
+            fresh = null
         }
 
         /** One press of [PRESS_EVENTS], with the editor's word before the caret as `key_events` records it. */
         fun press(eventType: String, label: String?, word: String?) {
             require(eventType in PRESS_EVENTS) { "NOT_A_PRESS $eventType" }
             if (!word.isNullOrEmpty()) {
-                val first = if (eventType == "boundary") since.size - 1 else seen
-                val found = since.subList(first, since.size).map { ends(it, word) }
+                val found = since.subList(seen, since.size).map { ends(it, word) }
                 when {
-                    true in found -> seen = first + found.indexOf(true)
+                    true in found -> {
+                        seen += found.indexOf(true)
+                        fresh = found.last() == true
+                    }
                     found.last() == false -> {
                         val p = text.length - word.length
                         val kept = contradicted.get(p, maxOf(p, contradicted.length()))
@@ -274,8 +293,12 @@ class PersonalTypingModel private constructor(
                         contradicted.clear()
                         contradicted.or(kept)
                         restart()
+                        fresh = true
                     }
-                    false in found -> seen = first + found.indexOf(false)
+                    false in found -> {
+                        seen += found.indexOf(false)
+                        fresh = false
+                    }
                     else -> {
                         contradicted.set(tokenStart(), text.length)
                         bad = true
@@ -363,15 +386,17 @@ class PersonalTypingModel private constructor(
         private var sessionTotalTokens = 0
 
         /**
-         * One key event of session [sessionId] of [PRESS_EVENTS] or [EDIT_EVENTS], in the order
-         * recorded, with `key_events.active_word_before`: the tokens its presses typed are written
-         * ([TypedTokens]). `scripts/backfill-personal-dict.py` (`written_words`) uses the same rule.
+         * One key event of session [sessionId] of [PRESS_EVENTS], [EDIT_EVENTS] or [DOUBT_EVENTS], in
+         * the order recorded, with `key_events.active_word_before`: the tokens its presses typed are
+         * written ([TypedTokens]). `scripts/backfill-personal-dict.py` (`written_words`) uses the same rule.
          */
         fun addKeyEvent(sessionId: Long, eventType: String, label: String?, activeWordBefore: String?) {
             val tokens = typedTokens.getOrPut(sessionId) { TypedTokens { addWritten(sessionId, it) } }
             if (eventType in EDIT_EVENTS) {
                 tokens.endToken()
                 tokens.clear()
+            } else if (eventType in DOUBT_EVENTS) {
+                tokens.doubt()
             } else {
                 tokens.press(eventType, label, activeWordBefore)
             }
@@ -787,8 +812,11 @@ class PersonalTypingModel private constructor(
         val PRESS_EVENTS = listOf("tap", "long_press", "boundary", "enter", "backspace")
         val EDIT_EVENTS = listOf(
             "swipe", "nav", "trackpad", "forward_delete", "backspace_swipe", "image_paste", "image_paste_menu",
-            "png_commit", "png_paste_menu", "clip_paste", "outside_change",
+            "png_commit", "png_paste_menu", "clip_paste",
         )
+
+        /** Key events where the field may have changed without the keyboard. */
+        val DOUBT_EVENTS = listOf("unexpected_selection")
 
         /** Characters of the word the editor shows as being typed. */
         private val WORD_CHARS = ('a'..'z').toSet() + ('A'..'Z').toSet() + setOf('\'', '\u2019')
