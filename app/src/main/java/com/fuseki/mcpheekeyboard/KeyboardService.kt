@@ -1959,6 +1959,16 @@ class KeyboardService :
         }
     }
 
+    override fun onShiftHeld(held: Boolean) {
+        if (held) {
+            shiftState.onShiftHeld()
+        } else {
+            shiftState.onShiftReleased()
+            maybeAutoShiftAsync()
+        }
+        updateShiftDisplay()
+    }
+
     override fun onKeyLongPressCommit(
         charText: String,
         canonicalTap: SwipePoint?,
@@ -6596,18 +6606,17 @@ class KeyboardService :
             return
         }
         val type = currentInputEditorInfo?.inputType ?: currentInputType
-        val capsChars = (type and InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS) != 0
-        val capsWords = (type and InputType.TYPE_TEXT_FLAG_CAP_WORDS) != 0
-        val capsSentences = (type and InputType.TYPE_TEXT_FLAG_CAP_SENTENCES) != 0
-        val shouldShift = when {
-            capsChars -> true
-            capsWords -> boundaryText == " " || boundaryText == "\n"
-            capsSentences -> boundaryText == "\n" ||
-                (boundaryText == " " && charBeforeBoundary != null && charBeforeBoundary in SENTENCE_END_CHARS)
-            else -> false
+        val startsWord = boundaryText == " " || boundaryText == "\n"
+        val startsSentence = boundaryText == "\n" ||
+            (boundaryText == " " && charBeforeBoundary != null && charBeforeBoundary in SENTENCE_END_CHARS)
+        val wanted = when {
+            type and InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS != 0 -> ShiftMode.CAPS_LOCK
+            type and InputType.TYPE_TEXT_FLAG_CAP_WORDS != 0 && startsWord -> ShiftMode.SHIFTED
+            type and InputType.TYPE_TEXT_FLAG_CAP_SENTENCES != 0 && startsSentence -> ShiftMode.SHIFTED
+            else -> ShiftMode.OFF
         }
         shiftState.onCharacterCommitted()
-        shiftState.applyAutoShift(shouldShift)
+        shiftState.applyAutoShift(wanted)
         updateShiftDisplay()
     }
 
@@ -7357,7 +7366,7 @@ class KeyboardService :
                 caps to (if (setByHand) readSurrounding(ic, 1, 0).caret else null)
             }
             if (gen != inputGeneration || !fieldEdits.unchangedSince(editMark)) return@launch
-            shiftState.applyAutoShift(capsMode != 0, caret)
+            shiftState.applyAutoShift(ShiftMode.ofCapsMode(capsMode), caret)
             updateShiftDisplay()
         }
     }
@@ -7541,6 +7550,7 @@ class KeyboardService :
             clearActiveSuggestions(clearNextWords = true)
             currentFieldLooksEmpty = false
             activeTapTrace.clear()
+            maybeAutoShiftAsync()
             renderStrip()
             return
         }
@@ -7676,9 +7686,7 @@ class KeyboardService :
             invalidateLocalTypingState()
         }
 
-        if (activeWord == null && !suppressNow) {
-            maybeAutoShiftAsync()
-        }
+        maybeAutoShiftAsync()
         feedbackLatency.onComputed(SystemClock.uptimeMillis())
         renderStrip()
     }

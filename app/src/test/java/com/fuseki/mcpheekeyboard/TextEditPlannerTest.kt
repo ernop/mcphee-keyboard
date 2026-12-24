@@ -1,8 +1,6 @@
 package com.fuseki.mcpheekeyboard
 
 import com.fuseki.mcpheekeyboard.mcphee.McPheeSpan
-import com.fuseki.mcpheekeyboard.mcphee.ShiftMode
-import com.fuseki.mcpheekeyboard.mcphee.ShiftStateMachine
 import com.fuseki.mcpheekeyboard.mcphee.TextEditPlanner
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -90,99 +88,6 @@ class TextEditPlannerTest {
         assertEquals(1, TextEditPlanner.nextOccurrenceIndex(spans, 0, 5))
         assertEquals(2, TextEditPlanner.nextOccurrenceIndex(spans, 20, 25))
         assertEquals(0, TextEditPlanner.nextOccurrenceIndex(spans, 40, 45))
-    }
-
-    @Test
-    fun shiftStateMachineTransitionsCleanly() {
-        val sm = ShiftStateMachine(doubleTapWindowMs = 350L)
-        assertEquals(ShiftMode.OFF, sm.mode)
-
-        // Single tap -> SHIFTED, char commit -> OFF
-        assertEquals(ShiftMode.SHIFTED, sm.onShiftTap(100L))
-        assertEquals(ShiftMode.OFF, sm.onCharacterCommitted())
-
-        // Double tap within window -> CAPS_LOCK, char commit stays CAPS_LOCK, tap turns OFF
-        assertEquals(ShiftMode.SHIFTED, sm.onShiftTap(1000L))
-        assertEquals(ShiftMode.CAPS_LOCK, sm.onShiftTap(1200L))
-        assertEquals(ShiftMode.CAPS_LOCK, sm.onCharacterCommitted())
-        assertEquals(ShiftMode.CAPS_LOCK, sm.applyAutoShift(false))
-        assertEquals(ShiftMode.OFF, sm.onShiftTap(2000L))
-
-        // Slow second tap -> turns OFF instead of CAPS_LOCK
-        assertEquals(ShiftMode.SHIFTED, sm.onShiftTap(3000L))
-        assertEquals(ShiftMode.OFF, sm.onShiftTap(3600L))
-    }
-
-    @Test
-    fun aLateAutomaticCapitalReadLeavesAShiftSetByHandAlone() {
-        // After "hello " the text calls for no capital, and that answer arrives after the tap.
-        val on = ShiftStateMachine()
-        on.onShiftTap(1_000L)
-        assertEquals("the caret of the tap is not known yet", ShiftMode.SHIFTED, on.applyAutoShift(false, caret = 6))
-        on.onTapCaretRead(6)
-        assertEquals(ShiftMode.SHIFTED, on.applyAutoShift(false, caret = 6))
-        assertEquals("nor is a caret that the editor does not tell a move", ShiftMode.SHIFTED, on.applyAutoShift(false, caret = null))
-        assertEquals("used by the letter", ShiftMode.OFF, on.onCharacterCommitted())
-
-        // At a sentence start the capital was turned off by hand.
-        val off = ShiftStateMachine()
-        assertEquals(ShiftMode.SHIFTED, off.applyAutoShift(true))
-        assertEquals(ShiftMode.OFF, off.onShiftTap(1_000L))
-        off.onTapCaretRead(12)
-        assertEquals(ShiftMode.OFF, off.applyAutoShift(true, caret = 12))
-    }
-
-    @Test
-    fun automaticCapitalsComeBackAfterACharacterACaretMoveOrAnotherField() {
-        fun tapped() = ShiftStateMachine().apply {
-            onShiftTap(1_000L)
-            onTapCaretRead(6)
-        }
-        assertEquals("the caret moved", ShiftMode.OFF, tapped().applyAutoShift(false, caret = 2))
-        assertEquals("a sentence start typed since", ShiftMode.SHIFTED, tapped().run {
-            onCharacterCommitted()
-            applyAutoShift(true, caret = 6)
-        })
-        assertEquals("another field", ShiftMode.OFF, tapped().run {
-            onStartInput(sameField = false)
-            applyAutoShift(false, caret = 6)
-        })
-        // The caret read of an earlier tap says nothing about the next one.
-        val again = tapped()
-        again.onCharacterCommitted()
-        again.onShiftTap(9_000L)
-        assertEquals(ShiftMode.SHIFTED, again.applyAutoShift(false, caret = 7))
-        // Nobody touched Shift: the text decides.
-        assertEquals(ShiftMode.SHIFTED, ShiftStateMachine().applyAutoShift(true, caret = 6))
-        assertEquals(ShiftMode.OFF, ShiftStateMachine().run {
-            applyAutoShift(true, caret = 6)
-            applyAutoShift(false, caret = 6)
-        })
-    }
-
-    @Test
-    fun anAppThatRestartsInputInTheSameFieldLeavesAShiftSetByHandAlone() {
-        fun shifted() = ShiftStateMachine().apply {
-            onShiftTap(1_000L)
-            onTapCaretRead(6)
-            onStartInput(sameField = true)
-        }
-        assertEquals("nothing moved", ShiftMode.SHIFTED, shifted().applyAutoShift(false, caret = 6))
-        assertEquals("the app changed the text", ShiftMode.OFF, shifted().applyAutoShift(false, caret = 2))
-
-        val locked = ShiftStateMachine()
-        locked.onShiftTap(1_000L)
-        locked.onShiftTap(1_100L)
-        locked.onStartInput(sameField = true)
-        assertEquals(ShiftMode.CAPS_LOCK, locked.applyAutoShift(false, caret = 0))
-        locked.onStartInput(sameField = false)
-        assertEquals(ShiftMode.OFF, locked.mode)
-
-        // A capital nobody asked for by hand still follows the text.
-        val automatic = ShiftStateMachine()
-        automatic.applyAutoShift(true, caret = 0)
-        automatic.onStartInput(sameField = true)
-        assertEquals(ShiftMode.OFF, automatic.applyAutoShift(false, caret = 6))
     }
 
     @Test

@@ -1,5 +1,7 @@
 package com.fuseki.mcpheekeyboard.mcphee
 
+import android.text.InputType
+
 /**
  * Pure-Kotlin text edit verification, undo, occurrence cycling, and shift state machine.
  *
@@ -1192,50 +1194,57 @@ enum class ShiftMode {
     OFF,
     SHIFTED,
     CAPS_LOCK,
+    ;
+
+    companion object {
+        /** What the capitals an editor asks for at the caret ([android.text.TextUtils.getCapsMode]) mean: none, the next letter or all. */
+        fun ofCapsMode(capsMode: Int): ShiftMode = when {
+            capsMode and InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS != 0 -> CAPS_LOCK
+            capsMode != 0 -> SHIFTED
+            else -> OFF
+        }
+    }
 }
 
-/** Explicit shift / caps-lock state machine with double-tap window and deterministic unshift. */
+/** Shift as the user sets it by taps and by holding it, and as the text calls for it. */
 class ShiftStateMachine(
     private val doubleTapWindowMs: Long = 350L,
 ) {
     var mode: ShiftMode = ShiftMode.OFF
         private set
 
-    private var lastShiftTapMs: Long = Long.MIN_VALUE
+    /** The last Shift tap, while a second one can still make it a double tap. */
+    private var lastShiftTapMs: Long? = null
 
     /** True from a Shift tap until a character is typed or the caret is elsewhere: automatic capitals leave [mode] alone. */
     var isSetByHand: Boolean = false
         private set
 
+    /** A double tap locked the capitals: they stay until the next tap, whatever the text calls for. */
+    private var isLockedByHand: Boolean = false
+
     /** Where the caret was at that tap; null while that is not known. */
     private var tapCaret: Int? = null
+
+    /** What the tap had set, while the finger stays on Shift and others type; null otherwise. */
+    private var modeUnderHold: ShiftMode? = null
+    private var typedDuringHold: Boolean = false
 
     val isUpperCase: Boolean
         get() = mode != ShiftMode.OFF
 
+    /** A tap turns capitals on or off; a second one at once locks them, whatever the first did. */
     fun onShiftTap(nowMs: Long): ShiftMode {
-        isSetByHand = true
-        tapCaret = null
-        val withinDoubleTap = lastShiftTapMs != Long.MIN_VALUE && (nowMs - lastShiftTapMs) in 0..doubleTapWindowMs
-        mode = when (mode) {
-            ShiftMode.OFF -> {
-                lastShiftTapMs = nowMs
-                ShiftMode.SHIFTED
-            }
-            ShiftMode.SHIFTED -> {
-                if (withinDoubleTap) {
-                    lastShiftTapMs = Long.MIN_VALUE
-                    ShiftMode.CAPS_LOCK
-                } else {
-                    lastShiftTapMs = nowMs
-                    ShiftMode.OFF
-                }
-            }
-            ShiftMode.CAPS_LOCK -> {
-                lastShiftTapMs = Long.MIN_VALUE
-                ShiftMode.OFF
-            }
+        val isDoubleTap = lastShiftTapMs?.let { nowMs - it in 0..doubleTapWindowMs } == true
+        lastShiftTapMs = nowMs.takeUnless { isDoubleTap || mode == ShiftMode.CAPS_LOCK }
+        mode = when {
+            isDoubleTap -> ShiftMode.CAPS_LOCK
+            mode == ShiftMode.OFF -> ShiftMode.SHIFTED
+            else -> ShiftMode.OFF
         }
+        isSetByHand = true
+        isLockedByHand = isDoubleTap
+        tapCaret = null
         return mode
     }
 
@@ -1244,7 +1253,29 @@ class ShiftStateMachine(
         tapCaret = caret
     }
 
+    /** After a tap the finger stays on Shift while others type: every letter until [onShiftReleased] is a capital. */
+    fun onShiftHeld(): ShiftMode {
+        modeUnderHold = mode
+        typedDuringHold = false
+        if (mode == ShiftMode.OFF) mode = ShiftMode.SHIFTED
+        return mode
+    }
+
+    /** The finger leaves Shift: the capitals end with it if any were typed, else the tap counts as any other. */
+    fun onShiftReleased(): ShiftMode {
+        val tapped = modeUnderHold ?: return mode
+        modeUnderHold = null
+        if (mode == ShiftMode.SHIFTED) mode = tapped
+        if (typedDuringHold) onCharacterCommitted()
+        return mode
+    }
+
     fun onCharacterCommitted(): ShiftMode {
+        lastShiftTapMs = null
+        if (modeUnderHold != null) {
+            typedDuringHold = true
+            return mode
+        }
         isSetByHand = false
         if (mode == ShiftMode.SHIFTED) {
             mode = ShiftMode.OFF
@@ -1252,13 +1283,13 @@ class ShiftStateMachine(
         return mode
     }
 
-    /** Applies what the text before [caret] (null when not known) calls for. */
-    fun applyAutoShift(shouldShift: Boolean, caret: Int? = null): ShiftMode {
-        if (mode == ShiftMode.CAPS_LOCK) return mode
+    /** Applies the capitals the text before [caret] (null when not known) calls for: none, one or all ([ShiftMode.CAPS_LOCK]). */
+    fun applyAutoShift(wanted: ShiftMode, caret: Int? = null): ShiftMode {
+        if (isLockedByHand || modeUnderHold != null) return mode
         val tappedAt = tapCaret
         if (isSetByHand && (caret == null || tappedAt == null || caret == tappedAt)) return mode
         isSetByHand = false
-        mode = if (shouldShift) ShiftMode.SHIFTED else ShiftMode.OFF
+        mode = wanted
         return mode
     }
 
@@ -1269,7 +1300,8 @@ class ShiftStateMachine(
     fun onStartInput(sameField: Boolean) {
         if (sameField) return
         mode = ShiftMode.OFF
-        lastShiftTapMs = Long.MIN_VALUE
+        lastShiftTapMs = null
         isSetByHand = false
+        isLockedByHand = false
     }
 }

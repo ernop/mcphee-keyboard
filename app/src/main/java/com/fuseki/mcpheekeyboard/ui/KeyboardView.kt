@@ -118,6 +118,8 @@ class KeyboardView @JvmOverloads constructor(
         )
         fun onCursorStep(deltaChars: Int, tapMetrics: KeyTapMetrics? = null)
         fun onBackspaceSwipeDeleteWord(tapMetrics: KeyTapMetrics? = null)
+        /** After its press the finger stays on Shift while others type, and when it leaves. */
+        fun onShiftHeld(held: Boolean)
         fun onKeyPressCancelled(cancel: KeyPressCancel)
     }
 
@@ -159,6 +161,9 @@ class KeyboardView @JvmOverloads constructor(
 
     private var gestureState: PointerGestureState = PointerGestureState.Idle
     private var activePointerId: Int = MotionEvent.INVALID_POINTER_ID
+
+    /** The finger still on Shift after another one landed and so ended its press. */
+    private var heldShiftPointerId: Int = MotionEvent.INVALID_POINTER_ID
     private var lastX: Float = 0f
     private var lastY: Float = 0f
     private var inActiveTapWord: Boolean = false
@@ -1115,6 +1120,7 @@ class KeyboardView @JvmOverloads constructor(
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                releaseHeldShift()
                 clearTouchState()
                 activePointerId = event.getPointerId(0)
                 startPointerPress(event.x, event.y, event.eventTime, captureContact(event, 0))
@@ -1315,7 +1321,7 @@ class KeyboardView @JvmOverloads constructor(
                             return true
                         }
                         val moveThreshold = (coordMapper?.unitW ?: (40f * density)) * 0.45f
-                        if (hypot(x - st.downX, y - st.downY) >= moveThreshold) {
+                        if (st.followsFingerTo(x, y, moveThreshold)) {
                             val (row, col) = findKeyAt(x, y)
                             if (row >= 0 && col >= 0 && (row != st.row || col != st.col)) {
                                 val currentKeyCode = keyDefs.getOrNull(st.row)?.getOrNull(st.col)?.code ?: 0
@@ -1348,17 +1354,21 @@ class KeyboardView @JvmOverloads constructor(
             }
 
             MotionEvent.ACTION_POINTER_UP -> {
-                if (event.getPointerId(event.actionIndex) == activePointerId) endPress(PressEnd.LIFT, event)
+                val lifted = event.getPointerId(event.actionIndex)
+                if (lifted == activePointerId) endPress(PressEnd.LIFT, event)
+                if (lifted == heldShiftPointerId) releaseHeldShift()
                 return true
             }
 
             MotionEvent.ACTION_UP -> {
                 endPress(PressEnd.LIFT, event)
+                releaseHeldShift()
                 return true
             }
 
             MotionEvent.ACTION_CANCEL -> {
                 endPress(PressEnd.SYSTEM_CANCEL, event)
+                releaseHeldShift()
                 return true
             }
         }
@@ -1565,7 +1575,10 @@ class KeyboardView @JvmOverloads constructor(
         clearTouchState()
         when (outcome) {
             PressOutcome.None -> Unit
-            PressOutcome.TypeKey -> commitPressedKey(st, x, y, timeMs, rolloverRelease = rollover)
+            PressOutcome.TypeKey -> {
+                commitPressedKey(st, x, y, timeMs, rolloverRelease = rollover)
+                if (rollover && keyDefs.getOrNull(st.row)?.getOrNull(st.col)?.code == KeyCode.SHIFT) holdShift(st.contact.pointerId)
+            }
             is PressOutcome.TypePopupCharacter -> listener?.onKeyLongPressCommit(
                 outcome.text,
                 canonicalTapOf(st),
@@ -1593,6 +1606,7 @@ class KeyboardView @JvmOverloads constructor(
     }
 
     override fun onDetachedFromWindow() {
+        releaseHeldShift()
         clearTouchState()
         staticKeysBitmap?.recycle()
         staticKeysBitmap = null
@@ -1602,7 +1616,19 @@ class KeyboardView @JvmOverloads constructor(
     }
 
     fun dismissPopups() {
+        releaseHeldShift()
         clearTouchState()
+    }
+
+    private fun holdShift(pointerId: Int) {
+        heldShiftPointerId = pointerId
+        listener?.onShiftHeld(true)
+    }
+
+    private fun releaseHeldShift() {
+        if (heldShiftPointerId == MotionEvent.INVALID_POINTER_ID) return
+        heldShiftPointerId = MotionEvent.INVALID_POINTER_ID
+        listener?.onShiftHeld(false)
     }
 
     private fun clearTouchState() {

@@ -98,6 +98,18 @@ sensitive flag and skip history. Password fields disable the editing row.
 | **Future: Personal Phrases** | `Phrases` tab inside `Clip` drawer + explicit shortcut chip in Live Strip | Same 1-tap insert muscle memory as past clips; explicit tap only (no silent expansion). |
 | **Future: LLM Writing Tools** | Dedicated `AI` tab/launcher (visible once backend configured) | `Selection` vs `Full block` scope, configurable outer-prompt buttons, preview + 1-tap `Undo`, explicit error notices. |
 
+### Current Shift and automatic capitals
+
+- **A tap** turns the capital of the next letter on, or an automatic one off. A second tap within 350 ms locks
+  the capitals, whatever the first one did, and the next tap ends the lock.
+- **Held** while another finger types, Shift makes every letter a capital until it is let go. A letter that
+  lands before Shift is let go and lifts after it follows the tap.
+- **Automatic capitals** follow what the field asks for at the cursor, wherever the cursor is and also when
+  selected text is typed over. A field that asks for capitals throughout has them locked, for typed and swiped
+  words. One tap types small letters for the word at hand.
+- What the user set by hand stays until a letter is typed or the cursor moves, and a lock set by hand until
+  the next tap or another field (`ShiftStateMachine`).
+
 ### Current dictation deck
 
 Dictation listens until Insert, Pause or Cancel. Its deck takes the place of the tools strip and the

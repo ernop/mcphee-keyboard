@@ -2,6 +2,7 @@ package com.fuseki.mcpheekeyboard.ui
 
 import com.fuseki.mcpheekeyboard.ui.KeyboardHitTester.PressCancelReason
 import com.fuseki.mcpheekeyboard.ui.KeyboardHitTester.PressRelease
+import kotlin.math.hypot
 
 /** The contact a press began with. */
 internal data class TouchContactInfo(
@@ -57,6 +58,9 @@ internal sealed class PointerGestureState {
         val startKeyCode: Int get() = startKey.code
 
         override val keyChanged: Boolean get() = row != startRow || col != startCol
+
+        /** Whether the key under the finger at ([x], [y]) counts: it is [farPx] from where it landed, or was on another key already. */
+        fun followsFingerTo(x: Float, y: Float, farPx: Float): Boolean = keyChanged || hypot(x - downX, y - downY) >= farPx
 
         fun slideTo(row: Int, col: Int, key: KeyDef) {
             this.row = row

@@ -68,6 +68,20 @@ class SlidPressTest {
         assertFalse(press.keyChanged)
     }
 
+    /** Near the point where it landed the finger is on its first key again, though it has hardly moved from there. */
+    @Test
+    fun aFingerSlidBackToWhereItLandedIsFollowedThere() {
+        val press = pressAt(250f)
+        assertFalse("a small movement stays with its key", press.followsFingerTo(270f, 75f, farPx = 45f))
+        assertTrue(press.followsFingerTo(350f, 75f, farPx = 45f))
+        press.slideToKeyAt(350f)
+        assertTrue(press.followsFingerTo(255f, 75f, farPx = 45f))
+        press.slideToKeyAt(255f)
+        assertEquals("e", press.key.label.lowercase())
+        val view = ServiceSource.main.resolve("ui/KeyboardView.kt").readText()
+        assertTrue("if (st.followsFingerTo(x, y, moveThreshold)) {" in view)
+    }
+
     @Test
     fun aPopupOpenedAfterASlideKeepsTheChange() {
         val selection = LongPressSelection(listOf("4"), firstCellLeft = 0f, cellWidth = 40f, initialIndex = 0)
