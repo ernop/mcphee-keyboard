@@ -33,6 +33,89 @@ internal class SelectAllObservation {
         !conflicted && window.valid && window.allSelected && selected == window.text && (end == null || end == window.text.length)
 }
 
+/**
+ * The selections moves and replacements of the keyboard's own will report, oldest first, each added
+ * once its call succeeded, so their echoes are known as its own. Where an echo could belong to more
+ * than one move, none of those moves is left to claim a later selection.
+ */
+internal class OwnSelections {
+    private val pending = ArrayDeque<Pair<Int, Int>>()
+
+    /** A move of the keyboard's own left the selection at [start]..[end]; [current] is the editor's last report. */
+    fun expect(start: Int, end: Int, current: Pair<Int, Int>) {
+        val selection = start to end
+        when (selection) {
+            // Back where the editor last reported: it may report none of the moves, so none stays pending.
+            current -> pending.clear()
+            // Already there after the moves before it: the editor reports nothing for it.
+            pending.lastOrNull() -> Unit
+            else -> pending.addLast(selection)
+        }
+    }
+
+    /**
+     * Whether a selection change is the echo of a pending move: the editor may report several moves at
+     * once, so those before it go too, up to the last move to that selection. Any other change leaves
+     * none pending, since the field is no longer where those moves put it.
+     */
+    fun consume(start: Int, end: Int): Boolean {
+        val i = pending.lastIndexOf(start to end)
+        if (i < 0) {
+            pending.clear()
+            return false
+        }
+        repeat(i + 1) { pending.removeFirst() }
+        return true
+    }
+
+    fun clear() = pending.clear()
+}
+
+/**
+ * The carets the keyboard's own keystrokes will report, oldest first, while it knows the field. As
+ * with [OwnSelections], an echo that could belong to more than one keystroke proves none of them its
+ * own, so a later move of someone else's to that place is not taken for an echo; those carets may
+ * still be reported, though, so they stay among the carets in flight.
+ */
+internal class KeystrokeEchoes {
+    /** Carets whose report would prove a keystroke's echo. */
+    private val proving = ArrayDeque<Int>()
+
+    /** Every caret a keystroke set that the editor has not reported yet. */
+    private val inFlight = ArrayDeque<Int>()
+
+    /** No keystroke's caret is still to be reported. */
+    val isEmpty get() = inFlight.isEmpty()
+
+    /** The carets still to be reported, which a read or a callback may show before or after an edit. */
+    fun carets(): Set<Int> = inFlight.toSet()
+
+    /** A keystroke put the caret at [caret]; [reported] is the editor's last collapsed caret, if any. */
+    fun expect(caret: Int, reported: Int?) {
+        inFlight.addLast(caret)
+        // Back where the editor last reported: it may report none of these keystrokes, so none proves an echo.
+        if (caret == reported) proving.clear() else proving.addLast(caret)
+    }
+
+    /**
+     * Whether [caret] is the echo of a pending keystroke: the editor may report several at once, so
+     * those before it go too, up to the last keystroke that put the caret there.
+     */
+    fun consume(caret: Int): Boolean {
+        val i = proving.lastIndexOf(caret)
+        if (i < 0) return false
+        repeat(i + 1) { proving.removeFirst() }
+        val j = inFlight.lastIndexOf(caret)
+        repeat(j + 1) { inFlight.removeFirst() }
+        return true
+    }
+
+    fun clear() {
+        proving.clear()
+        inFlight.clear()
+    }
+}
+
 /** Android host reads, including the distinction between an unavailable read and an empty field. */
 internal class InputBufferBorder(
     private val ic: InputConnection,

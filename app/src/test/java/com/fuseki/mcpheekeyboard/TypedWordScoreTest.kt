@@ -30,7 +30,8 @@ class TypedWordScoreTest {
     @Serializable
     private data class Input(
         val layouts: List<String>,
-        val phoneTextsBefore: List<String>,
+        /** Each phone text as the runs of words the keyboard wrote in it. */
+        val phoneTextsBefore: List<List<String>>,
         val importBefore: String,
         val contactsBefore: List<String>,
         val words: List<Word>,
@@ -57,7 +58,7 @@ class TypedWordScoreTest {
                 Triple("bundled", null, null),
                 Triple("words", import.words, null),
                 Triple("words+phone", import.words, TypedCounts.EMPTY),
-                Triple("words+phone+pc", import.words, import.counts),
+                Triple("words+phone+mail", import.words, import.counts),
             ).map { (name, words, counts) ->
                 Callable { score(input, layout, name, words, counts) }
             }
@@ -87,7 +88,9 @@ class TypedWordScoreTest {
         if (customWords != null) suggester.updateUserLists(customWords, emptyList(), input.contactsBefore)
         if (typedElsewhere != null) {
             val builder = PersonalTypingModel.Builder(suggester::isVerifiedWord)
-            input.phoneTextsBefore.forEachIndexed { i, text -> builder.addSessionText(text, sessionId = i + 1L) }
+            input.phoneTextsBefore.forEachIndexed { i, runs ->
+                for (run in runs) builder.addTypedText(run, sessionId = i + 1L)
+            }
             builder.addTypedElsewhere(typedElsewhere)
             suggester.updatePersonalModel(builder.build())
         }

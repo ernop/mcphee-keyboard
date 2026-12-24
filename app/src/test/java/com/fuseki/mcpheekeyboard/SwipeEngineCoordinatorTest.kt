@@ -59,7 +59,7 @@ class SwipeEngineCoordinatorTest {
 
     private fun buildPersonalModel(word: String): PersonalTypingModel =
         PersonalTypingModel.Builder(isVerifiedWord = { true }).apply {
-            repeat(5) { addSessionText(word) }
+            repeat(5) { addTypedText(word) }
         }.build()
 
     @Test
@@ -142,8 +142,8 @@ class SwipeEngineCoordinatorTest {
         fun learn() {
             val builder = PersonalTypingModel.Builder(tap::isVerifiedWord)
             listOf("a", "the", "new", "my").forEachIndexed { i, before ->
-                builder.addSessionText("$before zorblax there", sessionId = i + 1L)
-                builder.addSessionText("$before quixblot there", sessionId = i + 11L)
+                builder.addTypedText("$before zorblax there", sessionId = i + 1L)
+                builder.addTypedText("$before quixblot there", sessionId = i + 11L)
             }
             coord.updatePersonalization(TouchCalibration.EMPTY, CLASSIC, builder.build())
         }

@@ -69,8 +69,10 @@ data class PersonalKnowledgeSnapshot(
     val shorthands: List<PersonalShorthandRule> = emptyList(),
     val preferredForms: List<PreferredFormRule> = emptyList(),
     val consistencyRules: List<ConsistencyRule> = emptyList(),
-    /** When [PersonalKnowledgeStore.typedCounts] last changed; 0 before the first import. */
-    val typedCountsImportedAtMs: Long = 0L,
+    /** How many times [typedCounts] were replaced; 0 before the first import. */
+    val typedLanguageRevision: Long = 0L,
+    /** The counts of the last [PersonalKnowledgeStore.replaceTypedLanguage], of this snapshot's revision. */
+    val typedCounts: TypedCounts = TypedCounts.EMPTY,
 ) {
     /** Derived immutable form & writing-style index swapped atomically with every snapshot. */
     val formIndex: PersonalFormIndex by lazy { PersonalFormIndex.fromSnapshot(this) }
@@ -112,6 +114,12 @@ object PersonalKnowledgeNormalizer {
     }
 
     fun spellingKey(s: String): String = normalizePlain(s).lowercase(Locale.US)
+
+    /** True when [s] is one word that can be saved: something other than space, with no space or comma. */
+    fun isSingleWord(s: String): Boolean {
+        val plain = normalizePlain(s)
+        return plain.isNotEmpty() && plain.none { it.isWhitespace() || it == ',' }
+    }
 
     fun pluralKey(word: String): String {
         val lower = spellingKey(word)
@@ -542,6 +550,14 @@ class PersonalKnowledgeStore private constructor(
             db.execSQL("ALTER TABLE $TABLE_CUSTOM_WORDS ADD COLUMN source TEXT NOT NULL DEFAULT '$SOURCE_MANUAL'")
             createTypedLanguageTablesV5(db)
         }
+        if (oldVersion < 6) {
+            // The v5 import learned from text typed on the computer, whose recorder logs passwords,
+            // and dated its counts instead of numbering them. Its words and counts go; the next
+            // import brings back what phone and mail text still vouch for. Saves and removals stay.
+            db.delete(TABLE_CUSTOM_WORDS, "source = ?", arrayOf(SOURCE_TYPED))
+            db.delete(TABLE_TYPED_COUNTS, null, null)
+            db.delete(TABLE_META, "key = ?", arrayOf(META_TYPED_IMPORTED_AT_V5))
+        }
     }
 
     fun snapshot(): PersonalKnowledgeSnapshot = _state.value
@@ -570,6 +586,31 @@ class PersonalKnowledgeStore private constructor(
         true
     }
 
+    /**
+     * The computer's edits of the saved words, applied together or not at all: each removal must
+     * name a saved word, and each save must be a single word.
+     */
+    fun editCustomWords(remove: List<String>, save: List<String>): PersonalKnowledgeSnapshot = mutateLocked { db, now ->
+        val notWords = save.filterNot(PersonalKnowledgeNormalizer::isSingleWord)
+        require(notWords.isEmpty()) { "Not single words, so not saved: $notWords" }
+        val removeKeys = remove.map(PersonalKnowledgeNormalizer::spellingKey)
+        // The state is this database's under the lock.
+        val absent = removeKeys.filter { it !in _state.value.customWords }
+        require(absent.isEmpty()) { "Not saved, so not removed: $absent" }
+        db.beginTransaction()
+        try {
+            for (key in removeKeys) deleteCustomWord(db, key, now)
+            for (raw in save) {
+                val display = PersonalKnowledgeNormalizer.normalizePlain(raw)
+                saveCustomWord(db, display.lowercase(Locale.US), display, now)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        remove.isNotEmpty() || save.isNotEmpty()
+    }
+
     /** The user's own save: it outlives every import and takes back an earlier removal. */
     private fun saveCustomWord(db: SQLiteDatabase, key: String, display: String, createdAtMs: Long) {
         val cv = ContentValues().apply {
@@ -582,7 +623,10 @@ class PersonalKnowledgeStore private constructor(
         db.delete(TABLE_REMOVED_WORDS, "word_lower = ?", arrayOf(key))
     }
 
-    /** Removes the word and remembers it, so that neither the next import nor text already sent brings it back. */
+    /**
+     * Removes the word and remembers it, so that neither a later import nor text already sent brings it
+     * back. The word need not be saved: a deletion can arrive before the import that would add it.
+     */
     private fun deleteCustomWord(db: SQLiteDatabase, key: String, now: Long) {
         db.delete(TABLE_CUSTOM_WORDS, "word_lower = ?", arrayOf(key))
         val cv = ContentValues().apply {
@@ -627,8 +671,8 @@ class PersonalKnowledgeStore private constructor(
             for ((word, uses) in import.counts.words) count("", word, uses)
             for ((previous, nexts) in import.counts.pairs) for ((word, uses) in nexts) count(previous, word, uses)
             val meta = ContentValues().apply {
-                put("key", META_TYPED_IMPORTED_AT)
-                put("value", now.toString())
+                put("key", META_TYPED_REVISION)
+                put("value", (readTypedRevisionLocked(db) + 1).toString())
             }
             db.insertWithOnConflict(TABLE_META, null, meta, SQLiteDatabase.CONFLICT_REPLACE)
             db.setTransactionSuccessful()
@@ -638,18 +682,22 @@ class PersonalKnowledgeStore private constructor(
         true
     }
 
-    /** The counts of the last [replaceTypedLanguage]. */
-    fun typedCounts(): TypedCounts = synchronized(lock) {
+    private fun readTypedRevisionLocked(db: SQLiteDatabase): Long = db.rawQuery(
+        "SELECT value FROM $TABLE_META WHERE key = ?",
+        arrayOf(META_TYPED_REVISION),
+    ).use { c -> if (c.moveToFirst()) c.getString(0).toLong() else 0L }
+
+    private fun readTypedCountsLocked(db: SQLiteDatabase): TypedCounts {
         val words = HashMap<String, Int>()
         val pairs = HashMap<String, HashMap<String, Int>>()
-        readableDatabase.rawQuery("SELECT previous_word, word, uses FROM $TABLE_TYPED_COUNTS", null).use { c ->
+        db.rawQuery("SELECT previous_word, word, uses FROM $TABLE_TYPED_COUNTS", null).use { c ->
             while (c.moveToNext()) {
                 val previous = c.getString(0)
                 val target = if (previous.isEmpty()) words else pairs.getOrPut(previous) { HashMap() }
                 target[c.getString(1)] = c.getInt(2)
             }
         }
-        TypedCounts(words, pairs)
+        return TypedCounts(words, pairs)
     }
 
     fun addContactNames(names: Collection<String>): PersonalKnowledgeSnapshot = mutateLocked { db, now ->
@@ -1256,10 +1304,14 @@ class PersonalKnowledgeStore private constructor(
                 )
             }
         }
-        val typedImportedAtMs = db.rawQuery(
-            "SELECT value FROM $TABLE_META WHERE key = ?",
-            arrayOf(META_TYPED_IMPORTED_AT),
-        ).use { c -> if (c.moveToFirst()) c.getString(0).toLong() else 0L }
+        val typedRevision = readTypedRevisionLocked(db)
+        // Only an import changes the counts, and it changes their revision.
+        val previous = _state.value
+        val typedCounts = if (previous.typedLanguageRevision == typedRevision) {
+            previous.typedCounts
+        } else {
+            readTypedCountsLocked(db)
+        }
         return PersonalKnowledgeSnapshot(
             customWords = custom,
             removedWords = removed,
@@ -1271,16 +1323,18 @@ class PersonalKnowledgeStore private constructor(
             shorthands = shorthands,
             preferredForms = preferredForms,
             consistencyRules = consistencyRules,
-            typedCountsImportedAtMs = typedImportedAtMs,
+            typedLanguageRevision = typedRevision,
+            typedCounts = typedCounts,
         )
     }
 
     companion object {
         const val DB_NAME = "mcphee_personal_knowledge.db"
-        private const val DB_VERSION = 5
+        private const val DB_VERSION = 6
         private const val LEGACY_PREFS_NAME = "mcphee_local_storage"
         private const val META_MIGRATED_PREFS = "migrated_from_prefs"
-        private const val META_TYPED_IMPORTED_AT = "typed_language_imported_at_ms"
+        private const val META_TYPED_REVISION = "typed_language_revision"
+        private const val META_TYPED_IMPORTED_AT_V5 = "typed_language_imported_at_ms"
         private const val SOURCE_MANUAL = "manual"
         private const val SOURCE_TYPED = "typed"
 

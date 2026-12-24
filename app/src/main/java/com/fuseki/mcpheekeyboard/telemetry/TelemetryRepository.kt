@@ -669,10 +669,10 @@ class TelemetryRepository private constructor(context: Context) {
 
     suspend fun loadPersonalTypingModel(
         isVerifiedWord: (String) -> Boolean,
-        typedElsewhere: () -> TypedCounts,
+        typedElsewhere: TypedCounts,
     ): PersonalTypingModel = withContext(Dispatchers.IO) {
         try {
-            store.computePersonalTypingModel(isVerifiedWord, typedElsewhere())
+            store.computePersonalTypingModel(isVerifiedWord, typedElsewhere)
         } catch (ce: CancellationException) {
             throw ce
         } catch (err: Throwable) {

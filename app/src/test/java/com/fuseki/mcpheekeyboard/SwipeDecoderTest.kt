@@ -233,7 +233,7 @@ class SwipeDecoderTest {
 
     private fun learnedModel(word: String): com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel {
         val builder = com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel.Builder { false }
-        for (prev in listOf("this", "new", "the")) builder.addSessionText("$prev $word")
+        for (prev in listOf("this", "new", "the")) builder.addTypedText("$prev $word")
         return builder.build()
     }
 
@@ -639,7 +639,7 @@ class SwipeDecoderTest {
     fun swipeUsesTheSharedVocabularyAndRefreshesInferredWordsWithGeometry() {
         val local = SwipeDecoder.fromAssets(en30kText, bigramsText, TestLexiconAssets.lexiconFilter)
         val builder = com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel.Builder { false }
-        for (word in listOf("this", "new", "the")) builder.addSessionText("$word glimmerbox")
+        for (word in listOf("this", "new", "the")) builder.addTypedText("$word glimmerbox")
         local.updatePersonalModel(builder.build())
         assertEquals(0, local.customWordCount)
         for (geom in listOf(SwipeGeometry.DEFAULT_GEOMETRY,
@@ -734,7 +734,7 @@ class SwipeDecoderTest {
             isVerifiedWord = { w -> w in wordToId },
         )
         repeat(8) {
-            personalBuilder.addSessionText("hey man this result is pretty great")
+            personalBuilder.addTypedText("hey man this result is pretty great")
         }
         localDecoder.updatePersonalModel(personalBuilder.build())
 

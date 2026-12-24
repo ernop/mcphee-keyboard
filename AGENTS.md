@@ -67,10 +67,10 @@ Run from the repository root:
 ./scripts/logcat-filter.sh
 
 # Pull local typing telemetry SQLite DB from an ADB device and summarize, then send accepted words
-# and computer/mail word counts to the phone (--no-word-sync to only pull)
+# and sent-mail word counts to the phone (--no-word-sync to only pull)
 ./scripts/pull-telemetry.sh
 
-# Score the decoder on every word typed lately, including words outside the dictionaries
+# Score the decoder on every word typed on the phone lately, including words outside the dictionaries
 python3 scripts/score-typed-words.py --days 3
 
 # Re-run offline analysis against the latest pulled Android database

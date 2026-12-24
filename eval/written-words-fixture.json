@@ -1,0 +1,1170 @@
+{
+ "about": "Phone texts and what the keyboard wrote in their sessions. `kept` lists, for each of the phone's words of a text (PersonalTypingModel.extractCleanTokensWithSurface), what both the import (scripts/backfill-personal-dict.py) and the phone's model learn: the word in lowercase, or null where the keyboard did not write it. `keys` are pressed one by one, each recorded with the word before the caret as the phone finds it: a letter, digit, apostrophe or hyphen is a tap, \\b a Backspace, \\n Enter, text in [brackets] enters the field with no press (a paste), and anything else is a Space or punctuation press. `events` are instead the key events as recorded, [event_type, key_label, active_word_before], for what typing at once cannot show: a word the keyboard knows only after scoring, a saved form, a text change no press made. A write is [kind, after_word, outcome]. Each text is a draft of its message; a text without `kept` is replaced by a later draft of its message, and only the last is learned. Texts are learned in the order given, and each written word vouches for one use.",
+ "sessions": [
+  {
+   "id": 1,
+   "keys": "typed here",
+   "writes": [],
+   "texts": [
+    {
+     "message": "typed",
+     "text": "typed here",
+     "kept": [
+      "typed",
+      "here"
+     ]
+    }
+   ]
+  },
+  {
+   "id": 2,
+   "keys": "long ",
+   "writes": [],
+   "texts": [
+    {
+     "message": "reopened",
+     "text": "long document opened again",
+     "kept": [
+      "long",
+      null,
+      null,
+      null
+     ]
+    }
+   ]
+  },
+  {
+   "id": 3,
+   "keys": "hello ",
+   "writes": [
+    [
+     "swipe_commit",
+     "swiped",
+     "applied"
+    ],
+    [
+     "voice_commit",
+     "and dictated words",
+     "applied"
+    ]
+   ],
+   "texts": [
+    {
+     "message": "dictated",
+     "text": "hello swiped and dictated words",
+     "kept": [
+      "hello",
+      "swiped",
+      "and",
+      "dictated",
+      "words"
+     ]
+    }
+   ]
+  },
+  {
+   "id": 4,
+   "keys": "gone\b\b\b\bpasted\b\b\b\b\b\b",
+   "writes": [],
+   "texts": [
+    {
+     "message": "pasted",
+     "text": "pasted text",
+     "kept": [
+      null,
+      null
+     ]
+    }
+   ]
+  },
+  {
+   "id": 5,
+   "keys": "the the.",
+   "writes": [],
+   "texts": [
+    {
+     "message": "repeated",
+     "text": "the the the",
+     "kept": [
+      "the",
+      "the",
+      null
+     ]
+    }
+   ]
+  },
+  {
+   "id": 6,
+   "keys": "teh ",
+   "writes": [
+    [
+     "auto_correct",
+     "the",
+     "applied"
+    ],
+    [
+     "fix_all_accepted",
+     "start of everything",
+     "applied"
+    ],
+    [
+     "suggestion_ignored",
+     "start",
+     "applied"
+    ],
+    [
+     "voice_commit",
+     "everything",
+     "unverified"
+    ]
+   ],
+   "texts": [
+    {
+     "message": "fixed",
+     "text": "the start of everything",
+     "kept": [
+      "the",
+      null,
+      null,
+      null
+     ]
+    }
+   ]
+  },
+  {
+   "id": 7,
+   "keys": "seen then\n",
+   "writes": [],
+   "texts": [
+    {
+     "message": "continued",
+     "text": "seen then"
+    }
+   ]
+  },
+  {
+   "id": 8,
+   "keys": "more",
+   "writes": [],
+   "texts": [
+    {
+     "message": "continued",
+     "text": "seen then more",
+     "kept": [
+      "seen",
+      "then",
+      "more"
+     ]
+    }
+   ]
+  },
+  {
+   "id": 9,
+   "keys": "[orchid] notes",
+   "writes": [],
+   "texts": [
+    {
+     "message": "pasted word",
+     "text": "orchid notes",
+     "kept": [
+      null,
+      "notes"
+     ]
+    }
+   ]
+  },
+  {
+   "id": 10,
+   "keys": "[orchi]d ",
+   "writes": [],
+   "texts": [
+    {
+     "message": "pasted stem",
+     "text": "orchid",
+     "kept": [
+      null
+     ]
+    }
+   ]
+  },
+  {
+   "id": 11,
+   "keys": "hello ",
+   "writes": [],
+   "texts": [
+    {
+     "message": "sent first",
+     "text": "hello",
+     "kept": [
+      "hello"
+     ]
+    },
+    {
+     "message": "sent second",
+     "text": "hello again",
+     "kept": [
+      null,
+      null
+     ]
+    }
+   ]
+  },
+  {
+   "id": 12,
+   "keys": "am a doctor. GPT-6 c16 don't see https://x.example/a now",
+   "writes": [],
+   "texts": [
+    {
+     "message": "tokens",
+     "text": "am a doctor. GPT-6 c16 don't see https://x.example/a now",
+     "kept": [
+      "am",
+      "a",
+      "doctor",
+      "gpt-6",
+      "c16",
+      "don't",
+      "see",
+      "now"
+     ]
+    }
+   ]
+  },
+  {
+   "id": 13,
+   "keys": "",
+   "writes": [
+    [
+     "cross_space_merge",
+     "into",
+     "applied"
+    ],
+    [
+     "synonym_chosen",
+     "glad",
+     "applied"
+    ],
+    [
+     "synonym_ai_chosen",
+     "happy",
+     "aborted"
+    ]
+   ],
+   "texts": [
+    {
+     "message": "chosen",
+     "text": "into glad happy",
+     "kept": [
+      "into",
+      "glad",
+      null
+     ]
+    }
+   ]
+  },
+  {
+   "id": 14,
+   "about": "Fast typing: the keyboard learns the word only after scoring, so presses record it late.",
+   "events": [
+    [
+     "tap",
+     "f",
+     null
+    ],
+    [
+     "tap",
+     "a",
+     null
+    ],
+    [
+     "tap",
+     "s",
+     null
+    ],
+    [
+     "tap",
+     "t",
+     "fa"
+    ],
+    [
+     "boundary",
+     " ",
+     "fast"
+    ]
+   ],
+   "writes": [],
+   "texts": [
+    {
+     "message": "fast",
+     "text": "fast",
+     "kept": [
+      "fast"
+     ]
+    }
+   ]
+  },
+  {
+   "id": 15,
+   "about": "Letters joined to a digit are no word, and a saved form is one word at Space.",
+   "events": [
+    [
+     "tap",
+     "c",
+     null
+    ],
+    [
+     "tap",
+     "1",
+     null
+    ],
+    [
+     "tap",
+     "6",
+     null
+    ],
+    [
+     "tap",
+     "a",
+     null
+    ],
+    [
+     "boundary",
+     " ",
+     null
+    ],
+    [
+     "tap",
+     "w",
+     null
+    ],
+    [
+     "tap",
+     "e",
+     "w"
+    ],
+    [
+     "tap",
+     "l",
+     "we"
+    ],
+    [
+     "tap",
+     "l",
+     "wel"
+    ],
+    [
+     "tap",
+     "-",
+     "well"
+    ],
+    [
+     "tap",
+     "b",
+     null
+    ],
+    [
+     "tap",
+     "e",
+     "b"
+    ],
+    [
+     "tap",
+     "i",
+     "be"
+    ],
+    [
+     "tap",
+     "n",
+     "bei"
+    ],
+    [
+     "tap",
+     "g",
+     "bein"
+    ],
+    [
+     "boundary",
+     " ",
+     "well-being"
+    ]
+   ],
+   "writes": [],
+   "texts": [
+    {
+     "message": "joined",
+     "text": "c16a well-being",
+     "kept": [
+      "c16a",
+      "well-being"
+     ]
+    }
+   ]
+  },
+  {
+   "id": 16,
+   "about": "An accepted suggestion writes the word typed so far and a space, so the next word starts inside the presses' letters.",
+   "events": [
+    [
+     "tap",
+     "h",
+     null
+    ],
+    [
+     "tap",
+     "e",
+     "h"
+    ],
+    [
+     "tap",
+     "l",
+     "he"
+    ],
+    [
+     "tap",
+     "o",
+     "hel"
+    ],
+    [
+     "tap",
+     "w",
+     null
+    ],
+    [
+     "tap",
+     "o",
+     null
+    ],
+    [
+     "tap",
+     "r",
+     "wo"
+    ],
+    [
+     "tap",
+     "l",
+     "wor"
+    ],
+    [
+     "tap",
+     "d",
+     "worl"
+    ],
+    [
+     "boundary",
+     " ",
+     "world"
+    ]
+   ],
+   "writes": [
+    [
+     "tap_suggestion_accepted",
+     "hello",
+     "applied"
+    ]
+   ],
+   "texts": [
+    {
+     "message": "accepted",
+     "text": "hello world",
+     "kept": [
+      "hello",
+      "world"
+     ]
+    }
+   ]
+  },
+  {
+   "id": 17,
+   "about": "A late word that also ends the text inside letters is still the earlier word.",
+   "events": [
+    [
+     "tap",
+     "p",
+     null
+    ],
+    [
+     "tap",
+     "a",
+     null
+    ],
+    [
+     "tap",
+     "p",
+     "p"
+    ],
+    [
+     "tap",
+     "a",
+     "p"
+    ],
+    [
+     "boundary",
+     " ",
+     "papa"
+    ]
+   ],
+   "writes": [],
+   "texts": [
+    {
+     "message": "late",
+     "text": "papa",
+     "kept": [
+      "papa"
+     ]
+    }
+   ]
+  },
+  {
+   "id": 18,
+   "about": "Backspace after Space undoes the auto-correction, so the presses' text starts over.",
+   "events": [
+    [
+     "tap",
+     "t",
+     null
+    ],
+    [
+     "tap",
+     "e",
+     "t"
+    ],
+    [
+     "tap",
+     "h",
+     "te"
+    ],
+    [
+     "boundary",
+     " ",
+     "teh"
+    ],
+    [
+     "backspace",
+     "⌫",
+     "the"
+    ],
+    [
+     "tap",
+     "o",
+     null
+    ],
+    [
+     "tap",
+     "k",
+     "o"
+    ],
+    [
+     "boundary",
+     ".",
+     "ok"
+    ]
+   ],
+   "writes": [
+    [
+     "auto_correct",
+     "the",
+     "applied"
+    ],
+    [
+     "auto_correct_reverted",
+     "teh",
+     "applied"
+    ]
+   ],
+   "texts": [
+    {
+     "message": "reverted",
+     "text": "teh ok.",
+     "kept": [
+      "teh",
+      "ok"
+     ]
+    }
+   ]
+  },
+  {
+   "id": 19,
+   "about": "A token ends when the caret moves; letters typed onto a word already there are not typed.",
+   "events": [
+    [
+     "tap",
+     "c",
+     null
+    ],
+    [
+     "tap",
+     "a",
+     "c"
+    ],
+    [
+     "tap",
+     "t",
+     "ca"
+    ],
+    [
+     "nav",
+     "←",
+     "cat"
+    ],
+    [
+     "tap",
+     "s",
+     "dog"
+    ],
+    [
+     "boundary",
+     " ",
+     "dogs"
+    ]
+   ],
+   "writes": [],
+   "texts": [
+    {
+     "message": "moved",
+     "text": "dogs cat",
+     "kept": [
+      null,
+      "cat"
+     ]
+    }
+   ]
+  },
+  {
+   "id": 20,
+   "about": "A link ends at any space JavaScript's \\s matches, a no-break space too.",
+   "keys": "see [https://x.example/a\u00a0]now",
+   "writes": [],
+   "texts": [
+    {
+     "message": "link",
+     "text": "see https://x.example/a\u00a0now",
+     "kept": [
+      "see",
+      "now"
+     ]
+    }
+   ]
+  },
+  {
+   "id": 21,
+   "about": "A paste between presses that no key event shows: the word the keyboard knows may not go back to an earlier press, and at Space it must be the word now.",
+   "events": [
+    [
+     "tap",
+     "t",
+     null
+    ],
+    [
+     "tap",
+     "e",
+     "t"
+    ],
+    [
+     "tap",
+     "s",
+     "te"
+    ],
+    [
+     "tap",
+     "t",
+     "tes"
+    ],
+    [
+     "tap",
+     "s",
+     "te"
+    ],
+    [
+     "boundary",
+     " ",
+     "tes"
+    ]
+   ],
+   "writes": [],
+   "texts": [
+    {
+     "message": "pasted between",
+     "text": "test tests tes",
+     "kept": [
+      null,
+      null,
+      null
+     ]
+    }
+   ]
+  },
+  {
+   "id": 22,
+   "about": "The same paste, typed so fast the keyboard knew no word: only Space shows it.",
+   "events": [
+    [
+     "tap",
+     "t",
+     null
+    ],
+    [
+     "tap",
+     "e",
+     null
+    ],
+    [
+     "tap",
+     "s",
+     null
+    ],
+    [
+     "tap",
+     "t",
+     null
+    ],
+    [
+     "tap",
+     "s",
+     "te"
+    ],
+    [
+     "boundary",
+     " ",
+     "tes"
+    ]
+   ],
+   "writes": [],
+   "texts": [
+    {
+     "message": "pasted fast",
+     "text": "test tests tes",
+     "kept": [
+      null,
+      null,
+      null
+     ]
+    }
+   ]
+  },
+  {
+   "id": 23,
+   "about": "A build that records the keyboard's own paste: the token before it ends there, and the presses' text starts over.",
+   "events": [
+    [
+     "tap",
+     "t",
+     null
+    ],
+    [
+     "tap",
+     "e",
+     "t"
+    ],
+    [
+     "tap",
+     "s",
+     "te"
+    ],
+    [
+     "tap",
+     "t",
+     "tes"
+    ],
+    [
+     "clip_paste",
+     null,
+     null
+    ],
+    [
+     "tap",
+     "s",
+     "te"
+    ],
+    [
+     "boundary",
+     " ",
+     "tes"
+    ],
+    [
+     "tap",
+     "o",
+     null
+    ],
+    [
+     "tap",
+     "k",
+     "o"
+    ],
+    [
+     "boundary",
+     " ",
+     "ok"
+    ]
+   ],
+   "writes": [],
+   "texts": [
+    {
+     "message": "paste recorded",
+     "text": "test tests tes ok",
+     "kept": [
+      "test",
+      null,
+      null,
+      "ok"
+     ]
+    }
+   ]
+  },
+  {
+   "id": 24,
+   "about": "A paste between presses that no key event shows, ended by Enter: the last word the keyboard knew is an earlier press's, so the token is not counted.",
+   "events": [
+    [
+     "tap",
+     "t",
+     null
+    ],
+    [
+     "tap",
+     "e",
+     "t"
+    ],
+    [
+     "tap",
+     "s",
+     "te"
+    ],
+    [
+     "tap",
+     "t",
+     "te"
+    ],
+    [
+     "tap",
+     "s",
+     "te"
+    ],
+    [
+     "enter",
+     "\n",
+     "tes"
+    ]
+   ],
+   "writes": [],
+   "texts": [
+    {
+     "message": "pasted before enter",
+     "text": "test tests tes",
+     "kept": [
+      null,
+      null,
+      null
+     ]
+    }
+   ]
+  },
+  {
+   "id": 25,
+   "about": "A selection at the caret the keyboard knew, as a late echo of its own typing would be: it may also be a change, so the word being typed does not count, though the words known after it fit.",
+   "events": [
+    [
+     "tap",
+     "t",
+     null
+    ],
+    [
+     "tap",
+     "e",
+     "t"
+    ],
+    [
+     "selection_at_known_caret",
+     null,
+     null
+    ],
+    [
+     "tap",
+     "s",
+     "te"
+    ],
+    [
+     "tap",
+     "t",
+     "tes"
+    ],
+    [
+     "boundary",
+     " ",
+     "test"
+    ]
+   ],
+   "writes": [],
+   "texts": [
+    {
+     "message": "late echo",
+     "text": "test",
+     "kept": [
+      null
+     ]
+    }
+   ]
+  },
+  {
+   "id": 26,
+   "about": "A selection the keyboard did not expect, here a paste: neither the pasted word nor the one being typed counts.",
+   "events": [
+    [
+     "tap",
+     "t",
+     null
+    ],
+    [
+     "tap",
+     "e",
+     "t"
+    ],
+    [
+     "tap",
+     "s",
+     "te"
+    ],
+    [
+     "tap",
+     "t",
+     "tes"
+    ],
+    [
+     "unexpected_selection",
+     null,
+     null
+    ],
+    [
+     "tap",
+     "s",
+     "te"
+    ],
+    [
+     "boundary",
+     " ",
+     "tes"
+    ]
+   ],
+   "writes": [],
+   "texts": [
+    {
+     "message": "paste seen",
+     "text": "test tests tes",
+     "kept": [
+      null,
+      null,
+      null
+     ]
+    }
+   ]
+  },
+  {
+   "id": 27,
+   "about": "A selection the keyboard did not expect with no word being typed: the next token does not count, the one after a typed Space does.",
+   "events": [
+    [
+     "tap",
+     "a",
+     null
+    ],
+    [
+     "tap",
+     "b",
+     "a"
+    ],
+    [
+     "boundary",
+     " ",
+     "ab"
+    ],
+    [
+     "unexpected_selection",
+     null,
+     null
+    ],
+    [
+     "tap",
+     "c",
+     null
+    ],
+    [
+     "tap",
+     "d",
+     null
+    ],
+    [
+     "boundary",
+     " ",
+     null
+    ],
+    [
+     "tap",
+     "e",
+     null
+    ],
+    [
+     "tap",
+     "f",
+     "e"
+    ],
+    [
+     "boundary",
+     " ",
+     "ef"
+    ]
+   ],
+   "writes": [],
+   "texts": [
+    {
+     "message": "doubt between words",
+     "text": "ab xcd ef",
+     "kept": [
+      "ab",
+      null,
+      "ef"
+     ]
+    }
+   ]
+  },
+  {
+   "id": 28,
+   "about": "A paste that puts back the letters being typed (ca, then t ca, then t): the words known after it fit, and still neither cat counts.",
+   "events": [
+    [
+     "tap",
+     "c",
+     null
+    ],
+    [
+     "tap",
+     "a",
+     "c"
+    ],
+    [
+     "unexpected_selection",
+     null,
+     null
+    ],
+    [
+     "tap",
+     "t",
+     "ca"
+    ],
+    [
+     "boundary",
+     " ",
+     "cat"
+    ]
+   ],
+   "writes": [],
+   "texts": [
+    {
+     "message": "paste puts letters back",
+     "text": "cat cat",
+     "kept": [
+      null,
+      null
+     ]
+    }
+   ]
+  },
+  {
+   "id": 29,
+   "about": "The same paste while the keyboard does not know the field (ca with no word known, then t ca, then t and Enter): the selection is still a doubt, so neither cat counts.",
+   "events": [
+    [
+     "tap",
+     "c",
+     null
+    ],
+    [
+     "tap",
+     "a",
+     null
+    ],
+    [
+     "unsynced_selection",
+     null,
+     null
+    ],
+    [
+     "tap",
+     "t",
+     "ca"
+    ],
+    [
+     "enter",
+     "\n",
+     "cat"
+    ]
+   ],
+   "writes": [],
+   "texts": [
+    {
+     "message": "paste unsynced",
+     "text": "cat cat",
+     "kept": [
+      null,
+      null
+     ]
+    }
+   ]
+  },
+  {
+   "id": 30,
+   "about": "The echo of a move of the keyboard's own reads the same as a user's selection at that place, so the word being typed then does not count; the next one does.",
+   "events": [
+    [
+     "tap",
+     "a",
+     null
+    ],
+    [
+     "tap",
+     "b",
+     "a"
+    ],
+    [
+     "own_move_selection",
+     null,
+     null
+    ],
+    [
+     "tap",
+     "c",
+     "ab"
+    ],
+    [
+     "boundary",
+     " ",
+     "abc"
+    ],
+    [
+     "tap",
+     "o",
+     null
+    ],
+    [
+     "tap",
+     "k",
+     "o"
+    ],
+    [
+     "boundary",
+     " ",
+     "ok"
+    ]
+   ],
+   "writes": [],
+   "texts": [
+    {
+     "message": "own move",
+     "text": "abc ok",
+     "kept": [
+      null,
+      "ok"
+     ]
+    }
+   ]
+  }
+ ]
+}

@@ -67,7 +67,7 @@ class TypedLettersTest {
 
     private fun modelWithUses(word: String, uses: Int): PersonalTypingModel {
         val builder = PersonalTypingModel.Builder(tap::isVerifiedWord)
-        repeat(uses) { builder.addSessionText("$word there", sessionId = it.toLong()) }
+        repeat(uses) { builder.addTypedText("$word there", sessionId = it.toLong()) }
         return builder.build()
     }
 
@@ -168,7 +168,7 @@ class TypedLettersTest {
     @Test
     fun aLearnedWordEqualToTheTapLettersCompetesToo() {
         val builder = PersonalTypingModel.Builder(tap::isVerifiedWord)
-        for (context in listOf("new", "a", "the")) builder.addSessionText("$context hoh there")
+        for (context in listOf("new", "a", "the")) builder.addTypedText("$context hoh there")
         val model = builder.build()
         assertEquals(setOf("hoh"), model.learnedWords)
         tap.updatePersonalModel(model)
@@ -254,7 +254,7 @@ class TypedLettersTest {
     private fun learnedFrom(word: String, board: KeyGeometry): Set<String> {
         val builder = PersonalTypingModel.Builder(tap::isVerifiedWord)
         listOf("see $word now", "the $word again", "my $word there", "that $word is it").forEachIndexed { i, text ->
-            builder.addSessionText(text, sessionId = i + 1L, messageId = "m$i", board = tappedLetters(board))
+            builder.addTypedText(text, sessionId = i + 1L, messageId = "m$i", board = tappedLetters(board))
         }
         return builder.build().learnedWords
     }
@@ -271,8 +271,8 @@ class TypedLettersTest {
     fun aMessageContinuedOnAnotherBoardStillTeachesNoKeyLetters() {
         val builder = PersonalTypingModel.Builder(tap::isVerifiedWord)
         listOf("see eoeo", "the eoeo", "my eoeo", "that eoeo").forEachIndexed { i, text ->
-            builder.addSessionText(text, sessionId = 2L * i + 1, messageId = "m$i", board = tappedLetters(astra))
-            builder.addSessionText("$text again", sessionId = 2L * i + 2, messageId = "m$i", board = tappedLetters(classic))
+            builder.addTypedText(text, sessionId = 2L * i + 1, messageId = "m$i", board = tappedLetters(astra))
+            builder.addTypedText("$text again", sessionId = 2L * i + 2, messageId = "m$i", board = tappedLetters(classic))
         }
         assertEquals(emptySet<String>(), builder.build().learnedWords)
     }
@@ -280,7 +280,7 @@ class TypedLettersTest {
     @Test
     fun wordsOfTheDictionaryStillCountWhenTheirKeysCarrySeveralLetters() {
         val builder = PersonalTypingModel.Builder(tap::isVerifiedWord)
-        repeat(3) { builder.addSessionText("the hello eoeo", sessionId = it + 1L, board = tappedLetters(astra)) }
+        repeat(3) { builder.addTypedText("the hello eoeo", sessionId = it + 1L, board = tappedLetters(astra)) }
         assertEquals("six uses of the two words", 6, builder.build().totalTokens)
     }
 

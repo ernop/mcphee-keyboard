@@ -315,10 +315,11 @@ class RelayoutAndMergedKeyTest {
             TestLexiconAssets.lexiconFilter,
         )
         suggester.updateLayoutGeometry(KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.MERGE_06))
-        // Two equally scored custom words ("ewe" and "wee") share the exact C6 tap key sequence "eee".
-        suggester.updateUserLists(customWords = listOf("ewe", "wee"), ignoredWords = emptyList())
+        // Two equally scored custom words ("eew" and "wew", which the lexicon lacks, so neither has a
+        // frequency of its own) share the exact C6 tap key sequence "eee".
+        suggester.updateUserLists(customWords = listOf("eew", "wew"), ignoredWords = emptyList())
         val sugs = suggester.suggestForBoundary("eee")
-        assertTrue("Expected both tied custom candidates visible", sugs.any { it.word == "ewe" } && sugs.any { it.word == "wee" })
+        assertTrue("Expected both tied custom candidates visible", sugs.any { it.word == "eew" } && sugs.any { it.word == "wew" })
         assertFalse(
             "Tied merged custom candidates with zero score margin must never auto-commit arbitrarily",
             sugs.first().autoCommit,

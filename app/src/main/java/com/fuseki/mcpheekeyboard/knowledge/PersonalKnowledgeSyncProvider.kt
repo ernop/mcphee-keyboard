@@ -74,16 +74,12 @@ class PersonalKnowledgeSyncProvider : ContentProvider() {
             METHOD_EDIT_WORDS -> {
                 val remove = parseWordLines(extras?.getString(EXTRA_REMOVE))
                 val save = parseWordLines(extras?.getString(EXTRA_SAVE))
-                val before = store.snapshot().customWords
-                val absent = remove.filter { PersonalKnowledgeNormalizer.spellingKey(it) !in before }
-                require(absent.isEmpty()) { "Not saved, so not removed: $absent" }
-                remove.forEach { store.removeCustomWord(it) }
-                save.forEach { store.addCustomWord(it) }
+                val snap = store.editCustomWords(remove, save)
                 Bundle().apply {
                     putBoolean("ok", true)
                     putInt("removed", remove.size)
                     putInt("saved", save.size)
-                    putInt("custom_count", store.snapshot().customWords.size)
+                    putInt("custom_count", snap.customWords.size)
                 }
             }
             METHOD_IMPORT_TYPED_LANGUAGE -> importTypedLanguage(

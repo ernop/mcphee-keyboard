@@ -47,6 +47,7 @@ import com.fuseki.mcpheekeyboard.image.ImageProviderClient
 import com.fuseki.mcpheekeyboard.image.LocalHandwritingPreset
 import com.fuseki.mcpheekeyboard.image.LocalHandwritingRenderer
 import com.fuseki.mcpheekeyboard.image.PngStorageHelper
+import com.fuseki.mcpheekeyboard.knowledge.PersonalFormIndex
 import com.fuseki.mcpheekeyboard.knowledge.PersonalKnowledgeSnapshot
 import com.fuseki.mcpheekeyboard.knowledge.PersonalKnowledgeStore
 import com.fuseki.mcpheekeyboard.knowledge.PersonalSnippet
@@ -64,6 +65,8 @@ import com.fuseki.mcpheekeyboard.mcphee.SelectAllObservation
 import com.fuseki.mcpheekeyboard.mcphee.FieldPolicy
 import com.fuseki.mcpheekeyboard.mcphee.HarperGrammarBridge
 import com.fuseki.mcpheekeyboard.mcphee.InputBufferBorder
+import com.fuseki.mcpheekeyboard.mcphee.KeystrokeEchoes
+import com.fuseki.mcpheekeyboard.mcphee.OwnSelections
 import com.fuseki.mcpheekeyboard.mcphee.Rewrite
 import com.fuseki.mcpheekeyboard.mcphee.McPheeAnalysis
 import com.fuseki.mcpheekeyboard.mcphee.McPheeBackwardFix
@@ -399,7 +402,7 @@ class KeyboardService :
     private val composingWord = ComposingWordState()
     private var localPrevWord: String? = null
     private var expectedSelPos: Int = -1
-    private val pendingExpectedSelections = ArrayDeque<Int>(16)
+    private val pendingExpectedSelections = KeystrokeEchoes()
 
     private var lastAnalyzedText: String? = null
     private var lastAnalyzedBaseOffset: Int = 0
@@ -420,7 +423,8 @@ class KeyboardService :
     private var transientNotice: String? = null
     private var inputGeneration: Long = 0L
     private var selectMode = false
-    private var suppressNextSelectionAnalyze: Boolean = false
+    /** The selections the keyboard's own moves and replacements will report; their echoes skip analysis. */
+    private val ownSelections = OwnSelections()
     private data class TelemetryConfigSnapshot(
         val qwertyDesign: PrefsStore.QwertyDesign,
         val heightPreset: PrefsStore.HeightPreset,
@@ -892,8 +896,11 @@ class KeyboardService :
         lastSelectionStart = newSelStart
         lastSelectionEnd = newSelEnd
         hasSelection = newSelStart >= 0 && newSelEnd >= 0 && newSelStart != newSelEnd
+        val ownSelection = selectionChanged && ownSelections.consume(newSelStart, newSelEnd)
         selectingAll?.let {
             it.observe(newSelStart, newSelEnd)
+            // Typing stops there: the whole field is being selected to be read and replaced.
+            if (selectionChanged) recordUnqueuedSelection(newSelStart, newSelEnd)
             return
         }
         if (selectionChanged && messageIdentity.awaitingFieldChange) {
@@ -943,8 +950,10 @@ class KeyboardService :
                 }
             }
         }
-        if (suppressNextSelectionAnalyze) {
-            suppressNextSelectionAnalyze = false
+        if (ownSelection) {
+            // A selection the keyboard's own move set, as far as coordinates tell: a user's selection at the
+            // same place reads the same, so typing credit still treats it as a doubt.
+            recordKeyTelemetry("own_move_selection", 0, keyLabel = null, activeWordBefore = null, suggestions = emptyList())
             refreshJob?.cancel()
             refreshJob = null
             inputGeneration++
@@ -963,10 +972,11 @@ class KeyboardService :
                 composingWord.observeEditorCandidates(
                     candidatesStart = candidatesStart,
                     candidatesEnd = candidatesEnd,
-                    noPendingEchoes = pendingExpectedSelections.isEmpty(),
+                    noPendingEchoes = pendingExpectedSelections.isEmpty,
                 )
                 return
             }
+            recordUnqueuedSelection(newSelStart, newSelEnd)
             composingWord.finish(currentInputConnection)
             refreshJob?.cancel()
             refreshJob = null
@@ -986,9 +996,28 @@ class KeyboardService :
             composingWord.observeEditorCandidates(
                 candidatesStart = candidatesStart,
                 candidatesEnd = candidatesEnd,
-                noPendingEchoes = pendingExpectedSelections.isEmpty(),
+                noPendingEchoes = pendingExpectedSelections.isEmpty,
             )
         }
+    }
+
+    private fun expectOwnSelection(start: Int, end: Int) =
+        ownSelections.expect(start, end, current = lastSelectionStart to lastSelectionEnd)
+
+    /**
+     * Records a selection the keyboard did not queue as its own: a paste, a tap in the text, the app's own
+     * edit, or an echo of the keyboard's own edit that it did not queue, as when it does not know the
+     * field or the echo comes after its last field read. The cause is unknown here; the record says
+     * whether the keyboard knew the field and, if so, whether the editor's caret is the one it knew, as a
+     * late echo's is.
+     */
+    private fun recordUnqueuedSelection(newSelStart: Int, newSelEnd: Int) {
+        val selectionEvent = when {
+            !localTypingSynced -> "unsynced_selection"
+            newSelStart == newSelEnd && newSelStart == expectedSelPos -> "selection_at_known_caret"
+            else -> "unexpected_selection"
+        }
+        recordKeyTelemetry(selectionEvent, 0, keyLabel = null, activeWordBefore = null, suggestions = emptyList())
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -1539,13 +1568,22 @@ class KeyboardService :
         latestDictSummary = dictSummaryFromKnowledge(latestPersonalKnowledge)
         serviceScope.launch {
             pkStore.state.collectLatest { snap ->
-                val countsChanged = snap.typedCountsImportedAtMs != latestPersonalKnowledge.typedCountsImportedAtMs
+                val previous = latestPersonalKnowledge
                 latestPersonalKnowledge = snap
                 latestDictSummary = dictSummaryFromKnowledge(snap)
                 resetAnalysisDedupe()
                 scheduleSuggestionRefresh(delayMs = 0L)
                 renderUi()
-                if (countsChanged) refreshTouchCalibrationAsync(force = true)
+                // The model counts a word's uses only while the word is known, so a new word, name or
+                // import of counts rebuilds it from this revision.
+                if (
+                    snap.customWords != previous.customWords ||
+                    snap.contactNames != previous.contactNames ||
+                    snap.ignoredWords != previous.ignoredWords ||
+                    snap.typedCounts != previous.typedCounts
+                ) {
+                    refreshTouchCalibrationAsync(force = true)
+                }
             }
         }
         val configStore = LlmConfigStore(this)
@@ -2196,7 +2234,7 @@ class KeyboardService :
         val addSpace = TextEditPlanner.shouldAppendTrailingSpace(afterRemainder)
         val trailing = if (addSpace) " " else ""
         val preCaret = liveCaret ?: currentKnownCollapsedCaret()
-        val inFlightCarets = pendingExpectedSelections.toSet()
+        val inFlightCarets = pendingExpectedSelections.carets()
 
         refreshJob?.cancel()
         refreshJob = null
@@ -2372,7 +2410,7 @@ class KeyboardService :
         inputGeneration++
         lastRevertedAutoCorrect = null
         val preCaret = liveCaret ?: currentKnownCollapsedCaret()
-        val inFlightCarets = pendingExpectedSelections.toSet()
+        val inFlightCarets = pendingExpectedSelections.carets()
         clearAutoInsertedSpace()
         suppressedReSuggest = null
         discardUndo()
@@ -2743,7 +2781,7 @@ class KeyboardService :
         val addSpace = TextEditPlanner.shouldAppendTrailingSpace(after)
         val commit = (if (needsLeadingSpace) " " else "") + word + (if (addSpace) " " else "")
         val preCaret = snap.caret ?: currentKnownCollapsedCaret()
-        val inFlightCarets = pendingExpectedSelections.toSet()
+        val inFlightCarets = pendingExpectedSelections.carets()
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
@@ -2993,7 +3031,7 @@ class KeyboardService :
         val addSpace = TextEditPlanner.shouldAppendTrailingSpace(after)
         val trailing = if (addSpace) " " else ""
         val preCaret = snap.caret ?: currentKnownCollapsedCaret()
-        val inFlightCarets = pendingExpectedSelections.toSet()
+        val inFlightCarets = pendingExpectedSelections.carets()
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
@@ -3761,7 +3799,7 @@ class KeyboardService :
         }
         val voiceOpId = TelemetryIds.newOperationId("voice")
         var voicePostCaret: Int? = null
-        var voiceExtraTransients: Set<Int> = pendingExpectedSelections.toSet()
+        var voiceExtraTransients: Set<Int> = pendingExpectedSelections.carets()
         val preCaret = verifiedLive.selStart
         val inFlightCarets = voiceExtraTransients
 
@@ -5361,6 +5399,7 @@ class KeyboardService :
         clearUndoExpiry = null
         editSession.begin()
         selectingAll = null
+        ownSelections.clear()
         lastAutoCorrectState = null
     }
 
@@ -5540,9 +5579,8 @@ class KeyboardService :
             ) ?: return
             if (ctx.charsAfter <= 0) return
             val target = extracted.startOffset + caret + ctx.charsAfter
-            suppressNextSelectionAnalyze = true
             if (!composingWord.finish(ic)) ic.finishComposingText()
-            ic.setSelection(target, target)
+            if (ic.setSelection(target, target)) expectOwnSelection(target, target)
         } else {
             val before = runCatching { ic.getTextBeforeCursor(64, 0)?.toString() }.getOrNull().orEmpty()
             val after = runCatching { ic.getTextAfterCursor(64, 0)?.toString() }.getOrNull().orEmpty()
@@ -5550,9 +5588,8 @@ class KeyboardService :
             if (ctx.charsAfter <= 0) return
             if (!composingWord.finish(ic)) ic.finishComposingText()
             if (lastSelectionEnd >= 0 && lastSelectionStart == lastSelectionEnd) {
-                suppressNextSelectionAnalyze = true
                 val target = lastSelectionEnd + ctx.charsAfter
-                ic.setSelection(target, target)
+                if (ic.setSelection(target, target)) expectOwnSelection(target, target)
             } else {
                 repeat(ctx.charsAfter) {
                     val now = SystemClock.uptimeMillis()
@@ -5629,7 +5666,8 @@ class KeyboardService :
         if (activeTrainerSpec?.freezeCalibration == true) return
         val mode = prefsStore.touchAdaptMode
         val repo = telemetryRepository ?: return
-        val knowledge = personalKnowledgeStore ?: return
+        // The model is built from the saved words, once they are loaded.
+        if (personalKnowledgeStore == null) return
         if (!isUserUnlocked()) return
         val now = SystemClock.uptimeMillis()
         if (
@@ -5643,6 +5681,8 @@ class KeyboardService :
             return
         }
         val suggester = SwipeEngineHolder.suggesterOrNull()
+        // Words and counts of one revision: the suggester's own lists may not have it yet.
+        val knowledge = latestPersonalKnowledge
         val design = prefsStore.qwertyDesign
         val heightPreset = prefsStore.heightPreset
         val designGeom = KeyboardLayout.computeKeyGeometry(design)
@@ -5665,8 +5705,12 @@ class KeyboardService :
             val loadedPersonal = if (suggester != null) {
                 try {
                     repo.loadPersonalTypingModel(
-                        isVerifiedWord = suggester::isVerifiedWord,
-                        typedElsewhere = knowledge::typedCounts,
+                        isVerifiedWord = suggester.verifiedWordCheck(
+                            customWords = knowledge.customWords.values,
+                            ignoredWords = knowledge.ignoredWords,
+                            contactNames = knowledge.contactNames.values,
+                        ),
+                        typedElsewhere = knowledge.typedCounts,
                     )
                 } catch (ce: CancellationException) {
                     throw ce
@@ -5903,6 +5947,15 @@ class KeyboardService :
         inputGeneration++
         lastRevertedAutoCorrect = null
         val activeBefore = activeWord
+        // Enter records the word before the caret now, not the word last known, which lags the last letter.
+        val formIndex = latestPersonalKnowledge.formIndex
+        val wordNow = if (!shouldRecordTelemetry()) {
+            null
+        } else if (localTypingSynced && !hasSelection && localShadow.isSettled(formIndex)) {
+            localShadow.activeWord(formIndex)
+        } else {
+            wordBeforeCaret(ic, formIndex)
+        }
         discardUndo()
         lastSwipeState = null
         lastAutoCorrectState = null
@@ -5916,7 +5969,7 @@ class KeyboardService :
             keyCode = KeyCode.ENTER,
             keyLabel = "\n",
             canonicalTap = canonicalTap,
-            activeWordBefore = activeBefore,
+            activeWordBefore = wordNow,
             tapMetrics = tapMetrics,
         )
         val info = currentInputEditorInfo
@@ -6134,7 +6187,8 @@ class KeyboardService :
                 keyCode = boundaryKeyCode,
                 keyLabel = boundaryText,
                 canonicalTap = canonicalTap,
-                activeWordBefore = currentWord ?: prevActiveWord,
+                // The word this boundary read, never the word last known, which can be older than the field.
+                activeWordBefore = if (useLocalShadow || canAuto) currentWord else wordBeforeCaret(ic, boundaryFormIndex),
                 suggestions = offeredWords,
                 tapMetrics = tapMetrics,
             )
@@ -6196,7 +6250,7 @@ class KeyboardService :
             cursorWordContext = null
             hasSelection = false
             val preCaret = boundaryLiveCaret ?: currentKnownCollapsedCaret()
-            val inFlightCarets = pendingExpectedSelections.toSet()
+            val inFlightCarets = pendingExpectedSelections.carets()
 
             if (useLocalShadow) {
                 localPrevWord = if (boundaryText == " ") candidate.word else null
@@ -7153,6 +7207,8 @@ class KeyboardService :
         invalidateLocalTypingState()
         composingWord.finish(ic)
         commitTextWithUndoClear(ic, clip.content)
+        // The text came from no key press, so the presses before it no longer tell what precedes the caret.
+        recordKeyTelemetry("clip_paste", KeyCode.PASTE, keyLabel = null, activeWordBefore = null, suggestions = emptyList())
         hasSelection = false
         scheduleSuggestionRefresh(delayMs = 0L)
         scheduleAnalyze(delayMs = BOUNDARY_ANALYZE_DEBOUNCE_MS)
@@ -7309,21 +7365,12 @@ class KeyboardService :
             return
         }
         expectedSelPos = next
-        pendingExpectedSelections.addLast(next)
-        while (pendingExpectedSelections.size > MAX_EXPECTED_SEL_QUEUE) {
-            pendingExpectedSelections.removeFirst()
-        }
+        pendingExpectedSelections.expect(next, reported = lastSelectionStart.takeIf { it >= 0 && it == lastSelectionEnd })
     }
 
-    private fun consumeExpectedSelectionEcho(newSel: Int): Boolean {
-        if (newSel < 0 || pendingExpectedSelections.isEmpty()) return false
-        val idx = pendingExpectedSelections.indexOf(newSel)
-        if (idx < 0) return false
-        repeat(idx + 1) {
-            pendingExpectedSelections.removeFirst()
-        }
-        return true
-    }
+    /** Whether [newSel] is the echo of the keyboard's own keystrokes ([KeystrokeEchoes.consume]). */
+    private fun consumeExpectedSelectionEcho(newSel: Int): Boolean =
+        newSel >= 0 && pendingExpectedSelections.consume(newSel)
 
     private fun resetAnalysisDedupe() {
         lastAnalyzedText = null
@@ -8014,8 +8061,8 @@ class KeyboardService :
         plan: TextEditPlanner.PlannedReplacement,
     ): Boolean {
         invalidateLocalTypingState()
-        suppressNextSelectionAnalyze = true
         var applied = false
+        var restored = false
         ic.beginBatchEdit()
         try {
             if (!composingWord.finish(ic)) ic.finishComposingText()
@@ -8024,13 +8071,21 @@ class KeyboardService :
             if (selected) {
                 applied = ic.commitText(plan.replacement, 1)
                 if (applied && !plan.caretFromCommit) {
-                    ic.setSelection(baseOffset + plan.newCaretStart, baseOffset + plan.newCaretEnd)
+                    restored = ic.setSelection(baseOffset + plan.newCaretStart, baseOffset + plan.newCaretEnd)
                 }
             }
         } finally {
             ic.endBatchEdit()
         }
-        if (!applied) {
+        if (applied) {
+            // Where the calls left the caret: the planned one if it was set, else after the committed text.
+            if (restored || plan.caretFromCommit) {
+                expectOwnSelection(baseOffset + plan.newCaretStart, baseOffset + plan.newCaretEnd)
+            } else {
+                val afterCommit = baseOffset + plan.selectStart + plan.replacement.length
+                expectOwnSelection(afterCommit, afterCommit)
+            }
+        } else {
             Log.w(
                 TAG,
                 "PLANNED_REPLACEMENT_FAILED start=${plan.selectStart} end=${plan.selectEnd} base=$baseOffset pkg=${currentPackageName ?: "unknown"}",
@@ -8059,8 +8114,7 @@ class KeyboardService :
         val e = target.end.coerceIn(s, textLen)
         val base = extracted.startOffset
         prepareForCaretMove()
-        suppressNextSelectionAnalyze = true
-        ic.setSelection(base + s, base + e)
+        if (ic.setSelection(base + s, base + e)) expectOwnSelection(base + s, base + e)
         scheduleSuggestionRefresh(delayMs = 0L)
     }
 
@@ -8085,8 +8139,7 @@ class KeyboardService :
         val e = rawEnd.coerceIn(s, textLen)
         val base = extracted.startOffset
         prepareForCaretMove()
-        suppressNextSelectionAnalyze = true
-        ic.setSelection(base + s, base + e)
+        if (ic.setSelection(base + s, base + e)) expectOwnSelection(base + s, base + e)
     }
 
     private fun refreshDictSummary() {
@@ -8324,6 +8377,14 @@ class KeyboardService :
         )
     }
 
+    /** The word that ends at the caret, read from the field; null with a selection or inside a word. */
+    private fun wordBeforeCaret(ic: InputConnection, formIndex: PersonalFormIndex?): String? {
+        val snap = readSurrounding(ic, 64, 16)
+        if (snap.hasSelection) return null
+        val slice = TapWordSuggester.extractActiveWord(snap.before, snap.after, formIndex) ?: return null
+        return if (slice.isMidWord) null else slice.word
+    }
+
     private fun readSurroundingVoiceTarget(ic: InputConnection, beforeChars: Int): TextEditPlanner.VoiceTargetSnapshot? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
         val st = runCatching {
@@ -8380,7 +8441,6 @@ class KeyboardService :
         private const val SWIPE_SELECTION_GRACE_MS = 600L
         private const val AUTO_SPACE_SELECTION_GRACE_MS = 1200L
         private const val TOUCH_CALIBRATION_REFRESH_MS = 60_000L
-        private const val MAX_EXPECTED_SEL_QUEUE = 32
         private const val RETROSPECTIVE_COLLISION_MARGIN_BITS = 1.5f
         private val SENTENCE_END_CHARS = charArrayOf('.', '!', '?', '\n')
         private val AUTO_CORRECT_PUNCTUATION = hashSetOf('.', ',', '!', '?', ';', ':')

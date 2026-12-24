@@ -80,7 +80,7 @@ class WordFormTest {
         assertForm("LeBlanc", "a contact")
         // Learned before the name was a contact: no dictionary or list knows a word that is learned.
         val texts = listOf("dear LEBlanc you", "so dear LEBlanc is", "my dear LEBlanc has")
-        model(PersonalTypingModel.Builder { false }.apply { texts.forEach { addSessionText(it) } }.build())
+        model(PersonalTypingModel.Builder { false }.apply { texts.forEach { addTypedText(it) } }.build())
         assertForm("LEBlanc", "as the user's texts write it")
         lists(saved = listOf("LeBLANC"), contacts = listOf("LeBlanc"))
         assertForm("LeBLANC", "as the user saved it")
@@ -143,7 +143,7 @@ class WordFormTest {
     @Test
     fun nextWordsAndJoinedWordsAreWrittenAsTheUserWritesThem() {
         val known = PersonalTypingModel.Builder { true }
-        repeat(3) { known.addSessionText("dear leblanc") }
+        repeat(3) { known.addTypedText("dear leblanc") }
         model(known.build())
         assertEquals("Leblanc", tap.predictNextWords("dear").first())
         lists(contacts = listOf("LeBlanc"))

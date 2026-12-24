@@ -247,6 +247,16 @@ class TapWordSuggester private constructor(
         userOverlay = UserOverlay(customWords, ignoredWords, contactNames)
     }
 
+    /** [isVerifiedWord] for the given lists rather than those in use, to build a model of one revision. */
+    fun verifiedWordCheck(
+        customWords: Collection<String>,
+        ignoredWords: Collection<String>,
+        contactNames: Collection<String>,
+    ): (String) -> Boolean {
+        val overlay = UserOverlay(customWords, ignoredWords, contactNames)
+        return { isVerifiedWord(it, overlay) }
+    }
+
     private val isOrdinaryWord: (String) -> Boolean = { key -> entryByLower[key]?.isPersonName == false }
 
     /** How the user writes the word spelled [key] ([UserOverlay.formOf]), null for the dictionary's form. */
@@ -269,10 +279,11 @@ class TapWordSuggester private constructor(
     }
 
     // Rebuilding the model and showing "+ word" must not treat inferred words as explicit saves.
-    internal fun isVerifiedWord(rawWord: String): Boolean {
+    internal fun isVerifiedWord(rawWord: String): Boolean = isVerifiedWord(rawWord, userOverlay)
+
+    private fun isVerifiedWord(rawWord: String, overlay: UserOverlay): Boolean {
         if (rawWord.isEmpty()) return false
         val lower = rawWord.replace('\u2019', '\'').lowercase(Locale.US)
-        val overlay = userOverlay
         return entryByLower[lower]?.let { !it.ambiguous || (it.isProperNoun && it.display == rawWord) } == true ||
             overlay.customLowerToDisplay.containsKey(lower) ||
             overlay.contactLowerToDisplay.containsKey(lower) ||
