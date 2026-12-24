@@ -109,4 +109,16 @@ class CaretProvenanceTest {
         assertFalse(ticks { ic.beginBatchEdit() })
         assertFalse(ticks { ic.endBatchEdit() })
     }
+
+    @Test
+    fun everyBackgroundResultIsCheckedAgainstTheEditClockBeforeItIsShown() {
+        // Suggestions, the field check and auto-shift each read the field or a snapshot of it and
+        // publish later; an edit in between (a Writer rewrite at the same caret) makes them stale.
+        val text = service()
+        val checks = Regex("""\bgen(AtStart)? != inputGeneration[^\n]*""").findAll(text).map { it.value }.toList()
+        assertTrue(checks.size >= 8)
+        checks.forEach { assertTrue(it, it.contains("!fieldEdits.unchangedSince(editMark)")) }
+        // A running local scoring job keeps its handle, so the next schedule cancels it.
+        assertFalse(body(text, "private fun scheduleLocalSuggestionRefresh(").contains("refreshJob = null"))
+    }
 }

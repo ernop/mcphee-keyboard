@@ -3260,6 +3260,7 @@ class KeyboardService :
                 }
                 else -> {
                     scheduleSuggestionRefresh(delayMs = 0L)
+                    scheduleAnalyze(delayMs = 0L)
                     recordUiTelemetry("strip_writer_return", "insert_manual", outcome = "failed", errorCode = result.outcome.name)
                     showTransientNotice(
                         if (result.outcome == Rewrite.INCOMPLETE) {
@@ -3295,6 +3296,7 @@ class KeyboardService :
             // The rewrite may have changed the field or its selection whatever its outcome says.
             invalidateLocalTypingState()
             scheduleSuggestionRefresh(delayMs = 0L)
+            scheduleAnalyze(delayMs = 0L)
             first.undo?.let { setUndoRecord(it, null) }
             when (first.outcome) {
                 Rewrite.MATCHES -> {
@@ -7282,13 +7284,14 @@ class KeyboardService :
         if (currentFieldDisabledReason != null) return
         val ic = currentInputConnection ?: return
         val gen = inputGeneration
+        val editMark = fieldEdits.mark()
         val inputType = currentInputEditorInfo?.inputType ?: InputType.TYPE_CLASS_TEXT
         capsJob?.cancel()
         capsJob = serviceScope.launch {
             val capsMode = withContext(icReadDispatcher) {
                 runCatching { ic.getCursorCapsMode(inputType) }.getOrDefault(0)
             }
-            if (gen != inputGeneration) return@launch
+            if (gen != inputGeneration || !fieldEdits.unchangedSince(editMark)) return@launch
             shiftState.applyAutoShift(capsMode != 0)
             updateShiftDisplay()
         }
@@ -7346,6 +7349,8 @@ class KeyboardService :
     private fun scheduleLocalSuggestionRefresh(delayMs: Long = LOCAL_SUGGEST_DEBOUNCE_MS) {
         refreshJob?.cancel()
         val gen = inputGeneration
+        // The snapshots below are stale once the keyboard edits the field (a Writer rewrite, a paste).
+        val editMark = fieldEdits.mark()
         val wordSnapshot = localShadow.activeWord().orEmpty()
         val beforeSuffixSnapshot = localShadow.bindingBeforeSuffix()
         val prevSnapshot = localPrevWord
@@ -7361,8 +7366,7 @@ class KeyboardService :
 
         refreshJob = serviceScope.launch {
             if (delayMs > 0L) delay(delayMs)
-            refreshJob = null
-            if (gen != inputGeneration) return@launch
+            if (gen != inputGeneration || !fieldEdits.unchangedSince(editMark)) return@launch
             if (fieldDisabled || suggester == null || wordSnapshot.isEmpty()) {
                 clearActiveSuggestions()
                 renderStrip()
@@ -7395,7 +7399,7 @@ class KeyboardService :
                     }
                 }
             }
-            if (gen != inputGeneration) return@launch
+            if (gen != inputGeneration || !fieldEdits.unchangedSince(editMark)) return@launch
             activeWord = wordSnapshot
             activeSuggestions = nextSuggestions
             activeSuggestionBinding = TextEditPlanner.ActiveSuggestionBinding(
@@ -7743,8 +7747,10 @@ class KeyboardService :
             if (delayMs > 0L) delay(delayMs)
             val ic = currentInputConnection ?: return@launch
             val genAtStart = inputGeneration
+            // A read the keyboard's own edit overtook (a Writer rewrite the editor did not confirm) is stale.
+            val editMark = fieldEdits.mark()
             val extracted = withContext(icReadDispatcher) { readExtractedText(ic) } ?: return@launch
-            if (genAtStart != inputGeneration) return@launch
+            if (genAtStart != inputGeneration || !fieldEdits.unchangedSince(editMark)) return@launch
             val rawText = extracted.text?.toString() ?: return@launch
             val text = TextEditPlanner.effectiveFieldText(rawText, currentPackageName)
             if (text.isEmpty() && rawText.isNotEmpty()) {
@@ -7790,7 +7796,7 @@ class KeyboardService :
                     backwardCaret = backwardCaret,
                     includeCaps = includeCaps,
                 )
-                if (genAtStart != inputGeneration) return@launch
+                if (genAtStart != inputGeneration || !fieldEdits.unchangedSince(editMark)) return@launch
                 latestAnalysis = imeCheck.analysis
                 latestBackwardFix = if (imeCheck.backwardFix.found) {
                     imeCheck.backwardFix
@@ -7835,6 +7841,7 @@ class KeyboardService :
                         w !in flaggedLowers && (suggester == null || suggester.isKnownWord(w))
                     }
                 }
+                if (genAtStart != inputGeneration || !fieldEdits.unchangedSince(editMark)) return@launch
                 mergeContextWords(ctxFromText)
                 renderUi()
             } catch (ce: CancellationException) {
