@@ -3404,11 +3404,7 @@ class KeyboardService :
                     scheduleAnalyze(delayMs = 0L)
                     recordUiTelemetry("strip_writer_return", "insert_manual", outcome = "failed", errorCode = result.outcome.name)
                     showTransientNotice(
-                        if (result.outcome == Rewrite.INCOMPLETE) {
-                            WRITER_WHOLE_FIELD_UNREADABLE
-                        } else {
-                            "Could not verify Writer draft — tap Apply Writer to retry"
-                        },
+                        if (result.outcome == Rewrite.INCOMPLETE) WRITER_WHOLE_FIELD_UNREADABLE else WRITER_DRAFT_KEPT,
                     )
                 }
             }
@@ -3421,7 +3417,8 @@ class KeyboardService :
      * when it is the draft's own field. It writes only while that field still holds exactly the
      * text Writer opened with, proves the field by reading alone (an automatic step never selects),
      * and counts as delivered only when a whole-field read after the settle interval shows the
-     * draft. Anything else keeps the draft for Apply Writer.
+     * draft. Anything else keeps the draft for Apply Writer, and says so: that chip can be out of
+     * view at the end of a full row.
      */
     private fun maybeApplyPendingWriterReturn() {
         writerReturnJob?.cancel()
@@ -3446,9 +3443,11 @@ class KeyboardService :
                     return@startWriterReturnJob
                 }
                 Rewrite.APPLIED -> Unit
-                Rewrite.DECLINED -> return@startWriterReturnJob
                 else -> {
-                    recordUiTelemetry("strip_writer_return", "auto_apply", outcome = "failed", errorCode = first.outcome.name)
+                    if (first.outcome != Rewrite.DECLINED) {
+                        recordUiTelemetry("strip_writer_return", "auto_apply", outcome = "failed", errorCode = first.outcome.name)
+                    }
+                    reportNotice(WRITER_DRAFT_KEPT)
                     return@startWriterReturnJob
                 }
             }
@@ -3461,6 +3460,7 @@ class KeyboardService :
                 confirmWriterReturn(pending)
             } else {
                 recordUiTelemetry("strip_writer_return", "auto_apply_unconfirmed", outcome = "unconfirmed")
+                reportNotice(WRITER_DRAFT_KEPT)
             }
         }
     }
@@ -8463,6 +8463,7 @@ class KeyboardService :
         private const val TRANSIENT_NOTICE_MS = 2500L
         private const val WRITER_RETURN_SETTLE_MS = 350L
         private const val WRITER_WHOLE_FIELD_UNREADABLE = "Could not read the whole field for McPhee Writer"
+        private const val WRITER_DRAFT_KEPT = "Writer draft kept: not in the field yet"
         private const val SWIPE_SELECTION_GRACE_MS = 600L
         private const val AUTO_SPACE_SELECTION_GRACE_MS = 1200L
         private const val TOUCH_CALIBRATION_REFRESH_MS = 60_000L

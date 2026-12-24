@@ -33,6 +33,7 @@ import com.fuseki.mcpheekeyboard.suggest.TapSuggestion
 import com.fuseki.mcpheekeyboard.voice.VoiceSessionSnapshot
 import com.fuseki.mcpheekeyboard.voice.VoiceSessionState
 import java.util.Locale
+import kotlin.math.ceil
 
 /**
  * Pure-Kotlin priority planner for the [UnifiedToolAreaView].
@@ -86,6 +87,15 @@ object UnifiedToolAreaPlanner {
             lowerOverflowFix = overflowFix,
             lowerOverflowIssues = overflowIssues,
         )
+    }
+
+    /**
+     * How wide a notice stands beside the chips, in pixels: on one line in up to half of the [free] room, else
+     * as wide as its two lines need. The first of them ends at most one [longestWord] before the edge.
+     */
+    fun noticeWidth(text: Int, longestWord: Int, padding: Int, free: Int): Int {
+        if (text + padding <= free / 2) return text + padding
+        return ((text + longestWord + 1) / 2 + padding).coerceAtLeast(free / 2).coerceAtMost(free)
     }
 
     private fun issuePriority(category: McPheeIssueCategory): Int = when (category) {
@@ -241,6 +251,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
     private val delWordBtn: TextView
     private val delWordBg: GradientDrawable
     private val lowerLeftDiv: View
+    private val noticeText: TextView
     private val lowerChipScroll: HorizontalScrollView
     private val lowerChipRow: LinearLayout
     private val voiceDeck: LinearLayout
@@ -268,7 +279,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
     private val lowerPool = ArrayList<PooledSlot>(12)
 
     private var runtimeStatus: McPheeRuntimeHolder.Status = McPheeRuntimeHolder.Status.IDLE
-    private var lastScrollKey: Pair<String?, String?>? = null
+    private var lastScrollKey: Triple<String?, String?, String?>? = null
     private var pendingScrollToRight: Boolean = false
     private var lastRenderSignature: RenderSignature? = null
     private var pendingFeedbackReport: Boolean = false
@@ -370,11 +381,10 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             setPadding(rowPadH, dp(3), rowPadH, dp(3))
         }
         upperToolScroll = object : HorizontalScrollView(context) {
-            override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-                super.onSizeChanged(w, h, oldw, oldh)
-                if (w > 0 && w != oldw) {
-                    applyLetterSizedTileWidths(w)
-                }
+            // Before the tiles are measured: changed later, their widths would count from the next pass on only.
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                applyLetterSizedTileWidths(MeasureSpec.getSize(widthMeasureSpec))
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
             }
         }.apply {
             isHorizontalScrollBarEnabled = false
@@ -535,6 +545,36 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             lowerLeftDiv,
             LayoutParams(strokeThinPx, dp(38)),
         )
+
+        // Beside the chips and not among them, where a full row would hide it.
+        noticeText = object : TextView(context) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                fun widthOf(part: String) = ceil(paint.measureText(part)).toInt()
+                val label = text.toString()
+                val width = UnifiedToolAreaPlanner.noticeWidth(
+                    text = widthOf(label),
+                    longestWord = label.split(' ').maxOf(::widthOf),
+                    padding = compoundPaddingLeft + compoundPaddingRight,
+                    free = MeasureSpec.getSize(widthMeasureSpec),
+                )
+                super.onMeasure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), heightMeasureSpec)
+            }
+        }.apply {
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(errColor)
+            gravity = Gravity.CENTER
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(8), 0, dp(8), 0)
+            background = makeDrawable().apply {
+                setColor(misspelledBg)
+                setStroke(strokeThinPx, errColor)
+            }
+            visibility = View.GONE
+            setOnClickListener { listener?.onDismissTransientNotice() }
+        }
+        lowerBand.addView(noticeText, LayoutParams(LayoutParams.WRAP_CONTENT, tileHeightPx).apply { marginStart = gapPx })
 
         lowerChipRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
@@ -850,7 +890,6 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         if (showNavButton != lastShowNavButton) {
             lastShowNavButton = showNavButton
             setVis(navBtn, if (showNavButton) VISIBLE else GONE)
-            applyLetterSizedTileWidths(upperToolScroll.width)
         }
 
         if (navChanged) {
@@ -973,24 +1012,23 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
                 c
             }
             !selectedWordForSynonyms.isNullOrBlank() -> 1
-            pendingWriterDraftWords != null -> 1
             nextWordPredictions.isNotEmpty() -> nextWordPredictions.size.coerceAtMost(3)
             else -> 0
         }
 
-        val urgentNoticeActive = !transientNotice.isNullOrBlank() ||
-            runtimeState.status == McPheeRuntimeHolder.Status.ERROR
+        val urgentNoticeActive = transientNotice != null || runtimeState.status == McPheeRuntimeHolder.Status.ERROR
 
+        val waitingChips = listOf(voiceMode == VoiceDeckMode.CHIP, pendingWriterDraftWords != null).count { it }
         val globalPlan = UnifiedToolAreaPlanner.planGlobalCorrectionFill(
-            predictionChipCount = predictionCount + if (voiceMode == VoiceDeckMode.CHIP) 1 else 0,
+            predictionChipCount = predictionCount + waitingChips,
             backwardFix = backwardFix,
             analysis = analysis,
             urgentNoticeActive = urgentNoticeActive,
             fieldDisabled = fieldDisabledReason != null,
         )
 
-        // 3. Populate Row 2 (overflow global corrections / notices on LEFT, best predictions on FAR RIGHT)
-        val scrollKey = curActive to swipeAlternatives.firstOrNull()
+        // 3. Populate Row 2 (overflow global corrections on LEFT, best predictions on FAR RIGHT)
+        val scrollKey = Triple(curActive, swipeAlternatives.firstOrNull(), transientNotice)
         val shouldResetScroll = scrollKey != lastScrollKey
         lastScrollKey = scrollKey
 
@@ -1042,16 +1080,17 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             }
         }
 
-        fun bindTransientNotice() {
-            if (transientNotice.isNullOrBlank()) return
+        /** Nothing else leads back to a draft that waits, so it stays beside whatever the word at the caret brings. */
+        fun bindWriterDraftChip() {
+            if (pendingWriterDraftWords == null) return
             bindLower(
-                label = transientNotice,
-                bgColor = misspelledBg,
-                fgColor = errColor,
+                label = "Apply Writer (${pendingWriterDraftWords}w)",
+                bgColor = swipeCandidateBg,
+                fgColor = accentColor,
                 bold = true,
-                strokeColor = errColor,
+                highlighted = true,
             ) {
-                listener?.onDismissTransientNotice()
+                listener?.onApplyPendingWriterDraft()
             }
         }
 
@@ -1063,29 +1102,18 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         setVis(delWordBtn, if (showVoiceBanner) View.GONE else View.VISIBLE)
         setVis(lowerLeftDiv, if (showVoiceBanner) View.GONE else View.VISIBLE)
         setVis(lowerChipScroll, if (showVoiceBanner) View.GONE else View.VISIBLE)
+        if (transientNotice != null) noticeText.text = transientNotice
+        setVis(noticeText, if (showVoiceBanner || transientNotice == null) View.GONE else View.VISIBLE)
 
         if (showVoiceBanner) {
             renderVoiceDeck(voiceSession, hasLastDictation, transientNotice)
         } else if (fieldDisabledReason != null) {
             bindDictationChip()
-            bindTransientNotice()
-            if (pendingWriterDraftWords != null) {
-                bindLower(
-                    label = "Apply Writer (${pendingWriterDraftWords}w)",
-                    bgColor = swipeCandidateBg,
-                    fgColor = accentColor,
-                    bold = true,
-                    highlighted = true,
-                ) {
-                    listener?.onApplyPendingWriterDraft()
-                }
-            }
+            bindWriterDraftChip()
             bindLower(fieldDisabledReason, btnSurface, textSecondary, bold = false, strokeColor = null)
         } else {
             bindDictationChip()
-            // Urgent transient notice or engine error notice on left of Row 2
-            bindTransientNotice()
-            if (transientNotice.isNullOrBlank() && runtimeState.status == McPheeRuntimeHolder.Status.ERROR) {
+            if (transientNotice == null && runtimeState.status == McPheeRuntimeHolder.Status.ERROR) {
                 bindLower(
                     label = runtimeState.errorMessage?.take(34) ?: "McPhee init error (tap Retry)",
                     bgColor = misspelledBg,
@@ -1098,7 +1126,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             }
 
             // Post-revert quick style actions: protect exact form or prefer over the rejected correction.
-            if (revertedAutoCorrect != null && transientNotice.isNullOrBlank()) {
+            if (revertedAutoCorrect != null && transientNotice == null) {
                 val (origWord, rejectedWord) = revertedAutoCorrect
                 bindLower(
                     label = "Keep \"$origWord\"",
@@ -1147,17 +1175,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
                 }
             }
 
-            if (pendingWriterDraftWords != null && curActive == null && swipeAlternatives.isEmpty()) {
-                bindLower(
-                    label = "Apply Writer (${pendingWriterDraftWords}w)",
-                    bgColor = swipeCandidateBg,
-                    fgColor = accentColor,
-                    bold = true,
-                    highlighted = true,
-                ) {
-                    listener?.onApplyPendingWriterDraft()
-                }
-            }
+            bindWriterDraftChip()
 
             // Priority 1 (FAR RIGHT under right thumb): predicted continuations & active-word chips.
             val boundGen = suggestionGeneration
@@ -1616,8 +1634,8 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
 
     /** The status line gives way to a notice, which has no other place while the deck covers the rows. */
     private fun renderVoiceDeck(session: VoiceSessionSnapshot, hasLastDictation: Boolean, notice: String?) {
-        val showNotice = !notice.isNullOrBlank()
-        voiceStatusText.text = if (showNotice) notice else VoiceDeckPlanner.statusLine(session, System.currentTimeMillis())
+        val showNotice = notice != null
+        voiceStatusText.text = notice ?: VoiceDeckPlanner.statusLine(session, System.currentTimeMillis())
         voiceStatusText.maxLines = if (showNotice) 2 else 1
         voiceStatusText.setBackgroundColor(if (showNotice) misspelledBg else bgStrip)
         val stateColor = when (session.state) {
