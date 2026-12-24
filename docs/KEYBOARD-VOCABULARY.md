@@ -304,13 +304,16 @@ alone may have typed on the board of its message shows nothing about that word, 
 have it. The audit lists a word with no other evidence under `only_key_letters`, and `as_key_letters` counts
 such uses of every word (`TappedLetters` in `scripts/backfill-personal-dict.py`).
 
-What Space does here, the marks `. , ! ? ; :` and Enter do too. Enter writes the last word first and then breaks
-the line, searches or sends. Backspace right after a line break gives the typed letters back, as after Space;
-what was sent cannot be taken back. Until 2026-12-23 Enter left the last word as its keys' letters. It changes only
-a word with a letter typed in this field, also when the touches are forgotten because the keyboard was hidden or
-the field was left in between. A picked or dictated word, a saved phrase, a paste, a draft or what a search box
-filled in goes out as it is. In address, e-mail and private fields Enter corrects no slips either; there it only
-works out letters that name keys (`WordEnd.Enter`).
+What Space does here, the marks `. , ! ? ; :` do too, tapped or picked from a held key, and so does Enter. Enter
+writes the last word first and then breaks the line, searches or sends. Backspace right after a line break gives
+the typed letters back, as after Space; what was sent cannot be taken back. Until 2026-12-23 Enter left the last
+word as its keys' letters. It changes only a word with a letter typed in this field, also when the touches are
+forgotten because the keyboard was hidden or the field was left in between. A picked or dictated word, a saved
+phrase, a paste, a draft or what a search box filled in goes out as it is. In address, e-mail and private fields
+Enter corrects no slips either; there it only works out letters that name keys (`WordEnd.Enter`). Some apps
+begin their input anew at every change of the text, which closes the connection right after the word is written.
+Enter then waits and acts as soon as the same field shows that word before the cursor, or a notice says that it
+was skipped (`HeldEnter`).
 
 With the cursor directly in front of another word, Space, a mark or a line break ends the letters before the
 cursor as a word of their own, if all of them were typed there. A word that was there before, swiped or pasted

@@ -111,6 +111,33 @@ sensitive flag and skip history. Password fields disable the editing row.
 - What the user set by hand stays until a letter is typed or the cursor moves, and a lock set by hand until
   the next tap or another field (`ShiftStateMachine`).
 
+### Current suggestion row and notices
+
+- **What is offered for the last word** ends with the next other change of the field, a move to another word
+  or a hidden keyboard: the other readings of a swipe, `Keep` and `Prefer` after a correction taken back, and
+  Backspace's way back to the letters typed.
+- **Next words** wait until the field shows the word before them. After an edit the app refused, the row goes
+  back to the word that is still there (`offerNextWords`).
+- **Notices** stand whole to the left of the chips, on up to two lines, for 2.5 seconds, and the chips scroll
+  in the room beside them. An answer to what was just done shows at once. A report nobody asked for (recording
+  stopped, saved words unreadable, a layout retired) waits until the place is free, and comes again when it was
+  cut short (`NoticeLine`). They stand on the voice deck while it is open, and are toasts when there is no row.
+- **A draft from Writer** that is not in its field yet keeps its `Apply Writer` chip also while a word is at the
+  cursor. A notice tells when a draft did not get into the field by itself.
+
+### Current deleting, held keys and pads
+
+- **Backspace and Del** take one sign, a composed emoji whole: a skin color, a flag, a heart, a keycap, a family.
+  An accent goes before its letter (`Deletion`). Right after a correction Backspace brings the typed letters
+  back, and right after a swipe it takes the word.
+- **The word delete** (`✕w`, or a swipe left from Backspace) takes the selection or the word at the cursor. Where
+  no word touches the cursor it takes the last word with the spaces and marks behind it, the last emoji, or at
+  the beginning of a line the line break.
+- **A held key** opens on the character it stands for, wherever its popup has to be to fit the screen, and
+  follows the finger as soon as that slides. A mark picked there ends the word before it exactly as a tapped one.
+- **The phone-number pad** has the frame of the number pad, with Backspace and Enter in the same places, and the
+  signs `+ - * #`.
+
 ### Current dictation deck
 
 Dictation listens until Insert, Pause or Cancel. Its deck takes the place of the tools strip and the
@@ -121,7 +148,7 @@ suggestion row, and shows notices and errors on its status line.
   suggestions, or as the open deck when the suggestion row is off. It reaches a field only through
   Insert here. A private field shows nothing of it and deletes nothing.
 - **Unconfirmed words:** words that were shown and never got a final result stay at the end of the
-  draft, highlighted. Insert stops on them once; `Drop` removes them.
+  draft, grey and underlined like words still being recognized. Insert stops on them once; `Drop` removes them.
 - **After Insert** the field is read once. Only a field that reads exactly as before keeps the words on
   the deck, because nothing was inserted. After any other read they leave it, so a second Insert cannot
   repeat them, and they stay available as the last dictation (`Last`, on a deck without words) until the
@@ -137,6 +164,29 @@ suggestion row, and shows notices and errors on its status line.
 - **Measurement:** each dictation adds one row of counts and times, never words, to `voice_dictations`
   (schema v9, columns described at `VoiceDictationTable`), and none in password, number or no-learning
   fields. Speaking speed is `word_count * 60000.0 / listening_ms`.
+
+### Current screens of the app
+
+- **Settings and the Trainer** stand in a frame that ends where the keyboard begins, so a tapped field scrolls
+  into view (`ScrollingPage.kt`). Back closes the keyboard first; only then does Settings ask about an AI entry that
+  is not saved.
+- **PNG Studio, Paste History and the Trainer** opened from the keyboard are a task of their own, which ends with
+  them, so closing them leads back to the app underneath, also with Settings left open in the background. There
+  is one Settings screen: opened again it comes forward and goes to the part asked for.
+- **The clip list and the phrases** open at their beginning. The search in Paste History looks at the line a clip
+  shows there, so a picture is found by `Image` or its size.
+- **Writer and PNG Studio** ask for a capital at the start of a sentence, as most apps do.
+
+### Full storage and damaged files
+
+- **A write that the full storage refuses** ends alone, and the row says `Not done: storage is full`; a screen of
+  the app says it as a toast. The keyboard goes on. Work that stores something runs in a scope with
+  `toldWhenNotStored` (`StorageProblem.kt`), and changes of the saved words go through `changeSavedWords`.
+  Nothing is reported as saved before it is, and no text goes to Android's log.
+- **The keyboard starts without its saved words** when their file cannot be opened, says so, and takes them up at
+  a later opening.
+- **A damaged database** (recording, saved words, clips and phrases, Writer's archive) is kept beside the new one
+  as `<name>.damaged-<ms>.db` and listed in Settings (`DamagedDatabaseKeeper`).
 
 ### Smart Clipboard Shortening & Normalization Rules (Beyond Stripping `https://`)
 

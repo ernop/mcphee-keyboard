@@ -29,7 +29,7 @@ On first install, the keyboard starts on a standard QWERTY layout so you can typ
 The editing row keeps **Copy All · All · Copy · Paste · Cut · Undo · Clear** in fixed positions. Unavailable commands stay dimmed. **All** selects the field. **Copy** and **Cut** require selected text. **Clear** leaves the clipboard and clipboard history alone. **Undo** gives the cleared text back until something else is typed or pasted or another field starts; private fields have no Undo. Password fields disable the row.
 
 - **Typing and touch adaptation:** Offline word prediction and autocorrect, optional glide typing across keys, and optional touch calibration that adapts tap targets to where your thumbs actually land over time.
-- **Direct cursor and delete controls:** Character (`←` / `→`) and word-jumping (`◀W` / `W▶`) arrows, horizontal Spacebar drag to move the cursor, swipe left from Backspace (or `✕w`) to delete a whole word, plus a dedicated navigation pad with sticky text selection.
+- **Direct cursor and delete controls:** Character (`←` / `→`) and word-jumping (`◀W` / `W▶`) arrows, horizontal Spacebar drag to move the cursor, swipe left from Backspace (or `✕w`) to delete the last word or the selection, plus a dedicated navigation pad with sticky text selection.
 - **Voice dictation:** Built-in speech input (`🎤`) displays live spoken text across the suggestions bar before inserting it.
 
 ## Proofreading & Writing Tools
