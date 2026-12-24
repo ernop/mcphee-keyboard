@@ -18,6 +18,7 @@ import datetime
 import functools
 import importlib.util
 import json
+import math
 import os
 import random
 import sqlite3
@@ -26,7 +27,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Callable, Counter, Dict, List, NamedTuple, Optional, Tuple, Union
+from typing import Callable, Counter, Dict, Iterable, List, NamedTuple, Optional, Tuple, Union
 
 SCRIPTS = Path(__file__).resolve().parent
 _spec = importlib.util.spec_from_file_location("backfill_personal_dict", SCRIPTS / "backfill-personal-dict.py")
@@ -629,6 +630,42 @@ def judge(judged: List[Judged]) -> Dict[str, Dict[str, Counter[str]]]:
     return found
 
 
+def against(judged: List[Judged], other: Dict[WordId, dict]) -> Tuple[Dict[str, Dict[str, Counter[str]]], List[dict]]:
+    """This run beside the lines that another one wrote with --candidates, on the words in both, judged by the
+    same meant words. By family and class: how many words are won (only this run writes the meant one) and lost
+    (only the other does), apart for letters that were right, which the wrong run has changed, and for typing
+    mistakes, which it has not corrected. And a line for every word that the two write differently."""
+    found: Dict[str, Dict[str, Counter[str]]] = {
+        family: {kind: collections.Counter() for kind in typing_log.CLASSES} for family in FAMILIES}
+    differing = []
+    for word in judged:
+        there = other.get(id_of(word.case))
+        if there is None:
+            continue
+        line = line_of(word)
+        cell = found[line["family"]][line["class"]]
+        cell["words"] += 1
+        cell["asked_differently"] += any(
+            line[part] != there[part] for part in ("before", "boundary", "previous", "presses", "taken_back"))
+        if line["written"] == there["written"]:
+            continue
+        cell["written_differently"] += 1
+        here_right, there_right = word.right(line["written"]), word.right(there["written"])
+        result = ("both right" if there_right else "won") if here_right else "lost" if there_right else "both wrong"
+        typed_right = word.right(line["typed"])
+        if here_right != there_right:
+            cell[f"{'typed_right' if typed_right else 'mistake'}_{result}"] += 1
+        differing.append({"result": result, "typed_right": typed_right, **{part: line[part] for part in (
+            "family", "class", "session", "ts", "typed", "accepted", "before", "written")}, "written_there": there["written"]})
+    return found, differing
+
+
+def by_chance(won: int, lost: int) -> float:
+    """The exact two-sided sign test: how often as many words split at least as unevenly, each as likely won as lost."""
+    n = won + lost
+    return min(1.0, 2 * sum(math.comb(n, k) for k in range(min(won, lost) + 1)) / 2 ** n)
+
+
 def compare(words: List[Tuple[typing_log.Word, dict]]) -> Dict[int, Counter[str]]:
     """By build: how often the replayed Space writes what the build wrote then, in all and for the words
     the build changed."""
@@ -714,6 +751,37 @@ def report(found, prices, agreement, covered, truth) -> None:
     print(f"{truth['by_final_text']} words are judged by what stood there in the end: a wrong one nobody noticed counts as meant.")
 
 
+def report_against(name: str, classes: Dict[str, Dict[str, Counter[str]]], only_here: int, only_there: int) -> dict:
+    """Prints the words won and lost against the other run; returns the results of the test."""
+    totals = {family: sum(cells.values(), collections.Counter()) for family, cells in classes.items()}
+    everywhere = sum(totals.values(), collections.Counter())
+    print(f"\nAgainst {name}: {everywhere['words']} words are in both runs, {only_here} only in this one, {only_there} only in "
+          f"that one. {everywhere['written_differently']} are written differently; {everywhere['asked_differently']} were put to "
+          "Space with another text before them, other presses or another previous word.")
+    print("Won: only this run writes the meant word. Lost: only that one does; this one has changed letters that were "
+          "right, or not corrected a mistake.")
+    tested: Dict[str, Dict[str, float]] = {}
+
+    def test(where: str, n: Counter[str]) -> str:
+        counts = {"typed right": (n["typed_right_won"], n["typed_right_lost"]), "mistakes": (n["mistake_won"], n["mistake_lost"])}
+        counts["together"] = tuple(map(sum, zip(*counts.values())))
+        tested[where] = {what: by_chance(*split) for what, split in counts.items()}
+        return "; ".join(f"{what} {won} won, {lost} lost (p = {tested[where][what]:.2g})" for what, (won, lost) in counts.items())
+
+    row = "{:14} {:>7} {:>17} {:>6} {:>15} {:>6}".format
+    for family, cells in classes.items():
+        if not totals[family]["words"]:
+            continue
+        print("\n" + row(family, "words", "typed right: won", "lost", "mistakes: won", "lost"))
+        for kind, n in (*cells.items(), ("all", totals[family])):
+            if n["words"]:
+                print(row("  " + kind, n["words"], n["typed_right_won"], n["typed_right_lost"], n["mistake_won"], n["mistake_lost"]))
+        print("  " + test(family, totals[family]))
+    print("\nAll layouts: " + test("all layouts", everywhere))
+    print("p: how often chance alone splits as many words at least as unevenly, each as likely won as lost (exact two-sided test).")
+    return tested
+
+
 def moment(text: str) -> int:
     return int(datetime.datetime.fromisoformat(text).timestamp() * 1000)
 
@@ -727,21 +795,23 @@ def private_file(text: str) -> Path:
     return path
 
 
-def dump(path: Path, judged: List[Judged]) -> None:
-    """One line for each word: what was pressed, what was meant and everything the Space check weighed."""
+def line_of(judged: Judged) -> dict:
+    """What was pressed, what was meant and what Space writes, as --candidates writes it."""
+    case, answer, word = judged.case, judged.answer, judged.case.word
+    return {
+        "class": case.kind, "family": word.board.family, "layout": word.board.name, "build": word.build,
+        "session": word.session, "ts": word.ts, "typed": case.typed, "meant": case.meant, "accepted": judged.accepted,
+        "truth": judged.truth, "boundary": word.boundary,
+        "previous": answer["previous"], "before": case.before, "taken_back": sorted(word.taken_back),
+        "presses": [{"x": p.x, "y": p.y, "ts": p.ts, "slid": p.slid, "chosen": p.chosen} for p in case.presses],
+        "written": answer["written"], "checked": answer["weighed"] is not None, "row": answer["row"]}
+
+
+def write_private(path: Path, lines: Iterable[dict]) -> None:
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as out:
-        for case, answer, accepted, truth in judged:
-            word = case.word
-            out.write(json.dumps({
-                "class": case.kind, "family": word.board.family, "layout": word.board.name, "build": word.build,
-                "session": word.session, "ts": word.ts, "typed": case.typed, "meant": case.meant, "accepted": accepted,
-                "truth": truth, "boundary": word.boundary,
-                "previous": answer["previous"], "before": case.before, "taken_back": sorted(word.taken_back),
-                "presses": [{"x": p.x, "y": p.y, "ts": p.ts, "slid": p.slid, "chosen": p.chosen} for p in case.presses],
-                "centers": dict(zip("abcdefghijklmnopqrstuvwxyz", answer["centers"])),
-                "written": answer["written"], "checked": answer["weighed"] is not None, "row": answer["row"],
-                "candidates": answer["candidates"]}) + "\n")
+        for line in lines:
+            out.write(json.dumps(line) + "\n")
 
 
 def main() -> int:
@@ -761,12 +831,19 @@ def main() -> int:
                         '{"session": 1, "ts": 2, "typed": "teh", "accepted": ["the"], "kind": "slip"}, with the first three as '
                         f"in the file of --candidates, and the kind one of {', '.join(TRUTH_KINDS)}. A word that is not in it "
                         "is judged by what stood there in the end")
+    parser.add_argument("--against", type=Path, metavar="FILE", help="Compare with another run on the same words: the file it "
+                        "wrote with --candidates. Both are judged by the meant words of this run")
+    parser.add_argument("--differing", type=private_file, metavar="FILE", help="With --against: write every word that the two "
+                        "runs write differently here, to be read: private text")
     parser.add_argument("--json", type=Path, help="Write the counts here; they hold no words")
     parser.add_argument("--candidates", type=private_file,
                         help="Write every word with all the check weighed for it here: private text")
     args = parser.parse_args()
+    if args.differing and not args.against:
+        parser.error("--differing needs --against")
 
     truth = read_truth(args.truth) if args.truth else {}
+    other = read_words(args.against) if args.against else {}
     recording = typing_log.load(args.phone_db)
     boards = Boards(recording)
     typist = typing_log.rebuild(recording, boards.of_session)
@@ -804,11 +881,24 @@ def main() -> int:
     kinds = collections.Counter(word.truth for word in judged)
     by = {"by_final_text": kinds.pop(None, 0), "by_file": kinds, "lines_without_a_word": lines_without_a_word}
     report(found, prices, agreement, covered, by)
+    comparison = None
+    if args.against:
+        here = {id_of(word.case) for word in judged}
+        unclear = {word for word, row in truth.items() if row["kind"] == "unclear"}
+        there = {word for word in other.keys() - unclear if in_period(word[1])}
+        classes, differing = against(judged, other)
+        only_here, only_there = len(here - there), len(there - here)
+        comparison = {"classes": classes, "only_here": only_here, "only_there": only_there,
+                      "p": report_against(args.against.name, classes, only_here, only_there)}
+        if args.differing:
+            write_private(args.differing, differing)
     if args.candidates:
-        dump(args.candidates, judged)
+        write_private(args.candidates, ({
+            **line_of(word), "centers": dict(zip("abcdefghijklmnopqrstuvwxyz", word.answer["centers"])),
+            "candidates": word.answer["candidates"]} for word in judged))
     if args.json:
         counts = {"since_ms": args.since, "until_ms": args.until, "classes": found, "repairs": prices,
-                  "agreement": agreement, "coverage": covered, "judged": by,
+                  "agreement": agreement, "coverage": covered, "judged": by, "against": comparison,
                   "sessions_left_out": recording.left_out}
         args.json.parent.mkdir(parents=True, exist_ok=True)
         args.json.write_text(json.dumps(counts, indent=1) + "\n", encoding="utf-8")

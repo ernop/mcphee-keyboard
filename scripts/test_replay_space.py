@@ -505,14 +505,16 @@ class CountsTest(RecordingTest):
 
 
 class RunTest(RecordingTest):
+    writes = {}  # what the app makes of a word; any other stays as typed
+
     def run_script(self, *args):
-        """Runs the script with an app that always writes what was typed; returns (exit code, printed text)."""
+        """Runs the script; returns (exit code, printed text)."""
         self.questions = []
 
         def answers(path):
             lines = [json.loads(line) for line in Path(path).read_text(encoding="utf-8").splitlines()]
             self.questions = [typed for group in lines[1:] for typed in group["typed"]]
-            return {q["id"]: {"written": q["word"], "row": [], "known": True, "weighed": None, "previous": q["previous"],
+            return {q["id"]: {"written": self.writes.get(q["word"], q["word"]), "row": [], "known": True, "weighed": None, "previous": q["previous"],
                               "centers": [[0, 0]] * 26, "candidates": []} for q in self.questions}
 
         evidence = types.SimpleNamespace(before=lambda ts: {"typedLanguage": None, "words": [], "contacts": []})
@@ -612,6 +614,97 @@ class TheWordsThatWereMeantTest(RunTest):
             with self.assertRaisesRegex(ValueError, message) as found:
                 replay.read_truth(path)
             self.assertNotIn("zor", str(found.exception))
+
+
+class TwoRunsTest(RunTest):
+    """--against: another run on the same words."""
+
+    def test_words_won_and_lost(self):
+        self.phone.open().type("glimmerbox blorpt sta <<<<sat bitd <<<<<bird cta <<<<cat ")
+        self.phone.open(at=START + 24 * HOUR).type("wobblefish ")
+        self.phone.close()
+        first = self.folder / "first.jsonl"
+        self.writes = {"blorpt": "blorp", "bitd": "bite"}
+        self.run_script("--candidates", first)
+        self.writes = {"glimmerbox": "glimmer box", "sta": "sat", "bitd": "bits", "cta": "Cat"}
+        code, printed = self.run_script("--against", first, "--json", self.folder / "counts.json",
+                                        "--differing", self.folder / "private/differing.jsonl")
+        counts = json.loads((self.folder / "counts.json").read_text(encoding="utf-8"))["against"]
+        classes = {kind: {name: n for name, n in cell.items() if n} for kind, cell in counts["classes"]["QWERTY"].items() if cell}
+        self.assertEqual({
+            # One word that was right is changed only now, another only then.
+            "kept": {"words": 3, "written_differently": 2, "typed_right_won": 1, "typed_right_lost": 1},
+            # Two mistakes are corrected now, and one word is wrong in both runs.
+            "fixed_after": {"words": 3, "written_differently": 3, "mistake_won": 2}}, classes)
+        self.assertEqual({"typed right": 1.0, "mistakes": 0.5, "together": 0.625}, counts["p"]["QWERTY"])
+        self.assertEqual({"QWERTY": counts["p"]["QWERTY"], "all layouts": counts["p"]["QWERTY"]}, counts["p"])
+        self.assertIn("Against first.jsonl: 6 words are in both runs, 0 only in this one, 0 only in that one. 5 are written "
+                      "differently; 0 were put to Space", printed)
+        self.assertIn("typed right 1 won, 1 lost (p = 1); mistakes 2 won, 0 lost (p = 0.5); together 3 won, 1 lost (p = 0.62)", printed)
+        self.assertNotRegex(printed, "glimmer|blorp|sta |bit|wobble")
+
+        path = self.folder / "private/differing.jsonl"
+        self.assertEqual((0o700, 0o600), (path.parent.stat().st_mode & 0o777, path.stat().st_mode & 0o777))
+        lines = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([("glimmerbox", "lost", True, "glimmer box", "glimmerbox"), ("blorpt", "won", True, "blorpt", "blorp"),
+                          ("sta", "won", False, "sat", "sta"), ("bitd", "both wrong", False, "bits", "bite"),
+                          ("cta", "won", False, "Cat", "cta")],
+                         [tuple(line[part] for part in ("typed", "result", "typed_right", "written", "written_there")) for line in lines])
+        words = {word["typed"]: word for word in map(json.loads, first.read_text(encoding="utf-8").splitlines())}
+        for line in lines:
+            self.assertEqual([words[line["typed"]][part] for part in ("session", "ts")], [line["session"], line["ts"]])
+
+    def test_only_the_same_words_are_compared(self):
+        self.two_days()
+        first = self.folder / "first.jsonl"
+        self.run_script("--candidates", first)
+        rows = [json.loads(line) for line in first.read_text(encoding="utf-8").splitlines()]
+        glimmerbox, sta, wobblefish = rows
+
+        def compared(rows, *args):
+            first.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+            self.run_script("--against", first, "--json", self.folder / "counts.json", *args)
+            counts = json.loads((self.folder / "counts.json").read_text(encoding="utf-8"))["against"]
+            cells = counts["classes"]["QWERTY"].values()
+            return tuple(sum(cell.get(name, 0) for cell in cells) for name in ("words", "asked_differently")) + (
+                counts["only_here"], counts["only_there"])
+
+        self.assertEqual((3, 0, 0, 0), compared(rows))
+        # The time belongs to the word: the same letters at another moment are another word.
+        self.assertEqual((2, 0, 1, 1), compared([{**glimmerbox, "ts": glimmerbox["ts"] + 1}, sta, wobblefish]))
+        self.assertEqual((2, 1, 1, 0), compared([{**glimmerbox, "before": "a glimmerbox"}, sta]))
+        # Neither the words of another time nor those that are unclear are missing here.
+        self.assertEqual((1, 0, 0, 0), compared(rows, "--since", "2026-12-21"))
+        truth = self.folder / "truth.jsonl"
+        truth.write_text(json.dumps({**sta, "kind": "unclear"}) + "\n", encoding="utf-8")
+        self.assertEqual((2, 0, 0, 0), compared(rows, "--truth", truth))
+
+    def test_both_runs_are_judged_by_the_same_words(self):
+        self.two_days()
+        first, truth = self.folder / "first.jsonl", self.folder / "truth.jsonl"
+        self.run_script("--candidates", first)
+        word = next(w for w in map(json.loads, first.read_text(encoding="utf-8").splitlines()) if w["typed"] == "wobblefish")
+        truth.write_text(json.dumps({**word, "accepted": ["wobble fish"], "kind": "slip"}) + "\n", encoding="utf-8")
+        self.writes = {"wobblefish": "wobble fish"}
+        for args, name in (((), "typed_right_lost"), (("--truth", truth), "mistake_won")):
+            self.run_script("--against", first, "--json", self.folder / "counts.json", *args)
+            counts = json.loads((self.folder / "counts.json").read_text(encoding="utf-8"))["against"]
+            self.assertEqual({"words": 2, "asked_differently": 0, "written_differently": 1, name: 1},
+                             counts["classes"]["QWERTY"]["kept"])
+
+    def test_the_exact_test(self):
+        for won, lost, chance in ((0, 0, 1), (4, 4, 1), (5, 0, 2 / 32), (1, 9, 22 / 1024), (7, 3, 352 / 1024), (3, 7, 352 / 1024)):
+            self.assertEqual(chance, replay.by_chance(won, lost))
+
+    def test_the_differing_words_need_another_run_and_a_private_file(self):
+        self.two_days()
+        self.run_script("--candidates", self.folder / "first.jsonl")
+        subprocess.run(["git", "init", "-q", str(self.folder / "copy")], check=True)
+        for args in (("--differing", self.folder / "differing.jsonl"),
+                     ("--against", self.folder / "first.jsonl", "--differing", self.folder / "copy/differing.jsonl")):
+            with self.assertRaises(SystemExit):
+                self.run_script(*args)
+            self.assertFalse(args[-1].exists())
 
 
 if __name__ == "__main__":
