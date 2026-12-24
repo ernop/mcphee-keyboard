@@ -420,7 +420,8 @@ class KeyboardService :
     private var transientNotice: String? = null
     private var inputGeneration: Long = 0L
     private var selectMode = false
-    private var suppressNextSelectionAnalyze: Boolean = false
+    /** The selection a move or replacement of the keyboard's own will report, set once it succeeded; its echo skips analysis. */
+    private var ownSelectionPending: Pair<Int, Int>? = null
     private data class TelemetryConfigSnapshot(
         val qwertyDesign: PrefsStore.QwertyDesign,
         val heightPreset: PrefsStore.HeightPreset,
@@ -893,6 +894,8 @@ class KeyboardService :
         hasSelection = newSelStart >= 0 && newSelEnd >= 0 && newSelStart != newSelEnd
         selectingAll?.let {
             it.observe(newSelStart, newSelEnd)
+            // Typing stops there: the whole field is being selected to be read and replaced.
+            if (selectionChanged) recordUnqueuedSelection(newSelStart, newSelEnd)
             return
         }
         if (selectionChanged && messageIdentity.awaitingFieldChange) {
@@ -942,8 +945,9 @@ class KeyboardService :
                 }
             }
         }
-        if (suppressNextSelectionAnalyze) {
-            suppressNextSelectionAnalyze = false
+        val ownSelection = ownSelectionPending
+        if (selectionChanged && ownSelection != null) ownSelectionPending = null
+        if (selectionChanged && ownSelection == (newSelStart to newSelEnd)) {
             refreshJob?.cancel()
             refreshJob = null
             inputGeneration++
@@ -965,17 +969,7 @@ class KeyboardService :
                 )
                 return
             }
-            // A selection the keyboard did not queue as its own: a paste, a tap in the text, the app's own
-            // edit, or an echo of the keyboard's own edit that it did not queue, as when it does not know the
-            // field or the echo comes after its last field read. The cause is unknown here; the record says
-            // whether the keyboard knew the field and, if so, whether the editor's caret is the one it knew,
-            // as a late echo's is.
-            val selectionEvent = when {
-                !localTypingSynced -> "unsynced_selection"
-                newSelStart == newSelEnd && newSelStart == expectedSelPos -> "selection_at_known_caret"
-                else -> "unexpected_selection"
-            }
-            recordKeyTelemetry(selectionEvent, 0, keyLabel = null, activeWordBefore = null, suggestions = emptyList())
+            recordUnqueuedSelection(newSelStart, newSelEnd)
             composingWord.finish(currentInputConnection)
             refreshJob?.cancel()
             refreshJob = null
@@ -997,6 +991,27 @@ class KeyboardService :
                 noPendingEchoes = pendingExpectedSelections.isEmpty(),
             )
         }
+    }
+
+    /** A move or replacement of the keyboard's own succeeded; the editor reports its selection unless it is the current one. */
+    private fun expectOwnSelection(start: Int, end: Int) {
+        ownSelectionPending = if (start == lastSelectionStart && end == lastSelectionEnd) null else start to end
+    }
+
+    /**
+     * Records a selection the keyboard did not queue as its own: a paste, a tap in the text, the app's own
+     * edit, or an echo of the keyboard's own edit that it did not queue, as when it does not know the
+     * field or the echo comes after its last field read. The cause is unknown here; the record says
+     * whether the keyboard knew the field and, if so, whether the editor's caret is the one it knew, as a
+     * late echo's is.
+     */
+    private fun recordUnqueuedSelection(newSelStart: Int, newSelEnd: Int) {
+        val selectionEvent = when {
+            !localTypingSynced -> "unsynced_selection"
+            newSelStart == newSelEnd && newSelStart == expectedSelPos -> "selection_at_known_caret"
+            else -> "unexpected_selection"
+        }
+        recordKeyTelemetry(selectionEvent, 0, keyLabel = null, activeWordBefore = null, suggestions = emptyList())
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -5345,6 +5360,7 @@ class KeyboardService :
         clearUndoExpiry = null
         editSession.begin()
         selectingAll = null
+        ownSelectionPending = null
         lastAutoCorrectState = null
     }
 
@@ -5524,9 +5540,8 @@ class KeyboardService :
             ) ?: return
             if (ctx.charsAfter <= 0) return
             val target = extracted.startOffset + caret + ctx.charsAfter
-            suppressNextSelectionAnalyze = true
             if (!composingWord.finish(ic)) ic.finishComposingText()
-            ic.setSelection(target, target)
+            if (ic.setSelection(target, target)) expectOwnSelection(target, target)
         } else {
             val before = runCatching { ic.getTextBeforeCursor(64, 0)?.toString() }.getOrNull().orEmpty()
             val after = runCatching { ic.getTextAfterCursor(64, 0)?.toString() }.getOrNull().orEmpty()
@@ -5534,9 +5549,8 @@ class KeyboardService :
             if (ctx.charsAfter <= 0) return
             if (!composingWord.finish(ic)) ic.finishComposingText()
             if (lastSelectionEnd >= 0 && lastSelectionStart == lastSelectionEnd) {
-                suppressNextSelectionAnalyze = true
                 val target = lastSelectionEnd + ctx.charsAfter
-                ic.setSelection(target, target)
+                if (ic.setSelection(target, target)) expectOwnSelection(target, target)
             } else {
                 repeat(ctx.charsAfter) {
                     val now = SystemClock.uptimeMillis()
@@ -7990,7 +8004,6 @@ class KeyboardService :
         plan: TextEditPlanner.PlannedReplacement,
     ): Boolean {
         invalidateLocalTypingState()
-        suppressNextSelectionAnalyze = true
         var applied = false
         ic.beginBatchEdit()
         try {
@@ -8006,7 +8019,9 @@ class KeyboardService :
         } finally {
             ic.endBatchEdit()
         }
-        if (!applied) {
+        if (applied) {
+            expectOwnSelection(baseOffset + plan.newCaretStart, baseOffset + plan.newCaretEnd)
+        } else {
             Log.w(
                 TAG,
                 "PLANNED_REPLACEMENT_FAILED start=${plan.selectStart} end=${plan.selectEnd} base=$baseOffset pkg=${currentPackageName ?: "unknown"}",
@@ -8035,8 +8050,7 @@ class KeyboardService :
         val e = target.end.coerceIn(s, textLen)
         val base = extracted.startOffset
         prepareForCaretMove()
-        suppressNextSelectionAnalyze = true
-        ic.setSelection(base + s, base + e)
+        if (ic.setSelection(base + s, base + e)) expectOwnSelection(base + s, base + e)
         scheduleSuggestionRefresh(delayMs = 0L)
     }
 
@@ -8061,8 +8075,7 @@ class KeyboardService :
         val e = rawEnd.coerceIn(s, textLen)
         val base = extracted.startOffset
         prepareForCaretMove()
-        suppressNextSelectionAnalyze = true
-        ic.setSelection(base + s, base + e)
+        if (ic.setSelection(base + s, base + e)) expectOwnSelection(base + s, base + e)
     }
 
     private fun refreshDictSummary() {
