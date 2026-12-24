@@ -1,0 +1,64 @@
+package com.fuseki.mcpheekeyboard
+
+import com.fuseki.mcpheekeyboard.telemetry.TextChange
+import org.junit.Assert.assertEquals
+import org.junit.Test
+import kotlin.random.Random
+
+class TextChangeTest {
+
+    private fun change(old: String, new: String, caret: Int = new.length) =
+        TextChange.between(old, new, caret).let { "${old.take(it.prefixLen)}[${it.removed}>${it.inserted}]${old.takeLast(it.suffixLen)}" }
+
+    @Test
+    fun findsTheChangedMiddle() {
+        assertEquals("[>new]", change("", "new"))
+        assertEquals("[old>]", change("old", ""))
+        assertEquals("same[>]", change("same", "same"))
+        assertEquals("one [two>2] three", change("one two three", "one 2 three"))
+        assertEquals("one two[> three]", change("one two", "one two three"))
+        assertEquals("[one >]two", change("one two", "two"))
+        assertEquals("[abc>xyz]", change("abc", "xyz"))
+    }
+
+    @Test
+    fun theCaretSaysWhichOfSeveralEqualLettersWasEdited() {
+        assertEquals("he[>l]lo", change("helo", "hello", caret = 3))
+        assertEquals("hel[>l]o", change("helo", "hello", caret = 4))
+        assertEquals("he[l>]lo", change("hello", "helo", caret = 2))
+        assertEquals("hel[l>]o", change("hello", "helo", caret = 3))
+        assertEquals("[>ab ]ab ab", change("ab ab", "ab ab ab", caret = 3))
+        assertEquals("ab ab[> ab]", change("ab ab", "ab ab ab", caret = 8))
+        // A caret somewhere else cannot move the change to where the texts differ.
+        assertEquals("hel[>l]o", change("helo", "hello", caret = 5))
+        assertEquals("he[>l]lo", change("helo", "hello", caret = 0))
+    }
+
+    @Test
+    fun neverSplitsACharacterOfTwoUnits() {
+        val smile = "\uD83D\uDE00"
+        val grin = "\uD83D\uDE01"
+        val otherPlane = "\uD83E\uDE00"
+        assertEquals("[$smile>$grin]", change(smile, grin))
+        assertEquals("[$smile>$otherPlane]", change(smile, otherPlane))
+        assertEquals("a[$smile>$grin]b", change("a${smile}b", "a${grin}b"))
+        assertEquals("$smile[>$smile]", change(smile, smile + smile))
+    }
+
+    @Test
+    fun rebuildsTheNewTextFromTheOldOne() {
+        val random = Random(7)
+        val letters = listOf("a", "b", " ", "\n", "\uD83D\uDE00", "\uD83D\uDE01", "\uD83E\uDE00")
+        fun text() = (0 until random.nextInt(7)).joinToString("") { letters.random(random) }
+        repeat(20_000) {
+            val old = text()
+            val new = text()
+            val c = TextChange.between(old, new, caret = random.nextInt(new.length + 1))
+            assertEquals(new, old.take(c.prefixLen) + c.inserted + old.takeLast(c.suffixLen))
+            assertEquals(old, old.take(c.prefixLen) + c.removed + old.takeLast(c.suffixLen))
+            for (part in listOf(c.removed, c.inserted)) {
+                assertEquals(part, String(part.toByteArray(Charsets.UTF_8), Charsets.UTF_8))
+            }
+        }
+    }
+}

@@ -8,7 +8,7 @@ package com.fuseki.mcpheekeyboard.telemetry
  * [VERSION] and a new [Step].
  */
 object TelemetrySchema {
-    const val VERSION = 8
+    const val VERSION = 9
 
     const val TABLE_SESSIONS = "typing_sessions"
     const val TABLE_KEY_EVENTS = "key_events"
@@ -69,7 +69,11 @@ object TelemetrySchema {
             close_reason TEXT,
             schema_version INTEGER,
             session_origin TEXT NOT NULL DEFAULT 'organic',
-            training_run_id TEXT
+            training_run_id TEXT,
+            entered_text TEXT,
+            start_text_len INTEGER,
+            entered_text_basis TEXT,
+            content_withheld TEXT
         )
         """.trimIndent(),
         """
@@ -334,7 +338,10 @@ object TelemetrySchema {
                     text TEXT NOT NULL,
                     issue_count INTEGER,
                     shadow_diverged INTEGER,
-                    qwerty_design TEXT
+                    qwerty_design TEXT,
+                    base_revision_id INTEGER,
+                    prefix_len INTEGER,
+                    suffix_len INTEGER
                 )
                 """.trimIndent(),
                 "CREATE INDEX IF NOT EXISTS idx_feedback_impressions_session ON $TABLE_FEEDBACK_IMPRESSIONS(session_id, rendered_mono_ms)",
@@ -444,6 +451,19 @@ object TelemetrySchema {
                 "CREATE INDEX IF NOT EXISTS idx_training_runs_geom ON $TABLE_TRAINING_RUNS(geometry_a, started_at_ms DESC)",
                 "CREATE INDEX IF NOT EXISTS idx_training_results_run ON $TABLE_TRAINING_RESULTS(run_id, block_index, item_index)",
                 "CREATE INDEX IF NOT EXISTS idx_training_key_stats_run ON $TABLE_TRAINING_KEY_STATS(run_id, geometry_id)",
+            ),
+        ),
+        Step(
+            version = 9,
+            // Earlier rows stay NULL: what was entered, and why nothing was stored, was not recorded.
+            columns = listOf(
+                Column(TABLE_SESSIONS, "entered_text TEXT"),
+                Column(TABLE_SESSIONS, "start_text_len INTEGER"),
+                Column(TABLE_SESSIONS, "entered_text_basis TEXT"),
+                Column(TABLE_SESSIONS, "content_withheld TEXT"),
+                Column(TABLE_MESSAGE_REVISIONS, "base_revision_id INTEGER"),
+                Column(TABLE_MESSAGE_REVISIONS, "prefix_len INTEGER"),
+                Column(TABLE_MESSAGE_REVISIONS, "suffix_len INTEGER"),
             ),
         ),
     )

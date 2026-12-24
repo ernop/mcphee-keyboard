@@ -146,7 +146,7 @@ data class TrainingKeyStatRecord(
 )
 
 /**
- * Local-only SQLite diagnostic telemetry store (`mcphee_telemetry.db`, schema v8).
+ * Local-only SQLite diagnostic telemetry store (`mcphee_telemetry.db`; tables in [TelemetrySchema]).
  *
  * Stores raw Layer-A interaction telemetry cleanly decoupled from durable user knowledge:
  * - `typing_sessions`: per-focus/per-config session metadata, stable `message_id`, full active
@@ -176,7 +176,9 @@ data class TrainingKeyStatRecord(
  * - `feedback_impressions`: confirmed rendered UI feedback state (visible vs clipped lower/upper
  *   chips, exact compute and render latency, visible dwell duration, and resolution outcome)
  * - `message_revisions`: confirmed border-scrubbed textarea snapshots across message progression,
- *   caret/selection offsets, issue count, and shadow-buffer divergence detection
+ *   caret/selection offsets, issue count, and shadow-buffer divergence detection. `text` is the
+ *   whole text, or with `base_revision_id` only what differs from that revision ([StoredRevision]);
+ *   `scripts/message_revisions.py` gives the whole texts back
  */
 class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, TelemetrySchema.VERSION) {
 
@@ -645,7 +647,7 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         reason: String,
         caretStart: Int?,
         caretEnd: Int?,
-        text: String,
+        stored: StoredRevision,
         issueCount: Int?,
         shadowDiverged: Boolean?,
         qwertyDesign: String?,
@@ -658,8 +660,11 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             put("reason", reason)
             if (caretStart != null) put("caret_start", caretStart)
             if (caretEnd != null) put("caret_end", caretEnd)
-            put("text_len", text.length)
-            put("text", text)
+            put("text_len", stored.textLen)
+            put("text", stored.text)
+            put("base_revision_id", stored.baseId)
+            put("prefix_len", stored.prefixLen)
+            put("suffix_len", stored.suffixLen)
             if (issueCount != null) put("issue_count", issueCount)
             if (shadowDiverged != null) put("shadow_diverged", if (shadowDiverged) 1 else 0)
             if (qwertyDesign != null) put("qwerty_design", qwertyDesign)

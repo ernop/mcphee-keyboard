@@ -50,6 +50,7 @@ class TelemetryRepository private constructor(context: Context) {
     private var activeSessionToken: Long = 0L
     private var lastOpenImpressionId: Long = -1L
     private var lastOpenImpressionRenderedMonoMs: Long = 0L
+    private val revisions = RevisionChain()
 
     fun beginSession(
         startedAtMs: Long,
@@ -447,7 +448,7 @@ class TelemetryRepository private constructor(context: Context) {
                     tsMs = tsMs,
                     appPackage = appPackage,
                     trigger = trigger,
-                    text = trimmed.take(MAX_DRAFT_COMMIT_CHARS),
+                    text = trimmed,
                     wordCount = wordCount,
                     issueCount = issueCount,
                     messageId = messageId,
@@ -560,24 +561,25 @@ class TelemetryRepository private constructor(context: Context) {
         qwertyDesign: String?,
     ) {
         if (sessionToken <= 0L || messageId.isBlank()) return
-        val safeText = text.take(MAX_DRAFT_COMMIT_CHARS)
         executor.execute {
             runCatching {
                 val sid = activeSessionId
                 if (sid <= 0L || sessionToken != activeSessionToken) return@runCatching
-                store.insertMessageRevision(
-                    sessionId = sid,
-                    messageId = messageId,
-                    tsMs = tsMs,
-                    eventMonoMs = eventMonoMs,
-                    reason = reason,
-                    caretStart = caretStart,
-                    caretEnd = caretEnd,
-                    text = safeText,
-                    issueCount = issueCount,
-                    shadowDiverged = shadowDiverged,
-                    qwertyDesign = qwertyDesign,
-                )
+                revisions.store(messageId, text) { stored ->
+                    store.insertMessageRevision(
+                        sessionId = sid,
+                        messageId = messageId,
+                        tsMs = tsMs,
+                        eventMonoMs = eventMonoMs,
+                        reason = reason,
+                        caretStart = caretStart,
+                        caretEnd = caretEnd,
+                        stored = stored,
+                        issueCount = issueCount,
+                        shadowDiverged = shadowDiverged,
+                        qwertyDesign = qwertyDesign,
+                    )
+                }
             }.onFailure { err ->
                 logger.error("TELEMETRY_REVISION_FAILED err=${err.javaClass.simpleName}", err)
             }
@@ -772,7 +774,6 @@ class TelemetryRepository private constructor(context: Context) {
         private const val MAX_CONTEXT_CHARS = 128
         private const val MAX_SHOWN_SUMMARY_CHARS = 160
         private const val MAX_ACTIVE_WORD_CHARS = 64
-        private const val MAX_DRAFT_COMMIT_CHARS = 8_192
         private val WHITESPACE_RE = Regex("\\s+")
 
         /**

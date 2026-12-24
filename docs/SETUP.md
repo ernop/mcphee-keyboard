@@ -94,4 +94,8 @@ gitignored under `eval/data/`):
 ```bash
 ./scripts/pull-telemetry.sh
 python3 scripts/eval-telemetry.py eval/data/latest.db --export-cases eval/data/cases.json
+
+# message_revisions rows hold only what changed; this gives whole texts back to scripts and,
+# as a command, checks that every row still does (counts only)
+python3 scripts/message_revisions.py eval/data/latest.db
 ```

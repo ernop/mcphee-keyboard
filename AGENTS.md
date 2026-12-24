@@ -6,7 +6,7 @@ Kotlin + Rust JNI (ART AOT compiled + native `libharper_jni.so`, zero JavaScript
 offline slide QWERTY (`SwipeDecoder`), persistent manual-stop buffered voice dictation (`VoiceDictationController`),
 in-app `KeyboardTrainerActivity` (`DRILL` telemetry isolated from personal models), persistent SQLite clipboard
 history (text + images), a 21-layout canonical catalog (`C<N> = 26 - letterKeyCount`, geometry-only `geometry_id`,
-telemetry schema v8 `layout_lineage`, including lower-right `C15E Arc` and `C16E Arc` grouped and placed by
+telemetry `layout_lineage`, including lower-right `C15E Arc` and `C16E Arc` grouped and placed by
 `scripts/optimize-ergonomic-layout.py`), and a native McPhee engine (`HunspellDictionary` + `McPheeEngine` +
 `PersonalFormIndex` DB v3 personal style rules + offline Rust `harper-core 3.3` POS-tagged grammar engine via
 `HarperGrammarBridge`) over bundled Hunspell (`en_US` + `en_US_2026`), frequency (`en-30k`), bigram (`en-bigrams`),
