@@ -195,8 +195,8 @@ data class TrainingKeyStatRecord(
  *   `key_code`, `key_label` and the key box name the key a press ended on; `down_x/y` is where the finger
  *   went down. `key_changed` is 1 when that was on another key and the finger slid onto this one, 0 when it
  *   was on this key, NULL on a slide trace and before v9. A changed press has no canonical position.
- *   `rule_json` on the row of a key that ended a word (`boundary`, `enter`) is how the rule decided about
- *   that word (`RuleVerdict`); NULL where it was not asked, and before v10
+ *   `rule_json` on the row of a key that ended a word (`boundary`, `enter`, and `long_press` for a mark from a
+ *   popup) is how the rule decided about that word (`RuleVerdict`); NULL where it was not asked, and before v10
  * - `correction_events`: every auto-correct, suggestion accept, swipe, voice commit, McPhee fix,
  *   and revert/undo linked causally via `operation_id` and `target_operation_id` with monotonic
  *   timing, real `latency_ms`, active layout/config, and `outcome` / `error_code`: what the field

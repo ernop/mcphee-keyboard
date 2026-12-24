@@ -511,20 +511,24 @@ behind it: no mail was stored that the import can read, and the list was last ch
 **How far to trust it.** For builds that chose by the rule, the first lines of the report compare what today's code
 writes, knowing only what the phone knew, with what the build wrote. Where `rule_json` was recorded by the same version of
 the rule, they also say for how many words the likeliest other word is the same and how far the margins are apart. That
-shows an error in the replay before it changes a word. Of a word that Enter ended only these numbers are compared. Not
-compared at all are words typed with corrections switched off or on a screen whose width is not recorded, words with
-letters that came into the text in an unknown way, and suggestions tapped inside a word; the report counts them. No typing
-on a build that chose by the rule is recorded yet. The same comparison was made on 2026-12-23 for the rule before: run
-with each build's own code, the replay wrote the same for 1,200 of 1,207 words typed on builds 112, 134 and 187 and for
-about 99% of 5,611 on builds 35 and 49 (`SpaceReplayTest.kt` fitted into private copies of these builds; the repository
-has no script for it). In every build of the app `SpaceReplayTest.kt` also answers a small made-up recording, which
-`test_replay_space.py` makes.
+shows an error in the replay before it changes a word. Not compared are words typed with corrections switched off or on a
+screen whose width is not recorded, words with letters that came into the text in an unknown way, and suggestions tapped
+inside a word; the report counts them. No typing on a build that chose by the rule is recorded yet. The same comparison
+was made on 2026-12-23 for the rule before: run with each build's own code, the replay wrote the same for 1,200 of 1,207
+words typed on builds 112, 134 and 187 and for about 99% of 5,611 on builds 35 and 49 (`SpaceReplayTest.kt` fitted into
+private copies of these builds; the repository has no script for it). In every build of the app `SpaceReplayTest.kt` also
+answers a small made-up recording, which `test_replay_space.py` makes.
 
 Words are counted by layout family (one key per letter, ten letter keys, other boards with merged keys) and by
 what happened to them (`CLASSES` in `scripts/recorded_typing.py`). A word whose letters were fixed before Space
 is replayed as if it had been typed on: the presses before the first deletion, then those for the rest of the
 word, and only where the slip leaves no doubt about the rest (`typed_on`). In 18 of these 266 words the first
 letters had no slip after all.
+
+A word that Enter ended counts like one before Space, from the first build on whose Enter checks the word
+(`ENTER_CHECKS_FROM`). Older builds left it, and so does Enter in a field for addresses; of such a word only the
+decision that the phone recorded is compared. From the same build on a mark from a popup ends a word as well, and
+letters typed directly in front of another word are a word of their own.
 
 **What a wrong word costs** is measured on the recording: the extra seconds of a tapped suggestion and of a fix
 after Space, only at words that Space gets wrong (the method stands in the script under "what repairs cost"). The
@@ -535,7 +539,7 @@ Result of 2026-12-24 for all days, 11,072 words judged, 1,730 of them by the fil
 
 | Letter keys | Words | Space writes the word | or it is offered | Right letters changed | Known words changed | Repairs for 100 words |
 |---|---:|---:|---:|---:|---:|---:|
-| One per letter | 7,371 | 96.1% | 98.5% | 0.7% | 0.2% | 9.2 s (7.6 to 11.7) |
+| One per letter | 7,371 | 96.1% | 98.5% | 0.7% | 0.2% | 9.2 s (7.6 to 11.6) |
 | Ten | 2,398 | 96.7% | 98.8% | 0.6% | 0.3% | 21.4 s (13.2 to 38.7) |
 | Other merged keys | 1,303 | 94.5% | 97.6% | 1.4% | 0.3% | 16.8 s (11.0 to 29.7) |
 
