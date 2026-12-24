@@ -30,15 +30,14 @@ internal class EditMeter {
     /** The word being composed: every write sends it again as a whole. */
     private var composing = ""
 
+    /** The app's last report shows no span for [composing]: it dropped the word, or reports from before that write. */
+    private var spanInDoubt = false
+
     /** Characters the next write replaces besides [composing]: the selection. */
     private var selected = 0L
 
-    /**
-     * The app's own report. Where it shows no composing span, the next write adds all of its text,
-     * whatever the keyboard believes it is composing.
-     */
     fun onReport(selectionStart: Int, selectionEnd: Int, composingStart: Int) {
-        if (composingStart < 0) composing = ""
+        spanInDoubt = composingStart < 0
         onSelection(selectionStart, selectionEnd)
     }
 
@@ -85,8 +84,11 @@ internal class EditMeter {
     private fun write(text: CharSequence?, stillComposing: Boolean) {
         val next = text?.toString().orEmpty()
         val change = TextChange.between(composing, next)
-        add(inserted = change.inserted.visibleCount(), removed = change.removed.length + selected)
+        // Without its span the word stays, and the write adds all of its text.
+        val inserted = if (spanInDoubt) next else change.inserted
+        add(inserted = inserted.visibleCount(), removed = change.removed.length + selected)
         composing = if (stillComposing) next else ""
+        spanInDoubt = false
         selected = 0L
     }
 

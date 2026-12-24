@@ -47,6 +47,18 @@ class EditMeterTest {
     }
 
     @Test
+    fun aReportFromBeforeTheLastWriteDoesNotHideWhatTheNextOneReplaces() {
+        assertEquals(
+            "a word composed, then replaced, with the report of the blank before it in between", Mark(3, 3, 1),
+            counted({ onCommit(" ") }, { onCompose("a") }, { onReport(1, 1, composingStart = -1) }, { onCommit("to ") }),
+        )
+        assertEquals(
+            "the report that follows shows the span", Mark(2, 2, 0),
+            counted({ onCompose("a") }, { onReport(0, 0, -1) }, { onReport(1, 1, composingStart = 0) }, { onCompose("ab") }),
+        )
+    }
+
+    @Test
     fun blanksAreNoVisibleCharacters() {
         assertEquals(Mark(2, 2, 0), counted({ onCommit("a b") }, { onCommit(" \n\u200b") }))
     }
