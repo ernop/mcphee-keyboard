@@ -33,8 +33,8 @@ WIDTH_PX = 1000
 
 TABLES = """
     CREATE TABLE typing_sessions(id INTEGER PRIMARY KEY, started_at_ms, ended_at_ms, app_package, session_origin,
-        git_ref, version_code, qwerty_design, height_preset, profile, auto_cap_enabled, input_type, message_id, final_text,
-        content_withheld);
+        git_ref, version_code, qwerty_design, height_preset, profile, auto_correct_enabled, auto_cap_enabled, input_type,
+        message_id, final_text, content_withheld);
     CREATE TABLE key_events(id INTEGER PRIMARY KEY, session_id, ts_ms, event_type, key_code, key_label, canonical_x,
         canonical_y, down_x, down_y, key_center_x, key_center_y, key_width_px, key_height_px, kb_width_px, active_word_before,
         suggestions_json, word_seq, merged_chars, qwerty_design, geometry_id, survived, tap_token, key_changed, rule_json);
@@ -80,11 +80,19 @@ class Phone:
             self.close()
         self.now = max(self.now + 1000, at or 0)
         self.count += 1
+        self.message = session.pop("message_id", f"message {self.count}")
         self.layout, self.before, self.after = layout, "", ""
         self.session = self._add("typing_sessions", **{
             "started_at_ms": self.now, "app_package": "com.example.notes", "session_origin": "organic", "git_ref": "abc",
             "version_code": build, "qwerty_design": layout, "height_preset": "normal", "profile": "standard",
-            "auto_cap_enabled": 1, "input_type": 0x4001, "message_id": f"message {self.count}", **session})
+            "auto_correct_enabled": 1, "auto_cap_enabled": 1, "input_type": 0x4001, "message_id": self.message, **session})
+        return self
+
+    def switches(self, layout):
+        """Another layout is chosen in the same field: a new session of the same message."""
+        before, after = self.before, self.after
+        self.open(layout=layout, message_id=self.message)
+        self.before, self.after = before, after
         return self
 
     def close(self, **stored):
@@ -122,16 +130,16 @@ class Phone:
         return self
 
     def corrects(self, before, after, outcome="applied"):
-        """Space has changed the word before it."""
-        assert self.before.endswith(before + " ")
-        self.before = self.before[:-len(before) - 1] + after + " "
+        """The key just pressed, a Space say, has changed the word before it."""
+        assert self.before[:-1].endswith(before)
+        self.before = self.before[:-len(before) - 1] + after + self.before[-1]
         self._add("correction_events", session_id=self.session, ts_ms=self.now, kind="auto_correct", before_word=before,
                   after_word=after, outcome=outcome)
         return self
 
     def undoes(self, before, after):
         """Backspace takes the correction back, and the Space with it."""
-        assert self.before.endswith(before + " ")
+        assert self.before[:-1].endswith(before)
         self.now += 100
         self.before = self.before[:-len(before) - 1] + after
         self._add("correction_events", session_id=self.session, ts_ms=self.now, kind="auto_correct_reverted",
@@ -146,6 +154,14 @@ class Phone:
         self.before = self.before[:-len(before) - 1] + after + " "
         self._add("correction_events", session_id=self.session, ts_ms=self.now, kind="auto_correct_reverted",
                   before_word=before, after_word=after, context_after=" ", outcome="applied")
+        return self
+
+    def fixes(self, before, after):
+        """A correction offered for text further back is taken."""
+        self.now += 100
+        self.before = after.join(self.before.rsplit(before, 1))
+        self._add("correction_events", session_id=self.session, ts_ms=self.now, kind="issue_chip_accepted", before_word=before,
+                  after_word=after, outcome="applied")
         return self
 
     def picks(self, before, after, wait=100, **row):
@@ -220,7 +236,7 @@ class RecordingTest(unittest.TestCase):
     def replayed(self, saved=None, evidence=None):
         self.rebuild()
         return replay.Replay(self.recording, self.typist, self.boards, replay.own_records(self.phone.path),
-                             saved or {"custom_words": [], "contact_names": []},
+                             saved or replay.phone_words(None),
                              evidence or (lambda ts: {"typedLanguage": None, "words": [], "contacts": []}))
 
 
@@ -328,6 +344,16 @@ class WhatBecameOfAWordTest(RecordingTest):
         self.assertEqual([("two", "deleted and not typed again"), ("cat", "deleted and not typed again"),
                           ("something", "some of its letters have no recorded press")], left_out)
 
+    def test_letters_too_many_for_a_word_are_not_asked_about(self):
+        # 24 letters, the most the app looks at, with one too many before the word was fixed.
+        self.phone.open().type("wobbleglimmmerzorblatfish" + "<" * 14 + "erzorblatfish ")
+        self.assertEqual(([], [("wobbleglimmerzorblatfish", "too long for the app to take it for a word")]), self.judged())
+
+    def test_a_word_typed_on_two_layouts_is_left_out(self):
+        self.phone.open().type("we ca").switches("compact_16_astra").type("ts sat on").switches("qwerty_classic").type(" ")
+        self.assertEqual(([("kept", "we", "we"), ("kept", "sat", "sat")],
+                          [("cats", "typed on two layouts"), ("on", "typed on two layouts")]), self.judged())
+
     def test_a_word_no_key_deleted_is_not_called_deleted(self):
         self.phone.open().type("we met friday in town ").pauses(text="we met in town ").type("the lamp <<<<<")
         found, left_out = self.judged()
@@ -361,9 +387,8 @@ class WhatBecameOfAWordTest(RecordingTest):
     def test_letters_that_never_end_as_a_word_are_counted(self):
         self.phone.open().type("yes\nno")
         self.phone.open().type("ok dro<<<<")
-        self.assertEqual([("kept", "ok", "ok")], self.judged()[0])
-        self.assertEqual([("ended by Enter", 3), ("the field was left without a Space behind it", 2),
-                          ("deleted before the word was finished", 3)],
+        self.assertEqual(([("kept", "ok", "ok")], [("yes", "ended by Enter")]), self.judged())
+        self.assertEqual([("the field was left without a Space behind it", 2), ("deleted before the word was finished", 3)],
                          [(attempt.why, attempt.letters) for attempt in self.typist.unfinished])
 
     def test_a_sent_message_is_not_a_deleted_one(self):
@@ -459,6 +484,26 @@ class WhatTheKeyboardRememberedTest(RecordingTest):
         self.assertEqual([True] * 5, [letter["whole"] for letter in typed["house"]["held"]])
         self.assertIn("or", typed)
 
+    def test_a_fix_puts_whole_words_in(self):
+        # Also the letters beside it that were typed: together they are the word that was meant.
+        self.phone.open().type("greenhosue ").fixes("hosue", "house").pauses(caret=0).pauses(caret=10).type("s")
+        self.phone.pauses(caret=11).type(" ")
+        self.rebuild()
+        self.assertEqual([("greenhouses", [True] * 10 + [False])],
+                         [(word.typed, [letter.whole for letter in word.held]) for word in self.typist.messages[0].words[1:]])
+        service = (SCRIPT_DIR.parent / "app/src/main/java/com/fuseki/mcpheekeyboard/KeyboardService.kt").read_text(encoding="utf-8")
+        self.assertEqual([], [kind for kind in recorded._WHOLE_WORDS if f'kind = "{kind}"' not in service])
+
+    def test_the_places_of_another_layout_are_forgotten(self):
+        self.phone.open().type("ca").type("t", event_type="long_press").type(" do").switches("compact_16_astra").type("g on")
+        # The caret goes back to the first word, whose picked letter is still known, and on to a word typed since.
+        self.phone.pauses(caret=3).type("s ").pauses(caret=len("cats  dog")).type("s ")
+        self.rebuild()
+        words = {word.typed: word for word in self.typist.messages[0].words}
+        self.assertEqual([(False, False), (False, False), (False, True), (True, False)],
+                         [(p.x is not None, p.chosen) for p in words["cats"].held])
+        self.assertEqual([False, False, True], [p.x is not None for p in words["dog"].held])
+
     def test_a_slid_press_has_no_place(self):
         self.phone.open().type("ca").type("t", key_changed=1).type(" ")
         _, typed = self.questions()
@@ -474,7 +519,8 @@ class WhatTheKeyboardRememberedTest(RecordingTest):
             days.append(ts)
             return {"typedLanguage": None, "words": [f"word of day {len(days)}"], "contacts": []}
 
-        saved = {"custom_words": [(START + HOUR // 2, "glimmerbox")], "contact_names": [(START + 2 * HOUR, "Zyx")]}
+        saved = {"custom_words": [(START + HOUR // 2, "glimmerbox")], "contact_names": [(START + 2 * HOUR, "Zyx")],
+                 "ignored_words": [(START + 2 * HOUR, "quorl")]}
         asked, _ = self.questions(saved=saved, evidence=evidence)
         first, second, third = asked.groups.values()
         starts = [s["started_at_ms"] for s in self.recording.sessions]
@@ -490,13 +536,23 @@ class WhatTheKeyboardRememberedTest(RecordingTest):
         known = list(asked.words.values())
         self.assertEqual([["word of day 1"], ["glimmerbox", "word of day 1"], ["glimmerbox", "word of day 2"]],
                          [known[g["words"]]["words"] for g in (first, second, third)])
-        self.assertEqual([[], [], ["Zyx"]], [known[g["words"]]["contacts"] for g in (first, second, third)])
+        for part, word in (("contacts", "Zyx"), ("ignored", "quorl")):
+            self.assertEqual([[], [], [word]], [known[g["words"]][part] for g in (first, second, third)])
 
     def test_a_word_changed_back_is_named_with_the_next_ones(self):
         self.phone.open().type("kno ").corrects("kno", "know").undoes("know", "kno").type(" it ")
         self.phone.open().type("dog ")
         _, asked = self.questions()
         self.assertEqual([[], ["kno"], []], [asked[word]["takenBack"] for word in ("kno", "it", "dog")])
+
+    def test_letters_changed_back_after_enter_stay_too(self):
+        self.phone.open().type("teh\n").corrects("teh", "the").undoes("the", "teh").type(" dog ")
+        self.phone.open().type("see teh\n", **recorded_as("teh", "the", 2.5)).corrects("teh", "the").pauses()
+        self.rebuild()
+        self.assertEqual([("teh", "enter", set()), ("teh", "space", {"teh"}), ("dog", "space", {"teh"})],
+                         [(word.typed, word.how, set(word.taken_back)) for word in self.typist.messages[0].words])
+        self.assertEqual("see the\n", self.typist.messages[1].field.text())
+        self.assertEqual(verdict("teh", "the", 2.5), self.typist.messages[1].words[-1].verdict)
 
     def test_letters_tapped_as_typed_stay_like_a_word_changed_back(self):
         self.phone.open().type("Teh").picks("Teh", "Teh").type("on ").type("hosue").picks("hosue", "house").type("it ")
@@ -618,13 +674,13 @@ class TheKotlinHalfTest(RecordingTest):
         opens().type("inbthe blk zorblst wobblefisg ")
         # The same letters with a press between two keys, a correction that is undone, a slip that only Space corrects.
         opens().type("so").type("n", off=(0.45, 0.0)).type("e ").type("s", off=(0.45, 0.0)).type("one ")
-        phone.type("teh ").corrects("teh", "the").undoes("the", "teh").type(" teh is yhe is yhe.")
+        phone.type("teh ").corrects("teh", "the").undoes("the", "teh").type(" teh is housr is housr.")
         opens(astra).type("imimmqqdoa it is qqaa ")
         opens(astra).type("doaqs qqaa ")
-        # Until the next day two words are saved on the phone, and a mail is sent.
-        saved = {"custom_words": [(phone.now, "zorblat")], "contact_names": [(phone.now, "Wexa")]}
+        # Until the next day two words are saved on the phone and one is to be ignored, and a mail is sent.
+        saved = {"custom_words": [(phone.now, "zorblat")], "contact_names": [(phone.now, "Wexa")], "ignored_words": [(phone.now, "housr")]}
         self.has_sent((phone.now, "My wobblefish is here. The wobblefish was red. " + "We saw foxes. " * 20))
-        opens(at=day + 24 * HOUR).type("zorblst wobblefisg ")
+        opens(at=day + 24 * HOUR).type("zorblst wobblefisg housr ")
         # The word before one counts, also where the keyboard has to read it from the text, here because the app has put
         # "a" in the place of the last "to". A picked letter stays.
         opens(astra).type("doaqs qqaa a yqaq to yqaq to ").pauses("doaqs qqaa a yqaq to yqaq a ", caret=0).pauses().type("yqaq to ")
@@ -733,12 +789,12 @@ class CountsTest(RecordingTest):
         self.assertTrue(13 <= low <= 26 and 117 <= high <= 143, (low, high))
 
     def test_every_letter_is_accounted_for(self):
-        self.phone.open().type("cat sta <<<<sat ").type("gone <<<<<").pauses().type("yes\n")
+        self.phone.open().type("cat sta <<<<sat ").type("gone <<<<<").pauses().type("yes\nno")
         cases = self.rebuild()
         covered = replay.coverage(self.typist.messages[0].words, cases, self.left_out, self.typist.unfinished, self.recording.left_out)
-        self.assertEqual({"judged": 6, "new attempts": 3, "left out": 4, "never ended as a word": 3}, dict(covered["letters"]))
-        self.assertEqual({"deleted and not typed again": 1}, dict(covered["words_left_out"]))
-        self.assertEqual({"ended by Enter": 1}, dict(covered["attempts_left_out"]))
+        self.assertEqual({"judged": 6, "new attempts": 3, "left out": 7, "never ended as a word": 2}, dict(covered["letters"]))
+        self.assertEqual({"deleted and not typed again": 1, "ended by Enter": 1}, dict(covered["words_left_out"]))
+        self.assertEqual({"the field was left without a Space behind it": 1}, dict(covered["attempts_left_out"]))
 
 
 class RunTest(RecordingTest):
@@ -817,7 +873,7 @@ class WholeRunTest(RunTest):
         self.two_days()
         _, printed = self.run_script()
         for line in ("no sent mail: none is fetched that the import can read", "no overrides.json",
-                     "not the words and names saved on the phone: --phone-words is not given"):
+                     "not the words and names saved or ignored on the phone: --phone-words is not given"):
             self.assertIn(f"\n  {line}\n", printed)
         self.has_sent((START + HOUR, "The first."), (START + 25 * HOUR, "The second."), (None, "The third."))
         self.decides_at(START + 12 * HOUR, "zorblat")
@@ -825,14 +881,16 @@ class WholeRunTest(RunTest):
             for table in ("custom_words", "contact_names"):
                 con.execute(f"CREATE TABLE {table}(created_at_ms, display)")
                 con.execute(f"INSERT INTO {table} VALUES (?, 'Quorl')", (START,))
+            con.execute("CREATE TABLE ignored_words(created_at_ms, word_lower)")
+            con.execute("INSERT INTO ignored_words VALUES (?, 'zorp')", (START,))
             con.commit()
         _, printed = self.run_script("--phone-words", self.folder / "words.db", "--json", self.folder / "counts.json")
         for line in ("1 sent mails, each from when it was sent. 1 without a time are left out",
                      "overrides.json from its last change on, 2026-12-20 21:00: for 1 of the words. When its entries were made "
-                     "is not recorded", "2 words and names saved on the phone, each from when it was saved"):
+                     "is not recorded", "3 words and names saved or ignored on the phone, each from then on"):
             self.assertIn(f"\n  {line}\n", printed)
         known = json.loads((self.folder / "counts.json").read_text(encoding="utf-8"))["known"]
-        self.assertEqual((1, 1, 2), (known["mail"]["messages_used"], known["words_with_overrides"], known["saved_on_phone"]))
+        self.assertEqual((1, 1, 3), (known["mail"]["messages_used"], known["words_with_overrides"], known["saved_on_phone"]))
 
     def test_the_report_says_on_what_it_rests(self):
         self.phone.open().type("one two ")
@@ -848,6 +906,19 @@ class WholeRunTest(RunTest):
         self.assertIn("\nNot counted: 1 sessions of the whole recording (1 practice in the keyboard's own app).\n", printed)
         covered = json.loads((self.folder / "counts.json").read_text(encoding="utf-8"))["coverage"]
         self.assertEqual({"the width of its layout is not recorded": 1}, covered["words_left_out"])
+
+    def test_words_that_the_build_decided_otherwise_are_not_compared(self):
+        self.phone.open().type("one ").pauses("one bird").type(" ")  # "bird" was pasted, or the app put it in
+        self.phone.open(auto_correct_enabled=0).type("two three ")
+        self.phone.open(auto_correct_enabled=0, git_ref="before the rule", build=190).type("four ")
+        self.phone.close()
+        _, printed = self.run_script("--json", self.folder / "counts.json")
+        self.assertIn("  build 200: the same for 1 of 1 words (100.0%; 1 on QWERTY). ", printed)
+        self.assertIn("\n  3 words of such builds are not compared: 2 corrections were switched off, 1 how some of its letters came "
+                      "into the text is not recorded\n", printed)
+        counts = json.loads((self.folder / "counts.json").read_text(encoding="utf-8"))
+        self.assertEqual({"corrections were switched off": 2, "how some of its letters came into the text is not recorded": 1},
+                         counts["not_compared"])
 
     def test_the_report_says_how_near_the_replay_is_to_the_phone(self):
         self.verdicts = {"teh": verdict("teh", "the", 2.75), "hosue": verdict("hosue", "house", 0.5)}

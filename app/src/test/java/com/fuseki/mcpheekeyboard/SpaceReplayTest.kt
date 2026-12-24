@@ -90,6 +90,7 @@ class SpaceReplayTest {
     private class Words(
         val words: List<String>,
         val contacts: List<String>,
+        val ignored: List<String>,
         /** What an import from the computer would have sent by then, or null for none. */
         val typedLanguage: String?,
     ) {
@@ -261,10 +262,10 @@ class SpaceReplayTest {
             imimmqqdoa my qqaa -> imimmqqdoa my reach
             one fell -> one fell
             inbthe blk zorblst wobblefisg -> in the block zorblst wobblefisg
-            sone sone teh teh is yhe is yhe -> some done the teh is the is the
+            sone sone teh teh is housr is housr -> some done the teh is house is house
             imimmqqdoa it is qqaa -> glimmerbox it is reach
             doaqs qqaa -> boxes reach
-            zorblst wobblefisg -> zorblat wobblefish
+            zorblst wobblefisg housr -> zorblat wobblefish housr
             doaqs qqaa a yqaq to yqaq yqaq to yqaq -> foxes Wexa a year to hear year to year
             iomd iomd too to too -> gold golf top to too
             my Dqian -> my Brian
@@ -330,7 +331,7 @@ class SpaceReplayTest {
         fun learn(group: Group) {
             fun byKey(words: List<String>) = words.associateBy { it.lowercase(Locale.US) }
             val saved = recording.words[group.words]
-            suggester.updateUserLists(saved.words, emptyList(), saved.contacts)
+            suggester.updateUserLists(saved.words, saved.ignored, saved.contacts)
             forms = PersonalKnowledgeSnapshot(customWords = byKey(saved.words), contactNames = byKey(saved.contacts)).formIndex
             val calibration = TouchCalibration.buildProfile(
                 group.letterPresses.map {

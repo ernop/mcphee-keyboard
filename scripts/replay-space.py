@@ -268,13 +268,15 @@ def own_records(phone_db: Path) -> Records:
 
 
 def phone_words(path: Optional[Path]) -> Dict[str, List[Tuple[int, str]]]:
-    """The words and names saved on the phone, with when they were saved: its mcphee_personal_knowledge.db."""
+    """The words and names saved on the phone and the words to ignore there, each with when that was said: its
+    mcphee_personal_knowledge.db."""
+    tables = {"custom_words": "display", "contact_names": "display", "ignored_words": "word_lower"}
     if path is None:
-        return {"custom_words": [], "contact_names": []}
+        return {table: [] for table in tables}
     con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     try:
-        return {table: con.execute(f"SELECT created_at_ms, display FROM {table} ORDER BY 1").fetchall()
-                for table in ("custom_words", "contact_names")}
+        return {table: con.execute(f"SELECT created_at_ms, {column} FROM {table} ORDER BY 1").fetchall()
+                for table, column in tables.items()}
     finally:
         con.close()
 
@@ -402,7 +404,7 @@ class Replay:
             known = self.evidence(self.first_of_day[day]) if day else {"typedLanguage": None, "words": [], "contacts": []}
             on_phone = {table: [shown for _, shown in rows[:saved[table]]] for table, rows in self.saved.items()}
             self.words[key] = {**known, "words": on_phone["custom_words"] + known["words"],
-                               "contacts": on_phone["contact_names"] + known["contacts"]}
+                               "contacts": on_phone["contact_names"] + known["contacts"], "ignored": on_phone["ignored_words"]}
         return list(self.words).index(key)
 
     def _group(self, session: sqlite3.Row, as_then: bool) -> dict:
@@ -738,6 +740,19 @@ def by_chance(won: int, lost: int) -> float:
     return min(1.0, 2 * sum(math.comb(n, k) for k in range(min(won, lost) + 1)) / 2 ** n)
 
 
+def why_not_comparable(word: typing_log.Word, session: sqlite3.Row, boards: Boards) -> Optional[str]:
+    """Why the app cannot be asked again what a build with the rule made of this word."""
+    if word.how == "pick inside":
+        return "a suggestion was tapped with the caret inside the word"
+    if word.board not in boards.width:
+        return "the width of its layout is not recorded"
+    if session["auto_correct_enabled"] == 0:
+        return "corrections were switched off"
+    if any(press is None and not held.whole for press, held in zip(word.presses, word.held)):
+        return "how some of its letters came into the text is not recorded"  # a pasted word stays, and any other need not
+    return None
+
+
 def compare(words: List[Tuple[typing_log.Word, dict]]) -> Dict[int, Counter[str]]:
     """By build: how often the replayed Space writes what the build wrote then, in all and for the words
     the build changed, and on how many words of each layout family that rests."""
@@ -793,7 +808,7 @@ def in_seconds(price: dict) -> str:
     return f"{price['seconds']:.2f} s ({price['range'][0]:.2f} to {price['range'][1]:.2f})"
 
 
-def report(found, row_marks, typed, prices, agreement, weighed_then, covered, truth, known) -> None:
+def report(found, row_marks, typed, prices, agreement, not_compared, weighed_then, covered, truth, known) -> None:
     if agreement:
         print("Today's code, knowing what the recorded build knew, against what a build that chose by the rule too did at Space:")
     for build, n in sorted(agreement.items()):
@@ -801,6 +816,9 @@ def report(found, row_marks, typed, prices, agreement, weighed_then, covered, tr
         print(f"  build {build}: the same for {n['same']} of {n['words']} words ({n['same'] / n['words']:.1%}; {boards}). "
               f"Of the {n['changed_then']} the build changed, {n['changed_alike']} are changed to the same word; "
               f"{n['changed_only_now']} others are changed only now")
+    if not_compared:
+        print(f"  {sum(not_compared.values())} words of such builds are not compared: "
+              + ", ".join(f"{n} {why}" for why, n in not_compared.most_common()))
     if weighed_then["recorded"]:
         off = weighed_then["margin_off"]
         print(f"  The phone recorded how the rule weighed {weighed_then['recorded']} words, {weighed_then['by_this_version']} of "
@@ -846,9 +864,9 @@ def report(found, row_marks, typed, prices, agreement, weighed_then, covered, tr
     else:
         print("  no overrides.json")
     if known["saved_on_phone"] is None:
-        print("  not the words and names saved on the phone: --phone-words is not given")
+        print("  not the words and names saved or ignored on the phone: --phone-words is not given")
     else:
-        print(f"  {known['saved_on_phone']} words and names saved on the phone, each from when it was saved")
+        print(f"  {known['saved_on_phone']} words and names saved or ignored on the phone, each from then on")
     words, letters = covered["words"], covered["letters"]
     print(f"\n{sum(letters.values())} letters typed: "
           + ", ".join(f"{share(n, sum(letters.values())).strip()} {what}" for what, n in letters.most_common()) + ".")
@@ -961,7 +979,7 @@ def add_inputs(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--private-dir", type=Path, default=backfill.DEFAULT_OUT_DIR,
                         help="Folder with the sent-mail cache and overrides.json")
     parser.add_argument("--phone-words", type=Path, help="A copy of the phone's mcphee_personal_knowledge.db: the words and "
-                        "names saved on it. Without it they are unknown and some recorded decisions cannot be repeated")
+                        "names saved or ignored on it. Without it they are unknown and some recorded decisions cannot be repeated")
     parser.add_argument("--truth", type=Path, metavar="FILE", help="The words that were really meant, as JSON lines: "
                         '{"session": 1, "ts": 2, "typed": "teh", "accepted": ["the"], "kind": "slip"}, with the first three as '
                         f"in the file of --candidates, and the kind one of {', '.join(TRUTH_KINDS)}. A word that is not in it "
@@ -1026,9 +1044,15 @@ def main() -> int:
         return (first is None or ts >= first) and (end is None or ts < end)
 
     words = [word for message in typist.messages for word in message.words if in_period(word.ts, word.board.family)]
-    decided = {replay.ask(word, word, as_then=True): word for word in words
-               if word.how in ("space", "pick") and word.board in recorded.boards.width
-               and recorded.boards.had_the_rule(replay.sessions[word.session]["git_ref"])}
+    decided, not_compared = {}, collections.Counter()
+    for word in words:
+        session = replay.sessions[word.session]
+        if recorded.boards.had_the_rule(session["git_ref"]):
+            why = why_not_comparable(word, session, recorded.boards)
+            if why:
+                not_compared[why] += 1
+            else:
+                decided[replay.ask(word, word, as_then=True)] = word
     if not any(in_period(case.word.ts, case.word.board.family) for case, _ in recorded.asked.values()):
         print("No words typed in this period.", file=sys.stderr)
         return 1
@@ -1050,7 +1074,7 @@ def main() -> int:
     typed = {family: (min(moments), max(moments)) for family, moments in times.items()}
     known = origins(recorded.evidence, recorded.saved if args.phone_words else None, [
         replay.first_of_day[day_of(replay.sessions[word.case.word.session]["started_at_ms"])] for word in judged])
-    report(found, row_marks, typed, prices, agreement, weighed_then, covered, by, known)
+    report(found, row_marks, typed, prices, agreement, not_compared, weighed_then, covered, by, known)
     comparison = None
     if args.against:
         here = {id_of(word.case) for word in judged}
@@ -1072,7 +1096,8 @@ def main() -> int:
             "candidates": weighed(word, answers.evidence, rule)} for word in judged))
     if args.json:
         counts = {"period_ms": period, "typed_ms": typed, "classes": found, "row_and_space": row_marks, "repairs": prices,
-                  "agreement": agreement, "verdicts": weighed_then, "coverage": covered, "judged": by, "known": known,
+                  "agreement": agreement, "not_compared": not_compared, "verdicts": weighed_then, "coverage": covered,
+                  "judged": by, "known": known,
                   "against": comparison, "microseconds": spent}
         args.json.parent.mkdir(parents=True, exist_ok=True)
         args.json.write_text(json.dumps(counts, indent=1) + "\n", encoding="utf-8")

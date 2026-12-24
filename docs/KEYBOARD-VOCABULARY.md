@@ -449,7 +449,7 @@ The report says how many words were judged by the file and how many by what stoo
 
 - the words before it, and from the phone's own records what it had learned about words and touches when it last
   read them (at the start of a session, at most once a minute);
-- the words and names saved on the phone, each from when it was saved. Without `--phone-words` they are unknown;
+- the words and names saved or ignored on the phone, each from then on. Without `--phone-words` they are unknown;
 - an import from the computer as of that morning: the text typed on the phone and the words corrected by hand
   until then, and mail from when it was sent. Mail without a time is left out. `overrides.json` keeps no dates,
   so it counts from its last change on and is unknown before.
@@ -472,7 +472,9 @@ behind it: no mail was stored that the import can read, and the list was last ch
 **How far to trust it.** For builds that chose by the rule, the first lines of the report compare what today's code
 writes, knowing only what the phone knew, with what the build wrote. Where `rule_json` was recorded by the same version of
 the rule, they also say for how many words the likeliest other word is the same and how far the margins are apart. That
-shows an error in the replay before it changes a word. Words that Enter ended are recorded but not compared. No typing
+shows an error in the replay before it changes a word. Of a word that Enter ended only these numbers are compared. Not
+compared at all are words typed with corrections switched off or on a screen whose width is not recorded, words with
+letters that came into the text in an unknown way, and suggestions tapped inside a word; the report counts them. No typing
 on a build that chose by the rule is recorded yet. The same comparison was made on 2026-12-23 for the rule before: run
 with each build's own code, the replay wrote the same for 1,200 of 1,207 words typed on builds 112, 134 and 187 and for
 about 99% of 5,611 on builds 35 and 49 (`SpaceReplayTest.kt` fitted into private copies of these builds; the repository

@@ -111,7 +111,8 @@ class Press:
     key_id: int  # its row in key_events
     chosen: bool = False  # the letter was picked with a long press
     slid: bool = False  # the finger went down on another key
-    whole: bool = False  # no press: the letter came with its whole word, from a suggestion, a swipe or dictation
+    whole: bool = False  # no press: the letter came with its whole word, from a suggestion, a swipe or a paste, say
+    board: Optional[Board] = None  # where the place is
 
     @property
     def known(self) -> bool:
@@ -166,6 +167,16 @@ class FieldText:
                 break
             run.append(c)
         return run
+
+    def with_whole_words(self, chars: List[Char]) -> str:
+        """The text of `chars` with the rest of the words that it begins and ends in."""
+        alive = self.alive()
+        first, last = alive.index(chars[0]), alive.index(chars[-1])
+        while first and not alive[first - 1].ch.isspace():
+            first -= 1
+        while last + 1 < len(alive) and not alive[last + 1].ch.isspace():
+            last += 1
+        return "".join(c.ch for c in alive[first:last + 1])
 
     def before(self, limit: int = KEPT_BEFORE_CARET) -> str:
         return "".join(c.ch for c, _ in zip(self._walk(-1), range(limit)))[::-1]
@@ -333,8 +344,16 @@ class PressBuffer:
 
     def put_whole(self, text: str) -> None:
         self.clear()
-        for word in text.split(" ") + WORDS.findall(text):
+        for word in text.split() + WORDS.findall(text):
             self._keep([Press(ch, None, None, 0, 0, whole=True) for ch in word])
+
+    def forget_places(self) -> None:
+        """The letters are typed on another board from now on, whose keys lie elsewhere."""
+        def without(word: List[Press]) -> List[Press]:
+            return [replace(press, x=None, y=None) for press in word]
+
+        self.presses, self.after_caret = without(self.presses), without(self.after_caret)
+        self.kept = {text: without(word) for text, word in self.kept.items()}
 
     def clear(self) -> None:
         self._keep(self._letters() + self.after_caret)
@@ -387,7 +406,7 @@ class Word:
     session: int
     build: int
     board: Board
-    how: str  # "space": Space or punctuation, "pick": a suggestion
+    how: str  # "space": Space or punctuation, "enter", "pick": a suggestion
     boundary: str
     ts: int
     typed: str
@@ -493,6 +512,8 @@ class Typist:
         if not same_field:
             self.leave_field()
             self.new_field()
+        elif board is not self.board:
+            self.buffer.forget_places()
         self.id, self.build, self.board = row["id"], row["version_code"], board
         self.texts_recorded = row["message_id"] is not None  # from build 63 on
         self.last_kind, self.last_ts = "", 0
@@ -631,7 +652,7 @@ class Typist:
 
     def key_tap(self, r, ts: int, label: str, chosen: bool = False) -> None:
         if len(label) == 1 and label in WORD_CHARS:
-            press = Press(label, r["canonical_x"], r["canonical_y"], ts, r["id"], chosen, slid(r))
+            press = Press(label, r["canonical_x"], r["canonical_y"], ts, r["id"], chosen, slid(r), board=self.board)
             self.type_letter(Char(label, ts, press))
             return
         if self.field.run_before():
@@ -687,8 +708,8 @@ class Typist:
         self.drop_attempt("edited in the middle")
 
     def key_enter(self, r, ts: int, label: str) -> None:
-        if self.field.run_before():
-            self.drop_attempt("ended by Enter")
+        self.read_field(ts)
+        self.finish("enter", "\n", self.field.active_word(), r, ts)
         self.buffer.clear()
         self.field.write("\n", ts)
 
@@ -718,12 +739,7 @@ class Typist:
             self.correct_word(self.field.run_before() + self.field.run_after(), shown, ts)
             self.buffer.clear()
             active = self.field.active_word()
-        if active and not self.field.run_after() and label in CHECKED_BOUNDARIES:
-            word = self.end_word("space", label, active, ts)
-            word.offered = tuple(json.loads(r["suggestions_json"] or "[]"))
-            word.verdict = recorded_verdict(r)
-        else:
-            self.drop_attempt("the caret stood inside the word" if active else "ended by another character")
+        self.finish("space", label, active if label in CHECKED_BOUNDARIES else None, r, ts)
         if label == " ":
             self.buffer.add_space()
         else:
@@ -734,6 +750,15 @@ class Typist:
         pass
 
     key_boundary_absorbed = key_backspace_swipe = key_ignored
+
+    def finish(self, how: str, boundary: str, active: Optional[List[Char]], r, ts: int) -> None:
+        """This key ends the word at the caret, when there is one and the caret is behind it."""
+        if not active or self.field.run_after():
+            self.drop_attempt("the caret stood inside the word" if active else "ended by another character")
+            return
+        word = self.end_word(how, boundary, active, ts)
+        word.offered = tuple(json.loads(r["suggestions_json"] or "[]"))
+        word.verdict = recorded_verdict(r)
 
     def end_word(self, how: str, boundary: str, active: List[Char], ts: int) -> Word:
         typed = "".join(c.ch for c in active)
@@ -774,6 +799,7 @@ class Typist:
 
     def taken_back_by_hand(self, before: str, after: str, left: str, ts: int) -> None:
         """A tap on the typed letters leaves what ended the word (`left`); Backspace takes it along."""
+        self.keep(after)
         alive = [c for c in self.field.chars[:self.field.caret] if c.alive]
         text = "".join(c.ch for c in alive)
         end = next((n for n in (len(text) - 1, len(text)) if n >= 0 and text[:n].endswith(before)), None)
@@ -795,7 +821,6 @@ class Typist:
             char.press = press
         if word:
             word.chars = word.chars + new
-        self.keep(after)
         self.follows_text = False
 
     def keep(self, word: str) -> None:
@@ -823,8 +848,7 @@ class Typist:
     def other_edit(self, kind: str, before: str, after: str, ts: int) -> None:
         self.drop_attempt("changed in another way")
         self.forget_caret()
-        if kind in _WHOLE_WORDS:
-            self.buffer.put_whole(after)
+        put_in = after
         if kind in ("next_word_accepted", "voice_commit"):
             touching = self.field.before(1)
             self.field.write((" " if touching and not touching.isspace() else "") + after + " ", ts)
@@ -833,9 +857,12 @@ class Typist:
             if at >= 0:
                 old = self.field.alive()[at:at + len(before)]
                 new = self.field.replace(old, after, ts)
+                put_in = self.field.with_whole_words(new)
                 word = next((w for w in reversed(self.message.words) if any(c in w.chars for c in old)), None)
                 if word:
                     word.chars = word.chars + new
+        if kind in _WHOLE_WORDS:
+            self.buffer.put_whole(put_in)
 
     def panel(self, control: str, ts: int) -> None:
         if control == "utility_clear_all":
@@ -847,7 +874,9 @@ class Typist:
 
 
 _LETTER_KEYS = ("tap", "long_press", "backspace")
-_WHOLE_WORDS = ("next_word_accepted", "voice_commit", "swipe_alt_accepted", "cross_space_merge")  # TapStreamBuffer.putWhole
+# What puts words into the text in one piece (FieldTyping.putIn), besides the suggestions and swipes.
+_WHOLE_WORDS = frozenset(("next_word_accepted", "voice_commit", "swipe_alt_accepted", "cross_space_merge", "backward_fix_accepted",
+                          "backward_alt_accepted", "issue_chip_accepted", "panel_fix_accepted", "fix_all_accepted"))
 _TYPING_KEYS = frozenset(name[4:] for name in vars(Typist) if name.startswith("key_")) - {"ignored"}
 
 
@@ -1134,6 +1163,8 @@ def typed_on(word: Word) -> Optional[Tuple[str, List[Press]]]:
 
 def classify(word: Word) -> Tuple[Optional[str], str]:
     """(class, the word that was meant), or (None, why the word is left out)."""
+    if word.how == "enter":  # judged is what Space writes, and Enter leaves some words that Space changes
+        return None, "ended by Enter"
     if word.fate == "deleted":
         return None, "deleted and not typed again"
     if word.fate == "missing":  # cut or cleared, or typed at another place than the recording tells
@@ -1143,6 +1174,8 @@ def classify(word: Word) -> Tuple[Optional[str], str]:
     board, typed, written, end = word.board, word.typed, word.written, word.end
     if any(p is None or (p.x is None and not p.slid) for p in word.presses):
         return None, "some of its letters have no recorded press"
+    if any(p.board is not board for p in word.presses):
+        return None, "typed on two layouts"
     stayed = same_word(end, written)
     if word.fate == "run together":
         return None, "run together with another word in the end"
@@ -1186,5 +1219,8 @@ def cases_of(messages: List[Message]) -> Tuple[List[Case], List[Tuple[Word, str]
                 typed, presses = on
                 before = (before[:len(before) - len(word.typed)] + typed)[-KEPT_BEFORE_CARET:]
                 held = list(presses)
+            if len(typed) > MAX_ACTIVE_WORD:
+                left_out.append((word, "too long for the app to take it for a word"))
+                continue
             cases.append(Case(word, kind, meant, typed, before, presses, held))
     return cases, left_out
