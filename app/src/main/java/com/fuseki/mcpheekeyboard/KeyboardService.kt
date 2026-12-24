@@ -95,6 +95,7 @@ import com.fuseki.mcpheekeyboard.telemetry.DevicePostureTracker
 import com.fuseki.mcpheekeyboard.telemetry.FeedbackLatencyClock
 import com.fuseki.mcpheekeyboard.telemetry.LayoutTelemetryStats
 import com.fuseki.mcpheekeyboard.telemetry.MessageIdentity
+import com.fuseki.mcpheekeyboard.telemetry.RecordingProblem
 import com.fuseki.mcpheekeyboard.telemetry.TapSurvivalTracker
 import com.fuseki.mcpheekeyboard.telemetry.TelemetryIds
 import com.fuseki.mcpheekeyboard.telemetry.TelemetryRepository
@@ -840,6 +841,7 @@ class KeyboardService :
             layoutSwitcherBarView?.setCatalogExpanded(true)
             showTransientNotice("Layout '$retiredNotice' was retired; using ${prefsStore.qwertyDesign.shortLabel}")
         }
+        telemetryRepository?.problem?.value?.let(::showRecordingProblem)
         applyPrefsToViews()
         refreshTouchCalibrationAsync(force = false)
         applyLightNavigationBar()
@@ -1133,6 +1135,10 @@ class KeyboardService :
             previewFilePath = null,
         )
         closeTelemetrySession(ic = null, captureFinalText = false, closeReason = reason)
+    }
+
+    private fun showRecordingProblem(problem: RecordingProblem) {
+        if (prefsStore.telemetryEnabled) showTransientNotice(problem.notice)
     }
 
     private fun shouldRecordTelemetry(): Boolean =
@@ -1543,7 +1549,9 @@ class KeyboardService :
         if (unlockedServicesStarted) return
         unlockedServicesStarted = true
 
-        telemetryRepository = TelemetryRepository.getInstance(this)
+        val recording = TelemetryRepository.getInstance(this)
+        telemetryRepository = recording
+        serviceScope.launch { recording.problems.collect { showRecordingProblem(it) } }
         // Before any typing: a draft older builds left in device-protected storage moves out now.
         voiceDraftStore.adoptLegacyDraft(prefsStore)
         SwipeEngineHolder.subscribePersonalKnowledgeIfUnlocked(this)

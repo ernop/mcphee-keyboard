@@ -2,7 +2,6 @@ package com.fuseki.mcpheekeyboard
 
 import com.fuseki.mcpheekeyboard.telemetry.SnapshotExportResult
 import com.fuseki.mcpheekeyboard.telemetry.TelemetryRepository
-import com.fuseki.mcpheekeyboard.telemetry.TelemetryRepository.UiEventSessionResolution
 import com.fuseki.mcpheekeyboard.telemetry.TelemetryStats
 import com.fuseki.mcpheekeyboard.telemetry.TelemetrySchema
 import com.fuseki.mcpheekeyboard.telemetry.TelemetryStore
@@ -38,7 +37,7 @@ class TelemetrySnapshotAndFencingTest {
     @Test
     fun sessionlessUiEventsStoreMetadataOnly() {
         val sessionless = TelemetryRepository.fenceUiEventFields(
-            resolution = UiEventSessionResolution.Sessionless,
+            sessionId = null,
             messageId = "msg_1",
             proseSummary = "teh->the",
             settingSummary = null,
@@ -50,7 +49,7 @@ class TelemetrySnapshotAndFencingTest {
         assertNull(sessionless.activeWord)
 
         val sessionlessSetting = TelemetryRepository.fenceUiEventFields(
-            resolution = UiEventSessionResolution.Sessionless,
+            sessionId = null,
             messageId = "msg_1",
             proseSummary = null,
             settingSummary = "c10",
@@ -59,7 +58,7 @@ class TelemetrySnapshotAndFencingTest {
         assertEquals("c10", sessionlessSetting.summary)
 
         val active = TelemetryRepository.fenceUiEventFields(
-            resolution = UiEventSessionResolution.Active(sessionId = 9L),
+            sessionId = 9L,
             messageId = "msg_1",
             proseSummary = "teh->the",
             settingSummary = null,

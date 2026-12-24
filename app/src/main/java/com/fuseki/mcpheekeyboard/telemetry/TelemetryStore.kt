@@ -180,9 +180,18 @@ data class TrainingKeyStatRecord(
  *   whole text, or with `base_revision_id` only what differs from that revision ([StoredRevision]);
  *   `scripts/message_revisions.py` gives the whole texts back
  */
-class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, TelemetrySchema.VERSION) {
+class TelemetryStore private constructor(context: Context, private val damaged: DamagedDatabaseKeeper) :
+    SQLiteOpenHelper(context, DB_NAME, null, TelemetrySchema.VERSION, damaged) {
+
+    constructor(context: Context) : this(context, DamagedDatabaseKeeper(System::currentTimeMillis))
 
     private val ownPackage: String = context.packageName
+    private val databaseFile: File = context.getDatabasePath(DB_NAME)
+
+    /** Changes when a damaged database file was set aside and a new one is in use. */
+    val databaseGeneration: Int get() = damaged.generation
+
+    fun damagedDatabases(): List<File> = DamagedDatabaseKeeper.kept(databaseFile)
 
     /**
      * SQL condition: the session in [alias] is ordinary typing in another app. Before v8 every
