@@ -27,17 +27,26 @@ def doc(doc_id, toks):
     return (doc_id, toks, frozenset(i for i in [0] if toks and mod.automatic_capitals(toks[0], True, "sentences")))
 
 def key_presses(keys):
-    """Key events for typing `keys` key by key, with the word being typed before each as the phone
-    records it: a letter is a tap, "\b" a Backspace, "\n" Enter, anything else a Space or punctuation press."""
-    rows, word = [], ""
+    """Key events for typing `keys` key by key, with the word the editor shows as being typed before
+    each, as the phone records it: a letter or apostrophe is a tap that continues that word, a digit or
+    hyphen a tap that ends it, "\b" a Backspace, "\n" Enter, text in [brackets] enters the field with no
+    press, and anything else a Space or punctuation press."""
+    rows, word, pasting = [], "", False
     for ch in keys:
         before = word or None
-        if ch == "\b":
+        if ch in "[]":
+            pasting = ch == "["
+        elif pasting:
+            word += ch
+        elif ch == "\b":
             rows.append(("backspace", "\u232b", before))
             word = word[:-1]
-        elif ch.isalpha():
+        elif ch.isascii() and (ch.isalpha() or ch == "'"):
             rows.append(("tap", ch, before))
             word += ch
+        elif ch.isdigit() or ch == "-":
+            rows.append(("tap", ch, before))
+            word = ""
         else:
             rows.append(("enter" if ch == "\n" else "boundary", ch, before))
             word = ""
@@ -264,12 +273,12 @@ class BackfillPersonalDictTest(unittest.TestCase):
                              (3, "suggestion_ignored", "x", "unwritten words here"),
                              (4, "voice_commit", "gone", "pasted text", "unverified")])
             docs, left_out = mod.mine_phone_telemetry(db)
-        self.assertEqual([["typed", "here"], ["long", None, None, None], ["hello", "swiped", "and", "dictated", "words"]],
-                         [d[1] for d in docs])
-        self.assertEqual({"no_session": {"texts": 1, "words": 3}, "practice_or_own_app": {"texts": 2, "words": 5},
+        self.assertEqual([["typed", "here"], [None, "long", None, None, None],
+                          ["hello", "swiped", "and", "dictated", "words"]], [d[1] for d in docs])
+        self.assertEqual({"no_session": {"texts": 1, "words": 4}, "practice_or_own_app": {"texts": 2, "words": 6},
                           "spans_the_window": {"texts": 0, "words": 0},
                           "nothing_the_keyboard_wrote": {"texts": 1, "words": 2},
-                          "words_the_keyboard_did_not_write": {"texts": 1, "words": 3}}, left_out)
+                          "words_the_keyboard_did_not_write": {"texts": 1, "words": 4}}, left_out)
 
     def test_the_import_keeps_what_the_phones_model_keeps_from_the_shared_fixture(self):
         fixture = json.loads((mod.REPO_ROOT / "eval" / "written-words-fixture.json").read_text(encoding="utf-8"))

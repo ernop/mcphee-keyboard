@@ -1,5 +1,6 @@
 package com.fuseki.mcpheekeyboard
 
+import com.fuseki.mcpheekeyboard.mcphee.McPheeSpec
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
@@ -36,7 +37,15 @@ class WrittenWordsTest {
                 builder.addSessionText(body, sid, PersonalTypingModel.TextSource.DRAFT_COMMIT, message)
                 texts.add(body)
                 val kept = text["kept"]?.jsonArray?.map { if (it is JsonNull) null else it.jsonPrimitive.content }
-                if (kept != null) learned[message] = kept else learned.remove(message)
+                if (kept != null) {
+                    // The import reads the same words from the text.
+                    val words = tokens(body)
+                    assertEquals(body, kept.size, words.size)
+                    kept.forEachIndexed { i, word -> if (word != null) assertEquals(body, word, words[i]) }
+                    learned[message] = kept
+                } else {
+                    learned.remove(message)
+                }
             }
         }
         val model = builder.build()
@@ -46,13 +55,17 @@ class WrittenWordsTest {
             kept.filterNotNull().forEach { words[it] = (words[it] ?: 0) + 1 }
             kept.zipWithNext().forEach { (a, b) -> if (a != null && b != null) pairs[a to b] = (pairs[a to b] ?: 0) + 1 }
         }
-        for (word in texts.flatMap { it.split(' ') }.toSet()) {
+        assertTrue(words.size > 10)
+        for (word in texts.flatMap(::tokens).toSet()) {
             assertEquals(word, words[word] ?: 0, model.unigramCount(word))
         }
         for (text in texts) {
-            for ((a, b) in text.split(' ').zipWithNext()) assertEquals("$a $b", pairs[a to b] ?: 0, model.bigramCount(a, b))
+            for ((a, b) in tokens(text).zipWithNext()) assertEquals("$a $b", pairs[a to b] ?: 0, model.bigramCount(a, b))
         }
     }
+
+    private fun tokens(text: String) =
+        PersonalTypingModel.extractCleanTokensWithSurface(text, McPheeSpec.get().coreExclusionRegex).map { it.lower }
 
     @Test
     fun aDocumentReopenedInManySessionsTeachesOnlyWhatWasTypedIntoIt() {

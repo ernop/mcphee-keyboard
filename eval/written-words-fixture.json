@@ -1,22 +1,266 @@
 {
-  "about": "Phone texts and what the keyboard wrote in their sessions. `kept` lists what both the import (scripts/backfill-personal-dict.py) and the phone's model (PersonalTypingModel) learn from each text, null where the keyboard did not write the word. `keys` are typed key by key: a letter is a tap, \\b a Backspace, \\n Enter, anything else a Space or punctuation press. A write is [kind, after_word, outcome]. Each text is a draft of its message; a text without `kept` is replaced by a later draft of its message, and only the last is learned.",
-  "sessions": [
-    {"id": 1, "keys": "typed here", "writes": [],
-     "texts": [{"message": "typed", "text": "typed here", "kept": ["typed", "here"]}]},
-    {"id": 2, "keys": "long ", "writes": [],
-     "texts": [{"message": "reopened", "text": "long document opened again", "kept": ["long", null, null, null]}]},
-    {"id": 3, "keys": "hello ", "writes": [["swipe_commit", "swiped", "applied"], ["voice_commit", "and dictated words", "applied"]],
-     "texts": [{"message": "dictated", "text": "hello swiped and dictated words", "kept": ["hello", "swiped", "and", "dictated", "words"]}]},
-    {"id": 4, "keys": "gone\b\b\b\bpasted\b\b\b\b\b\b", "writes": [],
-     "texts": [{"message": "pasted", "text": "pasted text", "kept": [null, null]}]},
-    {"id": 5, "keys": "the the.", "writes": [],
-     "texts": [{"message": "repeated", "text": "the the the", "kept": ["the", "the", null]}]},
-    {"id": 6, "keys": "teh ", "writes": [["auto_correct", "the", "applied"], ["fix_all_accepted", "start of everything", "applied"],
-                                          ["suggestion_ignored", "start", "applied"], ["voice_commit", "everything", "unverified"]],
-     "texts": [{"message": "fixed", "text": "the start of everything", "kept": ["the", null, null, null]}]},
-    {"id": 7, "keys": "seen then\n", "writes": [],
-     "texts": [{"message": "continued", "text": "seen then"}]},
-    {"id": 8, "keys": "more", "writes": [],
-     "texts": [{"message": "continued", "text": "seen then more", "kept": ["seen", "then", "more"]}]}
-  ]
+ "about": "Phone texts and what the keyboard wrote in their sessions. `kept` lists, for each of the phone's words of a text (PersonalTypingModel.extractCleanTokensWithSurface), what both the import (scripts/backfill-personal-dict.py) and the phone's model learn: the word in lowercase, or null where the keyboard did not write it. `keys` are pressed one by one: a letter or apostrophe is a tap that continues the word the editor shows as being typed, a digit or hyphen a tap that ends it, \\b a Backspace, \\n Enter, text in [brackets] enters the field with no press (a paste), and anything else is a Space or punctuation press. A write is [kind, after_word, outcome]. Each text is a draft of its message; a text without `kept` is replaced by a later draft of its message, and only the last is learned. Texts are learned in the order given, and each written word vouches for one use.",
+ "sessions": [
+  {
+   "id": 1,
+   "keys": "typed here",
+   "writes": [],
+   "texts": [
+    {
+     "message": "typed",
+     "text": "typed here",
+     "kept": [
+      "typed",
+      "here"
+     ]
+    }
+   ]
+  },
+  {
+   "id": 2,
+   "keys": "long ",
+   "writes": [],
+   "texts": [
+    {
+     "message": "reopened",
+     "text": "long document opened again",
+     "kept": [
+      "long",
+      null,
+      null,
+      null
+     ]
+    }
+   ]
+  },
+  {
+   "id": 3,
+   "keys": "hello ",
+   "writes": [
+    [
+     "swipe_commit",
+     "swiped",
+     "applied"
+    ],
+    [
+     "voice_commit",
+     "and dictated words",
+     "applied"
+    ]
+   ],
+   "texts": [
+    {
+     "message": "dictated",
+     "text": "hello swiped and dictated words",
+     "kept": [
+      "hello",
+      "swiped",
+      "and",
+      "dictated",
+      "words"
+     ]
+    }
+   ]
+  },
+  {
+   "id": 4,
+   "keys": "gone\b\b\b\bpasted\b\b\b\b\b\b",
+   "writes": [],
+   "texts": [
+    {
+     "message": "pasted",
+     "text": "pasted text",
+     "kept": [
+      null,
+      null
+     ]
+    }
+   ]
+  },
+  {
+   "id": 5,
+   "keys": "the the.",
+   "writes": [],
+   "texts": [
+    {
+     "message": "repeated",
+     "text": "the the the",
+     "kept": [
+      "the",
+      "the",
+      null
+     ]
+    }
+   ]
+  },
+  {
+   "id": 6,
+   "keys": "teh ",
+   "writes": [
+    [
+     "auto_correct",
+     "the",
+     "applied"
+    ],
+    [
+     "fix_all_accepted",
+     "start of everything",
+     "applied"
+    ],
+    [
+     "suggestion_ignored",
+     "start",
+     "applied"
+    ],
+    [
+     "voice_commit",
+     "everything",
+     "unverified"
+    ]
+   ],
+   "texts": [
+    {
+     "message": "fixed",
+     "text": "the start of everything",
+     "kept": [
+      "the",
+      null,
+      null,
+      null
+     ]
+    }
+   ]
+  },
+  {
+   "id": 7,
+   "keys": "seen then\n",
+   "writes": [],
+   "texts": [
+    {
+     "message": "continued",
+     "text": "seen then"
+    }
+   ]
+  },
+  {
+   "id": 8,
+   "keys": "more",
+   "writes": [],
+   "texts": [
+    {
+     "message": "continued",
+     "text": "seen then more",
+     "kept": [
+      "seen",
+      "then",
+      "more"
+     ]
+    }
+   ]
+  },
+  {
+   "id": 9,
+   "keys": "[orchid] notes",
+   "writes": [],
+   "texts": [
+    {
+     "message": "pasted word",
+     "text": "orchid notes",
+     "kept": [
+      null,
+      "notes"
+     ]
+    }
+   ]
+  },
+  {
+   "id": 10,
+   "keys": "[orchi]d ",
+   "writes": [],
+   "texts": [
+    {
+     "message": "pasted stem",
+     "text": "orchid",
+     "kept": [
+      null
+     ]
+    }
+   ]
+  },
+  {
+   "id": 11,
+   "keys": "hello ",
+   "writes": [],
+   "texts": [
+    {
+     "message": "sent first",
+     "text": "hello",
+     "kept": [
+      "hello"
+     ]
+    },
+    {
+     "message": "sent second",
+     "text": "hello again",
+     "kept": [
+      null,
+      null
+     ]
+    }
+   ]
+  },
+  {
+   "id": 12,
+   "keys": "am a doctor. GPT-6 c16 don't see https://x.example/a now",
+   "writes": [],
+   "texts": [
+    {
+     "message": "tokens",
+     "text": "am a doctor. GPT-6 c16 don't see https://x.example/a now",
+     "kept": [
+      "am",
+      "a",
+      "doctor",
+      "gpt-6",
+      "c16",
+      "don't",
+      "see",
+      "now"
+     ]
+    }
+   ]
+  },
+  {
+   "id": 13,
+   "keys": "",
+   "writes": [
+    [
+     "cross_space_merge",
+     "into",
+     "applied"
+    ],
+    [
+     "synonym_chosen",
+     "glad",
+     "applied"
+    ],
+    [
+     "synonym_ai_chosen",
+     "happy",
+     "aborted"
+    ]
+   ],
+   "texts": [
+    {
+     "message": "chosen",
+     "text": "into glad happy",
+     "kept": [
+      "into",
+      "glad",
+      null
+     ]
+    }
+   ]
+  }
+ ]
 }

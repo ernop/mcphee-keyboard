@@ -82,17 +82,27 @@ reaches the phone; its erased-and-retyped words count only against the word eras
 
 The phone records a field's whole content, which can hold a reopened document or a paste. Of a
 text typed in another app (the phone's own rule, so not in the app's playground or practice),
-only the words the keyboard wrote in its sessions count, each as often as it wrote them: the word
-each Space, punctuation or Enter press ended, the word still being typed when the session's keys
-stop, and what corrections, swipes and dictation wrote (`WRITTEN_KINDS`). Every other word is
-left out and breaks the text there, so no pair is counted across it. The import and the phone's own
-model use this rule; `eval/written-words-fixture.json` checks that both keep the same words.
+only the words the keyboard wrote in its sessions count:
 
-On the pull of 2026-12-23 this keeps words of 1,111 texts. It leaves out 313 texts of which the
-keyboard wrote nothing (about 17,000 words), about 27,000 words from 444 texts it partly wrote, and
-8 practice texts. In texts holding no more letters than were typed, it keeps 94% of the words (99%
-on builds since 110); in the others, 1 to 8%. The plan's summary gives these counts under
-`phone_left_out`.
+- the tokens its presses built. Letters and apostrophes continue the word the editor shows as being
+  typed, digits and hyphens stay in the token but end that word, and Space, punctuation, Enter or
+  any other character ends the token. A token counts only when, at each of its presses, the editor
+  showed exactly what the presses had built, so a pasted word, or one finished by a single tap, is
+  not taken for typed.
+- what corrections, swipes, merges, chosen synonyms and dictation wrote (`WRITTEN_KINDS`). A whole-field
+  fix records only the start of the field, so it is not one.
+
+Each written word vouches for one use, in the first text of its session that has it. Every other word
+is left out and breaks the text there, so no pair is counted across it. The import and the phone's own
+model split text into words the same way (letters, digits, apostrophes and hyphens outside the spec's
+links, addresses and code) and use this rule; `eval/written-words-fixture.json` checks that both keep
+the same words. A spelling with digits or hyphens can be a neighbor but is never imported.
+
+On the pull of 2026-12-23 this keeps words of 1,080 texts. It leaves out 370 texts of which the
+keyboard wrote nothing (about 24,000 words), about 24,000 words from 530 texts it partly wrote, and
+8 practice texts. In texts holding no more letters than were typed, it keeps 98% of the words on
+builds since 110 and 90% on earlier ones, which recorded the word being typed less often; in the
+others, 1 to 8%. The plan's summary gives these counts under `phone_left_out`.
 
 ### When a spelling counts as a word
 
@@ -151,19 +161,20 @@ their own group and states how many typed words it left out, so a word the keybo
 score instead of vanishing from it. Quote this score, not one over dictionary words only, when
 comparing layouts or decoder changes.
 
-Result of 2026-12-23 for 3 days: the keyboard wrote 2,232 words in phone texts, 2,122 scored
-(95.1%); left out are 65 typos or unproven spellings and 45 with an apostrophe. Not counted are
-46 texts of which it wrote nothing (5,852 words), 17,207 words it did not write in 52 others, and
-2 practice texts. Share of words Space leaves as typed:
+Result of 2026-12-23 for 3 days: the keyboard wrote 2,295 words in phone texts, 2,100 scored
+(91.5%); left out are 148 typos, unproven spellings or single letters outside the dictionaries, and
+47 with an apostrophe, digit or hyphen. Not counted are 55 texts of which it wrote nothing (11,740
+words), 13,117 words it did not write in 65 others, and 2 practice texts. Share of words Space
+leaves as typed:
 
 | Knowledge | Classic, all | Astra, all | Astra, other words |
 |---|---:|---:|---:|
-| Bundled dictionaries | 99.43% | 96.75% | 0.00% |
-| + accepted words | 99.86% | 97.27% | 91.67% |
-| + phone text | 99.76% | 97.69% | 91.67% |
-| + mail counts | 99.76% | 97.69% | 91.67% |
+| Bundled dictionaries | 99.43% | 96.86% | 0.00% |
+| + accepted words | 99.76% | 97.29% | 75.00% |
+| + phone text | 99.67% | 97.71% | 75.00% |
+| + mail counts | 99.67% | 97.71% | 75.00% |
 
-"Other words" are only 12 uses of 5 accepted words outside the dictionaries; 4 of the 5 could be
+"Other words" are only 12 uses of 5 accepted words outside the dictionaries; 3 of the 5 could be
 accepted from the earlier text. Limits: taps are at key centers with no touch errors, which favors
 boards with small keys; the phone's own corrections are not in the model; which spellings are words is
 judged by the rule above on all the text; no mail was available, so the last row repeats the one

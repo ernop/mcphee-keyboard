@@ -66,7 +66,7 @@ def words_to_score(docs, known: set, own: set) -> tuple:
             low = tok.lower()
             group = "known" if low in known else "own" if low in own else None
             if not re.fullmatch(r"[a-z]+", low):
-                left_out["with an apostrophe"] += 1
+                left_out["with an apostrophe, digit or hyphen"] += 1
             elif group is None:
                 left_out["typos and unproven spellings"] += 1
             else:

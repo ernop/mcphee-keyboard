@@ -210,15 +210,19 @@ class PersonalTypingModel private constructor(
         /** A text to count at [build]: [sessions] are those whose written words it may use. */
         private class PendingText(val sidKey: Long, val sessions: Set<Long>, val text: String, val fieldCaps: FieldCaps)
 
-        private val latestDraftByMessage = LinkedHashMap<String, PendingText>()
+        /**
+         * Texts to count at [build], in the order first added: each message's latest draft (keyed by
+         * its id) and each text of no message (keyed by itself). The order decides which text a
+         * written word vouches for.
+         */
+        private val pendingTexts = LinkedHashMap<Any, PendingText>()
         private val sessionsByMessage = HashMap<String, HashSet<Long>>()
-        private val textsWithoutMessage = ArrayList<PendingText>()
 
         /** Per session, how many times the keyboard wrote each word (lowercase); see [addKeyPress]. */
         private val written = HashMap<Long, HashMap<String, Int>>()
 
-        /** Per session, the word being typed after its last key press so far. */
-        private val composing = HashMap<Long, String>()
+        /** Per session, the token its presses are building, and whether the editor agreed at each press. */
+        private val runs = HashMap<Long, Pair<String, Boolean>>()
         private val distinctSessions = HashSet<Long>()
         private val bigramCounts = HashMap<String, HashMap<String, Int>>(1024)
         private val pendingAccepts = ArrayList<PendingCorrection>()
@@ -228,22 +232,38 @@ class PersonalTypingModel private constructor(
         private var sessionTotalTokens = 0
 
         /**
-         * One key press of session [sessionId], in the order pressed, as `key_events` records it: the
-         * word a Space, punctuation or Enter press ends ([activeWordBefore]) is written, and so is the
-         * word still being typed when the session's presses stop.
+         * One key press of session [sessionId], in the order pressed, as `key_events` records it
+         * ([activeWordBefore] is the word the editor showed as being typed). Letters and apostrophes
+         * continue that word, digits and hyphens stay in the token but end the word, and any other
+         * press ends the token. A token is written only when, at each of its presses, the editor
+         * showed exactly what the presses had built, so a pasted word or one already in the field is
+         * not taken for typed. `scripts/backfill-personal-dict.py` (`written_words`) uses the same rule.
          */
         fun addKeyPress(sessionId: Long, eventType: String, label: String?, activeWordBefore: String?) {
-            when (eventType) {
-                "boundary", "enter" -> {
-                    addWritten(sessionId, activeWordBefore)
-                    composing[sessionId] = ""
-                }
-                "backspace" -> composing[sessionId] = activeWordBefore.orEmpty().dropLast(1)
-                "tap", "long_press" -> if (label != null && label.length == 1 && label[0].isLetter()) {
-                    composing[sessionId] = activeWordBefore.orEmpty() + label
+            var (run, built) = runs[sessionId] ?: ("" to true)
+            val before = activeWordBefore.orEmpty()
+            if (before.isEmpty() && (!built || composingTail(run).isNotEmpty())) {
+                // No word at the cursor: the cursor left the token being built, and a new one starts.
+                run = ""
+                built = true
+            }
+            built = built && before == composingTail(run)
+            val pressesACharacter = (eventType == "tap" || eventType == "long_press") && label != null && label.length == 1
+            when {
+                eventType == "backspace" -> run = run.dropLast(1)
+                pressesACharacter && (label!![0] in COMPOSING_CHARS || label[0] in JOINING_CHARS) -> run += label
+                // A key that writes no single character.
+                (eventType == "tap" || eventType == "long_press") && !pressesACharacter -> Unit
+                else -> {
+                    if (built) addWritten(sessionId, run)
+                    run = ""
+                    built = true
                 }
             }
+            runs[sessionId] = run to built
         }
+
+        private fun composingTail(run: String): String = run.takeLastWhile { it in COMPOSING_CHARS }
 
         /** Text an applied correction of a [WRITTEN_KINDS] kind wrote in session [sessionId]. */
         fun addWrite(sessionId: Long, afterWord: String?) = addWritten(sessionId, afterWord)
@@ -284,23 +304,22 @@ class PersonalTypingModel private constructor(
             val msgKey = messageId?.trim()?.takeIf { it.isNotEmpty() && !(fromClose && previous != null) }
             if (msgKey != null) {
                 val sessions = sessionsByMessage.getOrPut(msgKey) { HashSet() }.apply { add(sidKey) }
-                latestDraftByMessage[msgKey] = PendingText(sidKey, sessions, trimmed, fieldCaps)
+                pendingTexts[msgKey] = PendingText(sidKey, sessions, trimmed, fieldCaps)
                 return
             }
-            textsWithoutMessage.add(PendingText(sidKey, setOf(sidKey), trimmed, fieldCaps))
+            val alone = PendingText(sidKey, setOf(sidKey), trimmed, fieldCaps)
+            pendingTexts[alone] = alone
         }
 
         private fun countText(pending: PendingText) {
             val tokens = extractCleanTokensWithSurface(pending.text, McPheeSpec.get().coreExclusionRegex)
-            val left = HashMap<String, Int>()
-            for (sid in pending.sessions) {
-                for ((word, n) in written[sid].orEmpty()) left[word] = (left[word] ?: 0) + n
-            }
-            // Each written word vouches for one use in this text, the first ones.
+            val order = pending.sessions.sorted()
+            // Each written word vouches for one use, in the first text that has it, taken from the
+            // earliest session.
             val kept = BooleanArray(tokens.size) { i ->
-                val n = left[tokens[i].lower] ?: 0
-                if (n > 0) left[tokens[i].lower] = n - 1
-                n > 0
+                val counts = order.firstNotNullOfOrNull { sid -> written[sid]?.takeIf { (it[tokens[i].lower] ?: 0) > 0 } }
+                if (counts != null) counts[tokens[i].lower] = counts.getValue(tokens[i].lower) - 1
+                counts != null
             }
             if (kept.none { it }) return
             val sidKey = pending.sidKey
@@ -437,12 +456,10 @@ class PersonalTypingModel private constructor(
         }
 
         fun build(): PersonalTypingModel {
-            for ((sid, word) in composing) addWritten(sid, word)
-            composing.clear()
-            for (pending in textsWithoutMessage) countText(pending)
-            textsWithoutMessage.clear()
-            for (pending in latestDraftByMessage.values) countText(pending)
-            latestDraftByMessage.clear()
+            for ((sid, run) in runs) if (run.second) addWritten(sid, run.first)
+            runs.clear()
+            for (pending in pendingTexts.values) countText(pending)
+            pendingTexts.clear()
             val unigramCounts = HashMap<String, Int>(sessionUnigramCounts.size + 64)
             unigramCounts.putAll(sessionUnigramCounts)
             var totalTokens = sessionTotalTokens
@@ -646,8 +663,15 @@ class PersonalTypingModel private constructor(
         val WRITTEN_KINDS = listOf(
             "auto_correct", "auto_correct_reverted", "tap_suggestion_accepted", "swipe_commit", "swipe_reverted",
             "swipe_alt_accepted", "backward_fix_accepted", "backward_alt_accepted", "suggestion_reverted",
-            "next_word_accepted", "issue_chip_accepted", "panel_fix_accepted", "word_capitalized", "voice_commit",
+            "next_word_accepted", "issue_chip_accepted", "panel_fix_accepted", "word_capitalized",
+            "capitalize_reverted", "cross_space_merge", "synonym_chosen", "synonym_ai_chosen", "voice_commit",
         )
+
+        /** Characters that continue the word the editor shows as being typed. */
+        private val COMPOSING_CHARS = ('a'..'z').toSet() + ('A'..'Z').toSet() + setOf('\'', '\u2019')
+
+        /** Characters that stay in a typed token but end the word being typed. */
+        private val JOINING_CHARS = ('0'..'9').toSet() + '-'
 
         private val REVERT_KINDS = setOf(
             "auto_correct_reverted",

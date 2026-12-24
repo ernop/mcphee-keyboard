@@ -42,10 +42,16 @@ DEVICE: Optional[str] = None  # adb serial, set by --device
 SYNC_URI = "content://com.fuseki.mcpheekeyboard.personal_sync"
 GMAIL_SENT_QUERY = "in:sent"
 
-TOKEN_RE = re.compile(r"\b[A-Za-z][A-Za-z'\u2019]+\b")
-URL_OR_EMAIL_RE = re.compile(
-    r"https?://\S+|www\.\S+|\S+@\S+\.\S+|/[A-Za-z0-9_./-]{2,}|[A-Za-z0-9_]+(?:_[A-Za-z0-9_]+)+"
-)
+# The phone's words (`PersonalTypingModel.extractCleanTokensWithSurface`): runs of these characters
+# outside the spec's non-prose spans (links, addresses, code), trimmed of apostrophes and hyphens,
+# holding a letter.
+TOKEN_RUN_RE = re.compile(r"[A-Za-z0-9'\u2019-]+")
+NON_PROSE_RE = re.compile("|".join(
+    f"(?:{pattern})" for pattern in json.loads(
+        (REPO_ROOT / "app/src/main/assets/mcphee/spec/rules.json").read_text(encoding="utf-8"))["nonProseExclusions"]["core"]),
+    re.IGNORECASE)
+# A spelling the phone can save or count: letters and apostrophes.
+PLAIN_WORD_RE = re.compile(r"[a-z']*[a-z][a-z']*")
 CODE_CAMEL_RE = re.compile(r"^[a-z]+[A-Z][A-Za-z]+$")
 # Where the keyboard (or the writer) capitalizes a word because a sentence starts there.
 SENTENCE_ENDS = ".!?\n"
@@ -315,15 +321,24 @@ def automatic_capitals(tok: str, sentence_start: bool, caps: str) -> bool:
             "unknown": first_only or all_caps}[caps]
 
 
+def prose_tokens(text: str) -> List[Tuple[str, int]]:
+    """The phone's words of `text`, each with where its run starts."""
+    # Excluded spans keep their length, so sentence position is read from the original text.
+    cleaned = NON_PROSE_RE.sub(lambda m: "\0" * len(m.group(0)), text)
+    out = []
+    for m in TOKEN_RUN_RE.finditer(cleaned):
+        tok = m.group(0).replace("\u2019", "'").strip("'-")
+        if any("a" <= c <= "z" for c in tok.lower()):
+            out.append((tok, m.start()))
+    return out
+
+
 def tokenize_clean_prose(text: str, caps: str) -> Tuple[List[str], FrozenSet[int]]:
     """The prose tokens of `text`, and the indices of those whose capitals the sentence or field put there."""
-    # Excluded spans keep their length, so sentence position is read from the original text.
-    cleaned = URL_OR_EMAIL_RE.sub(lambda m: "\0" * len(m.group(0)), text)
     toks: List[str] = []
     automatic = set()
-    for m in TOKEN_RE.finditer(cleaned):
-        tok = m.group(0).replace("\u2019", "'")
-        if automatic_capitals(tok, starts_sentence(text, m.start()), caps):
+    for tok, start in prose_tokens(text):
+        if automatic_capitals(tok, starts_sentence(text, start), caps):
             automatic.add(len(toks))
         toks.append(tok)
     return toks, frozenset(automatic)
@@ -350,32 +365,59 @@ ALL_TIME: Window = (0, 2**62)
 # reads the same list (`PersonalTypingModel.WRITTEN_KINDS`).
 WRITTEN_KINDS = ("auto_correct", "auto_correct_reverted", "tap_suggestion_accepted", "swipe_commit", "swipe_reverted",
                  "swipe_alt_accepted", "backward_fix_accepted", "backward_alt_accepted", "suggestion_reverted",
-                 "next_word_accepted", "issue_chip_accepted", "panel_fix_accepted", "word_capitalized", "voice_commit")
+                 "next_word_accepted", "issue_chip_accepted", "panel_fix_accepted", "word_capitalized",
+                 "capitalize_reverted", "cross_space_merge", "synonym_chosen", "synonym_ai_chosen", "voice_commit")
+
+# How presses build a token: letters and apostrophes continue the word the editor shows as being
+# typed, digits and hyphens stay in the token but end that word, and any other press ends the token.
+COMPOSING_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'\u2019")
+JOINING_CHARS = frozenset("0123456789-")
 
 
 def word_keys(fragment: Optional[str]) -> List[str]:
-    return [m.group(0).replace("\u2019", "'").lower() for m in TOKEN_RE.finditer(fragment or "")]
+    return [tok.lower() for tok, _ in prose_tokens(fragment or "")]
+
+
+def composing_tail(run: str) -> str:
+    """The part of a typed token the editor shows as the word being typed."""
+    i = len(run)
+    while i and run[i - 1] in COMPOSING_CHARS:
+        i -= 1
+    return run[i:]
 
 
 def written_words(con: sqlite3.Connection) -> Dict[int, Counter[str]]:
-    """Per phone session, how many times the keyboard itself wrote each word: the word each Space,
-    punctuation or Enter press ended, the word still being typed when the session's presses stop,
-    and what corrections, swipes and dictation wrote. The phone's model uses the same rule
+    """Per phone session, how many times the keyboard itself wrote each word: the tokens its presses
+    built, and what corrections, swipes and dictation wrote. A token counts only when, at each of its
+    presses, the editor showed as the word being typed exactly what the presses had built, so a word
+    pasted or already in the field is not taken for typed. The phone's model uses the same rule
     (`PersonalTypingModel.Builder.addKeyPress`)."""
     out: Dict[int, Counter[str]] = collections.defaultdict(collections.Counter)
-    composing: Dict[int, str] = {}
+    runs: Dict[int, Tuple[str, bool]] = {}
     for sid, event, label, word in con.execute(
             "SELECT session_id, event_type, key_label, active_word_before FROM key_events "
             "WHERE event_type IN ('tap', 'long_press', 'boundary', 'enter', 'backspace') ORDER BY session_id, id"):
-        if event in ("boundary", "enter"):
-            out[sid].update(word_keys(word))
-            composing[sid] = ""
-        elif event == "backspace":
-            composing[sid] = (word or "")[:-1]
-        elif label and len(label) == 1 and label.isalpha():
-            composing[sid] = (word or "") + label
-    for sid, word in composing.items():
-        out[sid].update(word_keys(word))
+        run, built = runs.get(sid, ("", True))
+        before = word or ""
+        if not before and (not built or composing_tail(run)):
+            # No word at the cursor: the cursor left the token being built, and a new one starts.
+            run, built = "", True
+        built = built and before == composing_tail(run)
+        presses_a_character = event in ("tap", "long_press") and label is not None and len(label) == 1
+        if event == "backspace":
+            run = run[:-1]
+        elif presses_a_character and (label in COMPOSING_CHARS or label in JOINING_CHARS):
+            run += label
+        elif event in ("tap", "long_press") and not presses_a_character:
+            pass  # a key that writes no single character
+        else:
+            if built:
+                out[sid].update(word_keys(run))
+            run, built = "", True
+        runs[sid] = (run, built)
+    for sid, (run, built) in runs.items():
+        if built:
+            out[sid].update(word_keys(run))
     marks = ",".join("?" * len(WRITTEN_KINDS))
     for sid, after in con.execute(
             "SELECT session_id, after_word FROM correction_events WHERE after_word IS NOT NULL "
@@ -384,15 +426,19 @@ def written_words(con: sqlite3.Connection) -> Dict[int, Counter[str]]:
     return out
 
 
-def keep_written(toks: List[str], written: Counter[str]) -> List[Optional[str]]:
-    """`toks` with None for each token beyond what was written: each written word vouches for one
-    use in the text, the first ones."""
-    left = collections.Counter(written)
+def keep_written(toks: List[str], sids: Iterable[int], remaining: Dict[int, Counter[str]]) -> List[Optional[str]]:
+    """`toks` with None for each token the sessions' remaining written words do not cover. Each
+    written word vouches for one use, in the first text that has it, taken from the earliest session."""
+    order = sorted(sids)
     kept: List[Optional[str]] = []
     for tok in toks:
         low = tok.lower()
-        kept.append(tok if left[low] > 0 else None)
-        left[low] -= 1
+        sid = next((s for s in order if remaining[s][low] > 0), None)
+        if sid is None:
+            kept.append(None)
+        else:
+            remaining[sid][low] -= 1
+            kept.append(tok)
     return kept
 
 
@@ -465,7 +511,7 @@ def mine_phone_telemetry(db_path: Path, window: Window = ALL_TIME) -> Tuple[List
             elif start < lo or end >= hi:
                 reason = "spans_the_window"
             else:
-                kept = keep_written(toks, sum((written[s] for s in sids), collections.Counter()))
+                kept = keep_written(toks, sids, written)
                 dropped = kept.count(None)
                 if dropped == len(toks):
                     reason = "nothing_the_keyboard_wrote"
@@ -732,6 +778,8 @@ def classify_candidates(
         elif coverage:
             covered.append(dict(meta, word=low, source=coverage))
             continue
+        elif not PLAIN_WORD_RE.fullmatch(low):
+            reason = "digits_or_hyphens"
         elif "'" in low:
             reason = "apostrophe_form"
         elif len(low) < 3:
@@ -776,7 +824,8 @@ def count_typed_language(docs: Iterable[Doc], sendable: Set[str]) -> Tuple[Count
         previous = None
         for tok in toks:
             low = tok.lower() if tok is not None else None
-            if low not in sendable:
+            # The phone counts only spellings it can save (`TypedLanguageImport`).
+            if low not in sendable or not PLAIN_WORD_RE.fullmatch(low):
                 previous = None
                 continue
             words[low] += 1
