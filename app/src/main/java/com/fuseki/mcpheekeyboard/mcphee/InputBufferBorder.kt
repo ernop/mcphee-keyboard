@@ -72,6 +72,24 @@ internal class OwnSelections {
 }
 
 /**
+ * Counts the keyboard's edits to the field: every edit either moves the caret the keyboard tracks
+ * or drops it, and each of those ticks. A field read reflects the edits sent before it, since the
+ * editor answers it after them, but an edit sent while it runs may or may not show, so a read is
+ * applied only if the count did not change while it ran.
+ */
+internal class FieldEditClock {
+    private var count = 0L
+
+    fun edited() {
+        count++
+    }
+
+    fun mark(): Long = count
+
+    fun unchangedSince(mark: Long): Boolean = count == mark
+}
+
+/**
  * The carets the keyboard's own keystrokes will report, oldest first, while it knows the field. As
  * with [OwnSelections], an echo that could belong to more than one keystroke proves none of them its
  * own, so a later move of someone else's to that place is not taken for an echo; those carets may

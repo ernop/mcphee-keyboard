@@ -1,6 +1,9 @@
 package com.fuseki.mcpheekeyboard
 
+import com.fuseki.mcpheekeyboard.mcphee.FieldEditClock
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 
@@ -29,5 +32,50 @@ class CaretProvenanceTest {
             ),
             assignments,
         )
+    }
+
+    private fun service(): String {
+        val src = listOf(File("src/main/java"), File("app/src/main/java")).first { it.isDirectory }
+        return File(src, "com/fuseki/mcpheekeyboard/KeyboardService.kt").readText()
+    }
+
+    private fun body(text: String, signature: String): String {
+        val start = text.indexOf(signature)
+        check(start >= 0) { signature }
+        return text.substring(start, text.indexOf("\n    }\n", start))
+    }
+
+    @Test
+    fun aReadOvertakenByAPasteOrAKeystrokeIsNotApplied() {
+        // "teh|" read at 3 while " teh" is pasted (the paste drops the tracked caret) or a letter is
+        // typed (it moves it): the read may not show the edit, so it must not sync typing.
+        val clock = FieldEditClock()
+        val beforePaste = clock.mark()
+        clock.edited()
+        assertFalse(clock.unchangedSince(beforePaste))
+        val beforeKey = clock.mark()
+        clock.edited()
+        assertFalse(clock.unchangedSince(beforeKey))
+        assertTrue(clock.unchangedSince(clock.mark()))
+    }
+
+    @Test
+    fun everyEditTicksTheClockAndTheRefreshChecksItAfterEachWait() {
+        val text = service()
+        // Every edit either drops the tracked caret or moves it, and both tick the clock.
+        assertTrue(body(text, "private fun invalidateLocalTypingState()").contains("fieldEdits.edited()"))
+        assertTrue(body(text, "private fun recordExpectedSelectionDelta(").lines()[1].trim() == "fieldEdits.edited()")
+        val refresh = body(text, "private suspend fun runSuggestionRefresh()")
+        val mark = refresh.indexOf("fieldEdits.mark()")
+        val read = refresh.indexOf("withContext(icReadDispatcher)")
+        assertTrue(mark in 0 until read)
+        // Checked after the read and after the scoring wait, before anything is applied.
+        val checks = Regex("""if \(gen != inputGeneration \|\| !fieldEdits\.unchangedSince\(editMark\)\) return""")
+            .findAll(refresh).map { it.range.first }.toList()
+        val waits = Regex("""withContext\(""").findAll(refresh).map { it.range.first }.toList()
+        assertEquals(waits.size, checks.size)
+        waits.zip(checks).forEach { (wait, check) -> assertTrue(check > wait) }
+        // A running refresh stays cancellable by the next edit's schedule.
+        assertFalse(refresh.contains("refreshJob = null"))
     }
 }

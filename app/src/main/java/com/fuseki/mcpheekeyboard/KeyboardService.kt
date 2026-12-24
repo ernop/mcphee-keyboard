@@ -64,6 +64,7 @@ import com.fuseki.mcpheekeyboard.mcphee.FieldEditing
 import com.fuseki.mcpheekeyboard.mcphee.SelectAllObservation
 import com.fuseki.mcpheekeyboard.mcphee.FieldPolicy
 import com.fuseki.mcpheekeyboard.mcphee.HarperGrammarBridge
+import com.fuseki.mcpheekeyboard.mcphee.FieldEditClock
 import com.fuseki.mcpheekeyboard.mcphee.InputBufferBorder
 import com.fuseki.mcpheekeyboard.mcphee.KeystrokeEchoes
 import com.fuseki.mcpheekeyboard.mcphee.OwnSelections
@@ -415,6 +416,7 @@ class KeyboardService :
 
     private var analyzeJob: Job? = null
     private var refreshJob: Job? = null
+    private val fieldEdits = FieldEditClock()
     private var capsJob: Job? = null
     private var writerReturnJob: Job? = null
     private var writerLaunchJob: Job? = null
@@ -7283,6 +7285,7 @@ class KeyboardService :
     }
 
     private fun invalidateLocalTypingState() {
+        fieldEdits.edited()
         localTypingSynced = false
         localShadow.clear()
         localPrevWord = null
@@ -7291,6 +7294,7 @@ class KeyboardService :
     }
 
     private fun recordExpectedSelectionDelta(delta: Int) {
+        fieldEdits.edited()
         if (expectedSelPos < 0) return
         val next = expectedSelPos + delta
         if (next < 0) {
@@ -7411,10 +7415,11 @@ class KeyboardService :
     }
 
     private suspend fun runSuggestionRefresh() {
-        refreshJob = null
         val gen = inputGeneration
         val ic = currentInputConnection ?: return
         val caretLost = expectedSelPos < 0
+        // A read is stale if the keyboard edited the field while it ran (a paste, a keystroke).
+        val editMark = fieldEdits.mark()
         val snap = withContext(icReadDispatcher) {
             val read = readSurrounding(ic, TypingShadow.TAIL_CHARS, 32)
             // A lost caret comes back only from a read; the surrounding text may not give its offset.
@@ -7424,7 +7429,7 @@ class KeyboardService :
                 read
             }
         }
-        if (gen != inputGeneration) return
+        if (gen != inputGeneration || !fieldEdits.unchangedSince(editMark)) return
 
         // A delayed Select All notification can arrive after Clear. Use the live field to expire Undo.
         if (editSession.undo?.isFullFieldClear == true &&
@@ -7542,7 +7547,7 @@ class KeyboardService :
             }
         }
 
-        if (gen != inputGeneration) return
+        if (gen != inputGeneration || !fieldEdits.unchangedSince(editMark)) return
         val liveSuppressed = suppressedReSuggest
         val suppressNow = wasSuppressed ||
             (nextBinding != null && liveSuppressed?.shouldSuppress(nextBinding.sourceWord, nextBinding.charsAfterCursor, liveCaret) == true)
