@@ -64,6 +64,14 @@ class AutoShorthandTest {
     }
 
     @Test
+    fun aShorthandIsWrittenOutOnlyInItsProfiles() {
+        val forms = knowledgeWith(sig.copy(profiles = listOf("casual"))).snapshot().formIndex
+        for ((profile, written) in listOf("casual" to "Best regards", "standard" to "/sig", "strict" to "/sig")) {
+            assertEquals(profile, written, suggester.decide("/sig", profile = profile, forms = forms).written)
+        }
+    }
+
+    @Test
     fun drillsDoNotExpandPersonalShorthands() {
         val omw = PersonalShorthandRule(
             id = "sh_omw",
