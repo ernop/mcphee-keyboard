@@ -45,9 +45,9 @@ blocks no spelling that would otherwise be learned. For example, `jacky`
 appears in 16 sessions against 4 kept corrections. Rebuilding the model
 never treats its own candidates as explicit saves. A word the user removed is
 not learned again until the user saves it (`PersonalKnowledgeSnapshot.removedWords`),
-although the sent text still contains it. Neither tap nor swipe offers
-an ignored spelling from the contact or learned lists. A bundled dictionary word
-stays available in both even when ignored.
+although the sent text still contains it. Tap never offers an ignored word;
+typed, it stays as it is. Swipe leaves out ignored spellings of the contact and
+learned lists and still offers an ignored word of the dictionary.
 
 One rule writes a word, whichever way it was typed (`UserOverlay.formOf`): as the user saved it,
 else as the user's own texts or accepted corrections show it, else as a contact's name is written,
@@ -224,49 +224,168 @@ import, including names that `--sync-contacts` reads from the phone's Contacts,
 and leave existing device entries in place. A Contacts read that fails reports
 `CONTACTS_QUERY_FAILED`, and the script exits with an error.
 
+## How the word is chosen
+
+At Space, at the marks `. , ! ? ; :` and at Enter the keyboard writes the word that was most likely meant. Every word
+that could be meant gets one number, the sum of weight times evidence, and the highest wins. The letters typed are one
+of these words, and another one takes their place only when its number is higher by the *lead* (1.0). No other margin
+decides, and being a word already does not exempt a string. The suggestion row asks the same question at every key
+press, so its first word is the one Space writes. Only the grammar check, which Space alone asks about close calls, can
+make a difference: in the replay below the two differ in one of 5,025 changes.
+
+The rule is [`MeantWord.kt`](../app/src/main/java/com/fuseki/mcpheekeyboard/suggest/MeantWord.kt), and all its numbers
+are in [`meant-word-rule.json`](../app/src/main/assets/meant-word-rule.json): the weights, one set for boards with one
+letter per key and one for boards with several, how far presses land from their key, what each estimate of a word's
+odds counts for, the lead, and how many words of which days the numbers come from. `scripts/fit-meant-word.py` writes
+that file (below).
+
+**The words that could be meant** are
+
+- the letters typed;
+- what the scorer finds (`TapWordSuggester`, which also orders the suggestion row): words of the same keys, words near
+  the presses, common slips, missed apostrophes, missed Spaces, names, corrections the user made before;
+- the words nearest to the presses among the general ones and among those the user saved or wrote at least twice, with
+  as many letters, two of them swapped, one press too many or one letter missed (`NearestWords.kt`);
+- pairs of common words, for a Space that was missed or pressed too high, on a letter.
+
+**The evidence** (`Evidence` in `MeantWordRule.kt`):
+
+- *The presses* (`TouchChances.kt`, `PressReading.kt`): how likely they are when the letters of this word were meant.
+  Presses spread round the place where the user presses each key, by 2.65% of the board's width across and 15% of a
+  row's height down, on every layout; 2% land anywhere. When the place of a press is not known (the caret was moved,
+  for example), its key still is: the chance that a press meant for one letter falls on that key, from the same spread,
+  takes its part.
+- *Slips*: two letters swapped, a press too many, a letter missed, all of these for each letter typed, and a press for
+  the Space that landed on a letter above it.
+- *The odds of the word* after the one before it (`WordOdds.kt`): one mixture of six estimates. How often the user
+  wrote this pair of words counts for 10%, how often this word 28%, the pair in general English 25%, the word in general
+  English 34%, being listed without a known frequency 1%, and how word-like the spelling is 3%. The word before is the
+  last one in the same sentence, past digits and brackets. The start of a sentence counts as a word of its own in the
+  user's pairs, except in the pairs imported from mail, which have no starts.
+- *The letters typed*: that they are what was typed, how often the user wrote them, and for a string no list has how
+  long it is and how word-like.
+- That the word is *two words*, or *a person's name*.
+- *The scorer's opinion*: its first, second or a later place, and how far behind the first one the word is.
+
+**What stays as it is, whatever the evidence**
+
+- a word whose correction was taken back in this field, in the capitals it was typed with;
+- letters picked from a key's popup, each in its place; around them no slip is corrected. Words put in whole by a chip,
+  a swipe or dictation;
+- words in capitals, and capitals inside a word. Where taps only name keys, the letters are still worked out and the
+  capitals stay;
+- a word the user saved, typed exactly on a board with one letter per key; only its capitals are restored. The same for
+  a personal form (`w/o`);
+- a word on the ignore list. It is also never written for other letters nor offered, not even as one of two words or
+  as the next word;
+- a typed apostrophe: only words that have one can take the place of the letters;
+- strings without a letter; anything when auto-correct is off, the field does not allow it, or the caret is inside
+  the word.
+
+Always written: a saved shorthand that is set to expand by itself, and `I` for `i` (not in the casual profile). Never
+written for other letters: words the dictionary only accepts and never suggests (`!`), known typos of the word list, and
+spellings that are only recognized when typed exactly (on keys with several letters, by their keys). A name typed by its
+letters gets its spelling (`obrien`, `O'Brien`), except where the letters are an ordinary word.
+
+**What was measured** on the words recorded from 2026-12-11 to 2026-12-23, replayed with the old and the new rule (next
+sections). An AI agent had two independent readers label what was meant for 1,808 of them, 1,608 doubtful ones and 200
+drawn at random; for the others it is what stood there in the end. For the new rule each fifth of the days is judged by
+weights from the other days, and the later days by weights from the days before. "Changed" were typed right, "left" are
+mistakes that stay, "other" are mistakes that became another wrong word.
+
+| Letters per key, days | Words | Old rule: wrong | New rule: wrong | Won / lost |
+|---|---:|---:|---:|---:|
+| One, all | 7,362 | 742 | 295 | 491 / 44 |
+| One, from 12-17 | 2,122 | 237 | 97 | 155 / 15 |
+| Several, all | 3,700 | 262 | 152 | 135 / 25 |
+| Several, from 12-21 | 1,372 | 88 | 53 | 42 / 7 |
+
+| Letters per key, days | Old: changed / left / other | New: changed / left / other |
+|---|---:|---:|
+| One, all | 31 / 648 / 63 | 36 / 167 / 92 |
+| One, from 12-17 | 13 / 205 / 19 | 12 / 59 / 26 |
+| Several, all | 16 / 183 / 63 | 15 / 36 / 101 |
+| Several, from 12-21 | 4 / 54 / 30 | 0 / 9 / 44 |
+
+Of the 51 words typed right and changed, 32 are in no dictionary (short forms, names of things, playful spellings) with
+a common word one slip away, and 19 are known words next to a commoner one, five of them different only by an
+apostrophe. Nobody has read 20 of the 51, so some of these may be mistakes that were not noticed. Saving such a word
+settles it on boards with one letter per key.
+
+Tried and left out, because the words of other days came out no better: the user's own sequences of three words, a
+mixture for each kind of context, a second look once the next word is typed, finer models of the touches, one spread
+for each family of layouts, signs of deliberate typing, earlier corrections as evidence of their own, counting an
+unknown string from its first use, and leads of 0, 0.5, 1.5 and 2.
+
+### Fitting the rule again
+
+After more typing, pull the phone's data and copy its `mcphee_personal_knowledge.db`, then:
+
+```bash
+python3 scripts/fit-meant-word.py --phone-words <copy of mcphee_personal_knowledge.db> --truth <file of meant words> \
+  --later QWERTY=<day> --later <day>
+```
+
+It replays the words twice (`replay-space.py` below): first to measure how far presses land from their keys and what
+each estimate of the odds should count for, then, with these, for the evidence of every word that could be meant. The
+weights are those that make the words that were meant most likely (softmax regression with a small penalty). It prints
+the figures of the rule so far and of the new weights, judged as above, and writes `meant-word-rule.json`. `--later`
+names the days for the second kind of figures; QWERTY stands for the boards with one letter per key. It takes about
+three minutes and needs Python 3.12 or later and what the build needs.
+
+- **Labels first.** A wrong word that Space wrote and nobody noticed counts as meant, so a fit without a file for
+  `--truth` learns the rule's own mistakes. The doubtful words to have read are those where the replay writes something
+  else than what stood there in the end, words left as typed that no list has, and words changed afterwards. The file
+  used so far has 1,608 of these and 200 others drawn at random, to see how often an undoubtful word is wrong too.
+- The lead and the share of stray presses are not fitted; they are kept from the file.
+- A new kind of evidence goes into `Evidence`, with any weight in the file for the first run.
+- Then `./scripts/build.sh`. Words that are nearly as likely as each other can swap places, so the made-up recording
+  (`SpaceReplayTest`) and a few single words in other tests can need another look; the test of listed names
+  (`CertainWordsTest`) says whether names typed exactly still stand.
+
 ## Scoring every typed word
 
 `python3 scripts/score-typed-words.py` types every word the keyboard wrote in phone texts of the
-last `--days` days through the app's Space check. For the words of a text the check knows what had
+last `--days` days through the rule above. For the words of a text the rule knows what had
 been typed on the phone, corrected by hand and sent as mail when that text was begun: no word is
 scored with knowledge of itself or of later text. The words are those the import counts (above); a
 message begun before the period is not scored. `overrides.json` records no dates, so it judges which
-spellings are words but teaches the check nothing. The script scores words outside the dictionaries as
+spellings are words but teaches the rule nothing. The script scores words outside the dictionaries as
 their own group and states how many typed words it left out, so a word the keyboard lacks lowers the
 score instead of vanishing from it. Quote this score, not one over dictionary words only, when
 comparing layouts or decoder changes.
 
-Result of 2026-12-23 for the 3 days from 2026-12-20 18:34: the keyboard wrote 2,271 words in phone
-texts, 2,072 scored (91.2%); left out are 154 typos, unproven spellings or single letters outside the
-dictionaries, and 45 with an apostrophe, digit or hyphen. Not counted are 48 texts of which it wrote
-nothing (11,716 words), 13,122 words it did not write in 67 others, and 2 practice texts. Share of
-words Space leaves as typed:
+Result of 2026-12-24 for the 3 days from 2026-12-21 02:34: the keyboard wrote 2,169 words in phone
+texts, 1,985 scored (91.5%); left out are 140 typos, unproven spellings or single letters outside the
+dictionaries, and 44 with an apostrophe, digit or hyphen. Not counted are 42 texts of which it wrote
+nothing (11,698 words) and 13,090 words it did not write in 55 others. Share of words Space leaves as
+typed:
 
 | Knowledge | Classic, all | Astra, all | Astra, other words |
 |---|---:|---:|---:|
-| Bundled dictionaries | 99.42% | 96.86% | 0.00% |
-| + accepted words | 99.76% | 97.30% | 75.00% |
-| + phone text | 99.81% | 97.92% | 75.00% |
-| + mail counts | 99.81% | 97.92% | 75.00% |
+| Bundled dictionaries | 99.70% | 97.58% | 0.00% |
+| + accepted words | 99.70% | 97.98% | 66.67% |
+| + phone text | 99.85% | 98.29% | 75.00% |
+| + mail counts | 99.85% | 98.29% | 75.00% |
 
-"Other words" are only 12 uses of 5 accepted words outside the dictionaries; 9 of the uses came after
-the word was accepted. Limits: taps are at key centers with no touch errors, which favors
-boards with small keys; the phone's own corrections are not in the model; which spellings are words is
-judged by the rule above on all the text; no mail was available, so the last row repeats the one
-before. The first result of 2026-12-23, which counted a reopened document four times, is withdrawn.
+The rule before left 99.80% (Classic) and 97.88% (Astra) of the same words in the last row. "Other
+words" are only 12 uses of 5 accepted words outside the dictionaries; 9 of the uses came after the word
+was accepted. Limits: taps are at key centers with no touch errors, which favors boards with small keys;
+the rule's weights come from these days too; the phone's own corrections are not in the model; which
+spellings are words is judged by the evidence above on all the text; no mail was available, so the last
+row repeats the one before.
 
 ## Replaying every recorded word
 
 `python3 scripts/replay-space.py --phone-words <copy of the phone's mcphee_personal_knowledge.db>` sends every
-word typed on the phone, with its recorded presses, through the app's Space check and says how often Space writes
-the word that was meant. A run takes less than a minute. The report and `--json` hold counts only. `--candidates`
+word typed on the phone, with its recorded presses, through the rule above and says how often Space writes the word
+that was meant. A run takes less than a minute. The report and `--json` hold counts only. `--candidates`
 and `--differing` write typed text, so a path inside a git repository is refused.
 
 **The word that was meant** is the one that stood there in the end, so a wrong word nobody noticed counts as
-meant. On 2026-12-23 an independent reviewer (an AI agent) read the 126 words that had stayed as typed and that
-Space changed in the first version of this replay: 21 had been typed right, 90 were typing mistakes that Space
-corrects, 15 were neither. `--truth <file>` puts that right for the words somebody has read. It is a private file
-with a JSON line for each of them:
+meant. That is often so: of 126 words that had stayed as typed and that Space changed in the first version of this
+replay, 90 were typing mistakes nobody had noticed (read by an AI agent on 2026-12-23). `--truth <file>` puts that
+right for the words somebody has read. It is a private file with a JSON line for each of them:
 
 - `session`, `ts` and `typed` name the word as in the file of `--candidates`;
 - `accepted` lists the words that count as right;
@@ -299,15 +418,12 @@ behind it: no mail was stored that the import can read, and the list was last ch
   Space changed and for mistakes that it did not correct, and says how often chance alone splits as many words at
   least as unevenly (exact two-sided sign test). `--differing <file>` writes these words, to be read.
 
-**How far to trust it.** The first lines of the report compare what today's code writes, knowing only what the
-phone knew, with what recorded builds wrote. On the recording of 2026-12-23 both write the same for 1,161 of 1,207
-words (96.2%) in builds 112, 134 and 187, all but one of them typed on merged keys. More than half of the words
-typed with one key per letter come from builds 35 and 49, whose rules differ more from today's: there it is 5,220 of
-5,611 (93.0%, `--compare-from 35`). Most of the rest is code changed since then. Run with each build's own code, the
-first version of the replay wrote the same for 1,200 of the 1,207 words and for about 99% of the 5,611. The reviewer
-measured that on 2026-12-23 with `SpaceReplayTest.kt` fitted into private copies of these builds; the repository has
-no script for it. In every build of the app `SpaceReplayTest.kt` also answers a small made-up recording, which
-`test_replay_space.py` makes.
+**How far to trust it.** For builds that chose by the rule, the first lines of the report compare what today's code
+writes, knowing only what the phone knew, with what the build wrote. None is recorded yet. The same comparison was made
+on 2026-12-23 for the rule before: run with each build's own code, the replay wrote the same for 1,200 of 1,207 words
+typed on builds 112, 134 and 187 and for about 99% of 5,611 on builds 35 and 49 (`SpaceReplayTest.kt` fitted into
+private copies of these builds; the repository has no script for it). In every build of the app `SpaceReplayTest.kt`
+also answers a small made-up recording, which `test_replay_space.py` makes.
 
 Words are counted by layout family (one key per letter, ten letter keys, other boards with merged keys) and by
 what happened to them (`CLASSES` in `scripts/recorded_typing.py`). A word whose letters were fixed before Space
@@ -319,16 +435,21 @@ letters had no slip after all.
 after Space, only at words that Space gets wrong (the method stands in the script under "what repairs cost"). The
 range in brackets holds 95% of the results when as many repairs and words are drawn anew from the recorded ones.
 
-Result of 2026-12-23 for all days, 11,089 words judged and 3,782 left out (the script gives the reasons):
+Result of 2026-12-24 for all days, 11,075 words judged, 1,733 of them by the file of meant words, and 3,796 left out
+(the script gives the reasons):
 
 | Letter keys | Words | Space writes the word | or it is offered | Right letters changed | Known words changed | Repairs for 100 words |
 |---|---:|---:|---:|---:|---:|---:|
-| One per letter | 7,382 | 89.7% | 96.2% | 2.2% | 0.2% | 22.0 s (19.6 to 24.7) |
-| Ten | 2,401 | 93.8% | 97.4% | 3.6% | 0.4% | 47.9 s (28.0 to 71.6) |
-| Other merged keys | 1,306 | 90.7% | 97.2% | 1.6% | 0.1% | 25.3 s (18.8 to 40.8) |
+| One per letter | 7,371 | 96.0% | 98.1% | 0.7% | 0.3% | 9.5 s (7.6 to 12.2) |
+| Ten | 2,400 | 96.7% | 98.8% | 0.4% | 0.1% | 19.5 s (12.0 to 35.3) |
+| Other merged keys | 1,304 | 94.6% | 97.5% | 1.2% | 0.3% | 16.2 s (10.5 to 28.9) |
+
+With the rule before, Space wrote 89.8%, 94.5% and 90.0% of these words, and repairs took 21.9, 43.8 and 29.8 s. The
+numbers of the new rule come from the same words, which favors it a little: on days its weights do not come from, 95.9%
+of the words with one letter per key and 95.9% of the others (see "How the word is chosen").
 
 "Known words changed" counts only typed letters that are a word the keyboard knows. The seconds on merged keys are
-rough: on ten keys they rest on 5 taps and 19 fixes after Space, on the other merged boards on 15 and 18.
+rough: on ten keys they rest on 11 words fixed after Space, on the other merged boards on 9.
 
 Not measured:
 
@@ -351,45 +472,31 @@ One JSON line for each judged word:
   key that ended the word; `taken_back` the words whose correction was undone in this text.
 - `presses` has the place of each press in units of keys, `slid` when the finger came from another key, `chosen`
   when the letter was picked with a long press. `centers` is where each key is taken to be pressed.
-- `written` is what Space writes, `row` the suggestions shown before it. `checked` is false when Space did not
-  look for another word.
-- `candidates` are the words Space weighed, the typed letters first. A score is in bits, and the lowest is best:
-  `score` = `language` + `touch` + `other`.
-  - `language`: what the word costs in this context, whatever was pressed.
-  - `touch`: what the app added for the presses: their distances from the word's letters and a price for each
-    slip, be it a press on another key, two swapped, one too many, one missing or a missed Space. It is 0 for a
-    word on exactly the pressed merged keys, where the app does not look at the distances.
-  - `other`: the rest. A word on exactly the pressed merged keys gets -2.6; the fixed list of common slips, the
-    user's own corrections, the names of contacts and the grammar check change the score too.
-  - The typed letters as they stand have no `score` and no `other`, only the distances of the presses from them.
-  - `mayCommit`: whether Space may write it; `tier` and `place`: ranked by tier first, then by score, place 0
-    first, and null for words that were found and then ruled out. `rank` is the word's place in the English word
-    list, `sameKeys` says that its letters are on the pressed keys, `known`, `personName` and `curated` (from the
-    fixed list) speak for themselves.
+- `written` is what Space writes, `row` the suggestions shown before it.
+- `candidates` are the words that could have been meant, each with its `number` (the lead already taken from all but
+  the typed letters), the highest first, and the `evidence` behind it by the names of `meant-word-rule.json`, where
+  zeros are left out. The list is empty when the letters stand whatever the evidence.
 
 ## Words on keys that carry several letters
 
 A tap on a key with several letters types the same letter of that key whichever was meant (`h` for Astra's
-`y`, `u` and `h`). The letters typed then name keys and are no evidence of a word. Space weighs every word
-those keys spell on the same evidence: how common it is in English and in the user's own writing
-(`PersonalTypingModel.usageBits`), and the words around it. This holds for
+`y`, `u` and `h`). The letters typed then name keys, and that they spell a word says little. These boards have
+weights of their own (see "How the word is chosen"), by which Space weighs every word of those keys and the words
+one slip away. This holds for
 
 - a saved or learned word that equals the letters typed. Until 2026-12-23 it always won, so a saved `heh`
-  kept `hey` from being written on Astra. A saved word counts as used at least once.
+  kept `hey` from being written on Astra.
 - a word typed in capitals. On a board with one letter per key, capitals stay as typed.
 
 A saved word not yet typed on the phone can therefore lose to a commoner word of the same keys. It stays on
-offer, and every use counts. In a replay on Astra (2026-12-23) Space wrote 125 of 132 later uses of words
-already saved, against 128 before, and 59 more dictionary words of 37,865. Counting a save as anything from
-0.3 to 5 uses changed the words written correctly by at most 7 of 42,182. Words saved but not yet used were
-later used less often than one use predicts, so a save counts as no more than that.
-An accepted word that displaces a common word belongs in `exclude` in `overrides.json`.
+offer, and every use counts. The recording has only 16 later uses of saved words on these boards; Space writes 15
+of them. An accepted word that displaces a common word belongs in `exclude` in `overrides.json`.
 
 A letter picked from a key's long-press popup is the letter meant. Suggestions and Space keep it in its
 place and work out only the tapped letters around it, from the same keys: once a letter is picked, Space
 corrects no slips in that word. So a word in no dictionary can be typed on these boards. Picking the letters
-a tap does not type is usually enough: in a replay on Astra (2026-12-23) 2,281 of 2,360 uses of such words
-then stayed as spelled, against 1,131 before. Picking every letter always is. The picks stay with the word
+a tap does not type is usually enough: of 162 uses of such words in the recorded typing, put in that way on Astra,
+161 stay as spelled. Picking every letter always is. The picks stay with the word
 until the field is left, also when the caret moves away, another letter of the word is changed or a correction
 is undone (`TapStreamBuffer`).
 
