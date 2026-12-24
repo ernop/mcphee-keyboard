@@ -119,8 +119,10 @@ python3 ../mybrowser/utilities/pc-typing-telemetry/eval_pc_telemetry.py
   unloaded content in any UI panel or strip.
 - **Causal telemetry, schema/geometry parity, and decoupled personal knowledge.** Every
   correction, revert, undo, and UI click carries a causal `operation_id` (and `target_operation_id`
-  on reverts/undos) with verified post-commit `outcome` (`applied`, `no_op`, `editor_rejected`,
-  `aborted_*`) and monotonic `event_mono_ms`. Whenever adding/editing a `QwertyDesign`, regenerate
+  on reverts/undos), monotonic `event_mono_ms`, and the `outcome` the field showed after the edit:
+  `applied`, `no_op`, `editor_rejected`, `unverified`, or `aborted*` when nothing was sent. An edit
+  goes through `replaceAroundCaretVerified` or `replacePlannedVerified`, which read the field back;
+  an editor's `true` proves nothing. Whenever adding/editing a `QwertyDesign`, regenerate
   `eval/layout-geometry.json` (`LayoutGeometryParityTest` enforces Kotlin↔Python parity). A change
   to the telemetry tables gets a new version and step in `TelemetrySchema.kt` and its exported
   `eval/telemetry-schema/v<n>.json`; `scripts/test_telemetry_schema.py` runs every upgrade in real

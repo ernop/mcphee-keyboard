@@ -197,6 +197,8 @@ class KeyboardService :
         val caret: Int? = null,
         /** True when the editor returned fewer characters after the caret than requested. */
         val afterIsFieldEnd: Boolean = false,
+        /** True when the editor returned fewer characters before the caret than requested. */
+        val beforeIsFieldStart: Boolean = false,
         val available: Boolean = true,
     )
 
@@ -2000,14 +2002,17 @@ class KeyboardService :
         val swipeOpId = TelemetryIds.newOperationId("sw")
 
         discardUndo()
+        lastSwipeState = null
         lastAutoCorrectState = null
         clearAutoInsertedSpace()
         suppressedReSuggest = null
         clearActiveSuggestions()
         activeTapTrace.clear()
-        composingWord.finish(ic)
         suppressSwipeClearUntilMs = SystemClock.uptimeMillis() + SWIPE_SELECTION_GRACE_MS
-        val committed = ic.commitText(insertion.fullText, 1)
+        val edit = replaceAroundCaretVerified(
+            ic,
+            TextEditPlanner.ReplacementExpectation.atCaret(beforeCursor, snap.beforeIsFieldStart, deleted = "", inserted = insertion.fullText),
+        )
         recordKeyTelemetry(
             eventType = "swipe",
             keyCode = 0,
@@ -2028,10 +2033,10 @@ class KeyboardService :
             chosenRank = 0,
             latencyMs = decodeLatencyMs,
             operationId = swipeOpId,
-            outcome = if (committed) "applied" else "editor_rejected",
-            errorCode = if (committed) null else "IC_COMMIT_FALSE",
+            outcome = edit.code,
+            errorCode = edit.errorCode,
         )
-        if (!committed) {
+        if (!edit.editorAccepted) {
             renderStrip()
             return
         }
@@ -2148,14 +2153,13 @@ class KeyboardService :
             for (alt in bf.alternatives) add(alt.to)
         }
         val opId = TelemetryIds.newOperationId("bf")
-        val err = applySpanEdit(
+        val edit = applySpanEdit(
             start = bf.start,
             end = bf.end,
             expectedOriginal = bf.from,
             replacement = bf.to,
             operationId = opId,
         )
-        val outcome = if (err == null) "applied" else "aborted"
         recordCorrectionTelemetry(
             kind = "backward_fix_accepted",
             beforeWord = bf.from,
@@ -2163,10 +2167,10 @@ class KeyboardService :
             offered = offered,
             chosenRank = 0,
             operationId = opId,
-            outcome = outcome,
-            errorCode = err,
+            outcome = edit.outcome,
+            errorCode = edit.errorCode,
         )
-        recordUiTelemetry("strip_backward_fix", "apply", proseSummary = "${bf.from}->${bf.to}", outcome = outcome, errorCode = err, operationId = opId)
+        recordUiTelemetry("strip_backward_fix", "apply", proseSummary = "${bf.from}->${bf.to}", outcome = edit.outcome, errorCode = edit.errorCode, operationId = opId)
     }
 
     override fun onApplyBackwardAlternative(fix: McPheeFix) {
@@ -2187,14 +2191,13 @@ class KeyboardService :
         }
         val altIdx = bf?.alternatives?.indexOfFirst { it.to == fix.to } ?: -1
         val opId = TelemetryIds.newOperationId("ba")
-        val err = applySpanEdit(
+        val edit = applySpanEdit(
             start = fix.start,
             end = fix.end,
             expectedOriginal = expected,
             replacement = fix.to,
             operationId = opId,
         )
-        val outcome = if (err == null) "applied" else "aborted"
         recordCorrectionTelemetry(
             kind = "backward_alt_accepted",
             beforeWord = expected,
@@ -2202,10 +2205,10 @@ class KeyboardService :
             offered = offered,
             chosenRank = if (altIdx >= 0) altIdx + 1 else null,
             operationId = opId,
-            outcome = outcome,
-            errorCode = err,
+            outcome = edit.outcome,
+            errorCode = edit.errorCode,
         )
-        recordUiTelemetry("strip_backward_alt", "apply", proseSummary = "$expected->${fix.to}", outcome = outcome, errorCode = err, operationId = opId)
+        recordUiTelemetry("strip_backward_alt", "apply", proseSummary = "$expected->${fix.to}", outcome = edit.outcome, errorCode = edit.errorCode, operationId = opId)
     }
 
     override fun onActiveSuggestionClicked(suggestion: TapSuggestion, generation: Long) {
@@ -2521,8 +2524,8 @@ class KeyboardService :
         }.take(4)
         val chosenIdx = state.alternatives.indexOfFirst { it.equals(word, ignoreCase = true) }
         val altOpId = TelemetryIds.newOperationId("sa")
-        var altOutcome = "applied"
-        var altErr: String? = null
+        val altOutcome: String
+        val altErr: String?
 
         suppressSwipeClearUntilMs = SystemClock.uptimeMillis() + SWIPE_SELECTION_GRACE_MS
         // An alternative of the same length leaves the caret in place, so no selection update would expire the shadow.
@@ -2562,7 +2565,10 @@ class KeyboardService :
                 renderStrip()
                 return
             }
-            if (!commitPlannedReplacement(ic, extracted.startOffset, plan)) {
+            val altEdit = replacePlannedVerified(ic, plan)
+            altOutcome = altEdit.code
+            altErr = altEdit.errorCode
+            if (!altEdit.editorAccepted) {
                 recordCorrectionTelemetry(
                     kind = "swipe_alt_accepted",
                     beforeWord = state.committedWord,
@@ -2571,11 +2577,11 @@ class KeyboardService :
                     chosenRank = if (chosenIdx >= 0) chosenIdx + 1 else null,
                     operationId = altOpId,
                     targetOperationId = state.operationId,
-                    outcome = "aborted",
-                    errorCode = "EDITOR_REJECTED",
+                    outcome = altOutcome,
+                    errorCode = altErr,
                 )
                 lastSwipeState = null
-                showTransientNotice("Edit skipped: editor rejected selection")
+                noticeUnlessChanged(altEdit, "Edit skipped: editor rejected selection")
                 renderStrip()
                 return
             }
@@ -2785,7 +2791,7 @@ class KeyboardService :
             return
         }
         val ic = currentInputConnection ?: return
-        val snap = readSurrounding(ic, 8, 8)
+        val snap = readSurrounding(ic, 64, 8)
         if (hasSelection || snap.hasSelection) return
         val before = snap.before
         val after = snap.after
@@ -2817,8 +2823,11 @@ class KeyboardService :
         activeTapTrace.clear()
         invalidateLocalTypingState()
         advanceWordBoundary()
-        composingWord.finish(ic)
-        val committed = ic.commitText(commit, 1)
+        val edit = replaceAroundCaretVerified(
+            ic,
+            TextEditPlanner.ReplacementExpectation.atCaret(before, snap.beforeIsFieldStart, deleted = "", inserted = commit),
+        )
+        val committed = edit.editorAccepted
         if (committed && addSpace) {
             markAutoInsertedSpace(
                 buildPostEditAnchor(
@@ -2836,8 +2845,6 @@ class KeyboardService :
         val nwOpId = TelemetryIds.newOperationId("nw")
         val clickMono = SystemClock.uptimeMillis()
         val nwLatency = feedbackLatency.shownForAt(clickMono)
-        val nwOutcome = if (committed) "applied" else "editor_rejected"
-        val nwErr = if (committed) null else "IC_COMMIT_FALSE"
         if (committed && shouldRecordTelemetry() && telemetrySessionOpen) {
             telemetryRepository?.resolveCurrentFeedbackImpression(telemetrySessionToken, clickMono, "accepted")
         }
@@ -2847,15 +2854,15 @@ class KeyboardService :
             afterWord = word,
             latencyMs = nwLatency,
             operationId = nwOpId,
-            outcome = nwOutcome,
-            errorCode = nwErr,
+            outcome = edit.code,
+            errorCode = edit.errorCode,
         )
         recordUiTelemetry(
             "active_strip_next_word",
             "accept",
             proseSummary = word,
-            outcome = nwOutcome,
-            errorCode = nwErr,
+            outcome = edit.code,
+            errorCode = edit.errorCode,
             operationId = nwOpId,
         )
         shiftState.onCharacterCommitted()
@@ -3119,8 +3126,7 @@ class KeyboardService :
                 TextEditPlanner.sliceOrNull(lastAnalyzedText, fix.start, fix.end)
             }
             val opId = TelemetryIds.newOperationId("ic")
-            val err = applySpanEdit(fix.start, fix.end, expected, fix.to, operationId = opId)
-            val outcome = if (err == null) "applied" else "aborted"
+            val edit = applySpanEdit(fix.start, fix.end, expected, fix.to, operationId = opId)
             recordCorrectionTelemetry(
                 kind = "issue_chip_accepted",
                 beforeWord = issue.value,
@@ -3128,10 +3134,10 @@ class KeyboardService :
                 offered = issue.suggestions.map { it.to },
                 chosenRank = 0,
                 operationId = opId,
-                outcome = outcome,
-                errorCode = err,
+                outcome = edit.outcome,
+                errorCode = edit.errorCode,
             )
-            recordUiTelemetry("strip_issue_chip", "apply", proseSummary = "${issue.value}->${fix.to}", outcome = outcome, errorCode = err, operationId = opId)
+            recordUiTelemetry("strip_issue_chip", "apply", proseSummary = "${issue.value}->${fix.to}", outcome = edit.outcome, errorCode = edit.errorCode, operationId = opId)
             return
         }
         drawerMode = DrawerMode.MCPHEE_ISSUES
@@ -3997,14 +4003,14 @@ class KeyboardService :
             showTransientNotice("Spaces already clean")
             return
         }
-        applyFullRewrite(
+        val edit = applyFullRewrite(
             ic = ic,
             beforeText = currentText,
             caretStart = extracted.selectionStart,
             caretEnd = extracted.selectionEnd,
             afterText = cleaned.text,
         )
-        showTransientNotice("Fixed ${cleaned.changeCount} spacing issue(s)")
+        if (edit.accepted) showTransientNotice("Fixed ${cleaned.changeCount} spacing issue(s)")
     }
 
     override fun onJumpPrevIssue() {
@@ -4028,14 +4034,14 @@ class KeyboardService :
                 val plan = engine.planLocalFix(currentText, currentProfile)
                 if (plan.text == currentText) return@launch
                 val opId = TelemetryIds.newOperationId("fa")
-                val applied = applyFullRewrite(ic, currentText, selStart, selEnd, plan.text, operationId = opId)
+                val edit = applyFullRewrite(ic, currentText, selStart, selEnd, plan.text, operationId = opId)
                 recordCorrectionTelemetry(
                     kind = "fix_all_accepted",
                     beforeWord = "${plan.wordChangeCount}w/${plan.spaceRuns}s",
                     afterWord = plan.text.take(64),
                     operationId = opId,
-                    outcome = if (applied) "applied" else "aborted",
-                    errorCode = if (applied) null else "REWRITE_SKIPPED",
+                    outcome = edit.outcome,
+                    errorCode = edit.errorCode,
                 )
                 scheduleAnalyze(delayMs = 0L)
             } catch (ce: CancellationException) {
@@ -4054,8 +4060,7 @@ class KeyboardService :
         }
         val rank = issue.suggestions.indexOfFirst { it.to == fix.to }.takeIf { it >= 0 }
         val opId = TelemetryIds.newOperationId("pf")
-        val err = applySpanEdit(fix.start, fix.end, expected, fix.to, operationId = opId)
-        val outcome = if (err == null) "applied" else "aborted"
+        val edit = applySpanEdit(fix.start, fix.end, expected, fix.to, operationId = opId)
         recordCorrectionTelemetry(
             kind = "panel_fix_accepted",
             beforeWord = issue.value,
@@ -4063,10 +4068,10 @@ class KeyboardService :
             offered = issue.suggestions.map { it.to },
             chosenRank = rank,
             operationId = opId,
-            outcome = outcome,
-            errorCode = err,
+            outcome = edit.outcome,
+            errorCode = edit.errorCode,
         )
-        recordUiTelemetry("panel_issue_fix", "apply", proseSummary = "${issue.value}->${fix.to}", outcome = outcome, errorCode = err, operationId = opId)
+        recordUiTelemetry("panel_issue_fix", "apply", proseSummary = "${issue.value}->${fix.to}", outcome = edit.outcome, errorCode = edit.errorCode, operationId = opId)
     }
 
     override fun onJumpOccurrence(issue: McPheeIssue) {
@@ -4075,12 +4080,12 @@ class KeyboardService :
 
     override fun onAddCustomWord(word: String) {
         if (refusePersonalEdit("panel_dict", "add")) return
-        val opId = TelemetryIds.newOperationId("da")
-        recordCorrectionTelemetry(kind = "dict_add", beforeWord = word, afterWord = word, operationId = opId)
-        recordUiTelemetry("panel_dict", "add", proseSummary = word, operationId = opId)
         val pk = personalKnowledgeStore
         if (pk != null) {
             pk.addCustomWord(word)
+            val opId = TelemetryIds.newOperationId("da")
+            recordCorrectionTelemetry(kind = "dict_add", beforeWord = word, afterWord = word, operationId = opId)
+            recordUiTelemetry("panel_dict", "add", proseSummary = word, operationId = opId)
             scheduleAnalyze(delayMs = 0L, force = true)
             return
         }
@@ -4113,12 +4118,12 @@ class KeyboardService :
 
     override fun onIgnoreWord(word: String) {
         if (refusePersonalEdit("panel_dict", "ignore")) return
-        val opId = TelemetryIds.newOperationId("di")
-        recordCorrectionTelemetry(kind = "dict_ignore", beforeWord = word, afterWord = word, operationId = opId)
-        recordUiTelemetry("panel_dict", "ignore", proseSummary = word, operationId = opId)
         val pk = personalKnowledgeStore
         if (pk != null) {
             pk.ignoreWord(word)
+            val opId = TelemetryIds.newOperationId("di")
+            recordCorrectionTelemetry(kind = "dict_ignore", beforeWord = word, afterWord = word, operationId = opId)
+            recordUiTelemetry("panel_dict", "ignore", proseSummary = word, operationId = opId)
             scheduleAnalyze(delayMs = 0L, force = true)
             return
         }
@@ -4180,12 +4185,12 @@ class KeyboardService :
 
     override fun onMarkNotRare(word: String) {
         if (refusePersonalEdit("panel_dict", "mark_not_rare")) return
-        val opId = TelemetryIds.newOperationId("nr")
-        recordCorrectionTelemetry(kind = "dict_not_rare", beforeWord = word, afterWord = word, operationId = opId)
-        recordUiTelemetry("panel_dict", "mark_not_rare", proseSummary = word, operationId = opId)
         val pk = personalKnowledgeStore
         if (pk != null) {
             pk.markNotRare(word)
+            val opId = TelemetryIds.newOperationId("nr")
+            recordCorrectionTelemetry(kind = "dict_not_rare", beforeWord = word, afterWord = word, operationId = opId)
+            recordUiTelemetry("panel_dict", "mark_not_rare", proseSummary = word, operationId = opId)
             scheduleAnalyze(delayMs = 0L, force = true)
             return
         }
@@ -4267,7 +4272,7 @@ class KeyboardService :
         val expected = TextEditPlanner.sliceOrNull(latestOriginSourceText, firstSpan[0], firstSpan[1])
         val styledReplacement = McPheeThesaurus.matchWordCase(expected ?: wordKey, replacement)
         val opId = TelemetryIds.newOperationId("or")
-        val err = applySpanEdit(
+        val edit = applySpanEdit(
             start = firstSpan[0],
             end = firstSpan[1],
             expectedOriginal = expected,
@@ -4280,8 +4285,8 @@ class KeyboardService :
             "replace_anglo",
             proseSummary = "${expected ?: wordKey}->$styledReplacement",
             operationId = opId,
-            outcome = if (err == null) "applied" else "aborted",
-            errorCode = err,
+            outcome = edit.outcome,
+            errorCode = edit.errorCode,
         )
         latestOriginReport = null
         latestOriginSourceText = null
@@ -4446,7 +4451,7 @@ class KeyboardService :
     ) {
         val expected = TextEditPlanner.sliceOrNull(wordChooserSourceText, start, end) ?: word
         val opId = TelemetryIds.newOperationId(if (fromAi) "sa" else "sy")
-        val err = applySpanEdit(
+        val edit = applySpanEdit(
             start = start,
             end = end,
             expectedOriginal = expected,
@@ -4454,24 +4459,23 @@ class KeyboardService :
             expectedBaseOffset = wordChooserBaseOffset,
             operationId = opId,
         )
-        val outcome = if (err == null) "applied" else "aborted"
         recordCorrectionTelemetry(
             kind = if (fromAi) "synonym_ai_chosen" else "synonym_chosen",
             beforeWord = word,
             afterWord = replacement,
             operationId = opId,
-            outcome = outcome,
-            errorCode = err,
+            outcome = edit.outcome,
+            errorCode = edit.errorCode,
         )
         recordUiTelemetry(
             if (fromAi) "word_chooser_ai" else "word_chooser_offline",
             "apply_$stratum",
             proseSummary = "$word->$replacement",
             operationId = opId,
-            outcome = outcome,
-            errorCode = err,
+            outcome = edit.outcome,
+            errorCode = edit.errorCode,
         )
-        if (err == null) {
+        if (edit.accepted) {
             wordChooserTarget = null
             wordChooserSourceText = null
             wordChooserState = McpheePanelView.WordChooserState()
@@ -4480,7 +4484,7 @@ class KeyboardService :
             syncDrawerVisibility()
             renderUi()
         } else {
-            wordChooserState = wordChooserState.copy(errorMessage = "Text changed ($err); re-open Origins.")
+            wordChooserState = wordChooserState.copy(errorMessage = "Text changed (${edit.errorCode}); re-open Origins.")
             renderUi()
         }
     }
@@ -4662,25 +4666,30 @@ class KeyboardService :
         clearAutoInsertedSpace()
         lastSwipeState = null
         lastAutoCorrectState = null
-        if (!commitPlannedReplacement(ic, extracted.startOffset, plan)) {
-            Log.w(TAG, "LLM_APPLY_COMMIT_FAILED pkg=${currentPackageName ?: "unknown"}")
-            aiUiState = aiUiState.copy(
-                errorCode = "LLM_APPLY_FAILED",
-                errorMessage = "Editor rejected text selection — tap Copy to paste manually.",
-                errorRetryable = false,
-            )
-            renderUi()
-            return
-        }
+        val edit = replacePlannedVerified(ic, plan)
         val aiOpId = TelemetryIds.newOperationId("ai")
-        setUndoRecord(plan.undoRecord, aiOpId)
         recordCorrectionTelemetry(
             kind = if (insertBelow) "ai_insert_below" else "ai_replace",
             operationId = aiOpId,
             beforeWord = lastAiAction?.id,
             afterWord = aiUiState.resultModel,
             latencyMs = aiUiState.resultLatencyMs,
+            outcome = edit.code,
+            errorCode = edit.errorCode,
         )
+        if (!edit.editorAccepted) {
+            Log.w(TAG, "LLM_APPLY_COMMIT_FAILED outcome=${edit.name} pkg=${currentPackageName ?: "unknown"}")
+            val changed = edit == TextEditPlanner.ReplacementOutcome.MISMATCH
+            aiUiState = aiUiState.copy(
+                errorCode = "LLM_APPLY_FAILED",
+                errorMessage = if (changed) "Edit left unexpected text." else "Editor rejected text selection — tap Copy to paste manually.",
+                errorRetryable = false,
+            )
+            renderUi()
+            scheduleAnalyze(delayMs = 80L)
+            return
+        }
+        setUndoRecord(plan.undoRecord, aiOpId)
         aiUiState = aiUiState.copy(
             resultText = null,
             resultActionLabel = null,
@@ -5789,10 +5798,14 @@ class KeyboardService :
             if (swipeState != null && !selectionNonEmpty) {
                 val expectedMatches = swipeState.wordEnd == null ||
                     (extracted != null && extracted.selectionStart == swipeState.wordEnd && extracted.selectionEnd == swipeState.wordEnd)
-                val textBeforeMatches = ic.getTextBeforeCursor(swipeState.committedFullText.length, 0)?.toString() ==
-                    swipeState.committedFullText
-                if (expectedMatches && textBeforeMatches) {
-                    val revertedOk = ic.deleteSurroundingText(swipeState.committedFullText.length, 0)
+                val swiped = swipeState.committedFullText
+                val asked = swiped.length + 64
+                val textBefore = ic.getTextBeforeCursor(asked, 0)?.toString()
+                if (expectedMatches && textBefore != null && textBefore.endsWith(swiped)) {
+                    val edit = replaceAroundCaretVerified(
+                        ic,
+                        TextEditPlanner.ReplacementExpectation.atCaret(textBefore, textBefore.length < asked, deleted = swiped, inserted = ""),
+                    )
                     recordKeyTelemetry(
                         eventType = "backspace",
                         keyCode = KeyCode.DELETE,
@@ -5809,8 +5822,8 @@ class KeyboardService :
                         offered = listOf(swipeState.committedWord) + swipeState.alternatives,
                         operationId = revOpId,
                         targetOperationId = swipeState.operationId,
-                        outcome = if (revertedOk) "applied" else "editor_rejected",
-                        errorCode = if (revertedOk) null else "IC_DELETE_FALSE",
+                        outcome = edit.code,
+                        errorCode = edit.errorCode,
                     )
                     lastSwipeState = null
                     activeTapTrace.clear()
@@ -6826,16 +6839,14 @@ class KeyboardService :
                 tapSurvivalTracker.clearActiveWord()
                 return
             }
-            if (!commitPlannedReplacement(ic, extracted.startOffset, plan)) {
-                tapSurvivalTracker.clearActiveWord()
-                showTransientNotice("Delete skipped: editor rejected selection")
-                return
-            }
-            applyTapSurvival(tapSurvivalTracker.onWordDeletedIfApplied(true))
-            currentWordSeq++
-            hasSelection = false
+            val edit = replacePlannedVerified(ic, plan)
+            applyTapSurvival(tapSurvivalTracker.onWordDeletedIfApplied(edit == TextEditPlanner.ReplacementOutcome.APPLIED))
             val delOpId = TelemetryIds.newOperationId("wd")
-            setUndoRecord(if (currentFieldIsPassword) null else plan.undoRecord, delOpId)
+            if (edit.editorAccepted) {
+                currentWordSeq++
+                hasSelection = false
+                setUndoRecord(if (currentFieldIsPassword) null else plan.undoRecord, delOpId)
+            }
             if (tapMetrics != null) {
                 recordKeyTelemetry(
                     eventType = "backspace_swipe",
@@ -6851,13 +6862,20 @@ class KeyboardService :
                 beforeWord = deletedSlice,
                 afterWord = mode.name,
                 operationId = delOpId,
+                outcome = edit.code,
+                errorCode = edit.errorCode,
             )
+            if (!edit.editorAccepted) {
+                noticeUnlessChanged(edit, "Delete skipped: editor rejected selection")
+                return
+            }
         } else {
             if (hasSelection || !runCatching { ic.getSelectedText(0) }.getOrNull().isNullOrEmpty()) {
                 tapSurvivalTracker.clearActiveWord()
                 return
             }
-            val before = runCatching { ic.getTextBeforeCursor(64, 0)?.toString() }.getOrNull().orEmpty()
+            val readBefore = runCatching { ic.getTextBeforeCursor(64, 0)?.toString() }.getOrNull()
+            val before = readBefore.orEmpty()
             val after = runCatching { ic.getTextAfterCursor(64, 0)?.toString() }.getOrNull().orEmpty()
             val ctx = TextEditPlanner.findCursorWord(before, after) ?: run {
                 tapSurvivalTracker.clearActiveWord()
@@ -6872,16 +6890,21 @@ class KeyboardService :
                 return
             }
 
-            var delOk = false
-            ic.beginBatchEdit()
-            try {
-                if (!composingWord.finish(ic)) ic.finishComposingText()
-                delOk = ic.deleteSurroundingText(beforeLen, afterLen)
-            } finally {
-                ic.endBatchEdit()
-            }
-            applyTapSurvival(tapSurvivalTracker.onWordDeletedIfApplied(delOk))
-            if (delOk) {
+            val edit = replaceAroundCaretVerified(
+                ic,
+                TextEditPlanner.ReplacementExpectation(
+                    precedingText = before.dropLast(beforeLen),
+                    deletedBefore = before.takeLast(beforeLen),
+                    deletedAfter = after.take(afterLen),
+                    inserted = "",
+                    followingText = after.drop(afterLen),
+                    followingIsFieldEnd = after.length < 64,
+                    caretBefore = null,
+                    precedingIsFieldStart = readBefore != null && before.length < 64,
+                ),
+            )
+            applyTapSurvival(tapSurvivalTracker.onWordDeletedIfApplied(edit == TextEditPlanner.ReplacementOutcome.APPLIED))
+            if (edit.editorAccepted) {
                 currentWordSeq++
             }
             val deletedSlice = when (mode) {
@@ -6905,8 +6928,8 @@ class KeyboardService :
                 beforeWord = deletedSlice,
                 afterWord = mode.name,
                 operationId = delOpId,
-                outcome = if (delOk) "applied" else "editor_rejected",
-                errorCode = if (delOk) null else "IC_DELETE_FALSE",
+                outcome = edit.code,
+                errorCode = edit.errorCode,
             )
             hasSelection = false
             discardUndo()
@@ -7863,8 +7886,9 @@ class KeyboardService :
             ic.beginBatchEdit()
             try {
                 if (!composingWord.finish(ic)) ic.finishComposingText()
-                deletedOk = ic.deleteSurroundingText(expect.deletedBefore.length, expect.deletedAfter.length)
-                if (deletedOk) committedOk = ic.commitText(expect.inserted, 1)
+                val deletes = expect.deletedBefore.isNotEmpty() || expect.deletedAfter.isNotEmpty()
+                deletedOk = !deletes || ic.deleteSurroundingText(expect.deletedBefore.length, expect.deletedAfter.length)
+                committedOk = deletedOk && (expect.inserted.isEmpty() || ic.commitText(expect.inserted, 1))
             } finally {
                 ic.endBatchEdit()
             }
@@ -7887,18 +7911,56 @@ class KeyboardService :
             readAfter = readAfter,
             caretAfter = caretAfter,
             expect = expect,
+            packageName = currentPackageName,
         )
         if (outcome != TextEditPlanner.ReplacementOutcome.APPLIED) {
             Log.w(TAG, "REPLACEMENT_NOT_VERIFIED outcome=${outcome.name} caretBefore=${expect.caretBefore} caretAfter=$caretAfter")
         }
-        if (outcome == TextEditPlanner.ReplacementOutcome.MISMATCH) {
-            // The field no longer matches what local typing state assumes; callers skip every
-            // acceptance effect (editorAccepted is false).
-            invalidateLocalTypingState()
-            showTransientNotice("Edit left unexpected text")
-        }
+        if (outcome == TextEditPlanner.ReplacementOutcome.MISMATCH) onUnexpectedText()
         return outcome
     }
+
+    /** [commitPlannedReplacement], judged by what the field shows afterwards. */
+    private fun replacePlannedVerified(
+        ic: InputConnection,
+        plan: TextEditPlanner.PlannedReplacement,
+    ): TextEditPlanner.ReplacementOutcome {
+        val committed = commitPlannedReplacement(ic, plan.undoRecord.baseOffset, plan)
+        val after = readExtractedText(ic)
+        val outcome = TextEditPlanner.classifyPlannedReadback(
+            committedOk = committed,
+            plan = plan,
+            readText = after?.text?.toString(),
+            readOffset = after?.startOffset ?: 0,
+        )
+        if (outcome != TextEditPlanner.ReplacementOutcome.APPLIED) {
+            Log.w(TAG, "PLANNED_REPLACEMENT_NOT_VERIFIED outcome=${outcome.name}")
+        }
+        if (outcome == TextEditPlanner.ReplacementOutcome.MISMATCH) onUnexpectedText()
+        return outcome
+    }
+
+    /**
+     * The field no longer matches what local typing state assumes; callers skip every acceptance
+     * effect ([TextEditPlanner.ReplacementOutcome.editorAccepted] is false).
+     */
+    private fun onUnexpectedText() {
+        invalidateLocalTypingState()
+        showTransientNotice("Edit left unexpected text")
+    }
+
+    /** Says that nothing was changed; [onUnexpectedText] has said it where something was. */
+    private fun noticeUnlessChanged(outcome: TextEditPlanner.ReplacementOutcome, notice: String) {
+        if (outcome != TextEditPlanner.ReplacementOutcome.MISMATCH) showTransientNotice(notice)
+    }
+
+    /** What an edit did, as its telemetry rows say it (`outcome`, `error_code`). */
+    private class EditResult(val outcome: String, val errorCode: String?, val accepted: Boolean) {
+        constructor(seen: TextEditPlanner.ReplacementOutcome) : this(seen.code, seen.errorCode, seen.editorAccepted)
+    }
+
+    /** The edit was given up before anything was sent to the editor. */
+    private fun editAborted(reason: String) = EditResult("aborted", reason, accepted = false)
 
     private fun applySpanEdit(
         start: Int,
@@ -7907,7 +7969,7 @@ class KeyboardService :
         replacement: String,
         expectedBaseOffset: Int? = lastAnalyzedBaseOffset,
         operationId: String? = null,
-    ): String? {
+    ): EditResult {
         lastSwipeState = null
         lastAutoCorrectState = null
         clearAutoInsertedSpace()
@@ -7916,10 +7978,10 @@ class KeyboardService :
             Log.w(TAG, "SPAN_EDIT_REJECTED_NO_EXPECTED start=$start end=$end")
             showTransientNotice("Edit skipped: text changed")
             scheduleAnalyze(delayMs = 0L)
-            return "NO_EXPECTED"
+            return editAborted("NO_EXPECTED")
         }
-        val ic = currentInputConnection ?: return "NO_IC"
-        val extracted = readExtractedText(ic) ?: return "NO_EXTRACTED"
+        val ic = currentInputConnection ?: return editAborted("NO_IC")
+        val extracted = readExtractedText(ic) ?: return editAborted("NO_EXTRACTED")
         if (expectedBaseOffset != null && extracted.startOffset != expectedBaseOffset) {
             Log.w(
                 TAG,
@@ -7927,9 +7989,9 @@ class KeyboardService :
             )
             showTransientNotice("Edit skipped: field scrolled")
             scheduleAnalyze(delayMs = 0L)
-            return "BASE_DRIFT"
+            return editAborted("BASE_DRIFT")
         }
-        val currentText = extracted.text?.toString() ?: return "NO_TEXT"
+        val currentText = extracted.text?.toString() ?: return editAborted("NO_TEXT")
         val plan = TextEditPlanner.planReplacement(
             currentText = currentText,
             caretStart = extracted.selectionStart,
@@ -7943,19 +8005,20 @@ class KeyboardService :
         if (plan == null) {
             Log.w(TAG, "Skipped stale McPhee span edit")
             scheduleAnalyze(delayMs = 0L)
-            return "STALE_SPAN"
+            return editAborted("STALE_SPAN")
         }
-        if (!commitPlannedReplacement(ic, extracted.startOffset, plan)) {
-            showTransientNotice("Edit skipped: editor rejected selection")
+        val edit = replacePlannedVerified(ic, plan)
+        if (!edit.editorAccepted) {
+            noticeUnlessChanged(edit, "Edit skipped: editor rejected selection")
             scheduleAnalyze(delayMs = 0L)
-            return "EDITOR_REJECTED"
+            return EditResult(edit)
         }
         hasSelection = false
         setUndoRecord(plan.undoRecord, operationId)
         refreshCursorAndSuggestions(ic)
         renderStrip()
         scheduleAnalyze(delayMs = 0L)
-        return null
+        return EditResult(edit)
     }
 
     private fun applyFullRewrite(
@@ -7965,9 +8028,10 @@ class KeyboardService :
         caretEnd: Int,
         afterText: String,
         operationId: String? = null,
-    ): Boolean {
+    ): EditResult {
         lastSwipeState = null
-        if (beforeText == afterText) return false
+        val skipped = editAborted("REWRITE_SKIPPED")
+        if (beforeText == afterText) return skipped
         var prefix = 0
         val minLen = minOf(beforeText.length, afterText.length)
         while (prefix < minLen && beforeText[prefix] == afterText[prefix]) {
@@ -7984,11 +8048,11 @@ class KeyboardService :
         val sliceEnd = beforeText.length - suffix
         val sliceReplacement = afterText.substring(prefix, afterText.length - suffix)
 
-        val extracted = readExtractedText(ic) ?: return false
-        val latest = extracted.text?.toString() ?: return false
+        val extracted = readExtractedText(ic) ?: return skipped
+        val latest = extracted.text?.toString() ?: return skipped
         if (latest != beforeText) {
             Log.w(TAG, "Skipped stale McPhee full rewrite")
-            return false
+            return skipped
         }
         val plan = TextEditPlanner.planReplacement(
             currentText = latest,
@@ -7999,13 +8063,14 @@ class KeyboardService :
             expectedOriginal = latest.substring(sliceStart, sliceEnd),
             replacement = sliceReplacement,
             baseOffset = extracted.startOffset,
-        ) ?: return false
-        if (!commitPlannedReplacement(ic, extracted.startOffset, plan)) {
-            showTransientNotice("Rewrite skipped: editor rejected selection")
-            return false
+        ) ?: return skipped
+        val edit = replacePlannedVerified(ic, plan)
+        if (edit.editorAccepted) {
+            setUndoRecord(plan.undoRecord, operationId)
+        } else {
+            noticeUnlessChanged(edit, "Rewrite skipped: editor rejected selection")
         }
-        setUndoRecord(plan.undoRecord, operationId)
-        return true
+        return EditResult(edit)
     }
 
     private fun commitPlannedReplacement(
@@ -8247,6 +8312,7 @@ class KeyboardService :
     ): SurroundingSnapshot {
         val rawBefore: String
         val rawAfter: String
+        val startShown: Boolean
         val hasSel: Boolean
         val absCaret: Int?
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -8257,6 +8323,7 @@ class KeyboardService :
             val high = maxOf(st.selectionStart, st.selectionEnd).coerceIn(0, text.length)
             rawBefore = text.subSequence(0, low).toString()
             rawAfter = text.subSequence(high, text.length).toString()
+            startShown = low < beforeChars
             hasSel = low != high
             absCaret = if (low == high && st.offset >= 0 && st.selectionStart >= 0) st.offset + low else null
         } else {
@@ -8264,7 +8331,9 @@ class KeyboardService :
             if (!selected.isNullOrEmpty()) {
                 return SurroundingSnapshot("", "", hasSelection = true, caret = null)
             }
-            rawBefore = runCatching { ic.getTextBeforeCursor(beforeChars, 0)?.toString() }.getOrNull().orEmpty()
+            val readBefore = runCatching { ic.getTextBeforeCursor(beforeChars, 0)?.toString() }.getOrNull()
+            rawBefore = readBefore.orEmpty()
+            startShown = readBefore != null && readBefore.length < beforeChars
             rawAfter = runCatching { ic.getTextAfterCursor(afterChars, 0)?.toString() }.getOrNull().orEmpty()
             hasSel = false
             absCaret = null
@@ -8279,6 +8348,7 @@ class KeyboardService :
             hasSelection = hasSel,
             caret = if (isGhost) 0 else absCaret,
             afterIsFieldEnd = rawAfter.length < afterChars,
+            beforeIsFieldStart = startShown,
         )
     }
 

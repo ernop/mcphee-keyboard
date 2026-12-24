@@ -174,7 +174,10 @@ data class TrainingKeyStatRecord(
  *   box belong to (`KeyboardLayout.geometryId`; NULL off the letter layout and before v7)
  * - `correction_events`: every auto-correct, suggestion accept, swipe, voice commit, McPhee fix,
  *   and revert/undo linked causally via `operation_id` and `target_operation_id` with monotonic
- *   timing, real `latency_ms`, active layout/config, and verified `outcome` / `error_code`
+ *   timing, real `latency_ms`, active layout/config, and `outcome` / `error_code`: what the field
+ *   showed after the edit (`applied`, `no_op`, `unverified`), `editor_rejected`, or `aborted*` when
+ *   nothing was sent to it. Before v9 `applied` in rows of swipes (and their alternatives and
+ *   reverts), next words, word deletions, and McPhee and AI edits is only the editor's return value
  * - `ui_events`: every button click, chip tap, drawer tab switch, and dismiss with monotonic timing
  * - `draft_commits`: one border-scrubbed draft per message, with its `message_id`: `enter_send`,
  *   with the editor action `outcome` (`applied` / `editor_rejected`; NULL for the others),
