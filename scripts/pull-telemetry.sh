@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Pulls a verified, atomic, request-scoped local typing telemetry SQLite snapshot from an
-# ADB-connected device into eval/data/ and runs offline evaluation summary.
+# ADB-connected device into eval/data/latest.db and runs offline evaluation summary. The previous
+# latest.db is replaced, or kept beside it under its date when the snapshot lacks sessions of it.
 # One `content read` stream from TelemetrySnapshotProvider: a status header, then the snapshot
 # bytes. The phone removes the snapshot's file name before sending, so concurrent or interrupted
 # pulls cannot remove each other's data and nothing is left on the phone to clean up.
@@ -58,16 +59,13 @@ fi
 PKG="com.fuseki.mcpheekeyboard"
 AUTHORITY="$PKG.telemetry"
 
-STAMP="$(date +%Y%m%d-%H%M%S)"
 REQ_ID="$(python3 -c 'import secrets; print(secrets.token_hex(12))')"
 DATA_DIR="$ROOT/eval/data"
-OUT_DB="$DATA_DIR/telemetry-${STAMP}-${REQ_ID:0:8}.db"
-STREAM_TMP="$DATA_DIR/.stream-${STAMP}-${REQ_ID}.tmp"
-TMP_OUT_DB="$DATA_DIR/.telemetry-${STAMP}-${REQ_ID}.db.tmp"
-TMP_LATEST_DB="$DATA_DIR/.latest-${STAMP}-${REQ_ID}.db.tmp"
+STREAM_TMP="$DATA_DIR/.stream-${REQ_ID}.tmp"
+NEW_DB="$DATA_DIR/.snapshot-${REQ_ID}.db.tmp"
 LATEST_DB="$DATA_DIR/latest.db"
 mkdir -p "$DATA_DIR"
-trap 'rm -f "$STREAM_TMP" "$TMP_OUT_DB" "$TMP_LATEST_DB"' EXIT
+trap 'rm -f "$STREAM_TMP" "$NEW_DB"' EXIT
 
 # 1. `content read` reaches TelemetrySnapshotProvider (DUMP-gated, starting the app process if it
 # is cold), which drains TelemetryRepository's single-writer queue, writes and checks a snapshot,
@@ -77,7 +75,7 @@ MSYS_NO_PATHCONV=1 adb "${DEVICE_ARG[@]}" exec-out \
   content read --uri "content://$AUTHORITY/snapshot/$REQ_ID" > "$STREAM_TMP"
 
 PARSED_META="$(python3 "$SCRIPT_DIR/snapshot_stream.py" "$REQ_ID" \
-  "$(adb_host_path "$STREAM_TMP")" "$(adb_host_path "$TMP_OUT_DB")")"
+  "$(adb_host_path "$STREAM_TMP")" "$(adb_host_path "$NEW_DB")")"
 rm -f "$STREAM_TMP"
 
 IFS=$'\t' read -r EXPECT_UV EXPECT_SESSIONS EXPECT_KEYS EXPECT_BYTES EXPECT_SHA256 STALE_REMOVED <<< "$PARSED_META"
@@ -87,8 +85,8 @@ if [[ "$STALE_REMOVED" -gt 0 ]]; then
 fi
 
 # 2. Mandatory byte-size, SHA-256 identity/freshness, SQLite integrity, and row-count verification
-# BEFORE publishing to OUT_DB / latest.db.
-PY_VERIFY="$(adb_host_path "$TMP_OUT_DB")"
+# BEFORE publishing to latest.db.
+PY_VERIFY="$(adb_host_path "$NEW_DB")"
 python3 - "$PY_VERIFY" "$EXPECT_BYTES" "$EXPECT_SHA256" "$EXPECT_UV" "$EXPECT_SESSIONS" "$EXPECT_KEYS" <<'PY'
 import hashlib, os, sqlite3, sys
 
@@ -133,16 +131,12 @@ if uv != exp_uv or sessions != exp_sessions or keys != exp_keys:
 print(f"Verified SQLite integrity_check=ok sha256={actual_sha[:12]}.. (user_version={uv}, sessions={sessions}, key_events={keys})")
 PY
 
-# 3. Atomic publish so eval/data/latest.db is never half-written or corrupt.
-cp "$TMP_OUT_DB" "$TMP_LATEST_DB"
-mv -f "$TMP_OUT_DB" "$OUT_DB"
-mv -f "$TMP_LATEST_DB" "$LATEST_DB"
-
-echo "Telemetry saved to: $OUT_DB (also updated $LATEST_DB)"
+# 3. One rename puts the snapshot in place, so eval/data/latest.db is never half-written or corrupt.
+python3 "$SCRIPT_DIR/publish_snapshot.py" "$(adb_host_path "$NEW_DB")" "$(adb_host_path "$LATEST_DB")"
 echo "---"
-python3 "$SCRIPT_DIR/eval-telemetry.py" "$OUT_DB" "${EXTRA_EVAL_ARGS[@]}"
+python3 "$SCRIPT_DIR/eval-telemetry.py" "$LATEST_DB" "${EXTRA_EVAL_ARGS[@]}"
 
 if [[ "$WORD_SYNC" == "true" ]]; then
   echo "---"
-  python3 "$SCRIPT_DIR/backfill-personal-dict.py" --phone-db "$OUT_DB" --apply ${DEVICE:+--device "$DEVICE"}
+  python3 "$SCRIPT_DIR/backfill-personal-dict.py" --phone-db "$LATEST_DB" --apply ${DEVICE:+--device "$DEVICE"}
 fi
