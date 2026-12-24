@@ -111,6 +111,9 @@ The personal model does not read `entered_text`. In sessions of every schema it 
 stored texts that the keyboard wrote, told from the recorded keys and corrections
 ([KEYBOARD-VOCABULARY.md](KEYBOARD-VOCABULARY.md), queries in `LearningQueries.kt`). `voice_dictations`
 has a row per dictation with its times and counts, and no words.
+`rule_json` in `key_events` and `correction_events`, on the row that ended a word, says how the rule decided about that
+word and how sure it was ([its fields](KEYBOARD-VOCABULARY.md#how-the-word-is-chosen)). `replay-space.py` compares it
+with what the rule makes of the same typing on the computer.
 
 A failed write never disturbs typing. While writes fail, the keyboard's strip and Settings say so,
 with the reason; once writing works again, a `ui_events` row (`recording` / `gap`) holds since when and

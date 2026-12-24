@@ -321,6 +321,11 @@ stands when the letters are left, the likeliest other word, how far that one was
 off (above 0 it is written), and the chance that the word chosen was the one that was meant (`RuleVerdict`). It is empty
 where the rule was not asked. A field whose text may not be stored has no such rows.
 
+The chance means what it says, at least on the words the weights come from (in the replay below, by the numbers in the
+file of `--candidates`): the word chosen was the meant one in 73% of the cases with a chance of 70 to 80%, in 85% with 80
+to 90%, in 91% with 90 to 95% and in 97% with 95 to 99%. Three words in four have a chance above 99%, and 99.5% of these
+were right.
+
 **What was measured** on the words recorded from 2026-12-11 to 2026-12-23, replayed with the old and the new rule (next
 sections). An AI agent had two independent readers label what was meant for 1,808 of them, 1,608 doubtful ones and 200
 drawn at random; for the others it is what stood there in the end. For the new rule each fifth of the days is judged by
