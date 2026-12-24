@@ -524,9 +524,9 @@ class TheKotlinHalfTest(RecordingTest):
         phone, astra, right = self.phone, "compact_16_astra", {"off": (0.2, 0.0)}
         phone.now = day
 
-        def opens(layout="qwerty_classic", at=0):
+        def opens(layout="qwerty_classic", at=0, **session):
             """The keyboard reads its own records again when a minute has passed."""
-            return phone.open(at=max(at, phone.now + 2 * MINUTE), layout=layout)
+            return phone.open(at=max(at, phone.now + 2 * MINUTE), layout=layout, **session)
 
         # A new word comes into three texts, the third time from a tapped suggestion, and "block" is tapped twice for
         # "blk", which looks more like "bulk". These presses are all a little to the right of their keys.
@@ -546,12 +546,18 @@ class TheKotlinHalfTest(RecordingTest):
         saved = {"custom_words": [(phone.now, "zorblat")], "contact_names": [(phone.now, "Wexa")]}
         self.has_sent((phone.now, "My wobblefish is here. The wobblefish was red. " + "We saw foxes. " * 20))
         opens(at=day + 24 * HOUR).type("zorblst wobblefisg ")
-        # The word before one counts, also where the keyboard has to read it from the text. A picked letter stays.
-        opens(astra).type("doaqs qqaa a yqaq to yqaq to ").pauses(caret=0).pauses().type("yqaq to ")
+        # The word before one counts, also where the keyboard has to read it from the text, here because the app has put
+        # "a" in the place of the last "to". A picked letter stays.
+        opens(astra).type("doaqs qqaa a yqaq to yqaq to ").pauses("doaqs qqaa a yqaq to yqaq a ", caret=0).pauses().type("yqaq to ")
         phone.type("y", event_type="long_press").type("qaq ")
         # A word that is already in the text is likelier to come again, and one that was put in whole stays as it is.
         opens(astra).type("dadq ").corrects("dadq", "fade").pauses().type("dadq too").picks("too", "too")
         phone.type("to too").pauses(caret=0).pauses().type(" ")
+        # A capital can be the sign of a name, but not in a field that begins every word with one.
+        opens(astra).type("my Dqian ")
+        opens(astra, input_type=0x6001).type("My Dqian ")
+        # The second message is opened again and loses the new word, which was in three texts until now.
+        opens(message_id="message 2").pauses("the glimmerbox was red block ").type("<" * 25 + "one ")
         asked = self.replayed(saved, self.evidence().before)
         for case in self.cases:
             asked.ask(case, case.word)
