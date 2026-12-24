@@ -213,6 +213,28 @@ class FieldEditingTest {
         }
     }
 
+    /** With everything left selected, the next key would replace the whole message. */
+    @Test fun aLateCaretReportDoesNotLeaveTheFieldSelected() = runBlocking {
+        for (sdk in listOf(28, 37)) {
+            val h = Host("first second third", sdk)
+            val steps = listOf<suspend () -> EditOutcome>({ h.editor().clear().outcome }, { h.editor().copyAll(h::write) })
+            for (step in steps) {
+                h.start = 6
+                h.end = 6
+                // The report of the key typed just before comes in while the field is being selected.
+                h.selectionEvent = { h.start = 0; h.end = h.text.length; it.observe(6, 6) }
+                assertEquals(EditOutcome.INCOMPLETE, step())
+                assertEquals("sdk $sdk", 6 to 6, h.start to h.end)
+                // What the user selected meanwhile stays.
+                h.selectionEvent = { h.start = 13; h.end = h.text.length; it.observe(13, h.end) }
+                assertEquals(EditOutcome.INCOMPLETE, step())
+                assertEquals("sdk $sdk", 13 to h.text.length, h.start to h.end)
+            }
+            assertEquals("first second third", h.text)
+            h.assertNoClipboard()
+        }
+    }
+
     @Test fun clearAndUndoWithoutClipboardAcrossApiBoundary() = runBlocking {
         for (sdk in listOf(28, 33, 34, 37)) {
             val original = "🌙\n".repeat(5000)
