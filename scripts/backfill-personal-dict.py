@@ -373,6 +373,16 @@ def field_caps(input_type: Optional[int], auto_cap_enabled: Optional[int]) -> st
     return "sentences"
 
 
+def caps_union(a: str, b: str) -> str:
+    """The rule whose automatic capitals are those of either rule (PersonalTypingModel.FieldCaps.union),
+    for a message typed in sessions whose fields capitalized differently."""
+    if a == b or b == "sentences":
+        return a
+    if a == "sentences":
+        return b
+    return "unknown"
+
+
 def automatic_capitals(tok: str, sentence_start: bool, caps: str) -> bool:
     """True when the capitals of `tok` may be the ones its sentence or field put there; inner capitals never are."""
     if not any(c.isupper() for c in tok):
@@ -447,7 +457,8 @@ WRITTEN_KINDS = ("auto_correct", "auto_correct_reverted", "tap_suggestion_accept
 PRESS_EVENTS = ("tap", "long_press", "boundary", "enter", "backspace")
 EDIT_EVENTS = ("swipe", "nav", "trackpad", "forward_delete", "backspace_swipe", "image_paste", "image_paste_menu",
                "png_commit", "png_paste_menu", "clip_paste")
-DOUBT_EVENTS = ("unexpected_selection", "selection_at_known_caret", "unsynced_selection", "own_move_selection")
+DOUBT_EVENTS = ("unexpected_selection", "selection_at_known_caret", "unsynced_selection", "own_move_selection",
+                "input_restart")
 # Letters and apostrophes make the word the editor shows as being typed; digits and hyphens stay in
 # the token but end that word; any other character ends the token.
 WORD_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'\u2019")
@@ -666,7 +677,10 @@ def mine_phone_telemetry(
                 if previous is not None:
                     mid = None
             key = f"msg:{mid}" if mid else (f"session:{sid}" if is_final else f"commit:{row_id}")
-            by_msg[key] = (text, field_caps(input_type, auto_cap))
+            caps = field_caps(input_type, auto_cap)
+            if key in by_msg:
+                caps = caps_union(by_msg[key][1], caps)
+            by_msg[key] = (text, caps)
             sessions[key].add(sid if sid in span else None)
             last_draft[sid] = text
     finally:

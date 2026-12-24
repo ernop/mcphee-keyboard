@@ -180,6 +180,18 @@ class PersonalTypingModel private constructor(
         UNKNOWN,
         ;
 
+        /**
+         * The rule whose automatic capitals are those of either rule, for a text typed under both (one
+         * message across sessions whose fields capitalized differently): a capital counts as chosen
+         * only if neither rule could have put it there ([isAutomaticCapitals]).
+         */
+        fun union(other: FieldCaps): FieldCaps = when {
+            this == other -> this
+            this == SENTENCES -> other
+            other == SENTENCES -> this
+            else -> UNKNOWN
+        }
+
         companion object {
             /**
              * The capitals a session's field put there by itself: [inputType] is its editor's type
@@ -409,6 +421,8 @@ class PersonalTypingModel private constructor(
          */
         private val pendingTexts = LinkedHashMap<Any, PendingText>()
         private val sessionsByMessage = HashMap<String, HashSet<Long>>()
+        /** The capitals rule of each message, joined over its sessions' fields ([FieldCaps.union]). */
+        private val capsByMessage = HashMap<String, FieldCaps>()
 
         /** Per session, how many times the keyboard wrote each word (lowercase); see [addKeyEvent]. */
         private val written = HashMap<Long, HashMap<String, Int>>()
@@ -480,9 +494,10 @@ class PersonalTypingModel private constructor(
             val msgKey = messageId?.trim()?.takeIf { it.isNotEmpty() && !(fromClose && previous != null) }
             if (msgKey != null) {
                 val sessions = sessionsByMessage.getOrPut(msgKey) { HashSet() }.apply { add(sidKey) }
+                val messageCaps = capsByMessage.merge(msgKey, fieldCaps, FieldCaps::union) ?: fieldCaps
                 // A message can go on in another session, on another board.
                 val boards = pendingTexts[msgKey]?.boards.orEmpty() + setOfNotNull(board)
-                pendingTexts[msgKey] = PendingText(sidKey, sessions, trimmed, fieldCaps, boards)
+                pendingTexts[msgKey] = PendingText(sidKey, sessions, trimmed, messageCaps, boards)
                 return
             }
             val alone = PendingText(sidKey, setOf(sidKey), trimmed, fieldCaps, setOfNotNull(board))
@@ -861,7 +876,9 @@ class PersonalTypingModel private constructor(
         )
 
         /** Key events where the field may have changed without the keyboard. */
-        val DOUBT_EVENTS = listOf("unexpected_selection", "selection_at_known_caret", "unsynced_selection", "own_move_selection")
+        val DOUBT_EVENTS = listOf(
+            "unexpected_selection", "selection_at_known_caret", "unsynced_selection", "own_move_selection", "input_restart",
+        )
 
         /** Characters of the word the editor shows as being typed. */
         private val WORD_CHARS = ('a'..'z').toSet() + ('A'..'Z').toSet() + setOf('\'', '\u2019')

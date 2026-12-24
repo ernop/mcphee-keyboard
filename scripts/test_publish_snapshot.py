@@ -150,9 +150,9 @@ class PullTelemetryTest(SnapshotFolder):
 
     def pull(self, session_starts, bytes_lost=0):
         snapshot(self.new, session_starts)
-        # --no-word-sync: the word import reads this computer's own records.
+        # Without --copy-only the script goes on to the word import, which reads this computer's own records.
         done = subprocess.run(
-            ["bash", str(self.root / "scripts/pull-telemetry.sh"), "--no-word-sync"], capture_output=True, text=True,
+            ["bash", str(self.root / "scripts/pull-telemetry.sh"), "--copy-only"], capture_output=True, text=True,
             env={**os.environ, "ANDROID_HOME": str(self.root / "sdk"), "SNAPSHOT": str(self.new),
                  "BYTES_LOST": str(bytes_lost)})
         self.new.unlink()
@@ -164,8 +164,8 @@ class PullTelemetryTest(SnapshotFolder):
             self.assertEqual(0, done.returncode, done.stderr)
             self.assertEqual(["latest.db"], self.files())
             self.assertEqual(session_starts, starts(self.latest))
-            self.assertIn("=== McPhee Telemetry Evaluation", done.stdout)
             self.assertNotIn("lacks", done.stdout)
+            self.assertNotIn("---", done.stdout)  # nothing after the copy
         dated = self.dated()
         done = self.pull([900])
         self.assertEqual(0, done.returncode, done.stderr)

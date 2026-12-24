@@ -39,13 +39,14 @@ _LENGTH_UNKNOWN = frozenset({"fix_all_accepted", "edit_undone", "ai_replace", "a
 _SAME_LENGTH = frozenset({
     "suggestion_ignored", "word_capitalized", "swipe_commit", "dict_add", "dict_ignore", "dict_not_rare"})
 
-# Key event rows for a caret or selection the editor reported, with no key behind them.
-SELECTION_EVENTS = frozenset({
-    "unexpected_selection", "selection_at_known_caret", "unsynced_selection", "own_move_selection"})
+# Key event rows with no key behind them: a caret or selection the editor reported, or input that it
+# restarted in the same field.
+EDITOR_EVENTS = frozenset({
+    "unexpected_selection", "selection_at_known_caret", "unsynced_selection", "own_move_selection", "input_restart"})
 _LABEL_KEYS = frozenset({"tap", "boundary", "long_press", "swipe"})
 _DELETE_KEYS = frozenset({"backspace", "forward_delete"})
 # A `backspace_swipe` comes with a word_deleted correction, which holds the deleted word.
-_NO_TEXT_KEYS = SELECTION_EVENTS | {
+_NO_TEXT_KEYS = EDITOR_EVENTS | {
     "modifier", "nav", "trackpad", "press_cancel", "swipe_failed", "boundary_absorbed", "backspace_swipe",
     "image_paste", "image_paste_menu", "png_commit", "png_paste_menu"}
 _LENGTH_UNKNOWN_KEYS = frozenset({"clip_paste"})

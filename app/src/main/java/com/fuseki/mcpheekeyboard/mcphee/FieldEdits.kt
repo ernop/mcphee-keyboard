@@ -14,10 +14,12 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.function.IntConsumer
 
 /**
- * Counts the keyboard's edits to the field, and the times it drops what it knew of the field. A
- * field read reflects the edits sent before it, since the editor answers it after them, but an edit
- * sent while it runs may or may not show, so a read is applied only if the count did not change
- * while it ran. Edits may be sent from a background read thread too, hence the atomic count.
+ * Counts the keyboard's edits sent to the editor ([EditCountingInputConnection]). A field read
+ * reflects the edits sent before it, since the editor answers it after them, but an edit sent while
+ * it runs may or may not show, so a read is applied only if the count did not change while it ran.
+ * Selection changes the keyboard did not make advance inputGeneration instead; dropping what the
+ * keyboard knew of the field is not an edit and does not count. Edits may be sent from a background
+ * thread too, hence the atomic count.
  */
 internal class FieldEditClock {
     private val count = AtomicLong()

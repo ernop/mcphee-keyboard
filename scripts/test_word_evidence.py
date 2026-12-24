@@ -164,7 +164,7 @@ class SessionTextsTest(unittest.TestCase):
                 self.assertEqual((None, reason), self.judge("ok then", [*presses("ok then"), event]))
         # A paste that failed put nothing in, and neither a panel nor a moved caret is text.
         for event in (("ui", "utility_paste", "paste", "aborted"), ("ui", "strip_clip", "open", "applied"),
-                      *((report, None) for report in sorted(word_evidence.SELECTION_EVENTS))):
+                      *((report, None) for report in sorted(word_evidence.EDITOR_EVENTS))):
             with self.subTest(event=event):
                 self.assertEqual(("ok then", None), self.judge("ok then", [*presses("ok then"), event]))
 
@@ -241,7 +241,7 @@ class SessionTextsTest(unittest.TestCase):
         self.assertEqual(3, len(selections))
         kinds = names("recordCorrectionTelemetry", "kind", {"state.revertKind": reverts})
         events = names("recordKeyTelemetry", "eventType", {"selectionEvent": selections})
-        self.assertLessEqual(word_evidence.SELECTION_EVENTS, events)
+        self.assertLessEqual(word_evidence.EDITOR_EVENTS, events)
         self.assertLess(20, len(kinds))
         self.assertLess(10, len(events))
         for kind in kinds:
