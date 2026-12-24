@@ -3078,6 +3078,7 @@ class KeyboardService :
                 caretBefore = null,
             ),
         )
+        recordInsertedText()
         if (!snippet.isPrivate) {
             recordUiTelemetry(
                 "active_strip_snippet",
@@ -3151,6 +3152,7 @@ class KeyboardService :
                 caretBefore = null,
             ),
         )
+        recordInsertedText()
         currentFieldLooksEmpty = false
         refreshCursorAndSuggestions(ic)
         renderStrip()
@@ -3960,6 +3962,9 @@ class KeyboardService :
             appendTrailingSpace = TextEditPlanner.shouldAppendTrailingSpace(after),
             isOrdinaryWord = ::isOrdinaryDictatedWord,
         )
+        val withheld = isContentWithheld() || finished.segments.any { it.withheld }
+        // Words spoken where nothing is recorded are not recorded here either, like a private clip.
+        if (withheld && !isContentWithheld()) markSensitivePasteForCurrentField(reason = "withheld_dictation")
         val operationId = TelemetryIds.newOperationId("voice")
         val inFlightCarets = pendingExpectedSelections.carets()
         refreshJob?.cancel()
@@ -4001,7 +4006,6 @@ class KeyboardService :
             return keepOnDeck("Nothing inserted; dictation kept")
         }
 
-        val withheld = isContentWithheld() || finished.segments.any { it.withheld }
         if (!voiceDraftStore.moveDraftToLast(VoiceSegment(spoken, withheld = withheld))) {
             Log.e(TAG, "VOICE_DRAFT_WRITE_FAILED move=true")
             showTransientNotice("Voice draft not deleted from storage")
@@ -5383,6 +5387,7 @@ class KeyboardService :
         invalidateLocalTypingState()
         composingWord.finish(ic)
         editSession.afterWrite(ic.commitText(phrase.body, 1))
+        recordInsertedText()
         currentFieldLooksEmpty = false
         drawerMode = DrawerMode.KEYS
         syncDrawerVisibility()
@@ -5614,6 +5619,8 @@ class KeyboardService :
     private fun undoCurrent(ic: InputConnection, editor: FieldEditing, id: String, target: String?): EditOutcome {
         val record = editSession.undo
         if (record != null) {
+            // Only the Undo of a Clear lasts into another session, which did not see its text taken out.
+            if (record.isFullFieldClear) enteredText.onUndo(record.beforeSlice)
             val outcome = editor.undo(record)
             editSession.afterUndo(outcome)
             lastAutoCorrectState = null
@@ -5852,23 +5859,20 @@ class KeyboardService :
             val selectionNonEmpty = (extracted != null && extracted.selectionStart != extracted.selectionEnd) ||
                 hasSelection
             if (autoState != null && !selectionNonEmpty) {
-                when (revertAutoCorrectState(ic, autoState, extracted)) {
-                    RevertResult.REVERTED -> {
-                        recordKeyTelemetry(
-                            eventType = "backspace",
-                            keyCode = KeyCode.DELETE,
-                            keyLabel = "\u232b",
-                            canonicalTap = canonicalTap,
-                            activeWordBefore = autoState.correctedWord,
-                            tapMetrics = tapMetrics,
-                        )
-                        return
-                    }
-                    // The press was spent on the revert attempt; deleting a character instead would
-                    // edit a word the user asked to restore.
-                    RevertResult.NOT_APPLIED, RevertResult.PARTIAL -> return
-                    RevertResult.STALE -> lastAutoCorrectState = null
+                val reverted = revertAutoCorrectState(ic, autoState, extracted) {
+                    recordKeyTelemetry(
+                        eventType = "backspace",
+                        keyCode = KeyCode.DELETE,
+                        keyLabel = "\u232b",
+                        canonicalTap = canonicalTap,
+                        activeWordBefore = autoState.correctedWord,
+                        tapMetrics = tapMetrics,
+                    )
                 }
+                // The press was spent on the revert, also on one that failed; deleting a character instead
+                // would edit a word the user asked to restore.
+                if (reverted != RevertResult.STALE) return
+                lastAutoCorrectState = null
             }
 
             if (swipeState != null && !selectionNonEmpty) {
@@ -6668,11 +6672,13 @@ class KeyboardService :
         PARTIAL,
     }
 
+    /** [beforeEdit] runs once the correction is known to stand, so the press that takes it back is recorded before it. */
     private fun revertAutoCorrectState(
         ic: InputConnection,
         state: LastAutoCorrectState,
         extracted: ExtractedText?,
         undoOperationId: String? = null,
+        beforeEdit: () -> Unit = {},
     ): RevertResult {
         val revOpId = undoOperationId ?: TelemetryIds.newOperationId("rv")
         val full = state.correctedWord + state.trailingText
@@ -6689,6 +6695,7 @@ class KeyboardService :
         if (!verified) {
             return RevertResult.STALE
         }
+        beforeEdit()
         // A complete field read taken before the edit, so a partial revert can be undone exactly.
         val fieldBeforeRevert = if (isSensitiveFieldSession()) null else InputBufferBorder(ic, currentPackageName).complete()
         val revertEdit = replaceAroundCaretVerified(
@@ -7262,6 +7269,10 @@ class KeyboardService :
     private fun commitTextWithUndoClear(ic: InputConnection, text: String): Boolean =
         ic.commitText(text, 1).also(::onTextPutIn)
 
+    /** The text came from no key press, so the presses before it no longer tell what precedes the caret. */
+    private fun recordInsertedText() =
+        recordKeyTelemetry("clip_paste", KeyCode.PASTE, keyLabel = null, activeWordBefore = null, suggestions = emptyList())
+
     private fun pasteClipContent(clip: ClipItem) {
         if (clip.isImage) {
             pasteImageClip(clip)
@@ -7274,8 +7285,7 @@ class KeyboardService :
         invalidateLocalTypingState()
         composingWord.finish(ic)
         commitTextWithUndoClear(ic, clip.content)
-        // The text came from no key press, so the presses before it no longer tell what precedes the caret.
-        recordKeyTelemetry("clip_paste", KeyCode.PASTE, keyLabel = null, activeWordBefore = null, suggestions = emptyList())
+        recordInsertedText()
         hasSelection = false
         scheduleSuggestionRefresh(delayMs = 0L)
         scheduleAnalyze(delayMs = BOUNDARY_ANALYZE_DEBOUNCE_MS)

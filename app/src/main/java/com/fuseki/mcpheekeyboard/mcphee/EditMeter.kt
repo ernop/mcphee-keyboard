@@ -3,9 +3,10 @@ package com.fuseki.mcpheekeyboard.mcphee
 import android.view.KeyEvent
 import com.fuseki.mcpheekeyboard.telemetry.TextChange
 
-/** Characters that show: apps add and trim blanks and zero-width marks by themselves. */
-internal fun CharSequence.visibleCount(): Long =
-    count { !it.isWhitespace() && it.category != CharCategory.FORMAT }.toLong()
+/** Whether the character shows: apps add and trim blanks and zero-width marks by themselves. */
+internal fun Char.isVisible(): Boolean = !isWhitespace() && category != CharCategory.FORMAT
+
+internal fun CharSequence.visibleCount(): Long = count { it.isVisible() }.toLong()
 
 /**
  * How much the keyboard's own calls can have changed the field, so that a change of its text can be
@@ -85,6 +86,13 @@ internal class EditMeter {
         onSelection(start, end)
         composing = ""
         onCommit(text)
+    }
+
+    /** A picture given to the app. What it puts in for it only the app knows, but it takes out no more than the selection. */
+    fun onPicture() {
+        add(inserted = ANY_AMOUNT, removed = selected, sure = 0L)
+        composing = ""
+        selected = 0L
     }
 
     /** A change whose size only the app knows, such as its own paste. */

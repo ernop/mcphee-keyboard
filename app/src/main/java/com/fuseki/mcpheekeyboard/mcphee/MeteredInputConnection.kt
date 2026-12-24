@@ -61,7 +61,7 @@ internal class MeteredInputConnection(val host: InputConnection, private val met
     }
 
     override fun commitContent(inputContentInfo: InputContentInfo, flags: Int, opts: Bundle?): Boolean {
-        meter.onUnknownEdit()
+        meter.onPicture()
         return super.commitContent(inputContentInfo, flags, opts)
     }
 

@@ -2,6 +2,7 @@ package com.fuseki.mcpheekeyboard.telemetry
 
 import com.fuseki.mcpheekeyboard.mcphee.EditMeter
 import com.fuseki.mcpheekeyboard.mcphee.EditMeter.Mark
+import com.fuseki.mcpheekeyboard.mcphee.isVisible
 import com.fuseki.mcpheekeyboard.mcphee.visibleCount
 
 /** The field as one read showed it. */
@@ -68,6 +69,14 @@ internal class EnteredText(private val startedAt: Mark) {
     /** Whether the last reading was asked after everything the keyboard has sent. */
     fun isCurrent(now: Mark): Boolean = last?.asked == now
 
+    /**
+     * The keyboard's Undo gives [text] back. A text that this session did not see taken out is from an earlier one,
+     * and nothing of it was entered in this one.
+     */
+    fun onUndo(text: String) {
+        if (taken?.from?.text != text) taken = content?.let { Taken(it.copy(text = text, marks = theirs(text)), byApp = false) }
+    }
+
     /** Takes in the next reading; returns the message that left the field through the app, if one did. */
     fun observe(now: FieldReading): String? {
         val before = content
@@ -117,11 +126,12 @@ internal class EnteredText(private val startedAt: Mark) {
                 )
             }
             else -> {
-                reasonForDoubt(before, change, byUser, typing = sent.inserted + due.inserted > 0L)?.let(::doubt)
+                val kept = marksWhereOnlyBlanksChanged(before, change)
+                if (kept == null) reasonForDoubt(before, change, byUser, typing = sent.inserted + due.inserted > 0L)?.let(::doubt)
                 before.copy(
                     text = now.text,
                     marks = before.marks.take(change.prefixLen) +
-                        (if (byUser) ours(change.inserted) else theirs(change.inserted)) +
+                        (kept ?: if (byUser) ours(change.inserted) else theirs(change.inserted)) +
                         before.marks.takeLast(change.suffixLen),
                 )
             }
@@ -130,7 +140,7 @@ internal class EnteredText(private val startedAt: Mark) {
         val deletedAgain = (due.sure - change.inserted.visibleCount()).coerceAtLeast(0L)
         val duringRead = now.answered - now.asked
         // What an edit of unknown size put in is not told from the letters sent before the read, which show too.
-        val sizeUnknown = (sent - duringRead).removed >= EditMeter.ANY_AMOUNT
+        val sizeUnknown = (sent - duringRead).run { maxOf(inserted, removed) } >= EditMeter.ANY_AMOUNT
         late = if (sizeUnknown) duringRead else Mark(
             edits = overdue(budget.edits - 1, sent.edits),
             inserted = overdue(budget.inserted - change.inserted.visibleCount(), sent.inserted),
@@ -191,6 +201,21 @@ internal class EnteredText(private val startedAt: Mark) {
         val put = change.inserted.visibleCount()
         val keptOurs = OURS in before.marks.take(change.prefixLen) || OURS in before.marks.takeLast(change.suffixLen)
         return visible == put || visible <= budget.inserted || (put == 0L && OURS in before.marks && !keptOurs)
+    }
+
+    /**
+     * The marks of [change]'s new text when words only moved closer or further apart, as with the Spaces button: each
+     * character keeps its own, and a blank goes with the character before it. Null where other characters changed.
+     */
+    private fun marksWhereOnlyBlanksChanged(before: Content, change: TextChange): String? {
+        val shown = change.removed.indices.filter { change.removed[it].isVisible() }
+        val same = change.inserted.filter { it.isVisible() } == change.removed.filter { it.isVisible() }
+        if (shown.isEmpty() || !same) return null
+        var at = 0
+        return change.inserted.map { c ->
+            val of = if (c.isVisible()) at++ else maxOf(at - 1, 0)
+            before.marks[change.prefixLen + shown[of]]
+        }.joinToString("")
     }
 
     /** Why the entered text can no longer be told apart after [change], which can hold letters [typing] put in; null when it can. */

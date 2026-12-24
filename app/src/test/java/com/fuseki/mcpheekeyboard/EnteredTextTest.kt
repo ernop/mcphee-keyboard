@@ -176,7 +176,74 @@ class EnteredTextTest {
         assertEquals("clearing by the keyboard sends nothing", emptyList<String>(), field.left)
     }
 
+    /** The keyboard was closed and opened again between Clear and its Undo, which lasts that long. */
+    @Test
+    fun theUndoOfAClearInALaterSessionEntersNothing() {
+        val field = FakeField("a draft from yesterday")
+        field.type(" and today")
+        val whole = field.text
+        field.correct(whole, "")
+        assertEquals(measured("", startLength = 22), field.end())
+        field.newSession()
+        field.undoClear(whole)
+        assertEquals("none of it was typed in this session", measured("", startLength = 0), field.end())
+        field.type(" now")
+        assertEquals(measured(" now", startLength = 0), field.end())
+    }
+
+    @Test
+    fun theUndoOfAClearInItsOwnSessionGivesTheDraftBackAsItWas() {
+        val field = FakeField("the old draft")
+        field.type(" and more")
+        val whole = field.text
+        field.correct(whole, "")
+        field.undoClear(whole)
+        assertEquals(measured(" and more", startLength = 13), field.end())
+    }
+
+    /** The Spaces button writes the whole stretch from the first to the last gap it changes. */
+    @Test
+    fun wordsBetweenCleanedGapsStayWhatTheyWere() {
+        val old = FakeField("a  secret  b")
+        old.correct(" secret ", "secret")
+        assertEquals("a secret b", old.text)
+        assertEquals(measured("", startLength = 12), old.end())
+        val many = FakeField("one  two  three  ")
+        many.type("four  five")
+        many.correct(" two  three  four ", "two three four")
+        assertEquals("one two three four five", many.text)
+        assertEquals(measured("four five", startLength = 17), many.end())
+        val typed = FakeField()
+        typed.type("one  two  three")
+        typed.correct(" two ", "two")
+        assertEquals(measured("one two three", startLength = 0), typed.end())
+    }
+
     // Messages that leave through the app.
+
+    @Test
+    fun aMessageSentTogetherWithAPictureIsKept() {
+        val field = FakeField()
+        field.type("look at this")
+        field.givePicture()
+        field.app("")
+        assertEquals(listOf("look at this"), field.left)
+        assertEquals(measured("look at this"), field.end())
+    }
+
+    /** The app shows the picture in its text, over what was selected. */
+    @Test
+    fun aPictureInTheTextTakesOutNoMoreThanTheSelection() {
+        val field = FakeField()
+        field.type("look here please")
+        field.select(5, 9)
+        field.meter.onPicture()
+        field.app("look \uFFFC please", seen = false)
+        field.read()
+        assertEquals(emptyList<String>(), field.left)
+        field.app("")
+        assertEquals(1, field.left.size)
+    }
 
     @Test
     fun aMessageTheAppTakesIsKeptWithItsLastLetters() {

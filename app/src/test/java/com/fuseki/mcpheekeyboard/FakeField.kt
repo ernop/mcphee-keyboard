@@ -135,6 +135,18 @@ internal class FakeField(var text: String = "", private var caret: IntRange? = n
         read()
     }
 
+    /** The keyboard's Undo puts a cleared text back into the blank field. */
+    fun undoClear(cleared: String) {
+        entered.onUndo(cleared)
+        correct("", cleared)
+    }
+
+    /** The keyboard hands the app a picture, which the app keeps outside its text. */
+    fun givePicture() {
+        meter.onPicture()
+        read()
+    }
+
     /** The app changes the text without the keyboard, which then finishes its word. */
     fun app(new: String, seen: Boolean = true) {
         text = new
