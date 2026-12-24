@@ -194,6 +194,27 @@ class WhatBecameOfAWordTest(RecordingTest):
                           ("kept", "in", "in")], found)
         self.assertEqual([], left_out)
 
+    def test_deleted_words_come_again_from_the_first_one_on(self):
+        for typed, meant, others in (
+            ("sta <<<<we sat ", {"sta": "sat"}, []),  # one other word may slip in before it
+            ("sta <<<<we both sat ", {}, ["sta"]),  # but not two
+            ("we sta <<<<<<<we sat ", {"we": "we", "sta": "sat"}, []),
+            ("we sta <<<<<<<you sat ", {}, ["we", "sta"]),  # the first word did not come back: another text
+        ):
+            with self.subTest(typed):
+                self.phone.open().type(typed)
+                self.rebuild()
+                message = {id(word) for word in self.typist.messages[-1].words}
+                again = {c.typed: c.meant for c in self.cases if id(c.word) in message and c.word.fate == "retyped"}
+                self.assertEqual(meant, again)
+                self.assertEqual([(word, "deleted and not typed again") for word in others],
+                                 [(w.typed, why) for w, why in self.left_out if id(w) in message])
+        # Of two that fit, the nearer one is the new attempt.
+        self.phone.open().type("sta <<<<sat sat ")
+        self.rebuild()
+        first, second, third = self.typist.messages[-1].words
+        self.assertEqual((first, None), (second.earlier, third.earlier))
+
     def test_a_tapped_suggestion_counts_only_for_a_finished_word(self):
         self.phone.open().type("a keybord").picks("keybord", "keyboard").type("and pic").picks("pic", "picture")
         found, left_out = self.judged()

@@ -1013,34 +1013,37 @@ def _retyped(word: Word, deleted: List[Word], chars, place, tokens) -> List[Word
 
 
 def _pair(old: List[Word], new: List[int], tokens: List[Token]) -> None:
-    """Gives each deleted word the new one that can be the same word, keeping the order. Two old words can
-    become one (an extra Space) and one can become two (a missing Space), where that fits better. A word
-    typed again comes at once: at most one other word may slip in before it."""
-    new = new[:len(old) + 2]
+    """Gives the deleted words the new ones that can be the same words, keeping the order. Two old words
+    can become one (an extra Space) and one can become two (a missing Space), where that fits better.
+
+    Deleting goes back to the wrong word and typing goes on from there, so the words come again from the
+    first one on. The first that does not ends the comparison, and at most one other word may slip in
+    before each: behind that stands another text, however alike two words of it are."""
     # By (words, tokens) used up: how well the rest fits, and the pairs that make it so.
     best: Dict[Tuple[int, int], Tuple[float, tuple]] = collections.defaultdict(lambda: (0.0, ()))
     for i in range(len(old) - 1, -1, -1):
-        for j in range(len(new) - 1, -1, -1):
-            w, text = old[i], tokens[new[j]].text
-            options = [best[i + 1, j], (best[i, j + 1][0] - 0.1, best[i, j + 1][1])]
+        for start in range(len(new) - 1, -1, -1):
+            options = [(0.0, ())]
+            for j in range(start, min(start + 2, len(new))):
+                w, text = old[i], tokens[new[j]].text
 
-            def offer(typed, meant, kind, words, used):
-                off = w.board.slip(typed, meant) / max(len(letters(typed)), len(letters(meant)))
-                value, rest = best[i + words, j + used]
-                options.append((value + words - off, ((kind, i, j), *rest)))
+                def offer(typed, meant, kind, words, used):
+                    off = w.board.slip(typed, meant) / max(len(letters(typed)), len(letters(meant)))
+                    value, rest = best[i + words, j + used]
+                    options.append((value + words - off - 0.1 * (j - start), ((kind, i, j), *rest)))
 
-            if w.board.related(w.typed, text):
-                offer(w.typed, text, "retyped", 1, 1)
-            if j + 1 < len(new):
-                both = text + tokens[new[j + 1]].text
-                if w.board.related(w.typed, both) and w.board.slip(w.typed, both) < w.board.slip(w.typed, text):
-                    offer(w.typed, both, "joined", 1, 2)
-            if i + 1 < len(old):
-                both = w.typed + old[i + 1].typed
-                if w.board.related(both, text) and w.board.slip(both, text) < min(
-                        w.board.slip(w.typed, text), w.board.slip(old[i + 1].typed, text)):
-                    offer(both, text, "split", 2, 1)
-            best[i, j] = max(options, key=lambda option: option[0])
+                if w.board.related(w.typed, text):
+                    offer(w.typed, text, "retyped", 1, 1)
+                if j + 1 < len(new):
+                    both = text + tokens[new[j + 1]].text
+                    if w.board.related(w.typed, both) and w.board.slip(w.typed, both) < w.board.slip(w.typed, text):
+                        offer(w.typed, both, "joined", 1, 2)
+                if i + 1 < len(old):
+                    both = w.typed + old[i + 1].typed
+                    if w.board.related(both, text) and w.board.slip(both, text) < min(
+                            w.board.slip(w.typed, text), w.board.slip(old[i + 1].typed, text)):
+                        offer(both, text, "split", 2, 1)
+            best[i, start] = max(options, key=lambda option: option[0])
     for kind, i, j in best[0, 0][1]:
         found = [tokens[n].text for n in new[j:j + 2 if kind == "joined" else j + 1]]
         for w in old[i:i + 2 if kind == "split" else i + 1]:
