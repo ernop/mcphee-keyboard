@@ -109,6 +109,7 @@ import com.fuseki.mcpheekeyboard.trainer.TrainerLiveBridge
 import com.fuseki.mcpheekeyboard.ui.ClipboardPanelView
 import com.fuseki.mcpheekeyboard.ui.EditCommand
 import com.fuseki.mcpheekeyboard.ui.EditingRowState
+import com.fuseki.mcpheekeyboard.ui.EnterKeyAction
 import com.fuseki.mcpheekeyboard.ui.KeyCode
 import com.fuseki.mcpheekeyboard.ui.KeyboardChangerState
 import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
@@ -5955,20 +5956,16 @@ class KeyboardService :
         canonicalTap: SwipePoint? = null,
         tapMetrics: KeyboardView.KeyTapMetrics? = null,
     ) {
-        refreshJob?.cancel()
-        refreshJob = null
-        inputGeneration++
-        lastRevertedAutoCorrect = null
         val activeBefore = activeWord
-        // Enter records the word before the caret now, not the word last known, which lags the last letter.
-        val formIndex = latestPersonalKnowledge.formIndex
-        val wordNow = if (!shouldRecordTelemetry()) {
-            null
-        } else if (localTypingSynced && !hasSelection && localShadow.isSettled(formIndex)) {
-            localShadow.activeWord(formIndex)
-        } else {
-            wordBeforeCaret(ic, formIndex)
-        }
+        val info = currentInputEditorInfo
+        val imeOptions = info?.imeOptions ?: 0
+        val action = imeOptions and EditorInfo.IME_MASK_ACTION
+        val enterAction = EnterKeyAction.of(imeOptions, info?.inputType ?: 0)
+        // The word before the caret gets the check Space gives it, so a message sent straight after its
+        // last word is not sent as typed. A new line goes in the same edit, so Backspace undoes both.
+        val correction = handleBoundaryCommit(ic, enterAction.textAfterCorrection, canonicalTap, tapMetrics, enterKey = true)
+        val corrected = correction?.editorAccepted == true
+        val newlineUndo = if (enterAction == EnterKeyAction.NEWLINE && corrected) lastAutoCorrectState else null
         discardUndo()
         lastSwipeState = null
         lastAutoCorrectState = null
@@ -5977,30 +5974,9 @@ class KeyboardService :
         activeTapTrace.clear()
         cursorWordContext = null
         composingWord.finish(ic)
-        recordKeyTelemetry(
-            eventType = "enter",
-            keyCode = KeyCode.ENTER,
-            keyLabel = "\n",
-            canonicalTap = canonicalTap,
-            activeWordBefore = wordNow,
-            tapMetrics = tapMetrics,
-        )
-        val info = currentInputEditorInfo
-        val imeOptions = info?.imeOptions ?: 0
-        val action = imeOptions and EditorInfo.IME_MASK_ACTION
-        val noEnterAction = (imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0
-        val multiLine = ((info?.inputType ?: 0) and EditorInfo.TYPE_TEXT_FLAG_MULTI_LINE) != 0
-        // Explicit Search/Go/Next/Previous actions execute even if a Search box sets TYPE_TEXT_FLAG_MULTI_LINE (Issue 13).
-        val explicitSearchOrNavAction = action == EditorInfo.IME_ACTION_SEARCH ||
-            action == EditorInfo.IME_ACTION_GO ||
-            action == EditorInfo.IME_ACTION_NEXT ||
-            action == EditorInfo.IME_ACTION_PREVIOUS
 
         val enterApplied: Boolean
-        if (
-            !noEnterAction &&
-            (explicitSearchOrNavAction || (!multiLine && action != EditorInfo.IME_ACTION_NONE && action != EditorInfo.IME_ACTION_UNSPECIFIED))
-        ) {
+        if (enterAction == EnterKeyAction.EDITOR_ACTION) {
             val sendExtracted = if (shouldRecordTelemetry()) readExtractedText(ic) else null
             val sentDraft = sendExtracted?.text?.toString()
                 ?.let { InputBufferBorder.scrub(it, currentPackageName) }
@@ -6045,12 +6021,20 @@ class KeyboardService :
             if (messageIdentity.onSendResult(enterApplied, sentDraft, fieldTextAfterSend)) {
                 lastRecordedRevisionKey = null
             }
-        } else if (!multiLine && noEnterAction) {
+        } else if (enterAction == EnterKeyAction.KEY_EVENT) {
             invalidateLocalTypingState()
             val downOk = ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
             val upOk = ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
             enterApplied = downOk && upOk
+        } else if (corrected) {
+            // The new line went in with the correction.
+            enterApplied = true
+        } else if (correction == TextEditPlanner.ReplacementOutcome.MISMATCH) {
+            // The field shows neither the word nor its correction, so no new line is typed into it.
+            enterApplied = false
         } else {
+            // A correction the editor refused or left unchanged moved nothing the local state knows.
+            if (correction != null) invalidateLocalTypingState()
             if (localTypingSynced && !hasSelection) {
                 localPrevWord = null
                 localShadow.type("\n")
@@ -6060,16 +6044,15 @@ class KeyboardService :
             }
             enterApplied = ic.commitText("\n", 1)
         }
-        if (activeBefore != null) {
-            applyTapSurvival(tapSurvivalTracker.onWordCommittedUnchangedIfApplied(enterApplied))
-            if (enterApplied) {
-                currentWordSeq++
+        lastAutoCorrectState = newlineUndo
+        // A correction finalized the word and counted it already.
+        if (!corrected) {
+            if (activeBefore != null) {
+                applyTapSurvival(tapSurvivalTracker.onWordCommittedUnchangedIfApplied(enterApplied))
+            } else {
+                tapSurvivalTracker.clearActiveWord()
             }
-        } else {
-            tapSurvivalTracker.clearActiveWord()
-            if (enterApplied) {
-                currentWordSeq++
-            }
+            if (enterApplied) currentWordSeq++
         }
         renderStrip()
         applyLocalAutoShiftAfterBoundary("\n", '\n')
@@ -6077,12 +6060,23 @@ class KeyboardService :
         scheduleAnalyze(delayMs = BOUNDARY_ANALYZE_DEBOUNCE_MS)
     }
 
+    /**
+     * Checks the word before the caret at a word boundary, corrects it when the check says so, and
+     * types [boundaryText] after it.
+     *
+     * With [enterKey] the Enter key is the boundary: the key is recorded as Enter, and only a
+     * correction is made here (with [boundaryText] in the same edit); otherwise nothing is typed,
+     * and the caller finishes the key.
+     *
+     * @return the correction's outcome, or null when no correction was made
+     */
     private fun handleBoundaryCommit(
         ic: InputConnection,
         boundaryText: String,
         canonicalTap: SwipePoint? = null,
         tapMetrics: KeyboardView.KeyTapMetrics? = null,
-    ) {
+        enterKey: Boolean = false,
+    ): TextEditPlanner.ReplacementOutcome? {
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
@@ -6187,12 +6181,16 @@ class KeyboardService :
 
         val recordTelem = shouldRecordTelemetry()
         val offeredWords = if (recordTelem) currentSuggestions.map { it.word } else emptyList()
-        val boundaryKeyCode = if (boundaryText == " ") KeyCode.SPACE else boundaryText.firstOrNull()?.code ?: 0
+        val boundaryKeyCode = when {
+            enterKey -> KeyCode.ENTER
+            boundaryText == " " -> KeyCode.SPACE
+            else -> boundaryText.firstOrNull()?.code ?: 0
+        }
         if (recordTelem) {
             recordKeyTelemetry(
-                eventType = "boundary",
+                eventType = if (enterKey) "enter" else "boundary",
                 keyCode = boundaryKeyCode,
-                keyLabel = boundaryText,
+                keyLabel = if (enterKey) "\n" else boundaryText,
                 canonicalTap = canonicalTap,
                 // The word this boundary read, never the word last known, which can be older than the field.
                 activeWordBefore = if (useLocalShadow || canAuto) currentWord else wordBeforeCaret(ic, boundaryFormIndex),
@@ -6350,11 +6348,12 @@ class KeyboardService :
             } else {
                 null
             }
+            if (enterKey) return autoEdit
             renderStrip()
             applyLocalAutoShiftAfterBoundary(boundaryText, lastCharBeforeBoundary)
             maybeAutoReturnFromSymbols(boundaryText, lastCharBeforeBoundary)
             scheduleAnalyze(delayMs = BOUNDARY_ANALYZE_DEBOUNCE_MS)
-            return
+            return autoEdit
         }
 
         if (recordTelem && currentWord != null && offeredWords.isNotEmpty() && !offeredWords.first().equals(currentWord, ignoreCase = false)) {
@@ -6367,6 +6366,7 @@ class KeyboardService :
                 operationId = TelemetryIds.newOperationId("ig"),
             )
         }
+        if (enterKey) return null
         lastAutoCorrectState = null
         suppressedReSuggest = null
         clearActiveSuggestions()
@@ -6430,6 +6430,7 @@ class KeyboardService :
         applyLocalAutoShiftAfterBoundary(boundaryText, lastCharBeforeBoundary)
         maybeAutoReturnFromSymbols(boundaryText, lastCharBeforeBoundary)
         scheduleAnalyze(delayMs = BOUNDARY_ANALYZE_DEBOUNCE_MS)
+        return null
     }
 
     /**

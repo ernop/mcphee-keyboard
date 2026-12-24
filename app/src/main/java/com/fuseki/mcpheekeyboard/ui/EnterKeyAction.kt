@@ -1,0 +1,38 @@
+package com.fuseki.mcpheekeyboard.ui
+
+import android.view.inputmethod.EditorInfo
+
+/** What the Enter key does in a field, from the field's editor options and input type. */
+enum class EnterKeyAction {
+    /** Runs the field's editor action (Send, Go, Search, Next, Done, Previous). */
+    EDITOR_ACTION,
+    /** Sends an Enter key event: a single-line field that asks for no editor action. */
+    KEY_EVENT,
+    /** Types a new line. */
+    NEWLINE,
+    ;
+
+    /** Text typed with a correction of the word before the caret: only a new line is typed. */
+    val textAfterCorrection: String get() = if (this == NEWLINE) "\n" else ""
+
+    companion object {
+        fun of(imeOptions: Int, inputType: Int): EnterKeyAction {
+            val action = imeOptions and EditorInfo.IME_MASK_ACTION
+            val noEnterAction = (imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0
+            val multiLine = (inputType and EditorInfo.TYPE_TEXT_FLAG_MULTI_LINE) != 0
+            // Explicit Search/Go/Next/Previous actions execute even if a Search box sets TYPE_TEXT_FLAG_MULTI_LINE (Issue 13).
+            val explicitSearchOrNavAction = action == EditorInfo.IME_ACTION_SEARCH ||
+                action == EditorInfo.IME_ACTION_GO ||
+                action == EditorInfo.IME_ACTION_NEXT ||
+                action == EditorInfo.IME_ACTION_PREVIOUS
+            return when {
+                !noEnterAction && (
+                    explicitSearchOrNavAction ||
+                        (!multiLine && action != EditorInfo.IME_ACTION_NONE && action != EditorInfo.IME_ACTION_UNSPECIFIED)
+                    ) -> EDITOR_ACTION
+                !multiLine && noEnterAction -> KEY_EVENT
+                else -> NEWLINE
+            }
+        }
+    }
+}

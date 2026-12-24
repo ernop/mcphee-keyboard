@@ -26,6 +26,11 @@ capital mid-sentence or it scores clearly ahead of every ordinary word offered
 (`ees` on C16X Local spells `Wes`; when the user's typing makes `we` or `was` as
 likely, Space leaves the letters).
 
+Enter checks the word before it as Space does, before it sends, moves to the next field
+or types a new line. A correction and its new line are one edit, so Backspace right
+after puts back the letters as typed. An app's own send button tells the keyboard
+nothing before it sends, so the last word of a message sent with it stays as typed.
+
 An exact spelling, a completion and a spelling correction serve different purposes.
 Unranked four-letter words and capitalized forms can appear for literal input
 and exact combined keys without becoming general typo or split targets. Short
