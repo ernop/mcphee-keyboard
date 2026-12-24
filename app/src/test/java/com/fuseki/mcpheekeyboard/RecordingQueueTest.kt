@@ -32,9 +32,27 @@ class RecordingQueueTest {
     private val gaps = ArrayList<RecordingProblem>()
     private val log = ArrayList<String>()
 
+    /** The next write finds the file damaged while opening it: Android replaces it and throws nothing. */
+    private var damagedOnOpen = false
+
     private fun put(row: String) {
         failure?.let { throw it }
+        if (damagedOnOpen) replaceDatabase()
+        damagedOnOpen = false
         database.rows += row
+    }
+
+    private fun replaceDatabase() {
+        database = Database()
+        generation++
+    }
+
+    private fun announcedDuring(block: () -> Unit): List<String> {
+        val announced = ArrayList<String>()
+        val collector = CoroutineScope(Dispatchers.Unconfined).launch { queue.problems.collect { announced += it.reason } }
+        block()
+        collector.cancel()
+        return announced
     }
 
     private val queue = RecordingQueue<Int>(
@@ -161,8 +179,7 @@ class RecordingQueueTest {
         key(token, "b")
         assertEquals("the database is damaged", queue.problem.value?.reason)
         failure = null
-        database = Database()
-        generation++
+        replaceDatabase()
         key(token, "c")
         close(token)
         assertEquals(listOf("session 1", "1: a"), damaged.rows)
@@ -170,19 +187,45 @@ class RecordingQueueTest {
     }
 
     @Test
-    fun everyNewProblemIsAnnouncedOnceEvenWhenItIsOverAtOnce() {
-        val announced = ArrayList<String>()
-        val collector = CoroutineScope(Dispatchers.Unconfined).launch { queue.problems.collect { announced += it.reason } }
+    fun damageFoundWhileTheFileIsOpenedIsAnnouncedAndTheSessionIsWrittenOnce() {
+        damagedOnOpen = true
+        val announced = announcedDuring {
+            val token = open()
+            key(token, "a")
+            close(token)
+        }
+        assertEquals(listOf("the database is damaged"), announced)
+        assertEquals(listOf("session 1", "gap 0", "1: a", "1: end"), database.rows)
+        assertNull(queue.problem.value)
+    }
+
+    @Test
+    fun damageFoundByAReadIsAnnouncedAndTheSessionGoesOnInTheNewFile() {
         val token = open()
-        failure = SQLiteFullException()
-        repeat(3) { key(token, "x") }
-        failure = SQLiteDatabaseCorruptException()
-        key(token, "y")
-        failure = null
-        key(token, "z")
-        failure = SQLiteFullException()
-        key(token, "x")
-        collector.cancel()
+        key(token, "a")
+        replaceDatabase()
+        val announced = announcedDuring {
+            key(token, "b")
+            key(token, "c")
+        }
+        assertEquals(listOf("the database is damaged"), announced)
+        assertEquals(listOf("session 2", "2: b", "gap 0", "2: c"), database.rows)
+        assertNull(queue.problem.value)
+    }
+
+    @Test
+    fun everyNewProblemIsAnnouncedOnceEvenWhenItIsOverAtOnce() {
+        val announced = announcedDuring {
+            val token = open()
+            failure = SQLiteFullException()
+            repeat(3) { key(token, "x") }
+            failure = SQLiteDatabaseCorruptException()
+            key(token, "y")
+            failure = null
+            key(token, "z")
+            failure = SQLiteFullException()
+            key(token, "x")
+        }
         assertEquals(listOf("storage is full", "the database is damaged", "storage is full"), announced)
     }
 

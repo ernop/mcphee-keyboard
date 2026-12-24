@@ -11,7 +11,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicLong
 
-/** Writes fail since [sinceMs]: [lost] of them so far, the last one because [reason]. */
+/** Recording has a problem since [sinceMs]: [lost] writes failed so far, and [reason] is the latest cause. */
 data class RecordingProblem(val reason: String, val sinceMs: Long, val lost: Int) {
 
     /** For the keyboard's strip. A damaged database has been set aside by the time this is shown. */
@@ -23,7 +23,7 @@ data class RecordingProblem(val reason: String, val sinceMs: Long, val lost: Int
         }
 
     companion object {
-        private const val DAMAGED = "the database is damaged"
+        const val DAMAGED = "the database is damaged"
 
         fun reasonFor(failure: Throwable): String = when (failure) {
             is SQLiteFullException -> "storage is full"
@@ -54,12 +54,10 @@ internal class RecordingQueue<R : Any>(
         private var rows: R? = null
         private var generation = 0
 
-        fun rows(): R {
-            val current = databaseGeneration()
-            return rows?.takeIf { generation == current } ?: insert().also {
-                rows = it
-                generation = current
-            }
+        fun rows(): R = rows?.takeIf { generation == databaseGeneration() } ?: insert().also {
+            rows = it
+            // Read after the insert: a file found damaged while it is opened is replaced before the row is written.
+            generation = databaseGeneration()
         }
     }
 
@@ -67,6 +65,9 @@ internal class RecordingQueue<R : Any>(
 
     // Owned by [executor].
     private var session: Session? = null
+
+    /** The database file in use when damage was last reported. */
+    private var reportedGeneration = databaseGeneration()
 
     private val currentProblem = MutableStateFlow<RecordingProblem?>(null)
     private val startedProblems = MutableSharedFlow<RecordingProblem>(extraBufferCapacity = 16)
@@ -122,18 +123,20 @@ internal class RecordingQueue<R : Any>(
 
     private fun attempt(what: String, write: () -> Unit) {
         val failure = runCatching(write).exceptionOrNull()
+        if (failure != null) log("TELEMETRY_WRITE_FAILED what=$what err=${failure.javaClass.simpleName}", failure)
+        // No write fails when the damage is found by a read or while the file is opened.
+        val replaced = databaseGeneration() != reportedGeneration
+        val reason = if (failure != null) RecordingProblem.reasonFor(failure) else RecordingProblem.DAMAGED.takeIf { replaced }
+        if (reason != null) report(reason, lost = if (failure != null) 1 else 0)
+        val problem = currentProblem.value
+        if (failure == null && problem != null && runCatching { recordGap(problem) }.isSuccess) currentProblem.value = null
+    }
+
+    private fun report(reason: String, lost: Int) {
+        if (reason == RecordingProblem.DAMAGED) reportedGeneration = databaseGeneration()
         val before = currentProblem.value
-        if (failure != null) {
-            log("TELEMETRY_WRITE_FAILED what=$what err=${failure.javaClass.simpleName}", failure)
-            val now = RecordingProblem(
-                reason = RecordingProblem.reasonFor(failure),
-                sinceMs = before?.sinceMs ?: nowMs(),
-                lost = (before?.lost ?: 0) + 1,
-            )
-            currentProblem.value = now
-            if (now.reason != before?.reason) startedProblems.tryEmit(now)
-        } else if (before != null && runCatching { recordGap(before) }.isSuccess) {
-            currentProblem.value = null
-        }
+        val now = RecordingProblem(reason, sinceMs = before?.sinceMs ?: nowMs(), lost = (before?.lost ?: 0) + lost)
+        currentProblem.value = now
+        if (now.reason != before?.reason) startedProblems.tryEmit(now)
     }
 }
