@@ -222,10 +222,6 @@ enum class KeyboardLayout {
                 )
             }
 
-        /** A full row's width in [computeKeyGeometry]'s canonical x units (the median letter key is 1). */
-        fun canonicalRowWidth(qwertyDesign: PrefsStore.QwertyDesign): Float =
-            1f / medianLetterWidthFraction(QWERTY.getRows(includeNumberRow = false, qwertyDesign = qwertyDesign))
-
         /** Each painted row's height as a multiple of the key height, top to bottom ([rowHeightScale]). */
         fun rowHeightScales(qwertyDesign: PrefsStore.QwertyDesign): List<Float> {
             val rows = QWERTY.getRows(includeNumberRow = false, qwertyDesign = qwertyDesign)
@@ -395,6 +391,7 @@ enum class KeyboardLayout {
                 keyY = ky,
                 mergedGroups = groups,
                 maxLetterRowY = maxY,
+                rowWidth = 1f / refUnit,
                 spaceBelowX = spaceBelowSpans(rows) { frac -> frac / refUnit },
                 tapLetters = tapLetters,
             )

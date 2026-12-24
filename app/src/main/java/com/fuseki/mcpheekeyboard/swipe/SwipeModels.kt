@@ -27,6 +27,8 @@ class KeyGeometry(
     keyY: FloatArray,
     mergedGroups: Array<String> = Array(26) { "" },
     val maxLetterRowY: Float = SwipeGeometry.ROW_ASPECT * 2f,
+    /** The width of the board: a finger lands as far from where it aims on wide keys as on narrow ones. */
+    val rowWidth: Float,
     /**
      * For each letter on a key directly above a Space key, that Space key's span in canonical x:
      * `[2i]` left and `[2i + 1]` right, NaN when letter `i`'s key is not above a Space key. Every
@@ -226,10 +228,12 @@ class KeyGeometry(
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is KeyGeometry) return false
-        return samePositions(other) && spaceBelowX.contentEquals(other.spaceBelowX) && tapLetters.contentEquals(other.tapLetters)
+        return samePositions(other) && rowWidth == other.rowWidth && spaceBelowX.contentEquals(other.spaceBelowX) &&
+            tapLetters.contentEquals(other.tapLetters)
     }
 
-    override fun hashCode(): Int = 31 * (31 * positionsHashCode() + spaceBelowX.contentHashCode()) + tapLetters.contentHashCode()
+    override fun hashCode(): Int =
+        31 * (31 * (31 * positionsHashCode() + rowWidth.hashCode()) + spaceBelowX.contentHashCode()) + tapLetters.contentHashCode()
 }
 
 /** Canonical QWERTY geometry and polyline math used by both SwipeDecoder and KeyboardView. */

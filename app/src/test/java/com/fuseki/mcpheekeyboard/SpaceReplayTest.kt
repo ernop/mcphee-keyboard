@@ -54,6 +54,7 @@ class SpaceReplayTest {
         val mergedGroups: Map<String, String>,
         val spaceBelowX: Map<String, List<Float>>,
         val maxLetterRowY: Float,
+        val rowWidth: Float,
         /** The letter a tap types, for every letter from a to z. */
         val tapLetters: String,
     ) {
@@ -64,6 +65,7 @@ class SpaceReplayTest {
                 keyY = letters.map { keys.getValue("$it")[1] }.toFloatArray(),
                 mergedGroups = letters.map { mergedGroups["$it"].orEmpty() }.toTypedArray(),
                 maxLetterRowY = maxLetterRowY,
+                rowWidth = rowWidth,
                 spaceBelowX = letters.flatMap { spaceBelowX["$it"] ?: listOf(Float.NaN, Float.NaN) }.toFloatArray(),
                 tapLetters = tapLetters.toCharArray(),
             )

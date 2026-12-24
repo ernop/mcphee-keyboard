@@ -54,7 +54,6 @@ class Boards:
     """The layout each session was typed on, as its own build painted it."""
 
     def __init__(self, recording: typing_log.Recording):
-        self.all: List[typing_log.Board] = []
         self._by_keys: Dict[str, typing_log.Board] = {}
         self.of = functools.lru_cache(None)(self._of)
         self.tapped: Dict[Tuple[typing_log.Board, str], Counter[str]] = collections.defaultdict(collections.Counter)
@@ -63,6 +62,22 @@ class Boards:
                 if what == "key" and r["event_type"] == "tap" and r["merged_chars"]:
                     group = "".join(sorted(r["merged_chars"].lower()))
                     self.tapped[self.of_session(s), group][r["key_label"].lower()] += 1
+        self.width = self._widths(recording)  # only words on these layouts can be put to the app
+
+    def _widths(self, recording: typing_log.Recording) -> Dict[typing_log.Board, float]:
+        """The width of each layout in its units, from the pixels recorded for the middles of its keys, since the older
+        layout files do not state it. Layouts without recorded pixels are missing."""
+        found: Dict[typing_log.Board, List[float]] = collections.defaultdict(list)
+        for s in recording.sessions:
+            board, middles = self.of_session(s), {}
+            for _, what, r in recording.events[s["id"]]:
+                if what == "key" and r["event_type"] == "tap" and r["key_center_x"] is not None and r["kb_width_px"]:
+                    if r["key_label"].lower() in board.center:
+                        middles[board.center[r["key_label"].lower()][0]] = r["key_center_x"], r["kb_width_px"]
+            if middles and max(middles) - min(middles) >= 2:  # far enough apart for the rounding not to matter
+                (left, width), (right, _) = middles[min(middles)], middles[max(middles)]
+                found[board].append(width * (max(middles) - min(middles)) / (right - left))
+        return {board: statistics.median(widths) for board, widths in found.items()}
 
     @staticmethod
     @functools.lru_cache(None)
@@ -82,7 +97,6 @@ class Boards:
         keys = json.dumps([design[part] for part in ("keys", "mergedGroups", "maxLetterRowY")], sort_keys=True)
         if keys not in self._by_keys:
             self._by_keys[keys] = typing_log.Board(name, design)
-            self.all.append(self._by_keys[keys])
         return self._by_keys[keys]
 
     def of_session(self, session: sqlite3.Row) -> typing_log.Board:
@@ -98,6 +112,7 @@ class Boards:
             "mergedGroups": groups,
             "spaceBelowX": board.design["spaceBelowX"],
             "maxLetterRowY": board.design["maxLetterRowY"],
+            "rowWidth": round(self.width[board], 4),
             "tapLetters": "".join(types.get(ch, ch) for ch in sorted(board.center)),
         }
 
@@ -388,7 +403,7 @@ class Replay:
                     if merged:
                         tapped[design][1].add(letter)
             self.groups[key] = {
-                "board": self.boards.all.index(board), "words": words,
+                "board": list(self.boards.width).index(board), "words": words,
                 **{part: bisect.bisect_right(getattr(self.records, part), at, key=lambda row: row[0])
                    for part in LEARNED_FROM},
                 "tapped": {design: {"letters": "".join(sorted(a)), "onMergedKeys": "".join(sorted(b))}
@@ -424,7 +439,7 @@ class Replay:
 
     def write(self, path: Path, candidates: bool, times: bool = False) -> None:
         """What SpaceReplayTest reads."""
-        first = {"boards": [self.boards.to_kotlin(b) for b in self.boards.all], "words": list(self.words.values()),
+        first = {"boards": [self.boards.to_kotlin(board) for board in self.boards.width], "words": list(self.words.values()),
                  **{part: [row for _, row in getattr(self.records, part)] for part in LEARNED_FROM},
                  "candidates": candidates, "times": times}
         with path.open("w", encoding="utf-8") as out:
@@ -900,6 +915,8 @@ def main() -> int:
     meant = {id(case): truth.get(id_of(case), {"accepted": [case.meant], "kind": None}) for case in cases}
     left_out += [(case.word, "unclear, says the file of meant words") for case in cases if meant[id(case)]["kind"] == "unclear"]
     cases = [case for case in cases if meant[id(case)]["kind"] != "unclear"]
+    left_out += [(case.word, "the width of its layout is not recorded") for case in cases if case.word.board not in boards.width]
+    cases = [case for case in cases if case.word.board in boards.width]
 
     since, until = dict(args.since), dict(args.until)
     period = {family: (since.get(family, since.get(None)), until.get(family, until.get(None))) for family in FAMILIES}
@@ -914,7 +931,7 @@ def main() -> int:
     # Also those outside the period: what a repair costs is taken from the whole recording.
     asked = {replay.ask(case, case.word): case for case in cases}
     spaces = {replay.ask(word, word, as_then=True): word for word in words
-              if word.how == "space" and word.build >= args.compare_from}
+              if word.how == "space" and word.build >= args.compare_from and word.board in boards.width}
     if not any(in_period(case.word.ts, case.word.board.family) for case in cases):
         print("No words typed in this period.", file=sys.stderr)
         return 1

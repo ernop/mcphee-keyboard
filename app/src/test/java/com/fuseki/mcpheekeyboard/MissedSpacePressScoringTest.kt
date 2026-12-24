@@ -105,6 +105,7 @@ class MissedSpacePressScoringTest {
             keyY = FloatArray(26) { classic.keyY(it) },
             mergedGroups = classic.mergedGroups.toTypedArray(),
             maxLetterRowY = classic.maxLetterRowY,
+            rowWidth = classic.rowWidth,
             spaceBelowX = classic.spaceBelowX.copyOf().also { it[2 * ('b' - 'a') + 1] += 1f },
         )
         assertTrue(otherSpace.samePositions(classic))

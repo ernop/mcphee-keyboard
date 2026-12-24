@@ -28,13 +28,14 @@ START = int(datetime.datetime(2026, 12, 20, 9).timestamp() * 1000)
 MINUTE = 60_000
 HOUR = 60 * MINUTE
 SPACE_KEY = (5.0, 3.75)
+WIDTH_PX = 1000
 
 TABLES = """
     CREATE TABLE typing_sessions(id INTEGER PRIMARY KEY, started_at_ms, ended_at_ms, app_package, session_origin,
         git_ref, version_code, qwerty_design, height_preset, profile, auto_cap_enabled, input_type, message_id, final_text,
         content_withheld);
     CREATE TABLE key_events(id INTEGER PRIMARY KEY, session_id, ts_ms, event_type, key_code, key_label, canonical_x,
-        canonical_y, down_x, down_y, key_center_x, key_center_y, key_width_px, key_height_px, active_word_before,
+        canonical_y, down_x, down_y, key_center_x, key_center_y, key_width_px, key_height_px, kb_width_px, active_word_before,
         suggestions_json, word_seq, merged_chars, qwerty_design, geometry_id, survived, tap_token, key_changed);
     CREATE TABLE correction_events(id INTEGER PRIMARY KEY, session_id, ts_ms, kind, before_word, after_word, outcome,
         operation_id, target_operation_id, offered_json, chosen_rank);
@@ -101,6 +102,7 @@ class Phone:
             self._add("key_events", **{
                 "session_id": self.session, "ts_ms": self.now, "event_type": kind, "key_label": "" if ch == "<" else ch,
                 "canonical_x": at and at[0] + off[0], "canonical_y": at and at[1] + off[1],
+                "key_center_x": at and at[0] / design["rowWidth"] * WIDTH_PX, "kb_width_px": WIDTH_PX,
                 "active_word_before": self._word() or None, "qwerty_design": self.layout,
                 "merged_chars": design["mergedGroups"].get(ch.lower()),
                 "suggestions_json": json.dumps(list(offered)) if kind == "boundary" else None,
@@ -474,6 +476,13 @@ class WhatTheKeyboardRememberedTest(RecordingTest):
             self.phone.open(layout=layout).type("cat ")
         self.assertEqual(["QWERTY", "QWERTY", "ten keys", "other merged"], [c.word.board.family for c in self.rebuild()])
 
+    def test_the_width_of_a_layout_is_measured(self):
+        """From the pixels of its keys: older layout files do not state it."""
+        self.phone.open().type("cat ").open(layout="compact_16_astra").type("oak ").open(layout="merge_06").type("cat ", key_center_x=None)
+        self.rebuild()
+        self.assertEqual({"qwerty_classic": 10.0, "compact_16_astra": 4.878},
+                         {board.name: round(width, 3) for board, width in self.boards.width.items()})
+
 
 class WhatAnImportKnewTest(RecordingTest):
     """The evidence for a day comes from what was typed, sent, corrected and decided before it, and from
@@ -739,10 +748,13 @@ class WholeRunTest(RunTest):
         self.phone.open().type("one two ")
         self.phone.open(layout="compact_16_astra").type("three ")
         self.phone.open(app_package=replay.word_evidence.OWN_PACKAGE).type("four ")
+        self.phone.open(layout="merge_06").type("six ", key_center_x=None)
         self.phone.close()
-        _, printed = self.run_script()
+        _, printed = self.run_script("--json", self.folder / "counts.json")
         self.assertIn("  build 200: the same for 3 of 3 words (100.0%; 2 on QWERTY, 1 on ten keys). ", printed)
         self.assertIn("\nNot counted: 1 sessions of the whole recording (1 practice in the keyboard's own app).\n", printed)
+        covered = json.loads((self.folder / "counts.json").read_text(encoding="utf-8"))["coverage"]
+        self.assertEqual({"the width of its layout is not recorded": 1}, covered["words_left_out"])
 
     def test_the_counts_hold_no_typed_text(self):
         self.two_days()

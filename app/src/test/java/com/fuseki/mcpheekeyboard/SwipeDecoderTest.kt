@@ -73,6 +73,7 @@ class SwipeDecoderTest {
             keyY = FloatArray(26) { classic.keyY(it) },
             mergedGroups = classic.mergedGroups.toTypedArray(),
             maxLetterRowY = classic.maxLetterRowY,
+            rowWidth = classic.rowWidth,
             spaceBelowX = FloatArray(52) { Float.NaN },
         )
         local.updateLayoutGeometry(otherSpace)

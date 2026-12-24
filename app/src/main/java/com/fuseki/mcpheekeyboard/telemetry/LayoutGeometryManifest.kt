@@ -62,7 +62,7 @@ object LayoutGeometryManifest {
                                 put("hasMergedKeys", JsonPrimitive(geom.hasMergedKeys))
                                 put("maxLetterRowY", JsonPrimitive(round4(geom.maxLetterRowY)))
                                 put("spacebarOutlierY", JsonPrimitive(round4(geom.spacebarOutlierY)))
-                                put("rowWidth", JsonPrimitive(round4(KeyboardLayout.canonicalRowWidth(design))))
+                                put("rowWidth", JsonPrimitive(round4(geom.rowWidth)))
                                 put(
                                     "rowHeights",
                                     JsonArray(KeyboardLayout.rowHeightScales(design).map { JsonPrimitive(round4(it)) }),
