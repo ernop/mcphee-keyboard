@@ -418,6 +418,24 @@ class ReplacementOutcomeTest {
         assertEquals("a refusal that landed anyway", ReplacementOutcome.APPLIED, planned(fix, "the cat sat", committedOk = false))
     }
 
+    /** An app may take the selection and refuse the text: the next key would replace what the selection marks. */
+    @Test
+    fun theSelectionGoesBackWhereTheTextWasLeftAsItWas() {
+        assertEquals(
+            setOf(ReplacementOutcome.NO_OP, ReplacementOutcome.EDITOR_REJECTED),
+            ReplacementOutcome.entries.filter { it.leftTheText }.toSet(),
+        )
+        val marked = TextEditPlanner.planReplacement(
+            currentText = "see the dog", caretStart = 7, caretEnd = 4, start = 8, end = 11,
+            expectedOriginal = "dog", replacement = "", baseOffset = 100,
+        )!!
+        assertEquals("in the whole field, and marked in the same direction", 107 to 104, marked.selectionBefore)
+        val edit = ServiceSource.function("replacePlannedVerified")
+        val back = edit.substringAfter("if (outcome.leftTheText) {").substringBefore("return outcome")
+        assertTrue("val (start, end) = plan.selectionBefore" in back)
+        assertTrue("if (ic.setSelection(start, end)) expectOwnSelection(start, end)" in back)
+    }
+
     /** An editor that ignores the selection puts the replacement in at its caret. */
     @Test
     fun aReplacementPutInBesideTheOldTextIsNoUnchangedField() {

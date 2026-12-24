@@ -7767,6 +7767,11 @@ class KeyboardService :
             Log.w(TAG, "PLANNED_REPLACEMENT_NOT_VERIFIED outcome=${outcome.name}")
         }
         if (outcome == TextEditPlanner.ReplacementOutcome.MISMATCH) onUnexpectedText()
+        if (outcome.leftTheText) {
+            // The app may have taken the selection only, and the next key would replace what it marks.
+            val (start, end) = plan.selectionBefore
+            if (ic.setSelection(start, end)) expectOwnSelection(start, end)
+        }
         return outcome
     }
 

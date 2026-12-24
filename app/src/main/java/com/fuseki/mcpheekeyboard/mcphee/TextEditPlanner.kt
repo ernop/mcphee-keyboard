@@ -31,6 +31,10 @@ object TextEditPlanner {
         val newCaretEnd: Int,
         val undoRecord: UndoRecord,
     ) {
+        /** Where the edit was planned from, in the whole field. */
+        val selectionBefore: Pair<Int, Int>
+            get() = undoRecord.baseOffset + undoRecord.restoreCaretStart to undoRecord.baseOffset + undoRecord.restoreCaretEnd
+
         /** The text the edit was planned on. */
         val oldText: String
             get() = newText.replaceRange(undoRecord.afterStart, undoRecord.afterEnd, undoRecord.beforeSlice)
@@ -739,6 +743,9 @@ object TextEditPlanner {
          * visibly wrong result ([MISMATCH]): no acceptance effect may follow those.
          */
         val editorAccepted: Boolean get() = this == APPLIED || this == UNREADABLE || this == AMBIGUOUS
+
+        /** Nothing was changed, by what the field shows or, where it shows nothing, by what the app answered. */
+        val leftTheText: Boolean get() = this == NO_OP || this == EDITOR_REJECTED
     }
 
     /**

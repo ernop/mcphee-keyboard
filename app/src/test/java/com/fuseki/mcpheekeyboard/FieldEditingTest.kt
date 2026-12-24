@@ -23,6 +23,8 @@ class FieldEditingTest {
         var missingWindow = false
         var offsetUnknown = false
         var ignoreReplace = false
+        /** The host takes the selection of a replacement but not its text. */
+        var onlyMarks = false
         /** Every read sees at most this many leading characters, as a capping host would. */
         var cap: Int? = null
         /** What a whole-field deletion leaves behind (a host keeping a lone newline). */
@@ -42,7 +44,11 @@ class FieldEditingTest {
         private val lo get() = minOf(start, end)
         private val hi get() = maxOf(start, end)
         private fun change(a: Int, b: Int, replacement: String) {
-            if (ignoreReplace) return
+            if (onlyMarks) {
+                start = a
+                end = b
+            }
+            if (ignoreReplace || onlyMarks) return
             val wipe = a == 0 && b == text.length && replacement.isEmpty()
             text = if (wipe) residue else text.replaceRange(a, b, replacement)
             start = if (wipe) residueCaret ?: residue.length else a + replacement.length
@@ -322,6 +328,16 @@ class FieldEditingTest {
         assertNull(result.undo)
         assertEquals("", h.text)
         h.assertNoClipboard()
+    }
+
+    /** The next key would replace a text left all selected, and Undo writes only into a blank field. */
+    @Test fun aRefusedClearLeavesNothingSelected() = runBlocking {
+        for ((selectionStart, selectionEnd) in listOf(4 to 4, 7 to 2, 0 to 12)) for (extracts in listOf(true, false)) {
+            val h = Host("a long draft").apply { onlyMarks = true; extract = extracts; start = selectionStart; end = selectionEnd }
+            assertEquals(EditOutcome.UNCONFIRMED, h.editor().clear().outcome)
+            assertEquals("a long draft", h.text)
+            assertEquals(selectionStart to selectionEnd, h.start to h.end)
+        }
     }
 
     @Test fun noUndoAcrossFieldBoundaryOrAfterNewInput() = runBlocking {

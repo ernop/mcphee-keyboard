@@ -129,9 +129,14 @@ internal class FieldEditing(
         return Field(live, original ?: (live.start to live.end), selectedAll = true)
     }
 
-    /** Puts back the selection Select All replaced, only while the host still shows that field all selected. */
+    /** Puts back the selection that Select All replaced. */
     private fun restoreSelection(field: Field) {
-        if (!field.selectedAll || !current()) return
+        if (field.selectedAll) unmark(field)
+    }
+
+    /** Puts back the selection from before, only while the host still shows that field all selected. */
+    private fun unmark(field: Field) {
+        if (!current()) return
         val now = border.neighbors() ?: return
         if (now.allSelected && now.text == field.live.text && current()) {
             ic.setSelection(field.original.first, field.original.second)
@@ -242,11 +247,14 @@ internal class FieldEditing(
             restoreCaretStart = field.original.first, restoreCaretEnd = field.original.second,
             isFullFieldClear = true,
         )
-        // The record goes back only while this session is current, so it cannot reach another field.
-        if (!border.replace(0, w.text.length, "")) return FieldEditResult(EditOutcome.REJECTED, undo?.takeIf { current() })
-        val after = if (current()) border.cleared() else null
+        val taken = border.replace(0, w.text.length, "")
+        val after = if (taken && current()) border.cleared() else null
         val cleared = after != null && after.text != w.text && current()
-        return FieldEditResult(if (cleared) EditOutcome.APPLIED else EditOutcome.UNCONFIRMED, undo?.takeIf { current() })
+        // The app may have taken the selection only, and the next key would replace the whole text.
+        if (!cleared) unmark(field)
+        val outcome = if (cleared) EditOutcome.APPLIED else if (taken) EditOutcome.UNCONFIRMED else EditOutcome.REJECTED
+        // The record goes back only while this session is current, so it cannot reach another field.
+        return FieldEditResult(outcome, undo?.takeIf { current() })
     }
 
     fun undo(record: UndoRecord): EditOutcome {
