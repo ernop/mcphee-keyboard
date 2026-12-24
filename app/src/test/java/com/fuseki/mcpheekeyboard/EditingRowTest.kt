@@ -29,4 +29,24 @@ class EditingRowTest {
         assertFalse(state.copy(sensitive = true, hasUndo = true).enabled(EditCommand.UNDO))
         assertTrue(state.copy(sensitive = true).enabled(EditCommand.COPY_ALL))
     }
+
+    @Test fun aWordCanBeDeletedWhereverThereIsText() {
+        assertTrue(state.canDeleteWord)
+        assertTrue(state.copy(password = true, sensitive = true).canDeleteWord)
+        assertFalse(state.copy(hasText = false).canDeleteWord)
+        assertFalse(state.copy(editable = false).canDeleteWord)
+        val view = ServiceSource.main.resolve("ui/UnifiedToolAreaView.kt").readText()
+        assertEquals(
+            "off until the first state is known, and then by this alone",
+            listOf("false", "editing.canDeleteWord"),
+            Regex("""delWordBtn\.isEnabled = (.*)""").findAll(view).map { it.groupValues[1] }.toList(),
+        )
+    }
+
+    /** Digits bring no suggestions, whose refresh would tell that the field is not empty any more. */
+    @Test fun textThatWasPutInIsKnownAtOnce() {
+        assertTrue("if (accepted) currentFieldLooksEmpty = false" in ServiceSource.function("onTextPutIn"))
+        val typed = ServiceSource.function("onKeyPress").substringAfter("commitTextWithUndoClear(ic, text)")
+        assertTrue(Regex("""cursorWordContext = null\n\s*clearActiveSuggestions\(\)\n\s*renderStrip\(\)""").containsMatchIn(typed))
+    }
 }

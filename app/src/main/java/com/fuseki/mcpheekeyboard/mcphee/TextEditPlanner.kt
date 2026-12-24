@@ -581,33 +581,6 @@ object TextEditPlanner {
     }
 
     /**
-     * UTF-16 length of the code point that ends [textBefore], for one `deleteSurroundingText` call
-     * that removes exactly one code point without splitting a surrogate pair. Editors implement
-     * `deleteSurroundingText` (UTF-16 units) more widely than its code-point form: Google Docs
-     * reports success from the code-point form and keeps its text, and `BaseInputConnection`
-     * answers that form from its own buffer, an empty stand-in for an editor that keeps its text
-     * elsewhere.
-     *
-     * [textBefore] is a read of up to 2 units before the caret. Null when the read failed, or when
-     * it ends with a low surrogate whose partner it does not show: one unit could split a pair, so
-     * nothing may be deleted. An empty read (nothing before the caret) is one unit.
-     */
-    fun utf16LengthOfLastCodePoint(textBefore: CharSequence?): Int? {
-        val n = textBefore?.length ?: return null
-        if (n == 0 || !textBefore[n - 1].isLowSurrogate()) return 1
-        if (n == 1) return null
-        return if (textBefore[n - 2].isHighSurrogate()) 2 else 1
-    }
-
-    /** UTF-16 length of the code point that starts [textAfter]; see [utf16LengthOfLastCodePoint]. */
-    fun utf16LengthOfFirstCodePoint(textAfter: CharSequence?): Int? {
-        val n = textAfter?.length ?: return null
-        if (n == 0 || !textAfter[0].isHighSurrogate()) return 1
-        if (n == 1) return null
-        return if (textAfter[1].isLowSurrogate()) 2 else 1
-    }
-
-    /**
      * Text known to precede a correction being reverted, for its [ReplacementExpectation]: what
      * [textBefore] (a read before the caret) shows in front of [deleted], cut from the front so the
      * read-back window (this text plus the longer of [deleted] and [restored]) asks for no more

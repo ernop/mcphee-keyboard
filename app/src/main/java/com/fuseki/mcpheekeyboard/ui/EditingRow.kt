@@ -28,4 +28,7 @@ data class EditingRowState(
         EditCommand.PASTE -> hasClipboard
         EditCommand.UNDO -> hasUndo && !sensitive
     }
+
+    /** Also in a password field, as Backspace is. */
+    val canDeleteWord: Boolean get() = editable && hasText
 }

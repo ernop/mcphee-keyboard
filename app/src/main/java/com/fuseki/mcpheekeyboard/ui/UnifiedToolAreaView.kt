@@ -295,7 +295,6 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
     private var lastWordStateKey: Int = -1
     private var lastNavActive: Boolean? = null
     private var lastShowNavButton: Boolean? = null
-    private var hasActiveWordForDelete: Boolean = false
 
     private data class RenderSignature(
         val status: McPheeRuntimeHolder.Status,
@@ -882,6 +881,8 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
                 button.isEnabled = editing.enabled(command)
                 button.alpha = if (button.isEnabled) 1f else 0.36f
             }
+            delWordBtn.isEnabled = editing.canDeleteWord
+            delWordBtn.alpha = if (delWordBtn.isEnabled) 1f else 0.36f
         }
         val wordChanged = wordStateKey != lastWordStateKey
         val navChanged = navActive != lastNavActive
@@ -904,19 +905,12 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         }
 
         if (wordChanged) {
-            updateDelWordEnabledState()
             val showMid = wordStateKey == WORD_INSIDE || wordStateKey == WORD_START
             setVis(midWordDiv, if (showMid) View.VISIBLE else View.GONE)
             setVis(delBeforeBtn, if (wordStateKey == WORD_INSIDE) View.VISIBLE else View.GONE)
             setVis(delAfterBtn, if (wordStateKey == WORD_INSIDE) View.VISIBLE else View.GONE)
             setVis(jumpEndBtn, if (showMid) View.VISIBLE else View.GONE)
         }
-    }
-
-    private fun updateDelWordEnabledState() {
-        val enabled = lastWordStateKey != WORD_NONE || hasActiveWordForDelete
-        delWordBtn.alpha = if (enabled) 1f else 0.36f
-        delWordBtn.isEnabled = enabled
     }
 
     fun render(
@@ -996,8 +990,6 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         )
 
         val curActive = activeWord?.takeIf { it.isNotEmpty() }
-        hasActiveWordForDelete = curActive != null
-        updateDelWordEnabledState()
 
         // 2. Compute high-priority prediction count so unused Row 2 room fills cleanly with global fixes
         val predictionCount = when {

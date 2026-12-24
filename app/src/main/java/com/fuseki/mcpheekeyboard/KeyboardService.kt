@@ -60,6 +60,7 @@ import com.fuseki.mcpheekeyboard.llm.LlmConfigStore
 import com.fuseki.mcpheekeyboard.llm.LlmResult
 import com.fuseki.mcpheekeyboard.mcphee.ComposingWordState
 import com.fuseki.mcpheekeyboard.mcphee.ContentWithheld
+import com.fuseki.mcpheekeyboard.mcphee.Deletion
 import com.fuseki.mcpheekeyboard.mcphee.EditMeter
 import com.fuseki.mcpheekeyboard.mcphee.EditOutcome
 import com.fuseki.mcpheekeyboard.mcphee.EditSession
@@ -93,6 +94,7 @@ import com.fuseki.mcpheekeyboard.mcphee.ShiftStateMachine
 import com.fuseki.mcpheekeyboard.mcphee.SpaceCleaner
 import com.fuseki.mcpheekeyboard.mcphee.TargetWordSpan
 import com.fuseki.mcpheekeyboard.mcphee.TextEditPlanner
+import com.fuseki.mcpheekeyboard.mcphee.WordDeleteMode
 import com.fuseki.mcpheekeyboard.mcphee.WordEnd
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
 import com.fuseki.mcpheekeyboard.suggest.TapStreamBuffer
@@ -184,8 +186,6 @@ class KeyboardService :
         val isMcpheePanelOpen: Boolean
             get() = this == MCPHEE_ISSUES || this == MCPHEE_AI
     }
-    private enum class WordDeleteMode { WHOLE, BEFORE_CURSOR, AFTER_CURSOR }
-
     private data class LastSwipeState(
         val committedWord: String,
         val committedFullText: String,
@@ -5794,7 +5794,7 @@ class KeyboardService :
             composingWord.finish(ic)
             ic.commitText("", 1)
         } else {
-            val ok = composingWord.backspace(ic) ?: deleteCodePointBeforeCaret(ic)
+            val ok = composingWord.backspace(ic) ?: deleteSignBeforeCaret(ic)
             if (ok) {
                 if (activeTapTrace.isNotEmpty()) activeTapTrace.removeAt(activeTapTrace.lastIndex)
                 tapStream.popLast()
@@ -5827,18 +5827,18 @@ class KeyboardService :
         finishDeleteUpdateAsync(hadTransientStripState)
     }
 
-    /** Deletes the one code point before the caret; false, deleting nothing, when its length is unknown. */
-    private fun deleteCodePointBeforeCaret(ic: InputConnection): Boolean {
-        val units = TextEditPlanner.utf16LengthOfLastCodePoint(ic.getTextBeforeCursor(2, 0)) ?: run {
+    /** Deletes the sign before the caret; false, deleting nothing, when its length is unknown. */
+    private fun deleteSignBeforeCaret(ic: InputConnection): Boolean {
+        val units = Deletion.lastSign(ic.getTextBeforeCursor(Deletion.SIGN_WINDOW, 0)) ?: run {
             Log.w(TAG, "DELETE_SKIPPED_UNREADABLE side=before")
             return false
         }
         return ic.deleteSurroundingText(units, 0)
     }
 
-    /** Deletes the one code point after the caret; false, deleting nothing, when its length is unknown. */
-    private fun deleteCodePointAfterCaret(ic: InputConnection): Boolean {
-        val units = TextEditPlanner.utf16LengthOfFirstCodePoint(ic.getTextAfterCursor(2, 0)) ?: run {
+    /** Deletes the sign after the caret; false, deleting nothing, when its length is unknown. */
+    private fun deleteSignAfterCaret(ic: InputConnection): Boolean {
+        val units = Deletion.firstSign(ic.getTextAfterCursor(Deletion.SIGN_WINDOW, 0)) ?: run {
             Log.w(TAG, "DELETE_SKIPPED_UNREADABLE side=after")
             return false
         }
@@ -5864,7 +5864,7 @@ class KeyboardService :
         if (hasSelection) {
             hasSelection = false
             ic.commitText("", 1)
-        } else if (deleteCodePointAfterCaret(ic)) {
+        } else if (deleteSignAfterCaret(ic)) {
             tapStream.deleteAfterCaret()
         }
         recordKeyTelemetry(
@@ -6305,7 +6305,6 @@ class KeyboardService :
             composingWord.finish(ic)
             performEnter(ic, end).also(editSession::afterWrite)
         } else {
-            currentFieldLooksEmpty = false
             hasSelection = false
             if (useLocalShadow) {
                 localPrevWord = if (boundaryText == " ") currentWord else null
@@ -6763,31 +6762,22 @@ class KeyboardService :
         val extracted = readExtractedText(ic)
         val currentText = extracted?.text?.toString()
         if (extracted != null && currentText != null) {
-            if (extracted.selectionStart != extracted.selectionEnd) {
-                tapSurvivalTracker.clearActiveWord()
-                return
+            val anchor = extracted.selectionStart.coerceIn(0, currentText.length)
+            val caret = extracted.selectionEnd.coerceIn(0, currentText.length)
+            val (delStart, delEnd) = if (anchor != caret) {
+                minOf(anchor, caret) to maxOf(anchor, caret)
+            } else {
+                val (before, after) = mode.lengths(currentText.substring(0, caret), currentText.substring(caret))
+                (caret - before) to (caret + after)
             }
-            val caret = extracted.selectionStart.coerceIn(0, currentText.length)
-            val ctx = TextEditPlanner.findCursorWord(
-                currentText.substring(0, caret),
-                currentText.substring(caret),
-            ) ?: run {
-                tapSurvivalTracker.clearActiveWord()
-                return
-            }
-            val (delStart, delEnd) = when (mode) {
-                WordDeleteMode.WHOLE -> (caret - ctx.charsBefore) to (caret + ctx.charsAfter)
-                WordDeleteMode.BEFORE_CURSOR -> (caret - ctx.charsBefore) to caret
-                WordDeleteMode.AFTER_CURSOR -> caret to (caret + ctx.charsAfter)
-            }
-            if (delStart >= delEnd) {
+            if (delStart == delEnd) {
                 tapSurvivalTracker.clearActiveWord()
                 return
             }
             val deletedSlice = currentText.substring(delStart, delEnd)
             val plan = TextEditPlanner.planReplacement(
                 currentText = currentText,
-                caretStart = caret,
+                caretStart = anchor,
                 caretEnd = caret,
                 start = delStart,
                 end = delEnd,
@@ -6830,20 +6820,15 @@ class KeyboardService :
             }
         } else {
             if (hasSelection || !runCatching { ic.getSelectedText(0) }.getOrNull().isNullOrEmpty()) {
-                tapSurvivalTracker.clearActiveWord()
+                // An app that does not tell where its text is selected: the selection goes as with Backspace.
+                hasSelection = true
+                handleDelete(ic, tapMetrics = tapMetrics)
                 return
             }
             val readBefore = runCatching { ic.getTextBeforeCursor(64, 0)?.toString() }.getOrNull()
             val before = readBefore.orEmpty()
             val after = runCatching { ic.getTextAfterCursor(64, 0)?.toString() }.getOrNull().orEmpty()
-            val ctx = TextEditPlanner.findCursorWord(before, after) ?: run {
-                tapSurvivalTracker.clearActiveWord()
-                return
-            }
-            val beforeSlice = before.substring((before.length - ctx.charsBefore).coerceIn(0, before.length))
-            val afterSlice = after.substring(0, ctx.charsAfter.coerceIn(0, after.length))
-            val beforeLen = if (mode != WordDeleteMode.AFTER_CURSOR) beforeSlice.length else 0
-            val afterLen = if (mode != WordDeleteMode.BEFORE_CURSOR) afterSlice.length else 0
+            val (beforeLen, afterLen) = mode.lengths(before, after)
             if (beforeLen == 0 && afterLen == 0) {
                 tapSurvivalTracker.clearActiveWord()
                 return
@@ -6866,11 +6851,7 @@ class KeyboardService :
             if (edit.editorAccepted) {
                 currentWordSeq++
             }
-            val deletedSlice = when (mode) {
-                WordDeleteMode.WHOLE -> beforeSlice + afterSlice
-                WordDeleteMode.BEFORE_CURSOR -> beforeSlice
-                WordDeleteMode.AFTER_CURSOR -> afterSlice
-            }
+            val deletedSlice = before.takeLast(beforeLen) + after.take(afterLen)
             val delOpId = TelemetryIds.newOperationId("wd")
             if (tapMetrics != null) {
                 recordKeyTelemetry(
@@ -7141,6 +7122,7 @@ class KeyboardService :
     /** After text was sent to the field, and [accepted] or not. */
     private fun onTextPutIn(accepted: Boolean) {
         editSession.afterWrite(accepted)
+        if (accepted) currentFieldLooksEmpty = false
         val shown = lastSwipeState != null || lastRevertedAutoCorrect != null
         forgetLastWord()
         if (shown) renderStrip()
