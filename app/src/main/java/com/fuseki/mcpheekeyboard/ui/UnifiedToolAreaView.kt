@@ -1647,8 +1647,8 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         voiceStatusText.maxLines = if (showNotice) 2 else 1
         voiceStatusText.setBackgroundColor(if (showNotice) misspelledBg else bgStrip)
         val stateColor = when (session.state) {
-            VoiceSessionState.STARTING, VoiceSessionState.LISTENING, VoiceSessionState.INTERRUPTED -> errColor
-            VoiceSessionState.REARMING, VoiceSessionState.FINISHING -> accentColor
+            VoiceSessionState.LISTENING, VoiceSessionState.INTERRUPTED -> errColor
+            VoiceSessionState.STARTING, VoiceSessionState.REARMING, VoiceSessionState.FINISHING -> accentColor
             VoiceSessionState.PAUSED, VoiceSessionState.IDLE -> textSecondary
         }
         voiceStatusText.setTextColor(if (showNotice) errColor else stateColor)

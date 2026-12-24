@@ -163,6 +163,13 @@ scrolls sideways when they do not fit.
 Dictation listens until Insert, Pause or Cancel. Its deck takes the place of the tools strip and the
 suggestion row, and shows notices and errors on its status line.
 
+- **Pauses** end nothing. The recognizer is asked for one session of five minutes, the longest it accepts, and
+  gives the text in segments, one for each stretch between two pauses (`dictationRequest`). After that it ends at
+  the next silence, and another session begins. A recognizer that ignores the request ends one at every pause.
+- **Status:** `Listening` in red means that the microphone is open. While it is closed, at the start and between
+  two sessions, the line says `Starting…`: what is said then is not heard.
+- **Undo** takes back one piece with each tap, the words still being recognized before the finished ones. For
+  these the recognizer begins anew, because it would send them all the same.
 - **Set aside:** a key, a slide, a cursor move, another field or another screen closes the microphone.
   Words still being recognized join the draft, which waits as a `Dictation (Nw)` chip beside the
   suggestions, or as the open deck when the suggestion row is off. It reaches a field only through

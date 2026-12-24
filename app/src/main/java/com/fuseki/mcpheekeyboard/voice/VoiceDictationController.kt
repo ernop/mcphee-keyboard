@@ -25,6 +25,8 @@ enum class VoiceSessionState {
     IDLE,
     STARTING,
     LISTENING,
+
+    /** Between two recognizer passes: the microphone is closed, or about to open again. */
     REARMING,
     PAUSED,
     FINISHING,
@@ -215,10 +217,10 @@ internal interface VoiceEngineFactory {
 /**
  * Persistent manual-stop speech-to-text controller backed by Android's on-device [SpeechRecognizer].
  *
- * Separates the user's dictation session ([VoiceSessionSnapshot]) from Android's bounded
- * recognition requests: segments stream via Android 13+ `EXTRA_SEGMENTED_SESSION` (`onSegmentResults`)
- * and cleanly rearm across long pauses (`ERROR_SPEECH_TIMEOUT`, `ERROR_NO_MATCH`, or segment end)
- * until the user explicitly taps Insert, Pause, or Cancel.
+ * Separates the user's dictation session ([VoiceSessionSnapshot]) from Android's bounded recognition
+ * requests. One request ([dictationRequest]) goes on through pauses and gives its text in segments; when it
+ * ends, or a recognizer ends it at a pause all the same, the next one follows, until the user taps Insert,
+ * Pause or Cancel. In between the microphone is closed ([VoiceSessionState.REARMING]).
  *
  * Words the recognizer showed and never finished stay as an unconfirmed segment, whatever stopped it.
  * A session that stops without any words ends, so a still deck always holds some.
@@ -401,9 +403,16 @@ class VoiceDictationController internal constructor(
         return beginRecognizerPass(isRearm = false)
     }
 
-    /** Removes the most recent segment; a still deck ends with the last of its words. */
+    /**
+     * Takes the last piece back: the words still being recognized, else the most recent segment. A still
+     * deck ends with the last of its words.
+     */
     fun undoLastSegment(): Boolean {
-        if (sessionState == VoiceSessionState.IDLE || segments.isEmpty()) return false
+        if (!hasWords) return false
+        if (latestPartial.isNotEmpty()) {
+            forgetPartial()
+            return true
+        }
         segments.removeAt(segments.lastIndex)
         val wordsMayFollow = isCapturing || sessionState == VoiceSessionState.FINISHING
         when {
@@ -413,6 +422,19 @@ class VoiceDictationController internal constructor(
             else -> emitSnapshot()
         }
         return true
+    }
+
+    /**
+     * The recognizer still holds these words and would send them, so its pass ends with them. Dictation
+     * goes on with another; where Insert or Pause waits for the last words, it does so with the rest.
+     */
+    private fun forgetPartial() {
+        latestPartial = ""
+        when {
+            sessionState != VoiceSessionState.FINISHING -> scheduleRearm(reason = "undo")
+            segments.isEmpty() -> end(VoiceEnd.CANCELED)
+            else -> endFinishing()
+        }
     }
 
     /**
@@ -748,6 +770,30 @@ class VoiceDictationController internal constructor(
     }
 }
 
+/** The longest session that Google's recognizers accept; they ignore a longer one. */
+private const val SESSION_LENGTH_MS = 300_000
+
+/**
+ * What the recognizer is asked for, as the extras of its intent. From Android 13 on that is one session through
+ * all pauses, with its text in segments: it lasts [SESSION_LENGTH_MS] and then until the speaker is silent. Google's
+ * recognizers read the length as an Int. A Long reads as 0 there, and the session would end at the first pause.
+ * How long a silence may be is left out, since they cut it to 10 seconds.
+ */
+internal fun dictationRequest(language: String, callingPackage: String, sdk: Int): Map<String, Any> = buildMap {
+    put(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+    put(RecognizerIntent.EXTRA_LANGUAGE, language)
+    put(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+    put(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+    put(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+    put(RecognizerIntent.EXTRA_CALLING_PACKAGE, callingPackage)
+    if (sdk >= Build.VERSION_CODES.TIRAMISU) {
+        put(RecognizerIntent.EXTRA_SEGMENTED_SESSION, RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS)
+        put(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, SESSION_LENGTH_MS)
+        put(RecognizerIntent.EXTRA_ENABLE_FORMATTING, RecognizerIntent.FORMATTING_OPTIMIZE_QUALITY)
+        put(RecognizerIntent.EXTRA_MASK_OFFENSIVE_WORDS, false)
+    }
+}
+
 private class AndroidVoiceEngineFactory(
     private val context: Context,
 ) : VoiceEngineFactory {
@@ -790,24 +836,12 @@ private class AndroidVoiceEngineFactory(
         } ?: return null
 
         val langTag = Locale.getDefault().toLanguageTag().ifBlank { "en-US" }
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, langTag)
-            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-            putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 15_000L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 10_000L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 8_000L)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                putExtra(
-                    RecognizerIntent.EXTRA_SEGMENTED_SESSION,
-                    RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
-                )
-                putExtra(RecognizerIntent.EXTRA_ENABLE_FORMATTING, RecognizerIntent.FORMATTING_OPTIMIZE_QUALITY)
-                putExtra(RecognizerIntent.EXTRA_MASK_OFFENSIVE_WORDS, false)
-            }
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+        for ((name, value) in dictationRequest(langTag, context.packageName, Build.VERSION.SDK_INT)) when (value) {
+            is Int -> intent.putExtra(name, value)
+            is Boolean -> intent.putExtra(name, value)
+            is String -> intent.putExtra(name, value)
+            else -> error("No recognizer reads $name as ${value.javaClass.simpleName}")
         }
 
         rec.setRecognitionListener(object : RecognitionListener {

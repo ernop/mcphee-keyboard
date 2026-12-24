@@ -40,9 +40,9 @@ object VoiceDeckPlanner {
     fun statusLine(session: VoiceSessionSnapshot, nowMs: Long): String {
         val parts = ArrayList<String>()
         parts += when (session.state) {
-            VoiceSessionState.STARTING -> "\u25cf Starting\u2026"
+            // What is said before the microphone opens is not heard, at the start as between two sessions.
+            VoiceSessionState.STARTING, VoiceSessionState.REARMING -> "\u25cf Starting\u2026"
             VoiceSessionState.LISTENING -> "\u25cf Listening"
-            VoiceSessionState.REARMING -> "\u25cf Listening\u2026"
             VoiceSessionState.PAUSED -> "\u23f8 Paused"
             VoiceSessionState.FINISHING -> "\u25cf Finalizing\u2026"
             VoiceSessionState.INTERRUPTED -> "\u26a0 ${session.errorMessage}"
@@ -76,8 +76,9 @@ object VoiceDeckPlanner {
     fun backButton(session: VoiceSessionSnapshot, hasLastDictation: Boolean): VoiceBackButton {
         val last = session.segments.lastOrNull()
         return when {
+            session.currentPartial.isNotEmpty() -> VoiceBackButton.UNDO
             last != null -> if (last.confirmed) VoiceBackButton.UNDO else VoiceBackButton.DROP
-            hasLastDictation && session.isCapturing && !session.hasAnyText -> VoiceBackButton.LAST
+            hasLastDictation && session.isCapturing -> VoiceBackButton.LAST
             else -> VoiceBackButton.NONE
         }
     }

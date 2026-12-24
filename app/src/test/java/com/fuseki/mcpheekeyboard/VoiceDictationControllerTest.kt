@@ -695,6 +695,162 @@ class VoiceDictationControllerTest {
         assertEquals("words", withdrawn.text)
     }
 
+    // ---- One session that goes on through pauses, with its text in segments ----
+
+    @Test
+    fun aSessionInSegmentsGoesOnThroughPausesUntilInsert() {
+        val bench = Bench().listening()
+        for (words in listOf("We met Anna.", "It rained.")) {
+            bench.mic.partial(words.dropLast(3))
+            bench.pass(12_000)
+            bench.mic.segment(words)
+            assertEquals("the microphone stays open", VoiceSessionState.LISTENING, bench.state)
+        }
+        bench.mic.partial("Then we")
+        bench.controller.stop()
+        bench.mic.partial("Then we left")
+        bench.mic.segment("Then we left.")
+        assertTrue("the session has not ended yet", bench.inserted.isEmpty())
+        bench.mic.listener.onEndOfSegmentedSession()
+        assertEquals(listOf("We met Anna. It rained. Then we left."), bench.insertedTexts)
+        assertEquals(0, bench.inserted.single().draft.unconfirmedWords)
+        assertEquals("one recognizer for the whole dictation", 1 to 0, bench.mics.size to bench.inserted.single().restartCount)
+
+        // Whatever the recognizer still says is not said twice.
+        bench.mic.segment("Then we left.")
+        bench.mic.listener.onEndOfSegmentedSession()
+        assertEquals(1, bench.inserted.size)
+        assertEquals(VoiceSessionState.IDLE to false, bench.state to bench.now.hasAnyText)
+    }
+
+    @Test
+    fun aSessionThatEndsWhileTheUserGoesOnIsFollowedByAnother() {
+        val bench = Bench().listening("One.")
+        bench.mic.listener.onEndOfSegmentedSession()
+        assertEquals("the microphone is closed", VoiceSessionState.REARMING, bench.state)
+        bench.timers.last().run()
+        assertEquals(VoiceSessionState.REARMING, bench.state)
+        bench.mic.ready()
+        assertEquals(VoiceSessionState.LISTENING, bench.state)
+        bench.mic.partial("two")
+        bench.mic.segment("Two.")
+        bench.controller.pause()
+        bench.mic.listener.onEndOfSegmentedSession()
+        assertEquals(VoiceSessionState.PAUSED to "One. Two.", bench.state to bench.text)
+        assertTrue(bench.controller.resume())
+        bench.mic.ready()
+        bench.controller.stop()
+        bench.mic.segment("Three.")
+        bench.mic.listener.onEndOfSegmentedSession()
+        assertEquals(listOf("One. Two. Three."), bench.insertedTexts)
+    }
+
+    @Test
+    fun undoTakesBackTheWordsStillBeingRecognizedBeforeTheFinishedOnes() {
+        val bench = Bench().listening("First part.")
+        bench.mic.partial("and then sum")
+        val old = bench.mic
+        assertTrue(bench.controller.undoLastSegment())
+        assertEquals("First part.", bench.text)
+        assertEquals("", bench.now.currentPartial)
+        // The recognizer still has those words, so it begins anew, and what it makes of them does not come back.
+        assertEquals(VoiceSessionState.REARMING, bench.state)
+        old.segment("And then sum.")
+        old.listener.onEndOfSegmentedSession()
+        bench.timers.last().run()
+        bench.mic.ready()
+        bench.mic.segment("And then some.")
+        assertEquals("First part. And then some.", bench.text)
+        assertTrue(bench.controller.undoLastSegment())
+        assertEquals("no words on their way: the finished ones", "First part.", bench.text)
+        assertEquals(VoiceSessionState.LISTENING, bench.state)
+
+        // Also when they are the only ones: dictation goes on.
+        val only = Bench().listening()
+        only.mic.partial("wrong")
+        assertTrue(only.controller.undoLastSegment())
+        assertEquals(VoiceSessionState.REARMING to false, only.state to only.now.hasAnyText)
+        assertTrue(only.ends.isEmpty())
+    }
+
+    @Test
+    fun undoWhileTheLastWordsAreFinishedLeavesTheRestToInsertOrPause() {
+        fun finishing(vararg finished: String, how: Bench.() -> Unit) = Bench().listening(*finished).apply {
+            mic.partial("and then sum")
+            how()
+            assertTrue(controller.undoLastSegment())
+            mic.segment("And then sum.")
+            mic.listener.onEndOfSegmentedSession()
+        }
+        assertEquals(listOf("First part."), finishing("First part.") { controller.stop() }.insertedTexts)
+        val paused = finishing("First part.") { controller.pause() }
+        assertEquals(VoiceSessionState.PAUSED to "First part.", paused.state to paused.text)
+        for (how in listOf<Bench.() -> Unit>({ controller.stop() }, { controller.pause() })) {
+            val nothing = finishing(how = how)
+            assertEquals(listOf(VoiceEnd.CANCELED to null), nothing.ends)
+            assertTrue(nothing.inserted.isEmpty() && nothing.errors.isEmpty())
+        }
+    }
+
+    /**
+     * Speaks numbered words with pauses, Undo, Pause and Resume in any order, to a recognizer that goes on through
+     * pauses and to one that ends at each. Every word said into the open microphone goes in once, in its place,
+     * unless Undo took it back.
+     */
+    @Test
+    fun noWordIsLostOrRepeatedWhateverTheUserDoesWhileSpeaking() {
+        for (goesOn in listOf(true, false)) for (seed in 0 until 300) {
+            val rnd = java.util.Random(seed.toLong())
+            val bench = Bench().listening()
+            val pieces = ArrayList<String>()
+            val saying = ArrayList<String>()
+            var count = 0
+            fun reopen() {
+                if (bench.state == VoiceSessionState.REARMING) bench.timers.last().run()
+                bench.mic.ready()
+            }
+            /** What the recognizer answers to silence, or at the end of the session. */
+            fun finish(session: Boolean) {
+                val words = saying.joinToString(" ")
+                saying.clear()
+                if (words.isNotEmpty()) pieces.add(words)
+                if (!goesOn) {
+                    bench.mic.final(words)
+                } else {
+                    if (words.isNotEmpty()) bench.mic.segment(words)
+                    if (session) bench.mic.listener.onEndOfSegmentedSession()
+                }
+            }
+            repeat(40) {
+                when (rnd.nextInt(10)) {
+                    in 0..5 -> {
+                        saying.add("w${++count}")
+                        bench.mic.partial(saying.joinToString(" "))
+                    }
+                    6, 7 -> { finish(session = rnd.nextInt(4) == 0); reopen() }
+                    8 -> if (bench.now.hasAnyText) {
+                        if (saying.isNotEmpty()) saying.clear() else pieces.removeAt(pieces.lastIndex)
+                        assertTrue(bench.controller.undoLastSegment())
+                        reopen()
+                    }
+                    else -> if (bench.now.hasAnyText) {
+                        bench.controller.pause()
+                        finish(session = true)
+                        assertTrue(bench.controller.resume())
+                        bench.mic.ready()
+                    }
+                }
+                val shown = (pieces + saying.joinToString(" ")).filter { it.isNotEmpty() }.joinToString(" ")
+                assertEquals("seed $seed goes on $goesOn", shown, "${bench.text} ${bench.now.currentPartial}".trim())
+            }
+            saying.add("end")
+            bench.mic.partial(saying.joinToString(" "))
+            bench.controller.stop()
+            finish(session = true)
+            assertEquals("seed $seed goes on $goesOn", listOf(pieces.joinToString(" ")), bench.insertedTexts)
+        }
+    }
+
     // ---- What is saved ----
 
     @Test

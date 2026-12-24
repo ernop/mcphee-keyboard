@@ -87,7 +87,9 @@ class VoiceDeckPlannerTest {
     fun theStatusLineStatesTheStateTheTimeAndTheWords() {
         assertEquals(listOf("\u25cf Listening", "1:05", "3 words"), status(session(VoiceSessionState.LISTENING), nowMs = 75_900L))
         assertEquals(listOf("\u25cf Listening", "0:00"), status(session(VoiceSessionState.LISTENING, segments = emptyList())))
-        assertEquals(listOf("\u25cf Listening\u2026", "0:02", "1 word"), status(session(VoiceSessionState.REARMING, listOf(VoiceSegment("One."))), nowMs = 12_000L))
+        for (closed in listOf(VoiceSessionState.STARTING, VoiceSessionState.REARMING)) {
+            assertEquals("the microphone is closed", listOf("\u25cf Starting\u2026", "0:02", "1 word"), status(session(closed, listOf(VoiceSegment("One."))), nowMs = 12_000L))
+        }
         assertEquals("the clock stops with the microphone", listOf("\u23f8 Paused", "3 words"), status(session(VoiceSessionState.PAUSED), nowMs = 75_900L))
         assertEquals("", VoiceDeckPlanner.statusLine(VoiceSessionSnapshot(), 10_000L))
         // Speaking on from a recovered draft, whose start nobody knows.
@@ -111,7 +113,8 @@ class VoiceDeckPlannerTest {
             assertEquals(VoiceBackButton.UNDO, back(session(VoiceSessionState.LISTENING), last))
             assertEquals(VoiceBackButton.DROP, back(session(VoiceSessionState.INTERRUPTED, withTail), last))
             assertEquals("a later segment covers the tail", VoiceBackButton.UNDO, back(session(VoiceSessionState.PAUSED, withTail + said), last))
-            assertEquals("words on their way", VoiceBackButton.NONE, back(silent.copy(currentPartial = "new"), last))
+            assertEquals("words on their way", VoiceBackButton.UNDO, back(silent.copy(currentPartial = "new"), last))
+            assertEquals("words behind the tail", VoiceBackButton.UNDO, back(session(VoiceSessionState.LISTENING, withTail, partial = "new"), last))
             assertEquals("last words on their way", VoiceBackButton.NONE, back(silent.copy(state = VoiceSessionState.FINISHING), last))
         }
         assertEquals(VoiceBackButton.LAST, back(silent, last = true))
