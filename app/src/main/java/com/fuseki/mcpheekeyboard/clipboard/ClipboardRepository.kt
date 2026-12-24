@@ -52,11 +52,7 @@ class ClipboardRepository private constructor(context: Context) {
 
     private val suppressionTracker = ClipboardSuppressionTracker()
 
-    @Volatile
-    private var lastCapturedText: String? = null
-
-    @Volatile
-    private var lastCapturedImageKey: String? = null
+    private val lastCopy = LastSeenCopy()
 
     private val imagesDir: File
         get() = File(appContext.filesDir, IMAGE_DIR_NAME).apply { mkdirs() }
@@ -152,12 +148,10 @@ class ClipboardRepository private constructor(context: Context) {
             if (imageCapture != null) {
                 suppressionTracker.onNormalClipObserved(clipTimestamp, itemUriStr)
                 val (stream, mime, uriKey) = imageCapture
-                val dedupeKey = "${clipTimestamp ?: 0L}:$uriKey"
-                if (dedupeKey == lastCapturedImageKey) {
+                if (!lastCopy.markSeen(clip.description.timestamp, uriKey)) {
                     runCatching { stream.close() }
                     return
                 }
-                lastCapturedImageKey = dedupeKey
                 scope.launch {
                     runCatching {
                         persistImageStream(stream, mime, sourceApp)
@@ -183,8 +177,7 @@ class ClipboardRepository private constructor(context: Context) {
         if (isEphemeralBrowserBlobUrl(text)) return
         if (suppressionTracker.shouldSuppress(clipTimestamp, text)) return
         suppressionTracker.onNormalClipObserved(clipTimestamp, text)
-        if (text == lastCapturedText) return
-        lastCapturedText = text
+        if (!lastCopy.markSeen(clip.description.timestamp, text)) return
 
         scope.launch {
             runCatching {
@@ -225,7 +218,7 @@ class ClipboardRepository private constructor(context: Context) {
         val capture = openPrimaryImageStream(clip.description, item) ?: return null
         suppressionTracker.onNormalClipObserved(clipTimestamp, itemUriStr)
         val (stream, mime, uriKey) = capture
-        lastCapturedImageKey = "${clipTimestamp ?: 0L}:$uriKey"
+        lastCopy.markSeen(clip.description.timestamp, uriKey)
         return withContext(Dispatchers.IO) {
             persistImageStream(stream, mime, sourceApp)
         }
@@ -337,10 +330,8 @@ class ClipboardRepository private constructor(context: Context) {
     }
 
     fun copyImageToSystemClipboard(uri: Uri) {
-        val clip = ClipData.newUri(appContext.contentResolver, "McPhee Image", uri)
-        val ts = clip.description.timestamp.takeIf { it > 0L } ?: 0L
-        lastCapturedImageKey = "$ts:$uri"
-        systemClipboard.setPrimaryClip(clip)
+        systemClipboard.setPrimaryClip(ClipData.newUri(appContext.contentResolver, "McPhee Image", uri))
+        systemClipboard.primaryClipDescription?.let { lastCopy.markSeen(it.timestamp, uri.toString()) }
     }
 
     /**
@@ -415,7 +406,7 @@ class ClipboardRepository private constructor(context: Context) {
         if (sensitive) {
             suppressionTracker.suppressClip(live.description.timestamp, content)
         } else {
-            lastCapturedText = content
+            lastCopy.markSeen(live.description.timestamp, content)
         }
         _hasPrimaryClip.value = true
         return true
