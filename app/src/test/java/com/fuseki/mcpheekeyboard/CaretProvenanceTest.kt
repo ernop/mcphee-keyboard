@@ -149,4 +149,18 @@ class CaretProvenanceTest {
         assertTrue(sameField.contains("inputGeneration++"))
         assertTrue(sameField.contains("resetAnalysisDedupe()"))
     }
+
+    @Test
+    fun aRestartIsRecordedUnderTheFieldsCurrentInputType() {
+        // A restart can change whether the field capitalizes words; the session that records the
+        // restart (and the presses after it) must carry the new input type, and an open session
+        // with the old one ends first.
+        val start = body(service(), "override fun onStartInput(")
+        val closeOnChange = start.indexOf("closeTelemetrySession(currentInputConnection, closeReason = \"input_type_change\")")
+        val assign = start.indexOf("currentInputType = newInputType")
+        val restart = start.indexOf("recordKeyTelemetry(\"input_restart\"")
+        assertTrue(closeOnChange in 0 until assign)
+        assertTrue(assign in 0 until restart)
+        assertEquals(1, Regex("""recordKeyTelemetry\("input_restart"""").findAll(start).count())
+    }
 }

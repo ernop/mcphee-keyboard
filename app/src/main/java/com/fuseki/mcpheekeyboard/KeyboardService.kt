@@ -812,13 +812,20 @@ class KeyboardService :
             resetAnalysisDedupe()
             composingWord.finish(currentInputConnection)
             invalidateLocalTypingState()
-            // Typing credit too: presses on either side of the restart may not be next to each other.
-            recordKeyTelemetry("input_restart", 0, keyLabel = null, activeWordBefore = null, suggestions = emptyList())
         }
         clipboardRepository?.setAutomaticCaptureSuppressed(isSensitiveFieldSession())
-        currentInputType = attribute?.inputType ?: 0
+        val newInputType = attribute?.inputType ?: 0
+        if (!fieldChanged && telemetrySessionOpen && newInputType != currentInputType) {
+            // A session records one input type, which tells learning whether the field capitalized words.
+            closeTelemetrySession(currentInputConnection, closeReason = "input_type_change")
+        }
+        currentInputType = newInputType
         if (fieldChanged) {
             openTelemetrySessionIfNeeded(openReason = "field_start")
+        } else {
+            // Typing credit too: presses on either side of the restart may not be next to each other.
+            // Recorded after the input type is current, since this can open the session.
+            recordKeyTelemetry("input_restart", 0, keyLabel = null, activeWordBefore = null, suggestions = emptyList())
         }
         val endedWriterAutoReturn = WriterHandoff.autoReturnGate.onInputStart(
             pending = WriterHandoff.peekPendingReturn(),
