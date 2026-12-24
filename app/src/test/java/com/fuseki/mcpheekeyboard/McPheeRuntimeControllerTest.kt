@@ -1,5 +1,6 @@
 package com.fuseki.mcpheekeyboard
 
+import com.fuseki.mcpheekeyboard.knowledge.OrderedListeners
 import com.fuseki.mcpheekeyboard.mcphee.McPheeInitInfo
 import com.fuseki.mcpheekeyboard.mcphee.McPheeRuntimeHolder
 import com.fuseki.mcpheekeyboard.mcphee.RuntimeInitController
@@ -21,6 +22,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import javax.xml.parsers.DocumentBuilderFactory
 
 class McPheeRuntimeControllerTest {
@@ -35,6 +37,7 @@ class McPheeRuntimeControllerTest {
             val controller = RuntimeInitController<String, FakeEngine>(
                 scope = scope,
                 createAndInit = { throw IllegalStateException("prefs unavailable in locked storage") },
+                onBuilt = {},
                 initDurationOf = { it.initMs },
                 closeEngine = {},
                 onErrorLog = { err -> logged.complete(err) },
@@ -47,6 +50,75 @@ class McPheeRuntimeControllerTest {
             assertEquals("MCPHEE_INIT_FAILED", state.errorCode)
             assertTrue(state.errorMessage.orEmpty().contains("prefs unavailable"))
             assertNull(controller.engineOrNull())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    /** A word saved, or a contact read, in the seconds in which the checker still loads. */
+    @Test
+    fun aChangeMadeWhileTheEngineLoadsIsInTheReadyEngine() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val words = CopyOnWriteArrayList(listOf("saved before"))
+        val listeners = OrderedListeners { words.toList() }
+        val loading = CompletableDeferred<Unit>()
+        val loaded = CompletableDeferred<Unit>()
+        try {
+            lateinit var controller: RuntimeInitController<String, AtomicReference<List<String>>>
+            val listener = { known: List<String> -> controller.builtEngineOrNull()?.set(known) ?: Unit }
+            fun save(word: String) {
+                words += word
+                listeners.tell()
+            }
+            controller = RuntimeInitController(
+                scope = scope,
+                createAndInit = {
+                    loading.complete(Unit)
+                    loaded.await()
+                    AtomicReference(emptyList<String>()) to McPheeInitInfo(version = "1")
+                },
+                onBuilt = {
+                    listeners.add(listener)
+                    save("just before ready")
+                },
+                initDurationOf = { 0L },
+                closeEngine = {},
+                onErrorLog = {},
+            )
+            controller.ensureStarted("standard")
+            withTimeout(2_000L) { loading.await() }
+            save("while loading")
+            loaded.complete(Unit)
+            withTimeout(2_000L) { controller.state.first { it.status == McPheeRuntimeHolder.Status.READY } }
+            save("when ready")
+            assertEquals(
+                listOf("saved before", "while loading", "just before ready", "when ready"),
+                controller.engineOrNull()?.get(),
+            )
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun anEngineThatCannotBeCompletedIsClosedAndReported() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val closedIds = CopyOnWriteArrayList<Int>()
+        val logged = CompletableDeferred<Throwable>()
+        try {
+            val controller = RuntimeInitController<String, FakeEngine>(
+                scope = scope,
+                createAndInit = { FakeEngine(1) to McPheeInitInfo(version = "1") },
+                onBuilt = { throw IllegalStateException("no words") },
+                initDurationOf = { it.initMs },
+                closeEngine = { closedIds.add(it.id) },
+                onErrorLog = { logged.complete(it) },
+            )
+            controller.ensureStarted("standard")
+            withTimeout(2_000L) { logged.await() }
+            assertEquals(McPheeRuntimeHolder.Status.ERROR, controller.state.value.status)
+            assertEquals(listOf(1), closedIds.toList())
+            assertNull(controller.builtEngineOrNull())
         } finally {
             scope.cancel()
         }
@@ -75,6 +147,7 @@ class McPheeRuntimeControllerTest {
                         FakeEngine(2) to McPheeInitInfo(version = "new")
                     }
                 },
+                onBuilt = {},
                 initDurationOf = { it.initMs },
                 closeEngine = { eng ->
                     closedIds.add(eng.id)
@@ -136,6 +209,7 @@ class McPheeRuntimeControllerTest {
                         FakeEngine(2) to McPheeInitInfo(version = "ok")
                     }
                 },
+                onBuilt = {},
                 initDurationOf = { it.initMs },
                 closeEngine = {},
                 onErrorLog = { loggedErrors.incrementAndGet() },

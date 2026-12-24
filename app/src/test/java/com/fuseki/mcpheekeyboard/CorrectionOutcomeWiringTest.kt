@@ -45,10 +45,12 @@ class CorrectionOutcomeWiringTest {
 
     @Test
     fun aDictionaryChangeIsRecordedOnceItIsMade() {
-        for ((function, change) in mapOf("onAddCustomWord" to "pk.addCustomWord(", "onIgnoreWord" to "pk.ignoreWord(", "onMarkNotRare" to "pk.markNotRare(")) {
+        for ((function, change) in mapOf("onAddCustomWord" to "addCustomWord", "onIgnoreWord" to "ignoreWord", "onMarkNotRare" to "markNotRare")) {
             val body = ServiceSource.function(function)
-            assertTrue(function, body.indexOf(change) in 0 until body.indexOf("recordCorrectionTelemetry("))
+            assertTrue(function, body.indexOf("changeSavedWords({ it.$change(word) }) {") in 0 until body.indexOf("recordCorrectionTelemetry("))
         }
+        val change = ServiceSource.function("changeSavedWords")
+        assertTrue(change.indexOf("change(store)") in 0 until change.indexOf("saved()"))
     }
 
     @Test

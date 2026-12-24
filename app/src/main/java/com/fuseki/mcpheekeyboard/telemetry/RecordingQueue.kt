@@ -1,7 +1,7 @@
 package com.fuseki.mcpheekeyboard.telemetry
 
-import android.database.sqlite.SQLiteDatabaseCorruptException
-import android.database.sqlite.SQLiteFullException
+import com.fuseki.mcpheekeyboard.DATABASE_DAMAGED
+import com.fuseki.mcpheekeyboard.storageProblem
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -23,13 +23,9 @@ data class RecordingProblem(val reason: String, val sinceMs: Long, val lost: Int
         }
 
     companion object {
-        const val DAMAGED = "the database is damaged"
+        const val DAMAGED = DATABASE_DAMAGED
 
-        fun reasonFor(failure: Throwable): String = when (failure) {
-            is SQLiteFullException -> "storage is full"
-            is SQLiteDatabaseCorruptException -> DAMAGED
-            else -> failure.javaClass.simpleName
-        }
+        fun reasonFor(failure: Throwable): String = storageProblem(failure) ?: failure.javaClass.simpleName
     }
 }
 

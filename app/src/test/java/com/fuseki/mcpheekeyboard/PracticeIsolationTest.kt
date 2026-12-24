@@ -48,7 +48,7 @@ class PracticeIsolationTest {
         val src = listOf(File("src/main/java"), File("app/src/main/java")).first { it.isDirectory }
         val text = File(src, "com/fuseki/mcpheekeyboard/KeyboardService.kt").readText()
         val write = Regex(
-            """\b(pk|engine)\.(addCustomWords?|removeCustomWord|ignoreWord|unignoreWord|unignoreAll|markNotRare|unmarkNotRare|upsertPreferredForm|removePreferredForm)\(""",
+            """\b(it|pk|engine|store|personalKnowledgeStore\??)\.(addCustomWords?|removeCustomWord|ignoreWord|unignoreWord|unignoreAll|markNotRare|unmarkNotRare|upsertPreferredForm|removePreferredForm)\(""",
         )
         val starts = Regex("""(?m)^    (?:override |private |internal )*fun """).findAll(text).map { it.range.first }.toList() + text.length
         val writers = starts.zipWithNext().map { (a, b) -> text.substring(a, b) }.filter { write.containsMatchIn(it) }

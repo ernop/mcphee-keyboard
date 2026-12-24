@@ -33,8 +33,8 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.widget.doAfterTextChanged
-import androidx.lifecycle.lifecycleScope
 import com.fuseki.mcpheekeyboard.clipboard.ClipboardHistoryActivity
+import com.fuseki.mcpheekeyboard.clipboard.ClipboardStore
 import com.fuseki.mcpheekeyboard.image.CardSizePreset
 import com.fuseki.mcpheekeyboard.image.HandwritingOutputActivity
 import com.fuseki.mcpheekeyboard.image.ImageGenConfig
@@ -54,12 +54,14 @@ import com.fuseki.mcpheekeyboard.llm.LlmResult
 import com.fuseki.mcpheekeyboard.mcphee.AndroidMcPheeLogger
 import com.fuseki.mcpheekeyboard.mcphee.McPheeRuntimeHolder
 import com.fuseki.mcpheekeyboard.swipe.SwipeEngineHolder
+import com.fuseki.mcpheekeyboard.telemetry.DamagedDatabaseKeeper
 import com.fuseki.mcpheekeyboard.telemetry.LayoutTelemetryStats
 import com.fuseki.mcpheekeyboard.telemetry.TelemetryRepository
 import com.fuseki.mcpheekeyboard.telemetry.telemetryStatusText
 import com.fuseki.mcpheekeyboard.trainer.KeyboardTrainerActivity
 import com.fuseki.mcpheekeyboard.ui.KeyboardChangerState
 import com.fuseki.mcpheekeyboard.ui.LayoutMiniMapView
+import com.fuseki.mcpheekeyboard.writing.WritingArchiveHelper
 import com.fuseki.mcpheekeyboard.writing.WritingArchiveStore
 import com.fuseki.mcpheekeyboard.writing.WritingComposerActivity
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
@@ -81,6 +83,7 @@ import kotlinx.serialization.json.Json
 class SettingsActivity : AppCompatActivity() {
 
     private val logger = AndroidMcPheeLogger()
+    private val scope = storingScope()
     private lateinit var prefsStore: PrefsStore
     private lateinit var llmConfigStore: LlmConfigStore
     private var currentLlmConfig: LlmConfig = LlmConfig()
@@ -206,7 +209,7 @@ class SettingsActivity : AppCompatActivity() {
         }
         maybeRequestMicPermissionFromIntent(intent)
 
-        lifecycleScope.launch {
+        scope.launch {
             combine(
                 McPheeRuntimeHolder.state,
                 SwipeEngineHolder.state,
@@ -432,14 +435,18 @@ class SettingsActivity : AppCompatActivity() {
     private fun updateWritingArchiveStatus() {
         if (!::textWritingArchiveStatus.isInitialized) return
         val enabled = prefsStore.writingArchiveEnabled
-        lifecycleScope.launch {
-            val count = withContext(Dispatchers.IO) {
-                runCatching { WritingArchiveStore.getInstance(this@SettingsActivity).countEntries() }.getOrDefault(0L)
+        scope.launch {
+            val entries = withContext(Dispatchers.IO) {
+                runCatching { WritingArchiveStore.getInstance(this@SettingsActivity).countEntries() }.getOrNull()
             }
-            val mode = if (enabled) "Auto-archive ON" else "Auto-archive OFF"
-            textWritingArchiveStatus.text = "$mode · $count saved entry${if (count == 1L) "" else "s"} in local SQLite (exportable to Markdown)"
+            val lines = listOf(WritingArchiveHelper.statusText(enabled, entries)) +
+                damagedFileLines(WritingArchiveStore.DB_NAME, "archive")
+            textWritingArchiveStatus.text = lines.joinToString("\n")
         }
     }
+
+    private fun damagedFileLines(databaseName: String, what: String): List<String> =
+        DamagedDatabaseKeeper.lines(DamagedDatabaseKeeper.kept(getDatabasePath(databaseName)), what)
 
     private fun setupMcpheeSection() {
         buttonRetryMcphee.setOnClickListener {
@@ -500,7 +507,7 @@ class SettingsActivity : AppCompatActivity() {
 
         syncPreferencesFromStore()
         renderLayoutCatalog()
-        lifecycleScope.launch {
+        scope.launch {
             runCatching { TelemetryRepository.getInstance(this@SettingsActivity).loadLayoutTelemetryStats() }
                 .onSuccess { stats ->
                     cachedLayoutStats = stats
@@ -814,6 +821,11 @@ class SettingsActivity : AppCompatActivity() {
         findViewById<Button>(R.id.buttonViewHistory).setOnClickListener {
             startActivity(Intent(this, ClipboardHistoryActivity::class.java))
         }
+        val damaged = damagedFileLines(ClipboardStore.DB_NAME, "clip database")
+        findViewById<TextView>(R.id.textClipStatus).run {
+            text = damaged.joinToString("\n")
+            visibility = if (damaged.isEmpty()) View.GONE else View.VISIBLE
+        }
     }
 
     private fun setupAiSection() {
@@ -890,7 +902,7 @@ class SettingsActivity : AppCompatActivity() {
             textAiStatus.text = "Testing connection to ${candidate.model.ifBlank { "(no model)" }}\u2026"
             textAiStatus.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
             buttonTestAi.text = "Cancel"
-            aiTestJob = lifecycleScope.launch {
+            aiTestJob = scope.launch {
                 val res = LlmClient.testConnection(candidate)
                 buttonTestAi.text = "Test"
                 when (res) {
@@ -1035,12 +1047,18 @@ class SettingsActivity : AppCompatActivity() {
      * [onStored] runs. A stored file that cannot be read is replaced only after a yes.
      */
     private fun storeLlmConfig(change: (LlmConfig) -> LlmConfig, onStored: () -> Unit) {
-        val stored = llmConfigStore.load()
-        if (llmConfigStore.save(change(stored))) {
-            currentLlmConfig = llmConfigStore.load()
-            onStored()
-            return
+        scope.launch {
+            val stored = llmConfigStore.load()
+            if (llmConfigStore.save(change(stored))) {
+                currentLlmConfig = llmConfigStore.load()
+                onStored()
+            } else {
+                askToReplaceSettings(stored, change, onStored)
+            }
         }
+    }
+
+    private fun askToReplaceSettings(stored: LlmConfig, change: (LlmConfig) -> LlmConfig, onStored: () -> Unit) {
         AlertDialog.Builder(this)
             .setTitle("Stored AI settings cannot be read")
             .setMessage(
@@ -1048,12 +1066,14 @@ class SettingsActivity : AppCompatActivity() {
                     "The old file stays on the phone under another name.",
             )
             .setPositiveButton("Replace") { _, _ ->
-                val kept = llmConfigStore.replaceUnreadable(change(stored))
-                currentLlmConfig = llmConfigStore.load()
-                renderAiStatus(currentLlmConfig)
-                renderImageGenStatus(currentLlmConfig.effectiveImageGen(), selectedImgProvider)
-                onStored()
-                Toast.makeText(this, "Old file kept as ${kept.name}", Toast.LENGTH_LONG).show()
+                scope.launch {
+                    val kept = llmConfigStore.replaceUnreadable(change(stored))
+                    currentLlmConfig = llmConfigStore.load()
+                    renderAiStatus(currentLlmConfig)
+                    renderImageGenStatus(currentLlmConfig.effectiveImageGen(), selectedImgProvider)
+                    onStored()
+                    Toast.makeText(this@SettingsActivity, "Old file kept as ${kept.name}", Toast.LENGTH_LONG).show()
+                }
             }
             .setNegativeButton("Cancel", null)
             .show()
@@ -1325,7 +1345,7 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun updateTelemetryStatus() {
-        lifecycleScope.launch {
+        scope.launch {
             val repo = TelemetryRepository.getInstance(this@SettingsActivity)
             val stats = try {
                 repo.getStats()
@@ -1382,7 +1402,7 @@ class SettingsActivity : AppCompatActivity() {
             }
             McPheeRuntimeHolder.Status.READY -> {
                 val engine = McPheeRuntimeHolder.engineOrNull()
-                lifecycleScope.launch {
+                scope.launch {
                     val summary = runCatching { engine?.dictSummary() }.getOrNull()
                     val info = state.info
                     val metrics = engine?.metrics()
@@ -1416,7 +1436,7 @@ class SettingsActivity : AppCompatActivity() {
     private fun schedulePlaygroundSummary(delayMs: Long) {
         playgroundAnalyzeJob?.cancel()
         val engine = McPheeRuntimeHolder.engineOrNull() ?: return
-        playgroundAnalyzeJob = lifecycleScope.launch {
+        playgroundAnalyzeJob = scope.launch {
             if (delayMs > 0) delay(delayMs)
             val text = editPlayground.text?.toString().orEmpty()
             if (text.isBlank()) {
@@ -1455,7 +1475,7 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun runContactsSyncAsync() {
-        lifecycleScope.launch {
+        scope.launch {
             val result = withContext(Dispatchers.IO) {
                 ContactsNameImporter.syncFromDeviceContacts(this@SettingsActivity, excludedLower = emptySet())
             }
@@ -1476,7 +1496,7 @@ class SettingsActivity : AppCompatActivity() {
             Toast.makeText(this, "McPhee is still loading", Toast.LENGTH_SHORT).show()
             return
         }
-        lifecycleScope.launch {
+        scope.launch {
             val summary = engine.dictSummary()
             val pkSnap = withContext(Dispatchers.IO) {
                 PersonalKnowledgeStore.getInstance(this@SettingsActivity).snapshot()
@@ -1508,7 +1528,7 @@ class SettingsActivity : AppCompatActivity() {
                 .apply {
                     if (summary.ignoredWords.isNotEmpty()) {
                         setNeutralButton("Unignore All") { _, _ ->
-                            lifecycleScope.launch {
+                            scope.launch {
                                 withContext(Dispatchers.IO) {
                                     PersonalKnowledgeStore.getInstance(this@SettingsActivity).unignoreAll()
                                 }
@@ -1522,7 +1542,7 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun showPersonalStyleGuideDialog() {
-        lifecycleScope.launch {
+        scope.launch {
             val store = PersonalKnowledgeStore.getInstance(this@SettingsActivity)
             val snap = withContext(Dispatchers.IO) { store.snapshot() }
             val message = buildString {
@@ -1611,7 +1631,7 @@ class SettingsActivity : AppCompatActivity() {
             .setPositiveButton("Save") { _, _ ->
                 val form = input.text.toString().trim()
                 if (form.isEmpty()) return@setPositiveButton
-                lifecycleScope.launch {
+                scope.launch {
                     withContext(Dispatchers.IO) { store.addCustomWord(form) }
                     Toast.makeText(this@SettingsActivity, "Protected \"$form\"", Toast.LENGTH_SHORT).show()
                     showPersonalStyleGuideDialog()
@@ -1650,7 +1670,7 @@ class SettingsActivity : AppCompatActivity() {
                     activation = if (autoCheck.isChecked) PersonalShorthandRule.ACTIVATION_AUTO else PersonalShorthandRule.ACTIVATION_CHIP,
                     profiles = profInput.text.toString().split(',').map { it.trim() }.filter { it.isNotEmpty() },
                 )
-                lifecycleScope.launch {
+                scope.launch {
                     val (res, _) = withContext(Dispatchers.IO) { store.upsertShorthand(rule) }
                     if (res.valid) {
                         Toast.makeText(this@SettingsActivity, "Saved shorthand \"${rule.trigger}\"", Toast.LENGTH_SHORT).show()
@@ -1700,7 +1720,7 @@ class SettingsActivity : AppCompatActivity() {
                     mode = if (enforceCheck.isChecked) PreferredFormRule.MODE_ENFORCE else PreferredFormRule.MODE_SUGGEST,
                     contextDependent = contextCheck.isChecked,
                 )
-                lifecycleScope.launch {
+                scope.launch {
                     val (res, _) = withContext(Dispatchers.IO) { store.upsertPreferredForm(rule) }
                     if (res.valid) {
                         Toast.makeText(this@SettingsActivity, "Saved \"${rule.from} \u2192 ${rule.to}\"", Toast.LENGTH_SHORT).show()
@@ -1750,7 +1770,7 @@ class SettingsActivity : AppCompatActivity() {
                     mode = if (pref != null) ConsistencyRule.MODE_REQUIRE_PREFERRED else ConsistencyRule.MODE_WARN_MIXED,
                     profiles = profInput.text.toString().split(',').map { it.trim() }.filter { it.isNotEmpty() },
                 )
-                lifecycleScope.launch {
+                scope.launch {
                     val (res, _) = withContext(Dispatchers.IO) { store.upsertConsistencyRule(rule) }
                     if (res.valid) {
                         Toast.makeText(this@SettingsActivity, "Saved consistency rule \"${rule.name}\"", Toast.LENGTH_SHORT).show()
@@ -1769,7 +1789,7 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun showRemoveStyleRuleDialog(store: PersonalKnowledgeStore) {
-        lifecycleScope.launch {
+        scope.launch {
             val snap = withContext(Dispatchers.IO) { store.snapshot() }
             val items = ArrayList<Pair<String, () -> Unit>>()
             for (sh in snap.shorthands) {
@@ -1791,7 +1811,7 @@ class SettingsActivity : AppCompatActivity() {
             AlertDialog.Builder(this@SettingsActivity)
                 .setTitle("Remove Style Rule")
                 .setItems(items.map { it.first }.toTypedArray()) { _, idx ->
-                    lifecycleScope.launch {
+                    scope.launch {
                         withContext(Dispatchers.IO) { items[idx].second() }
                         renderRuntimeStates(McPheeRuntimeHolder.state.value, SwipeEngineHolder.state.value)
                         Toast.makeText(this@SettingsActivity, "Removed rule", Toast.LENGTH_SHORT).show()
@@ -1804,7 +1824,7 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun showStyleBundleJsonDialog(store: PersonalKnowledgeStore) {
-        lifecycleScope.launch {
+        scope.launch {
             val exported = withContext(Dispatchers.IO) { store.exportStyleBundleJson() }
             val edit = EditText(this@SettingsActivity).apply {
                 setText(exported)
@@ -1817,7 +1837,7 @@ class SettingsActivity : AppCompatActivity() {
                 .setView(edit)
                 .setPositiveButton("Import Edited JSON") { _, _ ->
                     val raw = edit.text.toString()
-                    lifecycleScope.launch {
+                    scope.launch {
                         val (res, _) = withContext(Dispatchers.IO) { store.importStyleBundleJson(raw) }
                         if (res.valid) {
                             Toast.makeText(this@SettingsActivity, "Imported personal style bundle", Toast.LENGTH_SHORT).show()

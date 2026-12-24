@@ -29,7 +29,7 @@ class HandwritingRenderDeviceTest {
         )
 
         for ((name, style, text) in samples) {
-            val res = LocalHandwritingRenderer.renderToPng(ctx, text, style, name)
+            val res = LocalHandwritingRenderer.render(ctx, text, style, name)
             val dest = File(outDir, name)
             res.file.copyTo(dest, overwrite = true)
             assertTrue("Expected non-empty PNG $name", dest.length() > 10_000L)

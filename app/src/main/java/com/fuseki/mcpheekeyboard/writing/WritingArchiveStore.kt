@@ -5,6 +5,7 @@ import android.content.Context
 import android.database.DatabaseUtils
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import com.fuseki.mcpheekeyboard.telemetry.DamagedDatabaseKeeper
 import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -70,6 +71,17 @@ object WritingArchiveHelper {
         return countWords(trimmed) >= 2 || trimmed.length >= 12
     }
 
+    /** What the archive holds: [entries] is null when it cannot be read, [shown] how many of them a list has. */
+    fun statusText(autoArchive: Boolean, entries: Long?, shown: Int? = null): String = listOfNotNull(
+        if (autoArchive) "Auto-archive ON" else "Auto-archive OFF",
+        when (entries) {
+            null -> "saved entries cannot be read"
+            1L -> "1 saved entry"
+            else -> "$entries saved entries"
+        },
+        shown?.takeIf { it.toLong() != entries }?.let { "$it shown" },
+    ).joinToString(" \u00b7 ")
+
     /** Formats archived entries into clean, portable Markdown suitable for local digital storage. */
     fun exportMarkdown(entries: List<WritingArchiveEntry>): String {
         val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
@@ -101,7 +113,8 @@ object WritingArchiveHelper {
  */
 class WritingArchiveStore private constructor(
     context: Context,
-) : SQLiteOpenHelper(context.applicationContext, DB_NAME, null, DB_VERSION) {
+    damaged: DamagedDatabaseKeeper,
+) : SQLiteOpenHelper(context.applicationContext, DB_NAME, null, DB_VERSION, damaged) {
 
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
@@ -323,7 +336,10 @@ class WritingArchiveStore private constructor(
 
         fun getInstance(context: Context): WritingArchiveStore =
             instance ?: synchronized(this) {
-                instance ?: WritingArchiveStore(context.applicationContext).also { instance = it }
+                instance ?: WritingArchiveStore(
+                    context.applicationContext,
+                    DamagedDatabaseKeeper(System::currentTimeMillis),
+                ).also { instance = it }
             }
     }
 }

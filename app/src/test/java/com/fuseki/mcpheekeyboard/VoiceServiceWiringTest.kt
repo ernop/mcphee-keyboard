@@ -115,13 +115,14 @@ class VoiceServiceWiringTest {
     @Test
     fun aNoticeIsShownOnTheDeckAmongTheSuggestionsOrAsAToast() {
         assertInOrder(
-            body("showTransientNotice"),
-            "if (!prefsStore.showSuggestionRow && voiceDeckMode() != VoiceDeckMode.DECK) {",
+            body("toastWithoutRow"),
+            "!prefsStore.showSuggestionRow && voiceDeckMode() != VoiceDeckMode.DECK",
             "Toast.makeText(this, message,",
-            "return",
-            "transientNotice = message",
-            "renderStrip()",
         )
+        for (notice in listOf("showTransientNotice" to "noticeLine.answer(message)", "reportNotice" to "noticeLine.report(message)")) {
+            assertInOrder(body(notice.first), "if (toastWithoutRow(message)) return", notice.second)
+        }
+        assertTrue("transientNotice = noticeLine.shown," in body("renderStrip"))
         val view = source("ui/UnifiedToolAreaView.kt")
         assertInOrder(view.substringAfter("if (showVoiceBanner) {\n"), "renderVoiceDeck(voiceSession, hasLastDictation, transientNotice)", "bindTransientNotice()")
     }

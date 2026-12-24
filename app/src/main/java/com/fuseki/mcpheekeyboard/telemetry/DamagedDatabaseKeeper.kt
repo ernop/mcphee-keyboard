@@ -40,5 +40,9 @@ internal class DamagedDatabaseKeeper(private val nowMs: () -> Long) : DatabaseEr
         fun kept(file: File): List<File> = file.parentFile?.listFiles().orEmpty()
             .filter { it.name.startsWith("${file.nameWithoutExtension}$MARK") && it.extension == file.extension }
             .sortedBy { it.name }
+
+        /** Settings' lines about the files set aside for a database, [what] for short. */
+        fun lines(kept: List<File>, what: String): List<String> =
+            kept.map { "Damaged $what kept: ${it.name} (${it.length() / 1024} KB)" }
     }
 }

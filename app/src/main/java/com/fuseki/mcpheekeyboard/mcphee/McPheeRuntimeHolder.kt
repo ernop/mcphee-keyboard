@@ -21,6 +21,8 @@ import kotlinx.coroutines.launch
 internal class RuntimeInitController<P, E>(
     private val scope: CoroutineScope,
     private val createAndInit: suspend (P) -> Pair<E, McPheeInitInfo>,
+    /** Completes the engine, which is [builtEngineOrNull] from here on, before it is READY. */
+    private val onBuilt: (P) -> Unit,
     private val initDurationOf: (E) -> Long,
     private val closeEngine: (E) -> Unit,
     private val onErrorLog: (Throwable) -> Unit,
@@ -41,6 +43,9 @@ internal class RuntimeInitController<P, E>(
     fun engineOrNull(): E? = synchronized(lock) {
         if (_state.value.status == McPheeRuntimeHolder.Status.READY) engine else null
     }
+
+    /** The current engine also before it is READY, for changes that it must not miss. */
+    fun builtEngineOrNull(): E? = engine
 
     fun ensureStarted(params: P) {
         synchronized(lock) {
@@ -71,47 +76,43 @@ internal class RuntimeInitController<P, E>(
     }
 
     private fun launchInit(gen: Long, params: P): Job = scope.launch {
-        var builtEngine: E? = null
         try {
             val (candidate, info) = createAndInit(params)
-            builtEngine = candidate
-            val committed = synchronized(lock) {
-                if (gen != initGeneration) {
-                    false
-                } else {
-                    engine = candidate
-                    _state.value = McPheeRuntimeHolder.RuntimeState(
-                        status = McPheeRuntimeHolder.Status.READY,
-                        info = info,
-                        initDurationMs = initDurationOf(candidate),
-                    )
-                    true
-                }
-            }
-            if (!committed) {
+            // Taken over, the engine is closed by the retry that replaces it.
+            if (!ifCurrent(gen) { engine = candidate }) {
                 runCatching { closeEngine(candidate) }
+                return@launch
+            }
+            onBuilt(params)
+            ifCurrent(gen) {
+                _state.value = McPheeRuntimeHolder.RuntimeState(
+                    status = McPheeRuntimeHolder.Status.READY,
+                    info = info,
+                    initDurationMs = initDurationOf(candidate),
+                )
             }
         } catch (ce: CancellationException) {
-            builtEngine?.let { runCatching { closeEngine(it) } }
             throw ce
         } catch (t: Throwable) {
-            builtEngine?.let { runCatching { closeEngine(it) } }
-            val published = synchronized(lock) {
-                if (gen != initGeneration) {
-                    false
-                } else {
-                    _state.value = McPheeRuntimeHolder.RuntimeState(
-                        status = McPheeRuntimeHolder.Status.ERROR,
-                        errorCode = "MCPHEE_INIT_FAILED",
-                        errorMessage = t.message ?: t.javaClass.simpleName,
-                    )
-                    true
-                }
+            var incomplete: E? = null
+            val published = ifCurrent(gen) {
+                incomplete = engine
+                engine = null
+                _state.value = McPheeRuntimeHolder.RuntimeState(
+                    status = McPheeRuntimeHolder.Status.ERROR,
+                    errorCode = "MCPHEE_INIT_FAILED",
+                    errorMessage = t.message ?: t.javaClass.simpleName,
+                )
             }
+            incomplete?.let { runCatching { closeEngine(it) } }
             if (published) {
                 runCatching { onErrorLog(t) }
             }
         }
+    }
+
+    private fun ifCurrent(gen: Long, change: () -> Unit): Boolean = synchronized(lock) {
+        (gen == initGeneration).also { if (it) change() }
     }
 }
 
@@ -134,9 +135,8 @@ object McPheeRuntimeHolder {
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val knowledgeSubscribed = java.util.concurrent.atomic.AtomicBoolean(false)
     private val knowledgeListener: (PersonalKnowledgeSnapshot) -> Unit = { snap ->
-        engineOrNull()?.applyPersonalKnowledge(
+        controller.builtEngineOrNull()?.applyPersonalKnowledge(
             custom = snap.customWords.values,
             contacts = snap.contactNames.values,
             ignored = snap.ignoredWords,
@@ -162,22 +162,14 @@ object McPheeRuntimeHolder {
                     customDictStorageKey = McPheeEngine.DEFAULT_STORAGE_KEY,
                     defaultProfile = defaultProfile,
                 )
-                val knowledge = PersonalKnowledgeStore.getInstance(appContext).snapshot()
-                candidate.applyPersonalKnowledge(
-                    custom = knowledge.customWords.values,
-                    contacts = knowledge.contactNames.values,
-                    ignored = knowledge.ignoredWords,
-                    notRare = knowledge.notRareWords,
-                    typos = knowledge.personalTypos,
-                    repeatExempt = knowledge.repeatExemptWords,
-                    formIndex = knowledge.formIndex,
-                )
                 candidate to info
             } catch (t: Throwable) {
                 runCatching { candidate.close() }
                 throw t
             }
         },
+        // Gives the engine the saved words of now, and from now on each change of them.
+        onBuilt = { (appContext, _) -> PersonalKnowledgeStore.getInstance(appContext).addListener(knowledgeListener) },
         initDurationOf = { it.initDurationMs },
         closeEngine = { it.close() },
         onErrorLog = { t ->
@@ -190,19 +182,11 @@ object McPheeRuntimeHolder {
     fun engineOrNull(): McPheeEngine? = controller.engineOrNull()
 
     fun ensureStarted(context: Context, defaultProfile: String = "standard") {
-        val app = context.applicationContext
-        if (knowledgeSubscribed.compareAndSet(false, true)) {
-            PersonalKnowledgeStore.getInstance(app).addListener(knowledgeListener)
-        }
-        controller.ensureStarted(app to defaultProfile)
+        controller.ensureStarted(context.applicationContext to defaultProfile)
     }
 
     fun retry(context: Context, defaultProfile: String = "standard") {
-        val app = context.applicationContext
-        if (knowledgeSubscribed.compareAndSet(false, true)) {
-            PersonalKnowledgeStore.getInstance(app).addListener(knowledgeListener)
-        }
-        controller.retry(app to defaultProfile)
+        controller.retry(context.applicationContext to defaultProfile)
     }
 
     private const val PREFS_MCPHEE_STORAGE = "mcphee_local_storage"

@@ -1,5 +1,6 @@
 package com.fuseki.mcpheekeyboard.writing
 
+import com.fuseki.mcpheekeyboard.toldWhenNotStored
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -20,14 +21,23 @@ internal class WriterArchiveQueue(io: CoroutineDispatcher) {
 
     /**
      * Queues [write], which gets [entry]'s id as of its turn (null before the draft's first save)
-     * and returns the id it saved, or null when it saved nothing.
+     * and returns the id it saved, or null when it saved nothing. When the storage refuses the save, [tell]
+     * gets the reason, on the queue's thread, and the answer is null too.
      */
-    fun save(entry: WriterDraftSession.Entry, write: (existingId: Long?) -> Long?): Deferred<Long?> {
+    fun save(
+        entry: WriterDraftSession.Entry,
+        tell: (String) -> Unit,
+        write: (existingId: Long?) -> Long?,
+    ): Deferred<Long?> {
         val result = CompletableDeferred<Long?>()
-        scope.launch {
-            val saved = write(entry.id)
-            if (saved != null) entry.id = saved
-            result.complete(saved)
+        scope.launch(toldWhenNotStored(tell)) {
+            try {
+                val saved = write(entry.id)
+                if (saved != null) entry.id = saved
+                result.complete(saved)
+            } finally {
+                result.complete(null)
+            }
         }
         return result
     }

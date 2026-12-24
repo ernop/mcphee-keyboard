@@ -5,9 +5,16 @@ import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import com.fuseki.mcpheekeyboard.telemetry.DamagedDatabaseKeeper
 
 /** Persistent SQLite store for clipboard history (no Room/KSP annotation processor needed). */
-class ClipboardStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
+class ClipboardStore private constructor(context: Context, private val damaged: DamagedDatabaseKeeper) :
+    SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION, damaged) {
+
+    constructor(context: Context) : this(context, DamagedDatabaseKeeper(System::currentTimeMillis))
+
+    /** Whether the file was found damaged and set aside, so that clips and phrases begin anew. */
+    val replaced: Boolean get() = damaged.generation > 0
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -91,7 +98,7 @@ class ClipboardStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                     put("is_pinned", 0)
                     put("source_app", sourceApp)
                 }
-                val inserted = db.insert(TABLE_CLIPS, null, values)
+                val inserted = db.insertOrThrow(TABLE_CLIPS, null, values)
                 if (maxUnpinned > 0) {
                     pruneUnpinned(db, maxUnpinned)
                 }
@@ -152,7 +159,7 @@ class ClipboardStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                     put("image_width", imageWidth)
                     put("image_height", imageHeight)
                 }
-                val inserted = db.insert(TABLE_CLIPS, null, values)
+                val inserted = db.insertOrThrow(TABLE_CLIPS, null, values)
                 if (maxUnpinnedImages > 0) {
                     evictedPaths.addAll(pruneUnpinnedImages(db, maxUnpinnedImages))
                 }
@@ -427,7 +434,7 @@ class ClipboardStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             existingId
         } else {
             values.put("is_pinned", 0)
-            db.insert(TABLE_PHRASES, null, values)
+            db.insertOrThrow(TABLE_PHRASES, null, values)
         }
     }
 
@@ -487,7 +494,7 @@ class ClipboardStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
     }
 
     companion object {
-        private const val DB_NAME = "mcphee_keyboard_clips.db"
+        const val DB_NAME = "mcphee_keyboard_clips.db"
         private const val DB_VERSION = 4
         private const val TABLE_CLIPS = "clip_items"
         private const val TABLE_PHRASES = "personal_phrases"

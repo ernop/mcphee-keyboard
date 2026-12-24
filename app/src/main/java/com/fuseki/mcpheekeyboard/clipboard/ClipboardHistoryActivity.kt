@@ -17,10 +17,10 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.fuseki.mcpheekeyboard.R
+import com.fuseki.mcpheekeyboard.storingScope
 import com.google.android.material.appbar.MaterialToolbar
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -33,6 +33,7 @@ import java.util.Date
 
 class ClipboardHistoryActivity : AppCompatActivity() {
 
+    private val scope = storingScope()
     private lateinit var repository: ClipboardRepository
     private lateinit var adapter: ClipsAdapter
     private lateinit var recyclerClips: RecyclerView
@@ -58,7 +59,7 @@ class ClipboardHistoryActivity : AppCompatActivity() {
         textEmpty = findViewById(R.id.textEmpty)
 
         adapter = ClipsAdapter(
-            scope = lifecycleScope,
+            scope = scope,
             onCopy = { clip ->
                 if (clip.isImage) {
                     val uri = repository.getFileProviderUri(clip)
@@ -75,22 +76,14 @@ class ClipboardHistoryActivity : AppCompatActivity() {
                 }
             },
             onTogglePin = { clip ->
-                lifecycleScope.launch {
-                    runCatching { repository.togglePinned(clip.id) }
-                        .onFailure { err ->
-                            Log.e(TAG, "CLIP_PIN_FAILED err=${err.javaClass.simpleName}")
-                            Toast.makeText(this@ClipboardHistoryActivity, "Could not update pin", Toast.LENGTH_SHORT).show()
-                        }
+                scope.launch {
+                    repository.togglePinned(clip.id)
                     reload()
                 }
             },
             onDelete = { clip ->
-                lifecycleScope.launch {
-                    runCatching { repository.deleteClip(clip.id) }
-                        .onFailure { err ->
-                            Log.e(TAG, "CLIP_DELETE_FAILED err=${err.javaClass.simpleName}")
-                            Toast.makeText(this@ClipboardHistoryActivity, "Could not delete clip", Toast.LENGTH_SHORT).show()
-                        }
+                scope.launch {
+                    repository.deleteClip(clip.id)
                     reload()
                 }
             },
@@ -113,12 +106,8 @@ class ClipboardHistoryActivity : AppCompatActivity() {
                 .setMessage("Delete all unpinned clipboard history? Pinned clips will be kept.")
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Clear") { _, _ ->
-                    lifecycleScope.launch {
-                        runCatching { repository.clearUnpinned() }
-                            .onFailure { err ->
-                                Log.e(TAG, "CLIP_CLEAR_FAILED err=${err.javaClass.simpleName}")
-                                Toast.makeText(this@ClipboardHistoryActivity, "Could not clear clips", Toast.LENGTH_SHORT).show()
-                            }
+                    scope.launch {
+                        repository.clearUnpinned()
                         reload()
                     }
                 }
@@ -131,7 +120,7 @@ class ClipboardHistoryActivity : AppCompatActivity() {
     private fun reload() {
         val gen = ++reloadGeneration
         val query = currentQuery
-        lifecycleScope.launch {
+        scope.launch {
             val result = runCatching {
                 if (query.isBlank()) {
                     repository.getAllClips()

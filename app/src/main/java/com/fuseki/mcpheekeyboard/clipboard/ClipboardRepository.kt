@@ -10,12 +10,17 @@ import android.os.Build
 import android.os.PersistableBundle
 import android.util.Log
 import androidx.core.content.FileProvider
+import com.fuseki.mcpheekeyboard.image.PngStorageHelper
+import com.fuseki.mcpheekeyboard.toldWhenNotStored
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -31,7 +36,13 @@ import java.util.Locale
 class ClipboardRepository private constructor(context: Context) {
 
     private val appContext = context.applicationContext
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val toTell = Channel<String>(Channel.UNLIMITED)
+
+    /** What the keyboard has to say, once each, about clips and phrases that could not be kept or read. */
+    val notices: Flow<String> = toTell.receiveAsFlow()
+
+    private val scope =
+        CoroutineScope(SupervisorJob() + Dispatchers.IO + toldWhenNotStored { toTell.trySend("Clip not saved: $it") })
     private val store = ClipboardStore(appContext)
     private val systemClipboard =
         appContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -72,12 +83,9 @@ class ClipboardRepository private constructor(context: Context) {
     init {
         systemClipboard.addPrimaryClipChangedListener(clipListener)
         scope.launch {
-            runCatching {
-                refreshRecent()
-                refreshPhrases()
-            }.onFailure { err ->
-                Log.e(TAG, "CLIP_INIT_REFRESH_FAILED err=${err.javaClass.simpleName}")
-            }
+            refreshRecent()
+            refreshPhrases()
+            if (store.replaced) toTell.trySend("Clips and phrases damaged: old file kept, new one in use")
         }
     }
 
@@ -156,13 +164,7 @@ class ClipboardRepository private constructor(context: Context) {
                     runCatching { stream.close() }
                     return
                 }
-                scope.launch {
-                    runCatching {
-                        persistImageStream(stream, mime, sourceApp)
-                    }.onFailure { err ->
-                        Log.e(TAG, "CLIP_IMAGE_SAVE_FAILED err=${err.javaClass.simpleName}")
-                    }
-                }
+                scope.launch { readImage(stream)?.let { keepImage(it, mime, sourceApp) } }
             }
             return
         }
@@ -183,13 +185,13 @@ class ClipboardRepository private constructor(context: Context) {
         suppressionTracker.onNormalClipObserved(clipTimestamp, text)
         if (!lastCopy.markSeen(clip.description.timestamp, text)) return
 
+        keepText(text, sourceApp)
+    }
+
+    private fun keepText(text: String, sourceApp: String?) {
         scope.launch {
-            runCatching {
-                store.saveOrBump(text, sourceApp, maxHistorySize)
-                refreshRecent()
-            }.onFailure { err ->
-                Log.e(TAG, "CLIP_SAVE_FAILED err=${err.javaClass.simpleName}")
-            }
+            store.saveOrBump(text, sourceApp, maxHistorySize)
+            refreshRecent()
         }
     }
 
@@ -223,9 +225,7 @@ class ClipboardRepository private constructor(context: Context) {
         suppressionTracker.onNormalClipObserved(clipTimestamp, itemUriStr)
         val (stream, mime, uriKey) = capture
         lastCopy.markSeen(clip.description.timestamp, uriKey)
-        return withContext(Dispatchers.IO) {
-            persistImageStream(stream, mime, sourceApp)
-        }
+        return withContext(Dispatchers.IO) { readImage(stream)?.let { keepImage(it, mime, sourceApp) } }
     }
 
     private fun openPrimaryImageStream(
@@ -262,12 +262,9 @@ class ClipboardRepository private constructor(context: Context) {
         return null
     }
 
-    private fun persistImageStream(
-        stream: InputStream,
-        mime: String,
-        sourceApp: String?,
-    ): ClipItem? {
-        val bytes = stream.use { input ->
+    /** The picture another app offers, or null when that app does not deliver it. */
+    private fun readImage(stream: InputStream): ByteArray? = runCatching {
+        stream.use { input ->
             val out = ByteArrayOutputStream()
             val buf = ByteArray(16 * 1024)
             var total = 0
@@ -281,10 +278,11 @@ class ClipboardRepository private constructor(context: Context) {
                 }
                 out.write(buf, 0, n)
             }
-            out.toByteArray()
+            out.toByteArray().takeIf { it.isNotEmpty() }
         }
-        if (bytes.isEmpty()) return null
+    }.onFailure { Log.e(TAG, "CLIP_IMAGE_READ_FAILED err=${it.javaClass.simpleName}") }.getOrNull()
 
+    private fun keepImage(bytes: ByteArray, mime: String, sourceApp: String?): ClipItem {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         val effectiveMime = bounds.outMimeType
@@ -298,12 +296,7 @@ class ClipboardRepository private constructor(context: Context) {
             .joinToString("") { "%02x".format(it) }
         val targetFile = File(imagesDir, "$shaHex.$ext")
         if (!targetFile.exists() || targetFile.length() != bytes.size.toLong()) {
-            val tmpFile = File(imagesDir, "$shaHex.$ext.tmp")
-            tmpFile.writeBytes(bytes)
-            if (!tmpFile.renameTo(targetFile)) {
-                targetFile.writeBytes(bytes)
-                tmpFile.delete()
-            }
+            PngStorageHelper.writeInPlace(targetFile) { it.writeBytes(bytes) }
         }
         val (saved, evictedPaths) = store.saveOrBumpImage(
             imagePath = targetFile.absolutePath,
@@ -419,12 +412,7 @@ class ClipboardRepository private constructor(context: Context) {
     /** History receives only confirmed, non-private copies. */
     fun copyAndRecord(content: String, sourceApp: String?): Boolean {
         if (content.isEmpty() || !copyToSystemClipboard(content)) return false
-        if (content.isNotBlank()) {
-            scope.launch {
-                store.saveOrBump(content, sourceApp, maxHistorySize)
-                refreshRecent()
-            }
-        }
+        if (content.isNotBlank()) keepText(content, sourceApp)
         return true
     }
 

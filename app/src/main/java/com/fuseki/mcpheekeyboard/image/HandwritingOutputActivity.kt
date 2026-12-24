@@ -24,12 +24,12 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.lifecycleScope
 import com.fuseki.mcpheekeyboard.R
 import com.fuseki.mcpheekeyboard.SettingsActivity
 import com.fuseki.mcpheekeyboard.clipboard.ClipboardRepository
 import com.fuseki.mcpheekeyboard.llm.LlmConfig
 import com.fuseki.mcpheekeyboard.llm.LlmConfigStore
+import com.fuseki.mcpheekeyboard.storingScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -53,6 +53,7 @@ class HandwritingOutputActivity : AppCompatActivity() {
 
     private enum class OutputMode { LOCAL, AI }
 
+    private val scope = storingScope()
     private lateinit var configStore: LlmConfigStore
     private var fullConfig: LlmConfig = LlmConfig()
     private var imageConfig: ImageGenConfig = ImageGenConfig()
@@ -219,14 +220,16 @@ class HandwritingOutputActivity : AppCompatActivity() {
     }
 
     private fun saveImageConfig(updated: ImageGenConfig) {
-        val next = fullConfig.copy(imageGen = updated)
-        if (configStore.save(next)) {
-            imageConfig = updated
-            fullConfig = next
-        } else {
-            reloadConfig()
+        scope.launch {
+            val next = fullConfig.copy(imageGen = updated)
+            if (configStore.save(next)) {
+                imageConfig = updated
+                fullConfig = next
+            } else {
+                reloadConfig()
+            }
+            renderSettingsNotice()
         }
-        renderSettingsNotice()
     }
 
     private fun renderSettingsNotice() {
@@ -846,7 +849,7 @@ class HandwritingOutputActivity : AppCompatActivity() {
         }
         val styleSnapshot = localStyle
         val presetLabel = LocalHandwritingPresets.ALL.firstOrNull { it.matchesLook(styleSnapshot) }?.label
-        localRenderJob = lifecycleScope.launch {
+        localRenderJob = scope.launch {
             if (delayMs > 0L) delay(delayMs)
             val result = withContext(Dispatchers.Default) {
                 runCatching {
@@ -895,7 +898,7 @@ class HandwritingOutputActivity : AppCompatActivity() {
         statusLine.text = "Generating via ${provider.displayName} ($model) — 0.0s…"
         metaBadge.text = "Running…"
 
-        aiTimerJob = lifecycleScope.launch {
+        aiTimerJob = scope.launch {
             while (isActive) {
                 delay(250L)
                 val sec = (System.currentTimeMillis() - startedAt) / 1000.0
@@ -903,7 +906,7 @@ class HandwritingOutputActivity : AppCompatActivity() {
             }
         }
 
-        aiGenJob = lifecycleScope.launch {
+        aiGenJob = scope.launch {
             try {
                 val res = ImageProviderClient.generateImage(
                     config = cfgSnapshot,
@@ -984,7 +987,7 @@ class HandwritingOutputActivity : AppCompatActivity() {
             }
             return
         }
-        lifecycleScope.launch {
+        scope.launch {
             val bmp = withContext(Dispatchers.IO) {
                 decodePreviewBitmap(output.pngBytes)
             }
@@ -1023,7 +1026,7 @@ class HandwritingOutputActivity : AppCompatActivity() {
             Toast.makeText(this, noneText, Toast.LENGTH_SHORT).show()
             return
         }
-        lifecycleScope.launch { storedFile(out)?.let { use(out, it) } }
+        scope.launch { storedFile(out)?.let { use(out, it) } }
     }
 
     /** The file of [out], or null after reporting that it could not be written. */

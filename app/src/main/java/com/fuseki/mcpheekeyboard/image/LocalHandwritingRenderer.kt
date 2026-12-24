@@ -67,15 +67,7 @@ object LocalHandwritingRenderer {
         }
     }
 
-    /** Renders [text] to a lossless PNG and stores it in app-private `handwriting_pngs/` at once. */
-    fun renderToPng(
-        context: Context,
-        text: String,
-        style: LocalHandwritingStyle,
-        presetLabel: String? = null,
-    ): RenderedPngOutput = render(context, text, style, presetLabel).also { it.file }
-
-    /** Renders [text] to a lossless PNG that is stored on its first use. */
+    /** Renders [text] to a lossless PNG that is stored on its first use, in app-private `handwriting_pngs/`. */
     fun render(
         context: Context,
         text: String,

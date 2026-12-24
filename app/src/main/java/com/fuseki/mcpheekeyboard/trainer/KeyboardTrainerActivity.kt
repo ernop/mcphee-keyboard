@@ -27,10 +27,10 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.lifecycleScope
 import com.fuseki.mcpheekeyboard.PrefsStore
 import com.fuseki.mcpheekeyboard.R
 import com.fuseki.mcpheekeyboard.mcphee.AndroidMcPheeAssetLoader
+import com.fuseki.mcpheekeyboard.storingScope
 import com.fuseki.mcpheekeyboard.swipe.SwipeEngineHolder
 import com.fuseki.mcpheekeyboard.telemetry.TelemetryRepository
 import com.fuseki.mcpheekeyboard.telemetry.TrainingKeyStatRecord
@@ -53,6 +53,7 @@ import java.util.UUID
  */
 class KeyboardTrainerActivity : AppCompatActivity(), TrainerLiveBridge.Listener {
 
+    private val scope = storingScope()
     private lateinit var prefsStore: PrefsStore
     private lateinit var telemetryRepo: TelemetryRepository
 
@@ -553,7 +554,7 @@ class KeyboardTrainerActivity : AppCompatActivity(), TrainerLiveBridge.Listener 
         val a = layoutA
         val b = if (mode == TrainerEngine.DrillMode.AB_TRIAL) layoutB else null
         val seed = System.currentTimeMillis()
-        lifecycleScope.launch {
+        scope.launch {
             val plan = withContext(Dispatchers.IO) {
                 val lexLines = if (mode == TrainerEngine.DrillMode.COLLISION_LAB) {
                     AndroidMcPheeAssetLoader(this@KeyboardTrainerActivity).readText("vendor/wordfreq/en-30k.txt").lineSequence()
@@ -738,7 +739,7 @@ class KeyboardTrainerActivity : AppCompatActivity(), TrainerLiveBridge.Listener 
 
     private fun loadRecentHistory() {
         val geomId = KeyboardLayout.geometryId(layoutA)
-        lifecycleScope.launch {
+        scope.launch {
             renderHistory(runCatching { telemetryRepo.loadRecentTrainingRuns(geometryId = geomId, limit = 10) })
         }
     }

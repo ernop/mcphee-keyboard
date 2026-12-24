@@ -47,6 +47,7 @@ import com.fuseki.mcpheekeyboard.image.ImageProviderClient
 import com.fuseki.mcpheekeyboard.image.LocalHandwritingPreset
 import com.fuseki.mcpheekeyboard.image.LocalHandwritingRenderer
 import com.fuseki.mcpheekeyboard.image.PngStorageHelper
+import com.fuseki.mcpheekeyboard.image.RenderedPngOutput
 import com.fuseki.mcpheekeyboard.knowledge.PersonalFormIndex
 import com.fuseki.mcpheekeyboard.knowledge.PersonalKnowledgeSnapshot
 import com.fuseki.mcpheekeyboard.knowledge.PersonalKnowledgeStore
@@ -229,7 +230,8 @@ class KeyboardService :
         val inputGeneration: Long,
     )
 
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val serviceScope =
+        CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + toldWhenNotStored { showTransientNotice("Not done: $it") })
     private val icReadDispatcher: ExecutorCoroutineDispatcher = Executors.newSingleThreadExecutor { r ->
         Thread(r, "mcphee-ic-reader").apply {
             isDaemon = true
@@ -480,7 +482,7 @@ class KeyboardService :
     private var writerReturnJob: Job? = null
     private var writerLaunchJob: Job? = null
     private var transientNoticeJob: Job? = null
-    private var transientNotice: String? = null
+    private val noticeLine = NoticeLine()
     private var inputGeneration: Long = 0L
     private var selectMode = false
     /** The selections the keyboard's own moves and replacements will report; their echoes skip analysis. */
@@ -827,7 +829,7 @@ class KeyboardService :
             activeTapTrace.clear()
             tapStream.enterField("$newPkg/$newFieldId")
             cursorWordContext = null
-            clearTransientNotice(render = false)
+            endNotices()
             resetSelectMode()
             sessionRevertedWords.clear()
             cachedContextWords.clear()
@@ -857,7 +859,7 @@ class KeyboardService :
             pngJob = null
             pngUiState = pngUiState.copy(
                 runningLabel = null,
-                previewFilePath = null,
+                preview = null,
                 errorCode = null,
                 errorMessage = null,
                 disabledWhere = contentWithheldWhere(),
@@ -930,7 +932,7 @@ class KeyboardService :
             prefsStore.pendingRetiredLayoutNotice = null
             layoutChangerOpen = true
             layoutSwitcherBarView?.setCatalogExpanded(true)
-            showTransientNotice("Layout '$retiredNotice' was retired; using ${prefsStore.qwertyDesign.shortLabel}")
+            reportNotice("Layout '$retiredNotice' was retired; using ${prefsStore.qwertyDesign.shortLabel}")
         }
         telemetryRepository?.problem?.value?.let(::showRecordingProblem)
         applyPrefsToViews()
@@ -969,11 +971,11 @@ class KeyboardService :
         maybeAutoShiftAsync()
         scheduleSuggestionRefresh(delayMs = 0L)
         scheduleAnalyze(delayMs = 80L)
-        // Said once, so only while the strip can show it.
-        val stripFree = transientNotice == null && currentFieldDisabledReason == null && !voiceSession.isActive
-        if (stripFree && prefsStore.showSuggestionRow) {
-            personalKnowledgeStore?.takeNotice()?.let(::showTransientNotice)
+        personalKnowledgeStore?.run {
+            openIfRefused()
+            takeNotice()?.let(::reportNotice)
         }
+        showDueReport()
     }
 
     override fun onWindowShown() {
@@ -1163,7 +1165,7 @@ class KeyboardService :
         writerReturnJob?.cancel()
         writerReturnJob = null
         inputGeneration++
-        clearTransientNotice(render = false)
+        endNotices()
         resetSelectMode()
         super.onFinishInputView(finishingInput)
     }
@@ -1251,13 +1253,13 @@ class KeyboardService :
         pngUiState = pngUiState.copy(
             disabledWhere = contentWithheldWhere(),
             runningLabel = null,
-            previewFilePath = null,
+            preview = null,
         )
         closeTelemetrySession(ic = null, captureFinalText = false, closeReason = reason)
     }
 
     private fun showRecordingProblem(problem: RecordingProblem) {
-        if (prefsStore.telemetryEnabled) showTransientNotice(problem.notice)
+        if (prefsStore.telemetryEnabled) reportNotice(problem.notice)
     }
 
     private fun shouldRecordTelemetry(): Boolean =
@@ -1766,6 +1768,7 @@ class KeyboardService :
                 renderUtilityBar()
             }
         }
+        serviceScope.launch { repo.notices.collect(::reportNotice) }
         serviceScope.launch {
             repo.recentClips.collectLatest { clips ->
                 recentClips = clips
@@ -2824,6 +2827,15 @@ class KeyboardService :
         return true
     }
 
+    /** Runs [change] on the saved words, then [saved]. A store that cannot be written ends it, and the row says so. */
+    private fun changeSavedWords(change: (PersonalKnowledgeStore) -> Unit, saved: () -> Unit) {
+        val store = personalKnowledgeStore ?: return
+        serviceScope.launch {
+            change(store)
+            saved()
+        }
+    }
+
     override fun onAddActiveWordToDict(word: String, generation: Long) {
         if (refusePersonalEdit("active_strip_dict_add", "add")) return
         val bindingGen = activeSuggestionBinding?.generation
@@ -2834,29 +2846,12 @@ class KeyboardService :
         val trimmed = word.trim()
         if (trimmed.isEmpty()) return
         val opId = TelemetryIds.newOperationId("da")
-        val pk = personalKnowledgeStore
-        if (pk != null) {
-            pk.addCustomWord(trimmed)
+        changeSavedWords({ it.addCustomWord(trimmed) }) {
             recordCorrectionTelemetry(kind = "dict_add", beforeWord = trimmed, afterWord = trimmed, operationId = opId)
             recordUiTelemetry("active_strip_dict_add", "add", proseSummary = trimmed, operationId = opId)
             showTransientNotice("Added \"$trimmed\"")
             scheduleSuggestionRefresh(delayMs = 0L)
             scheduleAnalyze(delayMs = 0L, force = true)
-            return
-        }
-        val engine = McPheeRuntimeHolder.engineOrNull() ?: return
-        serviceScope.launch {
-            runCatching { engine.addCustomWord(trimmed) }
-                .onSuccess {
-                    refreshDictSummary()
-                    showTransientNotice("Added \"$trimmed\"")
-                    scheduleSuggestionRefresh(delayMs = 0L)
-                    scheduleAnalyze(delayMs = 0L, force = true)
-                }
-                .onFailure { err ->
-                    Log.e(TAG, "ADD_ACTIVE_WORD_TO_DICT_FAILED", err)
-                    showTransientNotice("Failed to add \"$trimmed\"")
-                }
         }
     }
 
@@ -2864,13 +2859,9 @@ class KeyboardService :
         if (refusePersonalEdit("reverted_keep", "keep")) return
         val trimmed = word.trim()
         lastRevertedAutoCorrect = null
-        if (trimmed.isEmpty()) {
-            renderStrip()
-            return
-        }
-        val pk = personalKnowledgeStore
-        if (pk != null) {
-            pk.addCustomWord(trimmed)
+        renderStrip()
+        if (trimmed.isEmpty()) return
+        changeSavedWords({ it.addCustomWord(trimmed) }) {
             recordCorrectionTelemetry(
                 kind = "dict_add",
                 beforeWord = trimmed,
@@ -2881,7 +2872,6 @@ class KeyboardService :
             scheduleSuggestionRefresh(delayMs = 0L)
             scheduleAnalyze(delayMs = 0L, force = true)
         }
-        renderStrip()
     }
 
     override fun onPreferRevertedWord(preferred: String, overWord: String) {
@@ -2889,41 +2879,36 @@ class KeyboardService :
         val toClean = preferred.trim()
         val fromClean = overWord.trim()
         lastRevertedAutoCorrect = null
-        val pk = personalKnowledgeStore
-        if (pk == null || toClean.isEmpty() || fromClean.isEmpty()) {
-            renderStrip()
-            return
-        }
-        pk.addCustomWord(toClean)
-        val (validation, _) = pk.upsertPreferredForm(
-            PreferredFormRule(
-                id = "",
-                from = fromClean,
-                to = toClean,
-                profiles = listOf(currentProfile),
-                mode = PreferredFormRule.MODE_SUGGEST,
-                contextDependent = true,
-            ),
-        )
-        if (validation.valid) {
-            showTransientNotice("Prefer \"$toClean\" over \"$fromClean\" ($currentProfile)")
-            scheduleAnalyze(delayMs = 0L, force = true)
-        } else {
-            val errMsg = validation.errors.firstOrNull()?.message ?: "Style rule conflict"
-            showTransientNotice(errMsg.take(48))
-        }
         renderStrip()
+        if (toClean.isEmpty() || fromClean.isEmpty()) return
+        val rule = PreferredFormRule(
+            id = "",
+            from = fromClean,
+            to = toClean,
+            profiles = listOf(currentProfile),
+            mode = PreferredFormRule.MODE_SUGGEST,
+            contextDependent = true,
+        )
+        var problem: String? = null
+        changeSavedWords({
+            it.addCustomWord(toClean)
+            val (validation, _) = it.upsertPreferredForm(rule)
+            if (!validation.valid) problem = validation.errors.firstOrNull()?.message ?: "Style rule conflict"
+        }) {
+            showTransientNotice(problem ?: "Prefer \"$toClean\" over \"$fromClean\" ($currentProfile)")
+            if (problem == null) scheduleAnalyze(delayMs = 0L, force = true)
+        }
     }
 
     override fun onLongPressSuggestionWord(word: String) {
         if (refusePersonalEdit("suggestion_long_press", "protect")) return
         val trimmed = word.trim()
         if (trimmed.isEmpty()) return
-        val pk = personalKnowledgeStore ?: return
-        pk.addCustomWord(trimmed)
-        showTransientNotice("Protected \"$trimmed\"")
-        scheduleSuggestionRefresh(delayMs = 0L)
-        scheduleAnalyze(delayMs = 0L, force = true)
+        changeSavedWords({ it.addCustomWord(trimmed) }) {
+            showTransientNotice("Protected \"$trimmed\"")
+            scheduleSuggestionRefresh(delayMs = 0L)
+            scheduleAnalyze(delayMs = 0L, force = true)
+        }
     }
 
     override fun onNextWordClicked(word: String, generation: Long) {
@@ -3723,7 +3708,7 @@ class KeyboardService :
     private fun saveVoiceDraft(draft: VoiceDraft?) {
         if (voiceDraftStore.save(draft)) return
         Log.e(TAG, "VOICE_DRAFT_WRITE_FAILED delete=${draft == null}")
-        showTransientNotice(if (draft == null) "Voice draft not deleted from storage" else "Voice draft not saved")
+        reportNotice(if (draft == null) "Voice draft not deleted from storage" else "Voice draft not saved")
     }
 
     /**
@@ -3800,7 +3785,7 @@ class KeyboardService :
             drawerMode = DrawerMode.KEYS
             syncDrawerVisibility()
         }
-        clearTransientNotice(render = false)
+        takeNoticeAway()
         val recoveredDraft = voiceDraftStore.draft
         if (recoveredDraft != null) {
             // Nothing records which field an earlier process's draft was spoken for, so it opens
@@ -4001,9 +3986,10 @@ class KeyboardService :
             return keepOnDeck("Nothing inserted; dictation kept")
         }
 
-        if (!voiceDraftStore.moveDraftToLast(VoiceSegment(spoken, withheld = withheld))) {
+        val kept = voiceDraftStore.moveDraftToLast(VoiceSegment(spoken, withheld = withheld))
+        if (!kept) {
             Log.e(TAG, "VOICE_DRAFT_WRITE_FAILED move=true")
-            showTransientNotice("Voice draft not deleted from storage")
+            reportNotice("Voice draft not deleted from storage")
         }
         recordVoiceDictation(finished, outcome.code, outcome.errorCode, operationId, insertedAtMs = System.currentTimeMillis())
         if (outcome == TextEditPlanner.ReplacementOutcome.APPLIED) {
@@ -4021,7 +4007,7 @@ class KeyboardService :
                 )
             }
         } else {
-            showTransientNotice("Insert not verified; kept as last dictation")
+            showTransientNotice(if (kept) "Insert not verified; kept as last dictation" else "Insert not verified")
         }
         currentFieldLooksEmpty = false
         shiftState.onCharacterCommitted()
@@ -4033,7 +4019,7 @@ class KeyboardService :
     }
 
     override fun onDismissTransientNotice() {
-        clearTransientNotice(render = true)
+        nextNotice()
     }
 
     // ---- McpheePanelView.Listener ----
@@ -4155,21 +4141,11 @@ class KeyboardService :
 
     override fun onAddCustomWord(word: String) {
         if (refusePersonalEdit("panel_dict", "add")) return
-        val pk = personalKnowledgeStore
-        if (pk != null) {
-            pk.addCustomWord(word)
+        changeSavedWords({ it.addCustomWord(word) }) {
             val opId = TelemetryIds.newOperationId("da")
             recordCorrectionTelemetry(kind = "dict_add", beforeWord = word, afterWord = word, operationId = opId)
             recordUiTelemetry("panel_dict", "add", proseSummary = word, operationId = opId)
             scheduleAnalyze(delayMs = 0L, force = true)
-            return
-        }
-        val engine = McPheeRuntimeHolder.engineOrNull() ?: return
-        serviceScope.launch {
-            runCatching { engine.addCustomWord(word) }
-                .onFailure { Log.e(TAG, "addCustomWord failed: ${it.javaClass.simpleName}") }
-            refreshDictSummary()
-            scheduleAnalyze(delayMs = 0L)
         }
     }
 
@@ -4183,74 +4159,34 @@ class KeyboardService :
     override fun onRemoveCustomWord(word: String) {
         if (refusePersonalEdit("panel_dict", "remove")) return
         recordUiTelemetry("panel_dict", "remove", proseSummary = word)
-        val pk = personalKnowledgeStore
-        if (pk != null) {
-            pk.removeCustomWord(word)
+        changeSavedWords({ it.removeCustomWord(word) }) {
             scheduleAnalyze(delayMs = 0L, force = true)
-            return
-        }
-        val engine = McPheeRuntimeHolder.engineOrNull() ?: return
-        serviceScope.launch {
-            runCatching { engine.removeCustomWord(word) }
-                .onFailure { Log.e(TAG, "removeCustomWord failed: ${it.javaClass.simpleName}") }
-            refreshDictSummary()
-            scheduleAnalyze(delayMs = 0L)
         }
     }
 
     override fun onIgnoreWord(word: String) {
         if (refusePersonalEdit("panel_dict", "ignore")) return
-        val pk = personalKnowledgeStore
-        if (pk != null) {
-            pk.ignoreWord(word)
+        changeSavedWords({ it.ignoreWord(word) }) {
             val opId = TelemetryIds.newOperationId("di")
             recordCorrectionTelemetry(kind = "dict_ignore", beforeWord = word, afterWord = word, operationId = opId)
             recordUiTelemetry("panel_dict", "ignore", proseSummary = word, operationId = opId)
             scheduleAnalyze(delayMs = 0L, force = true)
-            return
-        }
-        val engine = McPheeRuntimeHolder.engineOrNull() ?: return
-        serviceScope.launch {
-            runCatching { engine.ignoreWord(word) }
-                .onFailure { Log.e(TAG, "ignoreWord failed: ${it.javaClass.simpleName}") }
-            refreshDictSummary()
-            scheduleAnalyze(delayMs = 0L)
         }
     }
 
     override fun onUnignoreWord(word: String) {
         if (refusePersonalEdit("panel_dict", "unignore")) return
         recordUiTelemetry("panel_dict", "unignore", proseSummary = word)
-        val pk = personalKnowledgeStore
-        if (pk != null) {
-            pk.unignoreWord(word)
+        changeSavedWords({ it.unignoreWord(word) }) {
             scheduleAnalyze(delayMs = 0L, force = true)
-            return
-        }
-        val engine = McPheeRuntimeHolder.engineOrNull() ?: return
-        serviceScope.launch {
-            runCatching { engine.unignoreWord(word) }
-                .onFailure { Log.e(TAG, "unignoreWord failed: ${it.javaClass.simpleName}") }
-            refreshDictSummary()
-            scheduleAnalyze(delayMs = 0L)
         }
     }
 
     override fun onUnignoreAll() {
         if (refusePersonalEdit("panel_dict", "unignore_all")) return
         recordUiTelemetry("panel_dict", "unignore_all")
-        val pk = personalKnowledgeStore
-        if (pk != null) {
-            pk.unignoreAll()
+        changeSavedWords({ it.unignoreAll() }) {
             scheduleAnalyze(delayMs = 0L, force = true)
-            return
-        }
-        val engine = McPheeRuntimeHolder.engineOrNull() ?: return
-        serviceScope.launch {
-            runCatching { engine.unignoreAll() }
-                .onFailure { Log.e(TAG, "unignoreAll failed: ${it.javaClass.simpleName}") }
-            refreshDictSummary()
-            scheduleAnalyze(delayMs = 0L)
         }
     }
 
@@ -4267,39 +4203,19 @@ class KeyboardService :
 
     override fun onMarkNotRare(word: String) {
         if (refusePersonalEdit("panel_dict", "mark_not_rare")) return
-        val pk = personalKnowledgeStore
-        if (pk != null) {
-            pk.markNotRare(word)
+        changeSavedWords({ it.markNotRare(word) }) {
             val opId = TelemetryIds.newOperationId("nr")
             recordCorrectionTelemetry(kind = "dict_not_rare", beforeWord = word, afterWord = word, operationId = opId)
             recordUiTelemetry("panel_dict", "mark_not_rare", proseSummary = word, operationId = opId)
             scheduleAnalyze(delayMs = 0L, force = true)
-            return
-        }
-        val engine = McPheeRuntimeHolder.engineOrNull() ?: return
-        serviceScope.launch {
-            runCatching { engine.markNotRare(word) }
-                .onFailure { Log.e(TAG, "markNotRare failed: ${it.javaClass.simpleName}") }
-            refreshDictSummary()
-            scheduleAnalyze(delayMs = 0L)
         }
     }
 
     override fun onUnmarkNotRare(word: String) {
         if (refusePersonalEdit("panel_dict", "unmark_not_rare")) return
         recordUiTelemetry("panel_dict", "unmark_not_rare", proseSummary = word)
-        val pk = personalKnowledgeStore
-        if (pk != null) {
-            pk.unmarkNotRare(word)
+        changeSavedWords({ it.unmarkNotRare(word) }) {
             scheduleAnalyze(delayMs = 0L, force = true)
-            return
-        }
-        val engine = McPheeRuntimeHolder.engineOrNull() ?: return
-        serviceScope.launch {
-            runCatching { engine.unmarkNotRare(word) }
-                .onFailure { Log.e(TAG, "unmarkNotRare failed: ${it.javaClass.simpleName}") }
-            refreshDictSummary()
-            scheduleAnalyze(delayMs = 0L)
         }
     }
 
@@ -4827,10 +4743,14 @@ class KeyboardService :
         startActivity(intent)
     }
 
+    private fun saveImageConfig(imageGen: ImageGenConfig) {
+        val updated = latestLlmConfig.copy(imageGen = imageGen)
+        latestLlmConfig = updated
+        serviceScope.launch { llmConfigStore?.save(updated) }
+    }
+
     private fun reloadLlmConfig() {
-        if (!isUserUnlocked()) return
-        val store = llmConfigStore ?: LlmConfigStore(this).also { llmConfigStore = it }
-        latestLlmConfig = store.load()
+        latestLlmConfig = (llmConfigStore ?: return).load()
         aiUiState = aiUiState.copy(
             config = latestLlmConfig,
             disabledWhere = contentWithheldWhere(),
@@ -4896,12 +4816,10 @@ class KeyboardService :
             localStyle = imgCfg.localStyle.copy(cardSize = cardSize),
             aspectRatio = cardSize.aiAspectRatio,
         )
-        val updatedFull = latestLlmConfig.copy(imageGen = updatedImg)
-        (llmConfigStore ?: LlmConfigStore(this).also { llmConfigStore = it }).save(updatedFull)
-        latestLlmConfig = updatedFull
+        saveImageConfig(updatedImg)
         pngUiState = pngUiState.copy(config = updatedImg, errorCode = null, errorMessage = null)
         renderUi()
-        if (pngUiState.mode == McpheePanelView.PngMode.LOCAL && pngUiState.previewFilePath != null) {
+        if (pngUiState.mode == McpheePanelView.PngMode.LOCAL && pngUiState.preview != null) {
             val activePreset = lastPngLocalPreset ?: com.fuseki.mcpheekeyboard.image.LocalHandwritingPresets.ALL.first()
             onPngRunLocalPreset(activePreset)
         }
@@ -4914,9 +4832,7 @@ class KeyboardService :
         val all = ImageProvider.entries
         val next = all[(all.indexOf(imgCfg.activeProvider) + 1) % all.size]
         val updatedImg = imgCfg.copy(activeProvider = next)
-        val updatedFull = latestLlmConfig.copy(imageGen = updatedImg)
-        (llmConfigStore ?: LlmConfigStore(this).also { llmConfigStore = it }).save(updatedFull)
-        latestLlmConfig = updatedFull
+        saveImageConfig(updatedImg)
         pngUiState = pngUiState.copy(config = updatedImg, errorCode = null, errorMessage = null)
         renderUi()
     }
@@ -4938,9 +4854,7 @@ class KeyboardService :
             return
         }
         val updatedImg = imgCfg.copy(localStyle = style)
-        val updatedFull = latestLlmConfig.copy(imageGen = updatedImg)
-        (llmConfigStore ?: LlmConfigStore(this).also { llmConfigStore = it }).save(updatedFull)
-        latestLlmConfig = updatedFull
+        saveImageConfig(updatedImg)
 
         lastPngLocalPreset = preset
         lastPngAiPrompt = null
@@ -4957,7 +4871,7 @@ class KeyboardService :
         pngJob = serviceScope.launch {
             val res = withContext(Dispatchers.Default) {
                 runCatching {
-                    LocalHandwritingRenderer.renderToPng(
+                    LocalHandwritingRenderer.render(
                         context = this@KeyboardService,
                         text = snapshot.targetText,
                         style = style,
@@ -4970,12 +4884,7 @@ class KeyboardService :
                 Log.i(TAG, "PNG_LOCAL_OK preset=${preset.id} dims=${out.widthPx}x${out.heightPx} ms=${out.durationMs}")
                 pngUiState = pngUiState.copy(
                     runningLabel = null,
-                    previewFilePath = out.file.absolutePath,
-                    previewWidthPx = out.widthPx,
-                    previewHeightPx = out.heightPx,
-                    previewEngineLabel = out.engineLabel,
-                    previewStyleLabel = out.styleLabel,
-                    previewLatencyMs = out.durationMs,
+                    preview = out,
                     errorCode = null,
                     errorMessage = null,
                 )
@@ -5044,28 +4953,29 @@ class KeyboardService :
             pngJob = null
             when (result) {
                 is ImageGenResult.Success -> {
-                    val file = withContext(Dispatchers.IO) {
-                        PngStorageHelper.savePngBytes(
-                            context = this@KeyboardService,
-                            pngBytes = result.pngBytes,
-                            stem = "ai_${result.provider.id}_${preset.id}",
-                        )
-                    }
                     Log.i(
                         TAG,
                         "PNG_AI_OK provider=${result.provider.id} model=${result.model} dims=${result.widthPx}x${result.heightPx} ms=${result.latencyMs}",
                     )
+                    val picture = RenderedPngOutput(
+                        pngBytes = result.pngBytes,
+                        widthPx = result.widthPx,
+                        heightPx = result.heightPx,
+                        durationMs = result.latencyMs,
+                        engineLabel = "${result.provider.shortLabel} \u00b7 ${result.model}",
+                        styleLabel = preset.label,
+                        isAiGenerated = true,
+                        store = { PngStorageHelper.savePngBytes(this@KeyboardService, it, "ai_${result.provider.id}_${preset.id}") },
+                    )
                     pngUiState = pngUiState.copy(
                         runningLabel = null,
-                        previewFilePath = file.absolutePath,
-                        previewWidthPx = result.widthPx,
-                        previewHeightPx = result.heightPx,
-                        previewEngineLabel = "${result.provider.shortLabel} \u00b7 ${result.model}",
-                        previewStyleLabel = preset.label,
-                        previewLatencyMs = result.latencyMs,
+                        preview = picture,
                         errorCode = null,
                         errorMessage = null,
                     )
+                    renderUi()
+                    // It was paid for, so it is stored whether it is used or not.
+                    serviceScope.launch(toldWhenNotStored { reportNotice("Picture not stored: $it") }) { storedFile(picture) }
                 }
                 is ImageGenResult.Error -> {
                     Log.w(
@@ -5078,9 +4988,9 @@ class KeyboardService :
                         errorMessage = result.userMessage,
                         errorRetryable = result.retryable,
                     )
+                    renderUi()
                 }
             }
-            renderUi()
         }
     }
 
@@ -5091,41 +5001,42 @@ class KeyboardService :
         renderUi()
     }
 
+    /** Hands the file of the picture shown to [use]. A picture is stored when it is first used. */
+    private fun usePngResult(use: suspend (RenderedPngOutput, java.io.File) -> Unit) {
+        val picture = pngUiState.preview ?: return
+        serviceScope.launch { use(picture, storedFile(picture)) }
+    }
+
+    private suspend fun storedFile(picture: RenderedPngOutput): java.io.File = withContext(Dispatchers.IO) { picture.file }
+
     override fun onPngInsertResult() {
-        val path = pngUiState.previewFilePath ?: return
-        val file = java.io.File(path)
-        val ok = commitPngFile(file, pngUiState.previewStyleLabel ?: "Handwritten PNG")
-        if (ok) {
-            drawerMode = DrawerMode.KEYS
-            syncDrawerVisibility()
-            renderUi()
+        val ic = currentInputConnection
+        usePngResult { picture, file ->
+            if (currentInputConnection === ic && commitPngFile(file, picture.styleLabel)) {
+                drawerMode = DrawerMode.KEYS
+                syncDrawerVisibility()
+                renderUi()
+            }
         }
     }
 
-    override fun onPngCopyResult() {
-        val path = pngUiState.previewFilePath ?: return
-        val ok = PngStorageHelper.copyPngToClipboard(this, java.io.File(path), clipboardRepository)
+    override fun onPngCopyResult() = usePngResult { _, file ->
+        val ok = PngStorageHelper.copyPngToClipboard(this, file, clipboardRepository)
         showTransientNotice(if (ok) "Copied PNG to clipboard" else "Failed to copy PNG")
     }
 
-    override fun onPngShareResult() {
-        val path = pngUiState.previewFilePath ?: return
-        val chooser = PngStorageHelper.buildShareIntent(this, java.io.File(path)) ?: run {
+    override fun onPngShareResult() = usePngResult { _, file ->
+        val chooser = PngStorageHelper.buildShareIntent(this, file)
+        if (chooser == null) {
             showTransientNotice("Could not prepare PNG share")
-            return
+        } else {
+            startActivity(chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }
-        chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        startActivity(chooser)
     }
 
-    override fun onPngSaveResult() {
-        val path = pngUiState.previewFilePath ?: return
-        serviceScope.launch {
-            val saved = withContext(Dispatchers.IO) {
-                PngStorageHelper.saveToPicturesGallery(this@KeyboardService, java.io.File(path))
-            }
-            showTransientNotice(if (saved != null) "Saved PNG to Pictures/McPheeNotes" else "Failed to save PNG")
-        }
+    override fun onPngSaveResult() = usePngResult { _, file ->
+        val saved = withContext(Dispatchers.IO) { PngStorageHelper.saveToPicturesGallery(this@KeyboardService, file) }
+        showTransientNotice(if (saved != null) "Saved PNG to Pictures/McPheeNotes" else "Failed to save PNG")
     }
 
     override fun onPngRetry() {
@@ -5139,7 +5050,7 @@ class KeyboardService :
 
     override fun onPngDiscardResult() {
         pngUiState = pngUiState.copy(
-            previewFilePath = null,
+            preview = null,
             errorCode = null,
             errorMessage = null,
         )
@@ -5334,35 +5245,19 @@ class KeyboardService :
 
     override fun onTogglePinClip(clip: ClipItem) {
         val repo = clipboardRepository ?: return
-        serviceScope.launch {
-            runCatching { repo.togglePinned(clip.id) }
-                .onFailure { err ->
-                    Log.e(TAG, "CLIP_PIN_FAILED err=${err.javaClass.simpleName}")
-                    showTransientNotice("Could not update pin")
-                }
-        }
+        serviceScope.launch { repo.togglePinned(clip.id) }
     }
 
     override fun onDeleteClip(clip: ClipItem) {
         val repo = clipboardRepository ?: return
-        serviceScope.launch {
-            runCatching { repo.deleteClip(clip.id) }
-                .onFailure { err ->
-                    Log.e(TAG, "CLIP_DELETE_FAILED err=${err.javaClass.simpleName}")
-                    showTransientNotice("Could not delete clip")
-                }
-        }
+        serviceScope.launch { repo.deleteClip(clip.id) }
     }
 
     override fun onClearUnpinnedClips() {
         val repo = clipboardRepository ?: return
         serviceScope.launch {
-            runCatching { repo.clearUnpinned() }
-                .onSuccess { showTransientNotice("Cleared unpinned clips") }
-                .onFailure { err ->
-                    Log.e(TAG, "CLIP_CLEAR_FAILED err=${err.javaClass.simpleName}")
-                    showTransientNotice("Could not clear clips")
-                }
+            repo.clearUnpinned()
+            showTransientNotice("Cleared unpinned clips")
         }
     }
 
@@ -5434,30 +5329,19 @@ class KeyboardService :
             }
         }
         serviceScope.launch {
-            runCatching { repo.savePhrase(shortcut, body) }
-                .onSuccess {
-                    val msg = if (shortcut.isNotEmpty()) "$noticePrefix ($shortcut)" else noticePrefix
-                    showTransientNotice(msg)
-                }
-                .onFailure { err ->
-                    Log.e(TAG, "PHRASE_SAVE_FAILED", err)
-                    showTransientNotice("Failed to save phrase")
-                }
+            repo.savePhrase(shortcut, body)
+            showTransientNotice(if (shortcut.isNotEmpty()) "$noticePrefix ($shortcut)" else noticePrefix)
         }
     }
 
     override fun onTogglePinPhrase(phrase: PhraseItem) {
         val repo = clipboardRepository ?: return
-        serviceScope.launch {
-            repo.togglePhrasePinned(phrase.id)
-        }
+        serviceScope.launch { repo.togglePhrasePinned(phrase.id) }
     }
 
     override fun onDeletePhrase(phrase: PhraseItem) {
         val repo = clipboardRepository ?: return
-        serviceScope.launch {
-            repo.deletePhrase(phrase.id)
-        }
+        serviceScope.launch { repo.deletePhrase(phrase.id) }
     }
 
     // ---- UnifiedToolAreaView.Listener (edit & utility actions) ----
@@ -5516,7 +5400,7 @@ class KeyboardService :
             return
         }
 
-        clearTransientNotice(render = false)
+        takeNoticeAway()
         composingWord.finish(ic)
         val session = editSession.token()
         val generation = inputGeneration
@@ -7727,30 +7611,62 @@ class KeyboardService :
         keyboardView?.setSelectMode(false)
     }
 
-    /** Shown on the voice deck when it is open, else among the suggestions; without either row, as a toast. */
+    /** The answer to what was just done, at once. */
     private fun showTransientNotice(message: String) {
-        if (!prefsStore.showSuggestionRow && voiceDeckMode() != VoiceDeckMode.DECK) {
-            android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_SHORT).show()
-            return
-        }
-        transientNoticeJob?.cancel()
-        transientNotice = message
+        if (toastWithoutRow(message)) return
+        noticeLine.answer(message)
+        timeNotice()
         renderStrip()
-        transientNoticeJob = serviceScope.launch {
-            delay(TRANSIENT_NOTICE_MS)
-            transientNotice = null
-            transientNoticeJob = null
-            renderStrip()
+    }
+
+    /** What nobody asked for: it waits for its turn, and for the keyboard to be in view. */
+    private fun reportNotice(message: String) {
+        if (toastWithoutRow(message)) return
+        noticeLine.report(message)
+        showDueReport()
+    }
+
+    /** Notices stand on the voice deck when it is open, else beside the suggestions; without either row they are toasts. */
+    private fun toastWithoutRow(message: String): Boolean {
+        val rowless = !prefsStore.showSuggestionRow && voiceDeckMode() != VoiceDeckMode.DECK
+        if (rowless) android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_SHORT).show()
+        return rowless
+    }
+
+    private fun showDueReport() {
+        if (isInputViewShown && noticeLine.shown == null && !noticeLine.isIdle) nextNotice()
+    }
+
+    private fun nextNotice() {
+        noticeLine.next()
+        timeNotice()
+        renderStrip()
+    }
+
+    /** Gives the notice its time, after which the next one follows. */
+    private fun timeNotice() {
+        transientNoticeJob?.cancel()
+        transientNoticeJob = if (noticeLine.isIdle) {
+            null
+        } else {
+            serviceScope.launch {
+                delay(TRANSIENT_NOTICE_MS)
+                nextNotice()
+            }
         }
     }
 
-    private fun clearTransientNotice(render: Boolean) {
+    /** Something new begins in its place. */
+    private fun takeNoticeAway() {
+        noticeLine.takeAway()
+        timeNotice()
+    }
+
+    /** Another field, or a hidden keyboard: what is due comes with the next showing. */
+    private fun endNotices() {
+        noticeLine.takeAway()
         transientNoticeJob?.cancel()
         transientNoticeJob = null
-        if (transientNotice != null) {
-            transientNotice = null
-            if (render) renderStrip()
-        }
     }
 
     private fun handleNavKey(
@@ -8386,7 +8302,7 @@ class KeyboardService :
             activeClipPanel = drawerMode == DrawerMode.CLIPBOARD,
             activeLayoutChanger = drawerMode == DrawerMode.KEYS && layoutChangerOpen,
             activeLayoutCode = effectiveQwertyDesign().chipCode,
-            transientNotice = transientNotice,
+            transientNotice = noticeLine.shown,
             voiceSession = shownVoiceSession(),
             hasLastDictation = voiceSession.isActive && voiceDraftStore.lastDictation != null,
             swipeAlternatives = lastSwipeState?.alternatives.orEmpty(),

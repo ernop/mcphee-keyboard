@@ -18,6 +18,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.io.IOException
 
 /** Saved words and rules that cannot be read stay on the phone and are named; typing and saving go on. */
 class UnreadableKnowledgeTest {
@@ -99,6 +100,31 @@ class UnreadableKnowledgeTest {
         assertEquals(1, reads)
     }
 
+    /** On a full phone the file cannot be opened. The keyboard starts all the same, and takes the words up later. */
+    @Test
+    fun aRefusedOpeningIsSaidAndTheNextOneReadsAll() {
+        var full = true
+        var reads = 0
+        val refused = ReplaceableDatabase(keeper) { if (full) throw IOException("no space") else reads++ }
+        refused.open()
+        assertEquals("IOException", refused.unopened)
+        assertEquals(
+            "Saved words not in use: IOException",
+            unreadableNotice(refused.unopened, fileReplaced = false, PersonalKnowledgeSnapshot()),
+        )
+        full = false
+        refused.open()
+        assertNull(refused.unopened)
+        refused.open()
+        assertEquals("read once", 1, reads)
+    }
+
+    @Test
+    fun anOpeningThatFailsForAnotherReasonIsNotHidden() {
+        val broken = ReplaceableDatabase(keeper) { error("no such column") }
+        assertEquals("no such column", runCatching { broken.open() }.exceptionOrNull()?.message)
+    }
+
     @Test
     fun anyOtherFailureGoesThroughAndTheTaskIsNotRepeated() {
         save("zorbly")
@@ -152,11 +178,11 @@ class UnreadableKnowledgeTest {
     @Test
     fun theOwnerReadsWhatIsUnreadableAndWhatBecameOfIt() {
         val fine = PersonalKnowledgeSnapshot(customWords = mapOf("zorbly" to "Zorbly"))
-        assertNull(unreadableNotice(fileReplaced = false, fine))
+        assertNull(unreadableNotice(unopened = null, fileReplaced = false, fine))
         assertEquals(emptyList<String>(), unreadableStatus(emptyList(), fine))
 
         val damaged = folder.newFile("words.damaged-7.db").apply { writeBytes(ByteArray(3 * 1024)) }
-        assertEquals("Saved words damaged: old file kept, new one in use", unreadableNotice(fileReplaced = true, fine))
+        assertEquals("Saved words damaged: old file kept, new one in use", unreadableNotice(unopened = null, fileReplaced = true, fine))
         assertEquals(listOf("Damaged word database kept: words.damaged-7.db (3 KB)"), unreadableStatus(listOf(damaged), fine))
 
         val inPart = fine.copy(
@@ -164,7 +190,7 @@ class UnreadableKnowledgeTest {
             unreadableOldLists = listOf("ignored words"),
         )
         val entries = "Cannot be read, but kept: rule \"grey-gray\", old list of ignored words"
-        assertEquals(entries, unreadableNotice(fileReplaced = false, inPart))
+        assertEquals(entries, unreadableNotice(unopened = null, fileReplaced = false, inPart))
         assertEquals(listOf(entries), unreadableStatus(emptyList(), inPart))
     }
 
@@ -172,14 +198,15 @@ class UnreadableKnowledgeTest {
     fun theStoreKeepsADamagedFileAndTakesNothingUnreadableForEmpty() {
         val store = source("knowledge/PersonalKnowledgeStore.kt")
         assertTrue("SQLiteOpenHelper(appContext, DB_NAME, null, DB_VERSION, damaged)" in store)
-        assertTrue("database.work" in store.body("    init {"))
+        assertTrue("open()" in store.body("    init {"))
+        assertTrue("database.open()" in store.body("    private fun open("))
         assertTrue("database.work" in store.body("    private fun mutateLocked("))
         assertEquals(emptyList<String>(), Regex("""decodeFromString\S*""").findAll(store).map { it.value }.toList())
     }
 
     @Test
     fun theKeyboardAndSettingsShowIt() {
-        assertTrue("takeNotice()?.let(::showTransientNotice)" in source("KeyboardService.kt").body("    override fun onStartInputView("))
+        assertTrue("takeNotice()?.let(::reportNotice)" in source("KeyboardService.kt").body("    override fun onStartInputView("))
         val settings = source("SettingsActivity.kt")
         assertTrue("unreadableLines()" in settings.body("    private fun renderRuntimeStates("))
         assertTrue("snap.unreadableRules" in settings.body("    private fun showPersonalStyleGuideDialog("))

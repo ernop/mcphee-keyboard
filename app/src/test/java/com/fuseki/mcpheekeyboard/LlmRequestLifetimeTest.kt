@@ -108,7 +108,7 @@ class LlmRequestLifetimeTest {
     fun everyPlaceThatAsksAModelOffersCancel() {
         val src = listOf(File("src/main/java"), File("app/src/main/java")).first { it.isDirectory }
             .resolve("com/fuseki/mcpheekeyboard")
-        val asks = Regex("""(\w+Job) = \w+Scope\.launch \{\s+val \w+ = LlmClient\.(\w+)\(""")
+        val asks = Regex("""(\w+Job) = \w*[sS]cope\.launch \{\s+val \w+ = LlmClient\.(\w+)\(""")
         val places = src.walk().filter { it.extension == "kt" }.flatMap { file ->
             val text = file.readText()
             assertEquals(file.name, asks.findAll(text).count(), Regex("""LlmClient\.(runAction|runRawPrompt|testConnection)\(""").findAll(text).count())

@@ -29,7 +29,6 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.lifecycleScope
 import com.fuseki.mcpheekeyboard.PrefsStore
 import com.fuseki.mcpheekeyboard.R
 import com.fuseki.mcpheekeyboard.image.HandwritingHandoff
@@ -38,6 +37,7 @@ import com.fuseki.mcpheekeyboard.knowledge.PersonalKnowledgeStore
 import com.fuseki.mcpheekeyboard.mcphee.McPheeIssue
 import com.fuseki.mcpheekeyboard.mcphee.McPheeRuntimeHolder
 import com.fuseki.mcpheekeyboard.mcphee.SpaceCleaner
+import com.fuseki.mcpheekeyboard.storingScope
 import com.fuseki.mcpheekeyboard.swipe.SwipeEngineHolder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -68,6 +68,7 @@ class WritingComposerActivity : AppCompatActivity() {
         }
     }
 
+    private val scope = storingScope()
     private lateinit var prefsStore: PrefsStore
     private lateinit var archiveStore: WritingArchiveStore
 
@@ -132,7 +133,7 @@ class WritingComposerActivity : AppCompatActivity() {
         ActivityResultContracts.CreateDocument("text/markdown"),
     ) { uri ->
         if (uri == null) return@registerForActivityResult
-        lifecycleScope.launch {
+        scope.launch {
             val md = withContext(Dispatchers.IO) {
                 WritingArchiveHelper.exportMarkdown(archiveStore.listEntries(limit = 5_000))
             }
@@ -644,14 +645,11 @@ class WritingComposerActivity : AppCompatActivity() {
     }
 
     private fun reloadArchiveList(query: String) {
-        lifecycleScope.launch {
-            val entries = withContext(Dispatchers.IO) { archiveStore.listEntries(query = query) }
-            val modeMsg = if (prefsStore.writingArchiveEnabled) {
-                "Auto-archive ON · ${entries.size} saved entries (local device SQLite)"
-            } else {
-                "Auto-archive OFF · ${entries.size} manually saved entries (toggle Archive pill to auto-save)"
+        scope.launch {
+            val (entries, saved) = withContext(Dispatchers.IO) {
+                archiveStore.listEntries(query = query) to archiveStore.countEntries()
             }
-            archiveStatusText.text = modeMsg
+            archiveStatusText.text = WritingArchiveHelper.statusText(prefsStore.writingArchiveEnabled, saved, entries.size)
             archiveListContainer.removeAllViews()
             if (entries.isEmpty()) {
                 val empty = TextView(this@WritingComposerActivity).apply {
@@ -714,7 +712,7 @@ class WritingComposerActivity : AppCompatActivity() {
             toggleArchiveView(false)
         }
         val (pinBtn, _) = makePill(if (entry.isPinned) "Unpin" else "Pin", specialColor, textPrimary, bold = false, stroke = borderColor) {
-            lifecycleScope.launch {
+            scope.launch {
                 withContext(Dispatchers.IO) { archiveStore.togglePinned(entry.id) }
                 reloadArchiveList(archiveSearchInput.text?.toString().orEmpty())
             }
@@ -723,7 +721,7 @@ class WritingComposerActivity : AppCompatActivity() {
             shareText(entry.body)
         }
         val (delBtn, _) = makePill("Del", specialColor, errColor, bold = false, stroke = borderColor) {
-            lifecycleScope.launch {
+            scope.launch {
                 withContext(Dispatchers.IO) { archiveStore.deleteEntry(entry.id) }
                 draft.deleted(entry.id)
                 reloadArchiveList(archiveSearchInput.text?.toString().orEmpty())
@@ -748,7 +746,7 @@ class WritingComposerActivity : AppCompatActivity() {
     private fun scheduleAnalysis(delayMs: Long) {
         analyzeJob?.cancel()
         val text = editor.text?.toString().orEmpty()
-        analyzeJob = lifecycleScope.launch {
+        analyzeJob = scope.launch {
             if (delayMs > 0L) delay(delayMs)
             val engine = McPheeRuntimeHolder.engineOrNull() ?: return@launch
             try {
@@ -848,7 +846,7 @@ class WritingComposerActivity : AppCompatActivity() {
             val undecided = SwipeEngineHolder.suggesterOrNull()?.isUndecidedWord(focused.value, presses = emptyList()) == true
             val (dictBtn, _) = makePill("+ Dict", cardColor, textPrimary, bold = false, stroke = borderColor) {
                 val word = focused.value
-                lifecycleScope.launch {
+                scope.launch {
                     withContext(Dispatchers.IO) {
                         PersonalKnowledgeStore.getInstance(this@WritingComposerActivity).addCustomWord(word)
                     }
@@ -857,7 +855,7 @@ class WritingComposerActivity : AppCompatActivity() {
             }
             val (ignBtn, _) = makePill("Ignore", cardColor, textSecondary, bold = false, stroke = borderColor) {
                 val word = focused.value
-                lifecycleScope.launch {
+                scope.launch {
                     withContext(Dispatchers.IO) {
                         PersonalKnowledgeStore.getInstance(this@WritingComposerActivity).ignoreWord(word)
                     }
@@ -896,7 +894,7 @@ class WritingComposerActivity : AppCompatActivity() {
     }
 
     private fun jumpIssue(delta: Int) {
-        lifecycleScope.launch {
+        scope.launch {
             // Right after an edit the positions are still being found.
             analyzeJob?.join()
             val analysis = findings?.analysisOf(editor.text)
@@ -913,7 +911,7 @@ class WritingComposerActivity : AppCompatActivity() {
     private fun runFixAll() {
         val text = editor.text?.toString().orEmpty()
         if (text.isBlank()) return
-        lifecycleScope.launch {
+        scope.launch {
             val engine = McPheeRuntimeHolder.engineOrNull() ?: return@launch
             val plan = engine.planLocalFix(text, profile = activeProfile)
             if (editor.text?.toString() != text) {
@@ -1047,7 +1045,7 @@ class WritingComposerActivity : AppCompatActivity() {
     private fun scheduleAutoArchive() {
         autoArchiveJob?.cancel()
         if (!prefsStore.writingArchiveEnabled) return
-        autoArchiveJob = lifecycleScope.launch {
+        autoArchiveJob = scope.launch {
             delay(1_800L)
             if (!prefsStore.writingArchiveEnabled) return@launch
             saveDraftNow(showToast = false, requireAutoEnabled = true)
@@ -1062,8 +1060,12 @@ class WritingComposerActivity : AppCompatActivity() {
         val prefs = prefsStore
         val store = archiveStore
         val entry = draft.entry
-        // Queued outside the activity, so closing Writer cannot cancel it.
-        val saved = WriterArchiveQueue.process.save(entry) { existingId ->
+        // Queued outside the activity, so closing Writer neither cancels it nor hides that it failed.
+        val app = applicationContext
+        val tell = { problem: String ->
+            app.mainExecutor.execute { Toast.makeText(app, "Draft not saved: $problem", Toast.LENGTH_LONG).show() }
+        }
+        val saved = WriterArchiveQueue.process.save(entry, tell) { existingId ->
             if (requireAutoEnabled && !prefs.writingArchiveEnabled) {
                 null
             } else {
@@ -1076,7 +1078,7 @@ class WritingComposerActivity : AppCompatActivity() {
                 )
             }
         }
-        lifecycleScope.launch {
+        scope.launch {
             saved.await() ?: return@launch
             refreshArchiveBadgeAsync()
             if (showingArchive) reloadArchiveList(archiveSearchInput.text?.toString().orEmpty())
@@ -1085,7 +1087,7 @@ class WritingComposerActivity : AppCompatActivity() {
     }
 
     private fun refreshArchiveBadgeAsync() {
-        lifecycleScope.launch {
+        scope.launch {
             val count = withContext(Dispatchers.IO) { archiveStore.countEntries() }
             archiveTabBtn.text = if (count > 0L) "Archive ($count)" else "Archive"
         }

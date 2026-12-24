@@ -892,6 +892,14 @@
             android:layout_marginVertical="@dimen/spacing_large"
             android:background="@color/key_border" />
 
+        <TextView
+            android:id="@+id/textClipStatus"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="@dimen/spacing_small"
+            android:textColor="@color/text_secondary"
+            android:textSize="13sp" />
+
         <Button
             android:id="@+id/buttonViewHistory"
             android:layout_width="match_parent"

@@ -44,6 +44,14 @@ class UnifiedToolAndWriterTest {
     )
 
     @Test
+    fun theArchiveLineSaysWhatIsSavedAndWhatAListShowsOfIt() {
+        assertEquals("Auto-archive ON \u00b7 92 saved entries", WritingArchiveHelper.statusText(true, 92))
+        assertEquals("Auto-archive OFF \u00b7 1 saved entry", WritingArchiveHelper.statusText(false, 1, shown = 1))
+        assertEquals("Auto-archive ON \u00b7 92 saved entries \u00b7 2 shown", WritingArchiveHelper.statusText(true, 92, shown = 2))
+        assertEquals("Auto-archive ON \u00b7 saved entries cannot be read", WritingArchiveHelper.statusText(true, entries = null))
+    }
+
+    @Test
     fun unifiedToolPlannerPrioritizesPredictionsAndFillsUnusedSpaceWithoutDuplicates() {
         val bf = McPheeBackwardFix(found = true, from = "teh", to = "the")
         val issues = listOf(

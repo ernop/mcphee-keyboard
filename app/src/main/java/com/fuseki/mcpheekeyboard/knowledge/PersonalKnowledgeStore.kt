@@ -377,7 +377,18 @@ class PersonalKnowledgeStore private constructor(
     private val database = ReplaceableDatabase(damaged, ::readAllLocked)
 
     init {
-        synchronized(lock) { database.work { } }
+        open()
+    }
+
+    /** The keyboard starts also when this fails. It then knows no saved words, and says so. */
+    private fun open() {
+        synchronized(lock) { database.open() }
+        if (database.unopened == null) listeners.tell() else noticeDue.set(true)
+    }
+
+    /** For each showing of the keyboard: reads what is saved if the storage has refused it so far. */
+    fun openIfRefused() {
+        if (database.unopened != null) open()
     }
 
     private fun readAllLocked() {
@@ -576,7 +587,7 @@ class PersonalKnowledgeStore private constructor(
 
     /** What the keyboard has to say, once, about saved words or rules that cannot be read. */
     fun takeNotice(): String? =
-        if (noticeDue.getAndSet(false)) unreadableNotice(damaged.generation > 0, snapshot()) else null
+        if (noticeDue.getAndSet(false)) unreadableNotice(database.unopened, damaged.generation > 0, snapshot()) else null
 
     /** Settings' lines about everything here that cannot be read. */
     fun unreadableLines(): List<String> =

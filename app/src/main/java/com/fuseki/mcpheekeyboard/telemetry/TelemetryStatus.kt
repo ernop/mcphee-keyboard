@@ -21,6 +21,5 @@ fun telemetryStatusText(
     }
     val failing = problem?.takeIf { enabled }
         ?.let { "Not recorded since ${formatTime(it.sinceMs)}: ${it.reason} \u00b7 ${it.lost} entries lost" }
-    val damaged = damagedDatabases.map { "Damaged database kept: ${it.name} (${it.length() / 1024} KB)" }
-    return (listOfNotNull(held, failing) + damaged).joinToString("\n")
+    return (listOfNotNull(held, failing) + DamagedDatabaseKeeper.lines(damagedDatabases, "database")).joinToString("\n")
 }

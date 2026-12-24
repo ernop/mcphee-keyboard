@@ -19,6 +19,7 @@ import com.fuseki.mcpheekeyboard.image.ImageGenConfig
 import com.fuseki.mcpheekeyboard.image.ImagePromptPreset
 import com.fuseki.mcpheekeyboard.image.LocalHandwritingPreset
 import com.fuseki.mcpheekeyboard.image.LocalHandwritingPresets
+import com.fuseki.mcpheekeyboard.image.RenderedPngOutput
 import com.fuseki.mcpheekeyboard.llm.LlmAction
 import com.fuseki.mcpheekeyboard.llm.LlmConfig
 import com.fuseki.mcpheekeyboard.mcphee.McPheeAnalysis
@@ -115,12 +116,7 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
         /** Completes "... are disabled": where the field's text may not be used; null when it may. */
         val disabledWhere: String? = null,
         val runningLabel: String? = null,
-        val previewFilePath: String? = null,
-        val previewWidthPx: Int = 0,
-        val previewHeightPx: Int = 0,
-        val previewEngineLabel: String? = null,
-        val previewStyleLabel: String? = null,
-        val previewLatencyMs: Long = 0L,
+        val preview: RenderedPngOutput? = null,
         val errorCode: String? = null,
         val errorMessage: String? = null,
         val errorRetryable: Boolean = false,
@@ -188,7 +184,7 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
     private var currentAiState: AiUiState = AiUiState()
     private var currentPngState: PngUiState = PngUiState()
     private var currentWordChooser: WordChooserState = WordChooserState()
-    private var cachedPngPreviewPath: String? = null
+    private var cachedPngPreview: RenderedPngOutput? = null
     private var cachedPngPreviewBitmap: Bitmap? = null
     private var focusedIssueId: String? = null
     private var targetHeightPx: Int = dp(220)
@@ -790,7 +786,8 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
         }
 
         // Generated PNG preview card with 1-tap Insert PNG / Copy / Share / Save / Studio / Discard
-        if (png.previewFilePath != null) {
+        val preview = png.preview
+        if (preview != null) {
             val prevCard = LinearLayout(context).apply {
                 orientation = VERTICAL
                 setPadding(dp(8), dp(8), dp(8), dp(8))
@@ -799,35 +796,19 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
                     cornerRadius = dp(6).toFloat()
                 }
             }
-            val durStr = if (png.previewLatencyMs >= 1000L) {
-                "%.1fs".format(png.previewLatencyMs / 1000.0)
+            val durStr = if (preview.durationMs >= 1000L) {
+                "%.1fs".format(preview.durationMs / 1000.0)
             } else {
-                "${png.previewLatencyMs}ms"
+                "${preview.durationMs}ms"
             }
             prevCard.addView(TextView(context).apply {
-                text = "${png.previewStyleLabel ?: "PNG"} \u00b7 ${png.previewEngineLabel ?: ""} \u00b7 ${png.previewWidthPx}\u00d7${png.previewHeightPx} \u00b7 $durStr"
+                text = "${preview.styleLabel} \u00b7 ${preview.engineLabel} \u00b7 ${preview.widthPx}\u00d7${preview.heightPx} \u00b7 $durStr"
                 setTextColor(textSecondary)
                 textSize = 11.5f
                 typeface = Typeface.DEFAULT_BOLD
             })
 
-            val bmp = loadCachedPngPreview(png.previewFilePath)
-            if (bmp != null) {
-                val imgView = ImageView(context).apply {
-                    scaleType = ImageView.ScaleType.FIT_CENTER
-                    adjustViewBounds = true
-                    setImageBitmap(bmp)
-                    setOnClickListener { listener?.onPngOpenStudio() }
-                }
-                prevCard.addView(
-                    imgView,
-                    LayoutParams(LayoutParams.MATCH_PARENT, dp(126)).apply {
-                        topMargin = dp(5)
-                        bottomMargin = dp(6)
-                    },
-                )
-            }
-
+            // Above the picture: below it they would lie outside the drawer.
             val actScroll = android.widget.HorizontalScrollView(context).apply {
                 isHorizontalScrollBarEnabled = false
             }
@@ -857,7 +838,24 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
                 pillParams(marginEnd = 0),
             )
             actScroll.addView(actRow)
-            prevCard.addView(actScroll)
+            prevCard.addView(
+                actScroll,
+                LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(5) },
+            )
+
+            val bmp = previewBitmap(preview)
+            if (bmp != null) {
+                val imgView = ImageView(context).apply {
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    adjustViewBounds = true
+                    setImageBitmap(bmp)
+                    setOnClickListener { listener?.onPngOpenStudio() }
+                }
+                prevCard.addView(
+                    imgView,
+                    LayoutParams(LayoutParams.MATCH_PARENT, dp(126)).apply { topMargin = dp(6) },
+                )
+            }
             contentContainer.addView(
                 prevCard,
                 LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) },
@@ -956,24 +954,14 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
         }
     }
 
-    private fun loadCachedPngPreview(path: String): Bitmap? {
-        if (path == cachedPngPreviewPath) {
-            val existing = cachedPngPreviewBitmap
-            if (existing != null && !existing.isRecycled) return existing
-        }
-        val file = java.io.File(path)
-        if (!file.isFile) return null
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(path, bounds)
-        val maxSide = maxOf(bounds.outWidth, bounds.outHeight)
+    private fun previewBitmap(picture: RenderedPngOutput): Bitmap? {
+        if (picture === cachedPngPreview) return cachedPngPreviewBitmap
         var sample = 1
-        while (maxSide / sample > 900) sample *= 2
-        val bmp = BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
-        if (bmp != null) {
-            cachedPngPreviewBitmap?.let { old -> if (old !== bmp && !old.isRecycled) old.recycle() }
-            cachedPngPreviewBitmap = bmp
-            cachedPngPreviewPath = path
-        }
+        while (maxOf(picture.widthPx, picture.heightPx) / sample > 900) sample *= 2
+        val png = picture.pngBytes
+        val bmp = BitmapFactory.decodeByteArray(png, 0, png.size, BitmapFactory.Options().apply { inSampleSize = sample })
+        cachedPngPreview = picture
+        cachedPngPreviewBitmap = bmp
         return bmp
     }
 

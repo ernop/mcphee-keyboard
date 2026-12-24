@@ -2,6 +2,7 @@ package com.fuseki.mcpheekeyboard
 
 import com.fuseki.mcpheekeyboard.writing.WriterArchiveQueue
 import com.fuseki.mcpheekeyboard.writing.WriterDraftSession
+import java.io.IOException
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -12,6 +13,7 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotSame
@@ -42,6 +44,10 @@ class WriterArchiveQueueTest {
     private val queue = WriterArchiveQueue(io)
     private val archive = FakeArchive()
 
+    private val told = Collections.synchronizedList(mutableListOf<String>())
+
+    private fun save(entry: WriterDraftSession.Entry, write: (Long?) -> Long?) = queue.save(entry, { told += it }, write)
+
     @After fun closePool() = io.close()
 
     @Test fun savesQueuedBeforeTheFirstFinishesMakeOneEntryWithTheLatestText() = runBlocking {
@@ -49,15 +55,15 @@ class WriterArchiveQueueTest {
         val firstRunning = CountDownLatch(1)
         val releaseFirst = CountDownLatch(1)
         val idsSeen = Collections.synchronizedList(mutableListOf<Long?>())
-        val first = queue.save(entry) { id ->
+        val first = save(entry) { id ->
             idsSeen += id
             firstRunning.countDown()
             releaseFirst.await()
             archive.save(id, "first")
         }
         firstRunning.await()
-        val second = queue.save(entry) { id -> idsSeen += id; archive.save(id, "second") }
-        val third = queue.save(entry) { id -> idsSeen += id; archive.save(id, "third") }
+        val second = save(entry) { id -> idsSeen += id; archive.save(id, "second") }
+        val third = save(entry) { id -> idsSeen += id; archive.save(id, "third") }
         releaseFirst.countDown()
         assertEquals(1L, first.await())
         assertEquals(1L, second.await())
@@ -71,7 +77,7 @@ class WriterArchiveQueueTest {
     @Test fun aSaveFinishesAfterTheScreenThatAskedForItCloses() = runBlocking {
         val release = CountDownLatch(1)
         val earlierRunning = CountDownLatch(1)
-        val earlier = queue.save(WriterDraftSession.Entry()) { id ->
+        val earlier = save(WriterDraftSession.Entry()) { id ->
             earlierRunning.countDown()
             release.await()
             archive.save(id, "earlier draft")
@@ -79,7 +85,7 @@ class WriterArchiveQueueTest {
         // The earlier save runs off the asking thread.
         earlierRunning.await()
         val entry = WriterDraftSession.Entry()
-        val last = queue.save(entry) { id -> archive.save(id, "final text") }
+        val last = save(entry) { id -> archive.save(id, "final text") }
         val screen = CoroutineScope(Job())
         screen.launch { last.await() }
         screen.cancel()
@@ -95,12 +101,22 @@ class WriterArchiveQueueTest {
         val b = WriterDraftSession.Entry()
         val asking = Thread.currentThread()
         var saving: Thread? = null
-        assertNull(queue.save(a) { saving = Thread.currentThread(); null }.await())
+        assertNull(save(a) { saving = Thread.currentThread(); null }.await())
         assertNotSame(asking, saving)
         assertNull(a.id)
-        queue.save(a) { id -> archive.save(id, "draft A") }
-        assertEquals(2L, queue.save(b) { id -> archive.save(id, "draft B") }.await())
+        save(a) { id -> archive.save(id, "draft A") }
+        assertEquals(2L, save(b) { id -> archive.save(id, "draft B") }.await())
         assertEquals(1L, a.id)
         assertEquals(2, archive.inserts)
+    }
+
+    /** As with full storage: it is told, whoever waits gets an answer, and the keyboard's process goes on. */
+    @Test fun aSaveTheStorageRefusesIsToldAndEndsNothingElse() = runBlocking {
+        val entry = WriterDraftSession.Entry()
+        val refused = save(entry) { throw IOException("write failed") }
+        assertNull(withTimeout(3_000L) { refused.await() })
+        assertNull(entry.id)
+        assertEquals(7L, save(entry) { 7L }.await())
+        assertEquals(listOf("IOException"), told.toList())
     }
 }

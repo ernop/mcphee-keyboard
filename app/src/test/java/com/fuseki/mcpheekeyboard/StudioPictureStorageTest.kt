@@ -97,6 +97,27 @@ class StudioPictureStorageTest {
         assertTrue("$reads", reads.isNotEmpty() && reads.all { "runCatching { " in it })
     }
 
+    /** The same in the keyboard's PNG tab. */
+    @Test
+    fun aPresetTapInThePanelStoresNothingAndAPictureInUseIsStoredInAScopeThatTells() {
+        val preset = ServiceSource.function("onPngRunLocalPreset")
+        assertTrue("LocalHandwritingRenderer.render(" in preset)
+        val storing = ServiceSource.functions.filterValues { Regex("""\.file\b""").containsMatchIn(it) }.keys
+        assertEquals(setOf("storedFile"), storing)
+        val users = ServiceSource.functions.filterValues { "storedFile(picture)" in it }
+        assertEquals(setOf("onPngRunAiPrompt", "usePngResult"), users.keys)
+        for ((name, body) in users) {
+            assertTrue(name, Regex("""serviceScope\.launch.*\{ [^\n]*storedFile\(picture\)""").containsMatchIn(body))
+        }
+    }
+
+    /** An AI picture was paid for: it stands in the panel before the storage is asked, which may refuse it. */
+    @Test
+    fun anAiPictureIsShownBeforeItIsStored() {
+        val run = ServiceSource.function("onPngRunAiPrompt")
+        assertTrue(run.indexOf("preview = picture") in 0 until run.indexOf("storedFile(picture)"))
+    }
+
     /** `getStringExtra` answers null for styled text, and the shared text is lost. */
     @Test
     fun sharedTextIsReadWithItsStylesInEveryScreen() {
