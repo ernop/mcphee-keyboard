@@ -18,6 +18,7 @@ import datetime
 import functools
 import importlib.util
 import json
+import math
 import os
 import random
 import sqlite3
@@ -26,7 +27,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Callable, Counter, Dict, List, NamedTuple, Optional, Tuple, Union
+from typing import Callable, Counter, Dict, Iterable, List, NamedTuple, Optional, Tuple, Union
 
 SCRIPTS = Path(__file__).resolve().parent
 _spec = importlib.util.spec_from_file_location("backfill_personal_dict", SCRIPTS / "backfill-personal-dict.py")
@@ -256,8 +257,8 @@ class Evidence:
     """The accepted words, names and counts an import from the computer would have sent on a given day,
     as `score-typed-words.py` works them out, from what was typed before the day's first session.
 
-    Mail counts from when it was sent. overrides.json records no dates, only when it was last changed:
-    from then on it is known as it stands, and before then not at all."""
+    Mail counts from when it was sent, and not at all when that is unknown. overrides.json records no dates,
+    only the file when it was last changed: from then on it is known as it stands, and before then not at all."""
 
     def __init__(self, pc_db: Path, phone_db: Path, private_dir: Path):
         self.dictionaries = backfill.load_bundled_dictionaries(backfill.ASSETS_DIR)
@@ -285,6 +286,15 @@ class Evidence:
                 "contacts": [row["display"] for row in plan["contact_names"]]}
 
 
+def origins(evidence: Evidence, saved: Optional[Dict[str, List[Tuple[int, str]]]], mornings: List[int]) -> dict:
+    """What the keyboard knew of the user's words besides the text typed on the phone. `mornings` has for each
+    judged word the moment as of which its evidence was collected."""
+    since = evidence.overrides_since
+    return {"mail": evidence.sent_before(max(mornings))[2], "overrides_since_ms": since,
+            "words_with_overrides": sum(since is not None and since < morning for morning in mornings),
+            "saved_on_phone": None if saved is None else sum(map(len, saved.values()))}
+
+
 def day_of(ts: int) -> datetime.date:
     return datetime.datetime.fromtimestamp(ts / 1000).date()
 
@@ -303,7 +313,7 @@ class Replay:
         self.words: Dict[tuple, dict] = {}
         self.groups: Dict[tuple, dict] = {}
         self.count = 0
-        self.first_of_day: Dict[datetime.date, int] = {}
+        self.first_of_day: Dict[datetime.date, int] = {}  # as of when the evidence of a day is collected
         # When the keyboard last read its own records: at the start of a session, at most once a minute.
         self.read_at: Dict[int, int] = {}
         last, layout = 0, None
@@ -496,8 +506,8 @@ class Judged(NamedTuple):
 # What a word costs that Space gets wrong: the seconds it takes longer than one typed right, for each layout
 # family and always over the whole recording, so that two periods are weighed alike. Words that Space gets right
 # cost nothing and are not timed, also when a suggestion was tapped for them.
-#   tap     a suggestion was tapped instead of pressing Space: from the last letter to the first one of the next
-#           word, less the median of that for words typed without Backspace.
+#   tap     a suggestion was tapped instead of pressing Space: the wait before the tap and the one after it, until
+#           the next word begins, each less the median wait before or after Space at words typed without Backspace.
 #   again   the word was fixed after Space, whether Space had changed it or not: from that Space to the Space or
 #           tap behind the last new attempt, where the attempts were the next words typed.
 #   inside  letters were deleted and typed again before Space: from the first letter to Space, less the median
@@ -506,7 +516,6 @@ class Judged(NamedTuple):
 # offered. Where it is offered, it was not always tapped: that costs the average of "tap" and "again" by how
 # often each was done with such words in the recording. "inside" is only reported: Space cannot know that a word
 # will be fixed before it.
-REPAIRS = ("tap", "again", "inside")
 DRAWS = 2000  # for the ranges
 
 
@@ -516,7 +525,8 @@ def timed_repairs(messages: List[typing_log.Message], judged: List[Judged]) -> D
     judged_of = {id(word.case.word): word for word in judged}
     usual: Dict[tuple, List[int]] = collections.defaultdict(list)
     took: List[Tuple[str, str, int, tuple]] = []  # with the key of what is usual
-    found: Dict[str, Dict[str, list]] = {family: {part: [] for part in (*REPAIRS, "offered")} for family in FAMILIES}
+    found: Dict[str, Dict[str, list]] = {
+        family: {part: [] for part in ("before the tap", "after the tap", "again", "inside", "offered")} for family in FAMILIES}
     for message in messages:
         words = sorted(message.words, key=lambda w: w.ts)
         for i, word in enumerate(words):
@@ -525,9 +535,7 @@ def timed_repairs(messages: List[typing_log.Message], judged: List[Judged]) -> D
                 continue
             kind, wrong = known.case.kind, not known.right(known.answer["written"])
             following = words[i + 1] if i + 1 < len(words) else None
-            count = len(typing_log.letters(known.case.meant))
             fixed_later = kind in ("fixed_after", "auto_undone") and wrong
-            straight = kind in ("kept", "auto_kept") and all(op == "+" for op, _ in word.steps)
             if fixed_later and following and following.earlier is word:
                 last = i + 1
                 while last + 1 < len(words) and words[last + 1].earlier is word:
@@ -538,28 +546,33 @@ def timed_repairs(messages: List[typing_log.Message], judged: List[Judged]) -> D
                     found[family]["offered"].append("tap")
                 elif fixed_later and any(map(known.right, word.offered)):
                     found[family]["offered"].append("again")
-            if not word.whole:
-                continue
-            if straight:
-                usual[family, count].append(word.ts - word.first_ts)
-            elif kind == "fixed_inside" and wrong:
-                took.append((family, "inside", word.ts - word.first_ts, (family, count)))
+            waits, typing = {}, word.ts - word.first_ts
+            like = family, len(typing_log.letters(known.case.meant))
+            if word.whole:
+                waits["before"] = word.ts - max(c.press.ts for op, c in word.steps if op == "+")
             if following and following.earlier is None and following.first_ts >= word.ts:
-                gap = following.first_ts - max(c.press.ts for op, c in word.steps if op == "+")
-                if straight:
-                    usual[family, "gap"].append(gap)
-                elif kind == "picked" and wrong:
-                    took.append((family, "tap", gap, (family, "gap")))
-    for family, repair, ms, like in took:
+                waits["after"] = following.first_ts - word.ts
+            if kind == "picked" and wrong:
+                took += [(family, f"{side} the tap", ms, (family, side)) for side, ms in waits.items()]
+            elif kind == "fixed_inside" and wrong and word.whole:
+                took.append((family, "inside", typing, like))
+            elif kind in ("kept", "auto_kept") and word.whole and all(op == "+" for op, _ in word.steps):
+                usual[like].append(typing)
+                for side, ms in waits.items():
+                    usual[family, side].append(ms)
+    for family, part, ms, like in took:
         if usual[like]:
-            found[family][repair].append((ms - statistics.median(usual[like])) / 1000)
+            found[family][part].append((ms - statistics.median(usual[like])) / 1000)
     return found
 
 
 def costs(found: Dict[str, list]) -> Dict[str, float]:
     """The median seconds of each repair (some of these times hold a pause to think), what a wrong word costs
     whose meant form is offered, and the repairs that 100 words need: `to_fix` has the price of every word."""
-    price = {kind: statistics.median(found[kind]) for kind in REPAIRS if found[kind]}
+    price = {}
+    if found["before the tap"] and found["after the tap"]:
+        price["tap"] = statistics.median(found["before the tap"]) + statistics.median(found["after the tap"])
+    price.update((kind, statistics.median(found[kind])) for kind in ("again", "inside") if found[kind])
     if "tap" in price and "again" in price and found["offered"]:
         tapped = found["offered"].count("tap") / len(found["offered"])
         price["offered"] = tapped * price["tap"] + (1 - tapped) * price["again"]
@@ -578,8 +591,11 @@ def with_ranges(found: Dict[str, list]) -> Dict[str, dict]:
     for name, seconds in costs(found).items():
         low, *_, high = statistics.quantiles([price[name] for price in drawn], n=40)
         prices[name] = {"seconds": round(seconds, 2), "range": [round(low, 2), round(high, 2)]}
-        if name in REPAIRS:
-            prices[name]["count"] = len(found[name])
+    # A tap at the end of a message has no word after it.
+    counts = {"tap": min(len(found["before the tap"]), len(found["after the tap"])), "again": len(found["again"]),
+              "inside": len(found["inside"])}
+    for name in prices.keys() & counts.keys():
+        prices[name]["count"] = counts[name]
     return prices
 
 
@@ -623,6 +639,42 @@ def judge(judged: List[Judged]) -> Dict[str, Dict[str, Counter[str]]]:
     return found
 
 
+def against(judged: List[Judged], other: Dict[WordId, dict]) -> Tuple[Dict[str, Dict[str, Counter[str]]], List[dict]]:
+    """This run beside the lines that another one wrote with --candidates, on the words in both, judged by the
+    same meant words. By family and class: how many words are won (only this run writes the meant one) and lost
+    (only the other does), apart for letters that were right, which the wrong run has changed, and for typing
+    mistakes, which it has not corrected. And a line for every word that the two write differently."""
+    found: Dict[str, Dict[str, Counter[str]]] = {
+        family: {kind: collections.Counter() for kind in typing_log.CLASSES} for family in FAMILIES}
+    differing = []
+    for word in judged:
+        there = other.get(id_of(word.case))
+        if there is None:
+            continue
+        line = line_of(word)
+        cell = found[line["family"]][line["class"]]
+        cell["words"] += 1
+        cell["asked_differently"] += any(
+            line[part] != there[part] for part in ("before", "boundary", "previous", "presses", "taken_back"))
+        if line["written"] == there["written"]:
+            continue
+        cell["written_differently"] += 1
+        here_right, there_right = word.right(line["written"]), word.right(there["written"])
+        result = ("both right" if there_right else "won") if here_right else "lost" if there_right else "both wrong"
+        typed_right = word.right(line["typed"])
+        if here_right != there_right:
+            cell[f"{'typed_right' if typed_right else 'mistake'}_{result}"] += 1
+        differing.append({"result": result, "typed_right": typed_right, **{part: line[part] for part in (
+            "family", "class", "session", "ts", "typed", "accepted", "before", "written")}, "written_there": there["written"]})
+    return found, differing
+
+
+def by_chance(won: int, lost: int) -> float:
+    """The exact two-sided sign test: how often as many words split at least as unevenly, each as likely won as lost."""
+    n = won + lost
+    return min(1.0, 2 * sum(math.comb(n, k) for k in range(min(won, lost) + 1)) / 2 ** n)
+
+
 def compare(words: List[Tuple[typing_log.Word, dict]]) -> Dict[int, Counter[str]]:
     """By build: how often the replayed Space writes what the build wrote then, in all and for the words
     the build changed."""
@@ -639,7 +691,7 @@ def compare(words: List[Tuple[typing_log.Word, dict]]) -> Dict[int, Counter[str]
 
 
 def coverage(words: List[typing_log.Word], judged: List[typing_log.Case], left_out: List[Tuple[typing_log.Word, str]],
-             unfinished: List[Tuple[int, str, int]]) -> dict:
+             unfinished: List[typing_log.Attempt]) -> dict:
     """What became of every letter typed in the period, and why words were left out."""
     reasons = {id(word): why for word, why in left_out}
     counts = {part: collections.Counter() for part in ("words", "letters", "words_left_out", "attempts_left_out")}
@@ -650,9 +702,9 @@ def coverage(words: List[typing_log.Word], judged: List[typing_log.Case], left_o
         counts["letters"][part] += sum(op == "+" for op, _ in word.steps)
         if part == "left out":
             counts["words_left_out"][reasons[id(word)]] += 1
-    for _, why, typed in unfinished:
-        counts["letters"]["never ended as a word"] += typed
-        counts["attempts_left_out"][why] += 1
+    for attempt in unfinished:
+        counts["letters"]["never ended as a word"] += attempt.letters
+        counts["attempts_left_out"][attempt.why] += 1
     return counts
 
 
@@ -664,7 +716,7 @@ def in_seconds(price: dict) -> str:
     return f"{price['seconds']:.2f} s ({price['range'][0]:.2f} to {price['range'][1]:.2f})"
 
 
-def report(found, prices, agreement, covered, truth) -> None:
+def report(found, typed, prices, agreement, covered, truth, known) -> None:
     if agreement:
         print("Today's code, knowing what the recorded build knew, against what that build did at Space:")
     for build, n in sorted(agreement.items()):
@@ -676,13 +728,14 @@ def report(found, prices, agreement, covered, truth) -> None:
         total, price = sum(found[family].values(), collections.Counter()), prices[family]
         if not total["words"]:
             continue
-        print("\n" + row(family, "words", "Space writes it", "or it is offered", "wrongly changed", "known words"))
+        print(f"\n{family}, typed from {day_of(typed[family][0])} to {day_of(typed[family][1])}")
+        print(row("", "words", "Space writes it", "or it is offered", "wrongly changed", "known words"))
         for kind, n in (*found[family].items(), ("all", total)):
             if n["words"]:
                 print(row("  " + kind, n["words"], share(n["written"], n["words"]), share(n["offered"], n["words"]),
                           share(n["wrongly_changed"], n["typed_right"]), share(n["known_and_changed"], n["known_and_right"])))
         print("  a repair takes: " + ("; ".join(f"{kind} {in_seconds(price[kind])}, {price[kind]['count']} timed"
-                                                for kind in REPAIRS if kind in price) or "unknown"))
+                                                for kind in ("tap", "again", "inside") if kind in price) or "unknown"))
         if "for_100_words" in price:
             offered = price["offered"]
             print(f"  repairs for 100 words: {in_seconds(price['for_100_words'])}. {total['to_fix_offered']} words to fix with the "
@@ -694,6 +747,22 @@ def report(found, prices, agreement, covered, truth) -> None:
     on_merged_keys = [prices[family].get("again", {"count": 0})["count"] for family in FAMILIES[1:]]
     print(f"The seconds on merged keys are rough: they rest on {on_merged_keys[0]} (ten keys) and {on_merged_keys[1]} "
           "(other merged) words fixed after Space.")
+    mail, since = known["mail"], known["overrides_since_ms"]
+    print("\nBesides the text typed on the phone before the day of a word, the keyboard knew:")
+    if "messages_without_send_time" in mail:
+        print(f"  {mail['messages_used']} sent mails, each from when it was sent. {mail['messages_without_send_time']} without a "
+              "time are left out")
+    else:
+        print("  no sent mail: none is fetched that the import can read")
+    if since:
+        print(f"  overrides.json from its last change on, {datetime.datetime.fromtimestamp(since / 1000):%Y-%m-%d %H:%M}: for "
+              f"{known['words_with_overrides']} of the words. When its entries were made is not recorded")
+    else:
+        print("  no overrides.json")
+    if known["saved_on_phone"] is None:
+        print("  not the words and names saved on the phone: --phone-words is not given")
+    else:
+        print(f"  {known['saved_on_phone']} words and names saved on the phone, each from when it was saved")
     words, letters = covered["words"], covered["letters"]
     print(f"\n{sum(letters.values())} letters typed: "
           + ", ".join(f"{share(n, sum(letters.values())).strip()} {what}" for what, n in letters.most_common()) + ".")
@@ -717,8 +786,43 @@ def time_spent(judged: List[Judged]) -> Dict[str, Dict[str, float]]:
     return found
 
 
-def moment(text: str) -> int:
-    return int(datetime.datetime.fromisoformat(text).timestamp() * 1000)
+def report_against(name: str, classes: Dict[str, Dict[str, Counter[str]]], only_here: int, only_there: int) -> dict:
+    """Prints the words won and lost against the other run; returns the results of the test."""
+    totals = {family: sum(cells.values(), collections.Counter()) for family, cells in classes.items()}
+    everywhere = sum(totals.values(), collections.Counter())
+    print(f"\nAgainst {name}: {everywhere['words']} words are in both runs, {only_here} only in this one, {only_there} only in "
+          f"that one. {everywhere['written_differently']} are written differently; {everywhere['asked_differently']} were put to "
+          "Space with another text before them, other presses or another previous word.")
+    print("Won: only this run writes the meant word. Lost: only that one does; this one has changed letters that were "
+          "right, or not corrected a mistake.")
+    tested: Dict[str, Dict[str, float]] = {}
+
+    def test(where: str, n: Counter[str]) -> str:
+        counts = {"typed right": (n["typed_right_won"], n["typed_right_lost"]), "mistakes": (n["mistake_won"], n["mistake_lost"])}
+        counts["together"] = tuple(map(sum, zip(*counts.values())))
+        tested[where] = {what: by_chance(*split) for what, split in counts.items()}
+        return "; ".join(f"{what} {won} won, {lost} lost (p = {tested[where][what]:.2g})" for what, (won, lost) in counts.items())
+
+    row = "{:14} {:>7} {:>17} {:>6} {:>15} {:>6}".format
+    for family, cells in classes.items():
+        if not totals[family]["words"]:
+            continue
+        print("\n" + row(family, "words", "typed right: won", "lost", "mistakes: won", "lost"))
+        for kind, n in (*cells.items(), ("all", totals[family])):
+            if n["words"]:
+                print(row("  " + kind, n["words"], n["typed_right_won"], n["typed_right_lost"], n["mistake_won"], n["mistake_lost"]))
+        print("  " + test(family, totals[family]))
+    print("\nAll layouts: " + test("all layouts", everywhere))
+    print("p: how often chance alone splits as many words at least as unevenly, each as likely won as lost (exact two-sided test).")
+    return tested
+
+
+def edge(text: str) -> Tuple[Optional[str], int]:
+    """A day or minute, for one layout family or, with None, for all others."""
+    family, _, moment = text.rpartition("=")
+    if family not in ("", *FAMILIES):
+        raise argparse.ArgumentTypeError(f"the layout families are {', '.join(FAMILIES)}, not {family!r}")
+    return family or None, int(datetime.datetime.fromisoformat(moment).timestamp() * 1000)
 
 
 def private_file(text: str) -> Path:
@@ -730,21 +834,23 @@ def private_file(text: str) -> Path:
     return path
 
 
-def dump(path: Path, judged: List[Judged]) -> None:
-    """One line for each word: what was pressed, what was meant and everything the Space check weighed."""
+def line_of(judged: Judged) -> dict:
+    """What was pressed, what was meant and what Space writes, as --candidates writes it."""
+    case, answer, word = judged.case, judged.answer, judged.case.word
+    return {
+        "class": case.kind, "family": word.board.family, "layout": word.board.name, "build": word.build,
+        "session": word.session, "ts": word.ts, "typed": case.typed, "meant": case.meant, "accepted": judged.accepted,
+        "truth": judged.truth, "boundary": word.boundary,
+        "previous": answer["previous"], "before": case.before, "taken_back": sorted(word.taken_back),
+        "presses": [{"x": p.x, "y": p.y, "ts": p.ts, "slid": p.slid, "chosen": p.chosen} for p in case.presses],
+        "written": answer["written"], "checked": answer["weighed"] is not None, "row": answer["row"]}
+
+
+def write_private(path: Path, lines: Iterable[dict]) -> None:
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as out:
-        for case, answer, accepted, truth in judged:
-            word = case.word
-            out.write(json.dumps({
-                "class": case.kind, "family": word.board.family, "layout": word.board.name, "build": word.build,
-                "session": word.session, "ts": word.ts, "typed": case.typed, "meant": case.meant, "accepted": accepted,
-                "truth": truth, "boundary": word.boundary,
-                "previous": answer["previous"], "before": case.before, "taken_back": sorted(word.taken_back),
-                "presses": [{"x": p.x, "y": p.y, "ts": p.ts, "slid": p.slid, "chosen": p.chosen} for p in case.presses],
-                "centers": dict(zip("abcdefghijklmnopqrstuvwxyz", answer["centers"])),
-                "written": answer["written"], "checked": answer["weighed"] is not None, "row": answer["row"],
-                "candidates": answer["candidates"]}) + "\n")
+        for line in lines:
+            out.write(json.dumps(line) + "\n")
 
 
 def main() -> int:
@@ -755,23 +861,31 @@ def main() -> int:
                         help="Folder with the sent-mail cache and overrides.json")
     parser.add_argument("--phone-words", type=Path, help="A copy of the phone's mcphee_personal_knowledge.db: the words and "
                         "names saved on it. Without it they are unknown and some recorded decisions cannot be repeated")
-    parser.add_argument("--since", type=moment, help="Judge the words typed from this day or minute on (local time): "
-                        "2026-12-20 or '2026-12-20 14:30'")
-    parser.add_argument("--until", type=moment, help="... and before this one")
+    parser.add_argument("--since", type=edge, action="append", default=[], metavar="[FAMILY=]DAY",
+                        help="Judge the words typed from this day or minute on (local time): 2026-12-20 or '2026-12-20 14:30'. "
+                        "Again for a layout family with a date of its own: 'ten keys=2026-12-21'")
+    parser.add_argument("--until", type=edge, action="append", default=[], metavar="[FAMILY=]DAY", help="... and before this one")
     parser.add_argument("--compare-from", type=int, default=COMPARE_FROM, metavar="BUILD",
                         help="Compare the replay with what the builds from this one on wrote")
     parser.add_argument("--truth", type=Path, metavar="FILE", help="The words that were really meant, as JSON lines: "
                         '{"session": 1, "ts": 2, "typed": "teh", "accepted": ["the"], "kind": "slip"}, with the first three as '
                         f"in the file of --candidates, and the kind one of {', '.join(TRUTH_KINDS)}. A word that is not in it "
                         "is judged by what stood there in the end")
+    parser.add_argument("--against", type=Path, metavar="FILE", help="Compare with another run on the same words: the file it "
+                        "wrote with --candidates. Both are judged by the meant words of this run")
+    parser.add_argument("--differing", type=private_file, metavar="FILE", help="With --against: write every word that the two "
+                        "runs write differently here, to be read: private text")
     parser.add_argument("--times", action="store_true", help="Also measure how long one decision takes on this computer: a few "
                         "minutes, best while it does nothing else")
     parser.add_argument("--json", type=Path, help="Write the counts here; they hold no words")
     parser.add_argument("--candidates", type=private_file,
                         help="Write every word with all the check weighed for it here: private text")
     args = parser.parse_args()
+    if args.differing and not args.against:
+        parser.error("--differing needs --against")
 
     truth = read_truth(args.truth) if args.truth else {}
+    other = read_words(args.against) if args.against else {}
     recording = typing_log.load(args.phone_db)
     boards = Boards(recording)
     typist = typing_log.rebuild(recording, boards.of_session)
@@ -781,17 +895,21 @@ def main() -> int:
     left_out += [(case.word, "unclear, says the file of meant words") for case in cases if meant[id(case)]["kind"] == "unclear"]
     cases = [case for case in cases if meant[id(case)]["kind"] != "unclear"]
 
-    def in_period(ts: int) -> bool:
-        return (args.since is None or ts >= args.since) and (args.until is None or ts < args.until)
+    since, until = dict(args.since), dict(args.until)
+    period = {family: (since.get(family, since.get(None)), until.get(family, until.get(None))) for family in FAMILIES}
 
-    replay = Replay(recording, typist, boards, own_records(args.phone_db), phone_words(args.phone_words),
-                    Evidence(args.pc_db, args.phone_db, args.private_dir).before)
-    words = [word for message in typist.messages for word in message.words if in_period(word.ts)]
+    def in_period(ts: int, family: str) -> bool:
+        first, end = period[family]
+        return (first is None or ts >= first) and (end is None or ts < end)
+
+    evidence, saved = Evidence(args.pc_db, args.phone_db, args.private_dir), phone_words(args.phone_words)
+    replay = Replay(recording, typist, boards, own_records(args.phone_db), saved, evidence.before)
+    words = [word for message in typist.messages for word in message.words if in_period(word.ts, word.board.family)]
     # Also those outside the period: what a repair costs is taken from the whole recording.
     asked = {replay.ask(case, case.word): case for case in cases}
     spaces = {replay.ask(word, word, as_then=True): word for word in words
               if word.how == "space" and word.build >= args.compare_from}
-    if not any(in_period(case.word.ts) for case in cases):
+    if not any(in_period(case.word.ts, case.word.board.family) for case in cases):
         print("No words typed in this period.", file=sys.stderr)
         return 1
     with tempfile.TemporaryDirectory(prefix="space-replay-") as temp:  # mode 0700
@@ -800,23 +918,43 @@ def main() -> int:
         answers = run_kotlin(path)
     recorded = [Judged(case, answers[number], meant[id(case)]["accepted"], meant[id(case)]["kind"])
                 for number, case in asked.items()]
-    judged = [word for word in recorded if in_period(word.case.word.ts)]
+    judged = [word for word in recorded if in_period(word.case.word.ts, word.case.word.board.family)]
     found = judge(judged)
     prices = repair_prices(typist.messages, recorded, found)
     agreement = compare([(word, answers[number]) for number, word in spaces.items()])
-    unfinished = [attempt for attempt in typist.unfinished if in_period(attempt[0])]
+    unfinished = [attempt for attempt in typist.unfinished if in_period(attempt.ts, attempt.family)]
     covered = coverage(words, [word.case for word in judged], left_out, unfinished)
     kinds = collections.Counter(word.truth for word in judged)
     by = {"by_final_text": kinds.pop(None, 0), "by_file": kinds, "lines_without_a_word": lines_without_a_word}
-    report(found, prices, agreement, covered, by)
-    times = time_spent(judged) if args.times else None
-    for place, spent in (times or {}).items():
-        print(f"One decision for {place}: " + ", ".join(f"{part} {micros / 1000:.2f} ms" for part, micros in spent.items()))
+    times: Dict[str, List[int]] = collections.defaultdict(list)
+    for word in judged:
+        times[word.case.word.board.family].append(word.case.word.ts)
+    typed = {family: (min(moments), max(moments)) for family, moments in times.items()}
+    known = origins(evidence, saved if args.phone_words else None, [
+        replay.first_of_day[day_of(replay.sessions[word.case.word.session]["started_at_ms"])] for word in judged])
+    report(found, typed, prices, agreement, covered, by, known)
+    comparison = None
+    if args.against:
+        here = {id_of(word.case) for word in judged}
+        unclear = {word for word, row in truth.items() if row["kind"] == "unclear"}
+        there = {word for word, row in other.items() if word not in unclear and in_period(row["ts"], row["family"])}
+        classes, differing = against(judged, other)
+        only_here, only_there = len(here - there), len(there - here)
+        comparison = {"classes": classes, "only_here": only_here, "only_there": only_there,
+                      "p": report_against(args.against.name, classes, only_here, only_there)}
+        if args.differing:
+            write_private(args.differing, differing)
+    spent = time_spent(judged) if args.times else None
+    for place, micros in (spent or {}).items():
+        print(f"One decision for {place}: " + ", ".join(f"{part} {value / 1000:.2f} ms" for part, value in micros.items()))
     if args.candidates:
-        dump(args.candidates, judged)
+        write_private(args.candidates, ({
+            **line_of(word), "centers": dict(zip("abcdefghijklmnopqrstuvwxyz", word.answer["centers"])),
+            "candidates": word.answer["candidates"]} for word in judged))
     if args.json:
-        counts = {"since_ms": args.since, "until_ms": args.until, "classes": found, "repairs": prices,
-                  "agreement": agreement, "coverage": covered, "judged": by, "microseconds": times,
+        counts = {"period_ms": period, "typed_ms": typed, "classes": found, "repairs": prices,
+                  "agreement": agreement, "coverage": covered, "judged": by, "known": known, "against": comparison,
+                  "microseconds": spent,
                   "sessions_left_out": recording.left_out}
         args.json.parent.mkdir(parents=True, exist_ok=True)
         args.json.write_text(json.dumps(counts, indent=1) + "\n", encoding="utf-8")

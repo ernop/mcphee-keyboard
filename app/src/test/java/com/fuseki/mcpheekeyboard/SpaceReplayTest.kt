@@ -173,6 +173,7 @@ class SpaceReplayTest {
         val score: Float?,
         val language: Float?,
         val touch: Float?,
+        val other: Float?,
         val rank: Int?,
         val sameKeys: Boolean,
         val known: Boolean,
@@ -334,7 +335,7 @@ class SpaceReplayTest {
                 candidates = candidates?.map {
                     Weighed(
                         word = it.word, kind = it.kind.name, score = it.score, language = it.languageBits, touch = it.touchBits,
-                        rank = it.rank, sameKeys = it.sameKeys, known = it.isKnown, personName = it.isPersonName,
+                        other = it.otherBits, rank = it.rank, sameKeys = it.sameKeys, known = it.isKnown, personName = it.isPersonName,
                         curated = it.isCurated, mayCommit = it.mayCommit, tier = it.tier, place = it.place,
                     )
                 },

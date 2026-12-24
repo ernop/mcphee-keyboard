@@ -6,11 +6,11 @@ import datetime
 import importlib.util
 import io
 import json
+import os
 import sqlite3
 import subprocess
 import sys
 import tempfile
-import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -23,6 +23,7 @@ recorded = replay.typing_log
 
 DESIGNS = json.loads((SCRIPT_DIR.parent / "eval/layout-geometry.json").read_text(encoding="utf-8"))["designs"]
 DESIGNS["classic"] = DESIGNS["qwerty_classic"]
+DICTIONARIES = replay.backfill.load_bundled_dictionaries(replay.backfill.ASSETS_DIR)
 START = int(datetime.datetime(2026, 12, 20, 9).timestamp() * 1000)
 HOUR = 3_600_000
 SPACE_KEY = (5.0, 3.75)
@@ -153,9 +154,15 @@ class RecordingTest(unittest.TestCase):
         self.folder = Path(folder.name)
         self.phone = Phone(self.folder / "phone.db")
         self.addCleanup(self.phone.con.close)
-        designs = mock.patch.object(replay.Boards, "_designs", staticmethod(lambda commit: DESIGNS))
-        designs.start()
-        self.addCleanup(designs.stop)
+        for patch in (mock.patch.object(replay.Boards, "_designs", staticmethod(lambda commit: DESIGNS)),
+                      mock.patch.object(replay.backfill, "load_bundled_dictionaries", lambda assets: DICTIONARIES)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        # What an import from the computer reads besides the phone's recording.
+        self.private, self.pc = self.folder / "import", self.folder / "pc.db"
+        self.private.mkdir()
+        with contextlib.closing(sqlite3.connect(self.pc)) as con:
+            con.execute("CREATE TABLE edit_episodes(ts_us, word_before_erase, retyped_word)")
 
     def rebuild(self):
         if self.phone.session:
@@ -165,6 +172,23 @@ class RecordingTest(unittest.TestCase):
         self.typist = recorded.rebuild(self.recording, self.boards.of_session)
         self.cases, self.left_out = recorded.cases_of(self.typist.messages)
         return self.cases
+
+    def sends_mail_on(self, *days, word):
+        """One mail that uses the word twice for each day; `None` for a mail without a time."""
+        self.private.joinpath("gmail-sent-cache.json").write_text(json.dumps({
+            "query": "in:sent", "fetched_at_ms": START + 90 * 24 * HOUR, "messages": [
+                {"id": str(i), "body": f"Mail {i}: my {word} is here. The {word} was red.",
+                 **({} if day is None else {"internalDate": str(START + day * 24 * HOUR + HOUR)})}
+                for i, day in enumerate(days)]}), encoding="utf-8")
+
+    def decides_at(self, ts, word):
+        """The word is put into the list of the user's own decisions."""
+        overrides = self.private / "overrides.json"
+        overrides.write_text(json.dumps({"custom_words": [word]}), encoding="utf-8")
+        os.utime(overrides, (ts / 1000, ts / 1000))
+
+    def evidence(self):
+        return replay.Evidence(self.pc, self.phone.path, self.private)
 
     def replayed(self, saved=None, evidence=None):
         self.rebuild()
@@ -287,7 +311,7 @@ class WhatBecameOfAWordTest(RecordingTest):
         self.assertEqual([("kept", "ok", "ok")], self.judged()[0])
         self.assertEqual([("ended by Enter", 3), ("the field was left without a Space behind it", 2),
                           ("deleted before the word was finished", 3)],
-                         [(why, letters) for _, why, letters in self.typist.unfinished])
+                         [(attempt.why, attempt.letters) for attempt in self.typist.unfinished])
 
     def test_a_sent_message_is_not_a_deleted_one(self):
         self.phone.open().type("see you ").pauses().pauses(text="").type("later ")
@@ -415,7 +439,11 @@ class WhatTheKeyboardRememberedTest(RecordingTest):
         first, second, third = asked.groups.values()
         starts = [s["started_at_ms"] for s in self.recording.sessions]
         self.assertEqual([starts[0], starts[2]], days)
-        self.assertEqual([(0, 0), (1, 1), (2, 1)], [(g["texts"], g["corrections"]) for g in (first, second, third)])
+        self.assertEqual([(0, 0, 0, 0), (8, 1, 1, 1), (12, 1, 2, 1)],
+                         [tuple(g[part] for part in ("keys", "writes", "texts", "corrections")) for g in (first, second, third)])
+        self.assertEqual([{}, {"qwerty_classic": {"letters": "deghot", "onMergedKeys": ""}},
+                          {"qwerty_classic": {"letters": "acdeghot", "onMergedKeys": ""}}],
+                         [g["tapped"] for g in (first, second, third)])
         self.assertEqual([0, 2, 3], [g["spacePresses"]["count"] for g in (first, second, third)])
         self.assertEqual([[], ["d", "g", "o"], ["a", "c", "d", "g", "o", "t"]],
                          [[p["ch"] for p in g["letterPresses"]] for g in (first, second, third)])
@@ -424,10 +452,63 @@ class WhatTheKeyboardRememberedTest(RecordingTest):
                          [known[g["words"]]["words"] for g in (first, second, third)])
         self.assertEqual([[], [], ["Zyx"]], [known[g["words"]]["contacts"] for g in (first, second, third)])
 
+    def test_a_word_changed_back_is_named_with_the_next_ones(self):
+        self.phone.open().type("kno ").corrects("kno", "know").undoes("know", "kno").type(" it ")
+        self.phone.open().type("dog ")
+        _, asked = self.questions()
+        self.assertEqual([[], ["kno"], []], [asked[word]["takenBack"] for word in ("kno", "it", "dog")])
+
+    def test_practice_teaches_the_keyboard_nothing(self):
+        for kind in ({}, {"app_package": "com.fuseki.mcpheekeyboard"}, {"session_origin": "playground"}, {"input_type": 2}):
+            self.phone.open(**kind).type("teh ").corrects("teh", "the").type("dog ").pauses()
+            self.phone._add("draft_commits", session_id=self.phone.session, ts_ms=self.phone.now, trigger="pause", text="the dog")
+        self.phone.close()
+        records = replay.own_records(self.phone.path)
+        self.assertEqual({1}, {row["session"] for part in (records.keys, records.writes, records.texts) for _, row in part})
+        self.assertEqual((8, 1, 2, 1), tuple(map(len, (records.keys, records.writes, records.texts, records.corrections))))
+
     def test_the_layouts_fall_into_three_families(self):
         for layout in (None, "qwerty_nav", "compact_16_astra", "merge_06"):
             self.phone.open(layout=layout).type("cat ")
         self.assertEqual(["QWERTY", "QWERTY", "ten keys", "other merged"], [c.word.board.family for c in self.rebuild()])
+
+
+class WhatAnImportKnewTest(RecordingTest):
+    """The evidence for a day comes from what was typed, sent, corrected and decided before it, and from
+    nothing later."""
+
+    def known(self, day):
+        """The words an import would have accepted on that morning."""
+        return self.evidence().before(START + day * 24 * HOUR)["words"]
+
+    def types_on(self, day, word):
+        """Twice, between other words: that makes it a word of the user's."""
+        self.phone.open(at=START + day * 24 * HOUR + HOUR).type(f"my {word} is here ")
+        self.phone.open().type(f"the {word} was red ")
+
+    def test_text_typed_on_the_phone(self):
+        self.types_on(0, "glimmerbox")
+        self.phone.close()
+        self.assertEqual([[], ["glimmerbox"]], [self.known(0), self.known(1)])
+
+    def test_words_corrected_by_hand(self):
+        self.types_on(0, "glimmerbox")
+        self.phone.close()
+        with sqlite3.connect(self.pc) as con:
+            con.executemany("INSERT INTO edit_episodes VALUES (?, 'glimmerbox', 'glitterbox')",
+                            [((START + (24 + i) * HOUR) * 1000,) for i in range(1, 5)])
+        # On the second day the word is corrected on the computer more often than it was used.
+        self.assertEqual([["glimmerbox"], []], [self.known(1), self.known(2)])
+
+    def test_sent_mail(self):
+        self.sends_mail_on(1, None, word="wobblefish")
+        self.assertEqual([[], ["wobblefish"]], [self.known(1), self.known(2)])
+        self.sends_mail_on(None, None, word="wobblefish")
+        self.assertEqual([], self.known(2))
+
+    def test_the_users_own_list(self):
+        self.decides_at(START + 26 * HOUR, "zorblat")
+        self.assertEqual([[], ["zorblat"]], [self.known(1), self.known(2)])
 
 
 class CountsTest(RecordingTest):
@@ -440,10 +521,12 @@ class CountsTest(RecordingTest):
                 for case, (written, row) in zip(cases, (a if isinstance(a, tuple) else (a, []) for a in answers))]
 
     def test_how_often_space_writes_the_word_that_was_meant(self):
-        self.phone.open().type("cat teh kno wrng ")
-        judged = self.judged("Cat", "the", ("know", ["know", "kno"]), "wrong", known=["cat"], accepted={"wrng": ["wrong"]})
-        self.assertEqual({"words": 4, "written": 2, "with_its_capitals": 1, "offered": 3, "typed_right": 3, "wrongly_changed": 2,
-                          "known_and_right": 1, "to_fix": 2},
+        self.phone.open().type("cat teh kno wrng hrre ")
+        # Three words were typed right, and two of these are changed; two were not, and one of these is corrected.
+        judged = self.judged("Cat", "the", ("know", ["know", "kno"]), "wrong", "hrre", known=["cat"],
+                             accepted={"wrng": ["wrong"], "hrre": ["here"]})
+        self.assertEqual({"words": 5, "written": 2, "with_its_capitals": 1, "offered": 3, "typed_right": 3, "wrongly_changed": 2,
+                          "known_and_right": 1, "to_fix": 3},
                          {k: n for k, n in replay.judge(judged)["QWERTY"]["kept"].items() if n})
 
     def test_a_word_that_is_offered_is_priced_apart(self):
@@ -484,7 +567,7 @@ class CountsTest(RecordingTest):
         self.assertEqual(round(100 * (1.3 + 2 * 1.6) / 9, 2), prices["for_100_words"]["seconds"])
 
     def test_the_range_of_a_price_is_that_of_new_draws(self):
-        ranges = [replay.with_ranges({"tap": [1.0], "inside": [], "offered": ["again"], "to_fix": ["again"] * 5 + ["nothing"] * 95,
+        ranges = [replay.with_ranges({"before the tap": [0.8], "after the tap": [0.2], "inside": [], "offered": ["again"], "to_fix": ["again"] * 5 + ["nothing"] * 95,
                                       "again": [float(i % 25 + 1) for i in range(count)]}) for count in (25, 2500)]
         for wide, narrow in ((ranges[0][name], ranges[1][name]) for name in ("again", "offered")):
             self.assertEqual((13.0, 13.0), (wide["seconds"], narrow["seconds"]))
@@ -505,21 +588,22 @@ class CountsTest(RecordingTest):
 
 
 class RunTest(RecordingTest):
+    writes = {}  # what the app makes of a word; any other stays as typed
+
     def run_script(self, *args):
-        """Runs the script with an app that always writes what was typed; returns (exit code, printed text)."""
+        """Runs the script; returns (exit code, printed text)."""
         self.questions = []
 
         def answers(path):
             lines = [json.loads(line) for line in Path(path).read_text(encoding="utf-8").splitlines()]
             self.questions = [typed for group in lines[1:] for typed in group["typed"]]
-            return {q["id"]: {"written": q["word"], "row": [], "known": True, "weighed": None, "previous": q["previous"],
+            return {q["id"]: {"written": self.writes.get(q["word"], q["word"]), "row": [], "known": True, "weighed": None, "previous": q["previous"],
                               "centers": [[0, 0]] * 26, "candidates": []} for q in self.questions}
 
-        evidence = types.SimpleNamespace(before=lambda ts: {"typedLanguage": None, "words": [], "contacts": []})
         printed = io.StringIO()
-        with (mock.patch.object(replay, "Evidence", lambda *paths: evidence),
-              mock.patch.object(replay, "run_kotlin", answers),
-              mock.patch.object(sys, "argv", ["replay-space.py", "--phone-db", str(self.phone.path), *map(str, args)]),
+        with (mock.patch.object(replay, "run_kotlin", answers),
+              mock.patch.object(sys, "argv", ["replay-space.py", "--phone-db", str(self.phone.path), "--pc-db", str(self.pc),
+                                              "--private-dir", str(self.private), *map(str, args)]),
               contextlib.redirect_stdout(printed), contextlib.redirect_stderr(printed)):
             return replay.main(), printed.getvalue()
 
@@ -545,6 +629,49 @@ class WholeRunTest(RunTest):
             counts = json.loads((self.folder / "counts.json").read_text(encoding="utf-8"))
             self.assertEqual(1, counts["repairs"]["QWERTY"]["again"]["count"])
         self.assertEqual((1, "No words typed in this period.\n"), self.run_script("--since", "2026-12-25"))
+
+    def test_a_layout_family_can_have_a_period_of_its_own(self):
+        for day, (layout, word) in enumerate((("qwerty_classic", "one"), ("compact_16_astra", "two"),
+                                              ("qwerty_classic", "three"), ("compact_16_astra", "four"))):
+            self.phone.open(at=START + day * 24 * HOUR, layout=layout).type(word + " bu")  # `bu` never ends as a word
+        self.phone.close()
+        for args, words in (
+            ((), ["one", "two", "three", "four"]),
+            (("--since", "2026-12-22"), ["three", "four"]),
+            (("--since", "2026-12-22", "--since", "ten keys=2026-12-20"), ["two", "three", "four"]),
+            (("--until", "ten keys=2026-12-22"), ["one", "two", "three"]),
+        ):
+            with self.subTest(args):
+                self.assertEqual(words, [word["typed"] for word in self.words(*args, "--json", self.folder / "counts.json")])
+                covered = json.loads((self.folder / "counts.json").read_text(encoding="utf-8"))["coverage"]
+                self.assertEqual({"judged": len(words)}, covered["words"])
+                self.assertEqual({"the field was left without a Space behind it": len(words)}, covered["attempts_left_out"])
+        _, printed = self.run_script("--until", "ten keys=2026-12-22")
+        self.assertIn("QWERTY, typed from 2026-12-20 to 2026-12-22\n", printed)
+        self.assertIn("ten keys, typed from 2026-12-21 to 2026-12-21\n", printed)
+        with self.assertRaises(SystemExit):
+            self.run_script("--since", "Dvorak=2026-12-22")
+
+    def test_the_report_says_what_the_keyboard_knew(self):
+        self.two_days()
+        _, printed = self.run_script()
+        for line in ("no sent mail: none is fetched that the import can read", "no overrides.json",
+                     "not the words and names saved on the phone: --phone-words is not given"):
+            self.assertIn(f"\n  {line}\n", printed)
+        self.sends_mail_on(0, 1, None, word="wobblefish")
+        self.decides_at(START + 12 * HOUR, "zorblat")
+        with contextlib.closing(sqlite3.connect(self.folder / "words.db")) as con:
+            for table in ("custom_words", "contact_names"):
+                con.execute(f"CREATE TABLE {table}(created_at_ms, display)")
+                con.execute(f"INSERT INTO {table} VALUES (?, 'Quorl')", (START,))
+            con.commit()
+        _, printed = self.run_script("--phone-words", self.folder / "words.db", "--json", self.folder / "counts.json")
+        for line in ("1 sent mails, each from when it was sent. 1 without a time are left out",
+                     "overrides.json from its last change on, 2026-12-20 21:00: for 1 of the words. When its entries were made "
+                     "is not recorded", "2 words and names saved on the phone, each from when it was saved"):
+            self.assertIn(f"\n  {line}\n", printed)
+        known = json.loads((self.folder / "counts.json").read_text(encoding="utf-8"))["known"]
+        self.assertEqual((1, 1, 2), (known["mail"]["messages_used"], known["words_with_overrides"], known["saved_on_phone"]))
 
     def test_the_counts_hold_no_typed_text(self):
         self.two_days()
@@ -612,6 +739,97 @@ class TheWordsThatWereMeantTest(RunTest):
             with self.assertRaisesRegex(ValueError, message) as found:
                 replay.read_truth(path)
             self.assertNotIn("zor", str(found.exception))
+
+
+class TwoRunsTest(RunTest):
+    """--against: another run on the same words."""
+
+    def test_words_won_and_lost(self):
+        self.phone.open().type("glimmerbox blorpt sta <<<<sat bitd <<<<<bird cta <<<<cat ")
+        self.phone.open(at=START + 24 * HOUR).type("wobblefish ")
+        self.phone.close()
+        first = self.folder / "first.jsonl"
+        self.writes = {"blorpt": "blorp", "bitd": "bite"}
+        self.run_script("--candidates", first)
+        self.writes = {"glimmerbox": "glimmer box", "sta": "sat", "bitd": "bits", "cta": "Cat"}
+        code, printed = self.run_script("--against", first, "--json", self.folder / "counts.json",
+                                        "--differing", self.folder / "private/differing.jsonl")
+        counts = json.loads((self.folder / "counts.json").read_text(encoding="utf-8"))["against"]
+        classes = {kind: {name: n for name, n in cell.items() if n} for kind, cell in counts["classes"]["QWERTY"].items() if cell}
+        self.assertEqual({
+            # One word that was right is changed only now, another only then.
+            "kept": {"words": 3, "written_differently": 2, "typed_right_won": 1, "typed_right_lost": 1},
+            # Two mistakes are corrected now, and one word is wrong in both runs.
+            "fixed_after": {"words": 3, "written_differently": 3, "mistake_won": 2}}, classes)
+        self.assertEqual({"typed right": 1.0, "mistakes": 0.5, "together": 0.625}, counts["p"]["QWERTY"])
+        self.assertEqual({"QWERTY": counts["p"]["QWERTY"], "all layouts": counts["p"]["QWERTY"]}, counts["p"])
+        self.assertIn("Against first.jsonl: 6 words are in both runs, 0 only in this one, 0 only in that one. 5 are written "
+                      "differently; 0 were put to Space", printed)
+        self.assertIn("typed right 1 won, 1 lost (p = 1); mistakes 2 won, 0 lost (p = 0.5); together 3 won, 1 lost (p = 0.62)", printed)
+        self.assertNotRegex(printed, "glimmer|blorp|sta |bit|wobble")
+
+        path = self.folder / "private/differing.jsonl"
+        self.assertEqual((0o700, 0o600), (path.parent.stat().st_mode & 0o777, path.stat().st_mode & 0o777))
+        lines = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([("glimmerbox", "lost", True, "glimmer box", "glimmerbox"), ("blorpt", "won", True, "blorpt", "blorp"),
+                          ("sta", "won", False, "sat", "sta"), ("bitd", "both wrong", False, "bits", "bite"),
+                          ("cta", "won", False, "Cat", "cta")],
+                         [tuple(line[part] for part in ("typed", "result", "typed_right", "written", "written_there")) for line in lines])
+        words = {word["typed"]: word for word in map(json.loads, first.read_text(encoding="utf-8").splitlines())}
+        for line in lines:
+            self.assertEqual([words[line["typed"]][part] for part in ("session", "ts")], [line["session"], line["ts"]])
+
+    def test_only_the_same_words_are_compared(self):
+        self.two_days()
+        first = self.folder / "first.jsonl"
+        self.run_script("--candidates", first)
+        rows = [json.loads(line) for line in first.read_text(encoding="utf-8").splitlines()]
+        glimmerbox, sta, wobblefish = rows
+
+        def compared(rows, *args):
+            first.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+            self.run_script("--against", first, "--json", self.folder / "counts.json", *args)
+            counts = json.loads((self.folder / "counts.json").read_text(encoding="utf-8"))["against"]
+            cells = counts["classes"]["QWERTY"].values()
+            return tuple(sum(cell.get(name, 0) for cell in cells) for name in ("words", "asked_differently")) + (
+                counts["only_here"], counts["only_there"])
+
+        self.assertEqual((3, 0, 0, 0), compared(rows))
+        # The time belongs to the word: the same letters at another moment are another word.
+        self.assertEqual((2, 0, 1, 1), compared([{**glimmerbox, "ts": glimmerbox["ts"] + 1}, sta, wobblefish]))
+        self.assertEqual((2, 1, 1, 0), compared([{**glimmerbox, "before": "a glimmerbox"}, sta]))
+        # Neither the words of another time nor those that are unclear are missing here.
+        self.assertEqual((1, 0, 0, 0), compared(rows, "--since", "2026-12-21"))
+        truth = self.folder / "truth.jsonl"
+        truth.write_text(json.dumps({**sta, "kind": "unclear"}) + "\n", encoding="utf-8")
+        self.assertEqual((2, 0, 0, 0), compared(rows, "--truth", truth))
+
+    def test_both_runs_are_judged_by_the_same_words(self):
+        self.two_days()
+        first, truth = self.folder / "first.jsonl", self.folder / "truth.jsonl"
+        self.run_script("--candidates", first)
+        word = next(w for w in map(json.loads, first.read_text(encoding="utf-8").splitlines()) if w["typed"] == "wobblefish")
+        truth.write_text(json.dumps({**word, "accepted": ["wobble fish"], "kind": "slip"}) + "\n", encoding="utf-8")
+        self.writes = {"wobblefish": "wobble fish"}
+        for args, name in (((), "typed_right_lost"), (("--truth", truth), "mistake_won")):
+            self.run_script("--against", first, "--json", self.folder / "counts.json", *args)
+            counts = json.loads((self.folder / "counts.json").read_text(encoding="utf-8"))["against"]
+            self.assertEqual({"words": 2, "asked_differently": 0, "written_differently": 1, name: 1},
+                             counts["classes"]["QWERTY"]["kept"])
+
+    def test_the_exact_test(self):
+        for won, lost, chance in ((0, 0, 1), (4, 4, 1), (5, 0, 2 / 32), (1, 9, 22 / 1024), (7, 3, 352 / 1024), (3, 7, 352 / 1024)):
+            self.assertEqual(chance, replay.by_chance(won, lost))
+
+    def test_the_differing_words_need_another_run_and_a_private_file(self):
+        self.two_days()
+        self.run_script("--candidates", self.folder / "first.jsonl")
+        subprocess.run(["git", "init", "-q", str(self.folder / "copy")], check=True)
+        for args in (("--differing", self.folder / "differing.jsonl"),
+                     ("--against", self.folder / "first.jsonl", "--differing", self.folder / "copy/differing.jsonl")):
+            with self.assertRaises(SystemExit):
+                self.run_script(*args)
+            self.assertFalse(args[-1].exists())
 
 
 if __name__ == "__main__":

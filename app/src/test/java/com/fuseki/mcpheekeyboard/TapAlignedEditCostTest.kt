@@ -123,6 +123,44 @@ class TapAlignedEditCostTest {
     }
 
     @Test
+    fun theTouchPartOfAScoreIsWhatThePressesAddToIt() {
+        fun Board.weighed(raw: String, taps: List<SwipePoint>) = suggester.weighForBoundary(
+            rawWord = raw, previousWord = null, tapPoints = taps, profile = "standard", sessionReverted = emptySet(),
+            recentContextWords = emptySet(), leadingCapsAreAutomatic = false, prefixClause = null, grammarScorer = null,
+            presses = emptyList(), boundary = " ",
+        ).filter { it.score != null }.associateBy { it.word }
+        // Two presses swapped, one missing, one too many, one on another key, two of them, two swapped in a
+        // contraction, a missed Space; and on the plain layout a letter for Space, and three missed Spaces.
+        val slips = listOf(
+            "peolpe" to "people", "becuse" to "because", "wohrld" to "world", "worls" to "world", "rhanj" to "thank",
+            "dnot" to "don't", "ofthe" to "of the",
+        )
+        val onlyPlain = listOf("ofbthe" to "of the", "alotofthem" to "a lot of them")
+        for ((board, typing) in listOf(classic to slips + onlyPlain, c16 to slips)) {
+            for ((typed, word) in typing) {
+                val name = "${board.design.id} $typed"
+                val raw = board.typed(typed)
+                val centered = board.weighed(raw, typed.map { board.center(it) })
+                val scattered = board.weighed(raw, board.scatteredTaps(typed))
+                // The presses moved, and nothing else.
+                for ((other, now) in scattered) {
+                    val before = centered[other] ?: continue
+                    assertEquals("$name $other", now.score!! - before.score!!, now.touchBits!! - before.touchBits!!, 1e-3f)
+                }
+                val found = centered[word] ?: error("$name lacks $word")
+                assertEquals("$name $word", found.score!!, found.languageBits!! + found.touchBits!! + found.otherBits!!, 1e-3f)
+                assertTrue("$name $word costs a slip", found.touchBits!! > 1f)
+                if (!word.all { it.isLetter() }) continue
+                // The word without a slip costs the same but for the touch part, and for the bonus of exact merged keys.
+                val right = board.weighed(board.typed(word), word.map { board.center(it) }).getValue(word)
+                assertEquals("$name $word", right.languageBits!!, found.languageBits!!, 1e-3f)
+                assertEquals("$name $word", right.score!! - right.otherBits!!, found.score!! - found.otherBits!! - found.touchBits!!, 1e-3f)
+                assertEquals("$name $word", 0f, right.touchBits!!, 1e-3f)
+            }
+        }
+    }
+
+    @Test
     fun withoutTapsTheFixedEditCostsStillFindTheWord() {
         val sugs = c16.suggester.suggestForBoundary(c16.typed("because").removeRange(1, 2), tapPoints = null, maxResults = 4)
         assertEquals("because without taps, got ${sugs.map { it.word }}", "because", sugs.firstOrNull()?.word)
