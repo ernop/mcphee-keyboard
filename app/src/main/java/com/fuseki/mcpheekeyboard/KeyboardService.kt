@@ -4481,6 +4481,9 @@ class KeyboardService :
             wordChooserTarget = null
             wordChooserSourceText = null
             wordChooserState = McpheePanelView.WordChooserState()
+            // Its Cancel has just gone from the screen.
+            wordChooserAiJob?.cancel()
+            wordChooserAiJob = null
             latestOriginReport = null
             drawerMode = DrawerMode.KEYS
             syncDrawerVisibility()

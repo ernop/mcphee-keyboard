@@ -131,6 +131,16 @@ class LlmRequestLifetimeTest {
         assertTrue("""buttonTestAi.text = "Cancel"""" in settings)
     }
 
+    /** With its answer unwanted, its Cancel is gone from the screen too: nothing else would end the request. */
+    @Test
+    fun aSynonymRequestEndsWhereverItsAnswerIsDropped() {
+        val service = listOf(File("src/main/java"), File("app/src/main/java")).first { it.isDirectory }
+            .resolve("com/fuseki/mcpheekeyboard/KeyboardService.kt").readText()
+        val dropping = service.split("\n    }\n").filter { "wordChooserTarget = null" in it }
+        assertTrue("${dropping.size}", dropping.size > 1)
+        for (body in dropping) assertTrue(body.takeLast(400), "wordChooserAiJob?.cancel()" in body)
+    }
+
     @Test
     fun aLongAnswerArrivesComplete() = runBlocking {
         val long = "word ".repeat(100_000).trim()
