@@ -865,7 +865,7 @@ class TapWordSuggester private constructor(
         }
         // The letters typed, in the user's form of the word or as the name is written.
         val lettersAs = when {
-            stays || isAllCaps -> rawWord
+            stays -> rawWord
             restoresCapitals -> styleCandidate(rawWord, ownForm)
             // A name gets no capital in the profile that leaves a lone `i` small either.
             hasInnerCapital || question.profile == "casual" -> rawWord
