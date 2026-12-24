@@ -377,17 +377,12 @@ object TextEditPlanner {
      * Location-bound anchor for post-edit state (1-tap auto-correct revert, auto-inserted space)
      * so cursor jumps to another occurrence or unrelated separator invalidate immediately while
      * tolerating known async batch-edit echoes from WebView/Compose editors until [expectedCaret] settles.
+     * The follow-up itself runs only at [expectedCaret] ([verifyAtExecution]).
      */
     data class PendingCaretAnchor(
         val expectedCaret: Int?,
         /** Carets a callback may report before [expectedCaret] settles without dropping the anchor. */
         val allowedTransientCarets: Set<Int> = emptySet(),
-        /**
-         * Carets a cached caret may show when the follow-up runs before [expectedCaret] settles: the
-         * edit's own carets and keystroke carets whose report would prove the keyboard's own echo
-         * ([CaretsInFlight.certain]), never one a type-and-erase round trip left in doubt.
-         */
-        val executionTransientCarets: Set<Int> = emptySet(),
         val expectedPrecedingText: String,
         val createdAtMs: Long,
         val echoGraceMs: Long,
@@ -418,39 +413,34 @@ object TextEditPlanner {
             return if (age in 0L..echoGraceMs) this else null
         }
 
+        /**
+         * Whether the follow-up may run at [liveCaret], read from the editor or the last one it reported.
+         * Only [expectedCaret] will do: a transient caret is also where someone else's move may have
+         * put it, and text that repeats can match [expectedPrecedingText] there too.
+         */
         fun verifyAtExecution(
             liveCaret: Int?,
-            caretIsLiveFromEditor: Boolean,
             textBeforeCursor: String?,
             nowMs: Long,
         ): Boolean {
             if (isExpired(nowMs)) return false
             if (textBeforeCursor == null || !textBeforeCursor.endsWith(expectedPrecedingText)) return false
             val expected = expectedCaret ?: return true
-            if (liveCaret == null) return false
-            if (liveCaret == expected) return true
-            if (!caretIsLiveFromEditor && !settled) {
-                val age = nowMs - createdAtMs
-                if (age in 0L..echoGraceMs && liveCaret in executionTransientCarets) {
-                    return true
-                }
-            }
-            return false
+            return liveCaret == expected
         }
     }
 
     /**
      * The anchor for an edit of [deletedBefore] characters before [preCaret] replaced by [insertedText].
      * Before its caret settles, a callback may report the edit's own carets (where it started, after
-     * its deletion, the last report) or any keystroke caret in flight, and a cached caret at execution
-     * may show the edit's own carets or a keystroke caret certain to be the keyboard's own echo.
+     * its deletion, the last report) or any keystroke caret in flight without dropping it.
      */
     internal fun postEditAnchor(
         preCaret: Int?,
         deletedBefore: Int,
         insertedText: String,
         lastReportedCaret: Int?,
-        inFlight: CaretsInFlight,
+        inFlight: Set<Int>,
         expectedPrecedingText: String,
         nowMs: Long,
         echoGraceMs: Long,
@@ -470,8 +460,7 @@ object TextEditPlanner {
         val own = setOfNotNull(preCaret, afterDelete, lastReportedCaret)
         return PendingCaretAnchor(
             expectedCaret = expected,
-            allowedTransientCarets = own + inFlight.all - expected,
-            executionTransientCarets = own + inFlight.certain - expected,
+            allowedTransientCarets = own + inFlight - expected,
             expectedPrecedingText = expectedPrecedingText,
             createdAtMs = nowMs,
             echoGraceMs = echoGraceMs,

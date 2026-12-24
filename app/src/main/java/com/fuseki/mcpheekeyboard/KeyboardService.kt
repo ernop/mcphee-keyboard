@@ -64,7 +64,6 @@ import com.fuseki.mcpheekeyboard.mcphee.FieldEditing
 import com.fuseki.mcpheekeyboard.mcphee.SelectAllObservation
 import com.fuseki.mcpheekeyboard.mcphee.FieldPolicy
 import com.fuseki.mcpheekeyboard.mcphee.HarperGrammarBridge
-import com.fuseki.mcpheekeyboard.mcphee.CaretsInFlight
 import com.fuseki.mcpheekeyboard.mcphee.InputBufferBorder
 import com.fuseki.mcpheekeyboard.mcphee.KeystrokeEchoes
 import com.fuseki.mcpheekeyboard.mcphee.OwnSelections
@@ -2203,7 +2202,7 @@ class KeyboardService :
         val addSpace = TextEditPlanner.shouldAppendTrailingSpace(afterRemainder)
         val trailing = if (addSpace) " " else ""
         val preCaret = liveCaret ?: currentKnownCollapsedCaret()
-        val inFlightCarets = pendingExpectedSelections.inFlight()
+        val inFlightCarets = pendingExpectedSelections.carets()
 
         refreshJob?.cancel()
         refreshJob = null
@@ -2378,7 +2377,7 @@ class KeyboardService :
         inputGeneration++
         lastRevertedAutoCorrect = null
         val preCaret = liveCaret ?: currentKnownCollapsedCaret()
-        val inFlightCarets = pendingExpectedSelections.inFlight()
+        val inFlightCarets = pendingExpectedSelections.carets()
         clearAutoInsertedSpace()
         suppressedReSuggest = null
         discardUndo()
@@ -2748,7 +2747,7 @@ class KeyboardService :
         val addSpace = TextEditPlanner.shouldAppendTrailingSpace(after)
         val commit = (if (needsLeadingSpace) " " else "") + word + (if (addSpace) " " else "")
         val preCaret = snap.caret ?: currentKnownCollapsedCaret()
-        val inFlightCarets = pendingExpectedSelections.inFlight()
+        val inFlightCarets = pendingExpectedSelections.carets()
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
@@ -2998,7 +2997,7 @@ class KeyboardService :
         val addSpace = TextEditPlanner.shouldAppendTrailingSpace(after)
         val trailing = if (addSpace) " " else ""
         val preCaret = snap.caret ?: currentKnownCollapsedCaret()
-        val inFlightCarets = pendingExpectedSelections.inFlight()
+        val inFlightCarets = pendingExpectedSelections.carets()
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
@@ -3766,7 +3765,7 @@ class KeyboardService :
         }
         val voiceOpId = TelemetryIds.newOperationId("voice")
         var voicePostCaret: Int? = null
-        var voiceExtraTransients: CaretsInFlight = pendingExpectedSelections.inFlight()
+        var voiceExtraTransients: Set<Int> = pendingExpectedSelections.carets()
         val preCaret = verifiedLive.selStart
         val inFlightCarets = voiceExtraTransients
 
@@ -3817,11 +3816,9 @@ class KeyboardService :
             currentFieldLooksEmpty = false
             setUndoRecord(plan.undoRecord, voiceOpId)
             voicePostCaret = verifiedLive.baseOffset + plan.newCaretEnd
-            // The target's own selection before the insert is the edit's, so it is certain.
-            val target = setOf(verifiedLive.selStart, verifiedLive.selEnd)
-            voiceExtraTransients = CaretsInFlight(
-                all = inFlightCarets.all + target,
-                certain = inFlightCarets.certain + target,
+            voiceExtraTransients = inFlightCarets + setOf(
+                verifiedLive.selStart,
+                verifiedLive.selEnd,
             )
         } else {
             refreshJob?.cancel()
@@ -3887,8 +3884,7 @@ class KeyboardService :
             val spaceAnchor = if (voicePostCaret != null) {
                 TextEditPlanner.PendingCaretAnchor(
                     expectedCaret = voicePostCaret,
-                    allowedTransientCarets = voiceExtraTransients.all - voicePostCaret,
-                    executionTransientCarets = voiceExtraTransients.certain - voicePostCaret,
+                    allowedTransientCarets = voiceExtraTransients - voicePostCaret,
                     expectedPrecedingText = formatted.takeLast(32),
                     createdAtMs = SystemClock.uptimeMillis(),
                     echoGraceMs = AUTO_SPACE_SELECTION_GRACE_MS,
@@ -6211,7 +6207,7 @@ class KeyboardService :
             cursorWordContext = null
             hasSelection = false
             val preCaret = boundaryLiveCaret ?: currentKnownCollapsedCaret()
-            val inFlightCarets = pendingExpectedSelections.inFlight()
+            val inFlightCarets = pendingExpectedSelections.carets()
 
             if (useLocalShadow) {
                 localPrevWord = if (boundaryText == " ") candidate.word else null
@@ -6566,7 +6562,6 @@ class KeyboardService :
         val (liveCaret, caretIsLive) = resolveAnchorCaret(extracted)
         val verified = state.anchor.verifyAtExecution(
             liveCaret = liveCaret,
-            caretIsLiveFromEditor = caretIsLive,
             textBeforeCursor = textBefore,
             nowMs = SystemClock.uptimeMillis(),
         )
@@ -6979,7 +6974,7 @@ class KeyboardService :
         expectedPrecedingText: String,
         echoGraceMs: Long,
         maxLifetimeMs: Long? = null,
-        inFlight: CaretsInFlight = CaretsInFlight.NONE,
+        inFlight: Set<Int> = emptySet(),
     ): TextEditPlanner.PendingCaretAnchor = TextEditPlanner.postEditAnchor(
         preCaret = preCaret,
         deletedBefore = deletedBefore,
@@ -7014,11 +7009,10 @@ class KeyboardService :
         clearAutoInsertedSpace()
         val checkLen = anchor.expectedPrecedingText.length.coerceAtLeast(1)
         val before = runCatching { ic.getTextBeforeCursor(checkLen, 0)?.toString() }.getOrNull()
-        val (liveCaret, caretIsLive) = resolveAnchorCaret(readExtractedText(ic))
+        val (liveCaret, _) = resolveAnchorCaret(readExtractedText(ic))
         if (
             !anchor.verifyAtExecution(
                 liveCaret = liveCaret,
-                caretIsLiveFromEditor = caretIsLive,
                 textBeforeCursor = before,
                 nowMs = SystemClock.uptimeMillis(),
             )
@@ -7057,11 +7051,10 @@ class KeyboardService :
         val anchor = autoInsertedSpaceAnchor ?: return false
         if (text.length != 1) return false
         val before = runCatching { ic.getTextBeforeCursor(64, 0)?.toString() }.getOrNull() ?: return false
-        val (liveCaret, caretIsLive) = resolveAnchorCaret(readExtractedText(ic))
+        val (liveCaret, _) = resolveAnchorCaret(readExtractedText(ic))
         if (
             !anchor.verifyAtExecution(
                 liveCaret = liveCaret,
-                caretIsLiveFromEditor = caretIsLive,
                 textBeforeCursor = before,
                 nowMs = SystemClock.uptimeMillis(),
             )
