@@ -76,7 +76,7 @@ class RowAndSpaceTest {
                     assertTrue("$string: it stands first", shown.row.first().autoCommit)
                 }
             }
-            assertTrue("$changed of ${strings.size} are changed", changed in strings.size / 5..strings.size * 9 / 10)
+            assertTrue("$changed of ${strings.size} are changed: both kinds are tried", minOf(changed, strings.size - changed) > strings.size / 20)
         }
         tap.updateLayoutGeometry(classic)
     }

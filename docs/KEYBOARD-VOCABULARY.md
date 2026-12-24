@@ -262,7 +262,7 @@ that file (below).
   the presses, common slips, missed apostrophes, missed Spaces, names, corrections the user made before;
 - the words nearest to the presses among the general ones and among those the user saved or wrote at least twice, with
   as many letters, two of them swapped, one press too many or one letter missed (`NearestWords.kt`);
-- pairs of common words, for a Space that was missed or pressed too high, on a letter.
+- pairs of words, for a Space that was missed or pressed too high, on a letter.
 
 **The evidence** (`Evidence` in `MeantWordRule.kt`):
 
@@ -278,8 +278,7 @@ that file (below).
   English 34%, being listed without a known frequency 1%, and how word-like the spelling is 3%. The word before is the
   last one in the same sentence, past digits and brackets. The start of a sentence counts as a word of its own in the
   user's pairs, except in the pairs imported from mail, which have no starts.
-- *The letters typed*: that they are what was typed, how often the user wrote them, and for a string no list has how
-  long it is and how word-like.
+- *The letters typed*: that they are what was typed, and for a string no list has how long it is and how word-like.
 - That the word is *two words*, or *a person's name*.
 - *The scorer's opinion*: its first, second or a later place, and how far behind the first one the word is.
 
@@ -321,13 +320,13 @@ as they are typed.
 
 From then on these letters stay in this field, however often they are typed (`KeptWords`).
 
-**The phone records how each word was decided**, from version 10 of its database on: in `rule_json`, on the row in
 **What the keyboard knows of the typing in a field** is in one place, `FieldTyping.kt`: the press behind each letter, the
 words that came in one piece, the letters that stay, and the answer the row shows. The service only reports what happens
 and hands over the text it reads. All of it is forgotten when another field starts. When the layout is switched inside a
 word, the places of its presses are forgotten too, since they belong to the keys of the other layout; the letters count
 from then on as pressed somewhere on their keys.
 
+**The phone records how each word was decided**, from version 10 of its database on: in `rule_json`, on the row in
 `key_events` of the Space, mark or Enter that ended the word, or on the row in `correction_events` of the tapped
 suggestion. It holds the version of the numbers (the first 12 digits of git's name for `meant-word-rule.json`), what
 stands when the letters are left, the likeliest other word, how far that one was ahead of the letters with the lead taken

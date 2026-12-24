@@ -7,7 +7,6 @@ import com.fuseki.mcpheekeyboard.swipe.SwipePoint
 import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -43,11 +42,11 @@ class SavedWordOnMergedKeysTest {
     fun anIgnoredSpellingOfTheTypedLettersDoesNotHoldBackTheWordTheKeysMean() {
         val design = PrefsStore.QwertyDesign.COMPACT_16_ASTRA
         val (s, geom) = suggester(design)
-        val (raw, taps) = type(design, geom, "hey")
-        assertNotEquals("the fixture needs merged letters", "hey", raw)
-        assertEquals("hey", spaceWrites(s, raw, taps, previous = "oh"))
+        val (raw, taps) = type(design, geom, "shop")
+        assertTrue("the fixture needs letters that spell another word", raw != "shop" && s.isVerifiedWord(raw))
+        assertEquals("shop", spaceWrites(s, raw, taps, previous = "oh"))
         s.updateUserLists(customWords = emptyList(), ignoredWords = listOf(raw))
-        assertEquals("hey", spaceWrites(s, raw, taps, previous = "oh"))
+        assertEquals("shop", spaceWrites(s, raw, taps, previous = "oh"))
     }
 
     @Test

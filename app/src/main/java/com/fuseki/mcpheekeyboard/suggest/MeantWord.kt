@@ -142,7 +142,6 @@ internal class MeantWord(
                 set(Evidence.TYPED_UNKNOWN_LETTERS, word.length.toFloat())
                 set(Evidence.TYPED_UNKNOWN_SPELLING, general.spelling(word) / (word.length + 1))
             }
-            set(Evidence.TYPED_OWN_USES, ln(1f + q.personal.uses(word)))
             if (q.isPersonName(word)) set(Evidence.PERSON, 1f)
             q.scored.firstOrNull { it.word == word }?.let { scored(it, q.scored.minOf { other -> other.score }) }
             typedNumber = number()
@@ -194,10 +193,9 @@ internal class MeantWord(
             evidence.fill(0f)
         }
 
-        /** Two common words each, nearest to the presses with the Space between them missed or on a letter above it. */
+        /** Two words each, nearest to the presses with the Space between them missed or on a letter above it. */
         private fun pairs(): List<String> {
             val n = reading.size
-            if (n < LEAST_LETTERS_OF_A_PAIR) return emptyList()
             val left = arrayOfNulls<Half>(n + 1)
             val right = arrayOfNulls<Half>(n + 1)
             for (k in 1 until n) {
@@ -223,7 +221,7 @@ internal class MeantWord(
             }
         }
 
-        /** The common words nearest to [count] presses from one on, by how well they fit and how frequent they are. */
+        /** The words nearest to [count] presses from one on, by how well they fit and how frequent they are. */
         private inner class Half(private val from: Int, private val count: Int) {
             val words = NearestWords.Best(HALVES)
 
@@ -234,9 +232,7 @@ internal class MeantWord(
                 for (i in from until from + count) most += reading.best[i]
                 for (w in places.indices) {
                     val place = general.offered[places[w]]
-                    val rank = general.rankAt(place)
-                    if (rank >= COMMON) break
-                    val frequent = -RANK_WEIGHT * ln(rank + 3f)
+                    val frequent = -RANK_WEIGHT * ln(general.rankAt(place) + 3f)
                     // The words after it are rarer still.
                     if (most + frequent <= words.bar) break
                     var sum = frequent
@@ -258,9 +254,7 @@ internal class MeantWord(
         /** A score further behind the best says no more than this. */
         const val MOST_BEHIND = 12f
 
-        /** Pairs of words for a missed Space: the halves are common words, a few for each split. */
-        const val LEAST_LETTERS_OF_A_PAIR = 4
-        const val COMMON = 9_000
+        /** Which pairs of words are weighed for a missed Space: the nearest, of a few halves for each split. */
         const val RANK_WEIGHT = 0.7f
         const val HALVES = 5
         const val PAIRS = 12

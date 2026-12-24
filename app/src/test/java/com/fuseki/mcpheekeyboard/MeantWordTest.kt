@@ -108,20 +108,20 @@ class MeantWordTest {
 
     @Test
     fun theLettersTypedSpeakForThemselves() {
-        val typedOnly = listOf(Evidence.TYPED, Evidence.TYPED_UNKNOWN, Evidence.TYPED_UNKNOWN_LETTERS, Evidence.TYPED_UNKNOWN_SPELLING, Evidence.TYPED_OWN_USES)
+        val typedOnly = listOf(Evidence.TYPED, Evidence.TYPED_UNKNOWN, Evidence.TYPED_UNKNOWN_LETTERS, Evidence.TYPED_UNKNOWN_SPELLING)
         val local = engine()
         local.updatePersonalModel(
             PersonalTypingModel.Builder(local::isVerifiedWord).apply {
                 addOrdinaryText()
-                addThreeUses("fox", "zorbax")
+                addThreeUses("zorbax")
             }.build(),
         )
         val spelled = ln(local.oddsEstimates("wrold", "").last())
         for ((typed, expected) in listOf(
-            "wrold" to listOf(1f, 1f, 5f, spelled / 6, 0f),
+            "wrold" to listOf(1f, 1f, 5f, spelled / 6),
             // Of the dictionary, and learned.
-            "fox" to listOf(1f, 0f, 0f, 0f, ln(4f)),
-            "zorbax" to listOf(1f, 0f, 0f, 0f, ln(4f)),
+            "fox" to listOf(1f, 0f, 0f, 0f),
+            "zorbax" to listOf(1f, 0f, 0f, 0f),
         )) {
             val found = weighed(typed, tap = local)
             for ((kind, value) in typedOnly zip expected) assertEquals("$typed: $kind", value, found.getValue(typed)[kind], 1e-4f)
@@ -236,9 +236,8 @@ class MeantWordTest {
             val evidence = checkNotNull(weighed(typed)[pair]) { "$pair for $typed" }
             assertTrue("the scorer has it too: $pair", places.all { evidence[it] == 0f })
         }
-        // Three letters are no two words that ran together.
-        assertTrue(weighed("isit").keys.any { ' ' in it })
-        for (typed in listOf("ifi", "ibi")) assertTrue(typed, weighed(typed).keys.none { ' ' in it })
+        // However short they are, and however rare.
+        for ((typed, pair) in listOf("ifi" to "if I", "tgelanterm" to "the lantern", "mypancale" to "my pancake")) assertTrue(pair, pair in weighed(typed))
     }
 
     @Test

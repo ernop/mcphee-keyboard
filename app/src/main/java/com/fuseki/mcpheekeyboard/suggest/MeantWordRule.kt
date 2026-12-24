@@ -40,9 +40,6 @@ enum class Evidence {
     /** ... and how word-like the spelling is then: the log of its odds for each letter. */
     @SerialName("typed, unknown: spelling") TYPED_UNKNOWN_SPELLING,
 
-    /** ... and how often the user wrote it before, known or not (the log of the uses and one). */
-    @SerialName("typed, own uses") TYPED_OWN_USES,
-
     @SerialName("two words") TWO_WORDS,
 
     /** A press low on the board, on a letter, that was meant for the Space between them. */
