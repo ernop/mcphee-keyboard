@@ -82,13 +82,19 @@ class GrammarCheckFailureTest {
         assertEquals("THERE'S children in the house.", engine.planLocalFix("THERE'S children in teh house.").text)
     }
 
-    /** The keyboard service cannot run here, so this reads its source. */
+    /** The screens cannot run here, so this reads their source: each asks about the grammar check first. */
     @Test
-    fun theIssueButtonsDoNotCallSuchATextFreeOfIssues() {
-        val service = Files.readString(Path.of("src/main/java/com/fuseki/mcpheekeyboard/KeyboardService.kt"))
-        assertEquals(
-            listOf("latestAnalysis?.grammarFailureNote ?: \"No McPhee issues\""),
-            Regex("""showTransientNotice\((.*"No McPhee issues")\)""").findAll(service).map { it.groupValues[1] }.toList(),
+    fun noScreenCallsSuchATextFreeOfIssues() {
+        val claims = mapOf(
+            "KeyboardService.kt" to "\"No McPhee issues\"",
+            "ui/McpheePanelView.kt" to "\"No McPhee issues\"",
+            "SettingsActivity.kt" to "\"Clean\"",
+            "writing/WritingComposerActivity.kt" to "w · clean\"",
         )
+        for ((file, claim) in claims) {
+            val lines = Files.readAllLines(Path.of("src/main/java/com/fuseki/mcpheekeyboard", file))
+            val at = lines.indices.single { claim in lines[it] }
+            assertTrue("$file:${at + 1}", "grammar" in lines[at - 1] + lines[at])
+        }
     }
 }
