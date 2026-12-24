@@ -77,7 +77,6 @@ class VoiceDictationControllerTest {
         val timers = mutableListOf<Runnable>()
 
         override fun hasRecordAudioPermission() = permission
-        override fun isServiceAvailable() = available
         override fun create(listener: VoiceRecognizerListener): VoiceRecognizerAdapter? =
             if (available) Mic(listener, this).also(mics::add) else null
 

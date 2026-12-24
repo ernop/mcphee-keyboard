@@ -199,7 +199,6 @@ internal interface VoiceRecognizerListener {
 
 internal interface VoiceEngineFactory {
     fun hasRecordAudioPermission(): Boolean
-    fun isServiceAvailable(): Boolean
     fun create(listener: VoiceRecognizerListener): VoiceRecognizerAdapter?
 }
 
@@ -292,8 +291,6 @@ class VoiceDictationController internal constructor(
     )
 
     fun hasRecordAudioPermission(): Boolean = factory.hasRecordAudioPermission()
-
-    fun isServiceAvailable(): Boolean = factory.isServiceAvailable()
 
     /** Starts a fresh persistent manual-stop dictation session. */
     fun start(): Boolean {
@@ -715,12 +712,6 @@ private class AndroidVoiceEngineFactory(
             context.packageManager.resolveService(queryIntent, 0)
         }.getOrNull() ?: return null
         return if (resolved.serviceInfo?.enabled == true) component else null
-    }
-
-    override fun isServiceAvailable(): Boolean {
-        val onDevice = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-            SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
-        return onDevice || resolveConfiguredRecognitionComponent() != null
     }
 
     override fun create(listener: VoiceRecognizerListener): VoiceRecognizerAdapter? {
