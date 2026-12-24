@@ -66,8 +66,9 @@ Run from the repository root:
 # Stream structured diagnostics (no typed prose or clip content logged)
 ./scripts/logcat-filter.sh
 
-# Pull local typing telemetry SQLite DB from an ADB device and summarize, then send accepted words
-# and sent-mail word counts to the phone (--no-word-sync to only pull)
+# Pull local typing telemetry from an ADB device into eval/data/latest.db (the file it replaces stays,
+# under its date, only when the phone no longer has all of its sessions) and summarize, then send accepted
+# words and sent-mail word counts to the phone (--no-word-sync to only pull)
 ./scripts/pull-telemetry.sh
 
 # Score the decoder on every word typed on the phone lately, including words outside the dictionaries

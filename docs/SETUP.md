@@ -91,6 +91,8 @@ suggestions, accepts, reverts, undos, and session outcomes in `mcphee_telemetry.
 (strictly disabled in password fields and Direct Boot, and gitignored under `eval/data/`):
 
 ```bash
+# Replaces eval/data/latest.db. The file it replaces stays, as latest-<date it was pulled>.db, only when
+# the phone no longer has all of its sessions (the app's data was reset)
 ./scripts/pull-telemetry.sh
 python3 scripts/eval-telemetry.py eval/data/latest.db --export-cases eval/data/cases.json
 ```
