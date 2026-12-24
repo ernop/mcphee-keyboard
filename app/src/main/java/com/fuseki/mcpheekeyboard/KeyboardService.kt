@@ -113,6 +113,8 @@ import com.fuseki.mcpheekeyboard.ui.LayoutSwitcherBarView
 import com.fuseki.mcpheekeyboard.ui.McpheePanelView
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
 import com.fuseki.mcpheekeyboard.ui.UnifiedToolAreaView
+import com.fuseki.mcpheekeyboard.ui.VoiceDeckMode
+import com.fuseki.mcpheekeyboard.ui.VoiceDeckPlanner
 import com.fuseki.mcpheekeyboard.voice.VoiceDictationController
 import com.fuseki.mcpheekeyboard.voice.VoiceDraft
 import com.fuseki.mcpheekeyboard.voice.VoiceDraftOrigin
@@ -374,7 +376,6 @@ class KeyboardService :
     /** Opened on first use; every use sits behind [isUserUnlocked], since it throws before unlock. */
     private val voiceDraftStore by lazy { VoiceDraftStore(this) }
     private var voiceSession: VoiceSessionSnapshot = VoiceSessionSnapshot()
-    private val voiceListening: Boolean get() = voiceSession.isActive
     private var activeVoiceAnchor: VoiceSessionAnchor? = null
     private var lastSwipeState: LastSwipeState? = null
     private var suppressSwipeClearUntilMs: Long = 0L
@@ -540,7 +541,8 @@ class KeyboardService :
                     if (errorCode == "VOICE_PERMISSION") {
                         launchMicPermissionRequest()
                     }
-                    showTransientNotice(userMessage)
+                    // An open deck states the error itself, for as long as it lasts.
+                    if (voiceDeckMode() != VoiceDeckMode.DECK) showTransientNotice(userMessage)
                 }
             },
         )
@@ -3508,10 +3510,13 @@ class KeyboardService :
     private fun shownVoiceSession(): VoiceSessionSnapshot =
         if (isSensitiveFieldSession()) VoiceSessionSnapshot() else voiceSession
 
+    private fun voiceDeckMode(): VoiceDeckMode =
+        VoiceDeckPlanner.mode(shownVoiceSession(), prefsStore.showSuggestionRow)
+
     override fun onToggleVoiceInput() {
         if (!isUserUnlocked()) {
             recordUiTelemetry("voice_dictation", "toggle", outcome = "aborted", errorCode = "DEVICE_LOCKED")
-            showTransientNotice("Unlock phone to use voice")
+            showTransientNotice("Voice available after unlock")
             return
         }
         if (currentFieldIsPassword) {
@@ -3526,12 +3531,12 @@ class KeyboardService :
         }
         val vc = voiceController ?: return
         if (vc.isListening) {
-            onToggleVoicePause()
+            if (voiceSession.setAside) onShowVoiceDeck() else onToggleVoicePause()
             return
         }
         if (!vc.hasRecordAudioPermission()) {
             recordUiTelemetry("voice_dictation", "toggle", outcome = "aborted", errorCode = "VOICE_PERMISSION")
-            showTransientNotice("Grant mic permission for voice")
+            showTransientNotice("Mic permission needed")
             launchMicPermissionRequest()
             return
         }
@@ -3633,6 +3638,11 @@ class KeyboardService :
     override fun onCancelVoiceInput() {
         recordUiTelemetry("voice_dictation", "cancel")
         voiceController?.cancel()
+    }
+
+    override fun onShowVoiceDeck() {
+        recordUiTelemetry("voice_dictation", "show_deck")
+        voiceController?.bringBack()
     }
 
     override fun onOpenLastDictation() {
@@ -5307,8 +5317,7 @@ class KeyboardService :
             command == EditCommand.CLEAR && editSession.undo != null && result.notice != null -> "${result.notice} · Undo available"
             else -> result.notice
         } ?: return
-        if (prefsStore.showSuggestionRow && !voiceListening) showTransientNotice(notice)
-        else android.widget.Toast.makeText(this, notice, android.widget.Toast.LENGTH_SHORT).show()
+        showTransientNotice(notice)
     }
 
     private fun expireClearUndo() {
@@ -7433,7 +7442,12 @@ class KeyboardService :
         keyboardView?.setSelectMode(false)
     }
 
+    /** Shown on the voice deck when it is open, else among the suggestions; without either row, as a toast. */
     private fun showTransientNotice(message: String) {
+        if (!prefsStore.showSuggestionRow && voiceDeckMode() != VoiceDeckMode.DECK) {
+            android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
         transientNoticeJob?.cancel()
         transientNotice = message
         renderStrip()

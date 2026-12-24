@@ -75,6 +75,7 @@ class VoiceServiceWiringTest {
     fun aPrivateFieldNeverShowsTheDraft() {
         assertTrue("if (isSensitiveFieldSession()) VoiceSessionSnapshot() else voiceSession" in body("shownVoiceSession"))
         assertTrue("voiceSession = shownVoiceSession()," in body("renderStrip"))
+        assertTrue("shownVoiceSession()" in body("voiceDeckMode"))
         // The Mic key, which would open a stored draft, stops before it in such fields.
         assertInOrder(body("onToggleVoiceInput"), "if (currentFieldIsPassword) {", "if (currentFieldIsIncognito || currentFieldSawSensitivePaste) {", "voiceDraftStore.draft")
     }

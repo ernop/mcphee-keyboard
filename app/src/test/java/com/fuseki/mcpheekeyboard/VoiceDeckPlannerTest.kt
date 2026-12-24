@@ -1,6 +1,7 @@
 package com.fuseki.mcpheekeyboard
 
 import com.fuseki.mcpheekeyboard.ui.VoiceBackButton
+import com.fuseki.mcpheekeyboard.ui.VoiceDeckMode
 import com.fuseki.mcpheekeyboard.ui.VoiceDeckPlanner
 import com.fuseki.mcpheekeyboard.voice.VoiceDraftOrigin
 import com.fuseki.mcpheekeyboard.voice.VoiceSegment
@@ -22,6 +23,7 @@ class VoiceDeckPlannerTest {
         state: VoiceSessionState,
         segments: List<VoiceSegment> = said,
         partial: String = "",
+        setAside: Boolean = false,
         origin: VoiceDraftOrigin = VoiceDraftOrigin.DICTATED,
         error: String? = null,
         timing: VoiceTiming? = this.timing,
@@ -31,12 +33,36 @@ class VoiceDeckPlannerTest {
         segments = segments,
         currentPartial = partial,
         errorMessage = error,
+        setAside = setAside,
         origin = origin,
         timing = timing,
     )
 
     private fun status(session: VoiceSessionSnapshot, nowMs: Long = 10_000L) =
         VoiceDeckPlanner.statusLine(session, nowMs).split("  \u00b7  ")
+
+    @Test
+    fun aDraftSetAsideLeavesTheRowsToTyping() {
+        for (state in VoiceSessionState.entries.filter { it != VoiceSessionState.IDLE }) {
+            assertEquals("$state", VoiceDeckMode.DECK, VoiceDeckPlanner.mode(session(state), showSuggestionRow = true))
+            assertEquals("$state", VoiceDeckMode.CHIP, VoiceDeckPlanner.mode(session(state, setAside = true), showSuggestionRow = true))
+            // Without the suggestion row there is no place for a chip.
+            assertEquals("$state", VoiceDeckMode.DECK, VoiceDeckPlanner.mode(session(state, setAside = true), showSuggestionRow = false))
+        }
+        for (row in listOf(true, false)) {
+            assertEquals(VoiceDeckMode.HIDDEN, VoiceDeckPlanner.mode(VoiceSessionSnapshot(), row))
+            val nothingSaid = session(VoiceSessionState.FINISHING, segments = emptyList(), setAside = true)
+            assertEquals("nothing to come back to", VoiceDeckMode.HIDDEN, VoiceDeckPlanner.mode(nothingSaid, row))
+            val listening = session(VoiceSessionState.LISTENING, segments = emptyList())
+            assertEquals("listening shows before the first word", VoiceDeckMode.DECK, VoiceDeckPlanner.mode(listening, row))
+        }
+    }
+
+    @Test
+    fun theChipCountsEveryWordShown() {
+        assertEquals("Dictation (3w)", VoiceDeckPlanner.chipLabel(session(VoiceSessionState.PAUSED, setAside = true)))
+        assertEquals("Dictation (6w)", VoiceDeckPlanner.chipLabel(session(VoiceSessionState.FINISHING, segments = withTail, partial = "more", setAside = true)))
+    }
 
     @Test
     fun theStatusLineStatesTheStateTheTimeAndTheWords() {
