@@ -49,6 +49,12 @@ although the sent text still contains it. Neither tap nor swipe offers
 an ignored spelling from the contact or learned lists. A bundled dictionary word
 stays available in both even when ignored.
 
+One rule writes a word, whichever way it was typed (`UserOverlay.formOf`): as the user saved it,
+else as the user's own texts or accepted corrections show it, else as a contact's name is written,
+else as in the dictionary. A contact does not respell an ordinary word with its letters (`will`).
+The start of a sentence adds a capital to any of these forms except a word with a capital further
+in (`iPhone`).
+
 `python3 scripts/backfill-personal-dict.py` previews a private import from the computer's
 typing records, the last phone pull and sent mail. Sent mail is whatever was fetched before;
 `--gmail-sent-max N` fetches more when the private cache holds fewer than N messages, and

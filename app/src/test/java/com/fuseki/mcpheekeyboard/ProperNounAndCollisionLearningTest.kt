@@ -289,7 +289,7 @@ class ProperNounAndCollisionLearningTest {
         add("(McFlurb) was the name")
         val model = builder.build()
         for (w in listOf("zorvex", "kelbrin", "mcflurb")) assertTrue("$w learned", w in model.learnedWords)
-        assertEquals(null, model.displayForLearnedWord("zorvex"))
+        assertEquals("zorvex", model.displayForLearnedWord("zorvex"))
         assertEquals("Kelbrin", model.displayForLearnedWord("kelbrin"))
         assertEquals("McFlurb", model.displayForLearnedWord("mcflurb"))
     }
@@ -315,7 +315,7 @@ class ProperNounAndCollisionLearningTest {
         val model = builder.build()
         for (w in listOf("quillon", "vantrel", "mcvantrex")) assertTrue("$w learned", w in model.learnedWords)
         assertEquals("Quillon", model.displayForLearnedWord("quillon"))
-        assertEquals(null, model.displayForLearnedWord("vantrel"))
+        assertEquals("vantrel", model.displayForLearnedWord("vantrel"))
         assertEquals("inner capitals are never automatic", "McVantrex", model.displayForLearnedWord("mcvantrex"))
     }
 

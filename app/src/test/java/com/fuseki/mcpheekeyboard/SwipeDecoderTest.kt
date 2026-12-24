@@ -619,7 +619,7 @@ class SwipeDecoderTest {
     @Test
     fun includesCustomDictionaryWordsAndPreservesCasing() {
         val localDecoder = SwipeDecoder.fromAssets(en30kText, bigramsText, TestLexiconAssets.lexiconFilter)
-        localDecoder.updateCustomWords(listOf("McPhee", "Fuseki", "obstreperous", "invalid word", "1234", "x"))
+        localDecoder.updateUserLists(listOf("McPhee", "Fuseki", "obstreperous", "invalid word", "1234", "x"))
         assertEquals(3, localDecoder.customWordCount)
 
         for (custom in listOf("McPhee", "Fuseki", "obstreperous")) {

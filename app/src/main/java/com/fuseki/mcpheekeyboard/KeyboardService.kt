@@ -1593,7 +1593,7 @@ class KeyboardService :
 
     private fun dictSummaryFromKnowledge(snap: PersonalKnowledgeSnapshot): McPheeDictSummary =
         McPheeDictSummary(
-            customWords = snap.customWordKeys.sorted(),
+            customWords = snap.customWords.values.sortedWith(String.CASE_INSENSITIVE_ORDER),
             ignoredWords = snap.ignoredWords.sorted(),
             notRareWords = snap.notRareWords.sorted(),
             personalTypos = LinkedHashMap(snap.personalTypos),
@@ -8105,7 +8105,6 @@ class KeyboardService :
             runCatching { engine.dictSummary() }
                 .onSuccess {
                     latestDictSummary = it
-                    SwipeEngineHolder.updateUserLists(it.customWords, it.ignoredWords)
                     resetAnalysisDedupe()
                     scheduleSuggestionRefresh(delayMs = 0L)
                     renderUi()

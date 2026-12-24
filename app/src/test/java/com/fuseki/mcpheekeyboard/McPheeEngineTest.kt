@@ -309,6 +309,35 @@ class McPheeEngineTest {
     }
 
     @Test
+    fun spellingFixesWriteAWordAsTheUserDoes() = runBlocking {
+        engine.initialize()
+        fun lists(saved: List<String> = emptyList(), contacts: List<String> = emptyList()) = engine.applyPersonalKnowledge(
+            custom = saved, contacts = contacts, ignored = emptySet(), notRare = emptySet(), typos = emptyMap(), repeatExempt = emptySet(),
+        )
+        suspend fun offered(text: String, typo: String): List<String> =
+            engine.analyze(text, profile = "standard", caret = null, includeFixes = true).issues
+                .single { it.value == typo }.suggestions.map { it.to }
+        suspend fun fixed(text: String) = engine.planLocalFix(text, profile = "standard").text
+
+        assertEquals("The kitchen is big.", fixed("The kitchne is big."))
+        lists(saved = listOf("McPhee", "iPhone", "Kitchen"), contacts = listOf("LeBlanc", "Will"))
+        assertEquals("McPhee", offered("Ask mcphe about it.", "mcphe").first())
+        assertEquals("LeBlanc", offered("Ask leblnac about it.", "leblnac").first())
+        assertEquals("The Kitchen is big.", fixed("The kitchne is big."))
+        // The first capital of a sentence is copied, except onto a word with a capital further in.
+        assertEquals("McPhee", offered("Mcphe knows about it.", "Mcphe").first())
+        assertEquals(listOf("iPhone"), offered("Iphoen sales rose.", "Iphoen").filter { it.equals("iphone", ignoreCase = true) })
+        assertEquals("The iPhone rang.", fixed("Teh iPhone rang."))
+        // A contact does not respell an ordinary word with its letters.
+        assertEquals("It will work.", fixed("It wlil work."))
+        lists(contacts = listOf("Kitchen"))
+        assertEquals("The kitchen is big.", fixed("The kitchne is big."))
+        // A typo the user taught is written as it was taught.
+        engine.setPersonalTypo("wil", "WILL")
+        assertEquals("It WILL work.", fixed("It wil work."))
+    }
+
+    @Test
     fun catchesStandaloneSContextualIdAndAcceptsModernWords() = runBlocking {
         engine.initialize()
 

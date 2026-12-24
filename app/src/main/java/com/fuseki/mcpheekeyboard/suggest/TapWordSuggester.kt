@@ -104,21 +104,7 @@ class TapWordSuggester private constructor(
         val isAlsoCommonName: Boolean = false,
         val exactOnly: Boolean = false,
         val ambiguous: Boolean = false,
-    ) {
-        // Splitting a lowercase run-on supplies no evidence for a shift to a proper name.
-        val splitDisplay: String get() = if (isProperNoun) lower else display
-    }
-
-    private class UserOverlay(
-        val customLowerToDisplay: Map<String, String>,
-        val ignoredLower: Set<String>,
-        val contactLowerToDisplay: Map<String, String> = emptyMap(),
-        val contactLettersToDisplay: Map<String, String> = emptyMap(),
-    ) {
-        companion object {
-            val EMPTY = UserOverlay(emptyMap(), emptySet(), emptyMap(), emptyMap())
-        }
-    }
+    )
 
     private class ScoredCand(
         var display: String,
@@ -130,19 +116,7 @@ class TapWordSuggester private constructor(
         var isMergedExact: Boolean = false,
         var isPersonName: Boolean = false,
         var isProperNoun: Boolean = false,
-        /** Where the display's casing comes from; a duplicate replaces it only from an equal or stronger source. */
-        var casing: CasingSource = CasingSource.SCORED,
     )
-
-    /** Sources of a candidate's casing, weakest first. */
-    private enum class CasingSource {
-        /** Whichever source scores the word best writes it. */
-        SCORED,
-        /** The user's saved spelling ([savedSpelling]). */
-        SAVED,
-        /** The casing the user's own accepts of this correction show. */
-        LEARNED,
-    }
 
     private class OsaScratch {
         val r0 = IntArray(MAX_SPATIAL_LEN + 4)
@@ -195,6 +169,7 @@ class TapWordSuggester private constructor(
         val prevNorm: String?,
         val recentContextWords: Set<String>,
         val personal: PersonalTypingModel,
+        val overlay: UserOverlay,
         val cal: CalibratedKeyCenters,
     )
 
@@ -269,31 +244,18 @@ class TapWordSuggester private constructor(
         ignoredWords: Collection<String>,
         contactNames: Collection<String> = emptyList(),
     ) {
-        val customMap = LinkedHashMap<String, String>(customWords.size)
-        for (raw in customWords) {
-            val trimmed = raw.trim()
-            if (trimmed.isEmpty()) continue
-            customMap.putIfAbsent(LexiconConstants.userListKey(trimmed), trimmed)
-        }
-        val ignoredSet = HashSet<String>(ignoredWords.size)
-        for (raw in ignoredWords) {
-            val low = LexiconConstants.userListKey(raw)
-            if (low.isNotEmpty()) ignoredSet.add(low)
-        }
-        val contactLowerMap = LinkedHashMap<String, String>(contactNames.size)
-        val contactLettersMap = LinkedHashMap<String, String>(contactNames.size)
-        for (raw in contactNames) {
-            val trimmed = raw.trim()
-            if (trimmed.length < 2 || trimmed.length > MAX_SPATIAL_LEN) continue
-            val low = LexiconConstants.userListKey(trimmed)
-            if (customMap.containsKey(low) || ignoredSet.contains(low)) continue
-            val letters = LexiconConstants.nameLettersKey(trimmed)
-            if (letters.length < 2 || letters.length > MAX_SPATIAL_LEN) continue
-            contactLowerMap.putIfAbsent(low, trimmed)
-            contactLettersMap.putIfAbsent(letters, trimmed)
-        }
-        userOverlay = UserOverlay(customMap, ignoredSet, contactLowerMap, contactLettersMap)
+        userOverlay = UserOverlay(customWords, ignoredWords, contactNames)
     }
+
+    private val isOrdinaryWord: (String) -> Boolean = { key -> entryByLower[key]?.isPersonName == false }
+
+    /** How the user writes the word spelled [key] ([UserOverlay.formOf]), null for the dictionary's form. */
+    private fun userForm(
+        key: String,
+        overlay: UserOverlay = userOverlay,
+        learned: PersonalTypingModel = personalModel,
+        accepted: String? = null,
+    ): String? = overlay.formOf(key, wordIdentity(key), learned, isOrdinaryWord, accepted)
 
     /** Literal recognition outside the indexed length range of the tap decoder. */
     private fun isExtendedHunspellWord(lower: String): Boolean {
@@ -346,7 +308,7 @@ class TapWordSuggester private constructor(
         // Do not merge two ordinary common words like "to day" unless one half is unknown/rare.
         if (leftKnownCommon && rightKnownCommon) return null
 
-        return styleCandidate(previousWord, merged.display)
+        return styleCandidate(previousWord, userForm(joined) ?: merged.display)
     }
 
     /**
@@ -372,7 +334,7 @@ class TapWordSuggester private constructor(
             if (personalNext in LexiconConstants.WEB_TYPO_TOKENS) continue
             val pEntry = resolveBigramTargetEntry(personalNext)
             if (lexiconFilter.isNoSuggest(personalNext)) continue
-            val disp = if (personalNext == "i") "I" else (pEntry?.display ?: personalNext)
+            val disp = if (personalNext == "i") "I" else userForm(personalNext) ?: pEntry?.display ?: personalNext
             if (disp !in out) out.add(disp)
         }
         if (out.size >= maxResults) return out
@@ -386,7 +348,7 @@ class TapWordSuggester private constructor(
             if (w.isEmpty()) continue
             val entry = resolveBigramTargetEntry(w)
             if (entry == null || entry.isNoSuggest || entry.isPersonName) continue
-            val disp = if (w == "i") "I" else entry.display
+            val disp = if (w == "i") "I" else userForm(w) ?: entry.display
             if (disp !in out) out.add(disp)
         }
         return out
@@ -441,28 +403,19 @@ class TapWordSuggester private constructor(
             return exactProtected != rawWord && exactProtected.any { it.isUpperCase() }
         }
         val overlay = userOverlay
-        val customDisplay = overlay.customLowerToDisplay[lower]
-        if (customDisplay != null) {
-            return customDisplay != rawWord && customDisplay.any { it.isUpperCase() }
-        }
-        if (overlay.ignoredLower.contains(lower)) {
-            return false
-        }
-        if (lower in personalModel.learnedWords) {
-            val learnedDisp = personalModel.displayForLearnedWord(lower)
-            return learnedDisp != null && learnedDisp != rawWord && learnedDisp.any { it.isUpperCase() }
+        val model = personalModel
+        val isCustomWord = lower in overlay.customLowerToDisplay
+        if (!isCustomWord && lower in overlay.ignoredLower) return false
+        val form = userForm(lower, overlay, model)
+        if (isCustomWord || lower in model.learnedWords) {
+            return form != null && form != rawWord && form.any { it.isUpperCase() }
         }
         if (!typed.isSpelledOut && CURATED_AUTO_MAP.containsKey(lower)) return true
         val entry = entryByLower[lower]
-        if (entry != null) {
-            if (entry.ambiguous) return !(entry.isProperNoun && entry.display == rawWord)
-            if (!entry.isPersonName) return false
-            return entry.display != rawWord
-        }
-        val contactDisp = overlay.contactLowerToDisplay[lower] ?: overlay.contactLettersToDisplay[lower]
-        if (contactDisp != null) {
-            return contactDisp != rawWord
-        }
+        if (entry != null && entry.ambiguous) return !(entry.isProperNoun && entry.display == rawWord)
+        if (entry != null && !entry.isPersonName) return false
+        val name = form ?: entry?.display
+        if (name != null) return name != rawWord
         if (isExtendedHunspellWord(lower)) return false
         return lower.length >= 2 && !typed.isSpelledOut
     }
@@ -655,17 +608,14 @@ class TapWordSuggester private constructor(
             prevNorm = prevNorm,
             recentContextWords = recentContextWords,
             personal = model,
+            overlay = overlay,
             cal = cal,
         )
 
         val cands = LinkedHashMap<String, ScoredCand>(24)
-        // The casing the user's accepts show for the word this typo is learned to mean (2b). It writes
-        // that word whichever path offers it, found by the word it spells.
-        val learnedSpelling = if (!isKnownWord && !isUserWord) {
-            model.verifiedCorrection(lower)?.let { learned -> learned.display?.let { wordIdentity(learned.target) to it } }
-        } else {
-            null
-        }
+        // The form accepts show for the word this typo is learned to mean (2b), whichever path offers that word.
+        val accepted = if (isKnownWord) null else model.verifiedCorrection(lower)
+        val acceptedWord = accepted?.let { wordIdentity(it.target) }
         fun pushWithFlags(
             display: String,
             kind: TapSuggestion.Kind,
@@ -674,37 +624,13 @@ class TapWordSuggester private constructor(
             isCurated: Boolean,
             isMergedExact: Boolean,
             forcePersonName: Boolean = false,
-            learnedCasing: Boolean = false,
-            wordKey: String? = null,
         ) {
-            // Another word than the typed letters is written with the casing the user's accepts show
-            // for it, else as the user saved it, whichever path offers it. The typed letters' own
-            // display is the exact-word paths' (literal, saved and learned case restore), so neither
-            // moves a candidate onto them. Both are found by the word a display spells ([wordKey], or
-            // the lexicon entry's own key, which has no apostrophe for a name like `O'Brien`); the
-            // saved spelling also by the display offered.
             val offeredNorm = display.replace('\u2019', '\'').lowercase(Locale.US)
-            val identity = wordIdentity(wordKey ?: offeredNorm)
-            val learnedHere = learnedCasing ||
-                (offeredNorm != lower && learnedSpelling != null && identity == learnedSpelling.first)
+            val identity = wordIdentity(offeredNorm)
             if (!typed.keepsChosen(identity, lower, completion = kind == TapSuggestion.Kind.COMPLETION)) return
-            val saved = if (learnedHere || offeredNorm == lower) {
-                null
-            } else {
-                savedSpelling(offeredNorm, identity, overlay)
-                    ?.takeIf { it.replace('\u2019', '\'').lowercase(Locale.US) != lower }
-            }
-            val shown = when {
-                learnedCasing -> display
-                learnedHere -> styleCandidate(rawWord, learnedSpelling!!.second)
-                saved != null -> styleCandidate(rawWord, saved)
-                else -> display
-            }
-            val casing = when {
-                learnedHere -> CasingSource.LEARNED
-                saved != null -> CasingSource.SAVED
-                else -> CasingSource.SCORED
-            }
+            // Whichever path offers a word, the user's form of it is written.
+            val shown = userForm(offeredNorm, overlay, model, accepted?.display.takeIf { identity == acceptedWord })
+                ?.let { styleCandidate(rawWord, it) } ?: display
             val norm = shown.replace('\u2019', '\'').lowercase(Locale.US)
             val lex = entryByLower[norm]
             // A word the user saved is theirs, not a stranger's name, under either key.
@@ -720,21 +646,16 @@ class TapWordSuggester private constructor(
                 (isMidSentenceExplicitCap && lex?.isAlsoCommonName == true)
             val existing = cands[norm]
             if (existing == null) {
-                cands[norm] = ScoredCand(shown, norm, kind, score, autoEligible, isCurated, isMergedExact, isName, isProper, casing)
+                cands[norm] = ScoredCand(shown, norm, kind, score, autoEligible, isCurated, isMergedExact, isName, isProper)
             } else {
                 val preserveCorrectionKind =
                     kind == TapSuggestion.Kind.COMPLETION && existing.kind != TapSuggestion.Kind.COMPLETION
                 if (score < existing.score) {
                     existing.score = score
-                    if (casing >= existing.casing) existing.display = shown
+                    existing.display = shown
                     if (!preserveCorrectionKind) {
                         existing.kind = kind
                     }
-                }
-                // Learned and saved casing are chosen apart from which source scored the word best.
-                if (casing > existing.casing) {
-                    existing.display = shown
-                    existing.casing = casing
                 }
                 existing.autoEligible = existing.autoEligible || autoEligible
                 existing.isCurated = existing.isCurated || isCurated
@@ -815,29 +736,21 @@ class TapWordSuggester private constructor(
         }
 
         // 2b. Personal verified typo-pair prior learned from the user's own accepted corrections (never reverted).
-        if (!isKnownWord && !isUserWord) {
-            ctx.personal.verifiedCorrection(lower)?.let { learned ->
-                val targetLow = learned.target
-                val count = learned.count
-                val targetEntry = entryByLower[targetLow]
-                val rank = targetEntry?.rank ?: 1_500
-                val wid = targetEntry?.wordId ?: -1
-                // Without casing from the accepts, a saved spelling writes it (pushWithFlags), else an
-                // unambiguous lexicon entry.
-                val display = learned.display ?: targetEntry?.takeIf { !it.ambiguous }?.display ?: targetLow
-                val styled = styleCandidate(rawWord, display)
-                val repeatBonus = (ln(1.0 + count.toDouble()).toFloat() * 0.65f).coerceAtMost(1.8f)
-                pushWithFlags(
-                    styled,
-                    TapSuggestion.Kind.CORRECTION,
-                    lmBits(rank, wid, targetLow, ctx) + 1.4f - repeatBonus,
-                    autoEligible = count >= 2,
-                    isCurated = false,
-                    isMergedExact = false,
-                    learnedCasing = learned.display != null,
-                    wordKey = targetLow,
-                )
-            }
+        if (accepted != null) {
+            val targetLow = accepted.target
+            val count = accepted.count
+            val targetEntry = entryByLower[targetLow]
+            val rank = targetEntry?.rank ?: 1_500
+            val wid = targetEntry?.wordId ?: -1
+            // The capitals of an ambiguous entry are those of another word, an acronym.
+            val display = targetEntry?.takeIf { !it.ambiguous }?.display ?: targetLow
+            val repeatBonus = (ln(1.0 + count.toDouble()).toFloat() * 0.65f).coerceAtMost(1.8f)
+            push(
+                styleCandidate(rawWord, display),
+                TapSuggestion.Kind.CORRECTION,
+                lmBits(rank, wid, targetLow, ctx) + 1.4f - repeatBonus,
+                autoEligible = count >= 2,
+            )
         }
 
         // 2c. Merged-key & k-way superkey zero-cost exact disambiguation (q·w, w·e, a·q, i·j, o·k, y·u, z·x, y·u·h, j·q·x·z)
@@ -1024,34 +937,19 @@ class TapWordSuggester private constructor(
             push(display, TapSuggestion.Kind.LITERAL, lmBits(knownEntry.rank, knownEntry.wordId, lower, ctx), false)
         }
 
-        val learnedDisp = if (learned) model.displayForLearnedWord(lower) else null
-        val needsLearnedCaseRestore = learnedDisp != null &&
-            learnedDisp != rawWord &&
-            learnedDisp.any { it.isUpperCase() } &&
-            !isAllCaps
-        if (learned && !undecided) {
-            val disp = learnedDisp?.let { styleCandidate(rawWord, it) } ?: rawWord
+        // The user's own word stays on offer, and Space restores the capitals of its form (`spacex` -> `SpaceX`).
+        val ownForm = if (isCustomWord || learned) userForm(lower, overlay, model) else null
+        val restoresCapitals = ownForm != null && ownForm != rawWord && ownForm.any { it.isUpperCase() } && !isAllCaps
+        if (ownForm != null && !undecided) {
             push(
-                disp,
-                if (needsLearnedCaseRestore) TapSuggestion.Kind.CORRECTION else TapSuggestion.Kind.LITERAL,
-                if (needsLearnedCaseRestore) lmBits(EXTENDED_HUNSPELL_RANK, -1, lower, ctx) - 2.0f else 0f,
-                autoEligible = needsLearnedCaseRestore,
-            )
-        }
-
-        // Keep user's custom word visible and auto-restore canonical proper/CamelCase (e.g. `spacex` -> `SpaceX`).
-        val customMatch = overlay.customLowerToDisplay[lower]
-        val needsCustomCaseRestore = customMatch != null &&
-            customMatch != rawWord &&
-            customMatch.any { it.isUpperCase() } &&
-            !isAllCaps
-        if (customMatch != null && !undecided) {
-            val styledCustom = styleCandidate(rawWord, customMatch)
-            push(
-                styledCustom,
-                if (needsCustomCaseRestore) TapSuggestion.Kind.CORRECTION else TapSuggestion.Kind.LITERAL,
-                savedWordBits(lower, ctx) - 4.5f,
-                autoEligible = needsCustomCaseRestore,
+                styleCandidate(rawWord, ownForm),
+                if (restoresCapitals) TapSuggestion.Kind.CORRECTION else TapSuggestion.Kind.LITERAL,
+                when {
+                    isCustomWord -> savedWordBits(lower, ctx) - 4.5f
+                    restoresCapitals -> lmBits(EXTENDED_HUNSPELL_RANK, -1, lower, ctx) - 2.0f
+                    else -> 0f
+                },
+                autoEligible = restoresCapitals,
             )
         }
 
@@ -1253,7 +1151,7 @@ class TapWordSuggester private constructor(
             secondTier == topTier &&
             (!second.isPersonName || top.isPersonName)
         val topEntryRank = entryByLower[top.normLower]?.rank ?: Int.MAX_VALUE
-        val isCaseRestoreTop = (needsCustomCaseRestore || needsLearnedCaseRestore) &&
+        val isCaseRestoreTop = restoresCapitals &&
             top.normLower == lower &&
             top.display != rawWord
         // Capitals are no sign of an acronym when the letters only name keys: words the keys spell are committed.
@@ -1392,14 +1290,13 @@ class TapWordSuggester private constructor(
             }
         }
 
-        // Words learned from what the user keeps writing, with the casing observed there (`SpaceX`).
+        // Words learned from what the user keeps writing.
         for (word in ctx.personal.learnedWords) {
             if (word.length != len || !typed.reads(word, lower) || word in overlay.ignoredLower ||
                 word in overlay.customLowerToDisplay || word in overlay.contactLettersToDisplay
             ) continue
             val score = lmBits(EXTENDED_HUNSPELL_RANK, -1, word, ctx) - 2.6f
-            val disp = ctx.personal.displayForLearnedWord(word) ?: word
-            pushMerged(styleCandidate(rawWord, disp), TapSuggestion.Kind.CORRECTION, score, word != lower, false)
+            pushMerged(word, TapSuggestion.Kind.CORRECTION, score, word != lower, false)
         }
 
         // An ignored word is one the user accepts, but only as it is typed.
@@ -2371,7 +2268,7 @@ class TapWordSuggester private constructor(
         // Emit strictly 3+ word chains here; 2-word splits are scored centrally by addSpaceSplits().
         val topFinished = finished.filter { it.words.size >= 3 }.sortedBy { it.cost }.take(3)
         for (st in topFinished) {
-            val phrase = st.words.joinToString(" ") { w -> w.splitDisplay }
+            val phrase = st.words.joinToString(" ") { w -> splitDisplay(w, ctx) }
             val styled = styleCandidate(rawWord, phrase)
             push(styled, TapSuggestion.Kind.SPLIT, 4.1f + st.cost, false, false)
         }
@@ -2419,7 +2316,7 @@ class TapWordSuggester private constructor(
                         continue
                     }
                     val pairCost = pairPhraseScore(left, right, ctx)
-                    val phrase = "${left.splitDisplay} ${right.splitDisplay}"
+                    val phrase = "${splitDisplay(left, ctx)} ${splitDisplay(right, ctx)}"
                     val editExtra = leftEdit + rightEdit
                     val hasFuzzy = editExtra > 0.2f
                     val bothFuzzy = leftEdit > 0.2f && rightEdit > 0.2f
@@ -2466,7 +2363,7 @@ class TapWordSuggester private constructor(
                         continue
                     }
                     val pairCost = pairPhraseScore(left, right, ctx)
-                    val phrase = "${left.splitDisplay} ${right.splitDisplay}"
+                    val phrase = "${splitDisplay(left, ctx)} ${splitDisplay(right, ctx)}"
                     val editExtra = leftEdit + rightEdit
                     val hasFuzzy = editExtra > 0.2f
                     val hasBigram = (left.wordId >= 0 && right.wordId >= 0 && bigrams.lookupHalfBits(left.wordId, right.wordId) > 0) ||
@@ -2537,6 +2434,10 @@ class TapWordSuggester private constructor(
             reachMeasured = measured,
         )
     }
+
+    // Splitting a lowercase run-on supplies no evidence for a shift to a proper name.
+    private fun splitDisplay(entry: LexEntry, ctx: ScoreCtx): String =
+        userForm(entry.lower, ctx.overlay, ctx.personal) ?: if (entry.isProperNoun) entry.lower else entry.display
 
     private fun pairPhraseScore(left: LexEntry, right: LexEntry, ctx: ScoreCtx): Float {
         val leftCost = lmBits(left.rank, left.wordId, left.lower, ctx)
@@ -2676,12 +2577,11 @@ class TapWordSuggester private constructor(
         for (ctxWord in recentContextWords) {
             if (ctxWord == lower || !ctxWord.startsWith(lower)) continue
             if (ctxWord in overlay.ignoredLower) continue
-            val customDisp = overlay.customLowerToDisplay[ctxWord]
             val entry = entryByLower[ctxWord]
-            if (customDisp == null && (entry == null || entry.isNoSuggest)) continue
+            if (ctxWord !in overlay.customLowerToDisplay && (entry == null || entry.isNoSuggest)) continue
             val rank = entry?.rank ?: 2500
             val wid = entry?.wordId ?: -1
-            val disp = customDisp ?: entry!!.display
+            val disp = entry?.display ?: ctxWord
             val extraLen = (ctxWord.length - lower.length).coerceAtLeast(1)
             val score = lmBits(rank, wid, ctxWord, ctx) + 0.22f * extraLen + 1.6f - CONTEXT_CACHE_BONUS
             push(styleCandidate(rawWord, disp), TapSuggestion.Kind.COMPLETION, score, false, false)
@@ -2695,9 +2595,8 @@ class TapWordSuggester private constructor(
             if (!personalPrefix(word) || word in overlay.ignoredLower || word in overlay.customLowerToDisplay ||
                 word in overlay.contactLettersToDisplay
             ) continue
-            val disp = ctx.personal.displayForLearnedWord(word) ?: word
             val score = lmBits(EXTENDED_HUNSPELL_RANK, -1, word, ctx) + 0.22f * (word.length - lower.length) + 1.6f
-            push(styleCandidate(rawWord, disp), TapSuggestion.Kind.COMPLETION, score, false, false)
+            push(word, TapSuggestion.Kind.COMPLETION, score, false, false)
             hits++
         }
         for ((cLow, cDisp) in overlay.customLowerToDisplay) {
@@ -2832,30 +2731,14 @@ class TapWordSuggester private constructor(
     /** The lexicon's own key for the word [key] spells (`obrien` for `o'brien`), else [key]. */
     private fun wordIdentity(key: String): String = entryByLower[key]?.lower ?: key
 
-    /**
-     * The user's own spelling of a word keyed [shown] and [word]: a custom word under either key, else
-     * a contact when no ordinary lexicon word has those letters (the contact paths' collision rule),
-     * else null.
-     */
-    private fun savedSpelling(shown: String, word: String, overlay: UserOverlay): String? {
-        overlay.customLowerToDisplay[shown]?.let { return it }
-        overlay.customLowerToDisplay[word]?.let { return it }
-        fun contact(key: String): String? {
-            val display = overlay.contactLowerToDisplay[key] ?: overlay.contactLettersToDisplay[key] ?: return null
-            val lex = entryByLower[key]
-            return display.takeIf { lex == null || lex.isPersonName }
-        }
-        return contact(shown) ?: contact(word)
-    }
-
     private fun styleCandidate(input: String, candidate: String): String {
         var out = candidate
         if (input.isNotEmpty() && input[0].isUpperCase()) {
             val isAllCaps = input.count { it.isLetter() } >= 2 && input.none { it.isLetter() && it.isLowerCase() }
             if (isAllCaps && !out.startsWith("I'") && out != "I") {
                 out = out.uppercase(Locale.US)
-            } else if (out.isNotEmpty() && out[0].isLowerCase()) {
-                out = out[0].uppercaseChar() + out.substring(1)
+            } else {
+                out = withFirstCapital(out)
             }
         }
         if (input.indexOf('\u2019') >= 0) {

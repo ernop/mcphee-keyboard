@@ -19,7 +19,7 @@ import kotlin.math.ln
  * Verified words train unigrams and bigrams. Unknown words (including mixed-case proper nouns like
  * `SpaceX` and hyphenated/alphanumeric terms like `GPT-6`) need three independent sessions, plus
  * varied contexts or an applied undo, before promoting into [learnedWords] while preserving their
- * majority observed casing in [learnedWordDisplay]. Pairwise collision preferences (`B` chosen over
+ * majority observed casing ([displayForLearnedWord]). Pairwise collision preferences (`B` chosen over
  * higher-ranked `A`, or `A` reverted in favor of `B`) accumulate with recency decay so preferences
  * reorder merged-key collisions automatically and reverse smoothly if usage changes.
  */
@@ -30,8 +30,8 @@ class PersonalTypingModel private constructor(
     private val verifiedCorrections: Map<String, VerifiedCorrection>,
     /** Recomputed from telemetry, never copied to the persistent user dictionary. */
     val learnedWords: Set<String>,
-    /** Canonical observed display casing for learned words (e.g. `"spacex" -> "SpaceX"`). */
-    val learnedWordDisplay: Map<String, String>,
+    /** The usual form of each learned word that is not written in lowercase (`"spacex" -> "SpaceX"`). */
+    private val learnedWordDisplay: Map<String, String>,
     /** Ordered pair `(lowA, lowB)` (`lowA < lowB`) -> `(weightedWinsA, weightedWinsB)`. */
     private val pairwiseCollisionStats: Map<Pair<String, String>, Pair<Double, Double>>,
     val sessionCount: Int,
@@ -44,7 +44,9 @@ class PersonalTypingModel private constructor(
 
     private val charConfusionTotal: Int = charConfusions.sum()
 
-    fun displayForLearnedWord(wordLower: String): String? = learnedWordDisplay[wordLower]
+    /** How the user usually writes a learned word, null for any other word. */
+    fun displayForLearnedWord(wordLower: String): String? =
+        if (wordLower in learnedWords) learnedWordDisplay[wordLower] ?: wordLower else null
 
     /** This model without the learned words among [removed]: the text it was built from still contains them. */
     fun without(removed: Set<String>): PersonalTypingModel {

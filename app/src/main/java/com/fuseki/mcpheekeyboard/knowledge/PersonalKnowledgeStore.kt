@@ -72,9 +72,6 @@ data class PersonalKnowledgeSnapshot(
     /** When [PersonalKnowledgeStore.typedCounts] last changed; 0 before the first import. */
     val typedCountsImportedAtMs: Long = 0L,
 ) {
-    val customWordKeys: Set<String> get() = customWords.keys
-    val contactNameKeys: Set<String> get() = contactNames.keys
-
     /** Derived immutable form & writing-style index swapped atomically with every snapshot. */
     val formIndex: PersonalFormIndex by lazy { PersonalFormIndex.fromSnapshot(this) }
 
