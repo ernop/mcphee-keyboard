@@ -435,6 +435,23 @@ class KeyboardService :
     private var lastRevertedAutoCorrect: Pair<String, String>? = null
         set(value) { field = value?.takeUnless { isSensitiveFieldSession() } }
     private val sessionRevertedWords = HashSet<String>()
+
+    /**
+     * What is still offered for the last word: that Backspace takes back its correction or its swipe, its other
+     * readings, and Keep and Prefer. Over once the field changes in another way or the keyboard is hidden.
+     */
+    private fun forgetLastWord() {
+        lastSwipeState = null
+        lastAutoCorrectState = null
+        lastRevertedAutoCorrect = null
+        suppressedReSuggest = null
+    }
+
+    /** Keep and Prefer are about the word at the caret, and go with it. */
+    private fun forgetRevertedWordUnlessAt(textBefore: String, textAfter: String) {
+        val word = lastRevertedAutoCorrect?.first ?: return
+        if (!TypingShadow.matchesLiveText(word, textBefore, textAfter, latestPersonalKnowledge.formIndex)) lastRevertedAutoCorrect = null
+    }
     private val cachedContextWords = LinkedHashSet<String>()
     private var cachedContextSnapshot: Set<String> = emptySet()
 
@@ -804,11 +821,8 @@ class KeyboardService :
             composingWord.finish(currentInputConnection)
             invalidateLocalTypingState()
             clearAutoInsertedSpace()
-            suppressedReSuggest = null
             setAsideVoiceDictation()
-            lastSwipeState = null
-            lastAutoCorrectState = null
-            lastRevertedAutoCorrect = null
+            forgetLastWord()
             clearActiveSuggestions(clearNextWords = true)
             activeTapTrace.clear()
             tapStream.enterField("$newPkg/$newFieldId")
@@ -1120,6 +1134,7 @@ class KeyboardService :
     override fun onFinishInputView(finishingInput: Boolean) {
         composingWord.finish(currentInputConnection)
         heldEnter = null
+        forgetLastWord()
         endEditSession(sameField = !finishingInput)
         if (::postureTracker.isInitialized) {
             postureTracker.stop()
@@ -1904,7 +1919,6 @@ class KeyboardService :
                     handleBoundaryCommit(ic, WordEnd.Typed(text), canonicalTap, tapMetrics)
                     return
                 }
-                lastAutoCorrectState = null
                 val activeBefore = activeWord
                 val suggsBefore = if (shouldRecordTelemetry()) activeSuggestions.map { it.word } else emptyList()
                 val isWordCharTap = text.length == 1 && isTapWordChar(text[0])
@@ -2000,7 +2014,6 @@ class KeyboardService :
         }
         clearAutoInsertedSpace()
         val activeBefore = activeWord
-        lastAutoCorrectState = null
         val isWordChar = charText.length == 1 && isTapWordChar(charText[0])
         if (isWordChar) {
             activeTapTrace.add(charText[0] to canonicalTap)
@@ -2136,10 +2149,8 @@ class KeyboardService :
             offered = offeredWords,
         )
 
-        lastSwipeState = null
-        lastAutoCorrectState = null
+        forgetLastWord()
         clearAutoInsertedSpace()
-        suppressedReSuggest = null
         clearActiveSuggestions()
         tapStream.putWhole(insertion.committedWord)
         activeTapTrace.clear()
@@ -2382,10 +2393,9 @@ class KeyboardService :
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
-        lastRevertedAutoCorrect = null
+        forgetLastWord()
         feedbackLatency.onInput(clickMonoMs)
         discardUndo()
-        lastSwipeState = null
         publishTrainerWord(
             rawTyped = slice.word,
             decoderWord = automaticWordFor(slice.word),
@@ -2558,14 +2568,12 @@ class KeyboardService :
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
-        lastRevertedAutoCorrect = null
+        forgetLastWord()
         val preCaret = liveCaret ?: currentKnownCollapsedCaret()
         val anchorStart = anchorStartCaret(liveCaret)
         val inFlightCarets = pendingExpectedSelections.carets()
         clearAutoInsertedSpace()
-        suppressedReSuggest = null
         discardUndo()
-        lastSwipeState = null
         clearActiveSuggestions()
         activeTapTrace.clear()
         tapStream.clear()
@@ -2937,9 +2945,7 @@ class KeyboardService :
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
-        lastRevertedAutoCorrect = null
-        lastSwipeState = null
-        lastAutoCorrectState = null
+        forgetLastWord()
         publishTrainerWord(
             rawTyped = "",
             decoderWord = "",
@@ -3051,11 +3057,8 @@ class KeyboardService :
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
-        lastRevertedAutoCorrect = null
+        forgetLastWord()
         discardUndo()
-        lastSwipeState = null
-        lastAutoCorrectState = null
-        suppressedReSuggest = null
         clearActiveSuggestions()
         activeTapTrace.clear()
         tapStream.putWhole(snippet.expansion)
@@ -3131,11 +3134,8 @@ class KeyboardService :
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
-        lastRevertedAutoCorrect = null
+        forgetLastWord()
         discardUndo()
-        lastSwipeState = null
-        lastAutoCorrectState = null
-        suppressedReSuggest = null
         clearActiveSuggestions()
         activeTapTrace.clear()
         tapStream.putWhole(phrase.body)
@@ -3199,10 +3199,8 @@ class KeyboardService :
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
-        lastRevertedAutoCorrect = null
+        forgetLastWord()
         discardUndo()
-        lastSwipeState = null
-        lastAutoCorrectState = null
         clearActiveSuggestions()
         val inserted = merged + trailing
         val expectedPostCaret = preCaret?.let { (it - expectedTail.length).coerceAtLeast(0) + inserted.length }
@@ -3971,11 +3969,8 @@ class KeyboardService :
         refreshJob = null
         inputGeneration++
         clearAutoInsertedSpace()
-        lastSwipeState = null
-        lastAutoCorrectState = null
-        lastRevertedAutoCorrect = null
+        forgetLastWord()
         clearActiveSuggestions()
-        suppressedReSuggest = null
         activeTapTrace.clear()
         tapStream.putWhole(formatted)
         invalidateLocalTypingState()
@@ -4761,8 +4756,7 @@ class KeyboardService :
         }
 
         clearAutoInsertedSpace()
-        lastSwipeState = null
-        lastAutoCorrectState = null
+        forgetLastWord()
         val edit = replacePlannedVerified(ic, plan)
         val aiOpId = TelemetryIds.newOperationId("ai")
         recordCorrectionTelemetry(
@@ -5380,8 +5374,7 @@ class KeyboardService :
 
     override fun onInsertPhrase(phrase: PhraseItem) {
         val ic = currentInputConnection ?: return
-        lastSwipeState = null
-        lastAutoCorrectState = null
+        forgetLastWord()
         activeTapTrace.clear()
         tapStream.putWhole(phrase.body)
         invalidateLocalTypingState()
@@ -5509,7 +5502,11 @@ class KeyboardService :
 
     override fun onEditCommand(command: EditCommand) {
         val operationId = TelemetryIds.newOperationId("ed")
-        val target = if (command == EditCommand.UNDO) editSession.operationId ?: lastAutoCorrectState?.operationId else null
+        val target = when {
+            command != EditCommand.UNDO -> null
+            editSession.undo != null -> editSession.operationId
+            else -> lastAutoCorrectState?.operationId
+        }
         val tap = PendingEdit(command, operationId, target)
         val ic = currentInputConnection
         if (ic == null || !editingState().enabled(command)) {
@@ -5559,9 +5556,9 @@ class KeyboardService :
                 refreshJob?.cancel()
                 inputGeneration++
                 clearAutoInsertedSpace()
-                lastSwipeState = null
+                // Undo can have been that of the last correction, and Keep and Prefer follow it.
+                if (command == EditCommand.UNDO) lastSwipeState = null else forgetLastWord()
                 invalidateLocalTypingState()
-                if (command != EditCommand.UNDO) lastAutoCorrectState = null
                 if (command == EditCommand.PASTE && outcome == EditOutcome.DISPATCHED) discardUndo()
                 if (command == EditCommand.CUT || command == EditCommand.PASTE) editSession.forgetEdit()
                 if (command == EditCommand.ALL && outcome == EditOutcome.APPLIED) hasSelection = true
@@ -5646,10 +5643,8 @@ class KeyboardService :
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
-        lastRevertedAutoCorrect = null
+        forgetLastWord()
         val ic = currentInputConnection ?: return
-        lastSwipeState = null
-        lastAutoCorrectState = null
         activeTapTrace.clear()
         advanceWordBoundary()
         invalidateLocalTypingState()
@@ -5990,12 +5985,10 @@ class KeyboardService :
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
-        lastRevertedAutoCorrect = null
         editSession.forgetEdit()
         val activeBefore = activeWord
         val hadTransientStripState = lastSwipeState != null || lastAutoCorrectState != null
-        lastSwipeState = null
-        lastAutoCorrectState = null
+        forgetLastWord()
         activeTapTrace.clear()
         advanceWordBoundary()
         invalidateLocalTypingState()
@@ -6431,8 +6424,7 @@ class KeyboardService :
                 operationId = TelemetryIds.newOperationId("ig"),
             )
         }
-        lastAutoCorrectState = null
-        suppressedReSuggest = null
+        forgetLastWord()
         clearActiveSuggestions()
         nextWordPredictions = if (boundaryText == " " && currentWord != null) {
             suggester?.predictNextWords(currentWord, 3).orEmpty()
@@ -6447,7 +6439,6 @@ class KeyboardService :
         }
         cursorWordContext = null
         val boundaryCommitted = if (end is WordEnd.Enter) {
-            lastSwipeState = null
             composingWord.finish(ic)
             performEnter(ic, end).also(editSession::afterWrite)
         } else {
@@ -6787,6 +6778,7 @@ class KeyboardService :
         val before = if (isGhost) "" else TextEditPlanner.effectiveFieldText(rawBefore, currentPackageName)
         val after = if (isGhost) "" else TextEditPlanner.effectiveFieldText(rawAfter, currentPackageName)
         currentFieldLooksEmpty = before.isEmpty() && after.isEmpty()
+        forgetRevertedWordUnlessAt(before, after)
         if (currentFieldDisabledReason != null) {
             clearActiveSuggestions(clearNextWords = true)
             activeTapTrace.clear()
@@ -6899,10 +6891,8 @@ class KeyboardService :
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
-        lastRevertedAutoCorrect = null
+        forgetLastWord()
         val ic = currentInputConnection ?: return
-        lastSwipeState = null
-        lastAutoCorrectState = null
         activeTapTrace.clear()
         invalidateLocalTypingState()
 
@@ -7070,9 +7060,7 @@ class KeyboardService :
         cachedContextSnapshot = emptySet()
         invalidateLocalTypingState()
         resetAnalysisDedupe()
-        lastSwipeState = null
-        lastAutoCorrectState = null
-        suppressedReSuggest = null
+        forgetLastWord()
         clearActiveSuggestions(clearNextWords = true)
         currentFieldLooksEmpty = true
         activeTapTrace.clear()
@@ -7217,9 +7205,7 @@ class KeyboardService :
         refreshJob?.cancel()
         refreshJob = null
         discardUndo()
-        lastSwipeState = null
-        lastAutoCorrectState = null
-        suppressedReSuggest = null
+        forgetLastWord()
         clearActiveSuggestions(clearNextWords = true)
         activeTapTrace.clear()
         tapStream.clear()
@@ -7260,10 +7246,9 @@ class KeyboardService :
     /** After text was sent to the field, and [accepted] or not. */
     private fun onTextPutIn(accepted: Boolean) {
         editSession.afterWrite(accepted)
-        if (lastSwipeState != null) {
-            lastSwipeState = null
-            renderStrip()
-        }
+        val shown = lastSwipeState != null || lastRevertedAutoCorrect != null
+        forgetLastWord()
+        if (shown) renderStrip()
     }
 
     private fun commitTextWithUndoClear(ic: InputConnection, text: String): Boolean =
@@ -7847,15 +7832,12 @@ class KeyboardService :
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
-        lastRevertedAutoCorrect = null
         feedbackLatency.onInput(SystemClock.uptimeMillis())
         composingWord.finish(currentInputConnection)
         advanceWordBoundary()
         editSession.forgetEdit()
-        lastSwipeState = null
-        lastAutoCorrectState = null
+        forgetLastWord()
         clearAutoInsertedSpace()
-        suppressedReSuggest = null
         clearActiveSuggestions()
         activeTapTrace.clear()
         tapStream.clear()
@@ -8144,7 +8126,7 @@ class KeyboardService :
         afterText: String,
         operationId: String? = null,
     ): EditResult {
-        lastSwipeState = null
+        forgetLastWord()
         val skipped = editAborted("REWRITE_SKIPPED")
         if (beforeText == afterText) return skipped
         var prefix = 0

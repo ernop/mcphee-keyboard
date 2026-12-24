@@ -16,7 +16,7 @@ class WordEndWiringTest {
     @Test
     fun spaceMarksAndEnterEndAWordInTheSamePlace() {
         val steps = listOf(
-            "needsBoundaryAutoCorrectCheck(", "suggestForBoundary(", "matchesLiveText(",
+            "needsBoundaryAutoCorrectCheck(", "suggestForBoundary(", "matchesLiveText(currentWord",
             "kind = \"auto_correct\"", "kind = \"suggestion_ignored\"",
         )
         for (step in steps) {
