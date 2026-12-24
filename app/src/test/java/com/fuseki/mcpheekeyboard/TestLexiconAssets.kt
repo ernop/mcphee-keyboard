@@ -2,6 +2,7 @@ package com.fuseki.mcpheekeyboard
 
 import com.fuseki.mcpheekeyboard.mcphee.HunspellDictionary
 import com.fuseki.mcpheekeyboard.mcphee.McPheeAssetLoader
+import com.fuseki.mcpheekeyboard.suggest.MeantWordRule
 import com.fuseki.mcpheekeyboard.swipe.LexiconFilter
 import java.nio.file.Files
 import java.nio.file.Path
@@ -25,6 +26,10 @@ internal object TestLexiconAssets {
     val commonNames: List<String> by lazy {
         com.fuseki.mcpheekeyboard.swipe.LexiconConstants.parseCommonNames(commonNamesText)
     }
+
+    val meantWordRuleText: String by lazy { Files.readString(Path.of("src/main/assets").resolve(MeantWordRule.ASSET)) }
+
+    val meantWordRule: MeantWordRule by lazy { MeantWordRule.parse(meantWordRuleText) }
 
     private val loader = object : McPheeAssetLoader {
         override fun readBytes(relativePath: String): ByteArray =
