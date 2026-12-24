@@ -44,8 +44,6 @@ data class VoiceSessionSnapshot(
     val recoveredDraft: Boolean = false,
     /** Words shown as a partial were dropped by the recognizer; Insert stops to say so first. */
     val wordsLost: Boolean = false,
-    /** An earlier insert of this draft could not be read back, so the field may already hold it. */
-    val insertUnconfirmed: Boolean = false,
 ) {
     val isActive: Boolean get() = state != VoiceSessionState.IDLE
     val isCapturing: Boolean
@@ -59,19 +57,15 @@ data class VoiceSessionSnapshot(
     /** What a restart should recover: exactly the finalized text of an active session, else nothing. */
     val persistableDraft: VoiceDraft?
         get() = if (isActive && finalizedSegments.isNotEmpty()) {
-            finalizedText.ifEmpty { null }?.let { VoiceDraft(it, insertUnconfirmed, wordsLost) }
+            finalizedText.ifEmpty { null }?.let { VoiceDraft(it, wordsLost) }
         } else {
             null
         }
 }
 
-/**
- * An unsent voice draft with what is known about it: [insertUnconfirmed] when an earlier insert
- * may already have put it in a field, [wordsLost] when the recognizer dropped words it had shown.
- */
+/** An unsent voice draft; [wordsLost] when the recognizer dropped words it had shown. */
 data class VoiceDraft(
     val text: String,
-    val insertUnconfirmed: Boolean = false,
     val wordsLost: Boolean = false,
 )
 
@@ -283,7 +277,6 @@ class VoiceDictationController internal constructor(
     private var targetChanged: Boolean = false
     private var recoveredDraft: Boolean = false
     private var wordsLost: Boolean = false
-    private var insertUnconfirmed: Boolean = false
     private var finishIntent: FinishIntent = FinishIntent.COMMIT
     private val finalizedSegments = ArrayList<String>()
     private var latestPartial: String = ""
@@ -309,7 +302,6 @@ class VoiceDictationController internal constructor(
         targetChanged = targetChanged,
         recoveredDraft = recoveredDraft,
         wordsLost = wordsLost,
-        insertUnconfirmed = insertUnconfirmed,
     )
 
     fun hasRecordAudioPermission(): Boolean = factory.hasRecordAudioPermission()
@@ -336,7 +328,6 @@ class VoiceDictationController internal constructor(
         targetChanged = false
         recoveredDraft = false
         wordsLost = false
-        insertUnconfirmed = false
         return beginRecognizerPass(isRearm = false)
     }
 
@@ -358,7 +349,6 @@ class VoiceDictationController internal constructor(
         targetChanged = true
         recoveredDraft = recovered
         wordsLost = draft.wordsLost
-        insertUnconfirmed = draft.insertUnconfirmed
         sessionState = VoiceSessionState.PAUSED
         emitSnapshot()
         return true
@@ -832,7 +822,6 @@ class VoiceDictationController internal constructor(
         targetChanged = false
         recoveredDraft = false
         wordsLost = false
-        insertUnconfirmed = false
         finishIntent = FinishIntent.COMMIT
         if (emit) emitSnapshot()
     }

@@ -1038,37 +1038,16 @@ class VoiceTextFormatterTest {
         // The last two snapshots: the whole transcript (saved), then the ended session (nothing).
         assertEquals(listOf(VoiceDraft("one two"), null), rec.saved.takeLast(2))
 
-        // Words added to an unconfirmed draft keep its mark through to Insert.
-        assertTrue(controller.restorePausedDraft(VoiceDraft("maybe sent", insertUnconfirmed = true)))
+        // Words added to a draft that came back to the deck join it.
+        assertTrue(controller.restorePausedDraft(VoiceDraft("not inserted")))
         assertTrue(controller.resume())
         factory.created[1].listener.onReadyForSpeech()
         factory.created[1].listener.onSegmentText("and more")
-        assertEquals(VoiceDraft("maybe sent and more", insertUnconfirmed = true), rec.last.persistableDraft)
+        assertEquals(VoiceDraft("not inserted and more"), rec.last.persistableDraft)
         controller.stop()
         factory.created[1].listener.onFinalText("words")
-        assertEquals(VoiceDraft("maybe sent and more words", insertUnconfirmed = true), rec.finalDrafts.last())
-        assertEquals(VoiceDraft("maybe sent and more words", insertUnconfirmed = true), rec.saved[rec.saved.size - 2])
-    }
-
-    @Test
-    fun anUnconfirmedInsertMarkStaysWithItsDraftOnly() {
-        val factory = FakeVoiceFactory()
-        val rec = Recorder()
-        val controller = controllerWith(factory, rec)
-        assertTrue(controller.restorePausedDraft(VoiceDraft("maybe sent", insertUnconfirmed = true)))
-        assertTrue(rec.last.insertUnconfirmed)
-        assertEquals(VoiceDraft("maybe sent", insertUnconfirmed = true), rec.last.persistableDraft)
-        controller.stop()
-        assertEquals(listOf(VoiceDraft("maybe sent", insertUnconfirmed = true)), rec.finalDrafts)
-        assertFalse(controller.snapshot().insertUnconfirmed)
-
-        assertTrue(controller.restorePausedDraft(VoiceDraft("kept")))
-        assertFalse(controller.snapshot().insertUnconfirmed)
-        controller.cancel()
-        assertTrue(controller.restorePausedDraft(VoiceDraft("again", insertUnconfirmed = true)))
-        controller.cancel()
-        assertTrue(controller.start())
-        assertFalse(controller.snapshot().insertUnconfirmed)
+        assertEquals(VoiceDraft("not inserted and more words"), rec.finalDrafts.last())
+        assertEquals(VoiceDraft("not inserted and more words"), rec.saved[rec.saved.size - 2])
     }
 
     @Test
@@ -1080,7 +1059,7 @@ class VoiceTextFormatterTest {
             .filter { "cancelVoiceDictation()" in it && !it.contains("fun cancelVoiceDictation(") }
             .map { it.substringAfter("fun ").substringBefore("(") }
             .toSet()
-        assertEquals(setOf("onCancelVoiceInput", "markSensitivePasteForCurrentField", "setAsideVoiceDictation"), callers)
+        assertEquals(setOf("onCancelVoiceInput", "onOpenLastDictation", "markSensitivePasteForCurrentField", "setAsideVoiceDictation"), callers)
         val setAside = text.substringAfter("private fun setAsideVoiceDictation(").substringBefore("\n    }\n")
         assertTrue("speech still being recognized is kept", "VoiceSessionState.LISTENING" in setAside)
         for (name in listOf("onKeyPress", "onSwipeGesture", "onOpenFullScreenWriter", "onOpenSettings")) {
@@ -1089,52 +1068,4 @@ class VoiceTextFormatterTest {
         }
     }
 
-    @Test
-    fun theVoiceCommitHasNoPathIntoAFieldItWasNotAnchoredTo() {
-        val src = listOf(java.io.File("src/main/java"), java.io.File("app/src/main/java")).first { it.isDirectory }
-        val text = java.io.File(src, "com/fuseki/mcpheekeyboard/KeyboardService.kt").readText()
-        val commit = text.substringAfter("private fun commitVoiceDictation(").substringBefore("\n    override fun ")
-        assertFalse("an unanchored commit would accept any live cursor", "verifyVoiceStartTarget(" in commit)
-        assertTrue("verifyVoiceCommitTarget(anchor!!.target, liveTarget)" in commit)
-        // The transcript is saved before the editor is touched, and deleted only after a read shows it arrived.
-        val saved = commit.indexOf("if (!saveVoiceDraft(unsent)) {")
-        val marked = commit.indexOf("if (!saveVoiceDraft(attempted)) {")
-        val firstEdit = minOf(commit.indexOf("commitPlannedReplacement("), commit.indexOf("ic.commitText("))
-        assertTrue(saved in 0 until commit.indexOf("readVoiceTargetSnapshot(ic)"))
-        assertTrue("the insert is marked unconfirmed on disk before the field is touched", marked in saved until firstEdit)
-        // After the first editor call, every kept draft keeps that mark.
-        assertFalse(commit.substring(firstEdit).contains("restorePausedDraft(unsent)"))
-        val judged = commit.indexOf("TextEditPlanner.classifyVoiceInsert(")
-        assertTrue(judged > firstEdit)
-        // One read after the insert, reaching back over the words.
-        val judgedCall = commit.substring(judged).substringBefore("\n        )")
-        assertTrue("post = readVoiceInsertResult(" in judgedCall)
-        assertTrue("insertionPoint = verifiedLive.selStart," in judgedCall)
-        assertTrue("beforeChars = formatted.length + TextEditPlanner.VOICE_BEFORE_CAPTURE_CHARS," in judgedCall)
-        assertFalse("getTextBefore" in judgedCall)
-        assertEquals("only the private-field abort deletes before the read", 1, Regex("saveVoiceDraft\\(null\\)").findAll(commit.substring(0, judged)).count())
-    }
-
-    @Test
-    fun theReadAfterAVoiceInsertTakesTheExtractedWindowOnlyWhenItShowsTheWords() {
-        val src = listOf(java.io.File("src/main/java"), java.io.File("app/src/main/java")).first { it.isDirectory }
-        val text = java.io.File(src, "com/fuseki/mcpheekeyboard/KeyboardService.kt").readText()
-        val reader = text.substringAfter("private fun readVoiceInsertResult(").substringBefore("\n    private fun ")
-        assertTrue("if (extracted != null && TextEditPlanner.voiceReadReachesBack(extracted, insertionPoint)) return extracted" in reader)
-        assertTrue(reader.trimEnd().endsWith("return readSurroundingVoiceTarget(ic, beforeChars)\n    }"))
-    }
-
-    @Test
-    fun theVoiceCursorIsLeftWhereTheCommitPutIt() {
-        // classifyVoiceInsert takes a cursor after the words as the insert's doing; a cursor move after
-        // commitText would put it there for an ignored insert too.
-        val src = listOf(java.io.File("src/main/java"), java.io.File("app/src/main/java")).first { it.isDirectory }
-        val text = java.io.File(src, "com/fuseki/mcpheekeyboard/KeyboardService.kt").readText()
-        val helper = text.substringAfter("private fun commitPlannedReplacement(").substringBefore("\n    private fun ")
-        val commit = helper.indexOf("ic.commitText(plan.replacement, 1)")
-        assertTrue(commit >= 0)
-        val after = helper.substring(commit)
-        assertEquals(1, Regex("setSelection\\(").findAll(after).count())
-        assertTrue("if (applied && !plan.caretFromCommit) {" in after)
-    }
 }

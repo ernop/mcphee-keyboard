@@ -133,6 +133,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         fun onToggleVoicePause() {}
         fun onUndoVoiceSegment() {}
         fun onCancelVoiceInput()
+        fun onOpenLastDictation() {}
         fun onDismissTransientNotice()
         fun onToggleLayoutChanger()
         fun onQuickSwapPreviousLayout()
@@ -245,6 +246,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
     private val voiceTranscriptView: TextView
     private val voiceCancelBtn: TextView
     private val voiceUndoBtn: TextView
+    private var voiceBackButton = VoiceBackButton.NONE
     private val voiceUndoBg: GradientDrawable
     private val voicePauseBtn: TextView
     private val voicePauseBg: GradientDrawable
@@ -294,6 +296,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         val activeLayoutChanger: Boolean,
         val activeLayoutCode: String,
         val voiceSession: VoiceSessionSnapshot,
+        val hasLastDictation: Boolean,
         val swipeAlternatives: List<String>,
         val activeSuggestions: List<TapSuggestion>,
         val activeWord: String?,
@@ -604,10 +607,9 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             setColor(btnSurface)
             setStroke(strokeThinPx, keyBorderColor)
         }
-        voiceUndoBtn = makeTileBtn("Undo", voiceUndoBg, textPrimary, textSp = 13f, bold = true) {
-            listener?.onUndoVoiceSegment()
+        voiceUndoBtn = makeTileBtn(voiceBackButton.label, voiceUndoBg, textPrimary, textSp = 13f, bold = true) {
+            if (voiceBackButton == VoiceBackButton.LAST) listener?.onOpenLastDictation() else listener?.onUndoVoiceSegment()
         }.apply {
-            contentDescription = "Remove last dictated segment"
             setPadding(dp(8), 0, dp(8), 0)
         }
         voicePauseBg = makeDrawable().apply {
@@ -887,6 +889,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         activeLayoutCode: String,
         transientNotice: String? = null,
         voiceSession: VoiceSessionSnapshot = VoiceSessionSnapshot(),
+        hasLastDictation: Boolean = false,
         swipeAlternatives: List<String> = emptyList(),
         activeSuggestions: List<TapSuggestion> = emptyList(),
         activeWord: String? = null,
@@ -915,6 +918,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             activeLayoutChanger = activeLayoutChanger,
             activeLayoutCode = activeLayoutCode,
             voiceSession = voiceSession,
+            hasLastDictation = hasLastDictation,
             swipeAlternatives = swipeAlternatives,
             activeSuggestions = activeSuggestions,
             activeWord = activeWord,
@@ -1043,7 +1047,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             }
             bindLower(fieldDisabledReason, btnSurface, textSecondary, bold = false, strokeColor = null)
         } else if (voiceActive) {
-            renderVoiceDeck(voiceSession)
+            renderVoiceDeck(voiceSession, hasLastDictation)
         } else {
             // Urgent transient notice or engine error notice on left of Row 2
             if (!transientNotice.isNullOrBlank()) {
@@ -1584,7 +1588,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         setOnClickListener { onClick() }
     }
 
-    private fun renderVoiceDeck(session: VoiceSessionSnapshot) {
+    private fun renderVoiceDeck(session: VoiceSessionSnapshot, hasLastDictation: Boolean) {
         val segCount = session.finalizedSegments.size
         val segLabel = if (segCount == 1) "1 seg" else "$segCount segs"
         val elapsedSec = if (session.startedAtMs > 0L) {
@@ -1614,9 +1618,6 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
                 append("  \u00b7  recovered draft")
             } else if (session.targetChanged) {
                 append("  \u00b7  field changed")
-            }
-            if (session.insertUnconfirmed) {
-                append("  \u00b7  insert unconfirmed")
             }
             if (session.wordsLost) {
                 append("  \u00b7  words lost")
@@ -1662,9 +1663,12 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             voiceTranscriptView.scrollTo(0, overflow)
         }
 
-        val canUndo = session.finalizedSegments.isNotEmpty()
-        voiceUndoBtn.isEnabled = canUndo
-        voiceUndoBtn.alpha = if (canUndo) 1f else 0.36f
+        voiceBackButton = VoiceDeckPlanner.backButton(session, hasLastDictation)
+        val canGoBack = voiceBackButton != VoiceBackButton.NONE
+        voiceUndoBtn.text = voiceBackButton.label
+        voiceUndoBtn.contentDescription = voiceBackButton.description
+        voiceUndoBtn.isEnabled = canGoBack
+        voiceUndoBtn.alpha = if (canGoBack) 1f else 0.36f
 
         val isPausedOrErr = session.state == VoiceSessionState.PAUSED || session.state == VoiceSessionState.INTERRUPTED
         voicePauseBtn.text = if (isPausedOrErr) "Resume" else "Pause"
