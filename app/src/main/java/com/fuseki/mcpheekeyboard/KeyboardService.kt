@@ -2404,11 +2404,6 @@ class KeyboardService :
         } else {
             TextEditPlanner.SuppressedReSuggest(word = suggestion.word, expectedCaret = expectedPostCaret)
         }
-        nextWordPredictions = if (addSpace) {
-            SwipeEngineHolder.suggesterOrNull()?.predictNextWords(suggestion.word.substringAfterLast(' '), 3).orEmpty()
-        } else {
-            emptyList()
-        }
         currentFieldLooksEmpty = false
         activeTapTrace.clear()
         tapStream.putWhole(suggestion.word)
@@ -2428,6 +2423,8 @@ class KeyboardService :
             useComposingCommit = afterPart.isEmpty() && composingWord.matchesWord(beforePart),
         )
         val applied = editOutcome.editorAccepted
+        offerNextWords(suggestion.word, stands = applied && addSpace)
+        if (!applied) scheduleSuggestionRefresh(delayMs = 0L)
         val outcome = editOutcome.code
         val errCode = editOutcome.errorCode
         // Resolve tap survival ONLY when the read-back shows the replacement; a rejected, no-op, or
@@ -2934,11 +2931,6 @@ class KeyboardService :
             TextEditPlanner.SuppressedReSuggest(word = word, expectedCaret = expectedPostCaret)
         }
         currentFieldLooksEmpty = false
-        nextWordPredictions = if (addSpace) {
-            SwipeEngineHolder.suggesterOrNull()?.predictNextWords(word, 3).orEmpty()
-        } else {
-            emptyList()
-        }
         activeTapTrace.clear()
         tapStream.putWhole(word)
         invalidateLocalTypingState()
@@ -2949,6 +2941,8 @@ class KeyboardService :
         )
         val committed = edit.editorAccepted
         editSession.afterWrite(committed)
+        offerNextWords(word, stands = committed && addSpace)
+        if (!committed) scheduleSuggestionRefresh(delayMs = 0L)
         if (committed && addSpace) {
             markAutoInsertedSpace(
                 buildPostEditAnchor(
@@ -6165,11 +6159,6 @@ class KeyboardService :
             discardUndo()
             lastSwipeState = null
             clearActiveSuggestions()
-            nextWordPredictions = if (boundaryText == " ") {
-                suggester?.predictNextWords(candidate.word.substringAfterLast(' '), 3).orEmpty()
-            } else {
-                emptyList()
-            }
             currentFieldLooksEmpty = false
             activeTapTrace.clear()
             if (boundaryText == " ") tapStream.recordSpace() else tapStream.clear()
@@ -6204,8 +6193,12 @@ class KeyboardService :
                 useComposingCommit = composingWord.matchesWord(currentWord),
             )
             val autoApplied = autoEdit.editorAccepted
+            offerNextWords(candidate.word, stands = autoApplied && boundaryText == " ")
             // The field does not show the word noted above.
-            if (!autoApplied) invalidateLocalTypingState()
+            if (!autoApplied) {
+                invalidateLocalTypingState()
+                scheduleSuggestionRefresh(delayMs = 0L)
+            }
             val acOpId = TelemetryIds.newOperationId("ac")
             applyTapSurvival(
                 tapSurvivalTracker.onWordFinalizedIfApplied(
@@ -6301,11 +6294,6 @@ class KeyboardService :
         }
         forgetLastWord()
         clearActiveSuggestions()
-        nextWordPredictions = if (boundaryText == " " && currentWord != null) {
-            suggester?.predictNextWords(currentWord, 3).orEmpty()
-        } else {
-            emptyList()
-        }
         activeTapTrace.clear()
         if (boundaryText == " ") {
             tapStream.recordSpace()
@@ -6340,6 +6328,7 @@ class KeyboardService :
                 commitTextWithUndoClear(ic, boundaryText)
             }
         }
+        offerNextWords(currentWord, stands = boundaryCommitted && boundaryText == " ")
         if (currentWord != null) {
             applyTapSurvival(tapSurvivalTracker.onWordCommittedUnchangedIfApplied(boundaryCommitted))
             if (boundaryCommitted) {
@@ -6909,6 +6898,15 @@ class KeyboardService :
         renderUi()
         maybeAutoShift()
         scheduleAnalyze(delayMs = 120L)
+    }
+
+    /** Offers what may follow [word], if the field shows it with a space behind it. */
+    private fun offerNextWords(word: String?, stands: Boolean) {
+        nextWordPredictions = if (stands) {
+            SwipeEngineHolder.suggesterOrNull()?.predictNextWords(word?.substringAfterLast(' '), 3).orEmpty()
+        } else {
+            emptyList()
+        }
     }
 
     private fun clearActiveSuggestions(clearNextWords: Boolean = false) {

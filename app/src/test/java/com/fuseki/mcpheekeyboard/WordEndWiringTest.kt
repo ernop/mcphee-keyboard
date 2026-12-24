@@ -96,6 +96,6 @@ class WordEndWiringTest {
     /** Else the line break after a refused change would follow a word the field does not show. */
     @Test
     fun whatTheKeyboardKnowsOfTheTextIsDroppedWithAChangeTheEditorRefused() {
-        assertInOrder("handleBoundaryCommit", "val autoApplied = autoEdit.editorAccepted", "if (!autoApplied) invalidateLocalTypingState()")
+        assertInOrder("handleBoundaryCommit", "val autoApplied = autoEdit.editorAccepted", "if (!autoApplied) {\n                invalidateLocalTypingState()")
     }
 }
