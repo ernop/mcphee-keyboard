@@ -77,6 +77,11 @@ class KeyboardView @JvmOverloads constructor(
          * name this press's geometry.
          */
         val geometryId: String? = null,
+        /**
+         * Whether the finger went down on another key and slid onto the one recorded here, so that
+         * [downX]/[downY] is not where this key was touched; null when no key is recorded.
+         */
+        val keyChanged: Boolean? = null,
     )
 
     /**
@@ -1468,12 +1473,17 @@ class KeyboardView @JvmOverloads constructor(
             adaptedActive = isVoronoiAdaptationActive(),
             layerBefore = press.contact.layerBefore,
             geometryId = canonicalGeometryId,
+            keyChanged = if (keyDef != null) press.keyChanged else null,
         )
     }
 
-    /** Where [press] went down, in canonical coordinates; null off the letter layout. */
+    /**
+     * Where on its key [press] went down, in canonical coordinates; null off the letter layout, and for
+     * a press that went down on another key: that point would tell the decoder and touch calibration
+     * that this key is pressed where its neighbour is.
+     */
     private fun canonicalTapOf(press: Press): SwipePoint? =
-        if (currentLayout == KeyboardLayout.QWERTY) {
+        if (currentLayout == KeyboardLayout.QWERTY && !press.keyChanged) {
             coordMapper?.toCanonical(press.downX, press.downY)
         } else {
             null

@@ -23,6 +23,9 @@ internal sealed interface Press {
     val downY: Float
     val downTimeMs: Long
     val contact: TouchContactInfo
+
+    /** True when the finger went down on another key and slid onto this one: ([downX], [downY]) is then no touch of this key. */
+    val keyChanged: Boolean get() = false
 }
 
 /** What the followed finger is doing. */
@@ -52,6 +55,8 @@ internal sealed class PointerGestureState {
         val swipeLetterVisits = KeyboardHitTester.LetterKeyVisits(startKey)
 
         val startKeyCode: Int get() = startKey.code
+
+        override val keyChanged: Boolean get() = row != startRow || col != startCol
 
         fun slideTo(row: Int, col: Int, key: KeyDef) {
             this.row = row

@@ -1380,6 +1380,7 @@ class KeyboardService :
             cancelReason = cancelReason,
             cancelTargetCode = cancelTargetCode,
             geometryId = tapMetrics?.geometryId,
+            keyChanged = tapMetrics?.keyChanged,
         )
     }
 

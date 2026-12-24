@@ -2,6 +2,7 @@ package com.fuseki.mcpheekeyboard.telemetry
 
 import android.content.ContentValues
 import android.content.Context
+import android.database.Cursor
 import android.database.DatabaseUtils
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
@@ -135,7 +136,7 @@ data class TrainingKeyStatRecord(
 )
 
 /**
- * Local-only SQLite diagnostic telemetry store (`mcphee_telemetry.db`, schema v8).
+ * Local-only SQLite diagnostic telemetry store (`mcphee_telemetry.db`, schema v9).
  *
  * Stores raw Layer-A interaction telemetry cleanly decoupled from durable user knowledge:
  * - `typing_sessions`: per-focus/per-config session metadata, stable `message_id`, full active
@@ -154,7 +155,10 @@ data class TrainingKeyStatRecord(
  *   a slide trace), `up_*` is where and when it was cancelled (NULL position when the event lacked
  *   that pointer), and `cancel_target_code` is the key under that point (NULL when none).
  *   `geometry_id` names the painted letter-layout revision the press's canonical coordinates and key
- *   box belong to (`KeyboardLayout.geometryId`; NULL off the letter layout and before v7)
+ *   box belong to (`KeyboardLayout.geometryId`; NULL off the letter layout and before v7).
+ *   `key_code`, `key_label` and the key box name the key a press ended on; `down_x/y` is where the finger
+ *   went down. `key_changed` is 1 when that was on another key and the finger slid onto this one, 0 when it
+ *   was on this key, NULL on a slide trace and before v9. A changed press has no canonical position
  * - `correction_events`: every auto-correct, suggestion accept, swipe, voice commit, McPhee fix,
  *   and revert/undo linked causally via `operation_id` and `target_operation_id` with monotonic
  *   timing, real `latency_ms`, active layout/config, and verified `outcome` / `error_code`
@@ -288,7 +292,8 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 tap_token INTEGER,
                 cancel_reason TEXT,
                 cancel_target_code INTEGER,
-                geometry_id TEXT
+                geometry_id TEXT,
+                key_changed INTEGER
             )
             """.trimIndent(),
         )
@@ -439,6 +444,10 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             addColumnIfMissing(db, TABLE_SESSIONS, "session_origin TEXT NOT NULL DEFAULT 'organic'")
             addColumnIfMissing(db, TABLE_SESSIONS, "training_run_id TEXT")
             createV8TablesAndIndexes(db)
+        }
+        if (oldVersion < 9) {
+            // Earlier rows stay NULL: whether the finger slid from another key was not recorded.
+            addColumnIfMissing(db, TABLE_KEY_EVENTS, "key_changed INTEGER")
         }
     }
 
@@ -789,6 +798,7 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         cancelReason: String? = null,
         cancelTargetCode: Int? = null,
         geometryId: String? = null,
+        keyChanged: Boolean? = null,
     ): Long {
         val values = ContentValues().apply {
             put("session_id", sessionId)
@@ -845,6 +855,7 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             if (cancelReason != null) put("cancel_reason", cancelReason)
             if (cancelTargetCode != null) put("cancel_target_code", cancelTargetCode)
             if (geometryId != null) put("geometry_id", geometryId)
+            if (keyChanged != null) put("key_changed", if (keyChanged) 1 else 0)
         }
         return writableDatabase.insertOrThrow(TABLE_KEY_EVENTS, null, values)
     }
@@ -1184,7 +1195,8 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
      * now (`geometry_id`, recorded from v7, under any of [KeyboardLayout.recordedGeometryIds]) at
      * [heightPreset], without arbitrary row cutoffs, in ordinary typing sessions only: Trainer and
      * playground presses are practice, not where the user types. Every letter tap since v4 carries
-     * a `tap_token`, so taps with an unknown outcome do not count.
+     * a `tap_token`, so taps with an unknown outcome do not count. Neither do presses that began on
+     * another key ([TouchCalibration.wentDownOnItsKey]).
      */
     @Synchronized
     fun computeTouchCalibration(
@@ -1221,7 +1233,7 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         whereClauses.add("k.survived = 1")
 
         val sql = """
-            SELECT lower(k.key_label), k.canonical_x, k.canonical_y
+            SELECT lower(k.key_label), k.canonical_x, k.canonical_y, $TOUCH_DOWN_COLUMNS
             $fromOrganicKeyEvents
             WHERE ${whereClauses.joinToString(" AND ")}
             ORDER BY k.id ASC
@@ -1233,6 +1245,7 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 if (label.length != 1) continue
                 val ch = label[0]
                 if (ch !in 'a'..'z') continue
+                if (!wentDownOnItsKey(cursor, firstColumn = 3)) continue
                 val cx = cursor.getFloat(1)
                 val cy = cursor.getFloat(2)
                 if (cy > outlierY) continue
@@ -1270,14 +1283,37 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             "k.key_code = ${KeyCode.SPACE}",
             "k.canonical_x IS NOT NULL",
         )
-        val spaceReach = db.rawQuery(
-            "SELECT COUNT(k.canonical_x), TOTAL(k.canonical_x), TOTAL(k.canonical_x * k.canonical_x) $fromOrganicKeyEvents WHERE ${spaceWhere.joinToString(" AND ")}",
+        var spaceCount = 0
+        var spaceSumX = 0.0
+        var spaceSumXSq = 0.0
+        db.rawQuery(
+            "SELECT k.canonical_x, $TOUCH_DOWN_COLUMNS $fromOrganicKeyEvents WHERE ${spaceWhere.joinToString(" AND ")}",
             sameGeometry,
         ).use { cursor ->
-            cursor.moveToFirst()
-            TouchCalibration.buildSpaceReach(count = cursor.getInt(0), sumX = cursor.getDouble(1), sumXSq = cursor.getDouble(2))
+            while (cursor.moveToNext()) {
+                if (!wentDownOnItsKey(cursor, firstColumn = 1)) continue
+                val x = cursor.getDouble(0)
+                spaceCount++
+                spaceSumX += x
+                spaceSumXSq += x * x
+            }
         }
+        val spaceReach = TouchCalibration.buildSpaceReach(count = spaceCount, sumX = spaceSumX, sumXSq = spaceSumXSq)
         return TouchCalibration.buildProfile(aggregates, geometryKey = geomKey).copy(spaceReach = spaceReach)
+    }
+
+    /** [TouchCalibration.wentDownOnItsKey] for the row at [cursor], whose [TOUCH_DOWN_COLUMNS] start at [firstColumn]. */
+    private fun wentDownOnItsKey(cursor: Cursor, firstColumn: Int): Boolean {
+        fun px(offset: Int): Float? = (firstColumn + offset).let { if (cursor.isNull(it)) null else cursor.getFloat(it) }
+        return TouchCalibration.wentDownOnItsKey(
+            keyChanged = if (cursor.isNull(firstColumn)) null else cursor.getInt(firstColumn) != 0,
+            downX = px(1),
+            downY = px(2),
+            keyCenterX = px(3),
+            keyCenterY = px(4),
+            keyWidthPx = px(5),
+            keyHeightPx = px(6),
+        )
     }
 
     /**
@@ -1562,7 +1598,7 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
     companion object {
         const val DB_NAME = "mcphee_telemetry.db"
-        const val DB_VERSION = 8
+        const val DB_VERSION = 9
         const val SESSION_ORIGIN_ORGANIC = "organic"
         const val SESSION_ORIGIN_TRAINER = "trainer"
         const val SESSION_ORIGIN_PLAYGROUND = "playground"
@@ -1570,6 +1606,8 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         private val SNAPSHOT_REQUEST_ID_RE = Regex("^[A-Za-z0-9_-]{8,64}$")
         private const val TABLE_SESSIONS = "typing_sessions"
         private const val TABLE_KEY_EVENTS = "key_events"
+        private const val TOUCH_DOWN_COLUMNS =
+            "k.key_changed, k.down_x, k.down_y, k.key_center_x, k.key_center_y, k.key_width_px, k.key_height_px"
         private const val TABLE_CORRECTION_EVENTS = "correction_events"
         private const val TABLE_UI_EVENTS = "ui_events"
         private const val TABLE_DRAFT_COMMITS = "draft_commits"

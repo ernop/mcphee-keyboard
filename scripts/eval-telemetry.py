@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline analyzer for pulled McPhee Keyboard telemetry SQLite databases (schema v1..v6).
+"""Offline analyzer for pulled McPhee Keyboard telemetry SQLite databases (schema v1..v9).
 
 Reads `mcphee_telemetry.db` in read-only URI mode and loads canonical 2D letter coordinates for
 ALL keyboard designs from the single authoritative manifest `eval/layout-geometry.json` (verified
@@ -16,6 +16,7 @@ Key guarantees:
   and repair-time share, and message progression / shadow-buffer integrity (`message_revisions`).
 - Reports v6 cancelled key presses (`press_cancel` rows): why each press typed nothing, which key
   the finger ended on, and how often that key's presses end this way in sessions that record them.
+- Aim figures leave out presses whose finger went down on another key than the one they typed.
 """
 
 import argparse
@@ -279,6 +280,57 @@ def report_press_cancels(
         )
 
 
+KEY_BOX_COLUMNS = {"key_row", "key_col", "key_center_x", "key_center_y", "key_width_px", "key_height_px"}
+
+
+def presses_begun_on_another_key(
+    key_events: list[sqlite3.Row],
+    session_by_id: dict[int, sqlite3.Row],
+    key_cols: set[str],
+) -> tuple[set[int], set[int]]:
+    """Row ids of presses whose touch-down was on another key than the recorded one, so that it says
+    nothing about aim at the recorded key: those v9 recorded so (`key_changed`), and older ones shown so.
+
+    Before v9 a finger that slid onto a neighbour was stored like any press. Its touch-down shows the
+    slide when it is outside the recorded key's painted box and inside another key's, as painted on the
+    same board. In a gap, or past the last row, it shows nothing, and the press stays."""
+    has_flag = "key_changed" in key_cols
+    recorded = {r["id"] for r in key_events if has_flag and r["key_changed"] == 1}
+    if not KEY_BOX_COLUMNS <= key_cols:
+        return recorded, set()
+
+    def board(r: sqlite3.Row) -> tuple:
+        session = session_by_id.get(r["session_id"])
+        return (
+            session["version_code"] if session is not None else None,
+            r["qwerty_design"], r["height_preset"], r["number_row"],
+            (r["layer_before"] if "layer_before" in key_cols else None) or r["layout"],
+            r["kb_width_px"], r["kb_height_px"],
+            r["adapted_active"] if "adapted_active" in key_cols else None,
+        )
+
+    def inside(r: sqlite3.Row, box: tuple[float, float, float, float]) -> bool:
+        cx, cy, w, h = box
+        return abs(r["down_x"] - cx) <= w / 2 and abs(r["down_y"] - cy) <= h / 2
+
+    boxed = [
+        (r, (r["key_row"], r["key_col"]), (r["key_center_x"], r["key_center_y"], r["key_width_px"], r["key_height_px"]))
+        for r in key_events
+        if not any(r[c] is None for c in KEY_BOX_COLUMNS | {"down_x", "down_y"})
+    ]
+    painted: dict[tuple, dict[tuple[int, int], set[tuple]]] = defaultdict(lambda: defaultdict(set))
+    for r, key, box in boxed:
+        painted[board(r)][key].add(box)
+    shown = {
+        r["id"]
+        for r, key, box in boxed
+        if not (has_flag and r["key_changed"] is not None)
+        and not inside(r, box)
+        and any(inside(r, b) for other, boxes in painted[board(r)].items() if other != key for b in boxes)
+    }
+    return recorded, shown
+
+
 def connect_ro(db_path: str) -> sqlite3.Connection:
     abs_path = os.path.abspath(db_path)
     return sqlite3.connect(f"file:{abs_path}?mode=ro", uri=True)
@@ -398,7 +450,9 @@ def analyze(
     session_by_id = {r["id"]: r for r in sessions}
     sessions_with_keys = len({r["session_id"] for r in key_events})
     sessions_with_text = sum(1 for r in sessions if r["final_text"] and r["final_text"].strip())
-    if "session_origin" in sess_cols:
+    if "key_changed" in key_cols:
+        schema_ver = 9
+    elif "session_origin" in sess_cols:
         schema_ver = 8
     elif "geometry_id" in key_cols:
         schema_ver = 7
@@ -716,6 +770,15 @@ def analyze(
     has_kb_dim = "kb_width_px" in key_cols
     has_corr_geom = "qwerty_design" in corr_cols and "height_preset" in corr_cols
 
+    slid_recorded, slid_shown = presses_begun_on_another_key(key_events, session_by_id, key_cols)
+    slid = slid_recorded | slid_shown
+    if slid:
+        print(
+            f"\nPresses that began on another key and slid onto the one they typed: {len(slid)} "
+            f"(recorded since v9: {len(slid_recorded)}; before v9, shown by a touch-down inside another key's box: "
+            f"{len(slid_shown)}); the aim figures below leave them out"
+        )
+
     def corr_geom(r: sqlite3.Row) -> tuple[str, str]:
         if has_corr_geom and r["qwerty_design"]:
             return (r["qwerty_design"], r["height_preset"] or "<unknown>")
@@ -868,6 +931,8 @@ def analyze(
         non_letter_hits: dict[tuple[str, str], list[tuple[float, float, int | None]]] = defaultdict(list)
 
         for row in key_events:
+            if row["id"] in slid:
+                continue
             et = row["event_type"]
             design = (row["qwerty_design"] or "<legacy_untagged>") if has_geom else "<legacy_v1>"
             dx_px, dy_px = row["down_x"], row["down_y"]
@@ -969,8 +1034,8 @@ def analyze(
         if has_survived and row["survived"] == 0:
             excluded_failed_taps[geom] += 1
             continue
-
-        if has_key_box:
+        began_on_its_key = row["id"] not in slid
+        if has_key_box and began_on_its_key:
             dx_px, dy_px = row["down_x"], row["down_y"]
             cx_px, cy_px = row["key_center_x"], row["key_center_y"]
             kw, kh = row["key_width_px"], row["key_height_px"]
@@ -978,7 +1043,7 @@ def analyze(
                 box_deltas_by_geom[geom][label].append(((dx_px - cx_px) / kw, (dy_px - cy_px) / kh))
 
         cx, cy = row["canonical_x"], row["canonical_y"]
-        if cx is not None and cy is not None:
+        if cx is not None and cy is not None and began_on_its_key:
             centers = design_key_centers.get(geom[0])
             if centers is None:
                 unknown_design_taps[geom[0]] += 1
