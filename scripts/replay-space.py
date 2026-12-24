@@ -677,12 +677,13 @@ def by_chance(won: int, lost: int) -> float:
 
 def compare(words: List[Tuple[typing_log.Word, dict]]) -> Dict[int, Counter[str]]:
     """By build: how often the replayed Space writes what the build wrote then, in all and for the words
-    the build changed."""
+    the build changed, and on how many words of each layout family that rests."""
     found: Dict[int, Counter[str]] = collections.defaultdict(collections.Counter)
     for word, answer in words:
         did, now = word.changed_to or word.typed, answer["written"]
         cell = found[word.build]
         cell["words"] += 1
+        cell[word.board.family] += 1
         cell["same"] += now == did
         cell["changed_then"] += did != word.typed
         cell["changed_alike"] += now == did != word.typed
@@ -691,8 +692,8 @@ def compare(words: List[Tuple[typing_log.Word, dict]]) -> Dict[int, Counter[str]
 
 
 def coverage(words: List[typing_log.Word], judged: List[typing_log.Case], left_out: List[Tuple[typing_log.Word, str]],
-             unfinished: List[typing_log.Attempt]) -> dict:
-    """What became of every letter typed in the period, and why words were left out."""
+             unfinished: List[typing_log.Attempt], sessions_left_out: Counter[str]) -> dict:
+    """What became of every letter typed in the period, and why words were left out, and whole sessions of the recording."""
     reasons = {id(word): why for word, why in left_out}
     counts = {part: collections.Counter() for part in ("words", "letters", "words_left_out", "attempts_left_out")}
     of_judged = {id(case.word) for case in judged}
@@ -705,7 +706,7 @@ def coverage(words: List[typing_log.Word], judged: List[typing_log.Case], left_o
     for attempt in unfinished:
         counts["letters"]["never ended as a word"] += attempt.letters
         counts["attempts_left_out"][attempt.why] += 1
-    return counts
+    return {**counts, "sessions_left_out": sessions_left_out}
 
 
 def share(count: int, of: int) -> str:
@@ -720,7 +721,8 @@ def report(found, typed, prices, agreement, covered, truth, known) -> None:
     if agreement:
         print("Today's code, knowing what the recorded build knew, against what that build did at Space:")
     for build, n in sorted(agreement.items()):
-        print(f"  build {build}: the same for {n['same']} of {n['words']} words ({n['same'] / n['words']:.1%}). "
+        boards = ", ".join(f"{n[family]} on {family}" for family in FAMILIES if n[family])
+        print(f"  build {build}: the same for {n['same']} of {n['words']} words ({n['same'] / n['words']:.1%}; {boards}). "
               f"Of the {n['changed_then']} the build changed, {n['changed_alike']} are changed to the same word; "
               f"{n['changed_only_now']} others are changed only now")
     row = "{:14} {:>7} {:>16} {:>17} {:>16} {:>12}".format
@@ -770,6 +772,10 @@ def report(found, typed, prices, agreement, covered, truth, known) -> None:
     print(*(f"  {n:6} {why}" for why, n in covered["words_left_out"].most_common()), sep="\n")
     print(f"{sum(covered['attempts_left_out'].values())} attempts never ended as a word:")
     print(*(f"  {n:6} {why}" for why, n in covered["attempts_left_out"].most_common()), sep="\n")
+    unused = covered["sessions_left_out"]
+    if unused:
+        print(f"Not counted: {sum(unused.values())} sessions of the whole recording ("
+              + ", ".join(f"{n} {why}" for why, n in unused.most_common()) + ").")
     if truth["by_file"] or truth["lines_without_a_word"]:
         kinds = ", ".join(f"{n} {kind}" for kind, n in truth["by_file"].most_common())
         print(f"{sum(truth['by_file'].values())} words are judged by the file of meant words ({kinds or 'none'}). "
@@ -912,7 +918,7 @@ def main() -> int:
     prices = repair_prices(typist.messages, recorded, found)
     agreement = compare([(word, answers[number]) for number, word in spaces.items()])
     unfinished = [attempt for attempt in typist.unfinished if in_period(attempt.ts, attempt.family)]
-    covered = coverage(words, [word.case for word in judged], left_out, unfinished)
+    covered = coverage(words, [word.case for word in judged], left_out, unfinished, recording.left_out)
     kinds = collections.Counter(word.truth for word in judged)
     by = {"by_final_text": kinds.pop(None, 0), "by_file": kinds, "lines_without_a_word": lines_without_a_word}
     times: Dict[str, List[int]] = collections.defaultdict(list)
@@ -939,8 +945,7 @@ def main() -> int:
             "candidates": word.answer["candidates"]} for word in judged))
     if args.json:
         counts = {"period_ms": period, "typed_ms": typed, "classes": found, "repairs": prices,
-                  "agreement": agreement, "coverage": covered, "judged": by, "known": known, "against": comparison,
-                  "sessions_left_out": recording.left_out}
+                  "agreement": agreement, "coverage": covered, "judged": by, "known": known, "against": comparison}
         args.json.parent.mkdir(parents=True, exist_ok=True)
         args.json.write_text(json.dumps(counts, indent=1) + "\n", encoding="utf-8")
     return 0

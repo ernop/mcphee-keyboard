@@ -596,7 +596,7 @@ class CountsTest(RecordingTest):
         self.rebuild()
         words = self.typist.messages[0].words
         found = replay.compare([(word, {"written": written}) for word, written in zip(words, ("the", "act", "know", "ok"))])
-        self.assertEqual({150: {"words": 4, "same": 2, "changed_then": 2, "changed_alike": 1, "changed_only_now": 1}},
+        self.assertEqual({150: {"words": 4, "QWERTY": 4, "same": 2, "changed_then": 2, "changed_alike": 1, "changed_only_now": 1}},
                          {build: dict(n) for build, n in found.items()})
 
     def test_what_a_word_costs_that_space_gets_wrong(self):
@@ -637,7 +637,7 @@ class CountsTest(RecordingTest):
     def test_every_letter_is_accounted_for(self):
         self.phone.open().type("cat sta <<<<sat ").type("gone <<<<<").pauses().type("yes\n")
         cases = self.rebuild()
-        covered = replay.coverage(self.typist.messages[0].words, cases, self.left_out, self.typist.unfinished)
+        covered = replay.coverage(self.typist.messages[0].words, cases, self.left_out, self.typist.unfinished, self.recording.left_out)
         self.assertEqual({"judged": 6, "new attempts": 3, "left out": 4, "never ended as a word": 3}, dict(covered["letters"]))
         self.assertEqual({"deleted and not typed again": 1}, dict(covered["words_left_out"]))
         self.assertEqual({"ended by Enter": 1}, dict(covered["attempts_left_out"]))
@@ -729,6 +729,15 @@ class WholeRunTest(RunTest):
         known = json.loads((self.folder / "counts.json").read_text(encoding="utf-8"))["known"]
         self.assertEqual((1, 1, 2), (known["mail"]["messages_used"], known["words_with_overrides"], known["saved_on_phone"]))
 
+    def test_the_report_says_on_what_it_rests(self):
+        self.phone.open().type("one two ")
+        self.phone.open(layout="compact_16_astra").type("three ")
+        self.phone.open(app_package=replay.word_evidence.OWN_PACKAGE).type("four ")
+        self.phone.close()
+        _, printed = self.run_script()
+        self.assertIn("  build 200: the same for 3 of 3 words (100.0%; 2 on QWERTY, 1 on ten keys). ", printed)
+        self.assertIn("\nNot counted: 1 sessions of the whole recording (1 practice in the keyboard's own app).\n", printed)
+
     def test_the_counts_hold_no_typed_text(self):
         self.two_days()
         code, printed = self.run_script("--json", self.folder / "counts.json")
@@ -737,7 +746,7 @@ class WholeRunTest(RunTest):
         self.assertEqual({"words": 2, "written": 2, "with_its_capitals": 2, "offered": 2, "typed_right": 2,
                           "known_and_right": 2}, {k: n for k, n in counts["classes"]["QWERTY"]["kept"].items() if n})
         # The new attempt is no word of its own to judge, but its Space is compared.
-        self.assertEqual({"words": 4, "same": 4}, {k: n for k, n in counts["agreement"]["200"].items() if n})
+        self.assertEqual({"words": 4, "QWERTY": 4, "same": 4}, {k: n for k, n in counts["agreement"]["200"].items() if n})
         for word in ("glimmerbox", "wobblefish", "sta", "sat"):
             self.assertNotRegex(printed + text, rf"\b{word}\b")
 
