@@ -1,5 +1,6 @@
 package com.fuseki.mcpheekeyboard.voice
 
+import com.fuseki.mcpheekeyboard.telemetry.VoiceDictationRecord
 import com.fuseki.mcpheekeyboard.writing.WritingArchiveHelper
 
 /** One stretch of dictated words. [confirmed] is false for words the recognizer showed but never finished. */
@@ -67,3 +68,27 @@ enum class VoiceEnd(val code: String) {
     NO_WORDS("no_words"),
     ERROR("error"),
 }
+
+/** The dictation in counts and times, for telemetry. */
+fun VoiceSessionSnapshot.toRecord(
+    outcome: String,
+    errorCode: String?,
+    operationId: String?,
+    insertedAtMs: Long?,
+    qwertyDesign: String,
+): VoiceDictationRecord = VoiceDictationRecord(
+    operationId = operationId,
+    startedAtMs = timing?.startedAtMs,
+    endedAtMs = timing?.endedAtMs,
+    listeningMs = timing?.listeningMs,
+    firstWordMs = timing?.firstWordMs,
+    insertedAtMs = insertedAtMs,
+    charCount = draft.text.length,
+    wordCount = draft.wordCount,
+    segmentCount = segments.size,
+    unconfirmedWords = draft.unconfirmedWords,
+    outcome = outcome,
+    errorCode = errorCode,
+    engine = timing?.engine,
+    qwertyDesign = qwertyDesign,
+)

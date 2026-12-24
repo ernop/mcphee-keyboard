@@ -124,6 +124,7 @@ import com.fuseki.mcpheekeyboard.voice.VoiceSegment
 import com.fuseki.mcpheekeyboard.voice.VoiceSessionSnapshot
 import com.fuseki.mcpheekeyboard.voice.VoiceSessionState
 import com.fuseki.mcpheekeyboard.voice.VoiceTextFormatter
+import com.fuseki.mcpheekeyboard.voice.toRecord
 import com.fuseki.mcpheekeyboard.writing.WriterHandoff
 import com.fuseki.mcpheekeyboard.writing.WritingArchiveHelper
 import com.fuseki.mcpheekeyboard.writing.WritingArchiveStore
@@ -534,6 +535,7 @@ class KeyboardService :
                 override fun onVoiceEnded(ended: VoiceSessionSnapshot, how: VoiceEnd, errorCode: String?) {
                     activeVoiceAnchor = null
                     saveVoiceDraft(null)
+                    recordVoiceDictation(ended, outcome = how.code, errorCode = errorCode)
                 }
 
                 override fun onVoiceError(errorCode: String, userMessage: String) {
@@ -3513,6 +3515,23 @@ class KeyboardService :
     private fun voiceDeckMode(): VoiceDeckMode =
         VoiceDeckPlanner.mode(shownVoiceSession(), prefsStore.showSuggestionRow)
 
+    /** One row per dictation, however it ended: counts and times, and none in number or private fields. */
+    private fun recordVoiceDictation(
+        dictation: VoiceSessionSnapshot,
+        outcome: String,
+        errorCode: String?,
+        operationId: String? = null,
+        insertedAtMs: Long? = null,
+    ) {
+        // Showing the last dictation again is not another dictation.
+        if (dictation.origin == VoiceDraftOrigin.LAST_DICTATION) return
+        if (!shouldRecordTelemetry() || currentFieldPolicy.isNumericOrCodeField) return
+        telemetryRepository?.recordVoiceDictation(
+            sessionToken = telemetrySessionToken.takeIf { telemetrySessionOpen && it > 0L },
+            dictation = dictation.toRecord(outcome, errorCode, operationId, insertedAtMs, effectiveQwertyDesign().id),
+        )
+    }
+
     override fun onToggleVoiceInput() {
         if (!isUserUnlocked()) {
             recordUiTelemetry("voice_dictation", "toggle", outcome = "aborted", errorCode = "DEVICE_LOCKED")
@@ -3756,6 +3775,7 @@ class KeyboardService :
             Log.e(TAG, "VOICE_DRAFT_WRITE_FAILED move=true")
             showTransientNotice("Voice draft not deleted from storage")
         }
+        recordVoiceDictation(finished, outcome.code, outcome.errorCode, operationId, insertedAtMs = System.currentTimeMillis())
         if (outcome == TextEditPlanner.ReplacementOutcome.APPLIED) {
             setUndoRecord(TextEditPlanner.voiceInsertUndo(target, formatted, post), operationId)
             if (formatted.endsWith(" ")) {

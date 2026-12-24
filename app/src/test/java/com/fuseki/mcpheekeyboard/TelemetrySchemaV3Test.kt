@@ -19,8 +19,8 @@ import kotlin.math.abs
 class TelemetrySchemaV3Test {
 
     @Test
-    fun telemetrySchemaVersionIsV8AndVacuumVersionCheckWorks() {
-        assertEquals(8, TelemetryStore.DB_VERSION)
+    fun telemetrySchemaVersionIsV9AndVacuumVersionCheckWorks() {
+        assertEquals(9, TelemetryStore.DB_VERSION)
         assertTrue(TelemetryStore.supportsVacuumInto("3.42.0"))
         assertTrue(TelemetryStore.supportsVacuumInto("3.27.0"))
         assertTrue(TelemetryStore.supportsVacuumInto("4.0.1"))

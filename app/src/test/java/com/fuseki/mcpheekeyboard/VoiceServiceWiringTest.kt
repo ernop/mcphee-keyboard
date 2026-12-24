@@ -79,4 +79,11 @@ class VoiceServiceWiringTest {
         // The Mic key, which would open a stored draft, stops before it in such fields.
         assertInOrder(body("onToggleVoiceInput"), "if (currentFieldIsPassword) {", "if (currentFieldIsIncognito || currentFieldSawSensitivePaste) {", "voiceDraftStore.draft")
     }
+
+    @Test
+    fun dictationsAreCountedOnlyWhereTypingIsRecorded() {
+        val record = body("recordVoiceDictation")
+        assertInOrder(record, "if (!shouldRecordTelemetry() || currentFieldPolicy.isNumericOrCodeField) return", "telemetryRepository?.recordVoiceDictation(")
+        assertEquals("one place writes the row", 1, service.count("telemetryRepository?.recordVoiceDictation("))
+    }
 }

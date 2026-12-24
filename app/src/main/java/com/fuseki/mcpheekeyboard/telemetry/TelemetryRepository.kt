@@ -421,6 +421,18 @@ class TelemetryRepository private constructor(context: Context) {
         }
     }
 
+    /** Holds no field content, so a dictation that ends with no session open is kept without one. */
+    fun recordVoiceDictation(sessionToken: Long?, dictation: VoiceDictationRecord) {
+        executor.execute {
+            runCatching {
+                val session = resolveUiEventSession(sessionToken, activeSessionToken, activeSessionId)
+                store.insertVoiceDictation((session as? UiEventSessionResolution.Active)?.sessionId, dictation)
+            }.onFailure { err ->
+                logger.error("TELEMETRY_VOICE_DICTATION_FAILED err=${err.javaClass.simpleName}", err)
+            }
+        }
+    }
+
     fun recordDraftCommit(
         sessionToken: Long,
         tsMs: Long,

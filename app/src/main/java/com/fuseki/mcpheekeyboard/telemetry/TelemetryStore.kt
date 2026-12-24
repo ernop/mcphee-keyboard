@@ -135,7 +135,7 @@ data class TrainingKeyStatRecord(
 )
 
 /**
- * Local-only SQLite diagnostic telemetry store (`mcphee_telemetry.db`, schema v8).
+ * Local-only SQLite diagnostic telemetry store (`mcphee_telemetry.db`, schema v9).
  *
  * Stores raw Layer-A interaction telemetry cleanly decoupled from durable user knowledge:
  * - `typing_sessions`: per-focus/per-config session metadata, stable `message_id`, full active
@@ -166,6 +166,8 @@ data class TrainingKeyStatRecord(
  *   chips, exact compute and render latency, visible dwell duration, and resolution outcome)
  * - `message_revisions`: confirmed border-scrubbed textarea snapshots across message progression,
  *   caret/selection offsets, issue count, and shadow-buffer divergence detection
+ * - `voice_dictations`: how long each dictation listened and how many words it gave, without the
+ *   words ([VoiceDictationTable])
  */
 class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
 
@@ -325,6 +327,7 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         createV4TablesAndIndexes(db)
         createV7Indexes(db)
         createV8TablesAndIndexes(db)
+        db.execSQL(VoiceDictationTable.CREATE)
         db.execSQL("CREATE INDEX idx_key_events_session_ts ON $TABLE_KEY_EVENTS(session_id, ts_ms)")
         db.execSQL("CREATE INDEX idx_corr_events_session_ts ON $TABLE_CORRECTION_EVENTS(session_id, ts_ms)")
         db.execSQL("CREATE INDEX idx_corr_events_kind ON $TABLE_CORRECTION_EVENTS(kind)")
@@ -440,6 +443,7 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             addColumnIfMissing(db, TABLE_SESSIONS, "training_run_id TEXT")
             createV8TablesAndIndexes(db)
         }
+        if (oldVersion < 9) db.execSQL(VoiceDictationTable.CREATE)
     }
 
     private fun createV7Indexes(db: SQLiteDatabase) {
@@ -965,6 +969,15 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             if (messageId != null) put("message_id", messageId)
         }
         return writableDatabase.insertOrThrow(TABLE_UI_EVENTS, null, values)
+    }
+
+    @Synchronized
+    fun insertVoiceDictation(sessionId: Long?, record: VoiceDictationRecord): Long {
+        val values = ContentValues()
+        for ((name, value) in VoiceDictationTable.columns(sessionId, record)) {
+            if (value is Long) values.put(name, value) else values.put(name, value as String?)
+        }
+        return writableDatabase.insertOrThrow(VoiceDictationTable.NAME, null, values)
     }
 
     @Synchronized
@@ -1562,7 +1575,7 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
     companion object {
         const val DB_NAME = "mcphee_telemetry.db"
-        const val DB_VERSION = 8
+        const val DB_VERSION = 9
         const val SESSION_ORIGIN_ORGANIC = "organic"
         const val SESSION_ORIGIN_TRAINER = "trainer"
         const val SESSION_ORIGIN_PLAYGROUND = "playground"
