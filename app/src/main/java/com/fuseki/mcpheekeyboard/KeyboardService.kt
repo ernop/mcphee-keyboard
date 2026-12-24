@@ -412,6 +412,8 @@ class KeyboardService :
     private var lastAnalyzedProfile: String? = null
     private var lastAnalyzedWithCaps: Boolean = false
     private var lastAnalyzedGen: Long = -1L
+    /** [fieldEdits] when the last analyzed text was read; any later edit makes that text stale. */
+    private var lastAnalyzedEditMark: Long = -1L
     private var lastNonEmptySessionText: String? = null
     private var lastNonEmptySessionIssueCount: Int? = null
 
@@ -1254,7 +1256,7 @@ class KeyboardService :
 
         val allowCapture = captureFinalText && shouldRecordTelemetry()
         val rawLiveText = if (allowCapture) {
-            if (lastAnalyzedText != null && lastAnalyzedGen == inputGeneration) {
+            if (lastAnalyzedText != null && lastAnalyzedGen == inputGeneration && fieldEdits.unchangedSince(lastAnalyzedEditMark)) {
                 lastAnalyzedText
             } else if (ic != null) {
                 readExtractedText(ic)?.text?.toString()
@@ -7302,7 +7304,6 @@ class KeyboardService :
     }
 
     private fun invalidateLocalTypingState() {
-        fieldEdits.edited()
         localTypingSynced = false
         localShadow.clear()
         localPrevWord = null
@@ -7333,6 +7334,7 @@ class KeyboardService :
         lastAnalyzedProfile = null
         lastAnalyzedWithCaps = false
         lastAnalyzedGen = -1L
+        lastAnalyzedEditMark = -1L
     }
 
     private fun mergeContextWords(words: Collection<String>) {
@@ -7764,6 +7766,7 @@ class KeyboardService :
                 lastAnalyzedProfile = currentProfile
                 lastAnalyzedWithCaps = drawerMode.isMcpheePanelOpen
                 lastAnalyzedGen = genAtStart
+                lastAnalyzedEditMark = editMark
                 renderUi()
                 return@launch
             }
@@ -7785,6 +7788,7 @@ class KeyboardService :
                 (!includeCaps || lastAnalyzedWithCaps)
             ) {
                 lastAnalyzedGen = genAtStart
+                lastAnalyzedEditMark = editMark
                 return@launch
             }
 
@@ -7809,6 +7813,7 @@ class KeyboardService :
                 lastAnalyzedProfile = profileSnapshot
                 lastAnalyzedWithCaps = includeCaps
                 lastAnalyzedGen = genAtStart
+                lastAnalyzedEditMark = editMark
                 if (text.isNotBlank() && shouldRecordTelemetry()) {
                     lastNonEmptySessionText = text
                     lastNonEmptySessionIssueCount = imeCheck.analysis.counts.total

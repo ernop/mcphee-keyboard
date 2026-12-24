@@ -62,9 +62,14 @@ class CaretProvenanceTest {
     @Test
     fun everyEditTicksTheClockAndTheRefreshChecksItAfterEachWait() {
         val text = service()
-        // Every edit goes through the counting connection; dropping what the keyboard knew ticks too.
+        // Every edit goes through the counting connection. Dropping what the keyboard knew is no edit:
+        // ticking there let a refresh that saw a selection discard a field check none replaced.
         assertTrue(body(text, "override fun getCurrentInputConnection()").contains("EditCountingInputConnection(target, fieldEdits)"))
-        assertTrue(body(text, "private fun invalidateLocalTypingState()").contains("fieldEdits.edited()"))
+        assertFalse(text.contains("fieldEdits.edited()"))
+        // A selection the keyboard did not make or expect advances the generation the checks compare.
+        val update = body(text, "override fun onUpdateSelection(")
+        val unqueued = update.indexOf("recordUnqueuedSelection(newSelStart, newSelEnd)\n            composingWord.finish")
+        assertTrue(unqueued >= 0 && update.indexOf("inputGeneration++", unqueued) > unqueued)
         val refresh = body(text, "private suspend fun runSuggestionRefresh()")
         val mark = refresh.indexOf("fieldEdits.mark()")
         val read = refresh.indexOf("withContext(icReadDispatcher)")
@@ -120,5 +125,17 @@ class CaretProvenanceTest {
         checks.forEach { assertTrue(it, it.contains("!fieldEdits.unchangedSince(editMark)")) }
         // A running local scoring job keeps its handle, so the next schedule cancels it.
         assertFalse(body(text, "private fun scheduleLocalSuggestionRefresh(").contains("refreshJob = null"))
+    }
+
+    @Test
+    fun theAnalyzedTextStandsForTheFieldOnlyIfNoEditFollowedIt() {
+        // Closing after a same-length Writer rewrite at the same caret must read the field, not save
+        // the text analyzed before the rewrite.
+        val text = service()
+        assertTrue(text.contains("lastAnalyzedGen == inputGeneration && fieldEdits.unchangedSince(lastAnalyzedEditMark)"))
+        assertEquals(
+            Regex("""lastAnalyzedGen = genAtStart""").findAll(text).count(),
+            Regex("""lastAnalyzedEditMark = editMark""").findAll(text).count(),
+        )
     }
 }
