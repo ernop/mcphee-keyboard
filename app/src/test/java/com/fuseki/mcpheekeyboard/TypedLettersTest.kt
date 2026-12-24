@@ -330,7 +330,7 @@ class TypedLettersTest {
         val src = listOf(File("src/main/java"), File("app/src/main/java")).first { it.isDirectory }
         val text = File(src, "com/fuseki/mcpheekeyboard/KeyboardService.kt").readText()
         val calls = Regex("""suggester\.(suggest|suggestForBoundary|needsBoundaryAutoCorrectCheck)\(""").findAll(text).toList()
-        assertEquals(7, calls.size)
+        assertEquals(8, calls.size)
         for (call in calls) {
             var depth = 0
             val end = (call.range.last until text.length).first { i ->
