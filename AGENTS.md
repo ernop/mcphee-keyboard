@@ -132,7 +132,9 @@ python3 ../mybrowser/utilities/pc-typing-telemetry/eval_pc_telemetry.py
   on reverts/undos), monotonic `event_mono_ms`, and the `outcome` the field showed after the edit:
   `applied`, `no_op`, `editor_rejected`, `unverified`, or `aborted*` when nothing was sent. An edit
   goes through `replaceAroundCaretVerified` or `replacePlannedVerified`, and a dictation through
-  `commitVoiceDictation`, which read the field back; an editor's `true` proves nothing. Whenever
+  `commitVoiceDictation`, which read the field back; an editor's `true` proves nothing. The row of the
+  key or tapped suggestion that ended a word says how the rule decided (`rule_json`, a `RuleVerdict`), so that
+  `scripts/replay-space.py` can hold the replay against it. Whenever
   adding/editing a `QwertyDesign`, regenerate
   `eval/layout-geometry.json` (`LayoutGeometryParityTest` enforces Kotlin↔Python parity). A change
   to the telemetry tables gets a new version and step in `TelemetrySchema.kt` and its exported

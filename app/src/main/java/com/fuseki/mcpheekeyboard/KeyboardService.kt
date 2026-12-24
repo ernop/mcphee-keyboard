@@ -93,6 +93,7 @@ import com.fuseki.mcpheekeyboard.mcphee.TextEditPlanner
 import com.fuseki.mcpheekeyboard.mcphee.WordEnd
 import com.fuseki.mcpheekeyboard.suggest.KeptWords
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
+import com.fuseki.mcpheekeyboard.suggest.RuleVerdict
 import com.fuseki.mcpheekeyboard.suggest.TapStreamBuffer
 import com.fuseki.mcpheekeyboard.suggest.TapSuggestion
 import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
@@ -1486,6 +1487,7 @@ class KeyboardService :
         tapToken: Int? = null,
         cancelReason: String? = null,
         cancelTargetCode: Int? = null,
+        verdict: RuleVerdict? = null,
     ) {
         if (!shouldRecordTelemetry()) return
         if (!telemetrySessionOpen) openTelemetrySessionIfNeeded()
@@ -1546,6 +1548,7 @@ class KeyboardService :
             cancelTargetCode = cancelTargetCode,
             geometryId = tapMetrics?.geometryId,
             keyChanged = tapMetrics?.keyChanged,
+            verdict = verdict,
         )
     }
 
@@ -1562,6 +1565,7 @@ class KeyboardService :
         targetOperationId: String? = null,
         outcome: String = "applied",
         errorCode: String? = null,
+        verdict: RuleVerdict? = null,
     ) {
         if (!shouldRecordTelemetry()) return
         if (!telemetrySessionOpen) openTelemetrySessionIfNeeded()
@@ -1586,6 +1590,7 @@ class KeyboardService :
             heightPreset = prefsStore.heightPreset.id,
             touchAdaptMode = prefsStore.touchAdaptMode.id,
             numberRow = prefsStore.numberRowEnabled,
+            verdict = verdict,
         )
     }
 
@@ -2350,6 +2355,7 @@ class KeyboardService :
         }
 
         val offeredWords = binding.offeredWords
+        val verdict = shownDecision?.verdict
         val chosenIdx = offeredWords.indexOf(suggestion.word).takeIf { it >= 0 }
         val suggOpId = TelemetryIds.newOperationId("ts")
         val clickMonoMs = SystemClock.uptimeMillis()
@@ -2440,6 +2446,7 @@ class KeyboardService :
             operationId = suggOpId,
             outcome = outcome,
             errorCode = errCode,
+            verdict = verdict,
         )
         recordUiTelemetry(
             "active_strip_suggestion",
@@ -6169,6 +6176,7 @@ class KeyboardService :
                 activeWordBefore = if (useLocalShadow || canAuto) currentWord else wordBeforeCaret(ic, boundaryFormIndex),
                 suggestions = if (end is WordEnd.Enter) emptyList() else offeredWords,
                 tapMetrics = tapMetrics,
+                verdict = decision?.verdict,
             )
         }
 

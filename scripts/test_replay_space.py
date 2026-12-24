@@ -37,13 +37,23 @@ TABLES = """
         content_withheld);
     CREATE TABLE key_events(id INTEGER PRIMARY KEY, session_id, ts_ms, event_type, key_code, key_label, canonical_x,
         canonical_y, down_x, down_y, key_center_x, key_center_y, key_width_px, key_height_px, kb_width_px, active_word_before,
-        suggestions_json, word_seq, merged_chars, qwerty_design, geometry_id, survived, tap_token, key_changed);
+        suggestions_json, word_seq, merged_chars, qwerty_design, geometry_id, survived, tap_token, key_changed, rule_json);
     CREATE TABLE correction_events(id INTEGER PRIMARY KEY, session_id, ts_ms, kind, before_word, after_word, context_after,
-        outcome, operation_id, target_operation_id, offered_json, chosen_rank);
+        outcome, operation_id, target_operation_id, offered_json, chosen_rank, rule_json);
     CREATE TABLE message_revisions(id INTEGER PRIMARY KEY, session_id, ts_ms, text, caret_end, reason);
     CREATE TABLE ui_events(id INTEGER PRIMARY KEY, session_id, ts_ms, control_id, outcome);
     CREATE TABLE draft_commits(id INTEGER PRIMARY KEY, session_id, ts_ms, trigger, message_id, text);
 """
+
+
+def verdict(letters, other, margin, version="0123456789ab"):
+    """How the rule decided about a word (RuleVerdict)."""
+    return {"version": version, "letters": letters, "other": other, "margin": margin, "chance": 0.5}
+
+
+def recorded_as(*words):
+    """The column of the row that ended the word."""
+    return {"rule_json": json.dumps(verdict(*words))}
 
 
 class Phone:
@@ -138,13 +148,13 @@ class Phone:
                   before_word=before, after_word=after, context_after=" ", outcome="applied")
         return self
 
-    def picks(self, before, after, wait=100):
+    def picks(self, before, after, wait=100, **row):
         """A suggestion is tapped for the word."""
         assert self.before.endswith(before)
         self.now += wait
         self.before, self.added_space = self.before[:len(self.before) - len(before)] + after + " ", True
         self._add("correction_events", session_id=self.session, ts_ms=self.now, kind="tap_suggestion_accepted",
-                  before_word=before, after_word=after, outcome="applied")
+                  before_word=before, after_word=after, outcome="applied", **row)
         return self
 
     def sends(self):
@@ -482,6 +492,19 @@ class WhatTheKeyboardRememberedTest(RecordingTest):
         _, asked = self.questions()
         self.assertEqual([["teh"], ["teh"], [], ["as"]], [asked[word]["takenBack"] for word in ("on", "it", "dog", "cat")])
 
+    def test_how_the_rule_decided_is_known_where_the_phone_recorded_it(self):
+        self.phone.open().type("teh").type(" ", **recorded_as("teh", "the", 2.5)).corrects("teh", "the").type("dog ")
+        self.phone.type("hosue").picks("hosue", "house", **recorded_as("hosue", "house", -0.5))
+        self.rebuild()
+        self.assertEqual([verdict("teh", "the", 2.5), None, verdict("hosue", "house", -0.5)],
+                         [word.verdict for word in self.typist.messages[0].words])
+        # An older database has no place for it.
+        for table in ("key_events", "correction_events"):
+            self.phone.con.execute(f"ALTER TABLE {table} DROP COLUMN rule_json")
+        self.phone.con.commit()
+        self.rebuild()
+        self.assertEqual([None] * 3, [word.verdict for word in self.typist.messages[0].words])
+
     def test_practice_teaches_the_keyboard_nothing(self):
         for kind in ({}, {"app_package": "com.fuseki.mcpheekeyboard"}, {"session_origin": "playground"}, {"input_type": 2}):
             self.phone.open(**kind).type("teh ").corrects("teh", "the").type("dog ").pauses()
@@ -647,6 +670,19 @@ class CountsTest(RecordingTest):
         self.assertEqual({150: {"words": 4, "QWERTY": 4, "same": 2, "changed_then": 2, "changed_alike": 1, "changed_only_now": 1}},
                          {build: dict(n) for build, n in found.items()})
 
+    def test_the_recorded_verdicts_against_the_replayed_ones(self):
+        def compared(*pairs):
+            return replay.verdicts([(mock.Mock(verdict=then), {"verdict": now}) for then, now in pairs])
+
+        teh = verdict("teh", "the", 2.5)
+        self.assertEqual({"recorded": 0, "by_this_version": 0, "same_other_word": 0, "margin_off": None}, compared((None, teh)))
+        found = compared(
+            *((teh, verdict("teh", "the", 2.5 + off)) for off in (0.0, -0.25, 0.5, 4.0)),
+            (verdict("zorp", None, None), verdict("zorp", None, None)),  # nothing else fits, here as there
+            (teh, verdict("teh", "ten", 9.0)), (teh, None),  # the replay does not know all that the phone knew
+            (verdict("teh", "the", -7.0, version="another"), teh), (None, teh))
+        self.assertEqual({"recorded": 8, "by_this_version": 7, "same_other_word": 5, "margin_off": {"50%": 0.25, "95%": 4.0}}, found)
+
     def test_what_a_word_costs_that_space_gets_wrong(self):
         phone = self.phone.open()
         # Typed without Backspace: 100 ms from the last letter to Space, and 100 ms from there to the next letter.
@@ -694,6 +730,7 @@ class CountsTest(RecordingTest):
 class RunTest(RecordingTest):
     writes = {}  # what the app makes of a word; any other stays as typed
     marks = {}  # what its row of suggestions marks, where that is not what it writes
+    verdicts = {}  # how its rule decides, where that is asked for
     names, weighs = [], {}  # the kinds of evidence, and the words that a typed one could mean with theirs
 
     def run_script(self, *args):
@@ -705,7 +742,7 @@ class RunTest(RecordingTest):
             self.questions = [typed for group in lines[1:] for typed in group["typed"]]
             return replay.Answers({q["id"]: {
                 "written": self.writes.get(q["word"], q["word"]), "marked": self.marks.get(q["word"], self.writes.get(q["word"])),
-                "row": [], "known": True, "previous": "",
+                "row": [], "known": True, "previous": "", "verdict": self.verdicts.get(q["word"]),
                 "centers": [[0, 0]] * 26, "candidates": list(self.weighs.get(q["word"], {})),
                 "evidence": [value for values in self.weighs.get(q["word"], {}).values() for value in values]}
                 for q in self.questions}, self.names, [])
@@ -797,6 +834,22 @@ class WholeRunTest(RunTest):
         self.assertIn("\nNot counted: 1 sessions of the whole recording (1 practice in the keyboard's own app).\n", printed)
         covered = json.loads((self.folder / "counts.json").read_text(encoding="utf-8"))["coverage"]
         self.assertEqual({"the width of its layout is not recorded": 1}, covered["words_left_out"])
+
+    def test_the_report_says_how_near_the_replay_is_to_the_phone(self):
+        self.verdicts = {"teh": verdict("teh", "the", 2.75), "hosue": verdict("hosue", "house", 0.5)}
+        self.phone.open().type("teh").type(" ", **recorded_as("teh", "the", 2.5))
+        self.phone.type("hosue").picks("hosue", "house", **recorded_as("hosue", "house", 2.5)).type("dog ")
+        self.phone.open(git_ref="before the rule", build=190).type("teh ")
+        self.phone.close()
+        _, printed = self.run_script("--json", self.folder / "counts.json")
+        # The tapped word is weighed like the others, but Space did not write it.
+        self.assertIn("  build 200: the same for 2 of 2 words (100.0%; 2 on QWERTY). ", printed)
+        self.assertIn("\n  The phone recorded how the rule weighed 2 words, 2 of them by the version replayed here. For 2 of these the "
+                      "likeliest other word is the same, and its margin is at most 0.25 off for half of them and at most 2.00 for "
+                      "95%\n", printed)
+        counts = json.loads((self.folder / "counts.json").read_text(encoding="utf-8"))
+        self.assertEqual({"recorded": 2, "by_this_version": 2, "same_other_word": 2, "margin_off": {"50%": 0.25, "95%": 2.0}},
+                         counts["verdicts"])
 
     def test_the_row_is_held_against_what_space_writes(self):
         self.phone.open().type("teh cta kno ok ")
@@ -947,6 +1000,8 @@ class TwoRunsTest(RunTest):
         # The time belongs to the word: the same letters at another moment are another word.
         self.assertEqual((2, 0, 1, 1), compared([{**glimmerbox, "ts": glimmerbox["ts"] + 1}, sta, wobblefish]))
         self.assertEqual((2, 1, 1, 0), compared([{**glimmerbox, "before": "a glimmerbox"}, sta]))
+        # Which letters were to stay counts only for the word that they are.
+        self.assertEqual((3, 1, 0, 0), compared([{**glimmerbox, "taken_back": ["glimmerbox"]}, {**sta, "taken_back": ["cta"]}, wobblefish]))
         # Neither the words of another time nor those that are unclear are missing here.
         self.assertEqual((1, 0, 0, 0), compared(rows, "--since", "2026-12-21"))
         truth = self.folder / "truth.jsonl"

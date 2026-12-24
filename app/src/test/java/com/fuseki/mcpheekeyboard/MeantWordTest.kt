@@ -3,6 +3,7 @@ package com.fuseki.mcpheekeyboard
 import com.fuseki.mcpheekeyboard.suggest.Evidence
 import com.fuseki.mcpheekeyboard.suggest.MeantWordRule
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
+import com.fuseki.mcpheekeyboard.suggest.RuleVerdict
 import com.fuseki.mcpheekeyboard.suggest.TapStreamBuffer
 import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
 import com.fuseki.mcpheekeyboard.suggest.TouchChances
@@ -13,6 +14,8 @@ import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
 import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
 import kotlinx.serialization.SerializationException
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -236,6 +239,19 @@ class MeantWordTest {
         assertEquals("Sarah", tap.decide("sarah", presses = presses("sarah")).verdict!!.letters)
         assertNull("what was taken back is not weighed", tap.decide("wrold", presses = presses("wrold"), kept = true).verdict)
         assertNull("nor a word in capitals further in", tap.decide("wrOld", presses = presses("wrOld")).verdict)
+    }
+
+    /** scripts/recorded_typing.py reads it by these names, from recordings of any age. */
+    @Test
+    fun aVerdictIsRecordedInThisForm() {
+        assertEquals(
+            """{"version":"0123456789ab","letters":"teh","other":"the","margin":2.5,"chance":0.75}""",
+            Json.encodeToString(RuleVerdict("0123456789ab", letters = "teh", other = "the", margin = 2.5f, chance = 0.75f)),
+        )
+        assertEquals(
+            """{"version":"0123456789ab","letters":"zorp","other":null,"margin":null,"chance":1.0}""",
+            Json.encodeToString(RuleVerdict("0123456789ab", letters = "zorp", other = null, margin = null, chance = 1f)),
+        )
     }
 
     @Test

@@ -314,6 +314,13 @@ letters gets its spelling (`obrien`, `O'Brien`), except where the letters are an
 
 From then on these letters stay in this field, however often they are typed (`KeptWords`).
 
+**The phone records how each word was decided**, from version 9 of its database on: in `rule_json`, on the row in
+`key_events` of the Space, mark or Enter that ended the word, or on the row in `correction_events` of the tapped
+suggestion. It holds the version of the numbers (the first 12 digits of git's name for `meant-word-rule.json`), what
+stands when the letters are left, the likeliest other word, how far that one was ahead of the letters with the lead taken
+off (above 0 it is written), and the chance that the word chosen was the one that was meant (`RuleVerdict`). It is empty
+where the rule was not asked. A field whose text may not be stored has no such rows.
+
 **What was measured** on the words recorded from 2026-12-11 to 2026-12-23, replayed with the old and the new rule (next
 sections). An AI agent had two independent readers label what was meant for 1,808 of them, 1,608 doubtful ones and 200
 drawn at random; for the others it is what stood there in the end. For the new rule each fifth of the days is judged by
@@ -446,11 +453,14 @@ behind it: no mail was stored that the import can read, and the list was last ch
   least as unevenly (exact two-sided sign test). `--differing <file>` writes these words, to be read.
 
 **How far to trust it.** For builds that chose by the rule, the first lines of the report compare what today's code
-writes, knowing only what the phone knew, with what the build wrote. None is recorded yet. The same comparison was made
-on 2026-12-23 for the rule before: run with each build's own code, the replay wrote the same for 1,200 of 1,207 words
-typed on builds 112, 134 and 187 and for about 99% of 5,611 on builds 35 and 49 (`SpaceReplayTest.kt` fitted into
-private copies of these builds; the repository has no script for it). In every build of the app `SpaceReplayTest.kt`
-also answers a small made-up recording, which `test_replay_space.py` makes.
+writes, knowing only what the phone knew, with what the build wrote. Where `rule_json` was recorded by the same version of
+the rule, they also say for how many words the likeliest other word is the same and how far the margins are apart. That
+shows an error in the replay before it changes a word. Words that Enter ended are recorded but not compared. No typing
+on a build that chose by the rule is recorded yet. The same comparison was made on 2026-12-23 for the rule before: run
+with each build's own code, the replay wrote the same for 1,200 of 1,207 words typed on builds 112, 134 and 187 and for
+about 99% of 5,611 on builds 35 and 49 (`SpaceReplayTest.kt` fitted into private copies of these builds; the repository
+has no script for it). In every build of the app `SpaceReplayTest.kt` also answers a small made-up recording, which
+`test_replay_space.py` makes.
 
 Words are counted by layout family (one key per letter, ten letter keys, other boards with merged keys) and by
 what happened to them (`CLASSES` in `scripts/recorded_typing.py`). A word whose letters were fixed before Space
@@ -467,9 +477,9 @@ Result of 2026-12-24 for all days, 11,075 words judged, 1,733 of them by the fil
 
 | Letter keys | Words | Space writes the word | or it is offered | Right letters changed | Known words changed | Repairs for 100 words |
 |---|---:|---:|---:|---:|---:|---:|
-| One per letter | 7,371 | 96.0% | 98.1% | 0.7% | 0.3% | 9.5 s (7.6 to 12.2) |
+| One per letter | 7,371 | 96.0% | 98.4% | 0.7% | 0.3% | 9.5 s (7.6 to 12.2) |
 | Ten | 2,400 | 96.7% | 98.8% | 0.4% | 0.1% | 19.5 s (12.0 to 35.3) |
-| Other merged keys | 1,304 | 94.6% | 97.5% | 1.2% | 0.3% | 16.2 s (10.5 to 28.9) |
+| Other merged keys | 1,304 | 94.6% | 97.7% | 1.2% | 0.3% | 16.2 s (10.5 to 28.9) |
 
 With the rule before, Space wrote 89.8%, 94.5% and 90.0% of these words, and repairs took 21.9, 43.8 and 29.8 s. The
 numbers of the new rule come from the same words, which favors it a little: on days its weights do not come from, 95.9%
@@ -496,7 +506,8 @@ One JSON line for each judged word:
 - `meant` is the word that stood there in the end. `accepted` holds the words that count as right, and `truth`
   their kind in the file of `--truth`, or null when they come from the text.
 - `before` is the text before the caret, the typed letters included; `previous` the word before; `boundary` the
-  key that ended the word; `taken_back` the words whose correction was undone in this text.
+  key that ended the word; `taken_back` the letters that stay in this text, because they were given back after a change
+  or tapped as typed.
 - `presses` has the place of each press in units of keys, `slid` when the finger came from another key, `chosen`
   when the letter was picked with a long press. `centers` is where each key is taken to be pressed.
 - `written` is what Space writes, `row` the suggestions shown before it.

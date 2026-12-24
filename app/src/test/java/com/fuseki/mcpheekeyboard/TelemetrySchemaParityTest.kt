@@ -57,6 +57,18 @@ class TelemetrySchemaParityTest {
         assertEquals("the schema changed without a new version", expected, file.readText())
     }
 
+    /** The store itself does not run here. */
+    @Test
+    fun everyColumnOfAKeyOrCorrectionIsWritten() {
+        val store = ServiceSource.main.resolve("telemetry/TelemetryStore.kt").readText()
+        for ((table, insert) in listOf("key_events" to "insertKeyEvent", "correction_events" to "insertCorrectionEvent")) {
+            val sql = TelemetrySchema.create.single { it.startsWith("CREATE TABLE $table (") }
+            val columns = sql.lines().drop(1).dropLast(1).map { it.trim().substringBefore(' ') }
+            val written = Regex("""put\("(\w+)"""").findAll(store.substringAfter("fun $insert(").substringBefore(".insertOrThrow("))
+            assertEquals(columns - "id", written.map { it.groupValues[1] }.toList())
+        }
+    }
+
     @Test
     fun everyVersionHasItsStepInOrder() {
         assertEquals((2..TelemetrySchema.VERSION).toList(), TelemetrySchema.steps.map { it.version })

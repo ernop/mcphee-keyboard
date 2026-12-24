@@ -394,6 +394,7 @@ class Word:
     steps: List[Tuple[str, Char]]  # "+" typed and "-" deleted since its first letter
     whole: bool  # typed from its first letter without moving the caret
     offered: Tuple[str, ...] = ()  # the suggestions the keyboard had for it when it was finished
+    verdict: Optional[dict] = None  # how the rule decided about it (RuleVerdict), where the phone recorded that
     changed_to: Optional[str] = None  # the correction the keyboard made
     written: str = ""  # what stood there then: that, a tapped suggestion or the typed letters
     # Filled in by `judge_message`:
@@ -714,6 +715,7 @@ class Typist:
         if active and not self.field.run_after() and label in CHECKED_BOUNDARIES:
             word = self.end_word("space", label, active, ts)
             word.offered = tuple(json.loads(r["suggestions_json"] or "[]"))
+            word.verdict = recorded_verdict(r)
         else:
             self.drop_attempt("the caret stood inside the word" if active else "ended by another character")
         if label == " ":
@@ -751,6 +753,7 @@ class Typist:
             self.taken_back_by_hand(before, after, r["context_after"] or "", ts)
         elif kind == "tap_suggestion_accepted":
             self.picked(before, after, ts)
+            self.last_word.verdict = recorded_verdict(r)
         else:
             self.other_edit(kind, before, after, ts)
 
@@ -790,7 +793,7 @@ class Typist:
         self.follows_text = False
 
     def keep(self, word: str) -> None:
-        self.taken_back.add(word.replace("\u2019", "'").lower())
+        self.taken_back.add(letters_of(word))
 
     def picked(self, before: str, after: str, ts: int) -> None:
         run = self.field.run_before() + self.field.run_after()
@@ -842,6 +845,11 @@ _WHOLE_WORDS = ("next_word_accepted", "voice_commit", "swipe_alt_accepted", "cro
 _TYPING_KEYS = frozenset(name[4:] for name in vars(Typist) if name.startswith("key_")) - {"ignored"}
 
 
+def letters_of(word: str) -> str:
+    """The form in which the keyboard keeps the letters that stay (KeptWords)."""
+    return word.replace("\u2019", "'").lower()
+
+
 def slid(r) -> bool:
     """Whether the finger went down on another key than the one it typed."""
     if "key_changed" in r.keys() and r["key_changed"] is not None:
@@ -850,6 +858,11 @@ def slid(r) -> bool:
         return False
     return (abs(r["down_x"] - r["key_center_x"]) - r["key_width_px"] / 2 > SLIDE_PX
             or abs(r["down_y"] - r["key_center_y"]) - r["key_height_px"] / 2 > SLIDE_PX)
+
+
+def recorded_verdict(r) -> Optional[dict]:
+    """How the rule decided about the word that ended with this row; a database before version 9 has no place for it."""
+    return json.loads(r["rule_json"]) if "rule_json" in r.keys() and r["rule_json"] else None
 
 
 # --- reading the recording ------------------------------------------------------------------------------
@@ -1062,7 +1075,7 @@ class Case:
 
 
 def same_word(a: str, b: str) -> bool:
-    return a.replace("\u2019", "'").lower() == b.replace("\u2019", "'").lower()
+    return letters_of(a) == letters_of(b)
 
 
 def finished(board: Board, typed: str, picked: str) -> bool:

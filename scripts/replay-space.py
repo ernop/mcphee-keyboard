@@ -715,7 +715,10 @@ def against(judged: List[Judged], other: Dict[WordId, dict]) -> Tuple[Dict[str, 
         line = line_of(word)
         cell = found[line["family"]][line["class"]]
         cell["words"] += 1
-        cell["asked_differently"] += any(line[part] != there[part] for part in ("before", "presses", "taken_back"))
+        # Of the letters that stay in the field only its own matter to a word.
+        here_asked, there_asked = ((row["before"], row["presses"], typing_log.letters_of(row["typed"]) in row["taken_back"])
+                                   for row in (line, there))
+        cell["asked_differently"] += here_asked != there_asked
         if line["written"] == there["written"]:
             continue
         cell["written_differently"] += 1
@@ -751,6 +754,19 @@ def compare(words: List[Tuple[typing_log.Word, dict]]) -> Dict[int, Counter[str]
     return found
 
 
+def verdicts(words: List[Tuple[typing_log.Word, dict]]) -> dict:
+    """How the rule weighed the words here and on the phone, which recorded that (RuleVerdict): how many the version replayed
+    here decided, for how many it finds the same likeliest other word, and how far its margins are off for half of these and
+    for 95%."""
+    both = [(word.verdict, answer["verdict"]) for word, answer in words if word.verdict]
+    replayed = {now["version"] for _, now in both if now}
+    of_it = [(then, now) for then, now in both if then["version"] in replayed]
+    alike = [(then, now) for then, now in of_it if now and now["other"] == then["other"]]
+    off = sorted(abs(now["margin"] - then["margin"]) for then, now in alike if now["other"])
+    return {"recorded": len(both), "by_this_version": len(of_it), "same_other_word": len(alike),
+            "margin_off": {f"{part}%": off[math.ceil(len(off) * part / 100) - 1] for part in (50, 95)} if off else None}
+
+
 def coverage(words: List[typing_log.Word], judged: List[typing_log.Case], left_out: List[Tuple[typing_log.Word, str]],
              unfinished: List[typing_log.Attempt], sessions_left_out: Counter[str]) -> dict:
     """What became of every letter typed in the period, and why words were left out, and whole sessions of the recording."""
@@ -777,14 +793,20 @@ def in_seconds(price: dict) -> str:
     return f"{price['seconds']:.2f} s ({price['range'][0]:.2f} to {price['range'][1]:.2f})"
 
 
-def report(found, row_marks, typed, prices, agreement, covered, truth, known) -> None:
+def report(found, row_marks, typed, prices, agreement, weighed_then, covered, truth, known) -> None:
     if agreement:
-        print("Today's code, knowing what the recorded build knew, against what a build with the same rule did at Space:")
+        print("Today's code, knowing what the recorded build knew, against what a build that chose by the rule too did at Space:")
     for build, n in sorted(agreement.items()):
         boards = ", ".join(f"{n[family]} on {family}" for family in FAMILIES if n[family])
         print(f"  build {build}: the same for {n['same']} of {n['words']} words ({n['same'] / n['words']:.1%}; {boards}). "
               f"Of the {n['changed_then']} the build changed, {n['changed_alike']} are changed to the same word; "
               f"{n['changed_only_now']} others are changed only now")
+    if weighed_then["recorded"]:
+        off = weighed_then["margin_off"]
+        print(f"  The phone recorded how the rule weighed {weighed_then['recorded']} words, {weighed_then['by_this_version']} of "
+              f"them by the version replayed here. For {weighed_then['same_other_word']} of these the likeliest other word is the "
+              "same" + (f", and its margin is at most {off['50%']:.2f} off for half of them and at most {off['95%']:.2f} for 95%"
+                        if off else ""))
     row = "{:14} {:>7} {:>16} {:>17} {:>16} {:>12}".format
     for family in FAMILIES:
         total, price = sum(found[family].values(), collections.Counter()), prices[family]
@@ -860,7 +882,7 @@ def report_against(name: str, classes: Dict[str, Dict[str, Counter[str]]], only_
     everywhere = sum(totals.values(), collections.Counter())
     print(f"\nAgainst {name}: {everywhere['words']} words are in both runs, {only_here} only in this one, {only_there} only in "
           f"that one. {everywhere['written_differently']} are written differently; {everywhere['asked_differently']} were put to "
-          "Space with another text before them or other presses.")
+          "Space differently: the text before them, their presses, or whether their letters were to stay.")
     print("Won: only this run writes the meant word. Lost: only that one does; this one has changed letters that were "
           "right, or not corrected a mistake.")
     tested: Dict[str, Dict[str, float]] = {}
@@ -1004,9 +1026,9 @@ def main() -> int:
         return (first is None or ts >= first) and (end is None or ts < end)
 
     words = [word for message in typist.messages for word in message.words if in_period(word.ts, word.board.family)]
-    spaces = {replay.ask(word, word, as_then=True): word for word in words
-              if word.how == "space" and word.board in recorded.boards.width
-              and recorded.boards.had_the_rule(replay.sessions[word.session]["git_ref"])}
+    decided = {replay.ask(word, word, as_then=True): word for word in words
+               if word.how in ("space", "pick") and word.board in recorded.boards.width
+               and recorded.boards.had_the_rule(replay.sessions[word.session]["git_ref"])}
     if not any(in_period(case.word.ts, case.word.board.family) for case, _ in recorded.asked.values()):
         print("No words typed in this period.", file=sys.stderr)
         return 1
@@ -1016,7 +1038,8 @@ def main() -> int:
     judged = [word for word in everything if in_period(word.case.word.ts, word.case.word.board.family)]
     found, row_marks = judge(judged), row_and_space(judged)
     prices = repair_prices(typist.messages, everything, found)
-    agreement = compare([(word, answers.of[number]) for number, word in spaces.items()])
+    then = [(word, answers.of[number]) for number, word in decided.items()]
+    agreement, weighed_then = compare([(word, answer) for word, answer in then if word.how == "space"]), verdicts(then)
     unfinished = [attempt for attempt in typist.unfinished if in_period(attempt.ts, attempt.family)]
     covered = coverage(words, [word.case for word in judged], recorded.left_out, unfinished, recorded.recording.left_out)
     kinds = collections.Counter(word.truth for word in judged)
@@ -1027,7 +1050,7 @@ def main() -> int:
     typed = {family: (min(moments), max(moments)) for family, moments in times.items()}
     known = origins(recorded.evidence, recorded.saved if args.phone_words else None, [
         replay.first_of_day[day_of(replay.sessions[word.case.word.session]["started_at_ms"])] for word in judged])
-    report(found, row_marks, typed, prices, agreement, covered, by, known)
+    report(found, row_marks, typed, prices, agreement, weighed_then, covered, by, known)
     comparison = None
     if args.against:
         here = {id_of(word.case) for word in judged}
@@ -1049,8 +1072,8 @@ def main() -> int:
             "candidates": weighed(word, answers.evidence, rule)} for word in judged))
     if args.json:
         counts = {"period_ms": period, "typed_ms": typed, "classes": found, "row_and_space": row_marks, "repairs": prices,
-                  "agreement": agreement, "coverage": covered, "judged": by, "known": known, "against": comparison,
-                  "microseconds": spent}
+                  "agreement": agreement, "verdicts": weighed_then, "coverage": covered, "judged": by, "known": known,
+                  "against": comparison, "microseconds": spent}
         args.json.parent.mkdir(parents=True, exist_ok=True)
         args.json.write_text(json.dumps(counts, indent=1) + "\n", encoding="utf-8")
     return 0

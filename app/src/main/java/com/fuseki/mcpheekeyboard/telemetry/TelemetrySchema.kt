@@ -133,7 +133,8 @@ object TelemetrySchema {
             cancel_reason TEXT,
             cancel_target_code INTEGER,
             geometry_id TEXT,
-            key_changed INTEGER
+            key_changed INTEGER,
+            rule_json TEXT
         )
         """.trimIndent(),
         """
@@ -159,7 +160,8 @@ object TelemetrySchema {
             touch_adapt_mode TEXT,
             number_row INTEGER,
             event_mono_ms INTEGER,
-            message_id TEXT
+            message_id TEXT,
+            rule_json TEXT
         )
         """.trimIndent(),
     )
@@ -459,7 +461,8 @@ object TelemetrySchema {
         Step(
             version = 9,
             // Earlier rows stay NULL: what was entered, why nothing was stored, whether the finger slid
-            // from another key, and how many of a drill's presses were letters was not recorded.
+            // from another key, how many of a drill's presses were letters, and by which rule a word was
+            // chosen was not recorded.
             columns = listOf(
                 Column(TABLE_SESSIONS, "entered_text TEXT"),
                 Column(TABLE_SESSIONS, "start_text_len INTEGER"),
@@ -469,6 +472,8 @@ object TelemetrySchema {
                 Column(TABLE_MESSAGE_REVISIONS, "prefix_len INTEGER"),
                 Column(TABLE_MESSAGE_REVISIONS, "suffix_len INTEGER"),
                 Column(TABLE_KEY_EVENTS, "key_changed INTEGER"),
+                Column(TABLE_KEY_EVENTS, "rule_json TEXT"),
+                Column(TABLE_CORRECTION_EVENTS, "rule_json TEXT"),
                 Column(TABLE_TRAINING_RESULTS, "letter_presses INTEGER"),
                 Column(TABLE_TRAINING_RESULTS, "letter_presses_right INTEGER"),
             ),

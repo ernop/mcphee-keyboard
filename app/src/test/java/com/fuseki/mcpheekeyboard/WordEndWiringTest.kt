@@ -82,6 +82,21 @@ class WordEndWiringTest {
         assertInOrder("onStartInput", "if (fieldChanged) {", "keptWords.clear()")
     }
 
+    /** On the one row of the key or tap that ended the word, also where the rule left the letters. */
+    @Test
+    fun howTheRuleDecidedIsRecordedWithTheWord() {
+        assertEquals(setOf("handleBoundaryCommit"), functionsWith("verdict = decision?.verdict,\n"))
+        assertInOrder("handleBoundaryCommit", "decision = decisionFor(", "recordKeyTelemetry(", "verdict = decision?.verdict,", "val candidate = ")
+        assertInOrder(
+            "onActiveSuggestionClicked", "val verdict = shownDecision?.verdict", "clearActiveSuggestions()\n        val beforePart",
+            "kind = \"tap_suggestion_accepted\"", "verdict = verdict,",
+        )
+        // A field whose content is withheld has no such rows (ContentWithheldTest).
+        for (record in listOf("recordKeyTelemetry", "recordCorrectionTelemetry")) {
+            assertInOrder(record, "if (!shouldRecordTelemetry()) return\n", "verdict = verdict,")
+        }
+    }
+
     /** Only the tap leaves the Space or mark behind them. */
     @Test
     fun theTypedLettersAreOfferedUntilTheNextKey() {
