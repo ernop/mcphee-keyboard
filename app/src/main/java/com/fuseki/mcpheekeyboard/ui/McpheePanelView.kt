@@ -396,13 +396,14 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
                 }
             }
             card.addView(TextView(context).apply {
-                text = "AI Writing & Agent Backend Not Configured"
+                text = if (ai.config.unreadable != null) "AI Settings Not Readable" else "AI Writing & Agent Backend Not Configured"
                 setTextColor(textPrimary)
                 textSize = 13.5f
                 typeface = Typeface.DEFAULT_BOLD
             })
             card.addView(TextView(context).apply {
-                text = "Set a local Ollama/llamafile LAN URL or an HTTPS OpenAI-compatible API endpoint (Gemini, OpenAI, custom agent) in AI Settings, or push settings.json via scripts/push-llm-settings.sh."
+                text = ai.config.unreadable
+                    ?: "Set a local Ollama/llamafile LAN URL or an HTTPS OpenAI-compatible API endpoint (Gemini, OpenAI, custom agent) in AI Settings, or push settings.json via scripts/push-llm-settings.sh."
                 setTextColor(textSecondary)
                 textSize = 12f
                 setPadding(0, dp(4), 0, dp(8))
@@ -693,6 +694,10 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
             LayoutParams(LayoutParams.WRAP_CONTENT, dp(32)),
         )
         contentContainer.addView(headerRow)
+
+        currentAiState.config.unreadable?.let {
+            contentContainer.addView(makeInfoCard("$it Choices made here are not saved.").apply { setTextColor(errColor) })
+        }
 
         // Default Card Size row (applies to both Local card dimensions & AI aspect ratio, saved as default)
         val sizeRow = LinearLayout(context).apply {

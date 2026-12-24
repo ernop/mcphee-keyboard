@@ -96,6 +96,7 @@ class HandwritingOutputActivity : AppCompatActivity() {
     private lateinit var modeAiBtn: TextView
     private lateinit var modeAiBg: GradientDrawable
 
+    private lateinit var settingsNotice: TextView
     private lateinit var previewFrame: LinearLayout
     private lateinit var previewImage: ImageView
     private lateinit var statusLine: TextView
@@ -194,6 +195,7 @@ class HandwritingOutputActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         reloadConfig()
+        renderSettingsNotice()
         rebuildAiControls()
     }
 
@@ -217,9 +219,20 @@ class HandwritingOutputActivity : AppCompatActivity() {
     }
 
     private fun saveImageConfig(updated: ImageGenConfig) {
-        imageConfig = updated
-        fullConfig = fullConfig.copy(imageGen = updated)
-        configStore.save(fullConfig)
+        val next = fullConfig.copy(imageGen = updated)
+        if (configStore.save(next)) {
+            imageConfig = updated
+            fullConfig = next
+        } else {
+            reloadConfig()
+        }
+        renderSettingsNotice()
+    }
+
+    private fun renderSettingsNotice() {
+        val unreadable = fullConfig.unreadable
+        settingsNotice.text = unreadable?.let { "$it Choices made here are not saved." }
+        settingsNotice.visibility = if (unreadable != null) View.VISIBLE else View.GONE
     }
 
     private fun activeOutput(): RenderedPngOutput? = when (activeMode) {
@@ -322,6 +335,14 @@ class HandwritingOutputActivity : AppCompatActivity() {
         }
         modeBar.addView(cfgBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(34)))
         root.addView(modeBar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
+        settingsNotice = TextView(this).apply {
+            textSize = 12f
+            setTextColor(errColor)
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            visibility = View.GONE
+        }
+        root.addView(settingsNotice, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
         // --- Preview Stage (real bitmap or honest text status, never fake loading placeholders) ---
         previewFrame = LinearLayout(this).apply {

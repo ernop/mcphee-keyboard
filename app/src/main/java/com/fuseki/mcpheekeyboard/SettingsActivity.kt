@@ -823,12 +823,11 @@ class SettingsActivity : AppCompatActivity() {
             if (clearMismatchedApiKeyIfNeeded(rawUrl, "Save AI")) {
                 return@setOnClickListener
             }
-            val updated = buildConfigFromUi()
-            llmConfigStore.save(updated)
-            currentLlmConfig = updated
-            apiKeyBoundOrigin = updated.effectiveApiKeyOrigin()
-            renderAiStatus(updated)
-            Toast.makeText(this, "Saved AI settings", Toast.LENGTH_SHORT).show()
+            storeLlmConfig({ stored -> buildConfigFromUi(stored) }) {
+                apiKeyBoundOrigin = currentLlmConfig.effectiveApiKeyOrigin()
+                renderAiStatus(currentLlmConfig)
+                Toast.makeText(this, "Saved AI settings", Toast.LENGTH_SHORT).show()
+            }
         }
 
         findViewById<Button>(R.id.buttonTestAi).setOnClickListener {
@@ -842,7 +841,7 @@ class SettingsActivity : AppCompatActivity() {
             if (clearMismatchedApiKeyIfNeeded(rawUrl, "Test")) {
                 return@setOnClickListener
             }
-            val candidate = buildConfigFromUi()
+            val candidate = buildConfigFromUi(currentLlmConfig)
             textAiStatus.text = "Testing connection to ${candidate.model.ifBlank { "(no model)" }}\u2026"
             textAiStatus.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
             lifecycleScope.launch {
@@ -908,32 +907,35 @@ class SettingsActivity : AppCompatActivity() {
             val model = editImgModel.text?.toString()?.trim().orEmpty()
                 .ifEmpty { selectedImgProvider.defaultModel }
             val key = editImgApiKey.text?.toString()?.trim().orEmpty()
-            val prevImg = currentLlmConfig.effectiveImageGen()
-            val prevHadKey = prevImg.effectiveApiKey(selectedImgProvider).isNotEmpty()
-            val updatedImg = prevImg.withProviderSettings(
-                provider = selectedImgProvider,
-                model = model,
-                endpointUrl = url,
-                apiKey = key,
-            )
-            currentLlmConfig = currentLlmConfig.copy(imageGen = updatedImg)
-            llmConfigStore.save(currentLlmConfig)
-            populateImageGenFields(updatedImg, selectedImgProvider)
-            val clearedForOrigin = prevHadKey && key.isNotEmpty() && updatedImg.effectiveApiKey(selectedImgProvider).isEmpty()
-            val notice = if (clearedForOrigin) {
-                "Saved ${selectedImgProvider.displayName} (previous API key cleared on endpoint change)"
-            } else {
-                "Saved ${selectedImgProvider.displayName} image settings"
+            val prevHadKey = currentLlmConfig.effectiveImageGen().effectiveApiKey(selectedImgProvider).isNotEmpty()
+            storeLlmConfig({ stored ->
+                stored.copy(
+                    imageGen = stored.effectiveImageGen().withProviderSettings(
+                        provider = selectedImgProvider,
+                        model = model,
+                        endpointUrl = url,
+                        apiKey = key,
+                    ),
+                )
+            }) {
+                val updatedImg = currentLlmConfig.effectiveImageGen()
+                populateImageGenFields(updatedImg, selectedImgProvider)
+                val clearedForOrigin = prevHadKey && key.isNotEmpty() && updatedImg.effectiveApiKey(selectedImgProvider).isEmpty()
+                val notice = if (clearedForOrigin) {
+                    "Saved ${selectedImgProvider.displayName} (previous API key cleared on endpoint change)"
+                } else {
+                    "Saved ${selectedImgProvider.displayName} image settings"
+                }
+                Toast.makeText(this, notice, Toast.LENGTH_SHORT).show()
             }
-            Toast.makeText(this, notice, Toast.LENGTH_SHORT).show()
         }
 
         findViewById<Button>(R.id.buttonEditImagePrompts).setOnClickListener {
             val imgNow = currentLlmConfig.effectiveImageGen()
             ImagePromptDialogs.showManagePromptsDialog(this, imgNow) { updatedImg ->
-                currentLlmConfig = currentLlmConfig.copy(imageGen = updatedImg)
-                llmConfigStore.save(currentLlmConfig)
-                renderImageGenStatus(updatedImg, selectedImgProvider)
+                storeLlmConfig({ stored -> stored.copy(imageGen = updatedImg) }) {
+                    renderImageGenStatus(updatedImg, selectedImgProvider)
+                }
             }
         }
 
@@ -958,19 +960,49 @@ class SettingsActivity : AppCompatActivity() {
                 .setTitle("Default PNG Card Size")
                 .setItems(labels) { _, which ->
                     val chosen = choices[which]
-                    val imgNow = currentLlmConfig.effectiveImageGen()
-                    val updatedImg = imgNow.copy(
-                        localStyle = imgNow.localStyle.copy(cardSize = chosen),
-                        aspectRatio = chosen.aiAspectRatio,
-                    )
-                    currentLlmConfig = currentLlmConfig.copy(imageGen = updatedImg)
-                    llmConfigStore.save(currentLlmConfig)
-                    populateImageGenFields(updatedImg, selectedImgProvider)
-                    Toast.makeText(this, "Default card size: ${chosen.label}", Toast.LENGTH_SHORT).show()
+                    storeLlmConfig({ stored ->
+                        val imgNow = stored.effectiveImageGen()
+                        stored.copy(
+                            imageGen = imgNow.copy(
+                                localStyle = imgNow.localStyle.copy(cardSize = chosen),
+                                aspectRatio = chosen.aiAspectRatio,
+                            ),
+                        )
+                    }) {
+                        populateImageGenFields(currentLlmConfig.effectiveImageGen(), selectedImgProvider)
+                        Toast.makeText(this, "Default card size: ${chosen.label}", Toast.LENGTH_SHORT).show()
+                    }
                 }
                 .setNegativeButton("Cancel", null)
                 .show()
         }
+    }
+
+    /**
+     * The one way this screen stores AI settings: [change] is applied to what is stored now, then
+     * [onStored] runs. A stored file that cannot be read is replaced only after a yes.
+     */
+    private fun storeLlmConfig(change: (LlmConfig) -> LlmConfig, onStored: () -> Unit) {
+        val stored = llmConfigStore.load()
+        if (llmConfigStore.save(change(stored))) {
+            currentLlmConfig = llmConfigStore.load()
+            onStored()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Stored AI settings cannot be read")
+            .setMessage(
+                "${stored.unreadable.orEmpty()}\n\nReplacing stores only what is entered now. " +
+                    "The old file stays on the phone under another name.",
+            )
+            .setPositiveButton("Replace") { _, _ ->
+                val kept = llmConfigStore.replaceUnreadable(change(stored))
+                currentLlmConfig = llmConfigStore.load()
+                onStored()
+                Toast.makeText(this, "Old file kept as ${kept.name}", Toast.LENGTH_LONG).show()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun populateImageGenFields(imgCfg: ImageGenConfig, provider: ImageProvider) {
@@ -1003,6 +1035,11 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun renderImageGenStatus(imgCfg: ImageGenConfig, provider: ImageProvider) {
+        currentLlmConfig.unreadable?.let {
+            textImageGenStatus.text = it
+            textImageGenStatus.setTextColor(ContextCompat.getColor(this, R.color.error))
+            return
+        }
         val model = imgCfg.effectiveModel(provider)
         val configured = imgCfg.isProviderConfigured(provider)
         val configuredCount = ImageProvider.entries.count { imgCfg.isProviderConfigured(it) }
@@ -1067,20 +1104,23 @@ class SettingsActivity : AppCompatActivity() {
         renderAiStatus(cfg)
     }
 
-    private fun buildConfigFromUi(): LlmConfig {
+    private fun buildConfigFromUi(stored: LlmConfig): LlmConfig {
         val url = editAiEndpoint.text?.toString()?.trim().orEmpty()
         val model = editAiModel.text?.toString()?.trim().orEmpty()
         val rawKey = editAiApiKey.text?.toString()?.trim().orEmpty()
         val mismatch = LlmConfig.hasCredentialOriginMismatch(url, rawKey, apiKeyBoundOrigin)
         val safeKey = if (mismatch) "" else rawKey
-        return currentLlmConfig.copy(
+        return stored.copy(
             endpointUrl = url,
             model = model,
         ).withApiKeyForCurrentOrigin(safeKey)
     }
 
     private fun renderAiStatus(cfg: LlmConfig) {
-        if (cfg.isConfigured) {
+        if (cfg.unreadable != null) {
+            textAiStatus.text = cfg.unreadable
+            textAiStatus.setTextColor(ContextCompat.getColor(this, R.color.error))
+        } else if (cfg.isConfigured) {
             val keyFlag = if (cfg.effectiveApiKeyForCurrentOrigin().isNotBlank()) "key set" else "no key"
             textAiStatus.text = "Ready: ${cfg.model} ($keyFlag · ${cfg.effectiveActions().size} prompt buttons)"
             textAiStatus.setTextColor(ContextCompat.getColor(this, R.color.success))
@@ -1102,10 +1142,10 @@ class SettingsActivity : AppCompatActivity() {
                 showEditSingleAiActionDialog(null, -1)
             }
             .setNeutralButton("Reset Defaults") { _, _ ->
-                currentLlmConfig = currentLlmConfig.copy(actions = LlmConfig.DEFAULT_ACTIONS)
-                llmConfigStore.save(currentLlmConfig)
-                renderAiStatus(currentLlmConfig)
-                Toast.makeText(this, "Reset default AI prompts", Toast.LENGTH_SHORT).show()
+                storeLlmConfig({ stored -> stored.copy(actions = LlmConfig.DEFAULT_ACTIONS) }) {
+                    renderAiStatus(currentLlmConfig)
+                    Toast.makeText(this, "Reset default AI prompts", Toast.LENGTH_SHORT).show()
+                }
             }
             .setNegativeButton("Close", null)
             .show()
@@ -1153,18 +1193,18 @@ class SettingsActivity : AppCompatActivity() {
                 )
                 val nextList = currentLlmConfig.effectiveActions().toMutableList()
                 if (index in nextList.indices) nextList[index] = nextAction else nextList.add(nextAction)
-                currentLlmConfig = currentLlmConfig.copy(actions = nextList)
-                llmConfigStore.save(currentLlmConfig)
-                renderAiStatus(currentLlmConfig)
+                storeLlmConfig({ stored -> stored.copy(actions = nextList) }) {
+                    renderAiStatus(currentLlmConfig)
+                }
             }
             .apply {
                 if (existing != null && index >= 0) {
                     setNeutralButton("Delete") { _, _ ->
                         val nextList = currentLlmConfig.effectiveActions().toMutableList()
                         if (index in nextList.indices) nextList.removeAt(index)
-                        currentLlmConfig = currentLlmConfig.copy(actions = nextList.ifEmpty { LlmConfig.DEFAULT_ACTIONS })
-                        llmConfigStore.save(currentLlmConfig)
-                        renderAiStatus(currentLlmConfig)
+                        storeLlmConfig({ stored -> stored.copy(actions = nextList.ifEmpty { LlmConfig.DEFAULT_ACTIONS }) }) {
+                            renderAiStatus(currentLlmConfig)
+                        }
                     }
                 }
             }

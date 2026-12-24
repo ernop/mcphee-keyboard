@@ -4,10 +4,17 @@ import android.content.Context
 import android.util.Log
 import com.fuseki.mcpheekeyboard.image.ImageGenConfig
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 import java.net.URI
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 @Serializable
@@ -43,6 +50,8 @@ data class LlmConfig(
     val timeoutSeconds: Int = DEFAULT_TIMEOUT_SECONDS,
     val actions: List<LlmAction>? = null,
     val imageGen: ImageGenConfig? = null,
+    /** Says what is wrong when the stored settings could not be read. This config is then empty. */
+    @Transient val unreadable: String? = null,
 ) {
     fun effectiveImageGen(): ImageGenConfig = imageGen ?: ImageGenConfig()
     val isConfigured: Boolean
@@ -235,19 +244,24 @@ data class LlmConfig(
 /**
  * Loads and atomically saves `filesDir/settings.json` inside CE app-private storage (never DE storage,
  * never logged, never exposed to other apps).
+ *
+ * A file that cannot be read still holds the owner's keys and prompts. [save] leaves it alone; only
+ * [replaceUnreadable], the owner's own choice, puts new settings in its place and keeps the old file.
  */
-class LlmConfigStore(context: Context) {
+class LlmConfigStore internal constructor(private val file: File) {
 
-    private val file = File(context.applicationContext.filesDir, SETTINGS_FILENAME)
+    constructor(context: Context) : this(File(context.applicationContext.filesDir, SETTINGS_FILENAME))
 
+    /** The stored settings, or an empty config with [LlmConfig.unreadable] set. */
     @Synchronized
     fun load(): LlmConfig {
         if (!file.isFile) return LlmConfig()
         val parsed = runCatching {
             LlmConfig.parseJson(file.readText(Charsets.UTF_8))
-        }.onFailure { err ->
+        }.getOrElse { err ->
             Log.e(TAG, "LLM_CONFIG_PARSE_FAILED err=${err.javaClass.simpleName}")
-        }.getOrDefault(LlmConfig())
+            return LlmConfig(unreadable = describe(err))
+        }
         return if (parsed.apiKey.isNotBlank() && parsed.apiKeyOrigin.isBlank()) {
             parsed.boundToCurrentOrigin()
         } else {
@@ -255,8 +269,29 @@ class LlmConfigStore(context: Context) {
         }
     }
 
+    /**
+     * Stores [config] and returns true. Returns false, with the stored file untouched, when that file
+     * cannot be read or when [config] was made from such a reading and so lacks what the file holds.
+     */
     @Synchronized
-    fun save(config: LlmConfig) {
+    fun save(config: LlmConfig): Boolean {
+        if (config.unreadable != null || load().unreadable != null) return false
+        putInPlace(writeNext(config))
+        return true
+    }
+
+    /** Stores [config] in place of a file that cannot be read, and returns that file under its new name. */
+    @Synchronized
+    fun replaceUnreadable(config: LlmConfig): File {
+        val next = writeNext(config)
+        val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+        val kept = File(file.parentFile, "${file.nameWithoutExtension}.unreadable-$stamp.${file.extension}")
+        Files.move(file.toPath(), kept.toPath())
+        putInPlace(next)
+        return kept
+    }
+
+    private fun writeNext(config: LlmConfig): File {
         val cleanedActions = if (config.actions == LlmConfig.DEFAULT_ACTIONS) null else config.actions
         val cleanedImg = config.imageGen?.let { ig ->
             val cleanedPrompts = if (ig.prompts == ImageGenConfig.DEFAULT_PROMPTS) null else ig.prompts
@@ -268,20 +303,36 @@ class LlmConfigStore(context: Context) {
         if (parent != null && !parent.exists()) {
             parent.mkdirs()
         }
-        val tmp = File(file.parentFile, "$SETTINGS_FILENAME.tmp")
-        tmp.writeText(LlmConfig.toJson(toPersist), Charsets.UTF_8)
+        val tmp = File(file.parentFile, "${file.name}.tmp")
+        FileOutputStream(tmp).use { out ->
+            out.write(LlmConfig.toJson(toPersist).toByteArray(Charsets.UTF_8))
+            // Renamed before its content is on disk, a power cut would leave an empty settings file.
+            out.fd.sync()
+        }
         tmp.setReadable(false, false)
         tmp.setReadable(true, true)
         tmp.setWritable(false, false)
         tmp.setWritable(true, true)
-        if (!tmp.renameTo(file)) {
-            file.writeText(LlmConfig.toJson(toPersist), Charsets.UTF_8)
-            tmp.delete()
-        }
+        return tmp
+    }
+
+    private fun putInPlace(next: File) {
+        Files.move(next.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE)
+    }
+
+    /** Names the place only. The rest of the parser's message quotes the file, keys included. */
+    private fun describe(err: Throwable): String {
+        val problem = if (err is IOException) "cannot be opened" else "cannot be read"
+        val firstLine = err.message.orEmpty().substringBefore('\n')
+        val place = PARSE_PLACE.find(firstLine)?.groupValues?.get(1)?.let { " at $it" }.orEmpty()
+        return "${file.name} $problem$place. The file is kept unchanged; its endpoints, keys and prompts are not in use."
     }
 
     companion object {
         private const val TAG = "LlmConfigStore"
         private const val SETTINGS_FILENAME = "settings.json"
+
+        /** `imageGen.activeProvider` out of "... at path $.imageGen.activeProvider"; stops before a map key. */
+        private val PARSE_PLACE = Regex("""at path:? \$\.(\w+(?:\.\w+|\[\d+])*)""")
     }
 }
