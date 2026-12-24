@@ -8,6 +8,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 class TrainerEngineTest {
 
@@ -62,6 +63,18 @@ class TrainerEngineTest {
         val qwRes = TrainerEngine.findLayoutCollisions(PrefsStore.QwertyDesign.QWERTY_CLASSIC, lexLines.asSequence())
         assertFalse(qwRes.hasMergedCollisions)
         assertTrue(qwRes.groups.isNotEmpty())
+    }
+
+    @Test
+    fun theCollisionLabReadsAWordListThatIsInTheApp() {
+        val root = listOf(File("src/main"), File("app/src/main")).first { it.isDirectory }
+        val screen = File(root, "java/com/fuseki/mcpheekeyboard/trainer/KeyboardTrainerActivity.kt").readText()
+        val path = Regex("""readText\("([^"]+)"\)""").findAll(screen).single().groupValues[1]
+        val lines = File(root, "assets/mcphee/$path").readText().lineSequence()
+        val plan = TrainerEngine.buildDrillPlan(
+            TrainerEngine.DrillMode.COLLISION_LAB, PrefsStore.QwertyDesign.COMPACT_16_ASTRA, seed = 3L, lexiconLines = lines,
+        )
+        assertEquals(24, plan.items.size)
     }
 
     @Test

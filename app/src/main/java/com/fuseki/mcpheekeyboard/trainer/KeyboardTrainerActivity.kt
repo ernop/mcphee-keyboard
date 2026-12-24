@@ -31,6 +31,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.fuseki.mcpheekeyboard.PrefsStore
 import com.fuseki.mcpheekeyboard.R
+import com.fuseki.mcpheekeyboard.mcphee.AndroidMcPheeAssetLoader
 import com.fuseki.mcpheekeyboard.swipe.SwipeEngineHolder
 import com.fuseki.mcpheekeyboard.telemetry.TelemetryRepository
 import com.fuseki.mcpheekeyboard.telemetry.TrainingResultRecord
@@ -546,9 +547,7 @@ class KeyboardTrainerActivity : AppCompatActivity(), TrainerLiveBridge.Listener 
         lifecycleScope.launch {
             val plan = withContext(Dispatchers.IO) {
                 val lexLines = if (mode == TrainerEngine.DrillMode.COLLISION_LAB) {
-                    runCatching {
-                        assets.open("en-30k.txt").bufferedReader().useLines { it.toList() }
-                    }.getOrDefault(emptyList()).asSequence()
+                    AndroidMcPheeAssetLoader(this@KeyboardTrainerActivity).readText("vendor/wordfreq/en-30k.txt").lineSequence()
                 } else {
                     emptySequence()
                 }
