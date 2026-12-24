@@ -2771,9 +2771,13 @@ class TapWordSuggester private constructor(
             val lenBuckets = Array(MAX_SPATIAL_LEN + 1) { ArrayList<LexEntry>() }
             val firstLetterBuckets = Array(26) { ArrayList<LexEntry>(1500) }
             val firstTwoBuckets = Array(26 * 26) { ArrayList<LexEntry>() }
+            val listed = ArrayList<LexEntry>(rawWords.size)
+            var rareCount = 0
 
             fun registerEntry(entry: LexEntry) {
                 if (entryByLower.putIfAbsent(entry.lower, entry) != null) return
+                // Beyond the list, a rank says no more about how frequent a word is.
+                if (entry.rank < EXTENDED_HUNSPELL_RANK) listed.add(entry) else rareCount++
                 // NOSUGGEST words stay recognized when typed literally but never enter suggestion buckets.
                 if (entry.isNoSuggest) return
                 val lower = entry.lower
@@ -2856,8 +2860,6 @@ class TapWordSuggester private constructor(
                 }
             }
 
-            // Beyond the list, a rank says no more about how frequent a word is.
-            val (listed, rare) = entryByLower.values.distinct().partition { it.rank < EXTENDED_HUNSPELL_RANK }
             val ranked = listed.map { entry ->
                 // The list has no apostrophes: `were` stands there for `we're` too, and mostly for the other word.
                 val isOther = '\'' in entry.lower && entry.lower.replace("'", "") in AMBIGUOUS_CONTRACTIONS
@@ -2878,7 +2880,7 @@ class TapWordSuggester private constructor(
                 byFirstTwoLetters = byFirstTwoLetters,
                 bigrams = bigrams,
                 lexiconFilter = lexiconFilter,
-                general = GeneralWords(ranked, rare.size),
+                general = GeneralWords(ranked, rareCount),
                 rule = rule,
             )
         }

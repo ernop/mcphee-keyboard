@@ -12,13 +12,17 @@ internal class WordsByLetters(words: List<String>) {
     private val letters: Array<ByteArray>
 
     init {
-        val spelled = words.map { word -> word.filter { it in 'a'..'z' } }
-        val byCount = spelled.indices.groupBy { spelled[it].length }
-        val most = spelled.maxOfOrNull { it.length } ?: 0
-        places = Array(most + 1) { n -> byCount[n].orEmpty().toIntArray() }
-        letters = Array(most + 1) { n ->
-            val group = places[n]
-            ByteArray(group.size * n) { (spelled[group[it / n]][it % n] - 'a').toByte() }
+        val counts = IntArray(words.size) { words[it].count { ch -> ch in 'a'..'z' } }
+        val sizes = IntArray((counts.maxOrNull() ?: 0) + 1)
+        for (count in counts) sizes[count]++
+        places = Array(sizes.size) { IntArray(sizes[it]) }
+        letters = Array(sizes.size) { ByteArray(sizes[it] * it) }
+        val filled = IntArray(sizes.size)
+        words.forEachIndexed { place, word ->
+            val count = counts[place]
+            var next = filled[count] * count
+            places[count][filled[count]++] = place
+            for (ch in word) if (ch in 'a'..'z') letters[count][next++] = (ch - 'a').toByte()
         }
     }
 
