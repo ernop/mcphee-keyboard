@@ -1294,6 +1294,41 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         val builder = PersonalTypingModel.Builder(isVerifiedWord)
         builder.addTypedElsewhere(typedElsewhere)
 
+        // What the keyboard itself wrote, the only words a field's text may teach.
+        db.rawQuery(
+            """
+            SELECT k.session_id, k.event_type, k.key_label, k.active_word_before
+            FROM $TABLE_KEY_EVENTS k JOIN $TABLE_SESSIONS s ON s.id = k.session_id
+            WHERE k.event_type IN ('tap', 'long_press', 'boundary', 'enter', 'backspace')
+              AND ${organicSession("s")}
+            ORDER BY k.session_id, k.id
+            """.trimIndent(),
+            null,
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                builder.addKeyPress(
+                    sessionId = cursor.getLong(0),
+                    eventType = cursor.getString(1),
+                    label = cursor.getString(2),
+                    activeWordBefore = cursor.getString(3),
+                )
+            }
+        }
+        val writtenKinds = PersonalTypingModel.WRITTEN_KINDS.joinToString(",") { "?" }
+        db.rawQuery(
+            """
+            SELECT c.session_id, c.after_word
+            FROM $TABLE_CORRECTION_EVENTS c JOIN $TABLE_SESSIONS s ON s.id = c.session_id
+            WHERE c.after_word IS NOT NULL
+              AND COALESCE(c.outcome, 'applied') = 'applied'
+              AND c.kind IN ($writtenKinds)
+              AND ${organicSession("s")}
+            """.trimIndent(),
+            PersonalTypingModel.WRITTEN_KINDS.toTypedArray(),
+        ).use { cursor ->
+            while (cursor.moveToNext()) builder.addWrite(sessionId = cursor.getLong(0), afterWord = cursor.getString(1))
+        }
+
         db.rawQuery(
             """
             SELECT d.session_id AS sid, d.trigger, d.text,

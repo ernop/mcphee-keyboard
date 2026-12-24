@@ -4,8 +4,10 @@
 The keyboard is given only what was typed and sent before the cutoff, as the phone import would send
 it. Words outside the bundled dictionaries are scored as a group of their own, and the spellings
 nobody can vouch for are counted in the report, so no typed word drops out unseen. Phone texts are
-those the import learns from: typed in another app, by the keyboard, and on one side of the cutoff.
-The text stays in a private temporary folder and is removed afterwards.
+the words the import learns from: written by the keyboard in another app, in messages on one side of
+the cutoff. overrides.json records no dates, so it judges which spellings are words but teaches the
+keyboard nothing before the cutoff. The text stays in a private temporary folder and is removed
+afterwards.
 """
 
 from __future__ import annotations
@@ -58,6 +60,9 @@ def words_to_score(docs, known: set, own: set) -> tuple:
     for _, toks, _ in docs:
         previous = None
         for tok in toks:
+            if tok is None:  # not written by the keyboard
+                previous = None
+                continue
             low = tok.lower()
             group = "known" if low in known else "own" if low in own else None
             if not re.fullmatch(r"[a-z]+", low):
@@ -68,6 +73,19 @@ def words_to_score(docs, known: set, own: set) -> tuple:
                 scored.append({"previous": previous, "word": low, "group": group})
             previous = low if group else None
     return scored, left_out
+
+
+def written_runs(toks) -> List[str]:
+    """A phone text as the runs of words the keyboard wrote, which the phone's model would count."""
+    runs, run = [], []
+    for tok in toks + [None]:
+        if tok is None:
+            if run:
+                runs.append(" ".join(run))
+            run = []
+        else:
+            run.append(tok)
+    return runs
 
 
 def main() -> int:
@@ -94,8 +112,9 @@ def main() -> int:
     # What counts as a word is judged on everything typed; what the keyboard knows, only on the past.
     everything = plan_for(phone_all, mail_all[:2], word_evidence.load_hand_corrections(args.pc_db, args.phone_db),
                           dictionaries, overrides)
+    # An override may have been made after the cutoff, and its words then taught the answer.
     past = plan_for(phone_before, mail_before[:2],
-                    word_evidence.load_hand_corrections(args.pc_db, args.phone_db, before), dictionaries, overrides)
+                    word_evidence.load_hand_corrections(args.pc_db, args.phone_db, before), dictionaries, {})
     scored, left_out = words_to_score(
         phone_after, lower_words(everything, "covered"), lower_words(everything, "custom_words", "contact_names"))
     if not scored:
@@ -108,7 +127,7 @@ def main() -> int:
         path = Path(temp) / "input.json"
         path.write_text(json.dumps({
             "layouts": args.layouts.split(","),
-            "phoneTextsBefore": [" ".join(toks) for _, toks, _ in phone_before],
+            "phoneTextsBefore": [written_runs(toks) for _, toks, _ in phone_before],
             "importBefore": backfill.typed_language_payload(past, mail_before[0]).decode("utf-8"),
             "contactsBefore": [row["display"] for row in past["contact_names"]],
             "words": scored,
@@ -123,11 +142,15 @@ def main() -> int:
         rows = json.loads(Path(f"{path}.scores").read_text(encoding="utf-8"))
 
     typed = len(scored) + sum(left_out.values())
-    print(f"Words in phone texts since {time.strftime('%Y-%m-%d %H:%M', time.localtime(cutoff / 1000))}: {typed}. "
+    print(f"Words the keyboard wrote in phone texts since "
+          f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(cutoff / 1000))}: {typed}. "
           f"Scored {len(scored)} ({len(scored) / typed:.1%}); left out "
           + ", ".join(f"{n} {why}" for why, n in left_out.most_common()) + ".")
+    partly = phone_left_out["words_the_keyboard_did_not_write"]
     print("Phone texts left out whole: " + ", ".join(
-        f"{n['texts']} {why.replace('_', ' ')} ({n['words']} words)" for why, n in phone_left_out.items()) + ".")
+        f"{n['texts']} {why.replace('_', ' ')} ({n['words']} words)" for why, n in phone_left_out.items()
+        if why != "words_the_keyboard_did_not_write")
+          + f"; and {partly['words']} words the keyboard did not write from {partly['texts']} texts it partly wrote.")
     print(f"Mail known before the cutoff: {mail_before[2]}.")
     print(f"Scored words outside the dictionaries: {sum(w['group'] == 'own' for w in scored)} uses of {len(own)} "
           f"words, {len(own & learnable)} of them accepted from the text before.")

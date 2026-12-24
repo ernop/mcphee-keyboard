@@ -28,10 +28,10 @@ class PersonalTypingModelTest {
         val builder = PersonalTypingModel.Builder(isVerifiedWord = { w -> suggester.isKnownWord(w) })
 
         // Clean repeated sessions teach personal vocabulary & bigrams; single-session gibberish is rejected.
-        builder.addSessionText("Meeting for pickleball lanes with friends today.")
-        builder.addSessionText("Checking traffic lanes and speeds before driving.")
-        builder.addSessionText("One-off typo xyzqwk should never enter unigrams.")
-        builder.addSessionText("Checking traffic lanes again.")
+        builder.addTypedText("Meeting for pickleball lanes with friends today.")
+        builder.addTypedText("Checking traffic lanes and speeds before driving.")
+        builder.addTypedText("One-off typo xyzqwk should never enter unigrams.")
+        builder.addTypedText("Checking traffic lanes again.")
 
         // Repeatedly accepting k->l slips teaches the 26x26 confusion matrix generally.
         repeat(4) {
@@ -58,7 +58,7 @@ class PersonalTypingModelTest {
         val suggester = loadSuggester()
         val builder = PersonalTypingModel.Builder(isVerifiedWord = { w -> suggester.isKnownWord(w) })
         repeat(4) {
-            builder.addSessionText("Checking highway lanes and traffic speeds.")
+            builder.addTypedText("Checking highway lanes and traffic speeds.")
         }
         repeat(3) {
             builder.addCorrection(PersonalTypingModel.CorrectionSample("tap_suggestion_accepted", "kike", "like"))
@@ -196,11 +196,11 @@ class PersonalTypingModelTest {
         // Same text logged both as draft_commits(enter_send), draft_commits(session_close), and
         // typing_sessions.final_text inside session 42 MUST count as ONE session, never promoting
         // an unknown token (`zxqvty`) past the 3-distinct-session threshold!
-        builder.addSessionText("Checking zxqvty route now.", sessionId = 42L)
-        builder.addSessionText("Checking zxqvty route now.", sessionId = 42L)
-        builder.addSessionText("Checking zxqvty route now.", sessionId = 42L)
+        builder.addTypedText("Checking zxqvty route now.", sessionId = 42L)
+        builder.addTypedText("Checking zxqvty route now.", sessionId = 42L)
+        builder.addTypedText("Checking zxqvty route now.", sessionId = 42L)
         // Even a second distinct draft in the SAME session 42 is still only 1 distinct session.
-        builder.addSessionText("Another zxqvty note.", sessionId = 42L)
+        builder.addTypedText("Another zxqvty note.", sessionId = 42L)
 
         // Manual suggestion revert (`suggestion_reverted`) cancels its target operation_id cleanly.
         builder.addCorrection(
@@ -232,8 +232,8 @@ class PersonalTypingModelTest {
         assertNull("Reverted manual suggestion must not become a verified correction", model.verifiedCorrection("florb"))
 
         // Adding genuinely distinct sessions 43 and 44 DOES promote the repeated word cleanly.
-        builder.addSessionText("Talking about zxqvty today.", sessionId = 43L)
-        builder.addSessionText("More zxqvty details.", sessionId = 44L)
+        builder.addTypedText("Talking about zxqvty today.", sessionId = 43L)
+        builder.addTypedText("More zxqvty details.", sessionId = 44L)
         val promoted = builder.build()
         assertEquals(3, promoted.sessionCount)
         assertTrue("Word repeated cleanly across 3 distinct sessions should promote", promoted.unigramBoostBits("zxqvty") > 0f)
@@ -249,49 +249,49 @@ class PersonalTypingModelTest {
         assertEquals(
             3,
             tokensFor {
-                addSessionText("see you soon", sessionId = 7L, messageId = "msg_a")
-                addSessionText("see you soon", sessionId = 7L, messageId = "msg_a")
+                addTypedText("see you soon", sessionId = 7L, messageId = "msg_a")
+                addTypedText("see you soon", sessionId = 7L, messageId = "msg_a")
             },
         )
         // A retained Search/Next send that is then revised: only the message's last text counts.
         assertEquals(
             4,
             tokensFor {
-                addSessionText("see you soon", sessionId = 7L, messageId = "msg_a")
-                addSessionText("see you there soon", sessionId = 7L, messageId = "msg_a")
+                addTypedText("see you soon", sessionId = 7L, messageId = "msg_a")
+                addTypedText("see you there soon", sessionId = 7L, messageId = "msg_a")
             },
         )
         // The same words sent as two separate messages: both count.
         assertEquals(
             6,
             tokensFor {
-                addSessionText("see you soon", sessionId = 7L, messageId = "msg_a")
-                addSessionText("see you soon", sessionId = 7L, messageId = "msg_b")
+                addTypedText("see you soon", sessionId = 7L, messageId = "msg_a")
+                addTypedText("see you soon", sessionId = 7L, messageId = "msg_b")
             },
         )
         // Focus changes can produce several legacy or final snapshots of one message.
         assertEquals(
             2,
             tokensFor {
-                addSessionText("see you soon", 7L, PersonalTypingModel.TextSource.LEGACY_SESSION_CLOSE_DRAFT, "a")
-                addSessionText("see you soon ", 7L, PersonalTypingModel.TextSource.SESSION_FINAL_TEXT, "a")
-                addSessionText("see you", 8L, PersonalTypingModel.TextSource.SESSION_FINAL_TEXT, "a")
+                addTypedText("see you soon", 7L, PersonalTypingModel.TextSource.LEGACY_SESSION_CLOSE_DRAFT, "a")
+                addTypedText("see you soon ", 7L, PersonalTypingModel.TextSource.SESSION_FINAL_TEXT, "a")
+                addTypedText("see you", 8L, PersonalTypingModel.TextSource.SESSION_FINAL_TEXT, "a")
             },
         )
         // A new draft after a send cannot replace it using a stale focus-time message ID.
         assertEquals(
             4,
             tokensFor {
-                addSessionText("see you", 7L, messageId = "a")
-                addSessionText("there soon", 7L, PersonalTypingModel.TextSource.SESSION_FINAL_TEXT, "a")
+                addTypedText("see you", 7L, messageId = "a")
+                addTypedText("there soon", 7L, PersonalTypingModel.TextSource.SESSION_FINAL_TEXT, "a")
             },
         )
         // Pre-v5 rows without a message id each count, as before.
         assertEquals(
             6,
             tokensFor {
-                addSessionText("see you soon", sessionId = 7L)
-                addSessionText("see you soon", sessionId = 7L)
+                addTypedText("see you soon", sessionId = 7L)
+                addTypedText("see you soon", sessionId = 7L)
             },
         )
         // A message continued in a later session (keyboard hidden and reopened) still counts once,
@@ -299,9 +299,9 @@ class PersonalTypingModelTest {
         assertEquals(
             3,
             tokensFor {
-                addSessionText("see you soon", sessionId = 7L, messageId = "msg_a")
-                addSessionText("see you soon", sessionId = 8L, messageId = "msg_a")
-                addSessionText("see you soon", sessionId = 8L, source = PersonalTypingModel.TextSource.SESSION_FINAL_TEXT)
+                addTypedText("see you soon", sessionId = 7L, messageId = "msg_a")
+                addTypedText("see you soon", sessionId = 8L, messageId = "msg_a")
+                addTypedText("see you soon", sessionId = 8L, source = PersonalTypingModel.TextSource.SESSION_FINAL_TEXT)
             },
         )
     }
@@ -312,8 +312,8 @@ class PersonalTypingModelTest {
         fun train(): PersonalTypingModel {
             val builder = PersonalTypingModel.Builder(tap::isVerifiedWord)
             for (context in listOf("new", "a", "the")) {
-                builder.addSessionText("$context glimmerbox test teh dont https://linktoken.test")
-                builder.addSessionText("same garblish context $context")
+                builder.addTypedText("$context glimmerbox test teh dont https://linktoken.test")
+                builder.addTypedText("same garblish context $context")
             }
             return builder.build()
         }
@@ -339,11 +339,11 @@ class PersonalTypingModelTest {
     fun appliedUndoCanCorroborateRepeatedTextButAnAcceptedRepairCannot() {
         fun model(outcome: String): PersonalTypingModel {
             val builder = PersonalTypingModel.Builder { it == "word" }
-            repeat(3) { builder.addSessionText("word florpix word zorbix word") }
+            repeat(3) { builder.addTypedText("word florpix word zorbix word") }
             builder.addCorrection(PersonalTypingModel.CorrectionSample("auto_correct", "florpix", "word", "op"))
             builder.addCorrection(PersonalTypingModel.CorrectionSample("auto_correct_reverted", "word", "florpix",
                 targetOperationId = "op", outcome = outcome))
-            builder.addSessionText("zorbix word")
+            builder.addTypedText("zorbix word")
             builder.addCorrection(PersonalTypingModel.CorrectionSample("tap_suggestion_accepted", "zorbix", "word", "pick"))
             return builder.build()
         }
@@ -357,7 +357,7 @@ class PersonalTypingModelTest {
     fun keptAutomaticCorrectionsMustBeOutnumberedBySentCopies() {
         fun model(kept: Int, reverted: Int = 0): PersonalTypingModel {
             val builder = PersonalTypingModel.Builder { it == "word" }
-            for (context in listOf("a", "the", "new")) builder.addSessionText("$context florpix word")
+            for (context in listOf("a", "the", "new")) builder.addTypedText("$context florpix word")
             repeat(kept + reverted) {
                 builder.addCorrection(PersonalTypingModel.CorrectionSample("auto_correct", "florpix", "word", "ac$it"))
             }
@@ -379,8 +379,8 @@ class PersonalTypingModelTest {
         // Legacy closing snapshots that differ from the send record one message twice per session.
         val twice = PersonalTypingModel.Builder { it == "word" || it == "now" }
         for ((sid, context) in listOf(1L to "a", 2L to "the", 3L to "new")) {
-            twice.addSessionText("$context florpix word", sid, messageId = "m$sid")
-            twice.addSessionText("$context florpix word now", sid,
+            twice.addTypedText("$context florpix word", sid, messageId = "m$sid")
+            twice.addTypedText("$context florpix word now", sid,
                 PersonalTypingModel.TextSource.LEGACY_SESSION_CLOSE_DRAFT, "m$sid")
         }
         repeat(3) { twice.addCorrection(PersonalTypingModel.CorrectionSample("auto_correct", "florpix", "word", "ac$it")) }

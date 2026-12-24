@@ -52,8 +52,8 @@ class TypedLanguageImportTest {
             pairs = mapOf("the" to mapOf("gate" to 5, "zorvexa" to 9), "zorvexa" to mapOf("door" to 9)),
         )
         fun model(elsewhere: TypedCounts) = PersonalTypingModel.Builder { it in verified }.apply {
-            addSessionText("open the door", sessionId = 1)
-            addSessionText("open the door", sessionId = 2)
+            addTypedText("open the door", sessionId = 1)
+            addTypedText("open the door", sessionId = 2)
             addTypedElsewhere(elsewhere)
         }.build()
         val phoneOnly = model(TypedCounts.EMPTY)
@@ -126,4 +126,18 @@ class TypedLanguageImportTest {
             assertTrue(part, "snap.$part != previous.$part" in collector)
         }
     }
+
+    @Test
+    fun anUpgradeDropsTheImportThatLearnedFromTheComputer() {
+        val src = listOf(File("src/main/java"), File("app/src/main/java")).first { it.isDirectory }
+        val store = File(src, "com/fuseki/mcpheekeyboard/knowledge/PersonalKnowledgeStore.kt").readText()
+        assertTrue("private const val DB_VERSION = 6" in store)
+        val step = store.substringAfter("if (oldVersion < 6) {").substringBefore("\n        }\n")
+        assertTrue("db.delete(TABLE_CUSTOM_WORDS, \"source = ?\", arrayOf(SOURCE_TYPED))" in step)
+        assertTrue("db.delete(TABLE_TYPED_COUNTS, null, null)" in step)
+        assertTrue("META_TYPED_IMPORTED_AT_V5" in step)
+        // Saves and removals are the user's own and stay.
+        assertFalse("TABLE_REMOVED_WORDS" in step || "SOURCE_MANUAL" in step)
+    }
+
 }

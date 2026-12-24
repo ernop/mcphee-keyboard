@@ -13,7 +13,8 @@ import kotlin.math.ln
 
 /**
  * Pure-Kotlin on-device personal language, proper-noun, collision-preference, and error model
- * trained strictly from the user's own organic typing: this phone's telemetry, plus counts of the
+ * trained strictly from the user's own organic typing: the words the keyboard wrote in this phone's
+ * fields ([Builder.addKeyPress]), never a reopened or pasted text around them, plus counts of the
  * words the user wrote in sent mail ([Builder.addTypedElsewhere]).
  *
  * Verified words train unigrams and bigrams. Unknown words (including mixed-case proper nouns like
@@ -45,6 +46,11 @@ class PersonalTypingModel private constructor(
     private val charConfusionTotal: Int = charConfusions.sum()
 
     fun displayForLearnedWord(wordLower: String): String? = learnedWordDisplay[wordLower]
+
+    /** How often the verified word was counted, for tests of what the model learns from. */
+    internal fun unigramCount(wordLower: String): Int = unigramCounts[wordLower] ?: 0
+
+    internal fun bigramCount(prevLower: String, wordLower: String): Int = bigramCounts[prevLower]?.get(wordLower) ?: 0
 
     /** Bayesian log-boost (in score bits to subtract) for words the user actually writes. */
     fun unigramBoostBits(wordLower: String): Float {
@@ -200,9 +206,19 @@ class PersonalTypingModel private constructor(
 
         private val unknown = HashMap<String, Evidence>()
         private val lastDraftBySession = HashMap<Long, String>()
-        private class PendingText(val sidKey: Long, val text: String, val fieldCaps: FieldCaps)
+
+        /** A text to count at [build]: [sessions] are those whose written words it may use. */
+        private class PendingText(val sidKey: Long, val sessions: Set<Long>, val text: String, val fieldCaps: FieldCaps)
 
         private val latestDraftByMessage = LinkedHashMap<String, PendingText>()
+        private val sessionsByMessage = HashMap<String, HashSet<Long>>()
+        private val textsWithoutMessage = ArrayList<PendingText>()
+
+        /** Per session, how many times the keyboard wrote each word (lowercase); see [addKeyPress]. */
+        private val written = HashMap<Long, HashMap<String, Int>>()
+
+        /** Per session, the word being typed after its last key press so far. */
+        private val composing = HashMap<Long, String>()
         private val distinctSessions = HashSet<Long>()
         private val bigramCounts = HashMap<String, HashMap<String, Int>>(1024)
         private val pendingAccepts = ArrayList<PendingCorrection>()
@@ -211,6 +227,41 @@ class PersonalTypingModel private constructor(
         private var syntheticSessionSeq = 0L
         private var sessionTotalTokens = 0
 
+        /**
+         * One key press of session [sessionId], in the order pressed, as `key_events` records it: the
+         * word a Space, punctuation or Enter press ends ([activeWordBefore]) is written, and so is the
+         * word still being typed when the session's presses stop.
+         */
+        fun addKeyPress(sessionId: Long, eventType: String, label: String?, activeWordBefore: String?) {
+            when (eventType) {
+                "boundary", "enter" -> {
+                    addWritten(sessionId, activeWordBefore)
+                    composing[sessionId] = ""
+                }
+                "backspace" -> composing[sessionId] = activeWordBefore.orEmpty().dropLast(1)
+                "tap", "long_press" -> if (label != null && label.length == 1 && label[0].isLetter()) {
+                    composing[sessionId] = activeWordBefore.orEmpty() + label
+                }
+            }
+        }
+
+        /** Text an applied correction of a [WRITTEN_KINDS] kind wrote in session [sessionId]. */
+        fun addWrite(sessionId: Long, afterWord: String?) = addWritten(sessionId, afterWord)
+
+        private fun addWritten(sessionId: Long, fragment: String?) {
+            if (fragment.isNullOrEmpty()) return
+            val counts = written.getOrPut(sessionId) { HashMap() }
+            for (token in extractCleanTokensWithSurface(fragment, McPheeSpec.get().coreExclusionRegex)) {
+                counts[token.lower] = (counts[token.lower] ?: 0) + 1
+            }
+        }
+
+        /**
+         * A field's text. The phone records the field's whole content, which can hold a reopened
+         * document or a paste, so only the words the keyboard wrote in the text's sessions
+         * ([addKeyPress], [addWrite]) are counted, each as often as it was written; the others
+         * break the text there. Texts are counted at [build].
+         */
         fun addSessionText(
             finalText: String?,
             sessionId: Long? = null,
@@ -232,18 +283,35 @@ class PersonalTypingModel private constructor(
             if (fromClose && previous == trimmed) return
             val msgKey = messageId?.trim()?.takeIf { it.isNotEmpty() && !(fromClose && previous != null) }
             if (msgKey != null) {
-                latestDraftByMessage[msgKey] = PendingText(sidKey, trimmed, fieldCaps)
+                val sessions = sessionsByMessage.getOrPut(msgKey) { HashSet() }.apply { add(sidKey) }
+                latestDraftByMessage[msgKey] = PendingText(sidKey, sessions, trimmed, fieldCaps)
                 return
             }
-            countText(trimmed, sidKey, fieldCaps)
+            textsWithoutMessage.add(PendingText(sidKey, setOf(sidKey), trimmed, fieldCaps))
         }
 
-        private fun countText(trimmed: String, sidKey: Long, fieldCaps: FieldCaps) {
-            val tokens = extractCleanTokensWithSurface(trimmed, McPheeSpec.get().coreExclusionRegex)
-            if (tokens.isEmpty()) return
+        private fun countText(pending: PendingText) {
+            val tokens = extractCleanTokensWithSurface(pending.text, McPheeSpec.get().coreExclusionRegex)
+            val left = HashMap<String, Int>()
+            for (sid in pending.sessions) {
+                for ((word, n) in written[sid].orEmpty()) left[word] = (left[word] ?: 0) + n
+            }
+            // Each written word vouches for one use in this text, the first ones.
+            val kept = BooleanArray(tokens.size) { i ->
+                val n = left[tokens[i].lower] ?: 0
+                if (n > 0) left[tokens[i].lower] = n - 1
+                n > 0
+            }
+            if (kept.none { it }) return
+            val sidKey = pending.sidKey
+            val fieldCaps = pending.fieldCaps
             distinctSessions.add(sidKey)
             var prevVerified: String? = null
             for ((i, token) in tokens.withIndex()) {
+                if (!kept[i]) {
+                    prevVerified = null
+                    continue
+                }
                 val tok = token.lower
                 val surface = token.surface
                 val verified = isVerifiedWord(tok)
@@ -259,7 +327,9 @@ class PersonalTypingModel private constructor(
                     if (isEligibleUnknownToken(tok)) {
                         val evidence = unknown.getOrPut(tok) { Evidence() }
                         evidence.sessions.add(sidKey)
-                        evidence.contexts.add(tokens.getOrNull(i - 1)?.lower to tokens.getOrNull(i + 1)?.lower)
+                        val before = if (i > 0 && kept[i - 1]) tokens[i - 1].lower else null
+                        val after = if (i + 1 < tokens.size && kept[i + 1]) tokens[i + 1].lower else null
+                        evidence.contexts.add(before to after)
                         if (!isAutomaticCapitals(surface, token.sentenceStart, fieldCaps)) {
                             // Ignore plain pure-letter ALL-CAPS shouting (> 4 letters) when recording canonical casing,
                             // while preserving acronyms (NASA, HTTP) and alphanumeric/hyphenated codes (GPT-6, USB-C, C16A).
@@ -367,7 +437,11 @@ class PersonalTypingModel private constructor(
         }
 
         fun build(): PersonalTypingModel {
-            for (pending in latestDraftByMessage.values) countText(pending.text, pending.sidKey, pending.fieldCaps)
+            for ((sid, word) in composing) addWritten(sid, word)
+            composing.clear()
+            for (pending in textsWithoutMessage) countText(pending)
+            textsWithoutMessage.clear()
+            for (pending in latestDraftByMessage.values) countText(pending)
             latestDraftByMessage.clear()
             val unigramCounts = HashMap<String, Int>(sessionUnigramCounts.size + 64)
             unigramCounts.putAll(sessionUnigramCounts)
@@ -564,6 +638,17 @@ class PersonalTypingModel private constructor(
         private const val COLLISION_PREF_SCALE = 1.45f
         private const val MAX_COLLISION_PREF_BITS = 3.2f
         private const val MIN_COLLISION_WEIGHT = 1.5
+        /**
+         * Corrections whose `after_word` is text the keyboard wrote into the field. A whole-field fix
+         * records only the start of the field, and an undo no text, so neither is one.
+         * `scripts/backfill-personal-dict.py` reads the same list.
+         */
+        val WRITTEN_KINDS = listOf(
+            "auto_correct", "auto_correct_reverted", "tap_suggestion_accepted", "swipe_commit", "swipe_reverted",
+            "swipe_alt_accepted", "backward_fix_accepted", "backward_alt_accepted", "suggestion_reverted",
+            "next_word_accepted", "issue_chip_accepted", "panel_fix_accepted", "word_capitalized", "voice_commit",
+        )
+
         private val REVERT_KINDS = setOf(
             "auto_correct_reverted",
             "suggestion_reverted",

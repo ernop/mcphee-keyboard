@@ -330,8 +330,9 @@ def tokenize_clean_prose(text: str, caps: str) -> Tuple[List[str], FrozenSet[int
 
 
 # A document: its id, its prose tokens, and the indices of tokens whose capitals its sentences or
-# field put there.
-Doc = Tuple[str, List[str], FrozenSet[int]]
+# field put there. A phone text's token is None where the keyboard did not write it: it is not
+# counted, and breaks the text there.
+Doc = Tuple[str, List[Optional[str]], FrozenSet[int]]
 
 
 # Which text may vouch for a word or a count that goes to the phone. The phone never records a
@@ -344,42 +345,68 @@ Doc = Tuple[str, List[str], FrozenSet[int]]
 Window = Tuple[int, int]
 ALL_TIME: Window = (0, 2**62)
 
-# Corrections that write letters the taps did not, besides swipes, which write their whole word.
-_WRITING_KINDS = ("auto_correct", "auto_correct_reverted", "tap_suggestion_accepted", "swipe_reverted",
-                  "swipe_alt_accepted", "backward_fix_accepted", "backward_alt_accepted", "suggestion_reverted",
-                  "next_word_accepted", "issue_chip_accepted", "panel_fix_accepted", "fix_all_accepted",
-                  "edit_undone", "voice_commit")
+# Corrections whose `after_word` is text the keyboard wrote into the field. A whole-field fix
+# records only the start of the field, and an undo no text, so neither is one. The phone's model
+# reads the same list (`PersonalTypingModel.WRITTEN_KINDS`).
+WRITTEN_KINDS = ("auto_correct", "auto_correct_reverted", "tap_suggestion_accepted", "swipe_commit", "swipe_reverted",
+                 "swipe_alt_accepted", "backward_fix_accepted", "backward_alt_accepted", "suggestion_reverted",
+                 "next_word_accepted", "issue_chip_accepted", "panel_fix_accepted", "word_capitalized", "voice_commit")
 
 
-def letters(text: Optional[str]) -> int:
-    return sum(ch.isalpha() for ch in text or "")
+def word_keys(fragment: Optional[str]) -> List[str]:
+    return [m.group(0).replace("\u2019", "'").lower() for m in TOKEN_RE.finditer(fragment or "")]
 
 
-def entered_letters(con: sqlite3.Connection) -> Counter[int]:
-    """Per phone session, the most letters the keyboard can have written into the field: one per
-    letter key pressed, each swiped word, and what corrections and dictation added."""
-    out: Counter[int] = collections.Counter()
-    for sid, n in con.execute("SELECT session_id, count(*) FROM key_events WHERE event_type IN ('tap', 'long_press') "
-                              "AND key_label GLOB '[A-Za-z]' GROUP BY session_id"):
-        out[sid] += n
-    marks = ",".join("?" * len(_WRITING_KINDS))
-    for sid, kind, before, after in con.execute(
-            "SELECT session_id, kind, before_word, after_word FROM correction_events "
-            f"WHERE COALESCE(outcome, 'applied') = 'applied' AND kind IN ('swipe_commit', {marks})", _WRITING_KINDS):
-        out[sid] += letters(after) if kind == "swipe_commit" else max(0, letters(after) - letters(before))
+def written_words(con: sqlite3.Connection) -> Dict[int, Counter[str]]:
+    """Per phone session, how many times the keyboard itself wrote each word: the word each Space,
+    punctuation or Enter press ended, the word still being typed when the session's presses stop,
+    and what corrections, swipes and dictation wrote. The phone's model uses the same rule
+    (`PersonalTypingModel.Builder.addKeyPress`)."""
+    out: Dict[int, Counter[str]] = collections.defaultdict(collections.Counter)
+    composing: Dict[int, str] = {}
+    for sid, event, label, word in con.execute(
+            "SELECT session_id, event_type, key_label, active_word_before FROM key_events "
+            "WHERE event_type IN ('tap', 'long_press', 'boundary', 'enter', 'backspace') ORDER BY session_id, id"):
+        if event in ("boundary", "enter"):
+            out[sid].update(word_keys(word))
+            composing[sid] = ""
+        elif event == "backspace":
+            composing[sid] = (word or "")[:-1]
+        elif label and len(label) == 1 and label.isalpha():
+            composing[sid] = (word or "") + label
+    for sid, word in composing.items():
+        out[sid].update(word_keys(word))
+    marks = ",".join("?" * len(WRITTEN_KINDS))
+    for sid, after in con.execute(
+            "SELECT session_id, after_word FROM correction_events WHERE after_word IS NOT NULL "
+            f"AND COALESCE(outcome, 'applied') = 'applied' AND kind IN ({marks})", WRITTEN_KINDS):
+        out[sid].update(word_keys(after))
     return out
 
 
-# Why a phone text was left out, in the order the reasons are checked.
-PHONE_LEFT_OUT = ("no_session", "practice_or_own_app", "spans_the_window", "more_letters_than_entered")
+def keep_written(toks: List[str], written: Counter[str]) -> List[Optional[str]]:
+    """`toks` with None for each token beyond what was written: each written word vouches for one
+    use in the text, the first ones."""
+    left = collections.Counter(written)
+    kept: List[Optional[str]] = []
+    for tok in toks:
+        low = tok.lower()
+        kept.append(tok if left[low] > 0 else None)
+        left[low] -= 1
+    return kept
+
+
+# Why phone text was left out: a whole text for the first four, single words of a text otherwise.
+PHONE_LEFT_OUT = ("no_session", "practice_or_own_app", "spans_the_window", "nothing_the_keyboard_wrote",
+                  "words_the_keyboard_did_not_write")
 
 
 def mine_phone_telemetry(db_path: Path, window: Window = ALL_TIME) -> Tuple[List[Doc], Dict[str, Dict[str, int]]]:
     """The latest revision of each message typed in another app within `window`, a legacy
     close/final mirror counted once, and how many texts and words were left out and why.
 
-    The phone records a field's whole content, so a text counts only when the keyboard entered at
-    least as many letters as it holds: a reopened document or a paste does not. A message whose
+    The phone records a field's whole content, so only the words the keyboard wrote in a text's
+    sessions count (`written_words`): not a reopened document's or a paste's. A message whose
     sessions began before the window and ended in it, or began in it and ended after, is left out."""
     con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     by_msg: Dict[str, Tuple[str, str]] = {}
@@ -393,7 +420,7 @@ def mine_phone_telemetry(db_path: Path, window: Window = ALL_TIME) -> Tuple[List
                 "SELECT s.id, s.started_at_ms, s.ended_at_ms, max(d.ts_ms) FROM typing_sessions s "
                 "LEFT JOIN draft_commits d ON d.session_id = s.id GROUP BY s.id"):
             span[sid] = (started, max(t for t in (started, ended, last_commit) if t is not None))
-        entered = entered_letters(con)
+        written = written_words(con)
         for sid, trigger, text, mid, is_final, row_id, input_type, auto_cap in con.execute("""
             SELECT d.session_id AS sid, d.trigger, d.text,
                    CASE WHEN d.trigger = 'session_close' THEN s.message_id ELSE d.message_id END,
@@ -426,6 +453,7 @@ def mine_phone_telemetry(db_path: Path, window: Window = ALL_TIME) -> Tuple[List
     lo, hi = window
     for key, (text, caps) in by_msg.items():
         sids = sessions[key]
+        toks, automatic = tokenize_clean_prose(text, caps)
         if None in sids:
             reason = "no_session"
         else:
@@ -436,15 +464,20 @@ def mine_phone_telemetry(db_path: Path, window: Window = ALL_TIME) -> Tuple[List
                 reason = "practice_or_own_app"
             elif start < lo or end >= hi:
                 reason = "spans_the_window"
-            elif letters(text) > sum(entered[s] for s in sids):
-                reason = "more_letters_than_entered"
             else:
-                toks, automatic = tokenize_clean_prose(text, caps)
-                if toks:
-                    docs.append((f"phone:{key}", toks, automatic))
-                continue
-        left_out[reason]["texts"] += 1
-        left_out[reason]["words"] += len(text.split())
+                kept = keep_written(toks, sum((written[s] for s in sids), collections.Counter()))
+                dropped = kept.count(None)
+                if dropped == len(toks):
+                    reason = "nothing_the_keyboard_wrote"
+                else:
+                    if dropped:
+                        left_out["words_the_keyboard_did_not_write"]["texts"] += 1
+                        left_out["words_the_keyboard_did_not_write"]["words"] += dropped
+                    docs.append((f"phone:{key}", kept, automatic))
+                    continue
+        if toks:
+            left_out[reason]["texts"] += 1
+            left_out[reason]["words"] += len(toks)
     return docs, left_out
 
 
@@ -620,6 +653,8 @@ def classify_candidates(
     def ingest(source: str, docs: List[Doc]) -> None:
         for doc_id, toks, automatic in docs:
             for idx, tok in enumerate(toks):
+                if tok is None:
+                    continue
                 low = tok.lower()
                 st = stats.get(low)
                 if st is None:
@@ -641,8 +676,8 @@ def classify_candidates(
                     if tok[0].isupper() and not tok.isupper():
                         st["internal_caps"][tok] += 1
                         st["capitalized_sources"].add(source)
-                left = toks[idx - 1].lower() if idx else None
-                right = toks[idx + 1].lower() if idx + 1 < len(toks) else None
+                left = toks[idx - 1].lower() if idx and toks[idx - 1] is not None else None
+                right = toks[idx + 1].lower() if idx + 1 < len(toks) and toks[idx + 1] is not None else None
                 st["contexts"].add((left, right))
                 if source == "phone":
                     st["phone_contexts"].add((left, right))
@@ -740,7 +775,7 @@ def count_typed_language(docs: Iterable[Doc], sendable: Set[str]) -> Tuple[Count
     for _, toks, _ in docs:
         previous = None
         for tok in toks:
-            low = tok.lower()
+            low = tok.lower() if tok is not None else None
             if low not in sendable:
                 previous = None
                 continue

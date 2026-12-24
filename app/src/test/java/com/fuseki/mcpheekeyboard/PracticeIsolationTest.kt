@@ -37,7 +37,7 @@ class PracticeIsolationTest {
         // The only session_origin test is inside organicSession, which also checks the package.
         assertEquals(1, Regex("""COALESCE\([^)]*session_origin""").findAll(text).count())
         assertTrue("app_package, '') != '\$ownPackage'" in text)
-        assertEquals(6, Regex("""\borganicSession\((?!alias)""").findAll(text).count())
+        assertEquals(8, Regex("""\borganicSession\((?!alias)""").findAll(text).count())
     }
 
     @Test

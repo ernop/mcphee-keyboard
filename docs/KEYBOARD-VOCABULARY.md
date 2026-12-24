@@ -64,6 +64,9 @@ updates the phone (`--no-word-sync` leaves it unchanged). The phone receives:
 
 The phone rebuilds its model from one snapshot of the saved words, names and imported counts
 whenever any of them changes, so a count is never dropped for a word the model does not know yet.
+The first import of 2026-12-23 also learned from text typed on the computer (below); installing a
+later build removes its words and counts from the phone, and the next import brings back what
+phone and mail text still vouch for. Words saved or removed by hand stay.
 
 `--remove-word WORD` and `--save-word WORD` only edit the words saved on the phone, as if done by
 hand there: a removed word is not imported again, and a saved one keeps the given capitals. The
@@ -77,12 +80,19 @@ every key, passwords included, and records nothing that tells a password prompt 
 passphrase typed with spaces reads like any sentence. Nothing typed on the computer therefore
 reaches the phone; its erased-and-retyped words count only against the word erased.
 
-A phone text counts when it was typed in another app (the phone's own rule for its model, so not
-in the app's playground or practice) and the keyboard entered at least as many letters as the
-text holds: one per letter key pressed, each swiped word, and what corrections and dictation
-added. A reopened document, a paste and text left untouched do not count. On the pull of
-2026-12-23, 912 texts count; 564 texts (about 51,000 words) hold more letters than were entered,
-and 8 are practice. The plan's summary gives these counts under `phone_left_out`.
+The phone records a field's whole content, which can hold a reopened document or a paste. Of a
+text typed in another app (the phone's own rule, so not in the app's playground or practice),
+only the words the keyboard wrote in its sessions count, each as often as it wrote them: the word
+each Space, punctuation or Enter press ended, the word still being typed when the session's keys
+stop, and what corrections, swipes and dictation wrote (`WRITTEN_KINDS`). Every other word is
+left out and breaks the text there, so no pair is counted across it. The import and the phone's own
+model use this rule; `eval/written-words-fixture.json` checks that both keep the same words.
+
+On the pull of 2026-12-23 this keeps words of 1,111 texts. It leaves out 313 texts of which the
+keyboard wrote nothing (about 17,000 words), about 27,000 words from 444 texts it partly wrote, and
+8 practice texts. In texts holding no more letters than were typed, it keeps 94% of the words (99%
+on builds since 110); in the others, 1 to 8%. The plan's summary gives these counts under
+`phone_left_out`.
 
 ### When a spelling counts as a word
 
@@ -108,7 +118,8 @@ On all of them the rule accepts 100 words and 9 typos; the previous rule accepte
 accepted typos have no more frequent neighbor to give them away. `overrides.json` corrects any of them.
 That check counted each computer session as a use and every phone text. The labels were not kept,
 so it has not been repeated on phone and mail text only. On the pull of 2026-12-23 the rule accepts
-27 words; it accepted 84 with the computer's text and 125 with every phone text as well.
+21 words and 1 name from the words the keyboard wrote; it accepted 84 words and 7 names with the
+computer's text, and 125 and 5 with every phone text as well.
 
 The default private directory is `~/.local/state/mcphee-personal-backfill/`.
 An optional `overrides.json` there takes priority over corpus decisions. A
@@ -131,27 +142,28 @@ and leave existing device entries in place. A Contacts read that fails reports
 
 ## Scoring every typed word
 
-`python3 scripts/score-typed-words.py` types every word of the phone texts of the last `--days`
-days through the app's Space check, which knows only what was typed and sent before that. The texts
-are those the import counts (above); a message typed across the cutoff is in neither part, and mail
-counts as known only when it was sent before the cutoff. It scores words outside the dictionaries as
+`python3 scripts/score-typed-words.py` types every word the keyboard wrote in phone texts of the
+last `--days` days through the app's Space check, which knows only what was typed and sent before
+that. The words are those the import counts (above); a message typed across the cutoff is in neither
+part, and mail counts as known only when it was sent before the cutoff. `overrides.json` records no
+dates, so it judges which spellings are words but teaches the check nothing before the cutoff. It scores words outside the dictionaries as
 their own group and states how many typed words it left out, so a word the keyboard lacks lowers the
 score instead of vanishing from it. Quote this score, not one over dictionary words only, when
 comparing layouts or decoder changes.
 
-Result of 2026-12-23 for 3 days: 1,956 words in the phone texts that count, 1,852 scored (94.7%);
-left out are 68 typos or unproven spellings and 36 with an apostrophe. Left out whole are 94 texts
-(25,490 words) with more letters than the keyboard entered and 2 practice texts. Share of words
-Space leaves as typed:
+Result of 2026-12-23 for 3 days: the keyboard wrote 2,232 words in phone texts, 2,122 scored
+(95.1%); left out are 65 typos or unproven spellings and 45 with an apostrophe. Not counted are
+46 texts of which it wrote nothing (5,852 words), 17,207 words it did not write in 52 others, and
+2 practice texts. Share of words Space leaves as typed:
 
 | Knowledge | Classic, all | Astra, all | Astra, other words |
 |---|---:|---:|---:|
-| Bundled dictionaries | 99.57% | 96.38% | 0.00% |
-| + accepted words | 99.89% | 96.81% | 72.73% |
-| + phone text | 99.78% | 97.25% | 72.73% |
-| + mail counts | 99.78% | 97.25% | 72.73% |
+| Bundled dictionaries | 99.43% | 96.75% | 0.00% |
+| + accepted words | 99.86% | 97.27% | 91.67% |
+| + phone text | 99.76% | 97.69% | 91.67% |
+| + mail counts | 99.76% | 97.69% | 91.67% |
 
-"Other words" are only 11 uses of 6 accepted words outside the dictionaries; 3 of the 6 could be
+"Other words" are only 12 uses of 5 accepted words outside the dictionaries; 4 of the 5 could be
 accepted from the earlier text. Limits: taps are at key centers with no touch errors, which favors
 boards with small keys; the phone's own corrections are not in the model; which spellings are words is
 judged by the rule above on all the text; no mail was available, so the last row repeats the one

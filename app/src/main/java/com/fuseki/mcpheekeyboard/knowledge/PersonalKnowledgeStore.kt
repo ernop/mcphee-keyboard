@@ -545,6 +545,14 @@ class PersonalKnowledgeStore private constructor(
             db.execSQL("ALTER TABLE $TABLE_CUSTOM_WORDS ADD COLUMN source TEXT NOT NULL DEFAULT '$SOURCE_MANUAL'")
             createTypedLanguageTablesV5(db)
         }
+        if (oldVersion < 6) {
+            // The v5 import learned from text typed on the computer, whose recorder logs passwords,
+            // and dated its counts instead of numbering them. Its words and counts go; the next
+            // import brings back what phone and mail text still vouch for. Saves and removals stay.
+            db.delete(TABLE_CUSTOM_WORDS, "source = ?", arrayOf(SOURCE_TYPED))
+            db.delete(TABLE_TYPED_COUNTS, null, null)
+            db.delete(TABLE_META, "key = ?", arrayOf(META_TYPED_IMPORTED_AT_V5))
+        }
     }
 
     fun snapshot(): PersonalKnowledgeSnapshot = _state.value
@@ -1312,10 +1320,11 @@ class PersonalKnowledgeStore private constructor(
 
     companion object {
         const val DB_NAME = "mcphee_personal_knowledge.db"
-        private const val DB_VERSION = 5
+        private const val DB_VERSION = 6
         private const val LEGACY_PREFS_NAME = "mcphee_local_storage"
         private const val META_MIGRATED_PREFS = "migrated_from_prefs"
         private const val META_TYPED_REVISION = "typed_language_revision"
+        private const val META_TYPED_IMPORTED_AT_V5 = "typed_language_imported_at_ms"
         private const val SOURCE_MANUAL = "manual"
         private const val SOURCE_TYPED = "typed"
 

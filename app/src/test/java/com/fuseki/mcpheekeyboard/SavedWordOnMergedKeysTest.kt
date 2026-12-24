@@ -57,7 +57,7 @@ class SavedWordOnMergedKeysTest {
         val (raw, taps) = type(design, geom, "hey")
         val learned = PersonalTypingModel.Builder(s::isVerifiedWord).apply {
             for ((i, before) in listOf("well", "and", "so", "but").withIndex()) {
-                addSessionText("$before $raw ${listOf("then", "now", "too", "again")[i]}", sessionId = i + 1L)
+                addTypedText("$before $raw ${listOf("then", "now", "too", "again")[i]}", sessionId = i + 1L)
             }
         }.build()
         assertTrue("the fixture needs a learned spelling", raw in learned.learnedWords)
@@ -82,7 +82,7 @@ class SavedWordOnMergedKeysTest {
         val (raw, taps) = type(design, geom, "hey")
         s.updateUserLists(customWords = listOf(raw), ignoredWords = emptyList())
         val often = PersonalTypingModel.Builder(s::isVerifiedWord).apply {
-            for (i in 1..40) addSessionText("oh $raw that is funny", sessionId = i.toLong())
+            for (i in 1..40) addTypedText("oh $raw that is funny", sessionId = i.toLong())
         }.build()
         s.updatePersonalModel(often)
         assertEquals(raw, spaceWrites(s, raw, taps, previous = "oh"))

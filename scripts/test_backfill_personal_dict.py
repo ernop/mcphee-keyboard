@@ -6,6 +6,7 @@ import collections
 import hashlib
 import importlib.util
 import json
+import re
 import sqlite3
 import subprocess
 import tempfile
@@ -25,30 +26,49 @@ def doc(doc_id, toks):
     """A hand-written document whose first token starts a sentence."""
     return (doc_id, toks, frozenset(i for i in [0] if toks and mod.automatic_capitals(toks[0], True, "sentences")))
 
+def key_presses(keys):
+    """Key events for typing `keys` key by key, with the word being typed before each as the phone
+    records it: a letter is a tap, "\b" a Backspace, "\n" Enter, anything else a Space or punctuation press."""
+    rows, word = [], ""
+    for ch in keys:
+        before = word or None
+        if ch == "\b":
+            rows.append(("backspace", "\u232b", before))
+            word = word[:-1]
+        elif ch.isalpha():
+            rows.append(("tap", ch, before))
+            word += ch
+        else:
+            rows.append(("enter" if ch == "\n" else "boundary", ch, before))
+            word = ""
+    return rows
+
+
 def phone_db(folder, sessions, drafts=(), corrections=()):
     """A phone telemetry file with only the columns the import reads.
 
-    A session is (id, started, final text, message id[, letter taps, origin, package, ended]); without
-    a tap count it has one tap per letter of its text."""
+    A session is (id, started, final text, message id[, keys, origin, package, ended]); without keys
+    its text is typed key by key (`key_presses`). A correction is (session, kind, before, after[, outcome])."""
     db = folder / "phone.db"
     con = sqlite3.connect(db)
     con.executescript("""
         CREATE TABLE typing_sessions(id, started_at_ms, ended_at_ms, app_package, session_origin, final_text,
                                      message_id, input_type, auto_cap_enabled);
         CREATE TABLE draft_commits(id, session_id, ts_ms, message_id, trigger, text);
-        CREATE TABLE key_events(session_id, event_type, key_label);
+        CREATE TABLE key_events(id INTEGER PRIMARY KEY, session_id, event_type, key_label, active_word_before);
         CREATE TABLE correction_events(session_id, ts_ms, kind, before_word, after_word, outcome);
     """)
     for sid, started, text, mid, *rest in sessions:
-        taps, origin, package, ended = (*rest, *(None, "organic", "com.example.mail", None)[len(rest):])
+        keys, origin, package, ended = (*rest, *(None, "organic", "com.example.mail", None)[len(rest):])
         con.execute("INSERT INTO typing_sessions VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1)",
                     (sid, started, ended or started + 1, package, origin, text, mid))
-        taps = mod.letters(text) if taps is None else taps
-        con.executemany("INSERT INTO key_events VALUES (?, 'tap', 'e')", [(sid,)] * taps)
+        con.executemany("INSERT INTO key_events(session_id, event_type, key_label, active_word_before) "
+                        "VALUES (?, ?, ?, ?)", [(sid, *row) for row in key_presses(text if keys is None else keys)])
     for row_id, sid, mid, trigger, text in drafts:
         con.execute("INSERT INTO draft_commits VALUES (?, ?, NULL, ?, ?, ?)", (row_id, sid, mid, trigger, text))
-    for sid, kind, before, after in corrections:
-        con.execute("INSERT INTO correction_events VALUES (?, 1, ?, ?, ?, 'applied')", (sid, kind, before, after))
+    for sid, kind, before, after, *outcome in corrections:
+        con.execute("INSERT INTO correction_events VALUES (?, 1, ?, ?, ?, ?)",
+                    (sid, kind, before, after, outcome[0] if outcome else "applied"))
     con.commit()
     con.close()
     return db
@@ -227,24 +247,53 @@ class BackfillPersonalDictTest(unittest.TestCase):
             docs, _ = mod.mine_phone_telemetry(db)
         self.assertEqual([["kept"], ["legacy"], ["sent"], ["continued"]], [tokens for _, tokens, _ in docs])
 
-    def test_a_phone_text_counts_only_when_the_keyboard_typed_it_in_another_app(self):
+    def test_only_the_words_the_keyboard_wrote_in_another_app_count(self):
         with tempfile.TemporaryDirectory() as temp:
             db = phone_db(Path(temp), sessions=[
                 (1, 10, "typed here", "a"),
-                # A reopened document: the field holds far more than was entered.
-                (2, 20, "a long document opened again", "b", 3),
-                # Swiped and dictated words are entered without letter taps.
-                (3, 30, "swiped and dictated words", "c", 0),
-                (4, 40, "the practice board", "d", None, "organic", mod.word_evidence.OWN_PACKAGE),
-                (5, 50, "a playground text", "e", None, "playground")],
+                # A reopened document: only the word typed into it counts, and the text breaks there.
+                (2, 20, "a long document opened again", "b", "long "),
+                # Swipes and dictation write without letter presses; dictation's record names the word before it.
+                (3, 30, "hello swiped and dictated words", "c", "hello "),
+                # Typing erased, then a paste: the erased words vouch for nothing.
+                (4, 35, "pasted text", "f", "gone\b\b\b\b"),
+                (5, 40, "the practice board", "d", None, "organic", mod.word_evidence.OWN_PACKAGE),
+                (6, 50, "a playground text", "e", None, "playground")],
                 drafts=[(1, 9, "z", "enter_send", "drafted without a session")],
-                corrections=[(3, "swipe_commit", None, "swiped"), (3, "voice_commit", None, "and dictated words"),
-                             (3, "suggestion_ignored", "x", "unwritten words here")])
+                corrections=[(3, "swipe_commit", None, "swiped"), (3, "voice_commit", "hello", "and dictated words"),
+                             (3, "suggestion_ignored", "x", "unwritten words here"),
+                             (4, "voice_commit", "gone", "pasted text", "unverified")])
             docs, left_out = mod.mine_phone_telemetry(db)
-        self.assertEqual([["typed", "here"], ["swiped", "and", "dictated", "words"]], [d[1] for d in docs])
-        self.assertEqual({"no_session": {"texts": 1, "words": 4}, "practice_or_own_app": {"texts": 2, "words": 6},
+        self.assertEqual([["typed", "here"], ["long", None, None, None], ["hello", "swiped", "and", "dictated", "words"]],
+                         [d[1] for d in docs])
+        self.assertEqual({"no_session": {"texts": 1, "words": 3}, "practice_or_own_app": {"texts": 2, "words": 5},
                           "spans_the_window": {"texts": 0, "words": 0},
-                          "more_letters_than_entered": {"texts": 1, "words": 5}}, left_out)
+                          "nothing_the_keyboard_wrote": {"texts": 1, "words": 2},
+                          "words_the_keyboard_did_not_write": {"texts": 1, "words": 3}}, left_out)
+
+    def test_the_import_keeps_what_the_phones_model_keeps_from_the_shared_fixture(self):
+        fixture = json.loads((mod.REPO_ROOT / "eval" / "written-words-fixture.json").read_text(encoding="utf-8"))
+        sessions, drafts, corrections, expected = [], [], [], {}
+        for session in fixture["sessions"]:
+            sid = session["id"]
+            sessions.append((sid, sid * 10, None, None, session["keys"]))
+            corrections += [(sid, kind, None, after, outcome) for kind, after, outcome in session["writes"]]
+            for text in session["texts"]:
+                drafts.append((len(drafts) + 1, sid, text["message"], "draft", text["text"]))
+                if "kept" in text:
+                    expected[text["message"]] = text["kept"]
+                else:
+                    expected.pop(text["message"], None)
+        with tempfile.TemporaryDirectory() as temp:
+            docs, _ = mod.mine_phone_telemetry(phone_db(Path(temp), sessions, drafts, corrections))
+        # A text of which the keyboard wrote nothing is no document.
+        self.assertEqual({m: kept for m, kept in expected.items() if any(kept)},
+                         {doc_id.removeprefix("phone:msg:"): [t and t.lower() for t in toks] for doc_id, toks, _ in docs})
+
+    def test_the_import_reads_the_phones_list_of_corrections_that_write(self):
+        model = (mod.REPO_ROOT / "app/src/main/java/com/fuseki/mcpheekeyboard/suggest/PersonalTypingModel.kt").read_text()
+        listed = model.split("val WRITTEN_KINDS = listOf(", 1)[1].split(")", 1)[0]
+        self.assertEqual(list(mod.WRITTEN_KINDS), re.findall(r'"([a-z_]+)"', listed))
 
     def test_a_message_typed_across_the_cutoff_is_in_neither_window(self):
         with tempfile.TemporaryDirectory() as temp:

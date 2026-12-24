@@ -55,7 +55,7 @@ class SwipeEngineCoordinatorTest {
 
     private fun buildPersonalModel(word: String): PersonalTypingModel =
         PersonalTypingModel.Builder(isVerifiedWord = { true }).apply {
-            repeat(5) { addSessionText(word) }
+            repeat(5) { addTypedText(word) }
         }.build()
 
     @Test

@@ -1,0 +1,22 @@
+{
+  "about": "Phone texts and what the keyboard wrote in their sessions. `kept` lists what both the import (scripts/backfill-personal-dict.py) and the phone's model (PersonalTypingModel) learn from each text, null where the keyboard did not write the word. `keys` are typed key by key: a letter is a tap, \\b a Backspace, \\n Enter, anything else a Space or punctuation press. A write is [kind, after_word, outcome]. Each text is a draft of its message; a text without `kept` is replaced by a later draft of its message, and only the last is learned.",
+  "sessions": [
+    {"id": 1, "keys": "typed here", "writes": [],
+     "texts": [{"message": "typed", "text": "typed here", "kept": ["typed", "here"]}]},
+    {"id": 2, "keys": "long ", "writes": [],
+     "texts": [{"message": "reopened", "text": "long document opened again", "kept": ["long", null, null, null]}]},
+    {"id": 3, "keys": "hello ", "writes": [["swipe_commit", "swiped", "applied"], ["voice_commit", "and dictated words", "applied"]],
+     "texts": [{"message": "dictated", "text": "hello swiped and dictated words", "kept": ["hello", "swiped", "and", "dictated", "words"]}]},
+    {"id": 4, "keys": "gone\b\b\b\bpasted\b\b\b\b\b\b", "writes": [],
+     "texts": [{"message": "pasted", "text": "pasted text", "kept": [null, null]}]},
+    {"id": 5, "keys": "the the.", "writes": [],
+     "texts": [{"message": "repeated", "text": "the the the", "kept": ["the", "the", null]}]},
+    {"id": 6, "keys": "teh ", "writes": [["auto_correct", "the", "applied"], ["fix_all_accepted", "start of everything", "applied"],
+                                          ["suggestion_ignored", "start", "applied"], ["voice_commit", "everything", "unverified"]],
+     "texts": [{"message": "fixed", "text": "the start of everything", "kept": ["the", null, null, null]}]},
+    {"id": 7, "keys": "seen then\n", "writes": [],
+     "texts": [{"message": "continued", "text": "seen then"}]},
+    {"id": 8, "keys": "more", "writes": [],
+     "texts": [{"message": "continued", "text": "seen then more", "kept": ["seen", "then", "more"]}]}
+  ]
+}

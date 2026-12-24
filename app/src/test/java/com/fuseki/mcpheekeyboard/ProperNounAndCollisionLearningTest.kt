@@ -103,11 +103,11 @@ class ProperNounAndCollisionLearningTest {
         }
         val freshSuggester = newSuggester()
         val builder = PersonalTypingModel.Builder { w -> freshSuggester.isVerifiedWord(w) }
-        builder.addSessionText("I watched SpaceX launch today", 1L, PersonalTypingModel.TextSource.SESSION_FINAL_TEXT)
-        builder.addSessionText("Then SpaceX landed boosters cleanly", 2L, PersonalTypingModel.TextSource.SESSION_FINAL_TEXT)
-        builder.addSessionText("Every SpaceX rocket uses GPT-6 telemetry", 3L, PersonalTypingModel.TextSource.SESSION_FINAL_TEXT)
-        builder.addSessionText("Our GPT-6 notes mention O'Brien", 4L, PersonalTypingModel.TextSource.SESSION_FINAL_TEXT)
-        builder.addSessionText("Testing GPT-6 performance with SpaceX", 5L, PersonalTypingModel.TextSource.SESSION_FINAL_TEXT)
+        builder.addTypedText("I watched SpaceX launch today", 1L, PersonalTypingModel.TextSource.SESSION_FINAL_TEXT)
+        builder.addTypedText("Then SpaceX landed boosters cleanly", 2L, PersonalTypingModel.TextSource.SESSION_FINAL_TEXT)
+        builder.addTypedText("Every SpaceX rocket uses GPT-6 telemetry", 3L, PersonalTypingModel.TextSource.SESSION_FINAL_TEXT)
+        builder.addTypedText("Our GPT-6 notes mention O'Brien", 4L, PersonalTypingModel.TextSource.SESSION_FINAL_TEXT)
+        builder.addTypedText("Testing GPT-6 performance with SpaceX", 5L, PersonalTypingModel.TextSource.SESSION_FINAL_TEXT)
         val learnedModel = builder.build()
 
         assertTrue("SpaceX must be learned organically", "spacex" in learnedModel.learnedWords)
@@ -275,7 +275,7 @@ class ProperNounAndCollisionLearningTest {
         val suggester = newSuggester()
         val builder = PersonalTypingModel.Builder { w -> suggester.isVerifiedWord(w) }
         var sid = 0L
-        fun add(text: String) = builder.addSessionText(text, ++sid, PersonalTypingModel.TextSource.SESSION_FINAL_TEXT)
+        fun add(text: String) = builder.addTypedText(text, ++sid, PersonalTypingModel.TextSource.SESSION_FINAL_TEXT)
         // Capitalized only where a sentence starts, lowercase elsewhere: no casing of its own.
         add("Zorvex is ready now")
         add("Done. Zorvex works again")
@@ -302,7 +302,7 @@ class ProperNounAndCollisionLearningTest {
         val builder = PersonalTypingModel.Builder { w -> suggester.isVerifiedWord(w) }
         var sid = 0L
         fun add(text: String, caps: PersonalTypingModel.FieldCaps = PersonalTypingModel.FieldCaps.SENTENCES) =
-            builder.addSessionText(text, ++sid, PersonalTypingModel.TextSource.SESSION_FINAL_TEXT, fieldCaps = caps)
+            builder.addTypedText(text, ++sid, PersonalTypingModel.TextSource.SESSION_FINAL_TEXT, fieldCaps = caps)
         // A removed link does not make the next word a sentence start.
         add("https://example.test Quillon arrived")
         add("https://example.test/a Quillon left early")
