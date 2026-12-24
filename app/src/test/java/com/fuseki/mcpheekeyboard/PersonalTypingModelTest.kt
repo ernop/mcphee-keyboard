@@ -327,8 +327,9 @@ class PersonalTypingModelTest {
         assertEquals(model.learnedWords, train().learnedWords)
         val geom = com.fuseki.mcpheekeyboard.ui.KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.COMPACT_16)
         tap.updateLayoutGeometry(geom)
-        val code = "glimmerbox".map { geom.mergedGroupOf(it)[0] }.joinToString("")
-        assertTrue(tap.suggestForBoundary(code).any { it.word == "glimmerbox" && !it.autoCommit })
+        val code = "glimmerbox".map { geom.tapLetterOf(it) }.joinToString("")
+        // Its keys spell no other word, so Space writes it, as it writes any other word.
+        assertTrue(tap.suggestForBoundary(code).first().let { it.word == "glimmerbox" && it.autoCommit })
         tap.updateUserLists(listOf("GlimmerBox"), emptyList())
         assertTrue(tap.isVerifiedWord("glimmerbox"))
         assertEquals("GlimmerBox", tap.suggestForBoundary(code).first().word)

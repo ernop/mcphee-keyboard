@@ -35,9 +35,7 @@ class ProperNounAndCollisionLearningTest {
         val pts = ArrayList<SwipePoint>(word.length)
         for (ch in word.lowercase()) {
             val idx = ch - 'a'
-            val group = geom.mergedGroupOf(ch)
-            val rep = group.firstOrNull() ?: ch
-            raw.append(rep)
+            raw.append(geom.tapLetterOf(ch))
             pts.add(SwipePoint(geom.keyX(idx), geom.keyY(idx)))
         }
         return raw.toString() to pts

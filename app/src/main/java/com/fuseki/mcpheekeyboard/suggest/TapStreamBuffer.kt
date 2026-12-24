@@ -16,14 +16,19 @@ class TapStreamBuffer(private val capacity: Int = 32) {
         val ch: Char,
         val point: SwipePoint?,
         val isSpace: Boolean,
-    )
+        /** Picked from the key's long-press popup, so it is the letter meant, not only the key's tap letter. */
+        val chosen: Boolean = false,
+    ) {
+        /** False when only the letter is known, and not how it was typed. */
+        val isKnown: Boolean get() = chosen || point != null
+    }
 
     private val entries = ArrayDeque<Entry>(capacity)
 
     val size: Int get() = entries.size
 
-    fun recordChar(ch: Char, point: SwipePoint?) {
-        append(Entry(ch = ch, point = point, isSpace = false))
+    fun recordChar(ch: Char, point: SwipePoint?, chosen: Boolean = false) {
+        append(Entry(ch = ch, point = point, isSpace = false, chosen = chosen))
     }
 
     fun recordSpace(point: SwipePoint? = null) {
@@ -37,6 +42,9 @@ class TapStreamBuffer(private val capacity: Int = 32) {
     }
 
     fun snapshot(): List<Entry> = ArrayList(entries)
+
+    /** The press behind each letter of [word], with the caret after its first [caret] letters. */
+    fun pressesOf(word: String, caret: Int = word.length): List<Entry> = pressesOf(entries, word, caret)
 
     /**
      * Returns the exact trailing `SwipePoint?` trace for [word] when the buffer's tail matches
@@ -52,6 +60,21 @@ class TapStreamBuffer(private val capacity: Int = 32) {
     }
 
     companion object {
+        /**
+         * The press behind each letter of [word], with the caret after its first [caret] letters. The
+         * last of [stream] are the presses before the caret as long as they match the word; the other
+         * letters are not known ([Entry.isKnown]).
+         */
+        fun pressesOf(stream: List<Entry>, word: String, caret: Int = word.length): List<Entry> {
+            val presses = MutableList(word.length) { Entry(ch = word[it], point = null, isSpace = false) }
+            var i = caret - 1
+            var press = stream.lastIndex
+            while (i >= 0 && press >= 0 && !stream[press].isSpace && stream[press].ch == word[i]) {
+                presses[i--] = stream[press--]
+            }
+            return presses
+        }
+
         fun traceForWord(stream: List<Entry>, word: String): List<SwipePoint?>? {
             val len = word.length
             if (len == 0 || stream.size < len) return null

@@ -193,10 +193,7 @@ class CommonNamesTest {
         // English words outside the 2005 en-30k slice ("rearrange", "backspace", "swipe",
         // "unplugged", "abbreviate", "screenshot", "autocorrect", "overseer").
         fun encodeC16(word: String): String = buildString(word.length) {
-            for (ch in word) {
-                val grp = c16Geom.mergedGroupOf(ch)
-                append(grp[0])
-            }
+            for (ch in word) append(c16Geom.tapLetterOf(ch))
         }
 
         for (target in listOf(

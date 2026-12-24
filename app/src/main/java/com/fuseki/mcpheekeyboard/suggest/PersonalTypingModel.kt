@@ -46,7 +46,18 @@ class PersonalTypingModel private constructor(
 
     fun displayForLearnedWord(wordLower: String): String? = learnedWordDisplay[wordLower]
 
-    /** Bayesian log-boost (in score bits to subtract) for words the user actually writes. */
+    /**
+     * How many bits likelier than in general English, where it has [rank], the user's own uses make
+     * [wordLower]. The uses and the general share of the word (about 1 / 8(rank + 10) of all words)
+     * are one estimate, in which general English counts as [GENERAL_ENGLISH_WORDS] words the user typed.
+     */
+    fun usageBits(wordLower: String, rank: Int, leastUses: Int = 0): Float {
+        val uses = maxOf(unigramCounts[wordLower] ?: 0, leastUses)
+        if (uses == 0) return 0f
+        return (ln(1.0 + uses * 8.0 * (rank + 10) / GENERAL_ENGLISH_WORDS) / ln(2.0)).toFloat()
+    }
+
+    /** Bayesian log-boost (in score bits to subtract) for words the user actually writes, as swipes score them. */
     fun unigramBoostBits(wordLower: String): Float {
         val c = unigramCounts[wordLower] ?: return 0f
         if (c <= 0) return 0f
@@ -557,6 +568,9 @@ class PersonalTypingModel private constructor(
 
         private val MASH = Regex("""(.)\1\1""")
         private val json = Json { ignoreUnknownKeys = true }
+        // Any value from 3,000 to 30,000 predicts the user's later words within 0.1 bit of the best one, and
+        // 20,000 and 40,000 decode the same number of them right on Classic and Astra (replay of 2026-12-23).
+        private const val GENERAL_ENGLISH_WORDS = 20_000.0
         private const val MAX_UNIGRAM_BOOST = 2.4f
         private const val MAX_BIGRAM_BOOST = 2.6f
         private const val MAX_CONFUSION_DISCOUNT = 0.65f

@@ -137,6 +137,15 @@ accepted from the earlier text. Limits: taps are at key centers with no touch er
 boards with small keys; the phone's own corrections are not in the model; which spellings are words is
 judged by the rule above on all the text; no mail was available.
 
-An accepted word that equals the raw letters of a merged board is written without a check, so it can
-displace a common word: on Astra `heh` replaced `hey`. Until that is fixed in `TapWordSuggester`, such
-words belong in `exclude` in `overrides.json`.
+The table was made before saved words competed with the other words of their keys (next section).
+
+## Words on keys that carry several letters
+
+A tap on a key with several letters types the same letter of that key whichever was meant (`h` for Astra's
+`y`, `u` and `h`). The letters typed then name keys and are no evidence of a word. Space weighs every word
+those keys spell on the same evidence: how common it is in English and in the user's own writing
+(`PersonalTypingModel.usageBits`), and the words around it. This holds for
+
+- a saved or learned word that equals the letters typed. Until 2026-12-23 it always won, so a saved `heh`
+  kept `hey` from being written on Astra. A saved word counts as used at least once.
+- a word typed in capitals. On a board with one letter per key, capitals stay as typed.
