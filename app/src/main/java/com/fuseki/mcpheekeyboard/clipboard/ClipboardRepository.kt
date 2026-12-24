@@ -329,9 +329,9 @@ class ClipboardRepository private constructor(context: Context) {
         }.getOrNull()
     }
 
+    /** Counts as a new copy, which moves the image to the top: only the newest unpinned images are kept. */
     fun copyImageToSystemClipboard(uri: Uri) {
         systemClipboard.setPrimaryClip(ClipData.newUri(appContext.contentResolver, "McPhee Image", uri))
-        systemClipboard.primaryClipDescription?.let { lastCopy.markSeen(it.timestamp, uri.toString()) }
     }
 
     /**

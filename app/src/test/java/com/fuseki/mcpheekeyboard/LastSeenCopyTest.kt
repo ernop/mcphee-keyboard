@@ -53,7 +53,7 @@ class LastSeenCopyTest {
         )
         assertEquals(listOf("clip.description.timestamp, uriKey"), marks("suspend fun capturePrimaryImageNow("))
         assertEquals(listOf("live.description.timestamp, content"), marks("fun copyToSystemClipboard("))
-        val image = body("fun copyImageToSystemClipboard(")
-        assertTrue(image.indexOf("setPrimaryClip(") in 0 until image.indexOf("lastCopy.markSeen("))
+        // An image used from the history has to be taken as a new copy: only the newest ones are kept.
+        assertFalse("markSeen" in body("fun copyImageToSystemClipboard("))
     }
 }
