@@ -573,6 +573,32 @@ class VoiceDictationControllerTest {
         assertEquals("kept text", bench.text)
         bench.controller.stop()
         assertEquals(listOf("kept text"), bench.insertedTexts)
+
+        // Nor is one that ends every pass at once, without listening and without words.
+        val ends = listOf<Bench.() -> Unit>({ mic.final(null) }, { mic.listener.onEndOfSegmentedSession() })
+        for (end in ends) {
+            val idle = Bench()
+            assertTrue(idle.controller.start())
+            idle.end()
+            assertTrue(idle.timers.isEmpty())
+            assertEquals(listOf(VoiceEnd.ERROR to "VOICE_NO_MATCH"), idle.ends)
+
+            val later = Bench().listening("kept text")
+            later.mic.final(null)
+            later.timers.removeLast().run()
+            later.end()
+            assertTrue(later.timers.isEmpty())
+            assertEquals(VoiceSessionState.INTERRUPTED to "kept text", later.state to later.text)
+        }
+
+        // Words prove that it listened, also when it never said so.
+        val quiet = Bench()
+        assertTrue(quiet.controller.start())
+        quiet.mic.final("one")
+        assertEquals(VoiceSessionState.REARMING, quiet.state)
+        quiet.timers.last().run()
+        quiet.mic.final("two")
+        assertEquals(VoiceSessionState.REARMING to "one two", quiet.state to quiet.text)
     }
 
     @Test

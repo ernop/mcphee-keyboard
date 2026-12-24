@@ -591,8 +591,13 @@ class VoiceDictationController internal constructor(
     }
 
     private fun handlePassEnd(finalText: String?) {
+        if (!finalText.isNullOrBlank()) noteListening()
         addUtterance(finalText)
-        if (sessionState == VoiceSessionState.FINISHING) endFinishing() else scheduleRearm(reason = "pass_end")
+        when {
+            sessionState == VoiceSessionState.FINISHING -> endFinishing()
+            micOpenedAtElapsedMs != null -> scheduleRearm(reason = "pass_end")
+            else -> fail("VOICE_NO_MATCH", "No speech recognized")
+        }
     }
 
     private fun handleRecognizerError(rawErrorCode: Int) {
@@ -604,13 +609,15 @@ class VoiceDictationController internal constructor(
                 keepPartial()
                 endFinishing()
             }
-            // A long pause: keep the session alive and rearm, as long as the recognizer actually
-            // listened (a service that never does would be restarted in a tight loop).
             isSilence && micOpenedAtElapsedMs != null -> scheduleRearm(reason = code)
             else -> fail(code, message)
         }
     }
 
+    /**
+     * A long pause ended the recognizer's pass, and the session goes on with another. Only after a
+     * pass that listened: a service that never does would be restarted in a tight loop.
+     */
     private fun scheduleRearm(reason: String) {
         closeRecognizer()
         restartCount++
