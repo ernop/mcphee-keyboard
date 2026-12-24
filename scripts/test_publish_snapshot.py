@@ -3,6 +3,7 @@
 
 No device takes part: a stand-in for adb sends the snapshot. Synthetic data only."""
 
+import io
 import os
 import shutil
 import sqlite3
@@ -11,11 +12,13 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 import publish_snapshot  # noqa: E402
 from test_eval_telemetry import create_v4_fixture_db  # noqa: E402
+from test_which_phone import CABLE, EMULATOR, NOT_ALLOWED, WIFI, WIFI_NAME  # noqa: E402
 
 PULLED = 1_765_000_000  # when the previous snapshot was pulled, in seconds
 
@@ -179,6 +182,10 @@ import hashlib, os, sqlite3, sys
 args = sys.argv[1:]
 with open(os.environ["ADB_LOG"], "a") as log:
     print(" ".join(args), file=log)
+if args == ["devices", "-l"]:
+    print("List of devices attached", os.environ["ADB_LISTS"], "", sep="\\n")
+    sys.exit()
+assert args.pop(0) == "-s" and args.pop(0)
 if args == ["get-state"]:
     print("device")
 elif args[:4] == ["exec-out", "content", "read", "--uri"] and os.environ.get("ADB_SAYS"):
@@ -213,17 +220,19 @@ class PullTelemetryTest(SnapshotFolder):
         adb.write_text(STAND_IN_ADB, encoding="utf-8")
         adb.chmod(0o755)
 
-    def start_pull(self, session_starts, bytes_lost=0, adb_says=""):
+    def start_pull(self, session_starts, bytes_lost=0, adb_says="", connections=(CABLE,), options=()):
         snapshot(self.new, session_starts)
+        env = {name: value for name, value in os.environ.items() if name != "ANDROID_SERIAL"}
         # Without --copy-only the script goes on to the word import, which reads this computer's own records.
         return subprocess.Popen(
-            ["bash", str(self.root / "scripts/pull-telemetry.sh"), "--copy-only"], stdout=subprocess.PIPE,
+            ["bash", str(self.root / "scripts/pull-telemetry.sh"), "--copy-only", *options], stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, text=True,
-            env={**os.environ, "ANDROID_HOME": str(self.root / "sdk"), "SNAPSHOT": str(self.new),
-                 "BYTES_LOST": str(bytes_lost), "ADB_LOG": str(self.root / "adb.log"), "ADB_SAYS": adb_says})
+            env={**env, "ANDROID_HOME": str(self.root / "sdk"), "SNAPSHOT": str(self.new),
+                 "BYTES_LOST": str(bytes_lost), "ADB_LOG": str(self.root / "adb.log"), "ADB_SAYS": adb_says,
+                 "ADB_LISTS": "\n".join(connections)})
 
-    def pull(self, session_starts, bytes_lost=0, adb_says=""):
-        running = self.start_pull(session_starts, bytes_lost, adb_says)
+    def pull(self, session_starts, **more):
+        running = self.start_pull(session_starts, **more)
         stdout, stderr = running.communicate()
         self.new.unlink()
         return subprocess.CompletedProcess(running.args, running.returncode, stdout, stderr)
@@ -236,7 +245,7 @@ class PullTelemetryTest(SnapshotFolder):
         with publish_snapshot.folder_lock(self.data):
             running = self.start_pull([100, 200])
             self.assertIn(f"Another telemetry pull into {self.data} is running", running.stdout.readline())
-            self.assertEqual(["get-state"], self.adb_calls())
+            self.assertEqual(["devices -l"], self.adb_calls())
             self.assertEqual([100], starts(self.latest))
         stdout, stderr = running.communicate()
         self.assertEqual(0, running.returncode, stderr)
@@ -269,6 +278,35 @@ class PullTelemetryTest(SnapshotFolder):
         self.assertEqual(["latest.db"], self.files())
         self.assertEqual([100], starts(self.latest))
         self.assertEqual([], [p.name for p in self.data.iterdir() if p.name.startswith((".stream", ".snapshot"))])
+
+    def test_a_pull_reaches_a_phone_that_has_two_connections(self):
+        for connections, name in (((CABLE, WIFI), "MADEUPNUMBER1"), ((NOT_ALLOWED, WIFI), WIFI_NAME)):
+            with self.subTest(name=name):
+                done = self.pull([100], connections=connections)
+                self.assertEqual(0, done.returncode, done.stderr)
+                asked, read = self.adb_calls()
+                self.assertEqual("devices -l", asked)
+                self.assertTrue(read.startswith(f"-s {name} exec-out content read --uri "), read)
+                (self.root / "adb.log").unlink()
+
+    def test_a_pull_from_the_named_device_asks_for_no_other(self):
+        done = self.pull([100], connections=(CABLE, EMULATOR), options=["--device", "emulator-5554"])
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual({"-s emulator-5554"}, {" ".join(call.split()[:2]) for call in self.adb_calls()})
+
+    def test_the_word_import_goes_to_the_phone_of_the_copy(self):
+        import pull_snapshot
+        steps = []
+        with mock.patch.object(pull_snapshot, "DATA_DIR", self.data), \
+                mock.patch.object(pull_snapshot, "which_phone", return_value=WIFI_NAME) as asked, \
+                mock.patch.object(pull_snapshot, "pull") as pull, \
+                mock.patch.object(pull_snapshot, "run_script", lambda path, argv: steps.append((path.name, argv))), \
+                mock.patch.object(sys, "stdout", io.TextIOWrapper(io.BytesIO())):
+            self.assertEqual(0, pull_snapshot.main([]))
+        asked.assert_called_once_with(None)
+        self.assertEqual(WIFI_NAME, pull.call_args.args[0])
+        self.assertEqual(("backfill-personal-dict.py",
+                          ["--phone-db", str(self.latest), "--apply", "--device", WIFI_NAME]), steps[-1])
 
     def test_the_summary_and_the_word_import_run_in_the_pulls_own_process(self):
         # Killing the pull then ends them too, so none goes on after its lock is free.

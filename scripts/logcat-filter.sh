@@ -8,6 +8,7 @@ ROOT="$(dirname "$SCRIPT_DIR")"
 # shellcheck source=scripts/toolchain-env.sh
 source "$SCRIPT_DIR/toolchain-env.sh"
 init_android_toolchain --no-jdk
+use_phone
 
 LEVEL="${1:-D}"
 PACKAGE="com.fuseki.mcpheekeyboard"

@@ -149,3 +149,14 @@ init_android_toolchain() {
 
   export PATH="$extra_path:$PATH"
 }
+
+# All adb commands after this go to one phone: the one named in $1 or ANDROID_SERIAL, else the one that
+# which_phone.py finds. Call it after init_android_toolchain.
+use_phone() {
+  local python=(python3)
+  if _is_windows_bash; then
+    python=(py -3)  # python3 can be the Microsoft Store's stand-in there
+  fi
+  ANDROID_SERIAL="$("${python[@]}" "$ROOT/scripts/which_phone.py" "${1:-}")" || exit 1
+  export ANDROID_SERIAL
+}

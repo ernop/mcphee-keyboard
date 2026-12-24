@@ -37,6 +37,7 @@ PY
 # shellcheck source=scripts/toolchain-env.sh
 source "$SCRIPT_DIR/toolchain-env.sh"
 init_android_toolchain
+use_phone
 
 adb exec-in "run-as $PKG sh -c 'cat > files/settings.json.tmp && chmod 600 files/settings.json.tmp && mv files/settings.json.tmp files/settings.json'" < "$SRC"
 echo "Pushed settings.json to device app-private storage."

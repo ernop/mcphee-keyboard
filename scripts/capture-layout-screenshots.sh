@@ -15,11 +15,7 @@ cd "$ROOT"
 # shellcheck source=scripts/toolchain-env.sh
 source "$SCRIPT_DIR/toolchain-env.sh"
 init_android_toolchain
-
-if ! adb get-state >/dev/null 2>&1; then
-  echo "ERROR: No Android device connected over ADB." >&2
-  exit 1
-fi
+use_phone
 
 mkdir -p "$OUT_DIR"
 

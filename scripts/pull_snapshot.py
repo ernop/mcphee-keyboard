@@ -28,6 +28,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 import publish_snapshot  # noqa: E402
 from snapshot_stream import SnapshotStreamError, split_snapshot_stream  # noqa: E402
+from which_phone import NoPhone, which_phone  # noqa: E402
 
 DATA_DIR = SCRIPT_DIR.parent / "eval" / "data"
 AUTHORITY = "com.fuseki.mcpheekeyboard.telemetry"
@@ -65,14 +66,14 @@ def verify(db: Path, header: dict) -> str:
         sha[:12], *found)
 
 
-def pull(adb: list, lock: publish_snapshot.HeldLock) -> None:
+def pull(phone: str, lock: publish_snapshot.HeldLock) -> None:
     req_id = secrets.token_hex(12)
     stream = DATA_DIR / f".stream-{req_id}.tmp"
     new_db = DATA_DIR / f".snapshot-{req_id}.db.tmp"
     try:
         with open(stream, "wb") as out:
             # `exec-out` keeps the stream binary-safe; Git Bash's own programs would rewrite the URI as a path.
-            done = subprocess.run([*adb, "exec-out", "content", "read", "--uri",
+            done = subprocess.run(["adb", "-s", phone, "exec-out", "content", "read", "--uri",
                                    f"content://{AUTHORITY}/snapshot/{req_id}"],
                                   stdout=out, stderr=subprocess.PIPE, env={**os.environ, "MSYS_NO_PATHCONV": "1"})
         if done.returncode:
@@ -103,26 +104,27 @@ def run_script(path: Path, argv: List[str]) -> int:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("-d", "--device", help="the device's ADB serial, when more than one is connected")
+    parser.add_argument("-d", "--device", help="the device's ADB serial, else which_phone.py finds the phone")
     parser.add_argument("--show-samples", action="store_true", help="passed to eval-telemetry.py")
     parser.add_argument("--copy-only", action="store_true",
                         help="stop after the copy: no summary, and the phone stays unchanged")
     args = parser.parse_args(argv)
     sys.stdout.reconfigure(line_buffering=True)  # in order with the steps' own output
-    adb = ["adb", *(["-s", args.device] if args.device else [])]
-    if subprocess.run([*adb, "get-state"], capture_output=True).returncode:
-        print("ERROR: No Android device connected over ADB.", file=sys.stderr)
+    try:
+        phone = which_phone(args.device)
+    except NoPhone as e:
+        print(f"ERROR: {e}", file=sys.stderr)
         return 1
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     latest = str(DATA_DIR / "latest.db")
     steps = [] if args.copy_only else [
         (SCRIPT_DIR / "eval-telemetry.py", [latest, *(["--show-samples"] if args.show_samples else [])]),
         (SCRIPT_DIR / "backfill-personal-dict.py",
-         ["--phone-db", latest, "--apply", *(["--device", args.device] if args.device else [])]),
+         ["--phone-db", latest, "--apply", "--device", phone]),
     ]
     with publish_snapshot.folder_lock(DATA_DIR) as lock:
         try:
-            pull(adb, lock)
+            pull(phone, lock)
         except (PullError, SnapshotStreamError, publish_snapshot.NotStandalone) as e:
             print(f"ERROR: {e}", file=sys.stderr)
             return 1

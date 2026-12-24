@@ -32,13 +32,14 @@ from typing import Counter, Dict, FrozenSet, Iterable, List, NamedTuple, Optiona
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import word_evidence  # noqa: E402
+from which_phone import NoPhone, which_phone  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ASSETS_DIR = REPO_ROOT / "app" / "src" / "main" / "assets"
 DEFAULT_PC_DB = Path.home() / ".local" / "share" / "mcphee-pc-telemetry" / "pc_telemetry.db"
 DEFAULT_PHONE_DB = REPO_ROOT / "eval" / "data" / "latest.db"
 DEFAULT_OUT_DIR = Path.home() / ".local" / "state" / "mcphee-personal-backfill"
-DEVICE: Optional[str] = None  # adb serial, set by --device
+DEVICE: Optional[str] = None  # adb's name for the phone, once main has asked for it
 SYNC_URI = "content://com.fuseki.mcpheekeyboard.personal_sync"
 GMAIL_SENT_QUERY = "in:sent"
 
@@ -1086,7 +1087,7 @@ def typed_language_payload(plan: Dict[str, object], mail_docs: Iterable[Doc]) ->
 
 
 def adb_command(*args: str) -> List[str]:
-    return ["adb", *(["-s", DEVICE] if DEVICE else []), *args]
+    return ["adb", "-s", DEVICE, *args]
 
 
 def push_typed_language(payload: bytes) -> str:
@@ -1154,7 +1155,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                         help="Fetch sent Gmail again even when the private cache covers --gmail-sent-max")
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR, help="Private staging directory (0600)")
     parser.add_argument("--sync-contacts", action="store_true", help="Also invoke on-device Android Contacts sync")
-    parser.add_argument("--device", help="adb serial, when several devices are connected")
+    parser.add_argument("--device", help="adb serial, else which_phone.py finds the phone")
     parser.add_argument("--apply", action="store_true", help="Import selected entries into connected Android device")
     parser.add_argument("--remove-word", action="append", default=[], metavar="WORD",
                         help="Only remove this saved word from the phone, for good (repeatable)")
@@ -1162,7 +1163,12 @@ def main(argv: Optional[List[str]] = None) -> int:
                         help="Only save this word on the phone, spelled as given (repeatable)")
     args = parser.parse_args(argv)
     global DEVICE
-    DEVICE = args.device
+    if args.apply or args.remove_word or args.save_word:
+        try:
+            DEVICE = which_phone(args.device)
+        except NoPhone as e:
+            print(f"ERROR: {e}", file=sys.stderr)
+            return 1
     if args.remove_word or args.save_word:
         print(edit_words(args.remove_word, args.save_word))
         return 0

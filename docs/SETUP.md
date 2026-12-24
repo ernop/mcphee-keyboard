@@ -41,6 +41,13 @@ then run:
 ./scripts/deploy.sh --full
 ```
 
+All scripts take the phone on the cable, else the only one connected
+(`scripts/which_phone.py`). A phone on the cable and on Wi-Fi at once is two devices
+to `adb`, so a plain `adb` command like those below fails with "more than one
+device/emulator"; `adb -d` is the cable. The scripts take the cable then, or the
+phone's Wi-Fi when it has not allowed this PC on the cable. `ANDROID_SERIAL=<name>`
+before a script chooses another device, as does `--device <name>` where a script has it.
+
 `--full` builds, installs (`adb install -r`), enables and selects
 `com.fuseki.mcpheekeyboard/.KeyboardService`, disables Android's system spell
 checker (`spell_checker_enabled 0` so Gboard and Android's `"Add to dictionary"`

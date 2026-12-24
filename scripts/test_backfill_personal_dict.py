@@ -500,7 +500,7 @@ class BackfillPersonalDictTest(unittest.TestCase):
             pc = pc_db(Path(temp), texts=["correct horse battery staple\nthe door opens", "glimmerbox zorvexa now"] * 3,
                        edits=[("glimerbox", "glimmerbox")])
             with mock.patch.object(mod, "apply_to_device", lambda payload, *a, **k: sent.append(payload) or {}), \
-                    mock.patch("builtins.print"):
+                    mock.patch.object(mod, "which_phone", return_value="serial1"), mock.patch("builtins.print"):
                 self.assertEqual(0, mod.main(["--pc-db", str(pc), "--phone-db", str(phone), "--out-dir", str(out),
                                               "--gmail-sent-max", "0", "--apply"]))
             plan = json.loads((out / "latest-plan.json").read_text())
@@ -690,7 +690,8 @@ class BackfillPersonalDictTest(unittest.TestCase):
 
     def test_word_edits_only_touch_the_words_named(self):
         calls = []
-        with mock.patch.object(mod, "adb_content_call", lambda *a: calls.append(a) or "ok=true"):
+        with mock.patch.object(mod, "adb_content_call", lambda *a: calls.append(a) or "ok=true"), \
+                mock.patch.object(mod, "which_phone", return_value="serial1"), mock.patch.object(mod, "DEVICE", None):
             self.assertEqual(mod.main(["--remove-word", "typpo", "--remove-word", "wrnog", "--save-word", "Zorvexa"]), 0)
         self.assertEqual(calls, [("edit_words", [("remove", "s", "typpo,wrnog"), ("save", "s", "Zorvexa")])])
 
