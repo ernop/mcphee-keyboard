@@ -35,9 +35,7 @@ import com.fuseki.mcpheekeyboard.R
 import com.fuseki.mcpheekeyboard.image.HandwritingHandoff
 import com.fuseki.mcpheekeyboard.image.HandwritingOutputActivity
 import com.fuseki.mcpheekeyboard.knowledge.PersonalKnowledgeStore
-import com.fuseki.mcpheekeyboard.mcphee.McPheeAnalysis
 import com.fuseki.mcpheekeyboard.mcphee.McPheeIssue
-import com.fuseki.mcpheekeyboard.mcphee.McPheeOriginReport
 import com.fuseki.mcpheekeyboard.mcphee.McPheeRuntimeHolder
 import com.fuseki.mcpheekeyboard.mcphee.SpaceCleaner
 import kotlinx.coroutines.Dispatchers
@@ -78,9 +76,7 @@ class WritingComposerActivity : AppCompatActivity() {
     private var highlightMode: WritingHighlightMode = WritingHighlightMode.ISSUES
     private var showingArchive: Boolean = false
 
-    private var latestAnalysis: McPheeAnalysis? = null
-    private var latestAnalysisText: String = ""
-    private var latestOrigins: McPheeOriginReport? = null
+    private var findings: WriterFindings? = null
     private var analyzeJob: Job? = null
     private var autoArchiveJob: Job? = null
     private var suppressTextWatcher: Boolean = false
@@ -413,12 +409,9 @@ class WritingComposerActivity : AppCompatActivity() {
             val pair = makePill(mode.label, cardColor, textPrimary, bold = false, stroke = borderColor) {
                 highlightMode = mode
                 updateModePills()
-                if (mode == WritingHighlightMode.ORIGINS && latestOrigins == null) {
-                    scheduleAnalysis(delayMs = 0L)
-                } else {
-                    applyHighlightsToEditor()
-                    updateLegendText()
-                }
+                applyHighlightsToEditor()
+                updateLegendText()
+                if (findings.lacks(mode, editor.text)) scheduleAnalysis(delayMs = 0L)
             }
             modeBtns[mode] = pair
             lensRow.addView(pair.first, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(30)).apply {
@@ -765,9 +758,7 @@ class WritingComposerActivity : AppCompatActivity() {
                     null
                 }
                 if (editor.text?.toString() != text) return@launch
-                latestAnalysis = analysis
-                latestAnalysisText = text
-                if (origins != null) latestOrigins = origins
+                findings = WriterFindings(text, analysis, origins)
                 applyHighlightsToEditor()
                 updateStatsBadge()
                 updateLegendText()
@@ -788,8 +779,8 @@ class WritingComposerActivity : AppCompatActivity() {
         val spans = WritingSpanHighlighter.buildSpans(
             textLength = editable.length,
             mode = highlightMode,
-            analysis = latestAnalysis,
-            originReport = latestOrigins,
+            analysis = findings?.analysisOf(editable),
+            originReport = findings?.originsOf(editable),
         )
         for (sp in spans) {
             if (sp.start < 0 || sp.end > editable.length || sp.end <= sp.start) continue
@@ -817,12 +808,15 @@ class WritingComposerActivity : AppCompatActivity() {
             inspectorBar.visibility = View.GONE
             return
         }
-        val issues = latestAnalysis?.issues.orEmpty()
+        val snapshotText = editor.text.toString()
+        // After an edit the bar stays as it is until the new analysis.
+        val analysis = findings?.analysisOf(snapshotText) ?: return
+        val issues = analysis.issues
         if (issues.isEmpty()) {
             inspectorBar.visibility = View.GONE
             return
         }
-        val focused = WritingSpanHighlighter.issueAtCaret(latestAnalysis, caret) ?: issues.first()
+        val focused = WritingSpanHighlighter.issueAtCaret(analysis, caret) ?: issues.first()
         inspectorBar.visibility = View.VISIBLE
         inspectorLabel.text = "${focused.category.name.lowercase(Locale.US)}: ${focused.value.take(14)}"
         inspectorChipsRow.removeAllViews()
@@ -834,7 +828,6 @@ class WritingComposerActivity : AppCompatActivity() {
             }
         }.take(4)
 
-        val snapshotText = latestAnalysisText
         for (fix in fixes) {
             val expectedOrig = if (fix.start in 0..snapshotText.length && fix.end in fix.start..snapshotText.length) {
                 snapshotText.substring(fix.start, fix.end)
@@ -898,13 +891,18 @@ class WritingComposerActivity : AppCompatActivity() {
     }
 
     private fun jumpIssue(delta: Int) {
-        val target = WritingSpanHighlighter.stepIssue(latestAnalysis, editor.selectionStart, delta) ?: return
-        val len = editor.text?.length ?: 0
-        val s = target.start.coerceIn(0, len)
-        val e = target.end.coerceIn(s, len)
-        editor.requestFocus()
-        editor.setSelection(s, e)
-        updateInspectorForCaret(s)
+        lifecycleScope.launch {
+            // Right after an edit the positions are still being found.
+            analyzeJob?.join()
+            val analysis = findings?.analysisOf(editor.text)
+            val target = WritingSpanHighlighter.stepIssue(analysis, editor.selectionStart, delta) ?: return@launch
+            val len = editor.text.length
+            val s = target.start.coerceIn(0, len)
+            val e = target.end.coerceIn(s, len)
+            editor.requestFocus()
+            editor.setSelection(s, e)
+            updateInspectorForCaret(s)
+        }
     }
 
     private fun runFixAll() {
@@ -1091,7 +1089,7 @@ class WritingComposerActivity : AppCompatActivity() {
     private fun updateStatsBadge() {
         val text = editor.text?.toString().orEmpty()
         val words = WritingArchiveHelper.countWords(text)
-        val issueCount = latestAnalysis?.issues?.size ?: 0
+        val issueCount = findings?.issueCount ?: 0
         statsBadge.text = if (issueCount > 0) {
             "${words}w · $issueCount issue${if (issueCount == 1) "" else "s"}"
         } else {
@@ -1122,7 +1120,7 @@ class WritingComposerActivity : AppCompatActivity() {
         legendRow.text = when (highlightMode) {
             WritingHighlightMode.ISSUES -> "Colors: Red spelling · Amber grammar · Purple repeat · Teal space/caps · Blue unknown"
             WritingHighlightMode.ORIGINS -> {
-                val germ = latestOrigins?.germanicPercent?.let { " ($it% Germanic)" }.orEmpty()
+                val germ = findings?.originsOf(editor.text)?.germanicPercent?.let { " ($it% Germanic)" }.orEmpty()
                 "Origins$germ: Gold Germanic · Blue Romance/Latin · Green Greek · Purple other"
             }
             WritingHighlightMode.CLEAN -> "Clean review canvas (highlights off)"
