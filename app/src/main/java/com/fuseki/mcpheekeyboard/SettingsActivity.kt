@@ -248,6 +248,7 @@ class SettingsActivity : AppCompatActivity() {
         super.onRestoreInstanceState(state)
         isUpdatingAiFields = false
         if (state.containsKey(STATE_AI_KEY_ORIGIN)) apiKeyBoundOrigin = state.getString(STATE_AI_KEY_ORIGIN)
+        updateUnsavedGuard()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

@@ -93,6 +93,8 @@ class UnsavedProviderEntriesTest {
         assertTrue("askAboutUnsaved(" in body("private val unsavedGuard = "))
         val permission = body("override fun onRequestPermissionsResult(")
         assertTrue(Regex("""if \(.*!unsavedGuard\.isEnabled\) \{\s+finish\(\)""").containsMatchIn(permission))
+        // A screen that Android ended behind the permission question gets the answer before onResume.
+        assertTrue("updateUnsavedGuard()" in body("override fun onRestoreInstanceState("))
     }
 
     @Test
