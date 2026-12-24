@@ -65,8 +65,7 @@ updates the phone (`--no-word-sync` leaves it unchanged). The phone receives:
 `--remove-word WORD` and `--save-word WORD` only edit the words saved on the phone, as if done by
 hand there: a removed word is not imported again, and a saved one keeps the given capitals.
 
-The computer's recorder also sees passwords. A word alone on its line, or alone between tabs, is
-therefore never evidence, never counted and never sent.
+A word alone on its line, or alone between tabs, is never evidence, never counted and never sent.
 
 ### When a spelling counts as a word
 
@@ -118,17 +117,26 @@ outside the dictionaries as their own group and states how many typed words it l
 word the keyboard lacks lowers the score instead of vanishing from it. Quote this score, not
 one over dictionary words only, when comparing layouts or decoder changes.
 
-Result of 2026-12-23 for 3 days: 30,861 words typed, 29,079 scored (94.2%); left out are 899 with an
-apostrophe and 883 typos or unproven spellings. Share of words Space leaves as typed:
+**The script does not yet separate typed text from text that was already in the field.** The phone
+records a field's whole content, so one reopened document of 5,600 words entered the first result
+(2026-12-23) four times with 84 taps. That result is withdrawn. The figures below leave out field texts
+with more than 3 letters per tap, dictated ones excepted; that filter was applied by hand and is not in the script.
+
+Result of 2026-12-23 for 3 days: 8,330 words typed, 7,690 scored (92.3%); left out are 437 typos or
+unproven spellings and 203 with an apostrophe. Share of words Space leaves as typed:
 
 | Knowledge | Classic, all | Astra, all | Astra, other words |
 |---|---:|---:|---:|
-| Bundled dictionaries | 99.38% | 96.03% | 15.17% |
-| + accepted words | 99.70% | 96.44% | 57.30% |
-| + phone text | 99.67% | 96.76% | 57.02% |
-| + computer and mail counts | 99.67% | 97.08% | 57.30% |
+| Bundled dictionaries | 99.71% | 96.10% | 10.45% |
+| + accepted words | 99.88% | 96.61% | 79.10% |
+| + phone text | 99.83% | 97.10% | 76.12% |
+| + computer counts | 99.84% | 97.17% | 76.12% |
 
-"Other words" are 356 uses of 49 accepted words outside the dictionaries; 23 of the 49 could be
-accepted from the earlier text. Limits: taps are at key centers, no touch errors; the phone's own
-corrections, learned from telemetry, are not in the model; which spellings are words is judged by the
-rule above on all the text; mail counts as known beforehand because the cutoff does not apply to it.
+"Other words" are only 67 uses of 31 accepted words outside the dictionaries; 19 of the 31 could be
+accepted from the earlier text. Limits: taps are at key centers with no touch errors, which favors
+boards with small keys; the phone's own corrections are not in the model; which spellings are words is
+judged by the rule above on all the text; no mail was available.
+
+An accepted word that equals the raw letters of a merged board is written without a check, so it can
+displace a common word: on Astra `heh` replaced `hey`. Until that is fixed in `TapWordSuggester`, such
+words belong in `exclude` in `overrides.json`.
