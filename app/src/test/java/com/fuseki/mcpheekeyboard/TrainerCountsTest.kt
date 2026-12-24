@@ -393,6 +393,17 @@ class TrainerCountsTest {
     }
 
     @Test
+    fun everyLetterOfEveryLayoutHasItsKeyInTheStats() {
+        val pangram = "the quick brown fox jumps over the lazy dog"
+        for (design in QwertyDesign.entries) {
+            val stats = TrainerEngine.keyStats("tr_test1", listOf(Field(pangram, design).type(pangram).done()))
+            assertEquals(design.id, ('a'..'z').toSet(), stats.flatMap { it.keyLabel.toList() }.toSet())
+            assertEquals(design.id, 35, stats.sumOf { it.taps })
+            assertEquals(design.id, 0, stats.sumOf { it.misses })
+        }
+    }
+
+    @Test
     fun keysWithErrorsAreListedByLayout() {
         val a = QwertyDesign.COMPACT_16_ASTRA
         val b = QwertyDesign.QWERTY_CLASSIC
