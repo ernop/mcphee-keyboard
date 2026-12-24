@@ -43,15 +43,25 @@ class EnterKeyActionTest {
     }
 
     @Test
-    fun aCorrectionThatLeftUnexpectedTextHoldsEveryEnterAction() {
+    fun aCorrectionThatLeftUnexpectedTextOrWasRefusedHoldsEveryEnterAction() {
+        // A refused edit whose read-back is missing may have deleted the word and written nothing.
         for (action in EnterKeyAction.entries) {
-            assertEquals("$action after a mismatch", Step.HOLD, action.stepAfter(ReplacementOutcome.MISMATCH))
+            for (outcome in listOf(ReplacementOutcome.MISMATCH, ReplacementOutcome.EDITOR_REJECTED)) {
+                assertEquals("$action after $outcome", Step.HOLD, action.stepAfter(outcome))
+            }
         }
     }
 
     @Test
-    fun aNewLineTypedWithTheCorrectionIsNotTypedAgain() {
-        for (outcome in listOf(ReplacementOutcome.APPLIED, ReplacementOutcome.UNREADABLE, ReplacementOutcome.AMBIGUOUS)) {
+    fun nothingIsSentAfterACorrectionNeverReadBack() {
+        assertEquals(Step.HOLD, EnterKeyAction.EDITOR_ACTION.stepAfter(ReplacementOutcome.UNREADABLE))
+        assertEquals(Step.HOLD, EnterKeyAction.KEY_EVENT.stepAfter(ReplacementOutcome.UNREADABLE))
+        assertEquals("the editor took the new line with it", Step.TYPED_WITH_CORRECTION, EnterKeyAction.NEWLINE.stepAfter(ReplacementOutcome.UNREADABLE))
+    }
+
+    @Test
+    fun aNewLineTypedWithAConfirmedCorrectionIsNotTypedAgain() {
+        for (outcome in listOf(ReplacementOutcome.APPLIED, ReplacementOutcome.AMBIGUOUS)) {
             assertEquals(Step.TYPED_WITH_CORRECTION, EnterKeyAction.NEWLINE.stepAfter(outcome))
             assertEquals("a send follows the correction", Step.RUN, EnterKeyAction.EDITOR_ACTION.stepAfter(outcome))
             assertEquals(Step.RUN, EnterKeyAction.KEY_EVENT.stepAfter(outcome))
@@ -59,9 +69,9 @@ class EnterKeyActionTest {
     }
 
     @Test
-    fun anUncorrectedWordOrAnEditThatChangedNothingLeavesEnterAsPlanned() {
+    fun anUncorrectedWordOrAFieldReadBackUnchangedLeavesEnterAsPlanned() {
         for (action in EnterKeyAction.entries) {
-            for (outcome in listOf(null, ReplacementOutcome.NO_OP, ReplacementOutcome.EDITOR_REJECTED)) {
+            for (outcome in listOf(null, ReplacementOutcome.NO_OP)) {
                 assertEquals("$action after $outcome", Step.RUN, action.stepAfter(outcome))
             }
         }

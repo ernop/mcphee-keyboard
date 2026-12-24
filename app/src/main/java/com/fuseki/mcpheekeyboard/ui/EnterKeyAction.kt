@@ -22,15 +22,23 @@ enum class EnterKeyAction {
         RUN,
         /** The new line went in with the correction. */
         TYPED_WITH_CORRECTION,
-        /** The field shows neither the word nor its correction, so nothing is sent or typed into it. */
+        /** The field is not known to hold the word or its correction, so nothing is sent or typed into it. */
         HOLD,
     }
 
-    /** [correction] is the correction's outcome, or null when the word was left as typed. */
-    fun stepAfter(correction: TextEditPlanner.ReplacementOutcome?): Step = when {
-        correction == TextEditPlanner.ReplacementOutcome.MISMATCH -> Step.HOLD
-        correction?.editorAccepted == true && this == NEWLINE -> Step.TYPED_WITH_CORRECTION
-        else -> Step.RUN
+    /**
+     * [correction] is the correction's outcome, or null when the word was left as typed. An action
+     * runs only on a field read back as corrected, unchanged, or one of the two; a refused edit
+     * whose read-back is missing may have deleted the word without writing its correction.
+     */
+    fun stepAfter(correction: TextEditPlanner.ReplacementOutcome?): Step = when (correction) {
+        null, TextEditPlanner.ReplacementOutcome.NO_OP -> Step.RUN
+        TextEditPlanner.ReplacementOutcome.APPLIED, TextEditPlanner.ReplacementOutcome.AMBIGUOUS ->
+            if (this == NEWLINE) Step.TYPED_WITH_CORRECTION else Step.RUN
+        // Accepted by the editor but never read back: the new line went in with it, and nothing is sent unread.
+        TextEditPlanner.ReplacementOutcome.UNREADABLE ->
+            if (this == NEWLINE) Step.TYPED_WITH_CORRECTION else Step.HOLD
+        TextEditPlanner.ReplacementOutcome.EDITOR_REJECTED, TextEditPlanner.ReplacementOutcome.MISMATCH -> Step.HOLD
     }
 
     companion object {

@@ -5978,8 +5978,10 @@ class KeyboardService :
 
         val enterApplied: Boolean
         if (step == EnterKeyAction.Step.HOLD) {
-            // The edit already showed its notice; a send would carry text nobody checked.
-            Log.w(TAG, "ENTER_HELD reason=correction_mismatch action=${enterAction.name}")
+            // A send would carry text nobody checked; a mismatch already showed its own notice.
+            Log.w(TAG, "ENTER_HELD outcome=${correction?.name} action=${enterAction.name}")
+            invalidateLocalTypingState()
+            if (correction != TextEditPlanner.ReplacementOutcome.MISMATCH) showTransientNotice("Correction not confirmed; Enter skipped")
             enterApplied = false
         } else if (step == EnterKeyAction.Step.TYPED_WITH_CORRECTION) {
             enterApplied = true
@@ -6034,7 +6036,7 @@ class KeyboardService :
             val upOk = ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
             enterApplied = downOk && upOk
         } else {
-            // A correction the editor refused or left unchanged moved nothing the local state knows.
+            // A correction read back unchanged left the local typing state ahead of the field.
             if (correction != null) invalidateLocalTypingState()
             if (localTypingSynced && !hasSelection) {
                 localPrevWord = null
