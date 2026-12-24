@@ -2,6 +2,7 @@ package com.fuseki.mcpheekeyboard.ui
 
 import com.fuseki.mcpheekeyboard.ui.KeyboardHitTester.PressCancelReason
 import com.fuseki.mcpheekeyboard.ui.KeyboardHitTester.PressRelease
+import kotlin.math.abs
 import kotlin.math.hypot
 
 /** The contact a press began with. */
@@ -138,20 +139,29 @@ internal sealed class PointerGestureState {
     }
 }
 
-/** The [characters] of an open long-press popup, in cells [cellWidth] wide from [firstCellLeft], and the selected one. */
+/**
+ * The [characters] of an open long-press popup, in cells [cellWidth] wide from [firstCellLeft], and the selected
+ * one: that at [defaultIndex], which the key stands for, until the finger leaves the place [openedAt] where it held
+ * the key by more than it wanders at rest ([slop]). Near the edge of the screen another cell may stand above it.
+ */
 internal class LongPressSelection(
     val characters: List<String>,
     private val firstCellLeft: Float,
     private val cellWidth: Float,
-    initialIndex: Int,
+    defaultIndex: Int,
+    private val openedAt: Float,
+    private val slop: Float,
 ) {
-    var index: Int = initialIndex
+    var index: Int = defaultIndex
         private set
+    private var following = false
 
     val selected: String get() = characters[index]
 
-    /** Selects the cell at [x], the nearest one past either end. True when the selection changed. */
+    /** Selects the cell at [x], the nearest one past either end, once the finger slides. True when the selection changed. */
     fun moveTo(x: Float): Boolean {
+        if (!following && abs(x - openedAt) <= slop) return false
+        following = true
         val next = ((x - firstCellLeft) / cellWidth).toInt().coerceIn(0, characters.lastIndex)
         if (next == index) return false
         index = next

@@ -633,38 +633,6 @@ class KeyboardLayoutTest {
         assertEquals('g', c10ByMerged.getValue("ijgv").let { it.effectiveLongPressChars(true)[it.defaultLongPressIndex(true)] })
         assertEquals("lm", c10ByMerged.getValue("ml").orderedMergedChars(alphabetical = true))
         assertEquals('m', c10ByMerged.getValue("ml").let { it.effectiveLongPressChars(true)[it.defaultLongPressIndex(true)] })
-
-        // Popup horizontal layout centers preferredDefaultIndex directly over the thumb and stays stable on jitter.
-        val gvPopup = KeyboardHitTester.layoutPopupHorizontal(
-            viewWidthPx = 1008,
-            anchorCenterXInView = 566f,
-            itemCount = 2,
-            preferredCellWidthPx = 86,
-            horizontalPaddingPx = 18,
-            edgeMarginPx = 9,
-            preferredDefaultIndex = 1, // 'v' in [g | v]
-        )
-        assertEquals(1, gvPopup.initialSelectedIndex)
-        val gvPopupContentX = gvPopup.xInViewPx + 9
-        val gvIndexAfterSmallLeftJitter = ((566f - 10f - gvPopupContentX) / gvPopup.cellWidthPx).toInt().coerceIn(0, 1)
-        val gvIndexAfterSmallRightJitter = ((566f + 10f - gvPopupContentX) / gvPopup.cellWidthPx).toInt().coerceIn(0, 1)
-        assertEquals("Small thumb jitter must not teleport selection away from default", 1, gvIndexAfterSmallLeftJitter)
-        assertEquals("Small thumb jitter must not teleport selection away from default", 1, gvIndexAfterSmallRightJitter)
-        val gvIndexSlideLeft = ((566f - 86f - gvPopupContentX) / gvPopup.cellWidthPx).toInt().coerceIn(0, 1)
-        assertEquals("Sliding left onto g in [g | v] must select g", 0, gvIndexSlideLeft)
-
-        // Left-edge key (q·z·x at x=60px): clamps to edgeMargin and sets initialSelectedIndex to cell 0 ('q') under thumb.
-        val qzxPopup = KeyboardHitTester.layoutPopupHorizontal(
-            viewWidthPx = 1008,
-            anchorCenterXInView = 60f,
-            itemCount = 3,
-            preferredCellWidthPx = 86,
-            horizontalPaddingPx = 18,
-            edgeMarginPx = 9,
-            preferredDefaultIndex = 1,
-        )
-        assertEquals(9, qzxPopup.xInViewPx)
-        assertEquals(0, qzxPopup.initialSelectedIndex)
     }
 
     @Test

@@ -84,7 +84,7 @@ class SlidPressTest {
 
     @Test
     fun aPopupOpenedAfterASlideKeepsTheChange() {
-        val selection = LongPressSelection(listOf("4"), firstCellLeft = 0f, cellWidth = 40f, initialIndex = 0)
+        val selection = LongPressSelection(listOf("4"), firstCellLeft = 0f, cellWidth = 40f, defaultIndex = 0, openedAt = 20f, slop = 8f)
         val press = pressAt(250f)
         assertFalse(LongPressPopupActive(press, selection).keyChanged)
         press.slideToKeyAt(350f)

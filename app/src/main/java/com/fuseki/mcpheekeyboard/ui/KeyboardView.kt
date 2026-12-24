@@ -15,6 +15,7 @@ import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.PopupWindow
@@ -1785,15 +1786,15 @@ class KeyboardView @JvmOverloads constructor(
         val density = resources.displayMetrics.density
         val padH = (4 * density).toInt()
         val edgeMargin = (4 * density).toInt()
-        val anchorX = lastX.coerceIn(rect.left, rect.right)
+        val defaultIndex = keyDef.defaultLongPressIndex(alphabeticalWithinKey)
         val popupLayout = KeyboardHitTester.layoutPopupHorizontal(
             viewWidthPx = width,
-            anchorCenterXInView = anchorX,
+            anchorCenterXInView = lastX.coerceIn(rect.left, rect.right),
             itemCount = chars.size,
             preferredCellWidthPx = (38 * density).toInt(),
             horizontalPaddingPx = padH * 2,
             edgeMarginPx = edgeMargin,
-            preferredDefaultIndex = keyDef.defaultLongPressIndex(alphabeticalWithinKey),
+            defaultIndex = defaultIndex,
         )
         val cellW = popupLayout.cellWidthPx
         val cellH = (44 * density).toInt()
@@ -1823,7 +1824,7 @@ class KeyboardView @JvmOverloads constructor(
         val y = (loc[1] + rect.top - totalH - 6 * density).toInt()
 
         longPressCells = cells
-        paintLongPressCells(popupLayout.initialSelectedIndex)
+        paintLongPressCells(defaultIndex)
 
         longPressPopup = PopupWindow(
             container,
@@ -1839,7 +1840,9 @@ class KeyboardView @JvmOverloads constructor(
             characters = chars,
             firstCellLeft = (popupLayout.xInViewPx + padH).toFloat(),
             cellWidth = cellW.toFloat(),
-            initialIndex = popupLayout.initialSelectedIndex,
+            defaultIndex = defaultIndex,
+            openedAt = lastX,
+            slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat(),
         )
     }
 
