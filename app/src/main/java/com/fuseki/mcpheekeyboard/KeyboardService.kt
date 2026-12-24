@@ -3973,6 +3973,8 @@ class KeyboardService :
         serviceScope.launch {
             try {
                 val plan = engine.planLocalFix(currentText, currentProfile)
+                // The field was left: its text, maybe private, must not be recorded with another field's.
+                if (currentInputConnection !== ic) return@launch
                 if (plan.text == currentText) return@launch
                 val opId = TelemetryIds.newOperationId("fa")
                 val applied = applyFullRewrite(ic, currentText, selStart, selEnd, plan.text, operationId = opId)
