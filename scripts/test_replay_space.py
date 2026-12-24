@@ -221,10 +221,14 @@ class WhatBecameOfAWordTest(RecordingTest):
         self.assertIn(("picked", "keybord", "keyboard"), found)
         self.assertEqual([("pic", "a suggestion completed an unfinished word")], left_out)
 
-    def test_a_missing_and_an_extra_space_are_classes_of_their_own(self):
-        self.phone.open().type("inthe <<<<<<in the ").type("key board " + "<" * 10 + "keyboard ")
-        self.assertEqual(([("joined", "inthe", "in the"), ("split", "key", "key"), ("split", "board", "board")], []),
-                         self.judged())
+    def test_a_missing_space_is_a_class_of_its_own(self):
+        self.phone.open().type("inthe <<<<<<in the ")
+        self.assertEqual(([("joined", "inthe", "in the")], []), self.judged())
+
+    def test_words_that_were_run_together_afterwards_are_left_out(self):
+        self.phone.open().type("we met them ").pauses(caret=3).type("<").pauses()
+        reason = "run together with another word in the end"
+        self.assertEqual(([("kept", "them", "them")], [("we", reason), ("met", reason)]), self.judged())
 
     def test_a_word_fixed_before_space_is_replayed_as_if_typed_on(self):
         self.phone.open().type("the wprd<<<ord is fibe<<ne ")

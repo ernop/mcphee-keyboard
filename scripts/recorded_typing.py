@@ -977,7 +977,7 @@ def judge_message(message: Message) -> List[Word]:
     for n, together in shares.items():
         if len(together) > 1:
             for w in together:
-                w.fate = "split"
+                w.fate = "run together"
     done = set()
     for w in sorted(deleted, key=lambda w: w.gone):
         if id(w) not in done:
@@ -989,7 +989,7 @@ def judge_message(message: Message) -> List[Word]:
         first = next((first_tries[n] for n in places if n in first_tries), None)
         if first is not None and w.first_ts >= first.gone:
             w.earlier = first
-        elif w.fate in ("retyped", "split") and w.gone is not None:
+        elif w.fate == "retyped":
             first_tries.setdefault(w.token, w)
             if " " in w.end:
                 first_tries.setdefault(w.token + 1, w)
@@ -1014,8 +1014,8 @@ def _retyped(word: Word, deleted: List[Word], chars, place, tokens) -> List[Word
 
 
 def _pair(old: List[Word], new: List[int], tokens: List[Token]) -> None:
-    """Gives the deleted words the new ones that can be the same words, keeping the order. Two old words
-    can become one (an extra Space) and one can become two (a missing Space), where that fits better.
+    """Gives the deleted words the new ones that can be the same words, keeping the order. One old word
+    can become two (a missing Space), where that fits better.
 
     Deleting goes back to the wrong word and typing goes on from there, so the words come again from the
     first one on. The first that does not ends the comparison, and at most one other word may slip in
@@ -1028,27 +1028,21 @@ def _pair(old: List[Word], new: List[int], tokens: List[Token]) -> None:
             for j in range(start, min(start + 2, len(new))):
                 w, text = old[i], tokens[new[j]].text
 
-                def offer(typed, meant, kind, words, used):
-                    off = w.board.slip(typed, meant) / max(len(letters(typed)), len(letters(meant)))
-                    value, rest = best[i + words, j + used]
-                    options.append((value + words - off - 0.1 * (j - start), ((kind, i, j), *rest)))
+                def offer(meant, used):
+                    off = w.board.slip(w.typed, meant) / max(len(letters(w.typed)), len(letters(meant)))
+                    value, rest = best[i + 1, j + used]
+                    options.append((value + 1 - off - 0.1 * (j - start), ((i, j, used), *rest)))
 
                 if w.board.related(w.typed, text):
-                    offer(w.typed, text, "retyped", 1, 1)
+                    offer(text, 1)
                 if j + 1 < len(new):
                     both = text + tokens[new[j + 1]].text
                     if w.board.related(w.typed, both) and w.board.slip(w.typed, both) < w.board.slip(w.typed, text):
-                        offer(w.typed, both, "joined", 1, 2)
-                if i + 1 < len(old):
-                    both = w.typed + old[i + 1].typed
-                    if w.board.related(both, text) and w.board.slip(both, text) < min(
-                            w.board.slip(w.typed, text), w.board.slip(old[i + 1].typed, text)):
-                        offer(both, text, "split", 2, 1)
+                        offer(both, 2)
             best[i, start] = max(options, key=lambda option: option[0])
-    for kind, i, j in best[0, 0][1]:
-        found = [tokens[n].text for n in new[j:j + 2 if kind == "joined" else j + 1]]
-        for w in old[i:i + 2 if kind == "split" else i + 1]:
-            w.fate, w.end, w.token = "split" if kind == "split" else "retyped", " ".join(found), new[j]
+    for i, j, used in best[0, 0][1]:
+        w = old[i]
+        w.fate, w.end, w.token = "retyped", " ".join(tokens[n].text for n in new[j:j + used]), new[j]
 
 
 # --- classes --------------------------------------------------------------------------------------------
@@ -1063,7 +1057,6 @@ CLASSES = {
     "fixed_inside": "letters were deleted and typed again before Space",
     "fixed_after": "Space left them and the word was changed afterwards",
     "joined": "a missing Space: two words typed as one",
-    "split": "an extra Space: one word typed as two",
 }
 
 
@@ -1146,8 +1139,8 @@ def classify(word: Word) -> Tuple[Optional[str], str]:
     if any(p is None or (p.x is None and not p.slid) for p in word.presses):
         return None, "some of its letters have no recorded press"
     stayed = same_word(end, written)
-    if word.fate == "split":
-        return ("split", typed) if word.how == "space" else (None, "a suggestion tapped for a part of a word")
+    if word.fate == "run together":
+        return None, "run together with another word in the end"
     if " " in end:
         return ("joined", end) if board.related(typed, end) else (None, "replaced by other words")
     if not stayed:
