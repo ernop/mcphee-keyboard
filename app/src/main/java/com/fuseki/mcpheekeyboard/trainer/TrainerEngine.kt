@@ -88,8 +88,8 @@ object TrainerEngine {
         val words: Int = 0,
         val wordsRight: Int = 0,
         /**
-         * Words the decoder had to read, which are those typed to the end, and how many of them Space
-         * alone gives as the target has them, whatever was tapped or taken back after that.
+         * Words that Space alone gives for what was typed to the end or swiped, and how many of them are
+         * right, whatever was tapped or taken back after that.
          */
         val wordsDecoded: Int = 0,
         val wordsDecodedRight: Int = 0,
@@ -426,31 +426,45 @@ object TrainerEngine {
         return h1 to h2
     }
 
-    /** Collects what is done on the keyboard while one prompt is shown. */
+    /** What was typed or swiped and what Space alone gives for it; not [whole] if a tap added the rest. */
+    private class Reading(val typed: String, val decoderWord: String, val offered: List<String>, val whole: Boolean)
+
+    private fun asTyped(text: String, whole: Boolean = true) = Reading(text, text, emptyList(), whole)
+
+    /** A word in the field and the readings it came from. Words that an edit split share theirs. */
+    private class FieldWord(val text: String, val history: List<Reading>, val tapped: Boolean, val typedIn: Boolean) {
+        /** Typing in a word makes it another one, until the letters that were read are back. */
+        val readings: List<Reading> get() = if (typedIn) history.filter { it.whole && it.typed == text } else history
+    }
+
+    private enum class Input { KEY, WORD, TAP }
+
+    /**
+     * Collects what is done on the keyboard while one prompt is shown. Each report comes with the field's
+     * text and caret before its edit, and the text of the next report shows what that edit did.
+     */
     class ItemInput(private val item: DrillItem) {
         private val keyOf = charToPrimaryKeyMap(item.design)
         private val targetKeys = physicalSignature(item.target, keyOf)
         private val letterPresses = ArrayList<LetterPress>()
         private val deletedKeys = ArrayList<Char>()
-        /** Every typed word as the decoder first read it, with what stands there now. */
-        private val finishedWords = ArrayList<TrainerLiveBridge.FinishedWord>()
-        private var typedSinceWord = false
+        private var words = emptyList<FieldWord>()
+        private var lastInput = Input.KEY
         private var characterPresses = 0
         private var backspaceTaps = 0
         private var backspaceRepeats = 0
         private var firstInputMs: Long? = null
         private var lastInputMs = 0L
 
-        /** [textBeforeCaret] is the field's text before this press changes it. */
-        fun onKey(key: TrainerLiveBridge.KeyInput, textBeforeCaret: String) {
+        fun onKey(key: TrainerLiveBridge.KeyInput, text: String, caret: Int) {
+            val textBeforeCaret = text.take(caret)
             // A Space before any text belongs to the item before, which a tapped suggestion ended.
             if (key.text == " " && textBeforeCaret.isBlank()) return
-            onInputAt(key.downMs)
+            onInput(Input.KEY, key.downMs, text)
             if (key.keyCode == KeyCode.DELETE) {
                 if (key.repeatIndex > 0) backspaceRepeats++ else backspaceTaps++
                 physicalSignature(textBeforeCaret.takeLast(1), keyOf).forEach(deletedKeys::add)
             }
-            if (key.keyCode == 0 || key.text.any { it.isLetterOrDigit() }) typedSinceWord = true
             if (key.text.isEmpty()) return
             characterPresses++
             val before = physicalSignature(textBeforeCaret, keyOf)
@@ -460,74 +474,98 @@ object TrainerEngine {
             }
         }
 
-        fun onWord(word: TrainerLiveBridge.FinishedWord) {
-            word.suggestionTapMs?.let(::onInputAt)
-            // With nothing typed since the last word, it is that word again and no new reading.
-            val last = finishedWords.lastOrNull()?.takeIf { !typedSinceWord && word.rawTyped.isNotEmpty() }
-            when (word.rawTyped) {
-                last?.committedText -> change(finishedWords.lastIndex, word.committedText, word.suggestionTapMs ?: last.suggestionTapMs)
-                // Backspace took the correction or the tapped suggestion back.
-                last?.rawTyped -> change(finishedWords.lastIndex, word.committedText, word.suggestionTapMs)
-                else -> addWord(word)
-            }
+        fun onWord(word: TrainerLiveBridge.FinishedWord, text: String, caret: Int) {
+            val tapped = word.suggestionTapMs != null
+            onInput(if (tapped) Input.TAP else Input.WORD, word.suggestionTapMs, text)
+            val before = bareWords(text.take(caret)).size
+            val typed = words.getOrNull(before - 1)?.takeIf { word.rawTyped.isNotEmpty() && it.text == bare(word.rawTyped) }
+            // The decoder may have read a part of the word only, such as what follows a hyphen.
+            if (typed == null && word.rawTyped.isNotEmpty()) return
+            // A word that is finished again was read before, unless the decoder changes it now.
+            val again = typed?.takeIf { it.readings.isNotEmpty() && (tapped || word.committedText == word.rawTyped) }
+            val whole = !tapped || !isBeginning(word.rawTyped, word.committedText)
+            val readings = again?.readings
+                ?: listOf(Reading(bare(word.rawTyped.ifEmpty { word.decoderWord }), word.decoderWord, word.offeredCandidates, whole))
+            val written = bareWords(word.committedText).map { FieldWord(it, readings, tapped || again?.tapped == true, typedIn = false) }
+            words = words.take(if (typed == null) before else before - 1) + written + words.drop(before)
         }
 
-        fun onReplacement(change: TrainerLiveBridge.ReplacedWord) {
-            onInputAt(change.tapMs)
-            val i = finishedWords.indexOfLast { it.committedText == change.from }
-            if (i >= 0) {
-                change(i, change.to, change.tapMs)
+        /** A tap that changes the text other than by finishing the word at the caret. */
+        fun onEditTap(tapMs: Long, text: String) = onInput(Input.TAP, tapMs, text)
+
+        private fun onInput(input: Input, atMs: Long?, text: String) {
+            readField(text)
+            lastInput = input
+            if (atMs == null) return
+            if (firstInputMs == null) firstInputMs = atMs
+            lastInputMs = maxOf(lastInputMs, atMs)
+        }
+
+        /** Brings [words] up to [text]. Where they differ, the last input changed the field. */
+        private fun readField(text: String) {
+            words = aligned(words, bareWords(text))
+        }
+
+        /** The words [to]: those that were there before as they are in [from], the others as the last input wrote them. */
+        private fun aligned(from: List<FieldWord>, to: List<String>): List<FieldWord> {
+            val start = from.zip(to).takeWhile { (old, new) -> old.text == new }.size
+            val end = from.drop(start).asReversed().zip(to.drop(start).asReversed()).takeWhile { (old, new) -> old.text == new }.size
+            val old = from.subList(start, from.size - end)
+            val new = to.subList(start, to.size - end)
+            // One tap can change several places. The nearest word that both have is between two of them.
+            val between = old.indices.flatMap { i -> new.indices.map { j -> i to j } }
+                .filter { (i, j) -> old[i].text == new[j] }
+                .minByOrNull { (i, j) -> i + j }
+            val changed = if (between == null || old.size == new.size) {
+                edited(old, new)
             } else {
-                // A swiped word, of which the decoder's reading is what the swipe wrote.
-                addWord(
-                    TrainerLiveBridge.FinishedWord(
-                        change.runId, change.layoutId, change.from, change.from, change.to, emptyList(), change.tapMs,
-                    ),
-                )
+                between.let { (i, j) -> edited(old.take(i), new.take(j)) + aligned(old.drop(i), new.drop(j)) }
             }
+            return from.take(start) + changed + from.takeLast(end)
         }
 
-        private fun addWord(word: TrainerLiveBridge.FinishedWord) {
-            finishedWords.add(word)
-            typedSinceWord = false
-        }
-
-        private fun change(i: Int, committedText: String, tapMs: Long?) {
-            finishedWords[i] = finishedWords[i].copy(committedText = committedText, suggestionTapMs = tapMs)
-        }
-
-        private fun onInputAt(ms: Long) {
-            if (firstInputMs == null) firstInputMs = ms
-            lastInputMs = maxOf(lastInputMs, ms)
+        /** The words [to] that the last input put in place of [from]. */
+        private fun edited(from: List<FieldWord>, to: List<String>): List<FieldWord> {
+            if (from.size == to.size && from.size > 1) {
+                return from.zip(to).flatMap { (old, new) -> if (old.text == new) listOf(old) else edited(listOf(old), listOf(new)) }
+            }
+            // A tap can also change a word before it is read, or insert one.
+            fun unread(text: String) = asTyped(text, whole = !isBeginning(from.joinToString(" ") { it.text }, to.joinToString(" ")))
+            val readings = when (lastInput) {
+                Input.KEY -> from.flatMap { it.history }
+                Input.WORD -> from.flatMap { it.readings }
+                Input.TAP -> from.flatMap { old -> old.readings.ifEmpty { listOf(unread(old.text)) } }.ifEmpty { listOf(unread("")) }
+            }
+            return to.map { FieldWord(it, readings.distinct(), tapped = lastInput == Input.TAP, typedIn = lastInput == Input.KEY) }
         }
 
         /** [typedText] is the final text without the Space that submitted it; empty when skipped. */
         fun outcome(typedText: String, isVerifiedWord: (String) -> Boolean): ItemOutcome {
+            readField(typedText)
             val targetWords = item.target.split(' ')
-            val typedWords = typedText.split(' ').filter { it.isNotEmpty() }
-            // How each word was finished; null for a word no decoding touched, which stands as typed.
-            // Of equal words, the one finished last is the last in the text.
-            val unmatched = finishedWords.flatMap { end -> end.committedText.split(' ').map { it to end } }.toMutableList()
-            val finished = typedWords.asReversed().map { w ->
-                unmatched.indexOfLast { it.first == bare(w) }.takeIf { it >= 0 }?.let { unmatched.removeAt(it).second }
-            }.asReversed()
-            val completed = finished.map { it != null && it.suggestionTapMs != null && isBeginning(it.rawTyped, it.committedText) }
-            val decoded = typedWords.indices.filterNot { completed[it] }
+            val typedWords = wordsOf(typedText)
+            // A word that Space did not end stands as it was typed.
+            val readings = words.map { word -> word.readings.ifEmpty { listOf(asTyped(word.text)) } }
+            val decoded = spaceGives(readings.flatten().distinct())
             val bareTargets = targetWords.map(::bare)
-            /** How word [i] was finished, if another word stands there now than the decoder read. */
-            fun changed(i: Int) = finished[i]?.takeIf { it.decoderWord != it.committedText }
+            val (asGiven, changed) = words.indices.partition { words[it].text in spaceGives(readings[it]) }
+            val left = bareTargets.toMutableList().apply { asGiven.forEach { remove(words[it].text) } }
+            // Right words for which Space alone gives another: the decoder did not get these targets right.
+            val corrected = changed.filter { left.remove(words[it].text) }
+            val decoderTargets = bareTargets.toMutableList().apply { corrected.forEach { remove(words[it].text) } }
             val typingMs = firstInputMs?.let { lastInputMs - it } ?: 0L
+            val only = words.flatMap { it.readings }.distinct().singleOrNull().takeIf { targetWords.size == 1 }
             return ItemOutcome(
                 item = item,
                 typedText = typedText,
-                cause = causeOf(typedText, targetWords, typedWords, finished, isVerifiedWord),
+                cause = causeOf(typedText, targetWords, typedWords, readings, isVerifiedWord),
                 counts = DrillCounts(
                     words = targetWords.size,
                     wordsRight = countIn(targetWords, typedWords),
                     wordsDecoded = decoded.size,
-                    wordsDecodedRight = countIn(bareTargets, decoded.map { changed(it)?.decoderWord ?: bare(typedWords[it]) }),
-                    fixesTapped = countIn(bareTargets, decoded.filter { changed(it)?.suggestionTapMs != null }.map { bare(typedWords[it]) }),
-                    completionsTapped = completed.count { it },
+                    wordsDecodedRight = countIn(decoderTargets, decoded),
+                    fixesTapped = corrected.count { i -> words[i].tapped && readings[i].any { it.whole } },
+                    completionsTapped = words.indices.count { i -> words[i].text.isNotEmpty() && readings[i].none { it.whole } },
                     // Text that no timed press or tap produced has no speed.
                     characters = if (typingMs > 0L) typedText.length else 0,
                     typingMs = typingMs,
@@ -541,31 +579,34 @@ object TrainerEngine {
                 ),
                 letterPresses = letterPresses.toList(),
                 deletedKeys = deletedKeys.toList(),
-                decoderWord = finished.singleOrNull()?.decoderWord,
-                offeredCandidates = finished.singleOrNull()?.offeredCandidates.orEmpty(),
+                decoderWord = only?.decoderWord?.ifEmpty { null },
+                offeredCandidates = only?.offered.orEmpty(),
             )
         }
+
+        private fun spaceGives(readings: List<Reading>): List<String> =
+            readings.filter { it.whole }.flatMap { bareWords(it.decoderWord) }
 
         /** The first cause in [MissCause] order that explains any wrong word of the item. */
         private fun causeOf(
             typedText: String,
             targetWords: List<String>,
             typedWords: List<String>,
-            finished: List<TrainerLiveBridge.FinishedWord?>,
+            readings: List<List<Reading>>,
             isVerifiedWord: (String) -> Boolean,
         ): MissCause {
-            val raw = typedWords.zip(finished) { word, end -> end?.rawTyped ?: word }
-            fun cause(target: String, typed: String, rawTyped: String, offered: List<String>) =
-                classifyOutcome(item.design, target, typed, rawTyped, offered, isVerifiedWord)
-            val whole = cause(item.target, typedText, raw.joinToString(" "), emptyList())
+            fun cause(target: String, typed: String, read: List<Reading>, offered: List<String>) =
+                classifyOutcome(item.design, target, typed, read.joinToString(" ") { it.typed }, offered, isVerifiedWord)
+            val whole = cause(item.target, typedText, readings.flatten().distinct(), emptyList())
             // The whole texts settle most cases, and are all there is to compare when words do not pair up.
             if (whole != MissCause.WRONG_KEY || targetWords.size != typedWords.size) return whole
             return targetWords.indices
                 .filter { targetWords[it] != typedWords[it] }
-                .minOf { cause(targetWords[it], typedWords[it], raw[it], finished[it]?.offeredCandidates.orEmpty()) }
+                .minOf { i -> cause(targetWords[i], typedWords[i], readings[i], readings[i].flatMap { it.offered }) }
         }
 
         private fun isBeginning(typed: String, word: String): Boolean {
+            if (typed.isEmpty()) return true
             val typedKeys = physicalSignature(typed, keyOf)
             val wordKeys = physicalSignature(word, keyOf)
             return typedKeys.length < wordKeys.length && wordKeys.startsWith(typedKeys)
@@ -595,6 +636,10 @@ object TrainerEngine {
 
     /** [word] without the punctuation around it, as the decoder sees it. */
     private fun bare(word: String): String = word.trim { !it.isLetterOrDigit() }
+
+    private fun wordsOf(text: String): List<String> = text.split(' ').filter { it.isNotEmpty() }
+
+    private fun bareWords(text: String): List<String> = wordsOf(text).map(::bare)
 
     /** How many of [wanted] are in [present], each of which counts once. */
     private fun countIn(wanted: List<String>, present: List<String>): Int {

@@ -294,12 +294,10 @@ class KeyboardService :
     private fun automaticWordFor(word: String): String =
         activeSuggestions.firstOrNull { it.autoCommit && prefsStore.autoCorrectEnabled }?.word ?: word
 
-    /** Reports a tap that puts [to] in place of [from], a word that stands in the field already. */
-    private fun publishTrainerReplacement(from: String, to: String) {
+    /** Reports a tap that changes the text other than by finishing the word at the caret. */
+    private fun publishTrainerEditTap() {
         val spec = activeTrainerSpec ?: return
-        TrainerLiveBridge.publishReplacement(
-            TrainerLiveBridge.ReplacedWord(spec.runId, spec.design.id, from, to, tapMs = SystemClock.uptimeMillis()),
-        )
+        TrainerLiveBridge.publishEditTap(TrainerLiveBridge.EditTap(spec.runId, spec.design.id, SystemClock.uptimeMillis()))
     }
 
     private var runtimeState: McPheeRuntimeHolder.RuntimeState = McPheeRuntimeHolder.RuntimeState()
@@ -1919,6 +1917,12 @@ class KeyboardService :
         )
         val offeredWords = candidates.map { it.word }
         val swipeOpId = TelemetryIds.newOperationId("sw")
+        publishTrainerWord(
+            rawTyped = "",
+            decoderWord = insertion.committedWord,
+            committedText = insertion.committedWord,
+            offered = offeredWords,
+        )
 
         discardUndo()
         lastAutoCorrectState = null
@@ -2454,8 +2458,8 @@ class KeyboardService :
         suppressSwipeClearUntilMs = SystemClock.uptimeMillis() + SWIPE_SELECTION_GRACE_MS
         // An alternative of the same length leaves the caret in place, so no selection update would expire the shadow.
         invalidateLocalTypingState()
+        publishTrainerEditTap()
 
-        publishTrainerReplacement(state.committedWord, word)
         if (state.wordStart != null && state.wordEnd != null) {
             val extracted = readExtractedText(ic)
             val currentText = extracted?.text?.toString()
@@ -2728,13 +2732,6 @@ class KeyboardService :
         val commit = (if (needsLeadingSpace) " " else "") + word + (if (addSpace) " " else "")
         val preCaret = snap.caret ?: currentKnownCollapsedCaret()
         val inFlightCarets = pendingExpectedSelections.toSet()
-        publishTrainerWord(
-            rawTyped = "",
-            decoderWord = "",
-            committedText = word,
-            offered = emptyList(),
-            suggestionTapMs = SystemClock.uptimeMillis(),
-        )
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
@@ -2742,6 +2739,13 @@ class KeyboardService :
         discardUndo()
         lastSwipeState = null
         lastAutoCorrectState = null
+        publishTrainerWord(
+            rawTyped = "",
+            decoderWord = "",
+            committedText = word,
+            offered = emptyList(),
+            suggestionTapMs = SystemClock.uptimeMillis(),
+        )
         clearActiveSuggestions()
         val expectedPostCaret = preCaret?.let { it + commit.length }
         suppressedReSuggest = if (addSpace) {
@@ -3004,7 +3008,7 @@ class KeyboardService :
         tapStream.clear()
         invalidateLocalTypingState()
         advanceWordBoundary()
-        publishTrainerReplacement(expectedTail, merged)
+        publishTrainerEditTap()
         val mergeEdit = replaceAroundCaretVerified(
             ic,
             TextEditPlanner.ReplacementExpectation(
@@ -7902,7 +7906,7 @@ class KeyboardService :
             replacement = replacement,
             baseOffset = extracted.startOffset,
         )
-        if (plan != null) publishTrainerReplacement(expectedOriginal, replacement)
+        publishTrainerEditTap()
         if (plan == null) {
             Log.w(TAG, "Skipped stale McPhee span edit")
             scheduleAnalyze(delayMs = 0L)
@@ -7953,6 +7957,7 @@ class KeyboardService :
             Log.w(TAG, "Skipped stale McPhee full rewrite")
             return false
         }
+        publishTrainerEditTap()
         val plan = TextEditPlanner.planReplacement(
             currentText = latest,
             caretStart = caretStart,

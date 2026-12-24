@@ -144,22 +144,22 @@ class TrainerEngineTest {
                 seen.add(word.committedText)
             }
 
-            override fun onTrainerReplacement(change: TrainerLiveBridge.ReplacedWord) {
-                seen.add(change.to)
+            override fun onTrainerEditTap(tap: TrainerLiveBridge.EditTap) {
+                seen.add("tap at ${tap.tapMs}")
             }
         }
         val key = TrainerLiveBridge.KeyInput("tr_1", "compact_16_astra", 'h'.code, "h", repeatIndex = 0, downMs = 1L)
         val word = TrainerLiveBridge.FinishedWord("tr_1", "compact_16_astra", "heae", "hear", "hear", listOf("hear", "year"), null)
-        val change = TrainerLiveBridge.ReplacedWord("tr_1", "compact_16_astra", "hear", "year", tapMs = 2L)
+        val tap = TrainerLiveBridge.EditTap("tr_1", "compact_16_astra", tapMs = 2L)
         fun publishAll() {
             TrainerLiveBridge.publishKey(key)
             TrainerLiveBridge.publishWord(word)
-            TrainerLiveBridge.publishReplacement(change)
+            TrainerLiveBridge.publishEditTap(tap)
         }
         TrainerLiveBridge.register(listener)
         publishAll()
         TrainerLiveBridge.unregister(listener)
         publishAll()
-        assertEquals(listOf("h", "hear", "year"), seen)
+        assertEquals(listOf("h", "hear", "tap at 2"), seen)
     }
 }

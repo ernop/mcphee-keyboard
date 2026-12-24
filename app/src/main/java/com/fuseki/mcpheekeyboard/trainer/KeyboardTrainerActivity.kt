@@ -142,17 +142,17 @@ class KeyboardTrainerActivity : AppCompatActivity(), TrainerLiveBridge.Listener 
 
     override fun onTrainerKey(key: TrainerLiveBridge.KeyInput) {
         if (!isForCurrentItem(key.runId, key.layoutId)) return
-        itemInput?.onKey(key, editDrillInput.text.toString().take(editDrillInput.selectionStart))
+        itemInput?.onKey(key, editDrillInput.text.toString(), editDrillInput.selectionStart)
     }
 
     override fun onTrainerWord(word: TrainerLiveBridge.FinishedWord) {
         if (!isForCurrentItem(word.runId, word.layoutId)) return
-        itemInput?.onWord(word)
+        itemInput?.onWord(word, editDrillInput.text.toString(), editDrillInput.selectionStart)
     }
 
-    override fun onTrainerReplacement(change: TrainerLiveBridge.ReplacedWord) {
-        if (!isForCurrentItem(change.runId, change.layoutId)) return
-        itemInput?.onReplacement(change)
+    override fun onTrainerEditTap(tap: TrainerLiveBridge.EditTap) {
+        if (!isForCurrentItem(tap.runId, tap.layoutId)) return
+        itemInput?.onEditTap(tap.tapMs, editDrillInput.text.toString())
     }
 
     private fun isForCurrentItem(runId: String, layoutId: String): Boolean =

@@ -21,21 +21,33 @@ class TrainerCountsTest {
     private class Field(target: String, private val design: QwertyDesign = QwertyDesign.QWERTY_CLASSIC) {
         val item = DrillItem(0, "Block", 0, design, target, submitOnSpace = ' ' !in target)
         private val input = TrainerEngine.ItemInput(item)
-        private var text = ""
+        private var beforeCaret = ""
+        private var afterCaret = ""
+        private val text get() = beforeCaret + afterCaret
         private var nowMs = 50_000L
 
         /** Time in which nothing is pressed, beyond the 200 ms between presses. */
         fun pause(ms: Long) = apply { nowMs += ms }
 
+        /** The caret is moved to where the text begins with [start]. */
+        fun caretAfter(start: String) = apply {
+            assertTrue(text.startsWith(start))
+            afterCaret = text.removePrefix(start)
+            beforeCaret = start
+        }
+
         private fun press(keyCode: Int, typed: String = "", repeatIndex: Int = 0) {
             nowMs += 200L
-            input.onKey(TrainerLiveBridge.KeyInput("tr_test", design.id, keyCode, typed, repeatIndex, nowMs), text)
+            input.onKey(TrainerLiveBridge.KeyInput("tr_test", design.id, keyCode, typed, repeatIndex, nowMs), text, beforeCaret.length)
         }
+
+        private fun word(raw: String, read: String, now: String, offered: List<String>, tapMs: Long?) =
+            input.onWord(TrainerLiveBridge.FinishedWord("tr_test", design.id, raw, read, now, offered, tapMs), text, beforeCaret.length)
 
         fun type(letters: String) = apply {
             for (c in letters) {
                 press(if (c == ' ') KeyCode.SPACE else c.code, c.toString())
-                text += c
+                beforeCaret += c
             }
         }
 
@@ -46,43 +58,52 @@ class TrainerCountsTest {
         fun backspace(times: Int = 1, held: Boolean = false) = apply {
             repeat(times) { i ->
                 press(KeyCode.DELETE, repeatIndex = if (held) i else 0)
-                text = text.dropLast(1)
+                beforeCaret = beforeCaret.dropLast(1)
             }
         }
 
         /** [key] finishes the word typed last, which the decoder reads as [word]. */
         fun decoded(raw: String, word: String, key: Char = ' ', offered: List<String> = listOf(word)) = apply {
             press(if (key == ' ') KeyCode.SPACE else key.code, key.toString())
-            input.onWord(TrainerLiveBridge.FinishedWord("tr_test", design.id, raw, word, word, offered, null))
-            text = text.removeSuffix(raw) + word + key
+            word(raw, word, word, offered, null)
+            beforeCaret = beforeCaret.removeSuffix(raw) + word + key
+        }
+
+        /** Space after [raw], which the field does not hold as a word of its own. */
+        fun decodedPart(raw: String) = apply {
+            press(KeyCode.SPACE, " ")
+            word(raw, raw, raw, listOf(raw), null)
+            beforeCaret += " "
         }
 
         /** A tapped suggestion replaces [raw], of which Space alone would have made [spaceWord]. */
         fun tapped(raw: String, suggestion: String, spaceWord: String = raw) = apply {
             nowMs += 200L
-            val offered = listOf(suggestion)
-            input.onWord(TrainerLiveBridge.FinishedWord("tr_test", design.id, raw, spaceWord, suggestion, offered, nowMs))
-            text = text.removeSuffix(raw) + suggestion + " "
+            word(raw, spaceWord, suggestion, listOf(suggestion), nowMs)
+            beforeCaret = beforeCaret.removeSuffix(raw) + suggestion + " "
         }
 
-        /** A tapped chip puts [to] in place of [from], the last word of the text or an earlier one. */
-        fun replaced(from: String, to: String) = apply {
+        /** A tapped chip puts [to] in place of [from], where the text has it last, or first. */
+        fun replaced(from: String, to: String, first: Boolean = false) = apply {
             nowMs += 200L
-            input.onReplacement(TrainerLiveBridge.ReplacedWord("tr_test", design.id, from, to, nowMs))
-            text = text.substringBeforeLast(from) + to + text.substringAfterLast(from)
+            val at = if (first) text.indexOf(from) else text.lastIndexOf(from)
+            val after = text.replaceRange(at, at + from.length, to)
+            input.onEditTap(nowMs, text)
+            if (at < beforeCaret.length) beforeCaret = after.removeSuffix(afterCaret) else afterCaret = after.removePrefix(beforeCaret)
         }
 
         /** A swipe over the keys writes [word]. */
         fun swiped(word: String) = apply {
             press(0)
-            text += word
+            word("", word, word, listOf(word), null)
+            beforeCaret += word
         }
 
         /** The tapped Capitalize chip changes [raw], which Space alone would have left. */
         fun capitalTapped(raw: String, word: String) = apply {
             nowMs += 200L
-            input.onWord(TrainerLiveBridge.FinishedWord("tr_test", design.id, raw, raw, word, listOf(word), nowMs))
-            text = text.removeSuffix(raw) + word
+            word(raw, raw, word, listOf(word), nowMs)
+            beforeCaret = beforeCaret.removeSuffix(raw) + word
         }
 
         /** A tapped prediction writes the whole [word]. */
@@ -91,7 +112,7 @@ class TrainerCountsTest {
         /** Backspace right after a correction puts the typed word back, without the Space. */
         fun reverted(from: String, to: String) = apply {
             press(KeyCode.DELETE)
-            text = text.removeSuffix("$from ") + to
+            beforeCaret = beforeCaret.removeSuffix("$from ") + to
         }
 
         fun done(): ItemOutcome = input.outcome(text.trim()) { true }
@@ -227,6 +248,9 @@ class TrainerCountsTest {
         assertEquals(1, completion.completionsTapped)
         assertNull("the decoder had no whole word to read", completion.decoderRightPct)
 
+        val asTyped = Field("brb").type("brb").tapped("brb", "brb", spaceWord = "bro").done().counts
+        assertEquals("the tap kept what was typed", listOf(0, 1), listOf(asTyped.wordsDecodedRight, asTyped.fixesTapped))
+
         val wrongTap = Field("hear", QwertyDesign.COMPACT_16_ASTRA).type("heae").tapped("heae", "year", spaceWord = "hear").done().counts
         assertEquals(0, wrongTap.fixesTapped)
         assertEquals(0, wrongTap.wordsRight)
@@ -238,7 +262,6 @@ class TrainerCountsTest {
         fun counts(typeThem: (Field) -> Field) = typeThem(Field("the cat saw the dog")).done().counts.let {
             listOf(it.wordsRight, it.wordsDecoded, it.wordsDecodedRight, it.fixesTapped, it.completionsTapped)
         }
-        fun Field.word(w: String) = type(w).decoded(w, w)
         val firstFixed = counts { it.type("thr").tapped("thr", "the").word("cat").word("saw").word("the").word("dog") }
         assertEquals(listOf(5, 5, 4, 1, 0), firstFixed)
         val secondFixed = counts { it.word("the").word("cat").word("saw").type("thr").tapped("thr", "the").word("dog") }
@@ -264,9 +287,89 @@ class TrainerCountsTest {
         // A second tap that brings the first reading back leaves nothing fixed.
         val undone = sentence().replaced("year", "hear").replaced("hear", "year").done().counts
         assertEquals(listOf(2, 2, 0), listOf(undone.wordsRight, undone.wordsDecodedRight, undone.fixesTapped))
+        // A chip that adds letters to a word that was read fixes it; while the word is typed it completes it.
+        assertEquals(listOf(1, 1, 0), Field("two cats").word("two").word("cat").replaced("cat", "cats").readFixedCompleted())
+        assertEquals(listOf(1, 0, 1), Field("two cats").word("two").type("cat").replaced("cat", "cats").readFixedCompleted())
         // A right word that a chip spoils was read right.
         val spoiled = sentence().replaced("it", "in").done().counts
         assertEquals(listOf(1, 2, 0), listOf(spoiled.wordsRight, spoiled.wordsDecodedRight, spoiled.fixesTapped))
+    }
+
+    /** Words the decoder read right, tapped fixes and tapped completions of an item whose words all end up right. */
+    private fun Field.readFixedCompleted(): List<Int> = done().counts.let {
+        assertEquals(it.words, it.wordsRight)
+        listOf(it.wordsDecodedRight, it.fixesTapped, it.completionsTapped)
+    }
+
+    /** [raw] and Space, of which the decoder makes [read]. */
+    private fun Field.word(raw: String, read: String = raw) = type(raw).decoded(raw, read)
+
+    @Test
+    fun aChipOverSeveralWordsFixesOnlyTheOnesItChanges() {
+        val design = QwertyDesign.COMPACT_16_ASTRA
+        fun sentence() = Field("I wonder if you hear", design).word("I").word("wonder").word("if", "of").word("you").word("heae", "year")
+        for ((from, to) in listOf("of" to "if", "of you" to "if you", "wonder of you" to "wonder if you")) {
+            assertEquals("$from -> $to", listOf(3, 2, 0), sentence().replaced(from, to).replaced("year", "hear").readFixedCompleted())
+        }
+        assertEquals("one tap for all", listOf(3, 2, 0), sentence().replaced("of you year", "if you hear").readFixedCompleted())
+
+        val rewritten = Field("I want to see him today").word("I").word("wanna").word("see").word("hin").word("today")
+        assertEquals("see was right", listOf(3, 3, 0), rewritten.replaced("wanna see hin", "want to see him").readFixedCompleted())
+
+        val twoPlaces = Field("in the middle of the road").word("inthe").type("mi").tapped("mi", "middle").word("of").word("the").word("roda")
+            .replaced("inthe middle of the roda", "in the middle of the road")
+        assertEquals("the words between are as they were", listOf(2, 3, 1), twoPlaces.readFixedCompleted())
+
+        val punctuated = Field("hear it, now", design).word("hear").type("ir").decoded("ir", "ir", key = ',').type(" ").word("now")
+        assertEquals(listOf(2, 1, 0), punctuated.replaced("ir,", "it,").readFixedCompleted())
+    }
+
+    @Test
+    fun aChipCanSplitJoinDropOrInsertWords() {
+        val split = Field("I hear a lot of it").word("I").word("hear").word("alot").word("of").word("it")
+        assertEquals("a and lot are fixed", listOf(4, 2, 0), split.replaced("alot of", "a lot of").readFixedCompleted())
+        val splitWhileTyped = Field("a lot of").type("alot").replaced("alot", "a lot").decoded("lot", "lot").word("of")
+        assertEquals("Space ends lot, which was typed as alot", listOf(1, 2, 0), splitWhileTyped.readFixedCompleted())
+        val splitTwice = Field("could not").word("cant").replaced("cant", "can not").replaced("can not", "could not")
+        assertEquals(listOf(0, 2, 0), splitTwice.readFixedCompleted())
+        val spoiledBySplit = Field("today is today").word("today").word("is").word("toady").replaced("today", "to day", first = true).done().counts
+        assertEquals("three words were typed, two of them right", listOf(3, 2), listOf(spoiledBySplit.wordsDecoded, spoiledBySplit.wordsDecodedRight))
+        val splitBySpace = Field("a lot of").word("alot", "a lot").word("of")
+        assertEquals("Space alone gives both words", listOf(3, 0, 0), splitBySpace.readFixedCompleted())
+        // The joined "to" is not the "to" typed before it.
+        val joined = Field("so it is to go into").type("si").tapped("si", "so").word("it").word("is")
+            .type("ti").tapped("ti", "to").word("go").word("in").type("to")
+        assertEquals("so, to and into are fixed", listOf(3, 3, 0), joined.replaced("in to", "into").readFixedCompleted())
+        val doubled = Field("the cat").word("the").word("the").word("cat")
+        assertEquals(listOf(2, 0, 0), doubled.replaced("the the", "the").readFixedCompleted())
+        val inserted = Field("go to him").word("go").word("him")
+        assertEquals("nothing of it was typed", listOf(2, 0, 1), inserted.replaced("go him", "go to him").readFixedCompleted())
+        val insertedWhileTyping = Field("go to him to").word("go").word("him").type("to").replaced("go him", "go to him").decoded("to", "to")
+        assertEquals("the to being typed is read by Space", listOf(3, 0, 1), insertedWhileTyping.readFixedCompleted())
+        val insertedAndFixed = Field("go to him and talk").word("go").word("him").word("to").word("talk")
+            .replaced("go him", "go to him").replaced("him to talk", "him and talk")
+        assertEquals("the second to is fixed", listOf(3, 1, 1), insertedAndFixed.readFixedCompleted())
+    }
+
+    @Test
+    fun aChipChangesTheWordItIsTappedFor() {
+        val design = QwertyDesign.COMPACT_16_ASTRA
+        val equalWords = Field("hear this year", design).type("heaf").tapped("heaf", "year").word("this").word("year")
+        assertEquals("the first year", listOf(2, 1, 0), equalWords.replaced("year", "hear", first = true).readFixedCompleted())
+        // While the next word is typed, whether or not it is the same as the changed one.
+        val typing = Field("hear year", design).word("heae", "year").type("year").replaced("year", "hear", first = true).decoded("year", "year")
+        assertEquals(listOf(1, 1, 0), typing.readFixedCompleted())
+        val typed = Field("year hear", design).word("year").type("year").replaced("year", "hear").decoded("hear", "hear")
+        assertEquals("the word being typed", listOf(1, 1, 0), typed.readFixedCompleted())
+        val typedInFront = Field("I do hear it today").word("I").word("hear").word("it").word("noe", "now")
+            .caretAfter("I ").type("do").replaced("now", "today").decoded("do", "do")
+        assertEquals("a word typed in the middle", listOf(4, 1, 0), typedInFront.readFixedCompleted())
+        val firstOfTwo = Field("Good is good").word("good").word("is").type("giod").tapped("giod", "good")
+            .caretAfter("good").capitalTapped("good", "Good")
+        assertEquals("the caret is in the first good", listOf(1, 2, 0), firstOfTwo.readFixedCompleted())
+        // A wrong tap that repeats another word of the prompt fixes nothing and spoils no reading.
+        val repeated = Field("the dog sat").word("the").type("dig").tapped("dig", "the").word("sat").done().counts
+        assertEquals(listOf(2, 2, 0), listOf(repeated.wordsRight, repeated.wordsDecodedRight, repeated.fixesTapped))
     }
 
     @Test
@@ -274,8 +377,13 @@ class TrainerCountsTest {
         fun swipe() = Field("hear", QwertyDesign.COMPACT_16_ASTRA)
         val fixed = swipe().swiped("year").replaced("year", "hear").decoded("hear", "hear").done().counts
         assertEquals(listOf(1, 0, 1), listOf(fixed.wordsRight, fixed.wordsDecodedRight, fixed.fixesTapped))
+        val longer = Field("heard").swiped("hear").replaced("hear", "heard").decoded("heard", "heard")
+        assertEquals("the whole word was swiped", listOf(0, 1, 0), longer.readFixedCompleted())
         val right = swipe().swiped("hear").decoded("hear", "hear").done().counts
         assertEquals(listOf(1, 1, 0), listOf(right.wordsRight, right.wordsDecodedRight, right.fixesTapped))
+        // The typed word before it is the same as the one swiped.
+        val afterEqual = Field("year hear", QwertyDesign.COMPACT_16_ASTRA).word("year").swiped("year").replaced("year", "hear")
+        assertEquals(listOf(1, 1, 0), afterEqual.decoded("hear", "hear").readFixedCompleted())
     }
 
     @Test
@@ -289,6 +397,22 @@ class TrainerCountsTest {
     }
 
     @Test
+    fun aMarkOnItsOwnIsNoWord() {
+        val out = Field("help.").type("hello.").caretAfter("hello").tapped("hello", "help").done()
+        assertEquals("help .", out.typedText)
+        assertEquals(listOf(1, 0, 1, 0), out.counts.let { listOf(it.wordsDecoded, it.wordsDecodedRight, it.fixesTapped, it.completionsTapped) })
+    }
+
+    @Test
+    fun theReadingIsKeptForAOneWordItemOnly() {
+        fun read(out: ItemOutcome) = out.decoderWord to out.offeredCandidates
+        assertEquals("year" to listOf("year", "hear"), read(Field("hear").type("heae").decoded("heae", "year", offered = listOf("year", "hear")).done()))
+        assertEquals("Space made two words", "can not" to listOf("can not"), read(Field("cannot").word("canot", "can not").done()))
+        assertEquals("nothing was typed", null to listOf("hear"), read(Field("hear").predicted("hear").done()))
+        assertEquals("a sentence", null to emptyList<String>(), read(Field("the cat").word("the").done()))
+    }
+
+    @Test
     fun aWordEndedAgainKeepsItsFirstReading() {
         // Backspace takes a correction back, and Space then leaves the word as typed.
         val reverted = Field("ask brb now").type("ask").decoded("ask", "ask")
@@ -298,6 +422,14 @@ class TrainerCountsTest {
         assertEquals(3, reverted.wordsRight)
         assertEquals("Space alone gave bro", 2, reverted.wordsDecodedRight)
         assertEquals("no suggestion was tapped", 0, reverted.fixesTapped)
+        // The typed word is back the same way after another key and Backspace, or when Enter ends the text.
+        val slipped = Field("ask brb now").word("ask").word("brb", "bro").reverted("bro", "brb").type("n").backspace()
+        assertEquals(listOf(2, 0, 0), slipped.decoded("brb", "brb").word("now").readFixedCompleted())
+        assertEquals(listOf(1, 0, 0), Field("ask brb").word("ask").word("brb", "bro").reverted("bro", "brb").enter().readFixedCompleted())
+        // A reading of a part is none of the word, and one of a word that is gone is none at all.
+        val hyphen = Field("we should go").type("we-should").decodedPart("should").word("go").done().counts
+        assertEquals(listOf(1, 2, 1), listOf(hyphen.wordsRight, hyphen.wordsDecoded, hyphen.wordsDecodedRight))
+        assertEquals(listOf(1, 0, 0), Field("hear").decodedPart("because").type("hear").done().counts.let { listOf(it.wordsDecodedRight, it.fixesTapped, it.completionsTapped) })
         // The key after a tapped capital ends the word that the tap made.
         val capital = Field("Monday,").type("monday").capitalTapped("monday", "Monday").decoded("Monday", "Monday", key = ',').done().counts
         assertEquals(listOf(1, 0, 1), listOf(capital.wordsRight, capital.wordsDecodedRight, capital.fixesTapped))
@@ -435,16 +567,17 @@ class TrainerCountsTest {
             val firstUse = Regex("""\bic\b|\(ic,""").findAll(body).map { it.range.first }.first { it > body.indexOf("val ic") + 8 }
             assertTrue("$handler reports before it edits", report in 0 until firstUse)
         }
-        // Every tap that writes or changes a word; applySpanEdit serves the backward, issue and synonym chips.
+        // Every tap or swipe that writes or changes words. applySpanEdit serves the backward, issue and synonym
+        // chips, applyFullRewrite the panel's changes to the whole text.
         val edit = Regex("""\b(replace\w+Verified|commitPlannedReplacement|commitText)\(""")
         for (
             handler in listOf(
-                "onActiveSuggestionClicked", "onCapitalizeActiveWord", "onSwipeAlternativeClicked",
-                "onNextWordClicked", "onCrossSpaceMergeClicked", "applySpanEdit",
+                "onSwipeGesture", "onActiveSuggestionClicked", "onCapitalizeActiveWord", "onSwipeAlternativeClicked",
+                "onNextWordClicked", "onCrossSpaceMergeClicked", "applySpanEdit", "applyFullRewrite",
             )
         ) {
             val body = body(handler)
-            val report = Regex("""publishTrainer(Word|Replacement)\(""").find(body)?.range?.first ?: -1
+            val report = Regex("""publishTrainer(Word|EditTap)\(""").find(body)?.range?.first ?: -1
             assertTrue("$handler reports before it edits", report in 0 until edit.find(body)!!.range.first)
         }
     }

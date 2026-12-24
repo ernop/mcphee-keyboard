@@ -4,7 +4,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * In-process event bridge on which [com.fuseki.mcpheekeyboard.KeyboardService] reports every key
- * press, finished word and tapped replacement of a verified trainer run to [KeyboardTrainerActivity].
+ * press, finished word and tapped edit of a verified trainer run to [KeyboardTrainerActivity].
  * Each report comes before its edit reaches the field, so the listener still sees the text the press
  * was made in.
  */
@@ -23,13 +23,13 @@ object TrainerLiveBridge {
         val downMs: Long,
     )
 
-    /** A word finished by Space, by punctuation or by tapping a suggestion. */
+    /** A word finished by Space, by punctuation, by a swipe or by tapping a suggestion. */
     data class FinishedWord(
         val runId: String,
         val layoutId: String,
-        /** Empty for a tapped prediction, of which nothing was typed. */
+        /** The word at the caret as it was typed; empty for a swipe and for a tapped prediction. */
         val rawTyped: String,
-        /** What Space alone makes of [rawTyped]: the decoder's own reading. */
+        /** The decoder's own reading: what Space alone makes of [rawTyped], or of the swipe. */
         val decoderWord: String,
         val committedText: String,
         val offeredCandidates: List<String>,
@@ -37,19 +37,17 @@ object TrainerLiveBridge {
         val suggestionTapMs: Long?,
     )
 
-    /** A tap that puts [to] in place of [from], which stood in the text already. */
-    data class ReplacedWord(
+    /** A tap that changes the text other than by finishing the word at the caret. */
+    data class EditTap(
         val runId: String,
         val layoutId: String,
-        val from: String,
-        val to: String,
         val tapMs: Long,
     )
 
     interface Listener {
         fun onTrainerKey(key: KeyInput)
         fun onTrainerWord(word: FinishedWord)
-        fun onTrainerReplacement(change: ReplacedWord)
+        fun onTrainerEditTap(tap: EditTap)
     }
 
     private val listeners = CopyOnWriteArrayList<Listener>()
@@ -70,7 +68,7 @@ object TrainerLiveBridge {
         for (l in listeners) l.onTrainerWord(word)
     }
 
-    fun publishReplacement(change: ReplacedWord) {
-        for (l in listeners) l.onTrainerReplacement(change)
+    fun publishEditTap(tap: EditTap) {
+        for (l in listeners) l.onTrainerEditTap(tap)
     }
 }
