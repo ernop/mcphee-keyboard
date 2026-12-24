@@ -682,7 +682,7 @@ def compare(words: List[Tuple[typing_log.Word, dict]]) -> Dict[int, Counter[str]
 
 
 def coverage(words: List[typing_log.Word], judged: List[typing_log.Case], left_out: List[Tuple[typing_log.Word, str]],
-             unfinished: List[Tuple[int, str, int]]) -> dict:
+             unfinished: List[typing_log.Attempt]) -> dict:
     """What became of every letter typed in the period, and why words were left out."""
     reasons = {id(word): why for word, why in left_out}
     counts = {part: collections.Counter() for part in ("words", "letters", "words_left_out", "attempts_left_out")}
@@ -693,9 +693,9 @@ def coverage(words: List[typing_log.Word], judged: List[typing_log.Case], left_o
         counts["letters"][part] += sum(op == "+" for op, _ in word.steps)
         if part == "left out":
             counts["words_left_out"][reasons[id(word)]] += 1
-    for _, why, typed in unfinished:
-        counts["letters"]["never ended as a word"] += typed
-        counts["attempts_left_out"][why] += 1
+    for attempt in unfinished:
+        counts["letters"]["never ended as a word"] += attempt.letters
+        counts["attempts_left_out"][attempt.why] += 1
     return counts
 
 
@@ -707,7 +707,7 @@ def in_seconds(price: dict) -> str:
     return f"{price['seconds']:.2f} s ({price['range'][0]:.2f} to {price['range'][1]:.2f})"
 
 
-def report(found, prices, agreement, covered, truth) -> None:
+def report(found, typed, prices, agreement, covered, truth) -> None:
     if agreement:
         print("Today's code, knowing what the recorded build knew, against what that build did at Space:")
     for build, n in sorted(agreement.items()):
@@ -719,7 +719,8 @@ def report(found, prices, agreement, covered, truth) -> None:
         total, price = sum(found[family].values(), collections.Counter()), prices[family]
         if not total["words"]:
             continue
-        print("\n" + row(family, "words", "Space writes it", "or it is offered", "wrongly changed", "known words"))
+        print(f"\n{family}, typed from {day_of(typed[family][0])} to {day_of(typed[family][1])}")
+        print(row("", "words", "Space writes it", "or it is offered", "wrongly changed", "known words"))
         for kind, n in (*found[family].items(), ("all", total)):
             if n["words"]:
                 print(row("  " + kind, n["words"], share(n["written"], n["words"]), share(n["offered"], n["words"]),
@@ -782,8 +783,12 @@ def report_against(name: str, classes: Dict[str, Dict[str, Counter[str]]], only_
     return tested
 
 
-def moment(text: str) -> int:
-    return int(datetime.datetime.fromisoformat(text).timestamp() * 1000)
+def edge(text: str) -> Tuple[Optional[str], int]:
+    """A day or minute, for one layout family or, with None, for all others."""
+    family, _, moment = text.rpartition("=")
+    if family not in ("", *FAMILIES):
+        raise argparse.ArgumentTypeError(f"the layout families are {', '.join(FAMILIES)}, not {family!r}")
+    return family or None, int(datetime.datetime.fromisoformat(moment).timestamp() * 1000)
 
 
 def private_file(text: str) -> Path:
@@ -822,9 +827,10 @@ def main() -> int:
                         help="Folder with the sent-mail cache and overrides.json")
     parser.add_argument("--phone-words", type=Path, help="A copy of the phone's mcphee_personal_knowledge.db: the words and "
                         "names saved on it. Without it they are unknown and some recorded decisions cannot be repeated")
-    parser.add_argument("--since", type=moment, help="Judge the words typed from this day or minute on (local time): "
-                        "2026-12-20 or '2026-12-20 14:30'")
-    parser.add_argument("--until", type=moment, help="... and before this one")
+    parser.add_argument("--since", type=edge, action="append", default=[], metavar="[FAMILY=]DAY",
+                        help="Judge the words typed from this day or minute on (local time): 2026-12-20 or '2026-12-20 14:30'. "
+                        "Again for a layout family with a date of its own: 'ten keys=2026-12-21'")
+    parser.add_argument("--until", type=edge, action="append", default=[], metavar="[FAMILY=]DAY", help="... and before this one")
     parser.add_argument("--compare-from", type=int, default=COMPARE_FROM, metavar="BUILD",
                         help="Compare the replay with what the builds from this one on wrote")
     parser.add_argument("--truth", type=Path, metavar="FILE", help="The words that were really meant, as JSON lines: "
@@ -853,17 +859,21 @@ def main() -> int:
     left_out += [(case.word, "unclear, says the file of meant words") for case in cases if meant[id(case)]["kind"] == "unclear"]
     cases = [case for case in cases if meant[id(case)]["kind"] != "unclear"]
 
-    def in_period(ts: int) -> bool:
-        return (args.since is None or ts >= args.since) and (args.until is None or ts < args.until)
+    since, until = dict(args.since), dict(args.until)
+    period = {family: (since.get(family, since.get(None)), until.get(family, until.get(None))) for family in FAMILIES}
+
+    def in_period(ts: int, family: str) -> bool:
+        first, end = period[family]
+        return (first is None or ts >= first) and (end is None or ts < end)
 
     replay = Replay(recording, typist, boards, own_records(args.phone_db), phone_words(args.phone_words),
                     Evidence(args.pc_db, args.phone_db, args.private_dir).before)
-    words = [word for message in typist.messages for word in message.words if in_period(word.ts)]
+    words = [word for message in typist.messages for word in message.words if in_period(word.ts, word.board.family)]
     # Also those outside the period: what a repair costs is taken from the whole recording.
     asked = {replay.ask(case, case.word): case for case in cases}
     spaces = {replay.ask(word, word, as_then=True): word for word in words
               if word.how == "space" and word.build >= args.compare_from}
-    if not any(in_period(case.word.ts) for case in cases):
+    if not any(in_period(case.word.ts, case.word.board.family) for case in cases):
         print("No words typed in this period.", file=sys.stderr)
         return 1
     with tempfile.TemporaryDirectory(prefix="space-replay-") as temp:  # mode 0700
@@ -872,20 +882,24 @@ def main() -> int:
         answers = run_kotlin(path)
     recorded = [Judged(case, answers[number], meant[id(case)]["accepted"], meant[id(case)]["kind"])
                 for number, case in asked.items()]
-    judged = [word for word in recorded if in_period(word.case.word.ts)]
+    judged = [word for word in recorded if in_period(word.case.word.ts, word.case.word.board.family)]
     found = judge(judged)
     prices = repair_prices(typist.messages, recorded, found)
     agreement = compare([(word, answers[number]) for number, word in spaces.items()])
-    unfinished = [attempt for attempt in typist.unfinished if in_period(attempt[0])]
+    unfinished = [attempt for attempt in typist.unfinished if in_period(attempt.ts, attempt.family)]
     covered = coverage(words, [word.case for word in judged], left_out, unfinished)
     kinds = collections.Counter(word.truth for word in judged)
     by = {"by_final_text": kinds.pop(None, 0), "by_file": kinds, "lines_without_a_word": lines_without_a_word}
-    report(found, prices, agreement, covered, by)
+    times: Dict[str, List[int]] = collections.defaultdict(list)
+    for word in judged:
+        times[word.case.word.board.family].append(word.case.word.ts)
+    typed = {family: (min(moments), max(moments)) for family, moments in times.items()}
+    report(found, typed, prices, agreement, covered, by)
     comparison = None
     if args.against:
         here = {id_of(word.case) for word in judged}
         unclear = {word for word, row in truth.items() if row["kind"] == "unclear"}
-        there = {word for word in other.keys() - unclear if in_period(word[1])}
+        there = {word for word, row in other.items() if word not in unclear and in_period(row["ts"], row["family"])}
         classes, differing = against(judged, other)
         only_here, only_there = len(here - there), len(there - here)
         comparison = {"classes": classes, "only_here": only_here, "only_there": only_there,
@@ -897,7 +911,7 @@ def main() -> int:
             **line_of(word), "centers": dict(zip("abcdefghijklmnopqrstuvwxyz", word.answer["centers"])),
             "candidates": word.answer["candidates"]} for word in judged))
     if args.json:
-        counts = {"since_ms": args.since, "until_ms": args.until, "classes": found, "repairs": prices,
+        counts = {"period_ms": period, "typed_ms": typed, "classes": found, "repairs": prices,
                   "agreement": agreement, "coverage": covered, "judged": by, "against": comparison,
                   "sessions_left_out": recording.left_out}
         args.json.parent.mkdir(parents=True, exist_ok=True)

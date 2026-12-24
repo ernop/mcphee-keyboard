@@ -287,7 +287,7 @@ class WhatBecameOfAWordTest(RecordingTest):
         self.assertEqual([("kept", "ok", "ok")], self.judged()[0])
         self.assertEqual([("ended by Enter", 3), ("the field was left without a Space behind it", 2),
                           ("deleted before the word was finished", 3)],
-                         [(why, letters) for _, why, letters in self.typist.unfinished])
+                         [(attempt.why, attempt.letters) for attempt in self.typist.unfinished])
 
     def test_a_sent_message_is_not_a_deleted_one(self):
         self.phone.open().type("see you ").pauses().pauses(text="").type("later ")
@@ -547,6 +547,28 @@ class WholeRunTest(RunTest):
             counts = json.loads((self.folder / "counts.json").read_text(encoding="utf-8"))
             self.assertEqual(1, counts["repairs"]["QWERTY"]["again"]["count"])
         self.assertEqual((1, "No words typed in this period.\n"), self.run_script("--since", "2026-12-25"))
+
+    def test_a_layout_family_can_have_a_period_of_its_own(self):
+        for day, (layout, word) in enumerate((("qwerty_classic", "one"), ("compact_16_astra", "two"),
+                                              ("qwerty_classic", "three"), ("compact_16_astra", "four"))):
+            self.phone.open(at=START + day * 24 * HOUR, layout=layout).type(word + " bu")  # `bu` never ends as a word
+        self.phone.close()
+        for args, words in (
+            ((), ["one", "two", "three", "four"]),
+            (("--since", "2026-12-22"), ["three", "four"]),
+            (("--since", "2026-12-22", "--since", "ten keys=2026-12-20"), ["two", "three", "four"]),
+            (("--until", "ten keys=2026-12-22"), ["one", "two", "three"]),
+        ):
+            with self.subTest(args):
+                self.assertEqual(words, [word["typed"] for word in self.words(*args, "--json", self.folder / "counts.json")])
+                covered = json.loads((self.folder / "counts.json").read_text(encoding="utf-8"))["coverage"]
+                self.assertEqual({"judged": len(words)}, covered["words"])
+                self.assertEqual({"the field was left without a Space behind it": len(words)}, covered["attempts_left_out"])
+        _, printed = self.run_script("--until", "ten keys=2026-12-22")
+        self.assertIn("QWERTY, typed from 2026-12-20 to 2026-12-22\n", printed)
+        self.assertIn("ten keys, typed from 2026-12-21 to 2026-12-21\n", printed)
+        with self.assertRaises(SystemExit):
+            self.run_script("--since", "Dvorak=2026-12-22")
 
     def test_the_counts_hold_no_typed_text(self):
         self.two_days()

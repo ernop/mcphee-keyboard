@@ -425,13 +425,20 @@ class Message:
         self.seen_until = 0  # a recorded text shows the field as it was then
 
 
+class Attempt(NamedTuple):
+    """Letters that never ended as a word, and when the last of them was typed."""
+    ts: int
+    family: str
+    why: str
+    letters: int
+
+
 class Typist:
     """Goes through the recorded events in order, typing them and remembering what the keyboard did."""
 
     def __init__(self):
         self.messages: List[Message] = []
-        # Letters that never ended as a word: when the last was typed, why, and how many.
-        self.unfinished: List[Tuple[int, str, int]] = []
+        self.unfinished: List[Attempt] = []
         self.texts: List[List[str]] = []  # by field, the texts the keyboard had analysed
         self.steps: List[Tuple[str, Char]] = []
 
@@ -459,7 +466,8 @@ class Typist:
         typed = [c for op, c in self.steps if op == "+"]
         if typed:
             standing = any(c.alive for c in typed)
-            self.unfinished.append((typed[-1].born, why if standing else "deleted before the word was finished", len(typed)))
+            self.unfinished.append(Attempt(
+                typed[-1].born, self.board.family, why if standing else "deleted before the word was finished", len(typed)))
         self.steps, self.whole = [], False
 
     def leave_field(self) -> None:
@@ -482,11 +490,11 @@ class Typist:
     # --- one session ---
 
     def session(self, row: sqlite3.Row, board: Board, events: list, same_field: bool) -> None:
-        self.id, self.build, self.board = row["id"], row["version_code"], board
-        self.texts_recorded = row["message_id"] is not None  # from build 63 on
         if not same_field:
             self.leave_field()
             self.new_field()
+        self.id, self.build, self.board = row["id"], row["version_code"], board
+        self.texts_recorded = row["message_id"] is not None  # from build 63 on
         self.last_kind, self.last_ts = "", 0
         self.undo_ts: Optional[int] = None
         word_number = None
