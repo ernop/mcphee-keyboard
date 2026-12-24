@@ -96,6 +96,7 @@ class HandwritingOutputActivity : AppCompatActivity() {
     private lateinit var modeAiBtn: TextView
     private lateinit var modeAiBg: GradientDrawable
 
+    private lateinit var settingsNotice: TextView
     private lateinit var previewFrame: LinearLayout
     private lateinit var previewImage: ImageView
     private lateinit var statusLine: TextView
@@ -162,7 +163,7 @@ class HandwritingOutputActivity : AppCompatActivity() {
         } else {
             launchCtx?.text
                 ?: intent.getStringExtra(EXTRA_INITIAL_TEXT)
-                ?: intent.getStringExtra(Intent.EXTRA_TEXT)
+                ?: intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
                 ?: DEFAULT_SAMPLE_TEXT
         }
         sourceEdit.setText(initialText)
@@ -194,6 +195,7 @@ class HandwritingOutputActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         reloadConfig()
+        renderSettingsNotice()
         rebuildAiControls()
     }
 
@@ -217,9 +219,20 @@ class HandwritingOutputActivity : AppCompatActivity() {
     }
 
     private fun saveImageConfig(updated: ImageGenConfig) {
-        imageConfig = updated
-        fullConfig = fullConfig.copy(imageGen = updated)
-        configStore.save(fullConfig)
+        val next = fullConfig.copy(imageGen = updated)
+        if (configStore.save(next)) {
+            imageConfig = updated
+            fullConfig = next
+        } else {
+            reloadConfig()
+        }
+        renderSettingsNotice()
+    }
+
+    private fun renderSettingsNotice() {
+        val unreadable = fullConfig.unreadable
+        settingsNotice.text = unreadable?.let { "$it Choices made here are not saved." }
+        settingsNotice.visibility = if (unreadable != null) View.VISIBLE else View.GONE
     }
 
     private fun activeOutput(): RenderedPngOutput? = when (activeMode) {
@@ -322,6 +335,14 @@ class HandwritingOutputActivity : AppCompatActivity() {
         }
         modeBar.addView(cfgBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(34)))
         root.addView(modeBar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
+        settingsNotice = TextView(this).apply {
+            textSize = 12f
+            setTextColor(errColor)
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            visibility = View.GONE
+        }
+        root.addView(settingsNotice, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
         // --- Preview Stage (real bitmap or honest text status, never fake loading placeholders) ---
         previewFrame = LinearLayout(this).apply {
@@ -829,7 +850,7 @@ class HandwritingOutputActivity : AppCompatActivity() {
             if (delayMs > 0L) delay(delayMs)
             val result = withContext(Dispatchers.Default) {
                 runCatching {
-                    LocalHandwritingRenderer.renderToPng(
+                    LocalHandwritingRenderer.render(
                         context = this@HandwritingOutputActivity,
                         text = text,
                         style = styleSnapshot,
@@ -894,23 +915,24 @@ class HandwritingOutputActivity : AppCompatActivity() {
                 cancelRow.visibility = View.GONE
                 when (res) {
                     is ImageGenResult.Success -> {
-                        val file = withContext(Dispatchers.IO) {
-                            PngStorageHelper.savePngBytes(
-                                context = this@HandwritingOutputActivity,
-                                pngBytes = res.pngBytes,
-                                stem = "ai_${res.provider.id}_${preset.id}",
-                            )
-                        }
                         val rendered = RenderedPngOutput(
-                            file = file,
+                            pngBytes = res.pngBytes,
                             widthPx = res.widthPx,
                             heightPx = res.heightPx,
-                            byteCount = res.pngBytes.size.toLong(),
                             durationMs = res.latencyMs,
                             engineLabel = "${res.provider.shortLabel} · ${res.model}",
                             styleLabel = preset.label,
                             isAiGenerated = true,
+                            store = {
+                                PngStorageHelper.savePngBytes(
+                                    context = this@HandwritingOutputActivity,
+                                    pngBytes = it,
+                                    stem = "ai_${res.provider.id}_${preset.id}",
+                                )
+                            },
                         )
+                        // An AI picture was paid for, so it is stored whether it is used or not.
+                        storedFile(rendered)
                         currentAiOutput = rendered
                         errorCard.visibility = View.GONE
                         if (activeMode == OutputMode.AI) {
@@ -964,14 +986,14 @@ class HandwritingOutputActivity : AppCompatActivity() {
         }
         lifecycleScope.launch {
             val bmp = withContext(Dispatchers.IO) {
-                decodePreviewBitmap(output.file)
+                decodePreviewBitmap(output.pngBytes)
             }
             if (bmp != null) {
                 previewImage.setImageBitmap(bmp)
                 displayedBitmap?.let { old -> if (old !== bmp && !old.isRecycled) old.recycle() }
                 displayedBitmap = bmp
             }
-            val kb = (output.byteCount + 512) / 1024
+            val kb = (output.pngBytes.size + 512) / 1024
             val dur = if (output.durationMs >= 1000L) {
                 "%.1fs".format(output.durationMs / 1000.0)
             } else {
@@ -982,17 +1004,40 @@ class HandwritingOutputActivity : AppCompatActivity() {
         }
     }
 
-    private fun decodePreviewBitmap(file: File): Bitmap? {
-        if (!file.isFile) return null
+    private fun decodePreviewBitmap(png: ByteArray): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        BitmapFactory.decodeByteArray(png, 0, png.size, bounds)
         val maxSide = maxOf(bounds.outWidth, bounds.outHeight)
         var sample = 1
         while (maxSide / sample > 1800) {
             sample *= 2
         }
         val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-        return BitmapFactory.decodeFile(file.absolutePath, opts)
+        return BitmapFactory.decodeByteArray(png, 0, png.size, opts)
+    }
+
+    /** Gives [use] the picture on screen as a stored file, or says why there is none. */
+    private fun useActivePng(noneText: String, use: suspend (RenderedPngOutput, File) -> Unit) {
+        val out = activeOutput()
+        if (out == null) {
+            Toast.makeText(this, noneText, Toast.LENGTH_SHORT).show()
+            return
+        }
+        lifecycleScope.launch { storedFile(out)?.let { use(out, it) } }
+    }
+
+    /** The file of [out], or null after reporting that it could not be written. */
+    private suspend fun storedFile(out: RenderedPngOutput): File? {
+        val stored = withContext(Dispatchers.IO) { runCatching { out.file } }
+        stored.onFailure { err ->
+            Log.e(TAG, "PNG_STORE_FAILED err=${err.javaClass.simpleName}")
+            Toast.makeText(
+                this,
+                "PNG could not be stored (${err.javaClass.simpleName}). It is only on this screen.",
+                Toast.LENGTH_LONG,
+            ).show()
+        }
+        return stored.getOrNull()
     }
 
     private fun sendPngBackToHost() {
@@ -1000,31 +1045,23 @@ class HandwritingOutputActivity : AppCompatActivity() {
             finish()
             return
         }
-        val out = activeOutput()
-        if (out == null) {
-            Toast.makeText(this, "Generate a PNG first", Toast.LENGTH_SHORT).show()
-            return
+        useActivePng("No PNG ready to send yet") { out, file ->
+            HandwritingHandoff.setPendingPngReturn(
+                HandwritingHandoff.PendingPngReturn(
+                    hostPackage = ctx.hostPackage,
+                    hostFieldId = ctx.hostFieldId,
+                    pngFilePath = file.absolutePath,
+                    label = "${out.engineLabel} (${out.styleLabel})",
+                ),
+            )
+            finish()
         }
-        HandwritingHandoff.setPendingPngReturn(
-            HandwritingHandoff.PendingPngReturn(
-                hostPackage = ctx.hostPackage,
-                hostFieldId = ctx.hostFieldId,
-                pngFilePath = out.file.absolutePath,
-                label = "${out.engineLabel} (${out.styleLabel})",
-            ),
-        )
-        finish()
     }
 
-    private fun copyActivePng() {
-        val out = activeOutput()
-        if (out == null) {
-            Toast.makeText(this, "No PNG ready to copy yet", Toast.LENGTH_SHORT).show()
-            return
-        }
+    private fun copyActivePng() = useActivePng("No PNG ready to copy yet") { _, file ->
         val ok = PngStorageHelper.copyPngToClipboard(
             context = this,
-            pngFile = out.file,
+            pngFile = file,
             clipboardRepository = ClipboardRepository.getInstance(this),
         )
         Toast.makeText(
@@ -1034,36 +1071,24 @@ class HandwritingOutputActivity : AppCompatActivity() {
         ).show()
     }
 
-    private fun saveActivePngToGallery() {
-        val out = activeOutput()
-        if (out == null) {
-            Toast.makeText(this, "No PNG ready to save yet", Toast.LENGTH_SHORT).show()
-            return
+    private fun saveActivePngToGallery() = useActivePng("No PNG ready to save yet") { _, file ->
+        val saved = withContext(Dispatchers.IO) {
+            PngStorageHelper.saveToPicturesGallery(this@HandwritingOutputActivity, file)
         }
-        lifecycleScope.launch {
-            val saved = withContext(Dispatchers.IO) {
-                PngStorageHelper.saveToPicturesGallery(this@HandwritingOutputActivity, out.file)
-            }
-            Toast.makeText(
-                this@HandwritingOutputActivity,
-                if (saved != null) "Saved PNG to Pictures/McPheeNotes" else "Failed to save PNG to Pictures",
-                Toast.LENGTH_SHORT,
-            ).show()
-        }
+        Toast.makeText(
+            this,
+            if (saved != null) "Saved PNG to Pictures/McPheeNotes" else "Failed to save PNG to Pictures",
+            Toast.LENGTH_SHORT,
+        ).show()
     }
 
-    private fun shareActivePng() {
-        val out = activeOutput()
-        if (out == null) {
-            Toast.makeText(this, "No PNG ready to share yet", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val chooser = PngStorageHelper.buildShareIntent(this, out.file)
+    private fun shareActivePng() = useActivePng("No PNG ready to share yet") { _, file ->
+        val chooser = PngStorageHelper.buildShareIntent(this, file)
         if (chooser == null) {
             Toast.makeText(this, "Could not prepare PNG share URI", Toast.LENGTH_SHORT).show()
-            return
+        } else {
+            startActivity(chooser)
         }
-        startActivity(chooser)
     }
 
     private fun openImageApiSettings() {

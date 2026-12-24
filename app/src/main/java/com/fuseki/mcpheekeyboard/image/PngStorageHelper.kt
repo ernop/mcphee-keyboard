@@ -16,6 +16,8 @@ import androidx.core.content.FileProvider
 import com.fuseki.mcpheekeyboard.clipboard.ClipboardRepository
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -172,13 +174,19 @@ object PngStorageHelper {
         val ts = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
         val safeStem = sanitizeStem(stem)
         val target = File(dir, "${safeStem}_${ts}_${hash}.png")
-        val tmp = File(dir, "${target.name}.tmp")
-        tmp.writeBytes(pngBytes)
-        if (!tmp.renameTo(target)) {
-            target.writeBytes(pngBytes)
+        writeInPlace(target) { it.writeBytes(pngBytes) }
+        return target
+    }
+
+    /** Puts the whole file in place, or nothing: a part left behind would keep the last free space of a full phone. */
+    internal fun writeInPlace(target: File, write: (File) -> Unit) {
+        val tmp = File(target.parentFile, "${target.name}.tmp")
+        try {
+            write(tmp)
+            Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
+        } finally {
             tmp.delete()
         }
-        return target
     }
 
     fun getFileProviderUri(context: Context, file: File): Uri? {

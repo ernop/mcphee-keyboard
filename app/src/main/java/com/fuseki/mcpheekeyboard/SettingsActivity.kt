@@ -28,9 +28,11 @@ import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.widget.doAfterTextChanged
 import androidx.lifecycle.lifecycleScope
 import com.fuseki.mcpheekeyboard.clipboard.ClipboardHistoryActivity
 import com.fuseki.mcpheekeyboard.image.CardSizePreset
@@ -70,6 +72,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 
 /**
  * Companion launcher & settings UI with IME activation helpers, McPhee runtime diagnostics,
@@ -118,6 +121,8 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var editAiEndpoint: EditText
     private lateinit var editAiModel: EditText
     private lateinit var editAiApiKey: EditText
+    private lateinit var buttonTestAi: Button
+    private var aiTestJob: Job? = null
     private lateinit var textImageGenStatus: TextView
     private lateinit var editImgModel: EditText
     private lateinit var editImgEndpoint: EditText
@@ -125,6 +130,16 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var buttonDefaultCardSize: Button
     private var selectedImgProvider: ImageProvider = ImageProvider.GOOGLE_GEMINI
     private val imgProviderButtons = LinkedHashMap<ImageProvider, Button>()
+    private var unsavedImg = UnsavedProviderEntries()
+
+    /** What this screen itself last put into the text AI fields. Anything else in them was typed. */
+    private var filledAi = ProviderEntries()
+
+    /** Takes Back only while typed provider entries would be lost. */
+    private val unsavedGuard = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() = askAboutUnsaved(unsavedEntries().joinToString("\n"), "Discard") { finish() }
+    }
+
     private lateinit var buttonRetryMcphee: Button
     private lateinit var editPlayground: EditText
     private lateinit var textPlaygroundSummary: TextView
@@ -155,6 +170,7 @@ class SettingsActivity : AppCompatActivity() {
         editAiEndpoint = findViewById(R.id.editAiEndpoint)
         editAiModel = findViewById(R.id.editAiModel)
         editAiApiKey = findViewById(R.id.editAiApiKey)
+        buttonTestAi = findViewById(R.id.buttonTestAi)
         textImageGenStatus = findViewById(R.id.textImageGenStatus)
         editImgModel = findViewById(R.id.editImgModel)
         editImgEndpoint = findViewById(R.id.editImgEndpoint)
@@ -171,6 +187,7 @@ class SettingsActivity : AppCompatActivity() {
         setupPreferencesSection()
         setupAiSection()
         setupImageGenSection()
+        onBackPressedDispatcher.addCallback(this, unsavedGuard)
         setupPlaygroundSection()
         setupClipboardSection()
         updateTelemetryStatus()
@@ -205,7 +222,12 @@ class SettingsActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        val before = currentLlmConfig
         currentLlmConfig = llmConfigStore.load()
+        if (currentLlmConfig.copy(imageGen = null) != before.copy(imageGen = null)) {
+            // Repaired or pushed from the computer meanwhile: saving the old fields would undo that.
+            if (aiFieldEntries() == filledAi) populateAiFields(currentLlmConfig) else renderAiStatus(currentLlmConfig)
+        }
         populateImageGenFields(currentLlmConfig.effectiveImageGen(), selectedImgProvider)
         updateBuildInfo()
         updateKeyboardStatus()
@@ -214,6 +236,26 @@ class SettingsActivity : AppCompatActivity() {
         updateTelemetryStatus()
         updateWritingArchiveStatus()
         renderRuntimeStates(McPheeRuntimeHolder.state.value, SwipeEngineHolder.state.value)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STATE_SELECTED_IMG_PROVIDER, selectedImgProvider.name)
+        outState.putString(STATE_UNSAVED_IMG, Json.encodeToString(unsavedImg))
+        outState.putString(STATE_FILLED_AI, Json.encodeToString(filledAi))
+        outState.putString(STATE_AI_KEY_ORIGIN, apiKeyBoundOrigin)
+    }
+
+    override fun onRestoreInstanceState(state: Bundle) {
+        state.getString(STATE_SELECTED_IMG_PROVIDER)?.let { selectedImgProvider = ImageProvider.valueOf(it) }
+        state.getString(STATE_UNSAVED_IMG)?.let { unsavedImg = Json.decodeFromString(it) }
+        state.getString(STATE_FILLED_AI)?.let { filledAi = Json.decodeFromString(it) }
+        // The fields get their texts back here. Taken for typing, that would bind an old key to a new server.
+        isUpdatingAiFields = true
+        super.onRestoreInstanceState(state)
+        isUpdatingAiFields = false
+        if (state.containsKey(STATE_AI_KEY_ORIGIN)) apiKeyBoundOrigin = state.getString(STATE_AI_KEY_ORIGIN)
+        updateUnsavedGuard()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -792,26 +834,18 @@ class SettingsActivity : AppCompatActivity() {
             }
         })
 
+        for (field in listOf(editAiEndpoint, editAiModel, editAiApiKey)) {
+            field.doAfterTextChanged { if (!isUpdatingAiFields) updateUnsavedGuard() }
+        }
+
         findViewById<Button>(R.id.buttonPresetOllama).setOnClickListener {
-            applyAiPreset(
-                url = LlmConfig.PRESET_OLLAMA_URL,
-                model = LlmConfig.PRESET_OLLAMA_MODEL,
-                statusText = "Loaded Ollama LAN preset (API key cleared) — edit IP/model if needed and tap Save AI.",
-            )
+            applyAiPreset("Ollama LAN", LlmConfig.PRESET_OLLAMA_URL, LlmConfig.PRESET_OLLAMA_MODEL)
         }
         findViewById<Button>(R.id.buttonPresetGemini).setOnClickListener {
-            applyAiPreset(
-                url = LlmConfig.PRESET_GEMINI_URL,
-                model = LlmConfig.PRESET_GEMINI_MODEL,
-                statusText = "Loaded Gemini preset — paste your API key and tap Save AI.",
-            )
+            applyAiPreset("Gemini", LlmConfig.PRESET_GEMINI_URL, LlmConfig.PRESET_GEMINI_MODEL)
         }
         findViewById<Button>(R.id.buttonPresetOpenAi).setOnClickListener {
-            applyAiPreset(
-                url = LlmConfig.PRESET_OPENAI_URL,
-                model = LlmConfig.PRESET_OPENAI_MODEL,
-                statusText = "Loaded OpenAI preset — paste your API key and tap Save AI.",
-            )
+            applyAiPreset("OpenAI", LlmConfig.PRESET_OPENAI_URL, LlmConfig.PRESET_OPENAI_MODEL)
         }
 
         findViewById<Button>(R.id.buttonSaveAi).setOnClickListener {
@@ -825,15 +859,23 @@ class SettingsActivity : AppCompatActivity() {
             if (clearMismatchedApiKeyIfNeeded(rawUrl, "Save AI")) {
                 return@setOnClickListener
             }
-            val updated = buildConfigFromUi()
-            llmConfigStore.save(updated)
-            currentLlmConfig = updated
-            apiKeyBoundOrigin = updated.effectiveApiKeyOrigin()
-            renderAiStatus(updated)
-            Toast.makeText(this, "Saved AI settings", Toast.LENGTH_SHORT).show()
+            storeLlmConfig({ stored -> buildConfigFromUi(stored) }) {
+                apiKeyBoundOrigin = currentLlmConfig.effectiveApiKeyOrigin()
+                filledAi = aiFieldEntries()
+                updateUnsavedGuard()
+                renderAiStatus(currentLlmConfig)
+                Toast.makeText(this, "Saved AI settings", Toast.LENGTH_SHORT).show()
+            }
         }
 
-        findViewById<Button>(R.id.buttonTestAi).setOnClickListener {
+        buttonTestAi.setOnClickListener {
+            if (aiTestJob?.isActive == true) {
+                aiTestJob?.cancel()
+                buttonTestAi.text = "Test"
+                textAiStatus.text = "Connection test cancelled."
+                textAiStatus.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
+                return@setOnClickListener
+            }
             val rawUrl = editAiEndpoint.text?.toString()?.trim().orEmpty()
             val err = LlmClient.validateEndpointUrl(rawUrl)
             if (err != null) {
@@ -844,11 +886,14 @@ class SettingsActivity : AppCompatActivity() {
             if (clearMismatchedApiKeyIfNeeded(rawUrl, "Test")) {
                 return@setOnClickListener
             }
-            val candidate = buildConfigFromUi()
+            val candidate = buildConfigFromUi(currentLlmConfig)
             textAiStatus.text = "Testing connection to ${candidate.model.ifBlank { "(no model)" }}\u2026"
             textAiStatus.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
-            lifecycleScope.launch {
-                when (val res = LlmClient.testConnection(candidate)) {
+            buttonTestAi.text = "Cancel"
+            aiTestJob = lifecycleScope.launch {
+                val res = LlmClient.testConnection(candidate)
+                buttonTestAi.text = "Test"
+                when (res) {
                     is LlmResult.Success -> {
                         textAiStatus.text = "Connected (${res.latencyMs} ms · ${res.model}): ${res.outputText.take(40)}"
                         textAiStatus.setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.success))
@@ -878,6 +923,9 @@ class SettingsActivity : AppCompatActivity() {
         val imgCfg = currentLlmConfig.effectiveImageGen()
         selectedImgProvider = imgCfg.activeProvider
         populateImageGenFields(imgCfg, selectedImgProvider)
+        for (field in listOf(editImgModel, editImgEndpoint, editImgApiKey)) {
+            field.doAfterTextChanged { if (!isUpdatingAiFields) noteTypedImgEntries() }
+        }
 
         imgProviderButtons.forEach { (provider, btn) ->
             btn.setOnClickListener {
@@ -910,32 +958,36 @@ class SettingsActivity : AppCompatActivity() {
             val model = editImgModel.text?.toString()?.trim().orEmpty()
                 .ifEmpty { selectedImgProvider.defaultModel }
             val key = editImgApiKey.text?.toString()?.trim().orEmpty()
-            val prevImg = currentLlmConfig.effectiveImageGen()
-            val prevHadKey = prevImg.effectiveApiKey(selectedImgProvider).isNotEmpty()
-            val updatedImg = prevImg.withProviderSettings(
-                provider = selectedImgProvider,
-                model = model,
-                endpointUrl = url,
-                apiKey = key,
-            )
-            currentLlmConfig = currentLlmConfig.copy(imageGen = updatedImg)
-            llmConfigStore.save(currentLlmConfig)
-            populateImageGenFields(updatedImg, selectedImgProvider)
-            val clearedForOrigin = prevHadKey && key.isNotEmpty() && updatedImg.effectiveApiKey(selectedImgProvider).isEmpty()
-            val notice = if (clearedForOrigin) {
-                "Saved ${selectedImgProvider.displayName} (previous API key cleared on endpoint change)"
-            } else {
-                "Saved ${selectedImgProvider.displayName} image settings"
+            val prevHadKey = currentLlmConfig.effectiveImageGen().effectiveApiKey(selectedImgProvider).isNotEmpty()
+            storeLlmConfig({ stored ->
+                stored.copy(
+                    imageGen = stored.effectiveImageGen().withProviderSettings(
+                        provider = selectedImgProvider,
+                        model = model,
+                        endpointUrl = url,
+                        apiKey = key,
+                    ),
+                )
+            }) {
+                val updatedImg = currentLlmConfig.effectiveImageGen()
+                unsavedImg = unsavedImg.without(selectedImgProvider)
+                populateImageGenFields(updatedImg, selectedImgProvider)
+                val clearedForOrigin = prevHadKey && key.isNotEmpty() && updatedImg.effectiveApiKey(selectedImgProvider).isEmpty()
+                val notice = if (clearedForOrigin) {
+                    "Saved ${selectedImgProvider.displayName} (previous API key cleared on endpoint change)"
+                } else {
+                    "Saved ${selectedImgProvider.displayName} image settings"
+                }
+                Toast.makeText(this, notice, Toast.LENGTH_SHORT).show()
             }
-            Toast.makeText(this, notice, Toast.LENGTH_SHORT).show()
         }
 
         findViewById<Button>(R.id.buttonEditImagePrompts).setOnClickListener {
             val imgNow = currentLlmConfig.effectiveImageGen()
             ImagePromptDialogs.showManagePromptsDialog(this, imgNow) { updatedImg ->
-                currentLlmConfig = currentLlmConfig.copy(imageGen = updatedImg)
-                llmConfigStore.save(currentLlmConfig)
-                renderImageGenStatus(updatedImg, selectedImgProvider)
+                storeLlmConfig({ stored -> stored.copy(imageGen = updatedImg) }) {
+                    renderImageGenStatus(updatedImg, selectedImgProvider)
+                }
             }
         }
 
@@ -960,19 +1012,51 @@ class SettingsActivity : AppCompatActivity() {
                 .setTitle("Default PNG Card Size")
                 .setItems(labels) { _, which ->
                     val chosen = choices[which]
-                    val imgNow = currentLlmConfig.effectiveImageGen()
-                    val updatedImg = imgNow.copy(
-                        localStyle = imgNow.localStyle.copy(cardSize = chosen),
-                        aspectRatio = chosen.aiAspectRatio,
-                    )
-                    currentLlmConfig = currentLlmConfig.copy(imageGen = updatedImg)
-                    llmConfigStore.save(currentLlmConfig)
-                    populateImageGenFields(updatedImg, selectedImgProvider)
-                    Toast.makeText(this, "Default card size: ${chosen.label}", Toast.LENGTH_SHORT).show()
+                    storeLlmConfig({ stored ->
+                        val imgNow = stored.effectiveImageGen()
+                        stored.copy(
+                            imageGen = imgNow.copy(
+                                localStyle = imgNow.localStyle.copy(cardSize = chosen),
+                                aspectRatio = chosen.aiAspectRatio,
+                            ),
+                        )
+                    }) {
+                        populateImageGenFields(currentLlmConfig.effectiveImageGen(), selectedImgProvider)
+                        Toast.makeText(this, "Default card size: ${chosen.label}", Toast.LENGTH_SHORT).show()
+                    }
                 }
                 .setNegativeButton("Cancel", null)
                 .show()
         }
+    }
+
+    /**
+     * The one way this screen stores AI settings: [change] is applied to what is stored now, then
+     * [onStored] runs. A stored file that cannot be read is replaced only after a yes.
+     */
+    private fun storeLlmConfig(change: (LlmConfig) -> LlmConfig, onStored: () -> Unit) {
+        val stored = llmConfigStore.load()
+        if (llmConfigStore.save(change(stored))) {
+            currentLlmConfig = llmConfigStore.load()
+            onStored()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Stored AI settings cannot be read")
+            .setMessage(
+                "${stored.unreadable.orEmpty()}\n\nReplacing stores only what is entered now. " +
+                    "The old file stays on the phone under another name.",
+            )
+            .setPositiveButton("Replace") { _, _ ->
+                val kept = llmConfigStore.replaceUnreadable(change(stored))
+                currentLlmConfig = llmConfigStore.load()
+                renderAiStatus(currentLlmConfig)
+                renderImageGenStatus(currentLlmConfig.effectiveImageGen(), selectedImgProvider)
+                onStored()
+                Toast.makeText(this, "Old file kept as ${kept.name}", Toast.LENGTH_LONG).show()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun populateImageGenFields(imgCfg: ImageGenConfig, provider: ImageProvider) {
@@ -982,9 +1066,17 @@ class SettingsActivity : AppCompatActivity() {
         } else {
             "Default Card Size: ${sz.label}"
         }
-        editImgModel.setText(imgCfg.effectiveModel(provider))
-        editImgEndpoint.setText(imgCfg.effectiveEndpoint(provider))
-        editImgApiKey.setText(imgCfg.effectiveApiKey(provider))
+        val shown = unsavedImg.shown(provider, imgCfg)
+        if (imgFieldEntries() != shown) {
+            isUpdatingAiFields = true
+            try {
+                editImgModel.setText(shown.model)
+                editImgEndpoint.setText(shown.endpointUrl)
+                editImgApiKey.setText(shown.apiKey)
+            } finally {
+                isUpdatingAiFields = false
+            }
+        }
         editImgApiKey.hint = "${provider.displayName} API Key (${provider.authHeaderHint}; stored per provider)"
         imgProviderButtons.forEach { (p, btn) ->
             val selected = p == provider
@@ -1002,18 +1094,26 @@ class SettingsActivity : AppCompatActivity() {
             )
         }
         renderImageGenStatus(imgCfg, provider)
+        updateUnsavedGuard()
     }
 
     private fun renderImageGenStatus(imgCfg: ImageGenConfig, provider: ImageProvider) {
+        val unsaved = unsavedImg.byProvider.keys.joinToString { it.displayName }
+        val notSaved = if (unsaved.isEmpty()) "" else "\nNot saved: $unsaved"
+        currentLlmConfig.unreadable?.let {
+            textImageGenStatus.text = it + notSaved
+            textImageGenStatus.setTextColor(ContextCompat.getColor(this, R.color.error))
+            return
+        }
         val model = imgCfg.effectiveModel(provider)
         val configured = imgCfg.isProviderConfigured(provider)
         val configuredCount = ImageProvider.entries.count { imgCfg.isProviderConfigured(it) }
         val promptCount = imgCfg.effectivePrompts().size
         if (configured) {
-            textImageGenStatus.text = "Ready: ${provider.displayName} ($model) · $configuredCount/6 providers keyed · $promptCount outer prompts · Local offline PNG always ready."
+            textImageGenStatus.text = "Ready: ${provider.displayName} ($model) · $configuredCount/6 providers keyed · $promptCount outer prompts · Local offline PNG always ready.$notSaved"
             textImageGenStatus.setTextColor(ContextCompat.getColor(this, R.color.success))
         } else {
-            textImageGenStatus.text = "Local offline PNG ready. Enter ${provider.displayName} ${provider.authHeaderHint} key (or push settings.json) for AI image output · $promptCount outer prompts."
+            textImageGenStatus.text = "Local offline PNG ready. Enter ${provider.displayName} ${provider.authHeaderHint} key (or push settings.json) for AI image output · $promptCount outer prompts.$notSaved"
             textImageGenStatus.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
         }
     }
@@ -1035,7 +1135,18 @@ class SettingsActivity : AppCompatActivity() {
         return true
     }
 
-    private fun applyAiPreset(url: String, model: String, statusText: String) {
+    private fun applyAiPreset(name: String, url: String, model: String) {
+        val typed = aiFieldEntries().changedFrom(filledAi)
+        if (typed.isEmpty()) {
+            fillAiPreset(name, url, model)
+        } else {
+            askAboutUnsaved("The $name preset replaces what was typed: ${typed.joinToString()}.", "Replace") {
+                fillAiPreset(name, url, model)
+            }
+        }
+    }
+
+    private fun fillAiPreset(name: String, url: String, model: String) {
         val nextOrigin = LlmConfig.originOf(url)
         val savedKeyForNextOrigin = if (nextOrigin != null && !nextOrigin.startsWith("http://")) {
             currentLlmConfig.apiKeysByOrigin[nextOrigin].orEmpty()
@@ -1051,7 +1162,10 @@ class SettingsActivity : AppCompatActivity() {
         } finally {
             isUpdatingAiFields = false
         }
-        textAiStatus.text = statusText
+        filledAi = aiFieldEntries()
+        updateUnsavedGuard()
+        val keyNote = if (savedKeyForNextOrigin.isNotEmpty()) "with the stored API key" else "without an API key"
+        textAiStatus.text = "$name preset loaded $keyNote, not saved."
         textAiStatus.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
     }
 
@@ -1066,23 +1180,59 @@ class SettingsActivity : AppCompatActivity() {
         } finally {
             isUpdatingAiFields = false
         }
+        filledAi = aiFieldEntries()
         renderAiStatus(cfg)
     }
 
-    private fun buildConfigFromUi(): LlmConfig {
+    private fun aiFieldEntries() =
+        ProviderEntries(editAiEndpoint.text.toString(), editAiModel.text.toString(), editAiApiKey.text.toString())
+
+    private fun imgFieldEntries() =
+        ProviderEntries(editImgEndpoint.text.toString(), editImgModel.text.toString(), editImgApiKey.text.toString())
+
+    /** One line per section with typed entries that are not saved. */
+    private fun unsavedEntries(): List<String> = listOfNotNull(
+        aiFieldEntries().changedFrom(filledAi).takeIf { it.isNotEmpty() }?.joinToString(prefix = "AI writing: "),
+        unsavedImg.byProvider.keys.takeIf { it.isNotEmpty() }?.joinToString(prefix = "AI images: ") { it.displayName },
+    )
+
+    private fun updateUnsavedGuard() {
+        unsavedGuard.isEnabled = unsavedEntries().isNotEmpty()
+    }
+
+    private fun noteTypedImgEntries() {
+        val stored = currentLlmConfig.effectiveImageGen()
+        unsavedImg = unsavedImg.typed(selectedImgProvider, imgFieldEntries(), stored)
+        renderImageGenStatus(stored, selectedImgProvider)
+        updateUnsavedGuard()
+    }
+
+    private fun askAboutUnsaved(message: String, action: String, onYes: () -> Unit) {
+        AlertDialog.Builder(this)
+            .setTitle("Entries not saved")
+            .setMessage(message)
+            .setPositiveButton(action) { _, _ -> onYes() }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun buildConfigFromUi(stored: LlmConfig): LlmConfig {
         val url = editAiEndpoint.text?.toString()?.trim().orEmpty()
         val model = editAiModel.text?.toString()?.trim().orEmpty()
         val rawKey = editAiApiKey.text?.toString()?.trim().orEmpty()
         val mismatch = LlmConfig.hasCredentialOriginMismatch(url, rawKey, apiKeyBoundOrigin)
         val safeKey = if (mismatch) "" else rawKey
-        return currentLlmConfig.copy(
+        return stored.copy(
             endpointUrl = url,
             model = model,
         ).withApiKeyForCurrentOrigin(safeKey)
     }
 
     private fun renderAiStatus(cfg: LlmConfig) {
-        if (cfg.isConfigured) {
+        if (cfg.unreadable != null) {
+            textAiStatus.text = cfg.unreadable
+            textAiStatus.setTextColor(ContextCompat.getColor(this, R.color.error))
+        } else if (cfg.isConfigured) {
             val keyFlag = if (cfg.effectiveApiKeyForCurrentOrigin().isNotBlank()) "key set" else "no key"
             textAiStatus.text = "Ready: ${cfg.model} ($keyFlag · ${cfg.effectiveActions().size} prompt buttons)"
             textAiStatus.setTextColor(ContextCompat.getColor(this, R.color.success))
@@ -1104,10 +1254,10 @@ class SettingsActivity : AppCompatActivity() {
                 showEditSingleAiActionDialog(null, -1)
             }
             .setNeutralButton("Reset Defaults") { _, _ ->
-                currentLlmConfig = currentLlmConfig.copy(actions = LlmConfig.DEFAULT_ACTIONS)
-                llmConfigStore.save(currentLlmConfig)
-                renderAiStatus(currentLlmConfig)
-                Toast.makeText(this, "Reset default AI prompts", Toast.LENGTH_SHORT).show()
+                storeLlmConfig({ stored -> stored.copy(actions = LlmConfig.DEFAULT_ACTIONS) }) {
+                    renderAiStatus(currentLlmConfig)
+                    Toast.makeText(this, "Reset default AI prompts", Toast.LENGTH_SHORT).show()
+                }
             }
             .setNegativeButton("Close", null)
             .show()
@@ -1155,18 +1305,18 @@ class SettingsActivity : AppCompatActivity() {
                 )
                 val nextList = currentLlmConfig.effectiveActions().toMutableList()
                 if (index in nextList.indices) nextList[index] = nextAction else nextList.add(nextAction)
-                currentLlmConfig = currentLlmConfig.copy(actions = nextList)
-                llmConfigStore.save(currentLlmConfig)
-                renderAiStatus(currentLlmConfig)
+                storeLlmConfig({ stored -> stored.copy(actions = nextList) }) {
+                    renderAiStatus(currentLlmConfig)
+                }
             }
             .apply {
                 if (existing != null && index >= 0) {
                     setNeutralButton("Delete") { _, _ ->
                         val nextList = currentLlmConfig.effectiveActions().toMutableList()
                         if (index in nextList.indices) nextList.removeAt(index)
-                        currentLlmConfig = currentLlmConfig.copy(actions = nextList.ifEmpty { LlmConfig.DEFAULT_ACTIONS })
-                        llmConfigStore.save(currentLlmConfig)
-                        renderAiStatus(currentLlmConfig)
+                        storeLlmConfig({ stored -> stored.copy(actions = nextList.ifEmpty { LlmConfig.DEFAULT_ACTIONS }) }) {
+                            renderAiStatus(currentLlmConfig)
+                        }
                     }
                 }
             }
@@ -1702,7 +1852,7 @@ class SettingsActivity : AppCompatActivity() {
         if (granted) {
             Toast.makeText(
                 this,
-                "Mic permission already granted — check Speech Recognition & Synthesis if voice fails",
+                "Microphone permission is already granted. Speech Recognition & Synthesis needs its own.",
                 Toast.LENGTH_LONG,
             ).show()
             return
@@ -1719,8 +1869,8 @@ class SettingsActivity : AppCompatActivity() {
         if (requestCode == REQ_RECORD_AUDIO) {
             val granted = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
             if (granted) {
-                Toast.makeText(this, "Voice typing enabled — tap Mic on keyboard", Toast.LENGTH_LONG).show()
-                if (intent?.getBooleanExtra(EXTRA_REQUEST_MIC_PERMISSION, false) == true) {
+                Toast.makeText(this, "Microphone permission granted. Voice typing is available.", Toast.LENGTH_LONG).show()
+                if (intent?.getBooleanExtra(EXTRA_REQUEST_MIC_PERMISSION, false) == true && !unsavedGuard.isEnabled) {
                     finish()
                 }
             } else {
@@ -1730,7 +1880,7 @@ class SettingsActivity : AppCompatActivity() {
                 )
                 Toast.makeText(
                     this,
-                    "Mic permission denied — enable Microphone in App Settings for voice typing",
+                    "Microphone permission denied. Voice typing is off.",
                     Toast.LENGTH_LONG,
                 ).show()
                 if (permanentlyDenied) {
@@ -1761,6 +1911,10 @@ class SettingsActivity : AppCompatActivity() {
         const val EXTRA_REQUEST_MIC_PERMISSION = "request_mic_permission"
         private const val REQ_RECORD_AUDIO = 4101
         private const val REQ_READ_CONTACTS = 4102
+        private const val STATE_SELECTED_IMG_PROVIDER = "selected_img_provider"
+        private const val STATE_UNSAVED_IMG = "unsaved_img_entries"
+        private const val STATE_FILLED_AI = "filled_ai_entries"
+        private const val STATE_AI_KEY_ORIGIN = "ai_key_origin"
         private const val SAMPLE_TEXT =
             "teh obstreperous cat went to thequick store in japanese and was obstreperous  today to commence."
 

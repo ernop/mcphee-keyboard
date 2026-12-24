@@ -21,17 +21,22 @@ import kotlin.math.sin
 
 /**
  * Result of generating a handwritten or styled PNG (either local offline or via an AI image API).
+ *
+ * Reading [file] for the first time stores the picture. A local preview is replaced with every change of
+ * its text or style, so one that is only looked at never becomes a file.
  */
-data class RenderedPngOutput(
-    val file: File,
+class RenderedPngOutput(
+    val pngBytes: ByteArray,
     val widthPx: Int,
     val heightPx: Int,
-    val byteCount: Long,
     val durationMs: Long,
     val engineLabel: String,
     val styleLabel: String,
     val isAiGenerated: Boolean,
-)
+    store: (ByteArray) -> File,
+) {
+    val file: File by lazy { store(pngBytes) }
+}
 
 /**
  * 100% offline, deterministic photorealistic Android Canvas handwritten PNG renderer.
@@ -62,10 +67,16 @@ object LocalHandwritingRenderer {
         }
     }
 
-    /**
-     * Renders [text] to a lossless PNG saved in app-private `handwriting_pngs/` storage.
-     */
+    /** Renders [text] to a lossless PNG and stores it in app-private `handwriting_pngs/` at once. */
     fun renderToPng(
+        context: Context,
+        text: String,
+        style: LocalHandwritingStyle,
+        presetLabel: String? = null,
+    ): RenderedPngOutput = render(context, text, style, presetLabel).also { it.file }
+
+    /** Renders [text] to a lossless PNG that is stored on its first use. */
+    fun render(
         context: Context,
         text: String,
         style: LocalHandwritingStyle,
@@ -103,17 +114,16 @@ object LocalHandwritingRenderer {
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
             val pngBytes = out.toByteArray()
             val stem = "local_${style.font.id}_${style.paper.id}_${style.cardSize.id}"
-            val file = PngStorageHelper.savePngBytes(context, pngBytes, stem)
             val elapsed = (System.currentTimeMillis() - started).coerceAtLeast(1L)
             return RenderedPngOutput(
-                file = file,
+                pngBytes = pngBytes,
                 widthPx = plan.widthPx,
                 heightPx = plan.heightPx,
-                byteCount = pngBytes.size.toLong(),
                 durationMs = elapsed,
                 engineLabel = "Local Phone",
                 styleLabel = presetLabel ?: "${style.font.label} / ${style.paper.label}",
                 isAiGenerated = false,
+                store = { PngStorageHelper.savePngBytes(context, it, stem) },
             )
         } finally {
             bitmap.recycle()

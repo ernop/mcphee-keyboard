@@ -4420,7 +4420,7 @@ class KeyboardService :
             end = span.end,
             loading = true,
             canUseAi = canAi,
-            aiDisabledReason = aiReason,
+            aiDisabledReason = latestLlmConfig.unreadable?.takeUnless { isSensitiveFieldSession() } ?: aiReason,
         )
         renderUi()
 
@@ -4457,7 +4457,7 @@ class KeyboardService :
         if (!cfg.isConfigured) {
             wordChooserState = wordChooserState.copy(
                 canUseAi = false,
-                aiError = "Configure an AI endpoint in AI Settings first.",
+                aiError = cfg.unreadable ?: "Configure an AI endpoint in AI Settings first.",
             )
             renderUi()
             return
@@ -4515,6 +4515,13 @@ class KeyboardService :
         }
     }
 
+    override fun onCancelContextualSynonyms() {
+        wordChooserAiJob?.cancel()
+        wordChooserAiJob = null
+        wordChooserState = wordChooserState.copy(aiRunning = false)
+        renderUi()
+    }
+
     override fun onApplySynonymChoice(
         word: String,
         start: Int,
@@ -4553,6 +4560,9 @@ class KeyboardService :
             wordChooserTarget = null
             wordChooserSourceText = null
             wordChooserState = McpheePanelView.WordChooserState()
+            // Its Cancel has just gone from the screen.
+            wordChooserAiJob?.cancel()
+            wordChooserAiJob = null
             latestOriginReport = null
             drawerMode = DrawerMode.KEYS
             syncDrawerVisibility()
