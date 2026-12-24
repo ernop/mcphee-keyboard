@@ -71,6 +71,39 @@ internal class OwnSelections {
     fun clear() = pending.clear()
 }
 
+/**
+ * The carets the keyboard's own keystrokes will report, oldest first, while it knows the field. As
+ * with [OwnSelections], an echo that could belong to more than one keystroke leaves none of them
+ * pending to take a later move of someone else's for an echo.
+ */
+internal class KeystrokeEchoes {
+    private val pending = ArrayDeque<Int>()
+
+    val isEmpty get() = pending.isEmpty()
+
+    /** The carets still to be reported, which a read may show before their echo arrives. */
+    fun carets(): Set<Int> = pending.toSet()
+
+    /** A keystroke put the caret at [caret]; [reported] is the editor's last collapsed caret, if any. */
+    fun expect(caret: Int, reported: Int?) {
+        // Back where the editor last reported: it may report none of these keystrokes, so none stays pending.
+        if (caret == reported) pending.clear() else pending.addLast(caret)
+    }
+
+    /**
+     * Whether [caret] is the echo of a pending keystroke: the editor may report several at once, so
+     * those before it go too, up to the last keystroke that put the caret there.
+     */
+    fun consume(caret: Int): Boolean {
+        val i = pending.lastIndexOf(caret)
+        if (i < 0) return false
+        repeat(i + 1) { pending.removeFirst() }
+        return true
+    }
+
+    fun clear() = pending.clear()
+}
+
 /** Android host reads, including the distinction between an unavailable read and an empty field. */
 internal class InputBufferBorder(
     private val ic: InputConnection,

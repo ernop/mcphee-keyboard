@@ -65,6 +65,7 @@ import com.fuseki.mcpheekeyboard.mcphee.SelectAllObservation
 import com.fuseki.mcpheekeyboard.mcphee.FieldPolicy
 import com.fuseki.mcpheekeyboard.mcphee.HarperGrammarBridge
 import com.fuseki.mcpheekeyboard.mcphee.InputBufferBorder
+import com.fuseki.mcpheekeyboard.mcphee.KeystrokeEchoes
 import com.fuseki.mcpheekeyboard.mcphee.OwnSelections
 import com.fuseki.mcpheekeyboard.mcphee.Rewrite
 import com.fuseki.mcpheekeyboard.mcphee.McPheeAnalysis
@@ -401,7 +402,7 @@ class KeyboardService :
     private val composingWord = ComposingWordState()
     private var localPrevWord: String? = null
     private var expectedSelPos: Int = -1
-    private val pendingExpectedSelections = ArrayDeque<Int>(16)
+    private val pendingExpectedSelections = KeystrokeEchoes()
 
     private var lastAnalyzedText: String? = null
     private var lastAnalyzedBaseOffset: Int = 0
@@ -968,7 +969,7 @@ class KeyboardService :
                 composingWord.observeEditorCandidates(
                     candidatesStart = candidatesStart,
                     candidatesEnd = candidatesEnd,
-                    noPendingEchoes = pendingExpectedSelections.isEmpty(),
+                    noPendingEchoes = pendingExpectedSelections.isEmpty,
                 )
                 return
             }
@@ -991,7 +992,7 @@ class KeyboardService :
             composingWord.observeEditorCandidates(
                 candidatesStart = candidatesStart,
                 candidatesEnd = candidatesEnd,
-                noPendingEchoes = pendingExpectedSelections.isEmpty(),
+                noPendingEchoes = pendingExpectedSelections.isEmpty,
             )
         }
     }
@@ -2201,7 +2202,7 @@ class KeyboardService :
         val addSpace = TextEditPlanner.shouldAppendTrailingSpace(afterRemainder)
         val trailing = if (addSpace) " " else ""
         val preCaret = liveCaret ?: currentKnownCollapsedCaret()
-        val inFlightCarets = pendingExpectedSelections.toSet()
+        val inFlightCarets = pendingExpectedSelections.carets()
 
         refreshJob?.cancel()
         refreshJob = null
@@ -2376,7 +2377,7 @@ class KeyboardService :
         inputGeneration++
         lastRevertedAutoCorrect = null
         val preCaret = liveCaret ?: currentKnownCollapsedCaret()
-        val inFlightCarets = pendingExpectedSelections.toSet()
+        val inFlightCarets = pendingExpectedSelections.carets()
         clearAutoInsertedSpace()
         suppressedReSuggest = null
         discardUndo()
@@ -2746,7 +2747,7 @@ class KeyboardService :
         val addSpace = TextEditPlanner.shouldAppendTrailingSpace(after)
         val commit = (if (needsLeadingSpace) " " else "") + word + (if (addSpace) " " else "")
         val preCaret = snap.caret ?: currentKnownCollapsedCaret()
-        val inFlightCarets = pendingExpectedSelections.toSet()
+        val inFlightCarets = pendingExpectedSelections.carets()
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
@@ -2996,7 +2997,7 @@ class KeyboardService :
         val addSpace = TextEditPlanner.shouldAppendTrailingSpace(after)
         val trailing = if (addSpace) " " else ""
         val preCaret = snap.caret ?: currentKnownCollapsedCaret()
-        val inFlightCarets = pendingExpectedSelections.toSet()
+        val inFlightCarets = pendingExpectedSelections.carets()
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
@@ -3764,7 +3765,7 @@ class KeyboardService :
         }
         val voiceOpId = TelemetryIds.newOperationId("voice")
         var voicePostCaret: Int? = null
-        var voiceExtraTransients: Set<Int> = pendingExpectedSelections.toSet()
+        var voiceExtraTransients: Set<Int> = pendingExpectedSelections.carets()
         val preCaret = verifiedLive.selStart
         val inFlightCarets = voiceExtraTransients
 
@@ -6206,7 +6207,7 @@ class KeyboardService :
             cursorWordContext = null
             hasSelection = false
             val preCaret = boundaryLiveCaret ?: currentKnownCollapsedCaret()
-            val inFlightCarets = pendingExpectedSelections.toSet()
+            val inFlightCarets = pendingExpectedSelections.carets()
 
             if (useLocalShadow) {
                 localPrevWord = if (boundaryText == " ") candidate.word else null
@@ -7304,23 +7305,12 @@ class KeyboardService :
             return
         }
         expectedSelPos = next
-        pendingExpectedSelections.addLast(next)
+        pendingExpectedSelections.expect(next, reported = lastSelectionStart.takeIf { it >= 0 && it == lastSelectionEnd })
     }
 
-    /**
-     * Whether [newSel] is the echo of the keyboard's own keystrokes. The editor may report several at
-     * once, so those before it go too, up to the last keystroke that put the caret there: an earlier
-     * one left pending could take a later move of someone else's to that place for an echo.
-     */
-    private fun consumeExpectedSelectionEcho(newSel: Int): Boolean {
-        if (newSel < 0 || pendingExpectedSelections.isEmpty()) return false
-        val idx = pendingExpectedSelections.lastIndexOf(newSel)
-        if (idx < 0) return false
-        repeat(idx + 1) {
-            pendingExpectedSelections.removeFirst()
-        }
-        return true
-    }
+    /** Whether [newSel] is the echo of the keyboard's own keystrokes ([KeystrokeEchoes.consume]). */
+    private fun consumeExpectedSelectionEcho(newSel: Int): Boolean =
+        newSel >= 0 && pendingExpectedSelections.consume(newSel)
 
     private fun resetAnalysisDedupe() {
         lastAnalyzedText = null
