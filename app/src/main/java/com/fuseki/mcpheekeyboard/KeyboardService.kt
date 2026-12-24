@@ -1912,16 +1912,7 @@ class KeyboardService :
                 } else {
                     null
                 }
-                if (tryCommitPunctuationWithAutoSpaceRetract(ic, text, keyCode, canonicalTap, tapMetrics)) {
-                    maybeAutoReturnFromSymbols(text, charBeforeSymbolCommit)
-                    return
-                }
-                clearAutoInsertedSpace()
-                if (text.length == 1 && text[0] in AUTO_CORRECT_PUNCTUATION) {
-                    shiftState.onCharacterCommitted()
-                    handleBoundaryCommit(ic, WordEnd.Typed(text), canonicalTap, tapMetrics)
-                    return
-                }
+                if (commitMark(ic, text, keyCode, "boundary", canonicalTap, tapMetrics)) return
                 val activeBefore = activeWord
                 val suggsBefore = if (shouldRecordTelemetry()) activeSuggestions.map { it.word } else emptyList()
                 val isWordCharTap = text.length == 1 && isTapWordChar(text[0])
@@ -2012,10 +2003,7 @@ class KeyboardService :
         refreshJob = null
         setAsideVoiceDictation()
         suppressedReSuggest = null
-        if (tryCommitPunctuationWithAutoSpaceRetract(ic, charText, charText.firstOrNull()?.code ?: 0, canonicalTap, tapMetrics)) {
-            return
-        }
-        clearAutoInsertedSpace()
+        if (commitMark(ic, charText, charText.firstOrNull()?.code ?: 0, "long_press", canonicalTap, tapMetrics)) return
         val activeBefore = activeWord
         val isWordChar = charText.length == 1 && isTapWordChar(charText[0])
         if (isWordChar) {
@@ -5999,8 +5987,9 @@ class KeyboardService :
     private fun handleBoundaryCommit(
         ic: InputConnection,
         end: WordEnd,
-        canonicalTap: SwipePoint? = null,
-        tapMetrics: KeyboardView.KeyTapMetrics? = null,
+        canonicalTap: SwipePoint?,
+        tapMetrics: KeyboardView.KeyTapMetrics?,
+        eventType: String = if (end is WordEnd.Enter) "enter" else "boundary",
     ) {
         val boundaryText = end.boundary
         refreshJob?.cancel()
@@ -6119,7 +6108,7 @@ class KeyboardService :
         }
         if (recordTelem) {
             recordKeyTelemetry(
-                eventType = if (end is WordEnd.Enter) "enter" else "boundary",
+                eventType = eventType,
                 keyCode = boundaryKeyCode,
                 keyLabel = boundaryText,
                 canonicalTap = canonicalTap,
@@ -7062,12 +7051,33 @@ class KeyboardService :
         updateShiftDisplay()
     }
 
+    /**
+     * Commits a mark that ends the word before it or takes the place of an automatic space, whether it was
+     * tapped or picked from a popup, as [eventType] records it. False for any other text, which is still to go in.
+     */
+    private fun commitMark(
+        ic: InputConnection,
+        text: String,
+        keyCode: Int,
+        eventType: String,
+        canonicalTap: SwipePoint?,
+        tapMetrics: KeyboardView.KeyTapMetrics?,
+    ): Boolean {
+        if (tryCommitPunctuationWithAutoSpaceRetract(ic, text, keyCode, eventType, canonicalTap, tapMetrics)) return true
+        clearAutoInsertedSpace()
+        if (text.length != 1 || text[0] !in AUTO_CORRECT_PUNCTUATION) return false
+        shiftState.onCharacterCommitted()
+        handleBoundaryCommit(ic, WordEnd.Typed(text), canonicalTap, tapMetrics, eventType)
+        return true
+    }
+
     private fun tryCommitPunctuationWithAutoSpaceRetract(
         ic: InputConnection,
         text: String,
         keyCode: Int,
-        canonicalTap: SwipePoint? = null,
-        tapMetrics: KeyboardView.KeyTapMetrics? = null,
+        eventType: String,
+        canonicalTap: SwipePoint?,
+        tapMetrics: KeyboardView.KeyTapMetrics?,
     ): Boolean {
         val anchor = autoInsertedSpaceAnchor ?: return false
         if (text.length != 1) return false
@@ -7108,7 +7118,7 @@ class KeyboardService :
             ic.endBatchEdit()
         }
         recordKeyTelemetry(
-            eventType = "boundary",
+            eventType = eventType,
             keyCode = keyCode,
             keyLabel = text,
             canonicalTap = canonicalTap,
@@ -7119,6 +7129,7 @@ class KeyboardService :
         updateShiftDisplay()
         renderStrip()
         applyLocalAutoShiftAfterBoundary(text, null)
+        maybeAutoReturnFromSymbols(text, ' ')
         scheduleAnalyze(delayMs = BOUNDARY_ANALYZE_DEBOUNCE_MS)
         return true
     }

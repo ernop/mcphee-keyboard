@@ -23,9 +23,21 @@ class WordEndWiringTest {
             assertEquals(step, setOf("handleBoundaryCommit"), ServiceSource.functions.filterValues { step in it }.keys)
         }
         val press = ServiceSource.function("onKeyPress")
-        for (key in listOf("enterOf(info)", "WordEnd.Typed(\" \")", "WordEnd.Typed(text)")) {
+        for (key in listOf("enterOf(info)", "WordEnd.Typed(\" \")")) {
             assertTrue(key, "handleBoundaryCommit(ic, $key" in press)
         }
+    }
+
+    /** A mark ends the word and takes the place of an automatic space whether it was tapped or picked from a popup. */
+    @Test
+    fun aMarkDoesTheSameFromAKeyAndFromAPopup() {
+        for (mark in listOf("tryCommitPunctuationWithAutoSpaceRetract(ic", "in AUTO_CORRECT_PUNCTUATION")) {
+            assertEquals(mark, setOf("commitMark"), ServiceSource.functions.filterValues { mark in it }.keys)
+        }
+        assertInOrder("commitMark", "tryCommitPunctuationWithAutoSpaceRetract(ic", "handleBoundaryCommit(ic, WordEnd.Typed(text), canonicalTap, tapMetrics, eventType)")
+        // Before anything else is done with the text as a letter or a sign of its own.
+        assertInOrder("onKeyPress", "if (commitMark(ic, text, keyCode, \"boundary\", canonicalTap, tapMetrics)) return", "commitTextWithUndoClear(ic, text)")
+        assertInOrder("onKeyLongPressCommit", "if (commitMark(ic, charText, ", "commitTextWithUndoClear(ic, charText)")
     }
 
     /** Whether the text is known from the typing or read from the field. */
