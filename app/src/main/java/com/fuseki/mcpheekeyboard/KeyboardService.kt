@@ -4340,7 +4340,7 @@ class KeyboardService :
             end = span.end,
             loading = true,
             canUseAi = canAi,
-            aiDisabledReason = aiReason,
+            aiDisabledReason = latestLlmConfig.unreadable?.takeUnless { isSensitiveFieldSession() } ?: aiReason,
         )
         renderUi()
 
@@ -4377,7 +4377,7 @@ class KeyboardService :
         if (!cfg.isConfigured) {
             wordChooserState = wordChooserState.copy(
                 canUseAi = false,
-                aiError = "Configure an AI endpoint in AI Settings first.",
+                aiError = cfg.unreadable ?: "Configure an AI endpoint in AI Settings first.",
             )
             renderUi()
             return

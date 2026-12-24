@@ -135,6 +135,11 @@ class LlmConfigStoreTest {
             val body = panel.substringAfter("private fun $tab()").substringBefore("\n    }\n")
             assertTrue(tab, "config.unreadable" in body)
         }
+        val service = src.resolve("KeyboardService.kt").readText()
+        for ((callback, reason) in listOf("onRequestWordChooser" to "aiDisabledReason", "onRequestContextualSynonyms" to "aiError")) {
+            val body = service.substringAfter("override fun $callback()").substringBefore("\n    }\n")
+            assertTrue(callback, Regex("$reason = \\w+\\.unreadable\\b").containsMatchIn(body))
+        }
     }
 
     private companion object {
