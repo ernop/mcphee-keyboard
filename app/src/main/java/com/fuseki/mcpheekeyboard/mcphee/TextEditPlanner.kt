@@ -927,6 +927,9 @@ object TextEditPlanner {
             val isNew = isNewText(readText, plan.newText, oldText)
                 ?: isNewText(fromFirstWord(readText), fromFirstWord(plan.newText), fromFirstWord(oldText))
             if (isNew != null) return if (isNew) ReplacementOutcome.APPLIED else untouched
+            if (edit.beforeSlice.isNotEmpty() && onlyPutIn(readText.trimEnd('\n'), oldText.trimEnd('\n'), plan.replacement)) {
+                return ReplacementOutcome.MISMATCH
+            }
         }
         val skipped = readOffset - edit.baseOffset
         val replaced = showsPlace(readText, skipped, plan.newText, edit.afterStart, edit.afterEnd)
@@ -948,6 +951,13 @@ object TextEditPlanner {
         readText == new -> true
         readText == old -> false
         else -> null
+    }
+
+    /** Whether [readText] is all of [old] with [replacement] beside it: the editor ignored the selection. */
+    private fun onlyPutIn(readText: String, old: String, replacement: String): Boolean {
+        if (readText.length != old.length + replacement.length) return false
+        val first = old.length - old.commonSuffixWith(readText).length
+        return (first..old.commonPrefixWith(readText).length).any { readText.startsWith(replacement, it) }
     }
 
     /**

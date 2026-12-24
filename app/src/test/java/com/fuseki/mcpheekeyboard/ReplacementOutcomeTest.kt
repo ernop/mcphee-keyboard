@@ -418,6 +418,21 @@ class ReplacementOutcomeTest {
         assertEquals("a refusal that landed anyway", ReplacementOutcome.APPLIED, planned(fix, "the cat sat", committedOk = false))
     }
 
+    /** An editor that ignores the selection puts the replacement in at its caret. */
+    @Test
+    fun aReplacementPutInBesideTheOldTextIsNoUnchangedField() {
+        val capital = plan("i am ok", 0, 1, "I")
+        assertEquals(ReplacementOutcome.MISMATCH, planned(capital, "i am okI"))
+        assertEquals(ReplacementOutcome.MISMATCH, planned(capital, "i am okI\n"))
+        val rewrite = plan("hello wrld", 0, 10, "Hello world")
+        assertEquals(ReplacementOutcome.MISMATCH, planned(rewrite, "Hello worldhello wrld"))
+        assertEquals("next to equal letters", ReplacementOutcome.MISMATCH, planned(plan("aa b", 3, 4, "aa"), "aaaa b"))
+        // The window can show more of a long text than before, whatever became of the edit.
+        assertEquals(ReplacementOutcome.NO_OP, planned(capital, "i am ok,"))
+        assertEquals(ReplacementOutcome.APPLIED, planned(capital, "I am ok,"))
+        assertEquals("nothing was to be replaced", ReplacementOutcome.APPLIED, planned(plan("a cat", 5, 5, " sat"), "a cat sat"))
+    }
+
     @Test
     fun aLineBreakTheEditorAddsAtTheEndHidesNoOutcome() {
         val fix = plan("one tow", 4, 7, "two")
