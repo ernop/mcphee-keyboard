@@ -942,6 +942,11 @@ class KeyboardService :
         maybeAutoShiftAsync()
         scheduleSuggestionRefresh(delayMs = 0L)
         scheduleAnalyze(delayMs = 80L)
+        // Said once, so only while the strip can show it.
+        val stripFree = transientNotice == null && currentFieldDisabledReason == null && !voiceSession.isActive
+        if (stripFree && prefsStore.showSuggestionRow) {
+            personalKnowledgeStore?.takeNotice()?.let(::showTransientNotice)
+        }
     }
 
     override fun onWindowShown() {

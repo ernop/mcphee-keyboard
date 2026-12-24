@@ -1245,6 +1245,9 @@ class SettingsActivity : AppCompatActivity() {
                         if (summary != null) {
                             append("\nCustom dict: ${summary.customWords.size} · Ignored: ${summary.ignoredWords.size} · Not rare: ${summary.notRareWords.size}")
                         }
+                        for (line in PersonalKnowledgeStore.getInstance(this@SettingsActivity).unreadableLines()) {
+                            append("\n").append(line)
+                        }
                         append("\n").append(formatSwipeStatusLine(SwipeEngineHolder.state.value))
                     }
                 }
@@ -1400,13 +1403,14 @@ class SettingsActivity : AppCompatActivity() {
                     }
                 }
                 append("\n\nConsistency rules (${snap.consistencyRules.size}):\n")
-                if (snap.consistencyRules.isEmpty()) {
+                if (snap.consistencyRules.isEmpty() && snap.unreadableRules.isEmpty()) {
                     append("  (none)")
                 } else {
                     for (cr in snap.consistencyRules.take(20)) {
                         val pref = cr.preferredForm?.let { " prefer=$it" }.orEmpty()
                         append("  ${cr.name}: ${cr.forms.joinToString(" / ")} [${cr.mode}$pref; ${cr.profiles.joinToString("/")}]\n")
                     }
+                    for (name in snap.unreadableRules.values) append("  $name: cannot be read, but kept\n")
                 }
                 append("\n\nPersonal typos (${snap.personalTypos.size})")
             }
@@ -1626,6 +1630,9 @@ class SettingsActivity : AppCompatActivity() {
             for (cr in snap.consistencyRules) {
                 items.add("Consistency: ${cr.name}" to { store.removeConsistencyRule(cr.id) })
             }
+            for ((id, name) in snap.unreadableRules) {
+                items.add("Consistency: $name (cannot be read)" to { store.removeConsistencyRule(id) })
+            }
             if (items.isEmpty()) {
                 Toast.makeText(this@SettingsActivity, "No style rules to remove", Toast.LENGTH_SHORT).show()
                 return@launch
@@ -1635,6 +1642,7 @@ class SettingsActivity : AppCompatActivity() {
                 .setItems(items.map { it.first }.toTypedArray()) { _, idx ->
                     lifecycleScope.launch {
                         withContext(Dispatchers.IO) { items[idx].second() }
+                        renderRuntimeStates(McPheeRuntimeHolder.state.value, SwipeEngineHolder.state.value)
                         Toast.makeText(this@SettingsActivity, "Removed rule", Toast.LENGTH_SHORT).show()
                         showPersonalStyleGuideDialog()
                     }

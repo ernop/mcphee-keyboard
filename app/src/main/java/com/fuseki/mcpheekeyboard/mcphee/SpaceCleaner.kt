@@ -6,8 +6,9 @@ package com.fuseki.mcpheekeyboard.mcphee
  * Cleans:
  * - Invisible pasted Unicode junk (ZWSP/BOM, preserving ZWJ/ZWNJ for emoji and scripts) and NBSP/tabs -> standard space
  * - Repeated spaces (`"  "` -> `" "`) while preserving paragraph newlines
- * - Stray spaces before closing punctuation (`"hello , world ."` -> `"hello, world."`)
- *   and right after opening brackets (`"( hello )"` -> `"(hello)"`)
+ * - Stray spaces before punctuation that closes a word (`"hello , world ."` -> `"hello, world."`)
+ *   and right after opening brackets (`"( hello )"` -> `"(hello)"`). Punctuation that begins
+ *   something new keeps its space (`"ok :)"`, `"the .env file"`, `"a .50 bolt"`, `"- [ ] task"`)
  * - Missing space after clause/sentence punctuation (`"one,two"` -> `"one, two"`,
  *   `"done.Next"` -> `"done. Next"`) without breaking URLs, emails, decimals, or filenames
  * - Leading/trailing stray spaces on lines
@@ -28,11 +29,33 @@ object SpaceCleaner {
     // Protected spans share McPheeSpec's canonical core exclusions (URLs, www., emails, backtick code).
     private val protectedSpanRegex: Regex
         get() = McPheeSpec.get().coreExclusionRegex
-    // Stray space before single punctuation (does not collapse intentional "word ..." ellipsis spacing).
-    private val SPACE_BEFORE_PUNCT_RE = Regex(""" +([,!?;:\)\]]|\.(?!\.))""")
-    private val SPACE_AFTER_OPEN_RE = Regex("""([\(\[]) +""")
+    // A mark belongs to the side it touches. After a space it closes the word before it only if nothing
+    // is attached to its right; otherwise it begins something new (`:)`, `.env`, `.50`, `!important`).
+    // After an opening bracket or a separator there is no word to close (`[ ]`, `yes / ? / no`).
+    private const val AFTER_WORD = """(?<=[^\s(\[\{/|=\u2013\u2014-])"""
+    // Nothing is attached: white space or the line's end follows, or an emoji, which is a word of its own.
+    private const val UNATTACHED = """(?:\s|$|\p{So})"""
+    private val SPACE_BEFORE_PUNCT_RE = Regex(
+        AFTER_WORD + " +(" +
+            // These never begin anything, apart from the face `):`.
+            """,|[)\]](?!-?:)""" +
+            // One dot, or a run of `!` and `?`: only closing marks may be attached. Behind `,` `;` or `:`
+            // it closes no word, it stands for one (`Time: ?`).
+            """|(?<![,;:] )(?!\.\.)[.!?]+(?=[)\]\}"'\u2019\u201d*_,;:]*""" + UNATTACHED + ")" +
+            // A bracket behind these makes a face, so only a quote may be attached.
+            """|[;:](?=["'\u2019\u201d]*""" + UNATTACHED + ")" +
+            ")",
+    )
+    // With a bracket opened before it, `):` is no face but the end of that bracket (`( nice ): yes`).
+    private val SPACE_BEFORE_CLOSE_RE = Regex("""([(\[][^()\[\]]*)""" + AFTER_WORD + """ +(?=[)\]])""")
+    // A sentence end typed behind the space instead of before it (`done .Next`).
+    private val SENTENCE_END_AFTER_SPACE_RE = Regex(AFTER_WORD + """ +([.!?])(?=[A-Z][a-z]|I\b)""")
+    // The first group is the eyes of a face (`:( so`); like an empty box (`[ ]`) it keeps its space.
+    private val SPACE_AFTER_OPEN_RE = Regex("""([:;=][-']?[(\[]*)?([(\[]) +(?![)\]])""")
     // Missing space after comma/semicolon/exclamation/question followed by letter, or period followed by Uppercase.
-    private val MISSING_SPACE_AFTER_CLAUSE_RE = Regex("""([,!?;])([A-Za-z])""")
+    // The marks have to close a word: at the start of a token they begin something (`!important`, `;P`).
+    private val MISSING_SPACE_AFTER_CLAUSE_RE =
+        Regex("""(?<=[^\s(\[\{"'\u2018\u201c,!?;]|[^\s(\[\{]["'])([,!?;]+)([A-Za-z])""")
     private val MISSING_SPACE_AFTER_PERIOD_RE = Regex("""([a-z]{2,}|[\)\]"'\u201d])\.([A-Z][a-z])""")
 
     private const val ESC_CHAR = '\uE000'
@@ -162,9 +185,18 @@ object SpaceCleaner {
                 changes++
                 m.groupValues[1]
             }
-            line = SPACE_AFTER_OPEN_RE.replace(line) { m ->
+            line = SPACE_BEFORE_CLOSE_RE.replace(line) { m ->
                 changes++
                 m.groupValues[1]
+            }
+            line = SENTENCE_END_AFTER_SPACE_RE.replace(line) { m ->
+                changes++
+                "${m.groupValues[1]} "
+            }
+            line = SPACE_AFTER_OPEN_RE.replace(line) { m ->
+                if (m.groupValues[1].isNotEmpty()) return@replace m.value
+                changes++
+                m.groupValues[2]
             }
             line = MISSING_SPACE_AFTER_CLAUSE_RE.replace(line) { m ->
                 changes++

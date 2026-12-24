@@ -12,6 +12,7 @@ import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
@@ -21,7 +22,12 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.fuseki.mcpheekeyboard.R
 import com.google.android.material.appbar.MaterialToolbar
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.text.DateFormat
 import java.util.Date
 
@@ -52,6 +58,7 @@ class ClipboardHistoryActivity : AppCompatActivity() {
         textEmpty = findViewById(R.id.textEmpty)
 
         adapter = ClipsAdapter(
+            scope = lifecycleScope,
             onCopy = { clip ->
                 if (clip.isImage) {
                     val uri = repository.getFileProviderUri(clip)
@@ -145,6 +152,7 @@ class ClipboardHistoryActivity : AppCompatActivity() {
     }
 
     private class ClipsAdapter(
+        private val scope: CoroutineScope,
         private val onCopy: (ClipItem) -> Unit,
         private val onTogglePin: (ClipItem) -> Unit,
         private val onDelete: (ClipItem) -> Unit,
@@ -166,7 +174,8 @@ class ClipboardHistoryActivity : AppCompatActivity() {
 
         override fun onBindViewHolder(holder: ClipViewHolder, position: Int) {
             val item = items[position]
-            holder.textContent.text = item.content
+            holder.textContent.text = item.historyText()
+            bindPicture(holder, item)
             val pinTag = if (item.isPinned) "PINNED \u00b7 " else ""
             holder.textMeta.text = "$pinTag${item.category.uppercase()} \u00b7 ${timeFormat.format(Date(item.timestamp))}"
             holder.itemView.setOnClickListener { onCopy(item) }
@@ -175,9 +184,31 @@ class ClipboardHistoryActivity : AppCompatActivity() {
             holder.buttonDelete.setOnClickListener { onDelete(item) }
         }
 
+        /** The keyboard shares this main thread, so a picture not decoded yet is read on another one. */
+        private fun bindPicture(holder: ClipViewHolder, item: ClipItem) {
+            holder.pictureJob?.cancel()
+            val path = if (item.isImage) item.imagePath else null
+            holder.imageClip.visibility = if (path != null) View.VISIBLE else View.GONE
+            if (path == null) return
+            val sidePx = holder.imageClip.layoutParams.width
+            val ready = ClipThumbnailCache.cached(path, sidePx)
+            holder.imageClip.setImageBitmap(ready)
+            if (ready != null) return
+            holder.pictureJob = scope.launch {
+                val picture = withContext(Dispatchers.IO) { ClipThumbnailCache.getOrDecode(path, sidePx) }
+                holder.imageClip.setImageBitmap(picture)
+                if (picture == null) {
+                    holder.imageClip.visibility = View.GONE
+                    holder.textContent.text = item.missingPictureText(fileExists = File(path).exists())
+                }
+            }
+        }
+
         override fun getItemCount(): Int = items.size
 
         class ClipViewHolder(view: View) : RecyclerView.ViewHolder(view) {
+            val imageClip: ImageView = view.findViewById(R.id.imageClip)
+            var pictureJob: Job? = null
             val textContent: TextView = view.findViewById(R.id.textContent)
             val textMeta: TextView = view.findViewById(R.id.textMeta)
             val buttonPin: ImageButton = view.findViewById(R.id.buttonPin)

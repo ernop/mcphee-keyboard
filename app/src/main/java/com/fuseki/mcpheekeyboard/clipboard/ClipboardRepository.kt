@@ -52,11 +52,7 @@ class ClipboardRepository private constructor(context: Context) {
 
     private val suppressionTracker = ClipboardSuppressionTracker()
 
-    @Volatile
-    private var lastCapturedText: String? = null
-
-    @Volatile
-    private var lastCapturedImageKey: String? = null
+    private val lastCopy = LastSeenCopy()
 
     private val imagesDir: File
         get() = File(appContext.filesDir, IMAGE_DIR_NAME).apply { mkdirs() }
@@ -97,7 +93,10 @@ class ClipboardRepository private constructor(context: Context) {
         suppressAutomaticCapture = suppressed
     }
 
-    /** Records the current OS primary clip's timestamp and digest so it stays excluded across field changes. */
+    /**
+     * Records the current OS primary clip's timestamp and digest so it stays excluded across field changes.
+     * A copy already seen in an ordinary field is not private: copied again, it has to be taken again.
+     */
     fun markCurrentClipboardSuppressed() {
         val descTimestamp = try {
             systemClipboard.primaryClipDescription?.timestamp?.takeIf { it > 0L }
@@ -116,6 +115,7 @@ class ClipboardRepository private constructor(context: Context) {
         } catch (_: Throwable) {
             null
         }
+        if (lastCopy.isLastSeen(descTimestamp, fingerprintText)) return
         if (descTimestamp != null || !fingerprintText.isNullOrBlank()) {
             suppressionTracker.suppressClip(timestampMs = descTimestamp, text = fingerprintText)
         }
@@ -152,12 +152,10 @@ class ClipboardRepository private constructor(context: Context) {
             if (imageCapture != null) {
                 suppressionTracker.onNormalClipObserved(clipTimestamp, itemUriStr)
                 val (stream, mime, uriKey) = imageCapture
-                val dedupeKey = "${clipTimestamp ?: 0L}:$uriKey"
-                if (dedupeKey == lastCapturedImageKey) {
+                if (!lastCopy.markSeen(clip.description.timestamp, uriKey)) {
                     runCatching { stream.close() }
                     return
                 }
-                lastCapturedImageKey = dedupeKey
                 scope.launch {
                     runCatching {
                         persistImageStream(stream, mime, sourceApp)
@@ -183,8 +181,7 @@ class ClipboardRepository private constructor(context: Context) {
         if (isEphemeralBrowserBlobUrl(text)) return
         if (suppressionTracker.shouldSuppress(clipTimestamp, text)) return
         suppressionTracker.onNormalClipObserved(clipTimestamp, text)
-        if (text == lastCapturedText) return
-        lastCapturedText = text
+        if (!lastCopy.markSeen(clip.description.timestamp, text)) return
 
         scope.launch {
             runCatching {
@@ -225,7 +222,7 @@ class ClipboardRepository private constructor(context: Context) {
         val capture = openPrimaryImageStream(clip.description, item) ?: return null
         suppressionTracker.onNormalClipObserved(clipTimestamp, itemUriStr)
         val (stream, mime, uriKey) = capture
-        lastCapturedImageKey = "${clipTimestamp ?: 0L}:$uriKey"
+        lastCopy.markSeen(clip.description.timestamp, uriKey)
         return withContext(Dispatchers.IO) {
             persistImageStream(stream, mime, sourceApp)
         }
@@ -336,11 +333,9 @@ class ClipboardRepository private constructor(context: Context) {
         }.getOrNull()
     }
 
+    /** Counts as a new copy, which moves the image to the top: only the newest unpinned images are kept. */
     fun copyImageToSystemClipboard(uri: Uri) {
-        val clip = ClipData.newUri(appContext.contentResolver, "McPhee Image", uri)
-        val ts = clip.description.timestamp.takeIf { it > 0L } ?: 0L
-        lastCapturedImageKey = "$ts:$uri"
-        systemClipboard.setPrimaryClip(clip)
+        systemClipboard.setPrimaryClip(ClipData.newUri(appContext.contentResolver, "McPhee Image", uri))
     }
 
     /**
@@ -415,7 +410,7 @@ class ClipboardRepository private constructor(context: Context) {
         if (sensitive) {
             suppressionTracker.suppressClip(live.description.timestamp, content)
         } else {
-            lastCapturedText = content
+            lastCopy.markSeen(live.description.timestamp, content)
         }
         _hasPrimaryClip.value = true
         return true
