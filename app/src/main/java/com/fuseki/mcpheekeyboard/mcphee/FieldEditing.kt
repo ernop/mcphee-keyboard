@@ -27,7 +27,11 @@ internal enum class Rewrite { MATCHES, DECLINED, APPLIED, INCOMPLETE, CHANGED, R
 
 internal data class RewriteResult(val outcome: Rewrite, val undo: UndoRecord? = null)
 
-/** Each input start (including a restart in the same browser view) owns a new session. */
+/**
+ * Each input start (including a restart in the same browser view) owns a new session, so no edit under
+ * way reaches past it. The Undo of a Clear lasts longer than that of an edit: its text is nowhere else,
+ * and it goes back only into a blank field.
+ */
 internal class EditSession(private val connection: () -> InputConnection?) {
     private var identity = Any()
     private var owner: InputConnection? = null
@@ -42,8 +46,29 @@ internal class EditSession(private val connection: () -> InputConnection?) {
         this.id = if (owner != null) id else null
     }
 
-    fun begin() {
+    /**
+     * [sameField]: the app restarted input in this field, as Gmail is noted to do right after a Clear,
+     * or the keyboard was hidden. The connection to the field can be a new one then.
+     */
+    fun begin(sameField: Boolean = false) {
         identity = Any()
+        if (sameField) forgetEdit() else forget()
+        if (record != null) owner = connection() ?: owner
+    }
+
+    /** After a key that puts nothing in, such as Backspace or a caret move: ends the Undo of an edit. */
+    fun forgetEdit() {
+        if (record?.isFullFieldClear != true) forget()
+    }
+
+    /** What an Undo that ended in [outcome] leaves to undo: all where nothing could be read, else only a Clear not yet back. */
+    fun afterUndo(outcome: EditOutcome) = when (outcome) {
+        EditOutcome.APPLIED -> forget()
+        EditOutcome.INCOMPLETE -> Unit
+        else -> forgetEdit()
+    }
+
+    private fun forget() {
         owner = null
         record = null
         id = null
@@ -204,22 +229,23 @@ internal class FieldEditing(
         if (InputBufferBorder.scrub(w.text, packageName).isEmpty()) return FieldEditResult(EditOutcome.EMPTY)
         if (!current() || border.complete(w) == null || !current()) return FieldEditResult(unavailable())
         // Built before deleting, so a deletion the reads cannot confirm can still be undone.
-        // Undo restores only after reading the whole field back as blank.
-        val undo = if (sensitive) null else UndoRecord(
+        // Undo restores only after reading the whole field back as blank. Blanks alone, as an earlier Clear
+        // can leave them, get no record that would replace its.
+        val undo = if (sensitive || w.text.isBlank()) null else UndoRecord(
             expectedAfterText = "", beforeSlice = w.text, afterStart = 0, afterEnd = 0,
             restoreCaretStart = field.original.first, restoreCaretEnd = field.original.second,
             isFullFieldClear = true,
         )
         // The record goes back only while this session is current, so it cannot reach another field.
         if (!border.replace(0, w.text.length, "")) return FieldEditResult(EditOutcome.REJECTED, undo?.takeIf { current() })
-        val after = if (current()) border.blank() else null
+        val after = if (current()) border.cleared() else null
         val cleared = after != null && after.text != w.text && current()
         return FieldEditResult(if (cleared) EditOutcome.APPLIED else EditOutcome.UNCONFIRMED, undo?.takeIf { current() })
     }
 
     fun undo(record: UndoRecord): EditOutcome {
         if (sensitive || !current()) return EditOutcome.CHANGED
-        val w = if (record.isFullFieldClear) border.blank() else border.extracted()
+        val w = if (record.isFullFieldClear) border.cleared() else border.extracted()
         if (w == null) {
             val shown = if (record.isFullFieldClear) border.extracted() else null
             val refilled = shown != null && InputBufferBorder.scrub(shown.text, packageName).isNotBlank()

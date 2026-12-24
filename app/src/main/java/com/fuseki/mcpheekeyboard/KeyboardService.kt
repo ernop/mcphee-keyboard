@@ -381,11 +381,8 @@ class KeyboardService :
     private var recentClips: List<ClipItem> = emptyList()
     private var savedPhrases: List<PhraseItem> = emptyList()
     private val editSession = EditSession { currentInputConnection }
-    private var clearUndoExpiry: Job? = null
 
     private fun setUndoRecord(record: TextEditPlanner.UndoRecord?, operationId: String?) {
-        clearUndoExpiry?.cancel()
-        clearUndoExpiry = null
         editSession.remember(record, operationId, isSensitiveFieldSession())
     }
 
@@ -745,7 +742,6 @@ class KeyboardService :
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
-        endEditSession()
         val newPkg = attribute?.packageName
         val newFieldId = attribute?.fieldId ?: 0
         val newPolicy = computeFieldPolicy(attribute)
@@ -763,6 +759,8 @@ class KeyboardService :
             newIsIncognito != currentFieldIsIncognito ||
             newPolicy.contentWithheld != currentFieldPolicy.contentWithheld ||
             newTrainerSpec != activeTrainerSpec
+        // The fields of one web page look the same here but for their input type.
+        endEditSession(sameField = !fieldChanged && attribute?.inputType == currentInputType)
 
         if (fieldChanged) {
             // Closed while the app, field and policy are still the ones the session belongs to.
@@ -1094,7 +1092,7 @@ class KeyboardService :
 
     override fun onFinishInputView(finishingInput: Boolean) {
         composingWord.finish(currentInputConnection)
-        endEditSession()
+        endEditSession(sameField = !finishingInput)
         if (::postureTracker.isInitialized) {
             postureTracker.stop()
         }
@@ -5457,12 +5455,10 @@ class KeyboardService :
         sensitive = isSensitiveFieldSession(),
     )
 
-    private fun endEditSession() {
+    private fun endEditSession(sameField: Boolean = false) {
         pendingEdit?.let { recordEdit(it, EditOutcome.CHANGED) }
         pendingEdit = null
-        clearUndoExpiry?.cancel()
-        clearUndoExpiry = null
-        editSession.begin()
+        editSession.begin(sameField)
         selectingAll = null
         ownSelections.clear()
         lastAutoCorrectState = null
@@ -5502,10 +5498,7 @@ class KeyboardService :
                     EditCommand.CLEAR -> {
                         val result = editor.clear()
                         // Kept even when the result is unconfirmed: the text may already be gone.
-                        if (result.undo != null) {
-                            setUndoRecord(result.undo, operationId)
-                            expireClearUndo()
-                        }
+                        if (result.undo != null) setUndoRecord(result.undo, operationId)
                         if (result.outcome == EditOutcome.APPLIED) clearFieldTransientStateAfterWipe()
                         result.outcome
                     }
@@ -5526,7 +5519,8 @@ class KeyboardService :
                 lastSwipeState = null
                 invalidateLocalTypingState()
                 if (command != EditCommand.UNDO) lastAutoCorrectState = null
-                if (command == EditCommand.CUT || command == EditCommand.PASTE) discardUndo()
+                if (command == EditCommand.PASTE && outcome == EditOutcome.DISPATCHED) discardUndo()
+                if (command == EditCommand.CUT || command == EditCommand.PASTE) editSession.forgetEdit()
                 if (command == EditCommand.ALL && outcome == EditOutcome.APPLIED) hasSelection = true
                 if (command == EditCommand.CLEAR && outcome == EditOutcome.APPLIED) {
                     startNewMessage()
@@ -5560,22 +5554,6 @@ class KeyboardService :
         showTransientNotice(notice)
     }
 
-    private fun expireClearUndo() {
-        val duration = if (Build.VERSION.SDK_INT >= 29) {
-            getSystemService(android.view.accessibility.AccessibilityManager::class.java)
-                .getRecommendedTimeoutMillis(TRANSIENT_NOTICE_MS.toInt(),
-                    android.view.accessibility.AccessibilityManager.FLAG_CONTENT_CONTROLS)
-                .toLong()
-        } else TRANSIENT_NOTICE_MS
-        clearUndoExpiry = serviceScope.launch {
-            delay(duration)
-            // Every replacement of the record cancels this job, even if focus changes.
-            clearUndoExpiry = null
-            discardUndo()
-            renderUtilityBar()
-        }
-    }
-
     private fun writeClipboard(text: String, sensitive: Boolean): Boolean {
         val repo = clipboardRepository ?: return false
         return if (sensitive) repo.copyToSystemClipboard(text, sensitive = true)
@@ -5599,8 +5577,7 @@ class KeyboardService :
         val record = editSession.undo
         if (record != null) {
             val outcome = editor.undo(record)
-            // A field that cannot be read is left untouched, and the record may be the only copy of cleared text.
-            if (outcome != EditOutcome.INCOMPLETE) discardUndo()
+            editSession.afterUndo(outcome)
             lastAutoCorrectState = null
             recordCorrectionTelemetry(
                 kind = "edit_undone", beforeWord = null, afterWord = null,
@@ -5828,7 +5805,7 @@ class KeyboardService :
         refreshJob = null
         inputGeneration++
         lastRevertedAutoCorrect = null
-        discardUndo()
+        editSession.forgetEdit()
         val autoState = lastAutoCorrectState
         val swipeState = lastSwipeState
 
@@ -5970,7 +5947,7 @@ class KeyboardService :
         refreshJob = null
         inputGeneration++
         lastRevertedAutoCorrect = null
-        discardUndo()
+        editSession.forgetEdit()
         val activeBefore = activeWord
         val hadTransientStripState = lastSwipeState != null || lastAutoCorrectState != null
         lastSwipeState = null
@@ -7801,7 +7778,7 @@ class KeyboardService :
         feedbackLatency.onInput(SystemClock.uptimeMillis())
         composingWord.finish(currentInputConnection)
         advanceWordBoundary()
-        discardUndo()
+        editSession.forgetEdit()
         lastSwipeState = null
         lastAutoCorrectState = null
         clearAutoInsertedSpace()

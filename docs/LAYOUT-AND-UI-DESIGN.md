@@ -75,10 +75,14 @@ The same rule applies to the exact Undo offered when reverting a correction leav
 text: it exists only when no text follows the cursor, because a revert cannot run Select All.
 Cut rechecks a nonempty range after clipboard readback and removes only that range.
 Clear has no clipboard access. Its in-memory Undo is captured before deleting, so it also covers
-a deletion the editor cannot confirm, and it restores only once the field reads back blank; an
-Undo that cannot read the field changes nothing and keeps the record. A later read expires it
-only when the field shows text or a selection again. It expires with the transient notice timeout (adjusted for Android accessibility), the next edit,
-or the end or restart of the input session.
+a deletion the editor cannot confirm, and it restores only once the field reads back blank. A last
+newline or the app's placeholder counts as blank, also after the cursor. An Undo that cannot read the
+field changes nothing and keeps the record. Clear's Undo has no time limit. It ends when something is
+typed, pasted or put in by a chip, a swipe or dictation, when Enter is pressed, when a read shows text or
+a selection in the field again, or when another field starts. Backspace, cursor moves, a hidden keyboard,
+an Undo or paste the app refuses, and a restart of input in the same field leave it (`EditSession`).
+Android reports a move between fields of one web page as a restart, so only their input types tell those
+fields apart.
 Private sessions have no Undo or editing telemetry. Their explicit copies use Android's
 sensitive flag and skip history. Password fields disable the editing row.
 
