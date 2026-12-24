@@ -102,6 +102,11 @@ class SpaceCleanerTest {
             "( really ?), yes" to "(really?), yes",
             "a ) first" to "a) first",
             "👍 !" to "👍!",
+            "great !👍" to "great!👍",
+            "you know who :😀" to "you know who:😀",
+            // Behind a bracket that was opened before, the colon makes no face.
+            "( nice ): yes" to "(nice): yes",
+            "see [ 1 ]: here" to "see [1]: here",
             "see https://example.com/x ." to "see https://example.com/x.",
         )
         for ((typed, expected) in slips) {
@@ -116,5 +121,12 @@ class SpaceCleanerTest {
         assertEquals("done. I'm off", SpaceCleaner.clean("done .I'm off").text)
         assertEquals("at 5? Then go", SpaceCleaner.clean("at 5 ?Then go").text)
         assertEquals("at 5. Then go", SpaceCleaner.clean("at 5 .Then go").text)
+    }
+
+    /** The pass runs on the main thread; searched again from each bracket, this run took many seconds. */
+    @Test(timeout = 5_000)
+    fun aLongRunOfBracketsIsReadOnce() {
+        val run = "(".repeat(50_000)
+        assertEquals(SpaceCleaner.CleanResult(run, 0), SpaceCleaner.clean(run))
     }
 }

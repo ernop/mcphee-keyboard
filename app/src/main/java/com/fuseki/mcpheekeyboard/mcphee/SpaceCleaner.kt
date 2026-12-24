@@ -33,20 +33,24 @@ object SpaceCleaner {
     // is attached to its right; otherwise it begins something new (`:)`, `.env`, `.50`, `!important`).
     // After an opening bracket or a separator there is no word to close (`[ ]`, `yes / ? / no`).
     private const val AFTER_WORD = """(?<=[^\s(\[\{/|=\u2013\u2014-])"""
+    // Nothing is attached: white space or the line's end follows, or an emoji, which is a word of its own.
+    private const val UNATTACHED = """(?:\s|$|\p{So})"""
     private val SPACE_BEFORE_PUNCT_RE = Regex(
         AFTER_WORD + " +(" +
             // These never begin anything, apart from the face `):`.
             """,|[)\]](?!-?:)""" +
-            // One dot, or a run of `!` and `?`: up to the next space only closing marks may follow.
-            """|(?!\.\.)[.!?]+(?=[)\]\}"'\u2019\u201d*_,;:]*(?:\s|$))""" +
-            // A bracket behind these makes a face, so only a quote may follow.
-            """|[;:](?=["'\u2019\u201d]*(?:\s|$))""" +
+            // One dot, or a run of `!` and `?`: only closing marks may be attached.
+            """|(?!\.\.)[.!?]+(?=[)\]\}"'\u2019\u201d*_,;:]*""" + UNATTACHED + ")" +
+            // A bracket behind these makes a face, so only a quote may be attached.
+            """|[;:](?=["'\u2019\u201d]*""" + UNATTACHED + ")" +
             ")",
     )
+    // With a bracket opened before it, `):` is no face but the end of that bracket (`( nice ): yes`).
+    private val SPACE_BEFORE_CLOSE_RE = Regex("""([(\[][^()\[\]]*)""" + AFTER_WORD + """ +(?=[)\]])""")
     // A sentence end typed behind the space instead of before it (`done .Next`).
     private val SENTENCE_END_AFTER_SPACE_RE = Regex(AFTER_WORD + """ +([.!?])(?=[A-Z][a-z]|I\b)""")
     // The first group is the eyes of a face (`:( so`); like an empty box (`[ ]`) it keeps its space.
-    private val SPACE_AFTER_OPEN_RE = Regex("""([:;=][-']?)?([(\[]+) +(?![)\]])""")
+    private val SPACE_AFTER_OPEN_RE = Regex("""([:;=][-']?[(\[]*)?([(\[]) +(?![)\]])""")
     // Missing space after comma/semicolon/exclamation/question followed by letter, or period followed by Uppercase.
     // The marks have to close a word: at the start of a token they begin something (`!important`, `;P`).
     private val MISSING_SPACE_AFTER_CLAUSE_RE =
@@ -177,6 +181,10 @@ object SpaceCleaner {
                 }
             }
             line = SPACE_BEFORE_PUNCT_RE.replace(line) { m ->
+                changes++
+                m.groupValues[1]
+            }
+            line = SPACE_BEFORE_CLOSE_RE.replace(line) { m ->
                 changes++
                 m.groupValues[1]
             }
