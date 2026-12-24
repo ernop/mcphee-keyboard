@@ -60,8 +60,12 @@ data class VoiceSessionSnapshot(
     /** Words on the deck, those still being recognized included. */
     val wordCount: Int get() = draft.wordCount + WritingArchiveHelper.countWords(currentPartial)
 
-    /** What a restart should recover: exactly the words of an active session, else nothing. */
-    val persistableDraft: VoiceDraft? get() = if (isActive) draft.takeIf { it.text.isNotEmpty() } else null
+    /**
+     * What a restart should recover: exactly the unsent words of an active session, else nothing.
+     * The last dictation was inserted before, and is stored as that.
+     */
+    val persistableDraft: VoiceDraft?
+        get() = if (isActive && origin != VoiceDraftOrigin.LAST_DICTATION) draft.takeIf { it.text.isNotEmpty() } else null
 }
 
 /** Pure-Kotlin dictation text formatting, segment stitching, and SpeechRecognizer error mapping. */

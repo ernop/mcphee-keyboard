@@ -108,7 +108,8 @@ suggestion row, and shows notices and errors on its status line.
 - **After Insert** the field is read once. Only a field that reads exactly as before keeps the words on
   the deck, because nothing was inserted. After any other read they leave it, so a second Insert cannot
   repeat them, and they stay available as the last dictation (`Last`, on a deck without words) until the
-  next insert replaces it. Undo is offered when the read shows the words.
+  next insert replaces it. Shown again it is no unsent draft, and a restart does not bring it back. Undo
+  is offered when the read shows the words.
 - **Without words** a dictation that stops ends, and its deck closes. One set aside before any word
   gives way to a new one.
 - **Capitals and spaces:** the recognizer starts every transcript with a capital, also one that goes on

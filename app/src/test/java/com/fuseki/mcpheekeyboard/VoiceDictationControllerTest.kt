@@ -716,6 +716,23 @@ class VoiceDictationControllerTest {
         assertEquals(VoiceDraft("one two"), bench.inserted.single().draft)
     }
 
+    @Test
+    fun theLastDictationShownAgainIsNotAnUnsentDraft() {
+        val bench = Bench()
+        val saved = { bench.snapshots.last().persistableDraft }
+        assertTrue(bench.controller.showPaused(listOf(VoiceSegment("sent before")), VoiceDraftOrigin.LAST_DICTATION, timing = null))
+        assertNull("a restart would bring it back as if it had never been inserted", saved())
+        // Speaking on makes one unsent dictation of the old words and the new.
+        assertTrue(bench.controller.resume())
+        bench.mic.ready()
+        bench.mic.segment("and more")
+        assertEquals(VoiceDraft("sent before and more"), saved())
+
+        val recovered = Bench()
+        assertTrue(recovered.controller.showPaused(listOf(VoiceSegment("never sent")), VoiceDraftOrigin.RECOVERED, timing = null))
+        assertEquals(VoiceDraft("never sent"), recovered.snapshots.last().persistableDraft)
+    }
+
     // ---- How long it took ----
 
     @Test
