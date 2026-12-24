@@ -653,4 +653,43 @@ class FieldEditingTest {
         assertEquals("abc def", h.text)
         assertEquals(0, h.replaces)
     }
+
+    @Test fun aWriterReturnTheAppDidNotTakeLeavesTheUndoOfAClear() = runBlocking {
+        val h = Host("a long draft", sdk = 33)
+        h.start = h.text.length
+        h.end = h.text.length
+        h.session.remember(h.editor().clear().undo, "clear", sensitive = false)
+        assertEquals("", h.text)
+        h.ignoreReplace = true
+        val result = h.editor().rewriteWhole("from Writer") { true }
+        assertEquals("nothing was put in", "", h.text)
+        assertEquals(Rewrite.MISMATCH, result.outcome)
+        h.session.remember(result.undo, null, sensitive = false, proven = result.outcome == Rewrite.APPLIED)
+        h.ignoreReplace = false
+        assertEquals(EditOutcome.APPLIED, h.session.undo?.let(h.editor()::undo))
+        assertEquals("a long draft", h.text)
+    }
+
+    /** The app may have refused the return and may not have: the text of the Clear is nowhere else, the draft is still in Writer. */
+    @Test fun anEditInDoubtDoesNotTakeThePlaceOfAClearsUndo() = runBlocking {
+        val h = Host("a long draft", sdk = 33)
+        h.start = h.text.length
+        h.end = h.text.length
+        val clear = h.editor().clear().undo
+        val writer = Host("a").editor().rewriteWhole("ab") { true }.undo
+        assertNotNull(writer)
+        h.session.remember(clear, "clear", sensitive = false)
+        h.session.remember(writer, null, sensitive = false, proven = false)
+        assertSame(clear, h.session.undo)
+        h.session.remember(writer, null, sensitive = false, proven = true)
+        assertSame(writer, h.session.undo)
+        h.session.remember(clear, "clear", sensitive = false)
+        h.session.afterWrite(accepted = false)
+        assertSame("the app took nothing", clear, h.session.undo)
+        h.session.afterWrite(accepted = true)
+        assertNull(h.session.undo)
+        h.session.remember(writer, null, sensitive = false)
+        h.session.afterWrite(accepted = false)
+        assertNull("the Undo of an edit ends with the next key", h.session.undo)
+    }
 }

@@ -74,6 +74,7 @@ import com.fuseki.mcpheekeyboard.mcphee.InputBufferBorder
 import com.fuseki.mcpheekeyboard.mcphee.KeystrokeEchoes
 import com.fuseki.mcpheekeyboard.mcphee.OwnSelections
 import com.fuseki.mcpheekeyboard.mcphee.Rewrite
+import com.fuseki.mcpheekeyboard.mcphee.RewriteResult
 import com.fuseki.mcpheekeyboard.mcphee.McPheeAnalysis
 import com.fuseki.mcpheekeyboard.mcphee.McPheeBackwardFix
 import com.fuseki.mcpheekeyboard.mcphee.McPheeDictSummary
@@ -385,6 +386,12 @@ class KeyboardService :
 
     private fun setUndoRecord(record: TextEditPlanner.UndoRecord?, operationId: String?) {
         editSession.remember(record, operationId, isSensitiveFieldSession())
+    }
+
+    /** A return from Writer can be undone whatever its outcome, but only a proven one takes the place of a Clear's Undo. */
+    private fun rememberWriterReturn(result: RewriteResult) {
+        val record = result.undo ?: return
+        editSession.remember(record, null, isSensitiveFieldSession(), proven = result.outcome == Rewrite.APPLIED)
     }
 
     private fun discardUndo() = setUndoRecord(null, null)
@@ -1917,14 +1924,13 @@ class KeyboardService :
                     // A run that starts on a digit or `_` (`1990s`) is part of a token, never a word to compose.
                     val canStartFresh = localTypingSynced && !localShadow.hasRun &&
                         localShadow.lastChar?.let { TapWordSuggester.joinsRunToToken(it) } != true
-                    if (composingWord.isActive || canStartFresh) {
-                        clearUndoAndSwipeForTyping()
-                    }
                     composingWord.appendChar(ic, text[0], canStartFresh = canStartFresh)
                 } else {
                     false
                 }
-                if (!composedChar) {
+                if (composedChar) {
+                    onTextPutIn(accepted = true)
+                } else {
                     composingWord.finish(ic)
                     commitTextWithUndoClear(ic, text)
                 }
@@ -2130,7 +2136,6 @@ class KeyboardService :
             offered = offeredWords,
         )
 
-        discardUndo()
         lastSwipeState = null
         lastAutoCorrectState = null
         clearAutoInsertedSpace()
@@ -2143,6 +2148,7 @@ class KeyboardService :
             ic,
             TextEditPlanner.ReplacementExpectation.atCaret(beforeCursor, snap.beforeIsFieldStart, deleted = "", inserted = insertion.fullText),
         )
+        editSession.afterWrite(edit.editorAccepted)
         recordKeyTelemetry(
             eventType = "swipe",
             keyCode = 0,
@@ -2932,7 +2938,6 @@ class KeyboardService :
         refreshJob = null
         inputGeneration++
         lastRevertedAutoCorrect = null
-        discardUndo()
         lastSwipeState = null
         lastAutoCorrectState = null
         publishTrainerWord(
@@ -2964,6 +2969,7 @@ class KeyboardService :
             TextEditPlanner.ReplacementExpectation.atCaret(before, snap.beforeIsFieldStart, deleted = "", inserted = commit),
         )
         val committed = edit.editorAccepted
+        editSession.afterWrite(committed)
         if (committed && addSpace) {
             markAutoInsertedSpace(
                 buildPostEditAnchor(
@@ -3411,7 +3417,7 @@ class KeyboardService :
             if (!field.live()) return@startWriterReturnJob
             // The rewrite may have changed the field or its selection whatever its outcome says.
             invalidateLocalTypingState()
-            result.undo?.let { setUndoRecord(it, null) }
+            rememberWriterReturn(result)
             when (result.outcome) {
                 Rewrite.MATCHES, Rewrite.APPLIED -> {
                     WriterHandoff.clearPendingReturnIfMatches(pending)
@@ -3460,7 +3466,7 @@ class KeyboardService :
             invalidateLocalTypingState()
             scheduleSuggestionRefresh(delayMs = 0L)
             scheduleAnalyze(delayMs = 0L)
-            first.undo?.let { setUndoRecord(it, null) }
+            rememberWriterReturn(first)
             when (first.outcome) {
                 Rewrite.MATCHES -> {
                     confirmWriterReturn(pending)
@@ -3959,7 +3965,6 @@ class KeyboardService :
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
-        discardUndo()
         clearAutoInsertedSpace()
         lastSwipeState = null
         lastAutoCorrectState = null
@@ -3988,6 +3993,7 @@ class KeyboardService :
             outcome = outcome.code,
             errorCode = outcome.errorCode,
         )
+        editSession.afterWrite(outcome.editorAccepted)
         if (outcome != TextEditPlanner.ReplacementOutcome.APPLIED) {
             Log.w(TAG, "VOICE_COMMIT_NOT_VERIFIED outcome=${outcome.name} chars=${formatted.length}")
         }
@@ -5370,14 +5376,13 @@ class KeyboardService :
 
     override fun onInsertPhrase(phrase: PhraseItem) {
         val ic = currentInputConnection ?: return
-        discardUndo()
         lastSwipeState = null
         lastAutoCorrectState = null
         activeTapTrace.clear()
         tapStream.putWhole(phrase.body)
         invalidateLocalTypingState()
         composingWord.finish(ic)
-        ic.commitText(phrase.body, 1)
+        editSession.afterWrite(ic.commitText(phrase.body, 1))
         currentFieldLooksEmpty = false
         drawerMode = DrawerMode.KEYS
         syncDrawerVisibility()
@@ -6438,10 +6443,9 @@ class KeyboardService :
         }
         cursorWordContext = null
         val boundaryCommitted = if (end is WordEnd.Enter) {
-            discardUndo()
             lastSwipeState = null
             composingWord.finish(ic)
-            performEnter(ic, end)
+            performEnter(ic, end).also(editSession::afterWrite)
         } else {
             currentFieldLooksEmpty = false
             hasSelection = false
@@ -7246,18 +7250,17 @@ class KeyboardService :
     private fun canComposeActiveWord(): Boolean =
         currentFieldPolicy.allowComposing
 
-    private fun clearUndoAndSwipeForTyping() {
-        discardUndo()
+    /** After text was sent to the field, and [accepted] or not. */
+    private fun onTextPutIn(accepted: Boolean) {
+        editSession.afterWrite(accepted)
         if (lastSwipeState != null) {
             lastSwipeState = null
             renderStrip()
         }
     }
 
-    private fun commitTextWithUndoClear(ic: InputConnection, text: String): Boolean {
-        clearUndoAndSwipeForTyping()
-        return ic.commitText(text, 1)
-    }
+    private fun commitTextWithUndoClear(ic: InputConnection, text: String): Boolean =
+        ic.commitText(text, 1).also(::onTextPutIn)
 
     private fun pasteClipContent(clip: ClipItem) {
         if (clip.isImage) {

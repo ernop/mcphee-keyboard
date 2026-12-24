@@ -40,7 +40,9 @@ internal class EditSession(private val connection: () -> InputConnection?) {
     val undo get() = record?.takeIf { owner === connection() }
     val operationId get() = if (undo != null) id else null
 
-    fun remember(record: UndoRecord?, id: String?, sensitive: Boolean) {
+    /** [proven]: the field was read as the edit left it. No other edit's record takes the place of a Clear's. */
+    fun remember(record: UndoRecord?, id: String?, sensitive: Boolean, proven: Boolean = true) {
+        if (!proven && undo?.isFullFieldClear == true) return
         owner = if (sensitive || record == null) null else connection()
         this.record = if (owner != null) record else null
         this.id = if (owner != null) id else null
@@ -60,6 +62,9 @@ internal class EditSession(private val connection: () -> InputConnection?) {
     fun forgetEdit() {
         if (record?.isFullFieldClear != true) forget()
     }
+
+    /** After text was sent to the field. What the app did not take has put nothing where a Clear's text would go back. */
+    fun afterWrite(accepted: Boolean) = if (accepted) forget() else forgetEdit()
 
     /** What an Undo that ended in [outcome] leaves to undo: all where nothing could be read, else only a Clear not yet back. */
     fun afterUndo(outcome: EditOutcome) = when (outcome) {

@@ -10,23 +10,50 @@ class ClearUndoWiringTest {
 
     private fun functionsWith(call: String) = ServiceSource.functions.filterValues { call in it }.keys - "discardUndo"
 
-    /** Each of these puts text in, ends a message or saw text or a selection; none waits for a time. */
+    /** Each of these changes a word, so the field is not blank, puts in a private clip or saw the field in use; none waits for a time. */
     @Test
-    fun whatEndsTheUndoOfAClear() {
+    fun whatEndsTheUndoOfAClearAtOnce() {
         assertEquals(
             setOf(
-                // Typed, swiped, dictated, chosen or pasted.
-                "clearUndoAndSwipeForTyping", "handleBoundaryCommit", "tryCommitPunctuationWithAutoSpaceRetract", "onSwipeGesture",
-                "commitVoiceDictation", "onActiveSuggestionClicked", "onNextWordClicked", "onCrossSpaceMergeClicked",
-                "onCapitalizeActiveWord", "onPersonalSnippetClicked", "onPhraseShortcutClicked", "onInsertPhrase", "onEditCommand",
+                "handleBoundaryCommit", "tryCommitPunctuationWithAutoSpaceRetract", "onActiveSuggestionClicked", "onCrossSpaceMergeClicked",
+                "onCapitalizeActiveWord", "onPersonalSnippetClicked", "onPhraseShortcutClicked", "revertAutoCorrectState", "handleWordDelete",
+                // A paste the app has taken.
+                "onEditCommand",
                 "markSensitivePasteForCurrentField",
-                // There was a word to change, so the field is not blank.
-                "revertAutoCorrectState", "handleWordDelete",
                 // A read shows the field in use again.
                 "runSuggestionRefresh",
             ),
             functionsWith("discardUndo()"),
         )
+    }
+
+    /** What the app did not take has put nothing in the blank field. */
+    @Test
+    fun aWriteEndsTheUndoOfAClearOnceTheAppHasTakenIt() {
+        val writes = mapOf(
+            // Typed letters, marks, spaces and clips; the letters of a word being composed; Enter without a changed word.
+            "commitTextWithUndoClear" to listOf("ic.commitText(", "also(::onTextPutIn)"),
+            "onKeyPress" to listOf("composingWord.appendChar(", "onTextPutIn(accepted = true)"),
+            "handleBoundaryCommit" to listOf("performEnter(ic, end)", "editSession::afterWrite"),
+            "onSwipeGesture" to listOf("replaceAroundCaretVerified(", "editSession.afterWrite(edit.editorAccepted)"),
+            "onNextWordClicked" to listOf("replaceAroundCaretVerified(", "editSession.afterWrite(committed)"),
+            "commitVoiceDictation" to listOf("judgeVoiceInsert(", "editSession.afterWrite(outcome.editorAccepted)", "setUndoRecord("),
+            "onInsertPhrase" to listOf("editSession.afterWrite(ic.commitText(phrase.body, 1))"),
+            "onTextPutIn" to listOf("editSession.afterWrite(accepted)"),
+        )
+        for ((name, steps) in writes) {
+            val places = steps.map(ServiceSource.function(name)::indexOf)
+            assertFalse("$name: $places", -1 in places)
+            assertEquals(name, places.sorted(), places)
+        }
+        val calls = functionsWith("editSession.afterWrite(") + functionsWith("editSession::afterWrite") + functionsWith("onTextPutIn")
+        assertEquals(writes.keys, calls)
+    }
+
+    @Test
+    fun aReturnFromWriterTakesThePlaceOfAClearsUndoOnlyWhenProven() {
+        assertEquals(setOf("onApplyPendingWriterDraft", "maybeApplyPendingWriterReturn"), functionsWith("rememberWriterReturn(") - "rememberWriterReturn")
+        assertTrue("proven = result.outcome == Rewrite.APPLIED" in ServiceSource.function("rememberWriterReturn"))
     }
 
     /** In a blank field these change nothing: they end the Undo of an edit, not that of a Clear. */
