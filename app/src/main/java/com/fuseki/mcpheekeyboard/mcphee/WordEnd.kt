@@ -4,6 +4,7 @@ import android.text.InputType
 import android.view.inputmethod.EditorInfo
 import com.fuseki.mcpheekeyboard.mcphee.TextEditPlanner.ReplacementOutcome
 import com.fuseki.mcpheekeyboard.suggest.TapStreamBuffer
+import com.fuseki.mcpheekeyboard.suggest.WordRules
 
 /**
  * The key that ends the word before the caret. Which word was meant is worked out and written in the
@@ -13,8 +14,8 @@ internal sealed interface WordEnd {
     /** The character the key stands for: words are scored, and capitals and layers follow, by it. */
     val boundary: String
 
-    /** Whether the key may change the word before it in a field with [policy]. */
-    fun mayChangeWordIn(policy: FieldPolicy): Boolean
+    /** Whether the key may change the words before it at all, under these [rules]. */
+    fun mayChangeWords(rules: WordRules): Boolean
 
     /**
      * Whether the key may change a word with these [presses] ([TapStreamBuffer.pressesOf]), which is
@@ -33,7 +34,7 @@ internal sealed interface WordEnd {
 
     /** Space or a mark. It goes into the field in one edit with the word. */
     data class Typed(override val boundary: String) : WordEnd {
-        override fun mayChangeWordIn(policy: FieldPolicy) = policy.allowAutoCorrect
+        override fun mayChangeWords(rules: WordRules) = rules.mayChange
         override fun mayChangeWord(presses: List<TapStreamBuffer.Entry>, undecided: Boolean) = true
         override fun written(word: String) = word + boundary
         override val canBeTakenBack get() = true
@@ -55,16 +56,15 @@ internal sealed interface WordEnd {
         override val boundary get() = "\n"
 
         /**
-         * Space can change a word of an address or in a private field, where it is seen and can be taken
+         * Space can change a word of an address or of private text, where it is seen and can be taken
          * back. Enter opens or sends it at once, so there it leaves the word as typed.
          */
-        override fun mayChangeWordIn(policy: FieldPolicy) =
-            policy.allowAutoCorrect && !policy.isUriOrEmailField && !policy.isIncognitoField
+        override fun mayChangeWords(rules: WordRules) =
+            rules.mayChange && !rules.policy.isUriOrEmailField && !rules.contentWithheld
 
         /**
-         * Only a word with a letter typed here can hold a slip. One that was picked, swiped, dictated or
-         * pasted, was there before or was filled in by the app stays. Letters that may only name keys still
-         * have to become a word.
+         * Only a word with a letter typed here can hold a slip. One that was put in whole, was there before or
+         * was filled in by the app stays. Letters that may only name keys still have to become a word.
          */
         override fun mayChangeWord(presses: List<TapStreamBuffer.Entry>, undecided: Boolean) =
             undecided || presses.any { it.isKnown && !it.whole }

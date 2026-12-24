@@ -232,7 +232,7 @@ class TypingShadowTest {
         val src = listOf(java.io.File("src/main/java"), java.io.File("app/src/main/java")).first { it.isDirectory }
         val service = java.io.File(src, "com/fuseki/mcpheekeyboard/KeyboardService.kt").readText()
         val after = service.substringAfter("localShadow.replaceWord(").substringBefore("} else {")
-        assertTrue("if (!localShadow.isSettled(boundaryFormIndex)) invalidateLocalTypingState()" in after)
+        assertTrue("if (!localShadow.isSettled(rules.forms)) invalidateLocalTypingState()" in after)
     }
 
     @Test

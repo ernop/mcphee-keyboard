@@ -12,6 +12,8 @@ import java.util.Locale
  *   detected and offered as 1-tap merges (`"beautiful"`) live during typing.
  * - Keeps the presses of each word with a letter picked from a popup when the caret leaves it, so the
  *   letter is still a picked one when the caret comes back, and the words put in whole.
+ *
+ * All places are in the coordinates of one board ([forgetPlaces]).
  */
 class TapStreamBuffer(private val capacity: Int = 32) {
 
@@ -21,7 +23,7 @@ class TapStreamBuffer(private val capacity: Int = 32) {
         val isSpace: Boolean,
         /** Picked from the key's long-press popup, so it is the letter meant, not only the key's tap letter. */
         val chosen: Boolean = false,
-        /** Put into the text with its whole word, by a chip, a swipe or dictation, so the word is the one meant. */
+        /** Put into the text with its whole word ([putWhole]), so the word is the one meant. */
         val whole: Boolean = false,
     ) {
         /** False when only the letter is known, and not how it got there. */
@@ -33,8 +35,11 @@ class TapStreamBuffer(private val capacity: Int = 32) {
     /** The rest of the word the caret is in. */
     private var afterCaret: List<Entry> = emptyList()
 
-    /** By lowercase word, the presses of the words with a picked letter that the caret has left, and the words put in whole. */
-    private val keptWords = HashMap<String, List<Entry>>()
+    /** By lowercase word, the presses of the words with a picked letter that the caret has left. */
+    private val pickedWords = HashMap<String, List<Entry>>()
+
+    /** The words put in whole, in lowercase, but for those spelled out since with a picked letter. */
+    private val wholeWords = HashSet<String>()
 
     val size: Int get() = entries.size
 
@@ -42,19 +47,21 @@ class TapStreamBuffer(private val capacity: Int = 32) {
         append(Entry(ch = ch, point = point, isSpace = false, chosen = chosen))
     }
 
-    fun recordSpace(point: SwipePoint? = null) {
+    fun recordSpace() {
         keep(lettersBeforeCaret())
-        append(Entry(ch = ' ', point = point, isSpace = true))
+        append(Entry(ch = ' ', point = null, isSpace = true))
     }
 
     fun popLast(): Entry? = if (entries.isEmpty()) null else entries.removeLast()
 
-    /** The words of [text] were put in whole, by a chip, a swipe or dictation, where the caret was. */
+    /** The words of [text] were put in whole where the caret was, not letter by letter: by a chip, a swipe or a paste, say. */
     fun putWhole(text: String) {
         clear()
-        // Punctuation can be part of a saved word; in dictated text it stands around the words.
-        val words = text.split(' ') + WORD.findAll(text).map { it.value }
-        words.forEach { word -> keep(word.map { Entry(ch = it, point = null, isSpace = false, whole = true) }) }
+        // Punctuation can be part of a saved word; in a longer text it stands around the words.
+        for (part in text.split(BLANKS)) {
+            keepWhole(part)
+            WORD.findAll(part).forEach { keepWhole(it.value) }
+        }
     }
 
     /** The letter after the caret was deleted. */
@@ -85,7 +92,16 @@ class TapStreamBuffer(private val capacity: Int = 32) {
 
     /** Another field begins: its words were not typed here. */
     fun forgetWords() {
-        keptWords.clear()
+        pickedWords.clear()
+        wholeWords.clear()
+    }
+
+    /** The letters are typed on another board from now on, whose keys lie elsewhere. What was picked or put in whole stays so. */
+    fun forgetPlaces() {
+        fun withoutPlace(press: Entry) = press.copy(point = null)
+        entries.replaceAll(::withoutPlace)
+        afterCaret = afterCaret.map(::withoutPlace)
+        pickedWords.replaceAll { _, word -> word.map(::withoutPlace) }
     }
 
     /**
@@ -123,14 +139,29 @@ class TapStreamBuffer(private val capacity: Int = 32) {
 
     /** A letter that was tapped reads the same without its press, so a word of only such letters is not kept. */
     private fun keep(word: List<Entry>) {
-        if (word.any { it.chosen || it.whole }) keptWords[word.joinToString("") { it.ch.toString() }.lowercase(Locale.US)] = word
+        val text = word.joinToString("") { it.ch.toString() }
+        when {
+            word.none { it.chosen || it.whole } -> Unit
+            word.all { it.whole } -> keepWhole(text)
+            else -> {
+                pickedWords[text.lowercase(Locale.US)] = word
+                wholeWords.remove(text.lowercase(Locale.US))
+            }
+        }
     }
 
-    private fun keptOf(word: String): List<Entry> =
-        keptWords[word.lowercase(Locale.US)]?.takeIf { it.size == word.length }.orEmpty().mapIndexed { i, press -> press.copy(ch = word[i]) }
+    private fun keepWhole(word: String) {
+        if (word.isNotEmpty()) wholeWords.add(word.lowercase(Locale.US))
+    }
+
+    private fun keptOf(word: String): List<Entry> = when (val key = word.lowercase(Locale.US)) {
+        in wholeWords -> word.map { Entry(ch = it, point = null, isSpace = false, whole = true) }
+        else -> pickedWords[key].orEmpty().mapIndexed { i, press -> press.copy(ch = word[i]) }
+    }
 
     companion object {
         /** A word as [TapWordSuggester.extractActiveWord] finds it at the caret. */
         private val WORD = Regex("[A-Za-z'\u2019]+")
+        private val BLANKS = Regex("\\s+")
     }
 }

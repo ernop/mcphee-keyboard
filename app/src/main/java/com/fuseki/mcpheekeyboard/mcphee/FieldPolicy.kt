@@ -30,6 +30,8 @@ data class FieldPolicy(
     val allowAnalysis: Boolean = true,
     val allowAutoCorrect: Boolean = true,
     val allowAutoCap: Boolean = true,
+    /** The field asks for a capital at the start of every word, so one there says nothing about the word. */
+    val capitalizesWords: Boolean = false,
     /** Composing spans; a TYPE_NULL editor takes key events and committed text only. */
     val allowComposing: Boolean = true,
     val allowPrivateSnippets: Boolean = true,
@@ -121,6 +123,8 @@ data class FieldPolicy(
                 allowAnalysis = allowTextAssist,
                 allowAutoCorrect = allowTextAssist,
                 allowAutoCap = allowTextAssist,
+                capitalizesWords = inputClass == InputType.TYPE_CLASS_TEXT &&
+                    (flags and (InputType.TYPE_TEXT_FLAG_CAP_WORDS or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS)) != 0,
                 allowComposing = allowTextAssist && inputClass != InputType.TYPE_NULL,
                 allowPrivateSnippets = !isPassword && !isIncognito,
                 contentWithheld = contentWithheld,

@@ -105,6 +105,17 @@ class Step5ModelsAndPoliciesTest {
         assertTrue(def.copy(isIncognitoField = true).isSensitiveField)
     }
 
+    /** There a capital says nothing about a word. The same bits mean something else in a field that is not for text. */
+    @Test
+    fun aFieldSaysWhetherItBeginsEveryWordWithACapital() {
+        fun capitalizes(inputType: Int) = FieldPolicy.fromEditorInfo(EditorInfo().apply { this.inputType = inputType }).capitalizesWords
+        for (flag in listOf(InputType.TYPE_TEXT_FLAG_CAP_WORDS, InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS)) {
+            assertTrue(capitalizes(InputType.TYPE_CLASS_TEXT or flag))
+            assertFalse(capitalizes(InputType.TYPE_CLASS_PHONE or flag))
+        }
+        assertFalse(capitalizes(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES))
+    }
+
     @Test
     fun fieldPolicyIgnoresAppNoSuggestionsByDefaultAndStillProtectsPasswordsAndNumericFields() {
         fun info(inputType: Int, imeOptions: Int = 0) = EditorInfo().apply {

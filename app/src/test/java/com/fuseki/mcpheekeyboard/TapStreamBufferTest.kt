@@ -153,6 +153,45 @@ class TapStreamBufferTest {
         assertEquals("another field", List(4) { false }, whole("hole"))
     }
 
+    /** How a word came to stand in the field the last time is what counts when the caret comes back to it. */
+    @Test
+    fun aWordSpelledOutAfterItWasPutInWholeIsSpelledOutAndTheOtherWayRound() {
+        val buf = TapStreamBuffer()
+        buf.putWhole("hole\nforms,\nn/a\tform")
+        // Also a form with a mark, wherever it stands.
+        for (word in listOf("forms", "n/a", "form")) assertEquals(word, List(word.length) { true }, buf.pressesOf(word).map { it.whole })
+        buf.recordChar('h', at(1f), chosen = true)
+        "ole".forEach { buf.recordChar(it, at(2f)) }
+        buf.clear()
+        assertEquals("Hole", chosenIn("hole", buf.pressesOf("hole")))
+        buf.putWhole("hole")
+        assertEquals(List(4) { true }, buf.pressesOf("hole").map { it.whole })
+        assertEquals("nothing was picked", "hole", chosenIn("hole", buf.pickedPressesOf("hole")))
+    }
+
+    /** On another board the same letters lie elsewhere. */
+    @Test
+    fun placesAreForgottenAndNothingElse() {
+        val buf = TapStreamBuffer()
+        fun places(word: String, caret: Int = word.length) = buf.pressesOf(word, caret).map { it.point }
+        buf.recordChar('h', at(1f), chosen = true)
+        buf.recordChar('o', at(2f))
+        buf.recordSpace()
+        buf.recordChar('i', at(3f))
+        buf.recordChar('n', at(4f), chosen = true)
+        buf.clear()
+        buf.resumeWord("in", 1)
+        assertEquals(listOf(at(3f), at(4f)), places("in", 1))
+        buf.forgetPlaces()
+        assertEquals("before and behind the caret", listOf(null, null), places("in", 1))
+        assertEquals("iN", chosenIn("in", buf.pressesOf("in", 1)))
+        assertEquals("a word left before", "Ho", chosenIn("ho", buf.pressesOf("ho")))
+        assertEquals(listOf(null, null), places("ho"))
+        buf.clear()
+        buf.recordChar('a', at(5f))
+        assertEquals("letters typed since", listOf(at(5f)), places("a"))
+    }
+
     @Test
     fun aWordOfTappedLettersIsNotKept() {
         val buf = TapStreamBuffer()

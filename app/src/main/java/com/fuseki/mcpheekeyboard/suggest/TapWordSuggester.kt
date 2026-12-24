@@ -2633,7 +2633,7 @@ class TapWordSuggester private constructor(
             }
         }
 
-        private fun isWordChar(ch: Char): Boolean =
+        internal fun isWordChar(ch: Char): Boolean =
             (ch in 'a'..'z') || (ch in 'A'..'Z') || ch == '\'' || ch == '\u2019'
 
         /** The longest run of word characters [extractActiveWord] calls a word. */

@@ -356,6 +356,16 @@ class ClipboardRepository private constructor(context: Context) {
         }
     }
 
+    /** The text of the current OS primary clip as a paste writes it, one item below the other; null when it cannot be read. */
+    fun primaryClipText(): String? = try {
+        systemClipboard.primaryClip?.let { clip ->
+            (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).text }.joinToString("\n")
+        }
+    } catch (t: Throwable) {
+        Log.e(TAG, "Clipboard text read error: ${t.javaClass.simpleName}")
+        null
+    }
+
     suspend fun getAllClips(): List<ClipItem> = withContext(Dispatchers.IO) {
         store.getAll()
     }

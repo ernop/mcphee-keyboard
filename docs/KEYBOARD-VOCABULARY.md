@@ -242,8 +242,9 @@ The answer, a `WordDecision`, holds the word to be written and the row, so the t
   and word before. When Space comes before the row has caught up with the last letter, it works out the answer by
   itself. So nothing is worked out twice, and a mark that is shown is what gets written, also when the learned words
   were loaded anew in between.
-- In the replay below the row is worked out from the text the keyboard keeps while typing and Space from the text in the
-  field. The row marks what Space writes for all 11,075 words; Space changes 5,025 of them.
+- Both can only be about the same word if the keyboard takes note of every key, chip, paste and move of the caret. The
+  tests go through runs of these (`FieldTypingTest`) and check that every function that edits the text reports it
+  (`WordEndWiringTest`). The replay below cannot show such an error: it makes both questions from one recording.
 
 The Harper grammar check used to have a say in close calls, for Space alone. On the recorded words it changed one word of
 11,075, to another wrong one, and made the row and Space differ there, so it was removed.
@@ -286,8 +287,10 @@ that file (below).
 
 - letters that were put back in this field after a change, or tapped in the row as typed, whatever word they are and
   with the capitals they have;
-- letters picked from a key's popup, each in its place; around them no slip is corrected. Words put in whole by a chip,
-  a swipe or dictation;
+- letters picked from a key's popup, each in its place; around them no slip is corrected;
+- words that came into the text in one piece: by a chip, a swipe or dictation, with a paste, a saved phrase or snippet,
+  a fix, or a text of the AI writer, also when the caret comes back to them later. What the app puts in by itself, by
+  its own menu for example, the keyboard cannot tell from letters whose presses it no longer knows;
 - words in capitals, and capitals inside a word. Where taps only name keys, the letters are still worked out and the
   capitals stay;
 - a word the user saved, typed exactly on a board with one letter per key; only its capitals are restored. The same for
@@ -299,7 +302,8 @@ that file (below).
   longer (`1990s`, `mañana`);
 - anything when auto-correct is off, the field does not allow it, or the caret is inside the word.
 
-Always written: a saved shorthand that is set to expand by itself, and `I` for `i`. Never written for other letters:
+Always written: a saved shorthand that is set to expand by itself (the row marks it too, also one that ends in a mark,
+as `w/` does), and `I` for `i`. Never written for other letters:
 words the dictionary only accepts and never suggests (`!`), known typos of the word list, and spellings that are only
 recognized when typed exactly (on keys with several letters, by their keys). A name typed by its letters gets its
 spelling (`obrien`, `O'Brien`), except where the letters are an ordinary word. In the casual profile `i` and names stay
@@ -317,6 +321,12 @@ as they are typed.
 From then on these letters stay in this field, however often they are typed (`KeptWords`).
 
 **The phone records how each word was decided**, from version 10 of its database on: in `rule_json`, on the row in
+**What the keyboard knows of the typing in a field** is in one place, `FieldTyping.kt`: the press behind each letter, the
+words that came in one piece, the letters that stay, and the answer the row shows. The service only reports what happens
+and hands over the text it reads. All of it is forgotten when another field starts. When the layout is switched inside a
+word, the places of its presses are forgotten too, since they belong to the keys of the other layout; the letters count
+from then on as pressed somewhere on their keys.
+
 `key_events` of the Space, mark or Enter that ended the word, or on the row in `correction_events` of the tapped
 suggestion. It holds the version of the numbers (the first 12 digits of git's name for `meant-word-rule.json`), what
 stands when the letters are left, the likeliest other word, how far that one was ahead of the letters with the lead taken
@@ -545,7 +555,7 @@ a tap does not type is usually enough: of 162 uses of such words in the recorded
 until the field is left, also when the caret moves away, another letter of the word is changed or a correction
 is undone (`TapStreamBuffer`).
 
-A word put in by a chip, a swipe or dictation is the word meant, so Space leaves it as it is, also when taps
+A word put in by a chip, a swipe, dictation or a paste is the word meant, so Space leaves it as it is, also when taps
 alone could have typed its letters. When the caret comes back to a finished word, the strip offers the other
 words of its keys, since Space may have written the wrong one. Space never writes those; only choosing one
 changes the word.
@@ -558,7 +568,7 @@ a word was meant, so such words are still learned from sent text (`TapWordSugges
 
 What Space does here, the marks `. , ! ? ; :` and Enter do too. Enter writes the last word first and then breaks
 the line, searches or sends. Backspace right after a line break gives the typed letters back, as after Space;
-what was sent cannot be taken back. Until 2026-12-23 Enter left the last word as its keys' letters. In address,
-e-mail and private fields it still does (`WordEnd.Enter`). Everywhere it leaves a word of which no letter
-was typed here, such as a picked or dictated word, a paste, a draft or what a search box filled in, unless its
-letters may only name keys.
+what was sent cannot be taken back. Until 2026-12-23 Enter left the last word as its keys' letters. In address and
+e-mail fields and in private text it still does (`WordEnd.Enter`); a text is private because of its field or because
+a private clip was pasted into it. Everywhere it leaves a word of which no letter was typed here, such as a picked or
+dictated word, a paste, a draft or what a search box filled in, unless its letters may only name keys.

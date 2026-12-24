@@ -2,12 +2,14 @@ package com.fuseki.mcpheekeyboard
 
 import android.text.InputType
 import android.view.inputmethod.EditorInfo
+import com.fuseki.mcpheekeyboard.knowledge.PersonalFormIndex
 import com.fuseki.mcpheekeyboard.mcphee.FieldPolicy
 import com.fuseki.mcpheekeyboard.mcphee.TextEditPlanner
 import com.fuseki.mcpheekeyboard.mcphee.WordEnd
 import com.fuseki.mcpheekeyboard.mcphee.WordEnd.Enter
 import com.fuseki.mcpheekeyboard.suggest.TapStreamBuffer
 import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
+import com.fuseki.mcpheekeyboard.suggest.WordRules
 import com.fuseki.mcpheekeyboard.swipe.KeyGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
@@ -50,11 +52,19 @@ class WordEndTest {
             isUserUnlocked = unlocked,
         )
 
+    private fun rules(policy: FieldPolicy, autoCorrects: Boolean = true, contentWithheld: Boolean = policy.contentWithheld != null) = WordRules(
+        autoCorrects = autoCorrects, autoCapitalizes = true, policy = policy, contentWithheld = contentWithheld,
+        isDrill = false, profile = "standard", forms = PersonalFormIndex.EMPTY,
+    )
+
+    private fun assertMayChange(space: Boolean, enter: Boolean, rules: WordRules) {
+        for (typed in listOf(" ", ".", ",", "!", "?", ";", ":")) assertEquals("'$typed' in $rules", space, WordEnd.Typed(typed).mayChangeWords(rules))
+        for (kind in Enter.entries) assertEquals("$kind in $rules", enter, kind.mayChangeWords(rules))
+    }
+
     private fun assertMayChange(space: Boolean, enter: Boolean, policy: FieldPolicy) {
-        for (typed in listOf(" ", ".", ",", "!", "?", ";", ":")) {
-            assertEquals("'$typed' in $policy", space, WordEnd.Typed(typed).mayChangeWordIn(policy))
-        }
-        for (kind in Enter.entries) assertEquals("$kind in $policy", enter, kind.mayChangeWordIn(policy))
+        assertMayChange(space, enter, rules(policy))
+        assertMayChange(space = false, enter = false, rules(policy, autoCorrects = false))
         assertEquals("Space may where the policy says so", policy.disabledReason == null, space)
     }
 
@@ -73,7 +83,7 @@ class WordEndTest {
     }
 
     @Test
-    fun enterLeavesAddressesAndPrivateFieldsAsTyped() {
+    fun enterLeavesAddressesAndPrivateTextAsTyped() {
         val addresses = listOf(
             InputType.TYPE_TEXT_VARIATION_URI,
             InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS,
@@ -84,6 +94,8 @@ class WordEndTest {
             assertMayChange(space = false, enter = false, policy(text or variation, honor = true))
         }
         assertMayChange(space = true, enter = false, policy(text, imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING))
+        // An ordinary field into which a private clip was pasted.
+        assertMayChange(space = true, enter = false, rules(policy(text), contentWithheld = true))
         val noWords = listOf(
             text or InputType.TYPE_TEXT_VARIATION_PASSWORD,
             text or InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD,
