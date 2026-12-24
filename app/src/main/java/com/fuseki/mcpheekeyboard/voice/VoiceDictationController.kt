@@ -380,7 +380,12 @@ class VoiceDictationController internal constructor(
         if (sessionState == VoiceSessionState.IDLE || segments.isEmpty()) return false
         segments.removeAt(segments.lastIndex)
         val wordsMayFollow = isCapturing || sessionState == VoiceSessionState.FINISHING
-        if (segments.isEmpty() && !wordsMayFollow) end(VoiceEnd.CANCELED) else emitSnapshot()
+        when {
+            segments.isEmpty() && !wordsMayFollow -> end(VoiceEnd.CANCELED)
+            // The words Insert stopped for are gone, and what it said about them with them.
+            errorCode == TAIL_UNCONFIRMED && segments.last().confirmed -> enterPaused()
+            else -> emitSnapshot()
+        }
         return true
     }
 
@@ -467,7 +472,7 @@ class VoiceDictationController internal constructor(
             return
         }
         if (wasRunning && !segments.last().confirmed) {
-            fail("VOICE_TAIL_UNCONFIRMED", "Last words not confirmed")
+            fail(TAIL_UNCONFIRMED, "Last words not confirmed")
             return
         }
         // Emitted while still active, so the last words are saved before the session state is
@@ -710,6 +715,7 @@ class VoiceDictationController internal constructor(
 
     companion object {
         private const val TAG = "VoiceDictation"
+        private const val TAIL_UNCONFIRMED = "VOICE_TAIL_UNCONFIRMED"
         internal const val STOP_FINALIZATION_TIMEOUT_MS = 4_000L
         internal const val REARM_DELAY_MS = 120L
     }

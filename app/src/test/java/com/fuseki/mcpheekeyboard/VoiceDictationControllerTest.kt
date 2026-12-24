@@ -195,6 +195,8 @@ class VoiceDictationControllerTest {
 
         val dropped = held()
         assertTrue(dropped.controller.undoLastSegment())
+        assertEquals("nothing on the deck is unconfirmed any more", VoiceSessionState.PAUSED to null, dropped.state to dropped.now.errorCode)
+        assertNull(dropped.now.errorMessage)
         dropped.controller.stop()
         assertEquals(listOf("Meet at noon."), dropped.insertedTexts)
 
@@ -203,6 +205,32 @@ class VoiceDictationControllerTest {
         whole.controller.stop()
         whole.mic.error(SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
         assertEquals(listOf("Meet at noon."), whole.insertedTexts)
+    }
+
+    @Test
+    fun droppingWordsClearsOnlyAMessageAboutThoseWords() {
+        // Two unconfirmed stretches at the end: the message holds until both are gone.
+        val two = Bench().listening("Meet at noon.")
+        two.mic.partial("bring the")
+        two.mic.error(SpeechRecognizer.ERROR_NO_MATCH)
+        two.timers.last().run()
+        two.mic.ready()
+        two.mic.partial("blue one")
+        two.controller.stop()
+        two.mic.error(SpeechRecognizer.ERROR_NO_MATCH)
+        two.controller.undoLastSegment()
+        assertEquals(VoiceSessionState.INTERRUPTED to "VOICE_TAIL_UNCONFIRMED", two.state to two.now.errorCode)
+        two.controller.undoLastSegment()
+        assertEquals(VoiceSessionState.PAUSED to null, two.state to two.now.errorCode)
+        assertEquals("Meet at noon.", two.text)
+
+        // Why recognition stopped stays true whatever is dropped.
+        val failed = Bench().listening("Meet at noon.")
+        failed.mic.partial("bring the")
+        failed.mic.error(SpeechRecognizer.ERROR_NETWORK)
+        failed.controller.undoLastSegment()
+        assertEquals(VoiceSessionState.INTERRUPTED to "VOICE_NETWORK", failed.state to failed.now.errorCode)
+        assertEquals("Meet at noon.", failed.text)
     }
 
     @Test
