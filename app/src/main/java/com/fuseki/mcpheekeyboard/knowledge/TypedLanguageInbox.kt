@@ -1,6 +1,7 @@
 package com.fuseki.mcpheekeyboard.knowledge
 
 import java.io.File
+import java.nio.file.Files
 
 /**
  * The payloads `content write .../typed_language/<request_id>` stores for
@@ -8,13 +9,16 @@ import java.io.File
  * Storing one removes every other, and taking one runs its import under the same lock: an import whose
  * payload a later send removed is refused even when its call comes last (a pull stopped part-way, whose
  * adb call went on), and a send waits for an import under way, so no older import lands after a newer one.
+ * Removing is what keeps that order, so a folder that cannot be listed or a file that cannot be removed
+ * is an error, and nothing is stored or applied.
  */
 internal class TypedLanguageInbox(private val dir: File) {
 
     /** The file for [requestId]'s payload, once every other payload is gone; the caller writes it. */
     fun <T> store(requestId: String, open: (File) -> T): T = synchronized(LOCK) {
         val file = file(requestId)
-        dir.listFiles { f -> f.name.startsWith(PREFIX) && f != file }?.forEach { it.delete() }
+        val others = dir.listFiles { f -> f.name.startsWith(PREFIX) && f != file } ?: error("Cannot list $dir")
+        for (other in others) Files.delete(other.toPath())
         open(file)
     }
 
@@ -25,7 +29,7 @@ internal class TypedLanguageInbox(private val dir: File) {
         val bytes = try {
             file.readBytes()
         } finally {
-            file.delete()
+            Files.delete(file.toPath())
         }
         apply(bytes)
     }

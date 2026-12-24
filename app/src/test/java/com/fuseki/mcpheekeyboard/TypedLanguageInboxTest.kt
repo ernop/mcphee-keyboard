@@ -2,11 +2,14 @@ package com.fuseki.mcpheekeyboard
 
 import com.fuseki.mcpheekeyboard.knowledge.TypedLanguageInbox
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.FileOutputStream
+import java.nio.file.AccessDeniedException
 import java.util.concurrent.CountDownLatch
 import kotlin.concurrent.thread
 
@@ -16,8 +19,9 @@ class TypedLanguageInboxTest {
     private val older = "a".repeat(24)
     private val newer = "b".repeat(24)
 
+    /** As the provider does: the file is opened under the lock and written after. */
     private fun TypedLanguageInbox.send(requestId: String, text: String) =
-        store(requestId) { file -> file.writeText(text) }
+        store(requestId) { file -> FileOutputStream(file) }.use { it.write(text.toByteArray()) }
 
     @Test
     fun anImportWhosePayloadALaterSendReplacedIsRefusedEvenWhenItsCallComesLast() {
@@ -65,6 +69,33 @@ class TypedLanguageInboxTest {
         sending.join()
         assertEquals(listOf("older applied", "newer stored"), order)
         assertEquals("newer", inbox.take(newer) { String(it) })
+    }
+
+    @Test
+    fun aPayloadThatCannotBeRemovedStopsTheNextSendAndItsOwnImport() {
+        val inbox = TypedLanguageInbox(folder.root)
+        inbox.send(older, "older")
+        assertTrue(folder.root.setWritable(false))
+        try {
+            var opened = false
+            assertTrue(runCatching { inbox.store(newer) { opened = true } }.exceptionOrNull() is AccessDeniedException)
+            assertFalse(opened)
+            var applied = false
+            assertTrue(runCatching { inbox.take(older) { applied = true } }.exceptionOrNull() is AccessDeniedException)
+            assertFalse(applied)
+        } finally {
+            folder.root.setWritable(true)
+        }
+        assertEquals("older", inbox.take(older) { String(it) })
+    }
+
+    @Test
+    fun aFolderThatCannotBeListedStopsASend() {
+        val notAFolder = folder.newFile("cache")
+        var opened = false
+        assertTrue(runCatching { TypedLanguageInbox(notAFolder).store(newer) { opened = true } }.exceptionOrNull()
+            is IllegalStateException)
+        assertFalse(opened)
     }
 
     @Test
