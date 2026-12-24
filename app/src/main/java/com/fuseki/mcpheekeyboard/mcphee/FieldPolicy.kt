@@ -4,6 +4,19 @@ import android.text.InputType
 import android.view.inputmethod.EditorInfo
 
 /**
+ * Why nothing about a field's content may be stored, learned from, or sent to an AI provider.
+ * [code] is telemetry's `content_withheld`; [where] completes "... is disabled" on screen.
+ */
+enum class ContentWithheld(val code: String, val where: String) {
+    PASSWORD("password", "in password fields"),
+    /** Number, phone and date-time fields: one-time codes and card numbers are typed there. */
+    NUMBER("number", "in number fields"),
+    /** The app asked keyboards to learn nothing from the field. */
+    NO_LEARNING("no_learning", "in private fields"),
+    LOCKED("locked", "until the phone is unlocked"),
+}
+
+/**
  * Explicit typed policy describing what features are permitted on the currently focused
  * Android input field, replacing scattered `String?` disable reasons and ad-hoc privacy flags.
  */
@@ -19,10 +32,9 @@ data class FieldPolicy(
     val allowAutoCap: Boolean = true,
     /** Composing spans; a TYPE_NULL editor takes key events and committed text only. */
     val allowComposing: Boolean = true,
-    val allowTelemetry: Boolean = true,
-    val allowClipboardCapture: Boolean = true,
     val allowPrivateSnippets: Boolean = true,
-    val allowAi: Boolean = true,
+    /** Decides alone whether the field's content may be stored, learned from, or sent; null when it may. */
+    val contentWithheld: ContentWithheld? = null,
     val disabledReason: String? = null,
 ) {
     val isSensitiveField: Boolean
@@ -43,6 +55,7 @@ data class FieldPolicy(
                     allowAutoCorrect = false,
                     allowAutoCap = false,
                     allowComposing = false,
+                    contentWithheld = ContentWithheld.LOCKED.takeIf { !isUserUnlocked },
                     disabledReason = "No input field",
                 )
             }
@@ -88,6 +101,15 @@ data class FieldPolicy(
 
             val allowTextAssist = isUserUnlocked && !isPassword && !isNumeric && !blockedByAppDirective
 
+            // The field's own reasons first: they still hold once the phone is unlocked.
+            val contentWithheld = when {
+                isPassword -> ContentWithheld.PASSWORD
+                isNumeric -> ContentWithheld.NUMBER
+                isIncognito -> ContentWithheld.NO_LEARNING
+                !isUserUnlocked -> ContentWithheld.LOCKED
+                else -> null
+            }
+
             return FieldPolicy(
                 isPasswordField = isPassword,
                 isIncognitoField = isIncognito,
@@ -99,10 +121,8 @@ data class FieldPolicy(
                 allowAutoCorrect = allowTextAssist,
                 allowAutoCap = allowTextAssist,
                 allowComposing = allowTextAssist && inputClass != InputType.TYPE_NULL,
-                allowTelemetry = !isPassword && !isIncognito,
-                allowClipboardCapture = !isPassword && !isIncognito,
                 allowPrivateSnippets = !isPassword && !isIncognito,
-                allowAi = !isPassword && !isIncognito,
+                contentWithheld = contentWithheld,
                 disabledReason = disabledReason,
             )
         }

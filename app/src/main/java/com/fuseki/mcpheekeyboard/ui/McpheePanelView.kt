@@ -109,8 +109,8 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
         val hasSelection: Boolean = false,
         val selectionWords: Int = 0,
         val fieldWords: Int = 0,
-        val isPasswordField: Boolean = false,
-        val isIncognitoField: Boolean = false,
+        /** Completes "... are disabled": where the field's text may not be used; null when it may. */
+        val disabledWhere: String? = null,
         val runningLabel: String? = null,
         val previewFilePath: String? = null,
         val previewWidthPx: Int = 0,
@@ -129,8 +129,8 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
         val hasSelection: Boolean = false,
         val selectionWords: Int = 0,
         val fieldWords: Int = 0,
-        val isPasswordField: Boolean = false,
-        val isIncognitoField: Boolean = false,
+        /** Completes "... are disabled": where the field's text may not be used; null when it may. */
+        val disabledWhere: String? = null,
         val runningActionLabel: String? = null,
         val resultActionLabel: String? = null,
         val resultText: String? = null,
@@ -378,12 +378,8 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
 
     private fun renderAiTab() {
         val ai = currentAiState
-        if (ai.isPasswordField) {
-            contentContainer.addView(makeEmptyNote("AI writing tools are disabled in password fields."))
-            return
-        }
-        if (ai.isIncognitoField) {
-            contentContainer.addView(makeEmptyNote("AI writing tools are disabled in private/incognito fields."))
+        if (ai.disabledWhere != null) {
+            contentContainer.addView(makeEmptyNote("AI writing tools are disabled ${ai.disabledWhere}."))
             return
         }
         if (!ai.config.isConfigured) {
@@ -635,12 +631,8 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
 
     private fun renderPngTab() {
         val png = currentPngState
-        if (png.isPasswordField) {
-            contentContainer.addView(makeEmptyNote("Handwritten PNG output is disabled in password fields."))
-            return
-        }
-        if (png.isIncognitoField) {
-            contentContainer.addView(makeEmptyNote("Handwritten PNG output is disabled in private/incognito fields."))
+        if (png.disabledWhere != null) {
+            contentContainer.addView(makeEmptyNote("Handwritten PNG output is disabled ${png.disabledWhere}."))
             return
         }
 

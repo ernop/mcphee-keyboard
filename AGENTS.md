@@ -23,8 +23,8 @@ and cross-platform McPhee architectural principles live in
 This project exists to build and continually improve `@ernop`'s personal input
 and correction system across every device (Android phone now, then Linux PC on
 Ubuntu and Windows laptop) using a closed telemetry-and-evaluation loop: collect
-structured typing/correction telemetry on device (skipping password fields and
-locked Direct Boot), pull and analyze real accepts/reverts/ignores/offsets in
+structured typing/correction telemetry on device (nothing typed in password, number,
+no-learning or still-locked fields), pull and analyze real accepts/reverts/ignores/offsets in
 `eval/data/` outside git, convert real failures into automated tests, and keep
 improving unrestricted multi-edit, length-changing, real-word neighbor, and
 contextual algorithms per modality. See [PLAN.md](PLAN.md) for the full north
@@ -130,6 +130,10 @@ python3 ../mybrowser/utilities/pc-typing-telemetry/eval_pc_telemetry.py
   stays the author's job.
 - **Fail closed on text edits.** Always verify the live `ExtractedText` slice
   matches `expectedOriginal` before calling `setSelection` + `commitText`.
+- **One decision about field content.** `FieldPolicy.contentWithheld` alone decides whether a
+  field's text may be stored, learned from, or sent to an AI provider (withheld: password; number,
+  phone and date-time; no-learning; locked; plus any field a private clip was pasted into). Every new
+  path that takes text out of a field asks `isContentWithheld()` first (`ContentWithheldTest`).
 - **Privacy-safe logging.** Never log typed prose, field contents, private snippets, or clipboard
   items to Logcat; log only structured error codes, counts, and timings.
 - **No silent fallbacks or env-var config.** Keep configuration in

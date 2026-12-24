@@ -41,7 +41,7 @@ class PracticeIsolationTest {
     }
 
     @Test
-    fun everyPersonalKnowledgeWriteInTheServiceIsRefusedDuringDrillsAndInPrivateFields() {
+    fun everyPersonalKnowledgeWriteInTheServiceIsRefusedDuringDrillsAndWhereContentIsWithheld() {
         val src = listOf(File("src/main/java"), File("app/src/main/java")).first { it.isDirectory }
         val text = File(src, "com/fuseki/mcpheekeyboard/KeyboardService.kt").readText()
         val write = Regex(
@@ -55,7 +55,7 @@ class PracticeIsolationTest {
             assertTrue("$name changes personal knowledge without the guard", "refusePersonalEdit(" in body)
         }
         val guard = text.substringAfter("private fun refusePersonalEdit(").substringBefore("\n    }\n")
-        assertTrue("activeTrainerSpec != null" in guard && "isSensitiveFieldSession()" in guard)
+        assertTrue("activeTrainerSpec != null" in guard && "contentWithheldWhere()" in guard)
         // Drills do not let personal shorthands rewrite their words.
         assertEquals(2, Regex("""needsBoundaryAutoCorrectCheck\([^)]*autoShorthand = activeTrainerSpec == null\)""").findAll(text).count())
         assertEquals(2, Regex("""autoShorthand = activeTrainerSpec == null,""").findAll(text).count())

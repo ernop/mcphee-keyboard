@@ -57,6 +57,7 @@ import com.fuseki.mcpheekeyboard.llm.LlmConfig
 import com.fuseki.mcpheekeyboard.llm.LlmConfigStore
 import com.fuseki.mcpheekeyboard.llm.LlmResult
 import com.fuseki.mcpheekeyboard.mcphee.ComposingWordState
+import com.fuseki.mcpheekeyboard.mcphee.ContentWithheld
 import com.fuseki.mcpheekeyboard.mcphee.EditOutcome
 import com.fuseki.mcpheekeyboard.mcphee.EditSession
 import com.fuseki.mcpheekeyboard.mcphee.FieldEditing
@@ -703,6 +704,7 @@ class KeyboardService :
             newFieldId != currentFieldId ||
             newIsPassword != currentFieldIsPassword ||
             newIsIncognito != currentFieldIsIncognito ||
+            newPolicy.contentWithheld != currentFieldPolicy.contentWithheld ||
             newTrainerSpec != activeTrainerSpec
 
         currentPackageName = newPkg
@@ -761,6 +763,8 @@ class KeyboardService :
             latestOriginReport = null
             latestOriginSourceText = null
             latestOriginBaseOffset = 0
+            wordChooserAiJob?.cancel()
+            wordChooserAiJob = null
             aiJob?.cancel()
             aiJob = null
             lastAiTargetSnapshot = null
@@ -769,8 +773,7 @@ class KeyboardService :
                 resultText = null,
                 errorCode = null,
                 errorMessage = null,
-                isPasswordField = currentFieldIsPassword,
-                isIncognitoField = currentFieldIsIncognito || currentFieldSawSensitivePaste,
+                disabledWhere = contentWithheldWhere(),
             )
             pngJob?.cancel()
             pngJob = null
@@ -779,8 +782,7 @@ class KeyboardService :
                 previewFilePath = null,
                 errorCode = null,
                 errorMessage = null,
-                isPasswordField = currentFieldIsPassword,
-                isIncognitoField = currentFieldIsIncognito || currentFieldSawSensitivePaste,
+                disabledWhere = contentWithheldWhere(),
             )
             resetAnalysisDedupe()
             serviceScope.launch {
@@ -1092,6 +1094,12 @@ class KeyboardService :
     private fun isSensitiveFieldSession(): Boolean =
         currentFieldIsPassword || currentFieldIsIncognito || currentFieldSawSensitivePaste
 
+    /** Where this field keeps its text out of storage, learning and AI requests; null when it does not. */
+    private fun contentWithheldWhere(): String? = currentFieldPolicy.contentWithheld?.where
+        ?: ContentWithheld.NO_LEARNING.where.takeIf { currentFieldSawSensitivePaste }
+
+    private fun isContentWithheld(): Boolean = contentWithheldWhere() != null
+
     private fun markSensitivePasteForCurrentField(reason: String = "sensitive_paste") {
         currentFieldSawSensitivePaste = true
         discardUndo()
@@ -1102,8 +1110,12 @@ class KeyboardService :
         clipboardRepository?.setAutomaticCaptureSuppressed(true)
         aiJob?.cancel()
         aiJob = null
+        wordChooserAiJob?.cancel()
+        wordChooserAiJob = null
+        wordChooserTarget = null
+        wordChooserState = McpheePanelView.WordChooserState()
         aiUiState = aiUiState.copy(
-            isIncognitoField = true,
+            disabledWhere = contentWithheldWhere(),
             runningActionLabel = null,
             resultText = null,
             resultActionLabel = null,
@@ -1111,7 +1123,7 @@ class KeyboardService :
         pngJob?.cancel()
         pngJob = null
         pngUiState = pngUiState.copy(
-            isIncognitoField = true,
+            disabledWhere = contentWithheldWhere(),
             runningLabel = null,
             previewFilePath = null,
         )
@@ -1120,7 +1132,7 @@ class KeyboardService :
 
     private fun shouldRecordTelemetry(): Boolean =
         isUserUnlocked() &&
-            !isSensitiveFieldSession() &&
+            !isContentWithheld() &&
             prefsStore.telemetryEnabled &&
             telemetryRepository != null
 
@@ -1544,14 +1556,7 @@ class KeyboardService :
                 if (countsChanged) refreshTouchCalibrationAsync(force = true)
             }
         }
-        val configStore = LlmConfigStore(this)
-        llmConfigStore = configStore
-        latestLlmConfig = configStore.load()
-        aiUiState = aiUiState.copy(
-            config = latestLlmConfig,
-            isPasswordField = currentFieldIsPassword,
-            isIncognitoField = currentFieldIsIncognito || currentFieldSawSensitivePaste,
-        )
+        llmConfigStore = LlmConfigStore(this)
         val repo = ClipboardRepository.getInstance(this)
         repo.setAutomaticCaptureSuppressed(isSensitiveFieldSession())
         clipboardRepository = repo
@@ -1582,6 +1587,7 @@ class KeyboardService :
         currentFieldIsPassword = unlockedPolicy.isPasswordField
         currentFieldIsIncognito = unlockedPolicy.isIncognitoField
         currentFieldDisabledReason = unlockedPolicy.disabledReason
+        reloadLlmConfig()
         openTelemetrySessionIfNeeded()
         refreshTouchCalibrationAsync(force = true)
         renderUi()
@@ -2571,23 +2577,17 @@ class KeyboardService :
     }
 
     /**
-     * True, after saying so, during a Trainer drill: practice words and choices must not change the
-     * personal dictionary or style rules that real typing uses.
-     */
-    /**
-     * Personal knowledge is never changed from a Trainer drill, or from a private field (password,
-     * incognito, after a sensitive paste), whose words must not shape anything that outlasts it.
+     * True, after saying so, where personal knowledge must not change: in a Trainer drill, and in a
+     * field whose content is withheld, whose words must not shape anything that outlasts it.
      */
     private fun refusePersonalEdit(controlId: String, action: String): Boolean {
+        val withheldWhere = contentWithheldWhere()
         when {
             activeTrainerSpec != null -> {
                 recordUiTelemetry(controlId, action, outcome = "aborted", errorCode = "TRAINER_SESSION")
                 showTransientNotice("Not saved during practice")
             }
-            isSensitiveFieldSession() -> {
-                recordUiTelemetry(controlId, action, outcome = "aborted", errorCode = "SENSITIVE_FIELD")
-                showTransientNotice("Not saved in a private field")
-            }
+            withheldWhere != null -> showTransientNotice("Nothing is saved $withheldWhere")
             else -> return false
         }
         return true
@@ -3072,10 +3072,9 @@ class KeyboardService :
             }
         }
 
-    /** Fields Writer may read whole and replace: unlocked, not private, not this app, not numeric. */
+    /** Fields Writer may read whole and replace: unlocked, content not withheld, not this app. */
     private fun writerFieldEligible(): Boolean =
-        isUserUnlocked() && !isSensitiveFieldSession() && currentPackageName != packageName &&
-            !currentFieldPolicy.isNumericOrCodeField
+        isUserUnlocked() && !isContentWithheld() && currentPackageName != packageName
 
     /** The field a Writer step reads or writes, fixed when the step starts. */
     private inner class WriterField(val ic: InputConnection) {
@@ -3121,14 +3120,8 @@ class KeyboardService :
 
     override fun onOpenFullScreenWriter() {
         if (!isUserUnlocked()) return
-        if (isSensitiveFieldSession()) {
-            recordUiTelemetry("strip_writer", "blocked_sensitive", outcome = "aborted", errorCode = "SENSITIVE_FIELD")
-            showTransientNotice("McPhee Writer is disabled in private/password fields")
-            return
-        }
-        if (currentFieldPolicy.isNumericOrCodeField) {
-            recordUiTelemetry("strip_writer", "blocked_numeric", outcome = "aborted", errorCode = "NUMERIC_FIELD")
-            showTransientNotice("McPhee Writer is disabled in numeric fields")
+        contentWithheldWhere()?.let { where ->
+            showTransientNotice("McPhee Writer is disabled $where")
             return
         }
         setAsideVoiceDictation()
@@ -4249,10 +4242,9 @@ class KeyboardService :
             return
         }
         reloadLlmConfig()
+        val withheldWhere = contentWithheldWhere()
         val (canAi, aiReason) = when {
-            currentFieldIsPassword -> false to "Contextual AI is disabled in password fields."
-            currentFieldIsIncognito -> false to "Contextual AI is disabled in incognito fields."
-            !isUserUnlocked() -> false to "Unlock device to use contextual AI."
+            withheldWhere != null -> false to "Contextual AI is disabled $withheldWhere."
             !latestLlmConfig.isConfigured -> false to "Configure an AI endpoint in AI Settings to enable Context (AI)."
             else -> true to null
         }
@@ -4296,7 +4288,7 @@ class KeyboardService :
     override fun onRequestContextualSynonyms() {
         val target = wordChooserTarget ?: return
         val engine = McPheeRuntimeHolder.engineOrNull() ?: return
-        if (currentFieldIsPassword || currentFieldIsIncognito || !isUserUnlocked()) return
+        if (isContentWithheld() || !isUserUnlocked()) return
         reloadLlmConfig()
         val cfg = latestLlmConfig
         if (!cfg.isConfigured) {
@@ -4322,7 +4314,7 @@ class KeyboardService :
         )
         wordChooserAiJob = serviceScope.launch {
             val result = LlmClient.runRawPrompt(cfg, prompt)
-            if (wordChooserTarget != target || isSensitiveFieldSession()) return@launch
+            if (wordChooserTarget != target || isContentWithheld()) return@launch
             when (result) {
                 is LlmResult.Success -> {
                     val groups = runCatching {
@@ -4424,7 +4416,7 @@ class KeyboardService :
     }
 
     override fun onAiRunAction(action: LlmAction) {
-        if (isSensitiveFieldSession() || !isUserUnlocked()) return
+        if (isContentWithheld() || !isUserUnlocked()) return
         reloadLlmConfig()
         val cfg = latestLlmConfig
         if (!cfg.isConfigured) {
@@ -4464,7 +4456,7 @@ class KeyboardService :
 
         aiJob = serviceScope.launch {
             val result = LlmClient.runAction(cfg, action, snapshot.targetText)
-            if (lastAiTargetSnapshot !== snapshot || isSensitiveFieldSession()) {
+            if (lastAiTargetSnapshot !== snapshot || isContentWithheld()) {
                 return@launch
             }
             aiJob = null
@@ -4518,7 +4510,7 @@ class KeyboardService :
     }
 
     private fun applyAiPreview(insertBelow: Boolean) {
-        if (isSensitiveFieldSession() || !isUserUnlocked()) return
+        if (isContentWithheld() || !isUserUnlocked()) return
         val output = aiUiState.resultText ?: return
         val snapshot = lastAiTargetSnapshot ?: return
         val ic = currentInputConnection ?: return
@@ -4620,7 +4612,7 @@ class KeyboardService :
     }
 
     override fun onAiCopyResult() {
-        if (isSensitiveFieldSession() || !isUserUnlocked()) return
+        if (isContentWithheld() || !isUserUnlocked()) return
         val output = aiUiState.resultText ?: return
         val copied = clipboardRepository?.copyAndRecord(output, currentPackageName) == true
         showTransientNotice(if (copied) "Copied AI output" else "Clipboard copy unconfirmed")
@@ -4655,13 +4647,11 @@ class KeyboardService :
         latestLlmConfig = store.load()
         aiUiState = aiUiState.copy(
             config = latestLlmConfig,
-            isPasswordField = currentFieldIsPassword,
-            isIncognitoField = currentFieldIsIncognito || currentFieldSawSensitivePaste,
+            disabledWhere = contentWithheldWhere(),
         )
         pngUiState = pngUiState.copy(
             config = latestLlmConfig.effectiveImageGen(),
-            isPasswordField = currentFieldIsPassword,
-            isIncognitoField = currentFieldIsIncognito || currentFieldSawSensitivePaste,
+            disabledWhere = contentWithheldWhere(),
         )
     }
 
@@ -4685,8 +4675,7 @@ class KeyboardService :
             hasSelection = hasSel,
             selectionWords = selWords,
             fieldWords = fieldWords,
-            isPasswordField = currentFieldIsPassword,
-            isIncognitoField = currentFieldIsIncognito || currentFieldSawSensitivePaste,
+            disabledWhere = contentWithheldWhere(),
         )
         pngUiState = pngUiState.copy(
             config = latestLlmConfig.effectiveImageGen(),
@@ -4694,8 +4683,7 @@ class KeyboardService :
             hasSelection = hasSel,
             selectionWords = selWords,
             fieldWords = fieldWords,
-            isPasswordField = currentFieldIsPassword,
-            isIncognitoField = currentFieldIsIncognito || currentFieldSawSensitivePaste,
+            disabledWhere = contentWithheldWhere(),
         )
     }
 
@@ -4748,7 +4736,7 @@ class KeyboardService :
     }
 
     override fun onPngRunLocalPreset(preset: LocalHandwritingPreset) {
-        if (isSensitiveFieldSession() || !isUserUnlocked()) return
+        if (isContentWithheld() || !isUserUnlocked()) return
         reloadLlmConfig()
         val imgCfg = latestLlmConfig.effectiveImageGen()
         val style = preset.applyTo(imgCfg.localStyle.cardSize)
@@ -4819,7 +4807,7 @@ class KeyboardService :
     }
 
     override fun onPngRunAiPrompt(preset: ImagePromptPreset) {
-        if (isSensitiveFieldSession() || !isUserUnlocked()) return
+        if (isContentWithheld() || !isUserUnlocked()) return
         reloadLlmConfig()
         val imgCfg = latestLlmConfig.effectiveImageGen()
         val provider = preset.preferredProvider ?: imgCfg.activeProvider
@@ -4973,7 +4961,7 @@ class KeyboardService :
     }
 
     override fun onPngOpenStudio() {
-        if (isSensitiveFieldSession() || !isUserUnlocked()) return
+        if (isContentWithheld() || !isUserUnlocked()) return
         val snapshot = captureAiTargetSnapshot(pngUiState.scope)
         HandwritingHandoff.setLaunchContext(
             HandwritingHandoff.LaunchContext(
@@ -5219,7 +5207,10 @@ class KeyboardService :
     }
 
     override fun onSaveFieldAsPhrase() {
-        if (currentFieldIsPassword) return
+        contentWithheldWhere()?.let { where ->
+            showTransientNotice("Saving the field as a phrase is disabled $where")
+            return
+        }
         val repo = clipboardRepository ?: return
         val ic = currentInputConnection ?: return
         val selected = runCatching { ic.getSelectedText(0)?.toString() }.getOrNull()

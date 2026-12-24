@@ -88,7 +88,8 @@ text or clipboard contents.
 
 McPhee Keyboard records local-only tap coordinates, swipe trajectories, offered
 suggestions, accepts, reverts, undos, and session outcomes in `mcphee_telemetry.db`
-(strictly disabled in password fields and Direct Boot, and gitignored under `eval/data/`):
+(never the content of password, number, no-learning or still-locked fields; pulled files are
+gitignored under `eval/data/`):
 
 ```bash
 ./scripts/pull-telemetry.sh
