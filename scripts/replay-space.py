@@ -19,6 +19,7 @@ import functools
 import importlib.util
 import json
 import os
+import random
 import sqlite3
 import statistics
 import subprocess
@@ -492,76 +493,106 @@ class Judged(NamedTuple):
 
 # --- what repairs cost ----------------------------------------------------------------------------------
 
-# What a repair costs: the seconds a word takes longer than one typed right, as medians (some of these
-# times hold a pause to think), for each layout family and always over the whole recording, so that two
-# periods are weighed alike.
-#   tap     a suggestion was tapped instead of pressing Space: the waits before and after the tap, less the
-#           waits before and after Space at words typed right.
-#   again   the word was fixed after Space, whether Space had changed it or not: from that Space to the
-#           Space or tap behind the last new attempt, where the attempts were the next words typed.
-#   inside  letters were deleted and typed again before Space: from the first letter to Space, less the
-#           median for words of as many letters typed right.
-# Now each word Space gets wrong is weighed. Letters that were right and that Space changes cost "again",
-# and so does a word whose meant form is not offered. Where it is offered, it was not always tapped: that
-# costs the average of "tap" and "again" by how often each was done with such words in the recording.
-# "inside" is only reported: Space cannot know that a word will be fixed before it.
+# What a word costs that Space gets wrong: the seconds it takes longer than one typed right, for each layout
+# family and always over the whole recording, so that two periods are weighed alike. Words that Space gets right
+# cost nothing and are not timed, also when a suggestion was tapped for them.
+#   tap     a suggestion was tapped instead of pressing Space: from the last letter to the first one of the next
+#           word, less the median of that for words typed without Backspace.
+#   again   the word was fixed after Space, whether Space had changed it or not: from that Space to the Space or
+#           tap behind the last new attempt, where the attempts were the next words typed.
+#   inside  letters were deleted and typed again before Space: from the first letter to Space, less the median
+#           for words of as many letters typed without Backspace.
+# Letters that were right and that Space changes cost "again", and so does a word whose meant form is not
+# offered. Where it is offered, it was not always tapped: that costs the average of "tap" and "again" by how
+# often each was done with such words in the recording. "inside" is only reported: Space cannot know that a word
+# will be fixed before it.
 REPAIRS = ("tap", "again", "inside")
+DRAWS = 2000  # for the ranges
 
 
-def repair_prices(messages: List[typing_log.Message], cases: List[typing_log.Case]) -> Dict[str, Dict[str, dict]]:
-    """By family: the median seconds of each repair and how many were measured, and what a wrong word costs
-    whose meant form is offered."""
-    case_of = {id(case.word): case for case in cases}
-    waits: Dict[tuple, List[int]] = collections.defaultdict(list)
-    lengths: Dict[tuple, List[int]] = collections.defaultdict(list)
-    took: Dict[tuple, List[int]] = collections.defaultdict(list)
-    inside = []
-    done_when_offered: Counter[tuple] = collections.Counter()
+def timed_repairs(messages: List[typing_log.Message], judged: List[Judged]) -> Dict[str, Dict[str, list]]:
+    """By family: the seconds of each repair of a word that Space gets wrong; and under "offered", for those
+    whose meant form was offered, which repair it was."""
+    judged_of = {id(word.case.word): word for word in judged}
+    usual: Dict[tuple, List[int]] = collections.defaultdict(list)
+    took: List[Tuple[str, str, int, tuple]] = []  # with the key of what is usual
+    found: Dict[str, Dict[str, list]] = {family: {part: [] for part in (*REPAIRS, "offered")} for family in FAMILIES}
     for message in messages:
         words = sorted(message.words, key=lambda w: w.ts)
         for i, word in enumerate(words):
-            case, family = case_of.get(id(word)), word.board.family
-            if case is None:
+            known, family = judged_of.get(id(word)), word.board.family
+            if known is None:
                 continue
+            kind, wrong = known.case.kind, not known.right(known.answer["written"])
             following = words[i + 1] if i + 1 < len(words) else None
-            fixed_later = case.kind in ("fixed_after", "auto_undone")
-            if case.kind == "picked":
-                done_when_offered[family, "tap"] += 1
-            elif fixed_later and any(typing_log.same_word(case.meant, w) for w in word.offered):
-                done_when_offered[family, "again"] += 1
+            count = len(typing_log.letters(known.case.meant))
+            fixed_later = kind in ("fixed_after", "auto_undone") and wrong
+            straight = kind in ("kept", "auto_kept") and all(op == "+" for op, _ in word.steps)
             if fixed_later and following and following.earlier is word:
                 last = i + 1
                 while last + 1 < len(words) and words[last + 1].earlier is word:
                     last += 1
-                took[family, "again"].append(words[last].ts - word.ts)
+                found[family]["again"].append((words[last].ts - word.ts) / 1000)
+            if wrong and not known.right(known.case.typed):
+                if kind == "picked":
+                    found[family]["offered"].append("tap")
+                elif fixed_later and any(map(known.right, word.offered)):
+                    found[family]["offered"].append("again")
             if not word.whole:
                 continue
-            count = len(typing_log.letters(case.meant))
-            if case.kind == "fixed_inside":
-                inside.append((family, count, word.ts - word.first_ts))
-            elif case.kind == "picked" or case.kind in ("kept", "auto_kept") and all(op == "+" for op, _ in word.steps):
-                key = "tap" if case.kind == "picked" else "Space"
-                waits[family, key, "before"].append(word.ts - max(c.press.ts for op, c in word.steps if op == "+"))
-                if following and following.earlier is None and following.first_ts >= word.ts:
-                    waits[family, key, "after"].append(following.first_ts - word.ts)
-                if key == "Space":
-                    lengths[family, count].append(word.ts - word.first_ts)
-    for family, count, ms in inside:
-        if lengths[family, count]:
-            took[family, "inside"].append(ms - statistics.median(lengths[family, count]))
-    prices: Dict[str, Dict[str, dict]] = {family: {} for family in FAMILIES}
-    for family, found in prices.items():
-        parts = [waits[family, key, part] for key in ("tap", "Space") for part in ("before", "after")]
-        if all(parts):
-            tap_before, tap_after, before, after = map(statistics.median, parts)
-            found["tap"] = {"seconds": (tap_before + tap_after - before - after) / 1000, "count": len(parts[0])}
-        for kind in ("again", "inside"):
-            if took[family, kind]:
-                found[kind] = {"seconds": statistics.median(took[family, kind]) / 1000, "count": len(took[family, kind])}
-        if "tap" in found and "again" in found:
-            tapped, again = (done_when_offered[family, kind] for kind in ("tap", "again"))
-            seconds = (tapped * found["tap"]["seconds"] + again * found["again"]["seconds"]) / (tapped + again)
-            found["offered"] = {"seconds": seconds, "tap": tapped, "again": again}
+            if straight:
+                usual[family, count].append(word.ts - word.first_ts)
+            elif kind == "fixed_inside" and wrong:
+                took.append((family, "inside", word.ts - word.first_ts, (family, count)))
+            if following and following.earlier is None and following.first_ts >= word.ts:
+                gap = following.first_ts - max(c.press.ts for op, c in word.steps if op == "+")
+                if straight:
+                    usual[family, "gap"].append(gap)
+                elif kind == "picked" and wrong:
+                    took.append((family, "tap", gap, (family, "gap")))
+    for family, repair, ms, like in took:
+        if usual[like]:
+            found[family][repair].append((ms - statistics.median(usual[like])) / 1000)
+    return found
+
+
+def costs(found: Dict[str, list]) -> Dict[str, float]:
+    """The median seconds of each repair (some of these times hold a pause to think), what a wrong word costs
+    whose meant form is offered, and the repairs that 100 words need: `to_fix` has the price of every word."""
+    price = {kind: statistics.median(found[kind]) for kind in REPAIRS if found[kind]}
+    if "tap" in price and "again" in price and found["offered"]:
+        tapped = found["offered"].count("tap") / len(found["offered"])
+        price["offered"] = tapped * price["tap"] + (1 - tapped) * price["again"]
+        if found["to_fix"]:
+            spent = sum(found["to_fix"].count(kind) * price[kind] for kind in ("offered", "again"))
+            price["for_100_words"] = 100 * spent / len(found["to_fix"])
+    return price
+
+
+def with_ranges(found: Dict[str, list]) -> Dict[str, dict]:
+    """What `costs` gives, each with the middle 95% of the results when as many values are drawn from every
+    list anew: how far chance could have moved it."""
+    draw = random.Random(0)  # the same draws in every run
+    drawn = [costs({part: draw.choices(values, k=len(values)) for part, values in found.items()}) for _ in range(DRAWS)]
+    prices = {}
+    for name, seconds in costs(found).items():
+        low, *_, high = statistics.quantiles([price[name] for price in drawn], n=40)
+        prices[name] = {"seconds": round(seconds, 2), "range": [round(low, 2), round(high, 2)]}
+        if name in REPAIRS:
+            prices[name]["count"] = len(found[name])
+    return prices
+
+
+def repair_prices(messages: List[typing_log.Message], recorded: List[Judged], classes: dict) -> Dict[str, Dict[str, dict]]:
+    """By family, the prices from all recorded words and what they make of the words in `classes`, as `judge`
+    counted them."""
+    prices = {}
+    for family, found in timed_repairs(messages, recorded).items():
+        total = sum(classes[family].values(), collections.Counter())
+        found["to_fix"] = ["offered"] * total["to_fix_offered"] + ["again"] * total["to_fix"] + ["nothing"] * total["written"]
+        prices[family] = with_ranges(found)
+        if "offered" in prices[family]:
+            prices[family]["offered"].update(collections.Counter(found["offered"]))
     return prices
 
 
@@ -629,8 +660,11 @@ def share(count: int, of: int) -> str:
     return f"{count / of:6.1%}" if of else "     -"
 
 
-def report(found, prices, agreement, covered, truth) -> dict:
-    """Prints the tables; returns the seconds of repair for 100 words by family, None where unknown."""
+def in_seconds(price: dict) -> str:
+    return f"{price['seconds']:.2f} s ({price['range'][0]:.2f} to {price['range'][1]:.2f})"
+
+
+def report(found, prices, agreement, covered, truth) -> None:
     if agreement:
         print("Today's code, knowing what the recorded build knew, against what that build did at Space:")
     for build, n in sorted(agreement.items()):
@@ -638,7 +672,6 @@ def report(found, prices, agreement, covered, truth) -> dict:
               f"Of the {n['changed_then']} the build changed, {n['changed_alike']} are changed to the same word; "
               f"{n['changed_only_now']} others are changed only now")
     row = "{:14} {:>7} {:>16} {:>17} {:>16} {:>12}".format
-    seconds = {}
     for family in FAMILIES:
         total, price = sum(found[family].values(), collections.Counter()), prices[family]
         if not total["words"]:
@@ -648,16 +681,19 @@ def report(found, prices, agreement, covered, truth) -> dict:
             if n["words"]:
                 print(row("  " + kind, n["words"], share(n["written"], n["words"]), share(n["offered"], n["words"]),
                           share(n["wrongly_changed"], n["typed_right"]), share(n["known_and_changed"], n["known_and_right"])))
-        print("  a repair takes: " + ", ".join(f"{kind} {price[kind]['seconds']:.2f} s ({price[kind]['count']})"
-                                               for kind in REPAIRS if kind in price))
-        seconds[family] = None
-        if "offered" in price:
-            offered, again = price["offered"], price["again"]["seconds"]
-            spent = total["to_fix_offered"] * offered["seconds"] + total["to_fix"] * again
-            seconds[family] = round(100 * spent / total["words"], 1)
-            print(f"  repairs for 100 words: {seconds[family]} s. {total['to_fix_offered']} words to fix with the meant one "
-                  f"offered, {offered['seconds']:.2f} s each (tapped {offered['tap']} times, fixed after Space "
-                  f"{offered['again']} times), and {total['to_fix']} others, {again:.2f} s each")
+        print("  a repair takes: " + ("; ".join(f"{kind} {in_seconds(price[kind])}, {price[kind]['count']} timed"
+                                                for kind in REPAIRS if kind in price) or "unknown"))
+        if "for_100_words" in price:
+            offered = price["offered"]
+            print(f"  repairs for 100 words: {in_seconds(price['for_100_words'])}. {total['to_fix_offered']} words to fix with the "
+                  f"meant one offered, {in_seconds(offered)} each (tapped {offered.get('tap', 0)} times, fixed after Space "
+                  f"{offered.get('again', 0)} times), and {total['to_fix']} others, at the price of \"again\"")
+        else:
+            print(f"  repairs for 100 words: unknown, too few were timed. {total['to_fix'] + total['to_fix_offered']} words to fix")
+    print("\nIn brackets: the middle 95% of the results when as many repairs and words are drawn anew from the recorded ones.")
+    on_merged_keys = [prices[family].get("again", {"count": 0})["count"] for family in FAMILIES[1:]]
+    print(f"The seconds on merged keys are rough: they rest on {on_merged_keys[0]} (ten keys) and {on_merged_keys[1]} "
+          "(other merged) words fixed after Space.")
     words, letters = covered["words"], covered["letters"]
     print(f"\n{sum(letters.values())} letters typed: "
           + ", ".join(f"{share(n, sum(letters.values())).strip()} {what}" for what, n in letters.most_common()) + ".")
@@ -670,7 +706,6 @@ def report(found, prices, agreement, covered, truth) -> dict:
         print(f"{sum(truth['by_file'].values())} words are judged by the file of meant words ({kinds or 'none'}). "
               f"{truth['lines_without_a_word']} of its lines are about no word that can be judged.")
     print(f"{truth['by_final_text']} words are judged by what stood there in the end: a wrong one nobody noticed counts as meant.")
-    return seconds
 
 
 def moment(text: str) -> int:
@@ -741,30 +776,33 @@ def main() -> int:
     replay = Replay(recording, typist, boards, own_records(args.phone_db), phone_words(args.phone_words),
                     Evidence(args.pc_db, args.phone_db, args.private_dir).before)
     words = [word for message in typist.messages for word in message.words if in_period(word.ts)]
-    asked = {replay.ask(case, case.word): case for case in cases if in_period(case.word.ts)}
+    # Also those outside the period: what a repair costs is taken from the whole recording.
+    asked = {replay.ask(case, case.word): case for case in cases}
     spaces = {replay.ask(word, word, as_then=True): word for word in words
               if word.how == "space" and word.build >= args.compare_from}
-    if not asked:
+    if not any(in_period(case.word.ts) for case in cases):
         print("No words typed in this period.", file=sys.stderr)
         return 1
     with tempfile.TemporaryDirectory(prefix="space-replay-") as temp:  # mode 0700
         path = Path(temp) / "input.jsonl"
         replay.write(path, candidates=args.candidates is not None)
         answers = run_kotlin(path)
-    judged = [Judged(case, answers[number], meant[id(case)]["accepted"], meant[id(case)]["kind"])
-              for number, case in asked.items()]
-    found, prices = judge(judged), repair_prices(typist.messages, cases)
+    recorded = [Judged(case, answers[number], meant[id(case)]["accepted"], meant[id(case)]["kind"])
+                for number, case in asked.items()]
+    judged = [word for word in recorded if in_period(word.case.word.ts)]
+    found = judge(judged)
+    prices = repair_prices(typist.messages, recorded, found)
     agreement = compare([(word, answers[number]) for number, word in spaces.items()])
     unfinished = [attempt for attempt in typist.unfinished if in_period(attempt[0])]
-    covered = coverage(words, list(asked.values()), left_out, unfinished)
+    covered = coverage(words, [word.case for word in judged], left_out, unfinished)
     kinds = collections.Counter(word.truth for word in judged)
     by = {"by_final_text": kinds.pop(None, 0), "by_file": kinds, "lines_without_a_word": lines_without_a_word}
-    seconds = report(found, prices, agreement, covered, by)
+    report(found, prices, agreement, covered, by)
     if args.candidates:
         dump(args.candidates, judged)
     if args.json:
         counts = {"since_ms": args.since, "until_ms": args.until, "classes": found, "repairs": prices,
-                  "repair_seconds_for_100_words": seconds, "agreement": agreement, "coverage": covered, "judged": by,
+                  "agreement": agreement, "coverage": covered, "judged": by,
                   "sessions_left_out": recording.left_out}
         args.json.parent.mkdir(parents=True, exist_ok=True)
         args.json.write_text(json.dumps(counts, indent=1) + "\n", encoding="utf-8")

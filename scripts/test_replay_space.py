@@ -460,23 +460,40 @@ class CountsTest(RecordingTest):
         self.assertEqual({150: {"words": 4, "same": 2, "changed_then": 2, "changed_alike": 1, "changed_only_now": 1}},
                          {build: dict(n) for build, n in found.items()})
 
-    def test_what_a_repair_costs(self):
+    def test_what_a_word_costs_that_space_gets_wrong(self):
         phone = self.phone.open()
-        # Typed right: 100 ms from the last letter to Space, and 100 ms from there to the next letter.
+        # Typed without Backspace: 100 ms from the last letter to Space, and 100 ms from there to the next letter.
         phone.type("cat dog ")
         # A tap 900 ms after the last letter, and 300 ms to the next letter: 1.0 s longer.
         phone.type("hosue").picks("hosue", "house", wait=900).type("i", step=300).type("n ")
-        # Noticed after Space: 4 times Backspace, 3 letters and Space, 100 ms each.
-        phone.type("sta ", offered=["sat"]).type("<<<<sat ")
-        # Fixed before Space: 2 more presses than the 400 ms of a right word of three letters.
+        # Noticed after Space, and again after the first new attempt: 16 keys, 100 ms each.
+        phone.type("sta ", offered=["sat"]).type("<<<<sst <<<<sat ")
+        # Fixed before Space: 2 more presses than the 400 ms of a word of three letters.
         phone.type("rub<n ")
-        cases = self.rebuild()
-        prices = replay.repair_prices(self.typist.messages, cases)["QWERTY"]
-        self.assertEqual({"seconds": 1.0, "count": 1}, prices["tap"])
-        self.assertEqual({"seconds": 0.8, "count": 1}, prices["again"])
-        self.assertEqual({"seconds": 0.2, "count": 1}, prices["inside"])
-        # The meant word was offered twice: tapped once, and not seen once.
-        self.assertEqual({"seconds": 0.9, "tap": 1, "again": 1}, prices["offered"])
+        # Repairs of words that Space writes right by itself say nothing.
+        phone.type("keybord").picks("keybord", "keyboard", wait=5000).type("kno ", offered=["know"]).type("<<<<know ", step=900)
+        phone.type("rst<<at ", step=900)
+        judged = self.judged("cat", "dog", ("hosue", ["house"]), "in", "sta", "rub", "keyboard", "know", "rat")
+        prices = replay.repair_prices(self.typist.messages, judged, replay.judge(judged))["QWERTY"]
+        self.assertEqual({"seconds": 1.0, "range": [1.0, 1.0], "count": 1}, prices["tap"])
+        self.assertEqual({"seconds": 1.6, "range": [1.6, 1.6], "count": 1}, prices["again"])
+        self.assertEqual({"seconds": 0.2, "range": [0.2, 0.2], "count": 1}, prices["inside"])
+        # The meant word was offered twice: tapped once, and not seen once. By chance it could be always or never.
+        self.assertEqual({"seconds": 1.3, "range": [1.0, 1.6], "tap": 1, "again": 1}, prices["offered"])
+        # Of nine words, one is to be fixed with the meant one offered, and two without.
+        self.assertEqual(round(100 * (1.3 + 2 * 1.6) / 9, 2), prices["for_100_words"]["seconds"])
+
+    def test_the_range_of_a_price_is_that_of_new_draws(self):
+        ranges = [replay.with_ranges({"tap": [1.0], "inside": [], "offered": ["again"], "to_fix": ["again"] * 5 + ["nothing"] * 95,
+                                      "again": [float(i % 25 + 1) for i in range(count)]}) for count in (25, 2500)]
+        for wide, narrow in ((ranges[0][name], ranges[1][name]) for name in ("again", "offered")):
+            self.assertEqual((13.0, 13.0), (wide["seconds"], narrow["seconds"]))
+            # Half of 25 draws lie below the 8th value in 1 of 36 cases, and below the 7th in 1 of 120.
+            self.assertTrue(7 <= wide["range"][0] <= 9 and 17 <= wide["range"][1] <= 19, wide)
+            self.assertTrue(12 <= narrow["range"][0] <= 13 <= narrow["range"][1] <= 14, narrow)
+        # The number of words to fix is a matter of chance too: 5 of 100 can be 1 to 10.
+        low, high = ranges[1]["for_100_words"]["range"]
+        self.assertTrue(13 <= low <= 26 and 117 <= high <= 143, (low, high))
 
     def test_every_letter_is_accounted_for(self):
         self.phone.open().type("cat sta <<<<sat ").type("gone <<<<<").pauses().type("yes\n")
@@ -521,10 +538,12 @@ class RunTest(RecordingTest):
 class WholeRunTest(RunTest):
     def test_the_period_is_that_of_the_words(self):
         self.two_days()
-        for period, words in (((), {"glimmerbox", "sta", "wobblefish"}), (("--since", "2026-12-21"), {"wobblefish"}),
-                              (("--until", "2026-12-21"), {"glimmerbox", "sta"})):
-            code, _ = self.run_script(*period, "--compare-from", 201)
-            self.assertEqual((0, words), (code, {q["word"] for q in self.questions}))
+        for period, words in (((), ["glimmerbox", "sta", "wobblefish"]), (("--since", "2026-12-21"), ["wobblefish"]),
+                              (("--until", "2026-12-21"), ["glimmerbox", "sta"])):
+            self.assertEqual(words, [word["typed"] for word in self.words(*period, "--json", self.folder / "counts.json")])
+            # What a repair costs comes from the whole recording, so that two periods are weighed alike.
+            counts = json.loads((self.folder / "counts.json").read_text(encoding="utf-8"))
+            self.assertEqual(1, counts["repairs"]["QWERTY"]["again"]["count"])
         self.assertEqual((1, "No words typed in this period.\n"), self.run_script("--since", "2026-12-25"))
 
     def test_the_counts_hold_no_typed_text(self):
