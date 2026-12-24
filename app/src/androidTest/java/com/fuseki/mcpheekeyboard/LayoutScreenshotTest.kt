@@ -20,8 +20,10 @@ import com.fuseki.mcpheekeyboard.ui.KeyboardView
 import com.fuseki.mcpheekeyboard.ui.LayoutSwitcherBarView
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
 import com.fuseki.mcpheekeyboard.ui.UnifiedToolAreaView
+import com.fuseki.mcpheekeyboard.voice.VoiceSegment
 import com.fuseki.mcpheekeyboard.voice.VoiceSessionSnapshot
 import com.fuseki.mcpheekeyboard.voice.VoiceSessionState
+import com.fuseki.mcpheekeyboard.voice.VoiceTiming
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -99,9 +101,9 @@ class LayoutScreenshotTest {
                     voiceSession = VoiceSessionSnapshot(
                         sessionId = 1L,
                         state = VoiceSessionState.LISTENING,
-                        finalizedSegments = listOf("First dictated thought stays buffered."),
+                        segments = listOf(VoiceSegment("First dictated thought stays buffered.")),
                         currentPartial = "Continuing without cutting off",
-                        startedAtMs = System.currentTimeMillis() - 42_000L,
+                        timing = VoiceTiming(startedAtMs = System.currentTimeMillis() - 42_000L),
                     ),
                 ),
             )

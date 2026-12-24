@@ -9,6 +9,7 @@ import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.TextUtils
 import android.text.method.ScrollingMovementMethod
+import android.text.style.BackgroundColorSpan
 import android.text.style.ForegroundColorSpan
 import android.view.Gravity
 import android.view.View
@@ -559,7 +560,6 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
 
         // Full-height persistent manual-stop voice deck (replaces Row 1 + Row 2 cleanly while active, zero height jump)
         voiceStatusText = TextView(context).apply {
-            text = "\u25cf Listening"
             textSize = 11.5f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(errColor)
@@ -581,7 +581,6 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
                 scrollTo(0, overflow)
             }
         }.apply {
-            text = "Listening\u2026"
             textSize = 13.5f
             setTextColor(textPrimary)
             gravity = Gravity.TOP or Gravity.START
@@ -1589,71 +1588,28 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
     }
 
     private fun renderVoiceDeck(session: VoiceSessionSnapshot, hasLastDictation: Boolean) {
-        val segCount = session.finalizedSegments.size
-        val segLabel = if (segCount == 1) "1 seg" else "$segCount segs"
-        val elapsedSec = if (session.startedAtMs > 0L) {
-            ((System.currentTimeMillis() - session.startedAtMs) / 1000L).coerceAtLeast(0L)
-        } else {
-            0L
+        voiceStatusText.text = VoiceDeckPlanner.statusLine(session, System.currentTimeMillis())
+        val stateColor = when (session.state) {
+            VoiceSessionState.STARTING, VoiceSessionState.LISTENING, VoiceSessionState.INTERRUPTED -> errColor
+            VoiceSessionState.REARMING, VoiceSessionState.FINISHING -> accentColor
+            VoiceSessionState.PAUSED, VoiceSessionState.IDLE -> textSecondary
         }
-        val elapsedFmt = String.format(Locale.US, "%d:%02d", elapsedSec / 60L, elapsedSec % 60L)
-        val (statusPrefix, statusColor) = when (session.state) {
-            VoiceSessionState.STARTING -> "\u25cf Starting\u2026" to errColor
-            VoiceSessionState.LISTENING -> "\u25cf Listening" to errColor
-            VoiceSessionState.REARMING -> "\u25cf Listening\u2026" to accentColor
-            VoiceSessionState.PAUSED -> "\u23f8 Paused" to textSecondary
-            VoiceSessionState.FINISHING -> "\u25cf Finalizing\u2026" to accentColor
-            VoiceSessionState.INTERRUPTED -> "\u26a0 ${session.errorMessage ?: "Interrupted"}" to errColor
-            VoiceSessionState.IDLE -> "" to textSecondary
-        }
-        val statusLine = buildString {
-            append(statusPrefix)
-            if (session.state != VoiceSessionState.INTERRUPTED) {
-                append("  \u00b7  ").append(elapsedFmt)
-            }
-            if (segCount > 0) {
-                append("  \u00b7  ").append(segLabel)
-            }
-            if (session.recoveredDraft) {
-                append("  \u00b7  recovered draft")
-            } else if (session.targetChanged) {
-                append("  \u00b7  field changed")
-            }
-            if (session.wordsLost) {
-                append("  \u00b7  words lost")
-            }
-        }
-        voiceStatusText.text = statusLine
-        voiceStatusText.setTextColor(statusColor)
+        voiceStatusText.setTextColor(stateColor)
 
-        val finalized = session.finalizedText
-        val partial = session.currentPartial.trim()
-        val hasSpeech = finalized.isNotEmpty() || partial.isNotEmpty()
-        if (!hasSpeech) {
-            voiceTranscriptView.text = when (session.state) {
-                VoiceSessionState.PAUSED -> "Paused. Tap Resume to keep dictating."
-                VoiceSessionState.INTERRUPTED -> session.errorMessage ?: "Voice interrupted. Tap Resume."
-                else -> "Speak freely \u2014 stays listening until you tap Insert"
-            }
+        if (!session.hasAnyText) {
+            voiceTranscriptView.text = if (session.isCapturing) "Listening stays on until Insert, Pause or Cancel" else ""
             voiceTranscriptView.setTextColor(textSecondary)
         } else {
-            val ssb = SpannableStringBuilder()
-            if (finalized.isNotEmpty()) {
-                ssb.append(finalized)
+            val shown = SpannableStringBuilder(session.draft.text)
+            for (range in session.draft.unconfirmed) {
+                shown.setSpan(BackgroundColorSpan(unknownBg), range.first, range.last + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
-            if (partial.isNotEmpty()) {
-                if (ssb.isNotEmpty()) ssb.append(' ')
-                val pStart = ssb.length
-                ssb.append(partial)
-                ssb.setSpan(
-                    ForegroundColorSpan(textSecondary),
-                    pStart,
-                    ssb.length,
-                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
-                )
+            if (session.currentPartial.isNotEmpty()) {
+                if (shown.isNotEmpty()) shown.append(' ')
+                shown.append(session.currentPartial, ForegroundColorSpan(textSecondary), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
             voiceTranscriptView.setTextColor(textPrimary)
-            voiceTranscriptView.text = ssb
+            voiceTranscriptView.text = shown
         }
         voiceTranscriptView.requestLayout()
         voiceTranscriptView.post {

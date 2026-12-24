@@ -11,22 +11,20 @@ import org.junit.Test
 
 class VoiceDraftStoreTest {
 
-    /** Values in memory; every write goes through [commits], one entry per commit. */
+    /** Strings in memory; every write goes through [commits], one entry per commit. */
     private class FakePrefs : SharedPreferences {
-        val stored = HashMap<String, Any?>()
+        val stored = HashMap<String, String?>()
         var writable = true
         var commits = 0
 
-        override fun getString(key: String, defValue: String?): String? = stored[key] as String? ?: defValue
-        override fun getBoolean(key: String, defValue: Boolean): Boolean = stored[key] as Boolean? ?: defValue
+        override fun getString(key: String, defValue: String?): String? = stored[key] ?: defValue
         override fun contains(key: String) = key in stored
         override fun getAll(): MutableMap<String, *> = stored
         override fun edit(): SharedPreferences.Editor = FakeEditor()
 
         private inner class FakeEditor : SharedPreferences.Editor {
-            private val changes = LinkedHashMap<String, Any?>()
+            private val changes = LinkedHashMap<String, String?>()
             override fun putString(key: String, value: String?) = apply { changes[key] = value }
-            override fun putBoolean(key: String, value: Boolean) = apply { changes[key] = value }
             override fun remove(key: String) = apply { changes[key] = null }
             override fun commit(): Boolean {
                 commits++
@@ -41,28 +39,31 @@ class VoiceDraftStoreTest {
             override fun putInt(key: String, value: Int) = throw UnsupportedOperationException()
             override fun putLong(key: String, value: Long) = throw UnsupportedOperationException()
             override fun putFloat(key: String, value: Float) = throw UnsupportedOperationException()
+            override fun putBoolean(key: String, value: Boolean) = throw UnsupportedOperationException()
         }
 
         override fun getStringSet(key: String, defValues: MutableSet<String>?) = throw UnsupportedOperationException()
         override fun getInt(key: String, defValue: Int) = throw UnsupportedOperationException()
         override fun getLong(key: String, defValue: Long) = throw UnsupportedOperationException()
         override fun getFloat(key: String, defValue: Float) = throw UnsupportedOperationException()
+        override fun getBoolean(key: String, defValue: Boolean) = throw UnsupportedOperationException()
         override fun registerOnSharedPreferenceChangeListener(l: SharedPreferences.OnSharedPreferenceChangeListener) = Unit
         override fun unregisterOnSharedPreferenceChangeListener(l: SharedPreferences.OnSharedPreferenceChangeListener) = Unit
     }
 
-    private val marked = VoiceDraft("one two three four five", wordsLost = true)
+    private val marked = VoiceDraft("one two three four five", listOf(4..6, 14..22))
 
     @Test
-    fun aRestartFindsTheDraftWithItsMark() {
+    fun aRestartFindsTheDraftWithItsUnconfirmedWords() {
         val prefs = FakePrefs()
         assertTrue(VoiceDraftStore(prefs).save(marked))
         assertEquals(marked, VoiceDraftStore(prefs).draft)
+        assertEquals(listOf("two", "four five"), VoiceDraftStore(prefs).draft!!.unconfirmed.map { marked.text.substring(it) })
 
-        // A later draft does not inherit it.
+        // A later draft without unconfirmed words leaves none of the old marks behind.
         val store = VoiceDraftStore(prefs)
-        assertTrue(store.save(VoiceDraft("other words entirely")))
-        assertEquals(VoiceDraft("other words entirely"), VoiceDraftStore(prefs).draft)
+        assertTrue(store.save(VoiceDraft("other words entirely, none in doubt")))
+        assertEquals(VoiceDraft("other words entirely, none in doubt"), VoiceDraftStore(prefs).draft)
         assertTrue(store.save(null))
         assertNull(VoiceDraftStore(prefs).draft)
     }
@@ -72,6 +73,11 @@ class VoiceDraftStoreTest {
         val prefs = FakePrefs()
         prefs.stored["voice_draft_text"] = "kept by an earlier build"
         assertEquals(VoiceDraft("kept by an earlier build"), VoiceDraftStore(prefs).draft)
+
+        // Installed again over a newer one, it replaces the words and leaves the marks of the old ones.
+        VoiceDraftStore(prefs).save(marked)
+        prefs.stored["voice_draft_text"] = "short"
+        assertEquals(VoiceDraft("short"), VoiceDraftStore(prefs).draft)
     }
 
     @Test

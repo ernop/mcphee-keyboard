@@ -1,0 +1,69 @@
+package com.fuseki.mcpheekeyboard.voice
+
+import com.fuseki.mcpheekeyboard.writing.WritingArchiveHelper
+
+/** One stretch of dictated words. [confirmed] is false for words the recognizer showed but never finished. */
+data class VoiceSegment(val text: String, val confirmed: Boolean = true)
+
+/** Dictated words as one text; [unconfirmed] marks the parts of [text] that no final result confirmed. */
+data class VoiceDraft(val text: String, val unconfirmed: List<IntRange> = emptyList()) {
+
+    val wordCount: Int get() = WritingArchiveHelper.countWords(text)
+
+    val unconfirmedWords: Int
+        get() = unconfirmed.sumOf { WritingArchiveHelper.countWords(text.substring(it)) }
+
+    /** The text as segments again, split where confirmed and unconfirmed words meet. */
+    fun toSegments(): List<VoiceSegment> {
+        val segments = ArrayList<VoiceSegment>()
+        fun add(start: Int, end: Int, confirmed: Boolean) {
+            val words = text.substring(start, end).trim()
+            if (words.isNotEmpty()) segments.add(VoiceSegment(words, confirmed))
+        }
+        var from = 0
+        for (range in unconfirmed) {
+            add(from, range.first, confirmed = true)
+            add(range.first, range.last + 1, confirmed = false)
+            from = range.last + 1
+        }
+        add(from, text.length, confirmed = true)
+        return segments
+    }
+}
+
+/** Where the words on the deck come from. */
+enum class VoiceDraftOrigin {
+    /** Spoken in this session. */
+    DICTATED,
+
+    /** Left unsent by an earlier keyboard process, so where it was spoken is unknown. */
+    RECOVERED,
+
+    /** Already inserted once, and shown again. */
+    LAST_DICTATION,
+}
+
+/**
+ * When and how long a dictation listened. A draft read back from storage has no timing at all:
+ * how long it took is unknown, which is not zero.
+ */
+data class VoiceTiming(
+    val startedAtMs: Long,
+    /** When the microphone last closed. */
+    val endedAtMs: Long? = null,
+    /** Microphone open, summed over every pass; pauses and the gaps between passes are not in it. */
+    val listeningMs: Long = 0L,
+    /** From the start to the first words shown. */
+    val firstWordMs: Long? = null,
+    /** The speech service that listened: `on_device`, or the configured service's component name. */
+    val engine: String? = null,
+)
+
+/** How a dictation ended when it was not inserted. */
+enum class VoiceEnd(val code: String) {
+    CANCELED("canceled"),
+
+    /** It stopped, or gave way to the last dictation, before anything was said. */
+    NO_WORDS("no_words"),
+    ERROR("error"),
+}

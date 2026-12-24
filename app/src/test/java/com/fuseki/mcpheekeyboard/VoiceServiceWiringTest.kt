@@ -49,7 +49,7 @@ class VoiceServiceWiringTest {
         val commit = body("commitVoiceDictation")
         assertInOrder(
             commit,
-            "isSensitiveFieldSession()",
+            "if (isSensitiveFieldSession()) return abort(",
             "currentInputConnection ?: return abort(",
             "if (!sameField) return abort(",
             "readVoiceTargetSnapshot(ic)",
@@ -57,5 +57,25 @@ class VoiceServiceWiringTest {
             "ic.commitText(",
         )
         assertFalse("an unanchored commit would accept any live cursor", "verifyVoiceStartTarget(" in commit)
+    }
+
+    @Test
+    fun onlyCancelDiscardsDictatedWords() {
+        fun callers(call: Regex) = functions.filterValues { call.containsMatchIn(it) }.keys
+        assertEquals(setOf("onCancelVoiceInput"), callers(Regex("""(?:voiceController\?|vc)\.cancel\(\)""")))
+        assertEquals("the draft in storage goes with the session that held it", setOf("onVoiceEnded"), Regex("""saveVoiceDraft\(null\)""").findAll(service).map {
+            service.substring(0, it.range.first).substringAfterLast(" fun ").substringBefore("(")
+        }.toSet())
+        for (name in listOf("onKeyPress", "onSwipeGesture", "onOpenFullScreenWriter", "onOpenSettings", "onStartInput", "markSensitivePasteForCurrentField")) {
+            assertTrue("$name sets the draft aside", "setAsideVoiceDictation()" in body(name))
+        }
+    }
+
+    @Test
+    fun aPrivateFieldNeverShowsTheDraft() {
+        assertTrue("if (isSensitiveFieldSession()) VoiceSessionSnapshot() else voiceSession" in body("shownVoiceSession"))
+        assertTrue("voiceSession = shownVoiceSession()," in body("renderStrip"))
+        // The Mic key, which would open a stored draft, stops before it in such fields.
+        assertInOrder(body("onToggleVoiceInput"), "if (currentFieldIsPassword) {", "if (currentFieldIsIncognito || currentFieldSawSensitivePaste) {", "voiceDraftStore.draft")
     }
 }

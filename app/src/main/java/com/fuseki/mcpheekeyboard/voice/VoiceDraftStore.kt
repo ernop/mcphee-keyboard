@@ -16,7 +16,8 @@ class VoiceDraftStore internal constructor(private val prefs: SharedPreferences)
     constructor(context: Context) : this(openCredentialProtected(context))
 
     var draft: VoiceDraft? = prefs.getString(KEY_DRAFT, null)?.takeIf { it.isNotBlank() }?.let { text ->
-        VoiceDraft(text, wordsLost = prefs.getBoolean(KEY_WORDS_LOST, false))
+        // Marks past the end belong to other words: a build that knows no marks replaced only the text.
+        VoiceDraft(text, decodeRanges(prefs.getString(KEY_UNCONFIRMED, null).orEmpty()).filter { it.last < text.length })
     }
         private set
 
@@ -51,15 +52,15 @@ class VoiceDraftStore internal constructor(private val prefs: SharedPreferences)
 
     private fun SharedPreferences.Editor.putDraft(draft: VoiceDraft?): SharedPreferences.Editor =
         if (draft == null) {
-            remove(KEY_DRAFT).remove(KEY_WORDS_LOST)
+            remove(KEY_DRAFT).remove(KEY_UNCONFIRMED)
         } else {
-            putString(KEY_DRAFT, draft.text).putBoolean(KEY_WORDS_LOST, draft.wordsLost)
+            putString(KEY_DRAFT, draft.text).putString(KEY_UNCONFIRMED, encodeRanges(draft.unconfirmed))
         }
 
     private companion object {
         const val PREFS_NAME = "mcphee_voice_draft"
         const val KEY_DRAFT = "voice_draft_text"
-        const val KEY_WORDS_LOST = "voice_draft_words_lost"
+        const val KEY_UNCONFIRMED = "voice_draft_unconfirmed"
         const val KEY_LAST = "voice_last_dictation"
 
         fun openCredentialProtected(context: Context): SharedPreferences {
@@ -67,5 +68,10 @@ class VoiceDraftStore internal constructor(private val prefs: SharedPreferences)
             check(!appContext.isDeviceProtectedStorage) { "Voice drafts need credential-protected storage" }
             return appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         }
+
+        fun encodeRanges(ranges: List<IntRange>): String = ranges.joinToString(",") { "${it.first}-${it.last}" }
+
+        fun decodeRanges(stored: String): List<IntRange> =
+            stored.split(',').filter { it.isNotEmpty() }.map { it.substringBefore('-').toInt()..it.substringAfter('-').toInt() }
     }
 }

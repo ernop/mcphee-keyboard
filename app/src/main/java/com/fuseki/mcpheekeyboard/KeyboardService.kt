@@ -115,7 +115,10 @@ import com.fuseki.mcpheekeyboard.ui.TouchCalibration
 import com.fuseki.mcpheekeyboard.ui.UnifiedToolAreaView
 import com.fuseki.mcpheekeyboard.voice.VoiceDictationController
 import com.fuseki.mcpheekeyboard.voice.VoiceDraft
+import com.fuseki.mcpheekeyboard.voice.VoiceDraftOrigin
 import com.fuseki.mcpheekeyboard.voice.VoiceDraftStore
+import com.fuseki.mcpheekeyboard.voice.VoiceEnd
+import com.fuseki.mcpheekeyboard.voice.VoiceSegment
 import com.fuseki.mcpheekeyboard.voice.VoiceSessionSnapshot
 import com.fuseki.mcpheekeyboard.voice.VoiceSessionState
 import com.fuseki.mcpheekeyboard.voice.VoiceTextFormatter
@@ -520,19 +523,19 @@ class KeyboardService :
             callback = object : VoiceDictationController.Callback {
                 override fun onVoiceSessionChanged(snapshot: VoiceSessionSnapshot) {
                     voiceSession = snapshot
-                    // An ended session leaves its draft until Cancel or a confirmed insert clears it.
-                    if (snapshot.isActive && isUserUnlocked() && ::prefsStore.isInitialized) {
-                        saveVoiceDraft(if (isSensitiveFieldSession()) null else snapshot.persistableDraft)
-                    }
+                    // Whatever ends a session decides about its stored draft: an insert, or onVoiceEnded.
+                    if (snapshot.isActive) saveVoiceDraft(snapshot.persistableDraft)
                     renderStrip()
                 }
 
-                override fun onVoiceFinalText(sessionId: Long, draft: VoiceDraft) {
-                    commitVoiceDictation(sessionId, draft)
+                override fun onVoiceFinalText(finished: VoiceSessionSnapshot) = commitVoiceDictation(finished)
+
+                override fun onVoiceEnded(ended: VoiceSessionSnapshot, how: VoiceEnd, errorCode: String?) {
+                    activeVoiceAnchor = null
+                    saveVoiceDraft(null)
                 }
 
                 override fun onVoiceError(errorCode: String, userMessage: String) {
-                    activeVoiceAnchor = null
                     recordUiTelemetry("voice_dictation", "error", outcome = "error", errorCode = errorCode)
                     if (errorCode == "VOICE_PERMISSION") {
                         launchMicPermissionRequest()
@@ -936,10 +939,9 @@ class KeyboardService :
             val newHi = maxOf(newSelStart, newSelEnd)
             val matchesAnchor = newLo == voiceAnchor.target.selStart && newHi == voiceAnchor.target.selEnd
             if (!matchesAnchor) {
+                val wasListening = voiceSession.isCapturing
                 setAsideVoiceDictation()
-                if (!voiceSession.isActive) {
-                    showTransientNotice("Voice canceled: cursor moved")
-                }
+                if (wasListening) showTransientNotice("Voice stopped: cursor moved")
             }
         }
         if (suppressNextSelectionAnalyze) {
@@ -1099,7 +1101,8 @@ class KeyboardService :
         lastAutoCorrectState = null
         lastNonEmptySessionText = null
         lastNonEmptySessionIssueCount = null
-        cancelVoiceDictation()
+        setAsideVoiceDictation()
+        if (voiceSession.hasAnyText) showTransientNotice("Dictation kept, hidden in this field")
         clipboardRepository?.setAutomaticCaptureSuppressed(true)
         aiJob?.cancel()
         aiJob = null
@@ -3484,15 +3487,6 @@ class KeyboardService :
         }
     }
 
-    /** Discards the session and the stored draft: only for Cancel and private fields. */
-    private fun cancelVoiceDictation() {
-        activeVoiceAnchor = null
-        if (isUserUnlocked() && ::prefsStore.isInitialized) {
-            saveVoiceDraft(null)
-        }
-        voiceController?.cancel()
-    }
-
     /** Writes or deletes the stored draft; a failure is logged and shown. */
     private fun saveVoiceDraft(draft: VoiceDraft?) {
         if (voiceDraftStore.save(draft)) return
@@ -3501,24 +3495,18 @@ class KeyboardService :
     }
 
     /**
-     * Something other than Cancel took over (a field change, a key, a slide, Writer, Settings):
-     * words already spoken stay as a paused draft for Insert here, words still being recognized
-     * finish into it, and a stored draft not yet on the deck is left alone. Only Cancel and a
-     * private field discard dictated words.
+     * Something else took over: a field change, a key, a slide, Writer, Settings. Words spoken and
+     * words still being recognized wait for Insert here. In a private field they stay hidden, and
+     * only Cancel discards them.
      */
     private fun setAsideVoiceDictation() {
         activeVoiceAnchor = null
-        val vc = voiceController ?: return
-        if (!voiceSession.isActive) return
-        // Speech the recognizer is still working on counts before its first words come back.
-        val wordsMayFollow = voiceSession.state == VoiceSessionState.LISTENING ||
-            voiceSession.state == VoiceSessionState.FINISHING
-        if ((voiceSession.hasAnyText || wordsMayFollow) && !isSensitiveFieldSession() && isUserUnlocked()) {
-            vc.markHostTargetChanged()
-        } else {
-            cancelVoiceDictation()
-        }
+        voiceController?.setAside()
     }
+
+    /** What this field may show of the dictation: in a private field, nothing. */
+    private fun shownVoiceSession(): VoiceSessionSnapshot =
+        if (isSensitiveFieldSession()) VoiceSessionSnapshot() else voiceSession
 
     override fun onToggleVoiceInput() {
         if (!isUserUnlocked()) {
@@ -3561,7 +3549,7 @@ class KeyboardService :
         if (recoveredDraft != null) {
             // Nothing records which field an earlier process's draft was spoken for, so it opens
             // paused and reaches this field only through an explicit Insert here.
-            if (vc.restorePausedDraft(recoveredDraft, recovered = true)) {
+            if (vc.showPaused(recoveredDraft.toSegments(), VoiceDraftOrigin.RECOVERED, timing = null)) {
                 recordUiTelemetry("voice_dictation", "recover_draft")
             }
             return
@@ -3644,14 +3632,12 @@ class KeyboardService :
 
     override fun onCancelVoiceInput() {
         recordUiTelemetry("voice_dictation", "cancel")
-        cancelVoiceDictation()
+        voiceController?.cancel()
     }
 
     override fun onOpenLastDictation() {
         val last = voiceDraftStore.lastDictation ?: return
-        // Offered only while nothing has been said, so the session it replaces holds no words.
-        cancelVoiceDictation()
-        if (voiceController?.restorePausedDraft(VoiceDraft(last)) == true) {
+        if (voiceController?.showPaused(listOf(VoiceSegment(last)), VoiceDraftOrigin.LAST_DICTATION, timing = null) == true) {
             recordUiTelemetry("voice_dictation", "show_last")
         }
     }
@@ -3678,17 +3664,11 @@ class KeyboardService :
      * any change the draft leaves the deck, so Insert cannot repeat it unasked, and stays available
      * as the last dictation.
      */
-    private fun commitVoiceDictation(sessionId: Long, unsent: VoiceDraft) {
+    private fun commitVoiceDictation(finished: VoiceSessionSnapshot) {
         val anchor = activeVoiceAnchor
         activeVoiceAnchor = null
-        if (!isUserUnlocked() || isSensitiveFieldSession()) {
-            Log.w(TAG, "VOICE_COMMIT_ABORTED reason=private_or_locked")
-            if (isUserUnlocked()) saveVoiceDraft(null)
-            showTransientNotice("Voice canceled in private field")
-            return
-        }
         fun keepOnDeck(notice: String) {
-            voiceController?.restorePausedDraft(unsent)
+            voiceController?.showPaused(finished.segments, finished.origin, finished.timing)
             showTransientNotice(notice)
         }
         fun abort(reason: String, notice: String) {
@@ -3696,9 +3676,10 @@ class KeyboardService :
             recordUiTelemetry("voice_dictation", "insert", outcome = "aborted", errorCode = reason)
             keepOnDeck(notice)
         }
+        if (isSensitiveFieldSession()) return abort("PRIVATE_FIELD", "Not inserted in private field; dictation kept")
         val ic = currentInputConnection ?: return abort("NO_INPUT_CONNECTION", "No active text field; dictation kept")
         val sameField = anchor != null &&
-            anchor.sessionId == sessionId &&
+            anchor.sessionId == finished.sessionId &&
             ic === anchor.inputConnection &&
             currentPackageName == anchor.packageName &&
             currentFieldId == anchor.fieldId
@@ -3709,7 +3690,7 @@ class KeyboardService :
         if (check is TextEditPlanner.VoiceTargetVerification.Rejected) return abort(check.reason, check.userMessage)
         val target = live!!
 
-        val spoken = unsent.text
+        val spoken = finished.draft.text
         val before = target.beforeSnippet
         val after = target.afterSnippet
         val formatted = VoiceTextFormatter.formatDictationInsertion(
@@ -8070,7 +8051,7 @@ class KeyboardService :
             activeLayoutChanger = drawerMode == DrawerMode.KEYS && layoutChangerOpen,
             activeLayoutCode = effectiveQwertyDesign().chipCode,
             transientNotice = transientNotice,
-            voiceSession = voiceSession,
+            voiceSession = shownVoiceSession(),
             hasLastDictation = voiceSession.isActive && voiceDraftStore.lastDictation != null,
             swipeAlternatives = lastSwipeState?.alternatives.orEmpty(),
             activeSuggestions = activeSuggestions,
