@@ -1059,10 +1059,19 @@ class ShiftStateMachine(
 
     private var lastShiftTapMs: Long = Long.MIN_VALUE
 
+    /** True from a Shift tap until a character is typed or the caret is elsewhere: automatic capitals leave [mode] alone. */
+    var isSetByHand: Boolean = false
+        private set
+
+    /** Where the caret was at that tap; null while that is not known. */
+    private var tapCaret: Int? = null
+
     val isUpperCase: Boolean
         get() = mode != ShiftMode.OFF
 
     fun onShiftTap(nowMs: Long): ShiftMode {
+        isSetByHand = true
+        tapCaret = null
         val withinDoubleTap = lastShiftTapMs != Long.MIN_VALUE && (nowMs - lastShiftTapMs) in 0..doubleTapWindowMs
         mode = when (mode) {
             ShiftMode.OFF -> {
@@ -1086,15 +1095,25 @@ class ShiftStateMachine(
         return mode
     }
 
+    /** The caret at the last Shift tap, which the editor reports later than the tap. */
+    fun onTapCaretRead(caret: Int?) {
+        tapCaret = caret
+    }
+
     fun onCharacterCommitted(): ShiftMode {
+        isSetByHand = false
         if (mode == ShiftMode.SHIFTED) {
             mode = ShiftMode.OFF
         }
         return mode
     }
 
-    fun applyAutoShift(shouldShift: Boolean): ShiftMode {
+    /** Applies what the text before [caret] (null when not known) calls for. */
+    fun applyAutoShift(shouldShift: Boolean, caret: Int? = null): ShiftMode {
         if (mode == ShiftMode.CAPS_LOCK) return mode
+        val tappedAt = tapCaret
+        if (isSetByHand && (caret == null || tappedAt == null || caret == tappedAt)) return mode
+        isSetByHand = false
         mode = if (shouldShift) ShiftMode.SHIFTED else ShiftMode.OFF
         return mode
     }
@@ -1102,5 +1121,6 @@ class ShiftStateMachine(
     fun reset() {
         mode = ShiftMode.OFF
         lastShiftTapMs = Long.MIN_VALUE
+        isSetByHand = false
     }
 }

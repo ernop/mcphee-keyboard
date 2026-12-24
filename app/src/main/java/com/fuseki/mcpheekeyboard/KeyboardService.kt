@@ -413,6 +413,7 @@ class KeyboardService :
     private var analyzeJob: Job? = null
     private var refreshJob: Job? = null
     private var capsJob: Job? = null
+    private var shiftCaretJob: Job? = null
     private var writerReturnJob: Job? = null
     private var writerLaunchJob: Job? = null
     private var transientNoticeJob: Job? = null
@@ -1656,6 +1657,7 @@ class KeyboardService :
             KeyCode.SHIFT -> {
                 shiftState.onShiftTap(System.currentTimeMillis())
                 updateShiftDisplay()
+                readShiftTapCaretAsync(ic)
                 recordKeyTelemetry(
                     eventType = "modifier",
                     keyCode = KeyCode.SHIFT,
@@ -6515,6 +6517,7 @@ class KeyboardService :
                 (boundaryText == " " && charBeforeBoundary != null && charBeforeBoundary in SENTENCE_END_CHARS)
             else -> false
         }
+        shiftState.onCharacterCommitted()
         shiftState.applyAutoShift(shouldShift)
         updateShiftDisplay()
     }
@@ -7264,12 +7267,22 @@ class KeyboardService :
         val inputType = currentInputEditorInfo?.inputType ?: InputType.TYPE_CLASS_TEXT
         capsJob?.cancel()
         capsJob = serviceScope.launch {
-            val capsMode = withContext(icReadDispatcher) {
-                runCatching { ic.getCursorCapsMode(inputType) }.getOrDefault(0)
+            val setByHand = shiftState.isSetByHand
+            val (capsMode, caret) = withContext(icReadDispatcher) {
+                val caps = runCatching { ic.getCursorCapsMode(inputType) }.getOrDefault(0)
+                caps to (if (setByHand) readSurrounding(ic, 1, 0).caret else null)
             }
             if (gen != inputGeneration) return@launch
-            shiftState.applyAutoShift(capsMode != 0)
+            shiftState.applyAutoShift(capsMode != 0, caret)
             updateShiftDisplay()
+        }
+    }
+
+    /** The editor answers after the edits sent before the tap, so this is the caret the user saw. */
+    private fun readShiftTapCaretAsync(ic: InputConnection) {
+        shiftCaretJob?.cancel()
+        shiftCaretJob = serviceScope.launch {
+            shiftState.onTapCaretRead(withContext(icReadDispatcher) { readSurrounding(ic, 1, 0).caret })
         }
     }
 
