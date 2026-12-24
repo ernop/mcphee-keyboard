@@ -271,7 +271,7 @@ class ReplacementOutcomeTest {
             assertEquals(ReplacementOutcome.APPLIED, classify(before + "hello", swipe))
             assertEquals(ReplacementOutcome.EDITOR_REJECTED, classify(before, swipe, committedOk = false))
             assertEquals("a part of it", ReplacementOutcome.MISMATCH, classify(before + "hel", swipe))
-            assertEquals("capitalized by the app", ReplacementOutcome.MISMATCH, classify(before + "Hello", swipe))
+            assertEquals("capitalized by the app", ReplacementOutcome.APPLIED, classify(before + "Hello", swipe))
             assertEquals(ReplacementOutcome.UNREADABLE, classify(null, swipe))
         }
         assertEquals(ReplacementOutcome.NO_OP, classify("say ", atCaret("say ", inserted = "hello")))

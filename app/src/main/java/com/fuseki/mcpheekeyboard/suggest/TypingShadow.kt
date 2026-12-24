@@ -123,8 +123,8 @@ class TypingShadow {
 
         /**
          * True when [word], the active word just before the caret, is still the word there in the
-         * field: [liveBefore] ends with it under the same rule ([TapWordSuggester.extractActiveWord])
-         * and [liveAfter] does not continue or join it.
+         * field: [liveBefore] ends with its letters, which an app may turn into capitals, under the same
+         * rule ([TapWordSuggester.extractActiveWord]) and [liveAfter] does not continue or join it.
          */
         fun matchesLiveText(
             word: String,
@@ -133,7 +133,7 @@ class TypingShadow {
             formIndex: PersonalFormIndex? = null,
         ): Boolean {
             val live = TapWordSuggester.extractActiveWord(liveBefore, liveAfter, formIndex) ?: return false
-            return live.word == word && live.charsAfterCursor == 0
+            return live.word.equals(word, ignoreCase = true) && live.charsAfterCursor == 0
         }
     }
 }

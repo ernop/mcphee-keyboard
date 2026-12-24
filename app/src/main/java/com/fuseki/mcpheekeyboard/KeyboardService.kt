@@ -2156,9 +2156,6 @@ class KeyboardService :
         updateShiftDisplay()
 
         val postExtracted = readExtractedText(ic)
-        val wordStart: Int?
-        val wordEnd: Int?
-        val expectedCaret: Int?
         val postText = postExtracted?.text?.toString()
         if (postExtracted != null && postText != null) {
             recordMessageRevisionIfChanged(
@@ -2169,35 +2166,21 @@ class KeyboardService :
                 issueCount = latestAnalysis?.counts?.total,
             )
         }
-        if (
-            postExtracted != null &&
-            postText != null &&
-            postExtracted.selectionStart == postExtracted.selectionEnd
-        ) {
-            val end = postExtracted.selectionEnd
-            val start = end - insertion.committedWord.length
-            if (start >= 0 && end <= postText.length && postText.substring(start, end) == insertion.committedWord) {
-                wordStart = start
-                wordEnd = end
-                expectedCaret = postExtracted.startOffset + end
-            } else {
-                wordStart = null
-                wordEnd = null
-                expectedCaret = null
-            }
+        val span = if (postExtracted != null && postText != null) {
+            TextEditPlanner.spanBeforeCaret(
+                postText, postExtracted.selectionStart, postExtracted.selectionEnd, insertion.committedWord,
+            )
         } else {
-            wordStart = null
-            wordEnd = null
-            expectedCaret = null
+            null
         }
 
         lastSwipeState = LastSwipeState(
             committedWord = insertion.committedWord,
             committedFullText = insertion.fullText,
             hadLeadingSpace = insertion.hadLeadingSpace,
-            wordStart = wordStart,
-            wordEnd = wordEnd,
-            expectedCaret = expectedCaret,
+            wordStart = span?.first,
+            wordEnd = span?.let { it.last + 1 },
+            expectedCaret = if (span != null && postExtracted != null) postExtracted.startOffset + span.last + 1 else null,
             alternatives = alts,
             operationId = swipeOpId,
         )
@@ -2724,7 +2707,7 @@ class KeyboardService :
         } else {
             // Only reached on editors where getExtractedText() returned null; still fail-closed against text before cursor.
             val before = ic.getTextBeforeCursor(state.committedWord.length, 0)?.toString()
-            if (before != state.committedWord) {
+            if (before == null || !before.equals(state.committedWord, ignoreCase = true)) {
                 Log.w(TAG, "Skipped stale swipe alternative (no ExtractedText match)")
                 recordCorrectionTelemetry(
                     kind = "swipe_alt_accepted",
@@ -5871,10 +5854,12 @@ class KeyboardService :
                 val swiped = swipeState.committedFullText
                 val asked = swiped.length + 64
                 val textBefore = ic.getTextBeforeCursor(asked, 0)?.toString()
-                if (expectedMatches && textBefore != null && textBefore.endsWith(swiped)) {
+                if (expectedMatches && textBefore != null && textBefore.endsWith(swiped, ignoreCase = true)) {
                     val edit = replaceAroundCaretVerified(
                         ic,
-                        TextEditPlanner.ReplacementExpectation.atCaret(textBefore, textBefore.length < asked, deleted = swiped, inserted = ""),
+                        TextEditPlanner.ReplacementExpectation.atCaret(
+                            textBefore, textBefore.length < asked, deleted = textBefore.takeLast(swiped.length), inserted = "",
+                        ),
                     )
                     recordKeyTelemetry(
                         eventType = "backspace",

@@ -1,6 +1,12 @@
 package com.fuseki.mcpheekeyboard.mcphee
 
-/** Pure-Kotlin text edit verification, undo, occurrence cycling, and shift state machine. */
+/**
+ * Pure-Kotlin text edit verification, undo, occurrence cycling, and shift state machine.
+ *
+ * An app may turn the letters it gets into capitals. So whether the field holds what the keyboard typed, put in
+ * or read there is judged by the letters. Their case decides only where it tells the text before an edit from
+ * the text after it.
+ */
 object TextEditPlanner {
 
     data class UndoRecord(
@@ -269,7 +275,8 @@ object TextEditPlanner {
         val shown = (post.fullText?.substring(0, post.localSelStart) ?: post.beforeSnippet).trimEnd()
         val reachesBack = if (post.fullText != null) post.baseOffset <= pre.selStart else post.beforeComplete
         val covered = if (reachesBack) words.length else minOf(shown.length, words.length)
-        val wordsShown = covered > 0 && shown.regionMatches(shown.length - covered, words, words.length - covered, covered)
+        val wordsShown = covered > 0 &&
+            shown.regionMatches(shown.length - covered, words, words.length - covered, covered, ignoreCase = true)
         return if (wordsShown && !onlyCursorMoved) ReplacementOutcome.APPLIED else ReplacementOutcome.MISMATCH
     }
 
@@ -284,7 +291,7 @@ object TextEditPlanner {
         val start = pre.localSelStart
         val end = post.localSelStart
         if (post.baseOffset != pre.baseOffset || end < start || !after.startsWith(before.substring(0, start))) return null
-        if (after.substring(start, end).trim() != inserted.trim()) return null
+        if (!after.substring(start, end).trim().equals(inserted.trim(), ignoreCase = true)) return null
         return UndoRecord(
             expectedAfterText = after,
             beforeSlice = pre.selectedText,
@@ -380,7 +387,7 @@ object TextEditPlanner {
             nowMs: Long,
         ): Boolean {
             if (isExpired(nowMs)) return false
-            if (textBeforeCursor == null || !textBeforeCursor.endsWith(expectedPrecedingText)) return false
+            if (textBeforeCursor == null || !textBeforeCursor.endsWith(expectedPrecedingText, ignoreCase = true)) return false
             return liveCaret == expectedCaret
         }
     }
@@ -466,13 +473,13 @@ object TextEditPlanner {
         ): Boolean {
             if (liveHasSelection) return false
             if (clickedGeneration != generation || currentGeneration != generation) return false
-            if (liveWord != sourceWord) return false
+            if (!liveWord.equals(sourceWord, ignoreCase = true)) return false
             if (liveCharsBeforeCursor != charsBeforeCursor || liveCharsAfterCursor != charsAfterCursor) return false
             if (caret != null && liveCaret != null && liveCaret != caret) return false
             val prefixVerified = if (expectedBeforeSuffix != null) {
                 if (expectedBeforeSuffix.isEmpty()) {
                     if (liveBeforePrefix.isNotEmpty()) return false
-                } else if (!liveBeforePrefix.endsWith(expectedBeforeSuffix)) {
+                } else if (!liveBeforePrefix.endsWith(expectedBeforeSuffix, ignoreCase = true)) {
                     return false
                 }
                 true
@@ -506,10 +513,17 @@ object TextEditPlanner {
         val expectedCaret: Int? = null,
     ) {
         fun shouldSuppress(liveWord: String, charsAfterCursor: Int, liveCaret: Int?): Boolean {
-            if (charsAfterCursor != 0 || liveWord != word) return false
+            if (charsAfterCursor != 0 || !liveWord.equals(word, ignoreCase = true)) return false
             if (expectedCaret != null && liveCaret != null && liveCaret != expectedCaret) return false
             return true
         }
+    }
+
+    /** Where [word], just put in, stands before the caret in [text]; null with a selection or where the field shows something else. */
+    fun spanBeforeCaret(text: String, selectionStart: Int, selectionEnd: Int, word: String): IntRange? {
+        val start = selectionEnd - word.length
+        if (selectionStart != selectionEnd || start < 0 || selectionEnd > text.length) return null
+        return (start until selectionEnd).takeIf { text.regionMatches(start, word, 0, word.length, ignoreCase = true) }
     }
 
     /** Returns the substring at [start]..[end] only when in-bounds and aligned on UTF-16 boundaries. */
@@ -598,7 +612,7 @@ object TextEditPlanner {
      * than the editor returned. Null when nothing is left or the read does not end with [deleted].
      */
     fun revertPrecedingText(textBefore: String?, deleted: String, restored: String): String? {
-        if (textBefore == null || !textBefore.endsWith(deleted)) return null
+        if (textBefore == null || !textBefore.endsWith(deleted, ignoreCase = true)) return null
         val shown = textBefore.length - deleted.length
         val keep = textBefore.length - maxOf(deleted.length, restored.length)
         if (keep <= 0) return null
@@ -628,7 +642,7 @@ object TextEditPlanner {
         if (start < 0 || end < start || end > currentText.length) return null
         if (!isValidUtf16Boundary(currentText, start) || !isValidUtf16Boundary(currentText, end)) return null
         val slice = currentText.substring(start, end)
-        if (slice != expectedOriginal) return null
+        if (!slice.equals(expectedOriginal, ignoreCase = true)) return null
 
         val newText = buildString(currentText.length - (end - start) + replacement.length) {
             append(currentText, 0, start)
@@ -813,6 +827,13 @@ object TextEditPlanner {
         else -> SideReadback.NEITHER
     }
 
+    /** By the text as it is, and by its letters alone where the field shows neither side as it is. */
+    private inline fun sideReadback(fits: (replaced: Boolean, ignoreCase: Boolean) -> Boolean): SideReadback {
+        val exact = sideReadback(replaced = fits(true, false), unchanged = fits(false, false))
+        if (exact != SideReadback.NEITHER) return exact
+        return sideReadback(replaced = fits(true, true), unchanged = fits(false, true))
+    }
+
     /**
      * Classifies a delete-then-insert replacement from the editor's return values and the text
      * read back on both sides of the caret afterwards.
@@ -845,10 +866,9 @@ object TextEditPlanner {
     ): ReplacementOutcome {
         val callsOk = deletedOk && committedOk
         val before = readBefore?.let {
-            sideReadback(
-                replaced = spanEndsReadback(it, expect, expect.inserted, packageName),
-                unchanged = spanEndsReadback(it, expect, expect.deletedBefore, packageName),
-            )
+            sideReadback { replaced, ignoreCase ->
+                spanEndsReadback(it, expect, if (replaced) expect.inserted else expect.deletedBefore, packageName, ignoreCase)
+            }
         }
         // An edit after the caret only: the text before it is the same either way, no evidence.
         val onlyAfter = expect.deletedAfter.isNotEmpty() && expect.inserted == expect.deletedBefore
@@ -912,22 +932,34 @@ object TextEditPlanner {
         readText: String?,
         readOffset: Int,
     ): ReplacementOutcome {
+        val exact = classifyPlannedReadback(committedOk, plan, readText, readOffset, ignoreCase = false)
+        if (exact != ReplacementOutcome.MISMATCH) return exact
+        return classifyPlannedReadback(committedOk, plan, readText, readOffset, ignoreCase = true)
+    }
+
+    private fun classifyPlannedReadback(
+        committedOk: Boolean,
+        plan: PlannedReplacement,
+        readText: String?,
+        readOffset: Int,
+        ignoreCase: Boolean,
+    ): ReplacementOutcome {
         val untouched = if (committedOk) ReplacementOutcome.NO_OP else ReplacementOutcome.EDITOR_REJECTED
         val unreadable = if (committedOk) ReplacementOutcome.UNREADABLE else ReplacementOutcome.EDITOR_REJECTED
         if (readText == null) return unreadable
         val edit = plan.undoRecord
         val oldText = plan.oldText
         if (readOffset == edit.baseOffset) {
-            val isNew = isNewText(readText, plan.newText, oldText)
-                ?: isNewText(fromFirstWord(readText), fromFirstWord(plan.newText), fromFirstWord(oldText))
+            val isNew = isNewText(readText, plan.newText, oldText, ignoreCase)
+                ?: isNewText(fromFirstWord(readText), fromFirstWord(plan.newText), fromFirstWord(oldText), ignoreCase)
             if (isNew != null) return if (isNew) ReplacementOutcome.APPLIED else untouched
             if (edit.beforeSlice.isNotEmpty() && onlyPutIn(readText.trimEnd('\n'), oldText.trimEnd('\n'), plan.replacement)) {
                 return ReplacementOutcome.MISMATCH
             }
         }
         val skipped = readOffset - edit.baseOffset
-        val replaced = showsPlace(readText, skipped, plan.newText, edit.afterStart, edit.afterEnd)
-        val unchanged = showsPlace(readText, skipped, oldText, edit.afterStart, edit.afterStart + edit.beforeSlice.length)
+        val replaced = showsPlace(readText, skipped, plan.newText, edit.afterStart, edit.afterEnd, ignoreCase)
+        val unchanged = showsPlace(readText, skipped, oldText, edit.afterStart, edit.afterStart + edit.beforeSlice.length, ignoreCase)
         return when {
             replaced == null && unchanged == null -> unreadable
             replaced == true && unchanged == true -> ReplacementOutcome.AMBIGUOUS
@@ -940,29 +972,30 @@ object TextEditPlanner {
     }
 
     /** Whether [readText] is [new] (true) or [old] (false); null when it is neither or they are the same. */
-    private fun isNewText(readText: String, new: String, old: String): Boolean? = when {
-        new == old -> null
-        readText == new -> true
-        readText == old -> false
+    private fun isNewText(readText: String, new: String, old: String, ignoreCase: Boolean): Boolean? = when {
+        new.equals(old, ignoreCase) -> null
+        readText.equals(new, ignoreCase) -> true
+        readText.equals(old, ignoreCase) -> false
         else -> null
     }
 
     /** Whether [readText] is all of [old] with [replacement] beside it: the editor ignored the selection. */
     private fun onlyPutIn(readText: String, old: String, replacement: String): Boolean {
         if (readText.length != old.length + replacement.length) return false
-        val first = old.length - old.commonSuffixWith(readText).length
-        return (first..old.commonPrefixWith(readText).length).any { readText.startsWith(replacement, it) }
+        val first = old.length - old.commonSuffixWith(readText, ignoreCase = true).length
+        return (first..old.commonPrefixWith(readText, ignoreCase = true).length)
+            .any { readText.startsWith(replacement, it, ignoreCase = true) }
     }
 
     /**
      * Whether [readText], which starts [skipped] characters into [expected], agrees with it wherever
      * both show text; null when it does not reach [from]..[to] and the character on each side.
      */
-    private fun showsPlace(readText: String, skipped: Int, expected: String, from: Int, to: Int): Boolean? {
+    private fun showsPlace(readText: String, skipped: Int, expected: String, from: Int, to: Int, ignoreCase: Boolean): Boolean? {
         val low = maxOf(0, skipped)
         val high = minOf(expected.length, skipped + readText.length)
         if (low > maxOf(0, from - 1) || high < minOf(expected.length, to + 1)) return null
-        return expected.regionMatches(low, readText, low - skipped, high - low)
+        return expected.regionMatches(low, readText, low - skipped, high - low, ignoreCase)
     }
 
     private fun followingMatches(readAfter: String, expected: String, isFieldEnd: Boolean): Boolean =
@@ -973,14 +1006,15 @@ object TextEditPlanner {
         expect: ReplacementExpectation,
         span: String,
         packageName: String?,
+        ignoreCase: Boolean,
     ): Boolean {
         if (expect.precedingText != null) {
             val expected = expect.precedingText + span
-            if (!expect.precedingIsFieldStart) return readBack.endsWith(expected)
+            if (!expect.precedingIsFieldStart) return readBack.endsWith(expected, ignoreCase)
             // The read-back came through the border scrub, so the expected text goes through it too.
-            return fromFirstWord(readBack) == fromFirstWord(effectiveFieldText(expected, packageName))
+            return fromFirstWord(readBack).equals(fromFirstWord(effectiveFieldText(expected, packageName)), ignoreCase)
         }
-        if (!readBack.endsWith(span)) return false
+        if (!readBack.endsWith(span, ignoreCase)) return false
         val beforeIdx = readBack.length - span.length - 1
         if (beforeIdx < 0) return true
         val c = readBack[beforeIdx]
@@ -1066,7 +1100,7 @@ object TextEditPlanner {
     }
 
     /**
-     * Plans a revert of [undoRecord] only if [currentText] matches the exact snapshot produced by
+     * Plans a revert of [undoRecord] only if [currentText] holds the letters of the snapshot produced by
      * the edit (fail-closed so concurrent user edits are never overwritten).
      *
      * For full-field clears, tolerates host-injected empty placeholders such as
@@ -1079,7 +1113,7 @@ object TextEditPlanner {
         currentBaseOffset: Int = 0,
     ): PlannedReplacement? {
         if (currentBaseOffset != undoRecord.baseOffset) return null
-        if (currentText == undoRecord.expectedAfterText) {
+        if (currentText.equals(undoRecord.expectedAfterText, ignoreCase = true)) {
             if (undoRecord.afterStart < 0 || undoRecord.afterEnd > currentText.length) return null
             if (
                 !isValidUtf16Boundary(currentText, undoRecord.afterStart) ||

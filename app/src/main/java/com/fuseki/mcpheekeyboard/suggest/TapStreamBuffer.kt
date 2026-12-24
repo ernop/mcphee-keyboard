@@ -115,7 +115,7 @@ class TapStreamBuffer(private val capacity: Int = 32) {
         val kept = keptOf(word)
         return word.mapIndexed { i, ch ->
             val press = if (i < caret) typed.getOrNull(i - caret + typed.size) else after.getOrNull(i - caret)
-            press?.takeIf { it.isKnown } ?: kept.getOrNull(i) ?: Entry(ch = ch, point = null, isSpace = false)
+            press?.takeIf { it.isKnown }?.copy(ch = ch) ?: kept.getOrNull(i) ?: Entry(ch = ch, point = null, isSpace = false)
         }
     }
 
@@ -141,8 +141,9 @@ class TapStreamBuffer(private val capacity: Int = 32) {
     private fun typedOf(text: String): List<Entry> =
         lettersBeforeCaret().let { typed -> if (typed.size <= text.length && spells(typed, text.takeLast(typed.size))) typed else emptyList() }
 
+    /** By the letters: an app may turn what was typed into capitals. */
     private fun spells(presses: List<Entry>, text: String): Boolean =
-        presses.size == text.length && text.indices.all { presses[it].ch == text[it] }
+        presses.size == text.length && text.indices.all { presses[it].ch.equals(text[it], ignoreCase = true) }
 
     /**
      * A letter that was tapped reads the same without its touch, so a word of only such letters is kept without
