@@ -315,26 +315,23 @@ def within_two_edits(a: str, b: str) -> bool:
     return prev[-1] <= 2
 
 
-def _add_correction(out: Counter[str], before: Optional[str], after: Optional[str]) -> None:
+def _corrected_spelling(before: Optional[str], after: Optional[str]) -> Optional[str]:
+    """The lowercase spelling this change corrected, or None when it is no correction of a spelling."""
     b, a = ((s or "").replace("\u2019", "'").strip().lower() for s in (before, after))
     # Typing on (or erasing the ending) changes the word rather than correcting its spelling.
     if len(b) >= 3 and a and not a.startswith(b) and not b.startswith(a) and within_two_edits(b, a):
-        out[b] += 1
+        return b
+    return None
 
 
-def load_hand_corrections(
-    pc_db: Path, phone_db: Path, window: Tuple[int, int] = (0, 2**62),
-) -> Counter[str]:
-    """How often each lowercase spelling was erased and retyped, or replaced by a tapped suggestion.
+def load_hand_corrections(pc_db: Path, phone_db: Path) -> List[Tuple[int, str]]:
+    """Each time (ms) a spelling was erased and retyped, or replaced by a tapped suggestion.
 
-    Practice in this app is left out. `window` is the first millisecond and the one after the last."""
-    out: Counter[str] = collections.Counter()
+    Practice in this app is left out."""
     con = sqlite3.connect(f"file:{pc_db}?mode=ro", uri=True)
     try:
-        for before, after in con.execute(
-                "SELECT word_before_erase, retyped_word FROM edit_episodes WHERE retyped_word IS NOT NULL "
-                "AND ts_us / 1000 >= ? AND ts_us / 1000 < ?", window):
-            _add_correction(out, before, after)
+        changes = con.execute("SELECT ts_us / 1000, word_before_erase, retyped_word FROM edit_episodes "
+                              "WHERE retyped_word IS NOT NULL").fetchall()
     finally:
         con.close()
     con = sqlite3.connect(f"file:{phone_db}?mode=ro", uri=True)
@@ -344,14 +341,14 @@ def load_hand_corrections(
         practice = {row["id"] for row in con.execute("SELECT * FROM typing_sessions")
                     if session_origin(row, columns) != "organic"}
         marks = ",".join("?" * len(_PHONE_HAND_KINDS))
-        for session, before, after in con.execute(
-                f"SELECT session_id, before_word, after_word FROM correction_events WHERE kind IN ({marks}) "
-                "AND outcome = 'applied' AND ts_ms >= ? AND ts_ms < ?", (*_PHONE_HAND_KINDS, *window)):
-            if session not in practice:
-                _add_correction(out, before, after)
+        changes += [(row["ts_ms"], row["before_word"], row["after_word"]) for row in con.execute(
+                        "SELECT session_id, ts_ms, before_word, after_word FROM correction_events "
+                        f"WHERE kind IN ({marks}) AND outcome = 'applied'", _PHONE_HAND_KINDS)
+                    if row["session_id"] not in practice]
     finally:
         con.close()
-    return out
+    return [(ts_ms, spelling) for ts_ms, before, after in changes
+            if (spelling := _corrected_spelling(before, after)) is not None]
 
 
 def independent_uses(pc_docs: Set[str], other_contexts: Set[Tuple[Optional[str], Optional[str]]]) -> int:

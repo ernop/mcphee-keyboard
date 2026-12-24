@@ -191,10 +191,12 @@ class BackfillPersonalDictTest(unittest.TestCase):
                                 input_type=mod.TYPE_CLASS_TEXT | mod.TYPE_TEXT_FLAG_CAP_WORDS)
             db.session("...", presses("..."))
             db.con.close()
-            docs = mod.mine_phone_telemetry(word_evidence.session_texts(db.path))
+            sessions = word_evidence.session_texts(db.path)
+            typed = mod.mine_phone_telemetry(sessions)
         # A field that capitalizes every word says nothing about the capital of `Later`.
         self.assertEqual([(f"phone:{first}", ["kept", "removed"], frozenset()),
-                          (f"phone:{second}", ["Later"], frozenset({0}))], docs)
+                          (f"phone:{second}", ["Later"], frozenset({0}))], [t.doc for t in typed])
+        self.assertEqual((sessions[0].started_at_ms, sessions[0].ended_at_ms), (typed[0].start_ms, typed[0].end_ms))
 
     def test_phone_evidence_typos_names_and_acronyms(self):
         vocabulary = (["design", "porter"], {"design", "porter", "same", "phrase", "the", "with", "hello"}, set(), set())
@@ -244,15 +246,15 @@ class BackfillPersonalDictTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             db = Path(temp) / "pc.db"
             con = sqlite3.connect(db)
-            con.execute("CREATE TABLE typing_sessions(id, started_at_us, reconstructed_text)")
-            con.execute("INSERT INTO typing_sessions VALUES (1, 5000, ?)",
+            con.execute("CREATE TABLE typing_sessions(id, started_at_us, ended_at_us, reconstructed_text)")
+            con.execute("INSERT INTO typing_sessions VALUES (1, 5000, 9000, ?)",
                         ("open the door\nhunterpass\nsome user\thunterfield\t\nThen close it",))
             con.commit()
             con.close()
-            docs = mod.mine_pc_telemetry(db)
-            self.assertEqual([], mod.mine_pc_telemetry(db, (6, 100)))
-        self.assertEqual([["open", "the", "door", "some", "user", "Then", "close", "it"]], [d[1] for d in docs])
-        self.assertEqual({5}, set(docs[0][2]))
+            (typed,) = mod.mine_pc_telemetry(db)
+        self.assertEqual((5, 9), (typed.start_ms, typed.end_ms))
+        self.assertEqual(["open", "the", "door", "some", "user", "Then", "close", "it"], typed.doc[1])
+        self.assertEqual({5}, set(typed.doc[2]))
 
     def test_the_payload_holds_counts_of_accepted_words_only(self):
         docs = [doc("pc1", ["the", "glimmerbox", "opens", "qqtypo", "the", "glimmerbox"])]

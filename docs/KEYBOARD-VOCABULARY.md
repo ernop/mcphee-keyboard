@@ -140,30 +140,38 @@ and leave existing device entries in place. A Contacts read that fails reports
 ## Scoring every typed word
 
 `python3 scripts/score-typed-words.py` types every word of the last `--days` days (phone and
-computer) through the app's Space check, which knows only what was typed before that. It scores words
-outside the dictionaries as their own group and states how many typed words it left out, so a
-word the keyboard lacks lowers the score instead of vanishing from it. Quote this score, not
-one over dictionary words only, when comparing layouts or decoder changes.
+computer) through the app's Space check. For the words of a session the check knows what had been
+typed on both devices, and corrected by hand, when that session began: no word is scored with
+knowledge of itself or of later text. The script scores words outside the dictionaries as their own
+group and states how many typed words it left out, so a word the keyboard lacks lowers the score
+instead of vanishing from it. Quote this score, not one over dictionary words only, when comparing
+layouts or decoder changes.
 
-**The script does not yet separate typed text from text that was already in the field.** The phone
-records a field's whole content, so one reopened document of 5,600 words entered the first result
-(2026-12-23) four times with 84 taps. That result is withdrawn. The figures below leave out field texts
-with more than 3 letters per tap, dictated ones excepted; that filter was applied by hand and is not in the script.
+Result of 2026-12-23 for 3 days: 7,850 words typed, 7,248 scored (92.3%), from 243 sessions; left out
+are 415 typos or unproven spellings and 187 with an apostrophe. Of the phone's text only what was
+[entered in the session](#which-phone-text-was-entered) counts, here 1,814 words in 170 sessions.
+Share of words Space leaves as typed:
 
-Result of 2026-12-23 for 3 days: 8,330 words typed, 7,690 scored (92.3%); left out are 437 typos or
-unproven spellings and 203 with an apostrophe. Share of words Space leaves as typed:
-
-| Knowledge | Classic, all | Astra, all | Astra, other words |
+| Knowledge | Classic | C16A Astra | C16X Local |
 |---|---:|---:|---:|
-| Bundled dictionaries | 99.71% | 96.10% | 10.45% |
-| + accepted words | 99.88% | 96.61% | 79.10% |
-| + phone text | 99.83% | 97.10% | 76.12% |
-| + computer counts | 99.84% | 97.17% | 76.12% |
+| Bundled dictionaries | 99.68% | 96.03% | 96.25% |
+| + accepted words | 99.88% | 96.67% | 96.92% |
+| + phone text | 99.82% | 97.10% | 97.45% |
+| + computer counts | 99.82% | 97.42% | 97.70% |
 
-"Other words" are only 67 uses of 31 accepted words outside the dictionaries; 19 of the 31 could be
-accepted from the earlier text. Limits: taps are at key centers with no touch errors, which favors
-boards with small keys; the phone's own corrections are not in the model; which spellings are words is
-judged by the rule above on all the text; no mail was available.
+Of the accepted words outside the dictionaries (33 words, 70 uses, 52 of them after the word was
+accepted):
+
+| Knowledge | Classic | C16A Astra | C16X Local |
+|---|---:|---:|---:|
+| Bundled dictionaries | 72.86% | 11.43% | 7.14% |
+| + accepted words | 92.86% | 78.57% | 77.14% |
+| + phone text | 91.43% | 75.71% | 77.14% |
+| + computer counts | 90.00% | 75.71% | 77.14% |
+
+Limits: taps are at key centers with no touch errors, which favors boards with small keys; computer
+text counts as if an import had run just before each session; the phone's own corrections are not in
+the model; which spellings are words is judged by the rule above on all the text; no mail was available.
 
 An accepted word that equals the raw letters of a merged board is written without a check, so it can
 displace a common word: on Astra `heh` replaced `hey`. Until that is fixed in `TapWordSuggester`, such

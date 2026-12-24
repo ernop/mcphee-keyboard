@@ -242,8 +242,10 @@ class SessionTextsTest(unittest.TestCase):
         pc = f"{self.tmp.name}/pc.db"
         with sqlite3.connect(pc) as con:
             con.execute("CREATE TABLE edit_episodes(ts_us INTEGER, word_before_erase TEXT, retyped_word TEXT)")
+            con.execute("INSERT INTO edit_episodes VALUES (7000999, 'Teh', 'the'), (8000000, 'walk', 'walking')")
         con.close()
-        self.assertEqual({"wrold": 1}, dict(word_evidence.load_hand_corrections(pc, db.path)))
+        # Each correction says when it was made: 5 presses after its session began, or at 7 s.
+        self.assertEqual([(7000, "teh"), (1_000_005, "wrold")], word_evidence.load_hand_corrections(pc, db.path))
 
 
 if __name__ == "__main__":

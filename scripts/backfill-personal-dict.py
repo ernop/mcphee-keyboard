@@ -27,7 +27,7 @@ import sys
 import time
 import unicodedata
 from pathlib import Path
-from typing import Counter, Dict, FrozenSet, Iterable, List, Optional, Set, Tuple
+from typing import Counter, Dict, FrozenSet, Iterable, List, NamedTuple, Optional, Set, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import word_evidence  # noqa: E402
@@ -342,39 +342,41 @@ def without_one_word_lines(text: str) -> str:
                    for part in re.split(r"([\n\t])", text))
 
 
-# Text typed from the first millisecond up to, not including, the second.
-Window = Tuple[int, int]
-ALL_TIME: Window = (0, 2**62)
+class TypedDoc(NamedTuple):
+    """The document of one session and when that session began and ended."""
+    start_ms: int
+    end_ms: int
+    doc: Doc
 
 
-def mine_pc_telemetry(db_path: Path, window: Window = ALL_TIME) -> List[Doc]:
+def mine_pc_telemetry(db_path: Path) -> List[TypedDoc]:
     con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-    docs: List[Doc] = []
     try:
         rows = con.execute(
-            "SELECT id, reconstructed_text FROM typing_sessions WHERE reconstructed_text IS NOT NULL "
-            "AND started_at_us / 1000 >= ? AND started_at_us / 1000 < ?", window
-        ).fetchall()
-        for sid, text in rows:
-            # Typed on a PC keyboard, which capitalizes nothing by itself.
-            toks, automatic = tokenize_clean_prose(without_one_word_lines(text), "sentences")
-            if toks:
-                docs.append((f"pc:{sid}", toks, automatic))
+            "SELECT id, started_at_us, ended_at_us, reconstructed_text FROM typing_sessions "
+            "WHERE reconstructed_text IS NOT NULL").fetchall()
     finally:
         con.close()
+    docs: List[TypedDoc] = []
+    for sid, start_us, end_us, text in rows:
+        # Typed on a PC keyboard, which capitalizes nothing by itself.
+        toks, automatic = tokenize_clean_prose(without_one_word_lines(text), "sentences")
+        if toks:
+            docs.append(TypedDoc(start_us // 1000, end_us // 1000, (f"pc:{sid}", toks, automatic)))
     return docs
 
 
-def mine_phone_telemetry(sessions: Iterable[word_evidence.SessionText]) -> List[Doc]:
+def mine_phone_telemetry(sessions: Iterable[word_evidence.SessionText]) -> List[TypedDoc]:
     """One document per phone session whose entered text is known."""
-    docs: List[Doc] = []
+    docs: List[TypedDoc] = []
     for session in sessions:
         if session.text is None:
             continue
         toks, automatic = tokenize_clean_prose(
             session.text, field_caps(session.input_type, session.auto_cap_enabled))
         if toks:
-            docs.append((f"phone:{session.session_id}", toks, automatic))
+            docs.append(TypedDoc(session.started_at_ms, session.ended_at_ms,
+                                 (f"phone:{session.session_id}", toks, automatic)))
     return docs
 
 
@@ -775,9 +777,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     en30k, hunspell_lower, hunspell_cap, common_names_lower = load_bundled_dictionaries(ASSETS_DIR)
-    pc_docs = mine_pc_telemetry(args.pc_db)
+    pc_docs = [typed.doc for typed in mine_pc_telemetry(args.pc_db)]
     phone_sessions = word_evidence.session_texts(args.phone_db)
-    phone_docs = mine_phone_telemetry(phone_sessions)
+    phone_docs = [typed.doc for typed in mine_phone_telemetry(phone_sessions)]
     gmail_cache = args.out_dir / "gmail-sent-cache.json"
     gmail_docs, gmail_recipients, gmail_coverage = mine_gmail_sent(
         args.gmail_sent_max, gmail_cache, refresh=args.gmail_refresh, now_ms=int(time.time() * 1000)
@@ -794,7 +796,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         hunspell_cap=hunspell_cap,
         common_names_lower=common_names_lower,
         overrides=overrides,
-        hand_corrections=word_evidence.load_hand_corrections(args.pc_db, args.phone_db),
+        hand_corrections=collections.Counter(
+            word for _, word in word_evidence.load_hand_corrections(args.pc_db, args.phone_db)),
         broad_list=frozenset(word_evidence.load_broad_list()),
     )
     plan["summary"]["phone_text"] = word_evidence.text_coverage(phone_sessions)
