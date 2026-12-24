@@ -361,4 +361,6 @@ a word was meant, so such words are still learned from sent text (`TapWordSugges
 What Space does here, the marks `. , ! ? ; :` and Enter do too. Enter writes the last word first and then breaks
 the line, searches or sends. Backspace right after a line break gives the typed letters back, as after Space;
 what was sent cannot be taken back. Until 2026-12-23 Enter left the last word as its keys' letters. In address,
-e-mail and private fields it still does (`WordEnd.Enter`).
+e-mail and private fields it still does (`WordEnd.Enter`). Everywhere it leaves a word of which no letter
+was typed here, such as a picked or dictated word, a paste, a draft or what a search box filled in, unless its
+letters may only name keys.

@@ -3,6 +3,7 @@ package com.fuseki.mcpheekeyboard.mcphee
 import android.text.InputType
 import android.view.inputmethod.EditorInfo
 import com.fuseki.mcpheekeyboard.mcphee.TextEditPlanner.ReplacementOutcome
+import com.fuseki.mcpheekeyboard.suggest.TapStreamBuffer
 
 /**
  * The key that ends the word before the caret. Which word was meant is worked out and written in the
@@ -15,6 +16,12 @@ internal sealed interface WordEnd {
     /** Whether the key may change the word before it in a field with [policy]. */
     fun mayChangeWordIn(policy: FieldPolicy): Boolean
 
+    /**
+     * Whether the key may change a word with these [presses] ([TapStreamBuffer.pressesOf]), which is
+     * [undecided] when its letters may only name keys.
+     */
+    fun mayChangeWord(presses: List<TapStreamBuffer.Entry>, undecided: Boolean): Boolean
+
     /** What goes into the field in place of the typed word when [word] was meant. */
     fun written(word: String): String
 
@@ -24,6 +31,7 @@ internal sealed interface WordEnd {
     /** Space or a mark. It goes into the field in one edit with the word. */
     data class Typed(override val boundary: String) : WordEnd {
         override fun mayChangeWordIn(policy: FieldPolicy) = policy.allowAutoCorrect
+        override fun mayChangeWord(presses: List<TapStreamBuffer.Entry>, undecided: Boolean) = true
         override fun written(word: String) = word + boundary
         override val canBeTakenBack get() = true
     }
@@ -48,6 +56,14 @@ internal sealed interface WordEnd {
          */
         override fun mayChangeWordIn(policy: FieldPolicy) =
             policy.allowAutoCorrect && !policy.isUriOrEmailField && !policy.isIncognitoField
+
+        /**
+         * Only a word with a letter typed here can hold a slip. One that was picked, swiped, dictated or
+         * pasted, was there before or was filled in by the app stays. Letters that may only name keys still
+         * have to become a word.
+         */
+        override fun mayChangeWord(presses: List<TapStreamBuffer.Entry>, undecided: Boolean) =
+            undecided || presses.any { it.isKnown && !it.whole }
 
         override fun written(word: String) = word
 

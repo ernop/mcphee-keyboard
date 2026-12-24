@@ -6,6 +6,12 @@ import com.fuseki.mcpheekeyboard.mcphee.FieldPolicy
 import com.fuseki.mcpheekeyboard.mcphee.TextEditPlanner
 import com.fuseki.mcpheekeyboard.mcphee.WordEnd
 import com.fuseki.mcpheekeyboard.mcphee.WordEnd.Enter
+import com.fuseki.mcpheekeyboard.suggest.TapStreamBuffer
+import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
+import com.fuseki.mcpheekeyboard.swipe.KeyGeometry
+import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
+import com.fuseki.mcpheekeyboard.swipe.SwipePoint
+import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -87,6 +93,39 @@ class WordEndTest {
         for (type in noWords) assertMayChange(space = false, enter = false, policy(type))
         assertMayChange(space = false, enter = false, policy(text, unlocked = false))
         assertMayChange(space = false, enter = false, FieldPolicy.fromEditorInfo(null))
+    }
+
+    private val suggester by lazy {
+        TapWordSuggester.fromAssets(TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter)
+    }
+
+    /** What Space and Enter may do to [word] before the caret on [board], when [stream] holds what was typed here. */
+    private fun assertMayChangeWord(enter: Boolean, word: String, board: KeyGeometry, stream: TapStreamBuffer.() -> Unit) {
+        suggester.updateLayoutGeometry(board)
+        val presses = TapStreamBuffer().apply(stream).pressesOf(word)
+        val undecided = suggester.isUndecidedWord(word, presses)
+        assertTrue(word, space.mayChangeWord(presses, undecided))
+        for (kind in Enter.entries) assertEquals("$kind after $word", enter, kind.mayChangeWord(presses, undecided))
+    }
+
+    private fun TapStreamBuffer.type(letters: String) = letters.forEach { recordChar(it, SwipePoint(0f, 0f)) }
+
+    @Test
+    fun enterLeavesAWordWithNoLetterTypedHere() {
+        val astra = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.COMPACT_16_ASTRA)
+        for (board in listOf(SwipeGeometry.DEFAULT_GEOMETRY, astra)) {
+            assertMayChangeWord(enter = true, "tradgic", board) { type("tradgic") }
+            assertMayChangeWord(enter = true, "tradgic", board) { type("c") }
+            assertMayChangeWord(enter = true, "tradgic", board) { putWhole("tradgi"); type("c") }
+            // Picked from the strip, swiped or dictated, also over the same letters typed.
+            assertMayChangeWord(enter = false, "tradgic", board) { type("tradgic"); putWhole("tradgic") }
+            // Pasted, there from before, or filled in by the app while "tr" was being typed.
+            assertMayChangeWord(enter = false, "tradgic", board) { }
+            assertMayChangeWord(enter = false, "tradgic", board) { type("tr") }
+        }
+        // `you` on Astra: letters that only name keys are worked out, also when their presses are forgotten.
+        assertMayChangeWord(enter = true, "hoh", astra) { type("hoh"); clear() }
+        assertMayChangeWord(enter = false, "hoh", SwipeGeometry.DEFAULT_GEOMETRY) { type("hoh"); clear() }
     }
 
     @Test
