@@ -152,7 +152,7 @@ class ComposingAndWriterReturnTest {
         }
 
         /** The editor's selection report once every write has been echoed. */
-        fun report(state: ComposingWordState): Boolean =
+        fun report(state: ComposingWordState) =
             state.observeEditorCandidates(compStart, compEnd, noPendingEchoes = true)
     }
 
@@ -278,16 +278,42 @@ class ComposingAndWriterReturnTest {
         assertEquals("t", editor.text)
         assertEquals(-1, editor.compStart)
 
-        // Pipelined echo still in flight must not prematurely clear state
-        assertFalse(state.observeEditorCandidates(-1, -1, noPendingEchoes = false))
-        assertTrue(state.isActive)
-
-        // Once echoes settle and editor reports (-1, -1), composing resets without duplicating
-        assertTrue(state.observeEditorCandidates(-1, -1, noPendingEchoes = true))
-        assertFalse(state.isActive)
+        // Once the editor reports (-1, -1), the word is no longer sent again.
+        editor.report(state)
         assertFalse(state.appendChar(editor.ic, 'h', canStartFresh = false))
+        assertFalse(state.isActive)
         assertTrue(editor.ic.commitText("h", 1))
         assertEquals("th", editor.text)
+    }
+
+    /** A report from before the field was emptied can come after the first new letter and show the same caret. */
+    @Test
+    fun aLateReportWithoutTheSpanLosesNoLetter() {
+        fun oneLetter() = FakeEditor() to ComposingWordState()
+        val late: (FakeEditor, ComposingWordState) -> Unit = { editor, state ->
+            assertTrue(state.appendChar(editor.ic, 'o', canStartFresh = true))
+            state.observeEditorCandidates(-1, -1, noPendingEchoes = true)
+            assertFalse(state.ownsSpan)
+        }
+        val (editor, state) = oneLetter()
+        late(editor, state)
+        assertFalse(state.appendChar(editor.ic, 'n', canStartFresh = false))
+        assertTrue(editor.ic.commitText("n", 1))
+        assertEquals("the letter before it stays", "on", editor.text)
+
+        val (withSpace, ended) = oneLetter()
+        late(withSpace, ended)
+        assertTrue("Space, a mark and Enter finish it as well", ended.isActive && ended.finish(withSpace.ic))
+        assertTrue(withSpace.ic.commitText(" ", 1))
+        assertEquals("o ", withSpace.text)
+
+        // The report of the letter itself comes before the next one: the word goes on being composed.
+        val (kept, owned) = oneLetter()
+        late(kept, owned)
+        kept.report(owned)
+        assertTrue(owned.appendChar(kept.ic, 'n', canStartFresh = false))
+        assertEquals("on", kept.text)
+        assertEquals(0 to 2, kept.compStart to kept.compEnd)
     }
 
     @Test
@@ -321,7 +347,7 @@ class ComposingAndWriterReturnTest {
         val owned = ComposingWordState()
         assertTrue(owned.appendChar(kept.ic, 'a', canStartFresh = true))
         // A report from before the latest write proves nothing.
-        assertFalse(owned.observeEditorCandidates(0, 1, noPendingEchoes = false))
+        owned.observeEditorCandidates(0, 1, noPendingEchoes = false)
         assertFalse(owned.ownsSpan)
         kept.report(owned)
         assertTrue(owned.ownsSpan)
@@ -329,7 +355,7 @@ class ComposingAndWriterReturnTest {
         assertEquals("ab", kept.text)
         assertEquals(0 to 2, kept.compStart to kept.compEnd)
         // A span of another length is not the one this state wrote.
-        assertFalse(owned.observeEditorCandidates(0, 1, noPendingEchoes = true))
+        owned.observeEditorCandidates(0, 1, noPendingEchoes = true)
         assertFalse(owned.ownsSpan)
         assertFalse(owned.matchesWord("ab"))
     }

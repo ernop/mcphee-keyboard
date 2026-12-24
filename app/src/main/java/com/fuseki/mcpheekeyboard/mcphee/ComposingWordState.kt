@@ -8,13 +8,14 @@ import android.view.inputmethod.InputConnection
  *
  * Invariant: whenever [isActive] is true, [text] equals the entire active word held inside the
  * host editor's composing span (starting at a word boundary, with no trailing word characters
- * after the caret). Any non-word mutation, selection jump, or editor composing-span drop clears
- * or finishes the span so a subsequent `setComposingText` or `commitText` cannot duplicate or
+ * after the caret), unless the editor has dropped that span. Any non-word mutation or selection
+ * jump finishes the span so a subsequent `setComposingText` or `commitText` cannot duplicate or
  * overwrite unrelated characters.
  *
  * The whole buffer is sent again only while the span is owned: the editor's report for the latest
  * write showed a span of the buffer's length. A host that drops the span inserts a resent buffer
- * as new text (`a` then `ab` gives `aab`), so an unconfirmed span is finished, never reused.
+ * as new text (`a` then `ab` gives `aab`), so an unconfirmed span is finished, never reused. It is
+ * also never just forgotten: an editor that still has it would replace it with the next text.
  */
 class ComposingWordState {
     private val buf = StringBuilder(32)
@@ -134,7 +135,7 @@ class ComposingWordState {
 
     /**
      * Clears local composing state without issuing an editor IPC (use when the editor has already
-     * ended the session or dropped its composing region).
+     * ended the session or closed the span with the last write).
      */
     fun resetLocalOnly() {
         isActive = false
@@ -145,21 +146,13 @@ class ComposingWordState {
     /**
      * Observes `onUpdateSelection` candidate bounds from the host editor. Once all expected
      * selection echoes have settled (`noPendingEchoes == true`) the report describes the latest
-     * write: a span of the buffer's length confirms ownership, and `(-1, -1)` proves the editor
-     * cleared/dropped the span, which clears local composing state (returns true). An earlier
-     * report proves nothing about the latest write, so ownership stays unconfirmed.
+     * write, as far as its caret tells: a span of the buffer's length confirms ownership, another
+     * one or none takes it away. That does not prove the span dropped, because a report from before
+     * the write can show the same caret. So the word stays active, and the next key finishes the
+     * span or, once a later report confirms it, composes on.
      */
-    fun observeEditorCandidates(
-        candidatesStart: Int,
-        candidatesEnd: Int,
-        noPendingEchoes: Boolean,
-    ): Boolean {
-        if (!isActive || !noPendingEchoes) return false
-        if (candidatesStart < 0 && candidatesEnd < 0) {
-            resetLocalOnly()
-            return true
-        }
+    fun observeEditorCandidates(candidatesStart: Int, candidatesEnd: Int, noPendingEchoes: Boolean) {
+        if (!isActive || !noPendingEchoes) return
         ownsSpan = candidatesStart >= 0 && candidatesEnd - candidatesStart == buf.length
-        return false
     }
 }
