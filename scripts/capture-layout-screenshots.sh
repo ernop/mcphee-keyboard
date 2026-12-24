@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Safely renders real on-device PNG screenshots of every McPhee Keyboard layout
 # using `assembleDebugAndroidTest` + `am instrument` WITHOUT uninstalling the
-# main app or wiping user data (unlike `./gradlew connectedDebugAndroidTest`).
+# main app or wiping user data. (`./gradlew connectedDebugAndroidTest` can do both, so the build
+# refuses it on a phone.)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

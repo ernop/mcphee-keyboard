@@ -84,13 +84,21 @@ python3 scripts/backfill-personal-dict.py --gmail-sent-max 60 [--apply --sync-co
 # Analyze PC full-typing telemetry side-by-side with Android (from hub repo mybrowser)
 python3 ../mybrowser/utilities/pc-typing-telemetry/eval_pc_telemetry.py
 
-# Render real on-device layout PNGs safely (NEVER run `./gradlew connectedDebugAndroidTest` against a daily-driver device!)
+# Render real on-device layout PNGs (leaves the keyboard on the phone and its data as they are)
 ./scripts/capture-layout-screenshots.sh [output_dir]
 ```
 
 ## Guardrails
 
-- **NEVER run `./gradlew connectedDebugAndroidTest` against a live device.** AGP's connected test task automatically runs `pm uninstall com.fuseki.mcpheekeyboard` at teardown, wiping on-device app data (`telemetry.db`, clips, prefs, settings). Always build with `./gradlew assembleDebugAndroidTest`, install ONLY `app-debug-androidTest.apk`, run `adb shell am instrument`, and uninstall ONLY `com.fuseki.mcpheekeyboard.test` (see `./scripts/capture-layout-screenshots.sh`).
+- **Android's test task runs on emulators only, and the build sees to it.** `connectedDebugAndroidTest`, which
+  `connectedCheck` runs too, can uninstall the app when it is done, and with it the recordings, learned words, clips and
+  settings. Before it installs anything, `app/build.gradle.kts` asks adb about every device the task would use (those
+  named by its `--serial` or by `ANDROID_SERIAL`, else all) and fails unless each says of itself that it is an emulator
+  (`ro.boot.qemu`). A phone that connects in the moment after that is why `gradle.properties` also has such a run leave
+  the app installed. With a phone connected beside the emulator, `ANDROID_SERIAL=<emulator>` makes the task use the
+  emulator alone. A test on the phone goes without that task: `./gradlew assembleDebugAndroidTest`, install ONLY
+  `app-debug-androidTest.apk`, run `adb shell am instrument`, and uninstall ONLY `com.fuseki.mcpheekeyboard.test` (see
+  `./scripts/capture-layout-screenshots.sh`).
 
 - **No single-example mini-hacks; analyze across the full sample space.** Never
   propose or ship quick ad-hoc threshold tweaks, hardcoded word patches, or
