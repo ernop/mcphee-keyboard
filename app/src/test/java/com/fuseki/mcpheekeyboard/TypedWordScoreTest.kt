@@ -57,7 +57,7 @@ class TypedWordScoreTest {
                 Triple("bundled", null, null),
                 Triple("words", import.words, null),
                 Triple("words+phone", import.words, TypedCounts.EMPTY),
-                Triple("words+phone+pc", import.words, import.counts),
+                Triple("words+phone+mail", import.words, import.counts),
             ).map { (name, words, counts) ->
                 Callable { score(input, layout, name, words, counts) }
             }

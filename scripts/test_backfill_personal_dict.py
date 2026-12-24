@@ -25,6 +25,48 @@ def doc(doc_id, toks):
     """A hand-written document whose first token starts a sentence."""
     return (doc_id, toks, frozenset(i for i in [0] if toks and mod.automatic_capitals(toks[0], True, "sentences")))
 
+def phone_db(folder, sessions, drafts=(), corrections=()):
+    """A phone telemetry file with only the columns the import reads.
+
+    A session is (id, started, final text, message id[, letter taps, origin, package, ended]); without
+    a tap count it has one tap per letter of its text."""
+    db = folder / "phone.db"
+    con = sqlite3.connect(db)
+    con.executescript("""
+        CREATE TABLE typing_sessions(id, started_at_ms, ended_at_ms, app_package, session_origin, final_text,
+                                     message_id, input_type, auto_cap_enabled);
+        CREATE TABLE draft_commits(id, session_id, ts_ms, message_id, trigger, text);
+        CREATE TABLE key_events(session_id, event_type, key_label);
+        CREATE TABLE correction_events(session_id, ts_ms, kind, before_word, after_word, outcome);
+    """)
+    for sid, started, text, mid, *rest in sessions:
+        taps, origin, package, ended = (*rest, *(None, "organic", "com.example.mail", None)[len(rest):])
+        con.execute("INSERT INTO typing_sessions VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1)",
+                    (sid, started, ended or started + 1, package, origin, text, mid))
+        taps = mod.letters(text) if taps is None else taps
+        con.executemany("INSERT INTO key_events VALUES (?, 'tap', 'e')", [(sid,)] * taps)
+    for row_id, sid, mid, trigger, text in drafts:
+        con.execute("INSERT INTO draft_commits VALUES (?, ?, NULL, ?, ?, ?)", (row_id, sid, mid, trigger, text))
+    for sid, kind, before, after in corrections:
+        con.execute("INSERT INTO correction_events VALUES (?, 1, ?, ?, ?, 'applied')", (sid, kind, before, after))
+    con.commit()
+    con.close()
+    return db
+
+
+def pc_db(folder, texts=(), edits=()):
+    db = folder / "pc.db"
+    con = sqlite3.connect(db)
+    con.execute("CREATE TABLE typing_sessions(id INTEGER PRIMARY KEY, started_at_us, reconstructed_text)")
+    con.execute("CREATE TABLE edit_episodes(ts_us, word_before_erase, retyped_word)")
+    con.executemany("INSERT INTO typing_sessions(started_at_us, reconstructed_text) VALUES (1000, ?)",
+                    [(t,) for t in texts])
+    con.executemany("INSERT INTO edit_episodes VALUES (1000, ?, ?)", edits)
+    con.commit()
+    con.close()
+    return db
+
+
 class BackfillPersonalDictTest(unittest.TestCase):
     def test_extract_contact_tokens_filters_noise_and_keeps_mixed_case(self):
         tokens = mod.extract_contact_tokens([
@@ -98,21 +140,17 @@ class BackfillPersonalDictTest(unittest.TestCase):
         hunspell_cap = {"california", "github"}
         common_names_lower = {"brian", "sarah", "kowalski", "will", "may"}
 
-        pc_docs = [
-            doc("pc:1", ["testing", "fuseki", "mcphee", "tnas", "unplugged", "keybaord", "with", "Brian"]),
-            doc("pc:2", ["deploying", "fuseki", "mcphee", "tnas", "keybaord", "with", "Brian"]),
-            doc("pc:3", ["updated", "fuseki", "mcphee", "tnas", "with", "Brian"]),
-        ]
         phone_docs = [
-            doc("ph:1", ["fuseki", "shoudl", "typooo"]),
-            doc("ph:2", ["shoudl", "typooo"]),
+            doc("ph:1", ["testing", "fuseki", "mcphee", "tnas", "unplugged", "keybaord", "with", "Brian"]),
+            doc("ph:2", ["deploying", "fuseki", "and", "mcphee", "on", "tnas", "keybaord", "for", "Brian"]),
+            doc("ph:3", ["updated", "fuseki", "now", "shoudl", "typooo"]),
+            doc("ph:4", ["shoudl", "typooo"]),
         ]
         gmail_docs = [
-            doc("gm:1", ["Hi", "Sarah", "check", "tailscale", "and", "fuseki"]),
-            doc("gm:2", ["Hi", "Sarah", "tailscale", "looks", "great"]),
+            doc("gm:1", ["Hi", "Sarah", "check", "tailscale", "and", "fuseki", "with", "Brian"]),
+            doc("gm:2", ["Hi", "Sarah", "tailscale", "looks", "great", "Brian", "said"]),
         ]
         plan = mod.classify_candidates(
-            pc_docs=pc_docs,
             phone_docs=phone_docs,
             gmail_docs=gmail_docs,
             gmail_recipient_names=["Katarzyna", "Will"],
@@ -166,12 +204,12 @@ class BackfillPersonalDictTest(unittest.TestCase):
         def docs(prefix, texts):
             return [(f"{prefix}:{i}", *mod.tokenize_clean_prose(t, caps)) for i, (t, caps) in enumerate(texts)]
         s = "sentences"
-        pc = docs("pc", [("Done. Zorvexa works", s), ("We met. Zorvexa was there", s), ("I met Kelbrinx today", s),
-                         ("and Kelbrinx too", s), ("McFlurb opened. McFlurb closed", s),
-                         ("Later.\nMcFlurb again", s)])
         gmail = docs("gm", [("Hi.\nZorvexa is fine", s), ("with Kelbrinx again", s), ("McFlurb again", s)])
-        phone = docs("ph", [("Notes On Quillonx", "words"), ("Quillonx Plans", "words"), ("the quillonx day", s)])
-        plan = mod.classify_candidates(pc, phone, gmail, [], ["the"], {"the"}, set(), set())
+        phone = docs("ph", [("Done. Zorvexa works", s), ("We met. Zorvexa was there", s), ("I met Kelbrinx today", s),
+                            ("and Kelbrinx too", s), ("McFlurb opened. McFlurb closed", s),
+                            ("Later.\nMcFlurb again", s), ("Notes On Quillonx", "words"), ("Quillonx Plans", "words"),
+                            ("the quillonx day", s)])
+        plan = mod.classify_candidates(phone, gmail, [], ["the"], {"the"}, set(), set())
         words = {r["word"].lower(): r["word"] for r in plan["custom_words"]}
         self.assertEqual("zorvexa", words["zorvexa"])
         self.assertEqual("Kelbrinx", words["kelbrinx"])
@@ -180,24 +218,100 @@ class BackfillPersonalDictTest(unittest.TestCase):
 
     def test_phone_messages_use_latest_revision_and_do_not_duplicate_session_mirrors(self):
         with tempfile.TemporaryDirectory() as temp:
-            db = Path(temp) / "synthetic.db"
-            con = sqlite3.connect(db)
-            con.executescript("""
-                CREATE TABLE draft_commits(id, session_id, message_id, trigger, text);
-                CREATE TABLE typing_sessions(id, started_at_ms, final_text, message_id, input_type, auto_cap_enabled);
-                INSERT INTO draft_commits VALUES
-                (1, 5, 'msg', 'enter_send', 'kept removed'),
-                (2, 6, 'msg', 'session_close_unsent', 'kept'),
-                (3, 7, NULL, 'session_close', 'legacy'),
-                (4, 8, NULL, 'enter_send', 'sent'),
-                (5, 8, NULL, 'session_close', 'sent');
-                INSERT INTO typing_sessions VALUES
-                (5, 10, 'kept removed ', 'msg', 1, 1), (6, 20, 'kept', 'msg', 1, 1), (7, 30, 'legacy', NULL, 1, 1),
-                (8, 40, 'sent', NULL, 1, 1), (9, 50, 'continued outdated', 'next', 1, 1), (10, 60, 'continued', 'next', 1, 1);
-            """)
-            con.close()
-            docs = mod.mine_phone_telemetry(db)
+            db = phone_db(Path(temp), sessions=[
+                (5, 10, "kept removed ", "msg"), (6, 20, "kept", "msg"), (7, 30, "legacy", None),
+                (8, 40, "sent", None), (9, 50, "continued outdated", "next"), (10, 60, "continued", "next")],
+                drafts=[(1, 5, "msg", "enter_send", "kept removed"), (2, 6, "msg", "session_close_unsent", "kept"),
+                        (3, 7, None, "session_close", "legacy"), (4, 8, None, "enter_send", "sent"),
+                        (5, 8, None, "session_close", "sent")])
+            docs, _ = mod.mine_phone_telemetry(db)
         self.assertEqual([["kept"], ["legacy"], ["sent"], ["continued"]], [tokens for _, tokens, _ in docs])
+
+    def test_a_phone_text_counts_only_when_the_keyboard_typed_it_in_another_app(self):
+        with tempfile.TemporaryDirectory() as temp:
+            db = phone_db(Path(temp), sessions=[
+                (1, 10, "typed here", "a"),
+                # A reopened document: the field holds far more than was entered.
+                (2, 20, "a long document opened again", "b", 3),
+                # Swiped and dictated words are entered without letter taps.
+                (3, 30, "swiped and dictated words", "c", 0),
+                (4, 40, "the practice board", "d", None, "organic", mod.word_evidence.OWN_PACKAGE),
+                (5, 50, "a playground text", "e", None, "playground")],
+                drafts=[(1, 9, "z", "enter_send", "drafted without a session")],
+                corrections=[(3, "swipe_commit", None, "swiped"), (3, "voice_commit", None, "and dictated words"),
+                             (3, "suggestion_ignored", "x", "unwritten words here")])
+            docs, left_out = mod.mine_phone_telemetry(db)
+        self.assertEqual([["typed", "here"], ["swiped", "and", "dictated", "words"]], [d[1] for d in docs])
+        self.assertEqual({"no_session": {"texts": 1, "words": 4}, "practice_or_own_app": {"texts": 2, "words": 6},
+                          "spans_the_window": {"texts": 0, "words": 0},
+                          "more_letters_than_entered": {"texts": 1, "words": 5}}, left_out)
+
+    def test_a_message_typed_across_the_cutoff_is_in_neither_window(self):
+        with tempfile.TemporaryDirectory() as temp:
+            db = phone_db(Path(temp), sessions=[
+                (1, 100, "before the cutoff", "a", None, "organic", "app", 150),
+                (2, 180, "across the cutoff", "b", None, "organic", "app", 250),
+                (3, 300, "after the cutoff", "c", None, "organic", "app", 350),
+                (4, 120, "continued later", "d", None, "organic", "app", 130),
+                (5, 400, "continued later on", "d", None, "organic", "app", 410)])
+            before, left_before = mod.mine_phone_telemetry(db, (0, 200))
+            after, left_after = mod.mine_phone_telemetry(db, (200, 2**62))
+        self.assertEqual([["before", "the", "cutoff"]], [d[1] for d in before])
+        self.assertEqual([["after", "the", "cutoff"]], [d[1] for d in after])
+        self.assertEqual({"texts": 2, "words": 6}, left_before["spans_the_window"])
+        self.assertEqual({"texts": 2, "words": 6}, left_after["spans_the_window"])
+
+    def test_corrections_made_in_practice_do_not_count(self):
+        with tempfile.TemporaryDirectory() as temp:
+            phone = phone_db(Path(temp), sessions=[
+                (1, 10, "x", "a"), (2, 20, "y", "b", None, "playground")],
+                corrections=[(1, "tap_suggestion_accepted", "wrold", "world"),
+                             (2, "tap_suggestion_accepted", "wrold", "world"),
+                             (2, "backward_fix_accepted", "teh", "the")])
+            pc = pc_db(Path(temp), edits=[("hte", "the")])
+            corrected = mod.word_evidence.load_hand_corrections(pc, phone)
+        self.assertEqual({"wrold": 1, "hte": 1}, dict(corrected))
+
+    def test_the_phones_rule_for_ordinary_typing_is_the_apps_own(self):
+        kotlin = (mod.REPO_ROOT / "app/src/main/java/com/fuseki/mcpheekeyboard/telemetry/TelemetryStore.kt").read_text()
+        self.assertIn("\"(COALESCE($alias.session_origin, '$SESSION_ORIGIN_ORGANIC') = '$SESSION_ORIGIN_ORGANIC'\" +", kotlin)
+        self.assertIn("\" AND COALESCE($alias.app_package, '') != '$ownPackage')\"", kotlin)
+        self.assertIn('const val SESSION_ORIGIN_ORGANIC = "organic"', kotlin)
+        self.assertIn(f'"{mod.word_evidence.OWN_PACKAGE}"', (mod.REPO_ROOT / "app/build.gradle.kts").read_text())
+
+    def test_nothing_typed_on_the_computer_reaches_the_phone(self):
+        sent = []
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp) / "private"
+            phone = phone_db(Path(temp), sessions=[(1, 10, "the door opens", "a"), (2, 20, "a door shuts", "b")])
+            # The recorder logs every key, so a passphrase reads like any sentence.
+            pc = pc_db(Path(temp), texts=["correct horse battery staple\nthe door opens", "glimmerbox zorvexa now"] * 3,
+                       edits=[("glimerbox", "glimmerbox")])
+            with mock.patch.object(mod, "apply_to_device", lambda payload, *a, **k: sent.append(payload) or {}), \
+                    mock.patch("builtins.print"):
+                self.assertEqual(0, mod.main(["--pc-db", str(pc), "--phone-db", str(phone), "--out-dir", str(out),
+                                              "--gmail-sent-max", "0", "--apply"]))
+            plan = json.loads((out / "latest-plan.json").read_text())
+        payload = json.loads(sent[0])
+        self.assertEqual(({}, []), (payload["word_counts"], payload["pair_counts"]))
+        self.assertEqual([], payload["words"])
+        everything = {row.get("word") or row.get("display") for key in ("custom_words", "contact_names", "rejected",
+                                                                        "covered") for row in plan[key]}
+        self.assertFalse({"horse", "battery", "staple", "glimmerbox", "zorvexa"} & everything)
+
+    def test_mail_is_split_by_when_it_was_sent(self):
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(mod.subprocess, "run") as run:
+            cache = Path(temp) / "gmail-sent-cache.json"
+            cache.write_text(json.dumps({"query": mod.GMAIL_SENT_QUERY, "fetched_at_ms": 1, "messages": [
+                {"id": "m1", "internalDate": "100", "payload": {}, "snippet": "early glimmerbox"},
+                {"id": "m2", "internalDate": "300", "payload": {}, "snippet": "late zorvexa"},
+                {"id": "m3", "payload": {}, "snippet": "undated quillonx"}]}))
+            everything = mod.mine_gmail_sent(None, cache, refresh=False, now_ms=2)
+            early = mod.mine_gmail_sent(None, cache, refresh=False, now_ms=2, window=(0, 200))
+            run.assert_not_called()
+        self.assertEqual(3, len(everything[0]))
+        self.assertEqual([["early", "glimmerbox"]], [d[1] for d in early[0]])
+        self.assertEqual((1, 1), (early[2]["messages_without_send_time"], early[2]["messages_used"]))
 
     def test_phone_evidence_typos_names_and_acronyms(self):
         vocabulary = (["design", "porter"], {"design", "porter", "same", "phrase", "the", "with", "hello"}, set(), set())
@@ -205,8 +319,8 @@ class BackfillPersonalDictTest(unittest.TestCase):
         phone = [doc(str(i), [context, "glimmerbox", other, "typoxz", "phrase", "teh"])
                  for i, (context, other) in enumerate([("new", "door"), ("our", "wall"), ("the", "roof")])]
         phone += [doc("d%d" % i, ["same", "designn", "phrase"]) for i in range(3)]
-        pc = [doc("pc1", ["the", "Norter", "plx"]), doc("pc2", ["with", "norter", "plx"])]
-        plan = mod.classify_candidates(pc, phone, [doc("gm1", ["hello", "Norter", "plx"])], [], *vocabulary)
+        phone += [doc("p1", ["the", "Norter", "plx", "won"]), doc("p2", ["with", "norter", "and", "plx"])]
+        plan = mod.classify_candidates(phone, [doc("gm1", ["hello", "Norter", "plx"])], [], *vocabulary)
         self.assertEqual({"Norter", "plx", "glimmerbox"},
                          {r["word"] for r in plan["custom_words"]} & {"Norter", "plx", "glimmerbox", "typoxz", "designn"})
         reasons = {r["word"]: r["reason"] for r in plan["rejected"]}
@@ -214,21 +328,21 @@ class BackfillPersonalDictTest(unittest.TestCase):
         self.assertEqual("known_typo_or_noise", reasons["teh"])
         self.assertEqual("too_few_uses", reasons["designn"])
 
-    def test_a_slip_from_a_more_frequent_word_is_rejected_even_when_typed_on_both_devices(self):
+    def test_a_slip_from_a_more_frequent_word_is_rejected_even_when_typed_on_both_phone_and_mail(self):
         ctx = ["alder", "birch", "cedar", "maple", "larch", "aspen", "rowan", "hazel"]
-        pc = [doc(f"pc{i}", [c, "thread", "ok"]) for i, c in enumerate(ctx)]
-        pc += [doc("pa", ["alder", "therad", "birch"]), doc("pb", ["cedar", "therad", "maple"])]
-        phone = [doc("ph", ["larch", "therad", "aspen"])]
-        # A word one letter from a dictionary word he does not type is his own word.
-        pc += [doc("pc", ["rowan", "sparkline", "hazel"]), doc("pd", ["hazel", "sparkline", "rowan"])]
-        plan = mod.classify_candidates(pc, phone, [], [], ["thread"], {"thread", "sparkling", *ctx}, set(), set())
+        phone = [doc(f"ph{i}", [c, "thread", r]) for i, (c, r) in enumerate(zip(ctx, reversed(ctx)))]
+        phone += [doc("pa", ["alder", "therad", "birch"]), doc("pb", ["cedar", "therad", "maple"])]
+        mail = [doc("gm", ["larch", "therad", "aspen"])]
+        # A word one letter from a dictionary word the writer does not type is the writer's own word.
+        phone += [doc("pc", ["rowan", "sparkline", "hazel"]), doc("pd", ["hazel", "sparkline", "rowan"])]
+        plan = mod.classify_candidates(phone, mail, [], ["thread"], {"thread", "sparkling", *ctx}, set(), set())
         reasons = {r["word"]: r["reason"] for r in plan["rejected"]}
         self.assertEqual("slip_of_thread", reasons["therad"])
         self.assertIn("sparkline", {r["word"] for r in plan["custom_words"]})
 
     def test_the_broad_list_and_hand_corrections_decide_single_uses(self):
         once = [doc("ph", ["alder", "lifecycle", "birch", "zorvexa", "cedar", "borked", "maple"])]
-        plan = mod.classify_candidates([], once, [], [], [], {"alder", "birch", "cedar", "maple"}, set(), set(),
+        plan = mod.classify_candidates(once, [], [], [], {"alder", "birch", "cedar", "maple"}, set(), set(),
                                        hand_corrections=collections.Counter({"borked": 1}),
                                        broad_list=frozenset({"lifecycle", "borked"}))
         self.assertEqual({"lifecycle"}, {r["word"] for r in plan["custom_words"]})
@@ -239,26 +353,12 @@ class BackfillPersonalDictTest(unittest.TestCase):
     def test_repeated_own_capitals_outweigh_a_frequent_neighbor(self):
         texts = ["the space here", "a space there", "one space now", "my space too", "big space yes",
                  "about SpaceX launches", "when SpaceX lands"]
-        docs = [(f"pc{i}", *mod.tokenize_clean_prose(t, "sentences")) for i, t in enumerate(texts)]
-        plan = mod.classify_candidates(docs, [], [], [], ["space"], {"space"}, set(), set())
+        docs = [(f"ph{i}", *mod.tokenize_clean_prose(t, "sentences")) for i, t in enumerate(texts)]
+        plan = mod.classify_candidates(docs, [], [], ["space"], {"space"}, set(), set())
         self.assertIn("SpaceX", {r["word"] for r in plan["custom_words"]})
 
-    def test_a_word_alone_on_its_line_or_field_never_counts(self):
-        with tempfile.TemporaryDirectory() as temp:
-            db = Path(temp) / "pc.db"
-            con = sqlite3.connect(db)
-            con.execute("CREATE TABLE typing_sessions(id, started_at_us, reconstructed_text)")
-            con.execute("INSERT INTO typing_sessions VALUES (1, 5000, ?)",
-                        ("open the door\nhunterpass\nsome user\thunterfield\t\nThen close it",))
-            con.commit()
-            con.close()
-            docs = mod.mine_pc_telemetry(db)
-            self.assertEqual([], mod.mine_pc_telemetry(db, (6, 100)))
-        self.assertEqual([["open", "the", "door", "some", "user", "Then", "close", "it"]], [d[1] for d in docs])
-        self.assertEqual({5}, set(docs[0][2]))
-
     def test_the_payload_holds_counts_of_accepted_words_only(self):
-        docs = [doc("pc1", ["the", "glimmerbox", "opens", "qqtypo", "the", "glimmerbox"])]
+        docs = [doc("gm1", ["the", "glimmerbox", "opens", "qqtypo", "the", "glimmerbox"])]
         plan = {"covered": [{"word": "the"}, {"word": "opens"}], "custom_words": [{"word": "GlimmerBox"}],
                 "contact_names": []}
         self.assertEqual({"version": 1, "words": ["GlimmerBox"],
@@ -279,7 +379,7 @@ class BackfillPersonalDictTest(unittest.TestCase):
             path.write_text(json.dumps({"contact_names": ["bad,entry"]}))
             with self.assertRaises(ValueError):
                 mod.load_overrides(path)
-        plan = mod.classify_candidates([], [], [], ["Glorp", "QXZ"], [], set(), set(), set(), decisions)
+        plan = mod.classify_candidates([], [], ["Glorp", "QXZ"], [], set(), set(), set(), decisions)
         self.assertEqual({"Teh", "QXZ"}, {r["word"] for r in plan["custom_words"]})
         self.assertEqual(["O'Example"], [r["display"] for r in plan["contact_names"]])
         self.assertEqual(["glorp"], [r["word"] for r in plan["rejected"]])
@@ -290,7 +390,7 @@ class BackfillPersonalDictTest(unittest.TestCase):
         words += "combinable autocompleter vibecoders lockin botlike calc doze slay gunk cron nav desc WIP pho".split()
         words += "GPT BTW FYI HTML SSH GitHub Kubernetes haha zram".split()
         noise = ["qzx" + a + b for a in "abcdefghijklmno" for b in "abcdefghijklmno"]
-        plan = mod.classify_candidates([], [doc("ph", words + noise)], [], [],
+        plan = mod.classify_candidates([doc("ph", words + noise)], [], [],
                                        *mod.load_bundled_dictionaries(mod.ASSETS_DIR))
         self.assertEqual({w.lower() for w in words}, {r["word"] for r in plan["covered"]})
         self.assertEqual(set(noise), {r["word"] for r in plan["rejected"]})

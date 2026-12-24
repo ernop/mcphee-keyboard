@@ -1535,13 +1535,22 @@ class KeyboardService :
         latestDictSummary = dictSummaryFromKnowledge(latestPersonalKnowledge)
         serviceScope.launch {
             pkStore.state.collectLatest { snap ->
-                val countsChanged = snap.typedCountsImportedAtMs != latestPersonalKnowledge.typedCountsImportedAtMs
+                val previous = latestPersonalKnowledge
                 latestPersonalKnowledge = snap
                 latestDictSummary = dictSummaryFromKnowledge(snap)
                 resetAnalysisDedupe()
                 scheduleSuggestionRefresh(delayMs = 0L)
                 renderUi()
-                if (countsChanged) refreshTouchCalibrationAsync(force = true)
+                // The model counts a word's uses only while the word is known, so a new word, name or
+                // import of counts rebuilds it from this revision.
+                if (
+                    snap.customWords != previous.customWords ||
+                    snap.contactNames != previous.contactNames ||
+                    snap.ignoredWords != previous.ignoredWords ||
+                    snap.typedCounts != previous.typedCounts
+                ) {
+                    refreshTouchCalibrationAsync(force = true)
+                }
             }
         }
         val configStore = LlmConfigStore(this)
@@ -5592,7 +5601,8 @@ class KeyboardService :
         if (activeTrainerSpec?.freezeCalibration == true) return
         val mode = prefsStore.touchAdaptMode
         val repo = telemetryRepository ?: return
-        val knowledge = personalKnowledgeStore ?: return
+        // The model is built from the saved words, once they are loaded.
+        if (personalKnowledgeStore == null) return
         if (!isUserUnlocked()) return
         val now = SystemClock.uptimeMillis()
         if (
@@ -5606,6 +5616,8 @@ class KeyboardService :
             return
         }
         val suggester = SwipeEngineHolder.suggesterOrNull()
+        // Words and counts of one revision: the suggester's own lists may not have it yet.
+        val knowledge = latestPersonalKnowledge
         val design = prefsStore.qwertyDesign
         val heightPreset = prefsStore.heightPreset
         val designGeom = KeyboardLayout.computeKeyGeometry(design)
@@ -5628,8 +5640,12 @@ class KeyboardService :
             val loadedPersonal = if (suggester != null) {
                 try {
                     repo.loadPersonalTypingModel(
-                        isVerifiedWord = suggester::isVerifiedWord,
-                        typedElsewhere = knowledge::typedCounts,
+                        isVerifiedWord = suggester.verifiedWordCheck(
+                            customWords = knowledge.customWords.values,
+                            ignoredWords = knowledge.ignoredWords,
+                            contactNames = knowledge.contactNames.values,
+                        ),
+                        typedElsewhere = knowledge.typedCounts,
                     )
                 } catch (ce: CancellationException) {
                     throw ce

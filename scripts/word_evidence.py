@@ -34,6 +34,14 @@ _KEY = {ch: (x + (0.0, 0.25, 0.75)[y], y) for y, row in enumerate(_ROWS) for x, 
 # words the keyboard does not know.
 _PHONE_HAND_KINDS = ("tap_suggestion_accepted", "backward_fix_accepted", "backward_alt_accepted",
                      "issue_chip_accepted", "panel_fix_accepted")
+OWN_PACKAGE = "com.fuseki.mcpheekeyboard"
+
+
+def organic_session(alias: str) -> str:
+    """SQL condition: the phone session `alias` is ordinary typing in another app, the phone's own rule
+    (`TelemetryStore.organicSession`). Practice in the app and its playground are left out."""
+    return (f"(COALESCE({alias}.session_origin, 'organic') = 'organic'"
+            f" AND COALESCE({alias}.app_package, '') != '{OWN_PACKAGE}')")
 
 
 def load_broad_list(path: Path = BROAD_LIST) -> Set[str]:
@@ -109,7 +117,8 @@ def load_hand_corrections(
 ) -> Counter[str]:
     """How often each lowercase spelling was erased and retyped, or replaced by a tapped suggestion.
 
-    `window` is the first millisecond and the one after the last."""
+    Only ever evidence against a spelling, so the computer's keystrokes may supply it (see the source
+    rule in backfill-personal-dict.py). `window` is the first millisecond and the one after the last."""
     out: Counter[str] = collections.Counter()
     con = sqlite3.connect(f"file:{pc_db}?mode=ro", uri=True)
     try:
@@ -123,21 +132,22 @@ def load_hand_corrections(
     try:
         marks = ",".join("?" * len(_PHONE_HAND_KINDS))
         for before, after in con.execute(
-                f"SELECT before_word, after_word FROM correction_events WHERE kind IN ({marks}) "
-                "AND outcome = 'applied' AND ts_ms >= ? AND ts_ms < ?", (*_PHONE_HAND_KINDS, *window)):
+                "SELECT c.before_word, c.after_word FROM correction_events c "
+                f"JOIN typing_sessions s ON s.id = c.session_id WHERE c.kind IN ({marks}) "
+                f"AND c.outcome = 'applied' AND {organic_session('s')} AND c.ts_ms >= ? AND c.ts_ms < ?",
+                (*_PHONE_HAND_KINDS, *window)):
             _add_correction(out, before, after)
     finally:
         con.close()
     return out
 
 
-def independent_uses(pc_docs: Set[str], other_contexts: Set[Tuple[Optional[str], Optional[str]]]) -> int:
-    """PC sessions, plus phone and mail uses that differ in both the word before and the word after.
+def independent_uses(contexts: Set[Tuple[Optional[str], Optional[str]]]) -> int:
+    """Uses that differ in both the word before and the word after.
 
     The phone saves a draft many times while it is written, and an automatic mail repeats itself, so
     the same neighbor again may be the same typing again."""
-    return len(pc_docs) + min(len({left for left, _ in other_contexts}),
-                              len({right for _, right in other_contexts}))
+    return min(len({left for left, _ in contexts}), len({right for _, right in contexts}))
 
 
 def rejection_reason(

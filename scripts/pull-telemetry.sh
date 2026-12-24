@@ -4,7 +4,7 @@
 # One `content read` stream from TelemetrySnapshotProvider: a status header, then the snapshot
 # bytes. The phone removes the snapshot's file name before sending, so concurrent or interrupted
 # pulls cannot remove each other's data and nothing is left on the phone to clean up.
-# Afterwards the accepted words and the counts of words typed on this computer go to the phone
+# Afterwards the accepted words and the counts of words in sent mail go to the phone
 # (`backfill-personal-dict.py --apply`); `--no-word-sync` leaves the phone unchanged.
 set -euo pipefail
 

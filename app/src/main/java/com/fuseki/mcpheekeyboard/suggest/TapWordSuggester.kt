@@ -269,6 +269,24 @@ class TapWordSuggester private constructor(
         ignoredWords: Collection<String>,
         contactNames: Collection<String> = emptyList(),
     ) {
+        userOverlay = userOverlayOf(customWords, ignoredWords, contactNames)
+    }
+
+    /** [isVerifiedWord] for the given lists rather than those in use, to build a model of one revision. */
+    fun verifiedWordCheck(
+        customWords: Collection<String>,
+        ignoredWords: Collection<String>,
+        contactNames: Collection<String>,
+    ): (String) -> Boolean {
+        val overlay = userOverlayOf(customWords, ignoredWords, contactNames)
+        return { isVerifiedWord(it, overlay) }
+    }
+
+    private fun userOverlayOf(
+        customWords: Collection<String>,
+        ignoredWords: Collection<String>,
+        contactNames: Collection<String>,
+    ): UserOverlay {
         val customMap = LinkedHashMap<String, String>(customWords.size)
         for (raw in customWords) {
             val trimmed = raw.trim()
@@ -292,7 +310,7 @@ class TapWordSuggester private constructor(
             contactLowerMap.putIfAbsent(low, trimmed)
             contactLettersMap.putIfAbsent(letters, trimmed)
         }
-        userOverlay = UserOverlay(customMap, ignoredSet, contactLowerMap, contactLettersMap)
+        return UserOverlay(customMap, ignoredSet, contactLowerMap, contactLettersMap)
     }
 
     /** Literal recognition outside the indexed length range of the tap decoder. */
@@ -307,10 +325,11 @@ class TapWordSuggester private constructor(
     }
 
     // Rebuilding the model and showing "+ word" must not treat inferred words as explicit saves.
-    internal fun isVerifiedWord(rawWord: String): Boolean {
+    internal fun isVerifiedWord(rawWord: String): Boolean = isVerifiedWord(rawWord, userOverlay)
+
+    private fun isVerifiedWord(rawWord: String, overlay: UserOverlay): Boolean {
         if (rawWord.isEmpty()) return false
         val lower = rawWord.replace('\u2019', '\'').lowercase(Locale.US)
-        val overlay = userOverlay
         return entryByLower[lower]?.let { !it.ambiguous || (it.isProperNoun && it.display == rawWord) } == true ||
             overlay.customLowerToDisplay.containsKey(lower) ||
             overlay.contactLowerToDisplay.containsKey(lower) ||
@@ -615,6 +634,10 @@ class TapWordSuggester private constructor(
             personal = model,
             cal = calibratedCenters,
         )
+        // On merged keys the typed letters are one reading of the keys pressed, and 2c scores every
+        // reading. A saved or learned spelling equal to them then earns no bonus for being typed.
+        val rawIsOneReading = ctx.cal.geometry.hasMergedKeys && lower.length in 2..MAX_SPATIAL_LEN &&
+            lower.all { it in 'a'..'z' } && lower.any { ctx.cal.geometry.isMergedChar(it) }
 
         val cands = LinkedHashMap<String, ScoredCand>(24)
         // The casing the user's accepts show for the word this typo is learned to mean (2b). It writes
@@ -797,7 +820,7 @@ class TapWordSuggester private constructor(
         }
 
         // 2c. Merged-key & k-way superkey zero-cost exact disambiguation (q·w, w·e, a·q, i·j, o·k, y·u, z·x, y·u·h, j·q·x·z)
-        if (ctx.cal.geometry.hasMergedKeys && lower.length in 2..MAX_SPATIAL_LEN && lower.all { it in 'a'..'z' }) {
+        if (rawIsOneReading) {
             addMergedKeyExactCandidates(
                 rawWord = rawWord,
                 lower = lower,
@@ -983,7 +1006,7 @@ class TapWordSuggester private constructor(
             learnedDisp != rawWord &&
             learnedDisp.any { it.isUpperCase() } &&
             !isAllCaps
-        if (learned) {
+        if (learned && !rawIsOneReading) {
             val disp = learnedDisp?.let { styleCandidate(rawWord, it) } ?: rawWord
             push(
                 disp,
@@ -999,7 +1022,7 @@ class TapWordSuggester private constructor(
             customMatch != rawWord &&
             customMatch.any { it.isUpperCase() } &&
             !isAllCaps
-        if (customMatch != null) {
+        if (customMatch != null && !rawIsOneReading) {
             val styledCustom = styleCandidate(rawWord, customMatch)
             push(
                 styledCustom,
@@ -1210,8 +1233,11 @@ class TapWordSuggester private constructor(
         val isCaseRestoreTop = (needsCustomCaseRestore || needsLearnedCaseRestore) &&
             top.normLower == lower &&
             top.display != rawWord
+        // A saved spelling among the readings of merged keys protects itself, not the keys: another
+        // reading that wins is written.
+        val isOtherReading = top.isMergedExact && top.normLower != lower
         val canAutoCommitBase = !isAllCaps &&
-            (!isUserWord || isCaseRestoreTop) &&
+            (!isUserWord || isCaseRestoreTop || isOtherReading) &&
             !sessionReverted.contains(lower)
         val topAuto = if (!canAutoCommitBase || !top.autoEligible) {
             false
@@ -1336,12 +1362,14 @@ class TapWordSuggester private constructor(
         val len = lower.length
 
         // 1. Personal custom dictionary words (e.g., "SpaceX", "McPhee", "Fuseki") — dynamically scored
-        //    with personal unigram/bigram/context boosts instead of a flat constant.
+        //    with personal unigram/bigram/context boosts. A saved word the lexicon has keeps its own
+        //    frequency, so saving it does not outrank a commoner word the same keys spell.
         for ((cLow, cDisp) in overlay.customLowerToDisplay) {
             if (cLow.length == len && matchesMergedWord(cLow, lower, geom)) {
-                val score = lmBits(CUSTOM_WORD_RANK, -1, cLow, ctx) - 2.6f
+                val lex = entryByLower[cLow]
+                val score = lmBits(lex?.rank ?: CUSTOM_WORD_RANK, lex?.wordId ?: -1, cLow, ctx) - 2.6f
                 val styled = styleCandidate(rawWord, cDisp)
-                val autoEligible = !isUserWord || (cLow == lower && styled != rawWord && cDisp.any { it.isUpperCase() })
+                val autoEligible = cLow != lower || !isUserWord || (styled != rawWord && cDisp.any { it.isUpperCase() })
                 pushMerged(styled, TapSuggestion.Kind.CORRECTION, score, autoEligible, false)
             }
         }
@@ -1365,7 +1393,7 @@ class TapWordSuggester private constructor(
             val score = lmBits(CONTACT_NAME_RANK, -1, cLetters, ctx) - 2.6f
             val styled = styleCandidate(rawWord, cDisp)
             val kind = if (cLetters == lower && styled == rawWord) TapSuggestion.Kind.LITERAL else TapSuggestion.Kind.CORRECTION
-            val autoEligible = !isUserWord && (cLetters != lower || styled != rawWord)
+            val autoEligible = cLetters != lower || (!isUserWord && styled != rawWord)
             pushMerged(styled, kind, score, autoEligible, true)
         }
 
@@ -1386,7 +1414,7 @@ class TapWordSuggester private constructor(
                     val score = lmBits(entry.rank, entry.wordId, w, ctx) - 2.6f
                     val styled = styleCandidate(rawWord, entry.display)
                     val kind = if (w == lower && styled == rawWord) TapSuggestion.Kind.LITERAL else TapSuggestion.Kind.CORRECTION
-                    val autoEligible = !isUserWord && (w != lower || (entry.isPersonName && styled != rawWord))
+                    val autoEligible = w != lower || (!isUserWord && entry.isPersonName && styled != rawWord)
                     pushMerged(styled, kind, score, autoEligible, false)
                 }
             }

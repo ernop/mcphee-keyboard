@@ -14,7 +14,7 @@ import kotlin.math.ln
 /**
  * Pure-Kotlin on-device personal language, proper-noun, collision-preference, and error model
  * trained strictly from the user's own organic typing: this phone's telemetry, plus counts of the
- * words the user typed on the computer ([Builder.addTypedElsewhere]).
+ * words the user wrote in sent mail ([Builder.addTypedElsewhere]).
  *
  * Verified words train unigrams and bigrams. Unknown words (including mixed-case proper nouns like
  * `SpaceX` and hyphenated/alphanumeric terms like `GPT-6`) need three independent sessions, plus

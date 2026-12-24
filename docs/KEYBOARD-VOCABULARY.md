@@ -47,8 +47,8 @@ never treats its own candidates as explicit saves. Neither tap nor swipe offers
 an ignored spelling from the contact or learned lists. A bundled dictionary word
 stays available in both even when ignored.
 
-`python3 scripts/backfill-personal-dict.py` previews a private import from the computer's
-typing records, the last phone pull and sent mail. Sent mail is whatever was fetched before;
+`python3 scripts/backfill-personal-dict.py` previews a private import from the last phone pull and
+sent mail. Sent mail is whatever was fetched before;
 `--gmail-sent-max N` fetches more when the private cache holds fewer than N messages, and
 `--gmail-refresh` picks up newly sent mail. The script counts the latest revision per phone
 message, keeps separate sends distinct and ignores duplicate closing snapshots.
@@ -58,14 +58,31 @@ updates the phone (`--no-word-sync` leaves it unchanged). The phone receives:
 
 - the accepted words, which replace those of the previous import. Words saved on the phone stay,
   and a word removed on the phone is not imported again unless it is saved there by hand.
-- how often each known or accepted word, and each pair of them in a row, was typed on the
-  computer and in mail. `PersonalTypingModel` adds these to the phone's own counts. No sentence
-  and no rejected spelling is sent.
+- how often each known or accepted word, and each pair of them in a row, was written in sent
+  mail. `PersonalTypingModel` adds these to the phone's own counts. No sentence and no rejected
+  spelling is sent.
+
+The phone rebuilds its model from one snapshot of the saved words, names and imported counts
+whenever any of them changes, so a count is never dropped for a word the model does not know yet.
 
 `--remove-word WORD` and `--save-word WORD` only edit the words saved on the phone, as if done by
-hand there: a removed word is not imported again, and a saved one keeps the given capitals.
+hand there: a removed word is not imported again, and a saved one keeps the given capitals. The
+phone checks the whole request first (each removal names a saved word, each save is one word) and
+then applies it in one transaction. A removal is remembered even when it arrives, by a style bundle,
+before the import that would add the word.
 
-A word alone on its line, or alone between tabs, is never evidence, never counted and never sent.
+Only phone and mail text vouches for a word or a count. The phone never records a password,
+incognito or no-learning field, and sent mail went to another person. The computer's recorder logs
+every key, passwords included, and records nothing that tells a password prompt from prose: a
+passphrase typed with spaces reads like any sentence. Nothing typed on the computer therefore
+reaches the phone; its erased-and-retyped words count only against the word erased.
+
+A phone text counts when it was typed in another app (the phone's own rule for its model, so not
+in the app's playground or practice) and the keyboard entered at least as many letters as the
+text holds: one per letter key pressed, each swiped word, and what corrections and dictation
+added. A reopened document, a paste and text left untouched do not count. On the pull of
+2026-12-23, 912 texts count; 564 texts (about 51,000 words) hold more letters than were entered,
+and 8 are practice. The plan's summary gives these counts under `phone_left_out`.
 
 ### When a spelling counts as a word
 
@@ -79,8 +96,8 @@ dictionaries lack. In order:
    fingers (swapped, dropped, doubled or adjacent letters), 10 times for any other letter. Being typed
    on both devices is no excuse, since the same slip happens on both. Repeated capitals of its
    own (`SpaceX`) are.
-3. Accepted after 2 independent uses. Phone and mail uses count as independent only when both
-   neighboring words differ, because drafts are saved many times.
+3. Accepted after 2 independent uses. Uses count as independent only when both neighboring
+   words differ, because drafts are saved many times and an automatic mail repeats itself.
 4. Accepted after 1 use when it has 4 or more letters and stands in the broad web frequency list
    (`scripts/data/en-30k-unverified.txt`, the rows the shipped list drops because Hunspell lacks
    them). For these the ratios in rule 2 are 10 times higher.
@@ -89,6 +106,9 @@ The numbers were chosen on spellings from the corpus of 2026-12-23 that an AI ag
 hand (146 words, 109 typos), using the half that starts with a-l and checking on the other half.
 On all of them the rule accepts 100 words and 9 typos; the previous rule accepted 43 and 6. Most
 accepted typos have no more frequent neighbor to give them away. `overrides.json` corrects any of them.
+That check counted each computer session as a use and every phone text. The labels were not kept,
+so it has not been repeated on phone and mail text only. On the pull of 2026-12-23 the rule accepts
+27 words; it accepted 84 with the computer's text and 125 with every phone text as well.
 
 The default private directory is `~/.local/state/mcphee-personal-backfill/`.
 An optional `overrides.json` there takes priority over corpus decisions. A
@@ -111,32 +131,38 @@ and leave existing device entries in place. A Contacts read that fails reports
 
 ## Scoring every typed word
 
-`python3 scripts/score-typed-words.py` types every word of the last `--days` days (phone and
-computer) through the app's Space check, which knows only what was typed before that. It scores words
-outside the dictionaries as their own group and states how many typed words it left out, so a
-word the keyboard lacks lowers the score instead of vanishing from it. Quote this score, not
-one over dictionary words only, when comparing layouts or decoder changes.
+`python3 scripts/score-typed-words.py` types every word of the phone texts of the last `--days`
+days through the app's Space check, which knows only what was typed and sent before that. The texts
+are those the import counts (above); a message typed across the cutoff is in neither part, and mail
+counts as known only when it was sent before the cutoff. It scores words outside the dictionaries as
+their own group and states how many typed words it left out, so a word the keyboard lacks lowers the
+score instead of vanishing from it. Quote this score, not one over dictionary words only, when
+comparing layouts or decoder changes.
 
-**The script does not yet separate typed text from text that was already in the field.** The phone
-records a field's whole content, so one reopened document of 5,600 words entered the first result
-(2026-12-23) four times with 84 taps. That result is withdrawn. The figures below leave out field texts
-with more than 3 letters per tap, dictated ones excepted; that filter was applied by hand and is not in the script.
-
-Result of 2026-12-23 for 3 days: 8,330 words typed, 7,690 scored (92.3%); left out are 437 typos or
-unproven spellings and 203 with an apostrophe. Share of words Space leaves as typed:
+Result of 2026-12-23 for 3 days: 1,956 words in the phone texts that count, 1,852 scored (94.7%);
+left out are 68 typos or unproven spellings and 36 with an apostrophe. Left out whole are 94 texts
+(25,490 words) with more letters than the keyboard entered and 2 practice texts. Share of words
+Space leaves as typed:
 
 | Knowledge | Classic, all | Astra, all | Astra, other words |
 |---|---:|---:|---:|
-| Bundled dictionaries | 99.71% | 96.10% | 10.45% |
-| + accepted words | 99.88% | 96.61% | 79.10% |
-| + phone text | 99.83% | 97.10% | 76.12% |
-| + computer counts | 99.84% | 97.17% | 76.12% |
+| Bundled dictionaries | 99.57% | 96.38% | 0.00% |
+| + accepted words | 99.89% | 96.81% | 72.73% |
+| + phone text | 99.78% | 97.25% | 72.73% |
+| + mail counts | 99.78% | 97.25% | 72.73% |
 
-"Other words" are only 67 uses of 31 accepted words outside the dictionaries; 19 of the 31 could be
+"Other words" are only 11 uses of 6 accepted words outside the dictionaries; 3 of the 6 could be
 accepted from the earlier text. Limits: taps are at key centers with no touch errors, which favors
 boards with small keys; the phone's own corrections are not in the model; which spellings are words is
-judged by the rule above on all the text; no mail was available.
+judged by the rule above on all the text; no mail was available, so the last row repeats the one
+before. The first result of 2026-12-23, which counted a reopened document four times, is withdrawn.
 
-An accepted word that equals the raw letters of a merged board is written without a check, so it can
-displace a common word: on Astra `heh` replaced `hey`. Until that is fixed in `TapWordSuggester`, such
-words belong in `exclude` in `overrides.json`.
+On merged keys the typed letters are one reading of the keys pressed. A saved, ignored or learned
+spelling equal to them is weighed with the other readings before it is protected: another reading
+that wins is written. Replayed over all 9,071 typed phone words with the 125 words the earlier import
+accepted (in sample), this writes 17 to 29 more dictionary words correctly on Astra and the Arc
+boards once the phone text is known, keeps every saved word on Astra and C16E Arc, and loses 2 on C15E Arc.
+A saved word the dictionaries lack still counts as a common word there, so a saved `heh` still wins
+over `hey`. Counting it as a rare word instead wrote 4 more dictionary words on Astra but lost 8 of the
+102 uses of saved words; that was not taken. An accepted word that displaces a common word this way
+belongs in `exclude` in `overrides.json`.
