@@ -68,6 +68,11 @@ The first import of 2026-12-23 also learned from text typed on the computer (bel
 later build removes its words and counts from the phone, and the next import brings back what
 phone and mail text still vouch for. Words saved or removed by hand stay.
 
+The saved words, names, typo fixes, rules and counts are one database on the phone. If SQLite finds it
+damaged, the file stays, as `databases/mcphee_personal_knowledge.damaged-<ms>.db`; Settings lists it,
+and the keyboard goes on with a new one. The next import brings back the accepted words and the
+counts. What was saved by hand is only in the kept file.
+
 `--remove-word WORD` and `--save-word WORD` only edit the words saved on the phone, as if done by
 hand there: a removed word is not imported again, and a saved one keeps the given capitals. The
 phone checks the whole request first (each removal names a saved word, each save is one word) and

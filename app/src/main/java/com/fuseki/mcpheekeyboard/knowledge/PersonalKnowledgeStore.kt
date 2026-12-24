@@ -5,6 +5,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import com.fuseki.mcpheekeyboard.mcphee.McPheeEngine
+import com.fuseki.mcpheekeyboard.telemetry.DamagedDatabaseKeeper
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -14,6 +15,7 @@ import java.text.Normalizer
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * A user-defined personal expansion snippet (such as an email address, mailing address,
@@ -67,6 +69,10 @@ data class PersonalKnowledgeSnapshot(
     val shorthands: List<PersonalShorthandRule> = emptyList(),
     val preferredForms: List<PreferredFormRule> = emptyList(),
     val consistencyRules: List<ConsistencyRule> = emptyList(),
+    /** Consistency rules whose stored words cannot be read, id -> name: stored as they are, and not applied. */
+    val unreadableRules: Map<String, String> = emptyMap(),
+    /** The lists of builds older than this store that could not be read when it took them over. */
+    val unreadableOldLists: List<String> = emptyList(),
     /** How many times [typedCounts] were replaced; 0 before the first import. */
     val typedLanguageRevision: Long = 0L,
     /** The counts of the last [PersonalKnowledgeStore.replaceTypedLanguage], of this snapshot's revision. */
@@ -354,19 +360,26 @@ class InMemoryPersonalKnowledge {
  */
 class PersonalKnowledgeStore private constructor(
     private val appContext: Context,
-) : SQLiteOpenHelper(appContext, DB_NAME, null, DB_VERSION) {
+    private val damaged: DamagedDatabaseKeeper,
+) : SQLiteOpenHelper(appContext, DB_NAME, null, DB_VERSION, damaged) {
 
     private val lock = Any()
     private val json = Json { ignoreUnknownKeys = true }
     private val listeners = CopyOnWriteArrayList<(PersonalKnowledgeSnapshot) -> Unit>()
     private val _state = MutableStateFlow(PersonalKnowledgeSnapshot())
     val state: StateFlow<PersonalKnowledgeSnapshot> = _state.asStateFlow()
+    /** Whether the keyboard has yet to say what cannot be read in the file in use. */
+    private val noticeDue = AtomicBoolean()
+    private val database = ReplaceableDatabase(damaged, ::readAllLocked)
 
     init {
-        synchronized(lock) {
-            migrateLegacySharedPrefsIfNeededLocked()
-            _state.value = readSnapshotLocked()
-        }
+        synchronized(lock) { database.work { } }
+    }
+
+    private fun readAllLocked() {
+        migrateLegacySharedPrefsIfNeededLocked()
+        _state.value = readSnapshotLocked()
+        noticeDue.set(true)
     }
 
     override fun onConfigure(db: SQLiteDatabase) {
@@ -556,6 +569,14 @@ class PersonalKnowledgeStore private constructor(
     }
 
     fun snapshot(): PersonalKnowledgeSnapshot = _state.value
+
+    /** What the keyboard has to say, once, about saved words or rules that cannot be read. */
+    fun takeNotice(): String? =
+        if (noticeDue.getAndSet(false)) unreadableNotice(damaged.generation > 0, snapshot()) else null
+
+    /** Settings' lines about everything here that cannot be read. */
+    fun unreadableLines(): List<String> =
+        unreadableStatus(DamagedDatabaseKeeper.kept(appContext.getDatabasePath(DB_NAME)), snapshot())
 
     fun addListener(listener: (PersonalKnowledgeSnapshot) -> Unit) {
         listeners.addIfAbsent(listener)
@@ -1101,12 +1122,12 @@ class PersonalKnowledgeStore private constructor(
         val changed: Boolean
         synchronized(lock) {
             val now = System.currentTimeMillis()
-            changed = block(writableDatabase, now)
-            snap = if (changed) {
-                readSnapshotLocked().also { _state.value = it }
-            } else {
-                _state.value
-            }
+            val file = damaged.generation
+            // A new file holds something else than the damaged one, whatever the block did in it.
+            changed = database.work {
+                block(writableDatabase, now).also { if (it) _state.value = readSnapshotLocked() }
+            } || damaged.generation != file
+            snap = _state.value
         }
         if (changed) {
             for (listener in listeners) {
@@ -1127,20 +1148,22 @@ class PersonalKnowledgeStore private constructor(
         val prefs = appContext.getSharedPreferences(LEGACY_PREFS_NAME, Context.MODE_PRIVATE)
         val baseKey = McPheeEngine.DEFAULT_STORAGE_KEY
         val now = System.currentTimeMillis()
+        // The preferences keep every list as it is.
+        val unreadable = ArrayList<String>()
 
-        fun readLegacyList(k: String): List<String> {
+        fun readLegacyList(k: String, name: String): List<String> {
             val raw = prefs.getString(k, null) ?: return emptyList()
-            return runCatching { json.decodeFromString<List<String>>(raw) }.getOrElse { emptyList() }
+            return json.decodeOrNull<List<String>>(raw) ?: emptyList<String>().also { unreadable.add(name) }
         }
 
-        fun readLegacyMap(k: String): Map<String, String> {
+        fun readLegacyMap(k: String, name: String): Map<String, String> {
             val raw = prefs.getString(k, null) ?: return emptyMap()
-            return runCatching { json.decodeFromString<Map<String, String>>(raw) }.getOrElse { emptyMap() }
+            return json.decodeOrNull<Map<String, String>>(raw) ?: emptyMap<String, String>().also { unreadable.add(name) }
         }
 
         db.beginTransaction()
         try {
-            for (w in readLegacyList(baseKey)) {
+            for (w in readLegacyList(baseKey, "own words")) {
                 val display = PersonalKnowledgeNormalizer.normalizePlain(w)
                 val key = display.lowercase(Locale.US)
                 if (key.isNotEmpty()) {
@@ -1152,7 +1175,7 @@ class PersonalKnowledgeStore private constructor(
                     db.insertWithOnConflict(TABLE_CUSTOM_WORDS, null, cv, SQLiteDatabase.CONFLICT_IGNORE)
                 }
             }
-            for (w in readLegacyList("$baseKey:ignored")) {
+            for (w in readLegacyList("$baseKey:ignored", "ignored words")) {
                 val key = PersonalKnowledgeNormalizer.spellingKey(w)
                 if (key.isNotEmpty()) {
                     val cv = ContentValues().apply {
@@ -1162,7 +1185,7 @@ class PersonalKnowledgeStore private constructor(
                     db.insertWithOnConflict(TABLE_IGNORED_WORDS, null, cv, SQLiteDatabase.CONFLICT_IGNORE)
                 }
             }
-            for (w in readLegacyList("$baseKey:notrare")) {
+            for (w in readLegacyList("$baseKey:notrare", "words marked not rare")) {
                 val key = PersonalKnowledgeNormalizer.pluralKey(w)
                 if (key.isNotEmpty()) {
                     val cv = ContentValues().apply {
@@ -1172,7 +1195,7 @@ class PersonalKnowledgeStore private constructor(
                     db.insertWithOnConflict(TABLE_NOT_RARE_WORDS, null, cv, SQLiteDatabase.CONFLICT_IGNORE)
                 }
             }
-            for (w in readLegacyList("$baseKey:repeat_exempt")) {
+            for (w in readLegacyList("$baseKey:repeat_exempt", "words that may repeat")) {
                 val key = PersonalKnowledgeNormalizer.pluralKey(w)
                 if (key.isNotEmpty()) {
                     val cv = ContentValues().apply {
@@ -1182,7 +1205,7 @@ class PersonalKnowledgeStore private constructor(
                     db.insertWithOnConflict(TABLE_REPEAT_EXEMPT_WORDS, null, cv, SQLiteDatabase.CONFLICT_IGNORE)
                 }
             }
-            for ((k, v) in readLegacyMap("$baseKey:personal_typos")) {
+            for ((k, v) in readLegacyMap("$baseKey:personal_typos", "personal typos")) {
                 val lk = PersonalKnowledgeNormalizer.spellingKey(k)
                 val rv = PersonalKnowledgeNormalizer.normalizePlain(v)
                 if (lk.isNotEmpty() && rv.isNotEmpty() && lk != rv.lowercase(Locale.US)) {
@@ -1200,6 +1223,13 @@ class PersonalKnowledgeStore private constructor(
                 put("value", "1")
             }
             db.insertWithOnConflict(TABLE_META, null, metaCv, SQLiteDatabase.CONFLICT_REPLACE)
+            if (unreadable.isNotEmpty()) {
+                val unreadableCv = ContentValues().apply {
+                    put("key", META_UNREADABLE_OLD_LISTS)
+                    put("value", unreadable.joinToString("\n"))
+                }
+                db.insertWithOnConflict(TABLE_META, null, unreadableCv, SQLiteDatabase.CONFLICT_REPLACE)
+            }
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -1275,12 +1305,17 @@ class PersonalKnowledgeStore private constructor(
             }
         }
         val consistencyRules = ArrayList<ConsistencyRule>()
+        val unreadableRules = LinkedHashMap<String, String>()
         db.rawQuery(
             "SELECT id, name, forms_json, preferred_form, mode, profiles_csv, updated_at_ms, deleted_at_ms FROM $TABLE_STYLE_CONSISTENCY WHERE deleted_at_ms IS NULL ORDER BY name ASC",
             null,
         ).use { c ->
             while (c.moveToNext()) {
-                val forms = runCatching { json.decodeFromString<List<String>>(c.getString(2)) }.getOrDefault(emptyList())
+                val forms = json.decodeOrNull<List<String>>(c.getString(2))
+                if (forms == null) {
+                    unreadableRules[c.getString(0)] = c.getString(1)
+                    continue
+                }
                 consistencyRules.add(
                     ConsistencyRule(
                         id = c.getString(0),
@@ -1295,6 +1330,10 @@ class PersonalKnowledgeStore private constructor(
                 )
             }
         }
+        val unreadableOldLists = db.rawQuery(
+            "SELECT value FROM $TABLE_META WHERE key = ?",
+            arrayOf(META_UNREADABLE_OLD_LISTS),
+        ).use { c -> if (c.moveToFirst()) c.getString(0).split("\n") else emptyList() }
         val typedRevision = readTypedRevisionLocked(db)
         // Only an import changes the counts, and it changes their revision.
         val previous = _state.value
@@ -1313,6 +1352,8 @@ class PersonalKnowledgeStore private constructor(
             shorthands = shorthands,
             preferredForms = preferredForms,
             consistencyRules = consistencyRules,
+            unreadableRules = unreadableRules,
+            unreadableOldLists = unreadableOldLists,
             typedLanguageRevision = typedRevision,
             typedCounts = typedCounts,
         )
@@ -1323,6 +1364,7 @@ class PersonalKnowledgeStore private constructor(
         private const val DB_VERSION = 6
         private const val LEGACY_PREFS_NAME = "mcphee_local_storage"
         private const val META_MIGRATED_PREFS = "migrated_from_prefs"
+        private const val META_UNREADABLE_OLD_LISTS = "unreadable_old_lists"
         private const val META_TYPED_REVISION = "typed_language_revision"
         private const val META_TYPED_IMPORTED_AT_V5 = "typed_language_imported_at_ms"
         private const val SOURCE_MANUAL = "manual"
@@ -1348,7 +1390,10 @@ class PersonalKnowledgeStore private constructor(
 
         fun getInstance(context: Context): PersonalKnowledgeStore {
             return instance ?: synchronized(this) {
-                instance ?: PersonalKnowledgeStore(context.applicationContext).also { instance = it }
+                instance ?: PersonalKnowledgeStore(
+                    context.applicationContext,
+                    DamagedDatabaseKeeper(System::currentTimeMillis),
+                ).also { instance = it }
             }
         }
     }
