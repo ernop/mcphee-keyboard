@@ -181,6 +181,15 @@ class PersonalTypingModel private constructor(
         }
     }
 
+    /** The letters taps typed on a board, and those of them on keys that carry several letters. */
+    class TappedLetters(private val typed: Set<Char>, private val onMergedKeys: Set<Char>) {
+        /** True when taps alone may have typed [word]: then it can be only the keys pressed, and no word. */
+        fun mayBeOnlyKeys(word: String): Boolean {
+            val letters = word.filter { it in 'a'..'z' }
+            return letters.all { it in typed } && letters.any { it in onMergedKeys }
+        }
+    }
+
     class Builder(
         private val isVerifiedWord: (String) -> Boolean,
     ) {
@@ -211,7 +220,7 @@ class PersonalTypingModel private constructor(
 
         private val unknown = HashMap<String, Evidence>()
         private val lastDraftBySession = HashMap<Long, String>()
-        private class PendingText(val sidKey: Long, val text: String, val fieldCaps: FieldCaps)
+        private class PendingText(val sidKey: Long, val text: String, val fieldCaps: FieldCaps, val boards: Set<TappedLetters>)
 
         private val latestDraftByMessage = LinkedHashMap<String, PendingText>()
         private val distinctSessions = HashSet<Long>()
@@ -228,6 +237,7 @@ class PersonalTypingModel private constructor(
             source: TextSource = TextSource.DRAFT_COMMIT,
             messageId: String? = null,
             fieldCaps: FieldCaps = FieldCaps.SENTENCES,
+            board: TappedLetters? = null,
         ) {
             if (finalText.isNullOrBlank()) return
             val trimmed = finalText.trim()
@@ -243,13 +253,15 @@ class PersonalTypingModel private constructor(
             if (fromClose && previous == trimmed) return
             val msgKey = messageId?.trim()?.takeIf { it.isNotEmpty() && !(fromClose && previous != null) }
             if (msgKey != null) {
-                latestDraftByMessage[msgKey] = PendingText(sidKey, trimmed, fieldCaps)
+                // A message can go on in another session, on another board.
+                val boards = latestDraftByMessage[msgKey]?.boards.orEmpty() + setOfNotNull(board)
+                latestDraftByMessage[msgKey] = PendingText(sidKey, trimmed, fieldCaps, boards)
                 return
             }
-            countText(trimmed, sidKey, fieldCaps)
+            countText(trimmed, sidKey, fieldCaps, setOfNotNull(board))
         }
 
-        private fun countText(trimmed: String, sidKey: Long, fieldCaps: FieldCaps) {
+        private fun countText(trimmed: String, sidKey: Long, fieldCaps: FieldCaps, boards: Set<TappedLetters>) {
             val tokens = extractCleanTokensWithSurface(trimmed, McPheeSpec.get().coreExclusionRegex)
             if (tokens.isEmpty()) return
             distinctSessions.add(sidKey)
@@ -267,7 +279,7 @@ class PersonalTypingModel private constructor(
                     }
                     prevVerified = tok
                 } else {
-                    if (isEligibleUnknownToken(tok)) {
+                    if (isEligibleUnknownToken(tok) && boards.none { it.mayBeOnlyKeys(tok) }) {
                         val evidence = unknown.getOrPut(tok) { Evidence() }
                         evidence.sessions.add(sidKey)
                         evidence.contexts.add(tokens.getOrNull(i - 1)?.lower to tokens.getOrNull(i + 1)?.lower)
@@ -378,7 +390,7 @@ class PersonalTypingModel private constructor(
         }
 
         fun build(): PersonalTypingModel {
-            for (pending in latestDraftByMessage.values) countText(pending.text, pending.sidKey, pending.fieldCaps)
+            for (pending in latestDraftByMessage.values) countText(pending.text, pending.sidKey, pending.fieldCaps, pending.boards)
             latestDraftByMessage.clear()
             val unigramCounts = HashMap<String, Int>(sessionUnigramCounts.size + 64)
             unigramCounts.putAll(sessionUnigramCounts)

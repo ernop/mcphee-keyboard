@@ -204,11 +204,12 @@ class TypedLettersTest {
     }
 
     @Test
-    fun aWordInNoDictionaryIsLeftAloneOnceSpelledOut() {
+    fun aWordInNoDictionaryIsLeftAloneAndCanBeSavedOnceSpelledOut() {
         val all = type("hokol", picked = setOf(0, 1, 2, 3, 4))
         assertFalse(tap.isKnownWord("hokol"))
         assertFalse(tap.needsBoundaryAutoCorrectCheck("hokol", presses = all))
         assertEquals("hokol", space(all))
+        assertFalse(tap.isUndecidedWord("hokol", all, live(all).map { it.word }))
         // Saved, its keys alone write it.
         tap.updateUserLists(listOf("hokol"), emptyList())
         assertEquals("hokol", space(type("hokol")))
@@ -220,12 +221,83 @@ class TypedLettersTest {
         val spelled = type("hokol", picked = setOf(2))
         assertEquals("hokol", spelled.text())
         assertEquals("hokol", space(spelled))
+        assertFalse(tap.isUndecidedWord("hokol", spelled, live(spelled).map { it.word }))
         // Nor is a word that would pass for a slip: Space changes only letters of the keys pressed.
         assertEquals("tesk", space(type("tesk", picked = setOf(3))))
         // `work` with its w picked still needs the r and k of its keys.
         val work = type("work", picked = setOf(0))
         assertEquals("woeo", work.text())
+        assertTrue(tap.isUndecidedWord("woeo", work, live(work).map { it.word }))
         assertEquals("work", space(work))
+        assertTrue("after undoing that correction", tap.isUndecidedWord("woeo", work, listOf("work")))
+    }
+
+    @Test
+    fun onlyKeyLettersAreNeverAWordToSave() {
+        for (word in listOf("you", "work", "hokol")) {
+            val taps = type(word)
+            assertTrue(word, tap.isUndecidedWord(taps.text(), taps, live(taps).map { it.word }))
+            assertTrue("$word, after the caret moved", tap.isUndecidedWord(taps.text(), presses = emptyList()))
+        }
+        assertFalse("put there as a word", tap.isUndecidedWord("hokul", presses = emptyList()))
+        assertFalse("s, t and n have keys of their own", tap.isUndecidedWord("tnts", type("tnts")))
+        tap.updateLayoutGeometry(classic)
+        assertFalse(tap.isUndecidedWord("hokol", type("hokol", classic)))
+    }
+
+    private fun tappedLetters(geometry: KeyGeometry): PersonalTypingModel.TappedLetters {
+        val typed = ('a'..'z').mapTo(HashSet(), geometry::tapLetterOf)
+        return PersonalTypingModel.TappedLetters(typed, typed.filterTo(HashSet(), geometry::isTapOnMergedKey))
+    }
+
+    /** The words learned from [word] sent in four messages with other words around it, typed on [board]. */
+    private fun learnedFrom(word: String, board: KeyGeometry): Set<String> {
+        val builder = PersonalTypingModel.Builder(tap::isVerifiedWord)
+        listOf("see $word now", "the $word again", "my $word there", "that $word is it").forEachIndexed { i, text ->
+            builder.addSessionText(text, sessionId = i + 1L, messageId = "m$i", board = tappedLetters(board))
+        }
+        return builder.build().learnedWords
+    }
+
+    @Test
+    fun onlyKeyLettersAreNeverLearned() {
+        for (raw in listOf("hoh", "eoeo", "tdot")) assertEquals(raw, emptySet<String>(), learnedFrom(raw, astra))
+        assertEquals("k is typed by no tap", setOf("hokol"), learnedFrom("hokol", astra))
+        assertEquals("s, t and n have keys of their own", setOf("tnts"), learnedFrom("tnts", astra))
+        assertEquals("one letter on every key", setOf("eoeo"), learnedFrom("eoeo", classic))
+    }
+
+    @Test
+    fun aMessageContinuedOnAnotherBoardStillTeachesNoKeyLetters() {
+        val builder = PersonalTypingModel.Builder(tap::isVerifiedWord)
+        listOf("see eoeo", "the eoeo", "my eoeo", "that eoeo").forEachIndexed { i, text ->
+            builder.addSessionText(text, sessionId = 2L * i + 1, messageId = "m$i", board = tappedLetters(astra))
+            builder.addSessionText("$text again", sessionId = 2L * i + 2, messageId = "m$i", board = tappedLetters(classic))
+        }
+        assertEquals(emptySet<String>(), builder.build().learnedWords)
+    }
+
+    @Test
+    fun wordsOfTheDictionaryStillCountWhenTheirKeysCarrySeveralLetters() {
+        val builder = PersonalTypingModel.Builder(tap::isVerifiedWord)
+        repeat(3) { builder.addSessionText("the hello eoeo", sessionId = it + 1L, board = tappedLetters(astra)) }
+        assertEquals("six uses of the two words", 6, builder.build().totalTokens)
+    }
+
+    @Test
+    fun recordedTextIsReadLikeTheWordBeingTyped() {
+        val words = TestLexiconAssets.en30kText.lineSequence().map { it.substringBefore('\t').substringBefore(' ').lowercase() }
+            .filter { word -> word.length >= 2 && word.all { it in 'a'..'z' } }.toList()
+        assertTrue(words.size > 20_000)
+        for (design in PrefsStore.QwertyDesign.entries) {
+            val geometry = KeyboardLayout.computeKeyGeometry(design)
+            val tapped = tappedLetters(geometry)
+            for (word in words) {
+                for (text in listOf(word, word.map(geometry::tapLetterOf).joinToString(""))) {
+                    assertEquals("$text on ${design.id}", TypedLetters.of(text, emptyList(), geometry).hasOpen, tapped.mayBeOnlyKeys(text))
+                }
+            }
+        }
     }
 
     @Test

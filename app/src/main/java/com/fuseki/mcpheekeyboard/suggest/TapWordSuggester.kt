@@ -475,6 +475,25 @@ class TapWordSuggester private constructor(
         typed.hasOpen && lower.length in 2..MAX_SPATIAL_LEN && lower.all { it in 'a'..'z' }
 
     /**
+     * True when [rawWord] is no word to save: letters of it only name the keys they were typed on. One
+     * letter picked from a popup shows that the user is spelling a word out, and then it is one unless
+     * its keys also spell one of the words [offered] for it.
+     */
+    fun isUndecidedWord(
+        rawWord: String,
+        presses: List<TapStreamBuffer.Entry>,
+        offered: List<String> = emptyList(),
+    ): Boolean {
+        val typed = TypedLetters.of(rawWord, presses, currentLayoutGeometry)
+        if (!typed.hasOpen || !typed.hasChosen) return typed.hasOpen
+        val lower = rawWord.lowercase(Locale.US)
+        return offered.any { display ->
+            val word = display.lowercase(Locale.US).filter { it.isLetter() }
+            word != lower && word.length == lower.length && typed.reads(word, lower)
+        }
+    }
+
+    /**
      * Boundary-only suggestion lookup for Space/punctuation auto-correct.
      * Skips prefix completions and real-word neighbors since neither can auto-commit.
      */

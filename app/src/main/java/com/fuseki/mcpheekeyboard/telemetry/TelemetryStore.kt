@@ -1293,17 +1293,18 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         val db = readableDatabase
         val builder = PersonalTypingModel.Builder(isVerifiedWord)
         builder.addTypedElsewhere(typedElsewhere)
+        val boards = tappedLettersByBoard(db)
 
         db.rawQuery(
             """
             SELECT d.session_id AS sid, d.trigger, d.text,
                    CASE WHEN d.trigger = 'session_close' THEN s.message_id ELSE d.message_id END,
-                   0 AS is_final, d.id AS row_id, s.input_type, s.auto_cap_enabled
+                   0 AS is_final, d.id AS row_id, s.input_type, s.auto_cap_enabled, s.qwerty_design
             FROM $TABLE_DRAFT_COMMITS d LEFT JOIN $TABLE_SESSIONS s ON d.session_id = s.id
             WHERE length(d.text) > 0
               AND ${organicSession("s")}
             UNION ALL
-            SELECT id, NULL, final_text, message_id, 1, id, input_type, auto_cap_enabled FROM $TABLE_SESSIONS
+            SELECT id, NULL, final_text, message_id, 1, id, input_type, auto_cap_enabled, qwerty_design FROM $TABLE_SESSIONS
             WHERE length(final_text) > 0
               AND ${organicSession(TABLE_SESSIONS)}
             ORDER BY sid, is_final, row_id
@@ -1325,6 +1326,7 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                         inputType = if (cursor.isNull(6)) null else cursor.getInt(6),
                         autoCapEnabled = if (cursor.isNull(7)) null else cursor.getInt(7) != 0,
                     ),
+                    board = boards[cursor.getString(8)],
                 )
             }
         }
@@ -1360,6 +1362,29 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         }
 
         return builder.build()
+    }
+
+    /** By recorded board (null before boards were recorded), the letters its taps typed. */
+    private fun tappedLettersByBoard(db: SQLiteDatabase): Map<String?, PersonalTypingModel.TappedLetters> {
+        val typed = HashMap<String?, HashSet<Char>>()
+        val onMergedKeys = HashMap<String?, HashSet<Char>>()
+        db.rawQuery(
+            """
+            SELECT DISTINCT qwerty_design, lower(key_label), COALESCE(length(merged_chars), 0) > 1
+            FROM $TABLE_KEY_EVENTS WHERE event_type = 'tap' AND length(key_label) = 1
+            """.trimIndent(),
+            null,
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val board = cursor.getString(0)
+                val letter = cursor.getString(1)[0]
+                typed.getOrPut(board) { HashSet() }.add(letter)
+                if (cursor.getInt(2) != 0) onMergedKeys.getOrPut(board) { HashSet() }.add(letter)
+            }
+        }
+        return typed.mapValues { (board, letters) ->
+            PersonalTypingModel.TappedLetters(letters, onMergedKeys[board].orEmpty())
+        }
     }
 
     @Synchronized

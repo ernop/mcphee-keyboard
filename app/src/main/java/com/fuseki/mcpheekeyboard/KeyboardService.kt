@@ -4048,6 +4048,9 @@ class KeyboardService :
         }
     }
 
+    override fun isUndecidedWord(word: String): Boolean =
+        SwipeEngineHolder.suggesterOrNull()?.isUndecidedWord(word, tapStream.keptPressesOf(word)) == true
+
     override fun onRemoveCustomWord(word: String) {
         if (refusePersonalEdit("panel_dict", "remove")) return
         recordUiTelemetry("panel_dict", "remove", proseSummary = word)
@@ -6619,7 +6622,10 @@ class KeyboardService :
             return RevertResult.NOT_APPLIED
         }
         sessionRevertedWords.add(state.originalWord.replace('\u2019', '\'').lowercase(Locale.US))
-        lastRevertedAutoCorrect = state.originalWord to state.correctedWord
+        tapStream.resumeWord(state.originalWord)
+        val undecided = SwipeEngineHolder.suggesterOrNull()
+            ?.isUndecidedWord(state.originalWord, tapStream.pressesOf(state.originalWord), listOf(state.correctedWord)) == true
+        lastRevertedAutoCorrect = if (undecided) null else state.originalWord to state.correctedWord
         lastAutoCorrectState = null
         discardUndo()
         activeTapTrace.clear()
@@ -8150,6 +8156,11 @@ class KeyboardService :
         keyboardView?.setInActiveTapWord(tapWordActive)
         val activeUnknown = curWord != null &&
             SwipeEngineHolder.suggesterOrNull()?.isVerifiedWord(curWord) == false
+        val activeUndecided = curWord != null && SwipeEngineHolder.suggesterOrNull()?.isUndecidedWord(
+            curWord,
+            tapStream.pressesOf(curWord, activeSuggestionBinding?.charsBeforeCursor ?: curWord.length),
+            activeSuggestions.map { it.word },
+        ) == true
         val matchingPhrases = if (curWord != null && savedPhrases.isNotEmpty()) {
             val low = curWord.lowercase(Locale.US)
             savedPhrases.filter { it.shortcut.isNotEmpty() && it.shortcut == low }
@@ -8208,6 +8219,7 @@ class KeyboardService :
             activeSuggestions = activeSuggestions,
             activeWord = curWord,
             activeWordIsUnknown = activeUnknown,
+            activeWordIsUndecided = activeUndecided,
             suggestionGeneration = activeSuggestionBinding?.generation ?: inputGeneration,
             nextWordPredictions = nextWordPredictions,
             matchingPhrases = matchingPhrases,
