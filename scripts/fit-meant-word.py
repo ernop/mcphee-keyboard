@@ -281,7 +281,7 @@ def main() -> int:
     answers = recorded.replay.put(rule=rule, candidates=True)
     words = [Word(judged, options_of(judged), replay.day_of(judged.case.word.ts).isoformat()) for judged in recorded.judged(answers)]
 
-    rule["fitted"] = {"by": "scripts/fit-meant-word.py", "words": {}}
+    rule["fitted"] = {"by": "scripts/fit-meant-word.py", "days": {}}
     for keys, families in replay.KEYS.items():
         those = [word for word in words if word.judged.case.word.board.family in families]
         if not those:
@@ -304,9 +304,10 @@ def main() -> int:
         open_words = [word for word in those if word.options]
         missing = sum(not word.options.right for word in open_words)
         print(f"  {len(open_words) - missing} words give the weights. {missing} do not: the word that was meant was not among those that the "
-              f"app weighed. For {len(those) - len(open_words)} others the typed letters stood whatever else could be meant.\n")
-        rule["fitted"]["words"][keys] = {"fitted": len(open_words) - missing, "judged": len(those), "from": min(days), "to": max(days),
-                                         "meant word read by someone": sum(word.judged.truth is not None for word in those)}
+              f"app weighed. For {len(those) - len(open_words)} others the typed letters stood whatever else could be meant.\n"
+              f"  What was meant was read by somebody for {sum(word.judged.truth is not None for word in those)} of the words.\n")
+        # Only the days: how many words somebody typed does not belong in a public file.
+        rule["fitted"]["days"][keys] = {"from": min(days), "to": max(days)}
     print("changed: typed right and changed. left: a mistake that stays. other: a mistake turned into another wrong word.\n"
           "The spread of the presses and the mixture of the odds come from all days in every row: eight numbers.")
     RULE.write_text(json.dumps(rule, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

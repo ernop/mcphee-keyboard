@@ -62,7 +62,7 @@ enum class Evidence {
  */
 @Serializable
 class MeantWordRule(
-    /** The words the numbers come from, for whoever reads the file. */
+    /** The days whose words the numbers come from, for whoever reads the file. */
     val fitted: JsonObject,
     val spread: Spread,
     /** The share of presses that land anywhere on the letters. */

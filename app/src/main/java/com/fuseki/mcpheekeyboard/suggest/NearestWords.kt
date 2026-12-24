@@ -44,7 +44,7 @@ internal class NearestWords(private val reading: PressReading) {
         for (i in 0 until n) before[i + 1] = before[i] + reading.best[i]
     }
 
-    // In the recorded words the one that was meant never stood further down here than place 16, 1, 8 and 8.
+    // In the recorded words the one that was meant never stood further down than about the middle of these.
     val sameNumber = Best(30)
     val swapped = Best(8)
     val onePressTooMany = Best(15)

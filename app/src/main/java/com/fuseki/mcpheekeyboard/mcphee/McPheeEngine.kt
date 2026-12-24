@@ -3383,8 +3383,8 @@ class McPheeEngine(
         /** The rarest pairs with `a` in the word-pair table have this cost. */
         private const val RAREST_PAIR_BITS = 14.5
 
-        // 83% of the `a` between two words in the user's own texts cost less than this, 4 of their 98
-        // other lone letters, and no lone `s` (2026-12-23).
+        // Most `a` between two words in the user's own texts cost less than this, few of their other lone
+        // letters, and no lone `s` (2026-12-23).
         private const val LONE_LETTER_BITS = 5.0
 
         private val ID_CONTRACTION_NEXT_VERBS = setOf(

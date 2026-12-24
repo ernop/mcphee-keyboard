@@ -169,17 +169,18 @@ class TheWholeRunTest(test_replay_space.RecordingTest):
         self.assertEqual({keys: set(self.names) for keys in self.rule["weights"]}, {keys: set(known) for keys, known in rule["weights"].items()})
         self.assertEqual(set(self.rule), set(rule))
         self.assertEqual((self.rule["lead"], self.rule["strayPresses"]), (rule["lead"], rule["strayPresses"]))
-        self.assertEqual({
-            "one letter on each key": {"fitted": 20, "judged": 20, "from": "2026-12-20", "to": "2026-12-24", "meant word read by someone": 0},
-            "several letters on a key": {"fitted": 4, "judged": 4, "from": "2026-12-20", "to": "2026-12-21", "meant word read by someone": 0},
-        }, rule["fitted"]["words"])
+        self.assertEqual({"by": "scripts/fit-meant-word.py", "days": {
+            "one letter on each key": {"from": "2026-12-20", "to": "2026-12-24"},
+            "several letters on a key": {"from": "2026-12-20", "to": "2026-12-21"},
+        }}, rule["fitted"])
         # The evidence is asked for with the numbers of the app first, then with the new spread and odds.
         self.assertIsNone(self.asked[0])
         self.assertEqual((rule["spread"], rule["odds"]), (self.asked[1]["spread"], self.asked[1]["odds"]))
         self.assertAlmostEqual(1.0, sum(rule["odds"].values()), places=3)
         self.assertGreater(rule["weights"]["one letter on each key"]["odds"], 0)
         for line in ("One letter on each key, typed from 2026-12-20 to 2026-12-24", "each fifth of the days by the others",
-                     "from 2026-12-23 on by the days before", "from 2026-12-21 on by the days before"):
+                     "from 2026-12-23 on by the days before", "from 2026-12-21 on by the days before",
+                     "20 words give the weights.", "4 words give the weights.", "read by somebody for 0 of the words"):
             self.assertIn(line, printed)
         for word in ("glimmerbox", "quolp", "teh"):
             self.assertNotIn(word, printed)

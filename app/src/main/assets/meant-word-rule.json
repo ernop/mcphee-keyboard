@@ -1,20 +1,14 @@
 {
   "fitted": {
     "by": "scripts/fit-meant-word.py",
-    "words": {
+    "days": {
       "one letter on each key": {
-        "fitted": 7170,
-        "judged": 7371,
         "from": "2026-12-11",
-        "to": "2026-12-22",
-        "meant word read by someone": 1360
+        "to": "2026-12-22"
       },
       "several letters on a key": {
-        "fitted": 3614,
-        "judged": 3701,
         "from": "2026-12-18",
-        "to": "2026-12-23",
-        "meant word read by someone": 370
+        "to": "2026-12-23"
       }
     }
   },

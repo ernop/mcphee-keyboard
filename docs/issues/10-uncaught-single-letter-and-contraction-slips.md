@@ -15,20 +15,16 @@
 
 Until 2026-12-23 every lone `s` became `a`, also in `(s)`; then, until 2026-12-24, only after words that `a` often
 follows, wherever the key was pressed. Measured on the user's own texts (2026-12-24), as if `s` had been typed for
-every lone letter there, by where the press was on the way from the middle of `s` to the middle of `a`:
+every lone letter there: Space writes hardly any `a` for a press up to 0.3 of the way from the middle of `s` to the
+middle of `a`, about half of them at 0.4 and most at 0.45. A letter that stood for something else seldom becomes `a`,
+even at 0.45.
 
-| Letter in the text | Space writes `a`: up to 0.3 | 0.35 | 0.4 | 0.45 |
-|---|---:|---:|---:|---:|
-| `a` | 8 of 1,071 | 182 | 586 | 784 |
-| another letter | 0 of 245 | 2 | 14 | 34 |
-| `s` | 0 of 29 | 4 | 4 | 4 |
+The recording has few lone letters typed for `a` or `I` on boards with one letter per key. Space corrects hardly any of
+them, as did the rule before, and changes hardly any of the others typed there.
 
-The recording has 10 lone letters typed for `a` or `I` on boards with one letter per key: Space corrects one of them,
-the rule before none. Of 21 others typed there it changes one.
-
-What the checker reads as `a` (2026-12-23, letters between two words; elsewhere it changes none): 510 of 615 `a`, 4 of
-98 other letters, 0 of 28 `s`. Its `id` rule is unchanged:
-it applies to 8 of the 17 `id` in those texts, all meant as `I'd`, and misreads 2 of 329 nouns used like `id`
+What the checker reads as `a` (2026-12-23, letters between two words; elsewhere it changes none): most `a`, few other
+letters and no `s`. Its `id` rule is unchanged. In those texts it applies to about half of the `id`, all of which were
+meant as `I'd`, and it seldom misreads a noun used like `id`
 (`name`, `number`).
 
 ## Observed behavior

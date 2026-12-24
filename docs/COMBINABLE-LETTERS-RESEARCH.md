@@ -74,44 +74,30 @@ Measured on Ernest's 20,064 real-word telemetry tokens (Hunspell-filtered 12,799
 
 ## 3. Lower-Right Letter Rearrangement for One-Handed Typing (2026-12-22)
 
-Measured in the 2026-12-22 pull (`eval/data/latest.db`, Pixel 9 Pro XL, 1,696 sessions with text, `70,688` taps):
+Measured in the 2026-12-22 pull (`eval/data/latest.db`, Pixel 9 Pro XL):
 
-- **Which hand types is not established.** `pointer_id` is recorded on `14,803` of the `70,688` taps (21%, the builds that log it), and `14,721` of those (`99.45%`) are the first finger down (`pointer_id = 0`). A first-finger tap can be a thumb or any finger of either hand, so this shows one touch at a time, not right-thumb typing. Phone roll is recorded on the same `14,803` taps (mean `+10.6°`).
-- **Short hops are faster:** of `20,880` consecutive tap pairs in a session (gaps up to 2 s), the `2,112` with both taps right of `x = 0.6` have a median gap of `223 ms`, and the `7,866` that cross the board (`|dx| > 0.35`) `316 ms`. Shorter moves are faster with any hand posture, so this does not show which hand types either.
-- **`C16 Astra` is top-left heavy:** Row 0 takes `52.6%` of letters in the later sessions below (Row 2 only `12.8%`) and the mean letter position is `(x = 0.381, y = 0.263)`. From 9d945a7, not re-measured here: `EQRW` (`19.3%` of letters) sits in the top-left corner with `-1.81 mm` edge bias and `86 ms` dwell, and `⌫`/`Del`/`?`/`,`/`. ` along the right edge push every letter left.
-- **Same-key double taps:** `C16 Astra` puts both letters of `7.4%` of letter pairs on one key (earlier sessions; `7.7%` later), mostly `er`/`re` on `EQRW`.
+- **Which hand types is not established.** `pointer_id` is recorded only by the builds that log it, and nearly all taps there are the first finger down (`pointer_id = 0`). A first-finger tap can be a thumb or any finger of either hand, so this shows one touch at a time, not right-thumb typing.
+- **Short hops are faster:** of two taps in a row (gaps up to 2 s), those with both right of `x = 0.6` come clearly faster than those that cross the board (`|dx| > 0.35`). Shorter moves are faster with any hand posture, so this does not show which hand types either.
+- **`C16 Astra` is top-left heavy:** Row 0 takes about half of the letters, Row 2 the fewest, and the mean letter position is left of and well above the middle. From 9d945a7, not re-measured here: `EQRW` (`19.3%` of letters) sits in the top-left corner with `-1.81 mm` edge bias and `86 ms` dwell, and `⌫`/`Del`/`?`/`,`/`. ` along the right edge push every letter left.
+- **Same-key double taps:** `C16 Astra` puts both letters of many letter pairs on one key, mostly `er`/`re` on `EQRW`.
 
 ### First-Generation Arc Layouts (`scripts/optimize-ergonomic-layout.py`)
 
 Moving `?`, `Del`, `,` and `.` into a left rail, `⌫` to the right of Row 2 and Space right of center (`x = 0.665`), and regrouping the letters without QWERTY's column order, moves letters right and down and cuts same-key pairs.
 
-How the figures below were made (pull of 2026-12-23): the script reads key positions across each row, letter groups and Space from `eval/layout-geometry.json`. Row heights on screen include margins and padding, so row centers and the keyboard's size come from the newest session that tapped every row on drawn keys (not reshaped by visible touch adaptation) of a design with the Arc boards' row heights: a session of 2026-12-23 on the `1008 × 700` px keyboard, drawn the same way in 16 of the 39 such sessions (older ones drew the bottom row `148` px tall instead of `166`), with rows at `0.123`, `0.355`, `0.586` and `0.838` of its height. The text is what was [entered in each session](KEYBOARD-VOCABULARY.md#which-phone-text-was-entered), where that is known. Sessions are split by start time: the earlier 680 (`6,215` known words) train the optimizer, and the later 170 (`1,709` known words) only test it. Accuracy is simulated. The decoder is a stand-in (word rank plus `en-bigrams`), not the app's `TapWordSuggester`. Every press lands on the intended key, and the previous word is the true one. Letter positions, row shares and travel come from the later sessions' letters. Travel assumes a `70.8 mm` keyboard width. The script's thumb strain score is an assumed model and is not reported here.
+`scripts/optimize-ergonomic-layout.py` compares the boards on the phone's own text and prints a line for each: accuracy, pairs of letters on one key, where the letters lie, and how far the thumb travels. These figures count private typing, so what they show is told here in words.
 
-The first version of this table (pull of 2026-12-22) counted all the text each field held at the end of a session, so a document opened again counted every time: `58,051` known words, against `7,924` here.
+How they are made (pull of 2026-12-23): the script reads key positions across each row, letter groups and Space from `eval/layout-geometry.json`. Row heights on screen include margins and padding, so row centers and the keyboard's size come from the newest session that tapped every row on drawn keys (not reshaped by visible touch adaptation) of a design with the Arc boards' row heights: a session of 2026-12-23 on the `1008 × 700` px keyboard (older ones drew the bottom row `148` px tall instead of `166`), with rows at `0.123`, `0.355`, `0.586` and `0.838` of its height. The text is what was [entered in each session](KEYBOARD-VOCABULARY.md#which-phone-text-was-entered), where that is known. Sessions are split by start time: the earlier ones train the optimizer, and the later ones only test it. Accuracy is simulated. The decoder is a stand-in (word rank plus `en-bigrams`), not the app's `TapWordSuggester`. Every press lands on the intended key, and the previous word is the true one. Letter positions, row shares and travel come from the later sessions' letters. Travel assumes a `70.8 mm` keyboard width. The script's thumb strain score is an assumed model and is not reported here.
 
-| Layout | Keys | Max/Key | Top-1 earlier / later | Same-Key later | Letter mean `(x, y)` | Row 0 / 1 / 2 | Travel/Tap |
-|---|---:|---:|---:|---:|---|---:|---:|
-| **`C16A Astra`** (shipped) | 10 | 4 | `97.60% / 99.01%` | `7.72%` | `(0.381, 0.263)` | `52.6 / 34.6 / 12.8%` | `26.16 mm` |
-| **`C15E Arc`** (shipped, groups from all sessions) | 11 | 3 | `98.15% / 99.18%`* | `1.57%` | `(0.579, 0.391)` | `20.9 / 42.6 / 36.5%` | `22.96 mm` |
-| **`C16E Arc`** (shipped, groups from all sessions) | 10 | 3 | `97.57% / 98.77%`* | `1.92%` | `(0.571, 0.383)` | `23.1 / 41.7 / 35.3%` | `23.53 mm` |
-| `C15E` positions, groups from earlier sessions | 11 | 3 | `98.55% / 98.95%` | `1.65%` | `(0.579, 0.398)` | `20.6 / 40.3 / 39.1%` | `23.05 mm` |
-| `C16E` positions, groups from earlier sessions | 10 | 3 | `98.25% / 98.83%` | `2.45%` | `(0.554, 0.375)` | `22.9 / 45.4 / 31.8%` | `23.03 mm` |
+The first comparison (pull of 2026-12-22) counted all the text each field held at the end of a session, so a document opened again counted every time.
 
-\* In-sample: 9d945a7 chose the shipped Arc groups using every session, the later ones included.
+Compared were `C16A Astra` (10 keys, up to 4 letters each), `C15E Arc` (11 keys, up to 3) and `C16E Arc` (10 keys, up to 3) as shipped, and the two Arc boards with groups chosen from the earlier sessions only. 9d945a7 chose the shipped Arc groups using every session, the later ones included, so on those they are judged in-sample.
 
-- **The later sessions establish no difference in accuracy between the boards:** with `1,709` words, one word is `0.06` points, and the best and the worst board are 7 words apart. With groups chosen from the earlier sessions only, the Arc positions leave 1 (`C15E`) and 3 (`C16E`) more words wrong than `C16 Astra`.
-- **The Arc positions keep their other gains:** same-key pairs `7.72% -> 1.65%` (`C15E`) and `2.45%` (`C16E`), letters lower and further right, and `12%` less travel.
-- The later sessions are easier for every board. Compare boards within one column, not across.
+- **The later sessions establish no difference in accuracy between the boards:** the best and the worst are only a few words apart, also with groups chosen from the earlier sessions only.
+- **The Arc positions keep their other gains:** far fewer letter pairs on one key, letters lower and further right, and less travel for the thumb.
+- The later sessions are easier for every board, so boards are compared on the same sessions.
 - The optimizer's own groups for those runs: `C16E` positions Row 0 `RCV | UN | MGZ`, Row 1 `AWQ | EF | OL | SB`, Row 2 `HDX | TKJ | IYP`. `C15E` positions Row 0 `GPF | RM | SV`, Row 1 `UN | OKZ | E | HYX`, Row 2 `DC | IBJ | AW | TLQ`.
-- **The app's Space check** (`TapWordSuggester` with no personal data, in the opt-in `ArcDecoderReplayTest`; the script writes its input with `--write-later-sentences`) over the same `1,709` later words: the later sessions hold `1,848` words, and the `139` outside the frequency list are not scored, so these figures leave out the words the keyboard is worst at (for a score that includes them see [KEYBOARD-VOCABULARY.md](KEYBOARD-VOCABULARY.md#scoring-every-typed-word)). Each word is typed as its keys' letters at the key centers after the true previous word. The app also gives the check the sentence before the word and a grammar tie-break; the replay gives neither, so its figures describe the check without them:
-
-  | Layout | First suggestion | Space leaves the word | Top 3 |
-  |---|---:|---:|---:|
-  | `C16A Astra` | `95.96%` | `97.83%` | `97.37%` |
-  | `C15E Arc` | `96.43%`* | `98.83%`* | `97.31%`* |
-  | `C16E Arc` | `96.26%`* | `98.36%`* | `97.31%`* |
-
-  Space leaves 17 more words as typed on `C15E Arc` than on `C16A Astra`, and 9 more on `C16E Arc`. Top 3 is about equal on all three boards. `2.63%` of the words, the same on every board, are among none of the check's (up to 4) suggestions. The shipped Arc groups were chosen with these sessions included.
+- **The app's Space check** (`TapWordSuggester` with no personal data, in the opt-in `ArcDecoderReplayTest`; the script writes its input with `--write-later-sentences`) over the same later words. Those outside the frequency list are not scored, so it says nothing about the words the keyboard is worst at (for a score that includes them see [KEYBOARD-VOCABULARY.md](KEYBOARD-VOCABULARY.md#scoring-every-typed-word)). Each word is typed as its keys' letters at the key centers after the true previous word. The app also gives the check the sentence before the word and a grammar tie-break; the replay gives neither, so it describes the check without them. Space leaves a few more words as typed on `C15E Arc` and `C16E Arc` than on `C16A Astra`. The first three suggestions hold the word equally often on all three boards, and a small share of the words, the same on every board, is among none of the check's (up to 4) suggestions. The shipped Arc groups were chosen with these sessions included.
 - Not measured yet: real touch misses on these boards, and thumb strain.
 
 - **`C15E Arc` (11 keys, pure `E`, single-line):** Row 0 `? | Del | UM | RC | SVZ` · Row 1 `, | NB | OLQ | E | HD` · Row 2 `. | GWP | IYJ | AFX | TK | ⌫` · Row 3 `?123 | ← | → | Shift | Space | ↵`.
