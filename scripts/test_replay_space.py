@@ -285,6 +285,21 @@ class WhatBecameOfAWordTest(RecordingTest):
         self.phone.open().type("one two ").close(final_text=None)
         self.assertEqual(([], [(word, "the text was not recorded after it") for word in ("one", "two")]), self.judged())
 
+    def test_a_final_text_can_be_older_than_the_last_keys(self):
+        # The app emptied the field, so the keyboard stored the last text it had read: before the last tap,
+        self.phone.open().type("the hosue").pauses().picks("hosue", "house").close(final_text="the hosue")
+        # before the last word,
+        self.phone.open().type("on time now ").close(final_text="on time")
+        # and before the text was deleted.
+        self.phone.open().type("we met").pauses().type("<<<<<<").close(final_text="we met")
+        self.assertEqual(([("kept", "the", "the"), ("kept", "on", "on"), ("kept", "time", "time")],
+                          [("hosue", "the text was not recorded after it"), ("now", "the text was not recorded after it"),
+                           ("we", "deleted and not typed again")]), self.judged())
+
+    def test_a_field_that_is_empty_in_the_end_was_sent(self):
+        self.phone.open().type("on<<on time ").close(final_text="")
+        self.assertEqual([("fixed_inside", "on", "on"), ("kept", "time", "time")], self.judged()[0])
+
     def test_a_slid_press_has_a_letter_but_no_place(self):
         self.phone.open().type("ca").type("t", canonical_x=None, canonical_y=None, key_changed=1).type(" ")
         self.assertEqual(([("kept", "cat", "cat")], []), self.judged())

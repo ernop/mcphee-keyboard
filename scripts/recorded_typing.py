@@ -138,6 +138,13 @@ class FieldText:
     def text(self) -> str:
         return "".join(c.ch for c in self.chars if c.alive)
 
+    def last_read_so(self, text: str, since: int) -> Optional[int]:
+        """When the field last read `text`, blanks at the end aside: at `since` or after a later change.
+        None if it never did."""
+        moments = {since, *(ts for c in self.chars for ts in (c.born, c.died) if ts is not None and ts > since)}
+        return next((ts for ts in sorted(moments, reverse=True) if "".join(
+            c.ch for c in self.chars if c.born <= ts and (c.died is None or c.died > ts)).rstrip() == text.rstrip()), None)
+
     def _walk(self, step: int) -> Iterable[Char]:
         i = self.caret - 1 if step < 0 else self.caret
         while 0 <= i < len(self.chars):
@@ -507,7 +514,18 @@ class Typist:
                 getattr(self, "key_" + kind)(r, ts, r["key_label"] or "")
                 self.last_kind, self.last_ts = kind, ts
         if row["final_text"] is not None:
-            self.see_text(row["final_text"], None, row["ended_at_ms"] or self.last_ts)
+            self.see_final_text(row["final_text"], row["ended_at_ms"] or self.last_ts)
+
+    def see_final_text(self, text: str, ts: int) -> None:
+        """The text stored when the session ended. In a field that is empty by then (a message was sent)
+        it is the last text the keyboard had read, which can be older than the last keys: the field once
+        read so. Those keys were typed all the same, and no text shows what became of their words."""
+        old = text.strip() and self.field.text().rstrip() != text.rstrip()
+        read_at = self.field.last_read_so(text, self.message.seen_until) if old else None
+        if read_at is None:
+            self.see_text(text, None, ts)
+        else:
+            self.message.seen_until = read_at
 
     def see_text(self, text: str, caret: Optional[int], ts: int) -> None:
         have = self.field.text()
