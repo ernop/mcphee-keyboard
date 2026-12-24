@@ -1095,10 +1095,10 @@ class WritingComposerActivity : AppCompatActivity() {
         val text = editor.text?.toString().orEmpty()
         val words = WritingArchiveHelper.countWords(text)
         val issueCount = findings?.issueCount ?: 0
-        statsBadge.text = if (issueCount > 0) {
-            "${words}w · $issueCount issue${if (issueCount == 1) "" else "s"}"
-        } else {
-            "${words}w · clean"
+        statsBadge.text = when {
+            issueCount > 0 -> "${words}w · $issueCount issue${if (issueCount == 1) "" else "s"}"
+            findings?.grammarFailureNote != null -> "${words}w · no grammar check"
+            else -> "${words}w · clean"
         }
     }
 
@@ -1123,7 +1123,8 @@ class WritingComposerActivity : AppCompatActivity() {
 
     private fun updateLegendText() {
         legendRow.text = when (highlightMode) {
-            WritingHighlightMode.ISSUES -> "Colors: Red spelling · Amber grammar · Purple repeat · Teal space/caps · Blue unknown"
+            WritingHighlightMode.ISSUES -> findings?.grammarFailureNote
+                ?: "Colors: Red spelling · Amber grammar · Purple repeat · Teal space/caps · Blue unknown"
             WritingHighlightMode.ORIGINS -> {
                 val germ = findings?.originsOf(editor.text)?.germanicPercent?.let { " ($it% Germanic)" }.orEmpty()
                 "Origins$germ: Gold Germanic · Blue Romance/Latin · Green Greek · Purple other"

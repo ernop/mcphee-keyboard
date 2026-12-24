@@ -13,6 +13,7 @@ class WriterFindings(
     private val origins: McPheeOriginReport?,
 ) {
     val issueCount: Int get() = analysis.issues.size
+    val grammarFailureNote: String? get() = analysis.grammarFailureNote
 
     fun analysisOf(shown: CharSequence): McPheeAnalysis? = analysis.takeIf { shown.contentEquals(text) }
 

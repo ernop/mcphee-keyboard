@@ -173,7 +173,15 @@ data class McPheeAnalysis(
     val caps: McPheeCapsReport = McPheeCapsReport(),
     val counts: McPheeIssueCounts = McPheeIssueCounts(),
     val wordCount: Int = 0,
-)
+    /**
+     * Where in its code the grammar checker panicked on this text; null when it did not. [issues] then
+     * holds only what the other checks found, so a text without issues is not known to be clean.
+     */
+    val grammarFailure: String? = null,
+) {
+    /** What the user reads of [grammarFailure]. */
+    val grammarFailureNote: String? get() = grammarFailure?.let { "Grammar not checked: error at $it" }
+}
 
 @Serializable
 data class McPheeBackwardFix(

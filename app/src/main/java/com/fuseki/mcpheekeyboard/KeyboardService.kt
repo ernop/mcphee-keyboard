@@ -8192,7 +8192,7 @@ class KeyboardService :
         val ic = currentInputConnection ?: return
         val issues = latestAnalysis?.issues.orEmpty()
         if (issues.isEmpty()) {
-            showTransientNotice("No McPhee issues")
+            showTransientNotice(latestAnalysis?.grammarFailureNote ?: "No McPhee issues")
             return
         }
         val extracted = readExtractedText(ic) ?: return
