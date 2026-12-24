@@ -411,7 +411,7 @@ class ProperNounAndCollisionLearningTest {
         val suggester = newSuggester().also { it.updateLayoutGeometry(geom) }
         val builder = PersonalTypingModel.Builder { w -> suggester.isVerifiedWord(w) }
         val texts = listOf("we said it was late", "we knew it was here", "it was what we had", "we thought it was fine")
-        for (i in 0 until 40) builder.addTypedText(texts[i % texts.size], i + 1L, PersonalTypingModel.TextSource.SESSION_FINAL_TEXT)
+        for (i in 0 until 400) builder.addTypedText(texts[i % texts.size], i + 1L, PersonalTypingModel.TextSource.SESSION_FINAL_TEXT)
         suggester.updatePersonalModel(builder.build())
         for (previous in listOf(null, "with")) {
             val result = suggester.suggestForBoundary(raw, previousWord = previous, tapPoints = taps)
@@ -466,7 +466,7 @@ class ProperNounAndCollisionLearningTest {
         assertEquals(listOf("Dan", "Han"), bareScored)
         assertTrue("with nothing known of the user the name leads and is written: $bare", bare.first().autoCommit)
 
-        val typing = suggester(40)
+        val typing = suggester(1600)
         val plain = typing.suggestForBoundary(raw, previousWord = "with", tapPoints = taps, prefixClause = "I went with ")
         assertEquals("Dan", plain.first().word)
         assertFalse("`an` and `than` score close to the name: $plain", plain.any { it.autoCommit })
