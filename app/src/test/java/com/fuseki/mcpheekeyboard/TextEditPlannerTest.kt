@@ -674,7 +674,7 @@ class TextEditPlannerTest {
             expectedPrecedingText = inserted,
             nowMs = 1000L,
             echoGraceMs = 600L,
-        )
+        )!!
 
     @Test
     fun aReportAtTheFixsOwnEarlierCaretKeepsItsAnchorButCannotRunTheRevert() {
@@ -707,5 +707,33 @@ class TextEditPlannerTest {
         assertTrue(anchor.verifyAtExecution(liveCaret = 7, textBeforeCursor = "the the", nowMs = 1050L))
         assertFalse(anchor.verifyAtExecution(liveCaret = 4, textBeforeCursor = "the ", nowMs = 1050L))
         assertFalse(anchor.verifyAtExecution(liveCaret = null, textBeforeCursor = "the the", nowMs = 1050L))
+    }
+
+    @Test
+    fun anEditWhoseCaretIsUnknownGetsNoAnchor() {
+        // With no caret to check, a revert could match "the " at another copy of the word.
+        assertNull(
+            TextEditPlanner.postEditAnchor(
+                preCaret = null,
+                deletedBefore = 3,
+                insertedText = "the",
+                lastReportedCaret = 3,
+                inFlight = emptySet(),
+                expectedPrecedingText = "the",
+                nowMs = 1000L,
+                echoGraceMs = 600L,
+            ),
+        )
+    }
+
+    @Test
+    fun anAnchorStartsFromAReadOrTrackedCaretNeverFromTheLastReportAlone() {
+        // "the|" reported at 3, then the keyboard pastes " teh" while it does not know the field: the
+        // caret is 7 but nothing reported it, so a correction at Space has no caret to anchor to.
+        assertNull(TextEditPlanner.anchorStartCaret(readCaret = null, typingSynced = false, trackedCaret = -1))
+        assertNull(TextEditPlanner.anchorStartCaret(readCaret = null, typingSynced = false, trackedCaret = 3))
+        assertEquals(7, TextEditPlanner.anchorStartCaret(readCaret = 7, typingSynced = false, trackedCaret = -1))
+        assertEquals(7, TextEditPlanner.anchorStartCaret(readCaret = null, typingSynced = true, trackedCaret = 7))
+        assertEquals(8, TextEditPlanner.anchorStartCaret(readCaret = 8, typingSynced = true, trackedCaret = 7))
     }
 }

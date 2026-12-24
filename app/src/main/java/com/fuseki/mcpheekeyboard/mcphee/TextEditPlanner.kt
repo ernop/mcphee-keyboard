@@ -377,10 +377,11 @@ object TextEditPlanner {
      * Location-bound anchor for post-edit state (1-tap auto-correct revert, auto-inserted space)
      * so cursor jumps to another occurrence or unrelated separator invalidate immediately while
      * tolerating known async batch-edit echoes from WebView/Compose editors until [expectedCaret] settles.
-     * The follow-up itself runs only at [expectedCaret] ([verifyAtExecution]).
+     * The follow-up itself runs only at [expectedCaret] ([verifyAtExecution]); an edit whose caret is
+     * unknown gets no anchor, so it has no follow-up.
      */
     data class PendingCaretAnchor(
-        val expectedCaret: Int?,
+        val expectedCaret: Int,
         /** Carets a callback may report before [expectedCaret] settles without dropping the anchor. */
         val allowedTransientCarets: Set<Int> = emptySet(),
         val expectedPrecedingText: String,
@@ -398,19 +399,14 @@ object TextEditPlanner {
         fun onSelectionUpdate(newSelStart: Int, newSelEnd: Int, nowMs: Long): PendingCaretAnchor? {
             if (newSelStart != newSelEnd) return null
             if (isExpired(nowMs)) return null
-            val expected = expectedCaret
-            if (expected != null) {
-                if (newSelStart == expected) {
-                    return if (settled) this else copy(settled = true)
-                }
-                val age = nowMs - createdAtMs
-                if (!settled && age in 0L..echoGraceMs && newSelStart in allowedTransientCarets) {
-                    return this
-                }
-                return null
+            if (newSelStart == expectedCaret) {
+                return if (settled) this else copy(settled = true)
             }
             val age = nowMs - createdAtMs
-            return if (age in 0L..echoGraceMs) this else null
+            if (!settled && age in 0L..echoGraceMs && newSelStart in allowedTransientCarets) {
+                return this
+            }
+            return null
         }
 
         /**
@@ -425,16 +421,26 @@ object TextEditPlanner {
         ): Boolean {
             if (isExpired(nowMs)) return false
             if (textBeforeCursor == null || !textBeforeCursor.endsWith(expectedPrecedingText)) return false
-            val expected = expectedCaret ?: return true
-            return liveCaret == expected
+            return liveCaret == expectedCaret
         }
     }
 
     /**
-     * The anchor for an edit of [deletedBefore] characters before [preCaret] replaced by [insertedText].
-     * Before its caret settles, a callback may report the edit's own carets (where it started, after
-     * its deletion, the last report) or any keystroke caret in flight without dropping it.
+     * The anchor for an edit of [deletedBefore] characters before [preCaret] replaced by [insertedText],
+     * or null when [preCaret] is unknown. [preCaret] must be read from the editor or tracked through
+     * the keyboard's own keystrokes ([anchorStartCaret]): the last reported caret alone may predate an
+     * edit of the keyboard's own. Before its caret settles, a callback may report the edit's own
+     * carets (where it started, after its deletion, the last report) or any keystroke caret in flight
+     * without dropping it.
      */
+    /**
+     * The caret an edit starts from, for its anchor: the one read from the editor, else the one the
+     * keyboard tracks through its own keystrokes while it knows the field. The last reported caret is
+     * not used, since the keyboard may have edited the field since that report.
+     */
+    fun anchorStartCaret(readCaret: Int?, typingSynced: Boolean, trackedCaret: Int): Int? =
+        readCaret ?: trackedCaret.takeIf { typingSynced && it >= 0 }
+
     internal fun postEditAnchor(
         preCaret: Int?,
         deletedBefore: Int,
@@ -445,16 +451,8 @@ object TextEditPlanner {
         nowMs: Long,
         echoGraceMs: Long,
         maxLifetimeMs: Long? = null,
-    ): PendingCaretAnchor {
-        if (preCaret == null || preCaret < 0) {
-            return PendingCaretAnchor(
-                expectedCaret = null,
-                expectedPrecedingText = expectedPrecedingText,
-                createdAtMs = nowMs,
-                echoGraceMs = echoGraceMs,
-                maxLifetimeMs = maxLifetimeMs,
-            )
-        }
+    ): PendingCaretAnchor? {
+        if (preCaret == null || preCaret < 0) return null
         val afterDelete = (preCaret - deletedBefore).coerceAtLeast(0)
         val expected = afterDelete + insertedText.length
         val own = setOfNotNull(preCaret, afterDelete, lastReportedCaret)
