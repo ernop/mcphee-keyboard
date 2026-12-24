@@ -73,21 +73,28 @@ internal class OwnSelections {
 
 /**
  * The carets the keyboard's own keystrokes will report, oldest first, while it knows the field. As
- * with [OwnSelections], an echo that could belong to more than one keystroke leaves none of them
- * pending to take a later move of someone else's for an echo.
+ * with [OwnSelections], an echo that could belong to more than one keystroke proves none of them its
+ * own, so a later move of someone else's to that place is not taken for an echo; those carets may
+ * still be reported, though, so they stay among the carets in flight.
  */
 internal class KeystrokeEchoes {
-    private val pending = ArrayDeque<Int>()
+    /** Carets whose report would prove a keystroke's echo. */
+    private val proving = ArrayDeque<Int>()
 
-    val isEmpty get() = pending.isEmpty()
+    /** Every caret a keystroke set that the editor has not reported yet. */
+    private val inFlight = ArrayDeque<Int>()
 
-    /** The carets still to be reported, which a read may show before their echo arrives. */
-    fun carets(): Set<Int> = pending.toSet()
+    /** No keystroke's caret is still to be reported. */
+    val isEmpty get() = inFlight.isEmpty()
+
+    /** The carets still to be reported, which a read or a callback may show before or after an edit. */
+    fun carets(): Set<Int> = inFlight.toSet()
 
     /** A keystroke put the caret at [caret]; [reported] is the editor's last collapsed caret, if any. */
     fun expect(caret: Int, reported: Int?) {
-        // Back where the editor last reported: it may report none of these keystrokes, so none stays pending.
-        if (caret == reported) pending.clear() else pending.addLast(caret)
+        inFlight.addLast(caret)
+        // Back where the editor last reported: it may report none of these keystrokes, so none proves an echo.
+        if (caret == reported) proving.clear() else proving.addLast(caret)
     }
 
     /**
@@ -95,13 +102,18 @@ internal class KeystrokeEchoes {
      * those before it go too, up to the last keystroke that put the caret there.
      */
     fun consume(caret: Int): Boolean {
-        val i = pending.lastIndexOf(caret)
+        val i = proving.lastIndexOf(caret)
         if (i < 0) return false
-        repeat(i + 1) { pending.removeFirst() }
+        repeat(i + 1) { proving.removeFirst() }
+        val j = inFlight.lastIndexOf(caret)
+        repeat(j + 1) { inFlight.removeFirst() }
         return true
     }
 
-    fun clear() = pending.clear()
+    fun clear() {
+        proving.clear()
+        inFlight.clear()
+    }
 }
 
 /** Android host reads, including the distinction between an unavailable read and an empty field. */

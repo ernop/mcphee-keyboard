@@ -35,6 +35,28 @@ class KeystrokeEchoesTest {
         echoes.expect(8, reported = 7)
         echoes.expect(7, reported = 7)
         assertFalse(echoes.consume(8))
+    }
+
+    @Test
+    fun aLetterTypedAndErasedStaysInFlightForEditsThatFollow() {
+        // Its report may still come, delivered on its own or together with the erase, and a suggestion
+        // accepted meanwhile must not take it for a move of someone else's.
+        val echoes = KeystrokeEchoes()
+        echoes.expect(8, reported = 7)
+        echoes.expect(7, reported = 7)
+        assertEquals(setOf(8, 7), echoes.carets())
+        assertFalse(echoes.isEmpty)
+        echoes.clear()
+        assertTrue(echoes.isEmpty)
+    }
+
+    @Test
+    fun anEchoTakesTheCaretsInFlightBeforeIt() {
+        val echoes = KeystrokeEchoes()
+        echoes.expect(8, reported = 7)
+        echoes.expect(7, reported = 7)
+        echoes.expect(8, reported = 7)
+        assertTrue(echoes.consume(8))
         assertTrue(echoes.isEmpty)
     }
 
