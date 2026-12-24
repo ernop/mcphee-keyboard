@@ -215,10 +215,19 @@ class SessionTextsTest(unittest.TestCase):
 
     def test_the_effect_of_every_recorded_event_on_the_text_is_listed(self):
         source = SERVICE.read_text(encoding="utf-8")
-        kinds = set(re.findall(r'revertKind(?:: String)? = "([a-z_]+)"', source))
-        for expression in re.findall(r"recordCorrectionTelemetry\(\s*kind = ([^,]+),", source):
-            kinds.update(re.findall(r'"([a-z_]+)"', expression))
-        events = set(re.findall(r'recordKeyTelemetry\(\s*(?:eventType = )?"([a-z_]+)"', source))
+
+        def names(function: str, argument: str, elsewhere: dict[str, set[str]]) -> set[str]:
+            """The names every call gives; `elsewhere` holds those of the expressions without a literal one."""
+            found = set()
+            for expression in re.findall(rf"(?<!fun ){function}\(\s*(?:{argument} = )?([^,]+),", source):
+                here = set(re.findall(r'"([a-z_]+)"', expression)) or elsewhere.get(expression)
+                self.assertTrue(here, f"{function} is called with names this test cannot read: {expression}")
+                found |= here
+            return found
+
+        reverts = set(re.findall(r'revertKind(?:: String)? = "([a-z_]+)"', source))
+        kinds = names("recordCorrectionTelemetry", "kind", {"state.revertKind": reverts})
+        events = names("recordKeyTelemetry", "eventType", {})
         self.assertLess(20, len(kinds))
         self.assertLess(10, len(events))
         for kind in kinds:
