@@ -9,10 +9,12 @@ import java.io.File
 /** How the keyboard service uses the dictation parts that the other voice tests cover, read from its source. */
 class VoiceServiceWiringTest {
 
-    private val service: String = File(
+    private fun source(path: String): String = File(
         listOf(File("src/main/java"), File("app/src/main/java")).first { it.isDirectory },
-        "com/fuseki/mcpheekeyboard/KeyboardService.kt",
+        "com/fuseki/mcpheekeyboard/$path",
     ).readText()
+
+    private val service: String = source("KeyboardService.kt")
 
     /** Every member function by name, with its body. */
     private val functions: Map<String, String> = run {
@@ -81,9 +83,35 @@ class VoiceServiceWiringTest {
     }
 
     @Test
-    fun dictationsAreCountedOnlyWhereTypingIsRecorded() {
-        val record = body("recordVoiceDictation")
-        assertInOrder(record, "if (!shouldRecordTelemetry() || currentFieldPolicy.isNumericOrCodeField) return", "telemetryRepository?.recordVoiceDictation(")
+    fun aNoticeIsShownOnTheDeckAmongTheSuggestionsOrAsAToast() {
+        assertInOrder(
+            body("showTransientNotice"),
+            "if (!prefsStore.showSuggestionRow && voiceDeckMode() != VoiceDeckMode.DECK) {",
+            "Toast.makeText(this, message,",
+            "return",
+            "transientNotice = message",
+            "renderStrip()",
+        )
+        val view = source("ui/UnifiedToolAreaView.kt")
+        assertInOrder(view.substringAfter("if (showVoiceBanner) {\n"), "renderVoiceDeck(voiceSession, hasLastDictation, transientNotice)", "bindTransientNotice()")
+    }
+
+    @Test
+    fun everyDictationIsCountedOnceHoweverItEnds() {
+        // An insert that did nothing leaves the dictation on the deck, still to be counted.
+        assertInOrder(
+            body("commitVoiceDictation"),
+            "return keepOnDeck(\"Nothing inserted",
+            "recordVoiceDictation(finished, outcome.code, outcome.errorCode, operationId, insertedAtMs = System.currentTimeMillis())",
+        )
+        assertEquals(1, service.count(" recordVoiceDictation(finished,"))
+        assertEquals(1, service.count(" recordVoiceDictation(ended, outcome = how.code, errorCode = errorCode)"))
         assertEquals("one place writes the row", 1, service.count("telemetryRepository?.recordVoiceDictation("))
+        assertInOrder(
+            body("recordVoiceDictation"),
+            "if (dictation.origin == VoiceDraftOrigin.LAST_DICTATION) return",
+            "if (!shouldRecordTelemetry() || currentFieldPolicy.isNumericOrCodeField) return",
+            "telemetryRepository?.recordVoiceDictation(",
+        )
     }
 }
