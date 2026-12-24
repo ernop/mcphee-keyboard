@@ -1,5 +1,6 @@
 package com.fuseki.mcpheekeyboard
 
+import com.fuseki.mcpheekeyboard.image.PngStorageHelper
 import com.fuseki.mcpheekeyboard.image.RenderedPngOutput
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -51,6 +52,24 @@ class StudioPictureStorageTest {
         assertTrue(runCatching { output.file }.exceptionOrNull() is IOException)
         full = false
         assertArrayEquals(picture, output.file.readBytes())
+    }
+
+    /** Left behind, the part that still fitted would keep the last free space of a full phone. */
+    @Test
+    fun aFailedWriteLeavesNoPartOfThePictureBehind() {
+        val target = File(folder.root, "a.png")
+        val failed = runCatching {
+            PngStorageHelper.writeInPlace(target) {
+                it.writeBytes(picture)
+                throw IOException("full")
+            }
+        }
+        assertTrue(failed.exceptionOrNull() is IOException)
+        assertEquals(0, stored())
+
+        PngStorageHelper.writeInPlace(target) { it.writeBytes(picture) }
+        assertArrayEquals(picture, target.readBytes())
+        assertEquals(1, stored())
     }
 
     private val main = listOf(File("src/main/java"), File("app/src/main/java")).first { it.isDirectory }
