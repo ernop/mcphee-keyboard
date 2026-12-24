@@ -985,8 +985,9 @@ class KeyboardService :
             clearActiveSuggestions(clearNextWords = true)
             activeTapTrace.clear()
             tapStream.clear()
+            // The caret stays unknown until a field read: a report may be the late echo of an edit made
+            // before one of the keyboard's own that it did not track, so it may already be stale.
             invalidateLocalTypingState()
-            expectedSelPos = if (newSelStart == newSelEnd && newSelStart >= 0) newSelStart else -1
             renderStrip()
             scheduleSuggestionRefresh(REFRESH_DEBOUNCE_MS)
             scheduleAnalyze(delayMs = ANALYZE_DEBOUNCE_MS)
@@ -7413,7 +7414,16 @@ class KeyboardService :
         refreshJob = null
         val gen = inputGeneration
         val ic = currentInputConnection ?: return
-        val snap = withContext(icReadDispatcher) { readSurrounding(ic, TypingShadow.TAIL_CHARS, 32) }
+        val caretLost = expectedSelPos < 0
+        val snap = withContext(icReadDispatcher) {
+            val read = readSurrounding(ic, TypingShadow.TAIL_CHARS, 32)
+            // A lost caret comes back only from a read; the surrounding text may not give its offset.
+            if (caretLost && read.available && !read.hasSelection && read.caret == null) {
+                read.copy(caret = resolveLiveExtractedCaret(ic))
+            } else {
+                read
+            }
+        }
         if (gen != inputGeneration) return
 
         // A delayed Select All notification can arrive after Clear. Use the live field to expire Undo.

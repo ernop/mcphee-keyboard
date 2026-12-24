@@ -443,10 +443,10 @@ object TextEditPlanner {
 
     /**
      * The caret a field read syncs typing to: the one read with the text, else the one the keyboard
-     * tracks ([trackedCaret], -1 when it lost it). The last reported caret is not used: an edit of
-     * the keyboard's own that it did not track may have moved the caret since that report, and a
-     * caret taken from it would then be trusted as tracked. With neither, typing stays unsynced
-     * until a report or a read gives the caret.
+     * tracks ([trackedCaret], -1 when it lost it). The keyboard tracks a caret only from a read or the
+     * editor's initial caret, moved by its own keystrokes; never from a selection report, which may
+     * be the late echo of an edit made before one of the keyboard's own that it did not track. With
+     * neither, typing stays unsynced until a read gives the caret.
      */
     fun syncCaret(readCaret: Int?, trackedCaret: Int): Int? = readCaret ?: trackedCaret.takeIf { it >= 0 }
 
