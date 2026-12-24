@@ -114,6 +114,53 @@ class TextEditPlannerTest {
     }
 
     @Test
+    fun aLateAutomaticCapitalReadLeavesAShiftSetByHandAlone() {
+        // After "hello " the text calls for no capital, and that answer arrives after the tap.
+        val on = ShiftStateMachine()
+        on.onShiftTap(1_000L)
+        assertEquals("the caret of the tap is not known yet", ShiftMode.SHIFTED, on.applyAutoShift(false, caret = 6))
+        on.onTapCaretRead(6)
+        assertEquals(ShiftMode.SHIFTED, on.applyAutoShift(false, caret = 6))
+        assertEquals("nor is a caret that the editor does not tell a move", ShiftMode.SHIFTED, on.applyAutoShift(false, caret = null))
+        assertEquals("used by the letter", ShiftMode.OFF, on.onCharacterCommitted())
+
+        // At a sentence start the capital was turned off by hand.
+        val off = ShiftStateMachine()
+        assertEquals(ShiftMode.SHIFTED, off.applyAutoShift(true))
+        assertEquals(ShiftMode.OFF, off.onShiftTap(1_000L))
+        off.onTapCaretRead(12)
+        assertEquals(ShiftMode.OFF, off.applyAutoShift(true, caret = 12))
+    }
+
+    @Test
+    fun automaticCapitalsComeBackAfterACharacterACaretMoveOrAnotherField() {
+        fun tapped() = ShiftStateMachine().apply {
+            onShiftTap(1_000L)
+            onTapCaretRead(6)
+        }
+        assertEquals("the caret moved", ShiftMode.OFF, tapped().applyAutoShift(false, caret = 2))
+        assertEquals("a sentence start typed since", ShiftMode.SHIFTED, tapped().run {
+            onCharacterCommitted()
+            applyAutoShift(true, caret = 6)
+        })
+        assertEquals("another field", ShiftMode.OFF, tapped().run {
+            reset()
+            applyAutoShift(false, caret = 6)
+        })
+        // The caret read of an earlier tap says nothing about the next one.
+        val again = tapped()
+        again.onCharacterCommitted()
+        again.onShiftTap(9_000L)
+        assertEquals(ShiftMode.SHIFTED, again.applyAutoShift(false, caret = 7))
+        // Nobody touched Shift: the text decides.
+        assertEquals(ShiftMode.SHIFTED, ShiftStateMachine().applyAutoShift(true, caret = 6))
+        assertEquals(ShiftMode.OFF, ShiftStateMachine().run {
+            applyAutoShift(true, caret = 6)
+            applyAutoShift(false, caret = 6)
+        })
+    }
+
+    @Test
     fun findCursorWordHandlesInteriorBoundariesContractionsHyphensAndQuotes() {
         val mid = TextEditPlanner.findCursorWord("prefix he", "llo suffix")
         assertNotNull(mid)

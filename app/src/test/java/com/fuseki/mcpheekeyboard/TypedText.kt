@@ -16,10 +16,11 @@ internal fun PersonalTypingModel.Builder.addTypedText(
     source: PersonalTypingModel.TextSource = PersonalTypingModel.TextSource.DRAFT_COMMIT,
     messageId: String? = null,
     fieldCaps: PersonalTypingModel.FieldCaps = PersonalTypingModel.FieldCaps.SENTENCES,
+    board: PersonalTypingModel.TappedLetters? = null,
 ) {
     val sid = sessionId ?: sessionsOfTheirOwn.getAndIncrement()
     pressKeys(sid, "$text ")
-    addSessionText(text, sid, source, messageId, fieldCaps)
+    addSessionText(text, sid, source, messageId, fieldCaps, board)
 }
 
 /**

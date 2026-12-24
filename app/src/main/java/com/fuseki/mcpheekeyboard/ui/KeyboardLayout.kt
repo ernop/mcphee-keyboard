@@ -360,6 +360,7 @@ enum class KeyboardLayout {
             val kx = FloatArray(26) { SwipeGeometry.keyX(it) }
             val ky = FloatArray(26) { SwipeGeometry.keyY(it) }
             val groups = Array(26) { "" }
+            val tapLetters = CharArray(26) { 'a' + it }
             val letterRows = rows.filter { row -> row.any { it.isLetterKey } }
             var maxY = 0f
             for ((lrIdx, row) in letterRows.withIndex()) {
@@ -382,6 +383,7 @@ enum class KeyboardLayout {
                             ky[ch - 'a'] = y
                             if (valid.length >= 2) {
                                 groups[ch - 'a'] = valid
+                                tapLetters[ch - 'a'] = key.primaryLetter!!
                             }
                         }
                     }
@@ -394,6 +396,7 @@ enum class KeyboardLayout {
                 mergedGroups = groups,
                 maxLetterRowY = maxY,
                 spaceBelowX = spaceBelowSpans(rows) { frac -> frac / refUnit },
+                tapLetters = tapLetters,
             )
         }
     }

@@ -137,7 +137,8 @@ object McPheeRuntimeHolder {
     private val knowledgeSubscribed = java.util.concurrent.atomic.AtomicBoolean(false)
     private val knowledgeListener: (PersonalKnowledgeSnapshot) -> Unit = { snap ->
         engineOrNull()?.applyPersonalKnowledge(
-            custom = snap.customWordKeys + snap.contactNameKeys,
+            custom = snap.customWords.values,
+            contacts = snap.contactNames.values,
             ignored = snap.ignoredWords,
             notRare = snap.notRareWords,
             typos = snap.personalTypos,
@@ -163,7 +164,8 @@ object McPheeRuntimeHolder {
                 )
                 val knowledge = PersonalKnowledgeStore.getInstance(appContext).snapshot()
                 candidate.applyPersonalKnowledge(
-                    custom = knowledge.customWordKeys + knowledge.contactNameKeys,
+                    custom = knowledge.customWords.values,
+                    contacts = knowledge.contactNames.values,
                     ignored = knowledge.ignoredWords,
                     notRare = knowledge.notRareWords,
                     typos = knowledge.personalTypos,

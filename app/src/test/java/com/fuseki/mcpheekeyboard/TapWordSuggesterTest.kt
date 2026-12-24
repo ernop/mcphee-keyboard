@@ -324,11 +324,7 @@ class TapWordSuggesterTest {
         val withBadCtx = suggester.suggest("oie", recentContextWords = setOf("oiecebof", "zxqgarbage"), maxResults = 4)
         assertFalse("Unresolved typo must not appear in completions: $withBadCtx", withBadCtx.any { it.word == "oiecebof" })
 
-        // Issue 10: standalone lowercase 's' -> 'a' on boundary Space, and 'that id' boosts "I'd"
-        assertTrue(suggester.needsBoundaryAutoCorrectCheck("s"))
-        val sBoundary = suggester.suggestForBoundary("s", previousWord = "got")
-        assertEquals("a", sBoundary.firstOrNull()?.word)
-        assertTrue(sBoundary.first().autoCommit)
+        // Issue 10: 'that id' boosts "I'd"
         val thatId = suggester.suggest("id", previousWord = "that")
         assertEquals("I'd", thatId.first().word)
 
@@ -339,6 +335,32 @@ class TapWordSuggesterTest {
         // Issue 12: modern everyday words recognized
         assertTrue(suggester.isKnownWord("pickleball"))
         assertFalse(suggester.isKnownWord("Snithee"))
+    }
+
+    @Test
+    fun aLoneSBecomesAOnlyAfterAWordThatAOftenFollows() {
+        val local = TapWordSuggester.fromAssets(TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter)
+        fun left(previous: String?, boundary: String = " ", reverted: Set<String> = emptySet()): String {
+            if (!local.needsBoundaryAutoCorrectCheck("s", sessionReverted = reverted)) return "s"
+            return local.suggestForBoundary("s", previousWord = previous, sessionReverted = reverted, boundary = boundary)
+                .firstOrNull { it.autoCommit }?.word ?: "s"
+        }
+        for (previous in listOf("got", "into", "have", "such", "of")) assertEquals(previous, "a", left(previous))
+        // No word before it: the start of the text, a number, a bracket or other punctuation.
+        assertEquals("s", left(null))
+        for (previous in listOf("the", "letter", "key", "press", "size", "your", "zzyzx")) assertEquals(previous, "s", left(previous))
+        for (mark in listOf(".", ",", ")", "?")) assertEquals(mark, "s", left("got", boundary = mark))
+        assertEquals("changed back in this text", "s", left("got", reverted = setOf("s")))
+
+        // `a` lies elsewhere on the arc boards, so a press on `s` is no slip for it.
+        for (design in PrefsStore.QwertyDesign.entries) {
+            val g = com.fuseki.mcpheekeyboard.ui.KeyboardLayout.computeKeyGeometry(design)
+            local.updateLayoutGeometry(g)
+            assertEquals(design.name, if (g.distance('s', 'a') < 1.5f) "a" else "s", left("got"))
+        }
+        local.updateLayoutGeometry(SwipeGeometry.DEFAULT_GEOMETRY)
+        local.updateUserLists(listOf("s"), emptyList())
+        assertEquals("saved", "s", left("got"))
     }
 
     @Test

@@ -35,9 +35,7 @@ class ProperNounAndCollisionLearningTest {
         val pts = ArrayList<SwipePoint>(word.length)
         for (ch in word.lowercase()) {
             val idx = ch - 'a'
-            val group = geom.mergedGroupOf(ch)
-            val rep = group.firstOrNull() ?: ch
-            raw.append(rep)
+            raw.append(geom.tapLetterOf(ch))
             pts.add(SwipePoint(geom.keyX(idx), geom.keyY(idx)))
         }
         return raw.toString() to pts
@@ -291,7 +289,7 @@ class ProperNounAndCollisionLearningTest {
         add("(McFlurb) was the name")
         val model = builder.build()
         for (w in listOf("zorvex", "kelbrin", "mcflurb")) assertTrue("$w learned", w in model.learnedWords)
-        assertEquals(null, model.displayForLearnedWord("zorvex"))
+        assertEquals("zorvex", model.displayForLearnedWord("zorvex"))
         assertEquals("Kelbrin", model.displayForLearnedWord("kelbrin"))
         assertEquals("McFlurb", model.displayForLearnedWord("mcflurb"))
     }
@@ -317,7 +315,7 @@ class ProperNounAndCollisionLearningTest {
         val model = builder.build()
         for (w in listOf("quillon", "vantrel", "mcvantrex")) assertTrue("$w learned", w in model.learnedWords)
         assertEquals("Quillon", model.displayForLearnedWord("quillon"))
-        assertEquals(null, model.displayForLearnedWord("vantrel"))
+        assertEquals("vantrel", model.displayForLearnedWord("vantrel"))
         assertEquals("inner capitals are never automatic", "McVantrex", model.displayForLearnedWord("mcvantrex"))
     }
 

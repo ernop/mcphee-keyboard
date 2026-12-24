@@ -40,6 +40,7 @@ import com.fuseki.mcpheekeyboard.mcphee.McPheeIssue
 import com.fuseki.mcpheekeyboard.mcphee.McPheeOriginReport
 import com.fuseki.mcpheekeyboard.mcphee.McPheeRuntimeHolder
 import com.fuseki.mcpheekeyboard.mcphee.SpaceCleaner
+import com.fuseki.mcpheekeyboard.swipe.SwipeEngineHolder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -850,6 +851,8 @@ class WritingComposerActivity : AppCompatActivity() {
         }
 
         if (focused.value.isNotBlank() && focused.value.all { it.isLetter() || it == '\'' }) {
+            // On a board whose keys carry several letters, a word of tap letters alone may be no word at all.
+            val undecided = SwipeEngineHolder.suggesterOrNull()?.isUndecidedWord(focused.value, presses = emptyList()) == true
             val (dictBtn, _) = makePill("+ Dict", cardColor, textPrimary, bold = false, stroke = borderColor) {
                 val word = focused.value
                 lifecycleScope.launch {
@@ -868,7 +871,9 @@ class WritingComposerActivity : AppCompatActivity() {
                     scheduleAnalysis(delayMs = 0L)
                 }
             }
-            inspectorChipsRow.addView(dictBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(30)).apply { marginEnd = dp(4) })
+            if (!undecided) {
+                inspectorChipsRow.addView(dictBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(30)).apply { marginEnd = dp(4) })
+            }
             inspectorChipsRow.addView(ignBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(30)))
         }
     }

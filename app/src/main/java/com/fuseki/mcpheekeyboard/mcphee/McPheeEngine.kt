@@ -1,6 +1,10 @@
 package com.fuseki.mcpheekeyboard.mcphee
 
 import com.fuseki.mcpheekeyboard.knowledge.PersonalFormIndex
+import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
+import com.fuseki.mcpheekeyboard.suggest.UserOverlay
+import com.fuseki.mcpheekeyboard.suggest.hasInnerCapital
+import com.fuseki.mcpheekeyboard.suggest.withFirstCapital
 import com.fuseki.mcpheekeyboard.swipe.LexiconConstants
 import com.fuseki.mcpheekeyboard.swipe.SwipeBigramTable
 import kotlinx.coroutines.Dispatchers
@@ -170,7 +174,9 @@ class McPheeEngine(
     @Volatile
     private var dictGeneration: Long = 0L
 
+    /** Keys of the saved words and the contacts; [userForms] has how they are written. */
     private val customWords = HashSet<String>()
+    private var userForms: UserOverlay = UserOverlay.EMPTY
     private val ignoredWords = HashSet<String>()
     private val notRareWords = HashSet<String>()
     private val repeatExemptWords = HashSet<String>()
@@ -461,9 +467,7 @@ class McPheeEngine(
                     }
                 }
             }
-            if (op != null && !op.spacing && starts.contains(op.start) && op.to.isNotEmpty()) {
-                op = op.copy(to = op.to[0].uppercaseChar() + op.to.substring(1))
-            }
+            if (op != null && !op.spacing && starts.contains(op.start)) op = op.copy(to = withFirstCapital(op.to))
             if (op != null) rawEdits.add(op)
         }
 
@@ -625,7 +629,8 @@ class McPheeEngine(
      * without bouncing back through storage writes.
      */
     fun applyPersonalKnowledge(
-        custom: Set<String>,
+        custom: Collection<String>,
+        contacts: Collection<String>,
         ignored: Set<String>,
         notRare: Set<String>,
         typos: Map<String, String>,
@@ -633,7 +638,8 @@ class McPheeEngine(
         formIndex: PersonalFormIndex? = null,
     ) = synchronized(stateLock) {
         customWords.clear()
-        custom.forEach { w -> spellingKey(w).takeIf { it.isNotEmpty() }?.let(customWords::add) }
+        (custom + contacts).forEach { w -> spellingKey(w).takeIf { it.isNotEmpty() }?.let(customWords::add) }
+        userForms = UserOverlay(custom, ignored, contacts)
         ignoredWords.clear()
         ignored.forEach { w -> spellingKey(w).takeIf { it.isNotEmpty() }?.let(ignoredWords::add) }
         notRareWords.clear()
@@ -874,6 +880,7 @@ class McPheeEngine(
 
     private data class UserSetsSnapshot(
         val custom: Set<String>,
+        val forms: UserOverlay,
         val ignored: Set<String>,
         val notRare: Set<String>,
         val repeatExempt: Set<String>,
@@ -886,6 +893,7 @@ class McPheeEngine(
     private fun snapshotUserSets(): UserSetsSnapshot = synchronized(stateLock) {
         UserSetsSnapshot(
             custom = HashSet(customWords),
+            forms = userForms,
             ignored = HashSet(ignoredWords),
             notRare = HashSet(notRareWords),
             repeatExempt = HashSet(repeatExemptWords),
@@ -1014,7 +1022,7 @@ class McPheeEngine(
         checkCancelled()
         val typingSpan = if (caret != null) wordAtCaret(text, caret) else null
         if (rules.misspelled && includeFixes) {
-            addContextualSingleAndContractionIssues(text, words, rawIssues, typingSpan, snap, checkCancelled)
+            addContextualSingleAndContractionIssues(engineData, text, words, rawIssues, typingSpan, snap, checkCancelled)
             attachRegionFixes(engineData, text, words, rawIssues, typingSpan, snap, checkCancelled)
             attachViterbiFixes(engineData, text, words, rawIssues, typingSpan, snap, checkCancelled)
             addHarperGrammarIssues(text, profile, harperExcluded, typingSpan, rawIssues, snap, checkCancelled)
@@ -1475,10 +1483,12 @@ class McPheeEngine(
 
     /**
      * Catches high-confidence contextual slips that pass single-token dictionary checks (Issue 10):
-     * - Standalone lowercase `"s"` -> `"a"` (adjacent key on QWERTY, e.g. `"I've got s pickleball event"`).
+     * - Standalone lowercase `"s"` -> `"a"` (adjacent key on QWERTY) between words that `a` stands
+     *   between (`"I've got s pickleball event"`, not `"the s key"`).
      * - Contextual `"id"` -> `"I'd"` when followed by a modal/verb complement (`"that id love to"`).
      */
     private fun addContextualSingleAndContractionIssues(
+        engineData: EngineData,
         text: String,
         words: List<TokenWord>,
         rawIssues: MutableList<RawIssue>,
@@ -1494,9 +1504,13 @@ class McPheeEngine(
             if (snap.ignored.contains(lower) || snap.custom.contains(lower)) continue
 
             if (tok.value == "s") {
-                val prevChar = if (tok.start > 0) text[tok.start - 1] else ' '
-                val nextChar = if (tok.end < text.length) text[tok.end] else ' '
-                if (prevChar != '\'' && prevChar != '\u2019' && prevChar != '-' && prevChar != '/' && nextChar != '-' && nextChar != '/') {
+                val prev = words.getOrNull(i - 1)
+                val next = words.getOrNull(i + 1)
+                if (prev != null && next != null &&
+                    text.substring(prev.end, tok.start) == " " && text.substring(tok.end, next.start) == " " &&
+                    next.end != typingSpan?.second &&
+                    isPlaceForA(engineData, spellingKey(prev.value), spellingKey(next.value))
+                ) {
                     rawIssues.add(
                         RawIssue(
                             kind = "word",
@@ -1541,6 +1555,15 @@ class McPheeEngine(
                 }
             }
         }
+    }
+
+    /** Whether `a` is likelier between these words than a lone letter that is meant. */
+    private fun isPlaceForA(engineData: EngineData, prevLower: String, nextLower: String): Boolean {
+        if (!hasBigram(engineData, prevLower, "a")) return false
+        val alone = unigramBits(engineData, nextLower)
+        // A missing pair speaks against `a` only where the word is common enough for its pairs to be listed.
+        val afterA = if (hasBigram(engineData, "a", nextLower)) lmCost(engineData, "a", nextLower) else maxOf(alone, RAREST_PAIR_BITS)
+        return lmCost(engineData, prevLower, "a") + afterA - alone < LONE_LETTER_BITS
     }
 
     /**
@@ -2072,7 +2095,20 @@ class McPheeEngine(
         } else {
             unknownSplitFix
         }
-        return bestFix to list
+        return bestFix?.let { inUserForm(engineData, text, it, snap) } to list.map { inUserForm(engineData, text, it, snap) }
+    }
+
+    /** [fix] with each of its words as the user writes it ([UserOverlay.formOf]). */
+    private fun inUserForm(engineData: EngineData, text: String, fix: McPheeFix, snap: UserSetsSnapshot): McPheeFix {
+        // The user's own replacement for a typo is written as it was given.
+        if (fix.source == McPheeFixSource.PERSONAL_TYPO) return fix
+        val phrase = fix.to.split(' ').joinToString(" ") { word ->
+            val key = spellingKey(word)
+            val form = snap.forms.formOf(key, key, PersonalTypingModel.EMPTY, { dictHas(engineData, it) }) ?: return@joinToString word
+            if ('\u2019' in word) form.replace('\'', '\u2019') else form
+        }
+        val copiesCapital = text[fix.start].isUpperCase() && fix.to.first().isUpperCase()
+        return fix.copy(to = if (copiesCapital) withFirstCapital(phrase) else phrase)
     }
 
     // ---- Region Splits/Merges & Contextual Bigram Disambiguation ----
@@ -2501,7 +2537,7 @@ class McPheeEngine(
         if (originalText.isNotEmpty() && originalText[0] in 'A'..'Z' &&
             (originalText.length == 1 || originalText[1] in 'a'..'z' || originalText[1] == '\'' || originalText[1] == '\u2019' || originalText[1] == ' ')
         ) {
-            out = out[0].uppercaseChar() + out.substring(1)
+            out = withFirstCapital(out)
         }
         if ('\u2019' in originalText) {
             out = out.replace('\'', '\u2019')
@@ -2940,10 +2976,7 @@ class McPheeEngine(
     // ---- Caps Observation, Report & Conversion ----
 
     private fun capsStartCase(engineData: EngineData, word: String, snap: UserSetsSnapshot): String {
-        if (word.isEmpty()) return "neutral"
-        for (i in 1 until word.length) {
-            if (word[i] in 'A'..'Z') return "neutral"
-        }
+        if (word.isEmpty() || hasInnerCapital(word)) return "neutral"
         val first = word[0]
         if (first == first.lowercaseChar()) return "lower"
         if (PRONOUN_I_CAP_RE.matches(word)) return "neutral"
@@ -3007,7 +3040,7 @@ class McPheeEngine(
     private fun strictSentenceStarts(text: String, obs: CapsObs, excluded: List<Pair<Int, Int>>): Set<Int> {
         val offsets = HashSet<Int>()
         for (s in obs.starts) {
-            if (s.value.isEmpty() || s.value[0] !in 'a'..'z') continue
+            if (s.startCase != "lower" || s.value[0] !in 'a'..'z') continue
             if (!s.fromLineStart) {
                 offsets.add(s.start)
                 continue
@@ -3337,6 +3370,13 @@ class McPheeEngine(
         private val COMMON_TYPOS: Map<String, String>
             get() = McPheeSpec.get().commonTypos
 
+        /** The rarest pairs with `a` in the word-pair table have this cost. */
+        private const val RAREST_PAIR_BITS = 14.5
+
+        // 83% of the `a` between two words in the user's own texts cost less than this, 4 of their 98
+        // other lone letters, and no lone `s` (2026-12-23).
+        private const val LONE_LETTER_BITS = 5.0
+
         private val ID_CONTRACTION_NEXT_VERBS = setOf(
             "love", "like", "rather", "prefer", "be", "have", "say", "go", "do", "want",
             "need", "never", "hate", "give", "take", "think", "probably", "definitely",
@@ -3471,10 +3511,7 @@ class McPheeEngine(
         }
 
         private fun correctionStyle(word: String, correction: String): String {
-            var out = correction
-            if (isTitleCase(word) && out.isNotEmpty()) {
-                out = out[0].uppercaseChar() + out.substring(1)
-            }
+            var out = if (isTitleCase(word)) withFirstCapital(correction) else correction
             if ('\u2019' in word) out = out.replace('\'', '\u2019')
             return out
         }

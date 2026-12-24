@@ -1,6 +1,7 @@
 package com.fuseki.mcpheekeyboard.swipe
 
 import com.fuseki.mcpheekeyboard.mcphee.ShiftMode
+import com.fuseki.mcpheekeyboard.suggest.withFirstCapital
 import java.util.Locale
 
 /** Pure-Kotlin helpers for auto-spacing, shift casing, bigram lookback, and candidate formatting. */
@@ -26,9 +27,7 @@ object SwipeTextHelper {
 
     fun applyShiftMode(word: String, shiftMode: ShiftMode): String = when (shiftMode) {
         ShiftMode.CAPS_LOCK -> word.uppercase(Locale.US)
-        ShiftMode.SHIFTED -> word.replaceFirstChar { ch ->
-            if (ch.isLowerCase()) ch.titlecase(Locale.US) else ch.toString()
-        }
+        ShiftMode.SHIFTED -> withFirstCapital(word)
         ShiftMode.OFF -> word
     }
 

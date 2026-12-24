@@ -43,9 +43,17 @@ text contains it (sent drafts and unsent closing text): each kept correction
 counts as evidence of a typo. On the pulled phone corpus of 2026-12-20 this
 blocks no spelling that would otherwise be learned. For example, `jacky`
 appears in 16 sessions against 4 kept corrections. Rebuilding the model
-never treats its own candidates as explicit saves. Neither tap nor swipe offers
+never treats its own candidates as explicit saves. A word the user removed is
+not learned again until the user saves it (`PersonalKnowledgeSnapshot.removedWords`),
+although the sent text still contains it. Neither tap nor swipe offers
 an ignored spelling from the contact or learned lists. A bundled dictionary word
 stays available in both even when ignored.
+
+One rule writes a word, whichever way it was typed (`UserOverlay.formOf`): as the user saved it,
+else as the user's own texts or accepted corrections show it, else as a contact's name is written,
+else as in the dictionary. A contact does not respell an ordinary word with its letters (`will`).
+The start of a sentence adds a capital to any of these forms except a word with a capital further
+in (`iPhone`).
 
 `python3 scripts/backfill-personal-dict.py` previews a private import from the last phone pull and
 sent mail. Sent mail is whatever was fetched before;
@@ -211,12 +219,35 @@ boards with small keys; the phone's own corrections are not in the model; which 
 judged by the rule above on all the text; no mail was available, so the last row repeats the one
 before. The first result of 2026-12-23, which counted a reopened document four times, is withdrawn.
 
-On merged keys the typed letters are one reading of the keys pressed. A saved, ignored or learned
-spelling equal to them is weighed with the other readings before it is protected: another reading
-that wins is written. Replayed over all 9,071 typed phone words with the 125 words the earlier import
-accepted (in sample), this writes 17 to 29 more dictionary words correctly on Astra and the Arc
-boards once the phone text is known, keeps every saved word on Astra and C16E Arc, and loses 2 on C15E Arc.
-A saved word the dictionaries lack still counts as a common word there, so a saved `heh` still wins
-over `hey`. Counting it as a rare word instead wrote 4 more dictionary words on Astra but lost 8 of the
-102 uses of saved words; that was not taken. An accepted word that displaces a common word this way
-belongs in `exclude` in `overrides.json`.
+The table was made before use counts decided between the words of one set of keys (next section).
+
+## Words on keys that carry several letters
+
+A tap on a key with several letters types the same letter of that key whichever was meant (`h` for Astra's
+`y`, `u` and `h`). The letters typed then name keys and are no evidence of a word. Space weighs every word
+those keys spell on the same evidence: how common it is in English and in the user's own writing
+(`PersonalTypingModel.usageBits`), and the words around it. This holds for
+
+- a saved or learned word that equals the letters typed. Until 2026-12-23 it always won, so a saved `heh`
+  kept `hey` from being written on Astra. A saved word counts as used at least once.
+- a word typed in capitals. On a board with one letter per key, capitals stay as typed.
+
+A saved word not yet typed on the phone can therefore lose to a commoner word of the same keys. It stays on
+offer, and every use counts. In a replay on Astra (2026-12-23) Space wrote 125 of 132 later uses of words
+already saved, against 128 before, and 59 more dictionary words of 37,865. Counting a save as anything from
+0.3 to 5 uses changed the words written correctly by at most 7 of 42,182. Words saved but not yet used were
+later used less often than one use predicts, so a save counts as no more than that.
+An accepted word that displaces a common word belongs in `exclude` in `overrides.json`.
+
+A letter picked from a key's long-press popup is the letter meant. Suggestions and Space keep it in its
+place and work out only the tapped letters around it, from the same keys: once a letter is picked, Space
+corrects no slips in that word. So a word in no dictionary can be typed on these boards. Picking the letters
+a tap does not type is usually enough: in a replay on Astra (2026-12-23) 2,281 of 2,360 uses of such words
+then stayed as spelled, against 1,131 before. Picking every letter always is. The picks stay with the word
+until the field is left, also when the caret moves away or a correction is undone (`TapStreamBuffer.keepWord`).
+
+A string that taps alone may have typed is not known to be a word. No `+ word`, `+Dict` or `Keep` chip appears
+for it, and sent text does not teach it, on whichever board the message went on. One picked letter is enough
+to save a word, unless its keys also spell a word suggested for it. A letter that no tap types also shows that
+a word was meant, so such words are still learned from sent text (`TapWordSuggester.isUndecidedWord`,
+`PersonalTypingModel.TappedLetters`).

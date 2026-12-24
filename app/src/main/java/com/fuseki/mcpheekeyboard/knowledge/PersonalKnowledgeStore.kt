@@ -59,6 +59,8 @@ data class PersonalSnippet(
  */
 data class PersonalKnowledgeSnapshot(
     val customWords: Map<String, String> = emptyMap(), // word_lower -> canonical display
+    /** Lowercase words the user removed and has not saved since. */
+    val removedWords: Set<String> = emptySet(),
     val contactNames: Map<String, String> = emptyMap(), // name_lower -> canonical display (person-name tier)
     val ignoredWords: Set<String> = emptySet(),
     val notRareWords: Set<String> = emptySet(),
@@ -72,9 +74,6 @@ data class PersonalKnowledgeSnapshot(
     /** The counts of the last [PersonalKnowledgeStore.replaceTypedLanguage], of this snapshot's revision. */
     val typedCounts: TypedCounts = TypedCounts.EMPTY,
 ) {
-    val customWordKeys: Set<String> get() = customWords.keys
-    val contactNameKeys: Set<String> get() = contactNames.keys
-
     /** Derived immutable form & writing-style index swapped atomically with every snapshot. */
     val formIndex: PersonalFormIndex by lazy { PersonalFormIndex.fromSnapshot(this) }
 
@@ -139,6 +138,7 @@ object PersonalKnowledgeNormalizer {
  */
 class InMemoryPersonalKnowledge {
     private val customWords = LinkedHashMap<String, String>()
+    private val removedWords = LinkedHashSet<String>()
     private val contactNames = LinkedHashMap<String, String>()
     private val ignoredWords = LinkedHashSet<String>()
     private val notRareWords = LinkedHashSet<String>()
@@ -150,6 +150,7 @@ class InMemoryPersonalKnowledge {
 
     fun snapshot(): PersonalKnowledgeSnapshot = PersonalKnowledgeSnapshot(
         customWords = LinkedHashMap(customWords),
+        removedWords = LinkedHashSet(removedWords),
         contactNames = LinkedHashMap(contactNames),
         ignoredWords = LinkedHashSet(ignoredWords),
         notRareWords = LinkedHashSet(notRareWords),
@@ -165,11 +166,15 @@ class InMemoryPersonalKnowledge {
         val key = display.lowercase(Locale.US)
         if (key.isEmpty()) return false
         val prev = customWords.put(key, display)
-        return prev != display
+        return removedWords.remove(key) || prev != display
     }
 
-    fun removeCustomWord(word: String): Boolean =
-        customWords.remove(PersonalKnowledgeNormalizer.spellingKey(word)) != null
+    fun removeCustomWord(word: String): Boolean {
+        val key = PersonalKnowledgeNormalizer.spellingKey(word)
+        if (key.isEmpty()) return false
+        val saved = customWords.remove(key) != null
+        return removedWords.add(key) || saved
+    }
 
     fun addContactName(name: String): Boolean {
         val display = PersonalKnowledgeNormalizer.normalizePlain(name)
@@ -576,7 +581,9 @@ class PersonalKnowledgeStore private constructor(
 
     fun removeCustomWord(word: String): PersonalKnowledgeSnapshot = mutateLocked { db, now ->
         val key = PersonalKnowledgeNormalizer.spellingKey(word)
-        key.isNotEmpty() && deleteCustomWord(db, key, now)
+        if (key.isEmpty()) return@mutateLocked false
+        deleteCustomWord(db, key, now)
+        true
     }
 
     /**
@@ -617,18 +624,16 @@ class PersonalKnowledgeStore private constructor(
     }
 
     /**
-     * Removes the word if it is saved, and remembers the removal either way, so that no later import
-     * brings it back: a deletion can arrive before the import that would add the word. True when a
-     * saved word was removed.
+     * Removes the word and remembers it, so that neither a later import nor text already sent brings it
+     * back. The word need not be saved: a deletion can arrive before the import that would add it.
      */
-    private fun deleteCustomWord(db: SQLiteDatabase, key: String, now: Long): Boolean {
-        val removed = db.delete(TABLE_CUSTOM_WORDS, "word_lower = ?", arrayOf(key)) > 0
+    private fun deleteCustomWord(db: SQLiteDatabase, key: String, now: Long) {
+        db.delete(TABLE_CUSTOM_WORDS, "word_lower = ?", arrayOf(key))
         val cv = ContentValues().apply {
             put("word_lower", key)
             put("removed_at_ms", now)
         }
         db.insertWithOnConflict(TABLE_REMOVED_WORDS, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
-        return removed
     }
 
     /**
@@ -1212,6 +1217,10 @@ class PersonalKnowledgeStore private constructor(
         db.rawQuery("SELECT word_lower, display FROM $TABLE_CUSTOM_WORDS ORDER BY word_lower ASC", null).use { c ->
             while (c.moveToNext()) custom[c.getString(0)] = c.getString(1)
         }
+        val removed = LinkedHashSet<String>()
+        db.rawQuery("SELECT word_lower FROM $TABLE_REMOVED_WORDS ORDER BY word_lower ASC", null).use { c ->
+            while (c.moveToNext()) removed.add(c.getString(0))
+        }
         val contacts = LinkedHashMap<String, String>()
         db.rawQuery("SELECT word_lower, display FROM $TABLE_CONTACT_NAMES ORDER BY word_lower ASC", null).use { c ->
             while (c.moveToNext()) contacts[c.getString(0)] = c.getString(1)
@@ -1305,6 +1314,7 @@ class PersonalKnowledgeStore private constructor(
         }
         return PersonalKnowledgeSnapshot(
             customWords = custom,
+            removedWords = removed,
             contactNames = contacts,
             ignoredWords = ignored,
             notRareWords = notRare,

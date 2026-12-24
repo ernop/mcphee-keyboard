@@ -47,6 +47,8 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
         fun onApplyFix(issue: McPheeIssue, fix: McPheeFix)
         fun onJumpOccurrence(issue: McPheeIssue)
         fun onAddCustomWord(word: String)
+        /** True when [word] in the text is only the letters of the keys pressed, which is nothing to save. */
+        fun isUndecidedWord(word: String): Boolean
         fun onRemoveCustomWord(word: String)
         fun onIgnoreWord(word: String)
         fun onUnignoreWord(word: String)
@@ -1070,9 +1072,7 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
                 McPheeIssueCategory.UNKNOWN_WORD,
                 McPheeIssueCategory.CULTURE,
                 -> {
-                    actionsRow.addView(makeMiniBtn("+Dict", bgColor) {
-                        listener?.onAddCustomWord(issue.value)
-                    }, pillParams(marginEnd = dp(5)))
+                    addDictButton(actionsRow, issue.value)
                     actionsRow.addView(makeMiniBtn("Ignore", bgColor) {
                         listener?.onIgnoreWord(issue.value)
                     }, pillParams(marginEnd = dp(5)))
@@ -1091,11 +1091,7 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
                     actionsRow.addView(makeMiniBtn("Dismiss repeat", bgColor) {
                         listener?.onIgnoreRepeat(key)
                     }, pillParams(marginEnd = dp(5)))
-                    if (issue.phraseWords == null) {
-                        actionsRow.addView(makeMiniBtn("+Dict", bgColor) {
-                            listener?.onAddCustomWord(issue.value)
-                        }, pillParams(marginEnd = dp(5)))
-                    }
+                    if (issue.phraseWords == null) addDictButton(actionsRow, issue.value)
                 }
                 McPheeIssueCategory.OBSCURE_REPEAT -> {
                     val key = issue.norm ?: issue.value
@@ -1484,6 +1480,11 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
             stylePill(this, bg, false, fg)
             setOnClickListener { onClick() }
         }
+    }
+
+    private fun addDictButton(row: LinearLayout, word: String) {
+        if (listener?.isUndecidedWord(word) == true) return
+        row.addView(makeMiniBtn("+Dict", bgColor) { listener?.onAddCustomWord(word) }, pillParams(marginEnd = dp(5)))
     }
 
     private fun makeMiniBtn(label: String, bg: Int, fg: Int = textPrimary, onClick: () -> Unit): TextView {

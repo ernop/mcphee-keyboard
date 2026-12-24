@@ -54,7 +54,7 @@ class SavedWordOnMergedKeysTest {
     fun aLearnedSpellingOfTheTypedLettersCompetesAsOneReading() {
         val design = PrefsStore.QwertyDesign.COMPACT_16_ASTRA
         val (s, geom) = suggester(design)
-        val (raw, taps) = type(design, geom, "hey")
+        val (raw, taps) = type(design, geom, "you")
         val learned = PersonalTypingModel.Builder(s::isVerifiedWord).apply {
             for ((i, before) in listOf("well", "and", "so", "but").withIndex()) {
                 addTypedText("$before $raw ${listOf("then", "now", "too", "again")[i]}", sessionId = i + 1L)
@@ -62,7 +62,7 @@ class SavedWordOnMergedKeysTest {
         }.build()
         assertTrue("the fixture needs a learned spelling", raw in learned.learnedWords)
         s.updatePersonalModel(learned)
-        assertEquals("hey", spaceWrites(s, raw, taps, previous = "oh"))
+        assertEquals("you", spaceWrites(s, raw, taps, previous = "oh"))
     }
 
     @Test

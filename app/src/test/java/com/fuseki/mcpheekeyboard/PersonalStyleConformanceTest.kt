@@ -282,8 +282,8 @@ class PersonalStyleConformanceTest {
         // Merged-key C16 Astra taps for "wo" surface "w/o" as a chip.
         val c16Geom = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.COMPACT_16_ASTRA)
         suggester.updateLayoutGeometry(c16Geom)
-        val mergedWo = suggester.suggest("ek") // 'e' shares EQRW with 'w'; 'k' shares KOP with 'o'
-        assertTrue("C16 Astra merged taps 'ek' should surface 'w/o' chip, got $mergedWo", mergedWo.any { it.word == "w/o" && !it.autoCommit })
+        val mergedWo = suggester.suggest("eo") // a tap on QWER types 'e', a tap on OKP types 'o'
+        assertTrue("C16 Astra merged taps 'eo' should surface 'w/o' chip, got $mergedWo", mergedWo.any { it.word == "w/o" && !it.autoCommit })
 
         // SwipeDecoder surfaces punctuated personal form "to'" when swiping "to", without displacing "to".
         val swipe = SwipeDecoder.fromAssets(

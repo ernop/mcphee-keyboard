@@ -298,6 +298,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         val activeSuggestions: List<TapSuggestion>,
         val activeWord: String?,
         val activeWordIsUnknown: Boolean,
+        val activeWordIsUndecided: Boolean,
         val suggestionGeneration: Long,
         val nextWordPredictions: List<String>,
         val matchingPhrases: List<PhraseItem>,
@@ -891,6 +892,8 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         activeSuggestions: List<TapSuggestion> = emptyList(),
         activeWord: String? = null,
         activeWordIsUnknown: Boolean = false,
+        /** The active word is still only the letters of the keys pressed, which is nothing to save. */
+        activeWordIsUndecided: Boolean = false,
         suggestionGeneration: Long = 0L,
         nextWordPredictions: List<String> = emptyList(),
         matchingPhrases: List<PhraseItem> = emptyList(),
@@ -919,6 +922,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             activeSuggestions = activeSuggestions,
             activeWord = activeWord,
             activeWordIsUnknown = activeWordIsUnknown,
+            activeWordIsUndecided = activeWordIsUndecided,
             suggestionGeneration = suggestionGeneration,
             nextWordPredictions = nextWordPredictions,
             matchingPhrases = matchingPhrases,
@@ -956,7 +960,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             swipeAlternatives.isNotEmpty() -> swipeAlternatives.size.coerceAtMost(4)
             curActive != null -> {
                 var c = activeSuggestions.size.coerceAtMost(4)
-                if (activeWordIsUnknown) c++
+                if (activeWordIsUnknown && !activeWordIsUndecided) c++
                 if (crossSpaceMerge != null) c++
                 c += matchingSnippets.size.coerceAtMost(2)
                 c += matchingPhrases.size.coerceAtMost(2)
@@ -1072,7 +1076,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             if (revertedAutoCorrect != null && transientNotice.isNullOrBlank()) {
                 val (origWord, rejectedWord) = revertedAutoCorrect
                 bindLower(
-                    label = "Keep \"${origWord.take(12)}\"",
+                    label = "Keep \"$origWord\"",
                     bgColor = unknownBg,
                     fgColor = textPrimary,
                     bold = true,
@@ -1082,7 +1086,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
                 }
                 if (!origWord.equals(rejectedWord, ignoreCase = true) && rejectedWord.isNotBlank()) {
                     bindLower(
-                        label = "Prefer > ${rejectedWord.take(10)}",
+                        label = "Prefer \"$origWord\" over \"$rejectedWord\"",
                         bgColor = cultureBg,
                         fgColor = textPrimary,
                         bold = false,
@@ -1182,7 +1186,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
                         listener?.onCrossSpaceMergeClicked(prevWord, currentWord, merged, boundGen)
                     }
                 }
-                if (activeWordIsUnknown) {
+                if (activeWordIsUnknown && !activeWordIsUndecided) {
                     val alreadyQuoted = activeSuggestions.any { it.word == "\"$curActive\"" }
                     if (!alreadyQuoted) {
                         bindLower(

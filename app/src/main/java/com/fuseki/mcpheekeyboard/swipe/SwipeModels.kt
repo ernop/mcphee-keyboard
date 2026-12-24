@@ -33,6 +33,8 @@ class KeyGeometry(
      * letter a merged key represents gets its key's Space.
      */
     val spaceBelowX: FloatArray,
+    /** For each letter, the letter a tap on its key types. */
+    tapLetters: CharArray = CharArray(26) { 'a' + it },
 ) {
     // Own copies: the key lookup and distance tables below are built from these once.
     private val keyX: FloatArray = keyX.copyOf()
@@ -40,6 +42,16 @@ class KeyGeometry(
 
     /** For each letter, the letters on its key (empty when the key has one letter). */
     val mergedGroups: List<String> = mergedGroups.toList()
+
+    private val tapLetters: CharArray = tapLetters.copyOf()
+
+    init {
+        for (i in 0 until 26) {
+            for (ch in mergedGroups[i]) {
+                require(tapLetters[ch - 'a'] == tapLetters[i]) { "MERGED_KEY_WITHOUT_ONE_TAP_LETTER key=${mergedGroups[i]}" }
+            }
+        }
+    }
 
     /** Letters on keys directly above a Space key, sorted: the presses that may be a missed Space. */
     val spaceNeighbors: String = buildString {
@@ -92,6 +104,12 @@ class KeyGeometry(
         val low = ch.lowercaseChar()
         return low in 'a'..'z' && mergedGroups[low - 'a'].length >= 2
     }
+
+    /** The letter a tap on the key of [ch] (`a`..`z`) types; the key's other letters are never typed by a tap. */
+    fun tapLetterOf(ch: Char): Char = tapLetters[ch - 'a']
+
+    /** True when a tap types [ch] and so only names a key that carries other letters too. */
+    fun isTapOnMergedKey(ch: Char): Boolean = isMergedChar(ch) && tapLetterOf(ch.lowercaseChar()) == ch.lowercaseChar()
 
     /** Convenience partner lookup for 2-letter merged keys (returns first alternate char on a superkey). */
     fun partnerOf(ch: Char): Char? {
@@ -208,10 +226,10 @@ class KeyGeometry(
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is KeyGeometry) return false
-        return samePositions(other) && spaceBelowX.contentEquals(other.spaceBelowX)
+        return samePositions(other) && spaceBelowX.contentEquals(other.spaceBelowX) && tapLetters.contentEquals(other.tapLetters)
     }
 
-    override fun hashCode(): Int = 31 * positionsHashCode() + spaceBelowX.contentHashCode()
+    override fun hashCode(): Int = 31 * (31 * positionsHashCode() + spaceBelowX.contentHashCode()) + tapLetters.contentHashCode()
 }
 
 /** Canonical QWERTY geometry and polyline math used by both SwipeDecoder and KeyboardView. */
