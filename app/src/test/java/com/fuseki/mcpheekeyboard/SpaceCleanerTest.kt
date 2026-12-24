@@ -77,8 +77,8 @@ class SpaceCleanerTest {
             // Code and short codes
             "use !important here", "use \"!important\" here", "!important", "a != b", "x := 5",
             "done :tada: today", "on :8080",
-            // Marks that close no word: an empty box, a mark between separators
-            "- [ ] task", "- [x] task", "f( )", "yes / ? / no", "- ? maybe",
+            // Marks that close no word: an empty box, a mark behind a separator
+            "- [ ] task", "- [x] task", "f( )", "yes / ? / no", "- ? maybe", "Time: ? Place: ?", "one, ?, three",
             // Never part of the pass
             "either / or", "he said \"hi\" there",
         )

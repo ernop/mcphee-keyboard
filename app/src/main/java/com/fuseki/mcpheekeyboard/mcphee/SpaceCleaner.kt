@@ -39,8 +39,9 @@ object SpaceCleaner {
         AFTER_WORD + " +(" +
             // These never begin anything, apart from the face `):`.
             """,|[)\]](?!-?:)""" +
-            // One dot, or a run of `!` and `?`: only closing marks may be attached.
-            """|(?!\.\.)[.!?]+(?=[)\]\}"'\u2019\u201d*_,;:]*""" + UNATTACHED + ")" +
+            // One dot, or a run of `!` and `?`: only closing marks may be attached. Behind `,` `;` or `:`
+            // it closes no word, it stands for one (`Time: ?`).
+            """|(?<![,;:] )(?!\.\.)[.!?]+(?=[)\]\}"'\u2019\u201d*_,;:]*""" + UNATTACHED + ")" +
             // A bracket behind these makes a face, so only a quote may be attached.
             """|[;:](?=["'\u2019\u201d]*""" + UNATTACHED + ")" +
             ")",
