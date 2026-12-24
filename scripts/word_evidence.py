@@ -170,14 +170,17 @@ def accounted_length(changes: Iterable[Optional[int]]) -> Optional[int]:
     return length
 
 
+def _put_text_in(changes: Iterable[Optional[int]]) -> bool:
+    return any(change is None or change > 0 for change in changes)
+
+
 def _text_before_v9(final_text: str, changes: List[Optional[int]]) -> Tuple[Optional[str], Optional[str]]:
     """The text entered in a session recorded before schema v9, or why it is not known.
 
     `final_text` is all the field held when the session ended, so some of it may have been there before."""
     text = final_text.strip()  # some editors put white space in on their own
     if not text:
-        typed = any(change is None or change > 0 for change in changes)
-        return (None, "no text recorded") if typed else ("", None)
+        return (None, "no text recorded") if _put_text_in(changes) else ("", None)
     length = accounted_length(changes)
     if length is None:
         return None, "text of unrecorded length was put in"
@@ -212,7 +215,7 @@ def session_texts(phone_db: Path) -> List[SessionText]:
         elif withheld:
             text, left_out = None, f"content not stored ({withheld})"
         elif basis:
-            text, left_out = None, f"entered text {basis}"
+            text, left_out = (None, f"entered text {basis}") if _put_text_in(changes[row["id"]]) else ("", None)
         else:
             text, left_out = _text_before_v9(final_text, changes[row["id"]])
         if text is not None and not text.strip():

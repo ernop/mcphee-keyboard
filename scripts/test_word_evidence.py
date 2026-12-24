@@ -179,6 +179,7 @@ class SessionTextsTest(unittest.TestCase):
         db.session("", ())
         db.session(None, [("modifier", "Shift"), ("backspace", "")])
         db.session("an old note", (), entered_text="", start_text_len=11, entered_text_basis="measured")
+        db.session("an old note", [("backspace", "")], entered_text_basis="unknown:session_not_closed")
         kept = db.session("", presses("sent"))
         found = word_evidence.session_texts(db.path)
         # Something typed whose text was not recorded is a gap to report, not nothing.
