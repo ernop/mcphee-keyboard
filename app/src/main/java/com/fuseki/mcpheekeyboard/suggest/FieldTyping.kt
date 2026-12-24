@@ -80,23 +80,25 @@ internal class FieldTyping(private val engine: () -> TapWordSuggester?) {
 
     /**
      * [text], with the Space that goes in with it, was put in before the caret in one piece, so its words are the ones that
-     * were meant.
+     * were meant. Typing goes on from the last one, also where the field is not read before the next letter.
      */
     fun putIn(text: String) {
         presses.putWhole(text)
-        if (text.lastOrNull()?.let(TapWordSuggester::isWordChar) != true) behind = behind.copy(isWord = true)
+        val last = text.takeLastWhile(TapWordSuggester::isWordChar)
+        if (last.isEmpty()) behind = behind.copy(isWord = true) else presses.resumeWord(last)
     }
 
     /** As [putIn], for [words] anywhere in the field. */
     fun rewritten(words: String) = presses.putWhole(words)
 
     /**
-     * [chosen] was tapped in the row and takes the place of the word at the caret. When it is the letters as typed, they
-     * stay like letters that were taken back, unless they only name keys: then the tap says which word they were.
+     * [chosen] was tapped in the row and takes the place of the word at the caret, with [end], the Space that goes in with it
+     * or nothing. When it is the letters as typed, they stay like letters that were taken back, unless they only name
+     * keys: then the tap says which word they were.
      */
-    fun tapped(chosen: String) {
+    fun tapped(chosen: String, end: String) {
         if (chosen == shown?.question?.word && !shownNamesKeys) kept.add(chosen)
-        putIn(chosen)
+        putIn(chosen + end)
     }
 
     /** What was written for [word] was taken back. It is at the caret again, unless what ended it still stands behind it. */

@@ -603,7 +603,8 @@ another letter of the word is changed, a correction is undone or the field is le
 field forgets them once it is left (`TapStreamBuffer`).
 
 A word put in by a chip, a swipe, dictation, a saved phrase, shortcut or snippet, a clip, a paste or Writer is the
-word meant, so Space leaves it as it is, also when taps alone could have typed its letters. When the caret comes back
+word meant, so Space leaves it as it is, also when taps alone could have typed its letters. An ending typed directly
+behind it is typed letters behind that word: Space may correct those and keeps the others. When the caret comes back
 to a finished word, the strip offers the other words of its keys, since Space may have written the wrong one.
 Space never writes those; only choosing one changes the word.
 

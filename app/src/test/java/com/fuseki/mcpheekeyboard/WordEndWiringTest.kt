@@ -91,9 +91,10 @@ class WordEndWiringTest {
             "handleBoundaryCommit" to "typing.typed(boundaryText, place = null)\n",
             "tryCommitPunctuationWithAutoSpaceRetract" to "typing.typed(text, canonicalTap)\n",
             "handleDelete" to "if (ok) typing.deletedBeforeCaret()\n",
+            "handleWordDelete" to "typing.caretMoved()\n",
             "handleForwardDelete" to "} else if (deleteSignAfterCaret(ic)) {\n            typing.deletedAfterCaret()\n",
             "revertAutoCorrectState" to "typing.tookBack(state.originalWord, atCaret = !keepsEnd)\n",
-            "onActiveSuggestionClicked" to "typing.tapped(suggestion.word)\n",
+            "onActiveSuggestionClicked" to "typing.tapped(suggestion.word, trailing)\n",
             "onSwipeGesture" to "typing.putIn(insertion.committedWord)\n",
             "onSwipeAlternativeClicked" to "typing.putIn(word)\n",
             "onNextWordClicked" to "typing.putIn(commit)\n",
@@ -110,13 +111,14 @@ class WordEndWiringTest {
         )
         val withoutWords = setOf(
             "onCapitalizeActiveWord", // a capital says nothing about the letters
-            "handleWordDelete",
             "performEnter", // a line break behind a word that has ended
             "commitPngFile", "pasteImageClip",
             "commitTextWithUndoClear", "replaceAroundCaretVerified", "replacePlannedVerified", // for the functions above
         )
         assertEquals(reports.keys + withoutWords, ServiceSource.functions.filterValues(writes::containsMatchIn).keys)
         for ((function, report) in reports) assertTrue("$function: $report", report in ServiceSource.function(function))
+        val swipeTakenBack = ServiceSource.function("handleDelete").substringAfter("kind = \"swipe_reverted\"").substringBefore("return\n")
+        assertTrue("typing.caretMoved()\n" in swipeTakenBack)
         assertEquals("both ways Space goes on", 2, ServiceSource.function("handleBoundaryCommit").split("typing.typed(").size - 1)
         // The draft goes in after the screen has changed, and what is typed before that is not part of it.
         for (writer in listOf("onApplyPendingWriterDraft", "maybeApplyPendingWriterReturn")) {
@@ -218,7 +220,7 @@ class WordEndWiringTest {
     fun typedLettersThatWereGivenBackOrTappedStayInTheField() {
         assertEquals(setOf("handleDelete", "undoCurrent", "onOriginalWordClicked"), functionsWith("revertAutoCorrectState(ic, "))
         assertInOrder("revertAutoCorrectState", "if (!revertEdit.editorAccepted) {", "typing.tookBack(state.originalWord, ")
-        assertInOrder("onActiveSuggestionClicked", "STALE_SUGGESTION_REJECTED", "typing.tapped(suggestion.word)\n", "clearActiveSuggestions()\n        val beforePart")
+        assertInOrder("onActiveSuggestionClicked", "STALE_SUGGESTION_REJECTED", "typing.tapped(suggestion.word, trailing)\n", "clearActiveSuggestions()\n        val beforePart")
         assertEquals(setOf("revertAutoCorrectState"), functionsWith("typing.tookBack("))
         assertEquals("until another field starts", setOf("onStartInput"), functionsWith("typing.startField("))
     }

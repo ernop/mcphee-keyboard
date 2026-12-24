@@ -2387,7 +2387,7 @@ class KeyboardService :
             offered = offeredWords,
             suggestionTapMs = clickMonoMs,
         )
-        typing.tapped(suggestion.word)
+        typing.tapped(suggestion.word, trailing)
         clearActiveSuggestions()
         val beforePart = slice.word.substring(0, slice.charsBeforeCursor)
         val afterPart = slice.word.substring(slice.charsBeforeCursor)
@@ -5782,6 +5782,7 @@ class KeyboardService :
                     )
                     lastSwipeState = null
                     advanceWordBoundary()
+                    typing.caretMoved()
                     invalidateLocalTypingState()
                     finishDeleteUpdateAsync(hadTransientStripState = true)
                     return
@@ -6668,6 +6669,7 @@ class KeyboardService :
         inputGeneration++
         forgetLastWord()
         val ic = currentInputConnection ?: return
+        typing.caretMoved()
         invalidateLocalTypingState()
 
         val extracted = readExtractedText(ic)

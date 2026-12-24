@@ -253,7 +253,7 @@ class FieldTypingTest {
         // A word of the row was tapped and went in with a Space, which the row has not read when typing goes on.
         fun tapped() = Field().apply { text = "one "; after = "house" }.also { it.rowAsRead() }.type("form").apply {
             rowAsRead()
-            typing.tapped("horse")
+            typing.tapped("horse", " ")
             text = "one horse "
         }
         tapped().type("orm").assertAlone("orm")
@@ -368,26 +368,64 @@ class FieldTypingTest {
         assertEquals("form", field.end())
     }
 
+    /**
+     * The app reports the caret and the field is read again only some letters later, or not at all where a tapped word is
+     * as long as the one typed. Space must not take the word and its ending for letters that nobody typed here.
+     */
+    @Test
+    fun lettersTypedBehindAWordPutInAreKnownBeforeTheFieldIsRead() {
+        val tapped: Field.(String) -> Unit = { end ->
+            text = "one "
+            type("fomr").row()
+            typing.tapped("form", end)
+            text = "one form$end"
+        }
+        val swiped: Field.(String) -> Unit = { end ->
+            text = "one"
+            putIn(" form$end")
+        }
+        for ((how, goesIn) in mapOf("tapped" to tapped, "swiped, pasted or spoken" to swiped)) {
+            for (reported in 0..4) for (read in reported..4) {
+                val letters = "ally"
+                val case = "$how, reported before letter $reported and read before letter $read"
+                fun Field.typeOn() = apply {
+                    for (i in 0..letters.length) {
+                        if (i == reported) typing.caretMoved()
+                        if (i == read) typing.wordAt(text, after, rules.forms)
+                        letters.getOrNull(i)?.let(::tap)
+                    }
+                }
+                for (field in listOf(Field().apply { goesIn("") }.typeOn(), Field().apply { goesIn("") }.type(letters))) {
+                    assertEquals(case, "formally", field.word)
+                    assertEquals(case, "wwwwtttt", field.question().presses.joinToString("") { if (it.whole) "w" else if (it.typed) "t" else "?" })
+                }
+                val another = Field().apply { goesIn(" ") }.typeOn()
+                assertEquals("ally", another.word)
+                assertTrue("$case: behind its Space they are a word of their own", another.question().presses.all { it.typed && !it.whole })
+            }
+        }
+    }
+
     @Test
     fun theWordTappedInTheRowIsTheOneMeant() {
         for (tapped in listOf("house", "form")) {
             val field = Field().type("one form")
             field.row()
-            field.typing.tapped(tapped)
+            field.typing.tapped(tapped, "")
             field.text = "one $tapped"
             assertEquals(tapped, field.end())
         }
         // The letters themselves: they stay wherever they are typed again in this field.
         val field = Field().type("one form")
         field.row()
-        field.typing.tapped("form")
+        field.typing.tapped("form", " ")
         field.text = "one form "
         assertEquals("form", field.type("form").end())
         assertNotEquals("house", field.type("house").end())
         // Another word than the letters says nothing about the letters.
         field.type("house")
         field.row()
-        field.typing.tapped("horse")
+        field.typing.tapped("horse", " ")
         field.text = "one form horse "
         assertNotEquals("house", field.type("house").end())
     }
@@ -403,7 +441,7 @@ class FieldTypingTest {
         assertTrue(field.typing.shownNamesKeys)
         assertTrue("nothing to offer beside what is written for them", field.typing.namesKeys(typed, "year"))
         assertTrue("no word to save", field.typing.isUndecidedWord(typed, field.rules, emptySet()))
-        field.typing.tapped(typed)
+        field.typing.tapped(typed, " ")
         field.text = "$typed "
         assertFalse("the tap says that it is one", field.typing.isUndecidedWord(typed, field.rules, emptySet()))
         assertFalse(field.type(typed).question().kept)

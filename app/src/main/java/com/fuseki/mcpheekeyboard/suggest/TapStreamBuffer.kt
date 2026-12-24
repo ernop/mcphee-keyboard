@@ -131,8 +131,9 @@ class TapStreamBuffer(private val capacity: Int = 32) {
     fun pressesOf(word: String, caret: Int = word.length): List<Entry> {
         val typed = typedOf(word.take(caret))
         val after = afterCaret.takeIf { spells(it, word.drop(caret)) }.orEmpty()
-        // Typed directly in front of a word, the letters were kept as one of their own.
-        val kept = keptOf(word).ifEmpty { keptOf(word.take(caret)) }
+        // Typed directly in front of a word, the letters were kept as one of their own. Typed on behind a word before
+        // the field was read again, they are not yet part of it.
+        val kept = keptOf(word).ifEmpty { keptOf(word.take(caret)) }.ifEmpty { keptOf(word.take(caret - typed.size)) }
         return word.mapIndexed { i, ch ->
             val press = if (i < caret) typed.getOrNull(i - caret + typed.size) else after.getOrNull(i - caret)
             press?.takeIf { it.isKnown }?.copy(ch = ch) ?: kept.getOrNull(i) ?: Entry(ch = ch, point = null, isSpace = false)
