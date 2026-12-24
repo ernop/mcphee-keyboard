@@ -7399,6 +7399,7 @@ class KeyboardService :
         }
 
         if (gen != inputGeneration || !fieldEdits.unchangedSince(editMark)) return
+        forgetRevertedWordUnlessAt(effectiveBefore, effectiveAfter)
         val liveSuppressed = suppressedReSuggest
         val suppressNow = wasSuppressed ||
             (nextBinding != null && liveSuppressed?.shouldSuppress(nextBinding.sourceWord, nextBinding.charsAfterCursor, liveCaret) == true)

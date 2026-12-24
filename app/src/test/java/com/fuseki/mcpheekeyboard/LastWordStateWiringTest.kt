@@ -44,6 +44,7 @@ class LastWordStateWiringTest {
     @Test
     fun keepAndPreferGoOnceTheFieldShowsAnotherWordAtTheCaret() {
         assertTrue("forgetRevertedWordUnlessAt(before, after)" in ServiceSource.function("updateActiveSuggestionsFromText"))
+        assertTrue("also after a touch in the field", "forgetRevertedWordUnlessAt(effectiveBefore, effectiveAfter)" in ServiceSource.function("runSuggestionRefresh"))
         assertTrue("TypingShadow.matchesLiveText(back.word, textBefore, textAfter" in ServiceSource.function("forgetRevertedWordUnlessAt"))
     }
 
