@@ -208,10 +208,7 @@ class McPheeSpec private constructor(val raw: McPheeSpecJson, val vocabulary: Mc
     val originStemRules: List<Pair<String, String>> = raw.originStemRules.mapNotNull { pair ->
         if (pair.size >= 2) pair[0] to pair[1] else null
     }
-    val coreExclusionRegex: Regex = Regex(
-        raw.nonProseExclusions.core.joinToString("|") { "(?:${jsPattern(it)})" },
-        RegexOption.IGNORE_CASE,
-    )
+    val coreExclusionRegex: Regex = Regex(raw.nonProseExclusions.core.joinToString("|") { "(?:${jsPattern(it)})" })
     val viterbi: ViterbiScoringSpec = raw.viterbiScoring
 
     private val qwertyRowByChar = DoubleArray(26) { -1.0 }
@@ -244,33 +241,72 @@ class McPheeSpec private constructor(val raw: McPheeSpecJson, val vocabulary: Mc
     companion object {
         /**
          * JavaScript's `\s`: its white space and line terminators. McPhee compiles the spec's patterns
-         * as JavaScript (`new RegExp(pattern, "gi")`), whose `\s` the JVM's, Android's and Python's
-         * each differ from. `scripts/backfill-personal-dict.py` spells it the same way.
+         * as JavaScript, `new RegExp(pattern, "gi")`, and engines differ on `\s` and on which letters
+         * ignoring case folds together, so the phone and `scripts/backfill-personal-dict.py` spell both
+         * out ([jsPattern]) and ignore no case.
          */
         const val JS_WHITESPACE = "\\t\\n\\u000b\\f\\r \\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff"
 
         /**
-         * A spec pattern, written for JavaScript, with `\s` spelled out as [JS_WHITESPACE]. A class
-         * that means different characters on other engines (`\w`, `\d`, `\b` and their opposites)
-         * fails, so it is spelled out when the spec first uses it.
+         * A spec pattern as JavaScript matches it with the "gi" flags, spelled out for any engine: `\s`
+         * as [JS_WHITESPACE], and an ASCII letter as its two cases and nothing else, as JavaScript's "i"
+         * without "u" folds no other letter to one. A construct whose meaning would need more than this
+         * (`\w`, `\d`, `\b`, `\p` and other letter escapes, a range from a letter to another character,
+         * a letter beyond ASCII, a named or flagged group) fails, so it is spelled out when the
+         * spec first uses it.
          */
         internal fun jsPattern(pattern: String): String {
+            fun fail(what: String): Nothing = error("SPEC_PATTERN_NEEDS_SPELLING_OUT $what in $pattern")
+            fun letter(c: Char) = c in 'a'..'z' || c in 'A'..'Z'
+            fun other(c: Char) = if (c.isUpperCase()) c.lowercaseChar() else c.uppercaseChar()
             val out = StringBuilder(pattern.length + 64)
             var inClass = false
             var i = 0
-            while (i < pattern.length) {
+            val n = pattern.length
+            while (i < n) {
                 val c = pattern[i]
-                if (c == '\\' && i + 1 < pattern.length) {
-                    when (val escaped = pattern[i + 1]) {
-                        's' -> out.append(if (inClass) JS_WHITESPACE else "[$JS_WHITESPACE]")
-                        'S', 'w', 'W', 'd', 'D', 'b', 'B' -> error("SPEC_PATTERN_CLASS_DIFFERS_BY_ENGINE \\$escaped")
-                        else -> out.append(c).append(escaped)
+                if (c == '\\') {
+                    if (i + 1 == n) fail("a trailing backslash")
+                    val e = pattern[i + 1]
+                    when {
+                        e == 's' -> out.append(if (inClass) JS_WHITESPACE else "[$JS_WHITESPACE]")
+                        // One character in JavaScript, a class on the JVM.
+                        e == 'v' -> out.append("\\u000b")
+                        e in "tnrf" -> out.append(c).append(e)
+                        e.code < 128 && e.isLetterOrDigit() -> fail("\\$e")
+                        else -> out.append(c).append(e)
                     }
                     i += 2
                     continue
                 }
-                if (c == '[' && !inClass) inClass = true else if (c == ']' && inClass) inClass = false
-                out.append(c)
+                if (c.code >= 128 && c.isLetter()) fail("'$c'")
+                if (inClass) {
+                    val ranged = i + 2 < n && pattern[i + 1] == '-' && pattern[i + 2] != ']'
+                    when {
+                        c == ']' -> {
+                            inClass = false
+                            out.append(c)
+                        }
+                        ranged && (letter(c) || letter(pattern[i + 2])) -> {
+                            val hi = pattern[i + 2]
+                            if (!(letter(c) && letter(hi) && c.isLowerCase() == hi.isLowerCase() && c <= hi)) fail("the range $c-$hi")
+                            out.append(c).append('-').append(hi).append(other(c)).append('-').append(other(hi))
+                            i += 3
+                            continue
+                        }
+                        letter(c) -> out.append(c).append(other(c))
+                        else -> out.append(c)
+                    }
+                } else when {
+                    c == '[' -> {
+                        inClass = true
+                        out.append(c)
+                    }
+                    c == '(' && pattern.startsWith("(?", i) && listOf("(?:", "(?=", "(?!").none { pattern.startsWith(it, i) } ->
+                        fail("a named or flagged group")
+                    letter(c) -> out.append('[').append(c).append(other(c)).append(']')
+                    else -> out.append(c)
+                }
                 i++
             }
             return out.toString()

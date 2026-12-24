@@ -964,6 +964,11 @@ class KeyboardService :
                 )
                 return
             }
+            if (localTypingSynced) {
+                // The keyboard knew the field and did not make this change: a paste, a tap in the text, or
+                // the app's own edit. Its presses before it no longer tell what precedes the caret.
+                recordKeyTelemetry("outside_change", 0, keyLabel = null, activeWordBefore = null, suggestions = emptyList())
+            }
             composingWord.finish(currentInputConnection)
             refreshJob?.cancel()
             refreshJob = null
@@ -7119,6 +7124,8 @@ class KeyboardService :
         invalidateLocalTypingState()
         composingWord.finish(ic)
         commitTextWithUndoClear(ic, clip.content)
+        // The text came from no key press, so the presses before it no longer tell what precedes the caret.
+        recordKeyTelemetry("clip_paste", KeyCode.PASTE, keyLabel = null, activeWordBefore = null, suggestions = emptyList())
         hasSelection = false
         scheduleSuggestionRefresh(delayMs = 0L)
         scheduleAnalyze(delayMs = BOUNDARY_ANALYZE_DEBOUNCE_MS)

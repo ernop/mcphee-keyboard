@@ -183,9 +183,11 @@ class PersonalTypingModel private constructor(
      * The presses' text is kept from the session's start or the last edit event ([EDIT_EVENTS]). The
      * editor's word recorded with a press proves nothing when empty. Otherwise it must be the word that
      * text ended with at this press or, because the keyboard updates the word it knows only after
-     * scoring, at an earlier press of the same word. If it is not, but the text ends with it from
-     * inside letters the presses typed, something they did not type (an accepted suggestion, a
-     * correction) changed the text before it, and the letters before it are dropped. Any other word
+     * scoring, at an earlier press of the same word, no earlier than the press the last recorded word
+     * matched: the word the keyboard knows only moves forward. At Space or punctuation, which reads the
+     * word at once, it must be the word now. If it is not, but the text ends with it from inside letters the presses
+     * typed, something they did not type (an accepted suggestion, a correction) changed the text before
+     * it, and the letters before it are dropped. Any other word
      * means the editor holds text the presses did not type, so the token being typed is not counted.
      * Backspace erases a character of the token being typed; with none, it may undo a correction or a
      * swipe, so the presses' text starts over. `scripts/backfill-personal-dict.py` (`TypedTokens`)
@@ -207,6 +209,9 @@ class PersonalTypingModel private constructor(
         /** The part of [text] after [start] at each press since then; the last is the text now. */
         private val since = arrayListOf("")
 
+        /** The first of [since] a recorded word may still be. */
+        private var seen = 0
+
         fun clear() {
             text.setLength(0)
             contradicted.clear()
@@ -214,6 +219,7 @@ class PersonalTypingModel private constructor(
             start = 0
             since.clear()
             since.add("")
+            seen = 0
         }
 
         private fun tokenStart(): Int {
@@ -243,6 +249,7 @@ class PersonalTypingModel private constructor(
             start = text.length
             since.clear()
             since.add("")
+            seen = 0
         }
 
         fun endToken() {
@@ -256,9 +263,10 @@ class PersonalTypingModel private constructor(
         fun press(eventType: String, label: String?, word: String?) {
             require(eventType in PRESS_EVENTS) { "NOT_A_PRESS $eventType" }
             if (!word.isNullOrEmpty()) {
-                val found = since.map { ends(it, word) }
+                val first = if (eventType == "boundary") since.size - 1 else seen
+                val found = since.subList(first, since.size).map { ends(it, word) }
                 when {
-                    true in found -> Unit
+                    true in found -> seen = first + found.indexOf(true)
                     found.last() == false -> {
                         val p = text.length - word.length
                         val kept = contradicted.get(p, maxOf(p, contradicted.length()))
@@ -267,7 +275,8 @@ class PersonalTypingModel private constructor(
                         contradicted.or(kept)
                         restart()
                     }
-                    false !in found -> {
+                    false in found -> seen = first + found.indexOf(false)
+                    else -> {
                         contradicted.set(tokenStart(), text.length)
                         bad = true
                     }
@@ -776,7 +785,10 @@ class PersonalTypingModel private constructor(
          * the caret without typing before it. `scripts/backfill-personal-dict.py` reads the same lists.
          */
         val PRESS_EVENTS = listOf("tap", "long_press", "boundary", "enter", "backspace")
-        val EDIT_EVENTS = listOf("swipe", "nav", "trackpad", "forward_delete", "backspace_swipe", "image_paste")
+        val EDIT_EVENTS = listOf(
+            "swipe", "nav", "trackpad", "forward_delete", "backspace_swipe", "image_paste", "image_paste_menu",
+            "png_commit", "png_paste_menu", "clip_paste", "outside_change",
+        )
 
         /** Characters of the word the editor shows as being typed. */
         private val WORD_CHARS = ('a'..'z').toSet() + ('A'..'Z').toSet() + setOf('\'', '\u2019')

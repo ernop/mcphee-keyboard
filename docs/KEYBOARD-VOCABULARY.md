@@ -89,13 +89,17 @@ only the words the keyboard wrote in its sessions count:
   as the keyboard knows it, which can be the word of a few presses earlier: the keyboard learns the
   word only after scoring it, and on builds before 110 it was late at 1 letter in 23 (1 in 10 when
   letters came under 100 ms apart). A recorded word must be one the presses' text ended with, now or
-  at an earlier press of the same word; an empty one proves nothing. Otherwise the editor holds text
-  the presses did not type, and the token is not counted, so a pasted word, or one finished by a
-  single tap, is not taken for typed. A word that ends the presses' text from inside their letters
-  means a suggestion or correction changed the text before it, and only the letters after count.
-  The text starts over when a swipe, the cursor keys, the trackpad, a swipe on Backspace, a forward
-  delete or an inserted image changes the field outside the presses (`EDIT_EVENTS`), and at a
-  Backspace with no token to erase, which can undo a correction.
+  at an earlier press of the same word, and never earlier than the press the last recorded word
+  matched, since the word the keyboard knows only moves forward; at Space or punctuation, which
+  reads the word at once, it must be the word now. An empty one proves nothing. Otherwise the editor holds text the
+  presses did not type, and the token is not counted, so a pasted word, or one finished by a single
+  tap, is not taken for typed. A word that ends the presses' text from inside their letters means a
+  suggestion or correction changed the text before it, and only the letters after count. The text
+  starts over when a swipe, the cursor keys, the trackpad, a swipe on Backspace, a forward delete, a
+  pasted clip or image, or (from the next build) any change the keyboard did not make while it knew
+  the field alters it outside the presses (`EDIT_EVENTS`), and at a Backspace with no token to
+  erase, which can undo a correction. Builds so far record no paste from the app's own menu, so a
+  paste between presses is caught only when a later recorded word shows it.
 - what corrections, swipes, merges, chosen synonyms and dictation wrote (`WRITTEN_KINDS`). A whole-field
   fix records only the start of the field, so it is not one.
 
@@ -103,7 +107,7 @@ Each written word vouches for one use, in the first text of its session that has
 is left out and breaks the text there, so no pair is counted across it. The import and the phone's own
 model split text into words the same way (letters, digits, apostrophes and hyphens outside the spec's
 links, addresses and code, with the spec's patterns matching as in JavaScript, where McPhee compiles
-them) and use this rule; `eval/written-words-fixture.json` checks that both keep the same words. A
+them: its white space, and each ASCII letter in both cases and no other letter) and use this rule; `eval/written-words-fixture.json` checks that both keep the same words. A
 spelling with digits or hyphens can be a neighbor but is never imported.
 
 On the pull of 2026-12-23 this keeps words of 1,114 texts. It leaves out 336 texts of which the
@@ -170,18 +174,18 @@ their own group and states how many typed words it left out, so a word the keybo
 score instead of vanishing from it. Quote this score, not one over dictionary words only, when
 comparing layouts or decoder changes.
 
-Result of 2026-12-23 for the 3 days from 2026-12-20 18:07: the keyboard wrote 2,275 words in phone
-texts, 2,076 scored (91.3%); left out are 154 typos, unproven spellings or single letters outside the
+Result of 2026-12-23 for the 3 days from 2026-12-20 18:21: the keyboard wrote 2,271 words in phone
+texts, 2,072 scored (91.2%); left out are 154 typos, unproven spellings or single letters outside the
 dictionaries, and 45 with an apostrophe, digit or hyphen. Not counted are 50 texts of which it wrote
-nothing (11,724 words), 13,122 words it did not write in 67 others, 1 text begun before the window,
-and 2 practice texts. Share of words Space leaves as typed:
+nothing (11,724 words), 13,122 words it did not write in 67 others, and 2 practice texts. Share of
+words Space leaves as typed:
 
 | Knowledge | Classic, all | Astra, all | Astra, other words |
 |---|---:|---:|---:|
-| Bundled dictionaries | 99.42% | 96.87% | 0.00% |
+| Bundled dictionaries | 99.42% | 96.86% | 0.00% |
 | + accepted words | 99.76% | 97.30% | 75.00% |
-| + phone text | 99.66% | 97.74% | 75.00% |
-| + mail counts | 99.66% | 97.74% | 75.00% |
+| + phone text | 99.66% | 97.73% | 75.00% |
+| + mail counts | 99.66% | 97.73% | 75.00% |
 
 "Other words" are only 12 uses of 5 accepted words outside the dictionaries; 3 of the 5 could be
 accepted from the earlier text. Limits: taps are at key centers with no touch errors, which favors

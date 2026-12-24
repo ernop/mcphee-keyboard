@@ -644,6 +644,171 @@
      ]
     }
    ]
+  },
+  {
+   "id": 21,
+   "about": "A paste between presses that no key event shows: the word the keyboard knows may not go back to an earlier press, and at Space it must be the word now.",
+   "events": [
+    [
+     "tap",
+     "t",
+     null
+    ],
+    [
+     "tap",
+     "e",
+     "t"
+    ],
+    [
+     "tap",
+     "s",
+     "te"
+    ],
+    [
+     "tap",
+     "t",
+     "tes"
+    ],
+    [
+     "tap",
+     "s",
+     "te"
+    ],
+    [
+     "boundary",
+     " ",
+     "tes"
+    ]
+   ],
+   "writes": [],
+   "texts": [
+    {
+     "message": "pasted between",
+     "text": "test tests tes",
+     "kept": [
+      null,
+      null,
+      null
+     ]
+    }
+   ]
+  },
+  {
+   "id": 22,
+   "about": "The same paste, typed so fast the keyboard knew no word: only Space shows it.",
+   "events": [
+    [
+     "tap",
+     "t",
+     null
+    ],
+    [
+     "tap",
+     "e",
+     null
+    ],
+    [
+     "tap",
+     "s",
+     null
+    ],
+    [
+     "tap",
+     "t",
+     null
+    ],
+    [
+     "tap",
+     "s",
+     "te"
+    ],
+    [
+     "boundary",
+     " ",
+     "tes"
+    ]
+   ],
+   "writes": [],
+   "texts": [
+    {
+     "message": "pasted fast",
+     "text": "test tests tes",
+     "kept": [
+      null,
+      null,
+      null
+     ]
+    }
+   ]
+  },
+  {
+   "id": 23,
+   "about": "A build that records the paste: the token before it ends there, and the presses' text starts over.",
+   "events": [
+    [
+     "tap",
+     "t",
+     null
+    ],
+    [
+     "tap",
+     "e",
+     "t"
+    ],
+    [
+     "tap",
+     "s",
+     "te"
+    ],
+    [
+     "tap",
+     "t",
+     "tes"
+    ],
+    [
+     "clip_paste",
+     null,
+     null
+    ],
+    [
+     "tap",
+     "s",
+     "te"
+    ],
+    [
+     "outside_change",
+     null,
+     null
+    ],
+    [
+     "tap",
+     "o",
+     null
+    ],
+    [
+     "tap",
+     "k",
+     "o"
+    ],
+    [
+     "boundary",
+     " ",
+     "ok"
+    ]
+   ],
+   "writes": [],
+   "texts": [
+    {
+     "message": "paste recorded",
+     "text": "test tests tes ok",
+     "kept": [
+      "test",
+      null,
+      null,
+      "ok"
+     ]
+    }
+   ]
   }
  ]
 }

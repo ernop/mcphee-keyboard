@@ -319,8 +319,19 @@ class BackfillPersonalDictTest(unittest.TestCase):
         for other in "\x1c\x85\u200b":
             self.assertEqual(f"https://x.example/a{other}now",
                              mod.NON_PROSE_RE.search(f"see https://x.example/a{other}now").group(), hex(ord(other)))
-        with self.assertRaises(ValueError):
-            mod.js_pattern("[@#][\\w']+")
+        self.assertEqual("HTTPS://X.example/a", mod.NON_PROSE_RE.search("see HTTPS://X.example/a now").group())
+        self.assertEqual("a@b.Co", mod.NON_PROSE_RE.search("mail a@b.Co ok").group())
+        # Letters other engines fold to s and k when ignoring case; JavaScript does not.
+        self.assertIsNone(mod.NON_PROSE_RE.search("see http\u017f://x.example/a now"))
+        self.assertIsNone(mod.NON_PROSE_RE.search("mail a@b.\u212ao ok"))
+        ws = mod.JS_WHITESPACE
+        self.assertEqual(f"[^{ws}<>()]", mod.js_pattern("[^\\s<>()]"))
+        self.assertEqual(f"[aA][{ws}][bB]", mod.js_pattern("a\\sb"))
+        self.assertEqual("[A-Za-z0-9.-]", mod.js_pattern("[A-Z0-9.-]"))
+        self.assertEqual("\\u000b\\.", mod.js_pattern("\\v\\."))
+        for pattern in ("[@#][\\w']+", "\\d", "[0-z]", "\u00e9", "(?<n>a)", "(?i)a"):
+            with self.assertRaises(ValueError, msg=pattern):
+                mod.js_pattern(pattern)
         spec = (mod.REPO_ROOT / "app/src/main/java/com/fuseki/mcpheekeyboard/mcphee/McPheeSpec.kt").read_text()
         phone = spec.split('const val JS_WHITESPACE = "', 1)[1].split('"', 1)[0]
         self.assertEqual(mod.JS_WHITESPACE, phone.replace("\\\\", "\\"))

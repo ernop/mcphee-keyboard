@@ -46,43 +46,74 @@ GMAIL_SENT_QUERY = "in:sent"
 # outside the spec's non-prose spans (links, addresses, code), trimmed of apostrophes and hyphens,
 # holding a letter.
 TOKEN_RUN_RE = re.compile(r"[A-Za-z0-9'\u2019-]+")
-# JavaScript's `\s`: McPhee compiles the spec's patterns as JavaScript (`new RegExp(pattern, "gi")`),
-# whose `\s` Python's and the JVM's differ from. The phone spells it the same way
-# (`McPheeSpec.JS_WHITESPACE`).
+# McPhee compiles the spec's patterns as JavaScript, `new RegExp(pattern, "gi")`. Engines differ on
+# `\s` and on which letters ignoring case folds together, so the import and the phone spell both out
+# (`js_pattern`, `McPheeSpec.jsPattern`) and ignore no case: `\s` is JavaScript's white space and line
+# terminators, and an ASCII letter matches its two cases and nothing else, as JavaScript's "i" flag
+# without "u" folds no other letter to one.
 JS_WHITESPACE = r"\t\n\u000b\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
 
 
 def js_pattern(pattern: str) -> str:
-    """A spec pattern, written for JavaScript, with `\\s` spelled out as `JS_WHITESPACE`. A class that
-    means different characters on other engines (`\\w`, `\\d`, `\\b` and their opposites) fails, so it is
-    spelled out when the spec first uses it (`McPheeSpec.jsPattern`)."""
-    out, in_class, i = [], False, 0
-    while i < len(pattern):
+    r"""A spec pattern as JavaScript matches it with the "gi" flags, spelled out for any engine. A
+    construct whose meaning would need more than this (`\w`, `\d`, `\b`, `\p` and other letter escapes,
+    a range from a letter to another character, a letter beyond ASCII, a named or flagged group)
+    fails, so it is spelled out when the spec first uses it (`McPheeSpec.jsPattern`)."""
+    def fail(what: str) -> None:
+        raise ValueError(f"SPEC_PATTERN_NEEDS_SPELLING_OUT {what} in {pattern!r}")
+
+    def letter(c: str) -> bool:
+        return c.isascii() and c.isalpha()
+
+    out, in_class, i, n = [], False, 0, len(pattern)
+    while i < n:
         c = pattern[i]
-        if c == "\\" and i + 1 < len(pattern):
-            escaped = pattern[i + 1]
-            if escaped == "s":
+        if c == "\\":
+            if i + 1 == n:
+                fail("a trailing backslash")
+            e = pattern[i + 1]
+            if e == "s":
                 out.append(JS_WHITESPACE if in_class else f"[{JS_WHITESPACE}]")
-            elif escaped in "SwWdDbB":
-                raise ValueError(f"SPEC_PATTERN_CLASS_DIFFERS_BY_ENGINE \\{escaped}")
+            elif e == "v":  # one character in JavaScript, a class on the JVM
+                out.append("\\u000b")
+            elif e in "tnrf":
+                out.append(c + e)
+            elif e.isascii() and e.isalnum():
+                fail("\\" + e)
             else:
-                out.append(c + escaped)
+                out.append(c + e)
             i += 2
             continue
-        if c == "[" and not in_class:
+        if not c.isascii() and c.isalpha():
+            fail(repr(c))
+        if in_class:
+            ranged = i + 2 < n and pattern[i + 1] == "-" and pattern[i + 2] != "]"
+            if c == "]":
+                in_class = False
+                out.append(c)
+            elif ranged and (letter(c) or letter(pattern[i + 2])):
+                hi = pattern[i + 2]
+                if not (letter(c) and letter(hi) and c.islower() == hi.islower() and c <= hi):
+                    fail(f"the range {c}-{hi}")
+                out.append(f"{c}-{hi}{c.swapcase()}-{hi.swapcase()}")
+                i += 3
+                continue
+            else:
+                out.append(c + c.swapcase() if letter(c) else c)
+        elif c == "[":
             in_class = True
-        elif c == "]" and in_class:
-            in_class = False
-        out.append(c)
+            out.append(c)
+        elif c == "(" and pattern.startswith("(?", i) and not pattern.startswith(("(?:", "(?=", "(?!"), i):
+            fail("a named or flagged group")
+        else:
+            out.append(f"[{c}{c.swapcase()}]" if letter(c) else c)
         i += 1
     return "".join(out)
 
 
-# As JavaScript's "i" flag without "u": ASCII letters match their other case.
 NON_PROSE_RE = re.compile("|".join(
     f"(?:{js_pattern(pattern)})" for pattern in json.loads(
-        (REPO_ROOT / "app/src/main/assets/mcphee/spec/rules.json").read_text(encoding="utf-8"))["nonProseExclusions"]["core"]),
-    re.IGNORECASE | re.ASCII)
+        (REPO_ROOT / "app/src/main/assets/mcphee/spec/rules.json").read_text(encoding="utf-8"))["nonProseExclusions"]["core"]))
 # A spelling the phone can save or count: letters and apostrophes.
 PLAIN_WORD_RE = re.compile(r"[a-z']*[a-z][a-z']*")
 CODE_CAMEL_RE = re.compile(r"^[a-z]+[A-Z][A-Za-z]+$")
@@ -406,7 +437,8 @@ WRITTEN_KINDS = ("auto_correct", "auto_correct_reverted", "tap_suggestion_accept
 # or move the caret without typing before it. The phone's model reads the same lists
 # (`PersonalTypingModel.PRESS_EVENTS`, `EDIT_EVENTS`).
 PRESS_EVENTS = ("tap", "long_press", "boundary", "enter", "backspace")
-EDIT_EVENTS = ("swipe", "nav", "trackpad", "forward_delete", "backspace_swipe", "image_paste")
+EDIT_EVENTS = ("swipe", "nav", "trackpad", "forward_delete", "backspace_swipe", "image_paste", "image_paste_menu",
+               "png_commit", "png_paste_menu", "clip_paste", "outside_change")
 # Letters and apostrophes make the word the editor shows as being typed; digits and hyphens stay in
 # the token but end that word; any other character ends the token.
 WORD_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'\u2019")
@@ -423,10 +455,12 @@ class TypedTokens:
     The presses' text is kept from the session's start or the last edit event. The editor's word
     recorded with a press proves nothing when empty. Otherwise it must be the word that text ended
     with at this press or, because the keyboard updates the word it knows only after scoring, at an
-    earlier press of the same word. If it is not, but the text ends with it from inside letters the
-    presses typed, something they did not type (an accepted suggestion, a correction) changed the
-    text before it, and the letters before it are dropped. Any other word means the editor holds
-    text the presses did not type, so the token being typed is not counted. Backspace erases a character of the token being
+    earlier press of the same word, no earlier than the press the last recorded word matched: the
+    word the keyboard knows only moves forward. At Space or punctuation, which reads the word at once,
+    it must be the word now. If it is not, but the text ends with it from inside letters the presses typed,
+    something they did not type (an accepted suggestion, a correction) changed the text before it,
+    and the letters before it are dropped. Any other word means the editor holds text the presses
+    did not type, so the token being typed is not counted. Backspace erases a character of the token being
     typed; with none, it may undo a correction or a swipe, so the presses' text starts over. The
     phone's model uses the same rule (`PersonalTypingModel.TypedTokens`)."""
 
@@ -440,6 +474,7 @@ class TypedTokens:
         self.bad = False        # the token being typed was contradicted
         self.start = 0          # where `text` stood when the word being typed began
         self.since = [""]       # the part of `text` after `start` at each press since then
+        self.seen = 0           # the first of `since` a recorded word may still be
 
     def _token_start(self) -> int:
         i = len(self.text)
@@ -462,7 +497,7 @@ class TypedTokens:
         return before is None or before not in WORD_CHARS
 
     def _restart(self) -> None:
-        self.start, self.since = len(self.text), [""]
+        self.start, self.since, self.seen = len(self.text), [""], 0
 
     def end_token(self) -> None:
         i = self._token_start()
@@ -475,14 +510,17 @@ class TypedTokens:
         if event not in PRESS_EVENTS:
             raise ValueError(f"NOT_A_PRESS {event}")
         if word:
-            found = [self._ends(part, word) for part in self.since]  # the last is the text now
+            first = len(self.since) - 1 if event == "boundary" else self.seen  # the last is the text now
+            found = [self._ends(part, word) for part in self.since[first:]]
             if True in found:
-                pass
+                self.seen = first + found.index(True)
             elif found[-1] is False:
                 p = len(self.text) - len(word)
                 self.text, self.ok = self.text[p:], self.ok[p:]
                 self._restart()
-            elif False not in found:
+            elif False in found:
+                self.seen = first + found.index(False)
+            else:
                 i = self._token_start()
                 self.ok[i:] = [False] * (len(self.text) - i)
                 self.bad = True

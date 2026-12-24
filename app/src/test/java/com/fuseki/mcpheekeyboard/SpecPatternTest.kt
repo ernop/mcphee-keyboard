@@ -21,9 +21,23 @@ class SpecPatternTest {
     }
 
     @Test
-    fun aClassThatMeansOtherCharactersOnOtherEnginesFails() {
-        assertEquals("[^${McPheeSpec.JS_WHITESPACE}<>()]", McPheeSpec.jsPattern("[^\\s<>()]"))
-        assertEquals("a[${McPheeSpec.JS_WHITESPACE}]b", McPheeSpec.jsPattern("a\\sb"))
-        assertThrows(IllegalStateException::class.java) { McPheeSpec.jsPattern("[@#][\\w']+") }
+    fun anAsciiLetterMatchesItsTwoCasesAndNoOtherLetter() {
+        assertEquals("HTTPS://X.example/a", exclusions.find("see HTTPS://X.example/a now")?.value)
+        assertEquals("a@b.Co", exclusions.find("mail a@b.Co ok")?.value)
+        // Letters other engines fold to s and k when ignoring case; JavaScript does not.
+        assertEquals(null, exclusions.find("see http\u017f://x.example/a now")?.value)
+        assertEquals(null, exclusions.find("mail a@b.\u212ao ok")?.value)
+    }
+
+    @Test
+    fun aPatternIsSpelledOutOrFails() {
+        val ws = McPheeSpec.JS_WHITESPACE
+        assertEquals("[^$ws<>()]", McPheeSpec.jsPattern("[^\\s<>()]"))
+        assertEquals("[aA][$ws][bB]", McPheeSpec.jsPattern("a\\sb"))
+        assertEquals("[A-Za-z0-9.-]", McPheeSpec.jsPattern("[A-Z0-9.-]"))
+        assertEquals("\\u000b\\.", McPheeSpec.jsPattern("\\v\\."))
+        for (pattern in listOf("[@#][\\w']+", "\\d", "[0-z]", "\u00e9", "(?<n>a)", "(?i)a")) {
+            assertThrows(pattern, IllegalStateException::class.java) { McPheeSpec.jsPattern(pattern) }
+        }
     }
 }
