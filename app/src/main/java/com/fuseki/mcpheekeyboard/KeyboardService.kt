@@ -2947,7 +2947,7 @@ class KeyboardService :
             TextEditPlanner.SuppressedReSuggest(word = word, expectedCaret = expectedPostCaret)
         }
         currentFieldLooksEmpty = false
-        typing.putIn(word)
+        typing.putIn(commit)
         invalidateLocalTypingState()
         advanceWordBoundary()
         val edit = replaceAroundCaretVerified(
@@ -3189,7 +3189,7 @@ class KeyboardService :
         } else {
             TextEditPlanner.SuppressedReSuggest(word = merged, expectedCaret = expectedPostCaret)
         }
-        typing.putIn(merged)
+        typing.putIn(inserted)
         invalidateLocalTypingState()
         advanceWordBoundary()
         publishTrainerEditTap()
@@ -3390,7 +3390,7 @@ class KeyboardService :
         val ic = currentInputConnection ?: return
         composingWord.finish(ic)
         val field = WriterField(ic)
-        typing.putIn(pending.editedText)
+        typing.rewritten(pending.editedText)
         startWriterReturnJob {
             val result = field.editing().rewriteWhole(pending.editedText) { true }
             if (!field.live()) return@startWriterReturnJob
@@ -3434,7 +3434,7 @@ class KeyboardService :
         val ic = currentInputConnection ?: return
         composingWord.finish(ic)
         val field = WriterField(ic)
-        typing.putIn(pending.editedText)
+        typing.rewritten(pending.editedText)
         startWriterReturnJob {
             val first = field.editing().rewriteWhole(pending.editedText, passive = true) { it == pending.originalText }
             if (!field.live()) return@startWriterReturnJob
@@ -7931,7 +7931,7 @@ class KeyboardService :
             ic.endBatchEdit()
         }
         if (applied) {
-            if (plan.replacement.isNotEmpty()) typing.putIn(plan.wordsPutIn)
+            if (plan.replacement.isNotEmpty()) typing.rewritten(plan.wordsPutIn)
             // Where the calls left the caret: the planned one if it was set, else after the committed text.
             if (restored) {
                 expectOwnSelection(baseOffset + plan.newCaretStart, baseOffset + plan.newCaretEnd)

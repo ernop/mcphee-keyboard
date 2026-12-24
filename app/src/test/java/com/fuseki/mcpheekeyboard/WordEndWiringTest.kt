@@ -96,17 +96,17 @@ class WordEndWiringTest {
             "onActiveSuggestionClicked" to "typing.tapped(suggestion.word)\n",
             "onSwipeGesture" to "typing.putIn(insertion.committedWord)\n",
             "onSwipeAlternativeClicked" to "typing.putIn(word)\n",
-            "onNextWordClicked" to "typing.putIn(word)\n",
-            "onCrossSpaceMergeClicked" to "typing.putIn(merged)\n",
+            "onNextWordClicked" to "typing.putIn(commit)\n",
+            "onCrossSpaceMergeClicked" to "typing.putIn(inserted)\n",
             "onPersonalSnippetClicked" to "typing.putIn(snippet.expansion)\n",
             "onPhraseShortcutClicked" to "typing.putIn(phrase.body)\n",
             "onInsertPhrase" to "typing.putIn(phrase.body)\n",
             "commitVoiceDictation" to "typing.putIn(formatted)\n",
             "pasteClipContent" to "typing.putIn(clip.content)\n",
             "pasteCurrent" to "repo.primaryClipText()?.let(typing::putIn)\n",
-            "onApplyPendingWriterDraft" to "typing.putIn(pending.editedText)\n",
-            "maybeApplyPendingWriterReturn" to "typing.putIn(pending.editedText)\n",
-            "commitPlannedReplacement" to "if (plan.replacement.isNotEmpty()) typing.putIn(plan.wordsPutIn)\n",
+            "onApplyPendingWriterDraft" to "typing.rewritten(pending.editedText)\n",
+            "maybeApplyPendingWriterReturn" to "typing.rewritten(pending.editedText)\n",
+            "commitPlannedReplacement" to "if (plan.replacement.isNotEmpty()) typing.rewritten(plan.wordsPutIn)\n",
         )
         val withoutWords = setOf(
             "onCapitalizeActiveWord", // a capital says nothing about the letters
@@ -120,7 +120,7 @@ class WordEndWiringTest {
         assertEquals("both ways Space goes on", 2, ServiceSource.function("handleBoundaryCommit").split("typing.typed(").size - 1)
         // The draft goes in after the screen has changed, and what is typed before that is not part of it.
         for (writer in listOf("onApplyPendingWriterDraft", "maybeApplyPendingWriterReturn")) {
-            assertTrue(writer, "typing.putIn(pending.editedText)\n        startWriterReturnJob {\n" in ServiceSource.function(writer))
+            assertTrue(writer, "typing.rewritten(pending.editedText)\n        startWriterReturnJob {\n" in ServiceSource.function(writer))
         }
         for (moved in listOf("onStartInputView", "onUpdateSelection", "prepareForCaretMove", "clearFieldTransientStateAfterWipe")) {
             assertTrue(moved, "typing.caretMoved()\n" in ServiceSource.function(moved))

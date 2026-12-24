@@ -235,19 +235,45 @@ class FieldTypingTest {
         assertEquals("nobody typed them here", "sohouse", replaced.backspace().rowAsRead()!!.question.word)
         repeat(2) { replaced.backspace().rowAsRead() }
         replaced.type("form").assertAlone("form")
-        // A Space typed inside a word leaves another one behind it, and so does a swiped word, which brings its own.
-        for (part in listOf<Field.() -> Unit>({ type(" ") }, { putIn("two"); text += " " })) {
+        // A Space typed inside a word leaves another one behind it, and so does one that is put in with a text.
+        for (part in listOf<Field.() -> Unit>({ type(" ") }, { putIn("two ") })) {
             val parted = Field().apply { text = "one ho"; after = "use" }
             parted.rowAsRead()
             parted.part()
             assertNull(parted.rowAsRead())
             parted.type("form").assertAlone("form")
         }
+        // A word was swiped there, and Backspace took it back.
+        val swiped = Field().apply { text = "one "; after = "house" }
+        swiped.rowAsRead()
+        assertEquals("twohouse", swiped.putIn("two").rowAsRead()!!.question.word)
+        swiped.text = "one "
+        assertNull(swiped.rowAsRead())
+        swiped.type("form").assertAlone("form")
+        // A word of the row was tapped and went in with a Space, which the row has not read when typing goes on.
+        fun tapped() = Field().apply { text = "one "; after = "house" }.also { it.rowAsRead() }.type("form").apply {
+            rowAsRead()
+            typing.tapped("horse")
+            text = "one horse "
+        }
+        tapped().type("orm").assertAlone("orm")
+        // Backspace gives the letters back.
+        tapped().apply { typing.tookBack("form", atCaret = true); text = "one form" }.assertAlone("form")
         // Space was pressed there before the row had read the field: what is typed next has the same word behind it.
         val fast = Field().type("form").apply { after = "house" }
         fast.askAsRead()
         fast.type(" ")
         fast.type("orm").assertAlone("orm")
+    }
+
+    @Test
+    fun aCorrectionElsewhereLeavesTheCaretInsideItsWord() {
+        val field = Field().apply { text = "so teh. " }.type("house").apply { text = "so teh. ho"; after = "use" }
+        field.typing.caretMoved()
+        assertEquals("house", field.rowAsRead()!!.question.word)
+        field.typing.rewritten("the.")
+        field.text = "so the. ho"
+        assertEquals("house", field.rowAsRead()!!.question.word)
     }
 
     /** The word behind the caret lost its first letters, and gets others. */

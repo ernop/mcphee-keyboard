@@ -78,11 +78,17 @@ internal class FieldTyping(private val engine: () -> TapWordSuggester?) {
         behind = behind.copy(isWord = true)
     }
 
-    /** [text] was put into the field in one piece, so its words are the ones that were meant. */
+    /**
+     * [text], with the Space that goes in with it, was put in before the caret in one piece, so its words are the ones that
+     * were meant.
+     */
     fun putIn(text: String) {
         presses.putWhole(text)
-        behind = NOT_READ
+        if (text.lastOrNull()?.let(TapWordSuggester::isWordChar) != true) behind = behind.copy(isWord = true)
     }
+
+    /** As [putIn], for [words] anywhere in the field. */
+    fun rewritten(words: String) = presses.putWhole(words)
 
     /**
      * [chosen] was tapped in the row and takes the place of the word at the caret. When it is the letters as typed, they
