@@ -7891,9 +7891,8 @@ class KeyboardService :
             ic.beginBatchEdit()
             try {
                 if (!composingWord.finish(ic)) ic.finishComposingText()
-                val deletes = expect.deletedBefore.isNotEmpty() || expect.deletedAfter.isNotEmpty()
-                deletedOk = !deletes || ic.deleteSurroundingText(expect.deletedBefore.length, expect.deletedAfter.length)
-                committedOk = deletedOk && (expect.inserted.isEmpty() || ic.commitText(expect.inserted, 1))
+                deletedOk = !expect.deletes || ic.deleteSurroundingText(expect.deletedBefore.length, expect.deletedAfter.length)
+                committedOk = deletedOk && expect.pieces.all { ic.commitText(it, 1) }
             } finally {
                 ic.endBatchEdit()
             }
