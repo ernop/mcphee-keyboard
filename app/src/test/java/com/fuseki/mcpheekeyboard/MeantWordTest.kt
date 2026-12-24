@@ -13,6 +13,7 @@ import com.fuseki.mcpheekeyboard.swipe.KeyGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
 import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
+import com.fuseki.mcpheekeyboard.ui.TouchCalibration
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -81,14 +82,24 @@ class MeantWordTest {
     @Test
     fun theTouchesOfAWordAreThoseOfItsLetters() {
         // The o of `world` landed on p, near the edge between the two.
-        val off = mapOf(1 to SwipePoint(-0.4f, 0.1f))
+        val pressed = presses("wprld", off = mapOf(1 to SwipePoint(-0.4f, 0.1f)))
+        val moved = engine().apply {
+            val o = TouchCalibration.KeyCalibration('o', sampleCount = 500, biasX = 0.3f, biasY = 0f, stdX = 0.3f, widthWeight = 1f)
+            updateLayoutGeometry(classic, TouchCalibration.Profile(mapOf('o' to o), totalSamples = 500, calibratedKeys = 1))
+        }
+        val chances = listOf(tap, moved).map { local ->
+            // From where the user presses each key.
+            val middles = ('a'..'z').map(local::calibratedKeyCenterForTest)
+            val touches = TouchChances(classic, FloatArray(26) { middles[it].x }, FloatArray(26) { middles[it].y }, rule)
+            fun chance(word: String) = word.indices.sumOf { i ->
+                FloatArray(26).also { touches.ofPoint(checkNotNull(pressed[i].point), it, 0) }[word[i] - 'a'].toDouble()
+            }.toFloat()
+            val found = weighed("wprld", presses = pressed, tap = local)
+            for (word in listOf("wprld", "world")) assertEquals(word, chance(word), found.getValue(word)[Evidence.TOUCH], 1e-3f)
+            chance("world") - chance("wprld")
+        }
+        assertTrue("this press is likelier an o where that key is pressed to the right: $chances", chances[1] > chances[0] + 0.5f)
         val touches = TouchChances(classic, FloatArray(26) { classic.keyX(it) }, FloatArray(26) { classic.keyY(it) }, rule)
-        val pressed = presses("wprld", off = off)
-        fun chance(word: String) = word.indices.sumOf { i ->
-            FloatArray(26).also { touches.ofPoint(checkNotNull(pressed[i].point), it, 0) }[word[i] - 'a'].toDouble()
-        }.toFloat()
-        val found = weighed("wprld", presses = pressed)
-        for (word in listOf("wprld", "world")) assertEquals(word, chance(word), found.getValue(word)[Evidence.TOUCH], 1e-3f)
         // Without places the mean chance of the keys typed takes their part.
         val unknown = weighed("wprld", presses = emptyList())
         fun onKeys(word: String) = word.indices.sumOf { FloatArray(26).also { of -> touches.ofKey("wprld"[it], of, 0) }[word[it] - 'a'].toDouble() }.toFloat()
@@ -123,14 +134,14 @@ class MeantWordTest {
         val shares = with(rule.odds) { listOf(ownPair, ownWord, generalPair, generalWord, rareWord, spelling) }
         assertEquals("the shares are of one whole", 1f, shares.sum(), 1e-3f)
         for (before in listOf("I was", "to")) {
-            val found = weighed("tirn", before = before)
-            for (word in listOf("tirn", "turn", "torn")) {
+            val found = weighed("tyrn", before = before)
+            for (word in listOf("tyrn", "turn", "torn")) {
                 val estimates = tap.oddsEstimates(word, before)
                 val odds = ln(shares.indices.sumOf { (shares[it] * estimates[it]).toDouble() }).toFloat()
                 assertEquals("$word after $before", odds, found.getValue(word)[Evidence.ODDS], 1e-3f)
             }
         }
-        fun turn(before: String) = weighed("tirn", before = before).getValue("turn")[Evidence.ODDS]
+        fun turn(before: String) = weighed("tyrn", before = before).getValue("turn")[Evidence.ODDS]
         assertTrue("`to turn` is common", turn("to") > turn("I was") + 1)
     }
 
@@ -150,6 +161,9 @@ class MeantWordTest {
         val typed = weighed("Sarah", before = "with").getValue("Sarah")
         assertEquals("the letters typed are one too", 1f, typed[Evidence.PERSON], 0f)
         assertEquals("and no unknown word", 0f, typed[Evidence.TYPED_UNKNOWN], 0f)
+        val local = engine().apply { updateUserLists(listOf("Sarah"), emptyList(), contactNames = listOf("Zorblat")) }
+        assertEquals("a contact's is one", 1f, weighed("zorblst", tap = local).getValue("Zorblat")[Evidence.PERSON], 0f)
+        assertEquals("a word the user saved is a word", 0f, weighed("sarha", tap = local).getValue("Sarah")[Evidence.PERSON], 0f)
     }
 
     @Test
@@ -168,6 +182,26 @@ class MeantWordTest {
         // Words that only the search near the touches found have no place.
         val searched = found.values.filter { evidence -> places.all { evidence[it] == 0f } && evidence[Evidence.SCORED_BEHIND] == 0f }
         assertTrue("${searched.size}", searched.size > 20)
+    }
+
+    /** Words that general English lacks, or of which it only recognizes the spelling. */
+    @Test
+    fun theUsersOwnWordsCouldBeMeantToo() {
+        val saved = engine().apply { updateUserLists(listOf("quorlex"), emptyList(), emptyList()) }
+        val evidence = weighed("quotlsc", tap = saved).getValue("quorlex")
+        assertEquals("too far from it for the scorer", 0f, evidence[Evidence.SCORED_FIRST], 0f)
+        for (uses in 0..3) {
+            val local = engine()
+            local.updatePersonalModel(
+                PersonalTypingModel.Builder(local::isVerifiedWord).apply {
+                    addOrdinaryText()
+                    addUses(uses, "Heineken")
+                }.build(),
+            )
+            // A single use can be a slip itself.
+            assertEquals("used $uses times", uses >= 2, "Heineken" in weighed("heinekem", tap = local))
+            assertEquals(if (uses >= 2) "Heineken" else "heinekem", local.written("heinekem", presses = presses("heinekem")))
+        }
     }
 
     @Test
@@ -196,10 +230,15 @@ class MeantWordTest {
     @Test
     fun twoWordsWithASlipInEachAreFoundByTheirPresses() {
         val places = listOf(Evidence.SCORED_FIRST, Evidence.SCORED_SECOND, Evidence.SCORED_LATER)
-        for ((typed, pair) in listOf("ogtge" to "of the", "ogbtge" to "of the", "imthus" to "in this")) {
+        // Also where rarer words are nearer to the presses, and where one of the two is not among the most frequent.
+        val nearer = listOf("odtye" to "or the", "whkhe" to "who be", "howbd" to "now be")
+        for ((typed, pair) in listOf("ogtge" to "of the", "ogbtge" to "of the", "imthus" to "in this", "tgeblanker" to "the blanket") + nearer) {
             val evidence = checkNotNull(weighed(typed)[pair]) { "$pair for $typed" }
             assertTrue("the scorer has it too: $pair", places.all { evidence[it] == 0f })
         }
+        // Three letters are no two words that ran together.
+        assertTrue(weighed("isit").keys.any { ' ' in it })
+        for (typed in listOf("ifi", "ibi")) assertTrue(typed, weighed(typed).keys.none { ' ' in it })
     }
 
     @Test
@@ -214,12 +253,14 @@ class MeantWordTest {
         val ahead = numbers.getValue("world") - numbers.getValue("wrold")
         assertEquals("world", written("wrold", lead = ahead - 0.01f))
         assertEquals("wrold", written("wrold", lead = ahead + 0.01f))
+        // Where nothing speaks for one word more than for another, the scorer's best is taken.
+        assertEquals("world", engine(ruleWith(lead = -1f) { _, _ -> 0f }).written("wrold", presses = presses("wrold")))
     }
 
     /** What is recorded with a word: enough to compare the decision with a replay of the same typing. */
     @Test
     fun theVerdictSaysHowSureTheRuleWasAndWhatItWouldHaveLeft() {
-        for (typed in listOf("wrold", "form", "teh", "Hte", "hoise", "ofthe", "zorbaxing", "sarah")) {
+        for (typed in listOf("wrold", "form", "teh", "Hte", "hojse", "ofthe", "zorbaxing", "sarah")) {
             val readings = ArrayList<WordReading>()
             val decision = tap.decide(typed, presses = presses(typed), readings = readings)
             val verdict = checkNotNull(decision.verdict) { typed }

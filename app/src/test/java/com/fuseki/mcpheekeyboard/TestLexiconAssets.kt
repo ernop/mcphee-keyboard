@@ -112,8 +112,13 @@ internal fun PersonalTypingModel.Builder.addOrdinaryText() {
 }
 
 /** Three made-up messages, each of [words] between other words, so that those the dictionary lacks are learned. */
-internal fun PersonalTypingModel.Builder.addThreeUses(vararg words: String) {
+internal fun PersonalTypingModel.Builder.addThreeUses(vararg words: String) = addUses(3, *words)
+
+/** As [addThreeUses], with only the first [count] messages. */
+internal fun PersonalTypingModel.Builder.addUses(count: Int, vararg words: String) {
     words.forEachIndexed { i, word ->
-        for ((message, text) in listOf("the $word is here", "one $word more", "about $word again").withIndex()) addTypedText(text, sessionId = 20_000L + i * 3 + message)
+        for ((message, text) in listOf("the $word is here", "one $word more", "about $word again").take(count).withIndex()) {
+            addTypedText(text, sessionId = 20_000L + i * 3 + message)
+        }
     }
 }

@@ -305,7 +305,8 @@ that file (below).
 Always written: a saved shorthand that is set to expand by itself (the row marks it too, also one that ends in a mark,
 as `w/` does), and `I` for `i`. Never written for other letters:
 words the dictionary only accepts and never suggests (`!`), known typos of the word list, and spellings that are only
-recognized when typed exactly (on keys with several letters, by their keys). A name typed by its letters gets its
+recognized when typed exactly (on keys with several letters, by their keys) until the user has written them twice: from
+then on they count among the user's own words. A name typed by its letters gets its
 spelling (`obrien`, `O'Brien`), except where the letters are an ordinary word. In the casual profile `i` and names stay
 as they are typed.
 
