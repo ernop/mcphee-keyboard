@@ -166,12 +166,13 @@ count single words, as above, also those typed into a reopened document.
 - Text typed in this app itself (Trainer, playground) or in a number field never counts.
 
 The optimizer prints how many sessions and words it used and left out, and why. On the pull of
-2026-12-23 the rule uses 857 sessions with 8,530 words. It leaves out 830 sessions (53,434 words)
-longer than their events account for, 27 (562 words) with text of unrecorded length and 8 (128 words)
-typed in the app; 131 more had something typed but no text recorded.
+2026-12-23 the rule uses 850 sessions with 8,523 words. It leaves out 830 sessions (53,434 words)
+longer than their events account for, 26 (561 words) with text of unrecorded length, 8 (128 words)
+typed in the app and 11 (8 words) typed in a number field; 128 more had something typed but no text
+recorded.
 
-Check against the app's own snapshots of the field during typing, which 290 of the 857 sessions have:
-268 show no earlier text, in 21 the earlier text was gone at the end, and one may still hold 37
+Check against the app's own snapshots of the field during typing, which 289 of the 850 sessions have:
+267 show no earlier text, in 21 the earlier text was gone at the end, and one may still hold 37
 characters of it. Of the 335 checkable sessions left out as too long, 312 did hold earlier text; the
 other 23 were probably typed whole.
 
@@ -233,8 +234,7 @@ their own group and states how many typed words it left out, so a word the keybo
 score instead of vanishing from it. Quote this score, not one over dictionary words only, when
 comparing layouts or decoder changes.
 
-Result of 2026-12-23 for the 3 days from 2026-12-20 18:34, when the script still froze the knowledge at
-the start of the 3 days: the keyboard wrote 2,271 words in phone
+Result of 2026-12-23 for the 3 days from 2026-12-20 18:34: the keyboard wrote 2,271 words in phone
 texts, 2,072 scored (91.2%); left out are 154 typos, unproven spellings or single letters outside the
 dictionaries, and 45 with an apostrophe, digit or hyphen. Not counted are 48 texts of which it wrote
 nothing (11,716 words), 13,122 words it did not write in 67 others, and 2 practice texts. Share of
@@ -244,16 +244,14 @@ words Space leaves as typed:
 |---|---:|---:|---:|
 | Bundled dictionaries | 99.42% | 96.86% | 0.00% |
 | + accepted words | 99.76% | 97.30% | 75.00% |
-| + phone text | 99.66% | 97.73% | 75.00% |
-| + mail counts | 99.66% | 97.73% | 75.00% |
+| + phone text | 99.81% | 97.92% | 75.00% |
+| + mail counts | 99.81% | 97.92% | 75.00% |
 
-"Other words" are only 12 uses of 5 accepted words outside the dictionaries; 3 of the 5 could be
-accepted from the earlier text. Limits: taps are at key centers with no touch errors, which favors
+"Other words" are only 12 uses of 5 accepted words outside the dictionaries; 9 of the uses came after
+the word was accepted. Limits: taps are at key centers with no touch errors, which favors
 boards with small keys; the phone's own corrections are not in the model; which spellings are words is
 judged by the rule above on all the text; no mail was available, so the last row repeats the one
 before. The first result of 2026-12-23, which counted a reopened document four times, is withdrawn.
-
-The table was made before use counts decided between the words of one set of keys (next section).
 
 ## Words on keys that carry several letters
 
