@@ -179,6 +179,35 @@ class SwipeEngineCoordinatorTest {
     }
 
     @Test
+    fun aRemovedWordIsNeitherPredictedNorWrittenForATypoBeforeTheTextIsReadAgain() {
+        val tap = TapWordSuggester.fromAssets(TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter)
+        fun save(vararg words: String) = tap.updateUserLists(words.toList(), emptyList())
+        fun afterSpace(typo: String) = tap.suggestForBoundary(typo).firstOrNull { it.autoCommit }?.word
+        save("zorblax", "London")
+        val builder = PersonalTypingModel.Builder(tap::isVerifiedWord)
+        repeat(3) { builder.addSessionText("dear zorblax or dear london", sessionId = it + 1L) }
+        for ((typo, word) in listOf("zorblxa" to "zorblax", "lodnon" to "London")) {
+            repeat(2) { builder.addCorrection(PersonalTypingModel.CorrectionSample("tap_suggestion_accepted", typo, word)) }
+        }
+        tap.updatePersonalModel(builder.build())
+        assertEquals(setOf("zorblax", "London"), tap.predictNextWords("dear", 2).toSet())
+        assertEquals("zorblax", afterSpace("zorblxa"))
+        assertEquals("London", afterSpace("lodnon"))
+
+        // Both are removed from the saved words; one of them is still a word of the dictionary.
+        save()
+        assertEquals("London", tap.predictNextWords("dear", 1).single())
+        assertFalse("zorblax" in tap.predictNextWords("dear", 5))
+        assertNull(afterSpace("zorblxa"))
+        assertFalse(tap.suggestForBoundary("zorblxa", maxResults = 8).any { it.word == "zorblax" })
+        assertEquals("London", afterSpace("lodnon"))
+
+        save("Zorblax")
+        assertTrue("Zorblax" in tap.predictNextWords("dear", 2))
+        assertEquals("Zorblax", afterSpace("zorblxa"))
+    }
+
+    @Test
     fun staleGenerationFromSupersededRetryCannotOverwriteNewerState() {
         val coord = SwipeEngineCoordinator<FakeEngine, FakeEngine>(
             applyUserLists = { dec, sug, custom, ignored, _ ->

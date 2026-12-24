@@ -333,6 +333,8 @@ class TapWordSuggester private constructor(
             if (out.size >= maxResults) break
             if (personalNext in LexiconConstants.WEB_TYPO_TOKENS) continue
             val pEntry = resolveBigramTargetEntry(personalNext)
+            // The user may have removed the word since the model was built.
+            if (pEntry == null && !isKnownWord(personalNext)) continue
             if (lexiconFilter.isNoSuggest(personalNext)) continue
             val disp = if (personalNext == "i") "I" else userForm(personalNext) ?: pEntry?.display ?: personalNext
             if (disp !in out) out.add(disp)
@@ -614,7 +616,7 @@ class TapWordSuggester private constructor(
 
         val cands = LinkedHashMap<String, ScoredCand>(24)
         // The form accepts show for the word this typo is learned to mean (2b), whichever path offers that word.
-        val accepted = if (isKnownWord) null else model.verifiedCorrection(lower)
+        val accepted = if (isKnownWord) null else model.verifiedCorrection(lower)?.takeIf { this.isKnownWord(it.target) }
         val acceptedWord = accepted?.let { wordIdentity(it.target) }
         fun pushWithFlags(
             display: String,
