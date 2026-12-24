@@ -116,6 +116,8 @@ class TapWordSuggester private constructor(
         var isMergedExact: Boolean = false,
         var isPersonName: Boolean = false,
         var isProperNoun: Boolean = false,
+        /** The grammar tie-break's change to [score]; it scores only some candidates. */
+        var grammarAdjustment: Float = 0f,
     )
 
     private class OsaScratch {
@@ -1141,7 +1143,9 @@ class TapWordSuggester private constructor(
                     val penalties = grammarScorer(prefixClause, suffixClause.orEmpty(), close.map { it.display })
                     if (penalties != null && penalties.size == close.size) {
                         for (i in close.indices) {
-                            close[i].score += penalties[i].coerceIn(-2.5f, 4.0f)
+                            val adjustment = penalties[i].coerceIn(-2.5f, 4.0f)
+                            close[i].score += adjustment
+                            close[i].grammarAdjustment += adjustment
                         }
                         sorted = filtered.sortedWith(
                             compareBy<ScoredCand>(
@@ -1182,7 +1186,16 @@ class TapWordSuggester private constructor(
             // mid-sentence OR when no real regular English word matched.
             val allowedByContext = isMidSentenceExplicitCap ||
                 (!hasExactMergedNonName && (top.isMergedExact || !hasSingleWordNonName))
+            // The tiers rank a name above ordinary words; without a deliberate capital, an ordinary
+            // word scored within the margin of the name, in any tier, leaves the choice to the user.
+            // Grammar scores only close candidates of the top tier, so it takes no part here.
+            val topBeforeGrammar = top.score - top.grammarAdjustment
+            val ordinaryClose = !isMidSentenceExplicitCap && sorted.any {
+                !it.isPersonName && it.kind != TapSuggestion.Kind.COMPLETION &&
+                    it.score - it.grammarAdjustment - topBeforeGrammar < 0.45f
+            }
             allowedByContext &&
+                !ordinaryClose &&
                 isExactNameMatch(top) &&
                 !top.display.equals(rawWord, ignoreCase = false) &&
                 (!secondBlocksMargin || (secondScore - top.score) >= 0.45f)

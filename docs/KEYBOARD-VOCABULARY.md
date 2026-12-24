@@ -20,7 +20,11 @@ the unified curated vocabulary
 brands, places, computing terms, conversational terms, everyday words, crawl
 exclusions, and editorial abbreviations for both Web McPhee and Android. Multiword
 place names are indexed one word at a time. Ordinary lowercase spellings take
-precedence when a name shares the same letters.
+precedence when a name shares the same letters. On combined keys a name the keys
+spell exactly is listed first, but Space writes it only when the user typed a
+capital mid-sentence or it scores clearly ahead of every ordinary word offered
+(`ees` on C16X Local spells `Wes`; when the user's typing makes `we` or `was` as
+likely, Space leaves the letters).
 
 An exact spelling, a completion and a spelling correction serve different purposes.
 Unranked four-letter words and capitalized forms can appear for literal input
