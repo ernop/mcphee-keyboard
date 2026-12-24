@@ -1275,7 +1275,8 @@ class SettingsActivity : AppCompatActivity() {
                 engine.analyze(text, prefsStore.defaultProfile, caret = null, includeFixes = true)
             }.onSuccess { analysis ->
                 val summary = if (analysis.issues.isEmpty()) {
-                    "Clean (${engine.lastAnalyzeDurationMs} ms)"
+                    val found = if (analysis.grammarFailure == null) "Clean" else "No other issues"
+                    "$found (${engine.lastAnalyzeDurationMs} ms)"
                 } else {
                     val items = analysis.issues.joinToString(" · ") { issue ->
                         when {
@@ -1286,7 +1287,7 @@ class SettingsActivity : AppCompatActivity() {
                     }
                     "${analysis.counts.total} issues (${engine.lastAnalyzeDurationMs} ms): $items"
                 }
-                textPlaygroundSummary.text = summary
+                textPlaygroundSummary.text = listOfNotNull(analysis.grammarFailureNote, summary).joinToString("\n")
             }.onFailure {
                 textPlaygroundSummary.text = "Analyze error: ${it.javaClass.simpleName}"
             }

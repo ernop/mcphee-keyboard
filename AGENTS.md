@@ -54,7 +54,8 @@ organization, product requirements, UI architecture, issue tracking, and telemet
 Run from the repository root:
 
 ```bash
-# Rebuild native Rust Harper JNI libs (host Linux x86_64 for JVM tests + Android arm64-v8a)
+# Test and rebuild native Rust Harper JNI libs (host Linux x86_64 for JVM tests + Android arm64-v8a),
+# after every change in harper-jni/; HarperLibraryTest fails while one of them is older than its source
 ./scripts/build-harper-jni.sh
 
 # Run all JVM unit tests (native Kotlin McPhee + Harper JNI + TapWordSuggester + SwipeDecoder) and build APK

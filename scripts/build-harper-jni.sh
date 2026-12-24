@@ -25,6 +25,9 @@ fi
 echo "Using NDK: $NDK_DIR"
 cd "$CRATE_DIR"
 
+# Nothing else runs the library's own tests
+cargo test --release --lib
+
 # 1. Host Linux x86_64 library for JVM unit tests
 cargo build --release --lib
 

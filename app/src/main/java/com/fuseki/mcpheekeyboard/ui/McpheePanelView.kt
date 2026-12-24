@@ -979,8 +979,11 @@ class McpheePanelView(context: Context) : LinearLayout(context) {
 
     private fun renderIssuesTab() {
         val issues = currentAnalysis?.issues.orEmpty()
+        val grammarNote = currentAnalysis?.grammarFailureNote
+        if (grammarNote != null) contentContainer.addView(makeInfoCard(grammarNote))
         if (issues.isEmpty()) {
-            contentContainer.addView(makeEmptyNote("No McPhee issues in the current text."))
+            val found = if (grammarNote == null) "No McPhee issues" else "No other McPhee issues"
+            contentContainer.addView(makeEmptyNote("$found in the current text."))
             return
         }
 

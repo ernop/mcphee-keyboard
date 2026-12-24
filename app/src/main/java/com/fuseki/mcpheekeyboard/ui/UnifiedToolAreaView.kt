@@ -1378,7 +1378,8 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
                     stroke = if (hasSpelling) errColor else keyBorderColor,
                 )
             }
-            runtimeStatus == McPheeRuntimeHolder.Status.READY -> {
+            // Green says that every check passed.
+            runtimeStatus == McPheeRuntimeHolder.Status.READY && analysis?.grammarFailure == null -> {
                 statusBtn.text = "McP"
                 styleChip(statusBtn, statusBg, btnSurface, okColor, bold = true, stroke = keyBorderColor)
             }

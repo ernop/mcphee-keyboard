@@ -1013,11 +1013,12 @@ class McPheeEngine(
 
         checkCancelled()
         val typingSpan = if (caret != null) wordAtCaret(text, caret) else null
+        var grammarFailure: String? = null
         if (rules.misspelled && includeFixes) {
             addContextualSingleAndContractionIssues(text, words, rawIssues, typingSpan, snap, checkCancelled)
             attachRegionFixes(engineData, text, words, rawIssues, typingSpan, snap, checkCancelled)
             attachViterbiFixes(engineData, text, words, rawIssues, typingSpan, snap, checkCancelled)
-            addHarperGrammarIssues(text, profile, harperExcluded, typingSpan, rawIssues, snap, checkCancelled)
+            grammarFailure = addHarperGrammarIssues(text, profile, harperExcluded, typingSpan, rawIssues, snap, checkCancelled)
         }
         for (st in styleIssues) {
             val src = if (st.kind == PersonalFormIndex.KIND_STYLE_PREFERENCE) {
@@ -1413,6 +1414,7 @@ class McPheeEngine(
                 other = otherCount,
             ),
             wordCount = words.size,
+            grammarFailure = grammarFailure,
         )
     }
 
@@ -1547,6 +1549,8 @@ class McPheeEngine(
      * Runs the native Rust `harper-core` offline grammar checker (Brill POS tagger + curated rules)
      * on the whole text, skipping URLs/emails, the active typing word, and spans already flagged
      * by McPheeEngine's spelling/split/space passes.
+     *
+     * @return where the checker panicked on this text ([McPheeAnalysis.grammarFailure]), or null.
      */
     private fun addHarperGrammarIssues(
         text: String,
@@ -1556,16 +1560,21 @@ class McPheeEngine(
         rawIssues: MutableList<RawIssue>,
         snap: UserSetsSnapshot,
         checkCancelled: () -> Unit = {},
-    ) {
-        if (text.length < 4) return
+    ): String? {
+        if (text.length < 4) return null
         checkCancelled()
-        val harperIssues = try {
+        val answer = try {
             HarperGrammarBridge.lint(text, profile)
         } catch (err: Throwable) {
             logger.error("HARPER_LINT_FAILED profile=$profile len=${text.length}", err)
             throw err
         }
-        if (harperIssues.isEmpty()) return
+        if (answer.failure != null) {
+            logger.error("HARPER_LINT_FAILED profile=$profile len=${text.length} at=${answer.failure}")
+            return answer.failure
+        }
+        val harperIssues = checkNotNull(answer.value) { "HARPER_JNI_LINT_EMPTY: neither issues nor a failure" }
+        if (harperIssues.isEmpty()) return null
 
         val existingSpans = rawIssues.map { it.start to it.end }
         for (h in harperIssues) {
@@ -1606,6 +1615,7 @@ class McPheeEngine(
                 ),
             )
         }
+        return null
     }
 
     private fun lookupAutofix(lower: String, snap: UserSetsSnapshot): Pair<String, McPheeFixSource>? {

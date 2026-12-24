@@ -7,7 +7,9 @@ use jni::objects::{JClass, JString};
 use jni::sys::jstring;
 use jni::JNIEnv;
 use serde::Serialize;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::cell::Cell;
+use std::panic::{self, AssertUnwindSafe, Location};
+use std::sync::{Arc, Mutex, Once, OnceLock, PoisonError};
 
 #[derive(Debug, Serialize)]
 pub struct HarperIssueDto {
@@ -21,13 +23,36 @@ pub struct HarperIssueDto {
     pub suggestions: Vec<String>,
 }
 
+/// What this library was built from. Its builds for the app and for the JVM tests are made by hand, so
+/// `HarperLibraryTest` looks for these bytes in both to tell when one is out of date.
+#[no_mangle]
+pub static HARPER_JNI_BUILT_FROM: [&[u8]; 3] =
+    [include_bytes!("lib.rs"), include_bytes!("../Cargo.toml"), include_bytes!("../Cargo.lock")];
+
+/// Checks one text at a time with a linter of its own.
+struct Checker {
+    profile: &'static str,
+    /// None until the first check and during one. A check that panics leaves its linter half changed,
+    /// so that one is dropped and the next text gets a new one.
+    linter: Option<LintGroup>,
+    /// The last text a check panicked on, and where. The same text is asked for again with every move
+    /// of the caret, and would only panic again.
+    failed: Option<(String, String)>,
+}
+
+impl Checker {
+    const fn new(profile: &'static str) -> Self {
+        Self { profile, linter: None, failed: None }
+    }
+}
+
 static DICT: OnceLock<Arc<FstDictionary>> = OnceLock::new();
-static LINTER_STANDARD: OnceLock<Mutex<LintGroup>> = OnceLock::new();
-static LINTER_CASUAL: OnceLock<Mutex<LintGroup>> = OnceLock::new();
-static LINTER_STRICT: OnceLock<Mutex<LintGroup>> = OnceLock::new();
+static CHECKER_STANDARD: Mutex<Checker> = Mutex::new(Checker::new("standard"));
+static CHECKER_CASUAL: Mutex<Checker> = Mutex::new(Checker::new("casual"));
+static CHECKER_STRICT: Mutex<Checker> = Mutex::new(Checker::new("strict"));
 /// Candidate scoring's own linter: a key press scoring a few words never waits behind a
 /// whole-document lint holding one of the profile linters on another thread.
-static LINTER_SCORING: OnceLock<Mutex<LintGroup>> = OnceLock::new();
+static CHECKER_SCORING: Mutex<Checker> = Mutex::new(Checker::new("standard"));
 
 fn shared_dict() -> Arc<FstDictionary> {
     DICT.get_or_init(|| FstDictionary::curated()).clone()
@@ -129,12 +154,73 @@ fn build_linter(profile: &str) -> LintGroup {
     group
 }
 
-fn linter_for_profile(profile: &str) -> &'static Mutex<LintGroup> {
+fn checker_for_profile(profile: &str) -> &'static Mutex<Checker> {
     match profile {
-        "casual" => LINTER_CASUAL.get_or_init(|| Mutex::new(build_linter("casual"))),
-        "strict" => LINTER_STRICT.get_or_init(|| Mutex::new(build_linter("strict"))),
-        _ => LINTER_STANDARD.get_or_init(|| Mutex::new(build_linter("standard"))),
+        "casual" => &CHECKER_CASUAL,
+        "strict" => &CHECKER_STRICT,
+        _ => &CHECKER_STANDARD,
     }
+}
+
+/// Runs `work`. If it panics, `Err` is the place in the code, and only that: the message of a panic
+/// can quote the text ("byte index 3 is not a char boundary; it is inside ..."), so it is not kept.
+///
+/// Nothing can catch a stack overflow or an abort, which end the process. No text is known to cause
+/// one: 192 KB of stack were enough for every kind tried, up to 120,000 characters (2026-12-23), and
+/// the threads that check texts have about 1 MB.
+fn catch_panic<T>(work: impl FnOnce() -> T) -> Result<T, String> {
+    thread_local! {
+        static CATCHING: Cell<bool> = const { Cell::new(false) };
+        static PLACE: Cell<Option<String>> = const { Cell::new(None) };
+    }
+    static HOOK: Once = Once::new();
+    HOOK.call_once(|| {
+        let earlier = panic::take_hook();
+        panic::set_hook(Box::new(move |info| {
+            if CATCHING.get() {
+                PLACE.set(info.location().map(code_place));
+            } else {
+                earlier(info);
+            }
+        }));
+    });
+    let outer = CATCHING.replace(true);
+    let result = panic::catch_unwind(AssertUnwindSafe(work));
+    CATCHING.set(outer);
+    result.map_err(|_| PLACE.take().unwrap_or_else(|| "unknown place".to_string()))
+}
+
+/// `harper-core-3.2.0/src/linting/there_is_agreement.rs:247`, without the build computer's folders.
+fn code_place(location: &Location) -> String {
+    let file = location.file();
+    let in_crate = file
+        .split_once("/registry/src/")
+        .and_then(|(_, rest)| rest.split_once('/'))
+        .map_or(file, |(_, rest)| rest);
+    format!("{in_crate}:{}", location.line())
+}
+
+/// Does `work` on `text` with the linter of `checker`, or says where in the code that panicked.
+fn check<T>(
+    checker: &Mutex<Checker>,
+    text: &str,
+    work: impl FnOnce(&mut LintGroup) -> T,
+) -> Result<T, String> {
+    // No panic leaves a broken linter in the checker, so a poisoned lock says nothing about it.
+    let mut checker = checker.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, place)) = checker.failed.as_ref().filter(|(failed, _)| failed == text) {
+        return Err(place.clone());
+    }
+    let result = catch_panic(|| {
+        let mut linter = checker.linter.take().unwrap_or_else(|| build_linter(checker.profile));
+        let result = work(&mut linter);
+        checker.linter = Some(linter);
+        result
+    });
+    if let Err(place) = &result {
+        checker.failed = Some((text.to_string(), place.clone()));
+    }
+    result
 }
 
 pub fn list_rule_names() -> Vec<String> {
@@ -321,19 +407,21 @@ fn add_pos_its_predicate_lints(doc: &Document, u16_map: &[usize], out: &mut Vec<
     }
 }
 
-pub fn lint_text(text: &str, profile: &str) -> Result<Vec<HarperIssueDto>, &'static str> {
+/// The grammar issues of `text`, or the place in the code where its check panicked.
+pub fn lint_text(text: &str, profile: &str) -> Result<Vec<HarperIssueDto>, String> {
     if text.is_empty() {
         return Ok(Vec::new());
     }
+    check(checker_for_profile(profile), text, |linter| document_issues(linter, text))
+}
+
+fn document_issues(linter: &mut LintGroup, text: &str) -> Vec<HarperIssueDto> {
     let parser = PlainEnglish;
     let doc = Document::new(text, &parser, shared_dict().as_ref());
     let u16_map = char_to_utf16_offsets(text);
     let source = doc.get_source();
     let mut out = Vec::new();
 
-    let mut linter = linter_for_profile(profile)
-        .lock()
-        .map_err(|_| "HARPER_LINTER_MUTEX_POISONED")?;
     let organized = linter.organized_lints(&doc);
     for (rule_name, lints) in organized {
         for lint in lints {
@@ -385,11 +473,27 @@ pub fn lint_text(text: &str, profile: &str) -> Result<Vec<HarperIssueDto>, &'sta
             });
         }
     }
-    drop(linter);
 
     add_pos_its_predicate_lints(&doc, &u16_map, &mut out);
     out.sort_by_key(|i| (i.start, i.end));
-    Ok(out)
+    out
+}
+
+/// Answers Kotlin in JSON: `{"Ok": ...}`, or `{"Err": "<why there is no answer>"}`. Null only after a
+/// JNI call failed, which leaves its own Java exception to be thrown.
+fn answer<T: Serialize>(
+    env: &mut JNIEnv,
+    work: impl FnOnce(&mut JNIEnv) -> jni::errors::Result<Result<T, String>>,
+) -> jstring {
+    let result = match catch_panic(|| work(env)) {
+        Ok(Ok(result)) => result,
+        Ok(Err(_)) => return std::ptr::null_mut(),
+        Err(place) => Err(place),
+    };
+    match serde_json::to_string(&result).map(|json| env.new_string(json)) {
+        Ok(Ok(js)) => js.into_raw(),
+        _ => std::ptr::null_mut(),
+    }
 }
 
 #[no_mangle]
@@ -399,32 +503,11 @@ pub extern "system" fn Java_com_fuseki_mcpheekeyboard_mcphee_HarperGrammarBridge
     input: JString,
     profile: JString,
 ) -> jstring {
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let text: String = match env.get_string(&input) {
-            Ok(s) => s.into(),
-            Err(_) => return std::ptr::null_mut(),
-        };
-        let prof: String = match env.get_string(&profile) {
-            Ok(s) => s.into(),
-            Err(_) => "standard".to_string(),
-        };
-        let issues = match lint_text(&text, &prof) {
-            Ok(list) => list,
-            Err(_) => return std::ptr::null_mut(),
-        };
-        let json = match serde_json::to_string(&issues) {
-            Ok(j) => j,
-            Err(_) => return std::ptr::null_mut(),
-        };
-        match env.new_string(json) {
-            Ok(js) => js.into_raw(),
-            Err(_) => std::ptr::null_mut(),
-        }
-    }));
-    match result {
-        Ok(ptr) => ptr,
-        Err(_) => std::ptr::null_mut(),
-    }
+    answer(&mut env, |env| {
+        let text: String = env.get_string(&input)?.into();
+        let prof: String = env.get_string(&profile)?.into();
+        Ok(lint_text(&text, &prof))
+    })
 }
 
 #[no_mangle]
@@ -466,24 +549,32 @@ fn trim_words_head(s: &str, max_words: usize) -> String {
 /// `suffix_clause`) using Harper's warmed FST dictionary, Brill UPOS tagger, and grammar linter.
 ///
 /// Returns one score delta in bits per candidate: `0.0` = neutral, negative = grammatical fit
-/// bonus, positive = grammatical lint or UPOS transition penalty.
+/// bonus, positive = grammatical lint or UPOS transition penalty. `Err` is the place in the code
+/// where the check of one of them panicked.
 pub fn score_candidates(
     prefix_clause: &str,
     suffix_clause: &str,
     candidates: &[String],
-) -> Result<Vec<f32>, &'static str> {
+) -> Result<Vec<f32>, String> {
     if candidates.is_empty() {
         return Ok(Vec::new());
     }
+    let asked = format!("{prefix_clause:?} {candidates:?} {suffix_clause:?}");
+    check(&CHECKER_SCORING, &asked, |linter| {
+        candidate_scores(linter, prefix_clause, suffix_clause, candidates)
+    })
+}
+
+fn candidate_scores(
+    linter: &mut LintGroup,
+    prefix_clause: &str,
+    suffix_clause: &str,
+    candidates: &[String],
+) -> Vec<f32> {
     let prefix = trim_words_tail(prefix_clause, 10);
     let suffix = trim_words_head(suffix_clause, 4);
     let parser = PlainEnglish;
     let dict = shared_dict();
-
-    let mut linter = LINTER_SCORING
-        .get_or_init(|| Mutex::new(build_linter("standard")))
-        .lock()
-        .map_err(|_| "HARPER_SCORING_MUTEX_POISONED")?;
 
     let mut scores = Vec::with_capacity(candidates.len());
     for cand in candidates {
@@ -677,7 +768,7 @@ pub fn score_candidates(
         scores.push(score);
     }
 
-    Ok(scores)
+    scores
 }
 
 #[no_mangle]
@@ -688,40 +779,17 @@ pub extern "system" fn Java_com_fuseki_mcpheekeyboard_mcphee_HarperGrammarBridge
     suffix: JString,
     candidates_json: JString,
 ) -> jstring {
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let pref: String = match env.get_string(&prefix) {
-            Ok(s) => s.into(),
-            Err(_) => return std::ptr::null_mut(),
-        };
-        let suff: String = match env.get_string(&suffix) {
-            Ok(s) => s.into(),
-            Err(_) => return std::ptr::null_mut(),
-        };
-        let cands_raw: String = match env.get_string(&candidates_json) {
-            Ok(s) => s.into(),
-            Err(_) => return std::ptr::null_mut(),
-        };
-        let cands: Vec<String> = match serde_json::from_str(&cands_raw) {
-            Ok(v) => v,
-            Err(_) => return std::ptr::null_mut(),
-        };
-        let scored = match score_candidates(&pref, &suff, &cands) {
-            Ok(v) => v,
-            Err(_) => return std::ptr::null_mut(),
-        };
-        let json = match serde_json::to_string(&scored) {
-            Ok(j) => j,
-            Err(_) => return std::ptr::null_mut(),
-        };
-        match env.new_string(json) {
-            Ok(js) => js.into_raw(),
-            Err(_) => std::ptr::null_mut(),
-        }
-    }));
-    match result {
-        Ok(ptr) => ptr,
-        Err(_) => std::ptr::null_mut(),
-    }
+    answer(&mut env, |env| {
+        let pref: String = env.get_string(&prefix)?.into();
+        let suff: String = env.get_string(&suffix)?.into();
+        let cands_raw: String = env.get_string(&candidates_json)?.into();
+        // The parse error can quote a candidate, so it is not passed on.
+        let cands: Result<Vec<String>, _> = serde_json::from_str(&cands_raw);
+        Ok(match cands {
+            Ok(cands) => score_candidates(&pref, &suff, &cands),
+            Err(_) => Err("candidates are not a JSON list of strings".to_string()),
+        })
+    })
 }
 
 #[cfg(test)]
@@ -746,7 +814,7 @@ mod tests {
     #[test]
     fn scoring_never_waits_for_a_document_lint() {
         // Hold the standard linter as a whole-document lint on another thread would.
-        let held = linter_for_profile("standard").lock().unwrap();
+        let held = checker_for_profile("standard").lock().unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             tx.send(score_candidates("this", "", &["hear".into(), "year".into()])).unwrap();
@@ -756,5 +824,52 @@ mod tests {
             .expect("scoring waited for the standard linter's lock");
         assert_eq!(scored.unwrap().len(), 2);
         drop(held);
+    }
+
+    fn rules_hit(linter: &mut LintGroup, text: &str) -> Vec<String> {
+        document_issues(linter, text).into_iter().map(|issue| issue.rule).collect()
+    }
+
+    #[test]
+    fn a_text_the_check_panics_on_fails_alone() {
+        let checker = Mutex::new(Checker::new("standard"));
+        let apple = |linter: &mut LintGroup| rules_hit(linter, "This is a apple.");
+        assert_eq!(check(&checker, "This is a apple.", apple).unwrap(), ["AnA"]);
+
+        let typed = "typed words";
+        let failed = check(&checker, typed, |linter| -> Vec<String> {
+            linter.config.set_rule_enabled("AnA", false);
+            panic!("stopped halfway in `{typed}`");
+        });
+        // The place, and nothing of the text.
+        let place = failed.unwrap_err();
+        assert!(place.starts_with("src/lib.rs:"), "{place}");
+        assert!(!place.contains("typed"), "{place}");
+
+        // Checked with a new linter, not with the half-changed one.
+        assert_eq!(check(&checker, "This is a apple.", apple).unwrap(), ["AnA"]);
+    }
+
+    #[test]
+    fn a_text_that_failed_is_not_tried_again() {
+        let checker = Mutex::new(Checker::new("standard"));
+        let runs = Cell::new(0);
+        let fail = |_: &mut LintGroup| -> usize {
+            runs.set(runs.get() + 1);
+            panic!("again")
+        };
+        let place = check(&checker, "first", fail).unwrap_err();
+        assert_eq!(check(&checker, "next", |_| 2), Ok(2));
+        assert_eq!(check(&checker, "first", fail), Err(place));
+        assert_eq!(runs.get(), 1);
+        assert!(checker.lock().unwrap().linter.is_some(), "the linter of the next text is gone");
+    }
+
+    #[test]
+    fn a_place_in_a_crate_leaves_out_the_build_computers_folders() {
+        let doc = Document::new("text", &PlainEnglish, shared_dict().as_ref());
+        let beyond_the_end = harper_core::Span::new(9, 12);
+        let place = catch_panic(|| doc.get_span_content(&beyond_the_end).len()).unwrap_err();
+        assert!(place.starts_with("harper-core-"), "{place}");
     }
 }
