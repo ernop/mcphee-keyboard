@@ -715,6 +715,10 @@ object TrainerEngine {
             }
         }.sortedWith(compareByDescending<TrainingKeyStatRecord> { it.misses }.thenByDescending { it.backspaces }.thenByDescending { it.taps })
 
+    /** The keys of [stats] with an error, by layout id: the same letters can be on another key of layout B. */
+    fun keysWithErrors(stats: List<TrainingKeyStatRecord>): Map<String, List<TrainingKeyStatRecord>> =
+        stats.filter { it.misses > 0 || it.backspaces > 0 }.groupBy { it.layoutId }
+
     private val QUICK_CHECK_WORDS = listOf(
         "the", "and", "for", "you", "not", "but", "all", "can", "had", "her",
         "was", "one", "our", "out", "day", "get", "has", "him", "his", "how",

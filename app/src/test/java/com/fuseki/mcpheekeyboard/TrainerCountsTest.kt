@@ -393,6 +393,27 @@ class TrainerCountsTest {
     }
 
     @Test
+    fun keysWithErrorsAreListedByLayout() {
+        val a = QwertyDesign.COMPACT_16_ASTRA
+        val b = QwertyDesign.QWERTY_CLASSIC
+        val stats = TrainerEngine.keyStats(
+            "tr_test1",
+            listOf(
+                Field("hear", a).type("tear ").done(),
+                Field("year", b).type("tear").backspace(4).type("year ").done(),
+                Field("jar", b).type("jar ").done(),
+            ),
+        )
+        val errors = TrainerEngine.keysWithErrors(stats)
+        assertEquals(setOf(a.id, b.id), errors.keys)
+        assertEquals(1, errors.getValue(a.id).size)
+        assertEquals(listOf("t", "e", "a", "r").toSet(), errors.getValue(b.id).map { it.keyLabel }.toSet())
+        assertEquals("the wrong key comes first", "t", errors.getValue(b.id).first().keyLabel)
+        // A run without an error lists nothing.
+        assertTrue(TrainerEngine.keysWithErrors(TrainerEngine.keyStats("tr_test1", listOf(Field("jar").type("jar ").done()))).isEmpty())
+    }
+
+    @Test
     fun theServiceReportsEveryPressAndTapBeforeItChangesTheField() {
         val root = listOf(File("src/main/java"), File("app/src/main/java")).first { it.isDirectory }
         val service = File(root, "com/fuseki/mcpheekeyboard/KeyboardService.kt").readText()

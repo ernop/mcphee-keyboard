@@ -694,6 +694,8 @@ class KeyboardTrainerActivity : AppCompatActivity(), TrainerLiveBridge.Listener 
 
     private fun shown(v: Double?, unit: String = ""): String = v?.let { String.format(Locale.US, "%.1f%s", it, unit) } ?: "-"
 
+    private fun chipCode(layoutId: String): String = PrefsStore.QwertyDesign.findByIdOrNull(layoutId)?.chipCode.orEmpty()
+
     private fun formatScorecardText(plan: TrainerEngine.DrillPlan, keyStats: List<TrainingKeyStatRecord>): String {
         val counts = TrainerEngine.countsByLayout(plan, outcomes)
         val sb = StringBuilder()
@@ -703,7 +705,7 @@ class KeyboardTrainerActivity : AppCompatActivity(), TrainerLiveBridge.Listener 
             sb.appendLine()
         }
         sb.append(plan.mode.label.padEnd(18))
-        for (id in counts.keys) sb.append(PrefsStore.QwertyDesign.findByIdOrNull(id)?.chipCode.orEmpty().padStart(10))
+        for (id in counts.keys) sb.append(chipCode(id).padStart(10))
         sb.appendLine().appendLine("-".repeat(18 + 10 * counts.size))
         row("Speed (WPM)") { shown(it.wordsPerMinute) }
         row("Error rate") { shown(it.errorRatePct, "%") }
@@ -724,11 +726,10 @@ class KeyboardTrainerActivity : AppCompatActivity(), TrainerLiveBridge.Listener 
             }
         }
 
-        val friction = keyStats.filter { it.misses > 0 || it.backspaces > 0 }.take(6)
-        if (friction.isNotEmpty()) {
+        for ((layoutId, keys) in TrainerEngine.keysWithErrors(keyStats)) {
             sb.appendLine()
-            sb.appendLine("Keys with most errors:")
-            for (k in friction) {
+            sb.appendLine("Keys with most errors on ${chipCode(layoutId)}:")
+            for (k in keys.take(6)) {
                 sb.appendLine("  ${k.keyLabel}: ${k.misses} of ${k.taps} taps wrong, ${k.backspaces} deleted")
             }
         }
@@ -738,22 +739,24 @@ class KeyboardTrainerActivity : AppCompatActivity(), TrainerLiveBridge.Listener 
     private fun loadRecentHistory() {
         val geomId = KeyboardLayout.geometryId(layoutA)
         lifecycleScope.launch {
-            val runs = runCatching { telemetryRepo.loadRecentTrainingRuns(geometryId = geomId, limit = 10) }
-                .getOrDefault(emptyList())
-            renderHistory(runs)
+            renderHistory(runCatching { telemetryRepo.loadRecentTrainingRuns(geometryId = geomId, limit = 10) })
         }
     }
 
-    private fun renderHistory(runs: List<TrainingRunRecord>) {
+    private fun renderHistory(read: Result<List<TrainingRunRecord>>) {
         historyContainer.removeAllViews()
         val textSecondary = ContextCompat.getColor(this, R.color.text_secondary)
         val textPrimary = ContextCompat.getColor(this, R.color.text_primary)
         val cardBg = ContextCompat.getColor(this, R.color.key_background)
         val border = ContextCompat.getColor(this, R.color.key_border)
 
+        val runs = read.getOrNull().orEmpty()
         if (runs.isEmpty()) {
             val empty = TextView(this).apply {
-                text = "No completed training runs recorded on ${layoutA.shortLabel} yet."
+                text = read.fold(
+                    onSuccess = { "No training runs recorded on ${layoutA.shortLabel} yet." },
+                    onFailure = { "The training runs could not be read: ${it.javaClass.simpleName}" },
+                )
                 textSize = 12.5f
                 setTextColor(textSecondary)
             }
