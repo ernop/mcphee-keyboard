@@ -439,7 +439,11 @@ class WhatTheKeyboardRememberedTest(RecordingTest):
         first, second, third = asked.groups.values()
         starts = [s["started_at_ms"] for s in self.recording.sessions]
         self.assertEqual([starts[0], starts[2]], days)
-        self.assertEqual([(0, 0), (1, 1), (2, 1)], [(g["texts"], g["corrections"]) for g in (first, second, third)])
+        self.assertEqual([(0, 0, 0, 0), (8, 1, 1, 1), (12, 1, 2, 1)],
+                         [tuple(g[part] for part in ("keys", "writes", "texts", "corrections")) for g in (first, second, third)])
+        self.assertEqual([{}, {"qwerty_classic": {"letters": "deghot", "onMergedKeys": ""}},
+                          {"qwerty_classic": {"letters": "acdeghot", "onMergedKeys": ""}}],
+                         [g["tapped"] for g in (first, second, third)])
         self.assertEqual([0, 2, 3], [g["spacePresses"]["count"] for g in (first, second, third)])
         self.assertEqual([[], ["d", "g", "o"], ["a", "c", "d", "g", "o", "t"]],
                          [[p["ch"] for p in g["letterPresses"]] for g in (first, second, third)])
@@ -447,6 +451,21 @@ class WhatTheKeyboardRememberedTest(RecordingTest):
         self.assertEqual([["word of day 1"], ["glimmerbox", "word of day 1"], ["glimmerbox", "word of day 2"]],
                          [known[g["words"]]["words"] for g in (first, second, third)])
         self.assertEqual([[], [], ["Zyx"]], [known[g["words"]]["contacts"] for g in (first, second, third)])
+
+    def test_a_word_changed_back_is_named_with_the_next_ones(self):
+        self.phone.open().type("kno ").corrects("kno", "know").undoes("know", "kno").type(" it ")
+        self.phone.open().type("dog ")
+        _, asked = self.questions()
+        self.assertEqual([[], ["kno"], []], [asked[word]["takenBack"] for word in ("kno", "it", "dog")])
+
+    def test_practice_teaches_the_keyboard_nothing(self):
+        for kind in ({}, {"app_package": "com.fuseki.mcpheekeyboard"}, {"session_origin": "playground"}, {"input_type": 2}):
+            self.phone.open(**kind).type("teh ").corrects("teh", "the").type("dog ").pauses()
+            self.phone._add("draft_commits", session_id=self.phone.session, ts_ms=self.phone.now, trigger="pause", text="the dog")
+        self.phone.close()
+        records = replay.own_records(self.phone.path)
+        self.assertEqual({1}, {row["session"] for part in (records.keys, records.writes, records.texts) for _, row in part})
+        self.assertEqual((8, 1, 2, 1), tuple(map(len, (records.keys, records.writes, records.texts, records.corrections))))
 
     def test_the_layouts_fall_into_three_families(self):
         for layout in (None, "qwerty_nav", "compact_16_astra", "merge_06"):
@@ -502,10 +521,12 @@ class CountsTest(RecordingTest):
                 for case, (written, row) in zip(cases, (a if isinstance(a, tuple) else (a, []) for a in answers))]
 
     def test_how_often_space_writes_the_word_that_was_meant(self):
-        self.phone.open().type("cat teh kno wrng ")
-        judged = self.judged("Cat", "the", ("know", ["know", "kno"]), "wrong", known=["cat"], accepted={"wrng": ["wrong"]})
-        self.assertEqual({"words": 4, "written": 2, "with_its_capitals": 1, "offered": 3, "typed_right": 3, "wrongly_changed": 2,
-                          "known_and_right": 1, "to_fix": 2},
+        self.phone.open().type("cat teh kno wrng hrre ")
+        # Three words were typed right, and two of these are changed; two were not, and one of these is corrected.
+        judged = self.judged("Cat", "the", ("know", ["know", "kno"]), "wrong", "hrre", known=["cat"],
+                             accepted={"wrng": ["wrong"], "hrre": ["here"]})
+        self.assertEqual({"words": 5, "written": 2, "with_its_capitals": 1, "offered": 3, "typed_right": 3, "wrongly_changed": 2,
+                          "known_and_right": 1, "to_fix": 3},
                          {k: n for k, n in replay.judge(judged)["QWERTY"]["kept"].items() if n})
 
     def test_a_word_that_is_offered_is_priced_apart(self):
