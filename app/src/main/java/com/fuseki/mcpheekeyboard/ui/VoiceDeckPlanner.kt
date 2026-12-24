@@ -1,5 +1,6 @@
 package com.fuseki.mcpheekeyboard.ui
 
+import com.fuseki.mcpheekeyboard.voice.VoiceDraft
 import com.fuseki.mcpheekeyboard.voice.VoiceDraftOrigin
 import com.fuseki.mcpheekeyboard.voice.VoiceSessionSnapshot
 import com.fuseki.mcpheekeyboard.voice.VoiceSessionState
@@ -61,6 +62,15 @@ object VoiceDeckPlanner {
             VoiceDraftOrigin.LAST_DICTATION -> parts += "last dictation"
         }
         return parts.joinToString("  \u00b7  ")
+    }
+
+    /** The words on the deck. Those still being recognized come last; like the ones kept from before, nothing confirmed them. */
+    fun transcript(session: VoiceSessionSnapshot): VoiceDraft {
+        val draft = session.draft
+        if (session.currentPartial.isEmpty()) return draft
+        val before = if (draft.text.isEmpty()) "" else "${draft.text} "
+        val text = before + session.currentPartial
+        return VoiceDraft(text, draft.unconfirmed + listOf(before.length until text.length))
     }
 
     fun backButton(session: VoiceSessionSnapshot, hasLastDictation: Boolean): VoiceBackButton {

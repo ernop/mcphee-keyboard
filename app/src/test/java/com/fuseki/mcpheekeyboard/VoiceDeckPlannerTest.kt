@@ -41,6 +41,25 @@ class VoiceDeckPlannerTest {
     private fun status(session: VoiceSessionSnapshot, nowMs: Long = 10_000L) =
         VoiceDeckPlanner.statusLine(session, nowMs).split("  \u00b7  ")
 
+    /** Words kept from a cut recognition and words still coming look alike, and unlike the confirmed ones. */
+    @Test
+    fun theDeckMarksEveryWordThatIsNotConfirmed() {
+        fun marked(session: VoiceSessionSnapshot): List<String> =
+            VoiceDeckPlanner.transcript(session).let { shown -> shown.unconfirmed.map { shown.text.substring(it) } }
+        val both = session(VoiceSessionState.LISTENING, withTail, partial = "more words")
+        assertEquals("Three words said. and two more words", VoiceDeckPlanner.transcript(both).text)
+        assertEquals(listOf("and two", "more words"), marked(both))
+        assertEquals(listOf("first"), marked(session(VoiceSessionState.LISTENING, emptyList(), partial = "first")))
+        assertEquals(emptyList<String>(), marked(session(VoiceSessionState.PAUSED)))
+
+        // The deck's own tint and that of an unknown word cannot be told apart, so the mark is no tint.
+        val view = ServiceSource.main.resolve("ui/UnifiedToolAreaView.kt").readText()
+            .substringAfter("private fun renderVoiceDeck(").substringBefore("\n    }\n")
+        val marking = view.substringAfter("in transcript.unconfirmed) {").substringBefore("\n            }")
+        assertTrue(marking, "UnderlineSpan()" in marking && "ForegroundColorSpan(textSecondary)" in marking)
+        assertTrue("currentPartial" !in view && "BackgroundColorSpan" !in view)
+    }
+
     @Test
     fun aDraftSetAsideLeavesTheRowsToTyping() {
         for (state in VoiceSessionState.entries.filter { it != VoiceSessionState.IDLE }) {

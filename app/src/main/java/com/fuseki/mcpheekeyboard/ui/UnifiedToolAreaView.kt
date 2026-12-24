@@ -5,12 +5,12 @@ import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.SystemClock
-import android.text.SpannableStringBuilder
+import android.text.SpannableString
 import android.text.Spanned
 import android.text.TextUtils
 import android.text.method.ScrollingMovementMethod
-import android.text.style.BackgroundColorSpan
 import android.text.style.ForegroundColorSpan
+import android.text.style.UnderlineSpan
 import android.view.Gravity
 import android.view.View
 import android.widget.HorizontalScrollView
@@ -1641,13 +1641,12 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             voiceTranscriptView.text = if (session.isCapturing) "Listening stays on until Insert, Pause or Cancel" else ""
             voiceTranscriptView.setTextColor(textSecondary)
         } else {
-            val shown = SpannableStringBuilder(session.draft.text)
-            for (range in session.draft.unconfirmed) {
-                shown.setSpan(BackgroundColorSpan(unknownBg), range.first, range.last + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            }
-            if (session.currentPartial.isNotEmpty()) {
-                if (shown.isNotEmpty()) shown.append(' ')
-                shown.append(session.currentPartial, ForegroundColorSpan(textSecondary), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            val transcript = VoiceDeckPlanner.transcript(session)
+            val shown = SpannableString(transcript.text)
+            for (range in transcript.unconfirmed) {
+                for (mark in listOf(UnderlineSpan(), ForegroundColorSpan(textSecondary))) {
+                    shown.setSpan(mark, range.first, range.last + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
             }
             voiceTranscriptView.setTextColor(textPrimary)
             voiceTranscriptView.text = shown
