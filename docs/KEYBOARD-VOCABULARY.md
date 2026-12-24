@@ -101,18 +101,23 @@ only the words the keyboard wrote in its sessions count:
   older builds recorded the word last known. The text starts over when a swipe, the cursor keys, the trackpad, a swipe on
   Backspace, a forward delete, an inserted image, or (from the next build) a pasted clip changes the field outside the
   presses (`EDIT_EVENTS`), and at a Backspace with no token to erase, which can undo a correction.
-  From the next build the keyboard also records every selection it did not queue as its own
-  (`DOUBT_EVENTS`): a paste from the app's menu, a tap in the text, or an echo of its own typing it
-  did not queue, which it cannot tell apart, noting whether it knew the field then and whether the
-  caret is the one it knew, as a late echo's is. The echo of a move of its own (a jump to an issue,
-  a swipe alternative, dictation, a fix or rewrite) is one too, since a user's selection at the same
-  place reads the same: organic sessions so far hold about 70 such operations against 16,644 Space
-  and punctuation presses, so this costs at most about 70 words. Selecting the whole field for a
-  rewrite is such a selection as well. While it does not know the field (before its first
-  read, after a long press, or typing in front of a word) every echo of its own typing is such a
-  selection, so those words do not count either; the next build's data shows how many that is. The token being typed then, or the next one if none is, does not count, even when the
-  words known after it fit, since a paste can put the same letters back. Builds so far record
-  neither, so a paste between presses is caught only when a later recorded word shows it.
+  From the next build the keyboard also records every selection change other than the echo of its
+  own keystrokes (`DOUBT_EVENTS`): a paste from the app's menu, a tap in the text, the app's own
+  edit, or an echo it did not queue, which it cannot tell apart, noting whether it knew the field
+  then, whether the caret is the one it knew (as a late echo's is), and whether the selection is one
+  a move of its own set (a word-end move, a jump to an issue, a swipe alternative, dictation, a fix
+  or rewrite, selecting the whole field), since a user's selection at the same place reads the same.
+  The token being typed then, or the next one if none is, does not count, even when the words known
+  after it fit, since a paste can put the same letters back. This leaves out words next to the
+  keyboard's own moves and words typed while it does not know the field (before its first read,
+  after a long press, typing in front of a word). Organic sessions so far record about 70 of those
+  moves (29 dictations, 20 swipe alternatives, 9 rewrites, 6 chip fixes, 4 backward
+  fixes, 1 panel fix, 1 word delete) against 16,644 Space and punctuation presses; jumps, word-end
+  moves, spacing cleanup and typing while the field is unknown are not counted there, so the next
+  build's records give the number of words left out. Builds so far record none of these, so a paste
+  between presses is caught only when a later recorded word shows it. Android reports no edit that
+  leaves the selection where it was, so such an edit by another app is not seen; a typed word it
+  replaced then still vouches for one use of that word.
 - what corrections, swipes, merges, chosen synonyms and dictation wrote (`WRITTEN_KINDS`). A whole-field
   fix records only the start of the field, so it is not one.
 

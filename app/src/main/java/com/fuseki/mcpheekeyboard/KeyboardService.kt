@@ -7305,14 +7305,16 @@ class KeyboardService :
         }
         expectedSelPos = next
         pendingExpectedSelections.addLast(next)
-        while (pendingExpectedSelections.size > MAX_EXPECTED_SEL_QUEUE) {
-            pendingExpectedSelections.removeFirst()
-        }
     }
 
+    /**
+     * Whether [newSel] is the echo of the keyboard's own keystrokes. The editor may report several at
+     * once, so those before it go too, up to the last keystroke that put the caret there: an earlier
+     * one left pending could take a later move of someone else's to that place for an echo.
+     */
     private fun consumeExpectedSelectionEcho(newSel: Int): Boolean {
         if (newSel < 0 || pendingExpectedSelections.isEmpty()) return false
-        val idx = pendingExpectedSelections.indexOf(newSel)
+        val idx = pendingExpectedSelections.lastIndexOf(newSel)
         if (idx < 0) return false
         repeat(idx + 1) {
             pendingExpectedSelections.removeFirst()
@@ -8380,7 +8382,6 @@ class KeyboardService :
         private const val SWIPE_SELECTION_GRACE_MS = 600L
         private const val AUTO_SPACE_SELECTION_GRACE_MS = 1200L
         private const val TOUCH_CALIBRATION_REFRESH_MS = 60_000L
-        private const val MAX_EXPECTED_SEL_QUEUE = 32
         private const val RETROSPECTIVE_COLLISION_MARGIN_BITS = 1.5f
         private val SENTENCE_END_CHARS = charArrayOf('.', '!', '?', '\n')
         private val AUTO_CORRECT_PUNCTUATION = hashSetOf('.', ',', '!', '?', ';', ':')
