@@ -6104,7 +6104,7 @@ class KeyboardService :
                 canonicalTap = canonicalTap,
                 // The word this boundary read, never the word last known, which can be older than the field.
                 activeWordBefore = if (useLocalShadow || canAuto) currentWord else wordBeforeCaret(ic, boundaryFormIndex),
-                suggestions = if (end is WordEnd.Enter) emptyList() else offeredWords,
+                suggestions = offeredWords,
                 tapMetrics = tapMetrics,
             )
         }
@@ -6226,7 +6226,7 @@ class KeyboardService :
                 )
             }
 
-            if (end is WordEnd.Enter && !end.actsAfter(autoEdit)) {
+            if (end is WordEnd.Enter && !end.actsAfter(autoEdit, currentWord, candidate.word) { ic.getTextBeforeCursor(it, 0)?.toString() }) {
                 // The next Enter takes the text as it stands now, also where the editor garbles every change.
                 wordBeforeCaret(ic, boundaryFormIndex)?.let { sessionRevertedWords.add(it.replace('\u2019', '\'').lowercase(Locale.US)) }
                 lastAutoCorrectState = null

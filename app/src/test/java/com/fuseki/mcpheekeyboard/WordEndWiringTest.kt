@@ -64,7 +64,8 @@ class WordEndWiringTest {
     fun enterActsOnceTheWordStandsInTheField() {
         assertInOrder(
             "handleBoundaryCommit", "recordKeyTelemetry(", "publishTrainerWord(", "replaceAroundCaretVerified(",
-            "onWordFinalizedIfApplied(", "kind = \"auto_correct\"", "end.actsAfter(autoEdit)", "performEnterAfterChange(ic, end, candidate.word)",
+            "onWordFinalizedIfApplied(", "kind = \"auto_correct\"", "end.actsAfter(autoEdit, currentWord, candidate.word) { ic.getTextBeforeCursor(it, 0)",
+            "performEnterAfterChange(ic, end, candidate.word)",
             "lastAutoCorrectState = if (",
         )
         assertEquals(setOf("handleBoundaryCommit"), ServiceSource.functions.filterValues { "performEnter(ic, end)" in it }.keys)
@@ -84,11 +85,16 @@ class WordEndWiringTest {
         for (end in listOf("onFinishInput", "onFinishInputView")) assertTrue(end, "heldEnter = null" in ServiceSource.function(end))
     }
 
+    @Test
+    fun theWordsTheRowOfferedAreRecordedWithEveryKeyThatEndsAWord() {
+        assertTrue("suggestions = offeredWords,\n" in ServiceSource.function("handleBoundaryCommit"))
+    }
+
     /** An editor that garbles every change must not hold Enter back a second time. */
     @Test
     fun theNextEnterActsOnTheTextAsItIs() {
         assertInOrder(
-            "handleBoundaryCommit", "!end.actsAfter(autoEdit)", "sessionRevertedWords.add(", "Enter skipped", "return",
+            "handleBoundaryCommit", "!end.actsAfter(autoEdit, ", "sessionRevertedWords.add(", "Enter skipped", "return",
             "performEnterAfterChange(ic, end, candidate.word)",
         )
     }
