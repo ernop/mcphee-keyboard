@@ -30,6 +30,10 @@ class TypedLetters private constructor(
         return true
     }
 
+    /** True when the same keys type [word] and it keeps every chosen letter of [typed] in its place. */
+    fun sameKeys(word: String, typed: String): Boolean =
+        typed.indices.all { word[it] == typed[it] || (!chosen[it] && geometry.sameKey(word[it], typed[it])) }
+
     /**
      * True when [word] keeps every chosen letter of [typed]. A [completion] or a word with as many
      * letters keeps them in their places; a word with letters more or fewer keeps them in order,

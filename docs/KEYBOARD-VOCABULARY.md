@@ -173,7 +173,8 @@ until the field is left, also when the caret moves away, another letter of the w
 is undone (`TapStreamBuffer`).
 
 A word put in by a chip or a swipe is the word meant, so Space leaves it as it is, also when taps alone could
-have typed its letters.
+have typed its letters. When the caret comes back to a finished word, the strip offers the other words of its
+keys, since Space may have written the wrong one. Space never writes those; only choosing one changes the word.
 
 A string that taps alone may have typed is not known to be a word. No `+ word`, `+Dict` or `Keep` chip appears
 for it, and sent text does not teach it, on whichever board the message went on. One picked letter is enough

@@ -235,6 +235,28 @@ class TypedLettersTest {
     }
 
     @Test
+    fun theStripOffersTheOtherWordsOfTheKeysForAFinishedWord() {
+        fun offers(presses: List<TapStreamBuffer.Entry>, other: String) {
+            val strip = live(presses)
+            assertTrue("$other in $strip", strip.any { it.word == other })
+            assertTrue("$strip", strip.none { it.autoCommit })
+        }
+        // Space wrote one word of these keys where the other was meant, and the caret comes back to it.
+        for ((written, meant) in listOf("home" to "hole", "Year" to "Hear", "top" to "too")) {
+            val nothingKnown = written.map { TapStreamBuffer.Entry(it, null, isSpace = false) }
+            offers(nothingKnown, meant)
+            assertEquals("Space leaves it", written, space(nothingKnown))
+        }
+        offers(chosen("hole"), "home")
+        // Tapped, the likelier word is the one Space writes.
+        assertEquals("home", live(type("hole")).single { it.autoCommit }.word)
+        // A picked letter is not up for change, and on a board with a key for each letter these are other keys.
+        assertTrue(live(type("top", picked = setOf(2))).none { it.word == "too" })
+        tap.updateLayoutGeometry(classic)
+        assertTrue(live(type("home", classic)).none { it.word == "hole" })
+    }
+
+    @Test
     fun aWordChosenFromTheStripIsNotWorkedOutAgain() {
         assertEquals("the likelier word of these keys", "home", space(type("hole")))
         assertEquals("hole", space(chosen("hole")))

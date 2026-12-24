@@ -763,6 +763,7 @@ class TapWordSuggester private constructor(
                 ctx = ctx,
                 overlay = overlay,
                 typed = typed,
+                live = includeCompletions,
                 isUserWord = isUserWord,
                 isMidSentenceExplicitCap = isMidSentenceExplicitCap,
                 pushMerged = ::pushMerged,
@@ -1273,6 +1274,7 @@ class TapWordSuggester private constructor(
         ctx: ScoreCtx,
         overlay: UserOverlay,
         typed: TypedLetters,
+        live: Boolean,
         isUserWord: Boolean,
         isMidSentenceExplicitCap: Boolean,
         pushMerged: (String, TapSuggestion.Kind, Float, Boolean, Boolean) -> Unit,
@@ -1281,45 +1283,51 @@ class TapWordSuggester private constructor(
         if (!lower.any { geom.isMergedChar(it) }) return
         val len = lower.length
 
+        // Beside a word that stands as it is, the strip offers the other words of its keys: Space may have
+        // written it where one of them was meant. Only a word the letters typed can stand for is automatic.
+        fun matches(word: String) = if (live) typed.sameKeys(word, lower) else typed.reads(word, lower)
+        fun offer(word: String, display: String, kind: TapSuggestion.Kind, score: Float, autoEligible: Boolean, isName: Boolean = false) =
+            pushMerged(display, kind, score, autoEligible && typed.reads(word, lower), isName)
+
         // 1. Personal custom dictionary words (e.g., "SpaceX", "McPhee", "Fuseki"), on the evidence every
         //    word has: how common it is, how often the user types it, and the words around it.
         for ((cLow, cDisp) in overlay.customLowerToDisplay) {
-            if (cLow.length == len && typed.reads(cLow, lower)) {
+            if (cLow.length == len && matches(cLow)) {
                 val score = savedWordBits(cLow, ctx) - 2.6f
                 val styled = styleCandidate(rawWord, cDisp)
                 val autoEligible = if (cLow == lower) styled != rawWord && cDisp.any { it.isUpperCase() } else !isUserWord
-                pushMerged(styled, TapSuggestion.Kind.CORRECTION, score, autoEligible, false)
+                offer(cLow, styled, TapSuggestion.Kind.CORRECTION, score, autoEligible)
             }
         }
 
         // Words learned from what the user keeps writing.
         for (word in ctx.personal.learnedWords) {
-            if (word.length != len || !typed.reads(word, lower) || word in overlay.ignoredLower ||
+            if (word.length != len || !matches(word) || word in overlay.ignoredLower ||
                 word in overlay.customLowerToDisplay || word in overlay.contactLettersToDisplay
             ) continue
             val score = lmBits(EXTENDED_HUNSPELL_RANK, -1, word, ctx) - 2.6f
             val form = ctx.personal.displayForLearnedWord(word) ?: word
             val styled = styleCandidate(rawWord, form)
             val autoEligible = word != lower || (styled != rawWord && form.any { it.isUpperCase() })
-            pushMerged(styled, TapSuggestion.Kind.CORRECTION, score, autoEligible, false)
+            offer(word, styled, TapSuggestion.Kind.CORRECTION, score, autoEligible)
         }
 
         // An ignored word is one the user accepts, but only as it is typed.
         if (lower in overlay.ignoredLower && lower !in overlay.customLowerToDisplay && lower !in entryByLower) {
-            pushMerged(rawWord, TapSuggestion.Kind.LITERAL, lmBits(EXTENDED_HUNSPELL_RANK, -1, lower, ctx) - 2.6f, false, false)
+            offer(lower, rawWord, TapSuggestion.Kind.LITERAL, lmBits(EXTENDED_HUNSPELL_RANK, -1, lower, ctx) - 2.6f, autoEligible = false)
         }
 
         // 1b. Synced personal contact names (high priority among person names, still obeying
         // person-name non-collision rules against regular lowercase English words).
         for ((cLetters, cDisp) in overlay.contactLettersToDisplay) {
-            if (cLetters.length != len || !typed.reads(cLetters, lower)) continue
+            if (cLetters.length != len || !matches(cLetters)) continue
             val lex = entryByLower[cLetters]
             if (!isMidSentenceExplicitCap && lex != null && !lex.isPersonName) continue
             val score = lmBits(CONTACT_NAME_RANK, -1, cLetters, ctx) - 2.6f
             val styled = styleCandidate(rawWord, cDisp)
             val kind = if (cLetters == lower && styled == rawWord) TapSuggestion.Kind.LITERAL else TapSuggestion.Kind.CORRECTION
             val autoEligible = !isUserWord && (cLetters != lower || styled != rawWord)
-            pushMerged(styled, kind, score, autoEligible, true)
+            offer(cLetters, styled, kind, score, autoEligible, isName = true)
         }
 
         // 2. Full lexicon including exact-only short words, proper names and acronyms via
@@ -1335,12 +1343,12 @@ class TapWordSuggester private constructor(
                 for (entry in bucket) {
                     val w = entry.lower
                     if (w.length != len || entry.isNoSuggest) continue
-                    if (!typed.reads(w, lower)) continue
+                    if (!matches(w)) continue
                     val score = lmBits(entry.rank, entry.wordId, w, ctx) - 2.6f
                     val styled = styleCandidate(rawWord, entry.display)
                     val kind = if (w == lower && styled == rawWord) TapSuggestion.Kind.LITERAL else TapSuggestion.Kind.CORRECTION
                     val autoEligible = !isUserWord && (w != lower || (entry.isPersonName && styled != rawWord))
-                    pushMerged(styled, kind, score, autoEligible, false)
+                    offer(w, styled, kind, score, autoEligible)
                 }
             }
         }
@@ -1350,16 +1358,16 @@ class TapWordSuggester private constructor(
         // giving typo repairs like "woudl"->"would" exact merged-key auto-commit privileges).
         if (!isUserWord) {
             for ((kLow, targetDisp) in CURATED_AUTO_MAP) {
-                if (kLow.length != len || !typed.reads(kLow, lower)) continue
+                if (kLow.length != len || !matches(kLow)) continue
                 val targetLow = targetDisp.lowercase(Locale.US)
                 val targetLetters = targetLow.replace("'", "")
-                if (targetLetters.length != len || !typed.reads(targetLetters, lower)) continue
+                if (targetLetters.length != len || !matches(targetLetters)) continue
                 val targetEntry = entryByLower[targetLow]
                 if (targetEntry?.isNoSuggest == true) continue
                 val score = lmBits(targetEntry?.rank ?: 250, targetEntry?.wordId ?: -1, targetLow, ctx) - 2.6f
                 val styled = styleCandidate(rawWord, targetDisp)
                 val kind = if ('\'' in styled) TapSuggestion.Kind.CONTRACTION else TapSuggestion.Kind.CORRECTION
-                pushMerged(styled, kind, score, true, false)
+                offer(kLow, styled, kind, score, autoEligible = true)
             }
         }
     }
