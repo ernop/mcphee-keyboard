@@ -43,7 +43,9 @@ text contains it (sent drafts and unsent closing text): each kept correction
 counts as evidence of a typo. On the pulled phone corpus of 2026-12-20 this
 blocks no spelling that would otherwise be learned. For example, `jacky`
 appears in 16 sessions against 4 kept corrections. Rebuilding the model
-never treats its own candidates as explicit saves. Neither tap nor swipe offers
+never treats its own candidates as explicit saves. A word the user removed is
+not learned again until the user saves it (`PersonalKnowledgeSnapshot.removedWords`),
+although the sent text still contains it. Neither tap nor swipe offers
 an ignored spelling from the contact or learned lists. A bundled dictionary word
 stays available in both even when ignored.
 

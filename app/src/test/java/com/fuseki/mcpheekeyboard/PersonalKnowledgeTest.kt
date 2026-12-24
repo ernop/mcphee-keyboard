@@ -13,6 +13,22 @@ import java.io.File
 class PersonalKnowledgeTest {
 
     @Test
+    fun aRemovedWordIsRememberedUntilItIsSavedAgain() {
+        val store = InMemoryPersonalKnowledge()
+        store.addCustomWord("Zorblax")
+        store.addCustomWord("Quixblot")
+        assertTrue(store.removeCustomWord(" zorblax"))
+        assertEquals(setOf("zorblax"), store.snapshot().removedWords)
+        assertEquals(setOf("quixblot"), store.snapshot().customWordKeys)
+        assertFalse("removed already", store.removeCustomWord("Zorblax"))
+        assertTrue("known without a save, so there is something to remember", store.removeCustomWord("florpix"))
+        assertEquals(setOf("zorblax", "florpix"), store.snapshot().removedWords)
+        assertTrue(store.addCustomWord("Zorblax"))
+        assertEquals(setOf("florpix"), store.snapshot().removedWords)
+        assertFalse(store.removeCustomWord(" "))
+    }
+
+    @Test
     fun storesDistinctConceptsWithoutOverloadingAndEnforcesPrivateSnippetIsolation() {
         val store = InMemoryPersonalKnowledge()
         assertTrue(store.addCustomWord("Kowalski"))

@@ -52,12 +52,17 @@ internal class SwipeEngineCoordinator<D, S>(
     private var pendingTouchProfile: TouchCalibration.Profile = TouchCalibration.EMPTY
     private var pendingTouchGeometry: KeyGeometry? = null
     private var pendingPersonalModel: PersonalTypingModel = PersonalTypingModel.EMPTY
+    private var pendingRemovedWords: Set<String> = emptySet()
     private var pendingGeometry: KeyGeometry = SwipeGeometry.DEFAULT_GEOMETRY
     private var pendingFormIndex: PersonalFormIndex = PersonalFormIndex.EMPTY
 
     /** Presses measured on one geometry say nothing about another, which decodes uncalibrated. */
     private val activeTouchProfile: TouchCalibration.Profile
         get() = if (pendingTouchGeometry == pendingGeometry) pendingTouchProfile else TouchCalibration.EMPTY
+
+    /** Text already sent teaches a word again that the user removed, so removals are applied to what was learned. */
+    private val activePersonalModel: PersonalTypingModel
+        get() = pendingPersonalModel.without(pendingRemovedWords)
 
     fun decoderOrNull(): D? = decoder
 
@@ -112,6 +117,19 @@ internal class SwipeEngineCoordinator<D, S>(
         }
     }
 
+    /** [words] are lowercase: those the user removed and has not saved since. */
+    fun updateRemovedWords(words: Set<String>) {
+        synchronized(lock) {
+            if (words == pendingRemovedWords) return
+            pendingRemovedWords = words
+            val d = decoder
+            val s = suggester
+            if (d != null && s != null) {
+                applyPersonalization(d, s, activeTouchProfile, activePersonalModel)
+            }
+        }
+    }
+
     /** [touchGeometry] is the geometry [touchProfile]'s presses were measured on. */
     fun updatePersonalization(
         touchProfile: TouchCalibration.Profile,
@@ -125,7 +143,7 @@ internal class SwipeEngineCoordinator<D, S>(
             val d = decoder
             val s = suggester
             if (d != null && s != null) {
-                applyPersonalization(d, s, activeTouchProfile, personalModel)
+                applyPersonalization(d, s, activeTouchProfile, activePersonalModel)
             }
         }
     }
@@ -137,7 +155,7 @@ internal class SwipeEngineCoordinator<D, S>(
             val d = decoder
             val s = suggester
             if (d != null && s != null) {
-                applyPersonalization(d, s, activeTouchProfile, pendingPersonalModel)
+                applyPersonalization(d, s, activeTouchProfile, activePersonalModel)
             }
         }
     }
@@ -152,7 +170,7 @@ internal class SwipeEngineCoordinator<D, S>(
             if (d != null && s != null) {
                 applyGeometry(d, s, geometry)
                 if (geomChanged) {
-                    applyPersonalization(d, s, activeTouchProfile, pendingPersonalModel)
+                    applyPersonalization(d, s, activeTouchProfile, activePersonalModel)
                 }
             }
         }
@@ -185,7 +203,7 @@ internal class SwipeEngineCoordinator<D, S>(
         applyGeometry(builtDecoder, builtSuggester, pendingGeometry)
         val touch = activeTouchProfile
         if (touch.isReady || touch.spaceReach.isReady || pendingPersonalModel.isReady) {
-            applyPersonalization(builtDecoder, builtSuggester, touch, pendingPersonalModel)
+            applyPersonalization(builtDecoder, builtSuggester, touch, activePersonalModel)
         }
         decoder = builtDecoder
         suggester = builtSuggester
@@ -237,6 +255,7 @@ object SwipeEngineHolder {
             ignoredWords = snap.ignoredWords,
             contactNames = snap.contactNames.values,
         )
+        coordinator.updateRemovedWords(snap.removedWords)
         coordinator.updateFormIndex(snap.formIndex)
     }
     private val _state = MutableStateFlow(RuntimeState())

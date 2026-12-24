@@ -46,6 +46,15 @@ class PersonalTypingModel private constructor(
 
     fun displayForLearnedWord(wordLower: String): String? = learnedWordDisplay[wordLower]
 
+    /** This model without the learned words among [removed]: the text it was built from still contains them. */
+    fun without(removed: Set<String>): PersonalTypingModel {
+        if (learnedWords.none { it in removed }) return this
+        return PersonalTypingModel(
+            unigramCounts, bigramCounts, charConfusions, verifiedCorrections, learnedWords - removed,
+            learnedWordDisplay - removed, pairwiseCollisionStats, sessionCount, totalTokens,
+        )
+    }
+
     /**
      * How many bits likelier than in general English, where it has [rank], the user's own uses make
      * [wordLower]. The uses and the general share of the word (about 1 / 8(rank + 10) of all words)

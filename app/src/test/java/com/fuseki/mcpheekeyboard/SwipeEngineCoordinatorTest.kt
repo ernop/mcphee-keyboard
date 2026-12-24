@@ -1,7 +1,11 @@
 package com.fuseki.mcpheekeyboard
 
+import com.fuseki.mcpheekeyboard.knowledge.InMemoryPersonalKnowledge
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
+import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
+import com.fuseki.mcpheekeyboard.swipe.SwipeDecoder
 import com.fuseki.mcpheekeyboard.swipe.SwipeEngineCoordinator
+import com.fuseki.mcpheekeyboard.swipe.SwipePoint
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -110,6 +114,68 @@ class SwipeEngineCoordinatorTest {
         assertSame(touch2, builtSug.touchProfile)
         assertSame(model2, builtDec.personalModel)
         assertSame(model2, builtSug.personalModel)
+    }
+
+    @Test
+    fun aRemovedWordStaysUnknownWhateverSentTextTeachesUntilItIsSavedAgain() {
+        val knowledge = InMemoryPersonalKnowledge()
+        val coord = SwipeEngineCoordinator<SwipeDecoder, TapWordSuggester>(
+            applyUserLists = { dec, sug, custom, ignored, contacts ->
+                dec.updateUserLists(custom, contacts, ignored)
+                sug.updateUserLists(custom, ignored, contacts)
+            },
+            applyPersonalization = { dec, sug, _, personal ->
+                dec.updatePersonalModel(personal)
+                sug.updatePersonalModel(personal)
+            },
+        )
+        val tap = TapWordSuggester.fromAssets(TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter)
+        val swipe = SwipeDecoder.fromAssets(TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter)
+        assertTrue(coord.publishIfCurrent(coord.beginStart {}!!, swipe, tap) {})
+
+        fun publishKnowledge() {
+            val snap = knowledge.snapshot()
+            coord.updateUserLists(snap.customWords.values, snap.ignoredWords, snap.contactNames.values)
+            coord.updateRemovedWords(snap.removedWords)
+        }
+        // What the keyboard learns from the same sent messages, every time it reads them again.
+        fun learn() {
+            val builder = PersonalTypingModel.Builder(tap::isVerifiedWord)
+            listOf("a", "the", "new", "my").forEachIndexed { i, before ->
+                builder.addSessionText("$before zorblax there", sessionId = i + 1L)
+                builder.addSessionText("$before quixblot there", sessionId = i + 11L)
+            }
+            coord.updatePersonalization(TouchCalibration.EMPTY, CLASSIC, builder.build())
+        }
+        fun swiped(word: String) = swipe.decode(word.map { SwipePoint(CLASSIC.keyX(it - 'a'), CLASSIC.keyY(it - 'a')) }).any { it.word == word }
+        fun known(word: String): Boolean {
+            assertEquals("tap and swipe agree about $word", tap.isKnownWord(word), swiped(word))
+            return tap.isKnownWord(word)
+        }
+
+        knowledge.addCustomWord("zorblax")
+        publishKnowledge()
+        learn()
+        assertTrue(known("zorblax"))
+
+        knowledge.removeCustomWord("zorblax")
+        publishKnowledge()
+        assertFalse(known("zorblax"))
+        learn()
+        assertFalse("sent text still contains it", known("zorblax"))
+        assertTrue("never removed", known("quixblot"))
+
+        // A word that was only learned is gone at once, before the text is read again.
+        knowledge.removeCustomWord("quixblot")
+        publishKnowledge()
+        assertFalse(known("quixblot"))
+
+        knowledge.addCustomWord("zorblax")
+        publishKnowledge()
+        assertTrue(known("zorblax"))
+        learn()
+        assertTrue(known("zorblax"))
+        assertFalse(known("quixblot"))
     }
 
     @Test
