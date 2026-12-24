@@ -68,9 +68,11 @@ class VoiceServiceWiringTest {
         assertEquals("the draft in storage goes with the session that held it", setOf("onVoiceEnded"), Regex("""saveVoiceDraft\(null\)""").findAll(service).map {
             service.substring(0, it.range.first).substringAfterLast(" fun ").substringBefore("(")
         }.toSet())
-        for (name in listOf("onKeyPress", "onSwipeGesture", "onOpenFullScreenWriter", "onOpenSettings", "onStartInput", "markSensitivePasteForCurrentField")) {
-            assertTrue("$name sets the draft aside", "setAsideVoiceDictation()" in body(name))
-        }
+        val takesOver = listOf(
+            "onKeyPress", "onKeyLongPressCommit", "onSwipeGesture", "onBackspaceSwipeDeleteWord",
+            "onOpenFullScreenWriter", "onOpenSettings", "onStartInput", "markSensitivePasteForCurrentField",
+        )
+        for (name in takesOver) assertTrue("$name sets the draft aside", "setAsideVoiceDictation()" in body(name))
     }
 
     @Test

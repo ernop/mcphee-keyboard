@@ -1802,6 +1802,7 @@ class KeyboardService :
         inputGeneration++
         refreshJob?.cancel()
         refreshJob = null
+        setAsideVoiceDictation()
         suppressedReSuggest = null
         if (tryCommitPunctuationWithAutoSpaceRetract(ic, charText, charText.firstOrNull()?.code ?: 0, canonicalTap, tapMetrics)) {
             return
@@ -1849,6 +1850,7 @@ class KeyboardService :
     }
 
     override fun onBackspaceSwipeDeleteWord(tapMetrics: KeyboardView.KeyTapMetrics?) {
+        setAsideVoiceDictation()
         handleWordDelete(WordDeleteMode.WHOLE, tapMetrics)
     }
 
