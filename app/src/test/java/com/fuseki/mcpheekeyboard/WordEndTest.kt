@@ -277,12 +277,18 @@ class WordEndTest {
     }
 
     @Test
-    fun anEditMadeInOneStepExpectsNoCaretWithinIt() {
-        // Space goes in with the word: a caret just before it is the user's.
+    fun theReportBetweenAWordAndItsSpaceIsTheEditsOwn() {
+        // The word and the Space go in by two calls; a caret anywhere else in the word is the user's.
         val undo = TextEditPlanner.postEditAnchor(
             preCaret = 9, deletedBefore = 4, insertedText = space.written("don't"), lastReportedCaret = 9,
             inFlight = emptySet(), expectedPrecedingText = "don't ", nowMs = 1_000L, echoGraceMs = 600L,
         )!!
-        assertEquals(null, undo.onSelectionUpdate(10, 10, nowMs = 1_010L))
+        val afterWord = undo.onSelectionUpdate(10, 10, nowMs = 1_010L)
+        assertTrue(afterWord != null && !afterWord.settled)
+        assertFalse("before the Space is in", undo.verifyAtExecution(liveCaret = 10, textBeforeCursor = "well don't", nowMs = 1_010L))
+        val afterSpace = afterWord!!.onSelectionUpdate(11, 11, nowMs = 1_020L)
+        assertTrue(afterSpace != null && afterSpace.settled)
+        assertEquals("the user's, once the edit is done", null, afterSpace!!.onSelectionUpdate(10, 10, nowMs = 1_030L))
+        assertEquals("within the word", null, undo.onSelectionUpdate(8, 8, nowMs = 1_010L))
     }
 }

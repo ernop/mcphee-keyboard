@@ -120,4 +120,5 @@ A failed write never disturbs typing. While writes fail, the keyboard's strip an
 with the reason; once writing works again, a `ui_events` row (`recording` / `gap`) holds since when and
 how many writes were lost, so a hole in the data is not mistaken for a pause in typing. A database that
 SQLite finds damaged is not deleted: it stays next to the new one as
-`databases/mcphee_telemetry.damaged-<ms>.db`, with its `-wal` file, and Settings lists it.
+`databases/mcphee_telemetry.damaged-<ms>.db`, with its `-wal` file, and Settings lists it. The databases of
+saved words, clips and Writer's archive are kept in the same way.

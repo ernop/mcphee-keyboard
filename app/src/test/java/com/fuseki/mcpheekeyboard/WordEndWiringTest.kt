@@ -198,6 +198,11 @@ class WordEndWiringTest {
         for (end in listOf("onFinishInput", "onFinishInputView")) assertTrue(end, "heldEnter = null" in ServiceSource.function(end))
     }
 
+    @Test
+    fun theWordsTheRowOfferedAreRecordedWithEveryKeyThatEndsAWord() {
+        assertTrue("suggestions = offeredWords,\n" in ServiceSource.function("handleBoundaryCommit"))
+    }
+
     /** An editor that garbles every change must not hold Enter back a second time. */
     @Test
     fun theNextEnterActsOnTheTextAsItIs() {

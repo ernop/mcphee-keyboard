@@ -18,7 +18,7 @@ class FieldReadingWiringTest {
     fun everyEditGoesThroughTheCountedConnection() {
         val service = ServiceSource.functions.values.joinToString("\n")
         assertEquals(1, Regex("""super\.getCurrentInputConnection\(\)""").findAll(service).count())
-        assertTrue("MeteredInputConnection(host, editMeter)" in ServiceSource.function("getCurrentInputConnection"))
+        assertTrue("MeteredInputConnection(host, editMeter, fieldEdits)" in ServiceSource.function("getCurrentInputConnection"))
         assertFalse("another way to the app", "currentInputBinding" in service)
     }
 

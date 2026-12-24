@@ -425,8 +425,9 @@ object TextEditPlanner {
      * or null when [preCaret] is unknown. [preCaret] must be read from the editor or tracked through
      * the keyboard's own keystrokes ([anchorStartCaret]): the last reported caret alone may predate an
      * edit of the keyboard's own. Before its caret settles, a callback may report the edit's own
-     * carets (where it started, after its deletion, after [insertedFirst], the last report) or any
-     * keystroke caret in flight without dropping it.
+     * carets (where it started, after its deletion, after [insertedFirst] with and without the space at
+     * its end ([ReplacementExpectation.pieces]), the last report) or any keystroke caret in flight
+     * without dropping it.
      *
      * @param insertedFirst what went in with the deletion, when the rest of [insertedText] followed in
      *   an edit of its own
@@ -446,7 +447,8 @@ object TextEditPlanner {
         if (preCaret == null || preCaret < 0) return null
         val afterDelete = (preCaret - deletedBefore).coerceAtLeast(0)
         val expected = afterDelete + insertedText.length
-        val own = setOfNotNull(preCaret, afterDelete, afterDelete + insertedFirst.length, lastReportedCaret)
+        val afterWord = afterDelete + insertedFirst.trimEnd(' ').length
+        val own = setOfNotNull(preCaret, afterDelete, afterWord, afterDelete + insertedFirst.length, lastReportedCaret)
         return PendingCaretAnchor(
             expectedCaret = expected,
             allowedTransientCarets = own + inFlight - expected,
@@ -769,6 +771,19 @@ object TextEditPlanner {
             require(deletedAfter.isEmpty() || followingText != null) {
                 "A replacement that deletes after the caret needs the expected following text"
             }
+        }
+
+        val deletes: Boolean get() = deletedBefore.isNotEmpty() || deletedAfter.isNotEmpty()
+
+        /**
+         * [inserted] as it is sent, call by call. After a deletion a space at its end goes in by itself, as a
+         * typed one does: Chrome's address bar trims what comes in one piece into the bar that the deletion
+         * emptied. Without a deletion it is one call, since an app that begins its input anew at every change
+         * takes no second one.
+         */
+        val pieces: List<String> get() {
+            val word = if (deletes) inserted.trimEnd(' ') else inserted
+            return listOf(word, inserted.drop(word.length)).filter { it.isNotEmpty() }
         }
 
         /** Characters before the caret the read-back needs. */
