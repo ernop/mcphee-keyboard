@@ -747,7 +747,7 @@ class KeyboardService :
         lastSelectionStart = attribute?.initialSelStart ?: -1
         lastSelectionEnd = attribute?.initialSelEnd ?: -1
         hasSelection = lastSelectionStart >= 0 && lastSelectionEnd >= 0 && lastSelectionStart != lastSelectionEnd
-        editMeter.onReport(lastSelectionStart, lastSelectionEnd, composingStart = -1)
+        editMeter.onInputStart(lastSelectionStart, lastSelectionEnd)
         // Caret at 0 or -1 does not prove the field is empty; wait for a confirmed surrounding read.
         currentFieldLooksEmpty = false
         if (activeVoiceAnchor != null && currentInputConnection !== activeVoiceAnchor?.inputConnection) {

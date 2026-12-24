@@ -37,6 +37,12 @@ internal class EditMeter {
     /** Characters the next write replaces besides [composing]: the selection. */
     private var selected = 0L
 
+    /** Another field, or the same one begun anew: what was composed before is not replaced in it. */
+    fun onInputStart(selectionStart: Int, selectionEnd: Int) {
+        onComposingFinished()
+        onSelection(selectionStart, selectionEnd)
+    }
+
     fun onReport(selectionStart: Int, selectionEnd: Int, composingStart: Int) {
         spanInDoubt = composingStart < 0
         onSelection(selectionStart, selectionEnd)
@@ -56,6 +62,7 @@ internal class EditMeter {
 
     fun onComposingFinished() {
         composing = ""
+        spanInDoubt = false
     }
 
     /** Text already in the field is composed from now on, so the next write replaces it. */

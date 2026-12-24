@@ -34,7 +34,17 @@ class EditMeterTest {
         )
     }
 
-    /** The app dropped the span, or another field began: the next write is new text, not a longer word. */
+    @Test
+    fun aWordOfTheFieldBeforeIsNotReplacedInTheNextOne() {
+        assertEquals(Mark(2, 6, 0), counted({ onCompose("hello") }, { onInputStart(0, 0) }, { onCommit("h") }))
+        assertEquals("over the new field's selection", Mark(2, 6, 4), counted({ onCompose("hello") }, { onInputStart(2, 6) }, { onCommit("h") }))
+        assertEquals(
+            "its first span is exact again", Mark(3, 7, 0),
+            counted({ onCompose("hello") }, { onReport(5, 5, -1) }, { onInputStart(0, 0) }, { onCompose("h") }, { onCompose("he") }),
+        )
+    }
+
+    /** The app dropped the span: the next write is new text, not a longer word. */
     @Test
     fun aWordTheAppNoLongerComposesIsNotReplaced() {
         assertEquals(
