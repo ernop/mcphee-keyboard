@@ -672,6 +672,7 @@ class CountsTest(RecordingTest):
 
 class RunTest(RecordingTest):
     writes = {}  # what the app makes of a word; any other stays as typed
+    marks = {}  # what its row of suggestions marks, where that is not what it writes
     names, weighs = [], {}  # the kinds of evidence, and the words that a typed one could mean with theirs
 
     def run_script(self, *args):
@@ -682,7 +683,8 @@ class RunTest(RecordingTest):
             lines = [json.loads(line) for line in Path(path).read_text(encoding="utf-8").splitlines()]
             self.questions = [typed for group in lines[1:] for typed in group["typed"]]
             return replay.Answers({q["id"]: {
-                "written": self.writes.get(q["word"], q["word"]), "row": [], "known": True, "previous": "",
+                "written": self.writes.get(q["word"], q["word"]), "marked": self.marks.get(q["word"], self.writes.get(q["word"])),
+                "row": [], "known": True, "previous": "",
                 "centers": [[0, 0]] * 26, "candidates": list(self.weighs.get(q["word"], {})),
                 "evidence": [value for values in self.weighs.get(q["word"], {}).values() for value in values]}
                 for q in self.questions}, self.names, [])
@@ -774,6 +776,16 @@ class WholeRunTest(RunTest):
         self.assertIn("\nNot counted: 1 sessions of the whole recording (1 practice in the keyboard's own app).\n", printed)
         covered = json.loads((self.folder / "counts.json").read_text(encoding="utf-8"))["coverage"]
         self.assertEqual({"the width of its layout is not recorded": 1}, covered["words_left_out"])
+
+    def test_the_row_is_held_against_what_space_writes(self):
+        self.phone.open().type("teh cta kno ok ")
+        self.phone.close()
+        # The row marks one word where Space writes another, and one where Space leaves the letters.
+        self.writes, self.marks = {"teh": "the", "cta": "cat"}, {"cta": "act", "kno": "know"}
+        _, printed = self.run_script("--json", self.folder / "counts.json")
+        self.assertIn("\nThe row of suggestions marks what Space writes for 2 of 4 words (50.0%); Space changes 2 of them.\n", printed)
+        counts = json.loads((self.folder / "counts.json").read_text(encoding="utf-8"))
+        self.assertEqual({"words": 4, "changed": 2, "alike": 2}, counts["row_and_space"])
 
     def test_the_counts_hold_no_typed_text(self):
         self.two_days()

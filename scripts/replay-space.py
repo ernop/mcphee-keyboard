@@ -690,6 +690,18 @@ def judge(judged: List[Judged]) -> Dict[str, Dict[str, Counter[str]]]:
     return found
 
 
+def row_and_space(judged: List[Judged]) -> Counter[str]:
+    """How often the row of suggestions marks what Space then writes, or marks nothing where the letters stay. The app
+    works out the one from the text it keeps while typing, and the other anew from the text in the field."""
+    found: Counter[str] = collections.Counter()
+    for word in judged:
+        typed, marked, written = word.case.typed, word.answer["marked"], word.answer["written"]
+        found["words"] += 1
+        found["changed"] += written != typed
+        found["alike"] += (typed if marked is None else marked) == written
+    return found
+
+
 def against(judged: List[Judged], other: Dict[WordId, dict]) -> Tuple[Dict[str, Dict[str, Counter[str]]], List[dict]]:
     """This run beside the lines that another one wrote with --candidates, on the words in both, judged by the
     same meant words. By family and class: how many words are won (only this run writes the meant one) and lost
@@ -767,7 +779,7 @@ def in_seconds(price: dict) -> str:
     return f"{price['seconds']:.2f} s ({price['range'][0]:.2f} to {price['range'][1]:.2f})"
 
 
-def report(found, typed, prices, agreement, covered, truth, known) -> None:
+def report(found, row_marks, typed, prices, agreement, covered, truth, known) -> None:
     if agreement:
         print("Today's code, knowing what the recorded build knew, against what a build with the same rule did at Space:")
     for build, n in sorted(agreement.items()):
@@ -800,6 +812,8 @@ def report(found, typed, prices, agreement, covered, truth, known) -> None:
     print(f"The seconds on merged keys are rough: they rest on {on_merged_keys[0]} (ten keys) and {on_merged_keys[1]} "
           "(other merged) words fixed after Space.")
     mail, since = known["mail"], known["overrides_since_ms"]
+    print(f"\nThe row of suggestions marks what Space writes for {row_marks['alike']} of {row_marks['words']} words "
+          f"({row_marks['alike'] / row_marks['words']:.1%}); Space changes {row_marks['changed']} of them.")
     print("\nBesides the text typed on the phone before the day of a word, the keyboard knew:")
     if "messages_without_send_time" in mail:
         print(f"  {mail['messages_used']} sent mails, each from when it was sent. {mail['messages_without_send_time']} without a "
@@ -1002,7 +1016,7 @@ def main() -> int:
     # Also those outside the period: what a repair costs is taken from the whole recording.
     everything = recorded.judged(answers)
     judged = [word for word in everything if in_period(word.case.word.ts, word.case.word.board.family)]
-    found = judge(judged)
+    found, row_marks = judge(judged), row_and_space(judged)
     prices = repair_prices(typist.messages, everything, found)
     agreement = compare([(word, answers.of[number]) for number, word in spaces.items()])
     unfinished = [attempt for attempt in typist.unfinished if in_period(attempt.ts, attempt.family)]
@@ -1015,7 +1029,7 @@ def main() -> int:
     typed = {family: (min(moments), max(moments)) for family, moments in times.items()}
     known = origins(recorded.evidence, recorded.saved if args.phone_words else None, [
         replay.first_of_day[day_of(replay.sessions[word.case.word.session]["started_at_ms"])] for word in judged])
-    report(found, typed, prices, agreement, covered, by, known)
+    report(found, row_marks, typed, prices, agreement, covered, by, known)
     comparison = None
     if args.against:
         here = {id_of(word.case) for word in judged}
@@ -1036,7 +1050,7 @@ def main() -> int:
             **line_of(word), "centers": dict(zip("abcdefghijklmnopqrstuvwxyz", word.answer["centers"])),
             "candidates": weighed(word, answers.evidence, rule)} for word in judged))
     if args.json:
-        counts = {"period_ms": period, "typed_ms": typed, "classes": found, "repairs": prices,
+        counts = {"period_ms": period, "typed_ms": typed, "classes": found, "row_and_space": row_marks, "repairs": prices,
                   "agreement": agreement, "coverage": covered, "judged": by, "known": known, "against": comparison,
                   "microseconds": spent}
         args.json.parent.mkdir(parents=True, exist_ok=True)
