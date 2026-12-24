@@ -4,6 +4,7 @@
 The statements come from TelemetrySchema.kt through eval/telemetry-schema/v<n>.json
 (TelemetrySchemaParityTest keeps the newest file equal to the code).
 """
+import hashlib
 import json
 import re
 import sqlite3
@@ -16,6 +17,12 @@ SCHEMAS = {
     for schema in (json.loads(path.read_text()) for path in SCHEMA_DIR.glob("v*.json"))
 }
 NEWEST = max(SCHEMAS)
+# Every version before the newest, as databases have it. One that got another column afterwards would
+# leave those databases without it, since no upgrade starts from the version they already say they are.
+IN_USE = {
+    8: "9b45761765673f0b91574913cb383b9a3ffdaee7371a609ad8f1a65c2ed32c94",
+    9: "9f26036219f01136c0f842faf4c7b621e827441c6e5bf2d1b1cf8f65583ca68a",
+}
 
 
 class DatabaseTest(unittest.TestCase):
@@ -90,6 +97,13 @@ def rows_by_column(db, table):
 
 
 class TelemetrySchemaTest(DatabaseTest):
+    def test_a_version_that_databases_have_is_never_rewritten(self):
+        written = {
+            version: hashlib.sha256((SCHEMA_DIR / f"v{version}.json").read_bytes()).hexdigest()
+            for version in SCHEMAS if version != NEWEST
+        }
+        self.assertEqual(IN_USE, written)
+
     def test_every_upgrade_ends_with_the_tables_of_a_new_installation(self):
         fresh = shape(self.create(NEWEST))
         self.assertIn("typing_sessions", fresh["tables"])

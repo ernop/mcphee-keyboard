@@ -861,7 +861,7 @@ def slid(r) -> bool:
 
 
 def recorded_verdict(r) -> Optional[dict]:
-    """How the rule decided about the word that ended with this row; a database before version 9 has no place for it."""
+    """How the rule decided about the word that ended with this row; a database before version 10 has no place for it."""
     return json.loads(r["rule_json"]) if "rule_json" in r.keys() and r["rule_json"] else None
 
 

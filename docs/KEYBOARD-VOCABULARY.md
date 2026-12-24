@@ -314,7 +314,7 @@ letters gets its spelling (`obrien`, `O'Brien`), except where the letters are an
 
 From then on these letters stay in this field, however often they are typed (`KeptWords`).
 
-**The phone records how each word was decided**, from version 9 of its database on: in `rule_json`, on the row in
+**The phone records how each word was decided**, from version 10 of its database on: in `rule_json`, on the row in
 `key_events` of the Space, mark or Enter that ended the word, or on the row in `correction_events` of the tapped
 suggestion. It holds the version of the numbers (the first 12 digits of git's name for `meant-word-rule.json`), what
 stands when the letters are left, the likeliest other word, how far that one was ahead of the letters with the lead taken

@@ -8,7 +8,7 @@ package com.fuseki.mcpheekeyboard.telemetry
  * [VERSION] and a new [Step].
  */
 object TelemetrySchema {
-    const val VERSION = 9
+    const val VERSION = 10
 
     const val TABLE_SESSIONS = "typing_sessions"
     const val TABLE_KEY_EVENTS = "key_events"
@@ -461,8 +461,7 @@ object TelemetrySchema {
         Step(
             version = 9,
             // Earlier rows stay NULL: what was entered, why nothing was stored, whether the finger slid
-            // from another key, how many of a drill's presses were letters, and by which rule a word was
-            // chosen was not recorded.
+            // from another key, and how many of a drill's presses were letters was not recorded.
             columns = listOf(
                 Column(TABLE_SESSIONS, "entered_text TEXT"),
                 Column(TABLE_SESSIONS, "start_text_len INTEGER"),
@@ -472,12 +471,18 @@ object TelemetrySchema {
                 Column(TABLE_MESSAGE_REVISIONS, "prefix_len INTEGER"),
                 Column(TABLE_MESSAGE_REVISIONS, "suffix_len INTEGER"),
                 Column(TABLE_KEY_EVENTS, "key_changed INTEGER"),
-                Column(TABLE_KEY_EVENTS, "rule_json TEXT"),
-                Column(TABLE_CORRECTION_EVENTS, "rule_json TEXT"),
                 Column(TABLE_TRAINING_RESULTS, "letter_presses INTEGER"),
                 Column(TABLE_TRAINING_RESULTS, "letter_presses_right INTEGER"),
             ),
             statements = listOf(VoiceDictationTable.CREATE),
+        ),
+        Step(
+            version = 10,
+            // How the word was chosen that a key or a tapped suggestion ended.
+            columns = listOf(
+                Column(TABLE_KEY_EVENTS, "rule_json TEXT"),
+                Column(TABLE_CORRECTION_EVENTS, "rule_json TEXT"),
+            ),
         ),
     )
 
