@@ -326,6 +326,31 @@ class McPheeEngineTest {
     }
 
     @Test
+    fun aLoneSIsASlipForAOnlyBetweenWordsThatAStandsBetween() = runBlocking {
+        engine.initialize()
+        suspend fun fixes(text: String, caret: Int? = null) =
+            engine.analyze(text, profile = "standard", caret = caret, includeFixes = true).issues
+                .filter { it.value == "s" && it.kind == "word" }.map { it.bestFix?.to }
+
+        for (slip in listOf("I've got s pickleball event.", "We made s list of them.", "She turned into s great cook.")) {
+            assertEquals(slip, listOf("a"), fixes(slip))
+        }
+        for (meant in listOf(
+            "Add the file(s) to the list.", "The key (s) is broken.", "It took 10 s longer.", "The s key is broken.",
+            "Press s to save it.", "We have s, t and n.", "This is s.", "The word s are here.", "\"s\" is a letter.", "s",
+        )) {
+            assertEquals(meant, emptyList<String?>(), fixes(meant))
+            assertEquals(meant, engine.planLocalFix(meant, profile = "standard").text)
+        }
+        // The word after it is still being typed.
+        val typing = "We made s list"
+        assertEquals(emptyList<String?>(), fixes(typing, caret = typing.length))
+        assertEquals(listOf("a"), fixes("$typing ", caret = typing.length + 1))
+        engine.addCustomWord("s")
+        assertEquals(emptyList<String?>(), fixes("We made s list of them."))
+    }
+
+    @Test
     fun catchesContextualItsContractionsWithoutFlaggingPossessives() = runBlocking {
         engine.initialize()
 

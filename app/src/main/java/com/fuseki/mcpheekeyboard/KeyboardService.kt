@@ -6066,6 +6066,7 @@ class KeyboardService :
                         // Drills measure the layout, so personal shorthands do not rewrite their words.
                         autoShorthand = activeTrainerSpec == null,
                         presses = presses,
+                        boundary = boundaryText,
                     )
                     boundaryScoreLatencyMs = (SystemClock.uptimeMillis() - scoreT0).coerceAtLeast(0L)
                 } else if (shadowWord == prevActiveWord && activeSuggestions.isNotEmpty()) {
@@ -6115,6 +6116,7 @@ class KeyboardService :
                         // Drills measure the layout, so personal shorthands do not rewrite their words.
                         autoShorthand = activeTrainerSpec == null,
                         presses = presses,
+                        boundary = boundaryText,
                     )
                     boundaryScoreLatencyMs = (SystemClock.uptimeMillis() - scoreT0).coerceAtLeast(0L)
                 } else if (bindingMatchesBoundary && activeSuggestions.isNotEmpty()) {

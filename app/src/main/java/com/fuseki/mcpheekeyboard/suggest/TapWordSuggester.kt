@@ -409,7 +409,7 @@ class TapWordSuggester private constructor(
         if (lower == "i") {
             return rawWord != "I" && profile != "casual" && !sessionReverted.contains("i")
         }
-        // Standalone lowercase "s" -> "a" (Issue 10: adjacent key slip on Space commit).
+        // A lone "s" may be a slip for "a" (Issue 10); the word before decides.
         if (rawWord == "s") {
             return !sessionReverted.contains("s") &&
                 !userOverlay.customLowerToDisplay.containsKey("s") &&
@@ -494,7 +494,7 @@ class TapWordSuggester private constructor(
     }
 
     /**
-     * Boundary-only suggestion lookup for Space/punctuation auto-correct.
+     * Boundary-only suggestion lookup for the Space or punctuation typed as [boundary].
      * Skips prefix completions and real-word neighbors since neither can auto-commit.
      */
     fun suggestForBoundary(
@@ -511,6 +511,7 @@ class TapWordSuggester private constructor(
         grammarScorer: ((prefix: String, suffix: String, candidates: List<String>) -> FloatArray?)? = null,
         autoShorthand: Boolean = true,
         presses: List<TapStreamBuffer.Entry> = emptyList(),
+        boundary: String = " ",
     ): List<TapSuggestion> = suggestInternal(
         rawWord = rawWord,
         previousWord = previousWord,
@@ -520,6 +521,7 @@ class TapWordSuggester private constructor(
         recentContextWords = recentContextWords,
         maxResults = maxResults,
         leadingCapsAreAutomatic = leadingCapsAreAutomatic,
+        boundary = boundary,
         includeCompletions = false,
         includeRealWordNeighbors = false,
         prefixClause = prefixClause,
@@ -548,6 +550,7 @@ class TapWordSuggester private constructor(
         recentContextWords = recentContextWords,
         maxResults = maxResults,
         leadingCapsAreAutomatic = leadingCapsAreAutomatic,
+        boundary = "",
         includeCompletions = true,
         includeRealWordNeighbors = true,
         prefixClause = null,
@@ -566,6 +569,7 @@ class TapWordSuggester private constructor(
         recentContextWords: Set<String>,
         maxResults: Int,
         leadingCapsAreAutomatic: Boolean,
+        boundary: String,
         includeCompletions: Boolean,
         includeRealWordNeighbors: Boolean,
         prefixClause: String?,
@@ -779,13 +783,14 @@ class TapWordSuggester private constructor(
             forcePersonName = forcePersonName,
         )
 
-        // 1. Standalone lowercase "i" and boundary standalone "s" -> "a" (Issue 10)
+        // 1. Standalone lowercase "i", and a lone "s" that is a slip for "a" (Issue 10)
         if (lower == "i") {
             if (rawWord == "I") return emptyList()
             val canAuto = profile != "casual" && !sessionReverted.contains("i")
             return listOf(TapSuggestion(word = "I", autoCommit = canAuto, kind = TapSuggestion.Kind.CORRECTION))
         }
         if (rawWord == "s" && !includeCompletions && !isUserWord) {
+            if (boundary != " " || typed.hasChosen || !isSlipForA(ctx)) return emptyList()
             val canAuto = !sessionReverted.contains("s")
             return listOf(TapSuggestion(word = "a", autoCommit = canAuto, kind = TapSuggestion.Kind.CORRECTION))
         }
@@ -2779,6 +2784,13 @@ class TapWordSuggester private constructor(
         }
     }
 
+    /** A lone `s` stands for `a` where that key is beside it and `a` often follows the word before. */
+    private fun isSlipForA(ctx: ScoreCtx): Boolean {
+        val a = entryByLower["a"] ?: return false
+        return ctx.cal.geometry.distance('s', 'a') <= NEXT_KEY_DISTANCE &&
+            bigrams.lookupHalfBits(ctx.prevId, a.wordId) in 1..2 * A_AFTER_WORD_BITS
+    }
+
     /** [lmBits] of a word the user saved: as common as in general English, and used by the user at least once. */
     private fun savedWordBits(wordLower: String, ctx: ScoreCtx): Float {
         val entry = entryByLower[wordLower]
@@ -2854,6 +2866,11 @@ class TapWordSuggester private constructor(
 
     companion object {
         private const val MAX_SPATIAL_LEN = 20
+
+        // Before a space, 74% of the 663 `a` in the user's own texts and 14 of their 129 other lone
+        // letters stand after a word whose pair with `a` costs this or less; no lone `s` does (2026-12-23).
+        private const val A_AFTER_WORD_BITS = 5
+        private const val NEXT_KEY_DISTANCE = 1.45f
 
         // Edit penalties of tapAlignedEditCost, on top of the taps' distance cost. A slip costs half the
         // slip search's two-slip penalty (2.75), so two aligned slips cost what that search charges.

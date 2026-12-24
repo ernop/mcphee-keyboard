@@ -2,7 +2,28 @@
 
 - **Observed on:** Build `a3a4477` (Screenshots 5 & 6)
 - **Example input:** `... that id love to ... I've got s pickleball event ...` (intended: `that I'd love`, `got a pickleball event`)
-- **Status:** Open — awaiting product needs
+- **Status:** Fixed for `s` and `id`; other lone letters and contractions open
+
+## Current rules
+
+- **Space** writes `a` for a lone `s` after a word that `a` often follows (`got`, `into`), on boards where the two
+  keys are side by side. After a number, a bracket or a word like `the`, and before punctuation, `s` stays
+  (`TapWordSuggester.isSlipForA`).
+- **The checker** changes `s` to `a` only between two words that `a` stands between (`McPheeEngine.isPlaceForA`),
+  and `id` to `I'd` only before a verb and not after a word like `user` or `your`.
+
+Until 2026-12-23 every lone `s` became `a`, also in `(s)`. Measured on the user's own texts (2026-12-23), with
+every lone letter read as if `s` had been typed there:
+
+| Letter in the text | Space writes `a` | Checker reads `a` |
+|---|---:|---:|
+| `a` | 492 of 663 | 510 of 615 |
+| another letter | 14 of 129 | 4 of 98 |
+| `s` | 0 of 16 | 0 of 28 |
+
+The checker's first two rows count letters between two words; elsewhere it changes none. Its `id` rule is unchanged:
+it applies to 8 of the 17 `id` in those texts, all meant as `I'd`, and misreads 2 of 329 nouns used like `id`
+(`name`, `number`).
 
 ## Observed behavior
 

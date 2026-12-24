@@ -1014,7 +1014,7 @@ class McPheeEngine(
         checkCancelled()
         val typingSpan = if (caret != null) wordAtCaret(text, caret) else null
         if (rules.misspelled && includeFixes) {
-            addContextualSingleAndContractionIssues(text, words, rawIssues, typingSpan, snap, checkCancelled)
+            addContextualSingleAndContractionIssues(engineData, text, words, rawIssues, typingSpan, snap, checkCancelled)
             attachRegionFixes(engineData, text, words, rawIssues, typingSpan, snap, checkCancelled)
             attachViterbiFixes(engineData, text, words, rawIssues, typingSpan, snap, checkCancelled)
             addHarperGrammarIssues(text, profile, harperExcluded, typingSpan, rawIssues, snap, checkCancelled)
@@ -1475,10 +1475,12 @@ class McPheeEngine(
 
     /**
      * Catches high-confidence contextual slips that pass single-token dictionary checks (Issue 10):
-     * - Standalone lowercase `"s"` -> `"a"` (adjacent key on QWERTY, e.g. `"I've got s pickleball event"`).
+     * - Standalone lowercase `"s"` -> `"a"` (adjacent key on QWERTY) between words that `a` stands
+     *   between (`"I've got s pickleball event"`, not `"the s key"`).
      * - Contextual `"id"` -> `"I'd"` when followed by a modal/verb complement (`"that id love to"`).
      */
     private fun addContextualSingleAndContractionIssues(
+        engineData: EngineData,
         text: String,
         words: List<TokenWord>,
         rawIssues: MutableList<RawIssue>,
@@ -1494,9 +1496,13 @@ class McPheeEngine(
             if (snap.ignored.contains(lower) || snap.custom.contains(lower)) continue
 
             if (tok.value == "s") {
-                val prevChar = if (tok.start > 0) text[tok.start - 1] else ' '
-                val nextChar = if (tok.end < text.length) text[tok.end] else ' '
-                if (prevChar != '\'' && prevChar != '\u2019' && prevChar != '-' && prevChar != '/' && nextChar != '-' && nextChar != '/') {
+                val prev = words.getOrNull(i - 1)
+                val next = words.getOrNull(i + 1)
+                if (prev != null && next != null &&
+                    text.substring(prev.end, tok.start) == " " && text.substring(tok.end, next.start) == " " &&
+                    next.end != typingSpan?.second &&
+                    isPlaceForA(engineData, spellingKey(prev.value), spellingKey(next.value))
+                ) {
                     rawIssues.add(
                         RawIssue(
                             kind = "word",
@@ -1541,6 +1547,15 @@ class McPheeEngine(
                 }
             }
         }
+    }
+
+    /** Whether `a` is likelier between these words than a lone letter that is meant. */
+    private fun isPlaceForA(engineData: EngineData, prevLower: String, nextLower: String): Boolean {
+        if (!hasBigram(engineData, prevLower, "a")) return false
+        val alone = unigramBits(engineData, nextLower)
+        // A missing pair speaks against `a` only where the word is common enough for its pairs to be listed.
+        val afterA = if (hasBigram(engineData, "a", nextLower)) lmCost(engineData, "a", nextLower) else maxOf(alone, RAREST_PAIR_BITS)
+        return lmCost(engineData, prevLower, "a") + afterA - alone < LONE_LETTER_BITS
     }
 
     /**
@@ -3333,6 +3348,13 @@ class McPheeEngine(
 
         private val COMMON_TYPOS: Map<String, String>
             get() = McPheeSpec.get().commonTypos
+
+        /** The rarest pairs with `a` in the word-pair table have this cost. */
+        private const val RAREST_PAIR_BITS = 14.5
+
+        // 83% of the `a` between two words in the user's own texts cost less than this, 4 of their 98
+        // other lone letters, and no lone `s` (2026-12-23).
+        private const val LONE_LETTER_BITS = 5.0
 
         private val ID_CONTRACTION_NEXT_VERBS = setOf(
             "love", "like", "rather", "prefer", "be", "have", "say", "go", "do", "want",
