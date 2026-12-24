@@ -188,8 +188,9 @@ class FieldText:
         return chars
 
     def stood_before(self, word: List[Char], ts: int) -> str:
-        """The text up to and with the letters of `word` as it was at `ts`."""
-        stood = [c for c in self.chars[:self.chars.index(word[0])] if c.born <= ts and (c.died is None or c.died > ts)]
+        """The text up to and with the letters of `word` as it was just before `ts`, when Space was pressed
+        or a suggestion tapped: what these put in its place does not belong to it."""
+        stood = [c for c in self.chars[:self.chars.index(word[0])] if c.born < ts and (c.died is None or c.died >= ts)]
         return "".join(c.ch for c in stood + word)[-KEPT_BEFORE_CARET:]
 
     def backspace(self, ts: int) -> Optional[Char]:

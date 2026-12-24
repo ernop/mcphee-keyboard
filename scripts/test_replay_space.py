@@ -273,7 +273,9 @@ class WhatBecameOfAWordTest(RecordingTest):
         field.write("see ", 1)
         word = field.write("inthe", 2)
         field.chars.insert(field.chars.index(word[2]), recorded.Char(" ", 2))
-        self.assertEqual("see inthe", field.stood_before(word, 2))
+        self.assertEqual("see inthe", field.stood_before(word, 3))
+        field.replace(word, "in the", 3)
+        self.assertEqual("see inthe", field.stood_before(word, 3))
 
     def test_letters_that_never_end_as_a_word_are_counted(self):
         self.phone.open().type("yes\nno")
@@ -295,6 +297,10 @@ class WhatBecameOfAWordTest(RecordingTest):
         self.assertEqual([("kept", "see", "see"), ("kept", "you", "you"), ("picked", "tomorow", "tomorrow"),
                           ("kept", "later", "later")], found)
         self.assertEqual(([], 2), (left_out, len(self.typist.messages)))
+
+    def test_a_word_after_a_sent_message_keeps_the_text_it_was_typed_behind(self):
+        self.phone.open().type("see you ").sends().type("my keybord").picks("keybord", "keyboard").type("is ").pauses()
+        self.assertEqual(["see", "see you", "my", "my keybord", "my keyboard is"], [c.before for c in self.rebuild()])
 
     def test_a_text_that_was_being_deleted_is_not_a_sent_message(self):
         # Letters of it were deleted just before the rest was gone.
