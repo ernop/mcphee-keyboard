@@ -81,4 +81,14 @@ class GrammarCheckFailureTest {
     fun fixAllStillFixesTheSpellingOfATextTheCheckerPanicsOn() = runBlocking {
         assertEquals("THERE'S children in the house.", engine.planLocalFix("THERE'S children in teh house.").text)
     }
+
+    /** The keyboard service cannot run here, so this reads its source. */
+    @Test
+    fun theIssueButtonsDoNotCallSuchATextFreeOfIssues() {
+        val service = Files.readString(Path.of("src/main/java/com/fuseki/mcpheekeyboard/KeyboardService.kt"))
+        assertEquals(
+            listOf("latestAnalysis?.grammarFailureNote ?: \"No McPhee issues\""),
+            Regex("""showTransientNotice\((.*"No McPhee issues")\)""").findAll(service).map { it.groupValues[1] }.toList(),
+        )
+    }
 }
