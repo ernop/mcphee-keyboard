@@ -736,4 +736,37 @@ class TextEditPlannerTest {
         assertEquals(7, TextEditPlanner.anchorStartCaret(readCaret = null, typingSynced = true, trackedCaret = 7))
         assertEquals(8, TextEditPlanner.anchorStartCaret(readCaret = 8, typingSynced = true, trackedCaret = 7))
     }
+
+    @Test
+    fun aReadWithNoCaretSyncsOnlyToATrackedCaret() {
+        assertEquals(9, TextEditPlanner.syncCaret(readCaret = 9, trackedCaret = 3))
+        assertEquals(9, TextEditPlanner.syncCaret(readCaret = 9, trackedCaret = -1))
+        assertEquals(3, TextEditPlanner.syncCaret(readCaret = null, trackedCaret = 3))
+        assertNull(TextEditPlanner.syncCaret(readCaret = null, trackedCaret = -1))
+    }
+
+    @Test
+    fun anUntrackedInsertThenARefreshWithNoCaretLeavesTheNextCorrectionWithoutAnAnchor() {
+        // "the|" reported at 3; the keyboard inserts " teh" without tracking it (tracked caret lost)
+        // and no report comes. A refresh reads "the teh" with no absolute caret: typing stays unsynced
+        // rather than taking 3, so Space's correction of "teh" has no caret to anchor to, and a later
+        // reported move to "the |the " cannot settle an anchor at a wrong caret.
+        val tracked = -1
+        val synced = TextEditPlanner.syncCaret(readCaret = null, trackedCaret = tracked) != null
+        assertFalse(synced)
+        val start = TextEditPlanner.anchorStartCaret(readCaret = null, typingSynced = synced, trackedCaret = tracked)
+        assertNull(start)
+        assertNull(
+            TextEditPlanner.postEditAnchor(
+                preCaret = start,
+                deletedBefore = 3,
+                insertedText = "the",
+                lastReportedCaret = 3,
+                inFlight = emptySet(),
+                expectedPrecedingText = "the",
+                nowMs = 1000L,
+                echoGraceMs = 600L,
+            ),
+        )
+    }
 }

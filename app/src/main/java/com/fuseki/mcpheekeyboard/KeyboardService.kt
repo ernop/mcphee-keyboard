@@ -762,6 +762,8 @@ class KeyboardService :
             latestBackwardFix = null
             pendingRetroCollision = null
             pendingRetrospectiveSwap = null
+            // The editor's caret at the start of a new field predates any edit of the keyboard's there.
+            expectedSelPos = if (lastSelectionStart >= 0 && lastSelectionStart == lastSelectionEnd) lastSelectionStart else -1
             latestOriginReport = null
             latestOriginSourceText = null
             latestOriginBaseOffset = 0
@@ -7554,15 +7556,12 @@ class KeyboardService :
         // Sync local shadow buffer whenever cursor is not inside a word or identifier.
         val afterBlocksWordEnd = effectiveAfter.isNotEmpty() &&
             (isTapWordChar(effectiveAfter[0]) || effectiveAfter[0].isDigit() || effectiveAfter[0] == '_')
-        if (!afterBlocksWordEnd) {
+        val syncCaret = TextEditPlanner.syncCaret(snap.caret, expectedSelPos)
+        if (!afterBlocksWordEnd && syncCaret != null) {
             localPrevWord = localShadow.syncFrom(effectiveBefore)
             localTypingSynced = true
             pendingExpectedSelections.clear()
-            expectedSelPos = liveCaret ?: if (lastSelectionStart >= 0 && lastSelectionStart == lastSelectionEnd) {
-                lastSelectionStart
-            } else {
-                -1
-            }
+            expectedSelPos = syncCaret
         } else {
             invalidateLocalTypingState()
         }

@@ -441,6 +441,15 @@ object TextEditPlanner {
     fun anchorStartCaret(readCaret: Int?, typingSynced: Boolean, trackedCaret: Int): Int? =
         readCaret ?: trackedCaret.takeIf { typingSynced && it >= 0 }
 
+    /**
+     * The caret a field read syncs typing to: the one read with the text, else the one the keyboard
+     * tracks ([trackedCaret], -1 when it lost it). The last reported caret is not used: an edit of
+     * the keyboard's own that it did not track may have moved the caret since that report, and a
+     * caret taken from it would then be trusted as tracked. With neither, typing stays unsynced
+     * until a report or a read gives the caret.
+     */
+    fun syncCaret(readCaret: Int?, trackedCaret: Int): Int? = readCaret ?: trackedCaret.takeIf { it >= 0 }
+
     internal fun postEditAnchor(
         preCaret: Int?,
         deletedBefore: Int,
