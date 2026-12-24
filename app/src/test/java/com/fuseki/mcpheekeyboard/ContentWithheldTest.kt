@@ -7,7 +7,6 @@ import com.fuseki.mcpheekeyboard.mcphee.FieldPolicy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
 
 /** Which fields keep their content out of storage, learning and AI requests, and who asks. */
 class ContentWithheldTest {
@@ -81,26 +80,13 @@ class ContentWithheldTest {
         assertEquals(listOf("password", "number", "no_learning", "locked"), ContentWithheld.entries.map { it.code })
     }
 
-    private val main = listOf(File("src/main/java"), File("app/src/main/java")).first { it.isDirectory }
-        .resolve("com/fuseki/mcpheekeyboard")
-
-    /** The service's functions by name. */
-    private fun serviceFunctions(): Map<String, String> {
-        val text = main.resolve("KeyboardService.kt").readText()
-        val starts = Regex("""(?m)^    (?:override |private |internal |suspend )*fun """).findAll(text).map { it.range.first }.toList() + text.length
-        return starts.zipWithNext().associate { (a, b) ->
-            val body = text.substring(a, b)
-            body.substringAfter("fun ").substringBefore("(") to body
-        }
-    }
-
     @Test
     fun everyPathThatTakesFieldTextOutOfTheFieldAsksThePolicyFirst() {
         val leaves = Regex(
             """LlmClient\.run\w*\(|ImageProviderClient\.generateImage\(|\w+Handoff\.setLaunchContext\(|saveRawTextAsPhrase\(repo, raw,""",
         )
         val asks = Regex("""isContentWithheld\(\)|contentWithheldWhere\(\)""")
-        val senders = serviceFunctions().filterValues { leaves.containsMatchIn(it) }
+        val senders = ServiceSource.functions.filterValues { leaves.containsMatchIn(it) }
         assertEquals(
             setOf(
                 "onRequestContextualSynonyms", "onAiRunAction", "onPngRunAiPrompt", "onPngOpenStudio",
@@ -113,7 +99,7 @@ class ContentWithheldTest {
             assertTrue("$name sends field text without asking the policy", asked < leaves.find(body)!!.range.first)
         }
         // Elsewhere only the PNG studio calls a provider, with the text the service handed it.
-        val callers = main.walkTopDown().filter { it.extension == "kt" }.filter {
+        val callers = ServiceSource.main.walkTopDown().filter { it.extension == "kt" }.filter {
             Regex("""LlmClient\.run\w*\(|ImageProviderClient\.generateImage\(""").containsMatchIn(it.readText())
         }.map { it.name }.toSet()
         assertEquals(setOf("KeyboardService.kt", "HandwritingOutputActivity.kt"), callers)
@@ -121,7 +107,7 @@ class ContentWithheldTest {
 
     @Test
     fun aPrivatePasteStopsEveryAiRequestStillRunning() {
-        val body = serviceFunctions().getValue("markSensitivePasteForCurrentField")
+        val body = ServiceSource.function("markSensitivePasteForCurrentField")
         for (job in listOf("aiJob", "wordChooserAiJob", "pngJob")) assertTrue(job, "$job?.cancel()" in body)
     }
 }

@@ -220,6 +220,8 @@ class KeyboardService :
     private var latestPersonalKnowledge: PersonalKnowledgeSnapshot = PersonalKnowledgeSnapshot()
     private var telemetrySessionOpen: Boolean = false
     private var telemetrySessionToken: Long = 0L
+    /** The board the open session is typed on; prefs already hold the next one when a change closes it. */
+    private var telemetrySessionDesign: String? = null
     private val messageIdentity = MessageIdentity { TelemetryIds.newOperationId("msg") }
     private val currentMessageId: String get() = messageIdentity.currentId
     private var currentWordSeq: Int = 1
@@ -707,6 +709,10 @@ class KeyboardService :
             newPolicy.contentWithheld != currentFieldPolicy.contentWithheld ||
             newTrainerSpec != activeTrainerSpec
 
+        if (fieldChanged) {
+            // Closed while the app, field and policy are still the ones the session belongs to.
+            closeTelemetrySession(ic = null, closeReason = "field_change")
+        }
         currentPackageName = newPkg
         currentFieldId = newFieldId
         activeTrainerSpec = newTrainerSpec
@@ -728,7 +734,6 @@ class KeyboardService :
         }
 
         if (fieldChanged) {
-            closeTelemetrySession(ic = null, closeReason = "field_change")
             startNewMessage()
             tapSurvivalTracker.resetSession()
             currentFieldSawSensitivePaste = false
@@ -1169,6 +1174,7 @@ class KeyboardService :
         }
         val posture = if (::postureTracker.isInitialized) postureTracker.currentPosture() else DevicePostureTracker.PostureSnapshot()
         val activeDesign = effectiveQwertyDesign()
+        telemetrySessionDesign = activeDesign.id
         val sessionOrigin = when {
             activeTrainerSpec != null -> TelemetryStore.SESSION_ORIGIN_TRAINER
             currentPackageName == packageName -> TelemetryStore.SESSION_ORIGIN_PLAYGROUND
@@ -1283,7 +1289,7 @@ class KeyboardService :
                 text = liveText,
                 issueCount = latestAnalysis?.counts?.total,
                 shadowDiverged = null,
-                qwertyDesign = effectiveQwertyDesign().id,
+                qwertyDesign = telemetrySessionDesign,
             )
         }
         if (
