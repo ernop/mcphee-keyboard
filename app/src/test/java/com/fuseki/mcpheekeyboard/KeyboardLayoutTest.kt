@@ -102,6 +102,19 @@ class KeyboardLayoutTest {
             assertTrue("${layout.name} should not have keyboard switcher icon", flat.none { it.label == "\u2328" })
         }
 
+        // Every field can be left by its action and corrected, whichever board it brings up.
+        val fieldBoards = PrefsStore.QwertyDesign.entries.map { it.name to KeyboardLayout.QWERTY.getRows(false, it) } +
+            (KeyboardLayout.entries - KeyboardLayout.QWERTY).map { it.name to it.getRows(false) }
+        for ((name, rows) in fieldBoards) {
+            assertEquals("$name Enter", 1, rows.flatten().count { it.code == KeyCode.ENTER })
+            assertEquals("$name Backspace", 1, rows.flatten().count { it.code == KeyCode.DELETE })
+        }
+        fun placeOf(layout: KeyboardLayout, code: Int) = layout.getRows(false).withIndex()
+            .firstNotNullOf { (r, row) -> row.indexOfFirst { it.code == code }.takeIf { it >= 0 }?.let { r to it } }
+        for (code in listOf(KeyCode.ENTER, KeyCode.DELETE, '0'.code, '5'.code)) {
+            assertEquals("the pads have it in one place", placeOf(KeyboardLayout.NUMBER, code), placeOf(KeyboardLayout.PHONE, code))
+        }
+
         for (includeNum in listOf(false, true)) {
             for (row in KeyboardLayout.QWERTY.getRows(includeNum)) {
                 val sum = row.sumOf { it.width.toDouble() }

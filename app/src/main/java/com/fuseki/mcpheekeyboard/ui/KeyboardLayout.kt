@@ -1307,14 +1307,16 @@ private val numberPadRows = listOf(
     ),
 )
 
+/** The digits in the order of a telephone; Backspace and Enter where [numberPadRows] has them. */
 private val phonePadRows = listOf(
-    listOf(KeyDef("1"), KeyDef("2"), KeyDef("3")),
-    listOf(KeyDef("4"), KeyDef("5"), KeyDef("6")),
-    listOf(KeyDef("7"), KeyDef("8"), KeyDef("9")),
+    listOf(KeyDef("1"), KeyDef("2"), KeyDef("3"), KeyDef("-")),
+    listOf(KeyDef("4"), KeyDef("5"), KeyDef("6"), KeyDef("*")),
+    listOf(KeyDef("7"), KeyDef("8"), KeyDef("9"), KeyDef("\u232b", KeyCode.DELETE, 1f, isSpecial = true)),
     listOf(
         KeyDef("+"),
         KeyDef("0"),
-        KeyDef("\u232b", KeyCode.DELETE, 1f, isSpecial = true),
+        KeyDef("#"),
+        KeyDef("\u21b5", KeyCode.ENTER, 1f, isSpecial = true),
     ),
 )
 
