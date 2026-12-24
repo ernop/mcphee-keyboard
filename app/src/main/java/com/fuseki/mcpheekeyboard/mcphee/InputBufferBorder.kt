@@ -33,6 +33,37 @@ internal class SelectAllObservation {
         !conflicted && window.valid && window.allSelected && selected == window.text && (end == null || end == window.text.length)
 }
 
+/**
+ * The selections moves and replacements of the keyboard's own will report, oldest first, each added
+ * once its call succeeded, so their echoes are known as its own.
+ */
+internal class OwnSelections {
+    private val pending = ArrayDeque<Pair<Int, Int>>()
+
+    /** A move of the keyboard's own left the selection at [start]..[end]; [current] is the editor's last report. */
+    fun expect(start: Int, end: Int, current: Pair<Int, Int>) {
+        // The editor reports nothing for a selection that is already there after the moves before it.
+        if ((pending.lastOrNull() ?: current) != (start to end)) pending.addLast(start to end)
+    }
+
+    /**
+     * Whether a selection change is the echo of a pending move: the editor may report several moves at
+     * once, so those before it go too. Any other change leaves none pending, since the field is no
+     * longer where those moves put it.
+     */
+    fun consume(start: Int, end: Int): Boolean {
+        val i = pending.indexOf(start to end)
+        if (i < 0) {
+            pending.clear()
+            return false
+        }
+        repeat(i + 1) { pending.removeFirst() }
+        return true
+    }
+
+    fun clear() = pending.clear()
+}
+
 /** Android host reads, including the distinction between an unavailable read and an empty field. */
 internal class InputBufferBorder(
     private val ic: InputConnection,

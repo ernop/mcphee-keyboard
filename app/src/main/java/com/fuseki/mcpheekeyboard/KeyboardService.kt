@@ -65,6 +65,7 @@ import com.fuseki.mcpheekeyboard.mcphee.SelectAllObservation
 import com.fuseki.mcpheekeyboard.mcphee.FieldPolicy
 import com.fuseki.mcpheekeyboard.mcphee.HarperGrammarBridge
 import com.fuseki.mcpheekeyboard.mcphee.InputBufferBorder
+import com.fuseki.mcpheekeyboard.mcphee.OwnSelections
 import com.fuseki.mcpheekeyboard.mcphee.Rewrite
 import com.fuseki.mcpheekeyboard.mcphee.McPheeAnalysis
 import com.fuseki.mcpheekeyboard.mcphee.McPheeBackwardFix
@@ -420,11 +421,8 @@ class KeyboardService :
     private var transientNotice: String? = null
     private var inputGeneration: Long = 0L
     private var selectMode = false
-    /**
-     * The selections moves and replacements of the keyboard's own will report, oldest first, each added
-     * once its call succeeded; their echoes skip analysis.
-     */
-    private val ownSelectionsPending = ArrayDeque<Pair<Int, Int>>()
+    /** The selections the keyboard's own moves and replacements will report; their echoes skip analysis. */
+    private val ownSelections = OwnSelections()
     private data class TelemetryConfigSnapshot(
         val qwertyDesign: PrefsStore.QwertyDesign,
         val heightPreset: PrefsStore.HeightPreset,
@@ -895,7 +893,7 @@ class KeyboardService :
         lastSelectionStart = newSelStart
         lastSelectionEnd = newSelEnd
         hasSelection = newSelStart >= 0 && newSelEnd >= 0 && newSelStart != newSelEnd
-        val ownSelection = selectionChanged && consumeOwnSelection(newSelStart, newSelEnd)
+        val ownSelection = selectionChanged && ownSelections.consume(newSelStart, newSelEnd)
         selectingAll?.let {
             it.observe(newSelStart, newSelEnd)
             // Typing stops there: the whole field is being selected to be read and replaced.
@@ -995,29 +993,8 @@ class KeyboardService :
         }
     }
 
-    /**
-     * A move or replacement of the keyboard's own left the selection at [start]..[end]; the editor reports
-     * it unless the selection was already there after the moves before it.
-     */
-    private fun expectOwnSelection(start: Int, end: Int) {
-        val before = ownSelectionsPending.lastOrNull() ?: (lastSelectionStart to lastSelectionEnd)
-        if (before != (start to end)) ownSelectionsPending.addLast(start to end)
-    }
-
-    /**
-     * Whether a selection change is the echo of a pending move of the keyboard's own: the editor may
-     * report several moves at once, so those before it go too. Any other change leaves none pending,
-     * since the field is no longer where those moves put it.
-     */
-    private fun consumeOwnSelection(newSelStart: Int, newSelEnd: Int): Boolean {
-        val i = ownSelectionsPending.indexOf(newSelStart to newSelEnd)
-        if (i < 0) {
-            ownSelectionsPending.clear()
-            return false
-        }
-        repeat(i + 1) { ownSelectionsPending.removeFirst() }
-        return true
-    }
+    private fun expectOwnSelection(start: Int, end: Int) =
+        ownSelections.expect(start, end, current = lastSelectionStart to lastSelectionEnd)
 
     /**
      * Records a selection the keyboard did not queue as its own: a paste, a tap in the text, the app's own
@@ -5381,7 +5358,7 @@ class KeyboardService :
         clearUndoExpiry = null
         editSession.begin()
         selectingAll = null
-        ownSelectionsPending.clear()
+        ownSelections.clear()
         lastAutoCorrectState = null
     }
 
