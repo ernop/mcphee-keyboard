@@ -728,6 +728,20 @@ class SwipeDecoderTest {
     }
 
     @Test
+    fun aStraightQuoteClosesAfterAWordAndOpensElsewhere() {
+        for (closed in listOf("say \"hello\"", "\"done.\"", "(\"hello\"", "the dogs'", "'hello'", "'done.'")) {
+            assertEquals(closed, " word", SwipeTextHelper.formatSwipeInsertion("word", closed, ShiftMode.OFF).fullText)
+        }
+        for (opened in listOf("\"", "say \"", "say '", "(\"", "line\n'", "say \"'")) {
+            assertEquals(opened, "word", SwipeTextHelper.formatSwipeInsertion("word", opened, ShiftMode.OFF).fullText)
+        }
+        // An apostrophe after a lone letter waits for the rest of its word.
+        for ((begun, rest) in listOf("at ten o'" to "clock", "y'" to "all", "Mr. O'" to "Brien")) {
+            assertEquals(begun, rest, SwipeTextHelper.formatSwipeInsertion(rest, begun, ShiftMode.OFF).fullText)
+        }
+    }
+
+    @Test
     fun appliesPersonalModelAndDocumentContextWithoutStopWordHijack() {
         val localDecoder = SwipeDecoder.fromAssets(en30kText, bigramsText, TestLexiconAssets.lexiconFilter)
         val personalBuilder = com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel.Builder(

@@ -94,6 +94,31 @@ sensitive flag and skip history. Password fields disable the editing row.
 | **Future: Personal Phrases** | `Phrases` tab inside `Clip` drawer + explicit shortcut chip in Live Strip | Same 1-tap insert muscle memory as past clips; explicit tap only (no silent expansion). |
 | **Future: LLM Writing Tools** | Dedicated `AI` tab/launcher (visible once backend configured) | `Selection` vs `Full block` scope, configurable outer-prompt buttons, preview + 1-tap `Undo`, explicit error notices. |
 
+### Current dictation deck
+
+Dictation listens until Insert, Pause or Cancel. Its deck takes the place of the tools strip and the
+suggestion row, and shows notices and errors on its status line.
+
+- **Set aside:** a key, a slide, a cursor move, another field or another screen closes the microphone.
+  Words still being recognized join the draft, which waits as a `Dictation (Nw)` chip beside the
+  suggestions, or as the open deck when the suggestion row is off. It reaches a field only through
+  Insert here. A private field shows nothing of it and deletes nothing.
+- **Unconfirmed words:** words that were shown and never got a final result stay at the end of the
+  draft, highlighted. Insert stops on them once; `Drop` removes them.
+- **After Insert** the field is read once. Only a field that reads exactly as before keeps the words on
+  the deck, because nothing was inserted. After any other read they leave it, so a second Insert cannot
+  repeat them, and they stay available as the last dictation (`Last`, on a deck without words) until the
+  next insert replaces it. Shown again it is no unsent draft, and a restart does not bring it back. Undo
+  is offered when the read shows the words.
+- **Without words** a dictation that stops ends, and its deck closes. One set aside before any word
+  gives way to a new one.
+- **Capitals and spaces:** the recognizer starts every transcript with a capital, also one that goes on
+  after a pause. Inside a sentence an ordinary first word loses it; names, `I` and words that can also
+  be a name keep it.
+- **Measurement:** each dictation adds one row of counts and times, never words, to `voice_dictations`
+  (schema v9, columns described at `VoiceDictationTable`), and none in password, number or no-learning
+  fields. Speaking speed is `word_count * 60000.0 / listening_ms`.
+
 ### Smart Clipboard Shortening & Normalization Rules (Beyond Stripping `https://`)
 
 1. **URL previews & aggregation:**

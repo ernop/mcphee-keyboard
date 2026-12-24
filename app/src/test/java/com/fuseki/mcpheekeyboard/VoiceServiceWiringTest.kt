@@ -1,0 +1,130 @@
+package com.fuseki.mcpheekeyboard
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+
+/** How the keyboard service uses the dictation parts that the other voice tests cover, read from its source. */
+class VoiceServiceWiringTest {
+
+    private fun source(path: String): String = File(
+        listOf(File("src/main/java"), File("app/src/main/java")).first { it.isDirectory },
+        "com/fuseki/mcpheekeyboard/$path",
+    ).readText()
+
+    private val service: String = source("KeyboardService.kt")
+
+    /** Every member function by name, with its body. */
+    private val functions: Map<String, String> = run {
+        val starts = Regex("""(?m)^    (?:override |private |internal )*fun (\w+)\(""").findAll(service).toList()
+        starts.mapIndexed { i, match ->
+            match.groupValues[1] to service.substring(match.range.first, starts.getOrNull(i + 1)?.range?.first ?: service.length)
+        }.toMap()
+    }
+
+    private fun body(name: String): String = functions.getValue(name)
+
+    private fun String.count(part: String) = split(part).size - 1
+
+    /** Where [parts] stand in the text, which must be in this order. */
+    private fun assertInOrder(text: String, vararg parts: String) {
+        val at = parts.map { part -> text.indexOf(part).also { assertTrue("missing: $part", it >= 0) } }
+        assertEquals("order of ${parts.toList()}", at.sorted(), at)
+    }
+
+    @Test
+    fun theFieldIsReadOnceAfterTheWordsAreCommitted() {
+        val commit = body("commitVoiceDictation")
+        assertEquals(1, commit.count("ic.commitText("))
+        val after = commit.substringAfter("ic.commitText(")
+        assertEquals(1, after.count("readVoiceTargetSnapshot(ic)"))
+        assertInOrder(after, "readVoiceTargetSnapshot(ic)", "TextEditPlanner.judgeVoiceInsert(target, formatted, post)", "keepOnDeck(", "moveDraftToLast(spoken)")
+        // Only a refused commit or an unchanged field keeps the words on the deck.
+        assertEquals(1, after.count("keepOnDeck("))
+        assertTrue("if (!accepted || outcome == TextEditPlanner.ReplacementOutcome.NO_OP) {" in after)
+    }
+
+    @Test
+    fun theWordsReachOnlyTheFieldAndCursorTheyWereAnchoredTo() {
+        val commit = body("commitVoiceDictation")
+        assertInOrder(
+            commit,
+            "if (isSensitiveFieldSession()) return abort(",
+            "currentInputConnection ?: return abort(",
+            "if (!sameField) return abort(",
+            "readVoiceTargetSnapshot(ic)",
+            "TextEditPlanner.verifyVoiceCommitTarget(anchor.target, live)",
+            "ic.commitText(",
+        )
+        assertFalse("an unanchored commit would accept any live cursor", "verifyVoiceStartTarget(" in commit)
+    }
+
+    @Test
+    fun onlyCancelDiscardsDictatedWords() {
+        fun callers(call: Regex) = functions.filterValues { call.containsMatchIn(it) }.keys
+        assertEquals(setOf("onCancelVoiceInput"), callers(Regex("""(?:voiceController\?|vc)\.cancel\(\)""")))
+        assertEquals("the draft in storage goes with the session that held it", setOf("onVoiceEnded"), Regex("""saveVoiceDraft\(null\)""").findAll(service).map {
+            service.substring(0, it.range.first).substringAfterLast(" fun ").substringBefore("(")
+        }.toSet())
+        val takesOver = listOf(
+            "onKeyPress", "onKeyLongPressCommit", "onSwipeGesture", "onBackspaceSwipeDeleteWord",
+            "onOpenFullScreenWriter", "onOpenSettings", "onStartInput", "markSensitivePasteForCurrentField",
+        )
+        for (name in takesOver) assertTrue("$name sets the draft aside", "setAsideVoiceDictation()" in body(name))
+    }
+
+    @Test
+    fun theMicKeyActsOnADictationOnlyWhileItIsShown() {
+        // One set aside before any word shows nowhere, and must not take the tap for a new dictation.
+        assertInOrder(
+            body("onToggleVoiceInput"),
+            "if (voiceDeckMode() != VoiceDeckMode.HIDDEN) {",
+            "if (voiceSession.setAside) onShowVoiceDeck() else onToggleVoicePause()",
+            "if (vc.start()) {",
+        )
+    }
+
+    @Test
+    fun aPrivateFieldNeverShowsTheDraft() {
+        assertTrue("if (isSensitiveFieldSession()) VoiceSessionSnapshot() else voiceSession" in body("shownVoiceSession"))
+        assertTrue("voiceSession = shownVoiceSession()," in body("renderStrip"))
+        assertTrue("shownVoiceSession()" in body("voiceDeckMode"))
+        // The Mic key, which would open a stored draft, stops before it in such fields.
+        assertInOrder(body("onToggleVoiceInput"), "if (currentFieldIsPassword) {", "if (currentFieldIsIncognito || currentFieldSawSensitivePaste) {", "voiceDraftStore.draft")
+    }
+
+    @Test
+    fun aNoticeIsShownOnTheDeckAmongTheSuggestionsOrAsAToast() {
+        assertInOrder(
+            body("showTransientNotice"),
+            "if (!prefsStore.showSuggestionRow && voiceDeckMode() != VoiceDeckMode.DECK) {",
+            "Toast.makeText(this, message,",
+            "return",
+            "transientNotice = message",
+            "renderStrip()",
+        )
+        val view = source("ui/UnifiedToolAreaView.kt")
+        assertInOrder(view.substringAfter("if (showVoiceBanner) {\n"), "renderVoiceDeck(voiceSession, hasLastDictation, transientNotice)", "bindTransientNotice()")
+    }
+
+    @Test
+    fun everyDictationIsCountedOnceHoweverItEnds() {
+        // An insert that did nothing leaves the dictation on the deck, still to be counted.
+        assertInOrder(
+            body("commitVoiceDictation"),
+            "return keepOnDeck(\"Nothing inserted",
+            "recordVoiceDictation(finished, outcome.code, outcome.errorCode, operationId, insertedAtMs = System.currentTimeMillis())",
+        )
+        assertEquals(1, service.count(" recordVoiceDictation(finished,"))
+        assertEquals(1, service.count(" recordVoiceDictation(ended, outcome = how.code, errorCode = errorCode)"))
+        assertEquals("one place writes the row", 1, service.count("telemetryRepository?.recordVoiceDictation("))
+        assertInOrder(
+            body("recordVoiceDictation"),
+            "if (dictation.origin == VoiceDraftOrigin.LAST_DICTATION) return",
+            "if (!shouldRecordTelemetry() || currentFieldPolicy.isNumericOrCodeField) return",
+            "telemetryRepository?.recordVoiceDictation(",
+        )
+    }
+}

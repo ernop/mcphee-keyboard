@@ -9,6 +9,7 @@ import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.TextUtils
 import android.text.method.ScrollingMovementMethod
+import android.text.style.BackgroundColorSpan
 import android.text.style.ForegroundColorSpan
 import android.view.Gravity
 import android.view.View
@@ -133,6 +134,8 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         fun onToggleVoicePause() {}
         fun onUndoVoiceSegment() {}
         fun onCancelVoiceInput()
+        fun onShowVoiceDeck() {}
+        fun onOpenLastDictation() {}
         fun onDismissTransientNotice()
         fun onToggleLayoutChanger()
         fun onQuickSwapPreviousLayout()
@@ -245,6 +248,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
     private val voiceTranscriptView: TextView
     private val voiceCancelBtn: TextView
     private val voiceUndoBtn: TextView
+    private var voiceBackButton = VoiceBackButton.NONE
     private val voiceUndoBg: GradientDrawable
     private val voicePauseBtn: TextView
     private val voicePauseBg: GradientDrawable
@@ -294,6 +298,8 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         val activeLayoutChanger: Boolean,
         val activeLayoutCode: String,
         val voiceSession: VoiceSessionSnapshot,
+        val voiceMode: VoiceDeckMode,
+        val hasLastDictation: Boolean,
         val swipeAlternatives: List<String>,
         val activeSuggestions: List<TapSuggestion>,
         val activeWord: String?,
@@ -557,14 +563,14 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
 
         // Full-height persistent manual-stop voice deck (replaces Row 1 + Row 2 cleanly while active, zero height jump)
         voiceStatusText = TextView(context).apply {
-            text = "\u25cf Listening"
             textSize = 11.5f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(errColor)
-            maxLines = 1
+            minHeight = dp(20)
             ellipsize = TextUtils.TruncateAt.END
             gravity = Gravity.CENTER_VERTICAL or Gravity.START
             setPadding(dp(6), dp(2), dp(6), 0)
+            setOnClickListener { listener?.onDismissTransientNotice() }
         }
         val voiceTranscriptBg = makeDrawable().apply {
             setColor(swipeCandidateBg)
@@ -579,7 +585,6 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
                 scrollTo(0, overflow)
             }
         }.apply {
-            text = "Listening\u2026"
             textSize = 13.5f
             setTextColor(textPrimary)
             gravity = Gravity.TOP or Gravity.START
@@ -605,10 +610,9 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             setColor(btnSurface)
             setStroke(strokeThinPx, keyBorderColor)
         }
-        voiceUndoBtn = makeTileBtn("Undo", voiceUndoBg, textPrimary, textSp = 13f, bold = true) {
-            listener?.onUndoVoiceSegment()
+        voiceUndoBtn = makeTileBtn(voiceBackButton.label, voiceUndoBg, textPrimary, textSp = 13f, bold = true) {
+            if (voiceBackButton == VoiceBackButton.LAST) listener?.onOpenLastDictation() else listener?.onUndoVoiceSegment()
         }.apply {
-            contentDescription = "Remove last dictated segment"
             setPadding(dp(8), 0, dp(8), 0)
         }
         voicePauseBg = makeDrawable().apply {
@@ -642,7 +646,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         voiceDeck = LinearLayout(context).apply {
             orientation = VERTICAL
             visibility = View.GONE
-            addView(voiceStatusText, LayoutParams(LayoutParams.MATCH_PARENT, dp(20)))
+            addView(voiceStatusText, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
             addView(
                 voiceTranscriptView,
                 LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f).apply {
@@ -888,6 +892,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         activeLayoutCode: String,
         transientNotice: String? = null,
         voiceSession: VoiceSessionSnapshot = VoiceSessionSnapshot(),
+        hasLastDictation: Boolean = false,
         swipeAlternatives: List<String> = emptyList(),
         activeSuggestions: List<TapSuggestion> = emptyList(),
         activeWord: String? = null,
@@ -905,7 +910,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         /** Original word -> rejected correction right after an autocorrect revert, for Keep / Prefer chips. */
         revertedAutoCorrect: Pair<String, String>? = null,
     ) {
-        val voiceActive = voiceSession.isActive
+        val voiceMode = VoiceDeckPlanner.mode(voiceSession, showSuggestionRowPref)
         val signature = RenderSignature(
             status = runtimeState.status,
             analysis = analysis,
@@ -918,6 +923,8 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             activeLayoutChanger = activeLayoutChanger,
             activeLayoutCode = activeLayoutCode,
             voiceSession = voiceSession,
+            voiceMode = voiceMode,
+            hasLastDictation = hasLastDictation,
             swipeAlternatives = swipeAlternatives,
             activeSuggestions = activeSuggestions,
             activeWord = activeWord,
@@ -956,7 +963,6 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         // 2. Compute high-priority prediction count so unused Row 2 room fills cleanly with global fixes
         val predictionCount = when {
             fieldDisabledReason != null -> 0
-            voiceActive -> 4
             swipeAlternatives.isNotEmpty() -> swipeAlternatives.size.coerceAtMost(4)
             curActive != null -> {
                 var c = activeSuggestions.size.coerceAtMost(4)
@@ -972,12 +978,11 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             else -> 0
         }
 
-        val urgentNoticeActive = voiceActive ||
-            !transientNotice.isNullOrBlank() ||
+        val urgentNoticeActive = !transientNotice.isNullOrBlank() ||
             runtimeState.status == McPheeRuntimeHolder.Status.ERROR
 
         val globalPlan = UnifiedToolAreaPlanner.planGlobalCorrectionFill(
-            predictionChipCount = predictionCount,
+            predictionChipCount = predictionCount + if (voiceMode == VoiceDeckMode.CHIP) 1 else 0,
             backwardFix = backwardFix,
             analysis = analysis,
             urgentNoticeActive = urgentNoticeActive,
@@ -1024,7 +1029,33 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             )
         }
 
-        val showVoiceBanner = fieldDisabledReason == null && voiceActive
+        fun bindDictationChip() {
+            if (voiceMode != VoiceDeckMode.CHIP) return
+            bindLower(
+                label = VoiceDeckPlanner.chipLabel(voiceSession),
+                bgColor = swipeCandidateBg,
+                fgColor = accentColor,
+                bold = true,
+                highlighted = true,
+            ) {
+                listener?.onShowVoiceDeck()
+            }
+        }
+
+        fun bindTransientNotice() {
+            if (transientNotice.isNullOrBlank()) return
+            bindLower(
+                label = transientNotice,
+                bgColor = misspelledBg,
+                fgColor = errColor,
+                bold = true,
+                strokeColor = errColor,
+            ) {
+                listener?.onDismissTransientNotice()
+            }
+        }
+
+        val showVoiceBanner = voiceMode == VoiceDeckMode.DECK
         if (voiceBannerActiveForVisibility != showVoiceBanner) {
             voiceBannerActiveForVisibility = showVoiceBanner
             applyRowVisibilityLayout()
@@ -1033,7 +1064,11 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         setVis(lowerLeftDiv, if (showVoiceBanner) View.GONE else View.VISIBLE)
         setVis(lowerChipScroll, if (showVoiceBanner) View.GONE else View.VISIBLE)
 
-        if (fieldDisabledReason != null) {
+        if (showVoiceBanner) {
+            renderVoiceDeck(voiceSession, hasLastDictation, transientNotice)
+        } else if (fieldDisabledReason != null) {
+            bindDictationChip()
+            bindTransientNotice()
             if (pendingWriterDraftWords != null) {
                 bindLower(
                     label = "Apply Writer (${pendingWriterDraftWords}w)",
@@ -1046,21 +1081,11 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
                 }
             }
             bindLower(fieldDisabledReason, btnSurface, textSecondary, bold = false, strokeColor = null)
-        } else if (voiceActive) {
-            renderVoiceDeck(voiceSession)
         } else {
+            bindDictationChip()
             // Urgent transient notice or engine error notice on left of Row 2
-            if (!transientNotice.isNullOrBlank()) {
-                bindLower(
-                    label = transientNotice,
-                    bgColor = misspelledBg,
-                    fgColor = errColor,
-                    bold = true,
-                    strokeColor = errColor,
-                ) {
-                    listener?.onDismissTransientNotice()
-                }
-            } else if (runtimeState.status == McPheeRuntimeHolder.Status.ERROR) {
+            bindTransientNotice()
+            if (transientNotice.isNullOrBlank() && runtimeState.status == McPheeRuntimeHolder.Status.ERROR) {
                 bindLower(
                     label = runtimeState.errorMessage?.take(34) ?: "McPhee init error (tap Retry)",
                     bgColor = misspelledBg,
@@ -1588,75 +1613,33 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         setOnClickListener { onClick() }
     }
 
-    private fun renderVoiceDeck(session: VoiceSessionSnapshot) {
-        val segCount = session.finalizedSegments.size
-        val segLabel = if (segCount == 1) "1 seg" else "$segCount segs"
-        val elapsedSec = if (session.startedAtMs > 0L) {
-            ((System.currentTimeMillis() - session.startedAtMs) / 1000L).coerceAtLeast(0L)
-        } else {
-            0L
+    /** The status line gives way to a notice, which has no other place while the deck covers the rows. */
+    private fun renderVoiceDeck(session: VoiceSessionSnapshot, hasLastDictation: Boolean, notice: String?) {
+        val showNotice = !notice.isNullOrBlank()
+        voiceStatusText.text = if (showNotice) notice else VoiceDeckPlanner.statusLine(session, System.currentTimeMillis())
+        voiceStatusText.maxLines = if (showNotice) 2 else 1
+        voiceStatusText.setBackgroundColor(if (showNotice) misspelledBg else bgStrip)
+        val stateColor = when (session.state) {
+            VoiceSessionState.STARTING, VoiceSessionState.LISTENING, VoiceSessionState.INTERRUPTED -> errColor
+            VoiceSessionState.REARMING, VoiceSessionState.FINISHING -> accentColor
+            VoiceSessionState.PAUSED, VoiceSessionState.IDLE -> textSecondary
         }
-        val elapsedFmt = String.format(Locale.US, "%d:%02d", elapsedSec / 60L, elapsedSec % 60L)
-        val (statusPrefix, statusColor) = when (session.state) {
-            VoiceSessionState.STARTING -> "\u25cf Starting\u2026" to errColor
-            VoiceSessionState.LISTENING -> "\u25cf Listening" to errColor
-            VoiceSessionState.REARMING -> "\u25cf Listening\u2026" to accentColor
-            VoiceSessionState.PAUSED -> "\u23f8 Paused" to textSecondary
-            VoiceSessionState.FINISHING -> "\u25cf Finalizing\u2026" to accentColor
-            VoiceSessionState.INTERRUPTED -> "\u26a0 ${session.errorMessage ?: "Interrupted"}" to errColor
-            VoiceSessionState.IDLE -> "" to textSecondary
-        }
-        val statusLine = buildString {
-            append(statusPrefix)
-            if (session.state != VoiceSessionState.INTERRUPTED) {
-                append("  \u00b7  ").append(elapsedFmt)
-            }
-            if (segCount > 0) {
-                append("  \u00b7  ").append(segLabel)
-            }
-            if (session.recoveredDraft) {
-                append("  \u00b7  recovered draft")
-            } else if (session.targetChanged) {
-                append("  \u00b7  field changed")
-            }
-            if (session.insertUnconfirmed) {
-                append("  \u00b7  insert unconfirmed")
-            }
-            if (session.wordsLost) {
-                append("  \u00b7  words lost")
-            }
-        }
-        voiceStatusText.text = statusLine
-        voiceStatusText.setTextColor(statusColor)
+        voiceStatusText.setTextColor(if (showNotice) errColor else stateColor)
 
-        val finalized = session.finalizedText
-        val partial = session.currentPartial.trim()
-        val hasSpeech = finalized.isNotEmpty() || partial.isNotEmpty()
-        if (!hasSpeech) {
-            voiceTranscriptView.text = when (session.state) {
-                VoiceSessionState.PAUSED -> "Paused. Tap Resume to keep dictating."
-                VoiceSessionState.INTERRUPTED -> session.errorMessage ?: "Voice interrupted. Tap Resume."
-                else -> "Speak freely \u2014 stays listening until you tap Insert"
-            }
+        if (!session.hasAnyText) {
+            voiceTranscriptView.text = if (session.isCapturing) "Listening stays on until Insert, Pause or Cancel" else ""
             voiceTranscriptView.setTextColor(textSecondary)
         } else {
-            val ssb = SpannableStringBuilder()
-            if (finalized.isNotEmpty()) {
-                ssb.append(finalized)
+            val shown = SpannableStringBuilder(session.draft.text)
+            for (range in session.draft.unconfirmed) {
+                shown.setSpan(BackgroundColorSpan(unknownBg), range.first, range.last + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
-            if (partial.isNotEmpty()) {
-                if (ssb.isNotEmpty()) ssb.append(' ')
-                val pStart = ssb.length
-                ssb.append(partial)
-                ssb.setSpan(
-                    ForegroundColorSpan(textSecondary),
-                    pStart,
-                    ssb.length,
-                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
-                )
+            if (session.currentPartial.isNotEmpty()) {
+                if (shown.isNotEmpty()) shown.append(' ')
+                shown.append(session.currentPartial, ForegroundColorSpan(textSecondary), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
             voiceTranscriptView.setTextColor(textPrimary)
-            voiceTranscriptView.text = ssb
+            voiceTranscriptView.text = shown
         }
         voiceTranscriptView.requestLayout()
         voiceTranscriptView.post {
@@ -1666,9 +1649,12 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             voiceTranscriptView.scrollTo(0, overflow)
         }
 
-        val canUndo = session.finalizedSegments.isNotEmpty()
-        voiceUndoBtn.isEnabled = canUndo
-        voiceUndoBtn.alpha = if (canUndo) 1f else 0.36f
+        voiceBackButton = VoiceDeckPlanner.backButton(session, hasLastDictation)
+        val canGoBack = voiceBackButton != VoiceBackButton.NONE
+        voiceUndoBtn.text = voiceBackButton.label
+        voiceUndoBtn.contentDescription = voiceBackButton.description
+        voiceUndoBtn.isEnabled = canGoBack
+        voiceUndoBtn.alpha = if (canGoBack) 1f else 0.36f
 
         val isPausedOrErr = session.state == VoiceSessionState.PAUSED || session.state == VoiceSessionState.INTERRUPTED
         voicePauseBtn.text = if (isPausedOrErr) "Resume" else "Pause"

@@ -21,6 +21,11 @@ internal object SharedHunspellCache {
     private val lock = Any()
     private var inFlight: CompletableDeferred<PairResult>? = null
 
+    /** The parsed pair once a load has finished, for callers that cannot wait for one. */
+    @Volatile
+    var loaded: PairResult? = null
+        private set
+
     suspend fun loadShared(assetLoader: AndroidMcPheeAssetLoader): PairResult {
         val existing: CompletableDeferred<PairResult>?
         val mine: CompletableDeferred<PairResult>?
@@ -41,9 +46,10 @@ internal object SharedHunspellCache {
         }
         val created = mine!!
         return try {
-            val loaded = parsePair(assetLoader)
-            created.complete(loaded)
-            loaded
+            val parsed = parsePair(assetLoader)
+            loaded = parsed
+            created.complete(parsed)
+            parsed
         } catch (t: Throwable) {
             synchronized(lock) {
                 if (inFlight === created) {
