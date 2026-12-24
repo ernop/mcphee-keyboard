@@ -84,7 +84,7 @@ class Phone:
         self.now = max(self.now + 1000, at or 0)
         self.count += 1
         self.message = session.pop("message_id", f"message {self.count}")
-        self.layout, self.before, self.after = layout, "", ""
+        self.build, self.layout, self.before, self.after = build, layout, "", ""
         self.session = self._add("typing_sessions", **{
             "started_at_ms": self.now, "app_package": "com.example.notes", "session_origin": "organic", "git_ref": "abc",
             "version_code": build, "qwerty_design": layout, "height_preset": "normal", "profile": "standard",
@@ -145,9 +145,10 @@ class Phone:
         assert self.before[:-1].endswith(before)
         self.now += 100
         self.before = self.before[:-len(before) - 1] + after
+        self._add("key_events", session_id=self.session, ts_ms=self.now, event_type="backspace", key_label="")
+        self.now += 5 * (self.build >= recorded.ENTER_CHECKS_FROM)
         self._add("correction_events", session_id=self.session, ts_ms=self.now, kind="auto_correct_reverted",
                   before_word=before, after_word=after, outcome="applied")
-        self._add("key_events", session_id=self.session, ts_ms=self.now, event_type="backspace", key_label="")
         return self
 
     def restores(self, before, after):
@@ -401,6 +402,65 @@ class WhatBecameOfAWordTest(RecordingTest):
         self.assertEqual([("the field was left without a Space behind it", 2), ("deleted before the word was finished", 3)],
                          [(attempt.why, attempt.letters) for attempt in self.typist.unfinished])
 
+    def test_enter_ends_a_word_like_space_from_the_build_that_checks_it_there(self):
+        new, old = recorded.ENTER_CHECKS_FROM, recorded.ENTER_CHECKS_FROM - 1
+        self.phone.open(build=new).type("meet hosue\n").corrects("hosue", "house").type("later\n")
+        self.phone.open(build=old).type("see hosue\n")
+        self.phone.open(build=new, input_type=0x11).type("two hosue\n")  # a web address
+        self.assertEqual(([("kept", "meet", "meet"), ("auto_kept", "hosue", "house"), ("kept", "later", "later"),
+                           ("kept", "see", "see"), ("kept", "two", "two")], [("hosue", "ended by Enter")] * 2), self.judged())
+        self.assertEqual([" ", "\n", "\n"], [word.boundary for word in self.typist.messages[0].words])
+
+    def test_a_mark_from_a_popup_ends_a_word_like_a_tapped_one(self):
+        for build, ended in ((recorded.ENTER_CHECKS_FROM, ["see", "hosue", "keybord", "on"]),
+                             (recorded.ENTER_CHECKS_FROM - 1, ["see", "keybord", "on"])):
+            with self.subTest(build):
+                self.phone.open(build=build).type("see ").type("hosue").type("!", event_type="long_press")
+                if len(ended) == 4:
+                    self.phone.corrects("hosue", "house")
+                # It takes the place of the Space behind a tapped suggestion.
+                self.phone.type("keybord").picks("keybord", "keyboard").type("?", event_type="long_press").type("on ").pauses()
+                self.rebuild()
+                self.assertEqual(ended, [word.typed for word in self.typist.messages[-1].words])
+        self.assertEqual("see house!keyboard?on ", self.typist.messages[0].field.text())
+
+    def test_letters_typed_directly_in_front_of_another_word_are_a_word(self):
+        def typed_in_front(build, *more):
+            self.phone.open(build=build).type("we met house ").pauses(caret=7).type("teh ").corrects("teh", "the")
+            self.phone.type("on\n").type("smal").picks("smal", "small")
+            for keys in more:
+                self.phone.type(keys, active_word_before=None)
+            self.phone.pauses()
+            self.rebuild()
+            return [(word.how, word.typed, word.end) for word in self.typist.messages[-1].words[3:]]
+
+        self.assertEqual([("space", "teh", "the"), ("space", "on", "on"), ("pick", "smal", "small")],
+                         typed_in_front(recorded.ENTER_CHECKS_FROM))
+        self.assertEqual("we met the on\nsmall house ", self.typist.messages[-1].field.text())
+        self.assertEqual([], self.typist.unfinished)
+        # Letters that were not all typed there are not read as a word: the key parts them.
+        self.assertEqual(3, len(typed_in_front(recorded.ENTER_CHECKS_FROM, "go ")))
+        self.assertEqual(["the caret stood inside the word"], [attempt.why for attempt in self.typist.unfinished])
+
+    def test_a_key_that_read_no_word_ended_none(self):
+        # A touch that no row tells of can put the letters in front of others.
+        for build, ended in ((recorded.ENTER_CHECKS_FROM, ["one", "on"]), (recorded.ENTER_CHECKS_FROM - 1, ["one", "hosue", "on"])):
+            with self.subTest(build):
+                self.phone.open(build=build).type("one hosue").type(" ", active_word_before=None).type("on ")
+                self.rebuild()
+                self.assertEqual(ended, [word.typed for word in self.typist.messages[-1].words])
+        self.assertEqual([("the keyboard read no word before the key", 5)], [(a.why, a.letters) for a in self.typist.unfinished])
+
+    def test_a_backspace_recorded_before_what_it_takes_back(self):
+        # The next one follows at once and deletes a letter.
+        for build in (recorded.ENTER_CHECKS_FROM, recorded.ENTER_CHECKS_FROM - 1):
+            with self.subTest(build):
+                self.phone.open(build=build).type("the kno ").corrects("kno", "know").undoes("know", "kno")
+                self.phone.type("<", step=65).type("ow it ")
+                self.rebuild()
+                self.assertEqual("the know it ", self.typist.messages[-1].field.text())
+                self.assertEqual(["the", "kno", "know", "it"], [word.typed for word in self.typist.messages[-1].words])
+
     def test_a_recorded_text_that_does_not_come_back_stops_the_run(self):
         self.phone.open().type("one two ").pauses().type("three ").pauses()
         self.phone.con.execute("UPDATE message_revisions SET text_len = text_len + 1 WHERE base_revision_id IS NOT NULL")
@@ -473,7 +533,7 @@ class WhatTheKeyboardRememberedTest(RecordingTest):
         self.phone.open().type("the ").type("cat ", off=(0.25, 0.5)).pauses().type("sat. on ")
         _, asked = self.questions()
         x, y = DESIGNS["qwerty_classic"]["keys"]["c"]
-        self.assertEqual({"x": x + 0.25, "y": y + 0.5, "chosen": False, "whole": False}, asked["cat"]["held"][0])
+        self.assertEqual({"x": x + 0.25, "y": y + 0.5, "chosen": False, "whole": False, "typed": True}, asked["cat"]["held"][0])
         self.assertEqual(["the", "the cat", "the cat sat", "the cat sat. on"], [asked[w]["before"] for w in ("the", "cat", "sat", "on")])
         # What the keyboard had analysed counts as context only from then on.
         self.assertEqual(["", "", "the cat"], [asked[w]["context"] for w in ("the", "cat", "sat")])
@@ -481,7 +541,23 @@ class WhatTheKeyboardRememberedTest(RecordingTest):
     def test_a_moved_caret_loses_the_presses(self):
         self.phone.open().type("cat").pauses(caret=0).pauses(caret=3).type("s ")
         _, asked = self.questions()
-        self.assertEqual([False, False, False, True], [held["x"] is not None for held in asked["cats"]["held"]])
+        self.assertEqual([(False, True)] * 3 + [(True, True)], [(held["x"] is not None, held["typed"]) for held in asked["cats"]["held"]])
+
+    def test_a_backspace_after_a_pause_deletes_from_the_word_as_it_was_read(self):
+        # The keyboard had taken the report of its own letters for a moved caret; in the pause it read them again.
+        for pause, known in ((200, True), (40, False)):
+            with self.subTest(pause=pause):
+                self.phone.open().type("lett", word_seq=1).type("<", step=pause, word_seq=2).type("s ", word_seq=2)
+                self.rebuild()
+                self.assertEqual([("lets", [known] * 3 + [True])],
+                                 [(word.typed, [press.typed for press in word.held]) for word in self.typist.messages[-1].words])
+
+    def test_letters_that_nobody_typed_here_are_told_from_those_without_a_place(self):
+        # The caret goes behind a word that the app put there, and behind one that was typed and turned into capitals.
+        self.phone.open().type("cat ").pauses(text="CAT dog ", caret=3).type("s ").pauses(caret=len("CATs  dog")).type("s ")
+        self.rebuild()
+        typed = {word.typed: [press.typed for press in word.held] for word in self.typist.messages[0].words}
+        self.assertEqual({"cat": [True] * 3, "CATs": [True] * 4, "dogs": [False] * 3 + [True]}, typed)
 
     def test_a_picked_letter_is_kept_until_the_caret_comes_back(self):
         self.phone.open().type("ca").type("t", event_type="long_press").type(" on").pauses(caret=3).type("s ")
@@ -562,11 +638,11 @@ class WhatTheKeyboardRememberedTest(RecordingTest):
         self.assertEqual([[], ["kno"], []], [asked[word]["takenBack"] for word in ("kno", "it", "dog")])
 
     def test_letters_changed_back_after_enter_stay_too(self):
-        self.phone.open().type("teh\n").corrects("teh", "the").undoes("the", "teh").type(" dog ")
+        self.phone.open(build=recorded.ENTER_CHECKS_FROM).type("teh\n").corrects("teh", "the").undoes("the", "teh").type(" dog ")
         self.phone.open().type("see teh\n", **recorded_as("teh", "the", 2.5)).corrects("teh", "the").pauses()
         self.rebuild()
-        self.assertEqual([("teh", "enter", set()), ("teh", "space", {"teh"}), ("dog", "space", {"teh"})],
-                         [(word.typed, word.how, set(word.taken_back)) for word in self.typist.messages[0].words])
+        self.assertEqual([("teh", "\n", set()), ("teh", " ", {"teh"}), ("dog", " ", {"teh"})],
+                         [(word.typed, word.boundary, set(word.taken_back)) for word in self.typist.messages[0].words])
         self.assertEqual("see the\n", self.typist.messages[1].field.text())
         self.assertEqual(verdict("teh", "the", 2.5), self.typist.messages[1].words[-1].verdict)
 

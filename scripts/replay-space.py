@@ -446,7 +446,7 @@ class Replay:
         number, self.count = self.count, self.count + 1
         self._group(session, as_then)["typed"].append({
             "id": number, "word": asked.typed, "before": asked.before, "meant": meant,
-            "held": [dict(zip("xy", point(p) or (None, None)), chosen=p.chosen, whole=p.whole) for p in asked.held],
+            "held": [dict(zip("xy", point(p) or (None, None)), chosen=p.chosen, whole=p.whole, typed=p.typed) for p in asked.held],
             "context": " ".join(w for words in self.new_words[field][:seen] for w in words),
             "takenBack": sorted(word.taken_back),
             "automaticCapitals": session["auto_cap_enabled"] != 0

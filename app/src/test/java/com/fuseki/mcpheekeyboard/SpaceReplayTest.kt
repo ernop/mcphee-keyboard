@@ -162,7 +162,7 @@ class SpaceReplayTest {
 
     /** What TapStreamBuffer.pressesOf gives for a letter: its place, when that is known, and how it got there. */
     @Serializable
-    private class Held(val x: Float?, val y: Float?, val chosen: Boolean, val whole: Boolean)
+    private class Held(val x: Float?, val y: Float?, val chosen: Boolean, val whole: Boolean, val typed: Boolean)
 
     /** A word at the moment of Space, as KeyboardService.handleBoundaryCommit hands it to the check. */
     @Serializable
@@ -368,7 +368,7 @@ class SpaceReplayTest {
             val word = typed.word
             val presses = typed.held.mapIndexed { i, p ->
                 val point = if (p.x != null && p.y != null) SwipePoint(p.x, p.y) else null
-                TapStreamBuffer.Entry(word[i], point, isSpace = false, chosen = p.chosen, whole = p.whole)
+                TapStreamBuffer.Entry(word[i], point, isSpace = false, chosen = p.chosen, whole = p.whole, typed = p.typed)
             }
             val keptWords = KeptWords().apply { typed.takenBack.forEach(::add) }
             fun questionAfter(textBefore: String) = WordQuestion(

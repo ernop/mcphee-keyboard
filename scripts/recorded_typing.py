@@ -15,6 +15,7 @@ from __future__ import annotations
 import collections
 import difflib
 import functools
+import itertools
 import json
 import re
 import sqlite3
@@ -30,6 +31,11 @@ import word_evidence
 LETTERS = frozenset(string.ascii_letters)
 WORD_CHARS = LETTERS | {"'", "\u2019"}
 CHECKED_BOUNDARIES = frozenset(" .,!?;:")  # Space and AUTO_CORRECT_PUNCTUATION: the keys that check the word
+# WordEnd.Enter: from this build on Enter checks the word before it as Space does, but not in the fields for addresses. Since the
+# same build a mark from a popup checks the word too, letters typed directly in front of another word are a word of their own,
+# a key that ended no word names none, and a Backspace is recorded before the correction that it takes back, not after it.
+ENTER_CHECKS_FROM = 440  # git rev-list --count HEAD
+ADDRESS_FIELDS = frozenset({0x11, 0x21, 0xD1})  # InputType: text that is a web address or an e-mail address
 KEPT_BEFORE_CARET = 64  # TypingShadow.TAIL_CHARS
 MAX_ACTIVE_WORD = 24  # TapWordSuggester.MAX_ACTIVE_WORD_CHARS
 STREAM_CAPACITY = 32  # TapStreamBuffer
@@ -116,9 +122,14 @@ class Press:
     board: Optional[Board] = None  # where the place is
 
     @property
+    def typed(self) -> bool:
+        """TapStreamBuffer.Entry.typed: pressed here, also where the place is not known or no longer kept."""
+        return self.key_id != 0
+
+    @property
     def known(self) -> bool:
         """TapStreamBuffer.Entry.isKnown: more is known of it than the letter."""
-        return self.chosen or self.whole or (self.x is not None and not self.slid)
+        return self.typed or self.whole
 
 
 @dataclass(eq=False)
@@ -323,10 +334,15 @@ def differences(have: str, want: str) -> List[Tuple[int, int, int, int]]:
 # --- the presses the keyboard still has -----------------------------------------------------------------
 
 
+def spelled(presses: List[Press]) -> str:
+    """The letters of the presses in lowercase: an app may turn what was typed into capitals."""
+    return "".join(press.ch for press in presses).lower()
+
+
 class PressBuffer:
     """TapStreamBuffer: the presses behind the letters before the caret, also those before the last Spaces.
-    When the caret leaves a word with a letter picked by a long press, its presses are kept until the caret
-    comes back; so is a word that was put in whole."""
+    When the caret leaves a word, it is kept how its letters got there until the caret comes back: with their
+    places where one of them was picked by a long press, and also for a word that was put in whole."""
 
     def __init__(self):
         self.presses: List[Press] = []  # a Space is one too
@@ -374,13 +390,12 @@ class PressBuffer:
         """The press behind each letter of `word`; one that is not `known` where the keyboard has none."""
         caret = len(word) if caret is None else caret
         typed = self._typed(word[:caret])
-        after = self.after_caret if "".join(p.ch for p in self.after_caret) == word[caret:] else []
+        after = self.after_caret if spelled(self.after_caret) == word[caret:].lower() else []
         here = [None] * (caret - len(typed)) + typed + (after or [None] * (len(word) - caret))
-        kept = self.kept.get(word.lower(), [])
-        if len(kept) != len(word):
-            kept = [None] * len(word)
-        return [now if now and now.known else replace(then, ch=ch) if then else now or Press(ch, None, None, 0, 0)
-                for ch, now, then in zip(word, here, kept)]
+        # Typed directly in front of a word, the letters were kept as one of their own.
+        kept = self.kept.get(word.lower()) or self.kept.get(word[:caret].lower(), [])
+        return [now if now and now.known else replace(then, ch=ch) if then else Press(ch, None, None, 0, 0)
+                for ch, now, then in itertools.zip_longest(word, here, kept)]
 
     def _letters(self) -> List[Press]:
         """The presses since the last Space."""
@@ -390,11 +405,14 @@ class PressBuffer:
     def _typed(self, text: str) -> List[Press]:
         """The presses that typed the end of `text`; none when other letters stand there now."""
         letters = self._letters()
-        return letters if text.endswith("".join(p.ch for p in letters)) else []
+        return letters if text.lower().endswith(spelled(letters)) else []
 
     def _keep(self, word: List[Press]) -> None:
+        letters = spelled(word)
         if any(p.chosen or p.whole for p in word):
-            self.kept["".join(p.ch for p in word).lower()] = word
+            self.kept[letters] = word
+        elif any(p.typed for p in word):
+            self.kept.setdefault(letters, [replace(press, x=None, y=None) for press in word])
 
 
 # --- what was typed -------------------------------------------------------------------------------------
@@ -407,7 +425,7 @@ class Word:
     session: int
     build: int
     board: Board
-    how: str  # "space": Space or punctuation, "enter", "pick": a suggestion
+    how: str  # "space": Space, a mark, or Enter where it checks the word too; "enter": Enter elsewhere; "pick": a suggestion
     boundary: str
     ts: int
     typed: str
@@ -516,6 +534,10 @@ class Typist:
         elif board is not self.board:
             self.buffer.forget_places()
         self.id, self.build, self.board = row["id"], row["version_code"], board
+        self.new_word_ends = self.build >= ENTER_CHECKS_FROM
+        self.enter_checks = self.new_word_ends and (row["input_type"] or 0) & 0xFFF not in ADDRESS_FIELDS
+        if self.new_word_ends:
+            events = with_undone_first(events)
         self.texts_recorded = row["message_id"] is not None  # from build 63 on
         self.last_kind, self.last_ts = "", 0
         self.undo_ts: Optional[int] = None
@@ -534,6 +556,8 @@ class Typist:
                     word_number = None
             elif r["event_type"] in _TYPING_KEYS:
                 kind, shown = r["event_type"], r["active_word_before"]
+                if self.new_word_ends and kind == "long_press" and r["key_label"] in CHECKED_BOUNDARIES:
+                    kind = "boundary"  # a mark from a popup ends the word like a tapped one
                 if shown and not self.field.chars:
                     self.field.write(shown, ts)  # text from before the recording: only this word is known
                 elif kind in _LETTER_KEYS and ts - self.last_ts >= EDITOR_DELAY_MS:
@@ -690,6 +714,7 @@ class Typist:
         if self.undo_ts is not None and ts - self.undo_ts <= 60:
             self.undo_ts = None  # the key that undid a correction, already carried out
             return
+        self.read_field(ts)
         run = self.field.run_before()
         deleted = self.field.backspace(ts)
         self.buffer.drop_last()
@@ -710,7 +735,10 @@ class Typist:
 
     def key_enter(self, r, ts: int, label: str) -> None:
         self.read_field(ts)
-        self.finish("enter", "\n", self.field.active_word(), r, ts)
+        if self.enter_checks:
+            self.finish("space", "\n", self.word_read(self.field.active_word(), r["active_word_before"], ts), r, ts)
+        else:
+            self.finish("enter", "\n", self.field.active_word(), r, ts)
         self.buffer.clear()
         self.field.write("\n", ts)
 
@@ -732,14 +760,10 @@ class Typist:
 
     def key_boundary(self, r, ts: int, label: str) -> None:
         self.read_field(ts)
-        shown, active = r["active_word_before"], self.field.active_word()
+        active = self.field.active_word()
         if label != " " and self.last_kind == "tap_suggestion_accepted" and self.field.before(1) == " ":
             self.field.backspace(ts)  # punctuation takes the place of the Space a suggestion added
-        if shown is not None and shown != "".join(c.ch for c in active or []):
-            self.drop_attempt("the text was changed by something else")
-            self.correct_word(self.field.run_before() + self.field.run_after(), shown, ts)
-            self.buffer.clear()
-            active = self.field.active_word()
+        active = self.word_read(active, r["active_word_before"], ts)
         self.finish("space", label, active if label in CHECKED_BOUNDARIES else None, r, ts)
         if label == " ":
             self.buffer.add_space()
@@ -752,9 +776,27 @@ class Typist:
 
     key_boundary_absorbed = key_backspace_swipe = key_ignored
 
+    def word_read(self, active: Optional[List[Char]], shown: Optional[str], ts: int) -> Optional[List[Char]]:
+        """The word at the caret, `active` by the keys typed so far, for a key that read `shown` there."""
+        if self.stands_alone(shown):
+            return self.field.run_before()
+        if shown is None and self.new_word_ends and not self.field.run_after():
+            self.drop_attempt("the keyboard read no word before the key")
+            return None
+        if shown is None or shown == "".join(c.ch for c in active or []):
+            return active
+        self.drop_attempt("the text was changed by something else")
+        self.correct_word(self.field.run_before() + self.field.run_after(), shown, ts)
+        self.buffer.clear()
+        return self.field.active_word()
+
+    def stands_alone(self, shown: Optional[str]) -> bool:
+        """Whether `shown` was typed directly in front of another word, and is one of its own (WordEnd.wordBefore)."""
+        return self.new_word_ends and bool(self.field.run_after()) and shown == "".join(c.ch for c in self.field.run_before())
+
     def finish(self, how: str, boundary: str, active: Optional[List[Char]], r, ts: int) -> None:
         """This key ends the word at the caret, when there is one and the caret is behind it."""
-        if not active or self.field.run_after():
+        if not active or len(active) > len(self.field.run_before()):
             self.drop_attempt("the caret stood inside the word" if active else "ended by another character")
             return
         word = self.end_word(how, boundary, active, ts)
@@ -781,7 +823,7 @@ class Typist:
             return
         if kind == "auto_correct":
             self.auto_corrected(before, after, ts)
-        elif kind in ("auto_correct_reverted", "suggestion_reverted"):
+        elif kind in _UNDONE:
             self.taken_back_by_hand(before, after, r["context_after"] or "", ts)
         elif kind == "tap_suggestion_accepted":
             self.picked(before, after, ts)
@@ -828,14 +870,14 @@ class Typist:
         self.taken_back.add(letters_of(word))
 
     def picked(self, before: str, after: str, ts: int) -> None:
-        run = self.field.run_before() + self.field.run_after()
+        run = self.field.run_before() + ([] if self.stands_alone(before) else self.field.run_after())
         if "".join(c.ch for c in run) != before:
             self.drop_attempt("the text was changed by something else")
             self.correct_word(run, before, ts)
             run = self.field.run_before() + self.field.run_after()
-        inside = bool(self.field.run_after())
+        inside = len(run) - len(self.field.run_before())
         word = self.end_word("pick inside" if inside else "pick", " ", run, ts)
-        following = "".join(c.ch for c, _ in zip(self.field._walk(1), range(len(self.field.run_after()) + 1)))
+        following = "".join(c.ch for c, _ in zip(self.field._walk(1), range(inside + 1)))
         word.chars = word.chars + self.field.replace(run, after, ts)
         word.written = after
         if after == before and all(p.chosen or p.whole or p.ch.lower() not in self.board.shared for p in word.held):
@@ -875,10 +917,22 @@ class Typist:
 
 
 _LETTER_KEYS = ("tap", "long_press", "backspace")
+_UNDONE = ("auto_correct_reverted", "suggestion_reverted")
 # What puts words into the text in one piece (FieldTyping.putIn), besides the suggestions and swipes.
 _WHOLE_WORDS = frozenset(("next_word_accepted", "voice_commit", "swipe_alt_accepted", "cross_space_merge", "backward_fix_accepted",
                           "backward_alt_accepted", "issue_chip_accepted", "panel_fix_accepted", "fix_all_accepted"))
 _TYPING_KEYS = frozenset(name[4:] for name in vars(Typist) if name.startswith("key_")) - {"ignored"}
+
+
+def with_undone_first(events: list) -> list:
+    """The events with each correction that a Backspace takes back before that Backspace, as older builds recorded them."""
+    events = list(events)
+    for i in range(1, len(events)):
+        (_, before, key), (_, what, r) = events[i - 1], events[i]
+        if (what == "correction" and r["kind"] in _UNDONE and not r["context_after"]
+                and before == "key" and key["event_type"] == "backspace"):
+            events[i - 1], events[i] = events[i], events[i - 1]
+    return events
 
 
 def letters_of(word: str) -> str:
@@ -920,7 +974,7 @@ def load(phone_db: Path) -> Recording:
             events[r["session_id"]].append((r["ts_ms"], 1, r["id"], "key", r))
         with_keys = set(events)
         for r in con.execute("SELECT * FROM correction_events WHERE outcome IN ('applied', 'unverified')"):
-            undo = r["kind"] in ("auto_correct_reverted", "suggestion_reverted")
+            undo = r["kind"] in _UNDONE
             events[r["session_id"]].append((r["ts_ms"], 0 if undo else 2, r["id"], "correction", r))
         whole_texts = {revision.id: revision.text for revision in message_revisions.revisions(con)}
         for r in con.execute("SELECT * FROM message_revisions"):
