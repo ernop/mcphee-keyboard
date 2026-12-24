@@ -1108,6 +1108,63 @@
      ]
     }
    ]
+  },
+  {
+   "id": 30,
+   "about": "The echo of a move of the keyboard's own reads the same as a user's selection at that place, so the word being typed then does not count; the next one does.",
+   "events": [
+    [
+     "tap",
+     "a",
+     null
+    ],
+    [
+     "tap",
+     "b",
+     "a"
+    ],
+    [
+     "own_move_selection",
+     null,
+     null
+    ],
+    [
+     "tap",
+     "c",
+     "ab"
+    ],
+    [
+     "boundary",
+     " ",
+     "abc"
+    ],
+    [
+     "tap",
+     "o",
+     null
+    ],
+    [
+     "tap",
+     "k",
+     "o"
+    ],
+    [
+     "boundary",
+     " ",
+     "ok"
+    ]
+   ],
+   "writes": [],
+   "texts": [
+    {
+     "message": "own move",
+     "text": "abc ok",
+     "kept": [
+      null,
+      "ok"
+     ]
+    }
+   ]
   }
  ]
 }

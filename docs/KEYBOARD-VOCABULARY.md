@@ -104,9 +104,11 @@ only the words the keyboard wrote in its sessions count:
   From the next build the keyboard also records every selection it did not queue as its own
   (`DOUBT_EVENTS`): a paste from the app's menu, a tap in the text, or an echo of its own typing it
   did not queue, which it cannot tell apart, noting whether it knew the field then and whether the
-  caret is the one it knew, as a late echo's is; a move of its own (a jump to an issue, a rewrite)
-  is skipped only when the editor reports the very selection it set, and selecting the whole field
-  for a rewrite is such a selection too. While it does not know the field (before its first
+  caret is the one it knew, as a late echo's is. The echo of a move of its own (a jump to an issue,
+  a swipe alternative, dictation, a fix or rewrite) is one too, since a user's selection at the same
+  place reads the same: organic sessions so far hold about 70 such operations against 16,644 Space
+  and punctuation presses, so this costs at most about 70 words. Selecting the whole field for a
+  rewrite is such a selection as well. While it does not know the field (before its first
   read, after a long press, or typing in front of a word) every echo of its own typing is such a
   selection, so those words do not count either; the next build's data shows how many that is. The token being typed then, or the next one if none is, does not count, even when the
   words known after it fit, since a paste can put the same letters back. Builds so far record

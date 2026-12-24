@@ -440,7 +440,7 @@ WRITTEN_KINDS = ("auto_correct", "auto_correct_reverted", "tap_suggestion_accept
 PRESS_EVENTS = ("tap", "long_press", "boundary", "enter", "backspace")
 EDIT_EVENTS = ("swipe", "nav", "trackpad", "forward_delete", "backspace_swipe", "image_paste", "image_paste_menu",
                "png_commit", "png_paste_menu", "clip_paste")
-DOUBT_EVENTS = ("unexpected_selection", "selection_at_known_caret", "unsynced_selection")
+DOUBT_EVENTS = ("unexpected_selection", "selection_at_known_caret", "unsynced_selection", "own_move_selection")
 # Letters and apostrophes make the word the editor shows as being typed; digits and hyphens stay in
 # the token but end that word; any other character ends the token.
 WORD_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'\u2019")

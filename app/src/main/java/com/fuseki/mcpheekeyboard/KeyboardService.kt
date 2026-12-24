@@ -948,6 +948,9 @@ class KeyboardService :
             }
         }
         if (ownSelection) {
+            // A selection the keyboard's own move set, as far as coordinates tell: a user's selection at the
+            // same place reads the same, so typing credit still treats it as a doubt.
+            recordKeyTelemetry("own_move_selection", 0, keyLabel = null, activeWordBefore = null, suggestions = emptyList())
             refreshJob?.cancel()
             refreshJob = null
             inputGeneration++
