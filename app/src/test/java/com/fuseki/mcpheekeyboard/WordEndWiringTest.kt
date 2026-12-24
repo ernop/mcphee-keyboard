@@ -23,7 +23,7 @@ class WordEndWiringTest {
             assertEquals(step, setOf("handleBoundaryCommit"), ServiceSource.functions.filterValues { step in it }.keys)
         }
         val press = ServiceSource.function("onKeyPress")
-        for (key in listOf("WordEnd.Enter.of(", "WordEnd.Typed(\" \")", "WordEnd.Typed(text)")) {
+        for (key in listOf("enterOf(info)", "WordEnd.Typed(\" \")", "WordEnd.Typed(text)")) {
             assertTrue(key, "handleBoundaryCommit(ic, $key" in press)
         }
     }
@@ -52,10 +52,24 @@ class WordEndWiringTest {
     fun enterActsOnceTheWordStandsInTheField() {
         assertInOrder(
             "handleBoundaryCommit", "recordKeyTelemetry(", "publishTrainerWord(", "replaceAroundCaretVerified(",
-            "onWordFinalizedIfApplied(", "kind = \"auto_correct\"", "end.actsAfter(autoEdit)", "performEnter(ic, end)",
+            "onWordFinalizedIfApplied(", "kind = \"auto_correct\"", "end.actsAfter(autoEdit)", "performEnterAfterChange(ic, end, candidate.word)",
             "lastAutoCorrectState = if (",
         )
         assertEquals(setOf("handleBoundaryCommit"), ServiceSource.functions.filterValues { "performEnter(ic, end)" in it }.keys)
+    }
+
+    /**
+     * Some apps begin their input anew at every change of the text. That closes the connection, and an Enter sent
+     * after the change of the word reaches no field.
+     */
+    @Test
+    fun enterWaitsForAFieldThatBeganAnewAtTheChangeOfTheWord() {
+        assertInOrder("performEnterAfterChange", "ic.getTextBeforeCursor(1, 0) != null) return performEnter(ic, enter)", "heldEnter = HeldEnter(")
+        assertInOrder("onStartInput", "currentInputType = newInputType", "if (sameField) performHeldEnter() else heldEnter = null")
+        assertInOrder("performHeldEnter", "getTextBeforeCursor(held.word.length, 0)?.toString() ?: return", "heldEnter = null", "performEnter(ic, held.enter)")
+        // Neither a second Enter nor another field or a hidden keyboard leaves one behind that acts later.
+        assertInOrder("performEnter", "heldEnter = null", "performEditorAction(")
+        for (end in listOf("onFinishInput", "onFinishInputView")) assertTrue(end, "heldEnter = null" in ServiceSource.function(end))
     }
 
     /** An editor that garbles every change must not hold Enter back a second time. */
@@ -63,7 +77,7 @@ class WordEndWiringTest {
     fun theNextEnterActsOnTheTextAsItIs() {
         assertInOrder(
             "handleBoundaryCommit", "!end.actsAfter(autoEdit)", "sessionRevertedWords.add(", "Enter skipped", "return",
-            "performEnter(ic, end)",
+            "performEnterAfterChange(ic, end, candidate.word)",
         )
     }
 

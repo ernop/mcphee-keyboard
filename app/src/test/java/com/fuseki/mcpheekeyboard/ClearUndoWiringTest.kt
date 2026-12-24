@@ -44,7 +44,7 @@ class ClearUndoWiringTest {
     fun theUndoOfAClearOutlivesARestartInItsFieldAndAHiddenKeyboard() {
         val start = ServiceSource.function("onStartInput")
         val ends = Regex("""endEditSession\([^\n]*""").findAll(start).map { it.value }.toList()
-        assertEquals(listOf("endEditSession(sameField = !fieldChanged && attribute?.inputType == currentInputType)"), ends)
+        assertEquals(listOf("endEditSession(sameField)"), ends)
         val places = listOf("val fieldChanged = ", "endEditSession(", "closeTelemetrySession(", "currentInputType = ").map(start::indexOf)
         assertFalse(places.toString(), -1 in places)
         assertEquals("ended with the old field's session, by its input type", places.sorted(), places)

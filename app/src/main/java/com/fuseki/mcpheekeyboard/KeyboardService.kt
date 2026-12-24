@@ -64,6 +64,7 @@ import com.fuseki.mcpheekeyboard.mcphee.EditOutcome
 import com.fuseki.mcpheekeyboard.mcphee.EditSession
 import com.fuseki.mcpheekeyboard.mcphee.EditorWindow
 import com.fuseki.mcpheekeyboard.mcphee.FieldEditing
+import com.fuseki.mcpheekeyboard.mcphee.HeldEnter
 import com.fuseki.mcpheekeyboard.mcphee.SelectAllObservation
 import com.fuseki.mcpheekeyboard.mcphee.FieldPolicy
 import com.fuseki.mcpheekeyboard.mcphee.HarperGrammarBridge
@@ -434,6 +435,8 @@ class KeyboardService :
     private var localTypingSynced: Boolean = false
     private val localShadow = TypingShadow()
     private val composingWord = ComposingWordState()
+
+    private var heldEnter: HeldEnter? = null
     private var localPrevWord: String? = null
     private var expectedSelPos: Int = -1
     private val pendingExpectedSelections = KeystrokeEchoes()
@@ -752,7 +755,8 @@ class KeyboardService :
             newPolicy.contentWithheld != currentFieldPolicy.contentWithheld ||
             newTrainerSpec != activeTrainerSpec
         // The fields of one web page look the same here but for their input type.
-        endEditSession(sameField = !fieldChanged && attribute?.inputType == currentInputType)
+        val sameField = !fieldChanged && attribute?.inputType == currentInputType
+        endEditSession(sameField)
 
         if (fieldChanged) {
             // While the app, field and policy are still the ones that the session and the text belong to.
@@ -859,7 +863,8 @@ class KeyboardService :
             recordKeyTelemetry("input_restart", 0, keyLabel = null, activeWordBefore = null, suggestions = emptyList())
             if (newInputType != currentInputType) {
                 // A session records one input type, which tells learning whether the field capitalized words.
-                closeTelemetrySession(currentInputConnection, closeReason = "input_type_change")
+                // It is not read once more: the connection may be that of the page's next field by now.
+                closeTelemetrySession(ic = null, closeReason = "input_type_change")
             }
         }
         currentInputType = newInputType
@@ -886,8 +891,9 @@ class KeyboardService :
             kb.setEnterLabel(pendingEnterLabel)
             kb.setSlideTypingEnabled(prefsStore.slideTypingEnabled && !currentFieldIsPassword)
         }
-        shiftState.onStartInput(sameField = !fieldChanged)
+        shiftState.onStartInput(sameField)
         updateShiftDisplay()
+        if (sameField) performHeldEnter() else heldEnter = null
     }
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
@@ -1099,12 +1105,14 @@ class KeyboardService :
 
     override fun onFinishInput() {
         composingWord.resetLocalOnly()
+        heldEnter = null
         endEditSession()
         super.onFinishInput()
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
         composingWord.finish(currentInputConnection)
+        heldEnter = null
         endEditSession(sameField = !finishingInput)
         if (::postureTracker.isInitialized) {
             postureTracker.stop()
@@ -1819,7 +1827,7 @@ class KeyboardService :
                 clearAutoInsertedSpace()
                 suppressedReSuggest = null
                 val info = currentInputEditorInfo
-                handleBoundaryCommit(ic, WordEnd.Enter.of(info?.imeOptions ?: 0, info?.inputType ?: 0), canonicalTap, tapMetrics)
+                handleBoundaryCommit(ic, enterOf(info), canonicalTap, tapMetrics)
             }
             KeyCode.SPACE -> {
                 suppressedReSuggest = null
@@ -6009,8 +6017,34 @@ class KeyboardService :
         scheduleAnalyze(delayMs = ANALYZE_DEBOUNCE_MS)
     }
 
+    private fun enterOf(info: EditorInfo?) = WordEnd.Enter.of(info?.imeOptions ?: 0, info?.inputType ?: 0)
+
+    /**
+     * Enter once the word before it has been changed to [word]. False when the editor refused it. Some apps begin
+     * their input anew at that change; Enter would reach no field through [ic] then and is held for the same field.
+     */
+    private fun performEnterAfterChange(ic: InputConnection, enter: WordEnd.Enter, word: String): Boolean {
+        if (ic.getTextBeforeCursor(1, 0) != null) return performEnter(ic, enter)
+        heldEnter = HeldEnter(enter, word, editMeter.mark)
+        return true
+    }
+
+    private fun performHeldEnter() {
+        val held = heldEnter ?: return
+        val ic = currentInputConnection ?: return
+        // No answer: the app has begun anew once more, and this is called again.
+        val shown = ic.getTextBeforeCursor(held.word.length, 0)?.toString() ?: return
+        heldEnter = null
+        when (held.actsAt(shown, enterOf(currentInputEditorInfo), editMeter.mark)) {
+            true -> performEnter(ic, held.enter)
+            false -> showTransientNotice("Enter skipped: the field changed")
+            null -> Unit
+        }
+    }
+
     /** What Enter does once the word before it stands in the field. False when the editor refused it. */
     private fun performEnter(ic: InputConnection, enter: WordEnd.Enter): Boolean {
+        heldEnter = null
         // An app can send on any kind of Enter: read before it, the field shows what is sent.
         val sending = if (shouldRecordTelemetry()) readFieldNow(ic) else null
         val sentDraft = sending?.text?.takeIf { it.isNotBlank() }
@@ -6335,7 +6369,7 @@ class KeyboardService :
                 scheduleAnalyze(delayMs = BOUNDARY_ANALYZE_DEBOUNCE_MS)
                 return
             }
-            val ended = if (end is WordEnd.Enter) performEnter(ic, end) else autoApplied
+            val ended = if (end is WordEnd.Enter) performEnterAfterChange(ic, end, candidate.word) else autoApplied
             if (ended) {
                 currentWordSeq++
                 if (boundaryText == " ") {

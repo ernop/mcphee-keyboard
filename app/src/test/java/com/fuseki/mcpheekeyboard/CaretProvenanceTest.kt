@@ -155,7 +155,7 @@ class CaretProvenanceTest {
         // the next session takes the new type. With no session open there is nothing to separate.
         val start = body(service(), "override fun onStartInput(")
         val restart = start.indexOf("recordKeyTelemetry(\"input_restart\"")
-        val closeOnChange = start.indexOf("closeTelemetrySession(currentInputConnection, closeReason = \"input_type_change\")")
+        val closeOnChange = start.indexOf("closeTelemetrySession(ic = null, closeReason = \"input_type_change\")")
         val assign = start.indexOf("currentInputType = newInputType")
         assertTrue(start.lastIndexOf("if (!fieldChanged && telemetrySessionOpen)", restart) >= 0)
         assertTrue(restart in 0 until closeOnChange)
