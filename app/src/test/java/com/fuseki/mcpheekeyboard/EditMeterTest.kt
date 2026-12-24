@@ -1,5 +1,6 @@
 package com.fuseki.mcpheekeyboard
 
+import android.view.KeyEvent
 import android.view.inputmethod.InputConnection
 import com.fuseki.mcpheekeyboard.mcphee.EditMeter
 import com.fuseki.mcpheekeyboard.mcphee.EditMeter.Companion.ANY_AMOUNT
@@ -76,11 +77,21 @@ class EditMeterTest {
     }
 
     @Test
-    fun deletionsReplacementsAndEnterCount() {
+    fun deletionsAndReplacementsCount() {
         assertEquals(Mark(1, 0, 3), counted({ onDelete(3) }))
         assertEquals(Mark(1, 5, 4), counted({ onReplace(10, 14, "hello") }))
-        assertEquals(Mark(1, 0, 0), counted({ onEnterKey() }))
         assertEquals(Mark(1, ANY_AMOUNT, ANY_AMOUNT), counted({ onUnknownEdit() }))
+    }
+
+    @Test
+    fun keysThatOnlyMoveTheCaretAreNoEdits() {
+        val moves = listOf(
+            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
+            KeyEvent.KEYCODE_MOVE_HOME, KeyEvent.KEYCODE_MOVE_END,
+        )
+        for (key in moves) assertEquals("key $key", Mark(), counted({ onKey(key) }))
+        assertEquals(Mark(1, 0, 0), counted({ onKey(KeyEvent.KEYCODE_ENTER) }))
+        assertEquals("not known", Mark(1, ANY_AMOUNT, ANY_AMOUNT), counted({ onKey(KeyEvent.KEYCODE_DEL) }))
     }
 
     private val host = Proxy.newProxyInstance(

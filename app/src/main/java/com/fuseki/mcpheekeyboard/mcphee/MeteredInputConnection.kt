@@ -102,11 +102,7 @@ internal class MeteredInputConnection(val host: InputConnection, private val met
     }
 
     override fun sendKeyEvent(event: KeyEvent): Boolean {
-        if (event.action == KeyEvent.ACTION_DOWN) when (event.keyCode) {
-            KeyEvent.KEYCODE_ENTER -> meter.onEnterKey()
-            in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_RIGHT -> Unit
-            else -> meter.onUnknownEdit()
-        }
+        if (event.action == KeyEvent.ACTION_DOWN) meter.onKey(event.keyCode)
         return super.sendKeyEvent(event)
     }
 

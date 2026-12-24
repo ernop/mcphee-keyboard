@@ -1,5 +1,6 @@
 package com.fuseki.mcpheekeyboard.mcphee
 
+import android.view.KeyEvent
 import com.fuseki.mcpheekeyboard.telemetry.TextChange
 
 /** Characters that show: apps add and trim blanks and zero-width marks by themselves. */
@@ -78,8 +79,13 @@ internal class EditMeter {
         selected = 0L
     }
 
-    /** Enter as a key: a line break, or whatever the app does with it. */
-    fun onEnterKey() = add(inserted = 0L, removed = 0L)
+    fun onKey(code: Int) = when (code) {
+        // A line break, or whatever the app does with it.
+        KeyEvent.KEYCODE_ENTER -> add(inserted = 0L, removed = 0L)
+        in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_RIGHT,
+        KeyEvent.KEYCODE_MOVE_HOME, KeyEvent.KEYCODE_MOVE_END -> Unit
+        else -> onUnknownEdit()
+    }
 
     private fun write(text: CharSequence?, stillComposing: Boolean) {
         val next = text?.toString().orEmpty()

@@ -1,5 +1,6 @@
 package com.fuseki.mcpheekeyboard
 
+import android.view.KeyEvent
 import com.fuseki.mcpheekeyboard.mcphee.EditMeter
 import com.fuseki.mcpheekeyboard.telemetry.EnteredText
 import com.fuseki.mcpheekeyboard.telemetry.FieldReading
@@ -341,6 +342,19 @@ class EnteredTextTest {
         assertEquals("a deletion as large as the text explains it", emptyList<String>(), cleared.left)
         cleared.read()
         assertEquals(measured(""), cleared.end())
+    }
+
+    @Test
+    fun goingToTheEndOfTheTextBeforeSendingChangesNothing() {
+        val field = FakeField()
+        field.type("see you son")
+        field.caretAt(10)
+        field.type("o")
+        field.meter.onKey(KeyEvent.KEYCODE_MOVE_END)
+        field.caretAt(field.text.length)
+        field.app("")
+        assertEquals(listOf("see you soon"), field.left)
+        assertEquals(measured("see you soon"), field.end())
     }
 
     @Test
