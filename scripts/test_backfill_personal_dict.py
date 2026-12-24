@@ -68,8 +68,8 @@ def key_presses(keys):
 def phone_db(folder, sessions, drafts=(), corrections=()):
     """A phone telemetry file with only the columns the import reads.
 
-    A session is (id, started, final text, message id[, keys, origin, package, ended]); without keys
-    its text is typed key by key (`key_presses`). A correction is (session, kind, before, after[, outcome])."""
+    A session is (id, started, final text, message id[, keys, origin, package, ended, input type]); without
+    keys its text is typed key by key (`key_presses`). A correction is (session, kind, before, after[, outcome])."""
     db = folder / "phone.db"
     con = sqlite3.connect(db)
     con.executescript("""
@@ -80,9 +80,9 @@ def phone_db(folder, sessions, drafts=(), corrections=()):
         CREATE TABLE correction_events(session_id, ts_ms, kind, before_word, after_word, outcome);
     """)
     for sid, started, text, mid, *rest in sessions:
-        keys, origin, package, ended = (*rest, *(None, "organic", "com.example.mail", None)[len(rest):])
-        con.execute("INSERT INTO typing_sessions VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1)",
-                    (sid, started, ended or started + 1, package, origin, text, mid))
+        keys, origin, package, ended, input_type = (*rest, *(None, "organic", "com.example.mail", None, 1)[len(rest):])
+        con.execute("INSERT INTO typing_sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)",
+                    (sid, started, ended or started + 1, package, origin, text, mid, input_type))
         con.executemany("INSERT INTO key_events(session_id, event_type, key_label, active_word_before) "
                         "VALUES (?, ?, ?, ?)", [(sid, *row) for row in key_presses(text if keys is None else keys)])
     for row_id, sid, mid, trigger, text in drafts:
@@ -231,6 +231,26 @@ class BackfillPersonalDictTest(unittest.TestCase):
         self.assertEqual({0, 1, 2}, set(mod.tokenize_clean_prose("Notes On Vantrel McFlurb", "words")[1]))
         self.assertEqual({0, 1}, set(mod.tokenize_clean_prose("Done. NASA said McFlurb", "characters")[1]))
         self.assertEqual({1, 2}, set(mod.tokenize_clean_prose("in Vantrel NASA McFlurb", "unknown")[1]))
+
+    def test_the_joined_rule_of_two_fields_puts_the_capitals_either_would_put(self):
+        rules = ("sentences", "words", "characters", "unknown")
+        for a in rules:
+            for b in rules:
+                for tok in ("Zorvexa", "ZORVEXA", "zorvexa", "McFlurb", "Z"):
+                    for start in (True, False):
+                        self.assertEqual(
+                            mod.automatic_capitals(tok, start, a) or mod.automatic_capitals(tok, start, b),
+                            mod.automatic_capitals(tok, start, mod.caps_union(a, b)), (a, b, tok, start))
+
+    def test_a_message_continued_in_a_field_with_other_capitals_rules_keeps_the_earlier_capitals_automatic(self):
+        words_field = 0x2001
+        for first_type, automatic in ((words_field, {0, 1}), (1, {0})):
+            sessions = [(1, 10, "Meet Zorbix", "m1", "Meet Zorbix ", "organic", "com.example.mail", None, first_type),
+                        (2, 20, "Meet Zorbix today", "m1", "today ")]
+            with tempfile.TemporaryDirectory() as temp:
+                docs, _ = mod.mine_phone_telemetry(phone_db(Path(temp), sessions))
+            self.assertEqual([("phone:msg:m1", ["Meet", "Zorbix", "today"], automatic)],
+                             [(d[0], d[1], set(d[2])) for d in docs], first_type)
 
     def test_field_caps_follow_the_editor_type_and_the_setting(self):
         self.assertEqual("words", mod.field_caps(0x2001, 1))

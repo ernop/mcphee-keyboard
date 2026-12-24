@@ -151,16 +151,27 @@ class CaretProvenanceTest {
     }
 
     @Test
-    fun aRestartIsRecordedUnderTheFieldsCurrentInputType() {
-        // A restart can change whether the field capitalizes words; the session that records the
-        // restart (and the presses after it) must carry the new input type, and an open session
-        // with the old one ends first.
+    fun aRestartIsRecordedInTheSessionItInterruptsAndATypeChangeThenStartsANewOne() {
+        // The restart's doubt belongs to the session whose presses it separates, so it is recorded
+        // before a change of input type (whether the field capitalizes words) closes that session;
+        // the next session takes the new type. With no session open there is nothing to separate.
         val start = body(service(), "override fun onStartInput(")
+        val restart = start.indexOf("recordKeyTelemetry(\"input_restart\"")
         val closeOnChange = start.indexOf("closeTelemetrySession(currentInputConnection, closeReason = \"input_type_change\")")
         val assign = start.indexOf("currentInputType = newInputType")
-        val restart = start.indexOf("recordKeyTelemetry(\"input_restart\"")
+        assertTrue(start.lastIndexOf("if (!fieldChanged && telemetrySessionOpen)", restart) >= 0)
+        assertTrue(restart in 0 until closeOnChange)
         assertTrue(closeOnChange in 0 until assign)
-        assertTrue(assign in 0 until restart)
         assertEquals(1, Regex("""recordKeyTelemetry\("input_restart"""").findAll(start).count())
+    }
+
+    @Test
+    fun aProfileChangeEndsTheSessionThatRecordedTheOldProfile() {
+        val select = body(service(), "override fun onSelectProfile(")
+        val close = select.indexOf("closeTelemetrySession(currentInputConnection, closeReason = \"profile_change\")")
+        val assign = select.indexOf("currentProfile = nextProfile")
+        val open = select.indexOf("openTelemetrySessionIfNeeded(openReason = \"profile_change\")")
+        assertTrue(close in 0 until assign)
+        assertTrue(assign in 0 until open)
     }
 }

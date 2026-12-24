@@ -373,6 +373,16 @@ def field_caps(input_type: Optional[int], auto_cap_enabled: Optional[int]) -> st
     return "sentences"
 
 
+def caps_union(a: str, b: str) -> str:
+    """The rule whose automatic capitals are those of either rule (PersonalTypingModel.FieldCaps.union),
+    for a message typed in sessions whose fields capitalized differently."""
+    if a == b or b == "sentences":
+        return a
+    if a == "sentences":
+        return b
+    return "unknown"
+
+
 def automatic_capitals(tok: str, sentence_start: bool, caps: str) -> bool:
     """True when the capitals of `tok` may be the ones its sentence or field put there; inner capitals never are."""
     if not any(c.isupper() for c in tok):
@@ -658,7 +668,10 @@ def mine_phone_telemetry(db_path: Path, window: Window = ALL_TIME) -> Tuple[List
                 if previous is not None:
                     mid = None
             key = f"msg:{mid}" if mid else (f"session:{sid}" if is_final else f"commit:{row_id}")
-            by_msg[key] = (text, field_caps(input_type, auto_cap))
+            caps = field_caps(input_type, auto_cap)
+            if key in by_msg:
+                caps = caps_union(by_msg[key][1], caps)
+            by_msg[key] = (text, caps)
             sessions[key].add(sid if sid in span else None)
             last_draft[sid] = text
     finally:

@@ -345,4 +345,44 @@ class ProperNounAndCollisionLearningTest {
         assertFalse(PersonalTypingModel.isAutomaticCapitals("Zorvexa", sentenceStart = false, fieldCaps = FieldCaps.CHARACTERS))
     }
 
+    @Test
+    fun theJoinedRuleOfTwoFieldsPutsTheCapitalsEitherWouldPut() {
+        for (a in FieldCaps.entries) for (b in FieldCaps.entries) {
+            for (surface in listOf("Zorvexa", "ZORVEXA", "zorvexa", "McFlurb", "Z")) for (start in listOf(true, false)) {
+                assertEquals(
+                    "$a + $b, $surface, start $start",
+                    PersonalTypingModel.isAutomaticCapitals(surface, start, a) ||
+                        PersonalTypingModel.isAutomaticCapitals(surface, start, b),
+                    PersonalTypingModel.isAutomaticCapitals(surface, start, a.union(b)),
+                )
+            }
+        }
+    }
+
+    @Test
+    fun aMessageContinuedInAFieldWithOtherCapitalsRulesKeepsTheEarlierFieldsCapitalsAutomatic() {
+        // The message's first part is typed in a field that capitalizes every word, the rest after a
+        // restart that dropped that rule: the earlier part's capitals are still the field's own.
+        fun learnedDisplay(firstPartCaps: FieldCaps): String? {
+            val suggester = newSuggester()
+            val builder = PersonalTypingModel.Builder { w -> suggester.isVerifiedWord(w) }
+            var sid = 0L
+            for ((m, verb) in listOf("Meet", "Call", "Ask").withIndex()) {
+                val first = ++sid
+                val second = ++sid
+                builder.pressKeys(first, "$verb Zorbix ")
+                builder.addSessionText("$verb Zorbix", first, PersonalTypingModel.TextSource.SESSION_FINAL_TEXT, "m$m", firstPartCaps)
+                builder.pressKeys(second, "today ")
+                builder.addSessionText(
+                    "$verb Zorbix today", second, PersonalTypingModel.TextSource.SESSION_FINAL_TEXT, "m$m", FieldCaps.SENTENCES,
+                )
+            }
+            val model = builder.build()
+            assertTrue("zorbix learned", "zorbix" in model.learnedWords)
+            return model.displayForLearnedWord("zorbix")
+        }
+        assertEquals(null, learnedDisplay(FieldCaps.WORDS))
+        assertEquals("typed under the same rule throughout, the capital is chosen", "Zorbix", learnedDisplay(FieldCaps.SENTENCES))
+    }
+
 }

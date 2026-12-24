@@ -815,17 +815,18 @@ class KeyboardService :
         }
         clipboardRepository?.setAutomaticCaptureSuppressed(isSensitiveFieldSession())
         val newInputType = attribute?.inputType ?: 0
-        if (!fieldChanged && telemetrySessionOpen && newInputType != currentInputType) {
-            // A session records one input type, which tells learning whether the field capitalized words.
-            closeTelemetrySession(currentInputConnection, closeReason = "input_type_change")
+        if (!fieldChanged && telemetrySessionOpen) {
+            // Typing credit too: presses on either side of the restart may not be next to each other, so
+            // the word being typed in this session never counts. With no session open there is none.
+            recordKeyTelemetry("input_restart", 0, keyLabel = null, activeWordBefore = null, suggestions = emptyList())
+            if (newInputType != currentInputType) {
+                // A session records one input type, which tells learning whether the field capitalized words.
+                closeTelemetrySession(currentInputConnection, closeReason = "input_type_change")
+            }
         }
         currentInputType = newInputType
         if (fieldChanged) {
             openTelemetrySessionIfNeeded(openReason = "field_start")
-        } else {
-            // Typing credit too: presses on either side of the restart may not be next to each other.
-            // Recorded after the input type is current, since this can open the session.
-            recordKeyTelemetry("input_restart", 0, keyLabel = null, activeWordBefore = null, suggestions = emptyList())
         }
         val endedWriterAutoReturn = WriterHandoff.autoReturnGate.onInputStart(
             pending = WriterHandoff.peekPendingReturn(),
@@ -3976,7 +3977,12 @@ class KeyboardService :
     }
 
     override fun onSelectProfile(profile: String) {
-        currentProfile = PrefsStore.normalizeProfile(profile)
+        val nextProfile = PrefsStore.normalizeProfile(profile)
+        // A session records one profile, the one typing in it used.
+        val splitSession = telemetrySessionOpen && nextProfile != currentProfile
+        if (splitSession) closeTelemetrySession(currentInputConnection, closeReason = "profile_change")
+        currentProfile = nextProfile
+        if (splitSession) openTelemetrySessionIfNeeded(openReason = "profile_change")
         prefsStore.setProfileForPackage(currentPackageName, currentProfile)
         resetAnalysisDedupe()
         scheduleSuggestionRefresh(delayMs = 0L)
