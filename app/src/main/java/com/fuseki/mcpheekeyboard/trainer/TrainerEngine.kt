@@ -710,6 +710,9 @@ object TrainerEngine {
     fun storedCounts(run: TrainingRunRecord): Map<String, DrillCounts>? =
         run.summaryJson?.let { countsJson.decodeFromString<Map<String, DrillCounts>>(it) }
 
+    /** Items were done, and no counts kept: the figures of such a run counted something else than those of today. */
+    fun isFromBeforeCounts(run: TrainingRunRecord): Boolean = run.completedCount > 0 && run.summaryJson == null
+
     /** Zeros are written out, so that a count of zero cannot be taken for one that was not kept. */
     private val countsJson = Json { encodeDefaults = true }
 

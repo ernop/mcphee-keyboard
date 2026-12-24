@@ -9,6 +9,7 @@ import com.fuseki.mcpheekeyboard.trainer.TrainerEngine.MissCause
 import com.fuseki.mcpheekeyboard.trainer.TrainerLiveBridge
 import com.fuseki.mcpheekeyboard.ui.KeyCode
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -503,6 +504,21 @@ class TrainerCountsTest {
         assertEquals(outcomes[0].counts, stored[a.id])
         assertEquals(outcomes[1].counts, stored[b.id])
         assertTrue("a count of zero is written out", "\"backspaceTaps\":0" in run.summaryJson!!)
+    }
+
+    /** The list of earlier runs says why such a run stands there without its figures. */
+    @Test
+    fun aRunFromBeforeTheCountsIsKnownAsSuch() {
+        val outcomes = listOf(Field("hear").type("hear ").done())
+        val plan = TrainerEngine.DrillPlan(DrillMode.QUICK_CHECK, QwertyDesign.QWERTY_CLASSIC, null, 7L, false, outcomes.map { it.item })
+        val counted = TrainerEngine.runRecord("tr_test1", plan, outcomes, startedAtMs = 1L)
+        assertFalse(TrainerEngine.isFromBeforeCounts(counted))
+        assertTrue(TrainerEngine.isFromBeforeCounts(counted.copy(summaryJson = null)))
+        val leftAtOnce = TrainerEngine.runRecord("tr_test1", plan, emptyList(), startedAtMs = 1L)
+        assertFalse("no item was done", TrainerEngine.isFromBeforeCounts(leftAtOnce))
+        val list = ServiceSource.main.resolve("trainer/KeyboardTrainerActivity.kt").readText()
+            .substringAfter("private fun renderHistory(").substringBefore("\n    }\n")
+        assertTrue("if (TrainerEngine.isFromBeforeCounts(r)) append(" in list)
     }
 
     @Test

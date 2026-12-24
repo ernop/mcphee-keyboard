@@ -793,6 +793,7 @@ class KeyboardTrainerActivity : AppCompatActivity(), TrainerLiveBridge.Listener 
                     append(" \u00b7 " + counts.joinToString(" vs ") { shown(it.wordsPerMinute) } + " WPM")
                     append(" \u00b7 " + counts.joinToString(" vs ") { shown(it.errorRatePct, "%") } + " errors")
                 }
+                if (TrainerEngine.isFromBeforeCounts(r)) append(" \u00b7 speed and errors were counted differently then")
             }
             val tv = TextView(this).apply {
                 text = label
