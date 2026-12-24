@@ -12,8 +12,10 @@ Key guarantees:
   from mixed clock domains, and reports exact exclusion counts alongside every aggregate.
 - Never pools rendered key-box fractions (`dx/w`) with canonical key-unit offsets (`cx - kx`).
 - Reports v4 UI feedback impressions & latency (`feedback_impressions`), physical touch contact
-  ellipse / posture (`touch_angle_rad`, `touch_major_px`, `pitch_deg`, `roll_deg`), net throughput
-  and repair-time share, and message progression / shadow-buffer integrity (`message_revisions`).
+  ellipse / posture (`touch_angle_rad`, `touch_major_px`, `pitch_deg`, `roll_deg`), and message
+  progression / shadow-buffer integrity (`message_revisions`).
+- Reports typing speed per layout from what sessions typed, deleted and corrected, with the number
+  of sessions and minutes behind it, a 95% range and the sessions left out.
 - Reports v6 cancelled key presses (`press_cancel` rows): why each press typed nothing, which key
   the finger ended on, and how often that key's presses end this way in sessions that record them.
 - Aim figures leave out presses whose finger went down on another key than the one they typed.
@@ -23,13 +25,14 @@ import argparse
 import json
 import math
 import os
+import random
 import sqlite3
 import sys
 from collections import Counter, defaultdict
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, SCRIPT_DIR)
-from word_evidence import session_origin  # noqa: E402
+from word_evidence import correction_length_change, key_length_change, session_origin  # noqa: E402
 
 DEFAULT_MANIFEST_PATH = os.path.normpath(os.path.join(SCRIPT_DIR, "..", "eval", "layout-geometry.json"))
 
@@ -98,6 +101,16 @@ def load_geometry_ids(manifest_path: str = DEFAULT_MANIFEST_PATH) -> dict[str, s
         cur_id = entry.get("currentLayoutId")
         if cur_id and cur_id in out:
             out[old_id] = out[cur_id]
+    return out
+
+
+def load_merged_design_ids(manifest_path: str = DEFAULT_MANIFEST_PATH) -> set[str]:
+    """Every current or archived design that puts several letters on one key."""
+    out: set[str] = set()
+    archive_path = os.path.join(os.path.dirname(manifest_path), "layout-geometry-archive.json")
+    for path in (manifest_path, archive_path):
+        with open(path, "r", encoding="utf-8") as f:
+            out.update(design_id for design_id, spec in json.load(f)["designs"].items() if spec["hasMergedKeys"])
     return out
 
 
@@ -268,6 +281,22 @@ def report_press_cancels(
         )
 
 
+# The first installed build that judges a tap on a merged key by the key (75b01d1).
+MERGED_SURVIVAL_BUILD = 134
+
+
+def tap_survival(row: sqlite3.Row, session: sqlite3.Row | None, merged_designs: set[str]) -> int | None:
+    """1 when what a tap typed was kept, 0 when it was deleted or replaced, None when that is not known.
+
+    Older builds compared letters, so on a board with merged keys a word that came out with another
+    letter of the same key marked its taps as replaced; there the recorded value says nothing."""
+    if row["qwerty_design"] in merged_designs and (
+        session is None or session["version_code"] < MERGED_SURVIVAL_BUILD
+    ):
+        return None
+    return row["survived"]
+
+
 KEY_BOX_COLUMNS = {"key_row", "key_col", "key_center_x", "key_center_y", "key_width_px", "key_height_px"}
 
 
@@ -371,6 +400,88 @@ def key_event_clock_and_ts(row: sqlite3.Row, key_cols: set[str]) -> tuple[str, i
     return None
 
 
+# Of a longer pause between two key events, this much counts as typing.
+SPEED_PAUSE_MS = 2000
+SPEED_MIN_KEY_EVENTS = 20
+BOOTSTRAP_DRAWS = 2000
+DELETING = {"backspace", "forward_delete", "backspace_swipe"}
+
+
+def typing_speed_samples(
+    key_events: list[sqlite3.Row],
+    corr_events: list[sqlite3.Row],
+    corr_cols: set[str],
+    current_layouts: dict[str, str],
+) -> tuple[dict[str, list[tuple[int, int, int]]], Counter[str]]:
+    """For each layout, one (characters, active ms, ms of it deleting) per session whose speed can be
+    measured, and how many sessions were left out for which reason.
+
+    Characters are those the key events put in, minus those they deleted, plus what applied
+    corrections added or took away, never below 0. The space the keyboard adds after a tapped
+    suggestion is not recorded and not counted. An old layout id counts as its current one."""
+    keys_of: dict[int, list[sqlite3.Row]] = defaultdict(list)
+    for r in key_events:
+        keys_of[r["session_id"]].append(r)
+    corrections_of: dict[int, list[sqlite3.Row]] = defaultdict(list)
+    for r in corr_events:
+        if "outcome" not in corr_cols or r["outcome"] in (None, "applied", "unverified"):
+            corrections_of[r["session_id"]].append(r)
+
+    samples: dict[str, list[tuple[int, int, int]]] = defaultdict(list)
+    left_out: Counter[str] = Counter()
+    for sid, keys in keys_of.items():
+        kinds = {r["event_type"] for r in keys} | {r["kind"] for r in corrections_of[sid]}
+        layouts = {current_layouts.get(r["qwerty_design"], r["qwerty_design"] or "<not recorded>") for r in keys}
+        changes = [correction_length_change(r["kind"], r["before_word"], r["after_word"]) for r in corrections_of[sid]]
+        if len(keys) < SPEED_MIN_KEY_EVENTS:
+            left_out[f"fewer than {SPEED_MIN_KEY_EVENTS} key events"] += 1
+        elif kinds & {"swipe", "swipe_commit"}:
+            left_out["swiped words"] += 1
+        elif "voice_commit" in kinds:
+            left_out["dictated text"] += 1
+        elif len(layouts) > 1:
+            left_out["more than one layout"] += 1
+        elif None in changes:
+            left_out["an edit of unrecorded length"] += 1
+        else:
+            chars = sum(key_length_change(r["event_type"], r["key_label"]) for r in keys) + sum(changes)
+            active_ms = deleting_ms = 0
+            for before, r in zip(keys, keys[1:]):
+                gap = min(max(r["ts_ms"] - before["ts_ms"], 0), SPEED_PAUSE_MS)
+                active_ms += gap
+                if r["event_type"] in DELETING:
+                    deleting_ms += gap
+            samples[layouts.pop()].append((max(chars, 0), active_ms, deleting_ms))
+    return samples, left_out
+
+
+def words_per_minute(samples: list[tuple[int, int, int]]) -> float:
+    return sum(chars for chars, _, _ in samples) / 5 / (sum(active for _, active, _ in samples) / 60000)
+
+
+def report_typing_speed(samples: dict[str, list[tuple[int, int, int]]], left_out: Counter[str]) -> None:
+    measured = sum(len(rows) for rows in samples.values())
+    print(
+        "\n--- Typing Speed by Layout ---\n"
+        "  Characters typed minus those deleted, corrections included, / 5 per minute; "
+        f"a pause counts for at most {SPEED_PAUSE_MS / 1000:g} s\n"
+        f"  measured sessions: {measured}/{measured + sum(left_out.values())}"
+        + "".join(f" | {reason}: {n}" for reason, n in left_out.most_common())
+    )
+    draws = random.Random(0)  # the same database gives the same ranges
+    for layout, rows in sorted(samples.items(), key=lambda kv: -sum(active for _, active, _ in kv[1])):
+        active_ms = sum(active for _, active, _ in rows)
+        if len(rows) > 1:
+            redrawn = [words_per_minute(draws.choices(rows, k=len(rows))) for _ in range(BOOTSTRAP_DRAWS)]
+            spread = f"95% range {percentile(redrawn, 0.025):.1f}-{percentile(redrawn, 0.975):.1f}"
+        else:
+            spread = "no range from one session"
+        print(
+            f"  [{layout}] {words_per_minute(rows):.1f} wpm ({spread}) | sessions={len(rows)}, "
+            f"minutes={active_ms / 60000:.1f} | deleting={100 * sum(ms for _, _, ms in rows) / active_ms:.1f}% of the time"
+        )
+
+
 def analyze(
     db_path: str,
     export_cases_path: str | None,
@@ -388,6 +499,7 @@ def analyze(
     geometry_ids = load_geometry_ids(manifest_path)
     historical_design_ids = load_historical_design_ids(manifest_path)
     key_code_names = load_key_code_names(manifest_path)
+    merged_design_ids = load_merged_design_ids(manifest_path)
 
     conn = connect_ro(db_path)
     conn.row_factory = sqlite3.Row
@@ -751,7 +863,15 @@ def analyze(
         report_press_cancels(key_events, sessions, sess_cols, key_code_names)
 
     has_geom = "qwerty_design" in key_cols and "height_preset" in key_cols
-    has_survived = "survived" in key_cols
+    survival = (
+        {
+            r["id"]: tap_survival(r, session_by_id.get(r["session_id"]), merged_design_ids)
+            for r in key_events
+            if r["event_type"] == "tap"
+        }
+        if "survived" in key_cols and has_geom
+        else {}
+    )
     has_key_box = "key_center_x" in key_cols and "key_width_px" in key_cols
     has_geometry_id = "geometry_id" in key_cols
     has_merged_col = "merged_chars" in key_cols
@@ -775,19 +895,24 @@ def analyze(
             return (sess["qwerty_design"] or "<legacy_untagged>", sess["height_preset"] or "<unknown>")
         return ("<legacy_untagged>", "<unknown>")
 
-    # --- Per-Layout Comparison Scorecard (Strict Same-Clock Timing + Net Throughput + Repair Share) ---
+    if has_geom:
+        current_layouts = (
+            dict(conn.execute("SELECT recorded_design, current_layout_id FROM layout_lineage "
+                              "WHERE current_layout_id IS NOT NULL"))
+            if table_exists(conn, "layout_lineage")
+            else {}
+        )
+        report_typing_speed(*typing_speed_samples(key_events, corr_events, corr_cols, current_layouts))
+
+    # --- Per-Layout Comparison Scorecard (strict same-clock timing) ---
     if has_geom:
         geom_counts: dict[tuple[str, str], Counter[str]] = defaultdict(Counter)
         geom_sessions: dict[tuple[str, str], set[int]] = defaultdict(set)
         geom_survived: dict[tuple[str, str], list[int]] = defaultdict(lambda: [0, 0])  # [kept, known]
         geom_ikis: dict[tuple[str, str], list[int]] = defaultdict(list)
         geom_clock_skips: Counter[tuple[str, str]] = Counter()
-        geom_active_ms: Counter[tuple[str, str]] = Counter()
-        geom_repair_ms: Counter[tuple[str, str]] = Counter()
-        geom_net_chars: Counter[tuple[str, str]] = Counter()
 
         last_tap_by_sess: dict[int, tuple[tuple[str, str], str, int]] = {}
-        last_any_by_sess: dict[int, tuple[tuple[str, str], str, int]] = {}
 
         for row in key_events:
             g = (row["qwerty_design"] or "<legacy_untagged>", row["height_preset"] or "<unknown>")
@@ -795,39 +920,21 @@ def analyze(
             sid = row["session_id"]
             geom_counts[g][et] += 1
             geom_sessions[g].add(sid)
-            if et == "tap" and has_survived and row["survived"] is not None:
+            if survival.get(row["id"]) is not None:
                 geom_survived[g][1] += 1
-                if row["survived"] == 1:
-                    geom_survived[g][0] += 1
-            if et == "tap" and (not has_survived or row["survived"] != 0):
-                geom_net_chars[g] += len(row["key_label"] or "")
-            elif et == "boundary":
-                geom_net_chars[g] += len(row["key_label"] or " ")
-            elif et == "swipe" and row["key_label"]:
-                geom_net_chars[g] += len(row["key_label"]) + 1
-
+                geom_survived[g][0] += survival[row["id"]]
             clk_ts = key_event_clock_and_ts(row, key_cols)
-            if clk_ts is not None:
+            if clk_ts is not None and et in ("tap", "boundary"):
                 domain, ts = clk_ts
-                prev_any = last_any_by_sess.get(sid)
-                if prev_any is not None and prev_any[0] == g and prev_any[1] == domain:
-                    dt_any = ts - prev_any[2]
-                    if 0 <= dt_any <= 5000:
-                        geom_active_ms[g] += dt_any
-                        if et in ("backspace", "forward_delete", "backspace_swipe"):
-                            geom_repair_ms[g] += dt_any
-                last_any_by_sess[sid] = (g, domain, ts)
-
-                if et in ("tap", "boundary"):
-                    prev_tap = last_tap_by_sess.get(sid)
-                    if prev_tap is not None and prev_tap[0] == g:
-                        if prev_tap[1] != domain:
-                            geom_clock_skips[g] += 1
-                        else:
-                            dt = ts - prev_tap[2]
-                            if 25 <= dt <= 1500:
-                                geom_ikis[g].append(dt)
-                    last_tap_by_sess[sid] = (g, domain, ts)
+                prev_tap = last_tap_by_sess.get(sid)
+                if prev_tap is not None and prev_tap[0] == g:
+                    if prev_tap[1] != domain:
+                        geom_clock_skips[g] += 1
+                    else:
+                        dt = ts - prev_tap[2]
+                        if 25 <= dt <= 1500:
+                            geom_ikis[g].append(dt)
+                last_tap_by_sess[sid] = (g, domain, ts)
 
         geom_auto: dict[tuple[str, str], list[int]] = defaultdict(lambda: [0, 0])  # [survived, total]
         geom_sugg: dict[tuple[str, str], list[int]] = defaultdict(lambda: [0, 0])  # [rank0, total_accept]
@@ -844,6 +951,12 @@ def analyze(
                     geom_sugg[g][0] += 1
 
         print("\n--- Per-Layout Comparison Scorecard (same-clock timing) ---")
+        unusable = sum(1 for r in key_events if r["id"] in survival and survival[r["id"]] is None and r["survived"] is not None)
+        if unusable:
+            print(
+                f"  tap survival leaves out {unusable} taps on merged-key boards from builds before "
+                f"{MERGED_SURVIVAL_BUILD}, which judged them by letter instead of by key"
+            )
         for g, c in sorted(geom_counts.items(), key=lambda kv: -sum(kv[1].values())):
             t = c.get("tap", 0)
             b = c.get("backspace", 0)
@@ -854,22 +967,11 @@ def analyze(
             med_iki = median(geom_ikis[g])
             skips = geom_clock_skips[g]
             skip_note = f", clk_skip={skips}" if skips > 0 else ""
-            if med_iki and med_iki > 0:
-                burst_wpm = 60000.0 / (5.0 * med_iki)
-                speed_str = f"iki={med_iki:.0f}ms (~{burst_wpm:.0f}wpm, n={len(geom_ikis[g])}{skip_note})"
-            else:
-                speed_str = f"iki=n/a{skip_note}"
-            active_ms = geom_active_ms[g]
-            if active_ms >= 5000:
-                net_wpm = (geom_net_chars[g] / 5.0) / (active_ms / 60000.0)
-                repair_pct = 100.0 * geom_repair_ms[g] / active_ms
-                net_str = f" | net={net_wpm:.1f}wpm, repair_time={repair_pct:.1f}%"
-            else:
-                net_str = ""
+            iki_str = f"{med_iki:.0f}ms (n={len(geom_ikis[g])}{skip_note})" if med_iki else f"n/a{skip_note}"
             a_ok, a_tot = geom_auto[g]
             s_r0, s_tot = geom_sugg[g]
             print(
-                f"  [{g[0]} / {g[1]}] sess={len(geom_sessions[g])} taps={t} {speed_str}{net_str}\n"
+                f"  [{g[0]} / {g[1]}] sess={len(geom_sessions[g])} taps={t} iki={iki_str}\n"
                 f"    bksp={pct(b, t)} | fdel={fd} | tap_surv={pct(surv_kept, surv_known)} "
                 f"| auto_surv={pct(a_ok, a_tot)} | sugg_r0={pct(s_r0, s_tot)}\n"
                 f"    boundary={c.get('boundary', 0)} (abs={c.get('boundary_absorbed', 0)}) "
@@ -986,10 +1088,9 @@ def analyze(
             st = merged_stats[(design, mc)]
             if row["event_type"] == "tap":
                 st["taps"] += 1
-                if has_survived and row["survived"] is not None:
+                if survival.get(row["id"]) is not None:
                     st["surv_known"] += 1
-                    if row["survived"] == 1:
-                        st["surv_ok"] += 1
+                    st["surv_ok"] += survival[row["id"]]
             elif row["event_type"] == "long_press":
                 st["long_press"] += 1
         if merged_stats:
@@ -1019,7 +1120,7 @@ def analyze(
             (row["qwerty_design"] or "<legacy_untagged>") if has_geom else "<legacy_v1>",
             (row["height_preset"] or "<unknown>") if has_geom else "<unknown>",
         )
-        if has_survived and row["survived"] == 0:
+        if survival.get(row["id"]) == 0:
             excluded_failed_taps[geom] += 1
             continue
         began_on_its_key = row["id"] not in slid
