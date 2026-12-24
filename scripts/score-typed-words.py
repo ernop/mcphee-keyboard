@@ -58,7 +58,7 @@ def words_to_score(doc: backfill.Doc, known: set, own: set) -> Tuple[List[dict],
     scored: List[dict] = []
     left_out: Counter[str] = collections.Counter()
     previous = None
-    for tok in doc[1]:
+    for tok in doc.tokens:
         if tok is None:  # not written by the keyboard
             previous = None
             continue
@@ -116,7 +116,7 @@ def replay(
                         collections.Counter(word for ts_ms, word in corrections if ts_ms < text.start_ms))
         typed_language = backfill.typed_language_payload(past, mail[0]).decode("utf-8")
         texts.append({
-            "phoneTexts": [written_runs(toks) for _, toks, _ in phone_docs[sent_texts:]],
+            "phoneTexts": [written_runs(doc.tokens) for doc in phone_docs[sent_texts:]],
             "typedLanguage": typed_language if typed_language != sent_language else None,
             "contacts": [row["display"] for row in past["contact_names"]],
             "words": words,

@@ -19,12 +19,13 @@ spec = importlib.util.spec_from_file_location("backfill_personal_dict", SCRIPT_P
 mod = importlib.util.module_from_spec(spec)
 assert spec and spec.loader
 spec.loader.exec_module(mod)
+LAYOUTS = json.loads((mod.REPO_ROOT / "eval/layout-geometry.json").read_text(encoding="utf-8"))["designs"]
 
 
 
 def doc(doc_id, toks):
     """A hand-written document whose first token starts a sentence."""
-    return (doc_id, toks, frozenset(i for i in [0] if toks and mod.automatic_capitals(toks[0], True, "sentences")))
+    return mod.Doc(doc_id, toks, frozenset(i for i in [0] if toks and mod.automatic_capitals(toks[0], True, "sentences")))
 
 def phone_word(field):
     """The word before the caret as the phone finds it (`TapWordSuggester.extractActiveWord`): letters
@@ -65,26 +66,41 @@ def key_presses(keys):
     return rows
 
 
-def phone_db(folder, sessions, drafts=(), corrections=()):
+def key_letters(text, board):
+    """What the keys of `board` write for `text`: a key with several letters writes one of them for all.
+    Which one does not matter here; it is the most frequent one in English, as on the phone's Astra."""
+    merged = LAYOUTS[board].get("mergedGroups", {})
+    return "".join(min(merged[ch], key="etaoinshrdlcumwfgypbvkjxqz".index) if ch in merged else ch for ch in text)
+
+
+def phone_db(folder, sessions, drafts=(), corrections=(), boards=None):
     """A phone telemetry file with only the columns the import reads.
 
     A session is (id, started, final text, message id[, keys, origin, package, ended, input type]); without
-    keys its text is typed key by key (`key_presses`). A correction is (session, kind, before, after[, outcome])."""
+    keys its text is typed key by key (`key_presses`). A correction is (session, kind, before, after[, outcome]).
+    `boards` names the board of a session, by its id; the others were typed on QWERTY. A letter that no tap
+    writes there was picked from the popup of its key."""
     db = folder / "phone.db"
     con = sqlite3.connect(db)
     con.executescript("""
         CREATE TABLE typing_sessions(id, started_at_ms, ended_at_ms, app_package, session_origin, final_text,
-                                     message_id, input_type, auto_cap_enabled);
+                                     message_id, input_type, auto_cap_enabled, qwerty_design);
         CREATE TABLE draft_commits(id, session_id, ts_ms, message_id, trigger, text);
-        CREATE TABLE key_events(id INTEGER PRIMARY KEY, session_id, event_type, key_label, active_word_before);
+        CREATE TABLE key_events(id INTEGER PRIMARY KEY, session_id, event_type, key_label, active_word_before,
+                                qwerty_design, merged_chars);
         CREATE TABLE correction_events(session_id, ts_ms, kind, before_word, after_word, outcome);
     """)
     for sid, started, text, mid, *rest in sessions:
         keys, origin, package, ended, input_type = (*rest, *(None, "organic", "com.example.mail", None, 1)[len(rest):])
-        con.execute("INSERT INTO typing_sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)",
-                    (sid, started, ended or started + 1, package, origin, text, mid, input_type))
-        con.executemany("INSERT INTO key_events(session_id, event_type, key_label, active_word_before) "
-                        "VALUES (?, ?, ?, ?)", [(sid, *row) for row in key_presses(text if keys is None else keys)])
+        board = (boards or {}).get(sid, "qwerty_classic")
+        merged = LAYOUTS[board].get("mergedGroups", {})
+        con.execute("INSERT INTO typing_sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)",
+                    (sid, started, ended or started + 1, package, origin, text, mid, input_type, board))
+        con.executemany("INSERT INTO key_events(session_id, event_type, key_label, active_word_before, qwerty_design,"
+                        " merged_chars) VALUES (?, ?, ?, ?, ?, ?)",
+                        [(sid, "long_press" if event == "tap" and label.lower() != key_letters(label.lower(), board) else event,
+                          label, word, board, merged.get(label.lower()) if event == "tap" else None)
+                         for event, label, word in key_presses(text if keys is None else keys)])
     for row_id, sid, mid, trigger, text in drafts:
         con.execute("INSERT INTO draft_commits VALUES (?, ?, NULL, ?, ?, ?)", (row_id, sid, mid, trigger, text))
     for sid, kind, before, after, *outcome in corrections:
@@ -250,7 +266,7 @@ class BackfillPersonalDictTest(unittest.TestCase):
             with tempfile.TemporaryDirectory() as temp:
                 docs, _ = mod.mine_phone_telemetry(phone_db(Path(temp), sessions))
             self.assertEqual([("phone:msg:m1", ["Meet", "Zorbix", "today"], automatic)],
-                             [(key, toks, set(auto)) for _, _, (key, toks, auto) in docs], first_type)
+                             [(t.doc.id, t.doc.tokens, set(t.doc.automatic)) for t in docs], first_type)
 
     def test_field_caps_follow_the_editor_type_and_the_setting(self):
         self.assertEqual("words", mod.field_caps(0x2001, 1))
@@ -263,7 +279,7 @@ class BackfillPersonalDictTest(unittest.TestCase):
 
     def test_a_capital_only_where_sentences_start_is_not_a_words_casing(self):
         def docs(prefix, texts):
-            return [(f"{prefix}:{i}", *mod.tokenize_clean_prose(t, caps)) for i, (t, caps) in enumerate(texts)]
+            return [mod.Doc(f"{prefix}:{i}", *mod.tokenize_clean_prose(t, caps)) for i, (t, caps) in enumerate(texts)]
         s = "sentences"
         gmail = docs("gm", [("Hi.\nZorvexa is fine", s), ("with Kelbrinx again", s), ("McFlurb again", s)])
         phone = docs("ph", [("Done. Zorvexa works", s), ("We met. Zorvexa was there", s), ("I met Kelbrinx today", s),
@@ -356,6 +372,42 @@ class BackfillPersonalDictTest(unittest.TestCase):
                           "nothing_the_keyboard_wrote": {"texts": 1, "words": 2},
                           "words_the_keyboard_did_not_write": {"texts": 1, "words": 4}}, left_out)
 
+    def plan_of_texts(self, *typed):
+        """The plan from messages given as (text, board), with `see`, `the` and `quilt` in the dictionary."""
+        with tempfile.TemporaryDirectory() as temp:
+            docs, _ = mod.mine_phone_telemetry(phone_db(
+                Path(temp), [(i, i * 10, text, f"m{i}") for i, (text, _) in enumerate(typed, 1)],
+                boards={i: board for i, (_, board) in enumerate(typed, 1)}))
+        known = {"see", "the", "quilt", "again", "now"}
+        return mod.classify_candidates([t.doc for t in docs], [], [], sorted(known), known, set(), set())
+
+    def test_letters_that_only_name_keys_are_no_word_the_phone_learns(self):
+        """On a board with several letters on a key an uncorrected word stands in the text as its key letters."""
+        around = ["see {} now", "the {} again", "quilt {}", "{} see the"]
+        for word in ("work", "home"):
+            raw = key_letters(word, "compact_16_astra")
+            self.assertNotEqual(word, raw)
+            texts = [t.format(raw) for t in around]
+            plan = self.plan_of_texts(*((t, "compact_16_astra") for t in texts))
+            self.assertNotIn(raw, {r["word"] for r in plan["custom_words"]})
+            self.assertEqual({"reason": "only_key_letters", "as_key_letters": 4, "uses": 0},
+                             {k: v for r in plan["rejected"] if r["word"] == raw for k, v in r.items()
+                              if k in ("reason", "as_key_letters", "uses")})
+            # The same letters typed on a board where each has a key of its own were meant.
+            plan = self.plan_of_texts(*((t, "qwerty_classic") for t in texts))
+            self.assertIn(raw, {r["word"] for r in plan["custom_words"]})
+        # A tap writes neither p nor k there, so this spelling was picked letter by letter.
+        plan = self.plan_of_texts(*((t.format("plonk"), "compact_16_astra") for t in around))
+        self.assertIn("plonk", {r["word"] for r in plan["custom_words"]})
+        # Uses on another board count beside those that show nothing.
+        plan = self.plan_of_texts(*((t.format(raw), board) for t, board in zip(
+            around, ["compact_16_astra", "qwerty_classic", "compact_16_astra", "qwerty_classic"])))
+        self.assertEqual([(4, 2, 2)], [(r["total"], r["as_key_letters"], r["uses"]) for r in plan["custom_words"]])
+
+    def test_a_word_of_the_dictionary_counts_on_every_board(self):
+        plan = self.plan_of_texts(("see the see", "compact_16_astra"), ("the see", "compact_16_astra"))
+        self.assertEqual({"see": 3, "the": 2}, {r["word"]: r["total"] for r in plan["covered"]})
+
     def test_the_import_keeps_what_the_phones_model_keeps_from_the_shared_fixture(self):
         fixture = json.loads((mod.REPO_ROOT / "eval" / "written-words-fixture.json").read_text(encoding="utf-8"))
         sessions, drafts, corrections, expected = [], [], [], {}
@@ -373,8 +425,8 @@ class BackfillPersonalDictTest(unittest.TestCase):
             docs, _ = mod.mine_phone_telemetry(phone_db(Path(temp), sessions, drafts, corrections))
         # A text of which the keyboard wrote nothing is no document.
         self.assertEqual({m: kept for m, kept in expected.items() if any(kept)},
-                         {doc_id.removeprefix("phone:msg:"): [t and t.lower() for t in toks]
-                          for _, _, (doc_id, toks, _) in docs})
+                         {t.doc.id.removeprefix("phone:msg:"): [tok and tok.lower() for tok in t.doc.tokens]
+                          for t in docs})
 
     def test_a_spec_pattern_matches_what_it_matches_in_javascript(self):
         for space in " \t\x0b\u00a0\u2009\u2028\u3000\ufeff":
@@ -513,7 +565,7 @@ class BackfillPersonalDictTest(unittest.TestCase):
     def test_repeated_own_capitals_outweigh_a_frequent_neighbor(self):
         texts = ["the space here", "a space there", "one space now", "my space too", "big space yes",
                  "about SpaceX launches", "when SpaceX lands"]
-        docs = [(f"ph{i}", *mod.tokenize_clean_prose(t, "sentences")) for i, t in enumerate(texts)]
+        docs = [mod.Doc(f"ph{i}", *mod.tokenize_clean_prose(t, "sentences")) for i, t in enumerate(texts)]
         plan = mod.classify_candidates(docs, [], [], ["space"], {"space"}, set(), set())
         self.assertIn("SpaceX", {r["word"] for r in plan["custom_words"]})
 

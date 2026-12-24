@@ -17,7 +17,7 @@ DICTIONARY = {"open", "the", "door", "close", "a", "window"}
 def typed(name: str, start_ms: int, end_ms: int, text: str):
     """A phone text; `_` stands for a word the keyboard did not write."""
     return score.backfill.TypedDoc(
-        start_ms, end_ms, (name, [None if tok == "_" else tok for tok in text.split()], frozenset()))
+        start_ms, end_ms, score.backfill.Doc(name, [None if tok == "_" else tok for tok in text.split()], frozenset()))
 
 
 class ReplayTest(unittest.TestCase):
@@ -27,7 +27,7 @@ class ReplayTest(unittest.TestCase):
     def plan_for(self, phone_docs, mail, corrected):
         """Stands in for the typing evidence: accepts every word typed so far that the dictionary lacks."""
         self.asked.append(([d[0] for d in phone_docs], [d[0] for d in mail[0]], dict(corrected)))
-        words = {tok for _, toks, _ in phone_docs for tok in toks if tok is not None}
+        words = {tok for doc in phone_docs for tok in doc.tokens if tok is not None}
         return {"covered": [{"word": w} for w in sorted(DICTIONARY)],
                 "custom_words": [{"word": w} for w in sorted(words - DICTIONARY)],
                 "contact_names": [{"display": name} for name in mail[1]]}
@@ -36,7 +36,8 @@ class ReplayTest(unittest.TestCase):
         """`mail` holds (sent at, text) pairs; each was sent to a person named after its time."""
         def mail_before(ms):
             sent = [(at, text) for at, text in mail if at < ms]
-            return ([(f"mail:{at}", text.split(), frozenset()) for at, text in sent], [f"Name{at}" for at, _ in sent])
+            return ([score.backfill.Doc(f"mail:{at}", text.split(), frozenset()) for at, text in sent],
+                    [f"Name{at}" for at, _ in sent])
         return score.replay([t for t in phone if t.start_ms >= since_ms], phone, list(corrections), mail_before,
                             DICTIONARY, set(own), self.plan_for)
 

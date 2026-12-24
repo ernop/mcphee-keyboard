@@ -299,7 +299,10 @@ A string that taps alone may have typed is not known to be a word. No `+ word`, 
 for it, and sent text does not teach it, on whichever board the message went on. One picked letter is enough
 to save a word, unless its keys also spell a word suggested for it. A letter that no tap types also shows that
 a word was meant, so such words are still learned from sent text (`TapWordSuggester.isUndecidedWord`,
-`PersonalTypingModel.TappedLetters`).
+`PersonalTypingModel.TappedLetters`). The import from the computer follows the same rule: a spelling that taps
+alone may have typed on the board of its message shows nothing about that word, unless the bundled word lists
+have it. The audit lists a word with no other evidence under `only_key_letters`, and `as_key_letters` counts
+such uses of every word (`TappedLetters` in `scripts/backfill-personal-dict.py`).
 
 What Space does here, the marks `. , ! ? ; :` and Enter do too. Enter writes the last word first and then breaks
 the line, searches or sends. Backspace right after a line break gives the typed letters back, as after Space;

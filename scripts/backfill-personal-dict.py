@@ -418,10 +418,25 @@ def tokenize_clean_prose(text: str, caps: str) -> Tuple[List[str], FrozenSet[int
     return toks, frozenset(automatic)
 
 
-# A document: its id, its prose tokens, and the indices of tokens whose capitals its sentences or
-# field put there. A phone text's token is None where the keyboard did not write it: it is not
-# counted, and breaks the text there.
-Doc = Tuple[str, List[Optional[str]], FrozenSet[int]]
+class Doc(NamedTuple):
+    """A text and its prose tokens. A phone text's token is None where the keyboard did not write it: it
+    is not counted, and breaks the text there."""
+    id: str
+    tokens: List[Optional[str]]
+    automatic: FrozenSet[int]  # the tokens whose capitals its sentences or field put there
+    key_letters: FrozenSet[int] = frozenset()  # the tokens that may only name keys (`TappedLetters`)
+
+
+class TappedLetters(NamedTuple):
+    """The letters taps typed on a board, and those of them on keys that carry several letters. The
+    phone's model uses the same rule (`PersonalTypingModel.TappedLetters`)."""
+    typed: Set[str]
+    on_merged_keys: Set[str]
+
+    def may_be_only_keys(self, word: str) -> bool:
+        """True when taps alone may have typed `word`: then it can be only the keys pressed, and no word."""
+        letters = {c for c in word.lower() if "a" <= c <= "z"}
+        return letters <= self.typed and bool(letters & self.on_merged_keys)
 
 
 class TypedDoc(NamedTuple):
@@ -612,6 +627,20 @@ def written_words(con: sqlite3.Connection) -> Dict[int, Counter[str]]:
     return out
 
 
+def tapped_letters(con: sqlite3.Connection) -> Dict[Optional[str], TappedLetters]:
+    """By recorded board (None before boards were recorded), the letters its taps typed
+    (`TelemetryStore.tappedLettersByBoard`)."""
+    out: Dict[Optional[str], TappedLetters] = {}
+    for board, letter, merged in con.execute(
+            "SELECT DISTINCT qwerty_design, lower(key_label), COALESCE(length(merged_chars), 0) > 1 "
+            "FROM key_events WHERE event_type = 'tap' AND length(key_label) = 1"):
+        letters = out.setdefault(board, TappedLetters(set(), set()))
+        letters.typed.add(letter)
+        if merged:
+            letters.on_merged_keys.add(letter)
+    return out
+
+
 def keep_written(toks: List[str], sids: Iterable[int], remaining: Dict[int, Counter[str]]) -> List[Optional[str]]:
     """`toks` with None for each token the sessions' remaining written words do not cover. Each
     written word vouches for one use, in the first text that has it, taken from the earliest session."""
@@ -646,6 +675,7 @@ def mine_phone_telemetry(
     by_msg: Dict[str, Tuple[str, str]] = {}
     sessions: Dict[str, Set[Optional[int]]] = collections.defaultdict(set)
     last_draft: Dict[int, str] = {}
+    boards: Dict[str, Set[Optional[str]]] = collections.defaultdict(set)
     try:
         organic = {sid for (sid,) in con.execute(
             f"SELECT id FROM typing_sessions s WHERE {word_evidence.organic_session('s')}")}
@@ -655,15 +685,16 @@ def mine_phone_telemetry(
                 "LEFT JOIN draft_commits d ON d.session_id = s.id GROUP BY s.id"):
             span[sid] = (started, max(t for t in (started, ended, last_commit) if t is not None))
         written = written_words(con)
-        for sid, trigger, text, mid, is_final, row_id, input_type, auto_cap in con.execute("""
+        tapped = tapped_letters(con)
+        for sid, trigger, text, mid, is_final, row_id, input_type, auto_cap, board in con.execute("""
             SELECT d.session_id AS sid, d.trigger, d.text,
                    CASE WHEN d.trigger = 'session_close' THEN s.message_id ELSE d.message_id END,
-                   0 AS is_final, d.id AS row_id, s.input_type, s.auto_cap_enabled
+                   0 AS is_final, d.id AS row_id, s.input_type, s.auto_cap_enabled, s.qwerty_design
             FROM draft_commits d LEFT JOIN typing_sessions s ON d.session_id = s.id
             WHERE length(d.text) > 0
             UNION ALL
-            SELECT id, NULL, final_text, message_id, 1, id, input_type, auto_cap_enabled FROM typing_sessions
-            WHERE length(final_text) > 0
+            SELECT id, NULL, final_text, message_id, 1, id, input_type, auto_cap_enabled, qwerty_design
+            FROM typing_sessions WHERE length(final_text) > 0
             ORDER BY sid, is_final, row_id
         """):
             text = text.strip()
@@ -681,6 +712,7 @@ def mine_phone_telemetry(
             if key in by_msg:
                 caps = caps_union(by_msg[key][1], caps)
             by_msg[key] = (text, caps)
+            boards[key].add(board)  # a message can go on in another session, on another board
             sessions[key].add(sid if sid in span else None)
             last_draft[sid] = text
     finally:
@@ -710,7 +742,10 @@ def mine_phone_telemetry(
                     if dropped:
                         left_out["words_the_keyboard_did_not_write"]["texts"] += 1
                         left_out["words_the_keyboard_did_not_write"]["words"] += dropped
-                    docs.append(TypedDoc(start, end, (f"phone:{key}", kept, automatic)))
+                    on = [tapped[board] for board in boards[key] if board in tapped]
+                    key_letters = frozenset(i for i, tok in enumerate(kept) if tok is not None
+                                            and any(letters.may_be_only_keys(tok) for letters in on))
+                    docs.append(TypedDoc(start, end, Doc(f"phone:{key}", kept, automatic, key_letters)))
                     continue
         if toks:
             left_out[reason]["texts"] += 1
@@ -771,7 +806,7 @@ def parse_gmail_messages(messages: List[dict]) -> Tuple[List[Doc], List[str]]:
         own_text = subj + "\n" + strip_quoted_email_lines(body)
         toks, automatic = tokenize_clean_prose(own_text, "sentences")
         if toks:
-            docs.append((f"gmail:{mid}", toks, automatic))
+            docs.append(Doc(f"gmail:{mid}", toks, automatic))
     return docs, extract_contact_tokens(raw_names)
 
 
@@ -888,7 +923,7 @@ def classify_candidates(
     stats: Dict[str, dict] = {}
 
     def ingest(source: str, docs: List[Doc]) -> None:
-        for doc_id, toks, automatic in docs:
+        for doc_id, toks, automatic, key_letters in docs:
             for idx, tok in enumerate(toks):
                 if tok is None:
                     continue
@@ -904,9 +939,14 @@ def classify_candidates(
                         "capitalized_sources": set(),
                         "phone_contexts": set(),
                         "contexts": set(),
+                        "as_key_letters": 0,
                     }
                     stats[low] = st
                 st["total"] += 1
+                # They may stand for another word of the same keys, so they do not show that this is one.
+                if idx in key_letters and bundled(low) is None:
+                    st["as_key_letters"] += 1
+                    continue
                 # Capitals the sentence or field put there say nothing about the word's own casing.
                 if idx not in automatic:
                     st["forms"][tok] += 1
@@ -939,7 +979,7 @@ def classify_candidates(
         uses = word_evidence.independent_uses(st["contexts"]) if st else 0
         meta = {"total": st["total"] if st else 0, "phone_docs": phone,
                 "gmail_docs": gmail, "phone_contexts": contexts, "uses": uses,
-                "hand_corrected": corrected[low]}
+                "as_key_letters": st["as_key_letters"] if st else 0, "hand_corrected": corrected[low]}
         top = st["forms"].most_common(1)[0][0] if st and st["forms"] else recipients.get(low, low)
         if low in decisions:
             group, display = decisions[low]
@@ -975,6 +1015,8 @@ def classify_candidates(
             reason = "apostrophe_form"
         elif len(low) < 3:
             reason = "short_form"
+        elif meta["as_key_letters"] and meta["as_key_letters"] == meta["total"]:
+            reason = "only_key_letters"
         elif CODE_CAMEL_RE.fullmatch(top) and contexts < 2:
             reason = "identifier"
         else:
@@ -1011,9 +1053,9 @@ def count_typed_language(docs: Iterable[Doc], sendable: Set[str]) -> Tuple[Count
     """How often each of the `sendable` words, and each pair of them in a row, was typed in `docs`."""
     words: Counter[str] = collections.Counter()
     pairs: Counter[Tuple[str, str]] = collections.Counter()
-    for _, toks, _ in docs:
+    for doc in docs:
         previous = None
-        for tok in toks:
+        for tok in doc.tokens:
             low = tok.lower() if tok is not None else None
             # The phone counts only spellings it can save (`TypedLanguageImport`).
             if low not in sendable or not PLAIN_WORD_RE.fullmatch(low):
