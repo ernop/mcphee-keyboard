@@ -342,10 +342,11 @@ class TypedLettersTest {
     }
 
     @Test
-    fun aMisspelledWordSpelledOutIsStillOfferedItsCorrection() {
+    fun aMisspellingIsCorrectedWhenTappedAndLeftAloneWhenItsLettersArePicked() {
         val spelled = type("teh", picked = setOf(1, 2))
         assertEquals("teh", space(spelled))
-        // Tapped, the same letters are only keys, and `the` is not on them.
+        assertFalse("picked letters keep their places", live(spelled).any { it.word == "the" })
+        // The same letters tapped on keys of their own are a slip like any other.
         tap.updateLayoutGeometry(classic)
         assertEquals("the", space(type("teh", classic)))
     }
