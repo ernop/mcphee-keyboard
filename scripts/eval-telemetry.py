@@ -32,7 +32,7 @@ from collections import Counter, defaultdict
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, SCRIPT_DIR)
-from word_evidence import correction_length_change, key_length_change, session_origin  # noqa: E402
+from word_evidence import EDITOR_EVENTS, correction_length_change, key_length_change, session_origin  # noqa: E402
 
 DEFAULT_MANIFEST_PATH = os.path.normpath(os.path.join(SCRIPT_DIR, "..", "eval", "layout-geometry.json"))
 
@@ -433,7 +433,8 @@ def typing_speed_samples(
     for sid, keys in keys_of.items():
         kinds = {r["event_type"] for r in keys} | {r["kind"] for r in corrections_of[sid]}
         layouts = {current_layouts.get(r["qwerty_design"], r["qwerty_design"] or "<not recorded>") for r in keys}
-        changes = [correction_length_change(r["kind"], r["before_word"], r["after_word"]) for r in corrections_of[sid]]
+        changes = [key_length_change(r["event_type"], r["key_label"]) for r in keys] + [
+            correction_length_change(r["kind"], r["before_word"], r["after_word"]) for r in corrections_of[sid]]
         if len(keys) < SPEED_MIN_KEY_EVENTS:
             left_out[f"fewer than {SPEED_MIN_KEY_EVENTS} key events"] += 1
         elif kinds & {"swipe", "swipe_commit"}:
@@ -445,14 +446,13 @@ def typing_speed_samples(
         elif None in changes:
             left_out["an edit of unrecorded length"] += 1
         else:
-            chars = sum(key_length_change(r["event_type"], r["key_label"]) for r in keys) + sum(changes)
             active_ms = deleting_ms = 0
             for before, r in zip(keys, keys[1:]):
                 gap = min(max(r["ts_ms"] - before["ts_ms"], 0), SPEED_PAUSE_MS)
                 active_ms += gap
                 if r["event_type"] in DELETING:
                     deleting_ms += gap
-            samples[layouts.pop()].append((max(chars, 0), active_ms, deleting_ms))
+            samples[layouts.pop()].append((max(sum(changes), 0), active_ms, deleting_ms))
     return samples, left_out
 
 
@@ -542,6 +542,10 @@ def analyze(
     all_session_count = len(sessions)
     sessions = [r for r in sessions if origin_by_session[r["id"]] == origin]
     key_events = in_origin(key_events)
+    # What the editor reported is stored among the key events but has no key behind it, so it
+    # is counted here and enters no figure about keys.
+    editor_reports = Counter(r["event_type"] for r in key_events if r["event_type"] in EDITOR_EVENTS)
+    key_events = [r for r in key_events if r["event_type"] not in EDITOR_EVENTS]
     corr_events = in_origin(corr_events)
     ui_events = in_origin(ui_events)
     draft_commits = in_origin(draft_commits)
@@ -600,6 +604,8 @@ def analyze(
         bks = key_types.get("backspace", 0)
         if taps > 0:
             print(f"Backspace-to-tap ratio: {bks}/{taps} ({100.0 * bks / taps:.1f}%)")
+    if editor_reports:
+        print("Selections and restarts the editor reported:", ", ".join(f"{k}={v}" for k, v in editor_reports.most_common()))
 
     has_repeat = "repeat_index" in key_cols
     if "duration_ms" in key_cols:

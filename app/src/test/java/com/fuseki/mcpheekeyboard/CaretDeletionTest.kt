@@ -43,7 +43,9 @@ class CaretDeletionTest {
     fun noEditorDeletionCountsCodePoints() {
         val mainDir = listOf(File("src/main/java"), File("app/src/main/java")).first { it.isDirectory }
         val callers = mainDir.walkTopDown()
-            .filter { it.isFile && it.extension == "kt" && it.readText().contains(".deleteSurroundingTextInCodePoints(") }
+            // The metered connection passes on what it is given; it starts no deletion itself.
+            .filter { it.isFile && it.extension == "kt" && it.name != "MeteredInputConnection.kt" }
+            .filter { it.readText().contains(".deleteSurroundingTextInCodePoints(") }
             .map { it.name }
             .toList()
         assertTrue("deleteSurroundingTextInCodePoints is called in $callers", callers.isEmpty())

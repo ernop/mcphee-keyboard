@@ -1,7 +1,9 @@
-"""The writer's own typing as evidence: which text a phone session entered, and which spellings are words.
+"""The writer's own typing as evidence: what a phone session entered, and which spellings are words.
 
-`session_texts` says what the writer entered in each phone session, or why that is not known. Every
-script that reads text from the phone's recordings takes it from there.
+`session_texts` gives the whole text the writer entered in each phone session, or says why that is not
+known, for what needs whole sentences. The word import and the decoder's score count single words
+instead (`written_words` in backfill-personal-dict.py): a word typed into a reopened document counts
+there, while `session_texts` leaves that session out.
 
 `rejection_reason` decides whether a spelling the bundled dictionaries lack is a word its writer uses
 or a typing slip: how often the spelling was typed independently, how often the writer replaced it by
@@ -20,6 +22,9 @@ from pathlib import Path
 from typing import Callable, Counter, Dict, Iterable, List, Optional, Set, Tuple
 
 OWN_PACKAGE = "com.fuseki.mcpheekeyboard"
+# Input classes of number, phone and date-time fields (`FieldPolicy.NUMBER_CLASSES`): codes and card
+# numbers are typed there, and the app recorded them before schema v9.
+NUMBER_CLASSES = (2, 3, 4)
 
 # What an applied correction does to the length of the field: its word replaces the one before it, is
 # put in beside it, or takes it away. A Space or Backspace pressed for it is a key event of its own.
@@ -34,12 +39,17 @@ _LENGTH_UNKNOWN = frozenset({"fix_all_accepted", "edit_undone", "ai_replace", "a
 _SAME_LENGTH = frozenset({
     "suggestion_ignored", "word_capitalized", "swipe_commit", "dict_add", "dict_ignore", "dict_not_rare"})
 
+# Key event rows with no key behind them: a caret or selection the editor reported, or input that it
+# restarted in the same field.
+EDITOR_EVENTS = frozenset({
+    "unexpected_selection", "selection_at_known_caret", "unsynced_selection", "own_move_selection", "input_restart"})
 _LABEL_KEYS = frozenset({"tap", "boundary", "long_press", "swipe"})
 _DELETE_KEYS = frozenset({"backspace", "forward_delete"})
 # A `backspace_swipe` comes with a word_deleted correction, which holds the deleted word.
-_NO_TEXT_KEYS = frozenset({
+_NO_TEXT_KEYS = EDITOR_EVENTS | {
     "modifier", "nav", "trackpad", "press_cancel", "swipe_failed", "boundary_absorbed", "backspace_swipe",
-    "image_paste", "image_paste_menu", "png_commit", "png_paste_menu"})
+    "image_paste", "image_paste_menu", "png_commit", "png_paste_menu"}
+_LENGTH_UNKNOWN_KEYS = frozenset({"clip_paste"})
 
 # Spaces the keyboard may put in beside a word on its own. They are not recorded.
 _POSSIBLE_SPACES = {"swipe": 1, "tap_suggestion_accepted": 1, "cross_space_merge": 1,
@@ -71,8 +81,17 @@ _PHONE_HAND_KINDS = ("tap_suggestion_accepted", "backward_fix_accepted", "backwa
                      "issue_chip_accepted", "panel_fix_accepted")
 
 
+def organic_session(alias: str) -> str:
+    """SQL condition: the phone session `alias` is ordinary typing in another app, the phone's own rule
+    (`LearningQueries.organicSession`). Practice in the app, its playground and number fields are left out."""
+    return (f"(COALESCE({alias}.session_origin, 'organic') = 'organic'"
+            f" AND COALESCE({alias}.app_package, '') != '{OWN_PACKAGE}'"
+            f" AND COALESCE({alias}.input_type, 0) & 15 NOT IN ({', '.join(map(str, NUMBER_CLASSES))}))")
+
+
 def session_origin(row: sqlite3.Row, sess_cols: Set[str]) -> str:
-    """Where a session was typed, as the keyboard's own queries classify it (`organicSession`).
+    """Where a session was typed: "organic" exactly where `organic_session` holds, else where in this app,
+    or "number_field".
 
     Before v8 no origin was recorded, and the v8 migration tags every older session organic,
     this app's own playground included, so a session typed in this app is playground practice.
@@ -82,6 +101,8 @@ def session_origin(row: sqlite3.Row, sess_cols: Set[str]) -> str:
         return recorded
     if row["app_package"] == OWN_PACKAGE:
         return "playground"
+    if (row["input_type"] or 0) & 15 in NUMBER_CLASSES:
+        return "number_field"
     return "organic"
 
 
@@ -89,8 +110,8 @@ def _session_columns(con: sqlite3.Connection) -> Set[str]:
     return {row[1] for row in con.execute("PRAGMA table_info(typing_sessions)")}
 
 
-def key_length_change(event_type: str, label: Optional[str]) -> int:
-    """Characters a recorded key event adds to the field."""
+def key_length_change(event_type: str, label: Optional[str]) -> Optional[int]:
+    """Characters a recorded key event adds to the field, or None when their number was not recorded."""
     if event_type in _LABEL_KEYS:
         return len(label or "")
     if event_type == "enter":
@@ -99,6 +120,8 @@ def key_length_change(event_type: str, label: Optional[str]) -> int:
         return -1
     if event_type in _NO_TEXT_KEYS:
         return 0
+    if event_type in _LENGTH_UNKNOWN_KEYS:
+        return None
     raise ValueError(f"Key event whose effect on the text is not listed: {event_type}")
 
 
@@ -124,10 +147,6 @@ class SessionText:
     `words` counts the words of `text`, or of the field's recorded text when that is left out; None
     when no text was stored."""
     session_id: int
-    started_at_ms: int
-    ended_at_ms: Optional[int]
-    input_type: Optional[int]
-    auto_cap_enabled: Optional[int]
     text: Optional[str]
     left_out: Optional[str]
     words: Optional[int]
@@ -195,7 +214,8 @@ def session_texts(phone_db: Path) -> List[SessionText]:
     Since schema v9 the app measures it: `entered_text`, valid where `entered_text_basis` is 'measured'.
     Before that only the field's whole text at the end was recorded. It counts as entered when it is no
     longer, white space at both ends aside, than the `accounted_length` of the session's own events, and
-    is left out whole otherwise. Text typed in this app itself (practice) is always left out.
+    is left out whole otherwise. Text typed in this app itself (practice) or in a number field is always
+    left out.
     A session in which nothing was entered is not listed."""
     con = sqlite3.connect(f"file:{phone_db}?mode=ro", uri=True)
     con.row_factory = sqlite3.Row
@@ -221,12 +241,11 @@ def session_texts(phone_db: Path) -> List[SessionText]:
         if text is not None and not text.strip():
             continue
         origin = session_origin(row, columns)
-        if origin != "organic":
-            text, left_out = None, f"typed in this app ({origin})"
+        if origin != "organic" and not withheld:
+            where = "a number field" if origin == "number_field" else f"this app ({origin})"
+            text, left_out = None, f"typed in {where}"
         stored = final_text if text is None else text
-        out.append(SessionText(
-            row["id"], row["started_at_ms"], row["ended_at_ms"], row["input_type"], row["auto_cap_enabled"],
-            text, left_out, len(stored.split()) if stored.strip() else None))
+        out.append(SessionText(row["id"], text, left_out, len(stored.split()) if stored.strip() else None))
     return out
 
 
@@ -330,7 +349,8 @@ def _corrected_spelling(before: Optional[str], after: Optional[str]) -> Optional
 def load_hand_corrections(pc_db: Path, phone_db: Path) -> List[Tuple[int, str]]:
     """Each time (ms) a spelling was erased and retyped, or replaced by a tapped suggestion.
 
-    Practice in this app is left out."""
+    Only ever evidence against a spelling, so the computer's keystrokes may supply it (see the source
+    rule in backfill-personal-dict.py). Practice in this app is left out."""
     con = sqlite3.connect(f"file:{pc_db}?mode=ro", uri=True)
     try:
         changes = con.execute("SELECT ts_us / 1000, word_before_erase, retyped_word FROM edit_episodes "
@@ -338,29 +358,24 @@ def load_hand_corrections(pc_db: Path, phone_db: Path) -> List[Tuple[int, str]]:
     finally:
         con.close()
     con = sqlite3.connect(f"file:{phone_db}?mode=ro", uri=True)
-    con.row_factory = sqlite3.Row
     try:
-        columns = _session_columns(con)
-        practice = {row["id"] for row in con.execute("SELECT * FROM typing_sessions")
-                    if session_origin(row, columns) != "organic"}
         marks = ",".join("?" * len(_PHONE_HAND_KINDS))
-        changes += [(row["ts_ms"], row["before_word"], row["after_word"]) for row in con.execute(
-                        "SELECT session_id, ts_ms, before_word, after_word FROM correction_events "
-                        f"WHERE kind IN ({marks}) AND outcome = 'applied'", _PHONE_HAND_KINDS)
-                    if row["session_id"] not in practice]
+        changes += con.execute(
+            "SELECT c.ts_ms, c.before_word, c.after_word FROM correction_events c "
+            f"JOIN typing_sessions s ON s.id = c.session_id WHERE c.kind IN ({marks}) "
+            f"AND c.outcome = 'applied' AND {organic_session('s')}", _PHONE_HAND_KINDS).fetchall()
     finally:
         con.close()
     return [(ts_ms, spelling) for ts_ms, before, after in changes
             if (spelling := _corrected_spelling(before, after)) is not None]
 
 
-def independent_uses(pc_docs: Set[str], other_contexts: Set[Tuple[Optional[str], Optional[str]]]) -> int:
-    """PC sessions, plus phone and mail uses that differ in both the word before and the word after.
+def independent_uses(contexts: Set[Tuple[Optional[str], Optional[str]]]) -> int:
+    """Uses that differ in both the word before and the word after.
 
-    A message may be typed again, and an automatic mail repeats itself, so the same neighbor again may
-    be the same use again."""
-    return len(pc_docs) + min(len({left for left, _ in other_contexts}),
-                              len({right for _, right in other_contexts}))
+    The phone saves a draft many times while it is written, and an automatic mail repeats itself, so
+    the same neighbor again may be the same typing again."""
+    return min(len({left for left, _ in contexts}), len({right for _, right in contexts}))
 
 
 def rejection_reason(

@@ -4,7 +4,7 @@
 
 # McPhee Keyboard
 
-An offline Android keyboard with larger keys, direct editing controls, and built-in spelling, grammar, and repetition checking (paired with [McPhee](https://github.com/ernop/mcphee)). Everything runs locally on the phone with no account, cloud sync, or password-field logging.
+An offline Android keyboard with larger keys, direct editing controls, and built-in spelling, grammar, and repetition checking (paired with [McPhee](https://github.com/ernop/mcphee)). Everything runs locally on the phone with no account or cloud sync, and nothing typed in a password field is recorded.
 
 <img src="docs/screenshots/keyboard-c10.png" width="420" alt="McPhee Keyboard showing the C10 layout with larger keys, dedicated Backspace and Delete, cursor arrows, and the tools and suggestions rows">
 

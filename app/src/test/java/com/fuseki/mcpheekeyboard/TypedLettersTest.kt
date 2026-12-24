@@ -67,7 +67,7 @@ class TypedLettersTest {
 
     private fun modelWithUses(word: String, uses: Int): PersonalTypingModel {
         val builder = PersonalTypingModel.Builder(tap::isVerifiedWord)
-        repeat(uses) { builder.addSessionText("$word there", sessionId = it.toLong()) }
+        repeat(uses) { builder.addTypedText("$word there", sessionId = it.toLong()) }
         return builder.build()
     }
 
@@ -168,13 +168,38 @@ class TypedLettersTest {
     @Test
     fun aLearnedWordEqualToTheTapLettersCompetesToo() {
         val builder = PersonalTypingModel.Builder(tap::isVerifiedWord)
-        for (context in listOf("new", "a", "the")) builder.addSessionText("$context hoh there")
+        for (context in listOf("new", "a", "the")) builder.addTypedText("$context hoh there")
         val model = builder.build()
         assertEquals(setOf("hoh"), model.learnedWords)
         tap.updatePersonalModel(model)
         assertEquals("you", space(type("you")))
         tap.updateLayoutGeometry(classic)
         assertEquals("hoh", space(type("hoh", classic)))
+    }
+
+    @Test
+    fun aLearnedWordOfTapLettersGetsItsCapitals() {
+        fun learn(word: String) {
+            val builder = PersonalTypingModel.Builder(tap::isVerifiedWord)
+            for (context in listOf("new", "a", "the")) builder.addTypedText("$context $word there")
+            tap.updatePersonalModel(builder.build())
+            assertEquals(setOf(word.lowercase()), builder.build().learnedWords)
+        }
+        for (word in listOf("Tehdoh", "TehDoh")) {
+            learn(word)
+            assertEquals("a tap types each of its letters", "tehdoh", type("tehdoh").text())
+            assertEquals(word, space(type("tehdoh")))
+            assertEquals("changed back in this text", "tehdoh", space(type("tehdoh"), reverted = setOf("tehdoh")))
+            tap.updateLayoutGeometry(classic)
+            assertEquals("one letter on every key", word, space(type("tehdoh", classic)))
+            tap.updateLayoutGeometry(astra)
+        }
+        learn("tehdoh")
+        assertEquals("tehdoh", space(type("tehdoh")))
+        assertEquals("the first of a sentence", "Tehdoh", space(type("Tehdoh")))
+        // Its capitals do not make it likelier than another word of the same keys.
+        learn("Hoh")
+        assertEquals("you", space(type("you")))
     }
 
     @Test
@@ -201,6 +226,45 @@ class TypedLettersTest {
         // The other letters are still worked out.
         assertEquals("work", space(type("work", picked = setOf(0))))
         assertEquals("work", space(type("work", picked = setOf(3))))
+    }
+
+    /** The presses of a word put in from a chip or by a swipe. */
+    private fun chosen(word: String) = TapStreamBuffer().run {
+        putWhole(word)
+        pressesOf(word)
+    }
+
+    @Test
+    fun theStripOffersTheOtherWordsOfTheKeysForAFinishedWord() {
+        fun offers(presses: List<TapStreamBuffer.Entry>, other: String) {
+            val strip = live(presses)
+            assertTrue("$other in $strip", strip.any { it.word == other })
+            assertTrue("$strip", strip.none { it.autoCommit })
+        }
+        // Space wrote one word of these keys where the other was meant, and the caret comes back to it.
+        for ((written, meant) in listOf("home" to "hole", "Year" to "Hear", "top" to "too")) {
+            val nothingKnown = written.map { TapStreamBuffer.Entry(it, null, isSpace = false) }
+            offers(nothingKnown, meant)
+            assertEquals("Space leaves it", written, space(nothingKnown))
+        }
+        offers(chosen("hole"), "home")
+        // Tapped, the likelier word is the one Space writes.
+        assertEquals("home", live(type("hole")).single { it.autoCommit }.word)
+        // A picked letter is not up for change, and on a board with a key for each letter these are other keys.
+        assertTrue(live(type("top", picked = setOf(2))).none { it.word == "too" })
+        tap.updateLayoutGeometry(classic)
+        assertTrue(live(type("home", classic)).none { it.word == "hole" })
+    }
+
+    @Test
+    fun aWordChosenFromTheStripIsNotWorkedOutAgain() {
+        assertEquals("the likelier word of these keys", "home", space(type("hole")))
+        assertEquals("hole", space(chosen("hole")))
+        assertEquals("HOLE", space(chosen("HOLE")))
+        assertFalse(tap.isUndecidedWord("hole", chosen("hole"), listOf("home")))
+        // Letters typed on after it are still worked out from their keys: `hole` + d·f·b, `as` + o·k·p.
+        assertEquals("ask", space(chosen("as") + type("k")))
+        assertEquals("holed", space(chosen("hole") + type("d")))
     }
 
     @Test
@@ -254,7 +318,7 @@ class TypedLettersTest {
     private fun learnedFrom(word: String, board: KeyGeometry): Set<String> {
         val builder = PersonalTypingModel.Builder(tap::isVerifiedWord)
         listOf("see $word now", "the $word again", "my $word there", "that $word is it").forEachIndexed { i, text ->
-            builder.addSessionText(text, sessionId = i + 1L, messageId = "m$i", board = tappedLetters(board))
+            builder.addTypedText(text, sessionId = i + 1L, messageId = "m$i", board = tappedLetters(board))
         }
         return builder.build().learnedWords
     }
@@ -271,8 +335,8 @@ class TypedLettersTest {
     fun aMessageContinuedOnAnotherBoardStillTeachesNoKeyLetters() {
         val builder = PersonalTypingModel.Builder(tap::isVerifiedWord)
         listOf("see eoeo", "the eoeo", "my eoeo", "that eoeo").forEachIndexed { i, text ->
-            builder.addSessionText(text, sessionId = 2L * i + 1, messageId = "m$i", board = tappedLetters(astra))
-            builder.addSessionText("$text again", sessionId = 2L * i + 2, messageId = "m$i", board = tappedLetters(classic))
+            builder.addTypedText(text, sessionId = 2L * i + 1, messageId = "m$i", board = tappedLetters(astra))
+            builder.addTypedText("$text again", sessionId = 2L * i + 2, messageId = "m$i", board = tappedLetters(classic))
         }
         assertEquals(emptySet<String>(), builder.build().learnedWords)
     }
@@ -280,7 +344,7 @@ class TypedLettersTest {
     @Test
     fun wordsOfTheDictionaryStillCountWhenTheirKeysCarrySeveralLetters() {
         val builder = PersonalTypingModel.Builder(tap::isVerifiedWord)
-        repeat(3) { builder.addSessionText("the hello eoeo", sessionId = it + 1L, board = tappedLetters(astra)) }
+        repeat(3) { builder.addTypedText("the hello eoeo", sessionId = it + 1L, board = tappedLetters(astra)) }
         assertEquals("six uses of the two words", 6, builder.build().totalTokens)
     }
 
@@ -305,7 +369,7 @@ class TypedLettersTest {
         val src = listOf(File("src/main/java"), File("app/src/main/java")).first { it.isDirectory }
         val text = File(src, "com/fuseki/mcpheekeyboard/KeyboardService.kt").readText()
         val calls = Regex("""suggester\.(suggest|suggestForBoundary|needsBoundaryAutoCorrectCheck)\(""").findAll(text).toList()
-        assertEquals(7, calls.size)
+        assertEquals(8, calls.size)
         for (call in calls) {
             var depth = 0
             val end = (call.range.last until text.length).first { i ->
@@ -317,10 +381,11 @@ class TypedLettersTest {
     }
 
     @Test
-    fun aMisspelledWordSpelledOutIsStillOfferedItsCorrection() {
+    fun aMisspellingIsCorrectedWhenTappedAndLeftAloneWhenItsLettersArePicked() {
         val spelled = type("teh", picked = setOf(1, 2))
         assertEquals("teh", space(spelled))
-        // Tapped, the same letters are only keys, and `the` is not on them.
+        assertFalse("picked letters keep their places", live(spelled).any { it.word == "the" })
+        // The same letters tapped on keys of their own are a slip like any other.
         tap.updateLayoutGeometry(classic)
         assertEquals("the", space(type("teh", classic)))
     }

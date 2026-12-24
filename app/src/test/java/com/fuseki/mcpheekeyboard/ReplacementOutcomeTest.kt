@@ -33,7 +33,11 @@ class ReplacementOutcomeTest {
         deletedOk: Boolean = true,
         committedOk: Boolean = true,
         caretAfter: Int? = null,
-    ) = TextEditPlanner.classifyReplacementReadback(deletedOk, committedOk, readBefore, readAfter, caretAfter, expect)
+        packageName: String? = null,
+    ) = TextEditPlanner.classifyReplacementReadback(
+        deletedOk, committedOk, TextEditPlanner.effectiveFieldText(readBefore, packageName).takeIf { readBefore != null },
+        readAfter, caretAfter, expect, packageName,
+    )
 
     @Test
     fun appliedOnlyWhenTheReadbackShowsTheReplacementInPlace() {
@@ -255,6 +259,235 @@ class ReplacementOutcomeTest {
         assertEquals(4 + 6, endOfWord("say ").beforeWindow)
         assertEquals(1 + 9, endOfWord(null, original = "something", inserted = "some").beforeWindow)
         assertEquals(0, endOfWord("say ").afterWindow)
+    }
+
+    private fun atCaret(textBefore: String, deleted: String = "", inserted: String = "", isFieldStart: Boolean = true) =
+        ReplacementExpectation.atCaret(textBefore, isFieldStart, deleted, inserted)
+
+    @Test
+    fun anInsertedWordIsAppliedOnlyWhereTheFieldShowsIt() {
+        for (before in listOf("", "say ")) {
+            val swipe = atCaret(before, inserted = "hello")
+            assertEquals(ReplacementOutcome.APPLIED, classify(before + "hello", swipe))
+            assertEquals(ReplacementOutcome.EDITOR_REJECTED, classify(before, swipe, committedOk = false))
+            assertEquals("a part of it", ReplacementOutcome.MISMATCH, classify(before + "hel", swipe))
+            assertEquals("capitalized by the app", ReplacementOutcome.MISMATCH, classify(before + "Hello", swipe))
+            assertEquals(ReplacementOutcome.UNREADABLE, classify(null, swipe))
+        }
+        assertEquals(ReplacementOutcome.NO_OP, classify("say ", atCaret("say ", inserted = "hello")))
+    }
+
+    @Test
+    fun anEditorThatShowsNoTextProvesNothing() {
+        // A terminal takes the word and still reads as empty; so does a field that ignored it.
+        val swipe = atCaret("", inserted = "hello")
+        assertEquals(ReplacementOutcome.UNREADABLE, classify("", swipe))
+        assertTrue(classify("", swipe).editorAccepted)
+        assertEquals(ReplacementOutcome.EDITOR_REJECTED, classify("", swipe, committedOk = false))
+        // A word that was read there and is gone did leave the field.
+        assertEquals(ReplacementOutcome.APPLIED, classify("", atCaret("hello", deleted = "hello")))
+    }
+
+    @Test
+    fun theEditorsOwnLineBreakBeforeTheFirstWordIsNoPartOfTheEdit() {
+        // Empty the field reads "", with a word in it "\nhello".
+        assertEquals(ReplacementOutcome.APPLIED, classify("\nhello", atCaret("", inserted = "hello")))
+        val undoneSwipe = atCaret("\nhello", deleted = "hello")
+        assertEquals(ReplacementOutcome.APPLIED, classify("", undoneSwipe))
+        assertEquals(ReplacementOutcome.APPLIED, classify("\n", undoneSwipe))
+        assertEquals(ReplacementOutcome.NO_OP, classify("\nhello", undoneSwipe))
+        assertEquals(ReplacementOutcome.MISMATCH, classify("\nhel", undoneSwipe))
+        // A line break in the text itself counts.
+        assertEquals(ReplacementOutcome.MISMATCH, classify("say", atCaret("say\nhello", deleted = "hello")))
+    }
+
+    @Test
+    fun textTheBorderScrubHidesIsExpectedHidden() {
+        // An image alone in the field reads as empty once the word after it is gone.
+        val afterImage = atCaret("\uFFFChello", deleted = "hello")
+        assertEquals(ReplacementOutcome.APPLIED, classify("\uFFFC", afterImage))
+        assertEquals(ReplacementOutcome.NO_OP, classify("\uFFFChello", afterImage))
+        // The words of a mail app's own hint, written by the user.
+        val hint = atCaret("Help me ", inserted = "write")
+        for (app in listOf("com.google.android.gm", "org.example.notes")) {
+            assertEquals(app, ReplacementOutcome.APPLIED, classify("Help me write", hint, packageName = app))
+            assertEquals(app, ReplacementOutcome.NO_OP, classify("Help me ", hint, packageName = app))
+        }
+    }
+
+    @Test
+    fun aChipThatRepeatsTheTypedWordIsAccepted() {
+        // Nothing changes, so nothing can show it; the tap still counts.
+        val same = endOfWord("say ", original = "hello", inserted = "hello")
+        assertEquals(ReplacementOutcome.AMBIGUOUS, classify("say hello", same))
+        assertTrue(classify("say hello", same).editorAccepted)
+        assertEquals(ReplacementOutcome.MISMATCH, classify("say ", same))
+    }
+
+    @Test
+    fun aRepeatedWordIsSeenWhereTheReadReachesTheFieldsStart() {
+        assertEquals(ReplacementOutcome.APPLIED, classify("ha ha ", atCaret("ha ", inserted = "ha ")))
+        assertEquals(ReplacementOutcome.NO_OP, classify("ha ", atCaret("ha ", inserted = "ha ")))
+        // In the middle of a long run of the same word nothing tells one more from none.
+        val long = atCaret("ha ".repeat(22).takeLast(64), inserted = "ha ", isFieldStart = false)
+        assertEquals(ReplacementOutcome.AMBIGUOUS, classify("ha ".repeat(40).takeLast(long.beforeWindow), long))
+    }
+
+    @Test
+    fun aDeletedWordIsAppliedOnlyWhereTheFieldShowsItGone() {
+        for (before in listOf("", "say ")) {
+            val undoneSwipe = atCaret(before + "hello", deleted = "hello")
+            assertEquals(ReplacementOutcome.APPLIED, classify(before, undoneSwipe))
+            assertEquals(ReplacementOutcome.NO_OP, classify(before + "hello", undoneSwipe))
+            assertEquals(ReplacementOutcome.EDITOR_REJECTED, classify(before + "hello", undoneSwipe, deletedOk = false, committedOk = false))
+            assertEquals("a part of it", ReplacementOutcome.MISMATCH, classify(before + "hel", undoneSwipe))
+        }
+    }
+
+    @Test
+    fun aReadCutByTheEditorIsNotAskedToReachFurther() {
+        val prose = "the quick brown fox jumps over the lazy dog and then it sat down for a "
+        fun readBefore(field: String, n: Int) = field.takeLast(minOf(n, 64))
+        val inserted = atCaret(readBefore(prose, 64), inserted = "hello", isFieldStart = false)
+        assertEquals(64, inserted.beforeWindow)
+        assertEquals(ReplacementOutcome.APPLIED, classify(readBefore(prose + "hello", inserted.beforeWindow), inserted))
+        assertEquals(ReplacementOutcome.NO_OP, classify(readBefore(prose, inserted.beforeWindow), inserted))
+        val deleted = atCaret(readBefore(prose + "hello", 64), deleted = "hello", isFieldStart = false)
+        assertEquals(64, deleted.beforeWindow)
+        assertEquals(ReplacementOutcome.APPLIED, classify(readBefore(prose, deleted.beforeWindow), deleted))
+        assertEquals(ReplacementOutcome.NO_OP, classify(readBefore(prose + "hello", deleted.beforeWindow), deleted))
+    }
+
+    @Test
+    fun theReadIsNeverCutInsideACharacter() {
+        val emoji = "\uD83D\uDE00".repeat(40)
+        fun halves(field: String, n: Int) = field.takeLast(n)
+        fun wholeOnly(field: String, n: Int) = field.takeLast(n).let { if (it.first().isLowSurrogate()) it.drop(1) else it }
+        for (read in listOf(::halves, ::wholeOnly)) {
+            for (word in listOf("a", "in", "the", "hello")) {
+                val inserted = atCaret(read(emoji, 64), inserted = word, isFieldStart = false)
+                assertEquals(word, ReplacementOutcome.APPLIED, classify(read(emoji + word, inserted.beforeWindow), inserted))
+                assertEquals(word, ReplacementOutcome.NO_OP, classify(read(emoji, inserted.beforeWindow), inserted))
+                val deleted = atCaret(read(emoji + word, 64), deleted = word, isFieldStart = false)
+                assertEquals(word, ReplacementOutcome.APPLIED, classify(read(emoji, deleted.beforeWindow), deleted))
+                assertEquals(word, ReplacementOutcome.NO_OP, classify(read(emoji + word, deleted.beforeWindow), deleted))
+            }
+        }
+    }
+
+    @Test
+    fun aDeletionAfterTheCaretIsJudgedByTheTextAfterIt() {
+        // "say he|llo world", the rest of the word deleted: "say he| world".
+        val rest = ReplacementExpectation(
+            precedingText = "say he",
+            deletedBefore = "",
+            deletedAfter = "llo",
+            inserted = "",
+            followingText = " world",
+            followingIsFieldEnd = true,
+            caretBefore = null,
+            precedingIsFieldStart = true,
+        )
+        assertEquals(ReplacementOutcome.APPLIED, classify("say he", rest, readAfter = " world"))
+        assertEquals(ReplacementOutcome.NO_OP, classify("say he", rest, readAfter = "llo world"))
+        assertEquals(ReplacementOutcome.MISMATCH, classify("say he", rest, readAfter = "o world"))
+        assertEquals("the text before went too", ReplacementOutcome.MISMATCH, classify("say ", rest, readAfter = " world"))
+        assertEquals(ReplacementOutcome.UNREADABLE, classify("say he", rest, readAfter = null))
+        assertEquals(ReplacementOutcome.UNREADABLE, classify(null, rest, readAfter = " world"))
+    }
+
+    private fun plan(old: String, from: Int, to: Int, replacement: String, baseOffset: Int = 0) = TextEditPlanner.planReplacement(
+        currentText = old, caretStart = old.length, caretEnd = old.length, start = from, end = to,
+        expectedOriginal = old.substring(from, to), replacement = replacement, baseOffset = baseOffset,
+    )!!
+
+    private fun planned(plan: TextEditPlanner.PlannedReplacement, read: String?, offset: Int = 0, committedOk: Boolean = true) =
+        TextEditPlanner.classifyPlannedReadback(committedOk, plan, read, offset)
+
+    @Test
+    fun aPlannedFixIsAppliedOnlyWhereTheFieldShowsIt() {
+        val fix = plan("teh cat sat", 0, 3, "the")
+        assertEquals("teh cat sat", fix.oldText)
+        assertEquals(ReplacementOutcome.APPLIED, planned(fix, "the cat sat"))
+        assertEquals(ReplacementOutcome.NO_OP, planned(fix, "teh cat sat"))
+        assertEquals(ReplacementOutcome.EDITOR_REJECTED, planned(fix, "teh cat sat", committedOk = false))
+        assertEquals(ReplacementOutcome.EDITOR_REJECTED, planned(fix, null, committedOk = false))
+        assertEquals(ReplacementOutcome.UNREADABLE, planned(fix, null))
+        assertEquals("inserted, nothing replaced", ReplacementOutcome.MISMATCH, planned(fix, "theteh cat sat"))
+        assertEquals("only removed", ReplacementOutcome.MISMATCH, planned(fix, " cat sat"))
+        assertEquals("a refusal that landed anyway", ReplacementOutcome.APPLIED, planned(fix, "the cat sat", committedOk = false))
+    }
+
+    /** An editor that ignores the selection puts the replacement in at its caret. */
+    @Test
+    fun aReplacementPutInBesideTheOldTextIsNoUnchangedField() {
+        val capital = plan("i am ok", 0, 1, "I")
+        assertEquals(ReplacementOutcome.MISMATCH, planned(capital, "i am okI"))
+        assertEquals(ReplacementOutcome.MISMATCH, planned(capital, "i am okI\n"))
+        val rewrite = plan("hello wrld", 0, 10, "Hello world")
+        assertEquals(ReplacementOutcome.MISMATCH, planned(rewrite, "Hello worldhello wrld"))
+        assertEquals("next to equal letters", ReplacementOutcome.MISMATCH, planned(plan("aa b", 3, 4, "aa"), "aaaa b"))
+        // The window can show more of a long text than before, whatever became of the edit.
+        assertEquals(ReplacementOutcome.NO_OP, planned(capital, "i am ok,"))
+        assertEquals(ReplacementOutcome.APPLIED, planned(capital, "I am ok,"))
+        assertEquals("nothing was to be replaced", ReplacementOutcome.APPLIED, planned(plan("a cat", 5, 5, " sat"), "a cat sat"))
+    }
+
+    @Test
+    fun aLineBreakTheEditorAddsAtTheEndHidesNoOutcome() {
+        val fix = plan("one tow", 4, 7, "two")
+        assertEquals(ReplacementOutcome.APPLIED, planned(fix, "one two\n"))
+        assertEquals(ReplacementOutcome.NO_OP, planned(fix, "one tow\n"))
+        val delete = plan("one two", 4, 7, "")
+        assertEquals(ReplacementOutcome.APPLIED, planned(delete, "one "))
+        assertEquals(ReplacementOutcome.APPLIED, planned(delete, "one \n"))
+        assertEquals(ReplacementOutcome.NO_OP, planned(delete, "one two"))
+    }
+
+    @Test
+    fun aFieldEmptiedByAPlannedDeletionMayLoseTheEditorsOwnLineBreak() {
+        val delete = plan("\nhello", 1, 6, "")
+        assertEquals(ReplacementOutcome.APPLIED, planned(delete, ""))
+        assertEquals(ReplacementOutcome.APPLIED, planned(delete, "\n"))
+        assertEquals(ReplacementOutcome.NO_OP, planned(delete, "\nhello"))
+        // An edit of nothing but the line breaks in front is still told apart.
+        val trimmed = plan("\n\nhello", 0, 1, "")
+        assertEquals(ReplacementOutcome.APPLIED, planned(trimmed, "\nhello"))
+        assertEquals(ReplacementOutcome.NO_OP, planned(trimmed, "\n\nhello"))
+    }
+
+    @Test
+    fun aWindowAtAnotherPlaceIsComparedWhereItShowsTheEdit() {
+        val fix = plan("see teh cat sat", 4, 7, "the", baseOffset = 100)
+        assertEquals(ReplacementOutcome.APPLIED, planned(fix, "ee the cat", offset = 101))
+        assertEquals(ReplacementOutcome.NO_OP, planned(fix, "ee teh cat", offset = 101))
+        assertEquals(ReplacementOutcome.APPLIED, planned(fix, "I see the cat sat down", offset = 98))
+        assertEquals("the edited place is not shown", ReplacementOutcome.UNREADABLE, planned(fix, "cat sat down", offset = 108))
+        assertEquals("another field's text", ReplacementOutcome.MISMATCH, planned(fix, "ee xyz cat", offset = 101))
+        // The end of the text removed is out of sight: gone, or only not shown.
+        val delete = plan("one two", 4, 7, "")
+        assertEquals(ReplacementOutcome.UNREADABLE, planned(delete, "ne ", offset = 1))
+    }
+
+    @Test
+    fun aPlannedEditIsNeverReportedAsTheOppositeOfWhatHappened() {
+        val random = java.util.Random(8)
+        fun text(n: Int) = String(CharArray(n) { "ab \n"[random.nextInt(4)] })
+        repeat(20_000) {
+            val old = text(1 + random.nextInt(12))
+            val from = random.nextInt(old.length)
+            val to = from + random.nextInt(old.length - from + 1)
+            val edit = plan(old, from, to, text(random.nextInt(5)))
+            if (edit.newText == old) return@repeat
+            assertEquals(ReplacementOutcome.APPLIED, planned(edit, edit.newText))
+            assertEquals(ReplacementOutcome.NO_OP, planned(edit, old))
+            // Seen through a window that starts elsewhere.
+            val skip = 1 + random.nextInt(3)
+            val applied = planned(edit, edit.newText.drop(skip), offset = skip)
+            val ignored = planned(edit, old.drop(skip), offset = skip)
+            assertFalse("applied, called $applied", applied == ReplacementOutcome.NO_OP || applied == ReplacementOutcome.MISMATCH)
+            assertFalse("ignored, called $ignored", ignored == ReplacementOutcome.APPLIED || ignored == ReplacementOutcome.MISMATCH)
+        }
     }
 
     @Test(expected = IllegalArgumentException::class)

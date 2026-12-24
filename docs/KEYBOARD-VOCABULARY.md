@@ -49,30 +49,110 @@ although the sent text still contains it. Neither tap nor swipe offers
 an ignored spelling from the contact or learned lists. A bundled dictionary word
 stays available in both even when ignored.
 
-`python3 scripts/backfill-personal-dict.py` previews a private import from the computer's
-typing records, the last phone pull and sent mail. Sent mail is whatever was fetched before;
+One rule writes a word, whichever way it was typed (`UserOverlay.formOf`): as the user saved it,
+else as the user's own texts or accepted corrections show it, else as a contact's name is written,
+else as in the dictionary. A contact does not respell an ordinary word with its letters (`will`).
+The start of a sentence adds a capital to any of these forms except a word with a capital further
+in (`iPhone`).
+
+`python3 scripts/backfill-personal-dict.py` previews a private import from the last phone pull and
+sent mail. Sent mail is whatever was fetched before;
 `--gmail-sent-max N` fetches more when the private cache holds fewer than N messages, and
-`--gmail-refresh` picks up newly sent mail. Phone text counts once, in the session that entered it.
+`--gmail-refresh` picks up newly sent mail. The script counts the latest revision per phone
+message, keeps separate sends distinct and ignores duplicate closing snapshots.
 
 `./scripts/pull-telemetry.sh` ends with `backfill-personal-dict.py --apply`, so every pull also
-updates the phone (`--no-word-sync` leaves it unchanged). The phone receives:
+updates the phone (`--copy-only` leaves it unchanged). The phone receives:
 
 - the accepted words, which replace those of the previous import. Words saved on the phone stay,
   and a word removed on the phone is not imported again unless it is saved there by hand.
-- how often each known or accepted word, and each pair of them in a row, was typed on the
-  computer and in mail. `PersonalTypingModel` adds these to the phone's own counts. No sentence
-  and no rejected spelling is sent.
+- how often each known or accepted word, and each pair of them in a row, was written in sent
+  mail. `PersonalTypingModel` adds these to the phone's own counts. No sentence and no rejected
+  spelling is sent.
+
+The phone rebuilds its model from one snapshot of the saved words, names and imported counts
+whenever any of them changes, so a count is never dropped for a word the model does not know yet.
+The first import of 2026-12-23 also learned from text typed on the computer (below); installing a
+later build removes its words and counts from the phone, and the next import brings back what
+phone and mail text still vouch for. Words saved or removed by hand stay.
 
 `--remove-word WORD` and `--save-word WORD` only edit the words saved on the phone, as if done by
-hand there: a removed word is not imported again, and a saved one keeps the given capitals.
+hand there: a removed word is not imported again, and a saved one keeps the given capitals. The
+phone checks the whole request first (each removal names a saved word, each save is one word) and
+then applies it in one transaction. A removal is remembered even when it arrives, by a style bundle,
+before the import that would add the word.
 
-A word alone on its line, or alone between tabs, is never evidence, never counted and never sent.
+Only phone and mail text vouches for a word or a count. The phone never records what is typed in a
+password, incognito or no-learning field, nor since telemetry schema v9 in a number field, and sent mail
+went to another person. The computer's recorder logs
+every key, passwords included, and records nothing that tells a password prompt from prose: a
+passphrase typed with spaces reads like any sentence. Nothing typed on the computer therefore
+reaches the phone; its erased-and-retyped words count only against the word erased.
+
+The phone records a field's whole content, which can hold a reopened document or a paste. Of a
+text typed in another app (the phone's own rule, so not in the app's playground or practice, and not
+in a number field), only the words the keyboard wrote in its sessions count:
+
+- the tokens its presses typed. Letters, digits, apostrophes and hyphens build a token, and Space,
+  punctuation, Enter or any other character ends it. Each press records the word before the caret
+  as the keyboard knows it, which can be the word of a few presses earlier: the keyboard learns the
+  word only after scoring it, and on builds before 110 it was late at 1 letter in 23 (1 in 10 when
+  letters came under 100 ms apart). A recorded word must be one the presses' text ended with, now or
+  at an earlier press of the same word, and never earlier than the press the last recorded word
+  matched, since the word the keyboard knows only moves forward. An empty one proves nothing.
+  Otherwise the editor holds text the presses did not type, and the token is not counted, so a
+  pasted word, or one finished by a single tap, is not taken for typed. A word that ends the
+  presses' text from inside their letters means a suggestion or correction changed the text before
+  it, and only the letters after count. A token counts only if its last recorded word was the text
+  at that press: a paste no key event shows can make an earlier press's word fit again, so an
+  earlier one does not show the token whole. Space and punctuation record the word they read from
+  the field; from the next build they do so also when auto-correct is off, and Enter does too, where
+  older builds recorded the word last known. The text starts over when a swipe, the cursor keys, the trackpad, a swipe on
+  Backspace, a forward delete, an inserted image, or (from the next build) a pasted clip changes the field outside the
+  presses (`EDIT_EVENTS`), and at a Backspace with no token to erase, which can undo a correction.
+  From the next build the keyboard also records every selection change other than the echo of its
+  own keystrokes (`DOUBT_EVENTS`): a paste from the app's menu, a tap in the text, the app's own
+  edit, or an echo it did not queue, which it cannot tell apart, noting whether it knew the field
+  then, whether the caret is the one it knew (as a late echo's is), and whether the selection is one
+  a move of its own set (a word-end move, a jump to an issue, a swipe alternative, dictation, a fix
+  or rewrite, selecting the whole field), since a user's selection at the same place reads the same,
+  and every restart of input in the same field, after which the app may show other text or another
+  caret without reporting a selection change.
+  The token being typed then, or the next one if none is, does not count, even when the words known
+  after it fit, since a paste can put the same letters back. This leaves out words next to the
+  keyboard's own moves and words typed while it does not know the field (before its first read,
+  after a long press, typing in front of a word). Organic sessions so far record about 70 of those
+  moves (29 dictations, 20 swipe alternatives, 9 rewrites, 6 chip fixes, 4 backward
+  fixes, 1 panel fix, 1 word delete) against 16,644 Space and punctuation presses; jumps, word-end
+  moves, spacing cleanup and typing while the field is unknown are not counted there, so the next
+  build's records give the number of words left out. Builds so far record none of these, so a paste
+  between presses is caught only when a later recorded word shows it. Android reports no edit that
+  leaves the selection where it was, so such an edit by another app is not seen; a typed word it
+  replaced then still vouches for one use of that word.
+- what corrections, swipes, merges, chosen synonyms and dictation wrote (`WRITTEN_KINDS`). A whole-field
+  fix records only the start of the field, so it is not one.
+
+Each written word vouches for one use, in the first text of its session that has it. Every other word
+is left out and breaks the text there, so no pair is counted across it. The import and the phone's own
+model split text into words the same way (letters, digits, apostrophes and hyphens outside the spec's
+links, addresses and code, with the spec's patterns matching as in JavaScript, where McPhee compiles
+them: its white space, and each ASCII letter in both cases and no other letter) and use this rule; `eval/written-words-fixture.json` checks that both keep the same words. A
+spelling with digits or hyphens can be a neighbor but is never imported.
+
+On the pull of 2026-12-23 this keeps words of 1,114 texts. It leaves out 336 texts of which the
+keyboard wrote nothing (about 24,000 words), about 24,000 words from 538 texts it partly wrote, and
+8 practice texts. In texts holding no more letters than were typed, it keeps 98% of the words on
+builds since 110 and 91% on earlier ones; in the others, 1 to 8%. On earlier builds a recorded word
+contradicts the presses mostly after a Backspace past the typed letters, or where letters joined a
+word already in the field. The plan's summary gives these counts under `phone_left_out`.
 
 ### Which phone text was entered
 
-When a session ends, the phone records all the text its field holds (`final_text`), which may be a
-document written long before. `session_texts` in [`scripts/word_evidence.py`](../scripts/word_evidence.py)
-says for every script which text was entered in a session:
+The layout optimizer needs whole sentences, so it uses a session's text whole or not at all. When a
+session ends, the phone records all the text its field holds (`final_text`), which may be a document
+written long before. `session_texts` in [`scripts/word_evidence.py`](../scripts/word_evidence.py) says
+which text was entered in a session. The import and the score of every typed word do not use it: they
+count single words, as above, also those typed into a reopened document.
 
 - Since telemetry schema v9 the app measures it: `entered_text`, valid where `entered_text_basis` is
   `measured`. Sessions with an `unknown:` basis or a `content_withheld` reason are left out.
@@ -83,15 +163,16 @@ says for every script which text was entered in a session:
   suggestion may add one space more, and a predicted word or dictated text two.
 - A session from before v9 is left out when text of unrecorded length was put in: a paste, a snippet,
   a return from Writer, an AI edit, "fix all" or an undo.
-- Text typed in this app itself (Trainer, playground) never counts.
+- Text typed in this app itself (Trainer, playground) or in a number field never counts.
 
-Every script prints how many sessions and words it used and left out, and why. On the pull of
-2026-12-23 the rule uses 857 sessions with 8,530 words. It leaves out 830 sessions (53,434 words)
-longer than their events account for, 27 (562 words) with text of unrecorded length and 8 (128 words)
-typed in the app; 131 more had something typed but no text recorded.
+The optimizer prints how many sessions and words it used and left out, and why. On the pull of
+2026-12-23 the rule uses 850 sessions with 8,523 words. It leaves out 830 sessions (53,434 words)
+longer than their events account for, 26 (561 words) with text of unrecorded length, 8 (128 words)
+typed in the app and 11 (8 words) typed in a number field; 128 more had something typed but no text
+recorded.
 
-Check against the app's own snapshots of the field during typing, which 290 of the 857 sessions have:
-268 show no earlier text, in 21 the earlier text was gone at the end, and one may still hold 37
+Check against the app's own snapshots of the field during typing, which 289 of the 850 sessions have:
+267 show no earlier text, in 21 the earlier text was gone at the end, and one may still hold 37
 characters of it. Of the 335 checkable sessions left out as too long, 312 did hold earlier text; the
 other 23 were probably typed whole.
 
@@ -107,8 +188,8 @@ dictionaries lack. In order:
    fingers (swapped, dropped, doubled or adjacent letters), 10 times for any other letter. Being typed
    on both devices is no excuse, since the same slip happens on both. Repeated capitals of its
    own (`SpaceX`) are.
-3. Accepted after 2 independent uses. Phone and mail uses count as independent only when both
-   neighboring words differ, because the same message may be typed again.
+3. Accepted after 2 independent uses. Uses count as independent only when both neighboring
+   words differ, because drafts are saved many times and an automatic mail repeats itself.
 4. Accepted after 1 use when it has 4 or more letters and stands in the broad web frequency list
    (`scripts/data/en-30k-unverified.txt`, the rows the shipped list drops because Hunspell lacks
    them). For these the ratios in rule 2 are 10 times higher.
@@ -117,8 +198,10 @@ The numbers were chosen on spellings from the corpus of 2026-12-23 that an AI ag
 hand (146 words, 109 typos), using the half that starts with a-l and checking on the other half.
 On all of them the rule accepts 100 words and 9 typos; the previous rule accepted 43 and 6. Most
 accepted typos have no more frequent neighbor to give them away. `overrides.json` corrects any of them.
-These counts are from before text that was already in a field was left out. Leaving it out takes the
-import of that day from 126 accepted words to 92, `overrides.json` aside.
+That check counted each computer session as a use and every phone text. The labels were not kept,
+so it has not been repeated on phone and mail text only. On the pull of 2026-12-23 the rule accepts
+22 words and 1 name from the words the keyboard wrote; it accepted 84 words and 7 names with the
+computer's text, and 125 and 5 with every phone text as well.
 
 The default private directory is `~/.local/state/mcphee-personal-backfill/`.
 An optional `overrides.json` there takes priority over corpus decisions. A
@@ -141,42 +224,34 @@ and leave existing device entries in place. A Contacts read that fails reports
 
 ## Scoring every typed word
 
-`python3 scripts/score-typed-words.py` types every word of the last `--days` days (phone and
-computer) through the app's Space check. For the words of a session the check knows what had been
-typed on both devices, and corrected by hand, when that session began: no word is scored with
-knowledge of itself or of later text. The script scores words outside the dictionaries as their own
-group and states how many typed words it left out, so a word the keyboard lacks lowers the score
-instead of vanishing from it. Quote this score, not one over dictionary words only, when comparing
-layouts or decoder changes.
+`python3 scripts/score-typed-words.py` types every word the keyboard wrote in phone texts of the
+last `--days` days through the app's Space check. For the words of a text the check knows what had
+been typed on the phone, corrected by hand and sent as mail when that text was begun: no word is
+scored with knowledge of itself or of later text. The words are those the import counts (above); a
+message begun before the period is not scored. `overrides.json` records no dates, so it judges which
+spellings are words but teaches the check nothing. The script scores words outside the dictionaries as
+their own group and states how many typed words it left out, so a word the keyboard lacks lowers the
+score instead of vanishing from it. Quote this score, not one over dictionary words only, when
+comparing layouts or decoder changes.
 
-Result of 2026-12-23 for 3 days: 7,850 words typed, 7,248 scored (92.3%), from 243 sessions; left out
-are 415 typos or unproven spellings and 187 with an apostrophe. Of the phone's text only what was
-[entered in the session](#which-phone-text-was-entered) counts, here 1,814 words in 170 sessions.
-Share of words Space leaves as typed:
+Result of 2026-12-23 for the 3 days from 2026-12-20 18:34: the keyboard wrote 2,271 words in phone
+texts, 2,072 scored (91.2%); left out are 154 typos, unproven spellings or single letters outside the
+dictionaries, and 45 with an apostrophe, digit or hyphen. Not counted are 48 texts of which it wrote
+nothing (11,716 words), 13,122 words it did not write in 67 others, and 2 practice texts. Share of
+words Space leaves as typed:
 
-| Knowledge | Classic | C16A Astra | C16X Local |
+| Knowledge | Classic, all | Astra, all | Astra, other words |
 |---|---:|---:|---:|
-| Bundled dictionaries | 99.68% | 96.03% | 96.25% |
-| + accepted words | 99.88% | 96.67% | 96.92% |
-| + phone text | 99.82% | 97.10% | 97.45% |
-| + computer counts | 99.82% | 97.42% | 97.70% |
+| Bundled dictionaries | 99.42% | 96.86% | 0.00% |
+| + accepted words | 99.76% | 97.30% | 75.00% |
+| + phone text | 99.81% | 97.92% | 75.00% |
+| + mail counts | 99.81% | 97.92% | 75.00% |
 
-Of the accepted words outside the dictionaries (33 words, 70 uses, 52 of them after the word was
-accepted):
-
-| Knowledge | Classic | C16A Astra | C16X Local |
-|---|---:|---:|---:|
-| Bundled dictionaries | 72.86% | 11.43% | 7.14% |
-| + accepted words | 92.86% | 78.57% | 77.14% |
-| + phone text | 91.43% | 75.71% | 77.14% |
-| + computer counts | 90.00% | 75.71% | 77.14% |
-
-Limits: taps are at key centers with no touch errors, which favors boards with small keys; computer
-text counts as if an import had run just before each session; the phone's own corrections are not in
-the model; which spellings are words is judged by the rule above on all the text; no mail was available.
-
-The table was made before saved words competed with the other words of their keys
-([see below](#words-on-keys-that-carry-several-letters)).
+"Other words" are only 12 uses of 5 accepted words outside the dictionaries; 9 of the uses came after
+the word was accepted. Limits: taps are at key centers with no touch errors, which favors
+boards with small keys; the phone's own corrections are not in the model; which spellings are words is
+judged by the rule above on all the text; no mail was available, so the last row repeats the one
+before. The first result of 2026-12-23, which counted a reopened document four times, is withdrawn.
 
 ## Replaying every recorded word
 
@@ -227,12 +302,25 @@ those keys spell on the same evidence: how common it is in English and in the us
   kept `hey` from being written on Astra. A saved word counts as used at least once.
 - a word typed in capitals. On a board with one letter per key, capitals stay as typed.
 
+A saved word not yet typed on the phone can therefore lose to a commoner word of the same keys. It stays on
+offer, and every use counts. In a replay on Astra (2026-12-23) Space wrote 125 of 132 later uses of words
+already saved, against 128 before, and 59 more dictionary words of 37,865. Counting a save as anything from
+0.3 to 5 uses changed the words written correctly by at most 7 of 42,182. Words saved but not yet used were
+later used less often than one use predicts, so a save counts as no more than that.
+An accepted word that displaces a common word belongs in `exclude` in `overrides.json`.
+
 A letter picked from a key's long-press popup is the letter meant. Suggestions and Space keep it in its
 place and work out only the tapped letters around it, from the same keys: once a letter is picked, Space
 corrects no slips in that word. So a word in no dictionary can be typed on these boards. Picking the letters
 a tap does not type is usually enough: in a replay on Astra (2026-12-23) 2,281 of 2,360 uses of such words
 then stayed as spelled, against 1,131 before. Picking every letter always is. The picks stay with the word
-until the field is left, also when the caret moves away or a correction is undone (`TapStreamBuffer.keepWord`).
+until the field is left, also when the caret moves away, another letter of the word is changed or a correction
+is undone (`TapStreamBuffer`).
+
+A word put in by a chip, a swipe or dictation is the word meant, so Space leaves it as it is, also when taps
+alone could have typed its letters. When the caret comes back to a finished word, the strip offers the other
+words of its keys, since Space may have written the wrong one. Space never writes those; only choosing one
+changes the word.
 
 A string that taps alone may have typed is not known to be a word. No `+ word`, `+Dict` or `Keep` chip appears
 for it, and sent text does not teach it, on whichever board the message went on. One picked letter is enough

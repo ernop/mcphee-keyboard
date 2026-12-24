@@ -173,51 +173,68 @@ def survived(word: typing_log.Word) -> bool:
 
 
 class Records(NamedTuple):
-    """What the keyboard reads of its own records to learn from."""
-    texts: List[Tuple[int, dict]]  # (when it was recorded, the text), oldest first
+    """What the keyboard reads of its own records to learn from, each list oldest first with the time of
+    every row."""
+    keys: List[Tuple[int, dict]]
+    writes: List[Tuple[int, dict]]  # the words that corrections wrote
+    texts: List[Tuple[int, dict]]
     corrections: List[Tuple[int, dict]]
     tapped: List[Tuple[int, str, str, bool]]  # (first time, layout, letter, on a merged key)
 
 
+LEARNED_FROM = ("keys", "writes", "texts", "corrections")
+
+
 def own_records(phone_db: Path) -> Records:
     """What TelemetryStore.computePersonalTypingModel reads, with the time each row was written."""
+    organic = word_evidence.organic_session("s")
+
+    def marks(kinds: Tuple[str, ...]) -> str:
+        return ",".join("?" * len(kinds))
+
     con = sqlite3.connect(f"file:{phone_db}?mode=ro", uri=True)
     con.row_factory = sqlite3.Row
     try:
-        sessions = {r["id"]: r for r in con.execute("SELECT * FROM typing_sessions")}
-        practice = {sid for sid, r in sessions.items() if word_evidence.session_origin(r, set(r.keys())) != "organic"}
-
-        def text(session, ts, final, row_id, source, message, body):
-            s = sessions.get(session)
-            return (ts, session, final, row_id), {
-                "session": session, "source": source, "message": message, "text": body,
-                "inputType": s["input_type"] if s else None,
-                "autoCap": None if s is None or s["auto_cap_enabled"] is None else bool(s["auto_cap_enabled"]),
-                "design": (s["qwerty_design"] or "") if s else None}
-
-        texts = []
-        for d in con.execute("SELECT * FROM draft_commits WHERE length(text) > 0"):
-            if d["session_id"] in practice:
-                continue
-            closing = d["trigger"] == "session_close"
-            s = sessions.get(d["session_id"])
-            texts.append(text(d["session_id"], d["ts_ms"], 0, d["id"],
-                              "LEGACY_SESSION_CLOSE_DRAFT" if closing else "DRAFT_COMMIT",
-                              (s["message_id"] if s else None) if closing else d["message_id"], d["text"]))
-        for sid, s in sessions.items():
-            if sid not in practice and s["final_text"] and s["ended_at_ms"] is not None:
-                texts.append(text(sid, s["ended_at_ms"], 1, sid, "SESSION_FINAL_TEXT", s["message_id"], s["final_text"]))
-        texts.sort(key=lambda t: t[0])
+        events = backfill.PRESS_EVENTS + backfill.EDIT_EVENTS + backfill.DOUBT_EVENTS
+        keys = [(k["ts_ms"], {"session": k["session_id"], "type": k["event_type"], "label": k["key_label"],
+                              "word": k["active_word_before"]})
+                for k in con.execute(f"SELECT k.* FROM key_events k JOIN typing_sessions s ON s.id = k.session_id "
+                                     f"WHERE k.event_type IN ({marks(events)}) AND {organic} ORDER BY k.ts_ms, k.id", events)]
+        writes = [(c["ts_ms"], {"session": c["session_id"], "word": c["after_word"]})
+                  for c in con.execute(
+                      f"SELECT c.* FROM correction_events c JOIN typing_sessions s ON s.id = c.session_id "
+                      f"WHERE c.after_word IS NOT NULL AND COALESCE(c.outcome, 'applied') = 'applied' "
+                      f"AND c.kind IN ({marks(backfill.WRITTEN_KINDS)}) AND {organic} ORDER BY c.ts_ms, c.id",
+                      backfill.WRITTEN_KINDS)]
+        # LearningQueries.fieldTexts: each draft, then the session's final text, written as it ended.
+        texts = [(t["ts_ms"], {
+            "session": t["session_id"], "source": t["source"], "message": t["message_id"], "text": t["text"],
+            "inputType": t["input_type"], "autoCap": None if t["auto_cap_enabled"] is None else bool(t["auto_cap_enabled"]),
+            "design": t["qwerty_design"] or "",
+        }) for t in con.execute(f"""
+            SELECT d.ts_ms, s.id AS session_id, 0 AS is_final, d.id AS row_id,
+                   CASE d.trigger WHEN 'session_close' THEN 'LEGACY_SESSION_CLOSE_DRAFT' ELSE 'DRAFT_COMMIT' END AS source,
+                   d.text, CASE d.trigger WHEN 'session_close' THEN s.message_id ELSE d.message_id END AS message_id,
+                   s.input_type, s.auto_cap_enabled, s.qwerty_design
+            FROM draft_commits d JOIN typing_sessions s ON s.id = d.session_id
+            WHERE length(d.text) > 0 AND {organic}
+            UNION ALL
+            SELECT s.ended_at_ms, s.id, 1, s.id, 'SESSION_FINAL_TEXT', s.final_text, s.message_id,
+                   s.input_type, s.auto_cap_enabled, s.qwerty_design
+            FROM typing_sessions s WHERE length(s.final_text) > 0 AND s.ended_at_ms IS NOT NULL AND {organic}
+            ORDER BY 1, 2, 3, 4""")]
         corrections = [(c["ts_ms"], {
             "kind": c["kind"], "before": c["before_word"], "after": c["after_word"], "operation": c["operation_id"],
             "target": c["target_operation_id"], "outcome": c["outcome"] or "applied", "offered": c["offered_json"],
             "rank": c["chosen_rank"], "ts": c["ts_ms"],
-        }) for c in con.execute("SELECT * FROM correction_events ORDER BY ts_ms, id") if c["session_id"] not in practice
-            and ((c["before_word"] is not None and c["after_word"] is not None) or c["target_operation_id"] is not None)]
+        }) for c in con.execute(
+            f"SELECT c.* FROM correction_events c LEFT JOIN typing_sessions s ON s.id = c.session_id "
+            f"WHERE ((c.before_word IS NOT NULL AND c.after_word IS NOT NULL) OR c.target_operation_id IS NOT NULL) "
+            f"AND {organic} ORDER BY c.ts_ms, c.id")]
         tapped = [(r[0], r[1] or "", r[2], bool(r[3])) for r in con.execute(
             "SELECT min(ts_ms), qwerty_design, lower(key_label), coalesce(length(merged_chars), 0) > 1 FROM key_events "
             "WHERE event_type = 'tap' AND length(key_label) = 1 GROUP BY 2, 3, 4 ORDER BY 1")]
-        return Records([(key[0], row) for key, row in texts], corrections, tapped)
+        return Records(keys, writes, texts, corrections, tapped)
     finally:
         con.close()
 
@@ -236,25 +253,33 @@ def phone_words(path: Optional[Path]) -> Dict[str, List[Tuple[int, str]]]:
 
 class Evidence:
     """The accepted words, names and counts an import from the computer would have sent on a given day,
-    as `score-typed-words.py` works them out, from what was typed before the day's first session."""
+    as `score-typed-words.py` works them out, from what was typed before the day's first session.
+
+    Mail counts from when it was sent. overrides.json records no dates, only when it was last changed:
+    from then on it is known as it stands, and before then not at all."""
 
     def __init__(self, pc_db: Path, phone_db: Path, private_dir: Path):
-        dictionaries = backfill.load_bundled_dictionaries(backfill.ASSETS_DIR)
-        overrides = backfill.load_overrides(private_dir / "overrides.json")
-        broad_list = frozenset(word_evidence.load_broad_list())
+        self.dictionaries = backfill.load_bundled_dictionaries(backfill.ASSETS_DIR)
+        self.broad_list = frozenset(word_evidence.load_broad_list())
         self.corrections = word_evidence.load_hand_corrections(pc_db, phone_db)
-        self.mail, recipients, _ = backfill.mine_gmail_sent(
-            None, private_dir / "gmail-sent-cache.json", refresh=False, now_ms=0)
-        self.phone = backfill.mine_phone_telemetry(word_evidence.session_texts(phone_db))
-        self.pc = backfill.mine_pc_telemetry(pc_db)
-        self.plan = lambda pc, phone, corrected: backfill.classify_candidates(
-            pc, phone, self.mail, recipients, *dictionaries, overrides=overrides, hand_corrections=corrected,
-            broad_list=broad_list)
+        self.phone, _ = backfill.mine_phone_telemetry(phone_db)
+        self.mail = private_dir / "gmail-sent-cache.json"
+        overrides = private_dir / "overrides.json"
+        self.overrides = backfill.load_overrides(overrides)
+        self.overrides_since = overrides.stat().st_mtime_ns // 1_000_000 if self.overrides else None
+
+    def sent_before(self, ts: int):
+        """The mail sent before `ts`, the names it was sent to, and what of the fetched mail that is."""
+        return backfill.mine_gmail_sent(None, self.mail, refresh=False, now_ms=0, window=(0, ts))
 
     def before(self, ts: int) -> dict:
-        pc, phone = ([t.doc for t in source if t.end_ms < ts] for source in (self.pc, self.phone))
-        plan = self.plan(pc, phone, collections.Counter(word for at, word in self.corrections if at < ts))
-        payload = backfill.typed_language_payload(plan, pc + self.mail).decode("utf-8")
+        mail, recipients, _ = self.sent_before(ts)
+        plan = backfill.classify_candidates(
+            [text.doc for text in self.phone if text.end_ms < ts], mail, recipients, *self.dictionaries,
+            overrides=self.overrides if self.overrides and self.overrides_since < ts else None,
+            hand_corrections=collections.Counter(word for at, word in self.corrections if at < ts),
+            broad_list=self.broad_list)
+        payload = backfill.typed_language_payload(plan, mail).decode("utf-8")
         return {"typedLanguage": payload, "words": json.loads(payload)["words"],
                 "contacts": [row["display"] for row in plan["contact_names"]]}
 
@@ -353,8 +378,8 @@ class Replay:
                         tapped[design][1].add(letter)
             self.groups[key] = {
                 "board": self.boards.all.index(board), "words": words,
-                "texts": bisect.bisect_right(self.records.texts, at, key=lambda t: t[0]),
-                "corrections": bisect.bisect_right(self.records.corrections, at, key=lambda c: c[0]),
+                **{part: bisect.bisect_right(getattr(self.records, part), at, key=lambda row: row[0])
+                   for part in LEARNED_FROM},
                 "tapped": {design: {"letters": "".join(sorted(a)), "onMergedKeys": "".join(sorted(b))}
                            for design, (a, b) in tapped.items()},
                 **presses, "typed": [],
@@ -389,8 +414,8 @@ class Replay:
     def write(self, path: Path, candidates: bool) -> None:
         """What SpaceReplayTest reads."""
         first = {"boards": [self.boards.to_kotlin(b) for b in self.boards.all], "words": list(self.words.values()),
-                 "texts": [row for _, row in self.records.texts],
-                 "corrections": [row for _, row in self.records.corrections], "candidates": candidates}
+                 **{part: [row for _, row in getattr(self.records, part)] for part in LEARNED_FROM},
+                 "candidates": candidates}
         with path.open("w", encoding="utf-8") as out:
             for line in (first, *sorted(self.groups.values(), key=lambda g: -len(g["typed"]))):
                 out.write(json.dumps(line) + "\n")

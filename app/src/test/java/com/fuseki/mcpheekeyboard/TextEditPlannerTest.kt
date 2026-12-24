@@ -144,7 +144,7 @@ class TextEditPlannerTest {
             applyAutoShift(true, caret = 6)
         })
         assertEquals("another field", ShiftMode.OFF, tapped().run {
-            reset()
+            onStartInput(sameField = false)
             applyAutoShift(false, caret = 6)
         })
         // The caret read of an earlier tap says nothing about the next one.
@@ -158,6 +158,31 @@ class TextEditPlannerTest {
             applyAutoShift(true, caret = 6)
             applyAutoShift(false, caret = 6)
         })
+    }
+
+    @Test
+    fun anAppThatRestartsInputInTheSameFieldLeavesAShiftSetByHandAlone() {
+        fun shifted() = ShiftStateMachine().apply {
+            onShiftTap(1_000L)
+            onTapCaretRead(6)
+            onStartInput(sameField = true)
+        }
+        assertEquals("nothing moved", ShiftMode.SHIFTED, shifted().applyAutoShift(false, caret = 6))
+        assertEquals("the app changed the text", ShiftMode.OFF, shifted().applyAutoShift(false, caret = 2))
+
+        val locked = ShiftStateMachine()
+        locked.onShiftTap(1_000L)
+        locked.onShiftTap(1_100L)
+        locked.onStartInput(sameField = true)
+        assertEquals(ShiftMode.CAPS_LOCK, locked.applyAutoShift(false, caret = 0))
+        locked.onStartInput(sameField = false)
+        assertEquals(ShiftMode.OFF, locked.mode)
+
+        // A capital nobody asked for by hand still follows the text.
+        val automatic = ShiftStateMachine()
+        automatic.applyAutoShift(true, caret = 0)
+        automatic.onStartInput(sameField = true)
+        assertEquals(ShiftMode.OFF, automatic.applyAutoShift(false, caret = 6))
     }
 
     @Test
@@ -483,9 +508,9 @@ class TextEditPlannerTest {
         assertTrue(settled!!.settled)
         assertNull(settled.onSelectionUpdate(0, 0, nowMs = 1200L))
         // Execution verification enforces both caret and exact preceding text.
-        assertTrue(settled.verifyAtExecution(liveCaret = 4, caretIsLiveFromEditor = true, textBeforeCursor = "the ", nowMs = 1500L))
-        assertFalse(settled.verifyAtExecution(liveCaret = 12, caretIsLiveFromEditor = true, textBeforeCursor = "the ", nowMs = 1500L))
-        assertFalse(settled.verifyAtExecution(liveCaret = 4, caretIsLiveFromEditor = true, textBeforeCursor = "cat ", nowMs = 1500L))
+        assertTrue(settled.verifyAtExecution(liveCaret = 4, textBeforeCursor = "the ", nowMs = 1500L))
+        assertFalse(settled.verifyAtExecution(liveCaret = 12, textBeforeCursor = "the ", nowMs = 1500L))
+        assertFalse(settled.verifyAtExecution(liveCaret = 4, textBeforeCursor = "cat ", nowMs = 1500L))
 
         assertNull(TextEditPlanner.sliceOrNull("\uD83D\uDE00", 0, 1))
         assertEquals("\uD83D\uDE00", TextEditPlanner.sliceOrNull("\uD83D\uDE00", 0, 2))
@@ -617,54 +642,7 @@ class TextEditPlannerTest {
     }
 
     @Test
-    fun afterInsertedPolicyAppendsSequentialVoiceChunksAndEmojiInOrder() {
-        val chunks = listOf(
-            "First chunk. ",
-            "Second chunk. ",
-            "Third chunk. ",
-            "Fourth chunk. ",
-            "Fifth chunk. ",
-            "Sixth chunk 😀 ",
-            "Seventh chunk.",
-        )
-        var text = ""
-        var caret = 0
-        for (chunk in chunks) {
-            val plan = TextEditPlanner.planReplacement(
-                currentText = text,
-                caretStart = caret,
-                caretEnd = caret,
-                start = caret,
-                end = caret,
-                expectedOriginal = "",
-                replacement = chunk,
-                selectionPolicy = TextEditPlanner.SelectionPolicy.AFTER_INSERTED,
-            )!!
-            text = plan.newText
-            assertEquals(caret + chunk.length, plan.newCaretStart)
-            assertEquals(caret + chunk.length, plan.newCaretEnd)
-            caret = plan.newCaretEnd
-        }
-        assertEquals(chunks.joinToString(""), text)
-        assertEquals(text.length, caret)
-
-        // Replacing an active selection with voice also places caret after the inserted text.
-        val replaceSel = TextEditPlanner.planReplacement(
-            currentText = "Hello old world",
-            caretStart = 6,
-            caretEnd = 9,
-            start = 6,
-            end = 9,
-            expectedOriginal = "old",
-            replacement = "new 😀",
-            selectionPolicy = TextEditPlanner.SelectionPolicy.AFTER_INSERTED,
-        )!!
-        assertEquals("Hello new 😀 world", replaceSel.newText)
-        assertEquals(6 + "new 😀".length, replaceSel.newCaretStart)
-        assertEquals(6 + "new 😀".length, replaceSel.newCaretEnd)
-
-        // PRESERVE_ADJUSTED keeps caret at start of an edit starting at caret, and keeps active selection intact
-        // when inserting at selection start.
+    fun anEditKeepsTheCursorOrSelectionWhereTheUserLeftIt() {
         val fixAtCaretStart = TextEditPlanner.planReplacement(
             currentText = "teh fox",
             caretStart = 0,
@@ -673,7 +651,6 @@ class TextEditPlannerTest {
             end = 3,
             expectedOriginal = "teh",
             replacement = "the",
-            selectionPolicy = TextEditPlanner.SelectionPolicy.PRESERVE_ADJUSTED,
         )!!
         assertEquals(0, fixAtCaretStart.newCaretStart)
         assertEquals(0, fixAtCaretStart.newCaretEnd)
@@ -686,28 +663,127 @@ class TextEditPlannerTest {
             end = 6,
             expectedOriginal = "",
             replacement = "big ",
-            selectionPolicy = TextEditPlanner.SelectionPolicy.PRESERVE_ADJUSTED,
         )!!
         assertEquals("hello big world", insertAtSelectionStart.newText)
         assertEquals(10, insertAtSelectionStart.newCaretStart)
         assertEquals(15, insertAtSelectionStart.newCaretEnd)
+
+        val fixElsewhere = TextEditPlanner.planReplacement(
+            currentText = "teh cat",
+            caretStart = 7,
+            caretEnd = 7,
+            start = 0,
+            end = 3,
+            expectedOriginal = "teh",
+            replacement = "the",
+        )!!
+        assertEquals(7, fixElsewhere.newCaretStart)
+        assertEquals(7, fixElsewhere.newCaretEnd)
+    }
+
+    private fun anchorAfterFix(preCaret: Int, deletedBefore: Int, inserted: String, lastReported: Int?, inFlight: Set<Int>) =
+        TextEditPlanner.postEditAnchor(
+            preCaret = preCaret,
+            deletedBefore = deletedBefore,
+            insertedText = inserted,
+            lastReportedCaret = lastReported,
+            inFlight = inFlight,
+            expectedPrecedingText = inserted,
+            nowMs = 1000L,
+            echoGraceMs = 600L,
+        )!!
+
+    @Test
+    fun aReportAtTheFixsOwnEarlierCaretKeepsItsAnchorButCannotRunTheRevert() {
+        // "the teh|" with teh -> the gives "the the|" (caret 7). A report at 4 (after the deletion)
+        // may be the fix's own echo, so the anchor stays; but a move to "the |the" reports the same
+        // caret, and with no live read the revert must not turn the first "the" into "teh".
+        val anchor = anchorAfterFix(preCaret = 7, deletedBefore = 3, inserted = "the", lastReported = 7, inFlight = emptySet())
+        val after = anchor.onSelectionUpdate(4, 4, nowMs = 1100L)
+        assertNotNull(after)
+        assertFalse(after!!.settled)
+        assertFalse(after.verifyAtExecution(liveCaret = 4, textBeforeCursor = "the ", nowMs = 1200L))
+        assertTrue(after.verifyAtExecution(liveCaret = 7, textBeforeCursor = "the the", nowMs = 1200L))
     }
 
     @Test
-    fun onlyAVoiceInsertLeavesTheCursorWhereTheCommitPutIt() {
-        val voice = TextEditPlanner.planReplacement(
-            currentText = "say ", caretStart = 4, caretEnd = 4, start = 4, end = 4, expectedOriginal = "",
-            replacement = "hello ", selectionPolicy = TextEditPlanner.SelectionPolicy.AFTER_INSERTED,
-        )!!
-        assertTrue(voice.caretFromCommit)
-        assertEquals(10, voice.newCaretStart)
-        assertEquals(10, voice.newCaretEnd)
-        // A fix elsewhere keeps the cursor it adjusts, which commitText does not.
-        val fix = TextEditPlanner.planReplacement(
-            currentText = "teh cat", caretStart = 7, caretEnd = 7, start = 0, end = 3, expectedOriginal = "teh", replacement = "the",
-        )!!
-        assertFalse(fix.caretFromCommit)
-        assertEquals(7, fix.newCaretStart)
+    fun aReportAtAnErasedLettersCaretKeepsTheAnchorButCannotRunTheRevert() {
+        // "teh| the": four letters typed and erased before any report leave 4..7 in flight; then
+        // teh -> the (caret 3). A move to "the the|" reports 7, the same caret as a late echo.
+        val anchor = anchorAfterFix(preCaret = 3, deletedBefore = 3, inserted = "the", lastReported = 3, inFlight = setOf(4, 5, 6, 7))
+        val after = anchor.onSelectionUpdate(7, 7, nowMs = 1100L)
+        assertNotNull(after)
+        assertFalse(after!!.verifyAtExecution(liveCaret = 7, textBeforeCursor = "the the", nowMs = 1200L))
     }
 
+    @Test
+    fun theRevertRunsBeforeAnyReportOnlyAtTheFixsCaret() {
+        // Before the editor reports the fix, only a read at its caret lets the revert run; the
+        // caret before the fix or its deletion point proves nothing about where the caret is now.
+        val anchor = anchorAfterFix(preCaret = 7, deletedBefore = 3, inserted = "the", lastReported = 7, inFlight = emptySet())
+        assertTrue(anchor.verifyAtExecution(liveCaret = 7, textBeforeCursor = "the the", nowMs = 1050L))
+        assertFalse(anchor.verifyAtExecution(liveCaret = 4, textBeforeCursor = "the ", nowMs = 1050L))
+        assertFalse(anchor.verifyAtExecution(liveCaret = null, textBeforeCursor = "the the", nowMs = 1050L))
+    }
+
+    @Test
+    fun anEditWhoseCaretIsUnknownGetsNoAnchor() {
+        // With no caret to check, a revert could match "the " at another copy of the word.
+        assertNull(
+            TextEditPlanner.postEditAnchor(
+                preCaret = null,
+                deletedBefore = 3,
+                insertedText = "the",
+                lastReportedCaret = 3,
+                inFlight = emptySet(),
+                expectedPrecedingText = "the",
+                nowMs = 1000L,
+                echoGraceMs = 600L,
+            ),
+        )
+    }
+
+    @Test
+    fun anAnchorStartsFromAReadOrTrackedCaretNeverFromTheLastReportAlone() {
+        // "the|" reported at 3, then the keyboard pastes " teh" while it does not know the field: the
+        // caret is 7 but nothing reported it, so a correction at Space has no caret to anchor to.
+        assertNull(TextEditPlanner.anchorStartCaret(readCaret = null, typingSynced = false, trackedCaret = -1))
+        assertNull(TextEditPlanner.anchorStartCaret(readCaret = null, typingSynced = false, trackedCaret = 3))
+        assertEquals(7, TextEditPlanner.anchorStartCaret(readCaret = 7, typingSynced = false, trackedCaret = -1))
+        assertEquals(7, TextEditPlanner.anchorStartCaret(readCaret = null, typingSynced = true, trackedCaret = 7))
+        assertEquals(8, TextEditPlanner.anchorStartCaret(readCaret = 8, typingSynced = true, trackedCaret = 7))
+    }
+
+    @Test
+    fun aReadWithNoCaretSyncsOnlyToATrackedCaret() {
+        assertEquals(9, TextEditPlanner.syncCaret(readCaret = 9, trackedCaret = 3))
+        assertEquals(9, TextEditPlanner.syncCaret(readCaret = 9, trackedCaret = -1))
+        assertEquals(3, TextEditPlanner.syncCaret(readCaret = null, trackedCaret = 3))
+        assertNull(TextEditPlanner.syncCaret(readCaret = null, trackedCaret = -1))
+    }
+
+    @Test
+    fun anUntrackedInsertThenARefreshWithNoCaretLeavesTheNextCorrectionWithoutAnAnchor() {
+        // "the|" reported at 3; the keyboard inserts " teh" without tracking it (tracked caret lost)
+        // and no report comes. A refresh reads "the teh" with no absolute caret: typing stays unsynced
+        // rather than taking 3, so Space's correction of "teh" has no caret to anchor to, and a later
+        // reported move to "the |the " cannot settle an anchor at a wrong caret.
+        val tracked = -1
+        val synced = TextEditPlanner.syncCaret(readCaret = null, trackedCaret = tracked) != null
+        assertFalse(synced)
+        val start = TextEditPlanner.anchorStartCaret(readCaret = null, typingSynced = synced, trackedCaret = tracked)
+        assertNull(start)
+        assertNull(
+            TextEditPlanner.postEditAnchor(
+                preCaret = start,
+                deletedBefore = 3,
+                insertedText = "the",
+                lastReportedCaret = 3,
+                inFlight = emptySet(),
+                expectedPrecedingText = "the",
+                nowMs = 1000L,
+                echoGraceMs = 600L,
+            ),
+        )
+    }
 }

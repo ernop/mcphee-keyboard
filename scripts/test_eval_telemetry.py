@@ -783,11 +783,24 @@ class TypingSpeedTests(unittest.TestCase):
         self.session([*typed, ("voice_commit", "jumps", "over the lazy dog", "applied")])
         self.session([*typed, ("tap", "a", "compact_16_astra")])
         self.session([*typed, ("edit_undone", None, None, "applied")])
+        self.session([*typed, ("clip_paste", None)])
         report = self.report()
         self.assertIn(
-            "measured sessions: 1/7 | fewer than 20 key events: 2 | swiped words: 1 | dictated text: 1 | "
-            "more than one layout: 1 | an edit of unrecorded length: 1", report)
+            "measured sessions: 1/8 | fewer than 20 key events: 2 | an edit of unrecorded length: 2 | "
+            "swiped words: 1 | dictated text: 1 | more than one layout: 1", report)
         self.assertIn("[qwerty_classic] 62.5 wpm (no range from one session) | sessions=1", report)
+
+    def test_what_the_editor_reported_is_no_key_event(self):
+        typed = self.typed(self.TEXT)
+        reports = [(event, None) for event in sorted(word_evidence.EDITOR_EVENTS)]
+        self.session([*typed[:12], ("pause", 1500), reports[0], ("pause", 1500), *typed[12:]])
+        self.session([*typed[:18], *reports])  # 18 key events are too few, however many reports come in
+        report = self.report()
+        # 23 gaps of 0.2 s, and 2 s of the pause the report fell into.
+        self.assertIn("[qwerty_classic] 45.5 wpm (no range from one session) | sessions=1", report)
+        self.assertIn("fewer than 20 key events: 2", report)
+        self.assertIn(f"Selections and restarts the editor reported: {reports[0][0]}=2, ", report)
+        self.assertRegex(report, r"Key event types: (?!.*(selection|restart))")
 
     def test_a_session_that_only_deletes_typed_nothing(self):
         self.session([*self.typed("abc"), *[("backspace", "")] * 30])

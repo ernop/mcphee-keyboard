@@ -5,11 +5,14 @@ import android.os.Looper
 import com.fuseki.mcpheekeyboard.PrefsStore
 import com.fuseki.mcpheekeyboard.knowledge.TypedCounts
 import com.fuseki.mcpheekeyboard.mcphee.AndroidMcPheeLogger
+import com.fuseki.mcpheekeyboard.mcphee.ContentWithheld
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
@@ -19,7 +22,6 @@ import java.io.FileInputStream
 import java.util.concurrent.Callable
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
 
 /** A finished snapshot export: its status, and the only open stream to its (already unnamed) bytes. */
@@ -43,13 +45,44 @@ class TelemetryRepository private constructor(context: Context) {
         }
     }
 
-    private val sessionTokenSeq = AtomicLong(0L)
+    /** A session's row and what its later rows refer to. Owned by the queue's thread. */
+    private class SessionRows(val sessionId: Long) {
+        var openImpressionId: Long = -1L
+        var openImpressionRenderedMonoMs: Long = 0L
+        val revisions = RevisionChain()
+    }
 
-    // Owned strictly on [executor] so session open -> event -> close order is race-free.
-    private var activeSessionId: Long = -1L
-    private var activeSessionToken: Long = 0L
-    private var lastOpenImpressionId: Long = -1L
-    private var lastOpenImpressionRenderedMonoMs: Long = 0L
+    private val queue = RecordingQueue<SessionRows>(
+        executor = executor,
+        databaseGeneration = { store.databaseGeneration },
+        nowMs = System::currentTimeMillis,
+        log = logger::error,
+        recordGap = { gap ->
+            store.insertUiEvent(
+                sessionId = null,
+                tsMs = System.currentTimeMillis(),
+                controlId = "recording",
+                action = "gap",
+                drawerMode = null,
+                shownSummary = "lost=${gap.lost} since_ms=${gap.sinceMs}",
+                issueCount = null,
+                activeWord = null,
+                outcome = "lost",
+                errorCode = gap.reason,
+                operationId = null,
+                targetOperationId = null,
+            )
+        },
+    )
+
+    /** Why nothing is recorded right now; null while recording works. */
+    val problem: StateFlow<RecordingProblem?> get() = queue.problem
+
+    /** Each time recording stops working. */
+    val problems: SharedFlow<RecordingProblem> get() = queue.problems
+
+    /** Databases that were found damaged and set aside, oldest first. */
+    fun damagedDatabases(): List<File> = store.damagedDatabases()
 
     fun beginSession(
         startedAtMs: Long,
@@ -79,51 +112,44 @@ class TelemetryRepository private constructor(context: Context) {
         openReason: String? = null,
         sessionOrigin: String = TelemetryStore.SESSION_ORIGIN_ORGANIC,
         trainingRunId: String? = null,
+        contentWithheld: ContentWithheld? = null,
     ): Long {
-        val token = sessionTokenSeq.incrementAndGet()
-        executor.execute {
-            runCatching {
-                if (activeSessionId > 0L) {
-                    store.endSession(activeSessionId, startedAtMs, null, null, closeReason = "superseded")
-                    activeSessionId = -1L
-                    activeSessionToken = 0L
-                    lastOpenImpressionId = -1L
-                }
-                activeSessionId = store.startSession(
-                    startedAtMs = startedAtMs,
-                    appPackage = appPackage,
-                    fieldId = fieldId,
-                    inputType = inputType,
-                    profile = profile,
-                    versionCode = versionCode,
-                    gitRef = gitRef,
-                    heightPreset = heightPreset,
-                    qwertyDesign = qwertyDesign,
-                    touchAdaptMode = touchAdaptMode,
-                    numberRow = numberRow,
-                    slideEnabled = slideEnabled,
-                    autoCorrectEnabled = autoCorrectEnabled,
-                    autoCapEnabled = autoCapEnabled,
-                    kbWidthPx = kbWidthPx,
-                    kbHeightPx = kbHeightPx,
-                    orientation = orientation,
-                    messageId = messageId,
-                    hapticsEnabled = hapticsEnabled,
-                    calibrationReady = calibrationReady,
-                    calibrationSamples = calibrationSamples,
-                    pitchDeg = pitchDeg,
-                    rollDeg = rollDeg,
-                    rotationDeg = rotationDeg,
-                    openReason = openReason,
-                    sessionOrigin = sessionOrigin,
-                    trainingRunId = trainingRunId,
-                )
-                activeSessionToken = token
-            }.onFailure { err ->
-                logger.error("TELEMETRY_SESSION_START_FAILED err=${err.javaClass.simpleName}", err)
-            }
+        return queue.open(
+            withheld = contentWithheld != null,
+            supersede = { old -> store.endSession(old.sessionId, startedAtMs, null, null, entry = null, closeReason = "superseded") },
+        ) {
+            val sessionId = store.startSession(
+                startedAtMs = startedAtMs,
+                appPackage = appPackage,
+                fieldId = fieldId,
+                inputType = inputType,
+                profile = profile,
+                versionCode = versionCode,
+                gitRef = gitRef,
+                heightPreset = heightPreset,
+                qwertyDesign = qwertyDesign,
+                touchAdaptMode = touchAdaptMode,
+                numberRow = numberRow,
+                slideEnabled = slideEnabled,
+                autoCorrectEnabled = autoCorrectEnabled,
+                autoCapEnabled = autoCapEnabled,
+                kbWidthPx = kbWidthPx,
+                kbHeightPx = kbHeightPx,
+                orientation = orientation,
+                messageId = messageId,
+                hapticsEnabled = hapticsEnabled,
+                calibrationReady = calibrationReady,
+                calibrationSamples = calibrationSamples,
+                pitchDeg = pitchDeg,
+                rollDeg = rollDeg,
+                rotationDeg = rotationDeg,
+                openReason = openReason,
+                sessionOrigin = sessionOrigin,
+                trainingRunId = trainingRunId,
+                contentWithheld = contentWithheld?.code,
+            )
+            SessionRows(sessionId)
         }
-        return token
     }
 
     fun finishSession(
@@ -131,28 +157,24 @@ class TelemetryRepository private constructor(context: Context) {
         endedAtMs: Long,
         finalText: String?,
         finalIssueCount: Int?,
+        entry: SessionEntry?,
         closeReason: String? = null,
         endMonoMs: Long? = null,
     ) {
-        if (sessionToken <= 0L) return
-        executor.execute {
-            runCatching {
-                if (sessionToken != activeSessionToken || activeSessionId <= 0L) return@runCatching
-                if (lastOpenImpressionId > 0L && endMonoMs != null) {
-                    store.updateFeedbackImpressionOutcome(
-                        impressionId = lastOpenImpressionId,
-                        dwellMs = (endMonoMs - lastOpenImpressionRenderedMonoMs).coerceAtLeast(0L),
-                        outcome = "dismissed",
-                    )
-                    lastOpenImpressionId = -1L
-                }
-                store.endSession(activeSessionId, endedAtMs, finalText, finalIssueCount, closeReason = closeReason)
-                activeSessionId = -1L
-                activeSessionToken = 0L
-            }.onFailure { err ->
-                logger.error("TELEMETRY_SESSION_END_FAILED err=${err.javaClass.simpleName}", err)
-            }
+        queue.close(sessionToken) { rows ->
+            if (endMonoMs != null) resolveOpenImpression(rows, endMonoMs, outcome = "dismissed")
+            store.endSession(rows.sessionId, endedAtMs, finalText, finalIssueCount, entry, closeReason = closeReason)
         }
+    }
+
+    private fun resolveOpenImpression(rows: SessionRows, atMonoMs: Long, outcome: String) {
+        if (rows.openImpressionId <= 0L) return
+        store.updateFeedbackImpressionOutcome(
+            impressionId = rows.openImpressionId,
+            dwellMs = (atMonoMs - rows.openImpressionRenderedMonoMs).coerceAtLeast(0L),
+            outcome = outcome,
+        )
+        rows.openImpressionId = -1L
     }
 
     fun recordKeyEvent(
@@ -212,94 +234,75 @@ class TelemetryRepository private constructor(context: Context) {
         geometryId: String?,
         keyChanged: Boolean?,
     ) {
-        if (sessionToken <= 0L) return
         val suggSnap = if (suggestions.isEmpty()) emptyList() else ArrayList(suggestions)
         val swipeSnap = if (swipePoints.isNullOrEmpty()) null else ArrayList(swipePoints)
         val swipeTimesSnap = if (swipePointTimesMs.isNullOrEmpty()) null else ArrayList(swipePointTimesMs)
-        executor.execute {
-            runCatching {
-                val sid = activeSessionId
-                if (sid <= 0L || sessionToken != activeSessionToken) {
-                    logger.error("TELEMETRY_DROPPED_SESSION_MISMATCH type=$eventType")
-                    return@runCatching
-                }
-                val suggJson = encodeStringArrayOrNull(suggSnap)
-                val swipeJson = encodeSwipePointsOrNull(swipeSnap, swipeTimesSnap)
-                store.insertKeyEvent(
-                    sessionId = sid,
-                    tsMs = tsMs,
-                    eventType = eventType,
-                    keyCode = keyCode,
-                    keyLabel = keyLabel,
-                    canonicalX = canonicalTap?.x,
-                    canonicalY = canonicalTap?.y,
-                    shiftMode = shiftMode,
-                    layout = layout,
-                    activeWordBefore = activeWordBefore,
-                    prevWord = prevWord,
-                    suggestionsJson = suggJson,
-                    swipePointsJson = swipeJson,
-                    downTsMs = downTsMs,
-                    upTsMs = upTsMs,
-                    durationMs = durationMs,
-                    downX = downX,
-                    downY = downY,
-                    upX = upX,
-                    upY = upY,
-                    qwertyDesign = qwertyDesign,
-                    heightPreset = heightPreset,
-                    touchAdaptMode = touchAdaptMode,
-                    numberRow = numberRow,
-                    keyRow = keyRow,
-                    keyCol = keyCol,
-                    keyCenterX = keyCenterX,
-                    keyCenterY = keyCenterY,
-                    keyWidthPx = keyWidthPx,
-                    keyHeightPx = keyHeightPx,
-                    mergedChars = mergedChars,
-                    kbWidthPx = kbWidthPx,
-                    kbHeightPx = kbHeightPx,
-                    wordSeq = wordSeq,
-                    operationId = operationId,
-                    survived = survived,
-                    eventMonoMs = eventMonoMs,
-                    gestureId = gestureId,
-                    pointerId = pointerId,
-                    repeatIndex = repeatIndex,
-                    rolloverRelease = rolloverRelease,
-                    touchAngleRad = touchAngleRad,
-                    touchMajorPx = touchMajorPx,
-                    touchMinorPx = touchMinorPx,
-                    touchPressure = touchPressure,
-                    pitchDeg = pitchDeg,
-                    rollDeg = rollDeg,
-                    rotationDeg = rotationDeg,
-                    adaptedActive = adaptedActive,
-                    layerBefore = layerBefore,
-                    tapToken = tapToken,
-                    cancelReason = cancelReason,
-                    cancelTargetCode = cancelTargetCode,
-                    geometryId = geometryId,
-                    keyChanged = keyChanged,
-                )
-            }.onFailure { err ->
-                logger.error("TELEMETRY_KEY_FAILED err=${err.javaClass.simpleName}", err)
-            }
+        queue.inSession(sessionToken, "key") { rows ->
+            store.insertKeyEvent(
+                sessionId = rows.sessionId,
+                tsMs = tsMs,
+                eventType = eventType,
+                keyCode = keyCode,
+                keyLabel = keyLabel,
+                canonicalX = canonicalTap?.x,
+                canonicalY = canonicalTap?.y,
+                shiftMode = shiftMode,
+                layout = layout,
+                activeWordBefore = activeWordBefore,
+                prevWord = prevWord,
+                suggestionsJson = encodeStringArrayOrNull(suggSnap),
+                swipePointsJson = encodeSwipePointsOrNull(swipeSnap, swipeTimesSnap),
+                downTsMs = downTsMs,
+                upTsMs = upTsMs,
+                durationMs = durationMs,
+                downX = downX,
+                downY = downY,
+                upX = upX,
+                upY = upY,
+                qwertyDesign = qwertyDesign,
+                heightPreset = heightPreset,
+                touchAdaptMode = touchAdaptMode,
+                numberRow = numberRow,
+                keyRow = keyRow,
+                keyCol = keyCol,
+                keyCenterX = keyCenterX,
+                keyCenterY = keyCenterY,
+                keyWidthPx = keyWidthPx,
+                keyHeightPx = keyHeightPx,
+                mergedChars = mergedChars,
+                kbWidthPx = kbWidthPx,
+                kbHeightPx = kbHeightPx,
+                wordSeq = wordSeq,
+                operationId = operationId,
+                survived = survived,
+                eventMonoMs = eventMonoMs,
+                gestureId = gestureId,
+                pointerId = pointerId,
+                repeatIndex = repeatIndex,
+                rolloverRelease = rolloverRelease,
+                touchAngleRad = touchAngleRad,
+                touchMajorPx = touchMajorPx,
+                touchMinorPx = touchMinorPx,
+                touchPressure = touchPressure,
+                pitchDeg = pitchDeg,
+                rollDeg = rollDeg,
+                rotationDeg = rotationDeg,
+                adaptedActive = adaptedActive,
+                layerBefore = layerBefore,
+                tapToken = tapToken,
+                cancelReason = cancelReason,
+                cancelTargetCode = cancelTargetCode,
+                geometryId = geometryId,
+                keyChanged = keyChanged,
+            )
         }
     }
 
     fun markTapTokensOutcome(sessionToken: Long, tapTokens: List<Int>, survived: Boolean) {
-        if (sessionToken <= 0L || tapTokens.isEmpty()) return
+        if (tapTokens.isEmpty()) return
         val snap = ArrayList(tapTokens)
-        executor.execute {
-            runCatching {
-                val sid = activeSessionId
-                if (sid > 0L && sessionToken == activeSessionToken) {
-                    store.markTapTokensOutcome(sid, snap, survived)
-                }
-            }.onFailure { err ->
-                logger.error("TELEMETRY_TAP_OUTCOME_FAILED err=${err.javaClass.simpleName}", err)
-            }
+        queue.inSession(sessionToken, "tap_outcome") { rows ->
+            store.markTapTokensOutcome(rows.sessionId, snap, survived)
         }
     }
 
@@ -326,44 +329,33 @@ class TelemetryRepository private constructor(context: Context) {
         touchAdaptMode: String? = null,
         numberRow: Boolean? = null,
     ) {
-        if (sessionToken <= 0L) return
         val offeredSnap = if (offered.isEmpty()) emptyList() else ArrayList(offered)
         val trimmedBefore = contextBefore?.takeLast(MAX_CONTEXT_CHARS)
         val trimmedAfter = contextAfter?.take(MAX_CONTEXT_CHARS)
-        executor.execute {
-            runCatching {
-                val sid = activeSessionId
-                if (sid <= 0L || sessionToken != activeSessionToken) {
-                    logger.error("TELEMETRY_DROPPED_SESSION_MISMATCH kind=$kind")
-                    return@runCatching
-                }
-                val offeredJson = encodeStringArrayOrNull(offeredSnap)
-                store.insertCorrectionEvent(
-                    sessionId = sid,
-                    tsMs = tsMs,
-                    kind = kind,
-                    beforeWord = beforeWord,
-                    afterWord = afterWord,
-                    contextBefore = trimmedBefore,
-                    contextAfter = trimmedAfter,
-                    offeredJson = offeredJson,
-                    chosenRank = chosenRank,
-                    latencyMs = latencyMs,
-                    operationId = operationId,
-                    targetOperationId = targetOperationId,
-                    modality = modality,
-                    outcome = outcome,
-                    errorCode = errorCode,
-                    qwertyDesign = qwertyDesign,
-                    heightPreset = heightPreset,
-                    touchAdaptMode = touchAdaptMode,
-                    numberRow = numberRow,
-                    eventMonoMs = eventMonoMs,
-                    messageId = messageId,
-                )
-            }.onFailure { err ->
-                logger.error("TELEMETRY_CORR_FAILED err=${err.javaClass.simpleName}", err)
-            }
+        queue.inSession(sessionToken, "correction") { rows ->
+            store.insertCorrectionEvent(
+                sessionId = rows.sessionId,
+                tsMs = tsMs,
+                kind = kind,
+                beforeWord = beforeWord,
+                afterWord = afterWord,
+                contextBefore = trimmedBefore,
+                contextAfter = trimmedAfter,
+                offeredJson = encodeStringArrayOrNull(offeredSnap),
+                chosenRank = chosenRank,
+                latencyMs = latencyMs,
+                operationId = operationId,
+                targetOperationId = targetOperationId,
+                modality = modality,
+                outcome = outcome,
+                errorCode = errorCode,
+                qwertyDesign = qwertyDesign,
+                heightPreset = heightPreset,
+                touchAdaptMode = touchAdaptMode,
+                numberRow = numberRow,
+                eventMonoMs = eventMonoMs,
+                messageId = messageId,
+            )
         }
     }
 
@@ -386,40 +378,39 @@ class TelemetryRepository private constructor(context: Context) {
         qwertyDesign: String? = null,
     ) {
         require(proseSummary == null || settingSummary == null) { "UI event takes one summary kind" }
-        executor.execute {
-            runCatching {
-                val res = resolveUiEventSession(sessionToken, activeSessionToken, activeSessionId)
-                if (res == UiEventSessionResolution.RejectedStale) {
-                    logger.error("TELEMETRY_DROPPED_STALE_UI_EVENT control=$controlId action=$action")
-                    return@runCatching
-                }
-                val fields = fenceUiEventFields(
-                    resolution = res,
-                    messageId = messageId,
-                    proseSummary = proseSummary,
-                    settingSummary = settingSummary,
-                    activeWord = activeWord,
-                )
-                store.insertUiEvent(
-                    sessionId = fields.sessionId,
-                    tsMs = tsMs,
-                    controlId = controlId,
-                    action = action,
-                    drawerMode = drawerMode,
-                    shownSummary = fields.summary?.take(MAX_SHOWN_SUMMARY_CHARS),
-                    issueCount = issueCount,
-                    activeWord = fields.activeWord?.take(MAX_ACTIVE_WORD_CHARS),
-                    outcome = outcome,
-                    errorCode = errorCode,
-                    operationId = operationId,
-                    targetOperationId = targetOperationId,
-                    qwertyDesign = qwertyDesign,
-                    eventMonoMs = eventMonoMs,
-                    messageId = fields.messageId,
-                )
-            }.onFailure { err ->
-                logger.error("TELEMETRY_UI_EVENT_FAILED err=${err.javaClass.simpleName}", err)
-            }
+        fun insert(sessionId: Long?) {
+            val fields = fenceUiEventFields(sessionId, messageId, proseSummary, settingSummary, activeWord)
+            store.insertUiEvent(
+                sessionId = fields.sessionId,
+                tsMs = tsMs,
+                controlId = controlId,
+                action = action,
+                drawerMode = drawerMode,
+                shownSummary = fields.summary?.take(MAX_SHOWN_SUMMARY_CHARS),
+                issueCount = issueCount,
+                activeWord = fields.activeWord?.take(MAX_ACTIVE_WORD_CHARS),
+                outcome = outcome,
+                errorCode = errorCode,
+                operationId = operationId,
+                targetOperationId = targetOperationId,
+                qwertyDesign = qwertyDesign,
+                eventMonoMs = eventMonoMs,
+                messageId = fields.messageId,
+            )
+        }
+        if (sessionToken == null) {
+            queue.write("ui_event") { insert(sessionId = null) }
+        } else {
+            queue.inSession(sessionToken, "ui_event") { rows -> insert(rows.sessionId) }
+        }
+    }
+
+    /** Holds no field content, so a dictation that ends with no session open is kept without one. */
+    fun recordVoiceDictation(sessionToken: Long?, dictation: VoiceDictationRecord) {
+        if (sessionToken == null) {
+            queue.write("voice_dictation") { store.insertVoiceDictation(sessionId = null, dictation) }
+        } else {
+            queue.inSession(sessionToken, "voice_dictation") { rows -> store.insertVoiceDictation(rows.sessionId, dictation) }
         }
     }
 
@@ -433,31 +424,20 @@ class TelemetryRepository private constructor(context: Context) {
         messageId: String,
         outcome: String?,
     ) {
-        if (sessionToken <= 0L) return
-        val trimmed = text.trim()
-        if (trimmed.isEmpty()) return
-        val wordCount = trimmed.split(WHITESPACE_RE).count { it.isNotEmpty() }
-        executor.execute {
-            runCatching {
-                val sid = activeSessionId
-                if (sid <= 0L || sessionToken != activeSessionToken) {
-                    logger.error("TELEMETRY_DROPPED_SESSION_MISMATCH trigger=$trigger")
-                    return@runCatching
-                }
-                store.insertDraftCommit(
-                    sessionId = sid,
-                    tsMs = tsMs,
-                    appPackage = appPackage,
-                    trigger = trigger,
-                    text = trimmed.take(MAX_DRAFT_COMMIT_CHARS),
-                    wordCount = wordCount,
-                    issueCount = issueCount,
-                    messageId = messageId,
-                    outcome = outcome,
-                )
-            }.onFailure { err ->
-                logger.error("TELEMETRY_DRAFT_COMMIT_FAILED err=${err.javaClass.simpleName}", err)
-            }
+        if (text.isBlank()) return
+        queue.inSession(sessionToken, "draft") { rows ->
+            val trimmed = text.trim()
+            store.insertDraftCommit(
+                sessionId = rows.sessionId,
+                tsMs = tsMs,
+                appPackage = appPackage,
+                trigger = trigger,
+                text = trimmed,
+                wordCount = trimmed.split(WHITESPACE_RE).count { it.isNotEmpty() },
+                issueCount = issueCount,
+                messageId = messageId,
+                outcome = outcome,
+            )
         }
     }
 
@@ -477,7 +457,6 @@ class TelemetryRepository private constructor(context: Context) {
         issueCount: Int,
         lowerViewportPx: Int,
     ) {
-        if (sessionToken <= 0L) return
         val visLowSnap = ArrayList(visibleLowerChips)
         val allLowSnap = ArrayList(allLowerChips)
         val visUpSnap = ArrayList(visibleUpperChips)
@@ -491,39 +470,27 @@ class TelemetryRepository private constructor(context: Context) {
         } else {
             null
         }
-        executor.execute {
-            runCatching {
-                val sid = activeSessionId
-                if (sid <= 0L || sessionToken != activeSessionToken) return@runCatching
-                if (lastOpenImpressionId > 0L) {
-                    store.updateFeedbackImpressionOutcome(
-                        impressionId = lastOpenImpressionId,
-                        dwellMs = (renderedMonoMs - lastOpenImpressionRenderedMonoMs).coerceAtLeast(0L),
-                        outcome = "superseded",
-                    )
-                }
-                lastOpenImpressionId = store.insertFeedbackImpression(
-                    sessionId = sid,
-                    messageId = messageId,
-                    tsMs = tsMs,
-                    inputGeneration = inputGeneration,
-                    triggerMonoMs = triggerMonoMs,
-                    computedMonoMs = computedMonoMs,
-                    renderedMonoMs = renderedMonoMs,
-                    computeMs = computeMs,
-                    renderLatencyMs = renderLatencyMs,
-                    qwertyDesign = qwertyDesign,
-                    activeWord = activeWord?.take(MAX_ACTIVE_WORD_CHARS),
-                    visibleLowerJson = encodeStringArrayOrNull(visLowSnap),
-                    allLowerJson = encodeStringArrayOrNull(allLowSnap),
-                    visibleUpperJson = encodeStringArrayOrNull(visUpSnap),
-                    issueCount = issueCount,
-                    lowerViewportPx = lowerViewportPx,
-                )
-                lastOpenImpressionRenderedMonoMs = renderedMonoMs
-            }.onFailure { err ->
-                logger.error("TELEMETRY_IMPRESSION_FAILED err=${err.javaClass.simpleName}", err)
-            }
+        queue.inSession(sessionToken, "impression") { rows ->
+            resolveOpenImpression(rows, renderedMonoMs, outcome = "superseded")
+            rows.openImpressionId = store.insertFeedbackImpression(
+                sessionId = rows.sessionId,
+                messageId = messageId,
+                tsMs = tsMs,
+                inputGeneration = inputGeneration,
+                triggerMonoMs = triggerMonoMs,
+                computedMonoMs = computedMonoMs,
+                renderedMonoMs = renderedMonoMs,
+                computeMs = computeMs,
+                renderLatencyMs = renderLatencyMs,
+                qwertyDesign = qwertyDesign,
+                activeWord = activeWord?.take(MAX_ACTIVE_WORD_CHARS),
+                visibleLowerJson = encodeStringArrayOrNull(visLowSnap),
+                allLowerJson = encodeStringArrayOrNull(allLowSnap),
+                visibleUpperJson = encodeStringArrayOrNull(visUpSnap),
+                issueCount = issueCount,
+                lowerViewportPx = lowerViewportPx,
+            )
+            rows.openImpressionRenderedMonoMs = renderedMonoMs
         }
     }
 
@@ -532,19 +499,8 @@ class TelemetryRepository private constructor(context: Context) {
         actionMonoMs: Long,
         outcome: String,
     ) {
-        if (sessionToken <= 0L) return
-        executor.execute {
-            runCatching {
-                if (sessionToken != activeSessionToken || lastOpenImpressionId <= 0L) return@runCatching
-                store.updateFeedbackImpressionOutcome(
-                    impressionId = lastOpenImpressionId,
-                    dwellMs = (actionMonoMs - lastOpenImpressionRenderedMonoMs).coerceAtLeast(0L),
-                    outcome = outcome,
-                )
-                lastOpenImpressionId = -1L
-            }.onFailure { err ->
-                logger.error("TELEMETRY_IMPRESSION_RESOLVE_FAILED err=${err.javaClass.simpleName}", err)
-            }
+        queue.inSession(sessionToken, "impression_outcome") { rows ->
+            resolveOpenImpression(rows, actionMonoMs, outcome)
         }
     }
 
@@ -561,27 +517,22 @@ class TelemetryRepository private constructor(context: Context) {
         shadowDiverged: Boolean?,
         qwertyDesign: String?,
     ) {
-        if (sessionToken <= 0L || messageId.isBlank()) return
-        val safeText = text.take(MAX_DRAFT_COMMIT_CHARS)
-        executor.execute {
-            runCatching {
-                val sid = activeSessionId
-                if (sid <= 0L || sessionToken != activeSessionToken) return@runCatching
+        if (messageId.isBlank()) return
+        queue.inSession(sessionToken, "revision") { rows ->
+            rows.revisions.store(messageId, text) { stored ->
                 store.insertMessageRevision(
-                    sessionId = sid,
+                    sessionId = rows.sessionId,
                     messageId = messageId,
                     tsMs = tsMs,
                     eventMonoMs = eventMonoMs,
                     reason = reason,
                     caretStart = caretStart,
                     caretEnd = caretEnd,
-                    text = safeText,
+                    stored = stored,
                     issueCount = issueCount,
                     shadowDiverged = shadowDiverged,
                     qwertyDesign = qwertyDesign,
                 )
-            }.onFailure { err ->
-                logger.error("TELEMETRY_REVISION_FAILED err=${err.javaClass.simpleName}", err)
             }
         }
     }
@@ -671,10 +622,10 @@ class TelemetryRepository private constructor(context: Context) {
 
     suspend fun loadPersonalTypingModel(
         isVerifiedWord: (String) -> Boolean,
-        typedElsewhere: () -> TypedCounts,
+        typedElsewhere: TypedCounts,
     ): PersonalTypingModel = withContext(Dispatchers.IO) {
         try {
-            store.computePersonalTypingModel(isVerifiedWord, typedElsewhere())
+            store.computePersonalTypingModel(isVerifiedWord, typedElsewhere)
         } catch (ce: CancellationException) {
             throw ce
         } catch (err: Throwable) {
@@ -684,24 +635,15 @@ class TelemetryRepository private constructor(context: Context) {
     }
 
     fun recordTrainingRun(run: TrainingRunRecord) {
-        executor.execute {
-            runCatching { store.upsertTrainingRun(run) }
-                .onFailure { err -> logger.error("TELEMETRY_TRAINING_RUN_FAILED err=${err.javaClass.simpleName}", err) }
-        }
+        queue.write("training_run") { store.upsertTrainingRun(run) }
     }
 
     fun recordTrainingResult(result: TrainingResultRecord) {
-        executor.execute {
-            runCatching { store.insertTrainingResult(result) }
-                .onFailure { err -> logger.error("TELEMETRY_TRAINING_RESULT_FAILED err=${err.javaClass.simpleName}", err) }
-        }
+        queue.write("training_result") { store.insertTrainingResult(result) }
     }
 
     fun recordTrainingKeyStats(runId: String, stats: List<TrainingKeyStatRecord>) {
-        executor.execute {
-            runCatching { store.replaceTrainingKeyStats(runId, stats) }
-                .onFailure { err -> logger.error("TELEMETRY_TRAINING_KEY_STATS_FAILED err=${err.javaClass.simpleName}", err) }
-        }
+        queue.write("training_key_stats") { store.replaceTrainingKeyStats(runId, stats) }
     }
 
     suspend fun loadRecentTrainingRuns(geometryId: String? = null, limit: Int = 25): List<TrainingRunRecord> =
@@ -756,12 +698,6 @@ class TelemetryRepository private constructor(context: Context) {
         }.toString()
     }
 
-    sealed interface UiEventSessionResolution {
-        data class Active(val sessionId: Long) : UiEventSessionResolution
-        data object Sessionless : UiEventSessionResolution
-        data object RejectedStale : UiEventSessionResolution
-    }
-
     /** The UI-event columns actually stored after session fencing. */
     data class FencedUiEventFields(
         val sessionId: Long?,
@@ -774,53 +710,23 @@ class TelemetryRepository private constructor(context: Context) {
         private const val MAX_CONTEXT_CHARS = 128
         private const val MAX_SHOWN_SUMMARY_CHARS = 160
         private const val MAX_ACTIVE_WORD_CHARS = 64
-        private const val MAX_DRAFT_COMMIT_CHARS = 8_192
         private val WHITESPACE_RE = Regex("\\s+")
 
         /**
-         * Enforces strict session-token fencing for UI events:
-         * - `sessionToken == null`: intentionally sessionless UI interaction (`session_id = NULL`).
-         * - `sessionToken != null`: must match the currently open `activeSessionToken` (> 0) with
-         *   a valid `activeSessionId` (> 0); otherwise the event is stale and MUST be rejected so
-         *   summaries or active words from a closed/paused/private session are never persisted.
-         */
-        /**
-         * Sessionless UI events are metadata-only: control, action, outcome, and setting ids are
+         * UI events outside a session are metadata only: control, action, outcome, and setting ids are
          * kept, but nothing from the field (prose summaries, active word, message id) is stored
          * without an open session to attribute it to.
          */
         internal fun fenceUiEventFields(
-            resolution: UiEventSessionResolution,
+            sessionId: Long?,
             messageId: String?,
             proseSummary: String?,
             settingSummary: String?,
             activeWord: String?,
-        ): FencedUiEventFields = when (resolution) {
-            is UiEventSessionResolution.Active -> FencedUiEventFields(
-                sessionId = resolution.sessionId,
-                messageId = messageId,
-                summary = proseSummary ?: settingSummary,
-                activeWord = activeWord,
-            )
-            UiEventSessionResolution.Sessionless -> FencedUiEventFields(
-                sessionId = null,
-                messageId = null,
-                summary = settingSummary,
-                activeWord = null,
-            )
-            UiEventSessionResolution.RejectedStale -> error("Stale UI events are dropped, not stored")
-        }
-
-        internal fun resolveUiEventSession(
-            sessionToken: Long?,
-            activeSessionToken: Long,
-            activeSessionId: Long,
-        ): UiEventSessionResolution {
-            if (sessionToken == null) return UiEventSessionResolution.Sessionless
-            if (sessionToken <= 0L || sessionToken != activeSessionToken || activeSessionId <= 0L) {
-                return UiEventSessionResolution.RejectedStale
-            }
-            return UiEventSessionResolution.Active(activeSessionId)
+        ): FencedUiEventFields = if (sessionId == null) {
+            FencedUiEventFields(sessionId = null, messageId = null, summary = settingSummary, activeWord = null)
+        } else {
+            FencedUiEventFields(sessionId, messageId, summary = proseSummary ?: settingSummary, activeWord = activeWord)
         }
 
         @Volatile

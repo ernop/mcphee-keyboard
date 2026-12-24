@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""Runs the phone's telemetry schema in real SQLite: a new installation, and every upgrade to it.
+
+The statements come from TelemetrySchema.kt through eval/telemetry-schema/v<n>.json
+(TelemetrySchemaParityTest keeps the newest file equal to the code).
+"""
+import json
+import re
+import sqlite3
+import unittest
+from pathlib import Path
+
+SCHEMA_DIR = Path(__file__).resolve().parent.parent / "eval" / "telemetry-schema"
+SCHEMAS = {
+    schema["version"]: schema
+    for schema in (json.loads(path.read_text()) for path in SCHEMA_DIR.glob("v*.json"))
+}
+NEWEST = max(SCHEMAS)
+
+
+class DatabaseTest(unittest.TestCase):
+    def create(self, version):
+        """The database a new installation of [version] starts with."""
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        for sql in SCHEMAS[version]["create"]:
+            db.execute(sql)
+        db.execute(f"PRAGMA user_version = {version}")
+        return db
+
+
+def upgrade(db):
+    """TelemetryStore.onUpgrade with the newest statements."""
+    old = db.execute("PRAGMA user_version").fetchone()[0]
+    for step in SCHEMAS[NEWEST]["steps"]:
+        if step["version"] <= old:
+            continue
+        for table, definition in step["columns"]:
+            if definition.split(" ")[0] not in column_names(db, table):
+                db.execute(f"ALTER TABLE {table} ADD COLUMN {definition}")
+        for sql in step["statements"]:
+            db.execute(sql)
+    db.execute(f"PRAGMA user_version = {NEWEST}")
+
+
+def tables(db):
+    return sorted(
+        name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+        if not name.startswith("sqlite_")
+    )
+
+
+def column_names(db, table):
+    return [row[1] for row in db.execute(f"PRAGMA table_info({table})")]
+
+
+def shape(db):
+    """Every table's columns (order, type, NOT NULL, default, key) and every index."""
+    return {
+        "tables": {t: db.execute(f"PRAGMA table_info({t})").fetchall() for t in tables(db)},
+        "indexes": {
+            name: re.sub(r"\s+", " ", sql)
+            for name, sql in db.execute("SELECT name, sql FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL")
+        },
+    }
+
+
+def fill(db, rows=3):
+    """[rows] rows in every table with a distinct value in every column."""
+    for table in tables(db):
+        info = db.execute(f"PRAGMA table_info({table})").fetchall()
+        for n in range(1, rows + 1):
+            values = []
+            for cid, name, kind, _notnull, _default, key in info:
+                if table == "layout_lineage" and name == "disposition":
+                    values.append("renamed")
+                elif kind == "INTEGER":
+                    values.append(n if key else 1000 * n + cid)
+                elif kind == "REAL":
+                    values.append(n + cid / 100)
+                else:
+                    values.append(f"{table}.{name}.{n}")
+            db.execute(f"INSERT INTO {table} VALUES ({', '.join('?' * len(values))})", values)
+
+
+def rows_by_column(db, table):
+    cursor = db.execute(f"SELECT * FROM {table} ORDER BY rowid")
+    names = [d[0] for d in cursor.description]
+    return [dict(zip(names, row)) for row in cursor]
+
+
+class TelemetrySchemaTest(DatabaseTest):
+    def test_every_upgrade_ends_with_the_tables_of_a_new_installation(self):
+        fresh = shape(self.create(NEWEST))
+        self.assertIn("typing_sessions", fresh["tables"])
+        for version in SCHEMAS:
+            with self.subTest(version=version):
+                db = self.create(version)
+                upgrade(db)
+                self.assertEqual(fresh, shape(db))
+
+    def test_every_upgrade_keeps_every_row_and_leaves_new_columns_empty(self):
+        for version in SCHEMAS:
+            with self.subTest(version=version):
+                db = self.create(version)
+                fill(db)
+                before = {table: rows_by_column(db, table) for table in tables(db)}
+                upgrade(db)
+                for table, old_rows in before.items():
+                    new_rows = rows_by_column(db, table)
+                    self.assertEqual(len(old_rows), len(new_rows), table)
+                    for old, new in zip(old_rows, new_rows):
+                        added = {name: value for name, value in new.items() if name not in old}
+                        self.assertEqual(old, {name: new[name] for name in old}, table)
+                        self.assertTrue(all(value is None for value in added.values()), (table, added))
+                self.assertEqual("ok", db.execute("PRAGMA integrity_check").fetchone()[0])
+
+    def test_an_upgrade_that_already_happened_changes_nothing(self):
+        db = self.create(NEWEST)
+        fill(db)
+        before = "\n".join(db.iterdump())
+        upgrade(db)
+        self.assertEqual(before, "\n".join(db.iterdump()))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -156,13 +156,15 @@ class SessionTextsTest(unittest.TestCase):
 
     def test_text_of_unrecorded_length_leaves_the_session_out(self):
         reason = "text of unrecorded length was put in"
-        for event in (("ui", "utility_paste", "paste", "dispatched"), ("ui", "active_strip_snippet", "accept", "applied"),
+        for event in (("clip_paste", None), ("ui", "utility_paste", "paste", "dispatched"),
+                      ("ui", "active_strip_snippet", "accept", "applied"),
                       ("ui", "strip_writer_return", "auto_apply", "applied"), ("ai_replace", "shorten", "a-model"),
                       ("fix_all_accepted", "2w/0s", "ok then"), ("edit_undone", None, None)):
             with self.subTest(event=event):
                 self.assertEqual((None, reason), self.judge("ok then", [*presses("ok then"), event]))
-        # A paste that failed put nothing in, and opening a panel is no text.
-        for event in (("ui", "utility_paste", "paste", "aborted"), ("ui", "strip_clip", "open", "applied")):
+        # A paste that failed put nothing in, and neither a panel nor a moved caret is text.
+        for event in (("ui", "utility_paste", "paste", "aborted"), ("ui", "strip_clip", "open", "applied"),
+                      *((report, None) for report in sorted(word_evidence.EDITOR_EVENTS))):
             with self.subTest(event=event):
                 self.assertEqual(("ok then", None), self.judge("ok then", [*presses("ok then"), event]))
 
@@ -173,6 +175,14 @@ class SessionTextsTest(unittest.TestCase):
                          self.judge("quick brown", typed, package=word_evidence.OWN_PACKAGE))
         self.assertEqual((None, "typed in this app (trainer)"), self.judge(
             "quick brown", typed, schema=9, origin="trainer", entered_text="quick brown", entered_text_basis="measured"))
+
+    def test_number_fields_are_left_out_whoever_recorded_them(self):
+        typed = presses("4111 1111")
+        for input_type in (2, 0x2002, 3, 4):
+            self.assertEqual((None, "typed in a number field"), self.judge("4111 1111", typed, input_type=input_type))
+        # Since v9 the app stores nothing of them but this row.
+        self.assertEqual((None, "content not stored (number)"),
+                         self.judge(None, schema=9, input_type=2, content_withheld="number"))
 
     def test_sessions_in_which_nothing_was_entered_are_not_listed(self):
         db = self.db()
@@ -226,8 +236,12 @@ class SessionTextsTest(unittest.TestCase):
             return found
 
         reverts = set(re.findall(r'revertKind(?:: String)? = "([a-z_]+)"', source))
+        selections = set(re.findall(
+            r'-> "([a-z_]+)"', source.split("val selectionEvent = when {", 1)[1].split("\n        }\n", 1)[0]))
+        self.assertEqual(3, len(selections))
         kinds = names("recordCorrectionTelemetry", "kind", {"state.revertKind": reverts})
-        events = names("recordKeyTelemetry", "eventType", {})
+        events = names("recordKeyTelemetry", "eventType", {"selectionEvent": selections})
+        self.assertLessEqual(word_evidence.EDITOR_EVENTS, events)
         self.assertLess(20, len(kinds))
         self.assertLess(10, len(events))
         for kind in kinds:
@@ -242,6 +256,21 @@ class SessionTextsTest(unittest.TestCase):
     def test_the_own_package_is_the_apps_id(self):
         gradle = (SCRIPT_DIR.parent / "app/build.gradle.kts").read_text(encoding="utf-8")
         self.assertIn(f'applicationId = "{word_evidence.OWN_PACKAGE}"', gradle)
+
+    def test_both_forms_of_the_rule_for_ordinary_typing_agree(self):
+        db = self.db()
+        for origin in ("organic", "trainer", "playground"):
+            for package in ("com.example.notes", word_evidence.OWN_PACKAGE, None):
+                db.session("hello", package=package, origin=origin)
+        for number_field in (2, 0x2002, 3, 4, 0x24):
+            db.session("4111", input_type=number_field)
+        db.con.row_factory = sqlite3.Row
+        columns = word_evidence._session_columns(db.con)
+        ordinary = {row["id"] for row in db.con.execute(
+            f"SELECT id FROM typing_sessions s WHERE {word_evidence.organic_session('s')}")}
+        self.assertEqual({1, 3}, ordinary)
+        self.assertEqual(ordinary, {row["id"] for row in db.con.execute("SELECT * FROM typing_sessions")
+                                    if word_evidence.session_origin(row, columns) == "organic"})
 
     def test_corrections_made_in_practice_are_no_evidence_about_words(self):
         db = self.db()

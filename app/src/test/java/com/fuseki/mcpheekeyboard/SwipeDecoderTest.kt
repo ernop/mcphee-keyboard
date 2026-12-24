@@ -233,7 +233,7 @@ class SwipeDecoderTest {
 
     private fun learnedModel(word: String): com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel {
         val builder = com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel.Builder { false }
-        for (prev in listOf("this", "new", "the")) builder.addSessionText("$prev $word")
+        for (prev in listOf("this", "new", "the")) builder.addTypedText("$prev $word")
         return builder.build()
     }
 
@@ -619,7 +619,7 @@ class SwipeDecoderTest {
     @Test
     fun includesCustomDictionaryWordsAndPreservesCasing() {
         val localDecoder = SwipeDecoder.fromAssets(en30kText, bigramsText, TestLexiconAssets.lexiconFilter)
-        localDecoder.updateCustomWords(listOf("McPhee", "Fuseki", "obstreperous", "invalid word", "1234", "x"))
+        localDecoder.updateUserLists(listOf("McPhee", "Fuseki", "obstreperous", "invalid word", "1234", "x"))
         assertEquals(3, localDecoder.customWordCount)
 
         for (custom in listOf("McPhee", "Fuseki", "obstreperous")) {
@@ -639,7 +639,7 @@ class SwipeDecoderTest {
     fun swipeUsesTheSharedVocabularyAndRefreshesInferredWordsWithGeometry() {
         val local = SwipeDecoder.fromAssets(en30kText, bigramsText, TestLexiconAssets.lexiconFilter)
         val builder = com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel.Builder { false }
-        for (word in listOf("this", "new", "the")) builder.addSessionText("$word glimmerbox")
+        for (word in listOf("this", "new", "the")) builder.addTypedText("$word glimmerbox")
         local.updatePersonalModel(builder.build())
         assertEquals(0, local.customWordCount)
         for (geom in listOf(SwipeGeometry.DEFAULT_GEOMETRY,
@@ -728,13 +728,27 @@ class SwipeDecoderTest {
     }
 
     @Test
+    fun aStraightQuoteClosesAfterAWordAndOpensElsewhere() {
+        for (closed in listOf("say \"hello\"", "\"done.\"", "(\"hello\"", "the dogs'", "'hello'", "'done.'")) {
+            assertEquals(closed, " word", SwipeTextHelper.formatSwipeInsertion("word", closed, ShiftMode.OFF).fullText)
+        }
+        for (opened in listOf("\"", "say \"", "say '", "(\"", "line\n'", "say \"'")) {
+            assertEquals(opened, "word", SwipeTextHelper.formatSwipeInsertion("word", opened, ShiftMode.OFF).fullText)
+        }
+        // An apostrophe after a lone letter waits for the rest of its word.
+        for ((begun, rest) in listOf("at ten o'" to "clock", "y'" to "all", "Mr. O'" to "Brien")) {
+            assertEquals(begun, rest, SwipeTextHelper.formatSwipeInsertion(rest, begun, ShiftMode.OFF).fullText)
+        }
+    }
+
+    @Test
     fun appliesPersonalModelAndDocumentContextWithoutStopWordHijack() {
         val localDecoder = SwipeDecoder.fromAssets(en30kText, bigramsText, TestLexiconAssets.lexiconFilter)
         val personalBuilder = com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel.Builder(
             isVerifiedWord = { w -> w in wordToId },
         )
         repeat(8) {
-            personalBuilder.addSessionText("hey man this result is pretty great")
+            personalBuilder.addTypedText("hey man this result is pretty great")
         }
         localDecoder.updatePersonalModel(personalBuilder.build())
 

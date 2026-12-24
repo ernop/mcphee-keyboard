@@ -101,11 +101,11 @@ class ProperNounAndCollisionLearningTest {
         }
         val freshSuggester = newSuggester()
         val builder = PersonalTypingModel.Builder { w -> freshSuggester.isVerifiedWord(w) }
-        builder.addSessionText("I watched SpaceX launch today", 1L, PersonalTypingModel.TextSource.SESSION_FINAL_TEXT)
-        builder.addSessionText("Then SpaceX landed boosters cleanly", 2L, PersonalTypingModel.TextSource.SESSION_FINAL_TEXT)
-        builder.addSessionText("Every SpaceX rocket uses GPT-6 telemetry", 3L, PersonalTypingModel.TextSource.SESSION_FINAL_TEXT)
-        builder.addSessionText("Our GPT-6 notes mention O'Brien", 4L, PersonalTypingModel.TextSource.SESSION_FINAL_TEXT)
-        builder.addSessionText("Testing GPT-6 performance with SpaceX", 5L, PersonalTypingModel.TextSource.SESSION_FINAL_TEXT)
+        builder.addTypedText("I watched SpaceX launch today", 1L, PersonalTypingModel.TextSource.SESSION_FINAL_TEXT)
+        builder.addTypedText("Then SpaceX landed boosters cleanly", 2L, PersonalTypingModel.TextSource.SESSION_FINAL_TEXT)
+        builder.addTypedText("Every SpaceX rocket uses GPT-6 telemetry", 3L, PersonalTypingModel.TextSource.SESSION_FINAL_TEXT)
+        builder.addTypedText("Our GPT-6 notes mention O'Brien", 4L, PersonalTypingModel.TextSource.SESSION_FINAL_TEXT)
+        builder.addTypedText("Testing GPT-6 performance with SpaceX", 5L, PersonalTypingModel.TextSource.SESSION_FINAL_TEXT)
         val learnedModel = builder.build()
 
         assertTrue("SpaceX must be learned organically", "spacex" in learnedModel.learnedWords)
@@ -273,7 +273,7 @@ class ProperNounAndCollisionLearningTest {
         val suggester = newSuggester()
         val builder = PersonalTypingModel.Builder { w -> suggester.isVerifiedWord(w) }
         var sid = 0L
-        fun add(text: String) = builder.addSessionText(text, ++sid, PersonalTypingModel.TextSource.SESSION_FINAL_TEXT)
+        fun add(text: String) = builder.addTypedText(text, ++sid, PersonalTypingModel.TextSource.SESSION_FINAL_TEXT)
         // Capitalized only where a sentence starts, lowercase elsewhere: no casing of its own.
         add("Zorvex is ready now")
         add("Done. Zorvex works again")
@@ -289,7 +289,7 @@ class ProperNounAndCollisionLearningTest {
         add("(McFlurb) was the name")
         val model = builder.build()
         for (w in listOf("zorvex", "kelbrin", "mcflurb")) assertTrue("$w learned", w in model.learnedWords)
-        assertEquals(null, model.displayForLearnedWord("zorvex"))
+        assertEquals("zorvex", model.displayForLearnedWord("zorvex"))
         assertEquals("Kelbrin", model.displayForLearnedWord("kelbrin"))
         assertEquals("McFlurb", model.displayForLearnedWord("mcflurb"))
     }
@@ -300,7 +300,7 @@ class ProperNounAndCollisionLearningTest {
         val builder = PersonalTypingModel.Builder { w -> suggester.isVerifiedWord(w) }
         var sid = 0L
         fun add(text: String, caps: PersonalTypingModel.FieldCaps = PersonalTypingModel.FieldCaps.SENTENCES) =
-            builder.addSessionText(text, ++sid, PersonalTypingModel.TextSource.SESSION_FINAL_TEXT, fieldCaps = caps)
+            builder.addTypedText(text, ++sid, PersonalTypingModel.TextSource.SESSION_FINAL_TEXT, fieldCaps = caps)
         // A removed link does not make the next word a sentence start.
         add("https://example.test Quillon arrived")
         add("https://example.test/a Quillon left early")
@@ -315,7 +315,7 @@ class ProperNounAndCollisionLearningTest {
         val model = builder.build()
         for (w in listOf("quillon", "vantrel", "mcvantrex")) assertTrue("$w learned", w in model.learnedWords)
         assertEquals("Quillon", model.displayForLearnedWord("quillon"))
-        assertEquals(null, model.displayForLearnedWord("vantrel"))
+        assertEquals("vantrel", model.displayForLearnedWord("vantrel"))
         assertEquals("inner capitals are never automatic", "McVantrex", model.displayForLearnedWord("mcvantrex"))
     }
 
@@ -341,6 +341,46 @@ class ProperNounAndCollisionLearningTest {
         assertTrue(PersonalTypingModel.isAutomaticCapitals("NASA", sentenceStart = false, fieldCaps = FieldCaps.CHARACTERS))
         assertFalse(PersonalTypingModel.isAutomaticCapitals("NASA", sentenceStart = false, fieldCaps = FieldCaps.SENTENCES))
         assertFalse(PersonalTypingModel.isAutomaticCapitals("Zorvexa", sentenceStart = false, fieldCaps = FieldCaps.CHARACTERS))
+    }
+
+    @Test
+    fun theJoinedRuleOfTwoFieldsPutsTheCapitalsEitherWouldPut() {
+        for (a in FieldCaps.entries) for (b in FieldCaps.entries) {
+            for (surface in listOf("Zorvexa", "ZORVEXA", "zorvexa", "McFlurb", "Z")) for (start in listOf(true, false)) {
+                assertEquals(
+                    "$a + $b, $surface, start $start",
+                    PersonalTypingModel.isAutomaticCapitals(surface, start, a) ||
+                        PersonalTypingModel.isAutomaticCapitals(surface, start, b),
+                    PersonalTypingModel.isAutomaticCapitals(surface, start, a.union(b)),
+                )
+            }
+        }
+    }
+
+    @Test
+    fun aMessageContinuedInAFieldWithOtherCapitalsRulesKeepsTheEarlierFieldsCapitalsAutomatic() {
+        // The message's first part is typed in a field that capitalizes every word, the rest after a
+        // restart that dropped that rule: the earlier part's capitals are still the field's own.
+        fun learnedDisplay(firstPartCaps: FieldCaps): String? {
+            val suggester = newSuggester()
+            val builder = PersonalTypingModel.Builder { w -> suggester.isVerifiedWord(w) }
+            var sid = 0L
+            for ((m, verb) in listOf("Meet", "Call", "Ask").withIndex()) {
+                val first = ++sid
+                val second = ++sid
+                builder.pressKeys(first, "$verb Zorbix ")
+                builder.addSessionText("$verb Zorbix", first, PersonalTypingModel.TextSource.SESSION_FINAL_TEXT, "m$m", firstPartCaps)
+                builder.pressKeys(second, "today ")
+                builder.addSessionText(
+                    "$verb Zorbix today", second, PersonalTypingModel.TextSource.SESSION_FINAL_TEXT, "m$m", FieldCaps.SENTENCES,
+                )
+            }
+            val model = builder.build()
+            assertTrue("zorbix learned", "zorbix" in model.learnedWords)
+            return model.displayForLearnedWord("zorbix")
+        }
+        assertEquals("zorbix", learnedDisplay(FieldCaps.WORDS))
+        assertEquals("typed under the same rule throughout, the capital is chosen", "Zorbix", learnedDisplay(FieldCaps.SENTENCES))
     }
 
 }

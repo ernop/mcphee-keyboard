@@ -2,8 +2,8 @@ package com.fuseki.mcpheekeyboard
 
 import com.fuseki.mcpheekeyboard.telemetry.SnapshotExportResult
 import com.fuseki.mcpheekeyboard.telemetry.TelemetryRepository
-import com.fuseki.mcpheekeyboard.telemetry.TelemetryRepository.UiEventSessionResolution
 import com.fuseki.mcpheekeyboard.telemetry.TelemetryStats
+import com.fuseki.mcpheekeyboard.telemetry.TelemetrySchema
 import com.fuseki.mcpheekeyboard.telemetry.TelemetryStore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -19,7 +19,7 @@ class TelemetrySnapshotAndFencingTest {
                 requestId = "abcdef0123456789",
                 sizeBytes = 4096L,
                 sha256Hex = "a".repeat(64),
-                userVersion = TelemetryStore.DB_VERSION,
+                userVersion = TelemetrySchema.VERSION,
                 stats = TelemetryStats(sessionCount = 3L, keyEventCount = 40L),
                 staleFilesRemoved = 1,
             ),
@@ -27,7 +27,7 @@ class TelemetrySnapshotAndFencingTest {
         // Same field order as OK_HEADER in scripts/test_snapshot_stream.py.
         assertEquals(
             "SNAPSHOT_OK request_id=abcdef0123456789 " +
-                "v=${TelemetryStore.DB_VERSION} sessions=3 keys=40 bytes=4096 sha256=${"a".repeat(64)} stale_removed=1",
+                "v=${TelemetrySchema.VERSION} sessions=3 keys=40 bytes=4096 sha256=${"a".repeat(64)} stale_removed=1",
             line,
         )
         // The header is one ASCII line ahead of the binary snapshot bytes.
@@ -37,7 +37,7 @@ class TelemetrySnapshotAndFencingTest {
     @Test
     fun sessionlessUiEventsStoreMetadataOnly() {
         val sessionless = TelemetryRepository.fenceUiEventFields(
-            resolution = UiEventSessionResolution.Sessionless,
+            sessionId = null,
             messageId = "msg_1",
             proseSummary = "teh->the",
             settingSummary = null,
@@ -49,7 +49,7 @@ class TelemetrySnapshotAndFencingTest {
         assertNull(sessionless.activeWord)
 
         val sessionlessSetting = TelemetryRepository.fenceUiEventFields(
-            resolution = UiEventSessionResolution.Sessionless,
+            sessionId = null,
             messageId = "msg_1",
             proseSummary = null,
             settingSummary = "c10",
@@ -58,7 +58,7 @@ class TelemetrySnapshotAndFencingTest {
         assertEquals("c10", sessionlessSetting.summary)
 
         val active = TelemetryRepository.fenceUiEventFields(
-            resolution = UiEventSessionResolution.Active(sessionId = 9L),
+            sessionId = 9L,
             messageId = "msg_1",
             proseSummary = "teh->the",
             settingSummary = null,

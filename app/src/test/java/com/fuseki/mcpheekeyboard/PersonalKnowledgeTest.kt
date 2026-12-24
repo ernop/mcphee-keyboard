@@ -19,7 +19,7 @@ class PersonalKnowledgeTest {
         store.addCustomWord("Quixblot")
         assertTrue(store.removeCustomWord(" zorblax"))
         assertEquals(setOf("zorblax"), store.snapshot().removedWords)
-        assertEquals(setOf("quixblot"), store.snapshot().customWordKeys)
+        assertEquals(setOf("quixblot"), store.snapshot().customWords.keys)
         assertFalse("removed already", store.removeCustomWord("Zorblax"))
         assertTrue("known without a save, so there is something to remember", store.removeCustomWord("florpix"))
         assertEquals(setOf("zorblax", "florpix"), store.snapshot().removedWords)

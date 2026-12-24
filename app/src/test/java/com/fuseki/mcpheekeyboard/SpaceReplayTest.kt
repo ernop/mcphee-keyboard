@@ -34,6 +34,8 @@ class SpaceReplayTest {
         val boards: List<Board>,
         val words: List<Words>,
         /** What the learned model reads, oldest first; a group knows the first ones. */
+        val keys: List<Key>,
+        val writes: List<Write>,
         val texts: List<Text>,
         val corrections: List<Correction>,
         /** Answer with every candidate and the parts of its score. */
@@ -73,6 +75,14 @@ class SpaceReplayTest {
     ) {
         val counts: TypedCounts by lazy { typedLanguage?.let { TypedLanguageImport.parse(it).counts } ?: TypedCounts.EMPTY }
     }
+
+    /** A press, or another change of the field, with the word before the caret as recorded with it. */
+    @Serializable
+    private class Key(val session: Long, val type: String, val label: String?, val word: String?)
+
+    /** A word that a correction wrote. */
+    @Serializable
+    private class Write(val session: Long, val word: String)
 
     @Serializable
     private class Text(
@@ -118,6 +128,8 @@ class SpaceReplayTest {
     private class Group(
         val board: Int,
         val words: Int,
+        val keys: Int,
+        val writes: Int,
         val texts: Int,
         val corrections: Int,
         /** By layout, the letters tapped on it so far. */
@@ -242,6 +254,8 @@ class SpaceReplayTest {
             }
             val builder = PersonalTypingModel.Builder(suggester::isVerifiedWord)
             builder.addTypedElsewhere(saved.counts)
+            for (k in recording.keys.subList(0, group.keys)) builder.addKeyEvent(k.session, k.type, k.label, k.word)
+            for (w in recording.writes.subList(0, group.writes)) builder.addWrite(w.session, w.word)
             for (t in recording.texts.subList(0, group.texts)) {
                 builder.addSessionText(
                     t.text, sessionId = t.session, source = t.source, messageId = t.message,

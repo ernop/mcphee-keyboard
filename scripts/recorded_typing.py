@@ -772,7 +772,7 @@ def slid(r) -> bool:
 
 
 class Recording(NamedTuple):
-    sessions: List[sqlite3.Row]  # with keys, not practice, oldest first
+    sessions: List[sqlite3.Row]  # with keys, typed in ordinary fields of other apps, oldest first
     events: Dict[int, List[Tuple[int, str, sqlite3.Row]]]
     left_out: Counter[str]  # sessions with keys that are not used, by reason
 
@@ -800,8 +800,9 @@ def load(phone_db: Path) -> Recording:
     for row in rows:
         if row["id"] not in with_keys:
             continue
-        if word_evidence.session_origin(row, set(row.keys())) != "organic":
-            left_out["practice in the keyboard's own app"] += 1
+        origin = word_evidence.session_origin(row, set(row.keys()))
+        if origin != "organic":
+            left_out["typed in a number field" if origin == "number_field" else "practice in the keyboard's own app"] += 1
         elif "content_withheld" in row.keys() and row["content_withheld"]:
             left_out["its text is not stored"] += 1
         else:

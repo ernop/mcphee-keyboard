@@ -1,6 +1,10 @@
 package com.fuseki.mcpheekeyboard.mcphee
 
 import com.fuseki.mcpheekeyboard.knowledge.PersonalFormIndex
+import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
+import com.fuseki.mcpheekeyboard.suggest.UserOverlay
+import com.fuseki.mcpheekeyboard.suggest.hasInnerCapital
+import com.fuseki.mcpheekeyboard.suggest.withFirstCapital
 import com.fuseki.mcpheekeyboard.swipe.LexiconConstants
 import com.fuseki.mcpheekeyboard.swipe.SwipeBigramTable
 import kotlinx.coroutines.Dispatchers
@@ -170,7 +174,9 @@ class McPheeEngine(
     @Volatile
     private var dictGeneration: Long = 0L
 
+    /** Keys of the saved words and the contacts; [userForms] has how they are written. */
     private val customWords = HashSet<String>()
+    private var userForms: UserOverlay = UserOverlay.EMPTY
     private val ignoredWords = HashSet<String>()
     private val notRareWords = HashSet<String>()
     private val repeatExemptWords = HashSet<String>()
@@ -461,9 +467,7 @@ class McPheeEngine(
                     }
                 }
             }
-            if (op != null && !op.spacing && starts.contains(op.start) && !hasInnerCapital(op.to.substringBefore(' '))) {
-                op = op.copy(to = titleCase(op.to))
-            }
+            if (op != null && !op.spacing && starts.contains(op.start)) op = op.copy(to = withFirstCapital(op.to))
             if (op != null) rawEdits.add(op)
         }
 
@@ -625,7 +629,8 @@ class McPheeEngine(
      * without bouncing back through storage writes.
      */
     fun applyPersonalKnowledge(
-        custom: Set<String>,
+        custom: Collection<String>,
+        contacts: Collection<String>,
         ignored: Set<String>,
         notRare: Set<String>,
         typos: Map<String, String>,
@@ -633,7 +638,8 @@ class McPheeEngine(
         formIndex: PersonalFormIndex? = null,
     ) = synchronized(stateLock) {
         customWords.clear()
-        custom.forEach { w -> spellingKey(w).takeIf { it.isNotEmpty() }?.let(customWords::add) }
+        (custom + contacts).forEach { w -> spellingKey(w).takeIf { it.isNotEmpty() }?.let(customWords::add) }
+        userForms = UserOverlay(custom, ignored, contacts)
         ignoredWords.clear()
         ignored.forEach { w -> spellingKey(w).takeIf { it.isNotEmpty() }?.let(ignoredWords::add) }
         notRareWords.clear()
@@ -874,6 +880,7 @@ class McPheeEngine(
 
     private data class UserSetsSnapshot(
         val custom: Set<String>,
+        val forms: UserOverlay,
         val ignored: Set<String>,
         val notRare: Set<String>,
         val repeatExempt: Set<String>,
@@ -886,6 +893,7 @@ class McPheeEngine(
     private fun snapshotUserSets(): UserSetsSnapshot = synchronized(stateLock) {
         UserSetsSnapshot(
             custom = HashSet(customWords),
+            forms = userForms,
             ignored = HashSet(ignoredWords),
             notRare = HashSet(notRareWords),
             repeatExempt = HashSet(repeatExemptWords),
@@ -2087,7 +2095,20 @@ class McPheeEngine(
         } else {
             unknownSplitFix
         }
-        return bestFix to list
+        return bestFix?.let { inUserForm(engineData, text, it, snap) } to list.map { inUserForm(engineData, text, it, snap) }
+    }
+
+    /** [fix] with each of its words as the user writes it ([UserOverlay.formOf]). */
+    private fun inUserForm(engineData: EngineData, text: String, fix: McPheeFix, snap: UserSetsSnapshot): McPheeFix {
+        // The user's own replacement for a typo is written as it was given.
+        if (fix.source == McPheeFixSource.PERSONAL_TYPO) return fix
+        val phrase = fix.to.split(' ').joinToString(" ") { word ->
+            val key = spellingKey(word)
+            val form = snap.forms.formOf(key, key, PersonalTypingModel.EMPTY, { dictHas(engineData, it) }) ?: return@joinToString word
+            if ('\u2019' in word) form.replace('\'', '\u2019') else form
+        }
+        val copiesCapital = text[fix.start].isUpperCase() && fix.to.first().isUpperCase()
+        return fix.copy(to = if (copiesCapital) withFirstCapital(phrase) else phrase)
     }
 
     // ---- Region Splits/Merges & Contextual Bigram Disambiguation ----
@@ -2516,7 +2537,7 @@ class McPheeEngine(
         if (originalText.isNotEmpty() && originalText[0] in 'A'..'Z' &&
             (originalText.length == 1 || originalText[1] in 'a'..'z' || originalText[1] == '\'' || originalText[1] == '\u2019' || originalText[1] == ' ')
         ) {
-            out = out[0].uppercaseChar() + out.substring(1)
+            out = withFirstCapital(out)
         }
         if ('\u2019' in originalText) {
             out = out.replace('\'', '\u2019')
@@ -3445,9 +3466,6 @@ class McPheeEngine(
         private fun titleCase(s: String): String =
             if (s.isEmpty()) s else s[0].uppercaseChar() + s.substring(1)
 
-        /** A word with a capital further in (`iPhone`) has a form of its own, which a sentence start does not change. */
-        private fun hasInnerCapital(word: String): Boolean = word.drop(1).any { it in 'A'..'Z' }
-
         private fun isTitleCase(s: String): Boolean {
             if (s.length < 2 || s[0] !in 'A'..'Z') return false
             for (i in 1 until s.length) {
@@ -3493,10 +3511,7 @@ class McPheeEngine(
         }
 
         private fun correctionStyle(word: String, correction: String): String {
-            var out = correction
-            if (isTitleCase(word) && out.isNotEmpty()) {
-                out = out[0].uppercaseChar() + out.substring(1)
-            }
+            var out = if (isTitleCase(word)) withFirstCapital(correction) else correction
             if ('\u2019' in word) out = out.replace('\'', '\u2019')
             return out
         }

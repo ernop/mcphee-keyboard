@@ -9,6 +9,17 @@ import android.database.sqlite.SQLiteOpenHelper
 import com.fuseki.mcpheekeyboard.PrefsStore
 import com.fuseki.mcpheekeyboard.knowledge.TypedCounts
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
+import com.fuseki.mcpheekeyboard.telemetry.TelemetrySchema.TABLE_CORRECTION_EVENTS
+import com.fuseki.mcpheekeyboard.telemetry.TelemetrySchema.TABLE_DRAFT_COMMITS
+import com.fuseki.mcpheekeyboard.telemetry.TelemetrySchema.TABLE_FEEDBACK_IMPRESSIONS
+import com.fuseki.mcpheekeyboard.telemetry.TelemetrySchema.TABLE_KEY_EVENTS
+import com.fuseki.mcpheekeyboard.telemetry.TelemetrySchema.TABLE_LAYOUT_LINEAGE
+import com.fuseki.mcpheekeyboard.telemetry.TelemetrySchema.TABLE_MESSAGE_REVISIONS
+import com.fuseki.mcpheekeyboard.telemetry.TelemetrySchema.TABLE_SESSIONS
+import com.fuseki.mcpheekeyboard.telemetry.TelemetrySchema.TABLE_TRAINING_KEY_STATS
+import com.fuseki.mcpheekeyboard.telemetry.TelemetrySchema.TABLE_TRAINING_RESULTS
+import com.fuseki.mcpheekeyboard.telemetry.TelemetrySchema.TABLE_TRAINING_RUNS
+import com.fuseki.mcpheekeyboard.telemetry.TelemetrySchema.TABLE_UI_EVENTS
 import com.fuseki.mcpheekeyboard.ui.KeyCode
 import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
@@ -155,14 +166,20 @@ data class TrainingKeyStatRecord(
 )
 
 /**
- * Local-only SQLite diagnostic telemetry store (`mcphee_telemetry.db`, schema v9).
+ * Local-only SQLite diagnostic telemetry store (`mcphee_telemetry.db`; tables in [TelemetrySchema]).
  *
  * Stores raw Layer-A interaction telemetry cleanly decoupled from durable user knowledge:
  * - `typing_sessions`: per-focus/per-config session metadata, stable `message_id`, full active
  *   keyboard configuration (layout, height, number row, touch adaptation, calibration readiness,
  *   haptics, slide, autocorrect, autocap, viewport, orientation, phone tilt), open/close reasons,
- *   border-scrubbed final text, and the `schema_version` it was recorded under (NULL before v6),
- *   which says what that session could record (e.g. `press_cancel` rows need 6)
+ *   and the `schema_version` it was recorded under (NULL before v6), which says what that session
+ *   could record (e.g. `press_cancel` rows need 6). `final_text` is what the field showed last,
+ *   border-scrubbed, or the last message the app took out of a field left empty. `entered_text` is
+ *   what of it, and of earlier messages, the user put in through the keyboard ([EnteredText]; one
+ *   piece per line), from v9 on: NULL with `entered_text_basis` = `unknown:<reason>` where that
+ *   cannot be told, never a guess. `start_text_len` is NULL where the start was not seen whole. In
+ *   a field whose content is withheld this row is the only one, and `content_withheld` says why
+ *   (`ContentWithheld`)
  * - `key_events`: full press/release timestamps (`event_mono_ms`, `down_ts_ms`, `up_ts_ms`,
  *   `duration_ms`), touch coordinates, contact ellipse (`touch_angle_rad`, `touch_major_px`,
  *   `touch_minor_px`, `touch_pressure`), `pointer_id`, `gesture_id`, `repeat_index`,
@@ -180,28 +197,37 @@ data class TrainingKeyStatRecord(
  *   was on this key, NULL on a slide trace and before v9. A changed press has no canonical position
  * - `correction_events`: every auto-correct, suggestion accept, swipe, voice commit, McPhee fix,
  *   and revert/undo linked causally via `operation_id` and `target_operation_id` with monotonic
- *   timing, real `latency_ms`, active layout/config, and verified `outcome` / `error_code`
+ *   timing, real `latency_ms`, active layout/config, and `outcome` / `error_code`: what the field
+ *   showed after the edit (`applied`, `no_op`, `unverified`), `editor_rejected`, or `aborted*` when
+ *   nothing was sent to it. Before v9 `applied` in rows of swipes (and their alternatives and
+ *   reverts), next words, word deletions, and McPhee and AI edits is only the editor's return value
  * - `ui_events`: every button click, chip tap, drawer tab switch, and dismiss with monotonic timing
- * - `draft_commits`: border-scrubbed committed drafts per send / clear / session close, with the
- *   `message_id` the text belongs to and, for `enter_send`, the editor action `outcome`
- *   (`applied` / `editor_rejected`; NULL for triggers that are not editor actions)
+ * - `draft_commits`: one border-scrubbed draft per message, with its `message_id`: `enter_send`,
+ *   with the editor action `outcome` (`applied` / `editor_rejected`; NULL for the others),
+ *   `app_cleared` for a message the app took out of the field (its own Send button; from v9 on),
+ *   and `session_close_unsent` for text still there at the end. Old rows also have `session_close`
+ *   and `clear_all`
  * - `feedback_impressions`: confirmed rendered UI feedback state (visible vs clipped lower/upper
  *   chips, exact compute and render latency, visible dwell duration, and resolution outcome)
  * - `message_revisions`: confirmed border-scrubbed textarea snapshots across message progression,
- *   caret/selection offsets, issue count, and shadow-buffer divergence detection
+ *   caret/selection offsets, issue count, and shadow-buffer divergence detection. `text` is the
+ *   whole text, or with `base_revision_id` only what differs from that revision ([StoredRevision]);
+ *   `scripts/message_revisions.py` gives the whole texts back
+ * - `voice_dictations`: how long each dictation listened and how many words it gave, without the
+ *   words ([VoiceDictationTable])
  */
-class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
+class TelemetryStore private constructor(context: Context, private val damaged: DamagedDatabaseKeeper) :
+    SQLiteOpenHelper(context, DB_NAME, null, TelemetrySchema.VERSION, damaged) {
 
-    private val ownPackage: String = context.packageName
+    constructor(context: Context) : this(context, DamagedDatabaseKeeper(System::currentTimeMillis))
 
-    /**
-     * SQL condition: the session in [alias] is ordinary typing in another app. Before v8 every
-     * session was migrated to organic, this app's own playground included, so the recorded
-     * package tells those apart; a session with no recorded package stays organic.
-     */
-    private fun organicSession(alias: String): String =
-        "(COALESCE($alias.session_origin, '$SESSION_ORIGIN_ORGANIC') = '$SESSION_ORIGIN_ORGANIC'" +
-            " AND COALESCE($alias.app_package, '') != '$ownPackage')"
+    private val learning = LearningQueries(context.packageName)
+    private val databaseFile: File = context.getDatabasePath(DB_NAME)
+
+    /** Changes when a damaged database file was set aside and a new one is in use. */
+    val databaseGeneration: Int get() = damaged.generation
+
+    fun damagedDatabases(): List<File> = DamagedDatabaseKeeper.kept(databaseFile)
 
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
@@ -215,472 +241,35 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
     }
 
     override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL(
-            """
-            CREATE TABLE $TABLE_SESSIONS (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                started_at_ms INTEGER NOT NULL,
-                ended_at_ms INTEGER,
-                app_package TEXT,
-                field_id INTEGER NOT NULL DEFAULT 0,
-                input_type INTEGER NOT NULL DEFAULT 0,
-                profile TEXT NOT NULL,
-                version_code INTEGER NOT NULL,
-                git_ref TEXT NOT NULL,
-                height_preset TEXT NOT NULL,
-                qwerty_design TEXT,
-                touch_adapt_mode TEXT,
-                number_row INTEGER,
-                slide_enabled INTEGER,
-                auto_correct_enabled INTEGER,
-                auto_cap_enabled INTEGER,
-                kb_width_px INTEGER,
-                kb_height_px INTEGER,
-                orientation TEXT,
-                final_text TEXT,
-                final_issue_count INTEGER,
-                message_id TEXT,
-                haptics_enabled INTEGER,
-                calibration_ready INTEGER,
-                calibration_samples INTEGER,
-                pitch_deg REAL,
-                roll_deg REAL,
-                rotation_deg INTEGER,
-                open_reason TEXT,
-                close_reason TEXT,
-                schema_version INTEGER,
-                session_origin TEXT NOT NULL DEFAULT 'organic',
-                training_run_id TEXT
-            )
-            """.trimIndent(),
-        )
-        db.execSQL(
-            """
-            CREATE TABLE $TABLE_KEY_EVENTS (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                session_id INTEGER NOT NULL,
-                ts_ms INTEGER NOT NULL,
-                event_type TEXT NOT NULL,
-                key_code INTEGER NOT NULL,
-                key_label TEXT,
-                canonical_x REAL,
-                canonical_y REAL,
-                shift_mode TEXT,
-                layout TEXT,
-                active_word_before TEXT,
-                prev_word TEXT,
-                suggestions_json TEXT,
-                swipe_points_json TEXT,
-                down_ts_ms INTEGER,
-                up_ts_ms INTEGER,
-                duration_ms INTEGER,
-                down_x REAL,
-                down_y REAL,
-                up_x REAL,
-                up_y REAL,
-                qwerty_design TEXT,
-                height_preset TEXT,
-                touch_adapt_mode TEXT,
-                number_row INTEGER,
-                key_row INTEGER,
-                key_col INTEGER,
-                key_center_x REAL,
-                key_center_y REAL,
-                key_width_px REAL,
-                key_height_px REAL,
-                merged_chars TEXT,
-                kb_width_px INTEGER,
-                kb_height_px INTEGER,
-                word_seq INTEGER,
-                operation_id TEXT,
-                survived INTEGER,
-                event_mono_ms INTEGER,
-                gesture_id TEXT,
-                pointer_id INTEGER,
-                repeat_index INTEGER,
-                rollover_release INTEGER,
-                touch_angle_rad REAL,
-                touch_major_px REAL,
-                touch_minor_px REAL,
-                touch_pressure REAL,
-                pitch_deg REAL,
-                roll_deg REAL,
-                rotation_deg INTEGER,
-                adapted_active INTEGER,
-                layer_before TEXT,
-                tap_token INTEGER,
-                cancel_reason TEXT,
-                cancel_target_code INTEGER,
-                geometry_id TEXT,
-                key_changed INTEGER
-            )
-            """.trimIndent(),
-        )
-        db.execSQL(
-            """
-            CREATE TABLE $TABLE_CORRECTION_EVENTS (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                session_id INTEGER NOT NULL,
-                ts_ms INTEGER NOT NULL,
-                kind TEXT NOT NULL,
-                before_word TEXT,
-                after_word TEXT,
-                context_before TEXT,
-                context_after TEXT,
-                offered_json TEXT,
-                chosen_rank INTEGER,
-                latency_ms INTEGER,
-                operation_id TEXT,
-                target_operation_id TEXT,
-                modality TEXT DEFAULT 'android_ime',
-                outcome TEXT DEFAULT 'applied',
-                error_code TEXT,
-                qwerty_design TEXT,
-                height_preset TEXT,
-                touch_adapt_mode TEXT,
-                number_row INTEGER,
-                event_mono_ms INTEGER,
-                message_id TEXT
-            )
-            """.trimIndent(),
-        )
-        createV2TablesAndIndexes(db)
-        createV3Indexes(db)
-        createV4TablesAndIndexes(db)
-        createV7Indexes(db)
-        createV8TablesAndIndexes(db)
-        db.execSQL("CREATE INDEX idx_key_events_session_ts ON $TABLE_KEY_EVENTS(session_id, ts_ms)")
-        db.execSQL("CREATE INDEX idx_corr_events_session_ts ON $TABLE_CORRECTION_EVENTS(session_id, ts_ms)")
-        db.execSQL("CREATE INDEX idx_corr_events_kind ON $TABLE_CORRECTION_EVENTS(kind)")
+        TelemetrySchema.create.forEach(db::execSQL)
+        writeLayoutLineage(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        if (oldVersion < 2) {
-            addColumnIfMissing(db, TABLE_SESSIONS, "qwerty_design TEXT")
-            addColumnIfMissing(db, TABLE_SESSIONS, "touch_adapt_mode TEXT")
-
-            addColumnIfMissing(db, TABLE_KEY_EVENTS, "down_ts_ms INTEGER")
-            addColumnIfMissing(db, TABLE_KEY_EVENTS, "up_ts_ms INTEGER")
-            addColumnIfMissing(db, TABLE_KEY_EVENTS, "duration_ms INTEGER")
-            addColumnIfMissing(db, TABLE_KEY_EVENTS, "down_x REAL")
-            addColumnIfMissing(db, TABLE_KEY_EVENTS, "down_y REAL")
-            addColumnIfMissing(db, TABLE_KEY_EVENTS, "up_x REAL")
-            addColumnIfMissing(db, TABLE_KEY_EVENTS, "up_y REAL")
-            addColumnIfMissing(db, TABLE_KEY_EVENTS, "qwerty_design TEXT")
-            addColumnIfMissing(db, TABLE_KEY_EVENTS, "height_preset TEXT")
-            addColumnIfMissing(db, TABLE_KEY_EVENTS, "touch_adapt_mode TEXT")
-            addColumnIfMissing(db, TABLE_KEY_EVENTS, "word_seq INTEGER")
-            addColumnIfMissing(db, TABLE_KEY_EVENTS, "operation_id TEXT")
-            addColumnIfMissing(db, TABLE_KEY_EVENTS, "survived INTEGER")
-
-            addColumnIfMissing(db, TABLE_CORRECTION_EVENTS, "operation_id TEXT")
-            addColumnIfMissing(db, TABLE_CORRECTION_EVENTS, "target_operation_id TEXT")
-            addColumnIfMissing(db, TABLE_CORRECTION_EVENTS, "modality TEXT DEFAULT 'android_ime'")
-            addColumnIfMissing(db, TABLE_CORRECTION_EVENTS, "outcome TEXT DEFAULT 'applied'")
-            addColumnIfMissing(db, TABLE_CORRECTION_EVENTS, "error_code TEXT")
-
-            createV2TablesAndIndexes(db)
+        for (step in TelemetrySchema.steps.filter { it.version > oldVersion }) {
+            step.columns.filter { it.name !in columnNames(db, it.table) }.forEach {
+                db.execSQL("ALTER TABLE ${it.table} ADD COLUMN ${it.definition}")
+            }
+            step.statements.forEach(db::execSQL)
         }
-        if (oldVersion < 3) {
-            addColumnIfMissing(db, TABLE_SESSIONS, "number_row INTEGER")
-            addColumnIfMissing(db, TABLE_SESSIONS, "slide_enabled INTEGER")
-            addColumnIfMissing(db, TABLE_SESSIONS, "auto_correct_enabled INTEGER")
-            addColumnIfMissing(db, TABLE_SESSIONS, "auto_cap_enabled INTEGER")
-            addColumnIfMissing(db, TABLE_SESSIONS, "kb_width_px INTEGER")
-            addColumnIfMissing(db, TABLE_SESSIONS, "kb_height_px INTEGER")
-            addColumnIfMissing(db, TABLE_SESSIONS, "orientation TEXT")
-
-            addColumnIfMissing(db, TABLE_KEY_EVENTS, "number_row INTEGER")
-            addColumnIfMissing(db, TABLE_KEY_EVENTS, "key_row INTEGER")
-            addColumnIfMissing(db, TABLE_KEY_EVENTS, "key_col INTEGER")
-            addColumnIfMissing(db, TABLE_KEY_EVENTS, "key_center_x REAL")
-            addColumnIfMissing(db, TABLE_KEY_EVENTS, "key_center_y REAL")
-            addColumnIfMissing(db, TABLE_KEY_EVENTS, "key_width_px REAL")
-            addColumnIfMissing(db, TABLE_KEY_EVENTS, "key_height_px REAL")
-            addColumnIfMissing(db, TABLE_KEY_EVENTS, "merged_chars TEXT")
-            addColumnIfMissing(db, TABLE_KEY_EVENTS, "kb_width_px INTEGER")
-            addColumnIfMissing(db, TABLE_KEY_EVENTS, "kb_height_px INTEGER")
-
-            addColumnIfMissing(db, TABLE_CORRECTION_EVENTS, "qwerty_design TEXT")
-            addColumnIfMissing(db, TABLE_CORRECTION_EVENTS, "height_preset TEXT")
-            addColumnIfMissing(db, TABLE_CORRECTION_EVENTS, "touch_adapt_mode TEXT")
-            addColumnIfMissing(db, TABLE_CORRECTION_EVENTS, "number_row INTEGER")
-
-            addColumnIfMissing(db, TABLE_UI_EVENTS, "qwerty_design TEXT")
-
-            createV3Indexes(db)
-        }
-        if (oldVersion < 4) {
-            addColumnIfMissing(db, TABLE_SESSIONS, "message_id TEXT")
-            addColumnIfMissing(db, TABLE_SESSIONS, "haptics_enabled INTEGER")
-            addColumnIfMissing(db, TABLE_SESSIONS, "calibration_ready INTEGER")
-            addColumnIfMissing(db, TABLE_SESSIONS, "calibration_samples INTEGER")
-            addColumnIfMissing(db, TABLE_SESSIONS, "pitch_deg REAL")
-            addColumnIfMissing(db, TABLE_SESSIONS, "roll_deg REAL")
-            addColumnIfMissing(db, TABLE_SESSIONS, "rotation_deg INTEGER")
-            addColumnIfMissing(db, TABLE_SESSIONS, "open_reason TEXT")
-            addColumnIfMissing(db, TABLE_SESSIONS, "close_reason TEXT")
-
-            addColumnIfMissing(db, TABLE_KEY_EVENTS, "event_mono_ms INTEGER")
-            addColumnIfMissing(db, TABLE_KEY_EVENTS, "gesture_id TEXT")
-            addColumnIfMissing(db, TABLE_KEY_EVENTS, "pointer_id INTEGER")
-            addColumnIfMissing(db, TABLE_KEY_EVENTS, "repeat_index INTEGER")
-            addColumnIfMissing(db, TABLE_KEY_EVENTS, "rollover_release INTEGER")
-            addColumnIfMissing(db, TABLE_KEY_EVENTS, "touch_angle_rad REAL")
-            addColumnIfMissing(db, TABLE_KEY_EVENTS, "touch_major_px REAL")
-            addColumnIfMissing(db, TABLE_KEY_EVENTS, "touch_minor_px REAL")
-            addColumnIfMissing(db, TABLE_KEY_EVENTS, "touch_pressure REAL")
-            addColumnIfMissing(db, TABLE_KEY_EVENTS, "pitch_deg REAL")
-            addColumnIfMissing(db, TABLE_KEY_EVENTS, "roll_deg REAL")
-            addColumnIfMissing(db, TABLE_KEY_EVENTS, "rotation_deg INTEGER")
-            addColumnIfMissing(db, TABLE_KEY_EVENTS, "adapted_active INTEGER")
-            addColumnIfMissing(db, TABLE_KEY_EVENTS, "layer_before TEXT")
-            addColumnIfMissing(db, TABLE_KEY_EVENTS, "tap_token INTEGER")
-
-            addColumnIfMissing(db, TABLE_CORRECTION_EVENTS, "event_mono_ms INTEGER")
-            addColumnIfMissing(db, TABLE_CORRECTION_EVENTS, "message_id TEXT")
-
-            addColumnIfMissing(db, TABLE_UI_EVENTS, "event_mono_ms INTEGER")
-            addColumnIfMissing(db, TABLE_UI_EVENTS, "message_id TEXT")
-
-            createV4TablesAndIndexes(db)
-        }
-        if (oldVersion < 5) {
-            addColumnIfMissing(db, TABLE_DRAFT_COMMITS, "message_id TEXT")
-            addColumnIfMissing(db, TABLE_DRAFT_COMMITS, "outcome TEXT")
-        }
-        if (oldVersion < 6) {
-            addColumnIfMissing(db, TABLE_SESSIONS, "schema_version INTEGER")
-            addColumnIfMissing(db, TABLE_KEY_EVENTS, "cancel_reason TEXT")
-            addColumnIfMissing(db, TABLE_KEY_EVENTS, "cancel_target_code INTEGER")
-        }
-        if (oldVersion < 7) {
-            // Earlier rows stay NULL: which revision of their design they were pressed on is not recorded.
-            addColumnIfMissing(db, TABLE_KEY_EVENTS, "geometry_id TEXT")
-            createV7Indexes(db)
-        }
-        if (oldVersion < 8) {
-            addColumnIfMissing(db, TABLE_SESSIONS, "session_origin TEXT NOT NULL DEFAULT 'organic'")
-            addColumnIfMissing(db, TABLE_SESSIONS, "training_run_id TEXT")
-            createV8TablesAndIndexes(db)
-        }
-        if (oldVersion < 9) {
-            // Earlier rows stay NULL: whether the finger slid from another key was not recorded.
-            addColumnIfMissing(db, TABLE_KEY_EVENTS, "key_changed INTEGER")
-            addColumnIfMissing(db, TABLE_TRAINING_RESULTS, "letter_presses INTEGER")
-            addColumnIfMissing(db, TABLE_TRAINING_RESULTS, "letter_presses_right INTEGER")
-        }
+        writeLayoutLineage(db)
     }
 
-    private fun createV7Indexes(db: SQLiteDatabase) {
-        db.execSQL("CREATE INDEX IF NOT EXISTS idx_key_events_geometry_id ON $TABLE_KEY_EVENTS(geometry_id, height_preset, event_type)")
-    }
+    private fun columnNames(db: SQLiteDatabase, table: String): Set<String> =
+        db.rawQuery("PRAGMA table_info($table)", null).use { cursor ->
+            val name = cursor.getColumnIndexOrThrow("name")
+            buildSet { while (cursor.moveToNext()) add(cursor.getString(name)) }
+        }
 
-    private fun createV8TablesAndIndexes(db: SQLiteDatabase) {
-        db.execSQL(
-            """
-            CREATE TABLE IF NOT EXISTS $TABLE_LAYOUT_LINEAGE (
-                recorded_design TEXT PRIMARY KEY,
-                current_layout_id TEXT,
-                disposition TEXT NOT NULL CHECK(disposition IN ('renamed', 'retired'))
-            )
-            """.trimIndent(),
-        )
+    /** Which layout each recorded design is now; data of this app version, not of the schema. */
+    private fun writeLayoutLineage(db: SQLiteDatabase) {
         for (entry in PrefsStore.LayoutLineage.allEntries()) {
             val values = ContentValues().apply {
                 put("recorded_design", entry.recordedDesign)
-                if (entry.currentLayoutId != null) put("current_layout_id", entry.currentLayoutId)
-                else putNull("current_layout_id")
+                put("current_layout_id", entry.currentLayoutId)
                 put("disposition", entry.disposition)
             }
             db.insertWithOnConflict(TABLE_LAYOUT_LINEAGE, null, values, SQLiteDatabase.CONFLICT_REPLACE)
-        }
-        db.execSQL(
-            """
-            CREATE TABLE IF NOT EXISTS $TABLE_TRAINING_RUNS (
-                run_id TEXT PRIMARY KEY,
-                started_at_ms INTEGER NOT NULL,
-                ended_at_ms INTEGER,
-                mode TEXT NOT NULL,
-                layout_a TEXT NOT NULL,
-                geometry_a TEXT NOT NULL,
-                layout_b TEXT,
-                geometry_b TEXT,
-                seed INTEGER NOT NULL,
-                item_count INTEGER NOT NULL,
-                completed_count INTEGER NOT NULL DEFAULT 0,
-                net_wpm REAL,
-                raw_key_acc_pct REAL,
-                decoder_top1_pct REAL,
-                final_word_acc_pct REAL,
-                chip_rescue_pct REAL,
-                backspace_taps INTEGER NOT NULL DEFAULT 0,
-                backspace_repeats INTEGER NOT NULL DEFAULT 0,
-                summary_json TEXT
-            )
-            """.trimIndent(),
-        )
-        db.execSQL(
-            """
-            CREATE TABLE IF NOT EXISTS $TABLE_TRAINING_RESULTS (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                run_id TEXT NOT NULL,
-                block_index INTEGER NOT NULL DEFAULT 0,
-                item_index INTEGER NOT NULL,
-                layout_id TEXT NOT NULL,
-                geometry_id TEXT NOT NULL,
-                target_text TEXT NOT NULL,
-                typed_text TEXT NOT NULL,
-                top1_candidate TEXT,
-                offered_json TEXT,
-                matched_exact INTEGER NOT NULL,
-                top1_matched INTEGER NOT NULL,
-                chip_rescued INTEGER NOT NULL DEFAULT 0,
-                cause_code TEXT,
-                raw_taps INTEGER NOT NULL DEFAULT 0,
-                letter_presses INTEGER,
-                letter_presses_right INTEGER,
-                backspace_taps INTEGER NOT NULL DEFAULT 0,
-                backspace_repeats INTEGER NOT NULL DEFAULT 0,
-                duration_ms INTEGER NOT NULL DEFAULT 0,
-                ts_ms INTEGER NOT NULL
-            )
-            """.trimIndent(),
-        )
-        db.execSQL(
-            """
-            CREATE TABLE IF NOT EXISTS $TABLE_TRAINING_KEY_STATS (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                run_id TEXT NOT NULL,
-                layout_id TEXT NOT NULL,
-                geometry_id TEXT NOT NULL,
-                key_label TEXT NOT NULL,
-                taps INTEGER NOT NULL DEFAULT 0,
-                misses INTEGER NOT NULL DEFAULT 0,
-                backspaces INTEGER NOT NULL DEFAULT 0
-            )
-            """.trimIndent(),
-        )
-        db.execSQL("CREATE INDEX IF NOT EXISTS idx_sessions_origin ON $TABLE_SESSIONS(session_origin, training_run_id)")
-        db.execSQL("CREATE INDEX IF NOT EXISTS idx_training_runs_started ON $TABLE_TRAINING_RUNS(started_at_ms DESC)")
-        db.execSQL("CREATE INDEX IF NOT EXISTS idx_training_runs_geom ON $TABLE_TRAINING_RUNS(geometry_a, started_at_ms DESC)")
-        db.execSQL("CREATE INDEX IF NOT EXISTS idx_training_results_run ON $TABLE_TRAINING_RESULTS(run_id, block_index, item_index)")
-        db.execSQL("CREATE INDEX IF NOT EXISTS idx_training_key_stats_run ON $TABLE_TRAINING_KEY_STATS(run_id, geometry_id)")
-    }
-
-    private fun createV3Indexes(db: SQLiteDatabase) {
-        db.execSQL("CREATE INDEX IF NOT EXISTS idx_corr_events_design ON $TABLE_CORRECTION_EVENTS(qwerty_design, kind)")
-        db.execSQL("CREATE INDEX IF NOT EXISTS idx_ui_events_design ON $TABLE_UI_EVENTS(qwerty_design, control_id)")
-    }
-
-    private fun createV4TablesAndIndexes(db: SQLiteDatabase) {
-        db.execSQL(
-            """
-            CREATE TABLE IF NOT EXISTS $TABLE_FEEDBACK_IMPRESSIONS (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                session_id INTEGER NOT NULL,
-                message_id TEXT,
-                ts_ms INTEGER NOT NULL,
-                input_generation INTEGER NOT NULL,
-                trigger_mono_ms INTEGER,
-                computed_mono_ms INTEGER,
-                rendered_mono_ms INTEGER NOT NULL,
-                compute_ms INTEGER,
-                render_latency_ms INTEGER,
-                dwell_ms INTEGER,
-                qwerty_design TEXT,
-                active_word TEXT,
-                visible_lower_json TEXT,
-                all_lower_json TEXT,
-                visible_upper_json TEXT,
-                issue_count INTEGER,
-                lower_viewport_px INTEGER,
-                outcome TEXT DEFAULT 'shown'
-            )
-            """.trimIndent(),
-        )
-        db.execSQL(
-            """
-            CREATE TABLE IF NOT EXISTS $TABLE_MESSAGE_REVISIONS (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                session_id INTEGER NOT NULL,
-                message_id TEXT NOT NULL,
-                ts_ms INTEGER NOT NULL,
-                event_mono_ms INTEGER NOT NULL,
-                reason TEXT NOT NULL,
-                caret_start INTEGER,
-                caret_end INTEGER,
-                text_len INTEGER NOT NULL,
-                text TEXT NOT NULL,
-                issue_count INTEGER,
-                shadow_diverged INTEGER,
-                qwerty_design TEXT
-            )
-            """.trimIndent(),
-        )
-        db.execSQL("CREATE INDEX IF NOT EXISTS idx_feedback_impressions_session ON $TABLE_FEEDBACK_IMPRESSIONS(session_id, rendered_mono_ms)")
-        db.execSQL("CREATE INDEX IF NOT EXISTS idx_message_revisions_msg ON $TABLE_MESSAGE_REVISIONS(message_id, id)")
-        db.execSQL("CREATE INDEX IF NOT EXISTS idx_key_events_tap_token ON $TABLE_KEY_EVENTS(session_id, tap_token)")
-    }
-
-    private fun createV2TablesAndIndexes(db: SQLiteDatabase) {
-        db.execSQL(
-            """
-            CREATE TABLE IF NOT EXISTS $TABLE_UI_EVENTS (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                session_id INTEGER,
-                ts_ms INTEGER NOT NULL,
-                control_id TEXT NOT NULL,
-                action TEXT NOT NULL,
-                drawer_mode TEXT,
-                shown_summary TEXT,
-                issue_count INTEGER,
-                active_word TEXT,
-                outcome TEXT NOT NULL,
-                error_code TEXT,
-                operation_id TEXT,
-                target_operation_id TEXT,
-                qwerty_design TEXT,
-                event_mono_ms INTEGER,
-                message_id TEXT
-            )
-            """.trimIndent(),
-        )
-        db.execSQL(
-            """
-            CREATE TABLE IF NOT EXISTS $TABLE_DRAFT_COMMITS (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                session_id INTEGER NOT NULL,
-                ts_ms INTEGER NOT NULL,
-                app_package TEXT,
-                trigger TEXT NOT NULL,
-                text TEXT NOT NULL,
-                word_count INTEGER NOT NULL,
-                issue_count INTEGER,
-                message_id TEXT,
-                outcome TEXT
-            )
-            """.trimIndent(),
-        )
-        db.execSQL("CREATE INDEX IF NOT EXISTS idx_corr_events_op_id ON $TABLE_CORRECTION_EVENTS(operation_id)")
-        db.execSQL("CREATE INDEX IF NOT EXISTS idx_corr_events_target_op ON $TABLE_CORRECTION_EVENTS(target_operation_id)")
-        db.execSQL("CREATE INDEX IF NOT EXISTS idx_ui_events_session_ts ON $TABLE_UI_EVENTS(session_id, ts_ms)")
-        db.execSQL("CREATE INDEX IF NOT EXISTS idx_draft_commits_session_ts ON $TABLE_DRAFT_COMMITS(session_id, ts_ms)")
-        db.execSQL("CREATE INDEX IF NOT EXISTS idx_key_events_geom ON $TABLE_KEY_EVENTS(qwerty_design, height_preset, id)")
-        db.execSQL("CREATE INDEX IF NOT EXISTS idx_key_events_word_seq ON $TABLE_KEY_EVENTS(session_id, word_seq)")
-    }
-
-    private fun addColumnIfMissing(db: SQLiteDatabase, table: String, columnDef: String) {
-        val colName = columnDef.substringBefore(' ').trim()
-        val existing = HashSet<String>()
-        db.rawQuery("PRAGMA table_info($table)", null).use { cursor ->
-            val nameIdx = cursor.getColumnIndex("name")
-            while (cursor.moveToNext()) {
-                if (nameIdx >= 0) existing.add(cursor.getString(nameIdx))
-            }
-        }
-        if (colName !in existing) {
-            db.execSQL("ALTER TABLE $table ADD COLUMN $columnDef")
         }
     }
 
@@ -713,6 +302,7 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         openReason: String? = null,
         sessionOrigin: String = SESSION_ORIGIN_ORGANIC,
         trainingRunId: String? = null,
+        contentWithheld: String? = null,
     ): Long {
         val values = ContentValues().apply {
             put("started_at_ms", startedAtMs)
@@ -740,9 +330,12 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             if (rollDeg != null && rollDeg.isFinite()) put("roll_deg", rollDeg)
             if (rotationDeg != null) put("rotation_deg", rotationDeg)
             if (openReason != null) put("open_reason", openReason)
-            put("schema_version", DB_VERSION)
+            put("schema_version", TelemetrySchema.VERSION)
             put("session_origin", sessionOrigin)
             if (trainingRunId != null) put("training_run_id", trainingRunId)
+            put("content_withheld", contentWithheld)
+            // The row's own end replaces this, unless the session is never closed.
+            put("entered_text_basis", if (contentWithheld != null) "unknown:content_withheld" else "unknown:session_not_closed")
         }
         return writableDatabase.insertOrThrow(TABLE_SESSIONS, null, values)
     }
@@ -753,6 +346,7 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         endedAtMs: Long,
         finalText: String?,
         finalIssueCount: Int?,
+        entry: SessionEntry?,
         closeReason: String? = null,
     ) {
         if (sessionId <= 0L) return
@@ -761,6 +355,11 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             if (finalText != null) put("final_text", finalText)
             if (finalIssueCount != null) put("final_issue_count", finalIssueCount)
             if (closeReason != null) put("close_reason", closeReason)
+            if (entry != null) {
+                put("entered_text", entry.text)
+                put("start_text_len", entry.startLength)
+                put("entered_text_basis", entry.basis)
+            }
         }
         writableDatabase.update(TABLE_SESSIONS, values, "id = ?", arrayOf(sessionId.toString()))
     }
@@ -1002,6 +601,15 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
     }
 
     @Synchronized
+    fun insertVoiceDictation(sessionId: Long?, record: VoiceDictationRecord): Long {
+        val values = ContentValues()
+        for ((name, value) in VoiceDictationTable.columns(sessionId, record)) {
+            if (value is Long) values.put(name, value) else values.put(name, value as String?)
+        }
+        return writableDatabase.insertOrThrow(VoiceDictationTable.NAME, null, values)
+    }
+
+    @Synchronized
     fun insertDraftCommit(
         sessionId: Long,
         tsMs: Long,
@@ -1096,7 +704,7 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         reason: String,
         caretStart: Int?,
         caretEnd: Int?,
-        text: String,
+        stored: StoredRevision,
         issueCount: Int?,
         shadowDiverged: Boolean?,
         qwertyDesign: String?,
@@ -1109,8 +717,11 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             put("reason", reason)
             if (caretStart != null) put("caret_start", caretStart)
             if (caretEnd != null) put("caret_end", caretEnd)
-            put("text_len", text.length)
-            put("text", text)
+            put("text_len", stored.textLen)
+            put("text", stored.text)
+            put("base_revision_id", stored.baseId)
+            put("prefix_len", stored.prefixLen)
+            put("suffix_len", stored.suffixLen)
             if (issueCount != null) put("issue_count", issueCount)
             if (shadowDiverged != null) put("shadow_diverged", if (shadowDiverged) 1 else 0)
             if (qwertyDesign != null) put("qwerty_design", qwertyDesign)
@@ -1157,7 +768,7 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             LEFT JOIN $TABLE_SESSIONS s ON s.id = k.session_id
             LEFT JOIN $TABLE_LAYOUT_LINEAGE l ON l.recorded_design = COALESCE(k.qwerty_design, s.qwerty_design)
             WHERE COALESCE(k.qwerty_design, s.qwerty_design) IS NOT NULL
-              AND ${organicSession("s")}
+              AND ${learning.organicSession("s")}
             GROUP BY design_id
             """.trimIndent(),
             null,
@@ -1192,7 +803,7 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             LEFT JOIN $TABLE_LAYOUT_LINEAGE l ON l.recorded_design = COALESCE(c.qwerty_design, s.qwerty_design)
             LEFT JOIN $TABLE_CORRECTION_EVENTS orig ON orig.operation_id = c.target_operation_id
             WHERE COALESCE(c.qwerty_design, s.qwerty_design) IS NOT NULL
-              AND ${organicSession("s")}
+              AND ${learning.organicSession("s")}
             GROUP BY design_id
             """.trimIndent(),
             null,
@@ -1243,7 +854,7 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         val sameGeometryWhere = listOf(
             "k.geometry_id IN (${recordedIds.joinToString(",") { "?" }})",
             "k.height_preset = ?",
-            organicSession("s"),
+            learning.organicSession("s"),
         )
         val fromOrganicKeyEvents = "FROM $TABLE_KEY_EVENTS k LEFT JOIN $TABLE_SESSIONS s ON s.id = k.session_id"
 
@@ -1340,9 +951,9 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
     }
 
     /**
-     * Trains a local-only [PersonalTypingModel] from ALL border-scrubbed committed drafts,
-     * session-end `final_text` snapshots (deduplicated per real `session_id` so one session never
-     * double-counts), and ALL causally linked `correction_events` (no silent row cap).
+     * Trains a local-only [PersonalTypingModel] from the words the keyboard wrote and from ALL
+     * causally linked `correction_events` (no silent row cap). Text that was already in a field, or
+     * that an app wrote, teaches nothing ([LearningQueries.fieldTexts]).
      */
     @Synchronized
     fun computePersonalTypingModel(
@@ -1354,33 +965,49 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         builder.addTypedElsewhere(typedElsewhere)
         val boards = tappedLettersByBoard(db)
 
+        // What the keyboard itself wrote, the only words a field's text may teach.
+        val keyEventTypes = PersonalTypingModel.PRESS_EVENTS + PersonalTypingModel.EDIT_EVENTS + PersonalTypingModel.DOUBT_EVENTS
         db.rawQuery(
             """
-            SELECT d.session_id AS sid, d.trigger, d.text,
-                   CASE WHEN d.trigger = 'session_close' THEN s.message_id ELSE d.message_id END,
-                   0 AS is_final, d.id AS row_id, s.input_type, s.auto_cap_enabled, s.qwerty_design
-            FROM $TABLE_DRAFT_COMMITS d LEFT JOIN $TABLE_SESSIONS s ON d.session_id = s.id
-            WHERE length(d.text) > 0
-              AND ${organicSession("s")}
-            UNION ALL
-            SELECT id, NULL, final_text, message_id, 1, id, input_type, auto_cap_enabled, qwerty_design FROM $TABLE_SESSIONS
-            WHERE length(final_text) > 0
-              AND ${organicSession(TABLE_SESSIONS)}
-            ORDER BY sid, is_final, row_id
+            SELECT k.session_id, k.event_type, k.key_label, k.active_word_before
+            FROM $TABLE_KEY_EVENTS k JOIN $TABLE_SESSIONS s ON s.id = k.session_id
+            WHERE k.event_type IN (${keyEventTypes.joinToString(",") { "?" }})
+              AND ${learning.organicSession("s")}
+            ORDER BY k.session_id, k.id
             """.trimIndent(),
-            null,
+            keyEventTypes.toTypedArray(),
         ).use { cursor ->
             while (cursor.moveToNext()) {
-                val source = when {
-                    cursor.getInt(4) != 0 -> PersonalTypingModel.TextSource.SESSION_FINAL_TEXT
-                    cursor.getString(1) == "session_close" -> PersonalTypingModel.TextSource.LEGACY_SESSION_CLOSE_DRAFT
-                    else -> PersonalTypingModel.TextSource.DRAFT_COMMIT
-                }
-                builder.addSessionText(
-                    cursor.getString(2),
+                builder.addKeyEvent(
                     sessionId = cursor.getLong(0),
-                    source = source,
-                    messageId = cursor.getString(3),
+                    eventType = cursor.getString(1),
+                    label = cursor.getString(2),
+                    activeWordBefore = cursor.getString(3),
+                )
+            }
+        }
+        val writtenKinds = PersonalTypingModel.WRITTEN_KINDS.joinToString(",") { "?" }
+        db.rawQuery(
+            """
+            SELECT c.session_id, c.after_word
+            FROM $TABLE_CORRECTION_EVENTS c JOIN $TABLE_SESSIONS s ON s.id = c.session_id
+            WHERE c.after_word IS NOT NULL
+              AND COALESCE(c.outcome, 'applied') = 'applied'
+              AND c.kind IN ($writtenKinds)
+              AND ${learning.organicSession("s")}
+            """.trimIndent(),
+            PersonalTypingModel.WRITTEN_KINDS.toTypedArray(),
+        ).use { cursor ->
+            while (cursor.moveToNext()) builder.addWrite(sessionId = cursor.getLong(0), afterWord = cursor.getString(1))
+        }
+
+        db.rawQuery(learning.fieldTexts, null).use { cursor ->
+            while (cursor.moveToNext()) {
+                builder.addSessionText(
+                    finalText = cursor.getString(4),
+                    sessionId = cursor.getLong(0),
+                    source = PersonalTypingModel.TextSource.valueOf(cursor.getString(3)),
+                    messageId = cursor.getString(5),
                     fieldCaps = PersonalTypingModel.FieldCaps.of(
                         inputType = if (cursor.isNull(6)) null else cursor.getInt(6),
                         autoCapEnabled = if (cursor.isNull(7)) null else cursor.getInt(7) != 0,
@@ -1390,19 +1017,7 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             }
         }
 
-        db.rawQuery(
-            """
-            SELECT c.kind, c.before_word, c.after_word, c.operation_id, c.target_operation_id,
-                   c.outcome, c.offered_json, c.chosen_rank, c.ts_ms
-            FROM $TABLE_CORRECTION_EVENTS c
-            LEFT JOIN $TABLE_SESSIONS s ON s.id = c.session_id
-            WHERE ((c.before_word IS NOT NULL AND c.after_word IS NOT NULL)
-               OR c.target_operation_id IS NOT NULL)
-              AND ${organicSession("s")}
-            ORDER BY c.id ASC
-            """.trimIndent(),
-            null,
-        ).use { cursor ->
+        db.rawQuery(learning.corrections, null).use { cursor ->
             while (cursor.moveToNext()) {
                 builder.addCorrection(
                     PersonalTypingModel.CorrectionSample(
@@ -1633,7 +1248,7 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             )
             Triple(qc, uv, stats)
         }
-        if (!quickCheck.equals("ok", ignoreCase = true) || userVersion != DB_VERSION) {
+        if (!quickCheck.equals("ok", ignoreCase = true) || userVersion != TelemetrySchema.VERSION) {
             error("Snapshot integrity failed: quick_check=$quickCheck user_version=$userVersion")
         }
 
@@ -1648,25 +1263,13 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
 
     companion object {
         const val DB_NAME = "mcphee_telemetry.db"
-        const val DB_VERSION = 9
         const val SESSION_ORIGIN_ORGANIC = "organic"
         const val SESSION_ORIGIN_TRAINER = "trainer"
         const val SESSION_ORIGIN_PLAYGROUND = "playground"
         const val SNAPSHOT_DIR_NAME = "telemetry_snapshots"
         private val SNAPSHOT_REQUEST_ID_RE = Regex("^[A-Za-z0-9_-]{8,64}$")
-        private const val TABLE_SESSIONS = "typing_sessions"
-        private const val TABLE_KEY_EVENTS = "key_events"
         private const val TOUCH_DOWN_COLUMNS =
             "k.key_changed, k.down_x, k.down_y, k.key_center_x, k.key_center_y, k.key_width_px, k.key_height_px"
-        private const val TABLE_CORRECTION_EVENTS = "correction_events"
-        private const val TABLE_UI_EVENTS = "ui_events"
-        private const val TABLE_DRAFT_COMMITS = "draft_commits"
-        private const val TABLE_FEEDBACK_IMPRESSIONS = "feedback_impressions"
-        private const val TABLE_MESSAGE_REVISIONS = "message_revisions"
-        private const val TABLE_LAYOUT_LINEAGE = "layout_lineage"
-        private const val TABLE_TRAINING_RUNS = "training_runs"
-        private const val TABLE_TRAINING_RESULTS = "training_results"
-        private const val TABLE_TRAINING_KEY_STATS = "training_key_stats"
 
         fun isValidSnapshotRequestId(requestId: String?): Boolean =
             requestId != null && SNAPSHOT_REQUEST_ID_RE.matches(requestId)

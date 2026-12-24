@@ -1,0 +1,842 @@
+package com.fuseki.mcpheekeyboard
+
+import android.speech.SpeechRecognizer
+import com.fuseki.mcpheekeyboard.voice.VoiceDictationController
+import com.fuseki.mcpheekeyboard.voice.VoiceDraft
+import com.fuseki.mcpheekeyboard.voice.VoiceDraftOrigin
+import com.fuseki.mcpheekeyboard.voice.VoiceEnd
+import com.fuseki.mcpheekeyboard.voice.VoiceEngineFactory
+import com.fuseki.mcpheekeyboard.voice.VoiceRecognizerAdapter
+import com.fuseki.mcpheekeyboard.voice.VoiceRecognizerListener
+import com.fuseki.mcpheekeyboard.voice.VoiceSegment
+import com.fuseki.mcpheekeyboard.voice.VoiceSessionSnapshot
+import com.fuseki.mcpheekeyboard.voice.VoiceSessionState
+import com.fuseki.mcpheekeyboard.voice.VoiceTextFormatter
+import com.fuseki.mcpheekeyboard.voice.VoiceTiming
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class VoiceDictationControllerTest {
+
+    /** One recognizer pass, driven by the test through [listener]. */
+    private class Mic(val listener: VoiceRecognizerListener, private val bench: Bench) : VoiceRecognizerAdapter {
+        override val engine = "test_engine"
+        var stopped = 0
+        var canceled = 0
+        var destroyed = 0
+        override fun startListening() {
+            bench.onStart(this)
+        }
+        override fun stopListening() {
+            stopped++
+            bench.stopError?.let { throw it }
+        }
+        override fun cancel() {
+            canceled++
+            listener.onError(SpeechRecognizer.ERROR_CLIENT)
+        }
+        override fun destroy() {
+            destroyed++
+        }
+
+        fun ready() = listener.onReadyForSpeech()
+        fun partial(words: String) = listener.onPartialText(words)
+        fun segment(words: String) = listener.onSegmentText(words)
+        fun final(words: String?) = listener.onFinalText(words)
+        fun error(code: Int) = listener.onError(code)
+    }
+
+    /**
+     * A controller with recorded callbacks and hand-moved clocks. Timers are recorded and never
+     * removed, as when a timeout has already been dequeued.
+     */
+    private class Bench : VoiceEngineFactory, VoiceDictationController.Callback {
+        var permission = true
+        var available = true
+        var withheld = false
+        var stopError: Throwable? = null
+        var onStart: (Mic) -> Unit = {}
+        val mics = mutableListOf<Mic>()
+        val mic: Mic get() = mics.last()
+
+        var wallMs = 1_000_000L
+        var upMs = 0L
+        fun pass(ms: Long) {
+            wallMs += ms
+            upMs += ms
+        }
+
+        val snapshots = mutableListOf<VoiceSessionSnapshot>()
+        val inserted = mutableListOf<VoiceSessionSnapshot>()
+        val insertedTexts: List<String> get() = inserted.map { it.draft.text }
+        val ends = mutableListOf<Pair<VoiceEnd, String?>>()
+        val ended = mutableListOf<VoiceSessionSnapshot>()
+        val errors = mutableListOf<String>()
+        val logs = mutableListOf<String>()
+        val timers = mutableListOf<Runnable>()
+
+        override fun hasRecordAudioPermission() = permission
+        override fun create(listener: VoiceRecognizerListener): VoiceRecognizerAdapter? =
+            if (available) Mic(listener, this).also(mics::add) else null
+
+        override fun onVoiceSessionChanged(snapshot: VoiceSessionSnapshot) {
+            snapshots.add(snapshot)
+        }
+        override fun onVoiceFinalText(finished: VoiceSessionSnapshot) {
+            inserted.add(finished)
+        }
+        override fun onVoiceEnded(ended: VoiceSessionSnapshot, how: VoiceEnd, errorCode: String?) {
+            this.ended.add(ended)
+            ends.add(how to errorCode)
+        }
+        override fun onVoiceError(errorCode: String, userMessage: String) {
+            errors.add(errorCode)
+        }
+
+        val controller = VoiceDictationController(
+            factory = this,
+            callback = this,
+            logInfo = logs::add,
+            logWarn = logs::add,
+            logError = logs::add,
+            scheduleDelay = { _, r -> timers.add(r) },
+            cancelDelay = {},
+            clockMs = { wallMs },
+            elapsedMs = { upMs },
+            isOrdinaryWord = { VoiceTextFormatter.isOrdinaryWord(it, TestLexiconAssets.dict2026Hunspell) },
+            isContentWithheld = { withheld },
+        )
+        val now: VoiceSessionSnapshot get() = controller.snapshot()
+        val state: VoiceSessionState get() = now.state
+        val text: String get() = now.draft.text
+
+        /** Starts a dictation the recognizer listens to, with [segments] already recognized. */
+        fun listening(vararg segments: String): Bench {
+            assertTrue(controller.start())
+            mic.ready()
+            segments.forEach(mic::segment)
+            return this
+        }
+    }
+
+    // ---- Words the recognizer never finished ----
+
+    @Test
+    fun wordsShownButNeverFinishedStayMarkedHoweverThePassEnds() {
+        val ways = mapOf<String, Bench.() -> Unit>(
+            "network error while listening" to { mic.error(SpeechRecognizer.ERROR_NETWORK) },
+            "service lost while listening" to { mic.error(SpeechRecognizer.ERROR_SERVER) },
+            "silence while listening" to { mic.error(SpeechRecognizer.ERROR_SPEECH_TIMEOUT) },
+            "empty final while listening" to { mic.final("  ") },
+            "session end while listening" to { mic.listener.onEndOfSegmentedSession() },
+            "error while inserting" to { controller.stop(); mic.error(SpeechRecognizer.ERROR_AUDIO) },
+            "silence while inserting" to { controller.stop(); mic.error(SpeechRecognizer.ERROR_NO_MATCH) },
+            "empty final while inserting" to { controller.stop(); mic.final("") },
+            "no answer while inserting" to { controller.stop(); timers.last().run() },
+            "refused stop" to { stopError = IllegalStateException("binder dead"); controller.stop() },
+            "silence while pausing" to { controller.pause(); mic.error(SpeechRecognizer.ERROR_NO_MATCH) },
+            "no answer while pausing" to { controller.pause(); timers.last().run() },
+            "error while set aside" to { controller.setAside(); mic.error(SpeechRecognizer.ERROR_CLIENT) },
+            "keyboard destroyed" to { controller.destroy() },
+        )
+        for ((name, end) in ways) {
+            for (earlier in listOf(emptyList(), listOf("First part."))) {
+                val bench = Bench().listening(*earlier.toTypedArray())
+                bench.mic.partial("and then some")
+                bench.end()
+                val tail = if (earlier.isEmpty()) "and then some" else "And then some"
+                val expected = earlier.map { VoiceSegment(it) } + VoiceSegment(tail, confirmed = false)
+                assertEquals("$name after $earlier", expected, bench.now.segments)
+                assertEquals("$name: saved with its mark", bench.now.draft, bench.snapshots.last().persistableDraft)
+                assertEquals("$name: marked words", 3, bench.now.draft.unconfirmedWords)
+                assertTrue("$name: nothing inserted unasked", bench.inserted.isEmpty())
+                assertTrue("$name: the deck stays", bench.ends.isEmpty())
+            }
+        }
+    }
+
+    @Test
+    fun wordsThatGetTheirFinalResultAreConfirmedAndNotRepeated() {
+        val ways = mapOf<String, Bench.() -> Unit>(
+            "segment" to { mic.segment("hello there") },
+            "final while listening" to { mic.final("hello there") },
+            "final while pausing" to { controller.pause(); mic.final("hello there") },
+            "segment, then the session end" to { controller.pause(); mic.segment("hello there"); mic.listener.onEndOfSegmentedSession() },
+        )
+        for ((name, end) in ways) {
+            val bench = Bench().listening()
+            bench.mic.partial("hello")
+            bench.mic.partial("hello the")
+            bench.end()
+            assertEquals(name, listOf(VoiceSegment("hello there")), bench.now.segments)
+            assertEquals(name, "", bench.now.currentPartial)
+        }
+    }
+
+    @Test
+    fun insertStopsOnceForAnUnconfirmedTailThatCanBeKeptOrDropped() {
+        fun held(): Bench {
+            val bench = Bench().listening("Meet at noon.")
+            bench.mic.partial("bring the")
+            bench.controller.stop()
+            bench.mic.error(SpeechRecognizer.ERROR_NO_MATCH)
+            assertEquals(VoiceSessionState.INTERRUPTED, bench.state)
+            assertEquals("VOICE_TAIL_UNCONFIRMED", bench.now.errorCode)
+            assertEquals("a held insert is counted", listOf("VOICE_TAIL_UNCONFIRMED"), bench.errors)
+            assertTrue(bench.inserted.isEmpty())
+            return bench
+        }
+
+        val kept = held()
+        kept.controller.stop()
+        assertEquals(listOf("Meet at noon. Bring the"), kept.insertedTexts)
+        assertEquals(2, kept.inserted.single().draft.unconfirmedWords)
+
+        val dropped = held()
+        assertTrue(dropped.controller.undoLastSegment())
+        assertEquals("nothing on the deck is unconfirmed any more", VoiceSessionState.PAUSED to null, dropped.state to dropped.now.errorCode)
+        assertNull(dropped.now.errorMessage)
+        dropped.controller.stop()
+        assertEquals(listOf("Meet at noon."), dropped.insertedTexts)
+
+        // With every word confirmed, Insert goes through at once, also when silence ends the pass.
+        val whole = Bench().listening("Meet at noon.")
+        whole.controller.stop()
+        whole.mic.error(SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+        assertEquals(listOf("Meet at noon."), whole.insertedTexts)
+    }
+
+    @Test
+    fun droppingWordsClearsOnlyAMessageAboutThoseWords() {
+        // Two unconfirmed stretches at the end: the message holds until both are gone.
+        val two = Bench().listening("Meet at noon.")
+        two.mic.partial("bring the")
+        two.mic.error(SpeechRecognizer.ERROR_NO_MATCH)
+        two.timers.last().run()
+        two.mic.ready()
+        two.mic.partial("blue one")
+        two.controller.stop()
+        two.mic.error(SpeechRecognizer.ERROR_NO_MATCH)
+        two.controller.undoLastSegment()
+        assertEquals(VoiceSessionState.INTERRUPTED to "VOICE_TAIL_UNCONFIRMED", two.state to two.now.errorCode)
+        two.controller.undoLastSegment()
+        assertEquals(VoiceSessionState.PAUSED to null, two.state to two.now.errorCode)
+        assertEquals("Meet at noon.", two.text)
+
+        // Why recognition stopped stays true whatever is dropped.
+        val failed = Bench().listening("Meet at noon.")
+        failed.mic.partial("bring the")
+        failed.mic.error(SpeechRecognizer.ERROR_NETWORK)
+        failed.controller.undoLastSegment()
+        assertEquals(VoiceSessionState.INTERRUPTED to "VOICE_NETWORK", failed.state to failed.now.errorCode)
+        assertEquals("Meet at noon.", failed.text)
+    }
+
+    @Test
+    fun insertDoesNotStopAgainForMarkedWordsTheUserAlreadySawAndSpokeOnFrom() {
+        val bench = Bench().listening()
+        bench.mic.partial("half heard")
+        bench.mic.error(SpeechRecognizer.ERROR_NO_MATCH)
+        assertEquals(VoiceSessionState.REARMING, bench.state)
+        bench.timers.last().run()
+        bench.mic.ready()
+        bench.controller.stop()
+        bench.mic.final("and the rest")
+        assertEquals(listOf("half heard and the rest"), bench.insertedTexts)
+        assertEquals(2, bench.inserted.single().draft.unconfirmedWords)
+
+        // From a still deck the marks are in view, so Insert takes the tail along.
+        val paused = Bench().listening()
+        paused.mic.partial("half heard")
+        paused.controller.pause()
+        paused.mic.final("")
+        assertEquals(VoiceSessionState.PAUSED, paused.state)
+        paused.controller.stop()
+        assertEquals(listOf("half heard"), paused.insertedTexts)
+
+        // Insert while the recognizer restarts after a silence has no more words to wait for.
+        val rearming = Bench().listening("One.")
+        rearming.mic.partial("two")
+        rearming.mic.error(SpeechRecognizer.ERROR_NO_MATCH)
+        rearming.controller.stop()
+        assertEquals("VOICE_TAIL_UNCONFIRMED", rearming.now.errorCode)
+        assertTrue(rearming.inserted.isEmpty())
+    }
+
+    // ---- A deck without words ----
+
+    private class Ending(
+        val name: String,
+        val how: VoiceEnd,
+        val code: String? = null,
+        val errors: List<String> = listOfNotNull(code),
+        val act: Bench.() -> Unit,
+    )
+
+    @Test
+    fun aDictationThatStopsWithoutWordsEnds() {
+        val endings = listOf(
+            Ending("paused before the recognizer was ready", VoiceEnd.NO_WORDS) { controller.start(); controller.pause() },
+            Ending("paused, silence", VoiceEnd.NO_WORDS) { listening(); controller.pause(); mic.error(SpeechRecognizer.ERROR_NO_MATCH) },
+            Ending("paused while the recognizer restarts", VoiceEnd.NO_WORDS) { listening(); mic.final(null); controller.pause() },
+            Ending("typing before the recognizer was ready", VoiceEnd.NO_WORDS) { controller.start(); controller.setAside() },
+            Ending("typing, empty final", VoiceEnd.NO_WORDS) { listening(); controller.setAside(); mic.final("") },
+            Ending("typing, no answer", VoiceEnd.ERROR, "VOICE_STOP_TIMEOUT") { listening(); controller.setAside(); timers.last().run() },
+            Ending("typing, recognizer error", VoiceEnd.ERROR, "VOICE_CLIENT") {
+                listening(); controller.setAside(); mic.error(SpeechRecognizer.ERROR_CLIENT)
+            },
+            Ending("error while listening", VoiceEnd.ERROR, "VOICE_NETWORK") { listening(); mic.error(SpeechRecognizer.ERROR_NETWORK) },
+            Ending("insert, silence", VoiceEnd.ERROR, "VOICE_NO_MATCH") { listening(); controller.stop(); mic.error(SpeechRecognizer.ERROR_NO_MATCH) },
+            Ending("keyboard destroyed", VoiceEnd.NO_WORDS) { listening(); controller.destroy() },
+            Ending("undo of the only words, paused", VoiceEnd.CANCELED) {
+                listening("one"); controller.pause(); mic.final(""); controller.undoLastSegment()
+            },
+            Ending("undo of the only words, after an error", VoiceEnd.CANCELED, errors = listOf("VOICE_SERVER")) {
+                listening("one"); mic.error(SpeechRecognizer.ERROR_SERVER); controller.undoLastSegment()
+            },
+        )
+        for (ending in endings) {
+            val bench = Bench().also(ending.act)
+            assertEquals(ending.name, VoiceSessionState.IDLE, bench.state)
+            assertFalse(ending.name, bench.now.hasAnyText)
+            assertEquals(ending.name, listOf(ending.how to ending.code), bench.ends)
+            assertEquals(ending.name, ending.errors, bench.errors)
+            assertTrue(ending.name, bench.inserted.isEmpty())
+        }
+    }
+
+    @Test
+    fun aDeckThatHoldsWordsOrStillListensStays() {
+        // Nothing heard yet, but the microphone is open or about to reopen.
+        val silent = Bench().listening()
+        assertEquals(VoiceSessionState.LISTENING, silent.state)
+        silent.mic.error(SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+        assertEquals(VoiceSessionState.REARMING, silent.state)
+
+        // Undo of the only words goes on listening for others.
+        val again = Bench().listening("one")
+        assertTrue(again.controller.undoLastSegment())
+        assertEquals(VoiceSessionState.LISTENING, again.state)
+        assertFalse(again.controller.undoLastSegment())
+
+        // Undo while last words may still arrive waits for them.
+        val finishing = Bench().listening("one")
+        finishing.controller.pause()
+        finishing.controller.undoLastSegment()
+        finishing.mic.final("two")
+        assertEquals("two", finishing.text)
+
+        for (stop in listOf<Bench.() -> Unit>({ controller.pause() }, { controller.setAside() })) {
+            val bench = Bench().listening("one")
+            bench.stop()
+            bench.mic.final("")
+            assertEquals(VoiceSessionState.PAUSED, bench.state)
+            assertEquals("one", bench.text)
+            assertTrue(bench.ends.isEmpty())
+        }
+    }
+
+    // ---- Set aside, brought back, shown again ----
+
+    @Test
+    fun aDraftSetAsideByTypingWaitsUntilItIsBroughtBack() {
+        val bench = Bench().listening("one two")
+        bench.mic.partial("three")
+        bench.controller.setAside()
+        assertEquals("the last words are asked for, not cut off", 1 to 0, bench.mic.stopped to bench.mic.canceled)
+        assertTrue(bench.now.setAside && bench.now.targetChanged)
+        bench.mic.final("three four")
+        assertEquals(VoiceSessionState.PAUSED, bench.state)
+        assertTrue(bench.now.setAside)
+        assertEquals("one two three four", bench.text)
+
+        // Every further key asks again: nothing changes, so nothing is saved or drawn again.
+        val before = bench.snapshots.size
+        repeat(3) { bench.controller.setAside() }
+        assertEquals(before, bench.snapshots.size)
+
+        bench.controller.bringBack()
+        assertFalse(bench.now.setAside)
+        assertTrue("it still goes in only through Insert here", bench.now.targetChanged)
+        assertEquals(VoiceSessionState.PAUSED, bench.state)
+
+        // Speaking on brings it back as well.
+        bench.controller.setAside()
+        assertTrue(bench.controller.resume())
+        assertFalse(bench.now.setAside)
+        assertTrue(bench.now.targetChanged)
+    }
+
+    @Test
+    fun aFieldChangeWhileInsertingPausesWithTheLastWords() {
+        val bench = Bench().listening("start")
+        bench.controller.stop()
+        bench.controller.setAside()
+        assertEquals(0, bench.mic.canceled)
+        bench.mic.final("end")
+        assertEquals(VoiceSessionState.PAUSED, bench.state)
+        assertTrue(bench.now.targetChanged)
+        assertEquals("start end", bench.text)
+        assertTrue("Nothing reaches the new field without Insert here", bench.inserted.isEmpty())
+
+        // Insert here, tapped while the words of a set-aside draft are still coming, waits for them;
+        // a key after that tap sets the draft aside once more.
+        for (keyAfterInsert in listOf(false, true)) {
+            val late = Bench().listening("start")
+            late.controller.setAside()
+            late.controller.stop()
+            if (keyAfterInsert) late.controller.setAside()
+            late.mic.final("end")
+            assertEquals(if (keyAfterInsert) emptyList() else listOf("start end"), late.insertedTexts)
+        }
+    }
+
+    @Test
+    fun aDraftIsShownPausedWithoutTheMicrophone() {
+        val bench = Bench()
+        val words = listOf(VoiceSegment("words from"), VoiceSegment("before", confirmed = false))
+        assertTrue(bench.controller.showPaused(words, VoiceDraftOrigin.RECOVERED, timing = null))
+        assertEquals(VoiceSessionState.PAUSED, bench.state)
+        assertEquals(VoiceDraftOrigin.RECOVERED, bench.now.origin)
+        assertTrue(bench.now.targetChanged)
+        assertFalse(bench.now.setAside)
+        assertEquals(words, bench.now.segments)
+        assertNull("nobody knows how long it took", bench.now.timing)
+        assertTrue(bench.mics.isEmpty())
+
+        // Words on the deck are never replaced.
+        assertFalse(bench.controller.showPaused(listOf(VoiceSegment("other")), VoiceDraftOrigin.LAST_DICTATION, timing = null))
+        assertFalse(bench.controller.start())
+        assertEquals(words, bench.now.segments)
+
+        // Speaking on makes it an ordinary dictation, of a length still unknown.
+        assertTrue(bench.controller.resume())
+        bench.mic.ready()
+        bench.mic.segment("and after")
+        assertEquals(VoiceDraftOrigin.DICTATED, bench.now.origin)
+        assertNull(bench.now.timing)
+
+        bench.controller.cancel()
+        assertTrue(bench.controller.start())
+        assertTrue(bench.now.segments.isEmpty())
+        assertEquals(VoiceDraftOrigin.DICTATED, bench.now.origin)
+    }
+
+    @Test
+    fun aDictationInWhichNothingWasSaidGivesWayToTheLastOne() {
+        val last = listOf(VoiceSegment("said before"))
+        val bench = Bench().listening()
+        assertTrue(bench.controller.showPaused(last, VoiceDraftOrigin.LAST_DICTATION, timing = null))
+        assertEquals(1, bench.mic.canceled)
+        assertEquals(listOf(VoiceEnd.NO_WORDS to null), bench.ends)
+        assertEquals("said before", bench.text)
+        // The recognizer that was closed for it can no longer add words.
+        bench.mic.partial("late")
+        bench.mic.final("late")
+        assertEquals("said before", bench.text)
+
+        // One word on its way is enough to keep the dictation.
+        val speaking = Bench().listening()
+        speaking.mic.partial("new")
+        assertFalse(speaking.controller.showPaused(last, VoiceDraftOrigin.LAST_DICTATION, timing = null))
+        assertEquals(VoiceSessionState.LISTENING, speaking.state)
+    }
+
+    @Test
+    fun aDictationSetAsideBeforeAnyWordGivesWayToANewOne() {
+        val bench = Bench().listening()
+        bench.controller.setAside()
+        val old = bench.mic
+        assertTrue(bench.controller.start())
+        assertEquals(listOf(VoiceEnd.NO_WORDS to null), bench.ends)
+        old.final("late")
+        assertEquals(VoiceSessionState.STARTING, bench.state)
+        assertFalse(bench.now.setAside || bench.now.targetChanged || bench.now.hasAnyText)
+
+        // One with words, or on an open deck, is never replaced.
+        val keeps = listOf<Bench.() -> Unit>(
+            { listening("one"); controller.setAside() },
+            { listening(); mic.partial("on"); controller.setAside() },
+            { listening() },
+            { listening(); controller.pause() },
+        )
+        for (keep in keeps) {
+            val kept = Bench().also(keep)
+            val before = kept.now
+            assertFalse(kept.controller.start())
+            assertEquals(before, kept.now)
+            assertTrue(kept.ends.isEmpty())
+        }
+    }
+
+    // ---- Listening, pausing, inserting ----
+
+    @Test
+    fun aSessionStitchesSegmentsRearmsOnSilenceAndInsertsOnlyWhenAsked() {
+        val bench = Bench().listening("First sentence.", "very very good")
+        val sid = bench.controller.activeSessionId
+        assertEquals("First sentence. Very very good", bench.text)
+
+        // A long silence restarts the recognizer instead of ending the session.
+        bench.mic.error(SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+        assertEquals(VoiceSessionState.REARMING, bench.state)
+        bench.timers.removeLast().run()
+        assertEquals(2, bench.mics.size)
+        bench.mic.ready()
+        bench.mic.final("third part")
+        assertEquals(VoiceSessionState.REARMING, bench.state)
+        assertEquals(3, bench.now.segments.size)
+
+        assertTrue(bench.controller.undoLastSegment())
+        assertEquals(listOf("First sentence.", "Very very good"), bench.now.segments.map { it.text })
+
+        bench.controller.pause()
+        assertEquals(VoiceSessionState.PAUSED, bench.state)
+        assertTrue(bench.controller.resume())
+        bench.mic.ready()
+        assertTrue(bench.inserted.isEmpty())
+        bench.controller.stop()
+        bench.mic.final("final thought.")
+        assertEquals(listOf("First sentence. Very very good final thought."), bench.insertedTexts)
+        assertEquals(sid, bench.inserted.single().sessionId)
+        assertEquals(VoiceSessionState.IDLE, bench.state)
+        assertTrue(bench.errors.isEmpty() && bench.ends.isEmpty())
+    }
+
+    @Test
+    fun aSentenceThatGoesOnAfterAPauseKeepsOnlyItsOwnCapitals() {
+        // The recognizer starts every segment with a capital, whatever came before the pause.
+        val text = { segments: Array<String> -> Bench().listening(*segments).text }
+        assertEquals("We walked to the store and bought milk.", text(arrayOf("We walked to", "The store", "And bought milk.")))
+        assertEquals("First, then we left.", text(arrayOf("First,", "Then we left.")))
+        assertEquals("We met Anna in Paris and I left.", text(arrayOf("We met", "Anna in", "Paris and", "I left.")))
+        // After a sentence end the next segment starts a new one, with or without the recognizer's capital.
+        assertEquals("We left. Then it rained. And stopped.", text(arrayOf("We left.", "Then it rained.", "and stopped.")))
+
+        // Also for words that never got their final result, whose marks still cover just them.
+        val cut = Bench().listening("We walked to")
+        cut.mic.partial("The store")
+        cut.controller.pause()
+        cut.mic.error(SpeechRecognizer.ERROR_NO_MATCH)
+        assertEquals("We walked to the store", cut.text)
+        assertEquals(listOf("the store"), cut.now.draft.unconfirmed.map { cut.text.substring(it) })
+
+        // Speaking on from words shown again goes on in their sentence.
+        val again = Bench()
+        assertTrue(again.controller.showPaused(listOf(VoiceSegment("We walked to")), VoiceDraftOrigin.RECOVERED, timing = null))
+        assertTrue(again.controller.resume())
+        again.mic.ready()
+        again.mic.segment("The store")
+        assertEquals("We walked to the store", again.text)
+
+        // The first word waits for Insert, which knows the text before the cursor.
+        assertEquals("Then we left", text(arrayOf("Then we left")))
+        assertEquals("then we left", text(arrayOf("then we left")))
+    }
+
+    @Test
+    fun insertBeforeAnythingIsShownAsksForTheWordsInsteadOfCanceling() {
+        val bench = Bench()
+        assertTrue(bench.controller.start())
+        bench.controller.stop()
+        assertEquals(1 to 0, bench.mic.stopped to bench.mic.canceled)
+        assertTrue(bench.controller.isListening)
+        bench.mic.final("quick phrase")
+        assertEquals(listOf("quick phrase"), bench.insertedTexts)
+        assertFalse(bench.controller.isListening)
+    }
+
+    @Test
+    fun aSecondTapWhileFinalizingWaitsForTheSameLastWords() {
+        for (firstTap in listOf<Bench.() -> Unit>({ controller.stop() }, { controller.pause() })) {
+            val bench = Bench().listening("one")
+            bench.mic.partial("tw")
+            bench.firstTap()
+            bench.controller.stop()
+            assertEquals(VoiceSessionState.FINISHING, bench.state)
+            assertEquals(1 to 0, bench.mic.stopped to bench.mic.canceled)
+            assertTrue(bench.inserted.isEmpty())
+            bench.mic.final("two")
+            assertEquals(listOf("one two"), bench.insertedTexts)
+        }
+    }
+
+    @Test
+    fun aTimeoutKeepsTheDraftUnsentAndAStaleOneDoesNothing() {
+        val bench = Bench().listening("one")
+        val sid = bench.controller.activeSessionId
+        bench.controller.stop()
+        val firstTimeout = bench.timers.last()
+        bench.controller.pause()
+        bench.mic.final("two")
+        assertEquals(VoiceSessionState.PAUSED, bench.state)
+        assertTrue(bench.controller.resume())
+        bench.mic.ready()
+        bench.controller.stop()
+        assertEquals(sid, bench.controller.activeSessionId)
+        firstTimeout.run()
+        assertEquals(VoiceSessionState.FINISHING, bench.state)
+
+        bench.timers.last().run()
+        assertTrue("Nothing is inserted without the last words", bench.inserted.isEmpty())
+        assertEquals(VoiceSessionState.INTERRUPTED, bench.state)
+        assertEquals("VOICE_STOP_TIMEOUT", bench.now.errorCode)
+        assertEquals(listOf("VOICE_STOP_TIMEOUT"), bench.errors)
+        assertEquals("one two", bench.text)
+        bench.controller.stop()
+        assertEquals(listOf("one two"), bench.insertedTexts)
+        bench.timers.forEach(Runnable::run)
+        assertEquals(VoiceSessionState.IDLE, bench.state)
+        assertEquals(1, bench.inserted.size)
+    }
+
+    @Test
+    fun anErrorBeforeListeningKeepsTheWordsWithoutARestartLoop() {
+        val bench = Bench().listening()
+        bench.mic.final("kept text")
+        bench.timers.removeLast().run()
+        bench.mic.error(SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+        assertEquals(VoiceSessionState.INTERRUPTED, bench.state)
+        assertTrue("a recognizer that never listened is not restarted", bench.timers.isEmpty())
+        assertEquals("kept text", bench.text)
+        bench.controller.stop()
+        assertEquals(listOf("kept text"), bench.insertedTexts)
+
+        // Nor is one that ends every pass at once, without listening and without words.
+        val ends = listOf<Bench.() -> Unit>({ mic.final(null) }, { mic.listener.onEndOfSegmentedSession() })
+        for (end in ends) {
+            val idle = Bench()
+            assertTrue(idle.controller.start())
+            idle.end()
+            assertTrue(idle.timers.isEmpty())
+            assertEquals(listOf(VoiceEnd.ERROR to "VOICE_NO_MATCH"), idle.ends)
+
+            val later = Bench().listening("kept text")
+            later.mic.final(null)
+            later.timers.removeLast().run()
+            later.end()
+            assertTrue(later.timers.isEmpty())
+            assertEquals(VoiceSessionState.INTERRUPTED to "kept text", later.state to later.text)
+        }
+
+        // Words prove that it listened, also when it never said so.
+        val quiet = Bench()
+        assertTrue(quiet.controller.start())
+        quiet.mic.final("one")
+        assertEquals(VoiceSessionState.REARMING, quiet.state)
+        quiet.timers.last().run()
+        quiet.mic.final("two")
+        assertEquals(VoiceSessionState.REARMING to "one two", quiet.state to quiet.text)
+    }
+
+    @Test
+    fun lateCallbacksOfAnEarlierRecognizerAreIgnored() {
+        val bench = Bench().listening()
+        val old = bench.mic
+        bench.controller.cancel()
+        assertEquals("cancel ends silently, though the recognizer answers it with an error", emptyList<String>(), bench.errors)
+        assertEquals(listOf(VoiceEnd.CANCELED to null), bench.ends)
+        bench.listening()
+        old.ready()
+        old.partial("stale partial")
+        old.segment("stale segment")
+        old.final("stale final")
+        old.error(SpeechRecognizer.ERROR_SERVER)
+        assertEquals(VoiceSessionState.LISTENING, bench.state)
+        assertFalse(bench.now.hasAnyText)
+        bench.controller.stop()
+        bench.mic.final("fresh final")
+        assertEquals(listOf("fresh final"), bench.insertedTexts)
+        assertTrue(bench.errors.isEmpty())
+    }
+
+    @Test
+    fun aRecognizerThatCannotRunIsReportedOnce() {
+        val unavailable = Bench().apply { available = false }
+        assertFalse(unavailable.controller.start())
+        assertEquals(listOf("VOICE_SERVICE_UNAVAILABLE"), unavailable.errors)
+
+        val throwing = Bench().apply { onStart = { throw IllegalStateException("binder dead") } }
+        assertFalse(throwing.controller.start())
+        assertEquals(listOf("VOICE_START_FAILED"), throwing.errors)
+
+        // It reports an error and then throws from the same call: one failure, not two.
+        val both = Bench().apply {
+            onStart = {
+                it.error(SpeechRecognizer.ERROR_SERVER)
+                throw IllegalStateException("after its own error")
+            }
+        }
+        assertFalse(both.controller.start())
+        assertEquals(listOf("VOICE_SERVER"), both.errors)
+        assertEquals(listOf(VoiceEnd.ERROR to "VOICE_SERVER"), both.ends)
+
+        val refusing = Bench().listening("words").apply { stopError = IllegalStateException("binder dead") }
+        refusing.controller.stop()
+        assertEquals(listOf("VOICE_STOP_FAILED"), refusing.errors)
+        assertEquals("words", refusing.text)
+        assertTrue(refusing.logs.any { "VOICE_STOP_FAILED err=IllegalStateException" in it })
+
+        val denied = Bench().apply { permission = false }
+        assertFalse(denied.controller.start())
+        assertEquals(listOf("VOICE_PERMISSION"), denied.errors)
+        assertTrue("no dictation began", denied.ends.isEmpty() && denied.snapshots.isEmpty())
+
+        // Permission withdrawn during a pause: the words stay.
+        val withdrawn = Bench().listening("words")
+        withdrawn.controller.pause()
+        withdrawn.mic.final("")
+        withdrawn.permission = false
+        assertFalse(withdrawn.controller.resume())
+        assertEquals(VoiceSessionState.INTERRUPTED, withdrawn.state)
+        assertEquals("words", withdrawn.text)
+    }
+
+    // ---- What is saved ----
+
+    @Test
+    fun theSavedDraftIsWhatTheDeckHoldsAndIsCompleteBeforeInsert() {
+        val bench = Bench()
+        val saved = { bench.snapshots.last().persistableDraft }
+        assertTrue(bench.controller.start())
+        assertNull(saved())
+        bench.mic.ready()
+        bench.mic.partial("not final")
+        assertNull(saved())
+        bench.mic.segment("only segment")
+        assertEquals(VoiceDraft("only segment"), saved())
+        bench.controller.undoLastSegment()
+        assertNull(saved())
+        bench.mic.segment("one")
+        bench.controller.stop()
+        bench.mic.final("two")
+        // The whole transcript in an active snapshot, then the ended session, which saves nothing.
+        assertEquals(listOf(VoiceDraft("one two"), null), bench.snapshots.takeLast(2).map { it.persistableDraft })
+        assertEquals(VoiceDraft("one two"), bench.inserted.single().draft)
+    }
+
+    @Test
+    fun theLastDictationShownAgainIsNotAnUnsentDraft() {
+        val bench = Bench()
+        val saved = { bench.snapshots.last().persistableDraft }
+        assertTrue(bench.controller.showPaused(listOf(VoiceSegment("sent before")), VoiceDraftOrigin.LAST_DICTATION, timing = null))
+        assertNull("a restart would bring it back as if it had never been inserted", saved())
+        // Speaking on makes one unsent dictation of the old words and the new.
+        assertTrue(bench.controller.resume())
+        bench.mic.ready()
+        bench.mic.segment("and more")
+        assertEquals(VoiceDraft("sent before and more"), saved())
+
+        val recovered = Bench()
+        assertTrue(recovered.controller.showPaused(listOf(VoiceSegment("never sent")), VoiceDraftOrigin.RECOVERED, timing = null))
+        assertEquals(VoiceDraft("never sent"), recovered.snapshots.last().persistableDraft)
+    }
+
+    @Test
+    fun wordsOfAWithheldFieldStayOnTheDeckAndOutOfTheSavedDraft() {
+        val bench = Bench().listening("one")
+        val saved = { bench.snapshots.last().persistableDraft }
+        // A number field takes over before the recognizer has finished the last words.
+        bench.controller.setAside()
+        bench.withheld = true
+        bench.mic.final("two")
+        assertEquals(VoiceDraft("one two"), saved())
+        assertTrue(bench.controller.resume())
+        bench.mic.ready()
+        bench.mic.segment("forty")
+        assertEquals(VoiceDraft("one two"), saved())
+        // And the other way round.
+        bench.controller.setAside()
+        bench.withheld = false
+        bench.mic.final("five")
+        assertEquals("one two forty five", bench.text)
+        assertEquals(VoiceDraft("one two"), saved())
+        assertTrue(bench.controller.resume())
+        bench.mic.ready()
+        bench.mic.segment("three")
+        assertEquals(VoiceDraft("one two three"), saved())
+        assertEquals(listOf("forty", "five"), bench.now.segments.filter { it.withheld }.map { it.text })
+    }
+
+    // ---- How long it took ----
+
+    @Test
+    fun listeningTimeCountsOnlyTheOpenMicrophone() {
+        val bench = Bench()
+        assertTrue(bench.controller.start())
+        bench.pass(300)
+        bench.mic.ready()
+        bench.pass(700)
+        bench.mic.partial("one")
+        bench.pass(1_000)
+        bench.mic.error(SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+        bench.pass(120)
+        bench.timers.last().run()
+        bench.pass(80)
+        bench.mic.ready()
+        bench.pass(2_000)
+        bench.controller.pause()
+        bench.pass(500)
+        bench.mic.final("two")
+        bench.pass(60_000)
+        assertTrue(bench.controller.resume())
+        bench.mic.ready()
+        bench.pass(3_000)
+        bench.controller.stop()
+        val stoppedAt = bench.wallMs
+        bench.pass(400)
+        bench.mic.final("three")
+        assertEquals(
+            VoiceTiming(
+                startedAtMs = 1_000_000L,
+                endedAtMs = stoppedAt,
+                listeningMs = 1_700 + 2_000 + 3_000,
+                firstWordMs = 1_000,
+                engine = "test_engine",
+            ),
+            bench.inserted.single().timing,
+        )
+    }
+
+    @Test
+    fun timingSaysWhatIsNotKnown() {
+        // The recognizer failed before it listened: no microphone time, and no time it closed.
+        val failed = Bench()
+        assertTrue(failed.controller.start())
+        failed.pass(200)
+        failed.mic.error(SpeechRecognizer.ERROR_NETWORK)
+        assertEquals(VoiceTiming(startedAtMs = 1_000_000L, engine = "test_engine"), failed.ended.single().timing)
+
+        // Listened, and nothing was said: no first word.
+        val silent = Bench().listening()
+        silent.pass(5_000)
+        silent.controller.cancel()
+        val timing = silent.ended.single().timing!!
+        assertEquals(5_000L, timing.listeningMs)
+        assertNull(timing.firstWordMs)
+
+        // A recognizer that shows nothing until an utterance is finished: that is when words appear.
+        val sparse = Bench().listening()
+        sparse.pass(2_500)
+        sparse.mic.segment("one")
+        assertEquals(2_500L, sparse.now.timing!!.firstWordMs)
+
+        // Words that go back on the deck keep their times.
+        val kept = Bench().listening("one")
+        kept.pass(1_000)
+        kept.controller.stop()
+        kept.mic.final("")
+        val finished = kept.inserted.single()
+        assertTrue(kept.controller.showPaused(finished.segments, finished.origin, finished.timing))
+        assertTrue(kept.controller.resume())
+        kept.mic.ready()
+        kept.pass(500)
+        kept.controller.stop()
+        kept.mic.final("two")
+        assertEquals(1_500L, kept.inserted.last().timing!!.listeningMs)
+        assertEquals(finished.timing!!.firstWordMs, kept.inserted.last().timing!!.firstWordMs)
+    }
+}
