@@ -54,6 +54,7 @@
             android:name=".SettingsActivity"
             android:exported="true"
             android:label="@string/settings_title"
+            android:launchMode="singleTop"
             android:windowSoftInputMode="adjustResize"
             android:theme="@style/Theme.McPheeKeyboard">
             <intent-filter>
@@ -66,12 +67,14 @@
             android:name=".clipboard.ClipboardHistoryActivity"
             android:exported="false"
             android:label="@string/clipboard_history_title"
+            android:autoRemoveFromRecents="true"
             android:theme="@style/Theme.McPheeKeyboard" />
 
         <activity
             android:name=".trainer.KeyboardTrainerActivity"
             android:exported="false"
             android:label="Keyboard Trainer"
+            android:autoRemoveFromRecents="true"
             android:windowSoftInputMode="adjustResize|stateVisible"
             android:theme="@style/Theme.McPheeKeyboard" />
 
@@ -95,6 +98,7 @@
             android:name=".image.HandwritingOutputActivity"
             android:exported="true"
             android:label="McPhee Handwritten PNG"
+            android:autoRemoveFromRecents="true"
             android:windowSoftInputMode="adjustResize"
             android:theme="@style/Theme.McPheeKeyboard">
             <intent-filter>

@@ -3566,12 +3566,18 @@ class KeyboardService :
 
     override fun onTrainDesign(design: PrefsStore.QwertyDesign) {
         recordUiTelemetry("layout_changer_train", "open", settingSummary = design.id)
-        val intent = Intent(this, KeyboardTrainerActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            putExtra(KeyboardTrainerActivity.EXTRA_LAYOUT_A, design.id)
-        }
-        runCatching { startActivity(intent) }
-            .onFailure { err -> Log.e(TAG, "OPEN_TRAINER_FAILED err=${err.javaClass.simpleName}", err) }
+        openOverTheApp(
+            Intent(this, KeyboardTrainerActivity::class.java)
+                .putExtra(KeyboardTrainerActivity.EXTRA_LAYOUT_A, design.id),
+        )
+    }
+
+    /**
+     * Opens a screen that closes to the app he types in, so in a task of its own: in the one that McPhee already has,
+     * Settings can lie open in the background, and would come up when the screen is closed.
+     */
+    private fun openOverTheApp(intent: Intent) {
+        startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK))
     }
 
     override fun onSelectHeightPreset(preset: PrefsStore.HeightPreset) {
@@ -5054,10 +5060,7 @@ class KeyboardService :
                 },
             ),
         )
-        val intent = Intent(this, HandwritingOutputActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        startActivity(intent)
+        openOverTheApp(Intent(this, HandwritingOutputActivity::class.java))
     }
 
     override fun onPngOpenSettings() {
@@ -5245,10 +5248,7 @@ class KeyboardService :
 
     override fun onOpenFullHistory() {
         if (!isUserUnlocked()) return
-        val intent = Intent(this, ClipboardHistoryActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        startActivity(intent)
+        openOverTheApp(Intent(this, ClipboardHistoryActivity::class.java))
     }
 
     override fun onInsertPhrase(phrase: PhraseItem) {

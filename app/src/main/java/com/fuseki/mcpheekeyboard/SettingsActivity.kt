@@ -207,17 +207,7 @@ class SettingsActivity : AppCompatActivity() {
         updateTelemetryStatus()
         updateWritingArchiveStatus()
 
-        if (intent?.getBooleanExtra(EXTRA_FOCUS_IMAGE_GEN, false) == true) {
-            scrollSettings.post {
-                val imgHeader = findViewById<View>(R.id.textImageGenSectionHeader)
-                scrollSettings.smoothScrollTo(0, imgHeader.top)
-            }
-        } else if (intent?.getBooleanExtra(EXTRA_FOCUS_AI, false) == true) {
-            scrollSettings.post {
-                val aiHeader = findViewById<View>(R.id.textAiSectionHeader)
-                scrollSettings.smoothScrollTo(0, aiHeader.top)
-            }
-        }
+        showRequestedSection()
         maybeRequestMicPermissionFromIntent(intent)
 
         scope.launch {
@@ -1874,7 +1864,18 @@ class SettingsActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        showRequestedSection()
         maybeRequestMicPermissionFromIntent(intent)
+    }
+
+    /** Scrolls to the part of the page that the intent names, if any. */
+    private fun showRequestedSection() {
+        val header = when {
+            intent.getBooleanExtra(EXTRA_FOCUS_IMAGE_GEN, false) -> R.id.textImageGenSectionHeader
+            intent.getBooleanExtra(EXTRA_FOCUS_AI, false) -> R.id.textAiSectionHeader
+            else -> return
+        }
+        scrollSettings.post { scrollSettings.smoothScrollTo(0, findViewById<View>(header).top) }
     }
 
     private fun maybeRequestMicPermissionFromIntent(sourceIntent: Intent?) {
