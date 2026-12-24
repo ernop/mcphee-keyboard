@@ -260,6 +260,7 @@ class VoiceDictationControllerTest {
             },
             Ending("error while listening", VoiceEnd.ERROR, "VOICE_NETWORK") { listening(); mic.error(SpeechRecognizer.ERROR_NETWORK) },
             Ending("insert, silence", VoiceEnd.ERROR, "VOICE_NO_MATCH") { listening(); controller.stop(); mic.error(SpeechRecognizer.ERROR_NO_MATCH) },
+            Ending("keyboard destroyed", VoiceEnd.NO_WORDS) { listening(); controller.destroy() },
             Ending("undo of the only words, paused", VoiceEnd.CANCELED) {
                 listening("one"); controller.pause(); mic.final(""); controller.undoLastSegment()
             },

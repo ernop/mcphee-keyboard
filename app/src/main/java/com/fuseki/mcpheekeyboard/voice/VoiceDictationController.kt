@@ -488,7 +488,7 @@ class VoiceDictationController internal constructor(
     fun destroy() {
         if (sessionState == VoiceSessionState.IDLE) return
         closeRecognizer()
-        emitSnapshot()
+        if (segments.isEmpty()) end(VoiceEnd.NO_WORDS) else emitSnapshot()
     }
 
     private fun beginRecognizerPass(isRearm: Boolean): Boolean {
