@@ -78,6 +78,10 @@ python3 scripts/score-typed-words.py --days 3
 # --truth: the words that were really meant; --against: word by word against another run's --candidates file)
 python3 scripts/replay-space.py --phone-words <copy of the phone's mcphee_personal_knowledge.db>
 
+# Fit the numbers by which Space chooses a word (app/src/main/assets/meant-word-rule.json) to the same words and
+# print how they do on days they do not come from; before that, read docs/KEYBOARD-VOCABULARY.md on fitting again
+python3 scripts/fit-meant-word.py --phone-words <the same> --truth <file of meant words> --later <day>
+
 # Re-run offline analysis against the latest pulled Android database
 python3 scripts/eval-telemetry.py eval/data/latest.db
 
