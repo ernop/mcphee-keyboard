@@ -431,22 +431,24 @@ class WhatTheKeyboardRememberedTest(RecordingTest):
 
 
 class CountsTest(RecordingTest):
-    def answer(self, written, row=(), known=True):
-        return {"written": written, "row": list(row), "known": known}
+    def judged(self, *answers, known=(), accepted=None):
+        """Each word of the recording with what Space writes for it, or (that, the suggestions shown)."""
+        cases = self.rebuild()
+        self.assertEqual(len(cases), len(answers))
+        return [replay.Judged(case, {"written": written, "row": row, "known": case.typed in known},
+                              (accepted or {}).get(case.typed, [case.meant]), None)
+                for case, (written, row) in zip(cases, (a if isinstance(a, tuple) else (a, []) for a in answers))]
 
     def test_how_often_space_writes_the_word_that_was_meant(self):
-        self.phone.open().type("cat teh kno ")
-        kept = self.rebuild()
-        found = replay.judge([(kept[0], self.answer("Cat")), (kept[1], self.answer("the", known=False)),
-                              (kept[2], self.answer("know", row=["know", "kno"], known=False))])["QWERTY"]["kept"]
-        self.assertEqual({"words": 3, "written": 1, "offered": 2, "typed_right": 3, "wrongly_changed": 2,
-                          "known_and_right": 1, "to_fix": 2}, {k: n for k, n in found.items() if n})
+        self.phone.open().type("cat teh kno wrng ")
+        judged = self.judged("Cat", "the", ("know", ["know", "kno"]), "wrong", known=["cat"], accepted={"wrng": ["wrong"]})
+        self.assertEqual({"words": 4, "written": 2, "with_its_capitals": 1, "offered": 3, "typed_right": 3, "wrongly_changed": 2,
+                          "known_and_right": 1, "to_fix": 2},
+                         {k: n for k, n in replay.judge(judged)["QWERTY"]["kept"].items() if n})
 
     def test_a_word_that_is_offered_is_priced_apart(self):
         self.phone.open().type("cst <<<<cat dpg <<<<dog ")
-        cases = self.rebuild()
-        answers = [self.answer("cst", row=["cat"]), self.answer("dig")]
-        found = replay.judge(list(zip(cases, answers)))["QWERTY"]["fixed_after"]
+        found = replay.judge(self.judged(("cst", ["cat"]), "dig"))["QWERTY"]["fixed_after"]
         self.assertEqual((1, 1), (found["to_fix_offered"], found["to_fix"]))
         self.assertEqual(0, found["typed_right"])
 
@@ -454,7 +456,7 @@ class CountsTest(RecordingTest):
         self.phone.open(build=150).type("teh ").corrects("teh", "the").type("cta ").corrects("cta", "cat").type("kno ok ")
         self.rebuild()
         words = self.typist.messages[0].words
-        found = replay.compare(list(zip(words, map(self.answer, ("the", "act", "know", "ok")))))
+        found = replay.compare([(word, {"written": written}) for word, written in zip(words, ("the", "act", "know", "ok"))])
         self.assertEqual({150: {"words": 4, "same": 2, "changed_then": 2, "changed_alike": 1, "changed_only_now": 1}},
                          {build: dict(n) for build, n in found.items()})
 
@@ -485,7 +487,7 @@ class CountsTest(RecordingTest):
         self.assertEqual({"ended by Enter": 1}, dict(covered["attempts_left_out"]))
 
 
-class WholeRunTest(RecordingTest):
+class RunTest(RecordingTest):
     def run_script(self, *args):
         """Runs the script with an app that always writes what was typed; returns (exit code, printed text)."""
         self.questions = []
@@ -509,6 +511,14 @@ class WholeRunTest(RecordingTest):
         self.phone.open(at=START + 24 * HOUR).type("wobblefish ")
         self.phone.close()
 
+    def words(self, *args):
+        """The lines that --candidates writes."""
+        path = self.folder / "words.jsonl"
+        self.run_script(*args, "--candidates", path)
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+class WholeRunTest(RunTest):
     def test_the_period_is_that_of_the_words(self):
         self.two_days()
         for period, words in (((), {"glimmerbox", "sta", "wobblefish"}), (("--since", "2026-12-21"), {"wobblefish"}),
@@ -541,6 +551,48 @@ class WholeRunTest(RecordingTest):
             with self.assertRaises(SystemExit):
                 self.run_script("--candidates", inside)
             self.assertFalse(inside.parent.exists() and inside.exists())
+
+
+class TheWordsThatWereMeantTest(RunTest):
+    """--truth: a file by someone who read the words."""
+
+    def truth(self, **by_typed):
+        """A file with these answers, for the words as --candidates names them; `None` stands for unclear."""
+        words = {word["typed"]: word for word in self.words()}
+        path = self.folder / "truth.jsonl"
+        path.write_text("".join(json.dumps({
+            "session": words[typed]["session"], "ts": words[typed]["ts"], "typed": typed, "accepted": accepted or [],
+            "kind": "slip" if accepted else "unclear"}) + "\n" for typed, accepted in by_typed.items()), encoding="utf-8")
+        return path
+
+    def test_the_file_goes_before_what_stood_there_in_the_end(self):
+        self.two_days()
+        truth = self.truth(wobblefish=["wobble-fish", "wabblefish"], sta=["sat", "Sta"], glimmerbox=None)
+        with truth.open("a", encoding="utf-8") as more:
+            more.write(json.dumps({"session": 1, "ts": 5, "typed": "zorp", "accepted": ["zorb"], "kind": "slip"}) + "\n")
+        _, printed = self.run_script("--truth", truth, "--json", self.folder / "counts.json")
+        counts = json.loads((self.folder / "counts.json").read_text(encoding="utf-8"))
+        classes = {kind: {name: n for name, n in cell.items() if n} for kind, cell in counts["classes"]["QWERTY"].items() if cell}
+        self.assertEqual({"kept": {"words": 1, "to_fix": 1},  # Space left a mistake, and nobody corrected it
+                          "fixed_after": {"words": 1, "written": 1, "offered": 1, "typed_right": 1, "known_and_right": 1}}, classes)
+        self.assertEqual({"by_file": {"slip": 2}, "by_final_text": 0, "lines_without_a_word": 1}, counts["judged"])
+        self.assertEqual(1, counts["coverage"]["words_left_out"]["unclear, says the file of meant words"])
+        self.assertIn("2 words are judged by the file of meant words (2 slip). 1 of its lines", printed)
+        self.assertEqual([(["sat", "Sta"], "slip"), (["wobble-fish", "wabblefish"], "slip")],
+                         [(word["accepted"], word["truth"]) for word in self.words("--truth", truth)])
+        self.assertEqual([(["glimmerbox"], None), (["sat"], None), (["wobblefish"], None)],
+                         [(word["accepted"], word["truth"]) for word in self.words()])
+
+    def test_a_faulty_line_stops_the_run_and_is_named_without_its_word(self):
+        word = {"session": 7, "ts": 8, "typed": "zorp", "accepted": ["zorb"], "kind": "slip"}
+        for lines, message in (([word, {**word, "kind": "right"}], "line 2: this word has a line already"),
+                               ([{**word, "kind": "typo"}], "session 7 at 8 needs a kind"),
+                               ([{**word, "accepted": []}], "session 7 at 8 needs a kind")):
+            path = self.folder / "truth.jsonl"
+            path.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, message) as found:
+                replay.read_truth(path)
+            self.assertNotIn("zor", str(found.exception))
 
 
 if __name__ == "__main__":

@@ -433,6 +433,63 @@ def run_kotlin(path: Path) -> Dict[int, dict]:
         return {answer["id"]: answer for answer in map(json.loads, lines)}
 
 
+# --- the words that were meant --------------------------------------------------------------------------
+
+# What a reader of the words can say about one of them in the file for --truth:
+#   right     the typed letters are the word that was meant
+#   slip      they hold a typing mistake
+#   keys      the right keys of a merged layout, which show other letters
+#   reworded  another word was put in its place later
+#   unclear   nobody can tell; the word is left out
+TRUTH_KINDS = ("right", "slip", "keys", "reworded", "unclear")
+WordId = Tuple[int, int, str]
+
+
+def id_of(case: typing_log.Case) -> WordId:
+    """What names a word in every file about it: its session, the time of the key or tap that ended it, and the
+    letters that were typed."""
+    return case.word.session, case.word.ts, case.typed
+
+
+def read_words(path: Path) -> Dict[WordId, dict]:
+    """The lines of a file about recorded words, by word."""
+    found: Dict[WordId, dict] = {}
+    with path.open(encoding="utf-8") as lines:
+        for number, line in enumerate(lines, 1):
+            row = json.loads(line)
+            row.pop("candidates", None)  # by far the most of what --candidates writes, and not needed here
+            word = row["session"], row["ts"], row["typed"]
+            if word in found:
+                raise ValueError(f"{path}, line {number}: this word has a line already")
+            found[word] = row
+    return found
+
+
+def read_truth(path: Path) -> Dict[WordId, dict]:
+    """The file for --truth."""
+    truth = read_words(path)
+    for (session, ts, _), row in truth.items():
+        if row["kind"] not in TRUTH_KINDS or (row["kind"] != "unclear" and not row["accepted"]):
+            raise ValueError(f"{path}: the word of session {session} at {ts} needs a kind out of {', '.join(TRUTH_KINDS)}, "
+                             "and an accepted word unless it is unclear")
+    return truth
+
+
+class Judged(NamedTuple):
+    """A word with the answer of today's code, and every word that counts as right for it."""
+    case: typing_log.Case
+    answer: dict
+    accepted: List[str]
+    truth: Optional[str]  # the kind in the file for --truth; None when the word that stood there in the end counts
+
+    def right(self, text: str) -> bool:
+        """Capitals and the form of an apostrophe aside."""
+        return any(typing_log.same_word(text, word) for word in self.accepted)
+
+    def right_with_capitals(self, text: str) -> bool:
+        return text.replace("\u2019", "'") in [word.replace("\u2019", "'") for word in self.accepted]
+
+
 # --- what repairs cost ----------------------------------------------------------------------------------
 
 # What a repair costs: the seconds a word takes longer than one typed right, as medians (some of these
@@ -511,21 +568,20 @@ def repair_prices(messages: List[typing_log.Message], cases: List[typing_log.Cas
 # --- judging --------------------------------------------------------------------------------------------
 
 
-def judge(cases: List[Tuple[typing_log.Case, dict]]) -> Dict[str, Dict[str, Counter[str]]]:
-    """By family and class: how many words, how often Space writes the one that was meant (capitals and the
-    form of an apostrophe aside), how often it is that word or a suggestion shown for the typed letters,
-    and how often letters that were right are changed, in all and when they are a word the keyboard knows;
-    and the repairs the rest would need."""
+def judge(judged: List[Judged]) -> Dict[str, Dict[str, Counter[str]]]:
+    """By family and class: how many words, how often Space writes the one that was meant, how often it is that
+    word or a suggestion shown for the typed letters, and how often letters that were right are changed, in all
+    and when they are a word the keyboard knows; and the repairs the rest would need."""
     found: Dict[str, Dict[str, Counter[str]]] = {
         family: {kind: collections.Counter() for kind in typing_log.CLASSES} for family in FAMILIES}
-    for case, answer in cases:
+    for word in judged:
+        case, answer = word.case, word.answer
         cell = found[case.word.board.family][case.kind]
-        same = functools.partial(typing_log.same_word, case.meant)
-        written, right = same(answer["written"]), same(case.typed)
-        offered = written or any(map(same, answer["row"]))
+        written, right = word.right(answer["written"]), word.right(case.typed)
+        offered = written or any(map(word.right, answer["row"]))
         cell["words"] += 1
         cell["written"] += written
-        cell["with_its_capitals"] += answer["written"].replace("\u2019", "'") == case.meant.replace("\u2019", "'")
+        cell["with_its_capitals"] += word.right_with_capitals(answer["written"])
         cell["offered"] += offered
         cell["typed_right"] += right
         cell["wrongly_changed"] += right and not written
@@ -573,7 +629,7 @@ def share(count: int, of: int) -> str:
     return f"{count / of:6.1%}" if of else "     -"
 
 
-def report(found, prices, agreement, covered) -> dict:
+def report(found, prices, agreement, covered, truth) -> dict:
     """Prints the tables; returns the seconds of repair for 100 words by family, None where unknown."""
     if agreement:
         print("Today's code, knowing what the recorded build knew, against what that build did at Space:")
@@ -609,7 +665,11 @@ def report(found, prices, agreement, covered) -> dict:
     print(*(f"  {n:6} {why}" for why, n in covered["words_left_out"].most_common()), sep="\n")
     print(f"{sum(covered['attempts_left_out'].values())} attempts never ended as a word:")
     print(*(f"  {n:6} {why}" for why, n in covered["attempts_left_out"].most_common()), sep="\n")
-    print("The word that was meant is the one that stood there in the end: a wrong one nobody noticed counts as meant.")
+    if truth["by_file"] or truth["lines_without_a_word"]:
+        kinds = ", ".join(f"{n} {kind}" for kind, n in truth["by_file"].most_common())
+        print(f"{sum(truth['by_file'].values())} words are judged by the file of meant words ({kinds or 'none'}). "
+              f"{truth['lines_without_a_word']} of its lines are about no word that can be judged.")
+    print(f"{truth['by_final_text']} words are judged by what stood there in the end: a wrong one nobody noticed counts as meant.")
     return seconds
 
 
@@ -626,15 +686,16 @@ def private_file(text: str) -> Path:
     return path
 
 
-def dump(path: Path, cases: List[Tuple[typing_log.Case, dict]]) -> None:
+def dump(path: Path, judged: List[Judged]) -> None:
     """One line for each word: what was pressed, what was meant and everything the Space check weighed."""
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as out:
-        for case, answer in cases:
+        for case, answer, accepted, truth in judged:
             word = case.word
             out.write(json.dumps({
                 "class": case.kind, "family": word.board.family, "layout": word.board.name, "build": word.build,
-                "session": word.session, "ts": word.ts, "typed": case.typed, "meant": case.meant, "boundary": word.boundary,
+                "session": word.session, "ts": word.ts, "typed": case.typed, "meant": case.meant, "accepted": accepted,
+                "truth": truth, "boundary": word.boundary,
                 "previous": answer["previous"], "before": case.before, "taken_back": sorted(word.taken_back),
                 "presses": [{"x": p.x, "y": p.y, "ts": p.ts, "slid": p.slid, "chosen": p.chosen} for p in case.presses],
                 "centers": dict(zip("abcdefghijklmnopqrstuvwxyz", answer["centers"])),
@@ -655,15 +716,24 @@ def main() -> int:
     parser.add_argument("--until", type=moment, help="... and before this one")
     parser.add_argument("--compare-from", type=int, default=COMPARE_FROM, metavar="BUILD",
                         help="Compare the replay with what the builds from this one on wrote")
+    parser.add_argument("--truth", type=Path, metavar="FILE", help="The words that were really meant, as JSON lines: "
+                        '{"session": 1, "ts": 2, "typed": "teh", "accepted": ["the"], "kind": "slip"}, with the first three as '
+                        f"in the file of --candidates, and the kind one of {', '.join(TRUTH_KINDS)}. A word that is not in it "
+                        "is judged by what stood there in the end")
     parser.add_argument("--json", type=Path, help="Write the counts here; they hold no words")
     parser.add_argument("--candidates", type=private_file,
                         help="Write every word with all the check weighed for it here: private text")
     args = parser.parse_args()
 
+    truth = read_truth(args.truth) if args.truth else {}
     recording = typing_log.load(args.phone_db)
     boards = Boards(recording)
     typist = typing_log.rebuild(recording, boards.of_session)
     cases, left_out = typing_log.cases_of(typist.messages)
+    lines_without_a_word = len(truth.keys() - set(map(id_of, cases)))
+    meant = {id(case): truth.get(id_of(case), {"accepted": [case.meant], "kind": None}) for case in cases}
+    left_out += [(case.word, "unclear, says the file of meant words") for case in cases if meant[id(case)]["kind"] == "unclear"]
+    cases = [case for case in cases if meant[id(case)]["kind"] != "unclear"]
 
     def in_period(ts: int) -> bool:
         return (args.since is None or ts >= args.since) and (args.until is None or ts < args.until)
@@ -681,17 +751,20 @@ def main() -> int:
         path = Path(temp) / "input.jsonl"
         replay.write(path, candidates=args.candidates is not None)
         answers = run_kotlin(path)
-    judged = [(case, answers[number]) for number, case in asked.items()]
+    judged = [Judged(case, answers[number], meant[id(case)]["accepted"], meant[id(case)]["kind"])
+              for number, case in asked.items()]
     found, prices = judge(judged), repair_prices(typist.messages, cases)
     agreement = compare([(word, answers[number]) for number, word in spaces.items()])
     unfinished = [attempt for attempt in typist.unfinished if in_period(attempt[0])]
     covered = coverage(words, list(asked.values()), left_out, unfinished)
-    seconds = report(found, prices, agreement, covered)
+    kinds = collections.Counter(word.truth for word in judged)
+    by = {"by_final_text": kinds.pop(None, 0), "by_file": kinds, "lines_without_a_word": lines_without_a_word}
+    seconds = report(found, prices, agreement, covered, by)
     if args.candidates:
         dump(args.candidates, judged)
     if args.json:
         counts = {"since_ms": args.since, "until_ms": args.until, "classes": found, "repairs": prices,
-                  "repair_seconds_for_100_words": seconds, "agreement": agreement, "coverage": covered,
+                  "repair_seconds_for_100_words": seconds, "agreement": agreement, "coverage": covered, "judged": by,
                   "sessions_left_out": recording.left_out}
         args.json.parent.mkdir(parents=True, exist_ok=True)
         args.json.write_text(json.dumps(counts, indent=1) + "\n", encoding="utf-8")
