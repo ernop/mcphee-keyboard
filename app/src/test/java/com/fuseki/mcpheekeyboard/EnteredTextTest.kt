@@ -27,6 +27,23 @@ class EnteredTextTest {
     }
 
     @Test
+    fun theEditorsOwnLineBreakBeforeTheFirstWordIsNotEntered() {
+        // Empty this field reads "", with text in it "\ntext".
+        val field = FakeField()
+        fun typeFirst(letter: String) {
+            field.commit(letter, seen = false)
+            field.app("\n" + letter)
+        }
+        typeFirst("o")
+        field.type("ne\ntwo")
+        field.app("")
+        assertEquals(listOf("\none\ntwo"), field.left)
+        typeFirst("b")
+        field.type("ye")
+        assertEquals("a line break inside the text stays", measured("one\ntwo\nbye"), field.end())
+    }
+
+    @Test
     fun aSessionOnADraftEntersOnlyWhatItAdds() {
         val field = FakeField("see you")
         field.type(" soon")

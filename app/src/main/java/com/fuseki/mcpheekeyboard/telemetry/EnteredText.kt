@@ -189,8 +189,9 @@ internal class EnteredText(private val startedAt: Mark) {
     /** An edit shows in the first or the second reading after it; [over] was not needed to explain the first. */
     private fun overdue(over: Long, sent: Long): Long = over.coerceIn(0L, sent)
 
+    /** Line breaks at a piece's ends are left out: some editors add one before the first word themselves. */
     private fun piecesOf(content: Content): List<String> =
-        runs(content.text, content.marks, OURS).filter { it.isNotBlank() }
+        runs(content.text, content.marks, OURS).filter { it.isNotBlank() }.map { it.trim('\n') }
 
     private companion object {
         const val OURS = '+'
