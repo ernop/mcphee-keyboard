@@ -522,6 +522,7 @@ class KeyboardService :
         }
         voiceController = VoiceDictationController(
             context = this,
+            isOrdinaryWord = ::isOrdinaryDictatedWord,
             callback = object : VoiceDictationController.Callback {
                 override fun onVoiceSessionChanged(snapshot: VoiceSessionSnapshot) {
                     voiceSession = snapshot
@@ -3515,6 +3516,10 @@ class KeyboardService :
     private fun voiceDeckMode(): VoiceDeckMode =
         VoiceDeckPlanner.mode(shownVoiceSession(), prefsStore.showSuggestionRow)
 
+    /** Until the word list has loaded no word counts as ordinary, and each keeps the capital it came with. */
+    private fun isOrdinaryDictatedWord(word: String): Boolean =
+        SharedHunspellCache.loaded?.let { VoiceTextFormatter.isOrdinaryWord(word, it.dict2026) } == true
+
     /** One row per dictation, however it ended: counts and times, and none in number or private fields. */
     private fun recordVoiceDictation(
         dictation: VoiceSessionSnapshot,
@@ -3726,9 +3731,7 @@ class KeyboardService :
             spokenText = spoken,
             textBeforeCursor = before,
             appendTrailingSpace = TextEditPlanner.shouldAppendTrailingSpace(after),
-            isOrdinaryWord = { word ->
-                SharedHunspellCache.loaded?.let { VoiceTextFormatter.isOrdinaryWord(word, it.dict2026) } == true
-            },
+            isOrdinaryWord = ::isOrdinaryDictatedWord,
         )
         val operationId = TelemetryIds.newOperationId("voice")
         val inFlightCarets = pendingExpectedSelections.toSet()

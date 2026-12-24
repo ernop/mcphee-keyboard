@@ -80,7 +80,7 @@ class VoiceTextFormatterTest {
         val draft = VoiceTextFormatter.joinSegments(
             listOf(
                 VoiceSegment("First sentence."),
-                VoiceSegment(" very very good ", confirmed = false),
+                VoiceSegment(" Very very good ", confirmed = false),
                 VoiceSegment("  "),
                 VoiceSegment(", and more"),
                 VoiceSegment("last bit", confirmed = false),

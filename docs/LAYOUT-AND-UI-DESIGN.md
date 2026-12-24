@@ -110,8 +110,9 @@ suggestion row, and shows notices and errors on its status line.
   repeat them, and they stay available as the last dictation (`Last`, on a deck without words) until the
   next insert replaces it. Undo is offered when the read shows the words.
 - **Without words** a dictation that stops ends, and its deck closes.
-- **Capitals and spaces:** the recognizer starts every transcript with a capital. Inside a sentence an
-  ordinary first word loses it; names, `I` and words that can also be a name keep it.
+- **Capitals and spaces:** the recognizer starts every transcript with a capital, also one that goes on
+  after a pause. Inside a sentence an ordinary first word loses it; names, `I` and words that can also
+  be a name keep it.
 - **Measurement:** each dictation adds one row of counts and times, never words, to `voice_dictations`
   (schema v9, columns described at `VoiceDictationTable`), and none in password, number or no-learning
   fields. Speaking speed is `word_count * 60000.0 / listening_ms`.

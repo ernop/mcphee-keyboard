@@ -82,22 +82,33 @@ object VoiceTextFormatter {
         for (segment in segments) {
             val words = segment.text.trim()
             if (words.isEmpty()) continue
-            val before = text.toString()
-            val follows = before.isNotEmpty()
-            if (follows && SwipeTextHelper.needsLeadingSpace(before) && words[0] !in ",.!?;:") text.append(' ')
+            if (SwipeTextHelper.needsLeadingSpace(text.toString()) && words[0] !in ",.!?;:") text.append(' ')
             val start = text.length
-            text.append(if (follows && shouldCapitalizeAfter(before)) capitalizeFirst(words) else words)
+            text.append(words)
             if (!segment.confirmed) unconfirmed.add(start until text.length)
         }
         return VoiceDraft(text.toString(), unconfirmed)
     }
 
     /**
+     * [words] with their first letter as [textBefore] asks for: a capital at the start of a field or
+     * sentence, and inside a sentence none, because the recognizer gives one to the first word of
+     * every transcript. A word keeps it there unless [isOrdinaryWord] says it has none of its own.
+     */
+    fun caseFirstWord(words: String, textBefore: String, isOrdinaryWord: (String) -> Boolean): String {
+        val first = words.takeWhile { it.isLetter() || it in APOSTROPHES }
+        return when {
+            shouldCapitalizeAfter(textBefore) -> words.replaceFirstChar { it.titlecase(Locale.US) }
+            isInsideSentence(textBefore) && first.drop(1).none { it.isUpperCase() } &&
+                isOrdinaryWord(first.lowercase(Locale.US).replace('\u2019', '\'')) -> words.replaceFirstChar { it.lowercase(Locale.US) }
+            else -> words
+        }
+    }
+
+    /**
      * Formats [spokenText] for clean insertion after [textBeforeCursor]:
      * - Trims outer whitespace.
-     * - Capitalizes the leading letter when at the start of a field or sentence.
-     * - Inside a sentence, takes back the capital the recognizer gives the first word of every
-     *   transcript, when [isOrdinaryWord] says the word has none of its own.
+     * - Gives the leading letter the case [caseFirstWord] says.
      * - Prepends a space when the text before needs separation.
      * - Appends a trailing space so the user can keep typing or speaking immediately.
      */
@@ -109,17 +120,10 @@ object VoiceTextFormatter {
     ): String {
         val words = spokenText.trim()
         if (words.isEmpty()) return ""
-        val first = words.takeWhile { it.isLetter() || it in APOSTROPHES }
-        val cased = when {
-            shouldCapitalizeAfter(textBeforeCursor) -> capitalizeFirst(words)
-            isInsideSentence(textBeforeCursor) && first.drop(1).none { it.isUpperCase() } &&
-                isOrdinaryWord(first.lowercase(Locale.US).replace('\u2019', '\'')) -> words.replaceFirstChar { it.lowercase(Locale.US) }
-            else -> words
-        }
         val needsSpace = SwipeTextHelper.needsLeadingSpace(textBeforeCursor) || endsWithLooseDash(textBeforeCursor)
         val leading = if (needsSpace) " " else ""
         val trailing = if (appendTrailingSpace) " " else ""
-        return leading + cased + trailing
+        return leading + caseFirstWord(words, textBeforeCursor, isOrdinaryWord) + trailing
     }
 
     /**
@@ -132,8 +136,6 @@ object VoiceTextFormatter {
             (word in functionWords || !dictionary.hasCapitalizedForm(word))
         return ordinary(lower) || ordinary(lower.substringBefore('\''))
     }
-
-    private fun capitalizeFirst(words: String): String = words.replaceFirstChar { it.titlecase(Locale.US) }
 
     /**
      * The text before the cursor stops in the middle of a sentence: at a word, a comma or a
@@ -223,16 +225,20 @@ class VoiceDictationController internal constructor(
     private val cancelDelay: (Runnable) -> Unit = {},
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     private val elapsedMs: () -> Long = { System.nanoTime() / 1_000_000L },
+    private val isOrdinaryWord: (String) -> Boolean = { false },
 ) {
 
-    constructor(context: Context, callback: Callback) : this(context, callback, Handler(Looper.getMainLooper()))
+    /** [isOrdinaryWord] as in [VoiceTextFormatter.caseFirstWord]. */
+    constructor(context: Context, isOrdinaryWord: (String) -> Boolean, callback: Callback) :
+        this(context, isOrdinaryWord, callback, Handler(Looper.getMainLooper()))
 
     // A Handler removes only the callbacks it posted itself, so posting and removal share one.
-    private constructor(context: Context, callback: Callback, handler: Handler) : this(
+    private constructor(context: Context, isOrdinaryWord: (String) -> Boolean, callback: Callback, handler: Handler) : this(
         factory = AndroidVoiceEngineFactory(context),
         callback = callback,
         scheduleDelay = { delayMs, r -> handler.postDelayed(r, delayMs) },
         cancelDelay = { r -> handler.removeCallbacks(r) },
+        isOrdinaryWord = isOrdinaryWord,
     )
 
     interface Callback {
@@ -562,16 +568,23 @@ class VoiceDictationController internal constructor(
             return
         }
         noteFirstWords()
-        segments.add(VoiceSegment(words))
-        latestPartial = ""
+        addSegment(words, confirmed = true)
         logInfo("VOICE_SEGMENT sid=$currentSessionId segs=${segments.size} chars=${words.length}")
     }
 
     /** Words that were shown and will get no final result stay, marked, for the user to keep or drop. */
     private fun keepPartial() {
-        if (latestPartial.isEmpty()) return
-        segments.add(VoiceSegment(latestPartial, confirmed = false))
-        logWarn("VOICE_WORDS_UNCONFIRMED sid=$currentSessionId segs=${segments.size} chars=${latestPartial.length}")
+        val words = latestPartial
+        if (words.isEmpty()) return
+        addSegment(words, confirmed = false)
+        logWarn("VOICE_WORDS_UNCONFIRMED sid=$currentSessionId segs=${segments.size} chars=${words.length}")
+    }
+
+    /** The first segment keeps the recognizer's capital until Insert, which knows the text before the cursor. */
+    private fun addSegment(words: String, confirmed: Boolean) {
+        val before = VoiceTextFormatter.joinSegments(segments).text
+        val cased = if (before.isEmpty()) words else VoiceTextFormatter.caseFirstWord(words, before, isOrdinaryWord)
+        segments.add(VoiceSegment(cased, confirmed))
         latestPartial = ""
     }
 

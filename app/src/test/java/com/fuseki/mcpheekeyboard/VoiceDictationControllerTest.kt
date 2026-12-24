@@ -11,6 +11,7 @@ import com.fuseki.mcpheekeyboard.voice.VoiceRecognizerListener
 import com.fuseki.mcpheekeyboard.voice.VoiceSegment
 import com.fuseki.mcpheekeyboard.voice.VoiceSessionSnapshot
 import com.fuseki.mcpheekeyboard.voice.VoiceSessionState
+import com.fuseki.mcpheekeyboard.voice.VoiceTextFormatter
 import com.fuseki.mcpheekeyboard.voice.VoiceTiming
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -104,6 +105,7 @@ class VoiceDictationControllerTest {
             cancelDelay = {},
             clockMs = { wallMs },
             elapsedMs = { upMs },
+            isOrdinaryWord = { VoiceTextFormatter.isOrdinaryWord(it, TestLexiconAssets.dict2026Hunspell) },
         )
         val now: VoiceSessionSnapshot get() = controller.snapshot()
         val state: VoiceSessionState get() = now.state
@@ -143,7 +145,8 @@ class VoiceDictationControllerTest {
                 val bench = Bench().listening(*earlier.toTypedArray())
                 bench.mic.partial("and then some")
                 bench.end()
-                val expected = earlier.map { VoiceSegment(it) } + VoiceSegment("and then some", confirmed = false)
+                val tail = if (earlier.isEmpty()) "and then some" else "And then some"
+                val expected = earlier.map { VoiceSegment(it) } + VoiceSegment(tail, confirmed = false)
                 assertEquals("$name after $earlier", expected, bench.now.segments)
                 assertEquals("$name: saved with its mark", bench.now.draft, bench.snapshots.last().persistableDraft)
                 assertEquals("$name: marked words", 3, bench.now.draft.unconfirmedWords)
@@ -430,7 +433,7 @@ class VoiceDictationControllerTest {
         assertEquals(3, bench.now.segments.size)
 
         assertTrue(bench.controller.undoLastSegment())
-        assertEquals(listOf("First sentence.", "very very good"), bench.now.segments.map { it.text })
+        assertEquals(listOf("First sentence.", "Very very good"), bench.now.segments.map { it.text })
 
         bench.controller.pause()
         assertEquals(VoiceSessionState.PAUSED, bench.state)
@@ -443,6 +446,37 @@ class VoiceDictationControllerTest {
         assertEquals(sid, bench.inserted.single().sessionId)
         assertEquals(VoiceSessionState.IDLE, bench.state)
         assertTrue(bench.errors.isEmpty() && bench.ends.isEmpty())
+    }
+
+    @Test
+    fun aSentenceThatGoesOnAfterAPauseKeepsOnlyItsOwnCapitals() {
+        // The recognizer starts every segment with a capital, whatever came before the pause.
+        val text = { segments: Array<String> -> Bench().listening(*segments).text }
+        assertEquals("We walked to the store and bought milk.", text(arrayOf("We walked to", "The store", "And bought milk.")))
+        assertEquals("First, then we left.", text(arrayOf("First,", "Then we left.")))
+        assertEquals("We met Anna in Paris and I left.", text(arrayOf("We met", "Anna in", "Paris and", "I left.")))
+        // After a sentence end the next segment starts a new one, with or without the recognizer's capital.
+        assertEquals("We left. Then it rained. And stopped.", text(arrayOf("We left.", "Then it rained.", "and stopped.")))
+
+        // Also for words that never got their final result, whose marks still cover just them.
+        val cut = Bench().listening("We walked to")
+        cut.mic.partial("The store")
+        cut.controller.pause()
+        cut.mic.error(SpeechRecognizer.ERROR_NO_MATCH)
+        assertEquals("We walked to the store", cut.text)
+        assertEquals(listOf("the store"), cut.now.draft.unconfirmed.map { cut.text.substring(it) })
+
+        // Speaking on from words shown again goes on in their sentence.
+        val again = Bench()
+        assertTrue(again.controller.showPaused(listOf(VoiceSegment("We walked to")), VoiceDraftOrigin.RECOVERED, timing = null))
+        assertTrue(again.controller.resume())
+        again.mic.ready()
+        again.mic.segment("The store")
+        assertEquals("We walked to the store", again.text)
+
+        // The first word waits for Insert, which knows the text before the cursor.
+        assertEquals("Then we left", text(arrayOf("Then we left")))
+        assertEquals("then we left", text(arrayOf("then we left")))
     }
 
     @Test
