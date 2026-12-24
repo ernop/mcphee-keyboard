@@ -521,6 +521,32 @@ class TapWordSuggesterTest {
         assertTrue("Expected 'haooening' -> 'happening' auto-commit", haooening.firstOrNull()?.autoCommit == true)
     }
 
+    @Test
+    fun theWeighedCandidatesAreTheOnesSpaceChoosesFrom() {
+        val fresh = TapWordSuggester.fromAssets(en30kText, bigramsText, TestLexiconAssets.lexiconFilter)
+        for (typed in listOf("dictor", "haooening", "teh", "lsg")) {
+            val points = typed.map { fresh.calibratedKeyCenterForTest(it) }
+            val weighed = fresh.weighForBoundary(
+                rawWord = typed, previousWord = null, tapPoints = points, profile = "standard", sessionReverted = emptySet(),
+                recentContextWords = emptySet(), leadingCapsAreAutomatic = false, prefixClause = null, grammarScorer = null,
+                presses = emptyList(), boundary = " ",
+            )
+            val chosen = fresh.suggestForBoundary(typed, tapPoints = points).first()
+            val ranked = weighed.filter { it.place != null }.sortedBy { it.place }
+            assertEquals(chosen.word, ranked.first().word)
+            assertTrue(ranked.first().isKnown && ranked.first().mayCommit)
+            assertEquals(ranked, ranked.sortedWith(compareBy({ it.tier }, { it.score })))
+
+            // The typed letters come first: no word, and pressed exactly where they are.
+            val own = weighed.first()
+            assertEquals(typed, own.word)
+            assertTrue(own.sameKeys)
+            assertFalse(own.isKnown)
+            assertNull(own.languageBits)
+            assertEquals(0f, own.touchBits!!, 1e-4f)
+        }
+    }
+
     companion object {
         private lateinit var en30kText: String
         private lateinit var bigramsText: String

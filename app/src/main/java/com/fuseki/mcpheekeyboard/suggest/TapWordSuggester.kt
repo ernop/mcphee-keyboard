@@ -497,6 +497,115 @@ class TapWordSuggester private constructor(
         presses = presses,
     )
 
+    /** A word one lookup weighed, with the parts of its score. */
+    internal class WeighedCandidate(
+        val word: String,
+        val kind: TapSuggestion.Kind,
+        /** Null for the typed letters: when a lookup path offers them too, they come again among the candidates. */
+        val score: Float?,
+        /** What the word costs in this context, whatever was pressed; null for an unknown word or more than two words. */
+        val languageBits: Float?,
+        /** What the presses' distances from its letters cost; null when their numbers differ or a press is unknown. */
+        val touchBits: Float?,
+        val rank: Int?,
+        /** Its letters are on the pressed keys. */
+        val sameKeys: Boolean,
+        val isKnown: Boolean,
+        val isPersonName: Boolean,
+        /** From the fixed list of contractions and common slips. */
+        val isCurated: Boolean,
+        val mayCommit: Boolean,
+        /** Ranked by this first, then by score; null when it was not ranked, as names the name rules leave out. */
+        val tier: Int?,
+        /** Where that put it, 0 first. */
+        val place: Int?,
+    )
+
+    /**
+     * What [suggestForBoundary] weighs for the same arguments: the typed letters first, then every
+     * candidate. Only the typed letters, or nothing, when the lookup answers without weighing.
+     * For tests and the replay of recorded typing.
+     */
+    internal fun weighForBoundary(
+        rawWord: String,
+        previousWord: String?,
+        tapPoints: List<SwipePoint?>?,
+        profile: String,
+        sessionReverted: Set<String>,
+        recentContextWords: Set<String>,
+        leadingCapsAreAutomatic: Boolean,
+        prefixClause: String?,
+        grammarScorer: ((prefix: String, suffix: String, candidates: List<String>) -> FloatArray?)?,
+        presses: List<TapStreamBuffer.Entry>,
+        boundary: String,
+    ): List<WeighedCandidate> = ArrayList<WeighedCandidate>().also { weighed ->
+        suggestInternal(
+            rawWord = rawWord,
+            previousWord = previousWord,
+            tapPoints = tapPoints,
+            profile = profile,
+            sessionReverted = sessionReverted,
+            recentContextWords = recentContextWords,
+            maxResults = 1,
+            leadingCapsAreAutomatic = leadingCapsAreAutomatic,
+            boundary = boundary,
+            includeCompletions = false,
+            includeRealWordNeighbors = false,
+            prefixClause = prefixClause,
+            suffixClause = null,
+            grammarScorer = grammarScorer,
+            autoShorthand = true,
+            presses = presses,
+            weighed = weighed,
+        )
+    }
+
+    private fun weigh(
+        word: String,
+        cand: ScoredCand?,
+        sameKeys: Boolean,
+        tier: Int?,
+        place: Int?,
+        tapPoints: List<SwipePoint?>?,
+        ctx: ScoreCtx,
+        overlay: UserOverlay,
+    ): WeighedCandidate {
+        val parts = word.replace('\u2019', '\'').lowercase(Locale.US).split(' ')
+        val entries = parts.map { entryByLower[it] }
+        val single = parts.singleOrNull()
+        val isKnown = parts.all { isKnownWord(it) }
+        val languageBits = when {
+            !isKnown -> null
+            single == null -> if (parts.size == 2 && null !in entries) pairPhraseScore(entries[0]!!, entries[1]!!, ctx) else null
+            single in overlay.customLowerToDisplay -> savedWordBits(single, ctx)
+            entries[0] != null -> lmBits(entries[0]!!.rank, entries[0]!!.wordId, single, ctx)
+            single in overlay.contactLowerToDisplay -> lmBits(CONTACT_NAME_RANK, -1, single, ctx)
+            else -> lmBits(EXTENDED_HUNSPELL_RANK, -1, single, ctx)
+        }
+        val letters = parts.joinToString("").filter { it in 'a'..'z' }
+        val touchBits = if (tapPoints != null && tapPoints.size == letters.length && null !in tapPoints) {
+            val distSq = buildTapDistSqTable(tapPoints, letters.length, ctx.cal)
+            letters.indices.sumOf { 2.6 * distSq[it * 26 + (letters[it] - 'a')] }.toFloat()
+        } else {
+            null
+        }
+        return WeighedCandidate(
+            word = word,
+            kind = cand?.kind ?: TapSuggestion.Kind.LITERAL,
+            score = cand?.score,
+            languageBits = languageBits,
+            touchBits = touchBits,
+            rank = entries.singleOrNull()?.rank,
+            sameKeys = sameKeys,
+            isKnown = isKnown,
+            isPersonName = cand?.isPersonName ?: (entries.singleOrNull()?.isPersonName == true),
+            isCurated = cand?.isCurated == true,
+            mayCommit = cand?.autoEligible == true,
+            tier = tier,
+            place = place,
+        )
+    }
+
     fun suggest(
         rawWord: String,
         previousWord: String? = null,
@@ -543,6 +652,7 @@ class TapWordSuggester private constructor(
         grammarScorer: ((prefix: String, suffix: String, candidates: List<String>) -> FloatArray?)?,
         autoShorthand: Boolean,
         presses: List<TapStreamBuffer.Entry>,
+        weighed: MutableList<WeighedCandidate>? = null,
     ): List<TapSuggestion> {
         if (rawWord.isEmpty() || maxResults <= 0) return emptyList()
 
@@ -624,6 +734,7 @@ class TapWordSuggester private constructor(
             overlay = overlay,
             cal = cal,
         )
+        weighed?.add(weigh(rawWord, null, true, null, null, tapPoints, ctx, overlay))
 
         val cands = LinkedHashMap<String, ScoredCand>(24)
         // The form accepts show for the word this typo is learned to mean (2b), whichever path offers that word.
@@ -1152,6 +1263,15 @@ class TapWordSuggester private constructor(
                         )
                     }
                 }
+            }
+        }
+
+        weighed?.let { out ->
+            val places = sorted.withIndex().associate { (place, cand) -> cand to place }
+            cands.values.mapTo(out) {
+                val place = places[it]
+                val tier = if (place == null) null else candidateTier(it)
+                weigh(it.display, it, it.isMergedExact || it.normLower == lower, tier, place, tapPoints, ctx, overlay)
             }
         }
 

@@ -255,6 +255,44 @@ boards with small keys; the phone's own corrections are not in the model; which 
 judged by the rule above on all the text; no mail was available, so the last row repeats the one
 before. The first result of 2026-12-23, which counted a reopened document four times, is withdrawn.
 
+## Replaying every recorded word
+
+`python3 scripts/replay-space.py --phone-words <copy of the phone's mcphee_personal_knowledge.db>` sends every
+word typed on the phone, with its recorded presses, through the app's Space check and says how often Space writes
+the word that was meant. That is the word that stood there in the end, so a wrong word nobody noticed counts as
+meant. The check knows what the keyboard knew when the session began: words and names saved by then, an import
+as of that morning, the learned model, touch calibration, the words before this one. `--since` and `--until` choose
+the days, so that a rule can be tuned on some and judged on others. `--json` writes the counts, which hold no words.
+`--candidates <file>` writes one line for each word with its presses, the key centers and every candidate with the
+parts of its score, for trying out rules without the app. That file is private text, so a path inside a git
+repository is refused. A run takes about half a minute.
+
+Words are counted by layout family (one key per letter, ten letter keys, other boards with merged keys) and by
+what happened to them (`CLASSES` in `scripts/recorded_typing.py`). A word whose letters were fixed before Space
+is replayed as if it had been typed on: the presses before the first deletion, then those for the rest of the
+word, and only where the slip leaves no doubt about the rest (`typed_on`). The script also measures how many
+seconds a repair costs and weighs the words that Space gets wrong now with it (method above `REPAIRS`).
+
+The first lines tell how far to trust the rest. They compare what the replay writes, knowing only what the phone
+knew, with what the recorded build wrote. On the recording of 2026-12-23 these agree for 1,160 of 1,207 words
+(96.1%) in builds 112, 134 and 187. The differences come from code changed since then: run with each build's own
+code, the replay agrees for 1,200, and the other 7 were typed while the keyboard held the names of contacts as
+lower-case words of the user. All but one of these words were typed on merged keys. More than half of the words
+typed with one key per letter come from builds 35 and 49. With their own code the replay agrees for 5,559 of
+5,611 (99.1%); 27 of the others are Spaces pressed inside a word, and those builds did not record the caret.
+
+Result of 2026-12-23 for all days, 11,093 words judged and 3,730 left out (the script gives the reasons):
+
+| Letter keys | Words | Space writes the word | or it is offered | Right letters changed | Known words changed | Repairs for 100 words |
+|---|---:|---:|---:|---:|---:|---:|
+| One per letter | 7,409 | 89.3% | 95.9% | 2.5% | 0.2% | 20.8 s |
+| Ten | 2,370 | 93.5% | 97.2% | 4.2% | 0.4% | 32.3 s |
+| Other merged keys | 1,314 | 90.6% | 97.5% | 1.6% | 0.1% | 25.4 s |
+
+With one key per letter, about 70 of the 96 kept words that Space would change now are typos nobody noticed (an
+AI agent's reading). "Known words changed" counts only typed letters that are a word the keyboard knows. Few
+repairs were timed on merged keys: on ten keys 163 taps and 23 second attempts.
+
 ## Words on keys that carry several letters
 
 A tap on a key with several letters types the same letter of that key whichever was meant (`h` for Astra's

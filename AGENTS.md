@@ -74,6 +74,9 @@ Run from the repository root:
 # Score the decoder on every word typed on the phone lately, including words outside the dictionaries
 python3 scripts/score-typed-words.py --days 3
 
+# Replay every recorded word through the Space check with its real presses (--since/--until: only some days)
+python3 scripts/replay-space.py --phone-words <copy of the phone's mcphee_personal_knowledge.db>
+
 # Re-run offline analysis against the latest pulled Android database
 python3 scripts/eval-telemetry.py eval/data/latest.db
 
