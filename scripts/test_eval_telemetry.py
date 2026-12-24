@@ -790,17 +790,17 @@ class TypingSpeedTests(unittest.TestCase):
             "swiped words: 1 | dictated text: 1 | more than one layout: 1", report)
         self.assertIn("[qwerty_classic] 62.5 wpm (no range from one session) | sessions=1", report)
 
-    def test_a_selection_the_editor_reported_is_no_key_event(self):
+    def test_what_the_editor_reported_is_no_key_event(self):
         typed = self.typed(self.TEXT)
-        reports = [(event, None) for event in sorted(word_evidence.SELECTION_EVENTS)]
+        reports = [(event, None) for event in sorted(word_evidence.EDITOR_EVENTS)]
         self.session([*typed[:12], ("pause", 1500), reports[0], ("pause", 1500), *typed[12:]])
         self.session([*typed[:18], *reports])  # 18 key events are too few, however many reports come in
         report = self.report()
         # 23 gaps of 0.2 s, and 2 s of the pause the report fell into.
         self.assertIn("[qwerty_classic] 45.5 wpm (no range from one session) | sessions=1", report)
         self.assertIn("fewer than 20 key events: 2", report)
-        self.assertIn(f"Selections the editor reported: {reports[0][0]}=2, ", report)
-        self.assertRegex(report, r"Key event types: (?!.*selection)")
+        self.assertIn(f"Selections and restarts the editor reported: {reports[0][0]}=2, ", report)
+        self.assertRegex(report, r"Key event types: (?!.*(selection|restart))")
 
     def test_a_session_that_only_deletes_typed_nothing(self):
         self.session([*self.typed("abc"), *[("backspace", "")] * 30])

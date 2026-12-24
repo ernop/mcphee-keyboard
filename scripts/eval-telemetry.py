@@ -32,7 +32,7 @@ from collections import Counter, defaultdict
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, SCRIPT_DIR)
-from word_evidence import SELECTION_EVENTS, correction_length_change, key_length_change, session_origin  # noqa: E402
+from word_evidence import EDITOR_EVENTS, correction_length_change, key_length_change, session_origin  # noqa: E402
 
 DEFAULT_MANIFEST_PATH = os.path.normpath(os.path.join(SCRIPT_DIR, "..", "eval", "layout-geometry.json"))
 
@@ -542,10 +542,10 @@ def analyze(
     all_session_count = len(sessions)
     sessions = [r for r in sessions if origin_by_session[r["id"]] == origin]
     key_events = in_origin(key_events)
-    # A selection the editor reported is stored among the key events but has no key behind it, so it
+    # What the editor reported is stored among the key events but has no key behind it, so it
     # is counted here and enters no figure about keys.
-    selection_reports = Counter(r["event_type"] for r in key_events if r["event_type"] in SELECTION_EVENTS)
-    key_events = [r for r in key_events if r["event_type"] not in SELECTION_EVENTS]
+    editor_reports = Counter(r["event_type"] for r in key_events if r["event_type"] in EDITOR_EVENTS)
+    key_events = [r for r in key_events if r["event_type"] not in EDITOR_EVENTS]
     corr_events = in_origin(corr_events)
     ui_events = in_origin(ui_events)
     draft_commits = in_origin(draft_commits)
@@ -604,8 +604,8 @@ def analyze(
         bks = key_types.get("backspace", 0)
         if taps > 0:
             print(f"Backspace-to-tap ratio: {bks}/{taps} ({100.0 * bks / taps:.1f}%)")
-    if selection_reports:
-        print("Selections the editor reported:", ", ".join(f"{k}={v}" for k, v in selection_reports.most_common()))
+    if editor_reports:
+        print("Selections and restarts the editor reported:", ", ".join(f"{k}={v}" for k, v in editor_reports.most_common()))
 
     has_repeat = "repeat_index" in key_cols
     if "duration_ms" in key_cols:

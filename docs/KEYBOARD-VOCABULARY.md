@@ -62,7 +62,7 @@ sent mail. Sent mail is whatever was fetched before;
 message, keeps separate sends distinct and ignores duplicate closing snapshots.
 
 `./scripts/pull-telemetry.sh` ends with `backfill-personal-dict.py --apply`, so every pull also
-updates the phone (`--no-word-sync` leaves it unchanged). The phone receives:
+updates the phone (`--copy-only` leaves it unchanged). The phone receives:
 
 - the accepted words, which replace those of the previous import. Words saved on the phone stay,
   and a word removed on the phone is not imported again unless it is saved there by hand.
@@ -115,7 +115,9 @@ in a number field), only the words the keyboard wrote in its sessions count:
   edit, or an echo it did not queue, which it cannot tell apart, noting whether it knew the field
   then, whether the caret is the one it knew (as a late echo's is), and whether the selection is one
   a move of its own set (a word-end move, a jump to an issue, a swipe alternative, dictation, a fix
-  or rewrite, selecting the whole field), since a user's selection at the same place reads the same.
+  or rewrite, selecting the whole field), since a user's selection at the same place reads the same,
+  and every restart of input in the same field, after which the app may show other text or another
+  caret without reporting a selection change.
   The token being typed then, or the next one if none is, does not count, even when the words known
   after it fit, since a paste can put the same letters back. This leaves out words next to the
   keyboard's own moves and words typed while it does not know the field (before its first read,

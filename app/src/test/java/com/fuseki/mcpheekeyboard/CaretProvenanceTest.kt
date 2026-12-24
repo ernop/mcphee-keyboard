@@ -62,9 +62,14 @@ class CaretProvenanceTest {
     @Test
     fun everyEditTicksTheClockAndTheRefreshChecksItAfterEachWait() {
         val text = service()
-        // Every edit goes through the counting connection; dropping what the keyboard knew ticks too.
+        // Every edit goes through the counting connection. Dropping what the keyboard knew is no edit:
+        // ticking there let a refresh that saw a selection discard a field check none replaced.
         assertTrue(body(text, "override fun getCurrentInputConnection()").contains("EditCountingInputConnection(target, fieldEdits)"))
-        assertTrue(body(text, "private fun invalidateLocalTypingState()").contains("fieldEdits.edited()"))
+        assertFalse(text.contains("fieldEdits.edited()"))
+        // A selection the keyboard did not make or expect advances the generation the checks compare.
+        val update = body(text, "override fun onUpdateSelection(")
+        val unqueued = update.indexOf("recordUnqueuedSelection(newSelStart, newSelEnd)\n            composingWord.finish")
+        assertTrue(unqueued >= 0 && update.indexOf("inputGeneration++", unqueued) > unqueued)
         val refresh = body(text, "private suspend fun runSuggestionRefresh()")
         val mark = refresh.indexOf("fieldEdits.mark()")
         val read = refresh.indexOf("withContext(icReadDispatcher)")
@@ -108,5 +113,63 @@ class CaretProvenanceTest {
         assertFalse(ticks { ic.getSelectedText(0) })
         assertFalse(ticks { ic.beginBatchEdit() })
         assertFalse(ticks { ic.endBatchEdit() })
+    }
+
+    @Test
+    fun everyBackgroundResultIsCheckedAgainstTheEditClockBeforeItIsShown() {
+        // Suggestions, the field check and auto-shift each read the field or a snapshot of it and
+        // publish later; an edit in between (a Writer rewrite at the same caret) makes them stale.
+        val text = service()
+        val checks = Regex("""\bgen(AtStart)? != inputGeneration[^\n]*""").findAll(text).map { it.value }.toList()
+        assertTrue(checks.size >= 8)
+        checks.forEach { assertTrue(it, it.contains("!fieldEdits.unchangedSince(editMark)")) }
+        // A running local scoring job keeps its handle, so the next schedule cancels it.
+        assertFalse(body(text, "private fun scheduleLocalSuggestionRefresh(").contains("refreshJob = null"))
+    }
+
+    @Test
+    fun theLastReadingStandsForTheFieldOnlyIfNoEditFollowedIt() {
+        // Closing after a same-length Writer rewrite at the same caret must read the field, not save
+        // what was read before the rewrite.
+        val close = body(service(), "private fun closeTelemetrySession(")
+        assertTrue(close.contains("val readingIsCurrent = fieldReadJob?.isActive != true && enteredText.isCurrent(editMeter.mark)"))
+        assertTrue(close.contains("if (allowCapture && ic != null && !readingIsCurrent) readFieldNow(ic)?.let(::observeField)"))
+    }
+
+    @Test
+    fun aRestartInTheSameFieldMakesEarlierResultsAndReadingsStale() {
+        // The host can change the text and restart input in the same field with no editor call from
+        // the keyboard; closing before the next check must then read the field.
+        val start = body(service(), "override fun onStartInput(")
+        val sameField = start.substring(start.indexOf("        } else {\n            // A restart in the same field"))
+            .substringBefore("clipboardRepository?.setAutomaticCaptureSuppressed")
+        assertTrue(sameField.contains("inputGeneration++"))
+        assertTrue(sameField.contains("resetAnalysisDedupe()"))
+        assertTrue("a read under way makes the last reading old", sameField.contains("readFieldSoon()"))
+    }
+
+    @Test
+    fun aRestartIsRecordedInTheSessionItInterruptsAndATypeChangeThenStartsANewOne() {
+        // The restart's doubt belongs to the session whose presses it separates, so it is recorded
+        // before a change of input type (whether the field capitalizes words) closes that session;
+        // the next session takes the new type. With no session open there is nothing to separate.
+        val start = body(service(), "override fun onStartInput(")
+        val restart = start.indexOf("recordKeyTelemetry(\"input_restart\"")
+        val closeOnChange = start.indexOf("closeTelemetrySession(currentInputConnection, closeReason = \"input_type_change\")")
+        val assign = start.indexOf("currentInputType = newInputType")
+        assertTrue(start.lastIndexOf("if (!fieldChanged && telemetrySessionOpen)", restart) >= 0)
+        assertTrue(restart in 0 until closeOnChange)
+        assertTrue(closeOnChange in 0 until assign)
+        assertEquals(1, Regex("""recordKeyTelemetry\("input_restart"""").findAll(start).count())
+    }
+
+    @Test
+    fun aProfileChangeEndsTheSessionThatRecordedTheOldProfile() {
+        val select = body(service(), "override fun onSelectProfile(")
+        val close = select.indexOf("closeTelemetrySession(currentInputConnection, closeReason = \"profile_change\")")
+        val assign = select.indexOf("currentProfile = nextProfile")
+        val open = select.indexOf("openTelemetrySessionIfNeeded(openReason = \"profile_change\")")
+        assertTrue(close in 0 until assign)
+        assertTrue(assign in 0 until open)
     }
 }
