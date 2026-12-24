@@ -89,13 +89,13 @@ object TrainerEngine {
         val wordsRight: Int = 0,
         /**
          * Words the decoder had to read, which are those typed to the end, and how many of them Space
-         * alone gives as the target has them, whatever suggestion was tapped.
+         * alone gives as the target has them, whatever was tapped or taken back after that.
          */
         val wordsDecoded: Int = 0,
         val wordsDecodedRight: Int = 0,
         /** Right words that a tapped suggestion put in place of what Space alone gives. */
         val fixesTapped: Int = 0,
-        /** Words of which only the beginning was typed and a tapped suggestion added the rest. */
+        /** Words of which only the beginning or nothing was typed and a tapped suggestion added the rest. */
         val completionsTapped: Int = 0,
         /** Characters of the final text, and the time from an item's first press to its last. */
         val characters: Int = 0,
@@ -432,7 +432,9 @@ object TrainerEngine {
         private val targetKeys = physicalSignature(item.target, keyOf)
         private val letterPresses = ArrayList<LetterPress>()
         private val deletedKeys = ArrayList<Char>()
+        /** Every typed word as the decoder first read it, with what stands there now. */
         private val finishedWords = ArrayList<TrainerLiveBridge.FinishedWord>()
+        private var typedSinceWord = false
         private var characterPresses = 0
         private var backspaceTaps = 0
         private var backspaceRepeats = 0
@@ -448,6 +450,7 @@ object TrainerEngine {
                 if (key.repeatIndex > 0) backspaceRepeats++ else backspaceTaps++
                 physicalSignature(textBeforeCaret.takeLast(1), keyOf).forEach(deletedKeys::add)
             }
+            if (key.keyCode == 0 || key.text.any { it.isLetterOrDigit() }) typedSinceWord = true
             if (key.text.isEmpty()) return
             characterPresses++
             val before = physicalSignature(textBeforeCaret, keyOf)
@@ -459,7 +462,38 @@ object TrainerEngine {
 
         fun onWord(word: TrainerLiveBridge.FinishedWord) {
             word.suggestionTapMs?.let(::onInputAt)
+            // With nothing typed since the last word, it is that word again and no new reading.
+            val last = finishedWords.lastOrNull()?.takeIf { !typedSinceWord && word.rawTyped.isNotEmpty() }
+            when (word.rawTyped) {
+                last?.committedText -> change(finishedWords.lastIndex, word.committedText, word.suggestionTapMs ?: last.suggestionTapMs)
+                // Backspace took the correction or the tapped suggestion back.
+                last?.rawTyped -> change(finishedWords.lastIndex, word.committedText, word.suggestionTapMs)
+                else -> addWord(word)
+            }
+        }
+
+        fun onReplacement(change: TrainerLiveBridge.ReplacedWord) {
+            onInputAt(change.tapMs)
+            val i = finishedWords.indexOfLast { it.committedText == change.from }
+            if (i >= 0) {
+                change(i, change.to, change.tapMs)
+            } else {
+                // A swiped word, of which the decoder's reading is what the swipe wrote.
+                addWord(
+                    TrainerLiveBridge.FinishedWord(
+                        change.runId, change.layoutId, change.from, change.from, change.to, emptyList(), change.tapMs,
+                    ),
+                )
+            }
+        }
+
+        private fun addWord(word: TrainerLiveBridge.FinishedWord) {
             finishedWords.add(word)
+            typedSinceWord = false
+        }
+
+        private fun change(i: Int, committedText: String, tapMs: Long?) {
+            finishedWords[i] = finishedWords[i].copy(committedText = committedText, suggestionTapMs = tapMs)
         }
 
         private fun onInputAt(ms: Long) {
@@ -471,12 +505,17 @@ object TrainerEngine {
         fun outcome(typedText: String, isVerifiedWord: (String) -> Boolean): ItemOutcome {
             val targetWords = item.target.split(' ')
             val typedWords = typedText.split(' ').filter { it.isNotEmpty() }
-            // How each word was last finished; null for a word no decoding touched, which stands as typed.
-            val finished = typedWords.map { w -> finishedWords.lastOrNull { bare(w) in it.committedText.split(' ') } }
+            // How each word was finished; null for a word no decoding touched, which stands as typed.
+            // Of equal words, the one finished last is the last in the text.
+            val unmatched = finishedWords.flatMap { end -> end.committedText.split(' ').map { it to end } }.toMutableList()
+            val finished = typedWords.asReversed().map { w ->
+                unmatched.indexOfLast { it.first == bare(w) }.takeIf { it >= 0 }?.let { unmatched.removeAt(it).second }
+            }.asReversed()
             val completed = finished.map { it != null && it.suggestionTapMs != null && isBeginning(it.rawTyped, it.committedText) }
             val decoded = typedWords.indices.filterNot { completed[it] }
             val bareTargets = targetWords.map(::bare)
-            fun replacedByTap(i: Int) = finished[i]?.takeIf { it.decoderWord != it.committedText }
+            /** How word [i] was finished, if another word stands there now than the decoder read. */
+            fun changed(i: Int) = finished[i]?.takeIf { it.decoderWord != it.committedText }
             val typingMs = firstInputMs?.let { lastInputMs - it } ?: 0L
             return ItemOutcome(
                 item = item,
@@ -486,8 +525,8 @@ object TrainerEngine {
                     words = targetWords.size,
                     wordsRight = countIn(targetWords, typedWords),
                     wordsDecoded = decoded.size,
-                    wordsDecodedRight = countIn(bareTargets, decoded.map { replacedByTap(it)?.decoderWord ?: bare(typedWords[it]) }),
-                    fixesTapped = countIn(bareTargets, decoded.filter { replacedByTap(it) != null }.map { bare(typedWords[it]) }),
+                    wordsDecodedRight = countIn(bareTargets, decoded.map { changed(it)?.decoderWord ?: bare(typedWords[it]) }),
+                    fixesTapped = countIn(bareTargets, decoded.filter { changed(it)?.suggestionTapMs != null }.map { bare(typedWords[it]) }),
                     completionsTapped = completed.count { it },
                     // Text that no timed press or tap produced has no speed.
                     characters = if (typingMs > 0L) typedText.length else 0,

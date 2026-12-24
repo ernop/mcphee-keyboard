@@ -150,6 +150,11 @@ class KeyboardTrainerActivity : AppCompatActivity(), TrainerLiveBridge.Listener 
         itemInput?.onWord(word)
     }
 
+    override fun onTrainerReplacement(change: TrainerLiveBridge.ReplacedWord) {
+        if (!isForCurrentItem(change.runId, change.layoutId)) return
+        itemInput?.onReplacement(change)
+    }
+
     private fun isForCurrentItem(runId: String, layoutId: String): Boolean =
         runId == activeRunId && layoutId == activePlan?.items?.getOrNull(activeItemIdx)?.design?.id
 

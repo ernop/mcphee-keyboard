@@ -290,6 +290,18 @@ class KeyboardService :
         )
     }
 
+    /** What Space alone would make of [word] at the caret, as the strip marks it. */
+    private fun automaticWordFor(word: String): String =
+        activeSuggestions.firstOrNull { it.autoCommit && prefsStore.autoCorrectEnabled }?.word ?: word
+
+    /** Reports a tap that puts [to] in place of [from], a word that stands in the field already. */
+    private fun publishTrainerReplacement(from: String, to: String) {
+        val spec = activeTrainerSpec ?: return
+        TrainerLiveBridge.publishReplacement(
+            TrainerLiveBridge.ReplacedWord(spec.runId, spec.design.id, from, to, tapMs = SystemClock.uptimeMillis()),
+        )
+    }
+
     private var runtimeState: McPheeRuntimeHolder.RuntimeState = McPheeRuntimeHolder.RuntimeState()
     private var latestAnalysis: McPheeAnalysis? = null
     private var latestBackwardFix: McPheeBackwardFix? = null
@@ -2174,7 +2186,7 @@ class KeyboardService :
         lastSwipeState = null
         publishTrainerWord(
             rawTyped = slice.word,
-            decoderWord = activeSuggestions.firstOrNull { it.autoCommit && prefsStore.autoCorrectEnabled }?.word ?: slice.word,
+            decoderWord = automaticWordFor(slice.word),
             committedText = suggestion.word,
             offered = offeredWords,
             suggestionTapMs = clickMonoMs,
@@ -2332,6 +2344,13 @@ class KeyboardService :
         val capitalized = slice.word.replaceFirstChar { it.titlecase(Locale.US) }
         if (capitalized == slice.word) return
 
+        publishTrainerWord(
+            rawTyped = slice.word,
+            decoderWord = automaticWordFor(slice.word),
+            committedText = capitalized,
+            offered = binding.offeredWords,
+            suggestionTapMs = SystemClock.uptimeMillis(),
+        )
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
@@ -2436,6 +2455,7 @@ class KeyboardService :
         // An alternative of the same length leaves the caret in place, so no selection update would expire the shadow.
         invalidateLocalTypingState()
 
+        publishTrainerReplacement(state.committedWord, word)
         if (state.wordStart != null && state.wordEnd != null) {
             val extracted = readExtractedText(ic)
             val currentText = extracted?.text?.toString()
@@ -2708,6 +2728,13 @@ class KeyboardService :
         val commit = (if (needsLeadingSpace) " " else "") + word + (if (addSpace) " " else "")
         val preCaret = snap.caret ?: currentKnownCollapsedCaret()
         val inFlightCarets = pendingExpectedSelections.toSet()
+        publishTrainerWord(
+            rawTyped = "",
+            decoderWord = "",
+            committedText = word,
+            offered = emptyList(),
+            suggestionTapMs = SystemClock.uptimeMillis(),
+        )
         refreshJob?.cancel()
         refreshJob = null
         inputGeneration++
@@ -2977,6 +3004,7 @@ class KeyboardService :
         tapStream.clear()
         invalidateLocalTypingState()
         advanceWordBoundary()
+        publishTrainerReplacement(expectedTail, merged)
         val mergeEdit = replaceAroundCaretVerified(
             ic,
             TextEditPlanner.ReplacementExpectation(
@@ -7874,6 +7902,7 @@ class KeyboardService :
             replacement = replacement,
             baseOffset = extracted.startOffset,
         )
+        if (plan != null) publishTrainerReplacement(expectedOriginal, replacement)
         if (plan == null) {
             Log.w(TAG, "Skipped stale McPhee span edit")
             scheduleAnalyze(delayMs = 0L)

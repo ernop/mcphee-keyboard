@@ -143,15 +143,23 @@ class TrainerEngineTest {
             override fun onTrainerWord(word: TrainerLiveBridge.FinishedWord) {
                 seen.add(word.committedText)
             }
+
+            override fun onTrainerReplacement(change: TrainerLiveBridge.ReplacedWord) {
+                seen.add(change.to)
+            }
         }
         val key = TrainerLiveBridge.KeyInput("tr_1", "compact_16_astra", 'h'.code, "h", repeatIndex = 0, downMs = 1L)
         val word = TrainerLiveBridge.FinishedWord("tr_1", "compact_16_astra", "heae", "hear", "hear", listOf("hear", "year"), null)
+        val change = TrainerLiveBridge.ReplacedWord("tr_1", "compact_16_astra", "hear", "year", tapMs = 2L)
+        fun publishAll() {
+            TrainerLiveBridge.publishKey(key)
+            TrainerLiveBridge.publishWord(word)
+            TrainerLiveBridge.publishReplacement(change)
+        }
         TrainerLiveBridge.register(listener)
-        TrainerLiveBridge.publishKey(key)
-        TrainerLiveBridge.publishWord(word)
+        publishAll()
         TrainerLiveBridge.unregister(listener)
-        TrainerLiveBridge.publishKey(key)
-        TrainerLiveBridge.publishWord(word)
-        assertEquals(listOf("h", "hear"), seen)
+        publishAll()
+        assertEquals(listOf("h", "hear", "year"), seen)
     }
 }

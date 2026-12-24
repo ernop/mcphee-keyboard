@@ -4,8 +4,9 @@ import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * In-process event bridge on which [com.fuseki.mcpheekeyboard.KeyboardService] reports every key
- * press and finished word of a verified trainer run to [KeyboardTrainerActivity]. Each report comes
- * before its edit reaches the field, so the listener still sees the text the press was made in.
+ * press, finished word and tapped replacement of a verified trainer run to [KeyboardTrainerActivity].
+ * Each report comes before its edit reaches the field, so the listener still sees the text the press
+ * was made in.
  */
 object TrainerLiveBridge {
 
@@ -26,6 +27,7 @@ object TrainerLiveBridge {
     data class FinishedWord(
         val runId: String,
         val layoutId: String,
+        /** Empty for a tapped prediction, of which nothing was typed. */
         val rawTyped: String,
         /** What Space alone makes of [rawTyped]: the decoder's own reading. */
         val decoderWord: String,
@@ -35,9 +37,19 @@ object TrainerLiveBridge {
         val suggestionTapMs: Long?,
     )
 
+    /** A tap that puts [to] in place of [from], which stood in the text already. */
+    data class ReplacedWord(
+        val runId: String,
+        val layoutId: String,
+        val from: String,
+        val to: String,
+        val tapMs: Long,
+    )
+
     interface Listener {
         fun onTrainerKey(key: KeyInput)
         fun onTrainerWord(word: FinishedWord)
+        fun onTrainerReplacement(change: ReplacedWord)
     }
 
     private val listeners = CopyOnWriteArrayList<Listener>()
@@ -56,5 +68,9 @@ object TrainerLiveBridge {
 
     fun publishWord(word: FinishedWord) {
         for (l in listeners) l.onTrainerWord(word)
+    }
+
+    fun publishReplacement(change: ReplacedWord) {
+        for (l in listeners) l.onTrainerReplacement(change)
     }
 }
