@@ -21,7 +21,7 @@ class WrittenWordsTest {
     fun theModelKeepsWhatTheImportKeepsFromTheSharedFixture() {
         val root = Json.parseToJsonElement(Files.readString(Path.of("../eval/written-words-fixture.json"))).jsonObject
         val builder = PersonalTypingModel.Builder { true }
-        val learned = LinkedHashMap<String, List<String?>>()
+        val learned = LinkedHashMap<String, Pair<String, List<String?>>>()
         val texts = ArrayList<String>()
         for (session in root.getValue("sessions").jsonArray.map { it.jsonObject }) {
             val sid = session.getValue("id").jsonPrimitive.long
@@ -46,10 +46,10 @@ class WrittenWordsTest {
                 val kept = text["kept"]?.jsonArray?.map { if (it is JsonNull) null else it.jsonPrimitive.content }
                 if (kept != null) {
                     // The import reads the same words from the text.
-                    val words = tokens(body)
+                    val words = tokens(body).map { it.lower }
                     assertEquals(body, kept.size, words.size)
                     kept.forEachIndexed { i, word -> if (word != null) assertEquals(body, word, words[i]) }
-                    learned[message] = kept
+                    learned[message] = body to kept
                 } else {
                     learned.remove(message)
                 }
@@ -58,21 +58,25 @@ class WrittenWordsTest {
         val model = builder.build()
         val words = HashMap<String, Int>()
         val pairs = HashMap<Pair<String, String>, Int>()
-        for (kept in learned.values) {
+        for ((text, kept) in learned.values) {
             kept.filterNotNull().forEach { words[it] = (words[it] ?: 0) + 1 }
-            kept.zipWithNext().forEach { (a, b) -> if (a != null && b != null) pairs[a to b] = (pairs[a to b] ?: 0) + 1 }
+            // A word counts after the one before it in its sentence when the keyboard wrote both, and as a first word.
+            for ((i, token) in tokens(text).withIndex()) {
+                if (kept[i] == null || (token.previous.isNotEmpty() && kept.getOrNull(i - 1) == null)) continue
+                val pair = token.previous to token.lower
+                pairs[pair] = (pairs[pair] ?: 0) + 1
+            }
         }
         assertTrue(words.size > 10)
-        for (word in texts.flatMap(::tokens).toSet()) {
-            assertEquals(word, words[word] ?: 0, model.unigramCount(word))
-        }
-        for (text in texts) {
-            for ((a, b) in tokens(text).zipWithNext()) assertEquals("$a $b", pairs[a to b] ?: 0, model.bigramCount(a, b))
+        assertEquals("a sentence that begins inside a text", 1, pairs["" to "gpt-6"])
+        for (token in texts.flatMap(::tokens).toSet()) {
+            assertEquals(token.lower, words[token.lower] ?: 0, model.uses(token.lower))
+            assertEquals("$token", pairs[token.previous to token.lower] ?: 0, model.bigramCount(token.previous, token.lower))
         }
     }
 
     private fun tokens(text: String) =
-        PersonalTypingModel.extractCleanTokensWithSurface(text, McPheeSpec.get().coreExclusionRegex).map { it.lower }
+        PersonalTypingModel.extractCleanTokensWithSurface(text, McPheeSpec.get().coreExclusionRegex)
 
     @Test
     fun aDocumentReopenedInManySessionsTeachesOnlyWhatWasTypedIntoIt() {
@@ -85,11 +89,11 @@ class WrittenWordsTest {
         }.build()
         val reopened = model { "today " }
         assertFalse("zorbix" in reopened.learnedWords)
-        assertEquals(0, reopened.unigramCount("notes"))
-        assertEquals(1, reopened.unigramCount("today"))
+        assertEquals(0, reopened.uses("notes"))
+        assertEquals(1, reopened.uses("today"))
         val typed = model { sid -> text(sid) }
         assertTrue("zorbix" in typed.learnedWords)
-        assertEquals(4, typed.unigramCount("notes"))
+        assertEquals(4, typed.uses("notes"))
     }
 
     @Test
@@ -99,7 +103,7 @@ class WrittenWordsTest {
             addWrite(1L, "world again")
             addSessionText("hello world again", 1L)
         }.build()
-        assertEquals(1, model.unigramCount("world"))
+        assertEquals(1, model.uses("world"))
         assertEquals(1, model.bigramCount("hello", "world"))
     }
 
@@ -109,7 +113,7 @@ class WrittenWordsTest {
             pressKeys(1L, "see you ")
             addSessionText("see pasted you", 1L)
         }.build()
-        assertEquals(1, model.unigramCount("you"))
+        assertEquals(1, model.uses("you"))
         assertEquals(0, model.bigramCount("pasted", "you"))
         assertEquals(0, model.bigramCount("see", "you"))
     }

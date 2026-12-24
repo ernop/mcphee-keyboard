@@ -26,6 +26,7 @@ import kotlin.math.ln
  */
 class PersonalTypingModel private constructor(
     private val unigramCounts: Map<String, Int>,
+    /** By the word before ([contextOf]), what followed it in the same sentence and how often. */
     private val bigramCounts: Map<String, Map<String, Int>>,
     private val charConfusions: IntArray, // 26 * 26: [typed * 26 + target]
     private val verifiedCorrections: Map<String, VerifiedCorrection>,
@@ -44,6 +45,24 @@ class PersonalTypingModel private constructor(
     val hasCollisionPreferences: Boolean get() = pairwiseCollisionStats.isNotEmpty()
 
     private val charConfusionTotal: Int = charConfusions.sum()
+
+    /** How often any word followed each of the words of [bigramCounts]. */
+    private val followed: Map<String, Int> = bigramCounts.mapValues { (_, next) -> next.values.sum() }
+
+    /** How often the user wrote [wordLower]. */
+    fun uses(wordLower: String): Int = unigramCounts[wordLower] ?: 0
+
+    /** The words written at least [times] times. */
+    fun usedAtLeast(times: Int): List<String> = unigramCounts.filterValues { it >= times }.keys.sorted()
+
+    /** The share of the user's words that are [wordLower]. */
+    fun wordShare(wordLower: String): Float = if (totalTokens == 0) 0f else uses(wordLower).toFloat() / totalTokens
+
+    /** The share of the words after [previous] ([contextOf]) that are [wordLower]. */
+    fun pairShare(previous: String, wordLower: String): Float {
+        val times = bigramCounts[previous]?.get(wordLower) ?: return 0f
+        return times.toFloat() / followed.getValue(previous)
+    }
 
     /** How the user usually writes a learned word, null for any other word. */
     fun displayForLearnedWord(wordLower: String): String? =
@@ -68,9 +87,6 @@ class PersonalTypingModel private constructor(
         if (uses == 0) return 0f
         return (ln(1.0 + uses * 8.0 * (rank + 10) / GENERAL_ENGLISH_WORDS) / ln(2.0)).toFloat()
     }
-
-    /** How often the verified word was counted, for tests of what the model learns from. */
-    internal fun unigramCount(wordLower: String): Int = unigramCounts[wordLower] ?: 0
 
     internal fun bigramCount(prevLower: String, wordLower: String): Int = bigramCounts[prevLower]?.get(wordLower) ?: 0
 
@@ -519,23 +535,19 @@ class PersonalTypingModel private constructor(
             val fieldCaps = pending.fieldCaps
             val boards = pending.boards
             distinctSessions.add(sidKey)
-            var prevVerified: String? = null
             for ((i, token) in tokens.withIndex()) {
-                if (!kept[i]) {
-                    prevVerified = null
-                    continue
-                }
+                if (!kept[i]) continue
                 val tok = token.lower
                 val surface = token.surface
                 val verified = isVerifiedWord(tok)
                 if (verified) {
                     sessionUnigramCounts[tok] = (sessionUnigramCounts[tok] ?: 0) + 1
                     sessionTotalTokens++
-                    if (prevVerified != null) {
-                        val nextMap = bigramCounts.getOrPut(prevVerified) { HashMap() }
+                    val previous = token.previous
+                    if (previous == SENTENCE_START || (i > 0 && kept[i - 1] && isVerifiedWord(previous))) {
+                        val nextMap = bigramCounts.getOrPut(previous) { HashMap() }
                         nextMap[tok] = (nextMap[tok] ?: 0) + 1
                     }
-                    prevVerified = tok
                 } else {
                     if (isEligibleUnknownToken(tok) && boards.none { it.mayBeOnlyKeys(tok) }) {
                         val evidence = unknown.getOrPut(tok) { Evidence() }
@@ -551,7 +563,6 @@ class PersonalTypingModel private constructor(
                             evidence.surfaceCounts[recordForm] = (evidence.surfaceCounts[recordForm] ?: 0) + 1
                         }
                     }
-                    prevVerified = null
                 }
             }
         }
@@ -968,8 +979,34 @@ class PersonalTypingModel private constructor(
             return typed[0].isUpperCase() && after[0].isUpperCase()
         }
 
-        /** A word of committed text: its lowercase key, its form as written, and whether a sentence starts with it. */
-        internal data class SurfaceToken(val lower: String, val surface: String, val sentenceStart: Boolean)
+        /**
+         * A word of committed text: its lowercase key, its form as written, whether a sentence starts with it, and the
+         * word before it ([contextOf]).
+         */
+        internal data class SurfaceToken(val lower: String, val surface: String, val sentenceStart: Boolean, val previous: String)
+
+        /** What [contextOf] gives where no word stands before in the sentence. */
+        const val SENTENCE_START = ""
+
+        /**
+         * The word before the one that begins at [at] in [text], in lowercase: the last run of letters in the same
+         * sentence, past commas, digits, brackets and the like, or [SENTENCE_START]. A colon, a semicolon and a line
+         * break also end a sentence here.
+         */
+        fun contextOf(text: CharSequence, at: Int = text.length): String {
+            var end = at
+            while (end > 0) {
+                val ch = text[end - 1]
+                if (ch in CONTEXT_ENDS) return SENTENCE_START
+                if (ch in 'a'..'z' || ch in 'A'..'Z') break
+                end--
+            }
+            var start = end
+            while (start > 0 && text[start - 1] in WORD_CHARS) start--
+            return text.substring(start, end).replace('\u2019', '\'').trimStart('\'').lowercase(Locale.US)
+        }
+
+        private const val CONTEXT_ENDS = ".!?;:\n"
 
         /** The words of [original] outside [exclusions]; sentence position is read from [original] itself. */
         internal fun extractCleanTokensWithSurface(original: String, exclusions: Regex): List<SurfaceToken> {
@@ -988,7 +1025,7 @@ class PersonalTypingModel private constructor(
                         .trim('\'', '-')
                     val lower = surface.lowercase(Locale.US)
                     if (lower.isNotEmpty() && lower.any { it in 'a'..'z' }) {
-                        out.add(SurfaceToken(lower, surface, startsSentence(original, start)))
+                        out.add(SurfaceToken(lower, surface, startsSentence(original, start), contextOf(text, start)))
                     }
                 }
             }
