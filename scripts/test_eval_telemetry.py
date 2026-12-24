@@ -653,14 +653,14 @@ class EvalTelemetryTests(unittest.TestCase):
             # `e` is painted at 210..290 and its neighbour `r` at 310..390, both 80 px tall around y=200.
             boxes = {"e": (0, 2, 250.0), "r": (0, 3, 350.0)}
 
-            def press(label: str, down_x: float, down_y: float, key_changed: int | None) -> None:
+            def press(label: str, down_x: float, down_y: float, key_changed: int | None, event: str = "tap") -> None:
                 row, col, center = boxes[label]
                 conn.execute(
                     "INSERT INTO key_events (session_id, ts_ms, event_type, key_code, key_label, down_x, down_y, up_x, up_y, "
                     "qwerty_design, height_preset, layout, key_row, key_col, key_center_x, key_center_y, key_width_px, "
-                    "key_height_px, kb_width_px, kb_height_px, key_changed) VALUES (1, 1700000007000, 'tap', ?, ?, ?, ?, "
+                    "key_height_px, kb_width_px, kb_height_px, key_changed) VALUES (1, 1700000007000, ?, ?, ?, ?, ?, "
                     "?, ?, 'slide_test', 'tall', 'QWERTY', ?, ?, ?, 200.0, 80.0, 80.0, 1000, 700, ?)",
-                    (ord(label), label, down_x, down_y, center, 200.0, row, col, center, key_changed),
+                    (event, ord(label), label, down_x, down_y, center, 200.0, row, col, center, key_changed),
                 )
 
             for _ in range(6):
@@ -673,6 +673,9 @@ class EvalTelemetryTests(unittest.TestCase):
             press("r", 254.0, 200.0, 1)
             press("r", 254.0, 200.0, None)
             press("r", 270.0, 220.0, None)
+            # The same slides, but cancelled: they typed nothing.
+            press("r", 254.0, 200.0, 1, event="press_cancel")
+            press("r", 254.0, 200.0, None, event="press_cancel")
             conn.commit()
             conn.close()
             out = self._report(db_path)

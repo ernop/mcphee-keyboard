@@ -305,14 +305,15 @@ def presses_begun_on_another_key(
     session_by_id: dict[int, sqlite3.Row],
     key_cols: set[str],
 ) -> tuple[set[int], set[int]]:
-    """Row ids of presses whose touch-down was on another key than the recorded one, so that it says
-    nothing about aim at the recorded key: those v9 recorded so (`key_changed`), and older ones shown so.
+    """Row ids of presses whose touch-down was on another key than the one they typed, so that it says
+    nothing about aim at that key: those v9 recorded so (`key_changed`), and older ones shown so.
 
     Before v9 a finger that slid onto a neighbour was stored like any press. Its touch-down shows the
     slide when it is outside the recorded key's painted box and inside another key's, as painted on the
     same board. In a gap, or past the last row, it shows nothing, and the press stays."""
     has_flag = "key_changed" in key_cols
-    recorded = {r["id"] for r in key_events if has_flag and r["key_changed"] == 1}
+    typed = [r for r in key_events if r["event_type"] != "press_cancel"]
+    recorded = {r["id"] for r in typed if has_flag and r["key_changed"] == 1}
     if not KEY_BOX_COLUMNS <= key_cols:
         return recorded, set()
 
@@ -332,7 +333,7 @@ def presses_begun_on_another_key(
 
     boxed = [
         (r, (r["key_row"], r["key_col"]), (r["key_center_x"], r["key_center_y"], r["key_width_px"], r["key_height_px"]))
-        for r in key_events
+        for r in typed
         if not any(r[c] is None for c in KEY_BOX_COLUMNS | {"down_x", "down_y"})
     ]
     painted: dict[tuple, dict[tuple[int, int], set[tuple]]] = defaultdict(lambda: defaultdict(set))
