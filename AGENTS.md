@@ -121,8 +121,10 @@ python3 ../mybrowser/utilities/pc-typing-telemetry/eval_pc_telemetry.py
   correction, revert, undo, and UI click carries a causal `operation_id` (and `target_operation_id`
   on reverts/undos) with verified post-commit `outcome` (`applied`, `no_op`, `editor_rejected`,
   `aborted_*`) and monotonic `event_mono_ms`. Whenever adding/editing a `QwertyDesign`, regenerate
-  `eval/layout-geometry.json` (`LayoutGeometryParityTest` enforces Kotlin↔Python parity). Keep
-  durable user knowledge (`PersonalKnowledgeStore`) strictly separate from diagnostic telemetry
+  `eval/layout-geometry.json` (`LayoutGeometryParityTest` enforces Kotlin↔Python parity). A change
+  to the telemetry tables gets a new version and step in `TelemetrySchema.kt` and its exported
+  `eval/telemetry-schema/v<n>.json`; `scripts/test_telemetry_schema.py` runs every upgrade in real
+  SQLite. Keep durable user knowledge (`PersonalKnowledgeStore`) strictly separate from diagnostic telemetry
   (`TelemetryStore`), and pull device DBs exclusively via `./scripts/pull-telemetry.sh` (atomic
   on-device snapshot + `PRAGMA integrity_check`).
 - **Never auto-fix repetitions.** `echo` and `obscure` chips jump between

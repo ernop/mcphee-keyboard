@@ -4,6 +4,7 @@ import com.fuseki.mcpheekeyboard.swipe.SwipeDecoder
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
 import com.fuseki.mcpheekeyboard.telemetry.DevicePostureTracker
 import com.fuseki.mcpheekeyboard.telemetry.TapSurvivalTracker
+import com.fuseki.mcpheekeyboard.telemetry.TelemetrySchema
 import com.fuseki.mcpheekeyboard.telemetry.TelemetryStore
 import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
 import com.fuseki.mcpheekeyboard.ui.KeyboardView
@@ -20,7 +21,7 @@ class TelemetrySchemaV3Test {
 
     @Test
     fun telemetrySchemaVersionIsV8AndVacuumVersionCheckWorks() {
-        assertEquals(8, TelemetryStore.DB_VERSION)
+        assertEquals(8, TelemetrySchema.VERSION)
         assertTrue(TelemetryStore.supportsVacuumInto("3.42.0"))
         assertTrue(TelemetryStore.supportsVacuumInto("3.27.0"))
         assertTrue(TelemetryStore.supportsVacuumInto("4.0.1"))
