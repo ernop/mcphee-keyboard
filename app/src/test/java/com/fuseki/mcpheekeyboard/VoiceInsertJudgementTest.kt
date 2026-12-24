@@ -78,6 +78,10 @@ class VoiceInsertJudgementTest {
             // Smart quotes, a shortened insert, and words put behind the cursor.
             Triple(extracted("", 0), "Don't ", extracted("Don\u2019t ", 6)),
             Triple(extracted("ab", 2), " hello ", extracted("ab he", 5)),
+            // A field that keeps only so many letters, of words that repeat: its end reads like theirs.
+            Triple(extracted("", 0), "no no no no ", extracted("no no", 5)),
+            Triple(surrounding("", 0), "no no no no ", surrounding("no no", 5)),
+            Triple(extracted("Say ", 4), "no no no no ", extracted("Say no no", 9)),
             Triple(extracted("", 0), "hello ", extracted("hello ", 0)),
             // The cursor moved over words that stood there before.
             Triple(extracted("say hello hello ", 4), "hello ", extracted("say hello hello ", 10)),

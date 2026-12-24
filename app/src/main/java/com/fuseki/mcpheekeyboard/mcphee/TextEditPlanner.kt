@@ -263,7 +263,8 @@ object TextEditPlanner {
         val onlyCursorMoved = post.fullText != null && post.fullText == pre.fullText
         val words = inserted.trim()
         val shown = (post.fullText?.substring(0, post.localSelStart) ?: post.beforeSnippet).trimEnd()
-        val covered = minOf(shown.length, words.length)
+        val reachesBack = if (post.fullText != null) post.baseOffset <= pre.selStart else post.beforeComplete
+        val covered = if (reachesBack) words.length else minOf(shown.length, words.length)
         val wordsShown = covered > 0 && shown.regionMatches(shown.length - covered, words, words.length - covered, covered)
         return if (wordsShown && !onlyCursorMoved) ReplacementOutcome.APPLIED else ReplacementOutcome.MISMATCH
     }
