@@ -1062,7 +1062,7 @@ CLASSES = {
     "auto_kept": "Space changed them and it stayed",
     "auto_undone": "Space changed them and the change was undone or typed over",
     "picked": "a suggestion was tapped for the finished word",
-    "fixed_inside": "letters were deleted and typed again before Space",
+    "fixed_inside": "letters were deleted and typed again before Space: judged are the first ones, right in a few words",
     "fixed_after": "Space left them and the word was changed afterwards",
     "joined": "a missing Space: two words typed as one",
 }

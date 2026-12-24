@@ -2,11 +2,11 @@
 """Replays every word typed on the phone through the app's Space check, with the recorded presses.
 
 `recorded_typing.py` rebuilds what was typed and which word was meant: the one that stood there in the
-end. `SpaceReplayTest.kt` then asks the check what it writes for the same presses, given only what the
-keyboard knew before the session began. Three things come out: how often the replay decides as the
-recorded build did, how often Space writes the word that was meant, by layout family and by what happened
-to the word, and what the wrong ones cost. The typed text stays in a private temporary folder and is
-removed afterwards; only `--candidates` keeps it, outside git.
+end, unless a file of `--truth` knows better. `SpaceReplayTest.kt` then asks the check what it writes for
+the same presses, given only what the keyboard knew before the session began. Three things come out: how
+often the replay decides as the recorded build did, how often Space writes the word that was meant, by
+layout family and by what happened to the word, and what the wrong ones cost. The typed text stays in a
+private temporary folder and is removed afterwards; only `--candidates` and `--differing` keep it, outside git.
 """
 
 from __future__ import annotations
