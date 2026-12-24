@@ -158,6 +158,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         fun onCrossSpaceMergeClicked(prevWord: String, currentWord: String, merged: String, generation: Long)
         fun onOpenSynonymsForWord(word: String) {}
         fun onApplyPendingWriterDraft() {}
+        fun onOriginalWordClicked() {}
         fun onKeepRevertedWord(word: String) {}
         fun onPreferRevertedWord(preferred: String, overWord: String) {}
         fun onLongPressSuggestionWord(word: String) {}
@@ -308,6 +309,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         val activeWordIsUndecided: Boolean,
         val suggestionGeneration: Long,
         val nextWordPredictions: List<String>,
+        val originalWord: String?,
         val matchingPhrases: List<PhraseItem>,
         val matchingSnippets: List<PersonalSnippet>,
         val crossSpaceMerge: Triple<String, String, String>?,
@@ -902,6 +904,8 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         activeWordIsUndecided: Boolean = false,
         suggestionGeneration: Long = 0L,
         nextWordPredictions: List<String> = emptyList(),
+        /** What was typed where Space or a mark has just written another word. */
+        originalWord: String? = null,
         matchingPhrases: List<PhraseItem> = emptyList(),
         matchingSnippets: List<PersonalSnippet> = emptyList(),
         crossSpaceMerge: Triple<String, String, String>? = null,
@@ -933,6 +937,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             activeWordIsUndecided = activeWordIsUndecided,
             suggestionGeneration = suggestionGeneration,
             nextWordPredictions = nextWordPredictions,
+            originalWord = originalWord,
             matchingPhrases = matchingPhrases,
             matchingSnippets = matchingSnippets,
             crossSpaceMerge = crossSpaceMerge,
@@ -975,8 +980,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             }
             !selectedWordForSynonyms.isNullOrBlank() -> 1
             pendingWriterDraftWords != null -> 1
-            nextWordPredictions.isNotEmpty() -> nextWordPredictions.size.coerceAtMost(3)
-            else -> 0
+            else -> (nextWordPredictions.size + if (originalWord != null) 1 else 0).coerceAtMost(3)
         }
 
         val urgentNoticeActive = !transientNotice.isNullOrBlank() ||
@@ -1284,8 +1288,19 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
                 ) {
                     listener?.onOpenSynonymsForWord(selectedWordForSynonyms)
                 }
-            } else if (nextWordPredictions.isNotEmpty()) {
-                val preds = nextWordPredictions.take(3)
+            } else {
+                if (originalWord != null) {
+                    bindLower(
+                        label = "\u21b6 $originalWord",
+                        bgColor = btnSurface,
+                        fgColor = textPrimary,
+                        strokeColor = keyBorderColor,
+                        compact = true,
+                    ) {
+                        listener?.onOriginalWordClicked()
+                    }
+                }
+                val preds = nextWordPredictions.take(if (originalWord == null) 3 else 2)
                 for (i in preds.indices.reversed()) {
                     val nextWord = preds[i]
                     bindLower(

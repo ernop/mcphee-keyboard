@@ -204,6 +204,8 @@ class KeyboardService :
         val anchor: TextEditPlanner.PendingCaretAnchor,
         val operationId: String,
         val revertKind: String = "auto_correct_reverted",
+        /** Whether the strip offers [originalWord], to be put back in front of [trailingText]. */
+        val offersOriginal: Boolean = false,
     )
 
     private data class SurroundingSnapshot(
@@ -2373,6 +2375,8 @@ class KeyboardService :
             offered = offeredWords,
             suggestionTapMs = clickMonoMs,
         )
+        // As after taking a correction back, they are right for the rest of the field.
+        if (suggestion.word == slice.word && !onlyNamesKeys(slice.word, slice.charsBeforeCursor, offeredWords)) keptWords.add(slice.word)
         clearActiveSuggestions()
         val beforePart = slice.word.substring(0, slice.charsBeforeCursor)
         val afterPart = slice.word.substring(slice.charsBeforeCursor)
@@ -2809,8 +2813,8 @@ class KeyboardService :
             pk.addCustomWord(trimmed)
             recordCorrectionTelemetry(kind = "dict_add", beforeWord = trimmed, afterWord = trimmed, operationId = opId)
             recordUiTelemetry("active_strip_dict_add", "add", proseSummary = trimmed, operationId = opId)
+            refreshSuggestionsNow()
             showTransientNotice("Added \"$trimmed\"")
-            scheduleSuggestionRefresh(delayMs = 0L)
             scheduleAnalyze(delayMs = 0L, force = true)
             return
         }
@@ -2827,6 +2831,25 @@ class KeyboardService :
                     Log.e(TAG, "ADD_ACTIVE_WORD_TO_DICT_FAILED", err)
                     showTransientNotice("Failed to add \"$trimmed\"")
                 }
+        }
+    }
+
+    override fun onOriginalWordClicked() {
+        val ic = currentInputConnection ?: return
+        val state = lastAutoCorrectState?.takeIf { it.offersOriginal }
+        if (state == null) {
+            // A key was pressed since the strip was drawn.
+            recordUiTelemetry("strip_original_word", "revert", outcome = "aborted_stale", errorCode = "STALE_GENERATION")
+            return
+        }
+        refreshJob?.cancel()
+        refreshJob = null
+        inputGeneration++
+        publishTrainerEditTap()
+        if (revertAutoCorrectState(ic, state, readExtractedText(ic), keepsEnd = true) == RevertResult.STALE) {
+            recordUiTelemetry("strip_original_word", "revert", outcome = "aborted_stale", errorCode = "STALE_ANCHOR", targetOperationId = state.operationId)
+            lastAutoCorrectState = null
+            renderStrip()
         }
     }
 
@@ -2891,8 +2914,8 @@ class KeyboardService :
         if (trimmed.isEmpty()) return
         val pk = personalKnowledgeStore ?: return
         pk.addCustomWord(trimmed)
+        refreshSuggestionsNow()
         showTransientNotice("Protected \"$trimmed\"")
-        scheduleSuggestionRefresh(delayMs = 0L)
         scheduleAnalyze(delayMs = 0L, force = true)
     }
 
@@ -6179,6 +6202,7 @@ class KeyboardService :
             )
         }
         if (verifiedForAutoCorrect && candidate != null && currentWord != null) {
+            val offersOriginal = end.canBeWrittenAgain && !onlyNamesKeys(currentWord, offered = listOf(candidate.word))
             discardUndo()
             lastSwipeState = null
             clearActiveSuggestions()
@@ -6292,6 +6316,7 @@ class KeyboardService :
                         anchor = anchor,
                         operationId = acOpId,
                         revertKind = "auto_correct_reverted",
+                        offersOriginal = offersOriginal,
                     )
                 }
             } else {
@@ -6574,14 +6599,17 @@ class KeyboardService :
         PARTIAL,
     }
 
+    /** Backspace and Undo take the Space or mark behind the word along; with [keepsEnd] it stays, and typing goes on after it. */
     private fun revertAutoCorrectState(
         ic: InputConnection,
         state: LastAutoCorrectState,
         extracted: ExtractedText?,
         undoOperationId: String? = null,
+        keepsEnd: Boolean = false,
     ): RevertResult {
         val revOpId = undoOperationId ?: TelemetryIds.newOperationId("rv")
         val full = state.correctedWord + state.trailingText
+        val restored = if (keepsEnd) state.originalWord + state.trailingText else state.originalWord
         // The text before the correction too: [full] ends with the typed boundary, so a read-back
         // ending with the restored word proves the deletion landed only when it also shows the
         // text that preceded the correction (or the caret moved back by the length change).
@@ -6600,10 +6628,10 @@ class KeyboardService :
         val revertEdit = replaceAroundCaretVerified(
             ic,
             TextEditPlanner.ReplacementExpectation(
-                precedingText = TextEditPlanner.revertPrecedingText(textBefore, full, state.originalWord),
+                precedingText = TextEditPlanner.revertPrecedingText(textBefore, full, restored),
                 deletedBefore = full,
                 deletedAfter = "",
-                inserted = state.originalWord,
+                inserted = restored,
                 followingText = null,
                 followingIsFieldEnd = false,
                 caretBefore = liveCaret.takeIf { caretIsLive },
@@ -6615,13 +6643,15 @@ class KeyboardService :
             kind = state.revertKind,
             beforeWord = state.correctedWord,
             afterWord = state.originalWord,
+            // Null where a Backspace, which has a row of its own, took it along.
+            contextAfter = state.trailingText.takeIf { keepsEnd },
             operationId = revOpId,
             targetOperationId = state.operationId,
             outcome = revOutcome,
             errorCode = revErr,
         )
         if (undoOperationId == null) recordUiTelemetry(
-            "auto_correct_revert",
+            if (keepsEnd) "strip_original_word" else "auto_correct_revert",
             "revert",
             proseSummary = "${state.correctedWord}->${state.originalWord}",
             outcome = revOutcome,
@@ -6661,10 +6691,10 @@ class KeyboardService :
             return RevertResult.NOT_APPLIED
         }
         keptWords.add(state.originalWord)
-        tapStream.resumeWord(state.originalWord)
-        val undecided = SwipeEngineHolder.suggesterOrNull()
-            ?.isUndecidedWord(state.originalWord, tapStream.pressesOf(state.originalWord), listOf(state.correctedWord)) == true
-        lastRevertedAutoCorrect = if (undecided) null else state.originalWord to state.correctedWord
+        if (!keepsEnd) tapStream.resumeWord(state.originalWord)
+        lastRevertedAutoCorrect = (state.originalWord to state.correctedWord).takeIf {
+            state.offersOriginal || !onlyNamesKeys(state.originalWord, offered = listOf(state.correctedWord))
+        }
         lastAutoCorrectState = null
         discardUndo()
         invalidateLocalTypingState()
@@ -6674,6 +6704,10 @@ class KeyboardService :
         scheduleAnalyze(delayMs = ANALYZE_DEBOUNCE_MS)
         return RevertResult.REVERTED
     }
+
+    /** Whether the letters of [word] at the caret say no more than which keys were pressed, given the words [offered] for it. */
+    private fun onlyNamesKeys(word: String, charsBeforeCaret: Int = word.length, offered: List<String>): Boolean =
+        SwipeEngineHolder.suggesterOrNull()?.isUndecidedWord(word, tapStream.pressesOf(word, charsBeforeCaret), offered) == true
 
     private fun updateActiveSuggestionsFromText(
         rawBefore: String,
@@ -6729,6 +6763,13 @@ class KeyboardService :
             generation = inputGeneration,
             offeredWords = activeSuggestions.map { it.word },
         )
+    }
+
+    /** For a word saved from the strip while it is typed: a Space right behind must not find what the strip said before. */
+    private fun refreshSuggestionsNow() {
+        refreshJob?.cancel()
+        refreshJob = null
+        refreshCursorAndSuggestions(currentInputConnection)
     }
 
     private fun refreshCursorAndSuggestions(ic: InputConnection?) {
@@ -8137,11 +8178,8 @@ class KeyboardService :
         val activeUnknown = curWord != null &&
             SwipeEngineHolder.suggesterOrNull()?.isVerifiedWord(curWord) == false &&
             latestPersonalKnowledge.formIndex.exactProtectedDisplay(curWord) == null
-        val activeUndecided = curWord != null && SwipeEngineHolder.suggesterOrNull()?.isUndecidedWord(
-            curWord,
-            tapStream.pressesOf(curWord, activeSuggestionBinding?.charsBeforeCursor ?: curWord.length),
-            activeSuggestions.map { it.word },
-        ) == true
+        val activeUndecided = curWord != null &&
+            onlyNamesKeys(curWord, activeSuggestionBinding?.charsBeforeCursor ?: curWord.length, activeSuggestions.map { it.word })
         val matchingPhrases = if (curWord != null && savedPhrases.isNotEmpty()) {
             val low = curWord.lowercase(Locale.US)
             savedPhrases.filter { it.shortcut.isNotEmpty() && it.shortcut == low }
@@ -8205,6 +8243,7 @@ class KeyboardService :
             activeWordIsUndecided = activeUndecided,
             suggestionGeneration = activeSuggestionBinding?.generation ?: inputGeneration,
             nextWordPredictions = nextWordPredictions,
+            originalWord = lastAutoCorrectState?.takeIf { it.offersOriginal }?.originalWord,
             // Drills measure the layout and store what they typed, so they offer no personal shortcuts.
             matchingPhrases = if (activeTrainerSpec == null) matchingPhrases else emptyList(),
             matchingSnippets = if (activeTrainerSpec == null) matchingSnippets else emptyList(),

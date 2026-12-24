@@ -52,7 +52,8 @@ class Board:
         self.name, self.design = name, design
         self.center = {ch: (float(x), float(y)) for ch, (x, y) in design["keys"].items()}
         groups = design["mergedGroups"]
-        self.key = {ch: min(groups[ch]) if len(groups.get(ch, "")) > 1 else ch for ch in self.center}
+        self.shared = {ch for ch in self.center if len(groups.get(ch, "")) > 1}  # letters on a key with several
+        self.key = {ch: min(groups[ch]) if ch in self.shared else ch for ch in self.center}
         keys = len(set(self.key.values()))
         self.family = "QWERTY" if keys == 26 else "ten keys" if keys == 10 else "other merged"
         self.swap = functools.lru_cache(None)(self._swap)
@@ -386,7 +387,7 @@ class Word:
     typed: str
     before: str  # the text before the caret, this word included
     held: List[Press]  # each letter's press as the keyboard still had it (PressBuffer.of)
-    taken_back: frozenset  # the words whose correction was undone in this field
+    taken_back: frozenset  # the letters that stay in this field: taken back after a correction, or tapped as typed
     texts_seen: Tuple[int, int]  # the field, and how many of its analysed texts were known by then
     typed_chars: List[Char]
     chars: List[Char]  # these, then what was written in their place
@@ -747,7 +748,7 @@ class Typist:
         if kind == "auto_correct":
             self.auto_corrected(before, after, ts)
         elif kind in ("auto_correct_reverted", "suggestion_reverted"):
-            self.taken_back_by_hand(before, after, ts)
+            self.taken_back_by_hand(before, after, r["context_after"] or "", ts)
         elif kind == "tap_suggestion_accepted":
             self.picked(before, after, ts)
         else:
@@ -762,7 +763,8 @@ class Typist:
         word.chars = word.chars + self.field.replace(old, after, ts)
         word.written = word.changed_to = after
 
-    def taken_back_by_hand(self, before: str, after: str, ts: int) -> None:
+    def taken_back_by_hand(self, before: str, after: str, left: str, ts: int) -> None:
+        """A tap on the typed letters leaves what ended the word (`left`); Backspace takes it along."""
         alive = [c for c in self.field.chars[:self.field.caret] if c.alive]
         text = "".join(c.ch for c in alive)
         end = next((n for n in (len(text) - 1, len(text)) if n >= 0 and text[:n].endswith(before)), None)
@@ -770,17 +772,25 @@ class Typist:
         if end is None:
             return
         old = alive[end - len(before):end]
-        for c in alive[end:]:
-            c.died = ts  # the Space goes with the correction
-        new = self.field.replace(old, after, ts)
-        self.buffer.resume(after, len(after))
-        for char, press in zip(new, self.buffer.of(after)):
-            char.press = press if press.key_id else None
         word = next((w for w in reversed(self.message.words) if any(c in w.chars for c in old)), None)
+        new = self.field.replace(old, after, ts)
+        if left:
+            presses = word.presses if word and word.typed == after else []
+        else:
+            for c in alive[end:]:
+                c.died = ts
+            self.buffer.resume(after, len(after))
+            presses = [press if press.key_id else None for press in self.buffer.of(after)]
+            self.undo_ts = ts
+        for char, press in zip(new, presses):
+            char.press = press
         if word:
             word.chars = word.chars + new
-        self.taken_back.add(after.replace("\u2019", "'").lower())
-        self.follows_text, self.undo_ts = False, ts
+        self.keep(after)
+        self.follows_text = False
+
+    def keep(self, word: str) -> None:
+        self.taken_back.add(word.replace("\u2019", "'").lower())
 
     def picked(self, before: str, after: str, ts: int) -> None:
         run = self.field.run_before() + self.field.run_after()
@@ -793,6 +803,8 @@ class Typist:
         following = "".join(c.ch for c, _ in zip(self.field._walk(1), range(len(self.field.run_after()) + 1)))
         word.chars = word.chars + self.field.replace(run, after, ts)
         word.written = after
+        if after == before and all(p.chosen or p.whole or p.ch.lower() not in self.board.shared for p in word.held):
+            self.keep(after)
         self.field.caret = self.field.chars.index(word.chars[-1]) + 1 if after else self.field.caret
         if not following[len(following.rstrip(" .,!?;:")):]:
             self.field.write(" ", ts)

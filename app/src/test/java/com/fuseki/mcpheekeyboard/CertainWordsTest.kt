@@ -50,12 +50,17 @@ class CertainWordsTest {
         }
     }
 
+    /** Taken back or tapped once: words that every dictionary has as well as others, however they are capitalized. */
     @Test
     fun whatIsKeptInThisFieldStays() {
-        for (word in listOf("teh", "Teh", "form", "house")) {
+        val kept = KeptWords().apply { listOf("teh", "form", "House").forEach(::add) }
+        for (word in listOf("teh", "Teh", "form", "Form", "house", "House")) {
             assertNotEquals(word, eager.space(type(word)))
-            assertEquals(word, eager.space(type(word), kept = true))
+            val stays = eager.decide(word, presses = type(word), kept = word in kept)
+            assertEquals(word, stays.written)
+            assertTrue("$word: nothing is marked", stays.row.none { it.autoCommit })
         }
+        assertFalse("another word", "forms" in kept)
     }
 
     @Test

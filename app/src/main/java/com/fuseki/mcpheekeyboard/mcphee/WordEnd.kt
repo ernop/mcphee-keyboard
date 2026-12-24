@@ -28,12 +28,16 @@ internal sealed interface WordEnd {
     /** Whether Backspace right after the key gives the typed word back. */
     val canBeTakenBack: Boolean
 
+    /** Whether the typed word can be put back in front of it as well, which writes [boundary] a second time. */
+    val canBeWrittenAgain: Boolean
+
     /** Space or a mark. It goes into the field in one edit with the word. */
     data class Typed(override val boundary: String) : WordEnd {
         override fun mayChangeWordIn(policy: FieldPolicy) = policy.allowAutoCorrect
         override fun mayChangeWord(presses: List<TapStreamBuffer.Entry>, undecided: Boolean) = true
         override fun written(word: String) = word + boundary
         override val canBeTakenBack get() = true
+        override val canBeWrittenAgain get() = true
     }
 
     /** Enter. It acts on what the field shows, so the word goes in first, by itself. */
@@ -69,6 +73,9 @@ internal sealed interface WordEnd {
 
         /** What was sent cannot be taken back. */
         override val canBeTakenBack get() = this == LINE_BREAK
+
+        /** Where a line break counts as the Enter key, a second one could send the text. */
+        override val canBeWrittenAgain get() = false
 
         /**
          * Whether Enter still acts once the editor has answered the [change] of the word. A refused or

@@ -284,7 +284,8 @@ that file (below).
 
 **What stays as it is, whatever the evidence**
 
-- a word whose correction was taken back in this field, in the capitals it was typed with;
+- letters that were put back in this field after a change, or tapped in the row as typed, whatever word they are and
+  with the capitals they have;
 - letters picked from a key's popup, each in its place; around them no slip is corrected. Words put in whole by a chip,
   a swipe or dictation;
 - words in capitals, and capitals inside a word. Where taps only name keys, the letters are still worked out and the
@@ -301,6 +302,17 @@ Always written: a saved shorthand that is set to expand by itself, and `I` for `
 written for other letters: words the dictionary only accepts and never suggests (`!`), known typos of the word list, and
 spellings that are only recognized when typed exactly (on keys with several letters, by their keys). A name typed by its
 letters gets its spelling (`obrien`, `O'Brien`), except where the letters are an ordinary word.
+
+**Taking a change back** is one tap, for a real word as for any other string:
+
+- before Space, on the letters in the row, beside the marked word;
+- after Space or a mark, on `↶` and the letters, left of the next words. The Space or mark stays, so typing goes on. The
+  chip is there until the next key. After a line break there is none, because a second line break could send the text of
+  a web page; nor is there one for letters that only name keys;
+- after Space, a mark or a line break, on Backspace or Undo. They take the Space, mark or break away too, so that more
+  letters can follow.
+
+From then on these letters stay in this field, however often they are typed (`KeptWords`).
 
 **What was measured** on the words recorded from 2026-12-11 to 2026-12-23, replayed with the old and the new rule (next
 sections). An AI agent had two independent readers label what was meant for 1,808 of them, 1,608 doubtful ones and 200
@@ -520,7 +532,7 @@ alone could have typed its letters. When the caret comes back to a finished word
 words of its keys, since Space may have written the wrong one. Space never writes those; only choosing one
 changes the word.
 
-A string that taps alone may have typed is not known to be a word. No `+ word`, `+Dict` or `Keep` chip appears
+A string that taps alone may have typed is not known to be a word. No `+ word`, `↶`, `+Dict` or `Keep` chip appears
 for it, and sent text does not teach it, on whichever board the message went on. One picked letter is enough
 to save a word, unless its keys also spell a word suggested for it. A letter that no tap types also shows that
 a word was meant, so such words are still learned from sent text (`TapWordSuggester.isUndecidedWord`,

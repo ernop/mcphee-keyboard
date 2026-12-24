@@ -138,6 +138,7 @@ class WordEndTest {
         }
         assertEquals("what is sent is gone", listOf(Enter.LINE_BREAK), Enter.entries.filter { it.canBeTakenBack })
         assertTrue(space.canBeTakenBack)
+        assertEquals("a second line break could send", listOf(space), (Enter.entries + space).filter { it.canBeWrittenAgain })
     }
 
     /** What the editor makes of "ride" written over by "wide", when it then [shows] this before the caret. */

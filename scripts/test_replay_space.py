@@ -38,8 +38,8 @@ TABLES = """
     CREATE TABLE key_events(id INTEGER PRIMARY KEY, session_id, ts_ms, event_type, key_code, key_label, canonical_x,
         canonical_y, down_x, down_y, key_center_x, key_center_y, key_width_px, key_height_px, kb_width_px, active_word_before,
         suggestions_json, word_seq, merged_chars, qwerty_design, geometry_id, survived, tap_token, key_changed);
-    CREATE TABLE correction_events(id INTEGER PRIMARY KEY, session_id, ts_ms, kind, before_word, after_word, outcome,
-        operation_id, target_operation_id, offered_json, chosen_rank);
+    CREATE TABLE correction_events(id INTEGER PRIMARY KEY, session_id, ts_ms, kind, before_word, after_word, context_after,
+        outcome, operation_id, target_operation_id, offered_json, chosen_rank);
     CREATE TABLE message_revisions(id INTEGER PRIMARY KEY, session_id, ts_ms, text, caret_end, reason);
     CREATE TABLE ui_events(id INTEGER PRIMARY KEY, session_id, ts_ms, control_id, outcome);
     CREATE TABLE draft_commits(id INTEGER PRIMARY KEY, session_id, ts_ms, trigger, message_id, text);
@@ -127,6 +127,15 @@ class Phone:
         self._add("correction_events", session_id=self.session, ts_ms=self.now, kind="auto_correct_reverted",
                   before_word=before, after_word=after, outcome="applied")
         self._add("key_events", session_id=self.session, ts_ms=self.now, event_type="backspace", key_label="")
+        return self
+
+    def restores(self, before, after):
+        """A tap on the typed letters puts them back in the place of the correction, and the Space stays."""
+        assert self.before.endswith(before + " ")
+        self.now += 100
+        self.before = self.before[:-len(before) - 1] + after + " "
+        self._add("correction_events", session_id=self.session, ts_ms=self.now, kind="auto_correct_reverted",
+                  before_word=before, after_word=after, context_after=" ", outcome="applied")
         return self
 
     def picks(self, before, after, wait=100):
@@ -217,6 +226,18 @@ class WhatBecameOfAWordTest(RecordingTest):
         self.assertEqual(([("kept", "the", "the"), ("auto_kept", "cta", "cat"), ("kept", "sat", "sat"),
                            ("auto_undone", "kno", "kno"), ("kept", "wins", "wins")], []), self.judged())
         self.assertEqual({"kno"}, set(self.cases[-1].word.taken_back))
+
+    def test_the_typed_letters_put_back_with_a_tap(self):
+        # The next key follows at once: a Backspace of its own.
+        self.phone.open().type("the kno ").corrects("kno", "know").restores("know", "kno").type("<", step=30).type(" wins ")
+        self.assertEqual(([("kept", "the", "the"), ("auto_undone", "kno", "kno"), ("kept", "wins", "wins")], []), self.judged())
+        self.assertEqual({"kno"}, set(self.cases[-1].word.taken_back))
+        self.assertEqual("the kno wins ", self.typist.messages[0].field.text())
+        # Its letters are still the ones that were pressed.
+        self.phone.open().type("kno ").corrects("kno", "know").restores("know", "kno").type("<").type("b ")
+        self.rebuild()
+        word = self.typist.messages[-1].words[-1]
+        self.assertEqual(("knob", True), (word.typed, all(press and press.known for press in word.presses + word.held)))
 
     def test_a_word_fixed_after_space_is_one_word(self):
         # Typed again at once, and again later, after two more words.
@@ -410,22 +431,14 @@ class WhatTheKeyboardRememberedTest(RecordingTest):
     def test_a_word_put_in_whole_is_known_as_one(self):
         # The same word is typed later, and its presses are lost with a moved caret.
         self.phone.open().type("hosue").picks("hosue", "house").type("or house").pauses(caret=0).pauses(caret=14).type(" ")
-        asked, typed = self.questions()
+        _, typed = self.questions()
         self.assertEqual([True] * 5, [letter["whole"] for letter in typed["house"]["held"]])
         self.assertIn("or", typed)
-        # The recorded builds did not know that.
-        asked.ask(self.cases[-1], self.cases[-1].word, as_then=True)
-        self.assertEqual([False] * 5, [letter["whole"] for letter in list(asked.groups.values())[-1]["typed"][-1]["held"]])
 
-    def test_a_slid_press_has_no_place_for_todays_code_and_one_for_the_recorded_build(self):
+    def test_a_slid_press_has_no_place(self):
         self.phone.open().type("ca").type("t", key_changed=1).type(" ")
-        asked = self.replayed()
-        (word,) = self.typist.messages[0].words
-        asked.ask(word, word)
-        asked.ask(word, word, as_then=True)
-        now, then = ([typed["held"][2] for typed in group["typed"]] for group in asked.groups.values())
-        self.assertEqual([(None, None)], [(held["x"], held["y"]) for held in now])
-        self.assertEqual([tuple(DESIGNS["qwerty_classic"]["keys"]["t"])], [(held["x"], held["y"]) for held in then])
+        _, typed = self.questions()
+        self.assertEqual([True, True, False], [letter["x"] is not None for letter in typed["cat"]["held"]])
 
     def test_nothing_from_after_the_session_began_is_known(self):
         self.phone.open().type("teh ").corrects("teh", "the").type("dog ")
@@ -460,6 +473,14 @@ class WhatTheKeyboardRememberedTest(RecordingTest):
         self.phone.open().type("dog ")
         _, asked = self.questions()
         self.assertEqual([[], ["kno"], []], [asked[word]["takenBack"] for word in ("kno", "it", "dog")])
+
+    def test_letters_tapped_as_typed_stay_like_a_word_changed_back(self):
+        self.phone.open().type("Teh").picks("Teh", "Teh").type("on ").type("hosue").picks("hosue", "house").type("it ")
+        # Where a tap only names a key, the word was picked and not the letters; one picked by its letters is spelled out.
+        self.phone.open(layout="compact_16_astra").type("as").picks("as", "as").type("dog ")
+        self.phone.open(layout="compact_16_astra").type("as", event_type="long_press").picks("as", "as").type("cat ")
+        _, asked = self.questions()
+        self.assertEqual([["teh"], ["teh"], [], ["as"]], [asked[word]["takenBack"] for word in ("on", "it", "dog", "cat")])
 
     def test_practice_teaches_the_keyboard_nothing(self):
         for kind in ({}, {"app_package": "com.fuseki.mcpheekeyboard"}, {"session_origin": "playground"}, {"input_type": 2}):

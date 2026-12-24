@@ -434,19 +434,17 @@ class Replay:
     def ask(self, asked: Union[typing_log.Case, typing_log.Word], word: typing_log.Word, as_then: bool = False,
             meant: Optional[str] = None) -> int:
         """Adds the question what Space writes for `asked`, and returns its number. With `as_then` the
-        keyboard knows what the build of that day did: only the phone's own records, and also where a
-        finger lifted that had slid over from another key."""
+        keyboard has learned what it had on that day: only from the phone's own records."""
         session = self.sessions[word.session]
 
         def point(press: Optional[typing_log.Press]) -> Optional[List[float]]:
-            return None if press is None or press.x is None or (press.slid and not as_then) else [press.x, press.y]
+            return None if press is None or press.x is None or press.slid else [press.x, press.y]
 
         field, seen = word.texts_seen
         number, self.count = self.count, self.count + 1
         self._group(session, as_then)["typed"].append({
             "id": number, "word": asked.typed, "before": asked.before, "meant": meant,
-            "held": [dict(zip("xy", point(p) or (None, None)), chosen=p.chosen, whole=p.whole and not as_then)
-                     for p in asked.held],
+            "held": [dict(zip("xy", point(p) or (None, None)), chosen=p.chosen, whole=p.whole) for p in asked.held],
             "context": " ".join(w for words in self.new_words[field][:seen] for w in words),
             "takenBack": sorted(word.taken_back),
             "automaticCapitals": session["auto_cap_enabled"] != 0
