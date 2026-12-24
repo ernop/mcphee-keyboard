@@ -13,15 +13,22 @@ object SwipeTextHelper {
     )
 
     private val NO_LEADING_SPACE_CHARS = hashSetOf(
-        '(', '[', '{', '"', '\'', '\u201c', '\u2018',
+        '(', '[', '{', '\u201c', '\u2018',
         '/', '-', '\u2014', '\u2013', '@', '#', '$',
     )
 
+    /** The start of `o'clock`, `y'all` or `O'Brien`, which the next word completes. */
+    private val LONE_LETTER_APOSTROPHE = Regex("""(?<!\p{L})\p{L}'$""")
+
     fun needsLeadingSpace(textBeforeCursor: String): Boolean {
-        if (textBeforeCursor.isEmpty()) return false
-        val last = textBeforeCursor[textBeforeCursor.length - 1]
-        if (last.isWhitespace()) return false
-        return !NO_LEADING_SPACE_CHARS.contains(last)
+        val last = textBeforeCursor.lastOrNull() ?: return false
+        return when {
+            last.isWhitespace() -> false
+            last == '\'' && LONE_LETTER_APOSTROPHE.containsMatchIn(textBeforeCursor) -> false
+            // A straight quote right after a word or its punctuation closes; anywhere else it opens.
+            last == '"' || last == '\'' -> needsLeadingSpace(textBeforeCursor.dropLast(1))
+            else -> last !in NO_LEADING_SPACE_CHARS
+        }
     }
 
     fun applyShiftMode(word: String, shiftMode: ShiftMode): String = when (shiftMode) {
