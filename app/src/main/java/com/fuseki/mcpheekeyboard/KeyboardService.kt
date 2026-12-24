@@ -806,6 +806,10 @@ class KeyboardService :
                 runCatching { McPheeRuntimeHolder.engineOrNull()?.clearSessionRepeats() }
             }
         } else {
+            // A restart in the same field may come with new text: results and the analyzed text from
+            // before it no longer describe the field, even when no edit of the keyboard's came between.
+            inputGeneration++
+            resetAnalysisDedupe()
             composingWord.finish(currentInputConnection)
             invalidateLocalTypingState()
         }

@@ -138,4 +138,15 @@ class CaretProvenanceTest {
             Regex("""lastAnalyzedEditMark = editMark""").findAll(text).count(),
         )
     }
+
+    @Test
+    fun aRestartInTheSameFieldMakesEarlierResultsAndTheAnalyzedTextStale() {
+        // The host can change the text and restart input in the same field with no editor call from
+        // the keyboard; closing before the next check must then read the field.
+        val start = body(service(), "override fun onStartInput(")
+        val sameField = start.substring(start.indexOf("        } else {\n            // A restart in the same field"))
+            .substringBefore("clipboardRepository?.setAutomaticCaptureSuppressed")
+        assertTrue(sameField.contains("inputGeneration++"))
+        assertTrue(sameField.contains("resetAnalysisDedupe()"))
+    }
 }
