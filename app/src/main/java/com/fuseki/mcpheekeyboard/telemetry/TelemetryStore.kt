@@ -82,9 +82,15 @@ data class LayoutTelemetryStats(
         get() = if (autoCorrects > 0) ((autoCorrects - autoCorrectReverts).coerceAtLeast(0) * 100.0) / autoCorrects else null
 }
 
+/**
+ * One Trainer run. The figures are those of [layoutA] and null for a run on two layouts, which have
+ * none in common; [summaryJson] holds the raw counts of every layout, by layout id
+ * (`TrainerEngine.DrillCounts`). Runs without it are from builds that computed the figures otherwise.
+ */
 data class TrainingRunRecord(
     val runId: String,
     val startedAtMs: Long,
+    /** Null while the run goes on, and for one that was left. */
     val endedAtMs: Long? = null,
     val mode: String,
     val layoutA: String,
@@ -94,10 +100,15 @@ data class TrainingRunRecord(
     val seed: Long,
     val itemCount: Int,
     val completedCount: Int = 0,
+    /** Characters of the final texts / 5 per minute, each item from its first press to its last. */
     val netWpm: Double? = null,
+    /** Letter presses on the key the target needed next. */
     val rawKeyAccPct: Double? = null,
+    /** Words typed to the end that Space alone turns into the target. */
     val decoderTop1Pct: Double? = null,
+    /** Words of the targets that are in the final texts. */
     val finalWordAccPct: Double? = null,
+    /** Words of the targets that are right because a suggestion was tapped. */
     val chipRescuePct: Double? = null,
     val backspaceTaps: Int = 0,
     val backspaceRepeats: Int = 0,
@@ -118,9 +129,14 @@ data class TrainingResultRecord(
     val top1Matched: Boolean,
     val chipRescued: Boolean = false,
     val causeCode: String? = null,
+    /** Presses that typed a character: letters, punctuation and Space. */
     val rawTaps: Int = 0,
+    val letterPresses: Int,
+    /** Letter presses on the key the target needed next. */
+    val letterPressesRight: Int,
     val backspaceTaps: Int = 0,
     val backspaceRepeats: Int = 0,
+    /** From the item's first press to its last. */
     val durationMs: Long = 0L,
     val tsMs: Long,
 )
@@ -129,9 +145,12 @@ data class TrainingKeyStatRecord(
     val runId: String,
     val layoutId: String,
     val geometryId: String,
+    /** The letters on the key. */
     val keyLabel: String,
     val taps: Int,
+    /** Taps on this key where the target needed another one. */
     val misses: Int,
+    /** Letters of this key deleted with Backspace. */
     val backspaces: Int,
 )
 
@@ -448,6 +467,8 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
         if (oldVersion < 9) {
             // Earlier rows stay NULL: whether the finger slid from another key was not recorded.
             addColumnIfMissing(db, TABLE_KEY_EVENTS, "key_changed INTEGER")
+            addColumnIfMissing(db, TABLE_TRAINING_RESULTS, "letter_presses INTEGER")
+            addColumnIfMissing(db, TABLE_TRAINING_RESULTS, "letter_presses_right INTEGER")
         }
     }
 
@@ -517,6 +538,8 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
                 chip_rescued INTEGER NOT NULL DEFAULT 0,
                 cause_code TEXT,
                 raw_taps INTEGER NOT NULL DEFAULT 0,
+                letter_presses INTEGER,
+                letter_presses_right INTEGER,
                 backspace_taps INTEGER NOT NULL DEFAULT 0,
                 backspace_repeats INTEGER NOT NULL DEFAULT 0,
                 duration_ms INTEGER NOT NULL DEFAULT 0,
@@ -1441,6 +1464,8 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null
             put("chip_rescued", if (result.chipRescued) 1 else 0)
             if (result.causeCode != null) put("cause_code", result.causeCode)
             put("raw_taps", result.rawTaps)
+            put("letter_presses", result.letterPresses)
+            put("letter_presses_right", result.letterPressesRight)
             put("backspace_taps", result.backspaceTaps)
             put("backspace_repeats", result.backspaceRepeats)
             put("duration_ms", result.durationMs)

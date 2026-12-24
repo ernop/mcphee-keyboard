@@ -2,9 +2,13 @@ package com.fuseki.mcpheekeyboard.trainer
 
 import com.fuseki.mcpheekeyboard.PrefsStore
 import com.fuseki.mcpheekeyboard.telemetry.TrainingKeyStatRecord
+import com.fuseki.mcpheekeyboard.telemetry.TrainingResultRecord
+import com.fuseki.mcpheekeyboard.telemetry.TrainingRunRecord
+import com.fuseki.mcpheekeyboard.ui.KeyCode
 import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
-import kotlin.math.max
-import kotlin.math.roundToInt
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import kotlin.random.Random
 
 /**
@@ -27,6 +31,7 @@ object TrainerEngine {
         DECODER_RANKING("decoder_ranking", "Decoder rank"),
         MISSING_VOCAB("missing_vocab", "Missing vocab"),
         CONTROL_SLIP("control_slip", "Control slip"),
+        SKIPPED("skipped", "Skipped"),
     }
 
     data class PrivateImeSpec(
@@ -65,47 +70,88 @@ object TrainerEngine {
         val note: String = "",
     )
 
+    data class LetterPress(
+        /** The key's primary letter, the same for every letter a merged key can type. */
+        val key: Char,
+        /** Whether this was the key the target needed next, given the text already in the field. */
+        val needed: Boolean,
+    )
+
+    /**
+     * The raw counts of one item or, added up, of every item on one layout. Each figure the trainer
+     * shows is computed from them, and they are stored with the run so that other definitions can be
+     * computed later. A figure is null when nothing it is based on was recorded.
+     */
+    @Serializable
+    data class DrillCounts(
+        /** Words in the targets, and how many of them are in the final text. */
+        val words: Int = 0,
+        val wordsRight: Int = 0,
+        /**
+         * Words the decoder had to read, which are those typed to the end, and how many of them Space
+         * alone gives as the target has them, whatever suggestion was tapped.
+         */
+        val wordsDecoded: Int = 0,
+        val wordsDecodedRight: Int = 0,
+        /** Right words that a tapped suggestion put in place of what Space alone gives. */
+        val fixesTapped: Int = 0,
+        /** Words of which only the beginning was typed and a tapped suggestion added the rest. */
+        val completionsTapped: Int = 0,
+        /** Characters of the final text, and the time from an item's first press to its last. */
+        val characters: Int = 0,
+        val typingMs: Long = 0L,
+        val characterPresses: Int = 0,
+        val letterPresses: Int = 0,
+        val letterPressesRight: Int = 0,
+        val backspaceTaps: Int = 0,
+        val backspaceRepeats: Int = 0,
+        /** Edit distance between target and final text, and the longer of the two lengths. */
+        val wrongCharacters: Int = 0,
+        val comparedCharacters: Int = 0,
+    ) {
+        val wordsPerMinute: Double?
+            get() = if (typingMs > 0L) characters / 5.0 / (typingMs / 60_000.0) else null
+        val errorRatePct: Double? get() = pct(wrongCharacters, comparedCharacters)
+        val rightLetterKeyPct: Double? get() = pct(letterPressesRight, letterPresses)
+        val rightWordPct: Double? get() = pct(wordsRight, words)
+        val decoderRightPct: Double? get() = pct(wordsDecodedRight, wordsDecoded)
+        val fixesTappedPct: Double? get() = pct(fixesTapped, words)
+
+        private fun pct(part: Int, whole: Int): Double? = if (whole > 0) part * 100.0 / whole else null
+
+        operator fun plus(o: DrillCounts) = DrillCounts(
+            words = words + o.words,
+            wordsRight = wordsRight + o.wordsRight,
+            wordsDecoded = wordsDecoded + o.wordsDecoded,
+            wordsDecodedRight = wordsDecodedRight + o.wordsDecodedRight,
+            fixesTapped = fixesTapped + o.fixesTapped,
+            completionsTapped = completionsTapped + o.completionsTapped,
+            characters = characters + o.characters,
+            typingMs = typingMs + o.typingMs,
+            characterPresses = characterPresses + o.characterPresses,
+            letterPresses = letterPresses + o.letterPresses,
+            letterPressesRight = letterPressesRight + o.letterPressesRight,
+            backspaceTaps = backspaceTaps + o.backspaceTaps,
+            backspaceRepeats = backspaceRepeats + o.backspaceRepeats,
+            wrongCharacters = wrongCharacters + o.wrongCharacters,
+            comparedCharacters = comparedCharacters + o.comparedCharacters,
+        )
+    }
+
     data class ItemOutcome(
         val item: DrillItem,
         val typedText: String,
-        val rawTyped: String,
-        val top1Candidate: String?,
-        val offeredCandidates: List<String>,
-        val matchedExact: Boolean,
-        val top1Matched: Boolean,
-        val chipRescued: Boolean,
         val cause: MissCause,
-        val rawTaps: Int,
-        val expectedTaps: Int,
-        val backspaceTaps: Int,
-        val backspaceRepeats: Int,
-        val durationMs: Long,
-        val touchedKeyLabels: List<String> = emptyList(),
-    )
-
-    data class LayoutScore(
-        val design: PrefsStore.QwertyDesign,
-        val geometryId: String,
-        val itemCount: Int,
-        val exactCount: Int,
-        val top1Count: Int,
-        val chipRescueCount: Int,
-        val netWpm: Double,
-        val rawKeyAccPct: Double,
-        val decoderTop1Pct: Double,
-        val finalWordAccPct: Double,
-        val chipRescuePct: Double,
-        val backspaceTaps: Int,
-        val backspaceRepeats: Int,
-        val causeCounts: Map<MissCause, Int>,
-    )
-
-    data class RunScorecard(
-        val overall: LayoutScore,
-        val layoutAScore: LayoutScore,
-        val layoutBScore: LayoutScore?,
-        val keyStats: List<TrainingKeyStatRecord>,
-    )
+        val counts: DrillCounts,
+        val letterPresses: List<LetterPress>,
+        /** The keys of the letters deleted with Backspace, by tap or hold. */
+        val deletedKeys: List<Char>,
+        /** What Space alone gives and what was offered for a one-word item; none for a sentence. */
+        val decoderWord: String?,
+        val offeredCandidates: List<String>,
+    ) {
+        val matchedExact: Boolean get() = cause == MissCause.EXACT
+    }
 
     private const val OPT_KEY_DRILL = "mcphee.drill"
     private const val OPT_KEY_LAYOUT = "layout"
@@ -380,132 +426,255 @@ object TrainerEngine {
         return h1 to h2
     }
 
+    /** Collects what is done on the keyboard while one prompt is shown. */
+    class ItemInput(private val item: DrillItem) {
+        private val keyOf = charToPrimaryKeyMap(item.design)
+        private val targetKeys = physicalSignature(item.target, keyOf)
+        private val letterPresses = ArrayList<LetterPress>()
+        private val deletedKeys = ArrayList<Char>()
+        private val finishedWords = ArrayList<TrainerLiveBridge.FinishedWord>()
+        private var characterPresses = 0
+        private var backspaceTaps = 0
+        private var backspaceRepeats = 0
+        private var firstInputMs: Long? = null
+        private var lastInputMs = 0L
+
+        /** [textBeforeCaret] is the field's text before this press changes it. */
+        fun onKey(key: TrainerLiveBridge.KeyInput, textBeforeCaret: String) {
+            // A Space before any text belongs to the item before, which a tapped suggestion ended.
+            if (key.text == " " && textBeforeCaret.isBlank()) return
+            onInputAt(key.downMs)
+            if (key.keyCode == KeyCode.DELETE) {
+                if (key.repeatIndex > 0) backspaceRepeats++ else backspaceTaps++
+                physicalSignature(textBeforeCaret.takeLast(1), keyOf).forEach(deletedKeys::add)
+            }
+            if (key.text.isEmpty()) return
+            characterPresses++
+            val before = physicalSignature(textBeforeCaret, keyOf)
+            for (pressed in physicalSignature(key.text, keyOf)) {
+                val needed = errorsSoFar(before + pressed, targetKeys) == errorsSoFar(before, targetKeys)
+                letterPresses.add(LetterPress(pressed, needed))
+            }
+        }
+
+        fun onWord(word: TrainerLiveBridge.FinishedWord) {
+            word.suggestionTapMs?.let(::onInputAt)
+            finishedWords.add(word)
+        }
+
+        private fun onInputAt(ms: Long) {
+            if (firstInputMs == null) firstInputMs = ms
+            lastInputMs = maxOf(lastInputMs, ms)
+        }
+
+        /** [typedText] is the final text without the Space that submitted it; empty when skipped. */
+        fun outcome(typedText: String, isVerifiedWord: (String) -> Boolean): ItemOutcome {
+            val targetWords = item.target.split(' ')
+            val typedWords = typedText.split(' ').filter { it.isNotEmpty() }
+            // How each word was last finished; null for a word no decoding touched, which stands as typed.
+            val finished = typedWords.map { w -> finishedWords.lastOrNull { bare(w) in it.committedText.split(' ') } }
+            val completed = finished.map { it != null && it.suggestionTapMs != null && isBeginning(it.rawTyped, it.committedText) }
+            val decoded = typedWords.indices.filterNot { completed[it] }
+            val bareTargets = targetWords.map(::bare)
+            fun replacedByTap(i: Int) = finished[i]?.takeIf { it.decoderWord != it.committedText }
+            val typingMs = firstInputMs?.let { lastInputMs - it } ?: 0L
+            return ItemOutcome(
+                item = item,
+                typedText = typedText,
+                cause = causeOf(typedText, targetWords, typedWords, finished, isVerifiedWord),
+                counts = DrillCounts(
+                    words = targetWords.size,
+                    wordsRight = countIn(targetWords, typedWords),
+                    wordsDecoded = decoded.size,
+                    wordsDecodedRight = countIn(bareTargets, decoded.map { replacedByTap(it)?.decoderWord ?: bare(typedWords[it]) }),
+                    fixesTapped = countIn(bareTargets, decoded.filter { replacedByTap(it) != null }.map { bare(typedWords[it]) }),
+                    completionsTapped = completed.count { it },
+                    // Text that no timed press or tap produced has no speed.
+                    characters = if (typingMs > 0L) typedText.length else 0,
+                    typingMs = typingMs,
+                    characterPresses = characterPresses,
+                    letterPresses = letterPresses.size,
+                    letterPressesRight = letterPresses.count { it.needed },
+                    backspaceTaps = backspaceTaps,
+                    backspaceRepeats = backspaceRepeats,
+                    wrongCharacters = editDistance(typedText, item.target),
+                    comparedCharacters = maxOf(typedText.length, item.target.length),
+                ),
+                letterPresses = letterPresses.toList(),
+                deletedKeys = deletedKeys.toList(),
+                decoderWord = finished.singleOrNull()?.decoderWord,
+                offeredCandidates = finished.singleOrNull()?.offeredCandidates.orEmpty(),
+            )
+        }
+
+        /** The first cause in [MissCause] order that explains any wrong word of the item. */
+        private fun causeOf(
+            typedText: String,
+            targetWords: List<String>,
+            typedWords: List<String>,
+            finished: List<TrainerLiveBridge.FinishedWord?>,
+            isVerifiedWord: (String) -> Boolean,
+        ): MissCause {
+            val raw = typedWords.zip(finished) { word, end -> end?.rawTyped ?: word }
+            fun cause(target: String, typed: String, rawTyped: String, offered: List<String>) =
+                classifyOutcome(item.design, target, typed, rawTyped, offered, isVerifiedWord)
+            val whole = cause(item.target, typedText, raw.joinToString(" "), emptyList())
+            // The whole texts settle most cases, and are all there is to compare when words do not pair up.
+            if (whole != MissCause.WRONG_KEY || targetWords.size != typedWords.size) return whole
+            return targetWords.indices
+                .filter { targetWords[it] != typedWords[it] }
+                .minOf { cause(targetWords[it], typedWords[it], raw[it], finished[it]?.offeredCandidates.orEmpty()) }
+        }
+
+        private fun isBeginning(typed: String, word: String): Boolean {
+            val typedKeys = physicalSignature(typed, keyOf)
+            val wordKeys = physicalSignature(word, keyOf)
+            return typedKeys.length < wordKeys.length && wordKeys.startsWith(typedKeys)
+        }
+    }
+
     fun classifyOutcome(
         design: PrefsStore.QwertyDesign,
         target: String,
         typedText: String,
         rawTyped: String,
-        top1Candidate: String?,
         offeredCandidates: List<String>,
         isVerifiedWord: (String) -> Boolean,
     ): MissCause {
-        val cleanTarget = target.trim()
-        val cleanTyped = typedText.trim()
-        if (cleanTyped == cleanTarget) return MissCause.EXACT
-
-        val targetLetters = cleanTarget.filter { it.isLetter() }.lowercase()
-        val typedLetters = cleanTyped.filter { it.isLetter() }.lowercase()
-        if (targetLetters.isNotEmpty() && targetLetters == typedLetters) {
+        if (typedText == target) return MissCause.EXACT
+        if (typedText.isEmpty()) return MissCause.SKIPPED
+        val targetWord = bare(target).lowercase()
+        if (targetWord.filter { it.isLetter() } == typedText.filter { it.isLetter() }.lowercase()) {
             return MissCause.CONTROL_SLIP
         }
-
-        val targetLower = cleanTarget.lowercase()
-        val isSingleAsciiWord = targetLower.all { it in 'a'..'z' }
-        if (isSingleAsciiWord && !isVerifiedWord(targetLower)) {
-            return MissCause.MISSING_VOCAB
-        }
-
-        if (isSingleAsciiWord) {
-            val primaryMap = charToPrimaryKeyMap(design)
-            val targetSig = physicalSignature(targetLower, primaryMap)
-            val rawSig = physicalSignature(rawTyped.ifBlank { cleanTyped }, primaryMap)
-            val offeredLower = offeredCandidates.map { it.lowercase() }
-            if (
-                (rawSig.isNotEmpty() && rawSig == targetSig) ||
-                targetLower in offeredLower ||
-                (top1Candidate != null && top1Candidate.equals(cleanTyped, ignoreCase = true) && rawSig == targetSig)
-            ) {
-                return MissCause.DECODER_RANKING
-            }
-        }
-        return MissCause.WRONG_KEY
+        if (' ' !in targetWord && !isVerifiedWord(targetWord)) return MissCause.MISSING_VOCAB
+        val keyOf = charToPrimaryKeyMap(design)
+        val rightKeys = physicalSignature(rawTyped, keyOf) == physicalSignature(target, keyOf)
+        val offered = offeredCandidates.any { it.equals(targetWord, ignoreCase = true) }
+        return if (rightKeys || offered) MissCause.DECODER_RANKING else MissCause.WRONG_KEY
     }
 
-    fun computeScorecard(
+    /** [word] without the punctuation around it, as the decoder sees it. */
+    private fun bare(word: String): String = word.trim { !it.isLetterOrDigit() }
+
+    /** How many of [wanted] are in [present], each of which counts once. */
+    private fun countIn(wanted: List<String>, present: List<String>): Int {
+        val left = present.toMutableList()
+        return wanted.count(left::remove)
+    }
+
+    /** Edit distances from [typed] to every beginning of [target], from the empty one to all of it. */
+    private fun distancesToBeginnings(typed: String, target: String): IntArray {
+        var row = IntArray(target.length + 1) { it }
+        for (i in 1..typed.length) {
+            val next = IntArray(target.length + 1)
+            next[0] = i
+            for (j in 1..target.length) {
+                val replaced = row[j - 1] + if (typed[i - 1] == target[j - 1]) 0 else 1
+                next[j] = minOf(replaced, row[j] + 1, next[j - 1] + 1)
+            }
+            row = next
+        }
+        return row
+    }
+
+    internal fun editDistance(typed: String, target: String): Int = distancesToBeginnings(typed, target).last()
+
+    /** The fewest errors with which [typed] can be read as a beginning of [target]. */
+    private fun errorsSoFar(typed: String, target: String): Int = distancesToBeginnings(typed, target).min()
+
+    /** The counts of each layout of [plan], by layout id, in the order A, B. */
+    fun countsByLayout(plan: DrillPlan, outcomes: List<ItemOutcome>): Map<String, DrillCounts> =
+        listOfNotNull(plan.layoutA, plan.layoutB).associate { design ->
+            design.id to outcomes.filter { it.item.design == design }.map { it.counts }.fold(DrillCounts(), DrillCounts::plus)
+        }
+
+    fun runRecord(
         runId: String,
         plan: DrillPlan,
         outcomes: List<ItemOutcome>,
-    ): RunScorecard {
-        fun scoreFor(design: PrefsStore.QwertyDesign, subset: List<ItemOutcome>): LayoutScore {
-            val n = subset.size
-            val exact = subset.count { it.matchedExact }
-            val top1 = subset.count { it.top1Matched }
-            val rescued = subset.count { it.chipRescued }
-            val bkspTaps = subset.sumOf { it.backspaceTaps }
-            val bkspRepeats = subset.sumOf { it.backspaceRepeats }
-            val totalDurationMs = subset.sumOf { it.durationMs.coerceAtLeast(100L) }
-            val correctChars = subset.filter { it.matchedExact }.sumOf { it.item.target.length + 1 }
-            val minutes = max(totalDurationMs / 60_000.0, 1.0 / 60.0)
-            val netWpm = (correctChars / 5.0) / minutes
-            val totalRawTaps = subset.sumOf { it.rawTaps.coerceAtLeast(it.expectedTaps) }
-            val expectedTaps = subset.sumOf { it.expectedTaps }
-            val rawKeyAccPct = if (totalRawTaps > 0) {
-                ((expectedTaps.toDouble() - bkspTaps.toDouble()).coerceAtLeast(0.0) * 100.0 / totalRawTaps)
-                    .coerceIn(0.0, 100.0)
-            } else {
-                0.0
-            }
-            val finalAccPct = if (n > 0) exact * 100.0 / n else 0.0
-            val top1Pct = if (n > 0) top1 * 100.0 / n else 0.0
-            val rescuePct = if (n > 0) rescued * 100.0 / n else 0.0
-            val causes = MissCause.entries.associateWith { c -> subset.count { it.cause == c } }
-            return LayoutScore(
-                design = design,
-                geometryId = KeyboardLayout.geometryId(design),
-                itemCount = n,
-                exactCount = exact,
-                top1Count = top1,
-                chipRescueCount = rescued,
-                netWpm = round1(netWpm),
-                rawKeyAccPct = round1(rawKeyAccPct),
-                decoderTop1Pct = round1(top1Pct),
-                finalWordAccPct = round1(finalAccPct),
-                chipRescuePct = round1(rescuePct),
-                backspaceTaps = bkspTaps,
-                backspaceRepeats = bkspRepeats,
-                causeCounts = causes,
-            )
-        }
-
-        val aItems = outcomes.filter { it.item.design == plan.layoutA }
-        val bItems = plan.layoutB?.let { b -> outcomes.filter { it.item.design == b } }.orEmpty()
-        val overall = scoreFor(plan.layoutA, outcomes)
-        val scoreA = scoreFor(plan.layoutA, aItems)
-        val scoreB = plan.layoutB?.let { b -> scoreFor(b, bItems) }
-
-        val keyAcc = LinkedHashMap<Pair<PrefsStore.QwertyDesign, String>, IntArray>()
-        for (o in outcomes) {
-            val labels = o.touchedKeyLabels
-            for (lbl in labels) {
-                val arr = keyAcc.getOrPut(o.item.design to lbl) { IntArray(3) }
-                arr[0]++
-                if (!o.matchedExact) arr[1]++
-                if (o.backspaceTaps > 0) arr[2]++
-            }
-        }
-        val keyStats = keyAcc.entries
-            .map { (k, arr) ->
-                TrainingKeyStatRecord(
-                    runId = runId,
-                    layoutId = k.first.id,
-                    geometryId = KeyboardLayout.geometryId(k.first),
-                    keyLabel = k.second,
-                    taps = arr[0],
-                    misses = arr[1],
-                    backspaces = arr[2],
-                )
-            }
-            .sortedWith(compareByDescending<TrainingKeyStatRecord> { it.misses }.thenByDescending { it.backspaces }.thenByDescending { it.taps })
-
-        return RunScorecard(
-            overall = overall,
-            layoutAScore = scoreA,
-            layoutBScore = scoreB,
-            keyStats = keyStats,
+        startedAtMs: Long,
+        endedAtMs: Long? = null,
+    ): TrainingRunRecord {
+        val counts = countsByLayout(plan, outcomes)
+        // Two layouts have no speed or accuracy in common; the summary keeps the counts of both.
+        val only = counts.values.singleOrNull()
+        return TrainingRunRecord(
+            runId = runId,
+            startedAtMs = startedAtMs,
+            endedAtMs = endedAtMs,
+            mode = plan.mode.id,
+            layoutA = plan.layoutA.id,
+            geometryA = KeyboardLayout.geometryId(plan.layoutA),
+            layoutB = plan.layoutB?.id,
+            geometryB = plan.layoutB?.let { KeyboardLayout.geometryId(it) },
+            seed = plan.seed,
+            itemCount = plan.items.size,
+            completedCount = outcomes.size,
+            netWpm = only?.wordsPerMinute,
+            rawKeyAccPct = only?.rightLetterKeyPct,
+            decoderTop1Pct = only?.decoderRightPct,
+            finalWordAccPct = only?.rightWordPct,
+            chipRescuePct = only?.fixesTappedPct,
+            backspaceTaps = counts.values.sumOf { it.backspaceTaps },
+            backspaceRepeats = counts.values.sumOf { it.backspaceRepeats },
+            summaryJson = if (outcomes.isEmpty()) null else countsJson.encodeToString(counts),
         )
     }
 
-    private fun round1(v: Double): Double = (v * 10.0).roundToInt() / 10.0
+    /** The counts [runRecord] stored, by layout id; null for a run without them. */
+    fun storedCounts(run: TrainingRunRecord): Map<String, DrillCounts>? =
+        run.summaryJson?.let { countsJson.decodeFromString<Map<String, DrillCounts>>(it) }
+
+    /** Zeros are written out, so that a count of zero cannot be taken for one that was not kept. */
+    private val countsJson = Json { encodeDefaults = true }
+
+    fun resultRecord(runId: String, outcome: ItemOutcome, tsMs: Long): TrainingResultRecord {
+        val item = outcome.item
+        val counts = outcome.counts
+        return TrainingResultRecord(
+            runId = runId,
+            blockIndex = item.blockIndex,
+            itemIndex = item.itemIndex,
+            layoutId = item.design.id,
+            geometryId = KeyboardLayout.geometryId(item.design),
+            targetText = item.target,
+            typedText = outcome.typedText,
+            top1Candidate = outcome.decoderWord,
+            offeredJson = outcome.offeredCandidates.takeIf { it.isNotEmpty() }?.let { Json.encodeToString(it) },
+            matchedExact = outcome.matchedExact,
+            top1Matched = counts.wordsDecodedRight == counts.words,
+            chipRescued = counts.fixesTapped > 0,
+            causeCode = outcome.cause.code,
+            rawTaps = counts.characterPresses,
+            letterPresses = counts.letterPresses,
+            letterPressesRight = counts.letterPressesRight,
+            backspaceTaps = counts.backspaceTaps,
+            backspaceRepeats = counts.backspaceRepeats,
+            durationMs = counts.typingMs,
+            tsMs = tsMs,
+        )
+    }
+
+    /** Presses, wrong presses and deletions of every letter key used, the most error-prone first. */
+    fun keyStats(runId: String, outcomes: List<ItemOutcome>): List<TrainingKeyStatRecord> =
+        outcomes.groupBy { it.item.design }.flatMap { (design, done) ->
+            val letters = KeyboardLayout.QWERTY.getRows(includeNumberRow = false, qwertyDesign = design).flatten()
+                .filter { it.isLetterKey }.associate { it.primaryLetter to it.representedLetters() }
+            val presses = done.flatMap { it.letterPresses }
+            val deleted = done.flatMap { it.deletedKeys }
+            (presses.map { it.key } + deleted).distinct().map { key ->
+                TrainingKeyStatRecord(
+                    runId = runId,
+                    layoutId = design.id,
+                    geometryId = KeyboardLayout.geometryId(design),
+                    keyLabel = letters.getValue(key),
+                    taps = presses.count { it.key == key },
+                    misses = presses.count { it.key == key && !it.needed },
+                    backspaces = deleted.count { it == key },
+                )
+            }
+        }.sortedWith(compareByDescending<TrainingKeyStatRecord> { it.misses }.thenByDescending { it.backspaces }.thenByDescending { it.taps })
 
     private val QUICK_CHECK_WORDS = listOf(
         "the", "and", "for", "you", "not", "but", "all", "can", "had", "her",

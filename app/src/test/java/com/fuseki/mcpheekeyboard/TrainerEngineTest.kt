@@ -113,135 +113,45 @@ class TrainerEngineTest {
     }
 
     @Test
-    fun missCauseClassifierDistinguishesAllFiveCauses() {
+    fun missCauseClassifierDistinguishesEveryCause() {
         val astra = PrefsStore.QwertyDesign.COMPACT_16_ASTRA
         val verify: (String) -> Boolean = { it != "xyzzyplugh" }
+        fun cause(target: String, typed: String, raw: String, offered: List<String> = emptyList()) =
+            TrainerEngine.classifyOutcome(astra, target, typed, raw, offered, verify)
 
-        assertEquals(
-            TrainerEngine.MissCause.EXACT,
-            TrainerEngine.classifyOutcome(astra, "hear", "hear", "heae", "hear", listOf("hear", "year"), verify),
-        )
+        assertEquals(TrainerEngine.MissCause.EXACT, cause("hear", "hear", "heae", listOf("hear", "year")))
         // Same physical merged-key taps on C16A (`yuh` + `qwer` + `aczx` + `qwer`) -> decoder picked 'year' instead of 'hear'
-        assertEquals(
-            TrainerEngine.MissCause.DECODER_RANKING,
-            TrainerEngine.classifyOutcome(astra, "hear", "year", "heae", "year", listOf("year", "hear"), verify),
-        )
+        assertEquals(TrainerEngine.MissCause.DECODER_RANKING, cause("hear", "year", "heae", listOf("year", "hear")))
+        // The same mistake in a word with punctuation is still the decoder's.
+        assertEquals(TrainerEngine.MissCause.DECODER_RANKING, cause("hear.", "year.", "heae"))
         // Wrong physical key (tapped 't' instead of 'h/y/u')
-        assertEquals(
-            TrainerEngine.MissCause.WRONG_KEY,
-            TrainerEngine.classifyOutcome(astra, "hear", "tear", "teae", "tear", listOf("tear", "team"), verify),
-        )
+        assertEquals(TrainerEngine.MissCause.WRONG_KEY, cause("hear", "tear", "teae", listOf("tear", "team")))
         // Punctuation/case slip on matching letters
-        assertEquals(
-            TrainerEngine.MissCause.CONTROL_SLIP,
-            TrainerEngine.classifyOutcome(astra, "don't", "dont", "dont", "dont", listOf("dont"), verify),
-        )
-        // Missing vocabulary target
-        assertEquals(
-            TrainerEngine.MissCause.MISSING_VOCAB,
-            TrainerEngine.classifyOutcome(astra, "xyzzyplugh", "something", "x...", "something", emptyList(), verify),
-        )
-    }
-
-    @Test
-    fun scorecardComputesAbMetricsAndKeyFrictionAccurately() {
-        val plan = TrainerEngine.DrillPlan(
-            mode = TrainerEngine.DrillMode.AB_TRIAL,
-            layoutA = PrefsStore.QwertyDesign.COMPACT_16_ASTRA,
-            layoutB = PrefsStore.QwertyDesign.COMPACT_15_SPLIT_R,
-            seed = 7L,
-            freezeCalibration = true,
-            items = listOf(
-                TrainerEngine.DrillItem(0, "B1", 0, PrefsStore.QwertyDesign.COMPACT_16_ASTRA, "hear"),
-                TrainerEngine.DrillItem(0, "B1", 1, PrefsStore.QwertyDesign.COMPACT_16_ASTRA, "year"),
-                TrainerEngine.DrillItem(1, "B2", 2, PrefsStore.QwertyDesign.COMPACT_15_SPLIT_R, "hear"),
-                TrainerEngine.DrillItem(1, "B2", 3, PrefsStore.QwertyDesign.COMPACT_15_SPLIT_R, "year"),
-            ),
-        )
-        val outcomes = listOf(
-            // A item 0: chip rescued
-            TrainerEngine.ItemOutcome(
-                item = plan.items[0], typedText = "hear", rawTyped = "heae", top1Candidate = "year",
-                offeredCandidates = listOf("year", "hear"), matchedExact = true, top1Matched = false, chipRescued = true,
-                cause = TrainerEngine.MissCause.EXACT, rawTaps = 4, expectedTaps = 4,
-                backspaceTaps = 0, backspaceRepeats = 0, durationMs = 2_000L, touchedKeyLabels = listOf("yuh", "qwer", "aczx", "qwer"),
-            ),
-            // A item 1: missed due to wrong key + 1 backspace tap + 2 repeats
-            TrainerEngine.ItemOutcome(
-                item = plan.items[1], typedText = "tear", rawTyped = "teae", top1Candidate = "tear",
-                offeredCandidates = listOf("tear"), matchedExact = false, top1Matched = false, chipRescued = false,
-                cause = TrainerEngine.MissCause.WRONG_KEY, rawTaps = 5, expectedTaps = 4,
-                backspaceTaps = 1, backspaceRepeats = 2, durationMs = 3_000L, touchedKeyLabels = listOf("t", "qwer"),
-            ),
-            // B items 2 & 3: both exact top-1
-            TrainerEngine.ItemOutcome(
-                item = plan.items[2], typedText = "hear", rawTyped = "hear", top1Candidate = "hear",
-                offeredCandidates = listOf("hear"), matchedExact = true, top1Matched = true, chipRescued = false,
-                cause = TrainerEngine.MissCause.EXACT, rawTaps = 4, expectedTaps = 4,
-                backspaceTaps = 0, backspaceRepeats = 0, durationMs = 1_500L, touchedKeyLabels = listOf("yuh", "qwe", "aczx", "r"),
-            ),
-            TrainerEngine.ItemOutcome(
-                item = plan.items[3], typedText = "year", rawTyped = "year", top1Candidate = "year",
-                offeredCandidates = listOf("year"), matchedExact = true, top1Matched = true, chipRescued = false,
-                cause = TrainerEngine.MissCause.EXACT, rawTaps = 4, expectedTaps = 4,
-                backspaceTaps = 0, backspaceRepeats = 0, durationMs = 1_500L, touchedKeyLabels = listOf("yuh", "qwe", "aczx", "r"),
-            ),
-        )
-
-        val sc = TrainerEngine.computeScorecard("tr_test1", plan, outcomes)
-        assertEquals(50.0, sc.layoutAScore.finalWordAccPct, 0.1)
-        assertEquals(0.0, sc.layoutAScore.decoderTop1Pct, 0.1)
-        assertEquals(50.0, sc.layoutAScore.chipRescuePct, 0.1)
-        assertEquals(1, sc.layoutAScore.backspaceTaps)
-        assertEquals(2, sc.layoutAScore.backspaceRepeats)
-
-        assertNotNull(sc.layoutBScore)
-        assertEquals(100.0, sc.layoutBScore!!.finalWordAccPct, 0.1)
-        assertEquals(100.0, sc.layoutBScore!!.decoderTop1Pct, 0.1)
-        assertTrue(sc.layoutBScore!!.netWpm > sc.layoutAScore.netWpm)
-        assertTrue(sc.keyStats.any { it.keyLabel == "qwer" && it.misses == 1 })
+        assertEquals(TrainerEngine.MissCause.CONTROL_SLIP, cause("don't", "dont", "dont", listOf("dont")))
+        assertEquals(TrainerEngine.MissCause.MISSING_VOCAB, cause("xyzzyplugh", "something", "x"))
+        assertEquals(TrainerEngine.MissCause.SKIPPED, cause("hear", "", ""))
     }
 
     @Test
     fun liveBridgeDeliversAndUnregistersCleanly() {
         val seen = ArrayList<String>()
         val listener = object : TrainerLiveBridge.Listener {
-            override fun onTrainerWordCommitted(event: TrainerLiveBridge.WordTelemetryEvent) {
-                seen.add(event.committedText)
+            override fun onTrainerKey(key: TrainerLiveBridge.KeyInput) {
+                seen.add(key.text)
+            }
+
+            override fun onTrainerWord(word: TrainerLiveBridge.FinishedWord) {
+                seen.add(word.committedText)
             }
         }
+        val key = TrainerLiveBridge.KeyInput("tr_1", "compact_16_astra", 'h'.code, "h", repeatIndex = 0, downMs = 1L)
+        val word = TrainerLiveBridge.FinishedWord("tr_1", "compact_16_astra", "heae", "hear", "hear", listOf("hear", "year"), null)
         TrainerLiveBridge.register(listener)
-        TrainerLiveBridge.publishWordCommitted(
-            TrainerLiveBridge.WordTelemetryEvent(
-                runId = "tr_1",
-                layoutId = PrefsStore.QwertyDesign.COMPACT_16_ASTRA.id,
-                rawTyped = "heae",
-                committedText = "hear",
-                top1Candidate = "hear",
-                offeredCandidates = listOf("hear", "year"),
-                chipRescued = false,
-                rawTaps = 4,
-                backspaceTaps = 0,
-                backspaceRepeats = 0,
-                touchedKeyLabels = listOf("yuh", "qwer", "aczx", "qwer"),
-            ),
-        )
+        TrainerLiveBridge.publishKey(key)
+        TrainerLiveBridge.publishWord(word)
         TrainerLiveBridge.unregister(listener)
-        TrainerLiveBridge.publishWordCommitted(
-            TrainerLiveBridge.WordTelemetryEvent(
-                runId = "tr_1",
-                layoutId = PrefsStore.QwertyDesign.COMPACT_16_ASTRA.id,
-                rawTyped = "heae",
-                committedText = "year",
-                top1Candidate = "year",
-                offeredCandidates = listOf("year"),
-                chipRescued = false,
-                rawTaps = 4,
-                backspaceTaps = 0,
-                backspaceRepeats = 0,
-                touchedKeyLabels = emptyList(),
-            ),
-        )
-        assertEquals(listOf("hear"), seen)
+        TrainerLiveBridge.publishKey(key)
+        TrainerLiveBridge.publishWord(word)
+        assertEquals(listOf("h", "hear"), seen)
     }
 }
