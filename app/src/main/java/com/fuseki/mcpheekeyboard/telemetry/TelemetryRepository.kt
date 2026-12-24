@@ -413,17 +413,16 @@ class TelemetryRepository private constructor(context: Context) {
         messageId: String,
         outcome: String?,
     ) {
-        val trimmed = text.trim()
-        if (trimmed.isEmpty()) return
-        val wordCount = trimmed.split(WHITESPACE_RE).count { it.isNotEmpty() }
+        if (text.isBlank()) return
         queue.inSession(sessionToken, "draft") { rows ->
+            val trimmed = text.trim()
             store.insertDraftCommit(
                 sessionId = rows.sessionId,
                 tsMs = tsMs,
                 appPackage = appPackage,
                 trigger = trigger,
                 text = trimmed,
-                wordCount = wordCount,
+                wordCount = trimmed.split(WHITESPACE_RE).count { it.isNotEmpty() },
                 issueCount = issueCount,
                 messageId = messageId,
                 outcome = outcome,
