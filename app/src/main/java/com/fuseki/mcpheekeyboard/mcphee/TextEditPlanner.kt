@@ -1118,7 +1118,12 @@ class ShiftStateMachine(
         return mode
     }
 
-    fun reset() {
+    /**
+     * Input starts. An app that changed its text restarts it in the [sameField]: whether a Shift
+     * tap still counts is then for the caret to tell, in [applyAutoShift].
+     */
+    fun onStartInput(sameField: Boolean) {
+        if (sameField) return
         mode = ShiftMode.OFF
         lastShiftTapMs = Long.MIN_VALUE
         isSetByHand = false

@@ -817,7 +817,7 @@ class KeyboardService :
             kb.setEnterLabel(pendingEnterLabel)
             kb.setSlideTypingEnabled(prefsStore.slideTypingEnabled && !currentFieldIsPassword)
         }
-        shiftState.reset()
+        shiftState.onStartInput(sameField = !fieldChanged)
         updateShiftDisplay()
     }
 
