@@ -71,4 +71,16 @@ class HarperScoringFailureTest {
         assertEquals(1, Regex("""HarperGrammarBridge(::|\.)scoreCandidatesIfLoaded""").findAll(service).count())
         assertTrue("HarperGrammarBridge.setScoringFailureListener {" in service)
     }
+
+    /** On the phone it takes longer than the next key press may wait. */
+    @Test
+    fun candidatesAreScoredOffTheMainThread() {
+        val scoring = ServiceSource.functions.filterValues { "HarperGrammarBridge.scoreCandidatesIfLoaded" in it }
+        assertEquals(setOf("resolveRetrospectiveSwapBackwardFix"), scoring.keys)
+        val inBackground = Regex("""withContext\(Dispatchers\.Default\) \{\s+HarperGrammarBridge\.scoreCandidatesIfLoaded\(""")
+        assertTrue(inBackground.containsMatchIn(scoring.values.single()))
+        // The chip belongs to the text that was read before.
+        val analysis = ServiceSource.function("scheduleAnalyze")
+        assertTrue(Regex("""resolveRetrospectiveSwapBackwardFix\(text, backwardCaret\)\n\s+if \(genAtStart != inputGeneration""").containsMatchIn(analysis))
+    }
 }

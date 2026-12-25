@@ -357,16 +357,14 @@ class KeyboardService :
         val wordSeq: Int,
     )
 
-    private data class PendingRetrospectiveSwap(
-        val fromWord: String,
-        val toWord: String,
-        val alternatives: List<String>,
+    private data class PendingRetrospectiveCheck(
+        val collision: PendingRetrospectiveCollision,
         val followingWord: String,
         val createdAtWordSeq: Int,
     )
 
     private var pendingRetroCollision: PendingRetrospectiveCollision? = null
-    private var pendingRetrospectiveSwap: PendingRetrospectiveSwap? = null
+    private var pendingRetrospectiveCheck: PendingRetrospectiveCheck? = null
     private var latestOriginReport: McPheeOriginReport? = null
     private var latestOriginSourceText: String? = null
     private var latestOriginBaseOffset: Int = 0
@@ -843,7 +841,7 @@ class KeyboardService :
             latestAnalysis = null
             latestBackwardFix = null
             pendingRetroCollision = null
-            pendingRetrospectiveSwap = null
+            pendingRetrospectiveCheck = null
             // The editor's caret at the start of a new field predates any edit of the keyboard's there.
             expectedSelPos = if (lastSelectionStart >= 0 && lastSelectionStart == lastSelectionEnd) lastSelectionStart else -1
             latestOriginReport = null
@@ -2282,7 +2280,7 @@ class KeyboardService :
     override fun onApplyBackwardFix() {
         val bf = latestBackwardFix ?: return
         if (!bf.found || bf.to.isEmpty()) return
-        pendingRetrospectiveSwap = null
+        pendingRetrospectiveCheck = null
         val offered = buildList {
             add(bf.to)
             for (alt in bf.alternatives) add(alt.to)
@@ -2310,7 +2308,7 @@ class KeyboardService :
 
     override fun onApplyBackwardAlternative(fix: McPheeFix) {
         val bf = latestBackwardFix
-        pendingRetrospectiveSwap = null
+        pendingRetrospectiveCheck = null
         val expected = if (bf != null && bf.found && fix.start == bf.start && fix.end == bf.end) {
             bf.from
         } else {
@@ -6208,7 +6206,7 @@ class KeyboardService :
                     )
                 } else {
                     pendingRetroCollision = null
-                    pendingRetrospectiveSwap = null
+                    pendingRetrospectiveCheck = null
                 }
             }
             lastAutoCorrectState = if (autoApplied && ended && end.canBeTakenBack) {
@@ -6293,7 +6291,7 @@ class KeyboardService :
                     )
                 } else {
                     pendingRetroCollision = null
-                    pendingRetrospectiveSwap = null
+                    pendingRetrospectiveCheck = null
                 }
             }
         } else {
@@ -6302,7 +6300,7 @@ class KeyboardService :
             if (boundaryCommitted && end is WordEnd.Enter) currentWordSeq++
             if (boundaryText != " ") {
                 pendingRetroCollision = null
-                pendingRetrospectiveSwap = null
+                pendingRetrospectiveCheck = null
             }
         }
         renderStrip()
@@ -6313,58 +6311,16 @@ class KeyboardService :
 
     /**
      * One-word retrospective grammar disambiguation for merged-key collisions (e.g. typing
-     * `a ride road ` after `ride` collided with `wide`): checks whether the newly committed
-     * following word resolves the previous word's ambiguity, and queues a 1-tap swap chip.
+     * `a ride road ` after `ride` collided with `wide`): the newly committed following word may
+     * resolve the previous word's ambiguity. [resolveRetrospectiveSwapBackwardFix] looks at the two.
      */
     private fun updateRetrospectiveCollisionAfterSpace(
         committedWord: String,
         suggestions: List<TapSuggestion>,
         prefixClause: String,
     ) {
-        pendingRetrospectiveSwap = null
-        val prev = pendingRetroCollision
-        if (
-            prev != null &&
-            prev.wordSeq == currentWordSeq - 1 &&
-            prev.alternatives.isNotEmpty() &&
-            HarperGrammarBridge.isLoaded
-        ) {
-            val candidates = buildList(prev.alternatives.size + 1) {
-                add(prev.committedWord)
-                for (alt in prev.alternatives) {
-                    if (!alt.equals(prev.committedWord, ignoreCase = false)) add(alt)
-                }
-            }
-            if (candidates.size >= 2) {
-                val deltas = HarperGrammarBridge.scoreCandidatesIfLoaded(
-                    prefixClause = prev.prefixClause,
-                    suffixClause = committedWord,
-                    candidates = candidates,
-                )
-                if (deltas != null && deltas.size == candidates.size) {
-                    val committedScore = deltas[0]
-                    var bestIdx = 0
-                    var bestScore = committedScore
-                    for (i in 1 until deltas.size) {
-                        if (deltas[i] < bestScore) {
-                            bestScore = deltas[i]
-                            bestIdx = i
-                        }
-                    }
-                    if (bestIdx > 0 && committedScore - bestScore >= RETROSPECTIVE_COLLISION_MARGIN_BITS) {
-                        val winner = candidates[bestIdx]
-                        val others = candidates.drop(1).filterIndexed { idx, _ -> idx + 1 != bestIdx }
-                        pendingRetrospectiveSwap = PendingRetrospectiveSwap(
-                            fromWord = prev.committedWord,
-                            toWord = winner,
-                            alternatives = others,
-                            followingWord = committedWord,
-                            createdAtWordSeq = currentWordSeq,
-                        )
-                    }
-                }
-            }
-        }
+        pendingRetrospectiveCheck = pendingRetroCollision?.takeIf { it.wordSeq == currentWordSeq - 1 }
+            ?.let { PendingRetrospectiveCheck(it, followingWord = committedWord, createdAtWordSeq = currentWordSeq) }
 
         val hasMerged = KeyboardLayout.computeKeyGeometry(effectiveQwertyDesign()).hasMergedKeys
         if (hasMerged) {
@@ -6390,49 +6346,57 @@ class KeyboardService :
         }
     }
 
-    private fun resolveRetrospectiveSwapBackwardFix(
+    /** The 1-tap swap chip for the word before the last one. Harper weighs it off the main thread: the next key press would wait. */
+    private suspend fun resolveRetrospectiveSwapBackwardFix(
         text: String,
         backwardCaret: Int,
     ): McPheeBackwardFix? {
-        val swap = pendingRetrospectiveSwap ?: return null
-        if (swap.createdAtWordSeq != currentWordSeq) {
-            pendingRetrospectiveSwap = null
+        val check = pendingRetrospectiveCheck ?: return null
+        if (check.createdAtWordSeq != currentWordSeq) {
+            pendingRetrospectiveCheck = null
             return null
         }
+        val fromWord = check.collision.committedWord
         val limit = backwardCaret.coerceIn(0, text.length)
         var pos = limit
         while (pos > 0 && text[pos - 1].isWhitespace()) pos--
-        val folLen = swap.followingWord.length
-        if (pos < folLen || !text.regionMatches(pos - folLen, swap.followingWord, 0, folLen)) {
+        val folLen = check.followingWord.length
+        if (pos < folLen || !text.regionMatches(pos - folLen, check.followingWord, 0, folLen)) {
             return null
         }
         val folStart = pos - folLen
         if (folStart <= 0 || !text[folStart - 1].isWhitespace()) return null
         var prevEnd = folStart
         while (prevEnd > 0 && text[prevEnd - 1].isWhitespace()) prevEnd--
-        val fromLen = swap.fromWord.length
-        if (prevEnd < fromLen || !text.regionMatches(prevEnd - fromLen, swap.fromWord, 0, fromLen)) {
+        val fromLen = fromWord.length
+        if (prevEnd < fromLen || !text.regionMatches(prevEnd - fromLen, fromWord, 0, fromLen)) {
             return null
         }
         val prevStart = prevEnd - fromLen
         if (prevStart > 0 && text[prevStart - 1].isLetterOrDigit()) return null
+        val candidates = listOf(fromWord) + check.collision.alternatives
+        val bits = withContext(Dispatchers.Default) {
+            HarperGrammarBridge.scoreCandidatesIfLoaded(check.collision.prefixClause, check.followingWord, candidates)
+        } ?: return null
+        val best = candidates.indices.minBy { bits[it] }
+        if (bits[0] - bits[best] < RETROSPECTIVE_COLLISION_MARGIN_BITS) return null
         return McPheeBackwardFix(
             found = true,
             issueId = "retro_collision",
             start = prevStart,
             end = prevEnd,
-            from = swap.fromWord,
-            to = swap.toWord,
+            from = fromWord,
+            to = candidates[best],
             automatic = false,
             viterbi = false,
             source = McPheeFixSource.HARPER_GRAMMAR,
-            alternatives = swap.alternatives.map { alt ->
+            alternatives = check.collision.alternatives.filter { it != candidates[best] }.map { alt ->
                 McPheeFix(
                     start = prevStart,
                     end = prevEnd,
                     to = alt,
                     source = McPheeFixSource.HARPER_GRAMMAR,
-                    from = swap.fromWord,
+                    from = fromWord,
                 )
             },
         )
@@ -6859,7 +6823,7 @@ class KeyboardService :
         latestAnalysis = null
         latestBackwardFix = null
         pendingRetroCollision = null
-        pendingRetrospectiveSwap = null
+        pendingRetrospectiveCheck = null
         cursorWordContext = null
         hasSelection = false
     }
@@ -7678,13 +7642,10 @@ class KeyboardService :
                     backwardCaret = backwardCaret,
                     includeCaps = includeCaps,
                 )
+                val swap = if (imeCheck.backwardFix.found) null else resolveRetrospectiveSwapBackwardFix(text, backwardCaret)
                 if (genAtStart != inputGeneration || !fieldEdits.unchangedSince(editMark)) return@launch
                 latestAnalysis = imeCheck.analysis
-                latestBackwardFix = if (imeCheck.backwardFix.found) {
-                    imeCheck.backwardFix
-                } else {
-                    resolveRetrospectiveSwapBackwardFix(text, backwardCaret) ?: imeCheck.backwardFix
-                }
+                latestBackwardFix = swap ?: imeCheck.backwardFix
                 lastAnalyzedText = text
                 lastAnalyzedBaseOffset = extracted.startOffset
                 lastAnalyzedCaret = caret

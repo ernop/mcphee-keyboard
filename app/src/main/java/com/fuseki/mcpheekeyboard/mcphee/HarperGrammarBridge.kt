@@ -52,8 +52,8 @@ object HarperGrammarBridge {
 
     /**
      * True while candidate scoring has a linter. A check that panics loses its linter, and building the
-     * next takes too long for a key press: words typed meanwhile go without grammar evidence, as they
-     * do before the library is loaded.
+     * next takes long: words typed meanwhile go without grammar evidence, as they do before the library
+     * is loaded.
      */
     @Volatile
     private var scoringReady = false
@@ -179,7 +179,7 @@ object HarperGrammarBridge {
     }
 
     /**
-     * Key-press variant, the one failure boundary for candidate scoring: null ("no grammar evidence")
+     * The variant for typing, the one failure boundary for candidate scoring: null ("no grammar evidence")
      * while there is no linter to score with, and for a word whose scoring fails. The listener is told
      * of that failure, and later words are scored again as soon as the next linter is built.
      */
