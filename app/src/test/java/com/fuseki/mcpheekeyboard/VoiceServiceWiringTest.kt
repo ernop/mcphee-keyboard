@@ -1,5 +1,6 @@
 package com.fuseki.mcpheekeyboard
 
+import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -120,6 +121,32 @@ class VoiceServiceWiringTest {
             "val withheld = isContentWithheld() || finished.draft.withheld",
             "moveDraftToLast(finished.draft.copy(withheld = withheld))",
         )
+    }
+
+    /** DictationWordsTest: which words these are. */
+    @Test
+    fun theRecognizerGetsNoWordOfAFieldWhoseContentIsWithheld() {
+        assertTrue("dictationWords = ::dictationWords," in body("onCreate"))
+        val words = body("dictationWords")
+        assertTrue("val field = if (isContentWithheld()) null else currentInputConnection?.let(::readVoiceTargetSnapshot)" in words)
+        assertTrue(".pick(said, textBefore = field?.textToCursor.orEmpty(), textAfter = field?.textFromCursor.orEmpty())" in words)
+        assertEquals("nothing else reads the field there", 1, Regex("""currentInputConnection|\bic\b""").findAll(words).count())
+    }
+
+    /** What was typed over a misheard word is read from the recording, where it stands once its text is written. */
+    @Test
+    fun theModelIsReadAgainOnceATextWithADictationIsRecorded() {
+        assertTrue("recording.dictatedTexts.collect { refreshTouchCalibrationAsync(force = true) }" in body("startUnlockedServices"))
+        val repository = source("telemetry/TelemetryRepository.kt")
+        assertInOrder(
+            repository.substringAfter("fun recordCorrectionEvent("),
+            "store.insertCorrectionEvent(",
+            "if (kind == PersonalTypingModel.DICTATED_KIND) dictatedMessageId = messageId",
+            "fun recordDraftCommit(",
+            "store.insertDraftCommit(",
+            "if (messageId == dictatedMessageId) dictatedTextsRecorded.tryEmit(Unit)",
+        )
+        assertTrue("kind = \"${PersonalTypingModel.DICTATED_KIND}\"," in body("commitVoiceDictation"))
     }
 
     @Test

@@ -1,6 +1,7 @@
 package com.fuseki.mcpheekeyboard
 
 import android.speech.SpeechRecognizer
+import com.fuseki.mcpheekeyboard.voice.DictationWords
 import com.fuseki.mcpheekeyboard.voice.VoiceDictationController
 import com.fuseki.mcpheekeyboard.voice.VoiceDraft
 import com.fuseki.mcpheekeyboard.voice.VoiceDraftOrigin
@@ -25,10 +26,13 @@ class VoiceDictationControllerTest {
     /** One recognizer pass, driven by the test through [listener]. */
     private class Mic(val listener: VoiceRecognizerListener, private val bench: Bench) : VoiceRecognizerAdapter {
         override val engine = "test_engine"
+        override val mayUseInternet = bench.online
+        var words: List<String>? = null
         var stopped = 0
         var canceled = 0
         var destroyed = 0
-        override fun startListening() {
+        override fun startListening(words: List<String>) {
+            this.words = words
             bench.onStart(this)
         }
         override fun stopListening() {
@@ -57,7 +61,12 @@ class VoiceDictationControllerTest {
     private class Bench : VoiceEngineFactory, VoiceDictationController.Callback {
         var permission = true
         var available = true
+        var online = false
         var withheld = false
+
+        /** What had been said when the user's words were asked for. */
+        val wordsAskedAfter = mutableListOf<String>()
+        var created = 0
         var stopError: Throwable? = null
         var onStart: (Mic) -> Unit = {}
         val mics = mutableListOf<Mic>()
@@ -76,6 +85,7 @@ class VoiceDictationControllerTest {
         val ends = mutableListOf<Pair<VoiceEnd, String?>>()
         val ended = mutableListOf<VoiceSessionSnapshot>()
         val errors = mutableListOf<String>()
+        val notices = mutableListOf<String>()
         val logs = mutableListOf<String>()
         val timers = mutableListOf<Runnable>()
         var onChanged: (VoiceSessionSnapshot) -> Unit = {}
@@ -83,8 +93,10 @@ class VoiceDictationControllerTest {
         var onEnded: (VoiceSessionSnapshot) -> Unit = {}
 
         override fun hasRecordAudioPermission() = permission
-        override fun create(listener: VoiceRecognizerListener): VoiceRecognizerAdapter? =
-            if (available) Mic(listener, this).also(mics::add) else null
+        override fun create(listener: VoiceRecognizerListener): VoiceRecognizerAdapter? {
+            created++
+            return if (available) Mic(listener, this).also(mics::add) else null
+        }
 
         override fun onVoiceSessionChanged(snapshot: VoiceSessionSnapshot) {
             snapshots.add(snapshot)
@@ -101,6 +113,7 @@ class VoiceDictationControllerTest {
         }
         override fun onVoiceError(errorCode: String, userMessage: String) {
             errors.add(errorCode)
+            notices.add(userMessage)
         }
 
         val controller = VoiceDictationController(
@@ -115,6 +128,10 @@ class VoiceDictationControllerTest {
             elapsedMs = { upMs },
             isOrdinaryWord = { VoiceTextFormatter.isOrdinaryWord(it, TestLexiconAssets.dict2026Hunspell) },
             isContentWithheld = { withheld },
+            dictationWords = { said ->
+                wordsAskedAfter.add(said)
+                DictationWords(listOf("Zorbix", "Quasnir${wordsAskedAfter.size}"))
+            },
         )
         val now: VoiceSessionSnapshot get() = controller.snapshot()
         val state: VoiceSessionState get() = now.state
@@ -662,10 +679,6 @@ class VoiceDictationControllerTest {
 
     @Test
     fun aRecognizerThatCannotRunIsReportedOnce() {
-        val unavailable = Bench().apply { available = false }
-        assertFalse(unavailable.controller.start())
-        assertEquals(listOf("VOICE_SERVICE_UNAVAILABLE"), unavailable.errors)
-
         val throwing = Bench().apply { onStart = { throw IllegalStateException("binder dead") } }
         assertFalse(throwing.controller.start())
         assertEquals(listOf("VOICE_START_FAILED"), throwing.errors)
@@ -700,6 +713,74 @@ class VoiceDictationControllerTest {
         assertFalse(withdrawn.controller.resume())
         assertEquals(VoiceSessionState.INTERRUPTED, withdrawn.state)
         assertEquals("words", withdrawn.text)
+    }
+
+    // ---- The phone's own recognizer and the user's words ----
+
+    @Test
+    fun withoutARecognizerOfThePhonesOwnANoticeSaysSoAndNoOtherIsOpened() {
+        val bench = Bench().apply { available = false }
+        assertFalse(bench.controller.start())
+        assertEquals(listOf("VOICE_SERVICE_UNAVAILABLE"), bench.errors)
+        assertEquals(listOf("The phone has no speech recognizer of its own"), bench.notices)
+        assertEquals("asked for once", 1 to 0, bench.created to bench.mics.size)
+        assertEquals(listOf(VoiceEnd.ERROR to "VOICE_SERVICE_UNAVAILABLE"), bench.ends)
+        assertEquals(VoiceSessionState.IDLE, bench.state)
+
+        // Gone while the user speaks: the words stay on the deck.
+        val gone = Bench().listening("one")
+        gone.mic.listener.onEndOfSegmentedSession()
+        gone.available = false
+        gone.timers.last().run()
+        assertEquals(VoiceSessionState.INTERRUPTED to "one", gone.state to gone.text)
+        assertEquals(listOf("VOICE_SERVICE_UNAVAILABLE"), gone.errors)
+    }
+
+    @Test
+    fun eachRecognizerGetsTheWordsAsTheyAreWhenItOpens() {
+        val bench = Bench().listening("one", "two")
+        assertEquals(listOf("Zorbix", "Quasnir1"), bench.mic.words)
+        bench.mic.partial("three")
+        bench.mic.error(SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+        bench.timers.last().run()
+        assertEquals(listOf("Zorbix", "Quasnir2"), bench.mic.words)
+        bench.mic.ready()
+        bench.controller.pause()
+        bench.mic.final("four")
+        assertTrue(bench.controller.resume())
+        assertEquals(listOf("Zorbix", "Quasnir3"), bench.mic.words)
+        assertEquals(listOf("", "one two three", "one two three four"), bench.wordsAskedAfter)
+    }
+
+    @Test
+    fun aRecognizerThatMayUseTheInternetGetsNoWords() {
+        val bench = Bench().apply { online = true }.listening("one")
+        assertEquals(emptyList<String>(), bench.mic.words)
+        assertTrue("the field is not even read for them", bench.wordsAskedAfter.isEmpty())
+        // Android is asked again for the next one.
+        bench.mic.listener.onEndOfSegmentedSession()
+        bench.online = false
+        bench.timers.last().run()
+        assertEquals(listOf("Zorbix", "Quasnir1"), bench.mic.words)
+        bench.mic.listener.onReadyForSpeech()
+        bench.mic.listener.onEndOfSegmentedSession()
+        bench.online = true
+        bench.timers.last().run()
+        assertEquals(emptyList<String>(), bench.mic.words)
+    }
+
+    @Test
+    fun wordsSaidIntoAWithheldFieldAreNotAmongThem() {
+        val bench = Bench().apply { withheld = true }.listening("forty two eleven")
+        bench.controller.pause()
+        bench.mic.final("")
+        bench.withheld = false
+        assertTrue(bench.controller.resume())
+        bench.mic.ready()
+        bench.mic.segment("and one more")
+        bench.mic.listener.onEndOfSegmentedSession()
+        bench.timers.last().run()
+        assertEquals(listOf("", "", "and one more"), bench.wordsAskedAfter)
     }
 
     // ---- One session that goes on through pauses, with its text in segments ----

@@ -1,6 +1,7 @@
 package com.fuseki.mcpheekeyboard.voice
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -9,7 +10,6 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -194,7 +194,12 @@ object VoiceTextFormatter {
 internal interface VoiceRecognizerAdapter {
     /** The speech service that listens, as [VoiceTiming.engine] records it. */
     val engine: String
-    fun startListening()
+
+    /** Whether the app behind it has permission to use the internet, true also where Android does not tell. */
+    val mayUseInternet: Boolean
+
+    /** [words]: the user's own, for the recognizer to tell from similar ones. */
+    fun startListening(words: List<String>)
     fun stopListening()
     fun cancel()
     fun destroy()
@@ -211,11 +216,14 @@ internal interface VoiceRecognizerListener {
 
 internal interface VoiceEngineFactory {
     fun hasRecordAudioPermission(): Boolean
+
+    /** The phone's own recognizer, null when it has none. */
     fun create(listener: VoiceRecognizerListener): VoiceRecognizerAdapter?
 }
 
 /**
- * Persistent manual-stop speech-to-text controller backed by Android's on-device [SpeechRecognizer].
+ * Persistent manual-stop speech-to-text controller backed by Android's on-device [SpeechRecognizer]. No other
+ * recognizer takes its place: that would be the user's choice, since it may send the sound away.
  *
  * Separates the user's dictation session ([VoiceSessionSnapshot]) from Android's bounded recognition
  * requests. One request ([dictationRequest]) goes on through pauses and gives its text in segments; when it
@@ -237,24 +245,28 @@ class VoiceDictationController internal constructor(
     private val elapsedMs: () -> Long = { System.nanoTime() / 1_000_000L },
     private val isOrdinaryWord: (String) -> Boolean = { false },
     private val isContentWithheld: () -> Boolean = { false },
+    private val dictationWords: (String) -> DictationWords = { DictationWords() },
 ) {
 
     /**
      * [isOrdinaryWord] as in [VoiceTextFormatter.caseFirstWord]; [isContentWithheld]: the field in
-     * use now keeps its content out of storage.
+     * use now keeps its content out of storage; [dictationWords]: the user's words for a recognizer
+     * that opens now, after the dictation so far.
      */
     constructor(
         context: Context,
         isOrdinaryWord: (String) -> Boolean,
         isContentWithheld: () -> Boolean,
+        dictationWords: (String) -> DictationWords,
         callback: Callback,
-    ) : this(context, isOrdinaryWord, isContentWithheld, callback, Handler(Looper.getMainLooper()))
+    ) : this(context, isOrdinaryWord, isContentWithheld, dictationWords, callback, Handler(Looper.getMainLooper()))
 
     // A Handler removes only the callbacks it posted itself, so posting and removal share one.
     private constructor(
         context: Context,
         isOrdinaryWord: (String) -> Boolean,
         isContentWithheld: () -> Boolean,
+        dictationWords: (String) -> DictationWords,
         callback: Callback,
         handler: Handler,
     ) : this(
@@ -264,6 +276,7 @@ class VoiceDictationController internal constructor(
         cancelDelay = { r -> handler.removeCallbacks(r) },
         isOrdinaryWord = isOrdinaryWord,
         isContentWithheld = isContentWithheld,
+        dictationWords = dictationWords,
     )
 
     interface Callback {
@@ -584,7 +597,7 @@ class VoiceDictationController internal constructor(
         val rec = runCatching { factory.create(listener) }.getOrElse { err ->
             logError("VOICE_INIT_FAILED err=${err.javaClass.simpleName}")
             return fail("VOICE_INIT_FAILED", "Voice engine failed to start")
-        } ?: return fail("VOICE_SERVICE_UNAVAILABLE", "No speech recognition service available")
+        } ?: return fail("VOICE_SERVICE_UNAVAILABLE", "The phone has no speech recognizer of its own")
 
         recognizer = rec
         withheld = isContentWithheld()
@@ -592,12 +605,15 @@ class VoiceDictationController internal constructor(
         sessionState = if (isRearm) VoiceSessionState.REARMING else VoiceSessionState.STARTING
         emitSnapshot()
 
-        val started = runCatching { rec.startListening() }
+        // Without what was said into a field whose content is withheld.
+        val said = VoiceTextFormatter.joinSegments(segments.filterNot { it.withheld }).text
+        val words = if (rec.mayUseInternet) DictationWords() else dictationWords(said)
+        val started = runCatching { rec.startListening(words.list) }
         started.exceptionOrNull()?.let { logError("VOICE_START_FAILED err=${it.javaClass.simpleName}") }
         // The recognizer may already have ended this pass from inside that call.
         if (gen != recognizerGen) return false
         if (started.isFailure) return fail("VOICE_START_FAILED", "Voice input failed to start")
-        logInfo("VOICE_START ok=true sid=$currentSessionId gen=$gen rearm=$isRearm")
+        logInfo("VOICE_START ok=true sid=$currentSessionId gen=$gen rearm=$isRearm internet=${rec.mayUseInternet} words=${words.sources}")
         return true
     }
 
@@ -778,8 +794,11 @@ private const val SESSION_LENGTH_MS = 300_000
  * all pauses, with its text in segments: it lasts [SESSION_LENGTH_MS] and then until the speaker is silent. Google's
  * recognizers read the length as an Int. A Long reads as 0 there, and the session would end at the first pause.
  * How long a silence may be is left out, since they cut it to 10 seconds.
+ *
+ * [words] are the user's own. The names of the phone's contacts are not among them: the recognizer is asked to look them
+ * up itself.
  */
-internal fun dictationRequest(language: String, callingPackage: String, sdk: Int): Map<String, Any> = buildMap {
+internal fun dictationRequest(language: String, callingPackage: String, sdk: Int, words: List<String>): Map<String, Any> = buildMap {
     put(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
     put(RecognizerIntent.EXTRA_LANGUAGE, language)
     put(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
@@ -791,6 +810,9 @@ internal fun dictationRequest(language: String, callingPackage: String, sdk: Int
         put(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, SESSION_LENGTH_MS)
         put(RecognizerIntent.EXTRA_ENABLE_FORMATTING, RecognizerIntent.FORMATTING_OPTIMIZE_QUALITY)
         put(RecognizerIntent.EXTRA_MASK_OFFENSIVE_WORDS, false)
+        // They refuse an empty list.
+        if (words.isNotEmpty()) put(RecognizerIntent.EXTRA_BIASING_STRINGS, ArrayList(words))
+        put(RecognizerIntent.EXTRA_ENABLE_BIASING_DEVICE_CONTEXT, true)
     }
 }
 
@@ -802,48 +824,36 @@ private class AndroidVoiceEngineFactory(
         ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
 
-    private fun resolveConfiguredRecognitionComponent(): ComponentName? {
-        val flat = runCatching {
-            Settings.Secure.getString(context.contentResolver, "voice_recognition_service")
-        }.getOrNull()?.trim().orEmpty()
-        if (flat.isEmpty()) return null
-        val component = ComponentName.unflattenFromString(flat) ?: return null
-        val queryIntent = Intent("android.speech.RecognitionService").setComponent(component)
-        val resolved = runCatching {
-            context.packageManager.resolveService(queryIntent, 0)
-        }.getOrNull() ?: return null
-        return if (resolved.serviceInfo?.enabled == true) component else null
+    /**
+     * What Android says now about the app of the phone's own recognizer: an update can give it the permission. Only the
+     * system's configuration names that app.
+     */
+    @SuppressLint("DiscouragedApi")
+    private fun recognizerMayUseInternet(): Boolean {
+        val id = context.resources.getIdentifier("config_defaultOnDeviceSpeechRecognitionService", "string", "android")
+        val app = if (id == 0) null else ComponentName.unflattenFromString(context.getString(id))?.packageName
+        // Android also answers "denied" for an app that it does not show or that is not there.
+        val shown = app != null && runCatching { context.packageManager.getPackageInfo(app, 0) }.isSuccess
+        if (!shown) Log.w("VoiceDictation", "VOICE_ENGINE_APP_UNKNOWN app=$app")
+        return !shown || context.packageManager.checkPermission(Manifest.permission.INTERNET, app) == PackageManager.PERMISSION_GRANTED
     }
 
-    override fun create(listener: VoiceRecognizerListener): VoiceRecognizerAdapter? {
-        val useOnDevice = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-            SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
-        val configuredComponent = if (!useOnDevice) resolveConfiguredRecognitionComponent() else null
-        val engineName = configuredComponent?.flattenToShortString() ?: "on_device"
-        val rec = when {
-            useOnDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-                Log.i("VoiceDictation", "VOICE_ENGINE_MODE mode=on_device")
-                SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
-            }
-            configuredComponent != null -> {
-                Log.i("VoiceDictation", "VOICE_ENGINE_MODE mode=configured_offline component=$engineName")
-                SpeechRecognizer.createSpeechRecognizer(context, configuredComponent)
-            }
-            else -> {
-                Log.w("VoiceDictation", "VOICE_ENGINE_UNAVAILABLE onDevice=false configuredComponent=null")
-                null
-            }
-        } ?: return null
-
+    private fun intentFor(words: List<String>): Intent {
         val langTag = Locale.getDefault().toLanguageTag().ifBlank { "en-US" }
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-        for ((name, value) in dictationRequest(langTag, context.packageName, Build.VERSION.SDK_INT)) when (value) {
+        for ((name, value) in dictationRequest(langTag, context.packageName, Build.VERSION.SDK_INT, words)) when (value) {
             is Int -> intent.putExtra(name, value)
             is Boolean -> intent.putExtra(name, value)
             is String -> intent.putExtra(name, value)
+            is ArrayList<*> -> intent.putStringArrayListExtra(name, value.mapTo(ArrayList()) { it as String })
             else -> error("No recognizer reads $name as ${value.javaClass.simpleName}")
         }
+        return intent
+    }
 
+    override fun create(listener: VoiceRecognizerListener): VoiceRecognizerAdapter? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || !SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) return null
+        val rec = SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
         rec.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) = listener.onReadyForSpeech()
             override fun onBeginningOfSpeech() {}
@@ -874,8 +884,9 @@ private class AndroidVoiceEngineFactory(
         })
 
         return object : VoiceRecognizerAdapter {
-            override val engine = engineName
-            override fun startListening() = rec.startListening(intent)
+            override val engine = "on_device"
+            override val mayUseInternet = recognizerMayUseInternet()
+            override fun startListening(words: List<String>) = rec.startListening(intentFor(words))
             override fun stopListening() = rec.stopListening()
             override fun cancel() = rec.cancel()
             override fun destroy() = rec.destroy()

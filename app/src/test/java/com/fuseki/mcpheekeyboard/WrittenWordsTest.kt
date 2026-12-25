@@ -36,7 +36,8 @@ class WrittenWordsTest {
             for (write in session.getValue("writes").jsonArray.map { w -> w.jsonArray.map { it.jsonPrimitive.content } }) {
                 val (kind, after, outcome) = write
                 // As TelemetryStore selects them.
-                if (kind in PersonalTypingModel.WRITTEN_KINDS && outcome == "applied") builder.addWrite(sid, after)
+                if (kind !in PersonalTypingModel.WRITTEN_KINDS || outcome != "applied") continue
+                if (kind == PersonalTypingModel.DICTATED_KIND) builder.addDictation(sid, after, before = null, after = null) else builder.addWrite(sid, after)
             }
             for (text in session.getValue("texts").jsonArray.map { it.jsonObject }) {
                 val message = text.getValue("message").jsonPrimitive.content
@@ -100,7 +101,7 @@ class WrittenWordsTest {
     fun dictationAfterTypedWordsCountsEveryDictatedWord() {
         val model = PersonalTypingModel.Builder { true }.apply {
             pressKeys(1L, "hello ")
-            addWrite(1L, "world again")
+            addDictation(1L, "world again", before = "hello ", after = "")
             addSessionText("hello world again", 1L)
         }.build()
         assertEquals(1, model.uses("world"))

@@ -162,6 +162,18 @@ scrolls sideways when they do not fit.
 Dictation listens until Insert, Pause or Cancel. Its deck takes the place of the tools strip and the
 suggestion row, and shows notices and errors on its status line.
 
+- **The recognizer** is the phone's own, which works without the internet. On a phone without one, dictation says
+  so and opens no other.
+- **The user's words** go to the recognizer each time it opens, so that it can tell them from similar ones. In
+  this order (`DictationWordPicker`): unusual words of the dictation so far and of the field's text, those nearest
+  to the cursor first; words that the user put in the place of dictated ones, the newest first; saved words; words
+  learned from the user's typing, the most used first. Common words stay out, also those that are a name as well.
+  Contacts' names are not on the list; the recognizer is asked to look them up itself. The text of a password,
+  number or no-learning field gives none. A recognizer whose app has permission to use the internet gets no list,
+  and Android is asked about that each time.
+- **Words put in for dictated ones** are read from the recording (`PersonalTypingModel.mendedWords`): what stands
+  between two dictated words where others are gone, whether typed, picked or made by changing letters. The model is
+  built again as soon as such a text is recorded, so the next dictation knows them.
 - **Pauses** end nothing. The recognizer is asked for one session of five minutes, the longest it accepts, and
   gives the text in segments, one for each stretch between two pauses (`dictationRequest`). After that it ends at
   the next silence, and another session begins. A recognizer that ignores the request ends one at every pause.

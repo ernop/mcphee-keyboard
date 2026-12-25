@@ -1885,7 +1885,7 @@ class SettingsActivity : AppCompatActivity() {
         if (granted) {
             Toast.makeText(
                 this,
-                "Microphone permission is already granted. Speech Recognition & Synthesis needs its own.",
+                "The phone's speech recognizer has no microphone permission",
                 Toast.LENGTH_LONG,
             ).show()
             return

@@ -83,14 +83,14 @@ class ContentWithheldTest {
     @Test
     fun everyPathThatTakesFieldTextOutOfTheFieldAsksThePolicyFirst() {
         val leaves = Regex(
-            """LlmClient\.run\w*\(|ImageProviderClient\.generateImage\(|\w+Handoff\.setLaunchContext\(|saveRawTextAsPhrase\(repo, raw,""",
+            """LlmClient\.run\w*\(|ImageProviderClient\.generateImage\(|\w+Handoff\.setLaunchContext\(|saveRawTextAsPhrase\(repo, raw,|DictationWordPicker\(""",
         )
         val asks = Regex("""isContentWithheld\(\)|contentWithheldWhere\(\)""")
         val senders = ServiceSource.functions.filterValues { leaves.containsMatchIn(it) }
         assertEquals(
             setOf(
                 "onRequestContextualSynonyms", "onAiRunAction", "onPngRunAiPrompt", "onPngOpenStudio",
-                "onOpenFullScreenWriter", "onSaveFieldAsPhrase",
+                "onOpenFullScreenWriter", "onSaveFieldAsPhrase", "dictationWords",
             ),
             senders.keys,
         )

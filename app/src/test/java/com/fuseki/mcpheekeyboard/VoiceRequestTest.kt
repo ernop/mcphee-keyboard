@@ -3,12 +3,49 @@ package com.fuseki.mcpheekeyboard
 import android.speech.RecognizerIntent
 import com.fuseki.mcpheekeyboard.voice.dictationRequest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.nio.file.Files
+import java.nio.file.Path
 
 class VoiceRequestTest {
 
-    private fun request(sdk: Int) = dictationRequest(language = "en-US", callingPackage = "com.example.keys", sdk = sdk)
+    private fun request(sdk: Int, words: List<String> = listOf("Zorbix", "Quasnir")) =
+        dictationRequest(language = "en-US", callingPackage = "com.example.keys", sdk = sdk, words = words)
+
+    /** How Google's two recognizers read each value, as found in the code of both in the system image of Android 17. */
+    private val readAs: Map<String, Class<*>> = mapOf(
+        RecognizerIntent.EXTRA_LANGUAGE_MODEL to String::class.java,
+        RecognizerIntent.EXTRA_LANGUAGE to String::class.java,
+        RecognizerIntent.EXTRA_CALLING_PACKAGE to String::class.java,
+        RecognizerIntent.EXTRA_SEGMENTED_SESSION to String::class.java,
+        RecognizerIntent.EXTRA_ENABLE_FORMATTING to String::class.java,
+        RecognizerIntent.EXTRA_PREFER_OFFLINE to Boolean::class.javaObjectType,
+        RecognizerIntent.EXTRA_PARTIAL_RESULTS to Boolean::class.javaObjectType,
+        RecognizerIntent.EXTRA_MASK_OFFENSIVE_WORDS to Boolean::class.javaObjectType,
+        RecognizerIntent.EXTRA_ENABLE_BIASING_DEVICE_CONTEXT to Boolean::class.javaObjectType,
+        RecognizerIntent.EXTRA_MAX_RESULTS to Int::class.javaObjectType,
+        RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS to Int::class.javaObjectType,
+        RecognizerIntent.EXTRA_BIASING_STRINGS to ArrayList::class.java,
+    )
+
+    /** A value of another type is dropped there without an error: long listening was lost that way. */
+    @Test
+    fun everyValueHasTheTypeThatTheRecognizersRead() {
+        for (sdk in 31..37) {
+            for ((name, value) in request(sdk)) assertEquals("$name on $sdk", readAs[name], value.javaClass)
+        }
+        assertEquals("every one of them is asked for", readAs.keys, request(sdk = 37).keys)
+        assertTrue((request(sdk = 37)[RecognizerIntent.EXTRA_BIASING_STRINGS] as ArrayList<*>).all { it is String })
+    }
+
+    @Test
+    fun theUsersWordsGoAlongInTheirOrder() {
+        assertEquals(arrayListOf("Zorbix", "Quasnir"), request(sdk = 33)[RecognizerIntent.EXTRA_BIASING_STRINGS])
+        assertFalse("an empty list is refused", RecognizerIntent.EXTRA_BIASING_STRINGS in request(sdk = 33, words = emptyList()))
+        assertFalse("known from Android 13 on", RecognizerIntent.EXTRA_BIASING_STRINGS in request(sdk = 32))
+    }
 
     /**
      * Google's recognizers read the length with `getIntExtra`. A Long reads as 0 there; they then ignore the long
@@ -29,6 +66,8 @@ class VoiceRequestTest {
                 RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS to 300_000,
                 RecognizerIntent.EXTRA_ENABLE_FORMATTING to RecognizerIntent.FORMATTING_OPTIMIZE_QUALITY,
                 RecognizerIntent.EXTRA_MASK_OFFENSIVE_WORDS to false,
+                RecognizerIntent.EXTRA_BIASING_STRINGS to arrayListOf("Zorbix", "Quasnir"),
+                RecognizerIntent.EXTRA_ENABLE_BIASING_DEVICE_CONTEXT to true,
             ),
             extras,
         )
@@ -50,9 +89,30 @@ class VoiceRequestTest {
     @Test
     fun theRecognizerGetsThatRequestAndNothingElse() {
         val source = ServiceSource.main.resolve("voice/VoiceDictationController.kt").readText()
-        assertTrue("for ((name, value) in dictationRequest(langTag, context.packageName, Build.VERSION.SDK_INT)) when (value) {" in source)
+        assertTrue("for ((name, value) in dictationRequest(langTag, context.packageName, Build.VERSION.SDK_INT, words)) when (value) {" in source)
         val put = Regex("""is (\w+) -> intent\.putExtra\(name, value\)""").findAll(source).map { it.groupValues[1] }.toList()
         assertEquals("a Long is refused", listOf("Int", "Boolean", "String"), put)
-        assertEquals("nowhere else", put.size, Regex("""putExtras?\(""").findAll(source).count())
+        assertTrue("is ArrayList<*> -> intent.putStringArrayListExtra(name, value.mapTo(ArrayList()) { it as String })" in source)
+        assertEquals("nowhere else", put.size + 1, Regex("""\.put\w*Extras?\(""").findAll(source).count())
+        assertTrue("override fun startListening(words: List<String>) = rec.startListening(intentFor(words))" in source)
+    }
+
+    /** VoiceDictationControllerTest: what follows from the two answers. */
+    @Test
+    fun onlyThePhonesOwnRecognizerIsOpenedAndAndroidIsAskedWhetherItMayUseTheInternet() {
+        val all = ServiceSource.main.walk().filter { it.extension == "kt" }.joinToString("\n") { it.readText() }
+        assertEquals(1, all.split("createOnDeviceSpeechRecognizer(").size - 1)
+        for (other in listOf("createSpeechRecognizer(", "voice_recognition_service")) assertFalse(other, other in all)
+        val source = ServiceSource.main.resolve("voice/VoiceDictationController.kt").readText()
+        assertTrue(
+            "if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || !SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) return null" in source,
+        )
+        assertTrue("override val mayUseInternet = recognizerMayUseInternet()" in source)
+        assertTrue(
+            "an app that Android does not show may have the permission",
+            "return !shown || context.packageManager.checkPermission(Manifest.permission.INTERNET, app) == PackageManager.PERMISSION_GRANTED" in source,
+        )
+        val manifest = Files.readString(Path.of("src/main/AndroidManifest.xml"))
+        assertTrue("shown because of this", "android.speech.RecognitionService" in manifest.substringAfter("<queries>").substringBefore("</queries>"))
     }
 }

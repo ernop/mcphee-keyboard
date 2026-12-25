@@ -139,6 +139,18 @@ object TextEditPlanner {
         val localSelEnd: Int = 0,
     ) {
         val hasSelection: Boolean get() = selStart != selEnd
+
+        /** The text up to the cursor, a selection included, as far as the editor gave it and without a word cut off at its start. */
+        val textToCursor: String
+            get() {
+                val text = fullText?.substring(0, localSelEnd) ?: beforeSnippet
+                val cut = if (fullText != null) baseOffset > 0 else !beforeComplete
+                return if (cut) text.dropWhile { !it.isWhitespace() } else text
+            }
+
+        /** The text from the cursor on, without a word that may be cut off at its end. */
+        val textFromCursor: String
+            get() = fullText?.substring(localSelEnd) ?: afterSnippet.dropLastWhile { !it.isWhitespace() }
     }
 
     sealed class VoiceTargetVerification {

@@ -322,6 +322,13 @@ class TapWordSuggester private constructor(
     fun isKnownWord(rawWord: String): Boolean =
         isVerifiedWord(rawWord) || rawWord.lowercase(Locale.US) in personalModel.learnedWords
 
+    /** True for the common words of general English (`en-30k.txt`) and for contractions, with [lower] in lowercase. */
+    fun isCommonWord(lower: String): Boolean =
+        lower in wordToId || LexiconConstants.CONTRACTION_BY_LETTERS[lower.replace("'", "")]?.display.equals(lower, ignoreCase = true)
+
+    /** The form the dictionary has for [lower], null when it lacks the word. */
+    fun dictionaryFormOf(lower: String): String? = entryByLower[lower]?.display
+
     /**
      * Detects accidental mid-word Space splits live (`"beauti"` + `"ful"` -> `"beautiful"`,
      * `"to"` + `"morrow"` -> `"tomorrow"`). Triggers only when the combined word is a common

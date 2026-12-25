@@ -136,6 +136,8 @@ import com.fuseki.mcpheekeyboard.ui.TouchCalibration
 import com.fuseki.mcpheekeyboard.ui.UnifiedToolAreaView
 import com.fuseki.mcpheekeyboard.ui.VoiceDeckMode
 import com.fuseki.mcpheekeyboard.ui.VoiceDeckPlanner
+import com.fuseki.mcpheekeyboard.voice.DictationWordPicker
+import com.fuseki.mcpheekeyboard.voice.DictationWords
 import com.fuseki.mcpheekeyboard.voice.VoiceDictationController
 import com.fuseki.mcpheekeyboard.voice.VoiceDraftOrigin
 import com.fuseki.mcpheekeyboard.voice.VoiceDraftStore
@@ -588,6 +590,7 @@ class KeyboardService :
             context = this,
             isOrdinaryWord = ::isOrdinaryDictatedWord,
             isContentWithheld = ::isContentWithheld,
+            dictationWords = ::dictationWords,
             callback = object : VoiceDictationController.Callback {
                 override fun onVoiceSessionChanged(snapshot: VoiceSessionSnapshot) {
                     voiceSession = snapshot
@@ -1732,6 +1735,8 @@ class KeyboardService :
         val recording = TelemetryRepository.getInstance(this)
         telemetryRepository = recording
         serviceScope.launch { recording.problems.collect { showRecordingProblem(it) } }
+        // So that the next dictation knows the words put in for misheard ones.
+        serviceScope.launch { recording.dictatedTexts.collect { refreshTouchCalibrationAsync(force = true) } }
         // Before any typing: a draft older builds left in device-protected storage moves out now.
         voiceDraftStore.adoptLegacyDraft(prefsStore)
         SwipeEngineHolder.subscribePersonalKnowledgeIfUnlocked(this)
@@ -3725,6 +3730,17 @@ class KeyboardService :
     /** Until the word list has loaded no word counts as ordinary, and each keeps the capital it came with. */
     private fun isOrdinaryDictatedWord(word: String): Boolean =
         SharedHunspellCache.loaded?.let { VoiceTextFormatter.isOrdinaryWord(word, it.dict2026) } == true
+
+    /**
+     * The user's unusual words for a recognizer that opens now, after the words [said] so far. A field whose content is
+     * withheld gives none of its text. Until the word list has loaded there is no telling which words are unusual.
+     */
+    private fun dictationWords(said: String): DictationWords {
+        val suggester = SwipeEngineHolder.suggesterOrNull() ?: return DictationWords()
+        val field = if (isContentWithheld()) null else currentInputConnection?.let(::readVoiceTargetSnapshot)
+        return DictationWordPicker(suggester::isCommonWord, suggester::dictionaryFormOf, latestPersonalKnowledge, latestPersonalModel)
+            .pick(said, textBefore = field?.textToCursor.orEmpty(), textAfter = field?.textFromCursor.orEmpty())
+    }
 
     /** One row per dictation, however it ended: counts and times, and none where content is withheld. */
     private fun recordVoiceDictation(

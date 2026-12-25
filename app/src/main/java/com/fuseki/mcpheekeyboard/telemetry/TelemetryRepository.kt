@@ -12,8 +12,11 @@ import com.fuseki.mcpheekeyboard.swipe.SwipePoint
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -77,6 +80,13 @@ class TelemetryRepository private constructor(context: Context) {
             )
         },
     )
+
+    /** The message that the last dictation went into. Owned by the queue's thread. */
+    private var dictatedMessageId: String? = null
+    private val dictatedTextsRecorded = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
+    /** Each time a text that was dictated into is recorded: what the user mended in it can be read from now on. */
+    val dictatedTexts: SharedFlow<Unit> = dictatedTextsRecorded.asSharedFlow()
 
     /** Why nothing is recorded right now; null while recording works. */
     val problem: StateFlow<RecordingProblem?> get() = queue.problem
@@ -363,6 +373,7 @@ class TelemetryRepository private constructor(context: Context) {
                 messageId = messageId,
                 ruleJson = verdict?.let { Json.encodeToString(it) },
             )
+            if (kind == PersonalTypingModel.DICTATED_KIND) dictatedMessageId = messageId
         }
     }
 
@@ -445,6 +456,7 @@ class TelemetryRepository private constructor(context: Context) {
                 messageId = messageId,
                 outcome = outcome,
             )
+            if (messageId == dictatedMessageId) dictatedTextsRecorded.tryEmit(Unit)
         }
     }
 

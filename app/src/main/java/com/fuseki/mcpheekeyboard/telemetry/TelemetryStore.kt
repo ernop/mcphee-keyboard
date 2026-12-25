@@ -996,16 +996,25 @@ class TelemetryStore private constructor(context: Context, private val damaged: 
         val writtenKinds = PersonalTypingModel.WRITTEN_KINDS.joinToString(",") { "?" }
         db.rawQuery(
             """
-            SELECT c.session_id, c.after_word
+            SELECT c.session_id, c.after_word, c.kind, c.context_before, c.context_after
             FROM $TABLE_CORRECTION_EVENTS c JOIN $TABLE_SESSIONS s ON s.id = c.session_id
             WHERE c.after_word IS NOT NULL
               AND COALESCE(c.outcome, 'applied') = 'applied'
               AND c.kind IN ($writtenKinds)
               AND ${learning.organicSession("s")}
+            ORDER BY c.id
             """.trimIndent(),
             PersonalTypingModel.WRITTEN_KINDS.toTypedArray(),
         ).use { cursor ->
-            while (cursor.moveToNext()) builder.addWrite(sessionId = cursor.getLong(0), afterWord = cursor.getString(1))
+            while (cursor.moveToNext()) {
+                val sessionId = cursor.getLong(0)
+                val text = cursor.getString(1)
+                if (cursor.getString(2) == PersonalTypingModel.DICTATED_KIND) {
+                    builder.addDictation(sessionId, text, before = cursor.getString(3), after = cursor.getString(4))
+                } else {
+                    builder.addWrite(sessionId, text)
+                }
+            }
         }
 
         db.rawQuery(learning.fieldTexts, null).use { cursor ->

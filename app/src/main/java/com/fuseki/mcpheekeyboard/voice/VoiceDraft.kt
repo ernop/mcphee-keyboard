@@ -62,7 +62,7 @@ data class VoiceTiming(
     val listeningMs: Long = 0L,
     /** From the start to the first words shown. */
     val firstWordMs: Long? = null,
-    /** The speech service that listened: `on_device`, or the configured service's component name. */
+    /** The speech service that listened: `on_device`, the phone's own. Older builds also used others, named by component. */
     val engine: String? = null,
 )
 
