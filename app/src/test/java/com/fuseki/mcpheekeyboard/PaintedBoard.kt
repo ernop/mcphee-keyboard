@@ -43,7 +43,7 @@ internal class PaintedBoard(
     }
 
     companion object {
-        private const val DP = 2.25f
+        const val DP = 2.25f
         const val WIDTH = 448 * DP
         const val GAP_X = 5 * DP
         const val GAP_Y = 11 * DP
@@ -94,6 +94,6 @@ internal class PaintedBoard(
             return PaintedBoard("letters", rows, boxes, geometry, unitW, unitH)
         }
 
-        fun everyOne(): List<PaintedBoard> = PrefsStore.QwertyDesign.entries.flatMap { listOf(of(it), of(it, numberRow = true)) }
+        fun everyOne(): List<PaintedBoard> = PrefsStore.QwertyDesign.BUILT_IN.flatMap { listOf(of(it), of(it, numberRow = true)) }
     }
 }

@@ -107,6 +107,63 @@ class WrittenWordsTest {
         assertEquals(4, typed.uses("notes"))
     }
 
+    /** The keys spelled [touched], the screen showed [word], and Space left it (KeyboardService.recordWordAsRead). */
+    private fun PersonalTypingModel.Builder.leavesAsRead(sid: Long, touched: String, word: String) {
+        addWrittenText(writtenText(sid, "auto_correct", word)::getValue)
+        addCorrection(PersonalTypingModel.CorrectionSample("auto_correct", touched, word, "read in $sid", sessionId = sid))
+    }
+
+    /** The letters [touched] are tapped in the row, in the place of the word that was read for them. */
+    private fun PersonalTypingModel.Builder.picksTheLettersTouched(sid: Long, touched: String, targetOpId: String? = null) {
+        addWrittenText(writtenText(sid, "tap_suggestion_accepted", touched)::getValue)
+        addCorrection(
+            PersonalTypingModel.CorrectionSample(
+                kind = "tap_suggestion_accepted",
+                beforeWord = touched,
+                afterWord = touched,
+                operationId = "pick in $sid",
+                targetOperationId = targetOpId,
+                sessionId = sid,
+            ),
+        )
+    }
+
+    @Test
+    fun aWordReadWhileItWasTypedCountsLikeOneTypedAndLeft() {
+        fun model(keys: String) = PersonalTypingModel.Builder { it != "gomr" }.apply {
+            for (sid in 1L..3L) {
+                pressKeys(sid, "we go $keys today ")
+                if (keys != "home") leavesAsRead(sid, keys, "home")
+                addSessionText("we go home today", sid)
+            }
+        }.build()
+        val words = listOf("we", "go", "home", "today", "gomr")
+        val read = model("gomr")
+        assertEquals("once in each text, behind the word before it", 3 to 3, read.uses("home") to read.bigramCount("go", "home"))
+        assertEquals(model("home").about(words), read.about(words))
+    }
+
+    /** Backspace after Space takes the Space, and the row offers the letters touched again. */
+    @Test
+    fun aWordReadAndThenTakenBackCountsAsTheLettersTouched() {
+        fun model(takenBack: Boolean) = PersonalTypingModel.Builder { it != "gomr" }.apply {
+            for (sid in 1L..3L) {
+                pressKeys(sid, "we go gomr ")
+                leavesAsRead(sid, "gomr", "home")
+                if (takenBack) picksTheLettersTouched(sid, "gomr", targetOpId = "read in $sid")
+                pressKeys(sid, " today ")
+                addSessionText("we go ${if (takenBack) "gomr" else "home"} today", sid)
+            }
+            // Picked in another field (or without causal link), the letters say nothing about the word that was left in these.
+            if (!takenBack) picksTheLettersTouched(sid = 4, "gomr")
+        }.build()
+        val takenBack = model(takenBack = true)
+        assertEquals(0, takenBack.uses("home"))
+        assertEquals("the word of the user that it is", setOf("gomr"), takenBack.learnedWords)
+        assertNull(takenBack.verifiedCorrection("gomr"))
+        assertEquals(3, model(takenBack = false).verifiedCorrection("gomr")?.count)
+    }
+
     /** A text of session [sid]: [typed], then the dictated words [said]. */
     private fun PersonalTypingModel.Builder.dictateAfter(typed: String, said: String, sid: Long, inDoubt: List<Int> = emptyList()) {
         pressKeys(sid, typed)

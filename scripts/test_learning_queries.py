@@ -162,6 +162,16 @@ class LearningQueriesTest(DatabaseTest):
         self.assertEqual([row[1:3] for row in self.db.execute(QUERIES["corrections"])], [("teh", "the")] * len(fields))
         self.assertEqual(self.texts("text"), [("the",)] * len(fields))
 
+    def test_a_correction_comes_with_its_session(self):
+        first, second = self.session(), self.session()
+        self.correction(second, "auto_correct", "gomr", "home")
+        self.correction(first, "tap_suggestion_accepted", "gomr", "gomr")
+        rows = self.db.execute(QUERIES["corrections"])
+        # TelemetryStore reads them by their place.
+        self.assertEqual(["kind", "before_word", "after_word", "operation_id", "target_operation_id", "outcome", "offered_json",
+                          "chosen_rank", "ts_ms", "session_id"], [column[0] for column in rows.description])
+        self.assertEqual([(second, "home"), (first, "gomr")], [(row[9], row[2]) for row in rows])
+
     def test_aim_points_are_learned_from_taps_with_a_known_letter_in_the_order_of_typing(self):
         first, second = self.session(), self.session()
         self.press(first, meant_letter="h", canonical_x=5.0)

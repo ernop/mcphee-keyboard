@@ -36,7 +36,7 @@ class HeldKeyTest {
                 for (key in row) {
                     val width = key.width / total * WIDTH
                     if (!key.isSpacer && !key.isSpecial && key.effectiveLongPressChars().isNotEmpty()) {
-                        test("${design.name} ${key.label}", key, (1..9).map { (left + width * it / 10).toFloat() })
+                        test("${design.id} ${key.label}", key, (1..9).map { (left + width * it / 10).toFloat() })
                     }
                     left += width
                 }

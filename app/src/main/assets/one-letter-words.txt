@@ -1,0 +1,13 @@
+# What people write with one letter in messages, and the word that it is short for. Where the letter is typed alone in a sentence,
+# the word is weighed beside the letter itself and the words of one letter, and the row offers it.
+# "never" marks a letter that nobody means as itself there, so it never stays: in the public count of word pairs "u" stands where
+# "you" does, after "if", "do", "when", "can" and "hope", and the other letters stand where letters do.
+b be
+c see
+k ok
+n and
+r are
+u you never
+v very
+w with
+y why

@@ -88,6 +88,19 @@ class ToolAreaNoticeTest {
         assertEquals("one place sizes them", 2, view.split("applyLetterSizedTileWidths(").size - 1)
     }
 
+    /** Each is as wide as its word at least, however few of them share the row, and they stand where the room of this pass has them seen. */
+    @Test
+    fun noChipOfTheSuggestionRowIsCut() {
+        assertInOrder(
+            view.substringAfter("lowerChipScroll = object : HorizontalScrollView(context) {").substringBefore("}.apply {"),
+            "override fun onMeasure(", "if (width != lowerChipsWidth) placeLowerChips(width)", "super.onMeasure(widthMeasureSpec, heightMeasureSpec)",
+        )
+        assertTrue("lowerChipRow.addView(tv, LayoutParams(LayoutParams.WRAP_CONTENT, tileHeightPx))" in view)
+        val placing = view.substringAfter("private fun placeLowerChips(width: Int) {").substringBefore("\n    }\n")
+        assertInOrder(placing, "UnifiedToolAreaPlanner.wordPadding(", "UnifiedToolAreaPlanner.chipsBefore(", "drawChip(slot, chip, padOf(chip))", "lp.weight = weight")
+        assertFalse("only the room left is shared out", "lp.width" in placing)
+    }
+
     /** A draft from Writer that no field has taken yet can be reached at any time, also while a word is at the caret. */
     @Test
     fun aWaitingDraftKeepsItsChipBesideTheWordsChips() {

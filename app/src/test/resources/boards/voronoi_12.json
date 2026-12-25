@@ -1,0 +1,23 @@
+{"format": 1, "id": "voronoi_12", "name": "Voronoi 12", "code": "V12", "height": 4.3,
+ "keys": [
+  {"x": 0.915, "y": 2.373, "letters": "e"},
+  {"x": 0.393, "y": 2.781, "letters": "igy"},
+  {"x": 0.446, "y": 1.595, "letters": "afx"},
+  {"x": 0.2397, "y": 1.78, "letters": "okj"},
+  {"x": 0.5622, "y": 3.622, "letters": "t"},
+  {"x": 0.762, "y": 1.702, "letters": "hdq"},
+  {"x": 0.915, "y": 0.981, "letters": "rb"},
+  {"x": 0.7445, "y": 0.494, "letters": "lw"},
+  {"x": 0.3249, "y": 0.494, "letters": "n"},
+  {"x": 0.8175, "y": 3.592, "letters": "sz"},
+  {"x": 0.2924, "y": 3.805, "letters": "cpv"},
+  {"x": 0.085, "y": 2.483, "letters": "um"},
+  {"x": 0.5923, "y": 2.419, "does": "space", "room": 25},
+  {"x": 0.5395, "y": 0.494, "does": "delete"},
+  {"x": 0.085, "y": 3.756, "does": "forward_delete"},
+  {"x": 0.06, "y": 1.4, "does": "shift"},
+  {"x": 0.06, "y": 0.4, "does": "symbols"},
+  {"x": 0.955, "y": 3.9, "does": "enter"},
+  {"x": 0.43, "y": 4.0, "types": ",", "long": "'\""},
+  {"x": 0.69, "y": 3.95, "types": ".", "long": "?!,;:-/"}
+ ]}

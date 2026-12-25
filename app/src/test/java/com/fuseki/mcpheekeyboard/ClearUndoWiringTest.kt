@@ -31,22 +31,22 @@ class ClearUndoWiringTest {
     @Test
     fun aWriteEndsTheUndoOfAClearOnceTheAppHasTakenIt() {
         val writes = mapOf(
-            // Typed letters, marks, spaces and clips; the letters of a word being composed; Enter without a changed word.
+            // Typed marks, spaces and clips; the letters of a word; Enter without a changed word.
             "commitTextWithUndoClear" to listOf("ic.commitText(", "also(::onTextPutIn)"),
-            "onKeyPress" to listOf("composingWord.appendChar(", "onTextPutIn(accepted = true)"),
+            "putInWord" to listOf("composingWord.write(", "onTextPutIn(accepted = true)", "commitTextWithUndoClear("),
             "handleBoundaryCommit" to listOf("performEnter(ic, end)", "editSession::afterWrite"),
-            "onSwipeGesture" to listOf("replaceAroundCaretVerified(", "editSession.afterWrite(edit.editorAccepted)"),
-            "onNextWordClicked" to listOf("replaceAroundCaretVerified(", "editSession.afterWrite(committed)"),
-            "commitVoiceDictation" to listOf("judgeVoiceInsert(", "editSession.afterWrite(outcome.editorAccepted)", "setUndoRecord("),
-            "onInsertPhrase" to listOf("editSession.afterWrite(ic.commitText(phrase.body, 1))"),
-            "onTextPutIn" to listOf("editSession.afterWrite(accepted)"),
+            "onSwipeGesture" to listOf("replaceAroundCaretVerified(", "onWritten(edit.editorAccepted)"),
+            "onNextWordClicked" to listOf("replaceAroundCaretVerified(", "onWritten(committed)"),
+            "commitVoiceDictation" to listOf("judgeVoiceInsert(", "onWritten(outcome.editorAccepted)", "setUndoRecord("),
+            "onTextPutIn" to listOf("onWritten(accepted)"),
+            "onWritten" to listOf("editSession.afterWrite(accepted)"),
         )
         for ((name, steps) in writes) {
             val places = steps.map(ServiceSource.function(name)::indexOf)
             assertFalse("$name: $places", -1 in places)
             assertEquals(name, places.sorted(), places)
         }
-        val calls = functionsWith("editSession.afterWrite(") + functionsWith("editSession::afterWrite") + functionsWith("onTextPutIn")
+        val calls = functionsWith("editSession.afterWrite(") + functionsWith("editSession::afterWrite") + functionsWith("onWritten(") + functionsWith("onTextPutIn")
         assertEquals(writes.keys, calls)
     }
 

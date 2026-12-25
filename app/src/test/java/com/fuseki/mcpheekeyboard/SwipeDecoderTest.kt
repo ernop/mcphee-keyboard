@@ -21,7 +21,6 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Random
 import kotlin.math.hypot
-import kotlin.system.measureNanoTime
 
 class SwipeDecoderTest {
 
@@ -318,7 +317,7 @@ class SwipeDecoderTest {
 
         var noisyTop1 = 0
         var noisyTop3 = 0
-        val totalNanos = measureNanoTime {
+        val totalNanos = ComputingTime.nanosOf {
             for ((idx, pair) in cases.withIndex()) {
                 val (letters, prev) = pair
                 val expected = expectedBySwipe[letters] ?: letters
@@ -455,7 +454,7 @@ class SwipeDecoderTest {
         localDecoder.decode(simulateHumanSwipeOnGeometry(c9Geom, "keyboard", 0.20f, 0.25f, 0.12f, 0.10f, 1L), null)
         var noisyTop1 = 0
         var noisyTop3 = 0
-        val totalNanos = measureNanoTime {
+        val totalNanos = ComputingTime.nanosOf {
             for ((idx, pair) in cases.withIndex()) {
                 val (letters, prev) = pair
                 val expected = expectedBySwipe[letters] ?: letters
@@ -874,7 +873,7 @@ class SwipeDecoderTest {
             wordToId = map
             bigramTable = SwipeBigramTable.parse(bigramsText)
 
-            val nanos = measureNanoTime {
+            val nanos = ComputingTime.nanosOf {
                 decoder = SwipeDecoder.fromAssets(en30kText, bigramsText, filter)
             }
             initMs = nanos / 1_000_000L

@@ -37,39 +37,27 @@ class ComposingWordState {
         isActive && ownsSpan && word != null && buf.length == word.length && buf.toString() == word
 
     /**
-     * Appends [ch] to the active composing span, or starts a new composing span when [canStartFresh]
-     * is true (caller has verified the caret sits at a clean word boundary with no word chars
-     * immediately before or after the caret).
+     * Writes [text] in place of the last [replaced] letters of the word: into the active composing span, or as a
+     * new one when [canStartFresh] is true (caller has verified the caret sits at a clean word boundary with no
+     * word chars immediately before or after the caret).
      *
-     * Returns true if the character was written via `setComposingText`, or false if composing was
-     * inactive and [canStartFresh] was false, if the span is not confirmed as owned (the span is
-     * then finished), or if the editor rejected `setComposingText`. On false the caller commits the
-     * character normally via `commitText`.
+     * Returns true if the text was written via `setComposingText`, or false if no span takes it (composing is
+     * inactive and [canStartFresh] is false, or the span is not confirmed as owned) or the editor rejected the
+     * write. On false the span is finished, the word stands as it did, and the caller puts the text in without one.
      */
-    fun appendChar(ic: InputConnection, ch: Char, canStartFresh: Boolean): Boolean {
-        if (!isActive) {
-            if (!canStartFresh) return false
-            buf.setLength(0)
-            buf.append(ch)
-            val ok = ic.setComposingText(buf.toString(), 1)
-            if (ok) {
-                isActive = true
-                ownsSpan = false
-            } else {
-                buf.setLength(0)
-            }
-            return ok
-        }
-        if (!ownsSpan) {
+    fun write(ic: InputConnection, replaced: Int, text: String, canStartFresh: Boolean): Boolean {
+        val takesText = if (isActive) ownsSpan && replaced <= buf.length else canStartFresh && replaced == 0
+        if (!takesText) {
             finish(ic)
             return false
         }
-        buf.append(ch)
+        buf.setLength(buf.length - replaced)
+        buf.append(text)
         val ok = ic.setComposingText(buf.toString(), 1)
         if (ok) {
+            isActive = true
             ownsSpan = false
         } else {
-            buf.setLength(buf.length - 1)
             finish(ic)
         }
         return ok

@@ -60,19 +60,28 @@ internal class MeantLetters(private val tell: (Map<Int, Char?>) -> Unit) {
         before += Letter(ch.lowercaseChar(), tap?.let(::Tap))
     }
 
+    /** The word before the caret stands there as [word] now: the keyboard has read its last taps so, whichever keys they hit. */
+    fun shows(word: String) {
+        for (back in 1..minOf(before.size, word.length)) {
+            val at = before.size - back
+            before[at] = Letter(word[word.length - back].lowercaseChar(), before[at].tap)
+        }
+    }
+
     /** [length] characters that belong to no word were typed at the caret. */
     fun typedEnd(length: Int) {
         val hadLetters = before.isNotEmpty()
-        val behind = after
-        after = emptyList()
+        partFromBehind()
         ended = if (hadLetters) leave(length) else null
         if (!hadLetters) words.lastOrNull()?.let { if (it.gap > 0) it.gap += length }
-        // Before the others, for it does not stand between them and the caret.
-        if (behind.any { it.tap != null }) words.add(0, Word(behind, behind, gap = 0))
     }
 
-    /** Another word is written for the one at the caret, with [length] characters behind it ([becomes]). */
-    fun replaced(length: Int) {
+    /**
+     * Another word is written for the one at the caret, with [length] characters behind it ([becomes]). [lettersBehind] of its
+     * letters stood behind the caret; with none, those that stand there are another word.
+     */
+    fun replaced(length: Int, lettersBehind: Int) {
+        if (lettersBehind == 0) partFromBehind()
         ended = leave(length)
     }
 
@@ -175,6 +184,13 @@ internal class MeantLetters(private val tell: (Map<Int, Char?>) -> Unit) {
     }
 
     // --- the words ---
+
+    /** The letters behind the caret are a word of their own. */
+    private fun partFromBehind() {
+        // Before the others, for it does not stand between them and the caret.
+        if (after.any { it.tap != null }) words.add(0, Word(after, after, gap = 0))
+        after = emptyList()
+    }
 
     /** The caret leaves the word it is at, with [gap] characters between them. */
     private fun leave(gap: Int): Word? {

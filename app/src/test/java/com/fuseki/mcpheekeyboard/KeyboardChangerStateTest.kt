@@ -93,6 +93,7 @@ class KeyboardChangerStateTest {
             heightPreset = PrefsStore.HeightPreset.TALL,
             numberRowEnabled = true,
             touchAdaptMode = PrefsStore.TouchAdaptMode.VISIBLE,
+            lettersFollow = false,
             slideTypingEnabled = true,
             autoCorrectEnabled = true,
             autoCapEnabled = true,

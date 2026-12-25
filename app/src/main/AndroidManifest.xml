@@ -64,6 +64,21 @@
         </activity>
 
         <activity
+            android:name=".board.BoardImportActivity"
+            android:exported="true"
+            android:label="Import Board"
+            android:autoRemoveFromRecents="true"
+            android:launchMode="singleTop"
+            android:theme="@style/Theme.McPheeKeyboard">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="mcphee-keyboard" android:host="board" />
+            </intent-filter>
+        </activity>
+
+        <activity
             android:name=".clipboard.ClipboardHistoryActivity"
             android:exported="false"
             android:label="@string/clipboard_history_title"

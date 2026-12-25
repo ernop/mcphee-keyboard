@@ -2,8 +2,8 @@
 
 Standalone Android input method (`com.fuseki.mcpheekeyboard`) written in native
 Kotlin + Rust JNI (ART AOT compiled + native `libharper_jni.so`, zero JavaScript/QuickJS runtime), combining precision-tap
-(`TapWordSuggester`: one rule fitted to recorded typing, `MeantWord`, chooses the word that Space writes, and the row of
-suggestions marks it beforehand),
+(`TapWordSuggester`: one rule fitted to recorded typing, `MeantWord`, chooses the word that Space writes, `its` or `it's` by
+the odds of the two words in the contraction, `ListedWords`, and the row of suggestions marks it beforehand),
 offline slide QWERTY (`SwipeDecoder`), persistent manual-stop buffered voice dictation (`VoiceDictationController`),
 in-app `KeyboardTrainerActivity` (`DRILL` telemetry isolated from personal models), persistent SQLite clipboard
 history (text + images), a 21-layout canonical catalog (`C<N> = 26 - letterKeyCount`, geometry-only `geometry_id`,
@@ -41,10 +41,12 @@ organization, product requirements, UI architecture, issue tracking, and telemet
 - [README.md](README.md) — product overview, feature summary, and quick-start build/deploy commands.
 - [docs/LAYOUT-AND-UI-DESIGN.md](docs/LAYOUT-AND-UI-DESIGN.md) — **master architecture & UI plan**: JS vs Kotlin decision, tool taxonomy, 2-row vs 3-row layout, Typing Mode vs Full-Text Edit (`McPhee`) Mode, Clip drawer rules, space-agnostic touch-cloud decoder, telemetry loop, and unified Track A/B/C roadmap.
 - [docs/issues/README.md](docs/issues/README.md) — field-test & telemetry issue tracker (`01`–`14`, with verified root causes and `@ernop`'s recorded product needs).
-- [PLAN.md](PLAN.md) — long-term cross-device personalization north star, completed Phases 1–3 and 5, and upcoming Phases 4, 6, and 7.
+- [PLAN.md](PLAN.md) — active personal-keyboard style exploration track, long-term cross-device personalization north star, completed Phases 1–3 and 5, and upcoming Phases 4, 6, and 7.
+- [docs/FREE-BOARDS.md](docs/FREE-BOARDS.md) — arbitrary-position Voronoi board file format (`BoardFile`, `BoardCells`, `BoardOnScreen`, `BoardLabels`, `BoardImportActivity`, DB v12 `boards` table) paired with the browser Layout Studio (`http://input-stats.localhost/boards`).
 - [docs/MCPHEE-INTEGRATION.md](docs/MCPHEE-INTEGRATION.md) — active native Kotlin + `spec/rules.json` integration contract (`CrossPlatformParityTest`, `--data-only` sync) and archived historical QuickJS notes.
 - [docs/KEYBOARD-VOCABULARY.md](docs/KEYBOARD-VOCABULARY.md) — tap and swipe vocabulary, typo recovery, on-device learning, and private import decisions.
 - [docs/KEY-BORDERS.md](docs/KEY-BORDERS.md) — which key a press belongs to: how the keyboard learns where each letter key is pressed and puts the borders there, how it is known what a press was meant for, the four settings of Touch Adaptation, and what was measured.
+- [docs/FREE-BOARDS.md](docs/FREE-BOARDS.md) — boards from files whose keys stand anywhere, without rows: the format of the file, the rule for the borders, what the choice of words takes from such a board, and what is recorded.
 - [docs/COMBINABLE-LETTERS-RESEARCH.md](docs/COMBINABLE-LETTERS-RESEARCH.md) — empirical & literature research on combinable letters, k-way superkeys across Ernest's corpus (`V+C` complementarity law, biomechanics × ambiguity sweet spot), and lower-right letter rearrangement for one-handed typing (`C15E Arc`, `C16E Arc`, `scripts/optimize-ergonomic-layout.py`; simulated, and out of sample only for groups the script picks from earlier sessions; which hand types not yet measured).
 - [docs/HANDWRITING-PNG-OUTPUT.md](docs/HANDWRITING-PNG-OUTPUT.md) — local offline handwritten PNG renderer (`LocalHandwritingRenderer` + bundled SIL OFL fonts), MultiImageClient-aligned AI image provider clients (`Google Nano Banana`, `OpenAI GPT Image`, `xAI Grok`, `Ideogram`, `Recraft`, `BFL FLUX`), editable `{{input}}` outer prompts, and `commitContent` / `MediaStore` / Share delivery.
 - [../mcphee/docs/ARCHITECTURE-PRINCIPLES.md](../mcphee/docs/ARCHITECTURE-PRINCIPLES.md) — shared cross-platform engineering principles (internal honesty, border quarantine, causal telemetry, Layer A/B/C separation, no fake loading placeholders, mandatory workaround call-out).
@@ -66,6 +68,9 @@ Run from the repository root:
 # Build, install, enable/set IME, and open the test playground on a connected device
 ./scripts/deploy.sh --full
 
+# Open a board from a file on the connected phone: the app shows it and can add it (docs/FREE-BOARDS.md)
+./scripts/send-board.sh <file>
+
 # Stream structured diagnostics (no typed prose or clip content logged)
 ./scripts/logcat-filter.sh
 
@@ -78,8 +83,9 @@ Run from the repository root:
 # Score the decoder on every word typed on the phone lately, including words outside the dictionaries
 python3 scripts/score-typed-words.py --days 3
 
-# Replay every recorded word through the Space check with its real presses (--since/--until: only some days;
-# --truth: the words that were really meant; --against: word by word against another run's --candidates file)
+# Replay every recorded word through the Space check with its real presses, and read its letters as the screen shows
+# them until then (--since/--until: only some days; --truth: the words that were really meant; --against: word by word
+# against another run's --candidates file)
 python3 scripts/replay-space.py --phone-words <copy of the phone's mcphee_personal_knowledge.db>
 
 # Count the letters from a wrong key in the same words: as recorded, and with each setting of Touch Adaptation, whose
@@ -149,9 +155,12 @@ python3 ../mybrowser/utilities/pc-typing-telemetry/eval_pc_telemetry.py
   goes through `replaceAroundCaretVerified` or `replacePlannedVerified`, and a dictation through
   `commitVoiceDictation`, which read the field back; an editor's `true` proves nothing. The row of the
   key or tapped suggestion that ended a word says how the rule decided (`rule_json`, a `RuleVerdict`), so that
-  `scripts/replay-space.py` can hold the replay against it. The row of a letter tap says which letter it was meant for
-  (`meant_letter`), from which the key borders are learned: a new way to change text in the field tells `FieldTyping`,
-  which passes it on to `MeantLetters`. Whenever
+  `scripts/replay-space.py` can hold the replay against it. The rows name the letters touched, not those that the
+  screen showed for them ([docs/KEYBOARD-VOCABULARY.md](docs/KEYBOARD-VOCABULARY.md), "Which letters stand on
+  the screen while a word is typed"): the key of a press, and the word at a Space, a mark or Enter. A correction row
+  stands wherever the word written differs from that, `applied` also when it stood there already. The row of a letter
+  tap says which letter it was meant for (`meant_letter`), from which the key borders are learned: a new way to change
+  text in the field tells `FieldTyping`, which passes it on to `MeantLetters`. Whenever
   adding/editing a `QwertyDesign`, regenerate
   `eval/layout-geometry.json` (`LayoutGeometryParityTest` enforces Kotlin↔Python parity). A change
   to the telemetry tables gets a new version and step in `TelemetrySchema.kt` and its exported
@@ -164,6 +173,13 @@ python3 ../mybrowser/utilities/pc-typing-telemetry/eval_pc_telemetry.py
   stays the author's job.
 - **Fail closed on text edits.** Always verify the live `ExtractedText` slice
   matches `expectedOriginal` before calling `setSelection` + `commitText`.
+- **A typed letter is read before it is written.** `KeyboardService.writeLetter` is the one place where a letter,
+  tapped or picked from a popup, gets into a word. It writes once, the text grows by one character, and it neither
+  waits for the app nor reads the field. Letters that stand there already change with it only while every caret that
+  the letters before must have led to was reported. `TypingShadow` and `TapStreamBuffer` hold the letters on the
+  screen, and `TapStreamBuffer.Entry.key` the letter touched. What is verified, replaced, checked or given back goes
+  by the first; what is recorded goes by the second (`FieldTyping.touched`). The key borders learn from the letter
+  that a press was meant for, which `MeantLetters` works out once the word has ended.
 - **One decision about field content.** `FieldPolicy.contentWithheld` alone decides whether a
   field's text may be stored, learned from, sent to an AI provider or handed to the speech recognizer
   (withheld: password; number, phone and date-time; no-learning; locked; plus any field while it shows a

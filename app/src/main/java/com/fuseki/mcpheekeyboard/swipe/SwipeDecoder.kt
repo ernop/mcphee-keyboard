@@ -30,8 +30,7 @@ class SwipeDecoder private constructor(
     private val isProperNoun: BooleanArray,
     private val isPersonName: BooleanArray,
     private val buckets: Array<IntArray>,
-    private val wordToId: HashMap<String, Int>,
-    private val bigrams: SwipeBigramTable,
+    private val listedWords: ListedWords,
     private val standardLowerWords: Set<String>,
 ) {
 
@@ -67,6 +66,8 @@ class SwipeDecoder private constructor(
         val base: BaseTemplates,
         val custom: CustomOverlay,
     )
+
+    private val bigrams = listedWords.pairs
 
     private val stateLock = Any()
 
@@ -281,7 +282,7 @@ class SwipeDecoder private constructor(
                     collapsed = collapsed,
                     bucketKey = bucketKey,
                     rank = rank,
-                    wordId = wordToId[trimmed.lowercase(Locale.US)] ?: wordToId[lettersOnly] ?: -1,
+                    wordId = listedWords.idOf(trimmed.lowercase(Locale.US)).takeIf { it >= 0 } ?: listedWords.idOf(lettersOnly),
                     templateLen = tLen,
                     templateXY = tXY,
                     isPersonName = isPersonName,
@@ -441,7 +442,7 @@ class SwipeDecoder private constructor(
         stage1Pool.sortWith { a, b -> a.s1Score.compareTo(b.s1Score) }
 
         val prevLow = previousWord?.replace('\u2019', '\'')?.lowercase(Locale.US)
-        val prevId = prevLow?.let { wordToId[it] ?: wordToId[it.replace("'", "")] } ?: -1
+        val prevId = prevLow?.let(listedWords::idOf) ?: -1
         val limit = min(stage1Pool.size, STAGE1_TOP_N)
         val tShape = FloatArray(SAMPLE_COUNT * 2)
         var prevDp = FloatArray(SAMPLE_COUNT)
@@ -715,20 +716,14 @@ class SwipeDecoder private constructor(
             val rawWords = LexiconConstants.parseWordList(en30kText)
             val bigrams = SwipeBigramTable.parse(bigramsText)
             val commonNames = if (commonNamesText.isEmpty()) emptyList() else LexiconConstants.parseCommonNames(commonNamesText)
-            return fromParsed(rawWords, bigrams, lexiconFilter, commonNames)
+            return fromParsed(ListedWords(rawWords, bigrams), lexiconFilter, commonNames)
         }
 
         fun fromParsed(
-            rawWords: List<String>,
-            bigrams: SwipeBigramTable,
+            listedWords: ListedWords,
             lexiconFilter: LexiconFilter,
             commonNames: List<String> = emptyList(),
         ): SwipeDecoder {
-            val wordToId = HashMap<String, Int>(rawWords.size * 3 / 2)
-            for (i in rawWords.indices) {
-                wordToId[rawWords[i]] = i
-            }
-
             val capacityEstimate = 28_000
             val dispList = ArrayList<String>(capacityEstimate)
             val colList = ArrayList<String>(capacityEstimate)
@@ -761,12 +756,11 @@ class SwipeDecoder private constructor(
             }
 
             for (spec in LexiconConstants.CONTRACTIONS) {
-                val low = spec.display.lowercase(Locale.US)
-                addedLower.add(low)
-                addEntry(spec.display, spec.letters, spec.rank, wordToId[low] ?: wordToId[spec.letters] ?: -1, properNoun = false)
+                addedLower.add(spec.lower)
+                addEntry(spec.display, spec.letters, spec.rank, listedWords.idOf(spec.lower), properNoun = false)
             }
 
-            lexiconFilter.forEachIndexedWord(rawWords, wordToId, commonNames, HunspellDictionary.MAX_INDEX_LEN, includeLongLower = false) { word ->
+            lexiconFilter.forEachIndexedWord(listedWords, commonNames, HunspellDictionary.MAX_INDEX_LEN, includeLongLower = false) { word ->
                 if (word.tier != LexiconWordTier.NO_SUGGEST && addedLower.add(word.lower)) {
                     addEntry(word.display, word.lower, word.rank, word.wordId,
                         properNoun = word.tier == LexiconWordTier.PROPER_NOUN, personName = word.person)
@@ -793,8 +787,7 @@ class SwipeDecoder private constructor(
                 isProperNoun = pnList.toBooleanArray(),
                 isPersonName = personList.toBooleanArray(),
                 buckets = buckets,
-                wordToId = wordToId,
-                bigrams = bigrams,
+                listedWords = listedWords,
                 standardLowerWords = standardLower,
             )
         }

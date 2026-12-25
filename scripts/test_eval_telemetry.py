@@ -550,6 +550,32 @@ class EvalTelemetryTests(unittest.TestCase):
             self.assertIn("--- Per-Key Touch Bias [a2_nav_strip / tall] (canonical key units, current layout revision", out)
             self.assertIn("'e': n=  6  mean_dx=+0.100", out)
 
+    def test_the_aim_on_a_board_without_rows_is_measured_from_the_file_in_the_recording(self):
+        def file(e_at: float) -> str:
+            return json.dumps({"id": "free_e", "keys": [{"x": e_at, "y": 1.0, "letters": "e"}, {"x": 0.8, "y": 3.0, "does": "space"}]})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "free.db")
+            conn = sqlite3.connect(db_path)
+            for sql in json.loads(Path(SCRIPT_DIR, "..", "eval", "telemetry-schema", "v12.json").read_text())["create"]:
+                conn.execute(sql)
+            conn.execute("PRAGMA user_version = 12")
+            conn.execute("INSERT INTO typing_sessions (id, started_at_ms, field_id, input_type, profile, version_code, git_ref, height_preset) "
+                         "VALUES (1, 1700000000000, 0, 0, 'standard', 300, 'new', 'tall')")
+            # Six presses on the keys as they stand now, 0.1 units right of `e`, and four from before it was moved.
+            for geometry_id, e_at, x, presses in (("b1:1", 0.3, 3.6, 4), ("b1:2", 0.5, 5.1, 6)):
+                conn.execute("INSERT INTO boards VALUES (?, 1700000000000, ?)", (geometry_id, file(e_at)))
+                conn.executemany(
+                    "INSERT INTO key_events (session_id, ts_ms, event_type, key_code, key_label, canonical_x, canonical_y, "
+                    "qwerty_design, height_preset, geometry_id) VALUES (1, 1700000007000, 'tap', 101, 'e', ?, 1.25, 'free_e', 'tall', ?)",
+                    [(x, geometry_id)] * presses)
+            conn.commit()
+            conn.close()
+            out = self._report(db_path)
+        self.assertNotIn("WARNING", out)
+        self.assertIn("earlier or unrecorded revision of their layout: free_e/tall=4", out)
+        self.assertIn("'e': n=  6  mean_dx=+0.100  mean_dy=+0.000", out)
+
     def _v7_db_with_taps(self, tmp: str, rows: list[tuple[int, float, str | None]], with_origin: bool) -> str:
         _, centers, _ = eval_telemetry.load_geometry_manifest(MANIFEST_PATH)
         _, ey = centers["a2_nav_strip"]["e"]

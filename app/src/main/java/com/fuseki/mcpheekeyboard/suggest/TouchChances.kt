@@ -17,23 +17,21 @@ internal class TouchChances(
     private val geometry: KeyGeometry,
     private val centerX: FloatArray,
     private val centerY: FloatArray,
-    rule: MeantWordRule,
+    spread: MeantWordRule.Spread,
+    strayPresses: Float,
 ) {
-    private val sx = rule.spread.x * geometry.rowWidth
-    private val sy = rule.spread.y * SwipeGeometry.ROW_ASPECT
-    private val aimed = 1.0 - rule.strayPresses
-    private val stray = rule.strayPresses / (geometry.rowWidth * (geometry.maxLetterRowY + SwipeGeometry.ROW_ASPECT))
+    private val sx = spread.x * geometry.rowWidth
+    private val sy = spread.y * SwipeGeometry.ROW_ASPECT
+    private val aimed = 1.0 - strayPresses
+    private val stray = strayPresses / geometry.lettersArea
     private val peak = aimed / (2.0 * PI * sx * sy)
     private val onlyStray = ln(stray).toFloat()
 
     /** From this many standard deviations (squared, halved) on, the spread adds less than a ten-thousandth. */
     private val beyond = ln(peak / stray) + 9.2
 
-    /** Where the row of the key that types [letter] is. */
-    fun keyY(letter: Char): Float = geometry.keyY(letter - 'a')
-
-    /** True so low on the letters that a press at [y] may have been meant for the Space below them. */
-    fun isAboveSpace(y: Float): Boolean = y > geometry.maxLetterRowY - LOW_ROWS * SwipeGeometry.ROW_ASPECT
+    /** Whether a press on the key of [letter], at [point] if that is known, may have been meant for Space. */
+    fun mayMeanSpace(letter: Char, point: SwipePoint?): Boolean = geometry.mayMeanSpace(letter, point)
 
     /** Writes to [into], from [at] on, the log of the chance of a press at [point] for each letter meant. */
     fun ofPoint(point: SwipePoint, into: FloatArray, at: Int) {
@@ -48,33 +46,25 @@ internal class TouchChances(
     /** The same for a press known only by the letter it typed, [typed] (`a`..`z`): it was somewhere on that key. */
     fun ofKey(typed: Char, into: FloatArray, at: Int) = onKeys.copyInto(into, at, (typed - 'a') * 26, (typed - 'a' + 1) * 26)
 
-    /** By key and letter meant, the mean chance of the points of the key. Keys meet halfway between their middles. */
+    /** By key and letter meant, the mean chance of the points of the key. */
     private val onKeys: FloatArray by lazy {
         val table = FloatArray(26 * 26)
         for (key in 0 until 26) {
-            val x = geometry.keyX(key)
-            val y = geometry.keyY(key)
-            val row = (0 until 26).filter { geometry.keyY(it) == y }.map { geometry.keyX(it) }
-            val left = row.filter { it < x }.maxOrNull()?.let { (x - it) / 2 }
-            val right = row.filter { it > x }.minOrNull()?.let { (it - x) / 2 }
-            // The outer half of the last key of a row is as wide as the inner one, and a lone key one unit wide.
-            val toLeft = left ?: right ?: 0.5f
-            val toRight = right ?: left ?: 0.5f
-            val halfRow = SwipeGeometry.ROW_ASPECT / 2
-            val area = (toLeft + toRight) * SwipeGeometry.ROW_ASPECT
+            val room = geometry.roomOf(key)
             for (letter in 0 until 26) {
-                val across = below((x + toRight - centerX[letter]) / sx) - below((x - toLeft - centerX[letter]) / sx)
-                val down = below((y + halfRow - centerY[letter]) / sy) - below((y - halfRow - centerY[letter]) / sy)
-                table[key * 26 + letter] = ln(stray + aimed * across * down / area).toFloat()
+                var onKey = 0.0
+                for (strip in room.strips) {
+                    val across = below((strip.right - centerX[letter]) / sx) - below((strip.left - centerX[letter]) / sx)
+                    val down = below((strip.bottom - centerY[letter]) / sy) - below((strip.top - centerY[letter]) / sy)
+                    onKey += aimed * across * down
+                }
+                table[key * 26 + letter] = ln(stray + onKey / room.area).toFloat()
             }
         }
         table
     }
 
     companion object {
-        /** The lowest letter row, from its middle on up by this many rows. */
-        private const val LOW_ROWS = 0.72f
-
         /** The share of a normal spread below [z] standard deviations (Abramowitz and Stegun 26.2.17, within 1e-7). */
         internal fun below(z: Float): Double {
             val t = 1.0 / (1.0 + 0.2316419 * abs(z))

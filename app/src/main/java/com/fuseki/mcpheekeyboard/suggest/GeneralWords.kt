@@ -1,21 +1,42 @@
 package com.fuseki.mcpheekeyboard.suggest
 
+import com.fuseki.mcpheekeyboard.swipe.LexiconConstants
+import com.fuseki.mcpheekeyboard.swipe.shareAt
 import kotlin.math.ln
 import kotlin.math.max
 
 /**
  * The words of general English, most frequent first ([ranked]: each with its place in frequency, 0 first), what share of
- * all words each has, and how word-like a spelling is by the letters that follow each other in them. The dictionary has
- * [rareCount] more words, of which no list says how frequent they are.
+ * all words each has, and how word-like a spelling is by the letters that follow each other in them.
  */
-internal class GeneralWords(ranked: List<Word>, rareCount: Int) {
+internal class GeneralWords(
+    ranked: List<Word>,
+    /** The other words of the dictionary that may be written for other letters, names too. */
+    knownOffered: List<String>,
+    /** Those that are only recognized when typed. */
+    knownTyped: List<String>,
+    /** Strings that only the web list has ([LexiconConstants.WEB_LIST]), all equally likely too. None is ever written for other letters. */
+    private val web: Set<String>,
+) {
     /**
-     * [listId] is its place in `en-30k.txt`, or that of the word whose pairs stand for it (`dont` for `don't`), or -1.
+     * [listId] is its number in the pairs ([com.fuseki.mcpheekeyboard.swipe.ListedWords]), or -1.
      * A word that is only recognized when typed ([mayBeWritten] is false) is never offered for other letters.
      */
     class Word(val text: String, val rank: Int, val listId: Int, val mayBeWritten: Boolean)
 
     private val words = ranked.sortedBy { it.rank }
+
+    /** The words, most frequent first; the place of a word is its place here. */
+    val texts: List<String> = words.map { it.text }
+
+    /** Their places by their letters ([letterOrderOf]). */
+    val order: IntArray = letterOrderOf(texts)
+
+    /** The words without a place in frequency. No list says how frequent they are, so all are equally likely. */
+    val known: List<String> = knownOffered + knownTyped
+    val knownOrder: IntArray = letterOrderOf(known)
+    private val offeredOfKnown = knownOffered.size
+
     private val places = HashMap<String, Int>(words.size * 2).apply { words.forEachIndexed { place, word -> put(word.text, place) } }
     private val listIds = IntArray(words.size) { words[it].listId }
     private val shares: FloatArray
@@ -26,8 +47,8 @@ internal class GeneralWords(ranked: List<Word>, rareCount: Int) {
 
     init {
         // A word's share falls with its rank (Zipf's law).
-        val total = words.sumOf { 1.0 / (it.rank + RANK_OFFSET) }
-        shares = FloatArray(words.size) { (1.0 / (words[it].rank + RANK_OFFSET) / total).toFloat() }
+        val total = words.sumOf { shareAt(it.rank) }
+        shares = FloatArray(words.size) { (shareAt(words[it].rank) / total).toFloat() }
         val pairs = FloatArray(LETTERS * LETTERS)
         for (word in words) {
             val weight = if (word.rank < COMMON) COMMON_WEIGHT else 1f
@@ -40,12 +61,10 @@ internal class GeneralWords(ranked: List<Word>, rareCount: Int) {
         spellings = FloatArray(words.size) { spelled(words[it].text) }
     }
 
-    /** The words that may be written for other letters, most frequent first, and the place of each among all. */
-    val offered: IntArray = words.indices.filter { words[it].mayBeWritten }.toIntArray()
+    /** By their letters, the places of the words that may be written for other letters, here and among the [known] ones. */
+    fun offeredOrder(): IntArray = order.filter { words[it].mayBeWritten }.toIntArray()
 
-    val size: Int get() = words.size
-
-    fun textAt(place: Int): String = words[place].text
+    fun knownOfferedOrder(): IntArray = knownOrder.filter { it < offeredOfKnown }.toIntArray()
 
     fun rankAt(place: Int): Int = words[place].rank
 
@@ -55,10 +74,37 @@ internal class GeneralWords(ranked: List<Word>, rareCount: Int) {
     /** Its place here, or -1. */
     fun placeOf(word: String): Int = places[word] ?: -1
 
+    /** The listed words with an apostrophe by their letters, and these letters by the words. */
+    private val sameLetters: Map<String, String> = buildMap {
+        for (word in texts) if ('\'' in word) lettersOnly(word).let { put(it, word); put(word, it) }
+    }
+
+    /** What has the letters of [word] and an apostrophe besides, or the letters alone of one with an apostrophe; null when no such word is listed. */
+    fun withSameLetters(word: String): String? = sameLetters[word]
+
+    /** The words that begin a clause: a subject that shows it by its form, alone or in a contraction, and the other contractions with a verb. */
+    private val clauseBeginnings: Set<String> = (LexiconConstants.SUBJECTS + LexiconConstants.CONTRACTIONS.filter { it.beginsClause }.map { it.lower }).toSet()
+
+    private val subjectOf: Map<String, Int> = clauseBeginnings.associateWith { word ->
+        LexiconConstants.SUBJECTS.indexOf(word.substringBefore('\'')).let { if (it < 0) LexiconConstants.SUBJECTS.size else it }
+    }
+
+    /** Which of [LexiconConstants.SUBJECTS] a word that begins a clause has, their number for any other, and -1 for a word that begins none. */
+    fun subjectOf(word: String): Int = subjectOf[word] ?: -1
+
+    /** Those of them with such a subject. */
+    val subjects: List<String> = clauseBeginnings.filter { it.substringBefore('\'') in LexiconConstants.SUBJECTS }
+
+    /** The words whose odds are not those of their own counts alone, by their letters ([WordOdds.After.aboveCounts]). */
+    val unlikeTheirCounts: List<String> = (clauseBeginnings + sameLetters.keys).toList().let { words -> letterOrderOf(words).map(words::get) }
+
     fun share(place: Int): Float = if (place < 0) 0f else shares[place]
 
-    /** The share of a word without a place among all of these. */
-    val rareShare: Float = 1f / (rareCount + 1)
+    /** The share of a word that is known without a place here. */
+    val knownShare: Float = 1f / (known.size + 1)
+
+    /** The share of a string of the web list; 0 for every other one. */
+    fun webShare(word: String): Float = if (word in web) 1f / web.size else 0f
 
     fun pairId(place: Int): Int = listIds[place]
 
@@ -67,13 +113,16 @@ internal class GeneralWords(ranked: List<Word>, rareCount: Int) {
     /** The log of the odds of this spelling, letter by letter, each after the two before it. */
     fun spelling(word: String, place: Int = placeOf(word)): Float = if (place >= 0) spellings[place] else spelled(word)
 
-    /** The part of [spelling] that is about the letters of [word] from [from] on and its end. */
-    fun spellingFrom(word: String, from: Int): Float {
-        var sum = 0f
-        var place = 0
-        forEachLetter(word) { two, next -> if (place++ >= from) sum += nextLetter[two * LETTERS + next] }
-        return sum
+    /** The log of the odds that [next] ([letterIndex]) comes behind [letters]: a step of [spelling]. */
+    fun nextLetter(letters: String, next: Int): Float {
+        val a = if (letters.length > 1) letter(letters[letters.length - 2]) else EDGE
+        val b = if (letters.isNotEmpty()) letter(letters.last()) else EDGE
+        return nextLetter[(a * LETTERS + b) * LETTERS + next]
     }
+
+    /** The part of [spelling] that is about the letters of [word] from [from] on and its end. */
+    fun spellingFrom(word: String, from: Int): Float =
+        (from..word.length).sumOf { nextLetter(word.substring(0, it), if (it == word.length) EDGE else letter(word[it])).toDouble() }.toFloat()
 
     private fun spelled(word: String): Float {
         var sum = 0f
@@ -92,16 +141,14 @@ internal class GeneralWords(ranked: List<Word>, rareCount: Int) {
         }
     }
 
-    private fun letter(ch: Char): Int = when (ch) {
-        in 'a'..'z' -> ch - 'a'
-        '\'' -> 26
-        else -> 27
-    }
+    private fun letter(ch: Char): Int = if (ch in 'a'..'z' || ch == '\'') letterIndex(ch) else OTHER
 
     private companion object {
-        const val RANK_OFFSET = 2.7
         const val COMMON = 5_000
         const val COMMON_WEIGHT = 4f
+
+        /** Any other character. */
+        const val OTHER = APOSTROPHE + 1
 
         /** The start or end of a word. */
         const val EDGE = 28

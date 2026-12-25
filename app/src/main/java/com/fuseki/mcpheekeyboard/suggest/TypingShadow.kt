@@ -20,6 +20,18 @@ class TypingShadow {
     /** True when field text may come before [tail]: the read filled its span, or typing pushed text out. */
     private var mayHaveTextBefore = false
 
+    /** The [end] of the text before the caret at one moment, or [isAll] of it. */
+    data class Snapshot(val end: String, val isAll: Boolean) {
+        /** Whether it is what stands before a caret, where [textBefore] was read. An app may turn its letters into capitals. */
+        fun isIn(textBefore: String): Boolean =
+            textBefore.endsWith(end, ignoreCase = true) && (!isAll || textBefore.length == end.length)
+
+        /** Whether both can be the text before one place: more of it may have been known one time than the other. */
+        fun isSamePlace(other: Snapshot): Boolean = if (end.length <= other.end.length) isIn(other.end) else other.isIn(end)
+    }
+
+    val snapshot: Snapshot get() = Snapshot(tail.toString(), isAll = !mayHaveTextBefore)
+
     /** The character just before the caret; null when nothing is known before it. */
     val lastChar: Char? get() = tail.lastOrNull()
 
@@ -27,6 +39,9 @@ class TypingShadow {
     val run: String get() = tail.substring(TapWordSuggester.wordRunStart(tail))
 
     val hasRun: Boolean get() = tail.isNotEmpty() && TapWordSuggester.wordRunStart(tail) < tail.length
+
+    /** Whether [textBefore], the field text before the caret, ends with the text kept here; an app may turn its letters into capitals. */
+    fun endsText(textBefore: String): Boolean = textBefore.endsWith(tail, ignoreCase = true)
 
     /**
      * True when this text settles the active word and the text a binding expects before it, as a

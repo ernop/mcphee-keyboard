@@ -1,6 +1,7 @@
 package com.fuseki.mcpheekeyboard.ui
 
 import com.fuseki.mcpheekeyboard.PrefsStore
+import com.fuseki.mcpheekeyboard.board.BoardGeometry
 import com.fuseki.mcpheekeyboard.swipe.KeyGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
 
@@ -167,6 +168,7 @@ enum class KeyboardLayout {
                 PrefsStore.QwertyDesign.ULTRA_17 -> c17C9NineKeyRows
                 PrefsStore.QwertyDesign.ULTRA_18 -> c18C9EightKeyRows
                 PrefsStore.QwertyDesign.ERGO_PERSONAL -> r5ErnestSplitRows
+                else -> listOf(checkNotNull(qwertyDesign.board) { "LAYOUT_WITHOUT_KEYS id=${qwertyDesign.id}" }.row)
             }
             if (includeNumberRow) {
                 if (qwertyDesign == PrefsStore.QwertyDesign.QWERTY_NAV) {
@@ -209,11 +211,12 @@ enum class KeyboardLayout {
          * canonical coordinates: every key's label, code, width, spacer flag and merged letters,
          * each row's height scale, and the canonical key positions and Space spans. Independent of
          * the layout's display name or enum ID so renaming a layout preserves touch calibration,
-         * while moving or resizing keys creates a distinct revision.
+         * while moving or resizing keys creates a distinct revision. A board from a file has the
+         * digest of that file ([com.fuseki.mcpheekeyboard.board.FreeBoard.geometryId]).
          */
         @Synchronized
         fun geometryId(qwertyDesign: PrefsStore.QwertyDesign): String =
-            geometryIdCache.getOrPut(qwertyDesign) {
+            qwertyDesign.board?.geometryId ?: geometryIdCache.getOrPut(qwertyDesign) {
                 val rows = QWERTY.getRows(includeNumberRow = false, qwertyDesign = qwertyDesign)
                 geometryIdOf(
                     rows = rows,
@@ -236,6 +239,8 @@ enum class KeyboardLayout {
          */
         fun recordedGeometryIds(qwertyDesign: PrefsStore.QwertyDesign): List<String> {
             val current = geometryId(qwertyDesign)
+            // A board from a file has never had another name for the same keys.
+            if (qwertyDesign.board != null) return listOf(current)
             val digest = current.removePrefix(GEOMETRY_ID_SCHEME)
             check(digest != current) { "geometry id without the $GEOMETRY_ID_SCHEME scheme: $current" }
             return listOf(current) + PrefsStore.LayoutLineage.allEntries().map { "${it.recordedDesign}:$digest" }
@@ -281,8 +286,8 @@ enum class KeyboardLayout {
         @Synchronized
         fun computeKeyGeometry(qwertyDesign: PrefsStore.QwertyDesign): KeyGeometry {
             geometryCache[qwertyDesign]?.let { return it }
-            val rows = QWERTY.getRows(includeNumberRow = false, qwertyDesign = qwertyDesign)
-            val built = buildGeometryFromRows(rows)
+            val built = qwertyDesign.board?.let(BoardGeometry::of)
+                ?: buildGeometryFromRows(QWERTY.getRows(includeNumberRow = false, qwertyDesign = qwertyDesign))
             geometryCache[qwertyDesign] = built
             return built
         }

@@ -1,9 +1,11 @@
 package com.fuseki.mcpheekeyboard
 
 import com.fuseki.mcpheekeyboard.knowledge.PersonalFormIndex
+import com.fuseki.mcpheekeyboard.mcphee.FieldPolicy
 import com.fuseki.mcpheekeyboard.mcphee.TextEditPlanner
 import com.fuseki.mcpheekeyboard.suggest.FieldTyping
 import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
+import com.fuseki.mcpheekeyboard.suggest.WordRules
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -11,15 +13,19 @@ import kotlin.random.Random
 
 /** The letter that the recording holds for each tap ("meant_letter"), whatever becomes of the word it typed a letter of. */
 class MeantLettersTest {
+    private val rules = WordRules(
+        autoCorrects = true, autoCapitalizes = true, FieldPolicy.DEFAULT, contentWithheld = false, isDrill = false,
+        lettersFollow = true, profile = "standard", forms = PersonalFormIndex.EMPTY,
+    )
 
     /** A field that is typed into, with the caret at [caret], as the service reports it. Taps are numbered from 1. */
-    private class Field(var text: String = "", var caret: Int = text.length) {
+    private inner class Field(var text: String = "", var caret: Int = text.length) {
         private val stored = HashMap<Int, Char?>()
         private var taps = 0
         private val typing = FieldTyping({ stored.putAll(it) }) { null }
 
         init {
-            typing.startField("a field")
+            typing.startField("a field", textLeft = null)
             read()
         }
 
@@ -37,10 +43,24 @@ class MeantLettersTest {
         private val after get() = text.drop(caret)
         private val word get() = checkNotNull(TapWordSuggester.extractActiveWord(before, after, PersonalFormIndex.EMPTY))
 
+        private fun word(): String = before.takeLastWhile(TapWordSuggester::isWordChar)
+
         fun tap(letters: String) = apply {
             for (letter in letters) {
                 typing.typed("$letter", place = null, tap = ++taps)
                 put("$letter")
+            }
+        }
+
+        /** The same keys, but after each of them the word before the caret stands there with the letters of [shown] so far. */
+        fun tapRead(letters: String, shown: String) = apply {
+            val before = word().length
+            for ((i, letter) in letters.withIndex()) {
+                tap("$letter")
+                val read = shown.take(before + i + 1)
+                delete(read.length, 0)
+                put(read)
+                typing.shows(read)
             }
         }
 
@@ -65,11 +85,10 @@ class MeantLettersTest {
             if (seen) typing.becomes(typed, written)
         }
 
-        /** The word at the caret is replaced by a tap in the row. */
+        /** The word that the row is about is replaced by a tap in it. */
         fun pick(chosen: String, end: String = " ") = apply {
-            read()
-            val there = word
-            typing.tapped(chosen, end)
+            val there = checkNotNull(typing.wordAt(before, after, PersonalFormIndex.EMPTY))
+            typing.tapped(chosen, end, there.charsAfterCursor)
             delete(there.charsBeforeCursor, there.charsAfterCursor)
             put(chosen + end)
             typing.becomes(there.word, chosen)
@@ -79,7 +98,7 @@ class MeantLettersTest {
         fun takeBack(typed: String, written: String, end: String = " ", keepsEnd: Boolean = false) = apply {
             delete(written.length + end.length, 0)
             put(if (keepsEnd) typed + end else typed)
-            typing.tookBack(typed, written, atCaret = !keepsEnd)
+            typing.tookBack(typed, written, rules, atCaret = !keepsEnd)
             read()
         }
 
@@ -169,6 +188,22 @@ class MeantLettersTest {
         assertEquals("t..he", Field().tap("teh").endAs("the").takeBack("teh", "the").backspace(2).tap("he").end().meant)
     }
 
+    /** The screen shows the word that fits all presses, whichever keys were hit. That word was meant, unless it is changed. */
+    @Test
+    fun theLettersReadWhileTypingAreTheOnesMeant() {
+        fun home() = Field("at ").tapRead("gomr", "home")
+        assertEquals("the word is not finished", "....", home().meant)
+        for (key in listOf(" ", ",", "\n")) assertEquals(key, "home", home().end(key).meant)
+        assertEquals("the letters before the caret change with the last one", "home", Field().tapRead("go", "go").tapRead("mr", "home").end().meant)
+        assertEquals("Space writes another word", "hone", home().endAs("hone").meant)
+        assertEquals("that is taken back to what stood there", "home", home().endAs("hone").takeBack("home", "hone").meant)
+        assertEquals("the letters touched are picked", "gomr", home().pick("gomr").meant)
+        assertEquals("another word is picked", "gone", home().pick("gone").meant)
+        assertEquals("back over the Space, and on from there", "hom.es", home().end().backspace(2).tapRead("es", "homes").end().meant)
+        assertEquals("the caret comes back to it", "homely", home().end().moveBehind("home").tapRead("ly", "homely").moveToEnd().meant)
+        assertEquals("only the last letters were typed here", "ly", Field("home").tapRead("lu", "homely").end().meant)
+    }
+
     @Test
     fun aPickedWordGivesItsLetters() {
         assertEquals("the", Field().tap("teh").pick("the").meant)
@@ -176,6 +211,19 @@ class MeantLettersTest {
         assertEquals("a completion", "..", Field().tap("th").pick("those").meant)
         assertEquals("taken back", "th", Field().tap("th").pick("those").takeBack("th", "those").meant)
         assertEquals("in front of a Space that is there", "the", Field("a  day", 2).tap("teh").pick("the", end = "").meant)
+    }
+
+    /** Typed directly in front of another word it is one of its own, also for the row, whether or not the app has reported the caret. */
+    @Test
+    fun aWordPickedInFrontOfAnotherOneGivesItsLetters() {
+        for (reported in listOf(false, true)) {
+            fun picked() = Field("one text", 4).tap("dah").also { if (reported) it.moveBehind("one dah") }.pick("bay")
+            assertEquals("reported: $reported", "bay", picked().meant)
+            assertEquals("taken back", "dah", picked().takeBack("dah", "bay").meant)
+            assertEquals("back over the Space, and on from there", "bays", picked().backspace().tap("s").end().meant)
+        }
+        assertEquals("the word behind it was typed too", "textbay", Field().tap("text").end().moveBehind("").tap("dah").pick("bay").meant)
+        assertEquals("inside a word all of it is replaced", "bay", Field().tap("dah").moveBehind("da").pick("bay").meant)
     }
 
     @Test
@@ -291,6 +339,19 @@ class MeantLettersTest {
                 shown.add(caret++, letter to taps)
                 stood[taps] = hashSetOf(letter)
             }
+            /** The keyboard reads the letters typed since the caret came here, and shows others for some of them. */
+            fun follow() {
+                val letters = word()
+                for ((back, shownAs) in letters.asReversed().withIndex()) {
+                    val tap = shownAs.second ?: return
+                    if (tap <= before) break
+                    if (random.nextInt(3) > 0) continue
+                    val letter = 'a' + random.nextInt(26)
+                    shown[caret - 1 - back] = letter to tap
+                    stood.getValue(tap).add(letter)
+                }
+                typing.shows(text(caret - letters.size, caret))
+            }
             fun endWord() {
                 for ((letter, tap) in word()) if (tap != null && tap > before) {
                     assertEquals(letter, stored[tap])
@@ -298,12 +359,15 @@ class MeantLettersTest {
                 }
                 shown.add(caret++, ' ' to null)
             }
-            typing.startField("a field")
+            typing.startField("a field", textLeft = null)
             read()
             repeat(120) {
                 val word = word()
                 when (random.nextInt(20)) {
-                    in 0..11 -> tap('a' + random.nextInt(26))
+                    in 0..11 -> {
+                        tap('a' + random.nextInt(26))
+                        if (random.nextBoolean()) follow()
+                    }
                     12, 13 -> {
                         typing.typed(" ", place = null)
                         typing.stays()

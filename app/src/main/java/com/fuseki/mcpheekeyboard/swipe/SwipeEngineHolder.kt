@@ -9,6 +9,7 @@ import com.fuseki.mcpheekeyboard.knowledge.PersonalKnowledgeStore
 import com.fuseki.mcpheekeyboard.mcphee.AndroidMcPheeAssetLoader
 import com.fuseki.mcpheekeyboard.mcphee.SharedHunspellCache
 import com.fuseki.mcpheekeyboard.suggest.MeantWordRule
+import com.fuseki.mcpheekeyboard.suggest.OneLetterWords
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
 import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
@@ -57,9 +58,11 @@ internal class SwipeEngineCoordinator<D, S>(
     private val activeTouchProfile: TouchCalibration.Profile
         get() = if (pendingTouchGeometry == pendingGeometry) pendingTouchProfile else TouchCalibration.EMPTY
 
-    /** Text already sent teaches a word again that the user removed, so removals are applied to what was learned. */
-    private val activePersonalModel: PersonalTypingModel
-        get() = pendingPersonalModel.without(pendingKnowledge.removedWords)
+    /**
+     * [pendingPersonalModel] without the words the user removed, which text already sent teaches again. Made anew only when one of
+     * the two changes: a new model makes the engines build anew what they have made of the last one.
+     */
+    private var activePersonalModel: PersonalTypingModel = PersonalTypingModel.EMPTY
 
     fun decoderOrNull(): D? = decoder
 
@@ -90,15 +93,14 @@ internal class SwipeEngineCoordinator<D, S>(
     fun updateKnowledge(knowledge: PersonalKnowledgeSnapshot) {
         val formIndex = knowledge.formIndex // Built on first use, which is not to hold the lock.
         synchronized(lock) {
-            val removedBefore = pendingKnowledge.removedWords
+            val removesOthers = knowledge.removedWords != pendingKnowledge.removedWords
             pendingKnowledge = knowledge
+            if (removesOthers) activePersonalModel = pendingPersonalModel.without(knowledge.removedWords)
             val d = decoder
             val s = suggester
             if (d != null && s != null) {
                 applyWordLists(d, s)
-                if (knowledge.removedWords != removedBefore) {
-                    applyPersonalization(d, s, activeTouchProfile, activePersonalModel)
-                }
+                if (removesOthers) applyPersonalization(d, s, activeTouchProfile, activePersonalModel)
                 applyFormIndex(d, formIndex)
             }
         }
@@ -117,7 +119,10 @@ internal class SwipeEngineCoordinator<D, S>(
         synchronized(lock) {
             pendingTouchProfile = touchProfile
             pendingTouchGeometry = touchGeometry
-            pendingPersonalModel = personalModel
+            if (personalModel !== pendingPersonalModel) {
+                pendingPersonalModel = personalModel
+                activePersonalModel = personalModel.without(pendingKnowledge.removedWords)
+            }
             val d = decoder
             val s = suggester
             if (d != null && s != null) {
@@ -201,8 +206,7 @@ object SwipeEngineHolder {
     )
 
     private data class LoadedLexiconAssets(
-        val rawWords: List<String>,
-        val bigrams: SwipeBigramTable,
+        val listedWords: ListedWords,
         val lexiconFilter: LexiconFilter,
         val commonNames: List<String>,
     )
@@ -289,7 +293,7 @@ object SwipeEngineHolder {
                 val loader = AndroidMcPheeAssetLoader(appContext)
                 // Ensure spec/rules.json is loaded before LexiconFilter/SwipeDecoder/TapWordSuggester read it.
                 com.fuseki.mcpheekeyboard.mcphee.McPheeSpec.load(loader)
-                val (rawWords, bigrams, lexiconFilter, commonNames) = coroutineScope {
+                val (listedWords, lexiconFilter, commonNames) = coroutineScope {
                     val wordsDef = async { LexiconConstants.parseWordList(loader.readText("vendor/wordfreq/en-30k.txt")) }
                     val bigramsDef = async { SwipeBigramTable.parse(loader.readText("vendor/wordfreq/en-bigrams.txt")) }
                     val hunspellDef = async { SharedHunspellCache.loadShared(loader) }
@@ -298,15 +302,22 @@ object SwipeEngineHolder {
                     }
                     val hunspell = hunspellDef.await()
                     LoadedLexiconAssets(
-                        rawWords = wordsDef.await(),
-                        bigrams = bigramsDef.await(),
+                        listedWords = ListedWords(wordsDef.await(), bigramsDef.await()),
                         lexiconFilter = LexiconFilter.fromHunspell(hunspell.dict2026),
                         commonNames = namesDef.await(),
                     )
                 }
-                val builtDecoder = SwipeDecoder.fromParsed(rawWords, bigrams, lexiconFilter, commonNames)
-                val rule = MeantWordRule.parse(appContext.assets.open(MeantWordRule.ASSET).bufferedReader().use { it.readText() })
-                val builtSuggester = TapWordSuggester.fromParsed(rawWords, bigrams, lexiconFilter, rule, commonNames)
+                fun ownAsset(name: String): String = appContext.assets.open(name).bufferedReader().use { it.readText() }
+                val (builtDecoder, builtSuggester) = coroutineScope {
+                    val decoderDef = async { SwipeDecoder.fromParsed(listedWords, lexiconFilter, commonNames) }
+                    val suggesterDef = async {
+                        val rule = MeantWordRule.parse(ownAsset(MeantWordRule.ASSET))
+                        val webList = LexiconConstants.parseWordList(ownAsset(LexiconConstants.WEB_LIST))
+                        val oneLetterWords = OneLetterWords.parse(ownAsset(OneLetterWords.ASSET))
+                        TapWordSuggester.fromParsed(listedWords, lexiconFilter, rule, webList, oneLetterWords, commonNames)
+                    }
+                    decoderDef.await() to suggesterDef.await()
+                }
                 val elapsed = SystemClock.elapsedRealtime() - t0
                 val published = coordinator.publishIfCurrent(generation, builtDecoder, builtSuggester) {
                     _state.value = RuntimeState(

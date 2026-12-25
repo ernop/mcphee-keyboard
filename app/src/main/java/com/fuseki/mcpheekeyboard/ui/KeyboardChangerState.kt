@@ -25,6 +25,8 @@ object KeyboardChangerState {
         val muteRareLetters: Boolean = false,
         val alwaysUppercaseKeys: Boolean = false,
         val touchAdaptMode: PrefsStore.TouchAdaptMode,
+        /** "Letters while typing", as set for boards of the kind of [design]. */
+        val lettersFollow: Boolean,
         val slideTypingEnabled: Boolean,
         val autoCorrectEnabled: Boolean,
         val autoCapEnabled: Boolean,
@@ -46,6 +48,7 @@ object KeyboardChangerState {
             }
     }
 
+    /** What the rows of a layout say. A board without rows has neither these rows nor these widths; its other values hold. */
     data class DesignGeometrySpec(
         val rowCount: Int,
         val letterKeyCount: Int,
@@ -152,13 +155,15 @@ object KeyboardChangerState {
     /** Line 1 of the Chooser details card: authoritative geometry & design details. */
     fun detailsLine(design: PrefsStore.QwertyDesign): String {
         val spec = geometrySpec(design)
-        val bkspFmt = formatUnits(spec.bkspWidthU)
-        val delFmt = formatUnits(spec.delWidthU)
         val parts = ArrayList<String>(5)
         parts.add(design.summary)
-        parts.add("${spec.rowCount} rows")
-        parts.add("\u232b ${bkspFmt}u (${spec.bkspRowPct}%)")
-        parts.add("Del ${delFmt}u (${spec.delRowPct}%)")
+        if (design.board != null) {
+            parts.add("${design.board.height} key heights")
+        } else {
+            parts.add("${spec.rowCount} rows")
+            parts.add("\u232b ${formatUnits(spec.bkspWidthU)}u (${spec.bkspRowPct}%)")
+            parts.add("Del ${formatUnits(spec.delWidthU)}u (${spec.delRowPct}%)")
+        }
         if (spec.mergedPairs.isNotEmpty()) {
             parts.add("Merged: ${spec.mergedPairs.joinToString(" ")}")
         }

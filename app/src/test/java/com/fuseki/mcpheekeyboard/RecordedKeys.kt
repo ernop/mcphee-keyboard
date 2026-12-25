@@ -1,23 +1,35 @@
 package com.fuseki.mcpheekeyboard
 
+import com.fuseki.mcpheekeyboard.board.BoardGeometry
+import com.fuseki.mcpheekeyboard.board.FreeBoard
 import com.fuseki.mcpheekeyboard.swipe.KeyGeometry
 import com.fuseki.mcpheekeyboard.ui.AimLearning
 import kotlinx.serialization.Serializable
 
 // The keys and presses of a recording, as scripts/replay-space.py writes them for the tests that put them to the app's code.
 
-/** The keys of one layout as one build painted them (eval/layout-geometry.json). */
+/** The keys of one layout as one build painted them (eval/layout-geometry.json), or the file of a board without rows and nothing else. */
 @Serializable
 internal class RecordedBoard(
-    val keys: Map<String, List<Float>>,
-    val mergedGroups: Map<String, String>,
-    val spaceBelowX: Map<String, List<Float>>,
-    val maxLetterRowY: Float,
-    val rowWidth: Float,
+    val file: String? = null,
+    val keys: Map<String, List<Float>> = emptyMap(),
+    val mergedGroups: Map<String, String> = emptyMap(),
+    val spaceBelowX: Map<String, List<Float>> = emptyMap(),
+    val maxLetterRowY: Float = Float.NaN,
+    val rowWidth: Float = Float.NaN,
     /** The letter a tap types, for every letter from a to z. */
-    val tapLetters: String,
+    val tapLetters: String = "",
 ) {
+    init {
+        val painted = keys.size == 26 && tapLetters.length == 26 && !maxLetterRowY.isNaN() && !rowWidth.isNaN()
+        require(painted == (file == null)) { "RECORDED_BOARD_IS_NEITHER_PAINTED_NOR_A_FILE keys=${keys.size} file=${file != null}" }
+    }
+
+    /** The board without rows, if it is one. */
+    val free: FreeBoard? by lazy { file?.let(TestBoards::read) }
+
     fun geometry(): KeyGeometry {
+        free?.let { return BoardGeometry.of(it) }
         val letters = 'a'..'z'
         return KeyGeometry(
             keyX = letters.map { keys.getValue("$it")[0] }.toFloatArray(),

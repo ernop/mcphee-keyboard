@@ -18,13 +18,12 @@ import importlib.util
 import json
 import os
 import re
-import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Callable, Counter, Dict, List, NamedTuple, Optional, Tuple
+from typing import Callable, Counter, Dict, List, NamedTuple, Tuple
 
 SCRIPTS = Path(__file__).resolve().parent
 _spec = importlib.util.spec_from_file_location("backfill_personal_dict", SCRIPTS / "backfill-personal-dict.py")
@@ -128,161 +127,6 @@ def replay(
     return Replay(texts, left_out, accepted_before)
 
 
-def extract_real_tap_cases(phone_db: Path, truth_path: Path) -> Tuple[List[dict], Dict[str, int]]:
-    """Joins labeled truth.jsonl entries to their recorded tap coordinates, layout, and causal prefix clause."""
-    truth_rows = [json.loads(line) for line in truth_path.read_text(encoding="utf-8").splitlines() if line.strip()]
-    sessions_needed = {r["session"] for r in truth_rows}
-    conn = sqlite3.connect(f"file:{phone_db}?mode=ro", uri=True)
-    ev_by_sess: Dict[int, list] = collections.defaultdict(list)
-    if sessions_needed:
-        placeholders = ",".join("?" for _ in sessions_needed)
-        for row in conn.execute(
-            f"""
-            SELECT session_id, id, ts_ms, event_type, key_label, canonical_x, canonical_y,
-                   active_word_before, prev_word, qwerty_design
-            FROM key_events
-            WHERE session_id IN ({placeholders})
-            ORDER BY session_id, id
-            """,
-            tuple(sessions_needed),
-        ):
-            ev_by_sess[row[0]].append(row)
-        corr_by_sess: Dict[int, list] = collections.defaultdict(list)
-        for row in conn.execute(
-            f"""
-            SELECT session_id, ts_ms, kind, before_word, after_word, qwerty_design
-            FROM correction_events
-            WHERE session_id IN ({placeholders})
-            ORDER BY session_id, ts_ms
-            """,
-            tuple(sessions_needed),
-        ):
-            corr_by_sess[row[0]].append(row)
-    else:
-        corr_by_sess = {}
-    conn.close()
-
-    cases: List[dict] = []
-    stats = collections.Counter()
-    stats["truth_total"] = len(truth_rows)
-
-    for r in truth_rows:
-        accepted = [a for a in (r.get("accepted") or []) if isinstance(a, str) and a.strip()]
-        if not accepted:
-            stats["skipped_empty_accepted"] += 1
-            continue
-        raw_word = str(r.get("typed") or "")
-        if not raw_word:
-            stats["skipped_empty_typed"] += 1
-            continue
-        evs = ev_by_sess.get(r["session"], [])
-        idx: Optional[int] = None
-        for i, e in enumerate(evs):
-            if e[2] == r["ts"]:
-                idx = i
-                break
-        if idx is None:
-            best_i = None
-            for i, e in enumerate(evs):
-                if e[2] <= r["ts"] and r["ts"] - e[2] <= 1500:
-                    best_i = i
-            idx = best_i
-        if idx is None:
-            stats["skipped_no_key_event"] += 1
-            continue
-
-        bnd = evs[idx]
-        design = bnd[9] or "qwerty_classic"
-        prev_word = bnd[8] or None
-
-        taps_xy = None
-        if idx > 0:
-            collected = []
-            j = idx - 1 if bnd[3] in ("boundary", "enter") else idx
-            while j >= 0 and len(collected) < len(raw_word):
-                e = evs[j]
-                if e[3] == "tap" and e[4] and len(e[4]) == 1 and (e[4].isalpha() or e[4] in ("'", "\u2019")):
-                    collected.append((e[4], e[5], e[6]))
-                    j -= 1
-                elif e[3] == "modifier":
-                    j -= 1
-                else:
-                    break
-            collected.reverse()
-            if (
-                len(collected) == len(raw_word)
-                and "".join(c[0] for c in collected).lower() == raw_word.lower()
-                and all(c[1] is not None and c[2] is not None for c in collected)
-            ):
-                taps_xy = [{"x": float(c[1]), "y": float(c[2])} for c in collected]
-                stats["with_exact_coords"] += 1
-            else:
-                stats["without_exact_coords"] += 1
-        else:
-            stats["without_exact_coords"] += 1
-
-        session_corrs = [c for c in corr_by_sess.get(r["session"], []) if c[1] < bnd[2]]
-        used_corrs = set()
-        timeline = []
-        for k in range(0, idx):
-            ek = evs[k]
-            if ek[3] not in ("boundary", "enter"):
-                continue
-            raw_w = ek[7]
-            committed_w = raw_w
-            matched_ci = None
-            for ci, c in enumerate(session_corrs):
-                if ci in used_corrs:
-                    continue
-                if c[2] in ("auto_correct", "tap_suggestion_accepted") and c[4]:
-                    dt = c[1] - ek[2]
-                    if 0 <= dt <= 500 and (not raw_w or not c[3] or c[3].lower() == raw_w.lower()):
-                        committed_w = c[4]
-                        matched_ci = ci
-                        break
-            if matched_ci is not None:
-                used_corrs.add(matched_ci)
-                for ci2, c2 in enumerate(session_corrs):
-                    if ci2 > matched_ci and c2[2] == "auto_correct_reverted" and c2[1] - ek[2] <= 4000:
-                        if c2[3] and committed_w and c2[3].lower() == committed_w.lower() and c2[4]:
-                            committed_w = c2[4]
-                            used_corrs.add(ci2)
-                        break
-            clears = (ek[4] in (".", "!", "?", "\n") or ek[3] == "enter")
-            timeline.append((ek[2], "bnd", committed_w, clears))
-        for ci, c in enumerate(session_corrs):
-            if ci in used_corrs:
-                continue
-            if c[2] in ("tap_suggestion_accepted", "swipe_commit", "voice_commit") and c[4]:
-                timeline.append((c[1], "corr", c[4], False))
-        timeline.sort(key=lambda t: t[0])
-
-        prior_words: List[str] = []
-        for _, _, w, clears in timeline:
-            if w:
-                prior_words.extend(w.split())
-            if clears:
-                prior_words.clear()
-        if not prior_words and prev_word:
-            prior_words = [prev_word]
-        prefix_clause = " ".join(prior_words[-10:])
-        if prior_words:
-            prev_word = prior_words[-1]
-
-        cases.append({
-            "layout": design,
-            "rawWord": raw_word,
-            "previous": prev_word,
-            "prefixClause": prefix_clause,
-            "suffixClause": "",
-            "accepted": accepted,
-            "kind": str(r.get("kind") or "unknown"),
-            "taps": taps_xy,
-        })
-    stats["scored_cases"] = len(cases)
-    return cases, dict(stats)
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--pc-db", type=Path, default=backfill.DEFAULT_PC_DB,
@@ -292,9 +136,6 @@ def main() -> int:
                         help="Folder with the sent-mail cache and overrides.json")
     parser.add_argument("--days", type=float, default=3, help="Score the words typed in the last N days")
     parser.add_argument("--layouts", default=DEFAULT_LAYOUTS, help="Layout ids, comma-separated")
-    parser.add_argument("--truth-jsonl", type=Path, default=None,
-                        help="Optional labeled truth.jsonl to replay with real recorded tap coordinates & sentence context")
-    parser.add_argument("--show-misses", action="store_true", help="Print sample misses on --truth-jsonl")
     args = parser.parse_args()
 
     dictionaries = backfill.load_bundled_dictionaries(backfill.ASSETS_DIR)
@@ -326,37 +167,17 @@ def main() -> int:
         return 1
     layouts = args.layouts.split(",")
 
-    real_cases: List[dict] = []
-    real_stats: Dict[str, int] = {}
-    if args.truth_jsonl is not None:
-        real_cases, real_stats = extract_real_tap_cases(args.phone_db, args.truth_jsonl)
-
     with tempfile.TemporaryDirectory(prefix="typed-words-") as temp:  # mode 0700
         path = Path(temp) / "input.jsonl"
         path.write_text("".join(json.dumps(line) + "\n" for line in [layouts, *texts]), encoding="utf-8")
-        env = {**os.environ, "MCPHEE_TYPED_WORDS": str(path)}
-        if real_cases:
-            real_path = Path(temp) / "realtaps.json"
-            phone_before = [t.doc for t in phone if t.end_ms < since_ms]
-            mail_before = sent_mail((0, since_ms))[:2]
-            past = plan_for(phone_before, mail_before,
-                            collections.Counter(word for ts_ms, word in corrections if ts_ms < since_ms))
-            real_path.write_text(json.dumps({
-                "phoneTextsBefore": [written_runs(doc.tokens) for doc in phone_before],
-                "importBefore": backfill.typed_language_payload(past, mail_before[0]).decode("utf-8"),
-                "contactsBefore": [row["display"] for row in past["contact_names"]],
-                "realTaps": real_cases,
-            }), encoding="utf-8")
-            env["MCPHEE_REAL_TAPS"] = str(real_path)
         proc = subprocess.run(
             ["bash", "-c", 'source "$0"; init_android_toolchain; exec ./gradlew :app:testDebugUnitTest '
              '--tests com.fuseki.mcpheekeyboard.TypedWordScoreTest', str(SCRIPTS / "toolchain-env.sh")],
-            cwd=SCRIPTS.parent, env=env, capture_output=True, text=True)
+            cwd=SCRIPTS.parent, env={**os.environ, "MCPHEE_TYPED_WORDS": str(path)}, capture_output=True, text=True)
         if proc.returncode != 0:
             print(proc.stdout[-3000:] + proc.stderr[-3000:], file=sys.stderr)
             return proc.returncode
         rows = json.loads(Path(f"{path}.scores").read_text(encoding="utf-8"))
-        real_rows = json.loads(Path(f"{path}.realtaps").read_text(encoding="utf-8")) if real_cases else []
 
     scored = [word for text in texts for word in text["words"]]
     own_uses = [word["word"] for word in scored if word["group"] == "own"]
@@ -385,44 +206,6 @@ def main() -> int:
             cells = [f"{name} {c[1] / c[0]:6.2%} / {c[2] / c[0]:6.2%} of {c[0]}" for group, name in GROUPS
                      if (c := totals.get((layout, knowledge, group)))]
             print(f"  {title:28} " + " | ".join(cells))
-
-    if real_rows:
-        print(
-            f"\nReal-tap truth replay ({args.truth_jsonl}): scored {real_stats.get('scored_cases', 0)}/{real_stats.get('truth_total', 0)} "
-            f"(with_exact_coords={real_stats.get('with_exact_coords', 0)}, "
-            f"without_coords={real_stats.get('without_exact_coords', 0)}, "
-            f"skipped_empty={real_stats.get('skipped_empty_accepted', 0)}, "
-            f"skipped_no_key_event={real_stats.get('skipped_no_key_event', 0)})"
-        )
-        by_mode = collections.defaultdict(list)
-        for rr in real_rows:
-            by_mode[rr["mode"]].append(rr)
-        for mode, mrows in by_mode.items():
-            print(f"\n  [{mode}]")
-            for rr in mrows:
-                tot = rr["total"]
-                if not tot:
-                    continue
-                apost_str = ""
-                if rr.get("apostropheCases", 0):
-                    ac = rr["apostropheCases"]
-                    asp = rr.get("apostropheSpace", 0)
-                    aof = rr.get("apostropheOffered", 0)
-                    apost_str = (
-                        f" | apostrophe: space {asp}/{ac} ({asp/ac:.1%}), "
-                        f"offered {aof}/{ac} ({aof/ac:.1%})"
-                    )
-                print(
-                    f"    {rr['bucket']:16s} space {rr['spaceRight']:4d}/{tot:4d} ({rr['spaceRight']/tot:6.2%}) | "
-                    f"offered {rr['offeredRight']:4d}/{tot:4d} ({rr['offeredRight']/tot:6.2%}) | "
-                    f"coords {rr['withCoords']}/{tot}{apost_str}"
-                )
-            if args.show_misses:
-                all_row = next((r for r in mrows if r["bucket"] == "all"), None)
-                if all_row and all_row.get("misses"):
-                    print("    Sample misses:")
-                    for m in all_row["misses"][:25]:
-                        print(f"      - {m}")
     return 0
 
 

@@ -105,6 +105,8 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var checkAlwaysUppercaseKeys: CheckBox
     private lateinit var checkAutoCap: CheckBox
     private lateinit var checkAutoCorrect: CheckBox
+    private lateinit var lettersMergedKeysGroup: RadioGroup
+    private lateinit var lettersSingleKeysGroup: RadioGroup
     private lateinit var checkHonorAppNoSuggestions: CheckBox
     private lateinit var checkSlideTyping: CheckBox
     private lateinit var checkTelemetry: CheckBox
@@ -498,6 +500,8 @@ class SettingsActivity : AppCompatActivity() {
         checkAlwaysUppercaseKeys = findViewById(R.id.checkAlwaysUppercaseKeys)
         checkAutoCap = findViewById(R.id.checkAutoCap)
         checkAutoCorrect = findViewById(R.id.checkAutoCorrect)
+        lettersMergedKeysGroup = findViewById(R.id.radioGroupLettersMergedKeys)
+        lettersSingleKeysGroup = findViewById(R.id.radioGroupLettersSingleKeys)
         checkHonorAppNoSuggestions = findViewById(R.id.checkHonorAppNoSuggestions)
         checkSlideTyping = findViewById(R.id.checkSlideTyping)
         checkTelemetry = findViewById(R.id.checkTelemetry)
@@ -559,6 +563,14 @@ class SettingsActivity : AppCompatActivity() {
         checkAutoCorrect.setOnCheckedChangeListener { _, isChecked ->
             if (isSyncingPrefViews) return@setOnCheckedChangeListener
             prefsStore.autoCorrectEnabled = isChecked
+        }
+        lettersMergedKeysGroup.setOnCheckedChangeListener { _, checkedId ->
+            if (isSyncingPrefViews) return@setOnCheckedChangeListener
+            prefsStore.setLettersFollow(withMergedKeys = true, follow = checkedId == R.id.radioLettersMergedKeysFollow)
+        }
+        lettersSingleKeysGroup.setOnCheckedChangeListener { _, checkedId ->
+            if (isSyncingPrefViews) return@setOnCheckedChangeListener
+            prefsStore.setLettersFollow(withMergedKeys = false, follow = checkedId == R.id.radioLettersSingleKeysFollow)
         }
         checkHonorAppNoSuggestions.setOnCheckedChangeListener { _, isChecked ->
             if (isSyncingPrefViews) return@setOnCheckedChangeListener
@@ -771,6 +783,12 @@ class SettingsActivity : AppCompatActivity() {
             checkAlwaysUppercaseKeys.isChecked = prefsStore.alwaysUppercaseKeys
             checkAutoCap.isChecked = prefsStore.autoCapEnabled
             checkAutoCorrect.isChecked = prefsStore.autoCorrectEnabled
+            lettersMergedKeysGroup.check(
+                if (prefsStore.lettersFollow(withMergedKeys = true)) R.id.radioLettersMergedKeysFollow else R.id.radioLettersMergedKeysTouched,
+            )
+            lettersSingleKeysGroup.check(
+                if (prefsStore.lettersFollow(withMergedKeys = false)) R.id.radioLettersSingleKeysFollow else R.id.radioLettersSingleKeysTouched,
+            )
             checkHonorAppNoSuggestions.isChecked = prefsStore.honorAppNoSuggestions
             checkSlideTyping.isChecked = prefsStore.slideTypingEnabled
             checkTelemetry.isChecked = prefsStore.telemetryEnabled

@@ -19,7 +19,7 @@ class TouchChancesTest {
     private val astra = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.COMPACT_16_ASTRA)
 
     private fun touches(board: KeyGeometry, movedX: Float = 0f, movedY: Float = 0f) =
-        TouchChances(board, FloatArray(26) { board.keyX(it) + movedX }, FloatArray(26) { board.keyY(it) + movedY }, rule)
+        TouchChances(board, FloatArray(26) { board.keyX(it) + movedX }, FloatArray(26) { board.keyY(it) + movedY }, rule.spread, rule.strayPresses)
 
     private fun TouchChances.at(x: Float, y: Float): FloatArray = FloatArray(26).also { ofPoint(SwipePoint(x, y), it, 0) }
 
@@ -100,10 +100,15 @@ class TouchChancesTest {
     @Test
     fun onlyLowOnTheBoardAPressMayHaveBeenMeantForTheSpace() {
         val touches = touches(classic)
-        assertTrue(touches.isAboveSpace(classic.keyY('b' - 'a')))
-        assertTrue(touches.isAboveSpace(3f))
-        assertFalse(touches.isAboveSpace(classic.keyY('g' - 'a')))
-        assertFalse(touches.isAboveSpace(classic.keyY('t' - 'a')))
+        fun mayMeanSpace(letter: Char, y: Float?) = touches.mayMeanSpace(letter, y?.let { SwipePoint(classic.keyX(letter - 'a'), it) })
+        for (letter in "bgt") {
+            val y = classic.keyY(letter - 'a')
+            assertEquals("$letter", letter == 'b', mayMeanSpace(letter, null))
+            assertEquals("$letter in its middle", letter == 'b', mayMeanSpace(letter, y))
+        }
+        assertTrue(mayMeanSpace('b', 3f))
+        assertTrue("low on `g`", mayMeanSpace('g', 1.7f))
+        assertFalse(mayMeanSpace('g', 1.5f))
     }
 
     @Test

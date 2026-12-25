@@ -10,8 +10,9 @@ import com.fuseki.mcpheekeyboard.suggest.TypingShadow
 import com.fuseki.mcpheekeyboard.suggest.WordDecision
 import com.fuseki.mcpheekeyboard.suggest.WordQuestion
 import com.fuseki.mcpheekeyboard.suggest.WordReading
+import com.fuseki.mcpheekeyboard.suggest.joinsLetter
 
-/** What becomes of [typed] after [textBefore] in an ordinary field, unless it is said otherwise. */
+/** What becomes of [typed] after [textBefore] in an ordinary field where letters stand as touched, unless it is said otherwise. */
 internal fun TapWordSuggester.decide(
     typed: String,
     textBefore: String = "",
@@ -29,8 +30,10 @@ internal fun TapWordSuggester.decide(
     val question = WordQuestion(
         word = typed,
         previous = PersonalTypingModel.contextOf(textBefore),
+        isLetterHere = joinsLetter(textBefore),
         presses = presses,
         mayChange = mayChange,
+        lettersFollow = false,
         kept = kept,
         automaticCapitals = automaticCapitals,
         expandsShorthands = expandsShorthands,
@@ -85,3 +88,6 @@ internal fun TapWordSuggester.Companion.extractActiveWord(before: String, after:
     extractActiveWord(before, after, PersonalFormIndex.EMPTY)
 
 internal fun TypingShadow.activeWord(): String? = activeWord(PersonalFormIndex.EMPTY)
+
+/** What the keyboard knows of a field that is left with [text] before the caret. */
+internal fun leftWith(text: String): TypingShadow.Snapshot = TypingShadow().apply { syncFrom(text) }.snapshot

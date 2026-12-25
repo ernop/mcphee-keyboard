@@ -6,6 +6,9 @@ import java.util.Locale
 /** A word with a capital further in (`iPhone`) has a form of its own, which the start of a sentence does not change. */
 internal fun hasInnerCapital(word: String): Boolean = word.drop(1).any { it.isUpperCase() }
 
+/** Which letters of [word] behind the first are capitals; words that differ in their marks only can be compared by it. */
+internal fun innerCapitals(word: String): List<Boolean> = word.filter { it.isLetter() }.drop(1).map { it.isUpperCase() }
+
 /** [phrase] as the start of a sentence, or a Shift before it, writes it. */
 internal fun withFirstCapital(phrase: String): String =
     if (hasInnerCapital(phrase.substringBefore(' '))) phrase else phrase.replaceFirstChar { it.titlecase(Locale.US) }

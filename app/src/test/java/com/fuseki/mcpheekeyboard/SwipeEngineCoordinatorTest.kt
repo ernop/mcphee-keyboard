@@ -200,6 +200,38 @@ class SwipeEngineCoordinatorTest {
         assertFalse(known("quixblot"))
     }
 
+    /** The engines keep what they have made of a model for as long as they are given the same one. */
+    @Test
+    fun whatWasRemovedIsTakenOutOfEachModelOnce() {
+        val coord = SwipeEngineCoordinator<FakeEngine, FakeEngine>(
+            applyUserLists = { _, _, _, _, _ -> },
+            applyPersonalization = { _, sug, _, personal -> sug.personalModel = personal },
+        )
+        val tap = FakeEngine("tap")
+        assertTrue(coord.publishIfCurrent(coord.beginStart {}!!, FakeEngine("swipe"), tap) {})
+        fun model() = PersonalTypingModel.Builder { it != "zorblax" && it != "quixblot" }.apply { addThreeUses("zorblax", "quixblot") }.build()
+        val (first, second) = model() to model()
+        val astra = com.fuseki.mcpheekeyboard.ui.KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.COMPACT_16_ASTRA)
+
+        coord.updatePersonalization(buildTouchProfile(0.05), CLASSIC, first)
+        assertSame("nothing is removed", first, tap.personalModel)
+        coord.updateKnowledge(PersonalKnowledgeSnapshot(removedWords = setOf("zorblax")))
+        val given = tap.personalModel
+        assertEquals(setOf("quixblot"), given.learnedWords)
+        coord.updateTouchCalibration(buildTouchProfile(0.1), CLASSIC)
+        coord.updateLayoutGeometry(astra)
+        coord.updatePersonalization(buildTouchProfile(0.12), astra, first)
+        coord.updateKnowledge(PersonalKnowledgeSnapshot(customWords = mapOf("fuseki" to "Fuseki"), removedWords = setOf("zorblax")))
+        assertSame("neither has changed", given, tap.personalModel)
+
+        coord.updatePersonalization(buildTouchProfile(0.12), astra, second)
+        assertEquals("another model", setOf("quixblot"), tap.personalModel.learnedWords)
+        coord.updateKnowledge(PersonalKnowledgeSnapshot(removedWords = setOf("zorblax", "quixblot")))
+        assertEquals("another word", emptySet<String>(), tap.personalModel.learnedWords)
+        coord.updateKnowledge(PersonalKnowledgeSnapshot())
+        assertSame("saved again", second, tap.personalModel)
+    }
+
     @Test
     fun aRemovedWordIsNeitherPredictedNorWrittenForATypoBeforeTheTextIsReadAgain() {
         val tap = TapWordSuggester.fromAssets(TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter, TestLexiconAssets.meantWordRule)

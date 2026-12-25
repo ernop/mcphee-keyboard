@@ -7,7 +7,8 @@ ZERO fixed corner placement for Space, Backspace, or Forward Delete:
   1. Fits an empirical, layout-deconfounded 2D inter-key interval (IKI) motor model
      directly from real touch coordinates in `eval/data/latest.db` (zero invented
      thumb-strain constants; reports exact coverage, exclusions, and R^2).
-  2. Splits typing sessions strictly by start time (80% earlier train, 20% later held-out).
+  2. Takes the text entered in each phone session where that is known (word_evidence.session_texts) and splits
+     the sessions strictly by start time (80% earlier train, 20% later held-out).
   3. Jointly optimizes unconstrained letter partitions (K = 8, 10, 12) and continuous 2D
      key centers + power-diagram (weighted Voronoi) radii for all letter keys AND
      Space / Backspace / Del.
@@ -30,9 +31,13 @@ import random
 import re
 import sqlite3
 import statistics
+import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import word_evidence  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 GEOMETRY_PATH = ROOT / "eval" / "layout-geometry.json"
@@ -289,16 +294,8 @@ def corpus_stats(texts: Sequence[str], word_rank: Dict[str, int]) -> dict:
     return stats
 
 
-def load_corpus_split(word_rank: Dict[str, int], db_path: Path):
-    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-    texts = [
-        r[0]
-        for r in con.execute(
-            "SELECT final_text FROM typing_sessions WHERE final_text IS NOT NULL AND length(final_text) > 0 "
-            "ORDER BY started_at_ms, id"
-        ).fetchall()
-    ]
-    con.close()
+def load_corpus_split(word_rank: Dict[str, int], sessions: Sequence[word_evidence.SessionText]):
+    texts = [session.text for session in sessions if session.text is not None]
     cut = len(texts) - round(len(texts) * HELD_OUT_SHARE)
     return corpus_stats(texts[:cut], word_rank), corpus_stats(texts[cut:], word_rank), (cut, len(texts) - cut)
 
@@ -612,7 +609,7 @@ def optimize_free_2d_voronoi(
     word_end = train_stats["word_end"]
 
     # Build full directed transition matrix among [0..k-1 letters, k=Space, k+1=Bksp, k+2=Del]
-    # Empirical Backspace (~12% of letters) and Del (~1.5% of letters) transitions from real usage
+    # Shares of Backspace and Del for each letter typed
     total_l = sum(letter_freq.values()) or 1
     g_freq = [float(sum(letter_freq[c] for c in g)) for g in groups]
     space_freq = float(sum(word_end.values()))
@@ -1047,7 +1044,9 @@ def main() -> int:
 
     motor = fit_empirical_motor_model(args.db)
     en30k, word_rank, bigrams = load_lexicon()
-    train, held_out, (n_train, n_held) = load_corpus_split(word_rank, args.db)
+    sessions = word_evidence.session_texts(args.db)
+    print(word_evidence.describe_coverage(sessions))
+    train, held_out, (n_train, n_held) = load_corpus_split(word_rank, sessions)
     eval_vocab = sorted(word_rank, key=word_rank.get)
 
     print("=== Empirical 2D Motor Model (layout-deconfounded OLS on real taps) ===")

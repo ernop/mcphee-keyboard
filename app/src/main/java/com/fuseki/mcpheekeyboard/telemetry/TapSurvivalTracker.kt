@@ -86,18 +86,6 @@ class TapSurvivalTracker {
         return SurvivalUpdate(failedTokens = onWordDeleted())
     }
 
-    /** Drains all active-word tap tokens as surviving on an unchanged word boundary commit. */
-    fun onWordCommittedUnchanged(): List<Int> = drainTokens()
-
-    /** Outcome-gated unchanged-word commit; preserves uncertainty when the editor rejects the edit. */
-    fun onWordCommittedUnchangedIfApplied(applied: Boolean): SurvivalUpdate {
-        if (!applied) {
-            clearActiveWord()
-            return SurvivalUpdate()
-        }
-        return SurvivalUpdate(keptTokens = onWordCommittedUnchanged())
-    }
-
     /**
      * Resolves survival for all currently tracked active-word taps when a word is finalized via
      * suggestion acceptance or auto-correction.

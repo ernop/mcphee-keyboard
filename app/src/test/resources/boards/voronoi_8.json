@@ -1,0 +1,19 @@
+{"format": 1, "id": "voronoi_8", "name": "Voronoi 8", "code": "V8", "height": 4.3,
+ "keys": [
+  {"x": 0.6922, "y": 3.741, "letters": "epw"},
+  {"x": 0.6555, "y": 1.131, "letters": "irb"},
+  {"x": 0.5762, "y": 2.509, "letters": "agyxq"},
+  {"x": 0.3603, "y": 2.042, "letters": "ol"},
+  {"x": 0.9093, "y": 0.954, "letters": "tm"},
+  {"x": 0.4148, "y": 0.494, "letters": "unkjz"},
+  {"x": 0.915, "y": 3.777, "letters": "hdf"},
+  {"x": 0.205, "y": 3.209, "letters": "scv"},
+  {"x": 0.8145, "y": 2.252, "does": "space", "room": 25},
+  {"x": 0.4604, "y": 3.775, "does": "delete"},
+  {"x": 0.1413, "y": 1.1, "does": "forward_delete"},
+  {"x": 0.055, "y": 2.35, "does": "shift"},
+  {"x": 0.05, "y": 0.35, "does": "symbols"},
+  {"x": 0.06, "y": 3.95, "does": "enter"},
+  {"x": 0.31, "y": 4.05, "types": ",", "long": "'\""},
+  {"x": 0.575, "y": 4.0, "types": ".", "long": "?!,;:-/"}
+ ]}

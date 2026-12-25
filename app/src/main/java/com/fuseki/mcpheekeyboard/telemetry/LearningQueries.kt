@@ -65,7 +65,7 @@ internal class LearningQueries(private val ownPackage: String) {
     val corrections: String =
         """
         SELECT c.kind, c.before_word, c.after_word, c.operation_id, c.target_operation_id,
-               c.outcome, c.offered_json, c.chosen_rank, c.ts_ms
+               c.outcome, c.offered_json, c.chosen_rank, c.ts_ms, c.session_id
         FROM correction_events c LEFT JOIN typing_sessions s ON s.id = c.session_id
         WHERE ((c.before_word IS NOT NULL AND c.after_word IS NOT NULL) OR c.target_operation_id IS NOT NULL)
           AND ${organicSession("s")}

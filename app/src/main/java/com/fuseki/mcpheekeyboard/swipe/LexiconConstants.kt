@@ -9,7 +9,42 @@ data class ContractionSpec(
     val display: String,
     val letters: String,
     val rank: Int,
-)
+) {
+    val lower: String = display.lowercase(Locale.US)
+
+    /** What it is short for; null where that is no two words (`o'clock`). */
+    val longForm: LongForm? = if (lower in IRREGULAR) {
+        IRREGULAR[lower]
+    } else {
+        ENDINGS.keys.firstOrNull { lower.endsWith(it) }?.let { LongForm(lower.removeSuffix(it), ENDINGS.getValue(it)) }
+    }
+
+    /** `we're` begins a clause as `we` does, and `let's` where it could begin; `don't` stands further in. */
+    val beginsClause: Boolean = longForm != null && longForm.second != listOf("not")
+
+    /** The verb in it that helps another: `are` in `we're`, `do` in `don't`. It can be either of two for some. */
+    val helpingVerbs: List<String> = longForm?.run { if (beginsClause) second.filter { it in HELPING_VERBS } else listOf(first) }.orEmpty()
+
+    /** A contraction as two words; the second can be either of two for some. */
+    data class LongForm(val first: String, val second: List<String>)
+
+    private companion object {
+        val ENDINGS = mapOf(
+            "n't" to listOf("not"), "'m" to listOf("am"), "'re" to listOf("are"), "'ve" to listOf("have"), "'ll" to listOf("will"),
+            "'d" to listOf("would", "had"), "'s" to listOf("is", "has"),
+        )
+        val HELPING_VERBS = ENDINGS.values.flatten().toSet() - "not"
+
+        /** Those whose words the letters do not show. `ain't` is short for five. */
+        val IRREGULAR = mapOf(
+            "can't" to LongForm("can", listOf("not")),
+            "won't" to LongForm("will", listOf("not")),
+            "let's" to LongForm("let", listOf("us")),
+            "y'all" to LongForm("you", listOf("all")),
+            "ain't" to null,
+        )
+    }
+}
 
 enum class LexiconWordTier {
     /** Standard lowercase English word verified by Hunspell or curated modern vocabulary. */
@@ -90,8 +125,7 @@ internal data class IndexedWord(
 )
 
 internal fun LexiconFilter.forEachIndexedWord(
-    rawWords: List<String>,
-    wordToId: Map<String, Int>,
+    listedWords: ListedWords,
     commonNames: List<String>,
     maxLen: Int,
     includeLongLower: Boolean,
@@ -104,7 +138,7 @@ internal fun LexiconFilter.forEachIndexedWord(
     val seen = HashSet<String>()
     for ((w, rank) in vocab.ranked) {
         if (classify(w) != LexiconWordTier.NO_SUGGEST && seen.add(w)) {
-            emit(IndexedWord(w, w, rank, wordToId[w] ?: -1, LexiconWordTier.STANDARD))
+            emit(IndexedWord(w, w, rank, listedWords.idOf(w), LexiconWordTier.STANDARD))
         }
     }
 
@@ -118,7 +152,7 @@ internal fun LexiconFilter.forEachIndexedWord(
         emit(IndexedWord(w, display, rank, id, tier, name != null, w in names, exactOnly = exactOnly, ambiguous = ambiguous))
     }
 
-    for ((i, w) in rawWords.withIndex()) {
+    for ((i, w) in listedWords.list.withIndex()) {
         // Two-letter acronyms and vowelless initialisms can be excellent literal matches without
         // reliable crawl frequencies (file types and state/country codes skew web counts).
         val shortAcronym = w.length == 2 && w in vocab.shortAcronymsByLower
@@ -129,7 +163,7 @@ internal fun LexiconFilter.forEachIndexedWord(
     }
     for (w in vocab.displayByLower.keys) {
         val shortAcronym = w in vocab.shortAcronymsByLower
-        add(w, EXTENDED_HUNSPELL_RANK, wordToId[w] ?: -1, exactOnly = true, ambiguous = shortAcronym)
+        add(w, EXTENDED_HUNSPELL_RANK, listedWords.idOf(w), exactOnly = true, ambiguous = shortAcronym)
     }
 
     for ((index, item) in names.entries.withIndex()) {
@@ -138,7 +172,7 @@ internal fun LexiconFilter.forEachIndexedWord(
         val tier = classify(key)
         if (tier == LexiconWordTier.NO_SUGGEST || (tier == LexiconWordTier.STANDARD && this !== LexiconFilter.UNFILTERED)) continue
         seen.add(key)
-        emit(IndexedWord(key, display, 35_000 + index, wordToId[key] ?: -1, LexiconWordTier.PROPER_NOUN, person = true))
+        emit(IndexedWord(key, display, 35_000 + index, listedWords.idOf(key), LexiconWordTier.PROPER_NOUN, person = true))
     }
 
     // Short unranked forms one substitution or transposition from a function word or stripped contraction
@@ -151,7 +185,7 @@ internal fun LexiconFilter.forEachIndexedWord(
         val ambiguous = key.length <= 4 && !display.all { it in 'A'..'Z' } && frequent[key.length].orEmpty().any { common ->
             HunspellDictionary.osaDistanceMax2(key, common, rows[0], rows[1], rows[2]) == 1
         }
-        emit(IndexedWord(key, display, EXTENDED_HUNSPELL_RANK, wordToId[key] ?: -1,
+        emit(IndexedWord(key, display, EXTENDED_HUNSPELL_RANK, listedWords.idOf(key),
             if (proper) LexiconWordTier.PROPER_NOUN else LexiconWordTier.STANDARD,
             exactOnly = proper || key.length == 4, ambiguous = ambiguous))
     }
@@ -162,6 +196,12 @@ internal fun LexiconFilter.forEachIndexedWord(
  * [SwipeDecoder] and [com.fuseki.mcpheekeyboard.suggest.TapWordSuggester].
  */
 object LexiconConstants {
+
+    /** The pronouns that are subjects by their form, as `me` and `it` are not. Where one can follow, a clause begins. */
+    val SUBJECTS: List<String> = listOf("i", "he", "she", "we", "they")
+
+    /** The ranks of the words of one letter, which the web texts behind the list also have as list marks and initials. */
+    val LETTER_WORD_RANKS: Map<String, Int> = mapOf("a" to 4, "i" to 10)
 
     val ALLOW_LEN2: Set<String> get() = McPheeSpec.get().vocabulary.shortWords
 
@@ -202,6 +242,12 @@ object LexiconConstants {
         val spec = McPheeSpec.get()
         spec.commonTypos.keys + spec.vocabulary.extraTypos + spec.vocabulary.excluded
     }
+
+    /** The strings of the web frequency list that no dictionary has. What they are for stands at its top. */
+    const val WEB_LIST = "en-30k-unverified.txt"
+
+    /** The shorter ones are mostly fragments. */
+    const val WEB_LIST_LETTERS = 4
 
     fun parseWordList(en30kText: String): List<String> {
         val rawWords = ArrayList<String>(30_000)

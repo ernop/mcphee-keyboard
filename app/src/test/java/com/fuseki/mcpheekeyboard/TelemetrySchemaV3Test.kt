@@ -20,8 +20,8 @@ import kotlin.math.abs
 class TelemetrySchemaV3Test {
 
     @Test
-    fun telemetrySchemaVersionIsV11AndVacuumVersionCheckWorks() {
-        assertEquals(11, TelemetrySchema.VERSION)
+    fun telemetrySchemaVersionIsV12AndVacuumVersionCheckWorks() {
+        assertEquals(12, TelemetrySchema.VERSION)
         assertTrue(TelemetryStore.supportsVacuumInto("3.42.0"))
         assertTrue(TelemetryStore.supportsVacuumInto("3.27.0"))
         assertTrue(TelemetryStore.supportsVacuumInto("4.0.1"))
@@ -112,7 +112,7 @@ class TelemetrySchemaV3Test {
         val tO = tracker.recordCharTap('o', "o")
 
         // Finalizing unchanged keeps ONLY surviving tokens (never includes deleted tX!).
-        val kept = tracker.onWordCommittedUnchanged()
+        val kept = tracker.onWordFinalized(typedWord = "hello", finalWord = "hello", isAutoCorrect = true).keptTokens
         assertEquals(listOf(tH, tE, tL, tL2, tO), kept)
         assertFalse("Deleted tap token must never be resurrected", tX in kept)
         assertEquals(0, tracker.activeTokenCount())

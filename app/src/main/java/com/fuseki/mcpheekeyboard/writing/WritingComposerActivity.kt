@@ -40,6 +40,7 @@ import com.fuseki.mcpheekeyboard.mcphee.McPheeRuntimeHolder
 import com.fuseki.mcpheekeyboard.mcphee.SpaceCleaner
 import com.fuseki.mcpheekeyboard.storingScope
 import com.fuseki.mcpheekeyboard.swipe.SwipeEngineHolder
+import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -845,7 +846,8 @@ class WritingComposerActivity : AppCompatActivity() {
 
         if (focused.value.isNotBlank() && focused.value.all { it.isLetter() || it == '\'' }) {
             // On a board whose keys carry several letters, a word of tap letters alone may be no word at all.
-            val undecided = SwipeEngineHolder.suggesterOrNull()?.isUndecidedWord(focused.value, presses = emptyList()) == true
+            val lettersFollow = prefsStore.lettersFollow(KeyboardLayout.computeKeyGeometry(prefsStore.qwertyDesign).hasMergedKeys)
+            val undecided = SwipeEngineHolder.suggesterOrNull()?.isUndecidedWord(focused.value, presses = emptyList(), lettersFollow) == true
             val (dictBtn, _) = makePill("+ Dict", cardColor, textPrimary, bold = false, stroke = borderColor) {
                 val word = focused.value
                 scope.launch {

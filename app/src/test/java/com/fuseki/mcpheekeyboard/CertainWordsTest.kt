@@ -11,6 +11,8 @@ import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
 import com.fuseki.mcpheekeyboard.suggest.WordReading
 import com.fuseki.mcpheekeyboard.swipe.KeyGeometry
 import com.fuseki.mcpheekeyboard.swipe.LexiconConstants
+import com.fuseki.mcpheekeyboard.swipe.ListedWords
+import com.fuseki.mcpheekeyboard.swipe.SwipeBigramTable
 import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
 import com.fuseki.mcpheekeyboard.swipe.forEachIndexedWord
@@ -33,6 +35,7 @@ class CertainWordsTest {
 
     private fun engine(lead: Float) = TapWordSuggester.fromAssets(
         TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter, ruleWith(lead = lead), TestLexiconAssets.commonNamesText,
+        TestLexiconAssets.webListText, TestLexiconAssets.oneLetterWordsText,
     )
 
     private val eager by lazy { engine(-1_000f) }
@@ -76,8 +79,10 @@ class CertainWordsTest {
     fun aKeptWordIsKeptWithAnyCapitalsAndApostrophe() {
         val words = KeptWords()
         words.add("Zorbax\u2019s")
-        assertTrue("zorbax's" in words && "ZORBAX\u2019S" in words)
+        assertTrue("zorbax's" in words && "ZORBAX\u2019S" in words && "'zorbax's'" in words)
         assertFalse("zorbax" in words)
+        assertTrue(listOf("z", "Zorb", "'zorbax").all(words::anyBeginsWith))
+        assertFalse(words.anyBeginsWith("orbax"))
         words.clear()
         assertFalse("another field", "zorbax's" in words)
     }
@@ -251,14 +256,22 @@ class CertainWordsTest {
             return weighed.any { it.word == word }
         }
         assertTrue(isWeighed("zorbax"))
-        // Brands and short forms of the word list that no dictionary has: only recognized when typed.
+        // Only recognized when typed: brands and short forms of the word list that no dictionary has, and spellings with
+        // capitals or of the supplement that no list says how frequent they are. Of these one in ten, to save time.
+        val lexicon = HashSet<String>()
         val exact = ArrayList<String>()
+        val uncounted = ArrayList<String>()
         val listed = LexiconConstants.parseWordList(TestLexiconAssets.en30kText)
-        TestLexiconAssets.lexiconFilter.forEachIndexedWord(listed, HashMap(), TestLexiconAssets.commonNames, 8, includeLongLower = false) {
-            if (it.exactOnly && it.rank <= listed.size && isPlain(it.lower)) exact += it.lower
+        TestLexiconAssets.lexiconFilter.forEachIndexedWord(ListedWords(listed, SwipeBigramTable.parse("")), TestLexiconAssets.commonNames, 20, includeLongLower = true) {
+            lexicon += it.lower
+            if (it.exactOnly && isPlain(it.lower)) (if (it.rank <= listed.size) exact else uncounted) += it.lower
         }
-        assertTrue("${exact.size}", exact.size > 20)
-        for (word in exact) assertFalse(word, isWeighed(word))
+        assertTrue("${exact.size} and ${uncounted.size}", exact.size > 20 && uncounted.size > 1_000)
+        for (word in exact + uncounted.filterIndexed { i, _ -> i % 10 == 0 }) assertFalse(word, isWeighed(word))
+        // In no dictionary, only on the web.
+        val web = LexiconConstants.parseWordList(TestLexiconAssets.webListText).filter { isPlain(it) && it !in lexicon }
+        assertTrue("${web.size}", web.size > 1_000)
+        for (word in web.filterIndexed { i, _ -> i % 10 == 0 }) assertFalse(word, isWeighed(word))
         flagged.forEachIndexed { i, word ->
             assertFalse("number $i of the dictionary", isWeighed(word))
             assertEquals("number $i of the dictionary stays when typed", word, eager.space(type(word)))

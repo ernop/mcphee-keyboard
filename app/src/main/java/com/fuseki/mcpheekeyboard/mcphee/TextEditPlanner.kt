@@ -379,6 +379,8 @@ object TextEditPlanner {
         val expectedCaret: Int,
         /** Carets a callback may report before [expectedCaret] settles without dropping the anchor. */
         val allowedTransientCarets: Set<Int> = emptySet(),
+        /** So may it report each caret between the last one reported and the one the edit started from: those of the keys pressed in between. */
+        val typedCarets: IntRange = IntRange.EMPTY,
         val expectedPrecedingText: String,
         val createdAtMs: Long,
         val echoGraceMs: Long,
@@ -398,7 +400,7 @@ object TextEditPlanner {
                 return if (settled) this else copy(settled = true)
             }
             val age = nowMs - createdAtMs
-            if (!settled && age in 0L..echoGraceMs && newSelStart in allowedTransientCarets) {
+            if (!settled && age in 0L..echoGraceMs && (newSelStart in allowedTransientCarets || newSelStart in typedCarets)) {
                 return this
             }
             return null
@@ -443,8 +445,8 @@ object TextEditPlanner {
      * the keyboard's own keystrokes ([anchorStartCaret]): the last reported caret alone may predate an
      * edit of the keyboard's own. Before its caret settles, a callback may report the edit's own
      * carets (where it started, after its deletion, after [insertedFirst] with and without the space at
-     * its end ([ReplacementExpectation.pieces]), the last report) or any keystroke caret in flight
-     * without dropping it.
+     * its end ([ReplacementExpectation.pieces])), those of the keys pressed since the last report, or any
+     * keystroke caret in flight without dropping it.
      *
      * @param insertedFirst what went in with the deletion, when the rest of [insertedText] followed in
      *   an edit of its own
@@ -465,10 +467,12 @@ object TextEditPlanner {
         val afterDelete = (preCaret - deletedBefore).coerceAtLeast(0)
         val expected = afterDelete + insertedText.length
         val afterWord = afterDelete + insertedFirst.trimEnd(' ').length
-        val own = setOfNotNull(preCaret, afterDelete, afterWord, afterDelete + insertedFirst.length, lastReportedCaret)
+        val own = setOf(preCaret, afterDelete, afterWord, afterDelete + insertedFirst.length)
+        val reported = lastReportedCaret ?: preCaret
         return PendingCaretAnchor(
             expectedCaret = expected,
             allowedTransientCarets = own + inFlight - expected,
+            typedCarets = minOf(reported, preCaret)..maxOf(reported, preCaret),
             expectedPrecedingText = expectedPrecedingText,
             createdAtMs = nowMs,
             echoGraceMs = echoGraceMs,

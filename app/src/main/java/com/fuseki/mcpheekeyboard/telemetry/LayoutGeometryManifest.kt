@@ -48,7 +48,7 @@ object LayoutGeometryManifest {
             put(
                 "designs",
                 buildJsonObject {
-                    for (design in PrefsStore.QwertyDesign.entries) {
+                    for (design in PrefsStore.QwertyDesign.BUILT_IN) {
                         val geom = KeyboardLayout.computeKeyGeometry(design)
                         put(
                             design.id,

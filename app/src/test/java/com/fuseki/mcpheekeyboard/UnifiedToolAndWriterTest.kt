@@ -7,7 +7,6 @@ import com.fuseki.mcpheekeyboard.mcphee.McPheeIssue
 import com.fuseki.mcpheekeyboard.mcphee.McPheeOriginInfo
 import com.fuseki.mcpheekeyboard.mcphee.McPheeOriginReport
 import com.fuseki.mcpheekeyboard.mcphee.McPheeOriginSuggestion
-import com.fuseki.mcpheekeyboard.suggest.TapSuggestion
 import com.fuseki.mcpheekeyboard.telemetry.LayoutTelemetryStats
 import com.fuseki.mcpheekeyboard.ui.KeyboardChangerState
 import com.fuseki.mcpheekeyboard.ui.UnifiedToolAreaPlanner
@@ -116,11 +115,11 @@ class UnifiedToolAndWriterTest {
     fun enlargedBackspaceAndDelAndAuthoritativeChooserSpecsMatchRuntimeGeometry() {
         for (design in PrefsStore.QwertyDesign.entries) {
             val spec = KeyboardChangerState.geometrySpec(design)
-            assertTrue("${design.name} must have positive rowCount", spec.rowCount in 4..5)
-            assertTrue("${design.name} must have positive Backspace", spec.bkspWidthU > 0f && spec.bkspRowPct >= 14)
+            assertTrue("${design.id} must have positive rowCount", spec.rowCount in 4..5)
+            assertTrue("${design.id} must have positive Backspace", spec.bkspWidthU > 0f && spec.bkspRowPct >= 14)
             val minDelPct = if (design.isCombinableSeries) 12 else 14
             assertTrue(
-                "${design.name} Del should be >= $minDelPct% of row width, got ${spec.delRowPct}% (${spec.delWidthU}u)",
+                "${design.id} Del should be >= $minDelPct% of row width, got ${spec.delRowPct}% (${spec.delWidthU}u)",
                 spec.delWidthU > 0f && spec.delRowPct >= minDelPct,
             )
             val details = KeyboardChangerState.detailsLine(design)
@@ -238,6 +237,17 @@ class UnifiedToolAndWriterTest {
         assertEquals("ds", WritingSpanHighlighter.stepIssue(analysis, 0, -1)?.id)
     }
 
+    /** Four long words keep their places in the row by standing closer to the edges of their chips, and none of them touches one. */
+    @Test
+    fun longWordsStandCloserToTheEdgesOfTheirChips() {
+        fun padding(words: Int, letters: Int) = UnifiedToolAreaPlanner.wordPadding(free = 340, taken = letters * 8 + (words - 1) * 5, words = words, narrowest = 8, widest = 12)
+        assertEquals("short words", 12, padding(words = 4, letters = 16))
+        assertEquals("they just fit", 12, padding(4, 28))
+        assertEquals("they fit a little closer", 10, padding(4, 30))
+        assertEquals("the row can be scrolled", 8, padding(4, 44))
+        assertEquals("one long word", 12, padding(1, 22))
+    }
+
     /** The place of a missing end mark is one letter, that of two spaces blank: neither says what is wrong there. */
     @Test
     fun aChipNamesWhatIsWrongWhereNoWordIs() {
@@ -250,30 +260,5 @@ class UnifiedToolAndWriterTest {
         val chip = ui.resolve("UnifiedToolAreaView.kt").readText().substringAfter("private fun compactIssueLabel(").substringBefore("\n    }\n")
         assertTrue("iss.shownAs" in chip && "iss.value" !in chip)
         assertTrue("\"\${issue.shownAs}  [\${issue.classification}]\"" in ui.resolve("McpheePanelView.kt").readText())
-    }
-
-    @Test
-    fun mergedKeyRawUnknownChipsAreSuppressedWhenExactMergedReadingExists() {
-        val mergedMatches = listOf(
-            TapSuggestion("keyboard", autoCommit = true, kind = TapSuggestion.Kind.CORRECTION, isMergedExact = true),
-            TapSuggestion("keyboards", autoCommit = false, kind = TapSuggestion.Kind.COMPLETION, isMergedExact = false),
-            TapSuggestion("keyboarded", autoCommit = false, kind = TapSuggestion.Kind.COMPLETION, isMergedExact = false),
-            TapSuggestion("keyboarder", autoCommit = false, kind = TapSuggestion.Kind.COMPLETION, isMergedExact = false),
-        )
-        assertFalse(
-            "Merged-key gibberish like 'oehdoae' must not emit +add or cap chips when exact merged readings exist",
-            UnifiedToolAreaPlanner.shouldShowRawUnknownChips(activeWordIsUnknown = true, activeSuggestions = mergedMatches),
-        )
-        assertEquals(8, UnifiedToolAreaPlanner.suggestionChipPadHDp(mergedMatches))
-
-        val oovOnly = listOf(
-            TapSuggestion("kits", autoCommit = false, kind = TapSuggestion.Kind.CORRECTION, isMergedExact = false),
-        )
-        assertTrue(
-            "Genuinely unknown word with no exact merged reading must still show +add chip",
-            UnifiedToolAreaPlanner.shouldShowRawUnknownChips(activeWordIsUnknown = true, activeSuggestions = oovOnly),
-        )
-        assertEquals(12, UnifiedToolAreaPlanner.suggestionChipPadHDp(oovOnly))
-        assertFalse(UnifiedToolAreaPlanner.shouldShowRawUnknownChips(activeWordIsUnknown = false, activeSuggestions = oovOnly))
     }
 }

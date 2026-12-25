@@ -12,6 +12,8 @@ import com.fuseki.mcpheekeyboard.mcphee.McPheeFix
 import com.fuseki.mcpheekeyboard.mcphee.McPheeIssue
 import com.fuseki.mcpheekeyboard.mcphee.McPheeRuntimeHolder
 import com.fuseki.mcpheekeyboard.suggest.TapSuggestion
+import com.fuseki.mcpheekeyboard.suggest.WordChip
+import com.fuseki.mcpheekeyboard.suggest.WordRow
 import com.fuseki.mcpheekeyboard.telemetry.TelemetryStore
 import com.fuseki.mcpheekeyboard.ui.EditingRowState
 import com.fuseki.mcpheekeyboard.ui.KeyboardChangerState
@@ -109,10 +111,14 @@ class LayoutScreenshotTest {
             )
         }
 
-        val sampleSuggestions = listOf(
-            TapSuggestion("everything", autoCommit = true, kind = TapSuggestion.Kind.CORRECTION),
-            TapSuggestion("egerhthing", autoCommit = false, kind = TapSuggestion.Kind.LITERAL),
-            TapSuggestion("everyday", autoCommit = false, kind = TapSuggestion.Kind.COMPLETION),
+        val sampleRow = WordRow(
+            listOf(
+                WordChip.Word(TapSuggestion("everything", autoCommit = true, kind = TapSuggestion.Kind.CORRECTION)),
+                WordChip.Word(TapSuggestion("egerhthing", autoCommit = false, kind = TapSuggestion.Kind.LITERAL)),
+                WordChip.Capital("egerhthing", "\u2191E"),
+                WordChip.Word(TapSuggestion("everyday", autoCommit = false, kind = TapSuggestion.Kind.COMPLETION)),
+                WordChip.Save("egerhthing"),
+            ),
         )
 
         inst.runOnMainSync {
@@ -143,9 +149,8 @@ class LayoutScreenshotTest {
                     activeLayoutChanger = spec.openLayoutChanger,
                     activeLayoutCode = spec.design.chipCode,
                     voiceSession = spec.voiceSession,
-                    activeSuggestions = sampleSuggestions,
                     activeWord = "egerhthing",
-                    activeWordIsUnknown = true,
+                    wordRow = sampleRow,
                     suggestionGeneration = 1L,
                     nextWordPredictions = emptyList(),
                 )
@@ -161,6 +166,7 @@ class LayoutScreenshotTest {
                             vowelAccentEnabled = spec.vowelAccentEnabled,
                             muteRareLetters = spec.muteRareLetters,
                             touchAdaptMode = spec.touchAdaptMode,
+                            lettersFollow = KeyboardLayout.computeKeyGeometry(spec.design).hasMergedKeys,
                             slideTypingEnabled = true,
                             autoCorrectEnabled = true,
                             autoCapEnabled = true,

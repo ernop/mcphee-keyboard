@@ -34,10 +34,14 @@ class LastWordStateWiringTest {
             "prepareForCaretMove", "onJumpWordEnd", "onFinishInputView", "onStartInput",
         )
         assertEquals(emptyList<String>(), changes.filter { "forgetLastWord()" !in ServiceSource.function(it) })
-        for (name in listOf("onKeyPress", "onKeyLongPressCommit", "pasteClipContent")) {
+        for (name in listOf("onKeyPress", "onKeyLongPressCommit")) {
+            assertTrue(name, "typeText(ic, " in ServiceSource.function(name))
+        }
+        for (name in listOf("putInAsTouched", "putInWord", "pasteClipContent")) {
             assertTrue(name, "commitTextWithUndoClear(ic, " in ServiceSource.function(name))
         }
         assertTrue("also(::onTextPutIn)" in ServiceSource.function("commitTextWithUndoClear"))
+        assertTrue("a letter in the span that the editor shows", "if (composed) {\n            onTextPutIn(" in ServiceSource.function("putInWord"))
     }
 
     /** The caret can move away, and an app can change its text, without a key. */

@@ -1,0 +1,21 @@
+{"format": 1, "id": "voronoi_10_b", "name": "Voronoi 10 B", "code": "V10B", "height": 4.3,
+ "keys": [
+  {"x": 0.6683, "y": 3.805, "letters": "ec"},
+  {"x": 0.714, "y": 0.734, "letters": "ol"},
+  {"x": 0.8622, "y": 3.288, "letters": "tm"},
+  {"x": 0.915, "y": 0.494, "letters": "igwj"},
+  {"x": 0.4997, "y": 0.494, "letters": "uhd"},
+  {"x": 0.689, "y": 2.125, "letters": "afx"},
+  {"x": 0.915, "y": 1.977, "letters": "svz"},
+  {"x": 0.3167, "y": 2.635, "letters": "rb"},
+  {"x": 0.2779, "y": 0.654, "letters": "n"},
+  {"x": 0.115, "y": 1.92, "letters": "pykq"},
+  {"x": 0.4811, "y": 1.798, "does": "space", "room": 25},
+  {"x": 0.442, "y": 3.805, "does": "delete"},
+  {"x": 0.1897, "y": 3.709, "does": "forward_delete"},
+  {"x": 0.06, "y": 2.9, "does": "shift"},
+  {"x": 0.06, "y": 0.5, "does": "symbols"},
+  {"x": 0.95, "y": 4.0, "does": "enter"},
+  {"x": 0.31, "y": 4.0, "types": ",", "long": "'\""},
+  {"x": 0.555, "y": 3.95, "types": ".", "long": "?!,;:-/"}
+ ]}

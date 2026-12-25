@@ -207,6 +207,27 @@ class TypingShadowTest {
         assertEquals("see you Best regards ", shadow.textBeforeActiveWord(idx))
     }
 
+    /** More of the text may be known one time than the other; an app may turn its letters into capitals. */
+    @Test
+    fun aPlaceIsKnownByTheTextBeforeIt() {
+        fun part(end: String) = TypingShadow.Snapshot(end, isAll = false)
+        fun all(end: String) = TypingShadow.Snapshot(end, isAll = true)
+        for ((one, other) in listOf(all("one two ") to all("One two "), all("one two ") to part("two "), part("one two ") to part("two "))) {
+            assertTrue("$one, $other", one.isSamePlace(other) && other.isSamePlace(one))
+        }
+        for ((one, other) in listOf(all("one two ") to all("two "), part("one two ") to all("two "), part("one ") to part("two "), all("") to all("one "))) {
+            assertFalse("$one, $other", one.isSamePlace(other) || other.isSamePlace(one))
+        }
+        val shadow = TypingShadow()
+        shadow.syncFrom("one two ")
+        assertEquals(all("one two "), shadow.snapshot)
+        assertTrue(shadow.endsText("ONE TWO ") && !shadow.endsText("one two"))
+        shadow.syncFrom("x".repeat(TypingShadow.TAIL_CHARS))
+        assertEquals("there may be more in front of it", part("x".repeat(TypingShadow.TAIL_CHARS)), shadow.snapshot)
+        assertTrue(shadow.snapshot.isIn("y" + "x".repeat(TypingShadow.TAIL_CHARS)))
+        assertFalse(all("one ").isIn("the one "))
+    }
+
     @Test
     fun aLongWordReplacedByAShortOneCanLeaveTheShadowUnsettled() {
         val trigger = "/" + "a".repeat(59)
@@ -229,9 +250,7 @@ class TypingShadowTest {
         shadow.replaceWord(trigger, "ok ", idx)
         assertFalse("the keyboard must read the field before the next word", shadow.isSettled(idx))
         // The service reads the field again after such a replacement.
-        val src = listOf(java.io.File("src/main/java"), java.io.File("app/src/main/java")).first { it.isDirectory }
-        val service = java.io.File(src, "com/fuseki/mcpheekeyboard/KeyboardService.kt").readText()
-        val after = service.substringAfter("localShadow.replaceWord(").substringBefore("} else {")
+        val after = ServiceSource.function("handleBoundaryCommit").substringAfter("localShadow.replaceWord(").substringBefore("} else {")
         assertTrue("if (!localShadow.isSettled(rules.forms)) invalidateLocalTypingState()" in after)
     }
 

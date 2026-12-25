@@ -45,7 +45,7 @@ class VoiceServiceWiringTest {
         // Only a refused commit or an unchanged field keeps the words on the deck.
         assertEquals(1, after.count("keepOnDeck("))
         assertTrue("val nothingInserted = !accepted || outcome == TextEditPlanner.ReplacementOutcome.NO_OP" in after)
-        assertTrue("if (nothingInserted) return keepOnDeck(" in after)
+        assertTrue("if (nothingInserted) {\n            keepOnDeck(" in after)
     }
 
     @Test
@@ -141,7 +141,7 @@ class VoiceServiceWiringTest {
             "val operationId = if (nothingInserted) newDictationId() else finished.id",
             "kind = \"voice_commit\",",
             "operationId = operationId,",
-            "if (nothingInserted) return keepOnDeck(",
+            "if (nothingInserted) {\n            keepOnDeck(",
             "voiceDraftStore.closeInserted(finished.asPast,",
             "setUndoRecord(TextEditPlanner.voiceInsertUndo(target, formatted, post), operationId)",
         )
@@ -209,7 +209,7 @@ class VoiceServiceWiringTest {
         // An insert that did nothing leaves the dictation on the deck, still to be counted.
         assertInOrder(
             body("commitVoiceDictation"),
-            "return keepOnDeck(\"Nothing inserted",
+            "keepOnDeck(\"Nothing inserted; dictation kept\")\n            return ",
             "val insertedAtMs = System.currentTimeMillis()",
             "val insertMs = finished.insertTappedAtMs?.let { SystemClock.uptimeMillis() - it }",
             "recordVoiceDictation(finished, outcome.code, outcome.errorCode, insertedAtMs, insertMs)",

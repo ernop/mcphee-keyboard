@@ -15,7 +15,7 @@ from unittest import mock
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 import test_replay_space  # noqa: E402
-from test_replay_space import DESIGNS, HOUR, MINUTE  # noqa: E402
+from test_replay_space import DESIGNS, HOUR, MINUTE, board_file  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location("count_wrong_letters", SCRIPT_DIR / "count-wrong-letters.py")
 counting = importlib.util.module_from_spec(_spec)
@@ -88,6 +88,10 @@ class TheKotlinHalfTest(LettersTest):
         for _ in range(4):
             opens(jk).type("a cat sat at a gate ", off=(-0.4, 0.2), **painted)
         opens(jk).type("ask ", off=(-0.75, 0.0), **painted)
+        # A board without rows, of which the recording has the file, and then the same letters where nobody has pressed them yet.
+        for geometry, height in (("b1:1", 4.3), ("b1:1", 4.3), ("b1:2", 4.4)):
+            phone.has_board(geometry, board_file("voronoi_12", height=height))
+            opens("voronoi_12").type("a cat sat at the gate ", off=(0.8, 0.0))
         words, asked, _ = self.letters()
         return "".join(json.dumps(line) + "\n" for line in counting.questions(words, asked)[0])
 
@@ -137,6 +141,12 @@ class TheRunTest(LettersTest):
         self.assertIn("Of the 10 letters, 10 were typed on layouts that the app has no more", printed)
         self.assertIn("The borders were drawn 2 times. 52 times a key was painted. In 2 cases its painted middle would have", printed)
         self.assertIn("In 0 cases the painted middle types another key.", printed)
+
+    def test_a_board_from_a_file_is_none_that_the_app_has_no_more(self):
+        self.phone.open().type("cat ")
+        self.phone.has_board("b1:1", board_file("voronoi_12")).open(layout="voronoi_12").type("sat on ")
+        _, printed = self.run_script()
+        self.assertIn("Of the 8 letters, 3 were typed on layouts that the app has no more", printed)
 
     def test_a_press_is_asked_about_with_what_was_known_when_the_field_opened(self):
         self.phone.open().type("cat sat ")

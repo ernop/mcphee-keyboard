@@ -8,7 +8,7 @@ package com.fuseki.mcpheekeyboard.telemetry
  * [VERSION] and a new [Step].
  */
 object TelemetrySchema {
-    const val VERSION = 11
+    const val VERSION = 12
 
     const val TABLE_SESSIONS = "typing_sessions"
     const val TABLE_KEY_EVENTS = "key_events"
@@ -516,6 +516,7 @@ object TelemetrySchema {
                     "$TABLE_KEY_EVENTS(geometry_id, height_preset, event_type, meant_letter)",
             ),
         ),
+        BoardTable.step(version = 12),
     )
 
     /** Everything a new installation runs. */

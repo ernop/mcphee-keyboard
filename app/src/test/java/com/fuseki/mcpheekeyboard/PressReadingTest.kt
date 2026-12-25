@@ -2,7 +2,6 @@ package com.fuseki.mcpheekeyboard
 
 import com.fuseki.mcpheekeyboard.suggest.PressReading
 import com.fuseki.mcpheekeyboard.suggest.TapStreamBuffer
-import com.fuseki.mcpheekeyboard.suggest.TouchChances
 import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
 import org.junit.Assert.assertEquals
@@ -14,7 +13,7 @@ import kotlin.random.Random
 /** Which press means which letter of a word, and what that says for the word. */
 class PressReadingTest {
     private val board = SwipeGeometry.DEFAULT_GEOMETRY
-    private val touches = TouchChances(board, FloatArray(26) { board.keyX(it) }, FloatArray(26) { board.keyY(it) }, TestLexiconAssets.meantWordRule)
+    private val touches = touchesOn(board)
 
     private fun middle(ch: Char) = SwipePoint(board.keyX(ch - 'a'), board.keyY(ch - 'a'))
 
@@ -79,7 +78,7 @@ class PressReadingTest {
                 val isSpace = j < word.length && word[j] == ' '
                 if (i < typed.length && j < word.length) {
                     if (!isSpace) top = maxOf(top, fits[i][word[j] - 'a'] + best(i + 1, j + 1))
-                    if (isSpace && !isCertain(i) && touches.isAboveSpace(presses[i].point?.y ?: middle(typed[i]).y)) {
+                    if (isSpace && !isCertain(i) && touches.mayMeanSpace(typed[i], presses[i].point)) {
                         top = maxOf(top, best(i + 1, j + 1) - PressReading.SLIP)
                     }
                     if (i + 1 < typed.length && j + 1 < word.length && !isSpace && word[j + 1] != ' ') {

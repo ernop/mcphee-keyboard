@@ -71,7 +71,7 @@ class TypedLettersTest {
     fun aWordIsOpenChosenOrTypedLetterByLetter() {
         fun letters(word: String, picked: Set<Int> = emptySet(), geometry: KeyGeometry = astra): TypedLetters {
             val presses = type(word, geometry, picked)
-            return TypedLetters.of(presses.text(), presses, geometry)
+            return TypedLetters.of(presses.text(), presses, geometry, lettersFollow = false)
         }
         assertTrue(letters("hey").hasOpen)
         assertFalse(letters("hey").isSpelledOut)
@@ -87,20 +87,41 @@ class TypedLettersTest {
 
     @Test
     fun lettersWithoutAKnownPressAreOpenUnlessOneCannotComeFromATap() {
-        fun open(word: String, presses: List<TapStreamBuffer.Entry> = emptyList()) = TypedLetters.of(word, presses, astra).hasOpen
+        fun letters(word: String, presses: List<TapStreamBuffer.Entry>, lettersFollow: Boolean = false) = TypedLetters.of(word, presses, astra, lettersFollow)
+        fun open(word: String, presses: List<TapStreamBuffer.Entry> = emptyList()) = letters(word, presses).hasOpen
         assertTrue("tap letters alone", open("heh"))
         assertFalse("y is never typed by a tap, so the word was put there", open("hey"))
         // `year` was put there; the letter tapped after it is open, the word before it is not.
         val added = TapStreamBuffer().apply { recordChar('a', SwipePoint(0f, 0f)) }
         assertTrue(open("yeara", added.pressesOf("yeara")))
-        assertEquals("yearz", "yearz".takeIf { TypedLetters.of("yeara", added.pressesOf("yeara"), astra).reads(it, "yeara") })
-        assertFalse(TypedLetters.of("yeara", added.pressesOf("yeara"), astra).reads("hears", "yeara"))
+        assertTrue(letters("yeara", added.pressesOf("yeara")).reads("yearz", "yeara"))
+        assertFalse(letters("yeara", added.pressesOf("yeara")).reads("hears", "yeara"))
+        // Where the letters follow the word, no letters of keys are left standing, so those that stand there are the ones meant.
+        assertFalse(letters("heh", emptyList(), lettersFollow = true).hasOpen)
+        val behind = letters("heha", added.pressesOf("heha"), lettersFollow = true)
+        assertTrue("but for the one just typed", behind.hasOpen && behind.reads("hehz", "heha"))
+        assertFalse(behind.reads("yehz", "heha"))
+    }
+
+    /** It is the one that was typed on the other board, and none of this board's keys was touched for it. */
+    @Test
+    fun aLetterTypedOnAKeyOfItsOwnStaysDecidedOnAnotherBoard() {
+        for ((isOnlyLetter, open) in listOf(true to false, false to true)) for (lettersFollow in listOf(false, true)) {
+            val typed = TapStreamBuffer().apply {
+                "ho".forEach { recordChar(it, SwipePoint(1f, 1f), isOnlyLetter = isOnlyLetter) }
+                forgetPlaces()
+            }
+            assertEquals(open, TypedLetters.of("ho", typed.pressesOf("ho"), astra, lettersFollow).hasOpen)
+            typed.recordChar('a', SwipePoint(2f, 2f))
+            val behind = TypedLetters.of("hoa", typed.pressesOf("hoa"), astra, lettersFollow)
+            assertEquals(listOf(true, open), listOf("hoz", "yoa").map { behind.reads(it, "hoa") })
+        }
     }
 
     @Test
     fun chosenLettersStayInPlaceForSameLengthAndCompletionsAndInOrderOtherwise() {
         val presses = type("hear", picked = setOf(0, 2)) // h* e a* e
-        val typed = TypedLetters.of(presses.text(), presses, astra)
+        val typed = TypedLetters.of(presses.text(), presses, astra, lettersFollow = false)
         assertTrue(typed.keepsChosen("hear", presses.text(), completion = false))
         assertFalse("year", typed.keepsChosen("year", presses.text(), completion = false))
         assertTrue(typed.keepsChosen("heartily", presses.text(), completion = true))
@@ -237,12 +258,16 @@ class TypedLettersTest {
         assertTrue(live(type("home", classic)).none { it.word == "hole" })
     }
 
+    /** Where letters stand as touched. */
+    private fun isUndecided(word: String, presses: List<TapStreamBuffer.Entry>, offered: List<String> = emptyList()) =
+        tap.isUndecidedWord(word, presses, lettersFollow = false, offered)
+
     @Test
     fun aWordChosenFromTheStripIsNotWorkedOutAgain() {
         assertEquals("the likelier word of these keys", "home", space(type("hole")))
         assertEquals("hole", space(chosen("hole")))
         assertEquals("HOLE", space(chosen("HOLE")))
-        assertFalse(tap.isUndecidedWord("hole", chosen("hole"), listOf("home")))
+        assertFalse(isUndecided("hole", chosen("hole"), listOf("home")))
         // Letters typed on after it are still worked out from their keys: `hole` + d·f·b, `as` + o·k·p.
         assertEquals("ask", space(chosen("as") + type("k")))
         assertEquals("holed", space(chosen("hole") + type("d")))
@@ -253,7 +278,7 @@ class TypedLettersTest {
         val all = type("hokol", picked = setOf(0, 1, 2, 3, 4))
         assertFalse(tap.isKnownWord("hokol"))
         assertEquals("hokol", space(all))
-        assertFalse(tap.isUndecidedWord("hokol", all, live(all).map { it.word }))
+        assertFalse(isUndecided("hokol", all, live(all).map { it.word }))
         // Saved, its keys alone write it.
         tap.updateUserLists(listOf("hokol"), emptyList())
         assertEquals("hokol", space(type("hokol")))
@@ -265,28 +290,29 @@ class TypedLettersTest {
         val spelled = type("hokol", picked = setOf(2))
         assertEquals("hokol", spelled.text())
         assertEquals("hokol", space(spelled))
-        assertFalse(tap.isUndecidedWord("hokol", spelled, live(spelled).map { it.word }))
+        assertFalse(isUndecided("hokol", spelled, live(spelled).map { it.word }))
         // Nor is a word that would pass for a slip: Space changes only letters of the keys pressed.
         assertEquals("tesk", space(type("tesk", picked = setOf(3))))
         // `work` with its w picked still needs the r and k of its keys.
         val work = type("work", picked = setOf(0))
         assertEquals("woeo", work.text())
-        assertTrue(tap.isUndecidedWord("woeo", work, live(work).map { it.word }))
+        assertTrue(isUndecided("woeo", work, live(work).map { it.word }))
         assertEquals("work", space(work))
-        assertTrue("after undoing that correction", tap.isUndecidedWord("woeo", work, listOf("work")))
+        assertTrue("after undoing that correction", isUndecided("woeo", work, listOf("work")))
     }
 
     @Test
     fun onlyKeyLettersAreNeverAWordToSave() {
         for (word in listOf("you", "work", "hokol")) {
             val taps = type(word)
-            assertTrue(word, tap.isUndecidedWord(taps.text(), taps, live(taps).map { it.word }))
-            assertTrue("$word, after the caret moved", tap.isUndecidedWord(taps.text(), presses = emptyList()))
+            assertTrue(word, isUndecided(taps.text(), taps, live(taps).map { it.word }))
+            assertTrue("$word, after the caret moved", isUndecided(taps.text(), presses = emptyList()))
+            assertFalse("$word, where it was read", tap.isUndecidedWord(taps.text(), presses = emptyList(), lettersFollow = true))
         }
-        assertFalse("put there as a word", tap.isUndecidedWord("hokul", presses = emptyList()))
-        assertFalse("s, t and n have keys of their own", tap.isUndecidedWord("tnts", type("tnts")))
+        assertFalse("put there as a word", isUndecided("hokul", presses = emptyList()))
+        assertFalse("s, t and n have keys of their own", isUndecided("tnts", type("tnts")))
         tap.updateLayoutGeometry(classic)
-        assertFalse(tap.isUndecidedWord("hokol", type("hokol", classic)))
+        assertFalse(isUndecided("hokol", type("hokol", classic)))
     }
 
     private fun tappedLetters(geometry: KeyGeometry): PersonalTypingModel.TappedLetters {
@@ -338,7 +364,7 @@ class TypedLettersTest {
             val tapped = tappedLetters(geometry)
             for (word in words) {
                 for (text in listOf(word, word.map(geometry::tapLetterOf).joinToString(""))) {
-                    assertEquals("$text on ${design.id}", TypedLetters.of(text, emptyList(), geometry).hasOpen, tapped.mayBeOnlyKeys(text))
+                    assertEquals("$text on ${design.id}", TypedLetters.of(text, emptyList(), geometry, lettersFollow = false).hasOpen, tapped.mayBeOnlyKeys(text))
                 }
             }
         }

@@ -7,23 +7,38 @@ import java.util.Locale
 /** [word] as the word lists have it: in lowercase, with straight apostrophes. */
 internal fun lettersOf(word: String): String = word.replace('\u2019', '\'').lowercase(Locale.US)
 
-/** One key types the apostrophe and the quote mark. */
-internal fun isApostrophe(ch: Char): Boolean = ch == '\'' || ch == '\u2019'
+/** Whether an app that was given [one] may show [other] for it: a capital, or a curved apostrophe. */
+internal fun isSameLetter(one: Char, other: Char): Boolean = one.equals(other, ignoreCase = true) || (isApostrophe(one) && isApostrophe(other))
 
-/** The words that the user has said in this field are right as typed: by taking back what was written for them, or by a tap. */
+/** Whether a letter typed behind [text] belongs to what stands there: by a mark as in `x/y`, or the period of an initial as in `B.C`. */
+internal fun joinsLetter(text: String): Boolean = when (text.lastOrNull()) {
+    null -> false
+    '.' -> TapWordSuggester.wordRunStart(text.dropLast(1)) == text.length - 2
+    else -> text.last() in "/\\-_+=*&#@%^~<>|$"
+}
+
+/**
+ * The words that the user has said in this field are right as typed: by taking back what was written for them, or by a tap.
+ * Quote marks round a word are no part of it.
+ */
 class KeptWords {
     private val letters = HashSet<String>()
 
+    /** With the marks that stood round them: so they stand in the field. */
     val words: Set<String> get() = letters
 
     fun add(word: String) {
         letters.add(lettersOf(word))
     }
 
-    /** Quote marks round a word are no part of it. */
-    operator fun contains(word: String): Boolean = lettersOf(word).trim('\'').let { inside -> letters.any { it.trim('\'') == inside } }
+    operator fun contains(word: String): Boolean = insideOf(word).let { inside -> letters.any { insideOf(it) == inside } }
+
+    /** Whether [word] is the beginning of one. */
+    fun anyBeginsWith(word: String): Boolean = insideOf(word).let { inside -> letters.any { insideOf(it).startsWith(inside) } }
 
     fun clear() = letters.clear()
+
+    private fun insideOf(word: String): String = lettersOf(word).trim('\'')
 }
 
 /**
@@ -36,10 +51,14 @@ data class WordQuestion(
     val word: String,
     /** The word before it in the sentence ([PersonalTypingModel.contextOf]). */
     val previous: String,
+    /** A letter alone would be one here, and no word: what stands before it joins it ([joinsLetter]), or it stands in quote marks. */
+    val isLetterHere: Boolean,
     /** One for each of its characters ([TapStreamBuffer.pressesOf]), or none when nothing is known of them. */
     val presses: List<TapStreamBuffer.Entry>,
-    /** False where Space leaves every word as typed. */
+    /** False where Space leaves every word as typed; no letter is read otherwise there either. */
     val mayChange: Boolean,
+    /** The letters on the screen follow the word while it is typed here ([WordRules.lettersFollow]). */
+    val lettersFollow: Boolean,
     /** One of the [KeptWords] of this field. */
     val kept: Boolean,
     /** Every word starts with a capital here, so one at the start says nothing about the word. */
@@ -59,7 +78,21 @@ data class WordQuestion(
         copy(word = word.substring(from, until), presses = if (presses.isEmpty()) presses else presses.subList(from, until))
 
     internal operator fun plus(other: WordQuestion) = copy(word = word + other.word, presses = presses + other.presses)
+
+    /** The letters of the keys touched, with the capitals and marks of [word]: what would stand in the field had none been read otherwise. */
+    val touched: String = touchedLetters(word, presses)
+
+    /** The same with these letters in the field. */
+    internal fun asTouched() = copy(word = touched, presses = presses.mapIndexed { i, press -> press.copy(ch = touched[i], wasRead = false) })
 }
+
+/** The letters of the keys that the [presses] of [word] touched, or [word] itself when nothing is known of them. */
+internal fun touchedLetters(word: String, presses: List<TapStreamBuffer.Entry>): String = if (presses.isEmpty()) word else String(CharArray(word.length) { i ->
+    presses[i].key.let { key -> if (isSameLetter(key, word[i])) word[i] else withCaseOf(word[i], key) }
+})
+
+/** [ch] as a capital where [other] is one. */
+internal fun withCaseOf(other: Char, ch: Char): Char = if (other.isUpperCase()) ch.uppercaseChar() else ch.lowercaseChar()
 
 /** What the end of a word makes of it ([TapWordSuggester.decide]). */
 class WordDecision(
@@ -77,15 +110,17 @@ class WordDecision(
     val written: String get() = change?.word ?: question.word
 
     /**
-     * The row of suggestions: [change], marked, then the letters it takes the place of; or, where they stay, the best
-     * words with none marked. Words the letters could become are among them. Worked out when it is first asked for.
+     * The row of suggestions: [change], marked, or none marked where the letters stay. Then the letters touched, where others
+     * stand on the screen and they say more than which keys were pressed, the letters that [change] takes the place of, and
+     * the best other words, also longer ones. Worked out when it is first asked for.
      */
     val row: List<TapSuggestion> by lazy(row)
 
     /** The same about [question], whose word has marks round the one that was decided: [around] puts them there. */
     internal fun within(question: WordQuestion, around: (String) -> String): WordDecision {
         fun marked(words: List<TapSuggestion>) = words.map { it.copy(word = around(it.word), label = around(it.label)) }
-        return WordDecision(question, marked(candidates), verdict?.let { it.copy(letters = around(it.letters), other = it.other?.let(around)) }) { marked(row) }
+        val verdict = verdict?.let { it.copy(letters = around(it.letters), other = it.other?.let(around)) }
+        return WordDecision(question, marked(candidates), verdict) { marked(row) }
     }
 }
 
@@ -98,7 +133,7 @@ data class RuleVerdict(
     val letters: String,
     /** The likeliest other word; null when no other fits. */
     val other: String?,
-    /** How far [other] is ahead of the letters, less the lead it needs: above 0 it takes their place. */
+    /** How far [other] is ahead of the letters, less the lead it needs: above 0 it takes their place, and always that of a letter that never stays. */
     val margin: Float?,
     /** How likely the word chosen is the one that was meant, among all that fit. */
     val chance: Float,

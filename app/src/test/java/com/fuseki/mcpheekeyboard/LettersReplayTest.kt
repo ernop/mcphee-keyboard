@@ -1,10 +1,14 @@
 package com.fuseki.mcpheekeyboard
 
+import com.fuseki.mcpheekeyboard.board.BoardCells
+import com.fuseki.mcpheekeyboard.board.BoardGeometry
+import com.fuseki.mcpheekeyboard.board.FreeBoard
 import com.fuseki.mcpheekeyboard.swipe.KeyGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
 import com.fuseki.mcpheekeyboard.ui.Aim
 import com.fuseki.mcpheekeyboard.ui.AimLearning
 import com.fuseki.mcpheekeyboard.ui.KeyBorders
+import com.fuseki.mcpheekeyboard.ui.KeyDef
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -79,7 +83,7 @@ class LettersReplayTest {
     /**
      * A made-up phone: `a_made_up_day` in scripts/test_count_wrong_letters.py says what is pressed there and why, and makes the
      * file. Each line has the keys painted at the places of one field's presses, then those that the learned borders give them;
-     * `_` is a key without letters, whose walls nothing moves.
+     * `_` is a key without letters. The last three fields are typed on a board without rows, the third of them with other keys.
      */
     @Test
     fun aMadeUpRecordingIsAnsweredWithTheBordersOfItsTime() {
@@ -96,6 +100,9 @@ class LettersReplayTest {
             acatsatatagate -> acatsatatagate
             acatsatatagate -> acatsatatagate
             _ah -> _sj
+            ____s_____de___e -> ____s_____de___e
+            ____s_____de___e -> acatsatattde_ate
+            ____s_____de___e -> ____s_____de___e
             """.trimIndent(),
             answers.joinToString("\n") { "${it.with(PrefsStore.TouchAdaptMode.OFF)} -> ${it.with(PrefsStore.TouchAdaptMode.VISIBLE)}" },
         )
@@ -112,8 +119,11 @@ class LettersReplayTest {
         val groups = lines.drop(1).map { Json.decodeFromString<Group>(it) }
         val boards = groups.map { it.board to it.height }.distinct().associateWith { (board, height) ->
             val painted = PrefsStore.HeightPreset.fromId(height)
-            recording.designs[board]?.let { PaintedBoard.of(PrefsStore.QwertyDesign.fromId(it), height = painted) }
-                ?: PaintedBoard.ofLetters(recording.boards[board].geometry(), painted)
+            val recorded = recording.boards[board]
+            recorded.free?.let { Board(it) } ?: Board(
+                recording.designs[board]?.let { PaintedBoard.of(PrefsStore.QwertyDesign.fromId(it), height = painted) }
+                    ?: PaintedBoard.ofLetters(recorded.geometry(), painted),
+            )
         }
         val offsets = groups.associate { it.pressedOn to it.board }
             .flatMap { (pressed, board) -> offsets(recording.pressed[pressed], recording.boards[board].geometry()) }
@@ -124,36 +134,79 @@ class LettersReplayTest {
                 val board = boards.getValue(group.board to group.height)
                 pool.submit(Callable { answer(group, board, recording.pressed[group.pressedOn]) })
             }
-            val layouts = PaintedBoard.everyOne().map { board -> board.name to pool.submit(Callable { asIfTypedOn(board, offsets) }) }
+            val layouts = PaintedBoard.everyOne().map { board -> board.name to pool.submit(Callable { asIfTypedOn(Board(board), offsets) }) }
             answers.map { it.get() } to layouts.associate { (name, middles) -> name to middles.get() }
         } finally {
             pool.shutdown()
         }
     }
 
-    private fun answer(group: Group, board: PaintedBoard, pressed: List<RecordedPress>): Answer {
-        val keys = Keys(board, pressed.subList(0, group.letterPresses).learnedAt(group.readAt, board.geometry).aims())
-        val places = group.places.map { (x, y) -> board.px(x, y) }
+    private fun answer(group: Group, board: Board, pressed: List<RecordedPress>): Answer {
+        val keys = board.keys(pressed.subList(0, group.letterPresses).learnedAt(group.readAt, board.geometry).aims())
         return Answer(
             keys = PrefsStore.TouchAdaptMode.entries.associate { mode ->
-                mode.label to places.joinToString("") { (x, y) -> (board.key(keys.at(mode, x, y)).representedLetters().minOrNull() ?: ' ').toString() }
+                mode.label to group.places.joinToString("") { (x, y) -> (keys.at(mode, x, y).representedLetters().minOrNull() ?: ' ').toString() }
             },
             middles = keys.middles(),
         )
     }
 
-    /** The keys of [board] with the borders of these aim points. */
-    private class Keys(private val board: PaintedBoard, aims: List<Aim>) {
+    /** The units that the presses on a board are recorded in, and its [keys] with the borders of some aim points. */
+    private class Board(val geometry: KeyGeometry, val keys: (List<Aim>) -> Keys) {
+        constructor(board: PaintedBoard) : this(board.geometry, { PaintedKeys(board, it) })
+
+        constructor(board: FreeBoard) : this(BoardGeometry.of(board), { FreeKeys(board, it) })
+    }
+
+    private interface Keys {
+        /** The key that a press belongs to, [x] and [y] in the units of the board. */
+        fun at(mode: PrefsStore.TouchAdaptMode, x: Double, y: Double): KeyDef
+
+        fun middles(): Middles
+    }
+
+    /** The same on every screen, as the rule for the borders counts in shares of the board. */
+    private class FreeKeys(private val board: FreeBoard, aims: List<Aim>) : Keys {
+        private val painted = cells(List(26) { Aim.PAINTED })
+        private val learned = cells(aims)
+
+        private fun cells(aims: List<Aim>) = BoardCells(board, listOf(board.row), aims, BoardGeometry.WIDTH, SwipeGeometry.ROW_ASPECT.toDouble())
+
+        override fun at(mode: PrefsStore.TouchAdaptMode, x: Double, y: Double): KeyDef =
+            board.row[(if (mode == PrefsStore.TouchAdaptMode.OFF) painted else learned).keyAt(x, y).second]
+
+        override fun middles(): Middles = Middles(
+            keys = board.keys.size,
+            crossed = board.keys.withIndex().count { (k, key) -> board.keys.indices.minBy { unraised(it, key.x, key.y) } != k },
+            lifted = learned.borders.lifted,
+            lost = board.keys.withIndex().count { (k, key) -> learned.keyAt(key.x * learned.width, key.y * learned.keyHeight).second != k },
+        )
+
+        /** What [KeyBorders] compares, for a key that has no more weight than the file gives it. */
+        private fun unraised(key: Int, x: Double, y: Double): Double {
+            val across = (x - learned.borders.aimX(key) / learned.width) / KeyBorders.ACROSS
+            val down = (y - learned.borders.aimY(key) / learned.keyHeight) / KeyBorders.DOWN
+            return across * across + down * down - ln(KeyBorders.shareOf(board.row[key])) - board.keys[key].room
+        }
+    }
+
+    /** As `KeyboardView` paints them. */
+    private class PaintedKeys(private val board: PaintedBoard, aims: List<Aim>) : Keys {
         private val letters = board.letters(aims)
         private val places = board.middles.keys.filter { board.key(it).isLetterKey }
 
+        override fun at(mode: PrefsStore.TouchAdaptMode, x: Double, y: Double): KeyDef {
+            val (across, down) = board.px(x, y)
+            return board.key(at(mode, across, down))
+        }
+
         /** The key of a press by row and column, as `KeyboardView.findKeyAt` finds it. */
-        fun at(mode: PrefsStore.TouchAdaptMode, x: Float, y: Float): Pair<Int, Int> {
+        private fun at(mode: PrefsStore.TouchAdaptMode, x: Float, y: Float): Pair<Int, Int> {
             val painted = board.painted(x, y)
             return if (mode == PrefsStore.TouchAdaptMode.OFF) painted else letters.keyAt(painted, x, y)
         }
 
-        fun middles(): Middles = Middles(
+        override fun middles(): Middles = Middles(
             keys = board.middles.size,
             crossed = places.indices.count { k ->
                 val (x, y) = board.middles.getValue(places[k])
@@ -186,7 +239,7 @@ class LettersReplayTest {
     }
 
     /** The middles of [board] in all fields together, had every key on it been pressed as far beside its middle as on the recorded layouts. */
-    private fun asIfTypedOn(board: PaintedBoard, offsets: List<Offset>): Middles {
+    private fun asIfTypedOn(board: Board, offsets: List<Offset>): Middles {
         val geometry = board.geometry
         val aims = AimLearning(geometry)
         var found = Middles(0, 0, 0, 0)
@@ -194,7 +247,7 @@ class LettersReplayTest {
         for (press in offsets) {
             if (press.session != session) {
                 aims.openField()
-                found += Keys(board, aims.aims()).middles()
+                found += board.keys(aims.aims()).middles()
                 session = press.session
             }
             aims.add(

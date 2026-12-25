@@ -11,9 +11,12 @@ evidence, and writes the word with the highest. This script finds the numbers of
    that were meant as likely as it can. One set for the boards with one letter on each key, one for the others.
 
 Weights are always good at the words they come from. So the figures judge each fifth of the days by weights from
-the other days, and with `--later` the words from some day on by weights from the days before. The file gets the
-weights of all days. The lead that another word needs and the share of stray presses are not fitted: they stay as
-they are in the file. Only counts are printed; what was typed stays in a private temporary folder.
+the other days, and with `--later` the words from some day on by weights from the days before; first with the
+letters touched on the screen before Space, and then with those that the app reads while the word is typed. The file
+gets the weights of all days. The lead that another word needs, the share of stray presses and the numbers for the
+letters that are read while a word is typed are not fitted: they stay as they are in the file. Only counts are
+printed, and the file, which is public, gets none of them but the days the numbers come from; what was typed stays
+in a private temporary folder.
 """
 
 from __future__ import annotations
@@ -80,19 +83,23 @@ def mixture(estimates: List[Sequence[float]]) -> List[float]:
 
 
 class Options(NamedTuple):
-    """The words that could have been meant for one recorded word, the typed letters first."""
+    """The words that could have been meant for one recorded word, the letters on the screen first."""
     evidence: Sequence[float]  # the numbers of the first, then those of the second, ...
+    leads: Sequence[float]  # by how much each must be above the first to be written
     right: List[int]  # those that count as right
-    count: int
+
+    @property
+    def count(self) -> int:
+        return len(self.leads)
 
     def numbers(self, weights: List[float]) -> List[float]:
         size = len(weights)
         return [math.sumprod(weights, self.evidence[at:at + size]) for at in range(0, size * self.count, size)]
 
-    def choice(self, weights: List[float], lead: float) -> int:
-        numbers = self.numbers(weights)
-        numbers[0] += lead
-        return numbers.index(max(numbers))
+    def choice(self, numbers: List[float]) -> int:
+        """What MeantWord.kt chooses when the words have these numbers: the likeliest of the others or the letters on the screen."""
+        other = max(range(1, self.count), key=lambda i: numbers[i] - abs(self.leads[i]), default=0)
+        return other if other and numbers[other] - self.leads[other] > numbers[0] - self.leads[0] else 0
 
 
 def fit(words: List[Options], size: int, start: Optional[List[float]] = None) -> List[float]:
@@ -188,13 +195,35 @@ def blocks(days: List[str]) -> Dict[str, int]:
 # --- the figures ----------------------------------------------------------------------------------------
 
 
+class Decision(NamedTuple):
+    """What Space makes of the letters on the screen."""
+    written: str  # by the numbers of the app
+    words: List[str]  # those that could be meant, the letters on the screen first
+    options: Optional[Options]  # None when something else decides
+
+    def by(self, weights: List[float]) -> str:
+        return self.words[self.options.choice(self.options.numbers(weights))] if self.options else self.written
+
+
 class Word(NamedTuple):
     judged: replay.Judged
-    options: Optional[Options]  # None when the typed letters stand whatever else could be meant
     day: str
+    touched: Decision  # with the letters touched on the screen, as they stood there when the word was typed
+    read: Decision  # with those that the app reads in the presses
 
-    def written(self, weights: List[float], lead: float) -> str:
-        return self.judged.answer["candidates"][self.options.choice(weights, lead)] if self.options else self.judged.case.typed
+
+def word_of(judged: replay.Judged) -> Word:
+    def decision(written: str, words: str, evidence: str, leads: str) -> Decision:
+        known = judged.answer.get(words) or []
+        right = [i for i, text in enumerate(known) if judged.right(text)]
+        return Decision(judged.answer[written], known, Options(judged.answer[evidence], judged.answer[leads], right) if known else None)
+
+    touched = decision("written", "candidates", "evidence", "leads")
+    read = judged.answer["read"]
+    # Where the presses are not known nothing is read, and often the letters read are those touched.
+    is_other = read is not None and read[-1] != judged.case.typed
+    return Word(judged, replay.day_of(judged.case.word.ts).isoformat(), touched,
+                decision("writtenAsRead", "candidatesAsRead", "evidenceAsRead", "leadsAsRead") if is_other else touched)
 
 
 WRONG = ("typed right and changed", "mistake left", "another wrong word")
@@ -216,46 +245,42 @@ def show(name: str, n: Counter[str]) -> None:
     print(f"  {name:<46}{n['words']:>7}{wrong:>7}{wrong / n['words']:>7.1%}" + "".join(f"{n[way]:>9}" for way in WRONG))
 
 
-def options_of(word: replay.Judged) -> Optional[Options]:
-    known = word.answer["candidates"]
-    return Options(word.answer["evidence"], [i for i, text in enumerate(known) if word.right(text)], len(known)) if known else None
-
-
-def check(words: List[Word], weights: List[float], lead: float) -> None:
+def check(words: List[Word], weights: List[float]) -> None:
     """The app has to write what its evidence says: everything here rests on that."""
     for word in words:
-        if word.options:
-            numbers = word.options.numbers(weights)
-            numbers[0] += lead
-            chosen = word.judged.answer["candidates"].index(word.judged.answer["written"])
-            if numbers[chosen] < max(numbers) - 1e-3:  # the app counts with fewer digits
-                raise SystemExit(f"EVIDENCE_DOES_NOT_GIVE_WHAT_SPACE_WRITES session {word.judged.case.word.session} at {word.judged.case.word.ts}")
+        for decision in (word.touched, word.read):
+            if decision.options:
+                numbers, written = decision.options.numbers(weights), decision.words.index(decision.written)
+                numbers[written] += 1e-3  # the app counts with fewer digits
+                if decision.options.choice(numbers) != written:
+                    raise SystemExit(f"EVIDENCE_DOES_NOT_GIVE_WHAT_SPACE_WRITES session {word.judged.case.word.session} at {word.judged.case.word.ts}")
 
 
-def fit_and_judge(words: List[Word], size: int, lead: float, is_later: Callable[[Word], bool]) -> List[float]:
-    """The weights of all the words, after printing how weights do at words they do not come from."""
+Judging = Tuple[str, List[Tuple[Word, List[float]]]]  # what it is called, and the weights to judge each word by
+
+
+def fit_all(words: List[Word], size: int, is_later: Callable[[Word], bool]) -> Tuple[List[float], List[Judging]]:
+    """The weights of all the words, and weights from other words than those they are to be judged by. All come from the
+    decisions about the letters touched: these stood on the screen when the words were typed."""
     def weights_of(some: List[Word], start: Optional[List[float]] = None) -> List[float]:
-        return fit([word.options for word in some if word.options], size, start)
-
-    def judge(some: List[Word], weights: List[float]) -> List[Tuple[replay.Judged, str]]:
-        return [(word.judged, word.written(weights, lead)) for word in some]
+        return fit([word.touched.options for word in some if word.touched.options], size, start)
 
     everything = weights_of(words)
-    block = blocks([word.day for word in words])
-    found = []
+    judgings: List[Judging] = []
+    block, parts = blocks([word.day for word in words]), []
     for i in range(BLOCKS):
         inside = [word for word in words if block[word.day] == i]
         if inside and len(inside) < len(words):
-            found += judge(inside, weights_of([word for word in words if block[word.day] != i], everything))
-    if found:
-        show("each fifth of the days by the others", figures(found))
+            weights = weights_of([word for word in words if block[word.day] != i], everything)
+            parts += [(word, weights) for word in inside]
+    if parts:
+        judgings.append(("each fifth of the days by the others", parts))
     later = [word for word in words if is_later(word)]
     if later and len(later) < len(words):
-        show(f"from {min(word.day for word in later)} on by the days before",
-             figures(judge(later, weights_of([word for word in words if not is_later(word)], everything))))
+        weights = weights_of([word for word in words if not is_later(word)], everything)
+        judgings.append((f"from {min(word.day for word in later)} on by the days before", [(word, weights) for word in later]))
     everything = [round(weight, 4) for weight in everything]
-    show("the new weights, on the words they come from", figures(judge(words, everything)))
-    return everything
+    return everything, judgings + [("the new weights, on the words they come from", [(word, everything) for word in words])]
 
 
 def main() -> int:
@@ -279,7 +304,7 @@ def main() -> int:
     rule["odds"] = {name: round(share, 4) for name, share in zip(answers.estimates, shares, strict=True)}
     # The evidence depends on these numbers, so it is asked for again.
     answers = recorded.replay.put(rule=rule, candidates=True)
-    words = [Word(judged, options_of(judged), replay.day_of(judged.case.word.ts).isoformat()) for judged in recorded.judged(answers)]
+    words = [word_of(judged) for judged in recorded.judged(answers)]
 
     rule["fitted"] = {"by": "scripts/fit-meant-word.py", "days": {}}
     for keys, families in replay.KEYS.items():
@@ -287,29 +312,34 @@ def main() -> int:
         if not those:
             raise SystemExit(f"NO_WORDS_ON_BOARDS_WITH {keys}")
         known = rule["weights"][keys]
-        check(those, [known[name] for name in answers.evidence], rule["lead"])
+        check(those, [known[name] for name in answers.evidence])
         days = [word.day for word in those]
         print(f"{keys[0].upper()}{keys[1:]}, typed from {min(days)} to {max(days)}\n{'':48}{'words':>7}{'wrong':>7}{'':7}"
               f"{'changed':>9}{'left':>9}{'other':>9}")
-        show("the rule of the app until now", figures(
-            (word, word.answer["written"]) for word in until_now if word.case.word.board.family in families))
 
         def is_later(word: Word) -> bool:
             family = word.judged.case.word.board.family
             edge = later.get(family, later.get(None))
             return edge is not None and word.judged.case.word.ts >= edge
 
-        weights = fit_and_judge(those, len(answers.evidence), rule["lead"], is_later)
+        weights, judgings = fit_all(those, len(answers.evidence), is_later)
         rule["weights"][keys] = dict(zip(answers.evidence, weights, strict=True))
-        open_words = [word for word in those if word.options]
-        missing = sum(not word.options.right for word in open_words)
+        for screen, written in zip(replay.SCREENS, ("written", "writtenAsRead"), strict=True):
+            print(f" The letters {screen} on the screen before Space")
+            show("the rule of the app until now", figures(
+                (word, word.answer[written] or word.answer["written"]) for word in until_now if word.case.word.board.family in families))
+            for name, some in judgings:
+                show(name, figures((word.judged, getattr(word, screen).by(weights)) for word, weights in some))
+        open_words = [word for word in those if word.touched.options]
+        missing = sum(not word.touched.options.right for word in open_words)
         print(f"  {len(open_words) - missing} words give the weights. {missing} do not: the word that was meant was not among those that the "
               f"app weighed. For {len(those) - len(open_words)} others the typed letters stood whatever else could be meant.\n"
               f"  What was meant was read by somebody for {sum(word.judged.truth is not None for word in those)} of the words.\n")
         # Only the days: how many words somebody typed does not belong in a public file.
         rule["fitted"]["days"][keys] = {"from": min(days), "to": max(days)}
     print("changed: typed right and changed. left: a mistake that stays. other: a mistake turned into another wrong word.\n"
-          "The spread of the presses and the mixture of the odds come from all days in every row: eight numbers.")
+          "The spread of the presses and the mixture of the odds come from all days in every row: nine numbers. So do those chosen\n"
+          "by trying for the letters that are read.")
     RULE.write_text(json.dumps(rule, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print(f"Written: {RULE.relative_to(SCRIPTS.parent)}")
     return 0

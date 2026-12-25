@@ -18,9 +18,11 @@ if [[ -n "$PID" ]]; then
   echo "Streaming logcat for PID $PID..."
   exec adb logcat --pid="$PID" -v time
 else
-  echo "Streaming KeyboardService, McPheeEngine, SwipeEngine & VoiceDictation tags..."
+  echo "Streaming KeyboardService, PrefsStore, BoardFiles, McPheeEngine, SwipeEngine & VoiceDictation tags..."
   exec adb logcat -v time \
     "KeyboardService:$LEVEL" \
+    "PrefsStore:$LEVEL" \
+    "BoardFiles:$LEVEL" \
     "McPheeEngine:$LEVEL" \
     "SwipeEngine:$LEVEL" \
     "VoiceDictation:$LEVEL" \

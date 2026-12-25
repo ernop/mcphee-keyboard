@@ -111,21 +111,39 @@ sensitive flag and skip history. Password fields disable the editing row.
 - What the user set by hand stays until a letter is typed or the cursor moves, and a lock set by hand until
   the next tap or another field (`ShiftStateMachine`).
 
+### Current letters while typing
+
+The letters on the screen can follow the word: after each press the string is shown that the presses most likely mean,
+so letters that stand there already can change ([which letters stand on the
+screen](KEYBOARD-VOCABULARY.md#which-letters-stand-on-the-screen-while-a-word-is-typed)). They do so on layouts with
+several letters on a key, and stand as touched on the others, until the setting **Letters while typing** says otherwise.
+It has a row for each of the two kinds in Settings, `Follow the word` or `As touched`, and in the layout bar the pill
+`Follow the word` for the kind of the layout in use. A word being typed stays as it stands when the setting is switched.
+
 ### Current suggestion row
 
-While a word is typed, the words it could be stand under the right thumb, the best one at the far right. The row
-scrolls sideways when they do not fit.
+While a word is typed, the words it could be stand under the right thumb, the best one at the far right. They follow
+each letter at once. Where they do not all fit, they stand closer to the edges of their chips (8 dp instead of 12), and
+if that is not enough, the row scrolls sideways.
 
-- **Filled with the blue of the Enter key** is the word that Space or a mark will write in place of the letters. An open
-  tool has the same look: it is what is in effect. The letters as typed stand to its left, unless they only name keys,
-  and a tap keeps them. Where Space leaves the letters, no word is filled or bold.
-- Enter writes the filled word too, except in address, e-mail and private fields, unless the letters only name keys.
-  There it leaves the word as it stands (`WordEnd.Enter`).
+- **Filled with the blue of the Enter key** is the word that Space or a mark will write in place of the one on the
+  screen. An open tool has the same look: it is what is in effect. Where Space leaves the word on the screen, no word is
+  filled or bold.
+- **The letters touched** have a chip whenever the screen shows others, and a tap writes them (`WordRow`). With one
+  letter on each key they are what was typed: they stand at the far right, or beside the filled word. On keys with
+  several letters they mostly spell nothing, but names and abbreviations are typed that way. So they are always there
+  and cost no word its place: they stand at the left end of what can be seen without scrolling. Where no word fits the
+  keys pressed, they stand beside the filled word, together with `+` to save them as a word and `↑` to write them with a
+  capital.
+- `+` and `↑` for the word on the screen are there when no list has it, with several letters on a key at the left end.
+- Enter writes the filled word too, except in address, e-mail and private fields, unless the letters on the screen only
+  name keys. There it leaves the word as it stands (`WordEnd.Enter`).
 - A word with no letter typed here is left as it stands by every key, so none is filled for it. A tap still changes it.
-- **`↶` with the letters as typed**, on a plain chip left of the next words, is there when Space or a mark has just
-  written another word, until the next key. A tap puts the letters back and leaves the Space or mark. The filled chip
-  alone often comes too late to stop Space, which follows the last letter within a fraction of a second. How else a
-  change is taken back, and for how long the letters stay, is told in the same place as how the word is chosen (below).
+- **`↶` with the word that stood there**, on a plain chip left of the next words, is there when Space or a mark has just
+  written another one, until the next key. A tap puts it back and leaves the Space or mark. The filled chip alone often
+  comes too late to stop Space, which follows the last letter within a fraction of a second. How else a change is taken
+  back, and for how long the word then stays, is told in the same place as how the word is chosen (below).
+- Chips stand whole. What does not fit the row begins further left and is reached by scrolling.
 - **Light blue** chips offer something else than another word for these letters: a shorthand or phrase to write out, two
   words to join, the other readings of a swipe, a draft to insert.
 - How the word is chosen, and why the row and Space cannot differ, is described in
@@ -135,7 +153,7 @@ scrolls sideways when they do not fit.
 
 - **What is offered for the last word** ends with the next other change of the field, a move to another word
   or a hidden keyboard: the other readings of a swipe, `Keep` and `Prefer` after a correction taken back, and
-  Backspace's way back to the letters typed.
+  Backspace's way back to what stood there before a correction.
 - **Next words** wait until the field shows the word before them. After an edit the app refused, the row goes
   back to the word that is still there (`offerNextWords`).
 - **Notices** stand whole to the left of the chips, on up to two lines, for 2.5 seconds, and the chips scroll
@@ -148,8 +166,9 @@ scrolls sideways when they do not fit.
 ### Current deleting, held keys and pads
 
 - **Backspace and Del** take one sign, a composed emoji whole: a skin color, a flag, a heart, a keycap, a family.
-  An accent goes before its letter (`Deletion`). Right after a correction Backspace brings the typed letters
-  back, and right after a swipe it takes the word.
+  An accent goes before its letter (`Deletion`). Right after a correction or a tapped suggestion Backspace brings
+  back what stood on the screen before it, and right after a swipe it takes the word. Where the correction left the
+  word that stood there, it takes one sign as usual.
 - **The word delete** (`✕w`, or a swipe left from Backspace) takes the selection or the word at the cursor. Where
   no word touches the cursor it takes the last word with the spaces and marks behind it, the last emoji, or at
   the beginning of a line the line break.

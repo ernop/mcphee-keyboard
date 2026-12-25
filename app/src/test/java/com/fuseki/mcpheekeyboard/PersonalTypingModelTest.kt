@@ -7,6 +7,7 @@ import com.fuseki.mcpheekeyboard.swipe.SwipePoint
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.file.Files
@@ -126,7 +127,7 @@ class PersonalTypingModelTest {
         val secondBuild = builder.build()
         assertEquals("like", firstBuild.verifiedCorrection("kike")?.target)
         assertTrue(firstBuild.substitutionCostDiscount('k', 'l') > 0f)
-        assertTrue(firstBuild.unigramBoostBits("like") > 0f)
+        assertEquals("the texts say how often a word was written", 0, firstBuild.uses("like"))
         assertEquals(firstBuild.totalTokens, secondBuild.totalTokens)
         assertEquals(firstBuild.unigramBoostBits("like"), secondBuild.unigramBoostBits("like"), 1e-6f)
     }
@@ -336,6 +337,28 @@ class PersonalTypingModelTest {
         assertFalse("glimmerbox" in train().learnedWords)
     }
 
+    /** The texts still have the word, so it is the model that forgets it. A word of the dictionary keeps its uses. */
+    @Test
+    fun aRemovedWordCountsNoLonger() {
+        val model = PersonalTypingModel.Builder { it !in setOf("zorblax", "quorlex") }.apply {
+            addThreeUses("zorblax", "river")
+            repeat(3) { addTypedText("only quorlex here", sessionId = 7L + it) }
+        }.build()
+        assertEquals("one was seen in one context only", setOf("zorblax"), model.learnedWords)
+        val left = model.without(setOf("zorblax", "quorlex", "river"))
+        for (word in listOf("zorblax", "quorlex")) {
+            assertEquals(word, 3 to 0, model.uses(word) to left.uses(word))
+            assertEquals(word, 0f, left.wordShare(word), 0f)
+        }
+        assertEquals(model.words - setOf("zorblax", "quorlex"), left.words)
+        assertEquals(model.totalTokens - 6, left.totalTokens)
+        assertEquals(emptySet<String>(), left.learnedWords)
+        assertEquals(3, left.uses("river"))
+        assertEquals("but the recognizer gets it no more", model.wordsOfSeveralTexts - setOf("zorblax", "river"), left.wordsOfSeveralTexts)
+        assertTrue("river" in model.wordsOfSeveralTexts)
+        assertSame("nothing to forget", model, model.without(setOf("zorbax")))
+    }
+
     @Test
     fun appliedUndoCanCorroborateRepeatedTextButAnAcceptedRepairCannot() {
         fun model(outcome: String): PersonalTypingModel {
@@ -352,6 +375,23 @@ class PersonalTypingModelTest {
         assertTrue(model("editor_rejected").learnedWords.isEmpty())
         assertNull(model("applied").verifiedCorrection("florpix"))
         assertEquals("word", model("applied").verifiedCorrection("zorbix")?.target)
+    }
+
+    /** The row of a correction has the letters touched; the one that takes it back has those that were on the screen, and they are the ones meant. */
+    @Test
+    fun theWordGivenBackIsTheOneThatStoodOnTheScreen() {
+        val listed = setOf("word", "hear", "year")
+        val builder = PersonalTypingModel.Builder { it in listed }
+        repeat(3) { builder.addTypedText("word florpix word") }
+        builder.addCorrection(PersonalTypingModel.CorrectionSample("auto_correct", "dloepix", "word", "one"))
+        builder.addCorrection(PersonalTypingModel.CorrectionSample("auto_correct_reverted", "word", "florpix", targetOperationId = "one"))
+        repeat(3) {
+            builder.addCorrection(PersonalTypingModel.CorrectionSample("auto_correct", "heae", "hear", "two$it"))
+            builder.addCorrection(PersonalTypingModel.CorrectionSample("auto_correct_reverted", "hear", "year", targetOperationId = "two$it"))
+        }
+        val model = builder.build()
+        assertEquals("seen in one context only, but given back", setOf("florpix"), model.learnedWords)
+        assertTrue(model.signedPairwisePreferenceBits("year", "hear") > 0f)
     }
 
     @Test
@@ -541,7 +581,10 @@ class PersonalTypingModelTest {
         // Typos, each kept twice with only capitals copied from the typed word: the casing is unknown, so
         // the saved word spells the learned correction though the lexicon shows `O'Brien`, and Space applies it.
         for (typo in listOf("Onrien", "Ibrian")) {
-            repeat(2) { builder.addCorrection(PersonalTypingModel.CorrectionSample("auto_correct", typo, "Obrien")) }
+            repeat(2) {
+                builder.addCorrection(PersonalTypingModel.CorrectionSample("auto_correct", typo, "Obrien"))
+                builder.addTypedText("with Obrien")
+            }
         }
         val model = builder.build()
         assertEquals(PersonalTypingModel.VerifiedCorrection("obrien", null, 2), model.verifiedCorrection("onrien"))
@@ -584,7 +627,10 @@ class PersonalTypingModelTest {
         suggester.updateUserLists(listOf("OBRIEN"), emptySet())
         val builder = PersonalTypingModel.Builder(isVerifiedWord = { w -> suggester.isVerifiedWord(w) })
         for (typo in listOf("ibrian", "onrien")) {
-            repeat(2) { builder.addCorrection(PersonalTypingModel.CorrectionSample("tap_suggestion_accepted", typo, "O'Brien")) }
+            repeat(2) {
+                builder.addCorrection(PersonalTypingModel.CorrectionSample("tap_suggestion_accepted", typo, "O'Brien"))
+                builder.addTypedText("with O'Brien")
+            }
         }
         val model = builder.build()
         assertEquals(PersonalTypingModel.VerifiedCorrection("o'brien", "O'Brien", 2), model.verifiedCorrection("ibrian"))

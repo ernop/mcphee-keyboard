@@ -134,7 +134,7 @@ def main() -> int:
         return 1
     answers = ask(words, asked)
     found = count(asked, answers)
-    retired = sum(words.boards.of_the_app(one.press.board) is None for one in asked)
+    retired = sum(words.boards.of_the_app(one.press.board) is None and "file" not in one.press.board.design for one in asked)
 
     settings = list(answers.keys[0])
     print(f"Letters from a wrong key\n{'':14}{'letters':>9}" + "".join(f"{name:>13}" for name in ("as recorded", *settings)))

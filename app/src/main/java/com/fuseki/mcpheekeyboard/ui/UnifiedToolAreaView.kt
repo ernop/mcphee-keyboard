@@ -5,13 +5,16 @@ import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.SystemClock
+import android.text.Layout
 import android.text.SpannableString
 import android.text.Spanned
+import android.text.TextPaint
 import android.text.TextUtils
 import android.text.method.ScrollingMovementMethod
 import android.text.style.ForegroundColorSpan
 import android.text.style.UnderlineSpan
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
@@ -30,6 +33,8 @@ import com.fuseki.mcpheekeyboard.mcphee.McPheeIssueCategory
 import com.fuseki.mcpheekeyboard.mcphee.McPheeRuntimeHolder
 import com.fuseki.mcpheekeyboard.mcphee.TextEditPlanner
 import com.fuseki.mcpheekeyboard.suggest.TapSuggestion
+import com.fuseki.mcpheekeyboard.suggest.WordChip
+import com.fuseki.mcpheekeyboard.suggest.WordRow
 import com.fuseki.mcpheekeyboard.voice.VoiceSessionSnapshot
 import com.fuseki.mcpheekeyboard.voice.VoiceSessionState
 import java.util.Locale
@@ -99,28 +104,24 @@ object UnifiedToolAreaPlanner {
     }
 
     /**
-     * Suppresses raw `+ <gibberish>` and `↑X` capitalize chips when typing on a merged-key layout
-     * that already has exact merged-key dictionary readings (e.g. `oehdoae` -> `keyboard`).
-     * On unmerged layouts (`isMergedExact` always false) or genuinely OOV words with no exact
-     * merged-key match, raw unknown chips remain visible.
+     * How many of the [others], in their order, stand before a chip that is [last] pixels wide, so that it is seen as well
+     * without scrolling where [free] pixels are to be seen. It never takes the place of the first one.
      */
-    fun shouldShowRawUnknownChips(
-        activeWordIsUnknown: Boolean,
-        activeSuggestions: List<TapSuggestion>,
-    ): Boolean = activeWordIsUnknown && activeSuggestions.none { it.isMergedExact }
+    fun chipsBefore(last: Int, others: List<Int>, gap: Int, free: Int): Int {
+        var taken = last
+        val seen = others.takeWhile { width ->
+            taken += gap + width
+            taken <= free
+        }
+        return seen.size.coerceAtLeast(minOf(1, others.size))
+    }
 
     /**
-     * Chooses tighter horizontal chip padding when 4 long suggestions would otherwise clip off
-     * the lower-band viewport.
+     * The space between a word and either edge of its chip: [widest] where the row then fits into [free] pixels, and else as
+     * much as there is, but not less than [narrowest]. Without it the row takes [taken] pixels; [words] of its chips hold a word.
      */
-    fun suggestionChipPadHDp(activeSuggestions: List<TapSuggestion>): Int {
-        val totalChars = activeSuggestions.sumOf { it.word.length }
-        return when {
-            activeSuggestions.size >= 4 && totalChars >= 26 -> 8
-            activeSuggestions.size >= 3 && totalChars >= 24 -> 9
-            else -> 12
-        }
-    }
+    fun wordPadding(free: Int, taken: Int, words: Int, narrowest: Int, widest: Int): Int =
+        ((free - taken) / (2 * words)).coerceIn(narrowest, widest)
 
     private fun issuePriority(category: McPheeIssueCategory): Int = when (category) {
         McPheeIssueCategory.SPELLING -> 0
@@ -201,17 +202,34 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
 
     var listener: Listener? = null
 
+    /** A chip of the suggestion row, as it is to be drawn. */
+    private class LowerChip(
+        val label: String,
+        val bgColor: Int,
+        val fgColor: Int,
+        /** The space between the label and either edge. Null for a word for what is being typed: where the row is full, it stands closer to them. */
+        val padH: Int?,
+        val bold: Boolean = false,
+        val highlighted: Boolean = false,
+        val strokeColor: Int? = null,
+        /** Takes no share of the room that a few chips leave. */
+        val compact: Boolean = false,
+        val onLongClick: (() -> Unit)? = null,
+        val onClick: (() -> Unit)?,
+    )
+
     private class PooledSlot(
         val view: TextView,
         val bg: GradientDrawable,
         var onClick: (() -> Unit)? = null,
         var onLongClick: (() -> Unit)? = null,
         var isBold: Boolean = false,
-        var isCompact: Boolean = false,
         var lastBgColor: Int = 0,
         var lastFgColor: Int = 0,
         var lastStrokeColor: Int = 0,
         var lastStrokeWidth: Int = -1,
+        var bindGen: Int = 0,
+        var downGen: Int = -1,
     )
 
     private val density = resources.displayMetrics.density
@@ -240,6 +258,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
     private val rowHeightPx = dp(64)
     private val tileHeightPx = dp(58)
     private val gapPx = dp(4)
+    private val chipGapPx = dp(5)
     private val rowPadH = dp(4)
 
     private val editHeightPx = dp(40)
@@ -303,6 +322,14 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
     private var voiceBannerActiveForVisibility: Boolean = false
 
     private val lowerPool = ArrayList<PooledSlot>(12)
+    /** What the suggestion row shows, from the left. */
+    private var lowerChips: List<LowerChip> = emptyList()
+    /** Stands among the last [floatsAmong] of them where it can be seen. */
+    private var floatingChip: LowerChip? = null
+    private var floatsAmong: Int = 0
+    /** The width that the place of [floatingChip] was found for. */
+    private var lowerChipsWidth: Int = 0
+    private val chipPaints: Map<Boolean, TextPaint>
 
     private var runtimeStatus: McPheeRuntimeHolder.Status = McPheeRuntimeHolder.Status.IDLE
     private var lastScrollKey: Triple<String?, String?, String?>? = null
@@ -337,10 +364,8 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         val voiceMode: VoiceDeckMode,
         val hasLastDictation: Boolean,
         val swipeAlternatives: List<String>,
-        val activeSuggestions: List<TapSuggestion>,
         val activeWord: String?,
-        val activeWordIsUnknown: Boolean,
-        val activeWordIsUndecided: Boolean,
+        val wordRow: WordRow?,
         val suggestionGeneration: Long,
         val nextWordPredictions: List<String>,
         val originalWord: String?,
@@ -608,6 +633,13 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             setPadding(dp(4), 0, dp(4), 0)
         }
         lowerChipScroll = object : HorizontalScrollView(context) {
+            // Before the chips are measured: a notice beside them, or another screen, leaves them more or less room.
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val width = MeasureSpec.getSize(widthMeasureSpec)
+                if (width != lowerChipsWidth) placeLowerChips(width)
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            }
+
             override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
                 super.onLayout(changed, l, t, r, b)
                 if (pendingScrollToRight) {
@@ -782,7 +814,10 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         delWordBtn.alpha = 0.36f
         delWordBtn.isEnabled = false
 
-        repeat(8) { createPooledSlot(lowerPool, lowerChipRow, tileHeightPx, 15.5f) }
+        repeat(8) { createLowerSlot() }
+        chipPaints = listOf(false, true).associateWith { bold ->
+            TextPaint(lowerPool[0].view.paint).apply { typeface = if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT }
+        }
     }
 
     /**
@@ -954,11 +989,9 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         voiceSession: VoiceSessionSnapshot = VoiceSessionSnapshot(),
         hasLastDictation: Boolean = false,
         swipeAlternatives: List<String> = emptyList(),
-        activeSuggestions: List<TapSuggestion> = emptyList(),
         activeWord: String? = null,
-        activeWordIsUnknown: Boolean = false,
-        /** The active word is still only the letters of the keys pressed, which is nothing to save. */
-        activeWordIsUndecided: Boolean = false,
+        /** What is offered for [activeWord]. */
+        wordRow: WordRow? = null,
         suggestionGeneration: Long = 0L,
         nextWordPredictions: List<String> = emptyList(),
         /** What was typed where Space or a mark has just written another word. */
@@ -988,10 +1021,8 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             voiceMode = voiceMode,
             hasLastDictation = hasLastDictation,
             swipeAlternatives = swipeAlternatives,
-            activeSuggestions = activeSuggestions,
             activeWord = activeWord,
-            activeWordIsUnknown = activeWordIsUnknown,
-            activeWordIsUndecided = activeWordIsUndecided,
+            wordRow = wordRow,
             suggestionGeneration = suggestionGeneration,
             nextWordPredictions = nextWordPredictions,
             originalWord = originalWord,
@@ -1020,15 +1051,14 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         )
 
         val curActive = activeWord?.takeIf { it.isNotEmpty() }
+        val wordChips = wordRow?.chips.orEmpty()
 
         // 2. Compute high-priority prediction count so unused Row 2 room fills cleanly with global fixes
-        val showRawUnknown = !activeWordIsUndecided && UnifiedToolAreaPlanner.shouldShowRawUnknownChips(activeWordIsUnknown, activeSuggestions)
         val predictionCount = when {
             fieldDisabledReason != null -> 0
             swipeAlternatives.isNotEmpty() -> swipeAlternatives.size.coerceAtMost(4)
             curActive != null -> {
-                var c = activeSuggestions.size.coerceAtMost(4)
-                if (showRawUnknown) c++
+                var c = wordChips.count { it !is WordChip.Capital } + if (wordRow?.touched != null) 1 else 0
                 if (crossSpaceMerge != null) c++
                 c += matchingSnippets.size.coerceAtMost(2)
                 c += matchingPhrases.size.coerceAtMost(2)
@@ -1054,7 +1084,8 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         val shouldResetScroll = scrollKey != lastScrollKey
         lastScrollKey = scrollKey
 
-        var lowerUsed = 0
+        val chips = ArrayList<LowerChip>()
+        var floating: LowerChip? = null
 
         fun bindLower(
             label: String,
@@ -1065,26 +1096,9 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             strokeColor: Int? = null,
             padH: Int = dp(12),
             compact: Boolean = false,
-            onLongClick: (() -> Unit)? = null,
             onClick: (() -> Unit)? = null,
         ) {
-            bindPooledChip(
-                pool = lowerPool,
-                container = lowerChipRow,
-                index = lowerUsed++,
-                heightPx = tileHeightPx,
-                textSp = 15.5f,
-                label = label,
-                bgColor = bgColor,
-                fgColor = fgColor,
-                bold = bold,
-                highlighted = highlighted,
-                strokeColor = strokeColor,
-                padH = padH,
-                compact = compact,
-                onClick = onClick,
-                onLongClick = onLongClick,
-            )
+            chips += LowerChip(label, bgColor, fgColor, padH, bold, highlighted, strokeColor, compact, onClick = onClick)
         }
 
         fun bindDictationChip() {
@@ -1249,33 +1263,35 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
                         listener?.onCrossSpaceMergeClicked(prevWord, currentWord, merged, boundGen)
                     }
                 }
-                if (showRawUnknown) {
-                    val alreadyQuoted = activeSuggestions.any { it.word == "\"$curActive\"" }
-                    if (!alreadyQuoted) {
-                        bindLower(
-                            label = "+ $curActive",
+                fun chipOf(sug: TapSuggestion): LowerChip {
+                    // The word that Space writes is filled, as the Enter key and an open tool are: what is in effect.
+                    // Where Space leaves the letters, no word is told from the others.
+                    val isWritten = sug.autoCommit
+                    return LowerChip(
+                        label = sug.label,
+                        bgColor = if (isWritten) accentColor else btnSurface,
+                        fgColor = if (isWritten) textOnAccent else textPrimary,
+                        bold = isWritten,
+                        strokeColor = if (isWritten) null else keyBorderColor,
+                        padH = null,
+                        onLongClick = { listener?.onLongPressSuggestionWord(sug.word) },
+                        onClick = { listener?.onActiveSuggestionClicked(sug, boundGen) },
+                    )
+                }
+                floating = wordRow?.touched?.let(::chipOf)
+                for (chip in wordChips.asReversed()) {
+                    when (chip) {
+                        is WordChip.Word -> chips += chipOf(chip.suggestion)
+                        is WordChip.Save -> bindLower(
+                            label = "+ ${chip.letters}",
                             bgColor = unknownBg,
                             fgColor = textPrimary,
-                            bold = false,
                             strokeColor = keyBorderColor,
                         ) {
-                            listener?.onAddActiveWordToDict(curActive, boundGen)
+                            listener?.onAddActiveWordToDict(chip.letters, boundGen)
                         }
-                    }
-                }
-
-                val capLabel = if (showRawUnknown) TextEditPlanner.capitalizeChipLabel(curActive) else null
-                val titledWord = if (capLabel != null) curActive.replaceFirstChar { it.titlecase(Locale.US) } else null
-                val showCapChip = capLabel != null && activeSuggestions.take(2).none { it.word == titledWord }
-                val sugPadH = dp(UnifiedToolAreaPlanner.suggestionChipPadHDp(activeSuggestions))
-
-                val revIndices = activeSuggestions.indices.reversed().toList()
-                var capEmitted = false
-                for (idx in revIndices) {
-                    if (showCapChip && !capEmitted && idx <= 1) {
-                        capEmitted = true
-                        bindLower(
-                            label = capLabel,
+                        is WordChip.Capital -> bindLower(
+                            label = chip.label,
                             bgColor = capsBg,
                             fgColor = textPrimary,
                             bold = true,
@@ -1283,36 +1299,8 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
                             padH = dp(10),
                             compact = true,
                         ) {
-                            listener?.onCapitalizeActiveWord(curActive, boundGen)
+                            listener?.onCapitalizeActiveWord(chip.letters, boundGen)
                         }
-                    }
-                    val sug = activeSuggestions[idx]
-                    // The word that Space writes is filled, as the Enter key and an open tool are: what is in effect.
-                    // Where Space leaves the letters, no word is told from the others.
-                    val isWritten = sug.autoCommit
-                    bindLower(
-                        label = sug.label,
-                        bgColor = if (isWritten) accentColor else btnSurface,
-                        fgColor = if (isWritten) textOnAccent else textPrimary,
-                        bold = isWritten,
-                        strokeColor = if (isWritten) null else keyBorderColor,
-                        padH = sugPadH,
-                        onLongClick = { listener?.onLongPressSuggestionWord(sug.word) },
-                    ) {
-                        listener?.onActiveSuggestionClicked(sug, boundGen)
-                    }
-                }
-                if (showCapChip && !capEmitted) {
-                    bindLower(
-                        label = capLabel,
-                        bgColor = capsBg,
-                        fgColor = textPrimary,
-                        bold = true,
-                        strokeColor = keyBorderColor,
-                        padH = dp(10),
-                        compact = true,
-                    ) {
-                        listener?.onCapitalizeActiveWord(curActive, boundGen)
                     }
                 }
             } else if (!selectedWordForSynonyms.isNullOrBlank()) {
@@ -1353,8 +1341,10 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             }
         }
 
-        finishLowerSlots(lowerUsed)
-        currentLowerUsed = lowerUsed
+        lowerChips = chips
+        floatingChip = floating
+        floatsAmong = wordChips.size
+        placeLowerChips(lowerChipScroll.width)
         currentFeedbackGeneration = suggestionGeneration
         currentFeedbackActiveWord = curActive
         currentFeedbackIssueCount = analysis?.issues?.size ?: 0
@@ -1531,15 +1521,10 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         McPheeIssueCategory.OTHER -> btnSurface
     }
 
-    private fun createPooledSlot(
-        pool: ArrayList<PooledSlot>,
-        container: LinearLayout,
-        heightPx: Int,
-        textSp: Float,
-    ): PooledSlot {
+    private fun createLowerSlot() {
         val bg = makeDrawable()
         val tv = TextView(context).apply {
-            textSize = textSp
+            textSize = 15.5f
             gravity = Gravity.CENTER
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -1547,104 +1532,119 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
             visibility = View.GONE
         }
         val slot = PooledSlot(tv, bg)
-        tv.setOnClickListener { slot.onClick?.invoke() }
+        tv.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> slot.downGen = slot.bindGen
+                MotionEvent.ACTION_CANCEL -> slot.downGen = -2
+            }
+            false
+        }
+        tv.setOnClickListener {
+            val down = slot.downGen
+            slot.downGen = -1
+            if (down == -1 || down == slot.bindGen) slot.onClick?.invoke()
+        }
         tv.setOnLongClickListener {
+            val down = slot.downGen
+            if (down != -1 && down != slot.bindGen) return@setOnLongClickListener false
             val cb = slot.onLongClick ?: return@setOnLongClickListener false
+            slot.downGen = -2
             cb()
             true
         }
-        pool.add(slot)
-        container.addView(
-            tv,
-            LayoutParams(LayoutParams.WRAP_CONTENT, heightPx).apply {
-                marginEnd = dp(4)
-            },
-        )
-        return slot
+        lowerPool.add(slot)
+        lowerChipRow.addView(tv, LayoutParams(LayoutParams.WRAP_CONTENT, tileHeightPx))
     }
 
-    private fun bindPooledChip(
-        pool: ArrayList<PooledSlot>,
-        container: LinearLayout,
-        index: Int,
-        heightPx: Int,
-        textSp: Float,
-        label: String,
-        bgColor: Int,
-        fgColor: Int,
-        bold: Boolean,
-        highlighted: Boolean,
-        strokeColor: Int?,
-        padH: Int,
-        compact: Boolean,
-        onClick: (() -> Unit)?,
-        onLongClick: (() -> Unit)? = null,
-    ) {
-        while (pool.size <= index) {
-            createPooledSlot(pool, container, heightPx, textSp)
+    /** Draws the [lowerChips], of which [width] pixels are to be seen, with the [floatingChip] among them. */
+    private fun placeLowerChips(width: Int) {
+        lowerChipsWidth = width
+        val free = width - lowerChipRow.paddingLeft - lowerChipRow.paddingRight
+        val floating = floatingChip
+        val all = lowerChips + listOfNotNull(floating)
+        val labels = all.associateWith { ceil(Layout.getDesiredWidth(it.label, chipPaints.getValue(it.bold))).toInt() }
+        val words = all.count { it.padH == null }
+        val wordPad = if (words == 0) 0 else UnifiedToolAreaPlanner.wordPadding(
+            free, taken = all.sumOf { labels.getValue(it) + 2 * (it.padH ?: 0) } + (all.size - 1) * chipGapPx, words,
+            narrowest = dp(8), widest = dp(12),
+        )
+        fun padOf(chip: LowerChip) = chip.padH ?: wordPad
+        fun widthOf(chip: LowerChip) = labels.getValue(chip) + 2 * padOf(chip)
+        val shown = if (floating == null) {
+            lowerChips
+        } else {
+            val behind = lowerChips.takeLast(floatsAmong).asReversed().map(::widthOf)
+            val at = lowerChips.size - UnifiedToolAreaPlanner.chipsBefore(widthOf(floating), behind, chipGapPx, free)
+            lowerChips.take(at) + floating + lowerChips.drop(at)
         }
-        val slot = pool[index]
-        slot.isCompact = compact
+        currentLowerUsed = shown.size
+        while (lowerPool.size < shown.size) createLowerSlot()
+        // A few chips share the room that they leave; more of them stand at the right end. None is cut: the row can be scrolled.
+        val sharesRoom = shown.size <= 3
+        shown.forEachIndexed { i, chip ->
+            val slot = lowerPool[i]
+            drawChip(slot, chip, padOf(chip))
+            val lp = slot.view.layoutParams as LayoutParams
+            val weight = if (sharesRoom && !chip.compact) 1f else 0f
+            val gap = if (i == shown.lastIndex) 0 else chipGapPx
+            if (lp.weight != weight || lp.marginEnd != gap) {
+                lp.weight = weight
+                lp.marginEnd = gap
+                slot.view.layoutParams = lp
+            }
+        }
+        for (slot in lowerPool.drop(shown.size)) {
+            slot.bindGen++
+            slot.downGen = -2
+            slot.onClick = null
+            slot.onLongClick = null
+            slot.view.cancelLongPress()
+            slot.view.isPressed = false
+            setVis(slot.view, View.GONE)
+        }
+    }
+
+    private fun drawChip(slot: PooledSlot, chip: LowerChip, padH: Int) {
         val tv = slot.view
-        tv.setPadding(padH, 0, padH, 0)
-        if (tv.text?.toString() != label) tv.text = label
-        if (slot.isBold != bold) {
-            slot.isBold = bold
-            tv.typeface = if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        val changedChip = tv.text?.toString() != chip.label || slot.onClick !== chip.onClick || slot.onLongClick !== chip.onLongClick
+        if (changedChip) {
+            slot.bindGen++
+            if (tv.isPressed || slot.downGen >= 0) {
+                slot.downGen = -2
+                tv.cancelLongPress()
+                tv.isPressed = false
+            }
         }
-        if (slot.lastFgColor != fgColor) {
-            slot.lastFgColor = fgColor
-            tv.setTextColor(fgColor)
+        tv.setPadding(padH, 0, padH, 0)
+        if (tv.text?.toString() != chip.label) tv.text = chip.label
+        if (slot.isBold != chip.bold) {
+            slot.isBold = chip.bold
+            tv.typeface = if (chip.bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        }
+        if (slot.lastFgColor != chip.fgColor) {
+            slot.lastFgColor = chip.fgColor
+            tv.setTextColor(chip.fgColor)
         }
         val targetStrokeW = when {
-            highlighted -> strokeHighlightPx
-            strokeColor != null -> strokeThinPx
+            chip.highlighted -> strokeHighlightPx
+            chip.strokeColor != null -> strokeThinPx
             else -> 0
         }
-        val targetStrokeC = when {
-            highlighted -> accentColor
-            strokeColor != null -> strokeColor
-            else -> 0
-        }
-        if (slot.lastBgColor != bgColor) {
-            slot.lastBgColor = bgColor
-            slot.bg.setColor(bgColor)
+        val targetStrokeC = if (chip.highlighted) accentColor else chip.strokeColor ?: 0
+        if (slot.lastBgColor != chip.bgColor) {
+            slot.lastBgColor = chip.bgColor
+            slot.bg.setColor(chip.bgColor)
         }
         if (slot.lastStrokeWidth != targetStrokeW || slot.lastStrokeColor != targetStrokeC) {
             slot.lastStrokeWidth = targetStrokeW
             slot.lastStrokeColor = targetStrokeC
             slot.bg.setStroke(targetStrokeW, targetStrokeC)
         }
-        slot.onClick = onClick
-        slot.onLongClick = onLongClick
-        tv.isClickable = onClick != null
-        tv.isLongClickable = onLongClick != null
-        if (tv.visibility != View.VISIBLE) tv.visibility = View.VISIBLE
-    }
-
-    private fun finishLowerSlots(used: Int) {
-        val stretchToFill = used in 1..3
-        for (i in 0 until used) {
-            val tv = lowerPool[i].view
-            val lp = tv.layoutParams as LayoutParams
-            val stretches = stretchToFill && !lowerPool[i].isCompact
-            val targetW = if (stretches) 0 else LayoutParams.WRAP_CONTENT
-            val targetWeight = if (stretches) 1f else 0f
-            val targetMarginEnd = if (i == used - 1) 0 else dp(5)
-            if (lp.width != targetW || lp.weight != targetWeight || lp.marginEnd != targetMarginEnd) {
-                lp.width = targetW
-                lp.weight = targetWeight
-                lp.marginEnd = targetMarginEnd
-                tv.layoutParams = lp
-            }
-        }
-        for (i in used until lowerPool.size) {
-            val slot = lowerPool[i]
-            slot.onClick = null
-            if (slot.view.visibility != View.GONE) {
-                slot.view.visibility = View.GONE
-            }
-        }
+        slot.onClick = chip.onClick
+        slot.onLongClick = chip.onLongClick
+        tv.isClickable = chip.onClick != null
+        tv.isLongClickable = chip.onLongClick != null
+        setVis(tv, View.VISIBLE)
     }
 
     private fun makeTileBtn(

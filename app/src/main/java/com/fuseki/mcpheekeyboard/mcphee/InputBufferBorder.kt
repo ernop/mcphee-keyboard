@@ -84,8 +84,19 @@ internal class KeystrokeEchoes {
     /** Every caret a keystroke set that the editor has not reported yet. */
     private val inFlight = ArrayDeque<Int>()
 
+    /** So many of [inFlight], from the oldest on, are of keystrokes that a read has shown in the field. */
+    private var seen = 0
+
     /** No keystroke's caret is still to be reported. */
     val isEmpty get() = inFlight.isEmpty()
+
+    /** Every keystroke is known to stand in the field: the editor reported it, or a read showed it. */
+    val areDone get() = seen == inFlight.size
+
+    /** The field was read and shows what the keystrokes so far did. Their carets may still be reported. */
+    fun onSeen() {
+        seen = inFlight.size
+    }
 
     /** The carets still to be reported, which a callback may show before or after an edit. */
     fun carets(): Set<Int> = inFlight.toSet()
@@ -107,12 +118,14 @@ internal class KeystrokeEchoes {
         repeat(i + 1) { proving.removeFirst() }
         val j = inFlight.lastIndexOf(caret)
         repeat(j + 1) { inFlight.removeFirst() }
+        seen = maxOf(0, seen - (j + 1))
         return true
     }
 
     fun clear() {
         proving.clear()
         inFlight.clear()
+        seen = 0
     }
 }
 

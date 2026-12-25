@@ -65,7 +65,7 @@ class TapSurvivalTrackerTest {
         val tap = tracker.taps('t' to "t")
         tracker.recordPickedChar('w')
         assertTrue(tracker.onSingleBackspaceIfApplied(applied = true).isEmpty)
-        tracker.onWordCommittedUnchangedIfApplied(applied = true).assertKept(tap)
+        tracker.onWordFinalizedIfApplied(applied = true, typedWord = "t", finalWord = "t", isAutoCorrect = true).assertKept(tap)
 
         // A word of picked letters has no tap to mark.
         "work".forEach(tracker::recordPickedChar)

@@ -36,6 +36,11 @@ class PersonalTypingModel private constructor(
     val learnedWords: Set<String>,
     /** The usual form of each learned word that is not written in lowercase (`"spacex" -> "SpaceX"`). */
     private val learnedWordDisplay: Map<String, String>,
+    /** The words counted that no list has: the learned ones, and those seen in one context only. No pair has one. */
+    private val unlistedWords: Set<String>,
+    /** The words counted, by their letters ([letterOrderOf]), and those that followed each word before them. */
+    internal val words: List<String>,
+    internal val wordsAfter: Map<String, List<String>>,
     /** Ordered pair `(lowA, lowB)` (`lowA < lowB`) -> `(weightedWinsA, weightedWinsB)`. */
     private val pairwiseCollisionStats: Map<Pair<String, String>, Pair<Double, Double>>,
     /** The words the user put in place of dictated ones, as typed, the newest first. */
@@ -58,11 +63,11 @@ class PersonalTypingModel private constructor(
     /** How often the user wrote [wordLower]. */
     fun uses(wordLower: String): Int = unigramCounts[wordLower] ?: 0
 
-    /** The words written at least [times] times. */
-    fun usedAtLeast(times: Int): List<String> = unigramCounts.filterValues { it >= times }.keys.sorted()
-
     /** The share of the user's words that are [wordLower]. */
     fun wordShare(wordLower: String): Float = if (totalTokens == 0) 0f else uses(wordLower).toFloat() / totalTokens
+
+    /** How many words the user wrote after [previous] ([contextOf]). */
+    fun usesAfter(previous: String): Int = followed[previous] ?: 0
 
     /** The share of the words after [previous] ([contextOf]) that are [wordLower]. */
     fun pairShare(previous: String, wordLower: String): Float {
@@ -76,12 +81,14 @@ class PersonalTypingModel private constructor(
 
     /** This model without the words among [removed] that it took from the user's text: the text still contains them. */
     fun without(removed: Set<String>): PersonalTypingModel {
+        val gone = unlistedWords.filterTo(HashSet()) { it in removed }
         val mended = mendedWords.filterNot { it.lowercase(Locale.US) in removed }
         val ofSeveralTexts = wordsOfSeveralTexts.filterNot { it in removed }
-        if (learnedWords.none { it in removed } && mended == mendedWords && ofSeveralTexts == wordsOfSeveralTexts) return this
+        if (gone.isEmpty() && mended == mendedWords && ofSeveralTexts == wordsOfSeveralTexts) return this
         return PersonalTypingModel(
-            unigramCounts, bigramCounts, charConfusions, verifiedCorrections, learnedWords - removed,
-            learnedWordDisplay - removed, pairwiseCollisionStats, mended, ofSeveralTexts, sessionCount, totalTokens,
+            unigramCounts - gone, bigramCounts, charConfusions, verifiedCorrections, learnedWords - gone, learnedWordDisplay - gone,
+            unlistedWords - gone, words.filter { it !in gone }, wordsAfter, pairwiseCollisionStats, mended, ofSeveralTexts, sessionCount,
+            totalTokens = totalTokens - gone.sumOf(::uses),
         )
     }
 
@@ -184,6 +191,7 @@ class PersonalTypingModel private constructor(
         val offeredJson: String? = null,
         val chosenRank: Int? = null,
         val tsMs: Long = 0L,
+        val sessionId: Long? = null,
     )
 
     enum class TextSource {
@@ -409,6 +417,7 @@ class PersonalTypingModel private constructor(
             val afterDisplay: String,
             val afterLow: String,
             val operationId: String?,
+            val sessionId: Long?,
             val offeredLower: List<String>,
             val chosenRank: Int?,
         )
@@ -474,7 +483,8 @@ class PersonalTypingModel private constructor(
         private val distinctSessions = HashSet<Long>()
         private val bigramCounts = HashMap<String, HashMap<String, Int>>(1024)
         private val pendingAccepts = ArrayList<PendingCorrection>()
-        private val revertedOperationIds = HashSet<String>()
+        /** The corrections that were taken back, by their operation, each with the word that was given back (lowercase), where the row says it. */
+        private val takenBack = HashMap<String, String?>()
         private val legacyRevertPairCounts = HashMap<Pair<String, String>, Int>()
         private var syntheticSessionSeq = 0L
         private var sessionTotalTokens = 0
@@ -598,7 +608,7 @@ class PersonalTypingModel private constructor(
                     sessionTotalTokens++
                     if (writers[i] == Writer.USER && seen.add(tok)) textsWith[tok] = (textsWith[tok] ?: 0) + 1
                     val previous = token.previous
-                    if (previous == SENTENCE_START || (i > 0 && kept[i - 1] && isVerifiedWord(previous))) {
+                    if (previous == SENTENCE_START || previous == CLAUSE_START || (i > 0 && kept[i - 1] && isVerifiedWord(previous))) {
                         val nextMap = bigramCounts.getOrPut(previous) { HashMap() }
                         nextMap[tok] = (nextMap[tok] ?: 0) + 1
                     }
@@ -680,12 +690,12 @@ class PersonalTypingModel private constructor(
             val targetOpId = sample.targetOperationId?.trim()?.takeIf { it.isNotEmpty() }
 
             if (sample.kind in REVERT_KINDS) {
-                if (targetOpId != null) {
-                    revertedOperationIds.add(targetOpId)
-                    return
-                }
                 val before = sample.beforeWord?.trim()?.replace('\u2019', '\'')?.lowercase(Locale.US)
                 val afterLow = sample.afterWord?.trim()?.replace('\u2019', '\'')?.lowercase(Locale.US)
+                if (targetOpId != null) {
+                    takenBack[targetOpId] = afterLow
+                    return
+                }
                 if (!before.isNullOrEmpty() && !afterLow.isNullOrEmpty()) {
                     val unordered = canonicalUnorderedPair(before, afterLow)
                     legacyRevertPairCounts[unordered] = (legacyRevertPairCounts[unordered] ?: 0) + 1
@@ -709,15 +719,20 @@ class PersonalTypingModel private constructor(
                 "auto_correct",
                 "erased_retype",
                 -> {
+                    // Only revert a prior auto-correction when causally linked by targetOperationId, never by session-wide word coincidence.
+                    if (sample.kind == "tap_suggestion_accepted" && before == afterLow && targetOpId != null) {
+                        takenBack.putIfAbsent(targetOpId, before)
+                    }
                     if (before == afterLow && (sample.chosenRank == null || offeredLower.size < 2)) return
                     pendingAccepts.add(
                         PendingCorrection(
                             kind = sample.kind,
                             beforeLow = before,
-                            beforeRaw = beforeRaw!!,
+                            beforeRaw = beforeRaw,
                             afterDisplay = after,
                             afterLow = afterLow,
                             operationId = opId,
+                            sessionId = sample.sessionId,
                             offeredLower = offeredLower,
                             chosenRank = sample.chosenRank,
                         ),
@@ -770,12 +785,14 @@ class PersonalTypingModel private constructor(
 
             for (entry in pendingAccepts) {
                 if (entry.operationId != null) {
-                    if (entry.operationId in revertedOperationIds) {
+                    if (entry.operationId in takenBack) {
                         if (entry.kind == "auto_correct") {
-                            restored.add(entry.beforeLow)
-                            if (isVerifiedWord(entry.beforeLow) && isVerifiedWord(entry.afterLow)) {
+                            // What stood on the screen before it, which can be other letters than those touched.
+                            val back = takenBack[entry.operationId] ?: entry.beforeLow
+                            restored.add(back)
+                            if (isVerifiedWord(back) && isVerifiedWord(entry.afterLow)) {
                                 // User explicitly undid auto-correct A back to valid word B -> B preferred over A.
-                                recordPairPreference(pairEvents, winner = entry.beforeLow, loser = entry.afterLow, weight = 1.15)
+                                recordPairPreference(pairEvents, winner = back, loser = entry.afterLow, weight = 1.15)
                             }
                         }
                         continue
@@ -817,11 +834,6 @@ class PersonalTypingModel private constructor(
 
                 if (entry.beforeLow == entry.afterLow) continue
 
-                if (isVerifiedWord(entry.afterLow)) {
-                    unigramCounts[entry.afterLow] = (unigramCounts[entry.afterLow] ?: 0) + 1
-                    totalTokens++
-                }
-
                 val before = entry.beforeLow
                 val afterLow = entry.afterLow
                 if (before.length == afterLow.length && before.length in 2..20) {
@@ -861,11 +873,13 @@ class PersonalTypingModel private constructor(
                 }
             }
 
+            val unlisted = HashSet<String>()
             val learned = HashSet<String>()
             val learnedDisplay = HashMap<String, String>()
             for ((tok, evidence) in unknown) {
                 val count = evidence.sessions.size
                 if (count < TEXTS_TO_LEARN || tok in manuallyCorrected || count <= (keptAutoCorrections[tok] ?: 0)) continue
+                unlisted.add(tok)
                 unigramCounts[tok] = count
                 totalTokens += count
                 if (evidence.contexts.size > 1 || tok in restored) {
@@ -914,6 +928,7 @@ class PersonalTypingModel private constructor(
                 }
             }
 
+            fun byLetters(words: Collection<String>): List<String> = words.toList().let { list -> letterOrderOf(list).map(list::get) }
             return PersonalTypingModel(
                 unigramCounts = unigramCounts,
                 bigramCounts = bigramCounts.mapValues { HashMap(it.value) },
@@ -921,6 +936,9 @@ class PersonalTypingModel private constructor(
                 verifiedCorrections = verifiedPairs,
                 learnedWords = learned,
                 learnedWordDisplay = learnedDisplay,
+                unlistedWords = unlisted,
+                words = byLetters(unigramCounts.keys),
+                wordsAfter = bigramCounts.mapValues { byLetters(it.value.keys) },
                 pairwiseCollisionStats = pairwiseStats,
                 mendedWords = mended.values.toList().asReversed(),
                 wordsOfSeveralTexts = (textsWith.filterValues { it >= TEXTS_TO_LEARN }.keys + learned)
@@ -939,6 +957,9 @@ class PersonalTypingModel private constructor(
             verifiedCorrections = emptyMap(),
             learnedWords = emptySet(),
             learnedWordDisplay = emptyMap(),
+            unlistedWords = emptySet(),
+            words = emptyList(),
+            wordsAfter = emptyMap(),
             pairwiseCollisionStats = emptyMap(),
             mendedWords = emptyList(),
             wordsOfSeveralTexts = emptyList(),
@@ -1096,16 +1117,20 @@ class PersonalTypingModel private constructor(
         /** What [contextOf] gives where no word stands before in the sentence. */
         const val SENTENCE_START = ""
 
+        /** What [contextOf] gives behind a comma or a dash between words. */
+        const val CLAUSE_START = ","
+
         /**
-         * The word before the one that begins at [at] in [text], in lowercase: the last run of letters in the same
-         * sentence, past commas, digits, brackets and the like, or [SENTENCE_START]. A colon, a semicolon and a line
-         * break also end a sentence here.
+         * What the word that begins at [at] in [text] follows: the word before it in lowercase, which is the last run of letters
+         * in the same sentence, past digits, brackets and the like, or [SENTENCE_START]. A colon, a semicolon and a line break
+         * also end a sentence here. Behind a comma a clause often begins, whatever word stands in front of it: [CLAUSE_START].
          */
         fun contextOf(text: CharSequence, at: Int = text.length): String {
             var end = at
             while (end > 0) {
                 val ch = text[end - 1]
                 if (ch in CONTEXT_ENDS) return SENTENCE_START
+                if (ch == ',' || ch in DASHES && end > 1 && text[end - 2] == ' ') return CLAUSE_START
                 if (ch in 'a'..'z' || ch in 'A'..'Z') break
                 end--
             }
@@ -1115,6 +1140,7 @@ class PersonalTypingModel private constructor(
         }
 
         private const val CONTEXT_ENDS = ".!?;:\n"
+        private const val DASHES = "-\u2013\u2014"
 
         /** The words of [original] outside [exclusions]; sentence position is read from [original] itself. */
         internal fun extractCleanTokensWithSurface(original: String, exclusions: Regex): List<SurfaceToken> {

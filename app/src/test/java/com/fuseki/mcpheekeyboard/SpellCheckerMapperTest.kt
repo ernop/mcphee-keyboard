@@ -30,7 +30,6 @@ import org.junit.Test
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.coroutines.coroutineContext
-import kotlin.system.measureTimeMillis
 
 class SpellCheckerMapperTest {
 
@@ -265,9 +264,9 @@ class SpellCheckerMapperTest {
         }
         val text = sb.toString()
         lateinit var spans: List<com.fuseki.mcpheekeyboard.mcphee.MappedSpellSpan>
-        val elapsedMs = measureTimeMillis {
+        val elapsedMs = ComputingTime.nanosOf {
             spans = SpellCheckerMapper.mapSentence(text, McPheeAnalysis(issues = issues), suggestionsLimit = 5)
-        }
+        } / 1_000_000L
         assertEquals(wordCount, spans.size)
         assertEquals(wordCount / 2, spans.count { it.kind == SpellSpanKind.TYPO })
         assertEquals(wordCount / 2, spans.count { it.kind == SpellSpanKind.VALID })

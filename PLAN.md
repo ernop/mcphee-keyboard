@@ -71,6 +71,17 @@ central direction of the project:
 - [x] Debounced `ExtractedText` analysis with border-scrubbed ghost-placeholder quarantine (`InputBufferBorder`), fail-closed `TextEditPlanner` span verification, and single-step `Undo`
 - [x] Top `McpheeStripView`, `ActiveWordStripView`, expandable `McpheePanelView`, and interactive test playground inside `SettingsActivity`
 
+## Active Track (2026-12-25): Personal Ernie Keyboard Style Exploration
+
+Top priority across both `mcphee-keyboard` and `mybrowser/projects/input-stats`: help `@ernop`
+discover, customize, and test his ideal personal mobile keyboard style (free-form key placement,
+curved right-thumb arcs, lower letter zones, asymmetric key sizes, interlocking Voronoi polygons,
+and instant phone preview without APK rebuilds):
+
+- [x] Unified single `master` branch combining live-letters preview, grammar/contraction reranking, learned aim borders, persistent voice dictation, and arbitrary-position free-form Voronoi boards (`BoardFile`, `BoardCells`, `BoardOnScreen`, `BoardLabels`, `BoardImportActivity`, DB v12 `boards` table)
+- [x] Interactive browser Layout Studio (`http://input-stats.localhost/boards`) with starter archetypes, all 21 editable built-in layouts, live drag/resize/regroup controls, tap sandbox, and 1-click `mcphee-keyboard://board#...` transfer to phone
+- [ ] Iterate directly with `@ernop` on custom Ernie board families (curved thumb fan, top-utility ultra-low deck, 2-row fat deck, familiar right-weighted layouts), live telemetry scoring on real touch clouds, and structured on-device trials
+
 ## Planned Phases
 
 ### Phase 4: Remote Personal-Knowledge Hub Sync

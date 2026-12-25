@@ -2,8 +2,11 @@ package com.fuseki.mcpheekeyboard.swipe
 
 import com.fuseki.mcpheekeyboard.PrefsStore
 import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
+import com.fuseki.mcpheekeyboard.ui.TouchCalibration
+import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
+import kotlin.math.sqrt
 
 data class SwipePoint(
     val x: Float,
@@ -21,8 +24,11 @@ data class SwipeCandidate(
  * Coordinates are expressed in average single-letter horizontal pitch units (`1.0` = one key width)
  * and `SwipeGeometry.ROW_ASPECT` vertical row units so spatial thresholds transfer uniformly across
  * QWERTY, 8-column, 7-column, split, and KALQ layouts.
+ *
+ * What the engine asks about the keys round a letter and about Space is answered here for keys in rows. A board without rows
+ * answers it from the borders of its keys ([com.fuseki.mcpheekeyboard.board.BoardGeometry]).
  */
-class KeyGeometry(
+open class KeyGeometry(
     keyX: FloatArray,
     keyY: FloatArray,
     mergedGroups: Array<String> = Array(26) { "" },
@@ -37,6 +43,8 @@ class KeyGeometry(
     val spaceBelowX: FloatArray,
     /** For each letter, the letter a tap on its key types. */
     tapLetters: CharArray = CharArray(26) { 'a' + it },
+    /** The middle width of the letter keys, in units of x: one unit on every layout with rows. Distances between keys count in it. */
+    val keyWidth: Float = 1f,
 ) {
     // Own copies: the key lookup and distance tables below are built from these once.
     private val keyX: FloatArray = keyX.copyOf()
@@ -56,8 +64,56 @@ class KeyGeometry(
     }
 
     /** Letters on keys directly above a Space key, sorted: the presses that may be a missed Space. */
-    val spaceNeighbors: String = buildString {
+    open val spaceNeighbors: String = buildString {
         for (i in 0 until 26) if (!spaceBelowX[2 * i].isNaN()) append('a' + i)
+    }
+
+    /** The room of all letters together, in square units. */
+    open val lettersArea: Float get() = rowWidth * (maxLetterRowY + SwipeGeometry.ROW_ASPECT)
+
+    /** The room of one key: [strips] one below the other, and their [area] together. */
+    class KeyRoom(val strips: List<Strip>, val area: Float) {
+        class Strip(val left: Float, val top: Float, val right: Float, val bottom: Float)
+    }
+
+    /** The room of the key of letter [index]. Keys meet halfway between their middles. */
+    open fun roomOf(index: Int): KeyRoom {
+        val x = keyX[index]
+        val y = keyY[index]
+        val row = (0 until 26).filter { keyY[it] == y }.map { keyX[it] }
+        val left = row.filter { it < x }.maxOrNull()?.let { (x - it) / 2 }
+        val right = row.filter { it > x }.minOrNull()?.let { (it - x) / 2 }
+        // The outer half of the last key of a row is as wide as the inner one, and a lone key one unit wide.
+        val toLeft = left ?: right ?: 0.5f
+        val toRight = right ?: left ?: 0.5f
+        val halfRow = SwipeGeometry.ROW_ASPECT / 2
+        return KeyRoom(listOf(KeyRoom.Strip(x - toLeft, y - halfRow, x + toRight, y + halfRow)), (toLeft + toRight) * SwipeGeometry.ROW_ASPECT)
+    }
+
+    /**
+     * Whether a press on the key of [letter] may have been meant for Space: low on the letters, or, where its place is not
+     * known ([press] null), on a key of the lowest row.
+     */
+    open fun mayMeanSpace(letter: Char, press: SwipePoint?): Boolean =
+        (press?.y ?: keyY[letter - 'a']) > maxLetterRowY - LOW_ROWS * SwipeGeometry.ROW_ASPECT
+
+    /** Whether a [press] on the key of [letter] lands in its lower, Space-facing part (2.75 on classic `v`). */
+    open fun facesSpace(letter: Char, press: SwipePoint): Boolean = press.y >= keyY[letter - 'a'] + SwipeGeometry.ROW_ASPECT / 5f
+
+    /**
+     * How far a [press] on the key of [letter] is from where presses of Space land, in standard deviations of these. That is known
+     * from this layout's measured [reach], otherwise from the span of the Space key below (the presses' place on it unknown, so
+     * taken as spread evenly over it). Where the press is not known, [aimX] stands in for it: where the user aims for the key.
+     */
+    open fun spreadsFromSpace(letter: Char, press: SwipePoint?, aimX: Float, reach: TouchCalibration.SpaceReach): Float {
+        val (meanX, stdX) = if (reach.isReady) {
+            reach.meanX to reach.stdX
+        } else {
+            val left = spaceBelowX[2 * (letter - 'a')]
+            val right = spaceBelowX[2 * (letter - 'a') + 1]
+            (left + right) / 2f to (right - left) / sqrt(12f)
+        }
+        return abs((press?.x ?: aimX) - meanX) / maxOf(stdX, TYPICAL_PRESS_STD_X)
     }
 
     val hasMergedKeys: Boolean = mergedGroups.any { it.length >= 2 }
@@ -138,9 +194,10 @@ class KeyGeometry(
     private val letterDistance = FloatArray(26 * 26) { i ->
         val ia = i / 26
         val ib = i % 26
-        if (ia == ib || areMerged('a' + ia, 'a' + ib)) 0f else hypot(keyX[ia] - keyX[ib], keyY[ia] - keyY[ib])
+        if (ia == ib || areMerged('a' + ia, 'a' + ib)) 0f else hypot((keyX[ia] - keyX[ib]) / keyWidth, keyY[ia] - keyY[ib])
     }
 
+    /** How far apart two keys are, counted in [keyWidth] across. */
     fun distance(a: Char, b: Char): Float {
         if (a in 'a'..'z' && b in 'a'..'z') return letterDistance[(a - 'a') * 26 + (b - 'a')]
         val la = a.lowercaseChar()
@@ -152,7 +209,7 @@ class KeyGeometry(
 
     /**
      * Returns indices of all letters belonging to up to [maxCount] nearest distinct physical keys
-     * within [maxRadius] (always returning at least the closest physical key). Counting physical
+     * within [maxRadius], measured as [distance] (always returning at least the closest physical key). Counting physical
      * keys instead of individual letters prevents 2-way/3-way/4-way superkeys (e.g. `y·u·h`,
      * `i·j`, `o·k` on C8/C9) from crowding out nearby keys during swipe endpoint lookup.
      */
@@ -165,7 +222,7 @@ class KeyGeometry(
         val dists = FloatArray(26)
         val order = IntArray(26) { it }
         for (i in 0 until 26) {
-            dists[i] = hypot(keyX[i] - x, keyY[i] - y)
+            dists[i] = hypot((keyX[i] - x) / keyWidth, keyY[i] - y)
         }
         // Full ascending insertion sort over 26 letters (O(26^2) trivial, zero allocations).
         for (i in 1 until 26) {
@@ -222,18 +279,23 @@ class KeyGeometry(
         return result
     }
 
-    /** Whether a press at [y] on [letter]'s key lands in its lower, Space-facing part (2.75 on classic `v`). */
-    fun isLowOnKey(letter: Char, y: Float): Boolean = y >= keyY[letter - 'a'] + SwipeGeometry.ROW_ASPECT / 5f
-
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
-        if (other !is KeyGeometry) return false
+        if (other !is KeyGeometry || javaClass != other.javaClass) return false
         return samePositions(other) && rowWidth == other.rowWidth && spaceBelowX.contentEquals(other.spaceBelowX) &&
-            tapLetters.contentEquals(other.tapLetters)
+            tapLetters.contentEquals(other.tapLetters) && keyWidth == other.keyWidth
     }
 
     override fun hashCode(): Int =
         31 * (31 * (31 * positionsHashCode() + rowWidth.hashCode()) + spaceBelowX.contentHashCode()) + tapLetters.contentHashCode()
+
+    companion object {
+        /** One thumb press's horizontal scatter, in key widths; narrower measured spreads count as this. */
+        const val TYPICAL_PRESS_STD_X = 0.30f
+
+        /** The lowest letter row, from its middle on up by this many rows. */
+        private const val LOW_ROWS = 0.72f
+    }
 }
 
 /** Canonical QWERTY geometry and polyline math used by both SwipeDecoder and KeyboardView. */

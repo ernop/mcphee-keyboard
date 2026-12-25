@@ -16,6 +16,8 @@ internal data class WordRules(
     /** The text here is private, because of the field or of what was put into it. */
     val contentWithheld: Boolean,
     val isDrill: Boolean,
+    /** The setting "Letters while typing" for the board in use: the letters on the screen follow the word. */
+    val lettersFollow: Boolean,
     val profile: String,
     val forms: PersonalFormIndex,
 ) {
@@ -45,27 +47,39 @@ internal class FieldTyping(
     /** About the word at the caret, as the row shows it; the key that ends the word writes what is marked there. */
     var shown: WordDecision? = null
 
+    /** The row about it; null while there is none. */
+    val row: WordRow? get() {
+        val decision = shown ?: return null
+        return WordRow.of(decision, checkNotNull(board) { "NO_BOARD" }, engine() ?: return null)
+    }
+
     /**
      * The letters directly behind the caret when the field was last read, and whether they are a word of their own: then
      * what is typed in front of them is another word. Else it goes on with theirs, also after the letters before the caret
-     * were deleted.
+     * were deleted. The same letters at another place are others: [textBefore] is what stood in front of the word there, null
+     * once the keyboard has changed that itself.
      */
-    private data class Behind(val letters: String, val isWord: Boolean)
+    private data class Behind(val letters: String, val isWord: Boolean, val textBefore: TypingShadow.Snapshot?)
 
     private var behind = NOT_READ
+
+    /** The letters typed one behind the other since the field was last read, as they stand; null once more than these came or went. */
+    private var typedSinceRead: String? = ""
 
     // --- what happens ---
 
     /**
-     * Typing goes on in [field], with what is known of the words typed and put in there before. The words that stay in the
-     * field that is left do so for the way back as well, where they stand; typed again, they are worked out again.
+     * Typing goes on in [field]. What is known of the words typed and put in there before holds again once it shows the text
+     * that was left there; [textLeft] is the one before the caret of the field left now, null when that is not known. The
+     * words that stay in that field do so for the way back as well, where they stand; typed again, they are worked out again.
      */
-    fun startField(field: String) {
-        presses.enterField(field, right = kept.words)
+    fun startField(field: String, textLeft: TypingShadow.Snapshot?) {
+        presses.enterField(field, textLeft, right = kept.words)
         letters.clear()
         kept.clear()
         shown = null
         behind = NOT_READ
+        typedSinceRead = ""
     }
 
     /** The text of the field that is left is private: how it was typed is not kept for the way back. */
@@ -90,12 +104,43 @@ internal class FieldTyping(
     fun typed(text: String, place: SwipePoint?, tap: Int? = null, fromPopup: Boolean = false) {
         val ch = text.singleOrNull()
         if (ch != null && TapWordSuggester.isWordChar(ch)) {
+            typedSinceRead = typedSinceRead?.plus(ch)
             letters.typed(ch, tap)
-            return presses.recordChar(ch, place, chosen = fromPopup && ch.isLetter())
+            return presses.recordChar(ch, place, chosen = fromPopup && ch.isLetter(), isOnlyLetter = board?.isMergedChar(ch) == false)
         }
         letters.typedEnd(text.length)
         if (text == " ") presses.recordSpace() else presses.clear()
-        behind = behind.copy(isWord = true)
+        partFromBehind()
+    }
+
+    /** What stands before the caret has ended, so the letters behind it are a word of their own. */
+    private fun partFromBehind() {
+        behind = behind.copy(isWord = true, textBefore = null)
+        typedSinceRead = ""
+    }
+
+    /**
+     * The letters to show for [word], before the caret and behind [textBefore], whose last one is that of the key just touched
+     * ([TapWordSuggester.read]); null where it stands as touched. [mayChangeEarlier] says whether the letters before it are
+     * sure to stand in the field, so that others can be written for them.
+     */
+    fun read(word: String, textBefore: String, rules: WordRules, mayChangeEarlier: Boolean): String? {
+        if (!readsLetters(rules)) return null
+        return engine()?.read(question(word, textBefore, rules), kept, mayChangeEarlier)
+    }
+
+    /** Whether letters are read as they are typed. A drill measures the keys touched, and a terminal acts on every letter at once. */
+    private fun readsLetters(rules: WordRules): Boolean {
+        if (!rules.lettersFollow || rules.isDrill || !rules.policy.allowComposing || behind.letters.isNotEmpty()) return false
+        // An address or a name typed on keys of its own is right as touched. Letters that only name keys are no address either.
+        return board?.hasMergedKeys == true || !(rules.policy.isUriOrEmailField || rules.policy.appRequestedNoSuggestions)
+    }
+
+    /** The field took [word], as it was read, for the word before the caret. */
+    fun shows(word: String) {
+        presses.show(word)
+        letters.shows(word)
+        typedSinceRead = typedSinceRead?.let { word.takeLast(it.length) }
     }
 
     /** The word that the last key ended stays as it was typed. */
@@ -116,35 +161,47 @@ internal class FieldTyping(
     private fun putWhole(text: String) {
         presses.putWhole(text)
         val last = text.takeLastWhile(TapWordSuggester::isWordChar)
-        if (last.isEmpty()) behind = behind.copy(isWord = true) else presses.resumeWord(last)
+        if (last.isEmpty()) return partFromBehind()
+        presses.resumeWord(last)
+        behind = behind.copy(textBefore = null)
+        typedSinceRead = null
     }
 
     /** As [putIn], for [words] anywhere in the field. */
     fun rewritten(words: String) {
         letters.moved()
         presses.putWhole(words)
+        behind = behind.copy(textBefore = null)
     }
 
     /**
      * [chosen] was tapped in the row and takes the place of the word at the caret, with [end], the Space that goes in with it
-     * or nothing. When it is the letters as typed, they stay like letters that were taken back, unless they only name
-     * keys: then the tap says which word they were.
+     * or nothing. When it is the letters on the screen, they stay like letters that were taken back, unless they only name
+     * keys: then the tap says which word they were. So do those touched where others were read, but for a word that the same
+     * keys spell beside others. [lettersBehind] of the word stood behind the caret.
      */
-    fun tapped(chosen: String, end: String) {
-        if (chosen == shown?.question?.word && !shownNamesKeys) kept.add(chosen)
-        letters.replaced(end.length)
+    fun tapped(chosen: String, end: String, lettersBehind: Int) {
+        val question = shown?.question
+        val stays = when (chosen) {
+            question?.word -> !namesKeys(question)
+            question?.touched -> !namesKeys(question.asTouched()) || engine()?.isKnownWord(chosen) != true
+            else -> false
+        }
+        if (stays) kept.add(chosen)
+        letters.replaced(end.length, lettersBehind)
         putWhole(chosen + end)
     }
 
     /**
-     * [written] was taken back, and [word] is at the caret again as it was typed, unless what ended it still stands behind
+     * [written] was taken back, and [word] is at the caret again as it stood there, unless what ended it still stands behind
      * it. It stays now. Letters that only name keys and spell no word do not: another word was meant, or only the Space was
      * too much, so they are worked out again.
      */
-    fun tookBack(word: String, written: String, atCaret: Boolean) {
-        if (!namesKeys(word, written) || engine()?.isKnownWord(word) == true) kept.add(word)
+    fun tookBack(word: String, written: String, rules: WordRules, atCaret: Boolean) {
+        if (!namesKeys(word, written, rules) || engine()?.isKnownWord(word) == true) kept.add(word)
         letters.tookBack(word, atCaret)
         if (atCaret) presses.resumeWord(word)
+        behind = behind.copy(textBefore = null)
     }
 
     /** [word] stays as it stands for the rest of the field. */
@@ -153,12 +210,14 @@ internal class FieldTyping(
     fun deletedBeforeCaret() {
         letters.deletedBefore(1)
         presses.popLast()
+        typedSinceRead = typedSinceRead?.takeIf { it.isNotEmpty() }?.dropLast(1)
+        if (typedSinceRead == null) behind = behind.copy(textBefore = null)
     }
 
     fun deletedAfterCaret() {
         letters.deletedAfter(1)
         presses.deleteAfterCaret()
-        behind = Behind(behind.letters.drop(1), isWord = false)
+        behind = behind.copy(letters = behind.letters.drop(1), isWord = false)
     }
 
     /** A word at the caret, or what is left of it, was deleted at once: [before] characters in front of the caret and [after] behind it. */
@@ -184,20 +243,33 @@ internal class FieldTyping(
      * their own, for Space parts them from the other and works them out alone.
      */
     fun wordAt(textBefore: String, textAfter: String, forms: PersonalFormIndex): ActiveWordSlice? {
+        presses.fieldShows(textBefore)
         letters.read(textBefore, textAfter)
         val found = TapWordSuggester.extractActiveWord(textBefore, textAfter, forms)
-        standsBehind(textAfter.takeWhile(TapWordSuggester::isWordChar), isWord = found == null)
+        standsBehind(textAfter.takeWhile(TapWordSuggester::isWordChar), found, textBefore)
         if (found == null) {
             presses.beginWord()
             return null
         }
-        val parted = endedBy(SPACE, found)
+        val parted = endedBy(SPACE, found, textBefore)
         return if (behind.isWord && parted != null) parted else found
     }
 
-    /** The field was read with [letters] directly behind the caret. [isWord] is how they look when they were not there before. */
-    private fun standsBehind(letters: String, isWord: Boolean) {
-        if (letters != behind.letters) behind = Behind(letters, isWord)
+    /**
+     * The field was read with [letters] directly behind the caret, [textBefore] in front of it and [found] as the word there.
+     * Unless they stood there before, they are a word of their own where none, or only letters typed since, is in front of them.
+     */
+    private fun standsBehind(letters: String, found: ActiveWordSlice?, textBefore: String) {
+        val before = TypingShadow.Snapshot(
+            textBefore.substring(0, TapWordSuggester.wordRunStart(textBefore)), isAll = textBefore.length < TypingShadow.TAIL_CHARS,
+        )
+        if (letters != behind.letters || behind.textBefore?.isSamePlace(before) == false) {
+            val isWord = found == null || found.word.take(found.charsBeforeCursor).equals(typedSinceRead, ignoreCase = true)
+            behind = Behind(letters, isWord, before)
+        } else {
+            behind = behind.copy(textBefore = before)
+        }
+        typedSinceRead = ""
     }
 
     /** What the row asks about [word], typed just before the caret and behind [textBefore]. */
@@ -214,8 +286,10 @@ internal class FieldTyping(
     private fun question(word: String, textBefore: String, rules: WordRules, presses: List<TapStreamBuffer.Entry>) = WordQuestion(
         word = word,
         previous = PersonalTypingModel.contextOf(textBefore),
+        isLetterHere = joinsLetter(textBefore),
         presses = presses,
         mayChange = rules.mayChange,
+        lettersFollow = rules.lettersFollow,
         kept = word in kept,
         automaticCapitals = rules.autoCapitalizes && rules.policy.allowAutoCap && rules.policy.capitalizesWords,
         // Drills measure the layout, so personal shorthands do not rewrite their words.
@@ -224,11 +298,17 @@ internal class FieldTyping(
         forms = rules.forms,
     )
 
-    /** The word that [end] ends where the field was read with [found] at the caret ([WordEnd.wordBefore]); null for none. */
-    fun endedBy(end: WordEnd, found: ActiveWordSlice): ActiveWordSlice? {
+    /**
+     * The letters of the keys touched for [word], with the caret after its first [caret] letters: what the recording and the
+     * learned key centers call the word, whatever was read for them.
+     */
+    fun touched(word: String, caret: Int = word.length): String = touchedLetters(word, presses.pressesOf(word, caret))
+
+    /** The word that [end] ends where the field was read with [found] at the caret, behind [textBefore] ([WordEnd.wordBefore]); null for none. */
+    fun endedBy(end: WordEnd, found: ActiveWordSlice, textBefore: String): ActiveWordSlice? {
         // After a key pressed so fast that the row has not read the field, the next letters are typed in front of the same ones.
         val after = found.word.drop(found.charsBeforeCursor)
-        standsBehind(after, isWord = false)
+        standsBehind(after, found, textBefore)
         letters.found(found.word.take(found.charsBeforeCursor).takeLastWhile(TapWordSuggester::isWordChar), after)
         presses.resumeWord(found.word, found.charsBeforeCursor)
         return end.wordBefore(found, presses.pressesOf(found.word, found.charsBeforeCursor).take(found.charsBeforeCursor))
@@ -243,6 +323,8 @@ internal class FieldTyping(
         if (!rules.mayChange) return null
         val question = question(word, textBefore, rules)
         val decision = shownFor(question) ?: engine.decide(question, seenWords)
+        // Only its capital may be missing.
+        if (end.boundary == "." && engine.isInitial(question) && !decision.written.equals(word, ignoreCase = true)) return null
         return decision.takeIf { end.mayChangeWord(rules) { engine.isUndecidedWord(decision) } }
     }
 
@@ -252,28 +334,23 @@ internal class FieldTyping(
 
     private fun shownFor(question: WordQuestion): WordDecision? = shown?.takeIf { it.question == question }
 
-    /** Whether the letters of the word that the row is about say no more than which keys were pressed. */
-    val shownNamesKeys: Boolean
-        get() = shown?.let { engine()?.isUndecidedWord(it) } == true
+    /** Whether [letters], which stand on the screen for the word that the row is about or were touched for it, say no more than which keys were pressed. */
+    private fun namesKeys(letters: WordQuestion): Boolean = shown?.let { engine()?.isUndecidedWord(it, letters) } == true
 
     /** Whether the letters of [word] before the caret say no more than that where [written] took their place. */
-    fun namesKeys(word: String, written: String): Boolean =
-        engine()?.isUndecidedWord(word, presses.pressesOf(word), listOf(written)) == true
+    fun namesKeys(word: String, written: String, rules: WordRules): Boolean =
+        engine()?.isUndecidedWord(word, presses.pressesOf(word), rules.lettersFollow, listOf(written)) == true
 
     /** Whether [word], wherever it stands in the field, is no word to save, because its letters only name keys. */
     fun isUndecidedWord(word: String, rules: WordRules, seenWords: Set<String>): Boolean {
         val engine = engine() ?: return false
         val picked = presses.pickedPressesOf(word)
-        if (picked.isEmpty()) return engine.isUndecidedWord(word, picked)
+        if (picked.isEmpty()) return engine.isUndecidedWord(word, picked, rules.lettersFollow)
         return engine.isUndecidedWord(engine.decide(question(word, "", rules, picked), seenWords))
     }
 
-    /** As [TapWordSuggester.isUndecidedWord], for the word that [decision] is about, beside the words of its row. */
-    private fun TapWordSuggester.isUndecidedWord(decision: WordDecision): Boolean =
-        isUndecidedWord(decision.question.word, decision.question.presses, decision.row.map(TapSuggestion::word))
-
     private companion object {
         val SPACE = WordEnd.Typed(" ")
-        val NOT_READ = Behind("", isWord = false)
+        val NOT_READ = Behind("", isWord = false, textBefore = null)
     }
 }

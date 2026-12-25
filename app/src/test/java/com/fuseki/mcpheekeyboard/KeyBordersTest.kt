@@ -3,8 +3,8 @@ package com.fuseki.mcpheekeyboard
 import com.fuseki.mcpheekeyboard.suggest.GeneralWords
 import com.fuseki.mcpheekeyboard.swipe.LexiconConstants
 import com.fuseki.mcpheekeyboard.ui.Aim
+import com.fuseki.mcpheekeyboard.ui.BorderKey
 import com.fuseki.mcpheekeyboard.ui.KeyBorders
-import com.fuseki.mcpheekeyboard.ui.LetterKey
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -18,10 +18,10 @@ class KeyBordersTest {
     private fun shifted(x: Double = 0.0, y: Double = 0.0) = Aim.PAINTED.copy(shiftX = x, shiftY = y)
 
     /** Keys beside each other, 100 wide on a board of 1000, in rows 100 high. */
-    private fun board(vararg rows: String): List<LetterKey> =
-        rows.flatMapIndexed { r, row -> row.split(" ").mapIndexed { c, letters -> LetterKey(letters, x = 50.0 + 100 * c, y = 50.0 + 100 * r) } }
+    private fun board(vararg rows: String): List<BorderKey> =
+        rows.flatMapIndexed { r, row -> row.split(" ").mapIndexed { c, letters -> BorderKey(letters, x = 50.0 + 100 * c, y = 50.0 + 100 * r) } }
 
-    private fun borders(keys: List<LetterKey>, aims: List<Aim> = painted(), gap: Double = 0.0) =
+    private fun borders(keys: List<BorderKey>, aims: List<Aim> = painted(), gap: Double = 0.0) =
         KeyBorders(keys, aims, width = 1000.0, rowPitch = 100.0, gapX = gap, gapY = gap)
 
     /** Where a press stops to belong to the first key on the way from [from] to [to], in the row or column at [at]. */
@@ -37,7 +37,10 @@ class KeyBordersTest {
     @Test
     fun theSharesOfTheLettersAreThoseOfTheWordList() {
         val words = LexiconConstants.parseWordList(TestLexiconAssets.en30kText)
-        val general = GeneralWords(words.mapIndexed { i, word -> GeneralWords.Word(word, i, i, mayBeWritten = true) }, rareCount = 0)
+        val general = GeneralWords(
+            words.mapIndexed { i, word -> GeneralWords.Word(word, i, i, mayBeWritten = true) },
+            knownOffered = emptyList(), knownTyped = emptyList(), web = emptySet(),
+        )
         val counted = DoubleArray(26)
         for (word in words) for (ch in word) if (ch in 'a'..'z') counted[ch - 'a'] += general.share(general.placeOf(word)).toDouble()
         val all = counted.sum()
@@ -121,6 +124,20 @@ class KeyBordersTest {
         assertTrue(solved.middlesHold)
         assertTrue("${solved.lifted}", solved.lifted >= 1)
         for ((k, key) in keys.withIndex()) assertEquals(key.letters, k, solved.keyAt(key.x, key.y))
+    }
+
+    /**
+     * The last key has far more room than all others, so each one needs a little less than the one after it. Anybody can write a
+     * file with keys like these, and it must not keep the app busy. Going through all pairs once for each key takes far longer.
+     */
+    @Test(timeout = 10_000)
+    fun keysThatLiftEachOtherOneAfterTheOtherTakeNoLonger() {
+        val keys = List(1_500) { BorderKey("", x = 0.6 * it, y = 0.0, weight = if (it == 1_499) 2_000.0 else 0.0) }
+        // One step across and one down are 1 here.
+        val borders = KeyBorders(keys, painted(), width = 1 / KeyBorders.ACROSS, rowPitch = 1 / KeyBorders.DOWN, gapX = 0.25, gapY = 0.25)
+        assertTrue(borders.middlesHold)
+        assertEquals(1_499, borders.lifted)
+        for ((k, key) in keys.withIndex()) for (beside in listOf(-0.2499, 0.2499)) assertEquals(k, borders.keyAt(key.x + beside, 0.0))
     }
 
     /** Then no weights can help, and it must not pass unnoticed. */

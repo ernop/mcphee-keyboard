@@ -23,6 +23,8 @@ import android.widget.TextView
 import androidx.core.content.ContextCompat
 import com.fuseki.mcpheekeyboard.PrefsStore
 import com.fuseki.mcpheekeyboard.R
+import com.fuseki.mcpheekeyboard.board.BoardLabels
+import com.fuseki.mcpheekeyboard.board.BoardOnScreen
 import com.fuseki.mcpheekeyboard.mcphee.ShiftMode
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
 import com.fuseki.mcpheekeyboard.telemetry.TelemetryIds
@@ -151,9 +153,18 @@ class KeyboardView @JvmOverloads constructor(
     /** The letter keys with the borders that presses follow. Null in the Standard setting and off the letter layouts: the painted keys count. */
     private var letterBoard: LetterBoard? = null
 
+    /** A custom board without rows, laid out across the view width; null for built-in row layouts and non-QWERTY layers. */
+    private var freeBoardOnScreen: BoardOnScreen? = null
+
+    /** Label centers and scales for every key on a free board; empty for built-in row layouts. */
+    private var freeBoardLabelPlaces: Map<Pair<Int, Int>, LabelPlace> = emptyMap()
+
     /** The letter keys as drawn where their borders are, in the settings that show them. */
     private var drawnCells: Map<Pair<Int, Int>, KeyCell> = emptyMap()
     private var cellPaths: Map<Pair<Int, Int>, Path> = emptyMap()
+
+    /** Where the letters stand on these keys; null if none is drawn so. */
+    private var drawnLabels: KeyLabels? = null
     private var coordMapper: CanonicalKeyMapper? = null
 
     /**
@@ -445,6 +456,12 @@ class KeyboardView @JvmOverloads constructor(
     }
 
     fun currentKeyboardHeightPx(): Int {
+        val freeBoard = qwertyDesign.board.takeIf { currentLayout == KeyboardLayout.QWERTY }
+        if (freeBoard != null) {
+            val pitch = baseKeyHeight * heightScale + keyMarginV
+            val digits = if (includeNumberRow) 1.0 else 0.0
+            return ((digits + freeBoard.height) * pitch + extraBottomTouchPadPx).roundToInt()
+        }
         val scaledKeyH = baseKeyHeight * heightScale
         val rowCount = keyDefs.size
         val topPad = keyMarginV * 0.72f
@@ -488,11 +505,69 @@ class KeyboardView @JvmOverloads constructor(
             coordMapper = null
             canonicalGeometryId = null
             letterBoard = null
+            freeBoardOnScreen = null
+            freeBoardLabelPlaces = emptyMap()
             drawnCells = emptyMap()
             cellPaths = emptyMap()
+            drawnLabels = null
             return
         }
 
+        val freeBoard = qwertyDesign.board.takeIf { currentLayout == KeyboardLayout.QWERTY }
+        if (freeBoard != null) {
+            val pitch = baseKeyHeight * heightScale + keyMarginV
+            val onScreen = BoardOnScreen(
+                board = freeBoard,
+                rows = keyDefs,
+                setting = touchAdaptMode,
+                learned = touchCalibration.aims,
+                width = totalWidth,
+                keyHeight = pitch,
+                gapAcross = keyMarginH,
+                gapDown = keyMarginV,
+            )
+            if (!onScreen.pressed.borders.middlesHold) {
+                Log.e(TAG, "KEY_BORDERS_CROSS_A_PAINTED_MIDDLE design=${qwertyDesign.chipCode} presses=${touchCalibration.presses}")
+            } else if (onScreen.pressed.borders.lifted > 0) {
+                Log.w(TAG, "KEY_BORDERS_HELD_OFF_PAINTED_MIDDLES design=${qwertyDesign.chipCode} keys=${onScreen.pressed.borders.lifted}")
+            }
+            freeBoardOnScreen = onScreen
+            letterBoard = null
+            coordMapper = CanonicalKeyMapper.of(onScreen.pressed)
+            canonicalGeometryId = KeyboardLayout.geometryId(qwertyDesign)
+            drawnCells = onScreen.drawn
+            cellPaths = drawnCells.mapValues { (_, cell) -> cell.outline(keyCornerRadius) }
+            val freeHitBoxes = keyDefs.mapIndexed { r, row ->
+                val rectRow = MutableList(row.size) { RectF() }
+                val baseRow = MutableList(row.size) { RectF() }
+                val hitRow = row.mapIndexed { c, kd ->
+                    val cell = drawnCells[r to c]
+                    val left = cell?.left ?: 0f
+                    val top = cell?.top ?: 0f
+                    val right = cell?.right ?: 0f
+                    val bottom = cell?.bottom ?: 0f
+                    rectRow[c].set(left, top, right, bottom)
+                    baseRow[c].set(left, top, right, bottom)
+                    KeyHitBox(
+                        left = left,
+                        top = top,
+                        right = right,
+                        bottom = bottom,
+                        isSpacer = kd.isSpacer,
+                    )
+                }
+                keyRects.add(rectRow)
+                baseKeyRects.add(baseRow)
+                hitRow
+            }
+            keyHitBoxes = freeHitBoxes
+            computeFreeBoardLabels()
+            staticBitmapDirty = true
+            return
+        }
+
+        freeBoardOnScreen = null
+        freeBoardLabelPlaces = emptyMap()
         val scaledKeyH = baseKeyHeight * heightScale
         val hitBoxes = KeyboardHitTester.paintRows(
             rows = keyDefs,
@@ -542,7 +617,7 @@ class KeyboardView @JvmOverloads constructor(
         // What is drawn is what is hit: in these settings each key has the shape that its borders give it.
         val showsBorders = touchAdaptMode == PrefsStore.TouchAdaptMode.VISIBLE || touchAdaptMode == PrefsStore.TouchAdaptMode.DIAGNOSTIC
         drawnCells = if (board != null && showsBorders) board.cells() else emptyMap()
-        cellPaths = drawnCells.mapValues { (_, cell) -> buildRoundedPolygonPath(cell.shape, keyCornerRadius) }
+        cellPaths = drawnCells.mapValues { (_, cell) -> outlineOf(cell) }
         for ((place, cell) in drawnCells) keyRects[place.first][place.second].set(cell.left, cell.top, cell.right, cell.bottom)
         recomputeUniformBoardLetterSize()
         staticBitmapDirty = true
@@ -551,30 +626,32 @@ class KeyboardView @JvmOverloads constructor(
     /**
      * Computes ONE uniform font size shared by every letter key across the entire board so single
      * letters, 2-letter keys, 3-letter keys, and 2-line superkeys all render at identical glyph size
-     * with zero horizontal clipping in either lowercase or Shift/uppercase.
+     * with zero horizontal clipping in either lowercase or Shift/uppercase. The painted keys give this size; [KeyLabels] then
+     * finds the places on the keys drawn within their borders.
      */
     private fun recomputeUniformBoardLetterSize() {
+        if (freeBoardOnScreen != null) {
+            computeFreeBoardLabels()
+            return
+        }
         var minW = Float.POSITIVE_INFINITY
         var minH = Float.POSITIVE_INFINITY
         var hasTwoLine = false
         for (r in keyDefs.indices) {
             val row = keyDefs[r]
-            val rectRow = keyRects.getOrNull(r) ?: continue
             val baseRow = baseKeyRects.getOrNull(r) ?: continue
             for (c in row.indices) {
                 val kd = row[c]
                 if (!kd.isLetterKey) continue
-                val rect = rectRow.getOrNull(c) ?: continue
                 val base = baseRow.getOrNull(c) ?: continue
-                val fitW = min(rect.width(), base.width())
-                val fitH = min(rect.height(), base.height())
-                if (fitW < minW) minW = fitW
-                if (fitH < minH) minH = fitH
+                if (base.width() < minW) minW = base.width()
+                if (base.height() < minH) minH = base.height()
                 if (kd.mergedChars.length >= 4) hasTwoLine = true
             }
         }
         if (!minW.isFinite() || !minH.isFinite()) {
             uniformBoardLetterTextSizePx = keyTextSize
+            drawnLabels = null
             return
         }
         var sz = KeyboardHitTester.resolveBoardLetterCeilingPx(
@@ -587,14 +664,12 @@ class KeyboardView @JvmOverloads constructor(
         val hPad = 6f * density
         for (r in keyDefs.indices) {
             val row = keyDefs[r]
-            val rectRow = keyRects.getOrNull(r) ?: continue
             val baseRow = baseKeyRects.getOrNull(r) ?: continue
             for (c in row.indices) {
                 val kd = row[c]
                 if (!kd.isLetterKey) continue
-                val rect = rectRow.getOrNull(c) ?: continue
                 val base = baseRow.getOrNull(c) ?: continue
-                val fitW = min(rect.width(), base.width())
+                val fitW = base.width()
                 val maxLabelW = (fitW - hPad).coerceAtLeast(12f * density)
                 textPaint.textSize = sz
                 if (kd.mergedChars.length >= 2) {
@@ -641,38 +716,123 @@ class KeyboardView @JvmOverloads constructor(
             }
         }
         textPaint.letterSpacing = 0f
-        uniformBoardLetterTextSizePx = sz.coerceAtLeast(10f * density)
+        val paintedSize = sz.coerceAtLeast(10f * density)
+        textPaint.textSize = paintedSize
+        val labels = if (drawnCells.isEmpty()) null else KeyLabels(
+            cells = drawnCells,
+            labels = drawnCells.mapValues { (place, _) ->
+                val painted = baseKeyRects[place.first][place.second]
+                KeyLabels.Label(KeyCell.Point(painted.centerX(), painted.centerY()), inkOf(keyDefs[place.first][place.second], painted))
+            },
+            paintedSize = paintedSize,
+            density = density,
+        )
+        drawnLabels = labels
+        uniformBoardLetterTextSizePx = if (labels == null) paintedSize else paintedSize * labels.scale
     }
 
-    private fun buildRoundedPolygonPath(poly: List<KeyCell.Point>, cornerRadius: Float): Path {
-        val path = Path()
-        val n = poly.size
-        if (n < 3) return path
-        for (i in 0 until n) {
-            val prev = poly[(i - 1 + n) % n]
-            val cur = poly[i]
-            val next = poly[(i + 1) % n]
-            val v1x = prev.x - cur.x
-            val v1y = prev.y - cur.y
-            val v2x = next.x - cur.x
-            val v2y = next.y - cur.y
-            val l1 = hypot(v1x, v1y)
-            val l2 = hypot(v2x, v2y)
-            val r = min(cornerRadius, min(l1, l2) * 0.38f)
-            val startX = if (l1 > 1e-3f) cur.x + (v1x / l1) * r else cur.x
-            val startY = if (l1 > 1e-3f) cur.y + (v1y / l1) * r else cur.y
-            val endX = if (l2 > 1e-3f) cur.x + (v2x / l2) * r else cur.x
-            val endY = if (l2 > 1e-3f) cur.y + (v2y / l2) * r else cur.y
-            if (i == 0) {
-                path.moveTo(startX, startY)
-            } else {
-                path.lineTo(startX, startY)
-            }
-            path.quadTo(cur.x, cur.y, endX, endY)
+    /**
+     * How far the letters of [keyDef] reach from their middle, as [drawKey] draws them on its [painted] key at the size set in
+     * [textPaint]. Small and capital letters count alike, so that Shift does not move them.
+     */
+    private fun inkOf(keyDef: KeyDef, painted: RectF): KeyCell.Ink {
+        val letters = if (keyDef.mergedChars.isEmpty()) keyDef.label else keyDef.orderedMergedChars(alphabeticalWithinKey)
+        val baseline = -(textPaint.descent() + textPaint.ascent()) / 2f
+        val ink = RectF()
+        val outline = Path()
+        val bounds = RectF()
+        fun add(text: String, x: Float, y: Float) {
+            textPaint.getTextPath(text, 0, text.length, x, y, outline)
+            outline.computeBounds(bounds, true)
+            ink.union(bounds)
         }
-        path.close()
-        return path
+        for (uppercase in listOf(false, true)) {
+            val (topLine, botLine) = KeyboardHitTester.formatMergedKeyLines(letters, uppercase)
+            val lineOffset = if (botLine == null) 0f else
+                KeyboardHitTester.resolveTwoLineHalfOffsetPx(painted.height(), textPaint.textSize, spreadKeyLetters)
+            for ((line, y) in listOf(topLine to baseline - lineOffset, botLine to baseline + lineOffset)) {
+                if (line == null) continue
+                if (spreadKeyLetters && line.length >= 2) {
+                    textPaint.letterSpacing = 0f
+                    val xs = KeyboardHitTester.resolveSpreadCharCentersX(0f, painted.width(), line.length, textPaint.textSize)
+                    for (i in line.indices) add(line[i].toString(), xs[i], y)
+                } else {
+                    textPaint.letterSpacing = if (line.length >= 2) MERGED_LETTER_SPACING else 0f
+                    add(line, 0f, y)
+                }
+            }
+        }
+        textPaint.letterSpacing = 0f
+        return KeyCell.Ink(ink.left, ink.top, ink.right, ink.bottom)
     }
+
+    /** Computes centered polygon label placements and uniform letter text scale for a free-form board. */
+    private fun computeFreeBoardLabels() {
+        drawnLabels = null
+        val cells = drawnCells
+        if (cells.isEmpty()) {
+            freeBoardLabelPlaces = emptyMap()
+            uniformBoardLetterTextSizePx = keyTextSize
+            return
+        }
+        val baseSize = keyTextSize
+        val air = 3.5f * density
+        val smallest = (10f * density / baseSize).coerceIn(0.25f, 0.8f)
+        val letterInks = LinkedHashMap<Pair<Int, Int>, List<KeyCell.Ink>>()
+        val places = HashMap<Pair<Int, Int>, LabelPlace>(cells.size)
+
+        textPaint.isFakeBoldText = false
+        textPaint.letterSpacing = 0f
+        textPaint.textSize = baseSize
+        for ((place, cell) in cells) {
+            val kd = keyDefs.getOrNull(place.first)?.getOrNull(place.second) ?: continue
+            val rect = baseKeyRects.getOrNull(place.first)?.getOrNull(place.second)
+                ?: RectF(cell.left, cell.top, cell.right, cell.bottom)
+            if (kd.isLetterKey) {
+                textPaint.textSize = baseSize
+                letterInks[place] = listOf(inkOf(kd, rect))
+            } else {
+                val ink = nonLetterInkOf(kd, rect)
+                places[place] = BoardLabels.ofOne(cell, ink, air, smallest)
+            }
+        }
+        if (letterInks.isNotEmpty()) {
+            val letterPlaces = BoardLabels.ofLetters(cells, letterInks, air, smallest)
+            places.putAll(letterPlaces)
+            val sharedScale = letterPlaces.values.first().scale
+            uniformBoardLetterTextSizePx = (baseSize * sharedScale).coerceAtLeast(10f * density)
+        } else {
+            uniformBoardLetterTextSizePx = baseSize
+        }
+        freeBoardLabelPlaces = places
+    }
+
+    private fun nonLetterInkOf(keyDef: KeyDef, rect: RectF): KeyCell.Ink {
+        if (keyDef.code == KeyCode.SHIFT || keyDef.code == KeyCode.DELETE || (keyDef.code == KeyCode.ENTER && enterLabel == "\u21b5")) {
+            val halfW = 10f * density
+            val halfH = 9f * density
+            return KeyCell.Ink(-halfW, -halfH, halfW, halfH)
+        }
+        val displayLabel = displayLabelFor(keyDef)
+        if (displayLabel.isEmpty()) return KeyCell.Ink(-4f * density, -4f * density, 4f * density, 4f * density)
+        textPaint.letterSpacing = 0f
+        textPaint.isFakeBoldText = keyDef.code == KeyCode.ENTER || keyDef.code == KeyCode.SYMBOLS || keyDef.code == KeyCode.LETTERS
+        textPaint.textSize = if (!keyDef.isSpecial && displayLabel.length == 1) {
+            keyTextSize
+        } else {
+            KeyboardHitTester.resolveSpecialKeyTextSizePx(
+                keyHeightPx = rect.height().coerceAtLeast(32f * density),
+                smallTextSizePx = keyTextSizeSmall,
+                labelLength = displayLabel.length,
+            )
+        }
+        val w = textPaint.measureText(displayLabel) * 0.5f
+        val h = (textPaint.descent() - textPaint.ascent()) * 0.5f
+        textPaint.isFakeBoldText = false
+        return KeyCell.Ink(-w, -h, w, h)
+    }
+
+    private fun outlineOf(cell: KeyCell): Path = cell.outline(keyCornerRadius)
 
     private fun ensureStaticKeysBitmap(): Bitmap? {
         val w = width
@@ -763,12 +923,16 @@ class KeyboardView @JvmOverloads constructor(
                 canvas.restore()
             }
             canvas.drawPath(cellPath, keyPaint)
-            if (!isPressed) {
+            val drawCellOutline = freeBoardOnScreen == null ||
+                touchAdaptMode == PrefsStore.TouchAdaptMode.VISIBLE ||
+                touchAdaptMode == PrefsStore.TouchAdaptMode.DIAGNOSTIC ||
+                isShiftOneShot
+            if (!isPressed && drawCellOutline) {
                 canvas.drawPath(cellPath, adaptedBorderPaint)
+            }
+            if (!isPressed && touchAdaptMode == PrefsStore.TouchAdaptMode.DIAGNOSTIC) {
                 // The dot where the user aims for the key.
-                if (touchAdaptMode == PrefsStore.TouchAdaptMode.DIAGNOSTIC) {
-                    canvas.drawCircle(cell.aim.x, cell.aim.y, 2.3f * density, centroidDotPaint)
-                }
+                canvas.drawCircle(cell.aim.x, cell.aim.y, 2.3f * density, centroidDotPaint)
             }
         } else {
             if (!isPressed) {
@@ -787,14 +951,12 @@ class KeyboardView @JvmOverloads constructor(
             else -> keyTextColor
         }
         val baseRect = baseKeyRects.getOrNull(rowIndex)?.getOrNull(colIndex) ?: rect
-        val (labelCenterX, labelCenterY) = if (cell != null) {
-            // The letter stays near the painted middle, so that the eye finds it where it always is.
-            val x = baseRect.centerX() * (1f - VISIBLE_LABEL_SHIFT_BLEND) + cell.middle.x * VISIBLE_LABEL_SHIFT_BLEND
-            val y = baseRect.centerY() * (1f - VISIBLE_LABEL_SHIFT_BLEND) + cell.middle.y * VISIBLE_LABEL_SHIFT_BLEND
-            x to y
-        } else {
-            rect.centerX() to rect.centerY()
-        }
+        val freePlace = if (freeBoardOnScreen != null) freeBoardLabelPlaces[gridKey] else null
+        val labels = if (cell != null && freePlace == null) drawnLabels else null
+        val (labelCenterX, labelCenterY) = freePlace?.middle
+            ?: labels?.places?.getValue(gridKey)
+            ?: KeyCell.Point(rect.centerX(), rect.centerY())
+        val labelScale = freePlace?.scale ?: labels?.scale ?: 1f
 
         when {
             keyDef.code == KeyCode.SHIFT -> drawShiftIcon(canvas, labelCenterX, labelCenterY, fgColor, rect.width())
@@ -803,8 +965,8 @@ class KeyboardView @JvmOverloads constructor(
             else -> {
                 val displayLabel = displayLabelFor(keyDef)
                 textPaint.color = fgColor
-                val fitWidth = min(rect.width(), baseRect.width())
-                val fitHeight = min(rect.height(), baseRect.height())
+                val fitWidth = baseRect.width() * labelScale
+                val fitHeight = baseRect.height() * labelScale
                 val hPad = (if (keyDef.mergedChars.isNotEmpty() || displayLabel.length > 1) 6f else 8f) * density
                 val maxLabelWidth = (fitWidth - hPad).coerceAtLeast(12f * density)
                 val boardLetterSz = if (uniformBoardLetterTextSizePx > 0f) uniformBoardLetterTextSizePx else keyTextSize
@@ -1802,6 +1964,7 @@ class KeyboardView @JvmOverloads constructor(
     }
 
     private fun findKeyAt(x: Float, y: Float): Pair<Int, Int> {
+        freeBoardOnScreen?.let { return it.pressed.keyAt(x.toDouble(), y.toDouble()) }
         val painted = KeyboardHitTester.findNearestKey(keyHitBoxes, x, y, height.toFloat(), keyMarginV)
         return letterBoard?.keyAt(painted, x, y) ?: painted
     }
@@ -1818,7 +1981,6 @@ class KeyboardView @JvmOverloads constructor(
         private const val ARROW_FLICK_DP = 20f
         private const val SPACE_TRACKPAD_ACTIVATE_DP = 30f
         private const val SPACE_TRACKPAD_STEP_DP = 13f
-        private const val VISIBLE_LABEL_SHIFT_BLEND = 0.25f
         private const val MERGED_LETTER_SPACING = 0.05f
         private val OPTICALLY_CENTERED_GLYPHS = setOf(",", ".", "\u2190", "\u2192", "\u2191", "\u2193")
     }

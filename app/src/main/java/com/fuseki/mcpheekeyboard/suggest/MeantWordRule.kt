@@ -1,5 +1,6 @@
 package com.fuseki.mcpheekeyboard.suggest
 
+import com.fuseki.mcpheekeyboard.swipe.KeyGeometry
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
@@ -68,8 +69,12 @@ class MeantWordRule(
     /** The share of presses that land anywhere on the letters. */
     val strayPresses: Float,
     val odds: Mixture,
-    /** How far another word must lead the letters as typed to take their place. */
+    /**
+     * How far another word must lead the letters that stand there to take their place, unless the same keys type it just as well.
+     * Letters that no list has must lead two words that miss only their Space by as much to stay.
+     */
     val lead: Float,
+    private val whileTyping: Map<Keys, WhileTyping>,
     private val weights: Map<Keys, Map<Evidence, Float>>,
 ) {
     /** How far presses land from the middle of the key they mean (one standard deviation), on every layout. */
@@ -86,15 +91,34 @@ class MeantWordRule(
         @SerialName("own word") val ownWord: Float,
         @SerialName("general pair of words") val generalPair: Float,
         @SerialName("general word") val generalWord: Float,
-        @SerialName("rare word") val rareWord: Float,
+        @SerialName("known word") val knownWord: Float,
+        @SerialName("word of the web list") val webWord: Float,
         val spelling: Float,
+    )
+
+    /** How letters are read before their word is finished ([LiveReading]). These were chosen by trying, not fitted. */
+    @Serializable
+    class WhileTyping(
+        /** How many times more a word counts that is complete with the letters than one that goes on. */
+        @SerialName("complete word") val whole: Float,
+        /** How far other letters must lead those on the screen to take their place. */
+        val lead: Float,
+        /**
+         * As [MeantWordRule.strayPresses]. Where each key has one letter the screen shows none that is far from the finger;
+         * larger slips are left to the end of the word.
+         */
+        val strayPresses: Float,
     )
 
     /** Tapping spells words on a board with one letter on each key. On the others it only names keys. */
     @Serializable
     enum class Keys {
         @SerialName("one letter on each key") ONE_LETTER,
-        @SerialName("several letters on a key") SEVERAL_LETTERS,
+        @SerialName("several letters on a key") SEVERAL_LETTERS;
+
+        companion object {
+            fun of(board: KeyGeometry): Keys = if (board.hasMergedKeys) SEVERAL_LETTERS else ONE_LETTER
+        }
     }
 
     /** Says which file the numbers are from: the start of the name that git has for its contents (`git hash-object`). */
@@ -107,8 +131,14 @@ class MeantWordRule(
         FloatArray(Evidence.entries.size) { requireNotNull(known[Evidence.entries[it]]) { "MEANT_WORD_WEIGHT_MISSING ${Evidence.entries[it]}" } }
     }
 
+    init {
+        for (keys in Keys.entries) requireNotNull(whileTyping[keys]) { "WHILE_TYPING_MISSING $keys" }
+    }
+
     /** By [Evidence.ordinal]. */
     fun weights(keys: Keys): FloatArray = byKeys[keys.ordinal]
+
+    fun whileTyping(keys: Keys): WhileTyping = whileTyping.getValue(keys)
 
     companion object {
         const val ASSET = "meant-word-rule.json"

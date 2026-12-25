@@ -6,6 +6,7 @@ import android.database.DatabaseUtils
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import com.fuseki.mcpheekeyboard.PrefsStore
+import com.fuseki.mcpheekeyboard.board.FreeBoard
 import com.fuseki.mcpheekeyboard.knowledge.TypedCounts
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
 import com.fuseki.mcpheekeyboard.telemetry.TelemetrySchema.TABLE_CORRECTION_EVENTS
@@ -170,9 +171,9 @@ data class TrainingKeyStatRecord(
  * Stores raw Layer-A interaction telemetry cleanly decoupled from durable user knowledge:
  * - `typing_sessions`: per-focus/per-config session metadata, stable `message_id`, full active
  *   keyboard configuration (layout, height, number row, touch adaptation, haptics, slide,
- *   autocorrect, autocap, viewport, orientation, phone tilt), whether the aim points had been read
- *   (`calibration_ready`; before v11 whether there were enough presses for them) and from how many
- *   presses they come (`calibration_samples`), open/close reasons,
+ *   autocorrect, autocap, viewport, orientation, phone tilt), whether learned aim points were in use
+ *   (`calibration_ready`; before v11 whether there had been enough presses for them as it began) and
+ *   from how many presses they come (`calibration_samples`), open/close reasons,
  *   and the `schema_version` it was recorded under (NULL before v6), which says what that session
  *   could record (e.g. `press_cancel` rows need 6). `final_text` is what the field showed last,
  *   border-scrubbed, or the last message the app took out of a field left empty. `entered_text` is
@@ -193,7 +194,8 @@ data class TrainingKeyStatRecord(
  *   that pointer), and `cancel_target_code` is the key under that point (NULL when none).
  *   `geometry_id` names the painted letter-layout revision the press's canonical coordinates and key
  *   box belong to (`KeyboardLayout.geometryId`; NULL off the letter layout and before v7).
- *   `key_code`, `key_label` and the key box name the key a press ended on; `down_x/y` is where the finger
+ *   `key_code`, `key_label` and the key box name the key a press ended on, and `active_word_before` the letters
+ *   touched for the word before the caret, whatever the screen showed for them; `down_x/y` is where the finger
  *   went down. `key_changed` is 1 when that was on another key and the finger slid onto this one, 0 when it
  *   was on this key, NULL on a slide trace and before v9. A changed press has no canonical position.
  *   `rule_json` on the row of a key that ended a word (`boundary`, `enter`, and `long_press` for a mark from a
@@ -206,7 +208,9 @@ data class TrainingKeyStatRecord(
  *   and revert/undo linked causally via `operation_id` and `target_operation_id` with monotonic
  *   timing, real `latency_ms`, active layout/config, and `outcome` / `error_code`: what the field
  *   showed after the edit (`applied`, `no_op`, `unverified`), `editor_rejected`, or `aborted*` when
- *   nothing was sent to it. Before v9 `applied` in rows of swipes (and their alternatives and
+ *   nothing was sent to it. `before_word` of a word typed is the letters touched; where the screen showed
+ *   `after_word` for them already, `applied` says that the app took what ended the word. Before v9
+ *   `applied` in rows of swipes (and their alternatives and
  *   reverts), next words, word deletions, and McPhee and AI edits is only the editor's return value.
  *   `rule_json` as in `key_events`, for a word that a tapped suggestion ended.
  *   `words_in_doubt` in a `voice_commit`: a JSON array with the places of the words of `after_word`, counted from 0
@@ -225,6 +229,7 @@ data class TrainingKeyStatRecord(
  *   `scripts/message_revisions.py` gives the whole texts back
  * - `voice_dictations`: how long each dictation listened, how many words it gave and how sure the
  *   recognizer was of each, without the words ([VoiceDictationTable])
+ * - `boards`: the files of the boards without rows that were typed on, by `geometry_id` ([BoardTable])
  */
 class TelemetryStore private constructor(context: Context, private val damaged: DamagedDatabaseKeeper) :
     SQLiteOpenHelper(context, DB_NAME, null, TelemetrySchema.VERSION, damaged) {
@@ -348,6 +353,19 @@ class TelemetryStore private constructor(context: Context, private val damaged: 
             put("entered_text_basis", if (contentWithheld != null) "unknown:content_withheld" else "unknown:session_not_closed")
         }
         return writableDatabase.insertOrThrow(TABLE_SESSIONS, null, values)
+    }
+
+    /** Keeps the file of [board] for whoever reads the presses on it, unless it is there already. */
+    @Synchronized
+    fun keepBoard(board: FreeBoard, usedAtMs: Long) = writableDatabase.execSQL(BoardTable.KEEP, BoardTable.row(board, usedAtMs))
+
+    @Synchronized
+    fun updateSessionAimPoints(sessionId: Long, presses: Int) {
+        val values = ContentValues().apply {
+            put("calibration_ready", 1)
+            put("calibration_samples", presses)
+        }
+        writableDatabase.update(TABLE_SESSIONS, values, "id = ?", arrayOf(sessionId.toString()))
     }
 
     @Synchronized
@@ -969,6 +987,7 @@ class TelemetryStore private constructor(context: Context, private val damaged: 
                         offeredJson = if (cursor.isNull(6)) null else cursor.getString(6),
                         chosenRank = if (cursor.isNull(7)) null else cursor.getInt(7),
                         tsMs = if (cursor.isNull(8)) 0L else cursor.getLong(8),
+                        sessionId = cursor.getLong(9),
                     ),
                 )
             }

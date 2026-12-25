@@ -18,7 +18,6 @@ import org.junit.Test
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.random.Random
-import kotlin.system.measureNanoTime
 
 class TypingEvalSuiteTest {
 
@@ -99,7 +98,7 @@ class TypingEvalSuiteTest {
 
         fun queryTap(word: String, prev: String? = null, ctx: Set<String> = emptySet(), maxResults: Int = 4): List<TapSuggestion> {
             lateinit var res: List<TapSuggestion>
-            totalTapNs += measureNanoTime {
+            totalTapNs += ComputingTime.nanosOf {
                 res = suggester.suggest(word, textBefore = prev.orEmpty(), seenWords = ctx, maxResults = maxResults)
             }
             tapQueries++

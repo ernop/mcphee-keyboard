@@ -131,6 +131,7 @@ class ProperNounAndCollisionLearningTest {
         // User chooses 'hear' (rank 1) over 'year' (rank 0) 3 times.
         val preferHearBuilder = PersonalTypingModel.Builder { w -> suggester.isVerifiedWord(w) }
         repeat(3) { i ->
+            preferHearBuilder.addTypedText("hear")
             preferHearBuilder.addCorrection(
                 PersonalTypingModel.CorrectionSample(
                     kind = "tap_suggestion_accepted",
@@ -155,6 +156,7 @@ class ProperNounAndCollisionLearningTest {
         // Now user later picks 'year' over 'hear' 5 times -> recency decay flips rank 0 back to 'year'.
         val flipBackBuilder = PersonalTypingModel.Builder { w -> suggester.isVerifiedWord(w) }
         repeat(3) { i ->
+            flipBackBuilder.addTypedText("hear")
             flipBackBuilder.addCorrection(
                 PersonalTypingModel.CorrectionSample(
                     kind = "tap_suggestion_accepted",
@@ -168,6 +170,7 @@ class ProperNounAndCollisionLearningTest {
             )
         }
         repeat(5) { i ->
+            flipBackBuilder.addTypedText("year")
             flipBackBuilder.addCorrection(
                 PersonalTypingModel.CorrectionSample(
                     kind = "tap_suggestion_accepted",

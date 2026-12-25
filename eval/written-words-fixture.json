@@ -1324,6 +1324,63 @@
      ]
     }
    ]
+  },
+  {
+   "id": 36,
+   "about": "The keys spell gomr, the screen shows home for them, and Space leaves it. The recording has that as a correction from the one to the other, and the word counts once, like one typed and left.",
+   "keys": "we go gomr today ",
+   "writes": [
+    [
+     "auto_correct",
+     "home",
+     "applied"
+    ]
+   ],
+   "texts": [
+    {
+     "message": "read",
+     "text": "we go home today",
+     "kept": [
+      "we",
+      "go",
+      "home",
+      "today"
+     ]
+    }
+   ]
+  },
+  {
+   "id": 37,
+   "about": "Backspace takes the Space behind such a word, and a tap in the row puts the letters touched in its place, with a Space. They count, and the word does not, also where it was in the text before.",
+   "keys": "we go gomr \b[ ]today ",
+   "writes": [
+    [
+     "auto_correct",
+     "home",
+     "applied"
+    ],
+    [
+     "tap_suggestion_accepted",
+     "gomr",
+     "applied"
+    ]
+   ],
+   "texts": [
+    {
+     "message": "taken back",
+     "text": "we go home"
+    },
+    {
+     "message": "taken back",
+     "text": "we go gomr today",
+     "kept": [
+      "we",
+      "go",
+      "gomr",
+      "today"
+     ]
+    }
+   ]
   }
  ]
 }

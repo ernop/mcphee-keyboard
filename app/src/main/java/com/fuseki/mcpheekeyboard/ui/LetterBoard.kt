@@ -1,7 +1,6 @@
 package com.fuseki.mcpheekeyboard.ui
 
 import com.fuseki.mcpheekeyboard.swipe.KeyGeometry
-import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 
@@ -32,7 +31,7 @@ class LetterBoard(
         keys = places.map { (r, c) ->
             val letters = rows[r][c].representedLetters()
             val box = boxes[r][c]
-            LetterKey(
+            BorderKey(
                 letters = letters,
                 x = (geometry.keyX(letters.first() - 'a') * unitW).toDouble(),
                 y = (box.top + box.bottom) / 2.0,
@@ -111,15 +110,7 @@ class LetterBoard(
                 shape = KeyCell.cut(shape, -1f, 0f, -free.right)
             }
         }
-        for (other in places.indices) {
-            if (other == key) continue
-            val border = borders.border(key, other)
-            val length = hypot(border.a, border.b)
-            val a = border.a / length
-            val b = border.b / length
-            shape = KeyCell.cut(shape, a.toFloat(), b.toFloat(), (border.c / length - hypot(a * gapX, b * gapY) / 2).toFloat())
-        }
-        return besidesOtherKeys(shape, own)
+        return besidesOtherKeys(borders.within(shape, key, gapX, gapY), own)
     }
 
     /**

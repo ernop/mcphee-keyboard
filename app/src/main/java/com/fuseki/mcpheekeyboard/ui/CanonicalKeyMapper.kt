@@ -1,6 +1,8 @@
 package com.fuseki.mcpheekeyboard.ui
 
 import com.fuseki.mcpheekeyboard.PrefsStore
+import com.fuseki.mcpheekeyboard.board.BoardCells
+import com.fuseki.mcpheekeyboard.board.BoardGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
 
@@ -45,6 +47,15 @@ class CanonicalKeyMapper private constructor(
     }
 
     companion object {
+        /** The mapper for a board without rows, painted as [cells]: y is 0 at its upper edge, and each key height is one canonical row. */
+        fun of(cells: BoardCells): CanonicalKeyMapper = CanonicalKeyMapper(
+            unitW = (cells.width / BoardGeometry.WIDTH).toFloat(),
+            unitH = cells.keyHeight.toFloat(),
+            rowCentersY = floatArrayOf(cells.boardTop.toFloat(), (cells.boardTop + cells.keyHeight).toFloat()),
+            letterBandTop = cells.boardTop.toFloat(),
+            letterBandBottom = cells.height.toFloat(),
+        )
+
         /**
          * The mapper for the QWERTY [rows] of [qwertyDesign] painted as [boxes] across [width]. Null
          * when fewer than two letter rows are painted or a letter row is not below the one before.

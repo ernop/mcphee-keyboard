@@ -4,10 +4,13 @@ import com.fuseki.mcpheekeyboard.mcphee.HunspellDictionary
 import com.fuseki.mcpheekeyboard.mcphee.McPheeAssetLoader
 import com.fuseki.mcpheekeyboard.suggest.Evidence
 import com.fuseki.mcpheekeyboard.suggest.MeantWordRule
+import com.fuseki.mcpheekeyboard.suggest.OneLetterWords
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
 import com.fuseki.mcpheekeyboard.suggest.TapStreamBuffer
 import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
+import com.fuseki.mcpheekeyboard.suggest.TouchChances
 import com.fuseki.mcpheekeyboard.swipe.KeyGeometry
+import com.fuseki.mcpheekeyboard.swipe.LexiconConstants
 import com.fuseki.mcpheekeyboard.swipe.LexiconFilter
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
 import kotlinx.serialization.json.Json
@@ -35,10 +38,16 @@ internal object TestLexiconAssets {
     }
 
     val commonNames: List<String> by lazy {
-        com.fuseki.mcpheekeyboard.swipe.LexiconConstants.parseCommonNames(commonNamesText)
+        LexiconConstants.parseCommonNames(commonNamesText)
     }
 
-    val meantWordRuleText: String by lazy { Files.readString(Path.of("src/main/assets").resolve(MeantWordRule.ASSET)) }
+    private val appRoot: Path = Path.of("src/main/assets")
+
+    val webListText: String by lazy { Files.readString(appRoot.resolve(LexiconConstants.WEB_LIST)) }
+
+    val oneLetterWordsText: String by lazy { Files.readString(appRoot.resolve(OneLetterWords.ASSET)) }
+
+    val meantWordRuleText: String by lazy { Files.readString(appRoot.resolve(MeantWordRule.ASSET)) }
 
     val meantWordRule: MeantWordRule by lazy { MeantWordRule.parse(meantWordRuleText) }
 
@@ -77,6 +86,10 @@ internal fun ruleWith(lead: Float = TestLexiconAssets.meantWordRule.lead, weight
     val file = Json.parseToJsonElement(TestLexiconAssets.meantWordRuleText).jsonObject
     return MeantWordRule.parse(JsonObject(file + mapOf("lead" to JsonPrimitive(lead), "weights" to JsonObject(weights))).toString())
 }
+
+/** Where fingers land on [board] by the app's rule when each key is pressed round its middle. */
+internal fun touchesOn(board: KeyGeometry, strayPresses: Float = TestLexiconAssets.meantWordRule.strayPresses) =
+    TouchChances(board, FloatArray(26) { board.keyX(it) }, FloatArray(26) { board.keyY(it) }, TestLexiconAssets.meantWordRule.spread, strayPresses)
 
 /** [word] typed on [board]: a tap in the middle of the key for each letter, or a pick from its popup for those at [picked]. */
 internal fun typedOn(board: KeyGeometry, word: String, picked: Set<Int> = emptySet()): List<TapStreamBuffer.Entry> {

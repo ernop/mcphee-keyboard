@@ -59,7 +59,7 @@ _PASTES = frozenset({("utility_paste", "paste"), ("active_strip_snippet", "accep
                      ("strip_writer_return", "insert_manual"), ("strip_writer_return", "auto_apply"),
                      ("strip_writer_return", "auto_apply_unconfirmed")})
 
-BROAD_LIST = Path(__file__).resolve().parent / "data" / "en-30k-unverified.txt"
+BROAD_LIST = Path(__file__).resolve().parents[1] / "app/src/main/assets/en-30k-unverified.txt"
 
 # Independent uses a spelling needs when the broad list lacks it, or is too short for the list to count.
 MIN_USES = 2

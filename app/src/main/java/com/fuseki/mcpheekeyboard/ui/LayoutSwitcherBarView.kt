@@ -39,6 +39,7 @@ class LayoutSwitcherBarView(context: Context) : LinearLayout(context) {
         fun onToggleMuteRareLetters() {}
         fun onToggleAlwaysUppercaseKeys() {}
         fun onSelectTouchAdaptMode(mode: PrefsStore.TouchAdaptMode)
+        fun onToggleLettersFollow()
         fun onToggleSlideTyping()
         fun onToggleAutoCorrect()
         fun onToggleAutoCap()
@@ -105,6 +106,7 @@ class LayoutSwitcherBarView(context: Context) : LinearLayout(context) {
     private val dimRarePill: StyledPill
     private val capsKeysPill: StyledPill
     private val adaptPills = LinkedHashMap<PrefsStore.TouchAdaptMode, StyledPill>()
+    private val lettersFollowPill: StyledPill
     private val swipePill: StyledPill
     private val autoCorrectPill: StyledPill
     private val autoCapPill: StyledPill
@@ -375,6 +377,11 @@ class LayoutSwitcherBarView(context: Context) : LinearLayout(context) {
         }
         optionsRow.addView(makeVerticalDivider(dp(18)))
 
+        lettersFollowPill = makePill("Follow the word", minW = dp(92), padH = dp(8), heightPx = dp(30), textSp = 12f) {
+            listener?.onToggleLettersFollow()
+        }.also { it.view.contentDescription = "Letters while typing follow the word, on boards of this kind" }
+        optionsRow.addView(lettersFollowPill.view, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply { marginEnd = dp(4) })
+
         swipePill = makePill("Swipe", minW = dp(52), padH = dp(8), heightPx = dp(30), textSp = 12f) {
             listener?.onToggleSlideTyping()
         }
@@ -496,6 +503,10 @@ class LayoutSwitcherBarView(context: Context) : LinearLayout(context) {
                 stroke = if (selected) null else borderColor,
             )
         }
+
+        // Letters are read only where Space may change words.
+        lettersFollowPill.view.alpha = if (snapshot.autoCorrectEnabled) 1f else 0.48f
+        applyToggleStyle(lettersFollowPill, snapshot.lettersFollow)
 
         val swipeSupported = snapshot.design.supportsQwertySwipe
         val swipeLabel = if (swipeSupported) "Swipe" else "Swipe (QW)"

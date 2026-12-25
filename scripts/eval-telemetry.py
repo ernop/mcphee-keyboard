@@ -35,6 +35,7 @@ from typing import Callable, List, Optional
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, SCRIPT_DIR)
+import free_boards  # noqa: E402
 from word_evidence import EDITOR_EVENTS, correction_length_change, key_length_change, session_origin  # noqa: E402
 
 DEFAULT_MANIFEST_PATH = os.path.normpath(os.path.join(SCRIPT_DIR, "..", "eval", "layout-geometry.json"))
@@ -616,10 +617,19 @@ def analyze(
     revisions = in_origin(revisions)
     dictations = in_origin(dictations)
 
+    # Where the keys of a board without rows stand, the recording says itself. Its current revision is the one typed on last.
+    board_files = free_boards.files(conn)
+    typed_on_last = {r["qwerty_design"]: r["geometry_id"] for r in key_events if board_files and r["geometry_id"] in board_files}
+    for design_id, geometry_id in typed_on_last.items():
+        design_key_centers[design_id] = free_boards.design(board_files[geometry_id])["keys"]
+        geometry_ids[design_id] = geometry_id
+
     session_by_id = {r["id"]: r for r in sessions}
     sessions_with_keys = len({r["session_id"] for r in key_events})
     sessions_with_text = sum(1 for r in sessions if r["final_text"] and r["final_text"].strip())
-    if "meant_letter" in key_cols and "word_certainty" in voice_cols:
+    if table_exists(conn, "boards"):
+        schema_ver = 12
+    elif "meant_letter" in key_cols and "word_certainty" in voice_cols:
         schema_ver = 11
     elif "rule_json" in key_cols:
         schema_ver = 10

@@ -56,15 +56,18 @@ class TypedLetters private constructor(
     companion object {
         /**
          * The letters of [word], typed by [presses], one per letter ([TapStreamBuffer.pressesOf]), or none.
-         * Letters whose press is not known count as tapped, unless one of them is a letter no tap types:
-         * then they were put there as a word (a correction, a paste, another board) and are decided.
+         *
+         * Letters whose press is not known are decided where the letters on the screen follow the word ([lettersFollow]):
+         * no key letters are left standing there. As touched they count as tapped, unless one of them is a letter no tap
+         * types: then they were put there as a word (a correction, a paste).
          */
-        fun of(word: String, presses: List<TapStreamBuffer.Entry>, geometry: KeyGeometry): TypedLetters {
+        fun of(word: String, presses: List<TapStreamBuffer.Entry>, geometry: KeyGeometry, lettersFollow: Boolean): TypedLetters {
             check(presses.isEmpty() || presses.size == word.length) { "PRESSES_DO_NOT_MATCH_WORD" }
             val known = BooleanArray(word.length) { presses.isNotEmpty() && presses[it].isKnown }
             val chosen = BooleanArray(word.length) { presses.isNotEmpty() && presses[it].chosen }
             val whole = BooleanArray(word.length) { presses.isNotEmpty() && presses[it].whole }
-            val othersDecided = word.indices.any { !known[it] && geometry.isMergedChar(word[it]) && !geometry.isTapOnMergedKey(word[it]) }
+            val othersDecided = lettersFollow ||
+                word.indices.any { !known[it] && geometry.isMergedChar(word[it]) && !geometry.isTapOnMergedKey(word[it]) }
             val open = BooleanArray(word.length) {
                 geometry.isTapOnMergedKey(word[it]) && !chosen[it] && !whole[it] && (known[it] || !othersDecided)
             }

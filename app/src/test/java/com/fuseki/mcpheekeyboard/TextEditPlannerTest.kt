@@ -621,6 +621,19 @@ class TextEditPlannerTest {
         assertFalse(after!!.verifyAtExecution(liveCaret = 7, textBeforeCursor = "the the", nowMs = 1200L))
     }
 
+    /** Typed at once in text that the keyboard does not follow, so no caret of a key is known to be in flight. */
+    @Test
+    fun theLateReportsOfTheKeysPressedBeforeAFixKeepItsAnchor() {
+        // "one teh" was reported up to "one "; then teh -> "the " (caret 8).
+        val anchor = anchorAfterFix(preCaret = 7, deletedBefore = 3, inserted = "the ", lastReported = 4, inFlight = emptySet())
+        val reported = (5..7).fold(anchor) { then, caret -> checkNotNull(then.onSelectionUpdate(caret, caret, nowMs = 1100L)) { "caret $caret" } }
+        val settled = checkNotNull(reported.onSelectionUpdate(8, 8, nowMs = 1200L))
+        assertTrue(settled.verifyAtExecution(liveCaret = 8, textBeforeCursor = "one the ", nowMs = 1300L))
+        assertNull("a caret moved there later", settled.onSelectionUpdate(6, 6, nowMs = 1300L))
+        assertNull("a place where no key was pressed", anchor.onSelectionUpdate(2, 2, nowMs = 1100L))
+        assertNull("long after", anchor.onSelectionUpdate(6, 6, nowMs = 1700L))
+    }
+
     @Test
     fun theRevertRunsBeforeAnyReportOnlyAtTheFixsCaret() {
         // Before the editor reports the fix, only a read at its caret lets the revert run; the

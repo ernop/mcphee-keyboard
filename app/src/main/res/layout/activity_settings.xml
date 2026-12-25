@@ -392,6 +392,85 @@
             android:text="Auto-correct unambiguous typos on Space"
             android:textColor="@color/text_primary" />
 
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/spacing_small"
+            android:text="Letters while typing"
+            android:textColor="@color/text_secondary"
+            android:textSize="13sp" />
+
+        <RadioGroup
+            android:id="@+id/radioGroupLettersMergedKeys"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Several letters per key"
+                android:textColor="@color/text_primary" />
+
+            <RadioButton
+                android:id="@+id/radioLettersMergedKeysFollow"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:buttonTint="@color/secondary"
+                android:text="Follow the word"
+                android:textColor="@color/text_primary" />
+
+            <RadioButton
+                android:id="@+id/radioLettersMergedKeysTouched"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="@dimen/spacing_small"
+                android:buttonTint="@color/secondary"
+                android:text="As touched"
+                android:textColor="@color/text_primary" />
+        </RadioGroup>
+
+        <RadioGroup
+            android:id="@+id/radioGroupLettersSingleKeys"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="One letter per key"
+                android:textColor="@color/text_primary" />
+
+            <RadioButton
+                android:id="@+id/radioLettersSingleKeysFollow"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:buttonTint="@color/secondary"
+                android:text="Follow the word"
+                android:textColor="@color/text_primary" />
+
+            <RadioButton
+                android:id="@+id/radioLettersSingleKeysTouched"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="@dimen/spacing_small"
+                android:buttonTint="@color/secondary"
+                android:text="As touched"
+                android:textColor="@color/text_primary" />
+        </RadioGroup>
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Follow the word: each letter is read with the whole word so far, and one that stands there already can change. Only with auto-correct on; with one letter per key, only on a phone held upright."
+            android:textColor="@color/text_secondary"
+            android:textSize="12sp" />
+
         <CheckBox
             android:id="@+id/checkHonorAppNoSuggestions"
             android:layout_width="match_parent"

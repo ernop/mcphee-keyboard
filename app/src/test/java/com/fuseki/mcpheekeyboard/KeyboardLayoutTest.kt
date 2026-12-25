@@ -103,7 +103,7 @@ class KeyboardLayoutTest {
         }
 
         // Every field can be left by its action and corrected, whichever board it brings up.
-        val fieldBoards = PrefsStore.QwertyDesign.entries.map { it.name to KeyboardLayout.QWERTY.getRows(false, it) } +
+        val fieldBoards = PrefsStore.QwertyDesign.entries.map { it.id to KeyboardLayout.QWERTY.getRows(false, it) } +
             (KeyboardLayout.entries - KeyboardLayout.QWERTY).map { it.name to it.getRows(false) }
         for ((name, rows) in fieldBoards) {
             assertEquals("$name Enter", 1, rows.flatten().count { it.code == KeyCode.ENTER })
@@ -355,30 +355,30 @@ class KeyboardLayoutTest {
             for (includeNum in listOf(false, true)) {
                 val rows = KeyboardLayout.QWERTY.getRows(includeNumberRow = includeNum, qwertyDesign = design)
                 val expectedRowCount = expectedBaseRowCount + if (includeNum) 1 else 0
-                assertEquals("${design.name} (num=$includeNum) row count", expectedRowCount, rows.size)
+                assertEquals("${design.id} (num=$includeNum) row count", expectedRowCount, rows.size)
                 for ((rIdx, row) in rows.withIndex()) {
                     val sum = row.sumOf { it.width.toDouble() }
                     val isNumRow = includeNum && ((design == PrefsStore.QwertyDesign.QWERTY_NAV && rIdx == 1) ||
                         (design != PrefsStore.QwertyDesign.QWERTY_NAV && rIdx == 0))
                     val expectedSum = if (isNumRow) 10.0 else expectedRowWeight
-                    assertEquals("${design.name} (num=$includeNum) row $rIdx weight sum", expectedSum, sum, 1e-3)
+                    assertEquals("${design.id} (num=$includeNum) row $rIdx weight sum", expectedSum, sum, 1e-3)
                 }
                 val flat = rows.flatten().filter { !it.isSpacer }
                 val letters = flat.flatMap { it.representedLetters().toList() }.toSet()
-                assertEquals("${design.name} missing alphabet letters", alphabet, letters)
-                assertTrue("${design.name} needs Shift", flat.any { it.code == KeyCode.SHIFT })
-                assertTrue("${design.name} needs Backspace", flat.any { it.code == KeyCode.DELETE })
-                assertTrue("${design.name} needs Del", flat.any { it.code == KeyCode.FORWARD_DELETE })
-                assertTrue("${design.name} needs Space", flat.any { it.code == KeyCode.SPACE })
-                assertTrue("${design.name} needs Enter", flat.any { it.code == KeyCode.ENTER })
+                assertEquals("${design.id} missing alphabet letters", alphabet, letters)
+                assertTrue("${design.id} needs Shift", flat.any { it.code == KeyCode.SHIFT })
+                assertTrue("${design.id} needs Backspace", flat.any { it.code == KeyCode.DELETE })
+                assertTrue("${design.id} needs Del", flat.any { it.code == KeyCode.FORWARD_DELETE })
+                assertTrue("${design.id} needs Space", flat.any { it.code == KeyCode.SPACE })
+                assertTrue("${design.id} needs Enter", flat.any { it.code == KeyCode.ENTER })
 
                 if (design.hasTopLevelNav) {
                     for (arrow in listOf(KeyCode.LEFT, KeyCode.RIGHT, KeyCode.UP, KeyCode.DOWN)) {
-                        assertTrue("${design.name} must expose $arrow top-level", flat.any { it.code == arrow })
+                        assertTrue("${design.id} must expose $arrow top-level", flat.any { it.code == arrow })
                     }
                     if (!design.isCombinableSeries) {
                         val shiftKey = flat.first { it.code == KeyCode.SHIFT }
-                        assertTrue("${design.name} Shift should be <= 1.0u, got ${shiftKey.width}", shiftKey.width <= 1.0f + 1e-4f)
+                        assertTrue("${design.id} Shift should be <= 1.0u, got ${shiftKey.width}", shiftKey.width <= 1.0f + 1e-4f)
                     }
                 }
             }
@@ -386,8 +386,8 @@ class KeyboardLayoutTest {
             // KeyGeometry must produce finite coordinates for all 26 letters
             val geom = KeyboardLayout.computeKeyGeometry(design)
             for (i in 0 until 26) {
-                assertTrue("${design.name} keyX[$i] finite", geom.keyX(i).isFinite())
-                assertTrue("${design.name} keyY[$i] finite", geom.keyY(i).isFinite())
+                assertTrue("${design.id} keyX[$i] finite", geom.keyX(i).isFinite())
+                assertTrue("${design.id} keyY[$i] finite", geom.keyY(i).isFinite())
             }
         }
 

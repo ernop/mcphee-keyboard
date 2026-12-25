@@ -23,8 +23,9 @@ fitting = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(fitting)
 
 
-def options(right, *evidence):
-    return fitting.Options([value for one in evidence for value in one], right, len(evidence))
+def options(right, *evidence, leads=None):
+    """Words with this evidence; without `leads` each but the first needs one of 1."""
+    return fitting.Options([value for one in evidence for value in one], leads or [0.0] + [1.0] * (len(evidence) - 1), right)
 
 
 class TheWeightsTest(unittest.TestCase):
@@ -64,9 +65,18 @@ class TheWeightsTest(unittest.TestCase):
             self.assertAlmostEqual(weight, with_both, delta=0.3)
 
     def test_the_typed_letters_stay_unless_another_word_leads(self):
-        word = options([1], [1.0], [1.9], [1.7])
-        self.assertEqual(0, word.choice([1.0], lead=1.0))
-        self.assertEqual(1, word.choice([1.0], lead=0.5))
+        def choice(numbers, *leads):
+            return options([1], *([0.0] for _ in numbers), leads=leads).choice(numbers)
+        self.assertEqual(0, choice([1.0, 1.9, 1.7], 0.0, 1.0, 1.0))
+        self.assertEqual(1, choice([1.0, 2.1, 1.7], 0.0, 1.0, 1.0))
+        self.assertEqual(2, choice([1.0, 1.9, 1.1], 0.0, 1.0, 0.0), "a word with the same letters needs none")
+        # Two words that miss only their Space are written though the letters are a little ahead, but they are no likelier than
+        # another word for that.
+        self.assertEqual(1, choice([1.0, 0.1, -0.5], 0.0, -1.0, 1.0))
+        self.assertEqual(0, choice([1.0, -0.1, -0.5], 0.0, -1.0, 1.0))
+        self.assertEqual(0, choice([1.0, 0.1, 0.5], 0.0, -1.0, 1.0))
+        self.assertEqual(1, choice([9.0, 0.1], math.inf, 1.0), "a letter that never stays")
+        self.assertEqual(0, choice([9.0], math.inf), "and there is no other word")
 
 
 class ThePressesAndOddsTest(unittest.TestCase):
@@ -127,6 +137,7 @@ class TheWholeRunTest(test_replay_space.RecordingTest):
         self.file.write_text(json.dumps(self.rule), encoding="utf-8")
         self.names = list(self.rule["weights"]["one letter on each key"])
         self.asked = []
+        self.shown = {}  # what the app reads in the presses of a word, where it is not what was touched
         for day in range(5):  # on one kind of board, and the first two also on the other
             self.phone.open(at=START + day * 24 * HOUR).type("we glimmerbox teh ").corrects("teh", "the").type("quolp ", off=(0.2, 0.1))
             if day < 2:
@@ -141,16 +152,27 @@ class TheWholeRunTest(test_replay_space.RecordingTest):
                 line = json.loads(line)
                 rule, typed = line.get("rule", rule), typed + line.get("typed", [])
             self.asked.append(rule)
+            def numbers(words, typed):
+                evidence = [dict(touch=0.0 if text == typed else -4.0, odds={"teh": -20.0, "quilt": 5.0}.get(text, -5.0),
+                                 typed=float(text == typed)) for text in words]
+                return [one.get(name, 0.0) for one in evidence for name in self.names]
+
+            def leads(words):
+                return [0.0] + [self.rule["lead"]] * (len(words) - 1)
+
             of = {}
             for word in typed:
-                words = [word["word"], *(["the"] if word["word"] == "teh" else [])]
-                evidence = [dict(touch=0.0 if i == 0 else -4.0, odds=-20.0 if word["word"] == "teh" and i == 0 else -5.0,
-                                 typed=float(i == 0)) for i in range(len(words))]
+                text = word["word"]
+                words = [text, *(["the"] if text == "teh" else [])]
                 of[word["id"]] = {
-                    "written": (written or {}).get(word["word"], words[-1]), "row": [], "known": True, "previous": "",
+                    "written": (written or {}).get(text, words[-1]), "row": [], "known": True, "previous": "",
                     "centers": [DESIGNS["classic"]["keys"].get(letter, [0, 0]) for letter in "abcdefghijklmnopqrstuvwxyz"],
-                    "candidates": words, "evidence": [one.get(name, 0.0) for one in evidence for name in self.names],
-                    "estimates": [0.4, 0.2, 0.1, 0.1, 0.1, 0.1]}
+                    "candidates": words, "evidence": numbers(words, text), "leads": leads(words), "estimates": [0.4, 0.2, 0.1, 0.1, 0.1, 0.0, 0.1],
+                    "read": [text], "writtenAsRead": words[-1]}
+                if text in self.shown:
+                    shown = self.shown[text], *words
+                    of[word["id"]].update(read=[shown[0]], writtenAsRead=(written or {}).get(shown[0], shown[0]),
+                                          candidatesAsRead=shown, evidenceAsRead=numbers(shown, text), leadsAsRead=leads(shown))
             return fitting.replay.Answers(of, self.names, list(self.rule["odds"]))
 
         printed = io.StringIO()
@@ -168,7 +190,8 @@ class TheWholeRunTest(test_replay_space.RecordingTest):
         self.assertEqual({part: set(self.rule[part]) for part in ("spread", "odds")}, {part: set(rule[part]) for part in ("spread", "odds")})
         self.assertEqual({keys: set(self.names) for keys in self.rule["weights"]}, {keys: set(known) for keys, known in rule["weights"].items()})
         self.assertEqual(set(self.rule), set(rule))
-        self.assertEqual((self.rule["lead"], self.rule["strayPresses"]), (rule["lead"], rule["strayPresses"]))
+        for chosen in ("lead", "strayPresses", "whileTyping"):
+            self.assertEqual(self.rule[chosen], rule[chosen])
         self.assertEqual({"by": "scripts/fit-meant-word.py", "days": {
             "one letter on each key": {"from": "2026-12-20", "to": "2026-12-24"},
             "several letters on a key": {"from": "2026-12-20", "to": "2026-12-21"},
@@ -185,10 +208,25 @@ class TheWholeRunTest(test_replay_space.RecordingTest):
         for word in ("glimmerbox", "quolp", "teh"):
             self.assertNotIn(word, printed)
 
+    def test_the_letters_that_are_read_are_judged_by_the_same_weights(self):
+        def wrong(printed):
+            """By screen, the words that come out wrong in each row for the boards with one letter per key."""
+            touched, read = printed.partition("Several letters")[0].split(" The letters ")[1:]
+            return [[int(row[48:].split()[1]) for row in part.splitlines() if "%" in row] for part in (touched, read)]
+        self.assertEqual([[0, 0, 0, 0]] * 2, wrong(self.run_script("--later", "2026-12-23")[1]))
+        # `quolp` was meant each time, and the evidence speaks for what stands there in its place.
+        self.shown = {"quolp": "quilt"}
+        rule, printed = self.run_script("--later", "2026-12-23")
+        self.assertEqual([[0, 0, 0, 0], [5, 5, 2, 5]], wrong(printed))
+        self.shown = {}
+        self.assertEqual(self.run_script("--later", "2026-12-23")[0], rule, "the weights come from what was touched")
+
     def test_evidence_that_does_not_give_what_space_writes_stops_the_run(self):
         before = self.file.read_text(encoding="utf-8")
-        with self.assertRaisesRegex(SystemExit, "EVIDENCE_DOES_NOT_GIVE_WHAT_SPACE_WRITES session 1 at"):
-            self.run_script(written={"teh": "teh"})
+        self.shown = {"quolp": "quilt"}
+        for other in ({"teh": "teh"}, {"quilt": "quolp"}):
+            with self.assertRaisesRegex(SystemExit, "EVIDENCE_DOES_NOT_GIVE_WHAT_SPACE_WRITES session 1 at"):
+                self.run_script(written=other)
         self.assertEqual(before, self.file.read_text(encoding="utf-8"))
 
 

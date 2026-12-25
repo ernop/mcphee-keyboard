@@ -156,17 +156,21 @@ class ComposingAndWriterReturnTest {
             state.observeEditorCandidates(compStart, compEnd, noPendingEchoes = true)
     }
 
+    /** One letter more, and those before it stay. */
+    private fun ComposingWordState.type(ic: InputConnection, letter: Char, canStartFresh: Boolean): Boolean =
+        write(ic, replaced = 0, letter.toString(), canStartFresh)
+
     @Test
     fun composingWordTypesReplacesAtomicallyAndBackspacesCleanly() {
         val editor = FakeEditor("say ")
         val state = ComposingWordState()
 
         // Type "tye" using setComposingText, each write reported back before the next key.
-        assertTrue(state.appendChar(editor.ic, 't', canStartFresh = true))
+        assertTrue(state.type(editor.ic, 't', canStartFresh = true))
         editor.report(state)
-        assertTrue(state.appendChar(editor.ic, 'y', canStartFresh = false))
+        assertTrue(state.type(editor.ic, 'y', canStartFresh = false))
         editor.report(state)
-        assertTrue(state.appendChar(editor.ic, 'e', canStartFresh = false))
+        assertTrue(state.type(editor.ic, 'e', canStartFresh = false))
         editor.report(state)
 
         assertTrue(state.isActive)
@@ -186,7 +190,7 @@ class ComposingAndWriterReturnTest {
         editor.report(state)
 
         // Re-type 'e' and atomically replace composing span with "the " in one commitText call
-        assertTrue(state.appendChar(editor.ic, 'e', canStartFresh = false))
+        assertTrue(state.type(editor.ic, 'e', canStartFresh = false))
         editor.report(state)
         assertTrue(state.commitReplacement(editor.ic, "the "))
         assertFalse(state.isActive)
@@ -197,12 +201,49 @@ class ComposingAndWriterReturnTest {
         assertEquals(0, editor.deleteSurroundingCalls)
     }
 
+    /** A letter more shows what the word is, and an earlier one changes with it, in one write. */
+    @Test
+    fun earlierLettersOfTheSpanChangeWithTheNewOne() {
+        val editor = FakeEditor("say ")
+        val state = ComposingWordState()
+        assertTrue(state.type(editor.ic, 'p', canStartFresh = true))
+        editor.report(state)
+        assertTrue(state.write(editor.ic, replaced = 1, "ov", canStartFresh = false))
+        assertEquals("say ov", editor.text)
+        assertEquals("ov", state.text)
+        assertEquals(4 to 6, editor.compStart to editor.compEnd)
+        assertEquals(2, editor.setComposingCalls)
+        assertEquals("nothing else is written", 0, editor.commitTextCalls + editor.deleteSurroundingCalls)
+        editor.report(state)
+        assertTrue("the span of the new letters is the one that is owned", state.matchesWord("ov"))
+        // Before the editor has reported it, or without a span, the word is changed another way.
+        assertTrue(state.type(editor.ic, 'e', canStartFresh = false))
+        assertFalse(state.write(editor.ic, replaced = 1, "er", canStartFresh = false))
+        assertEquals("the word stands as it did, in no span", listOf("say ove", -1, false), listOf(editor.text, editor.compStart, state.isActive))
+        assertFalse(state.write(editor.ic, replaced = 1, "er", canStartFresh = true))
+        assertEquals("say ove", editor.text)
+    }
+
+    /** The editor says no to the changed word, and the one before stays without a span for the next key to write over. */
+    @Test
+    fun aRefusedChangeLeavesTheWordAsItStood() {
+        val editor = FakeEditor()
+        val state = ComposingWordState()
+        assertTrue(state.type(editor.ic, 'p', canStartFresh = true))
+        editor.report(state)
+        editor.rejectSetComposing = true
+        assertFalse(state.write(editor.ic, replaced = 1, "ov", canStartFresh = false))
+        assertEquals(listOf("p", -1, false), listOf(editor.text, editor.compStart, state.isActive))
+        assertTrue(editor.ic.commitText("v", 1))
+        assertEquals("pv", editor.text)
+    }
+
     @Test
     fun aWordCorrectedAtALineBreakGivesItsLettersBack() {
         val editor = FakeEditor("well ")
         val state = ComposingWordState()
         "dont".forEachIndexed { i, ch ->
-            assertTrue(state.appendChar(editor.ic, ch, canStartFresh = i == 0))
+            assertTrue(state.type(editor.ic, ch, canStartFresh = i == 0))
             editor.report(state)
         }
         val typedTo = editor.selEnd
@@ -229,7 +270,7 @@ class ComposingAndWriterReturnTest {
         val editor = FakeEditor()
         val state = ComposingWordState()
 
-        assertTrue(state.appendChar(editor.ic, 'a', canStartFresh = true))
+        assertTrue(state.type(editor.ic, 'a', canStartFresh = true))
         assertEquals("a", editor.text)
         assertEquals(0, editor.compStart)
         assertEquals(1, editor.compEnd)
@@ -250,9 +291,9 @@ class ComposingAndWriterReturnTest {
         val editor = FakeEditor()
         val state = ComposingWordState()
 
-        assertTrue(state.appendChar(editor.ic, 'c', canStartFresh = true))
+        assertTrue(state.type(editor.ic, 'c', canStartFresh = true))
         editor.report(state)
-        assertTrue(state.appendChar(editor.ic, 'a', canStartFresh = false))
+        assertTrue(state.type(editor.ic, 'a', canStartFresh = false))
         assertEquals("ca", editor.text)
 
         // Long-pressing 'r' or tapping '-' must finish composing before committing
@@ -262,7 +303,7 @@ class ComposingAndWriterReturnTest {
         assertEquals("car", editor.text)
 
         // Appending to an already-committed word must NOT start a partial composing span
-        assertFalse(state.appendChar(editor.ic, 's', canStartFresh = false))
+        assertFalse(state.type(editor.ic, 's', canStartFresh = false))
         assertFalse(state.isActive)
         assertTrue(editor.ic.commitText("s", 1))
         assertEquals("cars", editor.text)
@@ -274,13 +315,13 @@ class ComposingAndWriterReturnTest {
         editor.dropComposingSilently = true
         val state = ComposingWordState()
 
-        assertTrue(state.appendChar(editor.ic, 't', canStartFresh = true))
+        assertTrue(state.type(editor.ic, 't', canStartFresh = true))
         assertEquals("t", editor.text)
         assertEquals(-1, editor.compStart)
 
         // Once the editor reports (-1, -1), the word is no longer sent again.
         editor.report(state)
-        assertFalse(state.appendChar(editor.ic, 'h', canStartFresh = false))
+        assertFalse(state.type(editor.ic, 'h', canStartFresh = false))
         assertFalse(state.isActive)
         assertTrue(editor.ic.commitText("h", 1))
         assertEquals("th", editor.text)
@@ -291,13 +332,13 @@ class ComposingAndWriterReturnTest {
     fun aLateReportWithoutTheSpanLosesNoLetter() {
         fun oneLetter() = FakeEditor() to ComposingWordState()
         val late: (FakeEditor, ComposingWordState) -> Unit = { editor, state ->
-            assertTrue(state.appendChar(editor.ic, 'o', canStartFresh = true))
+            assertTrue(state.type(editor.ic, 'o', canStartFresh = true))
             state.observeEditorCandidates(-1, -1, noPendingEchoes = true)
             assertFalse(state.ownsSpan)
         }
         val (editor, state) = oneLetter()
         late(editor, state)
-        assertFalse(state.appendChar(editor.ic, 'n', canStartFresh = false))
+        assertFalse(state.type(editor.ic, 'n', canStartFresh = false))
         assertTrue(editor.ic.commitText("n", 1))
         assertEquals("the letter before it stays", "on", editor.text)
 
@@ -311,7 +352,7 @@ class ComposingAndWriterReturnTest {
         val (kept, owned) = oneLetter()
         late(kept, owned)
         kept.report(owned)
-        assertTrue(owned.appendChar(kept.ic, 'n', canStartFresh = false))
+        assertTrue(owned.type(kept.ic, 'n', canStartFresh = false))
         assertEquals("on", kept.text)
         assertEquals(0 to 2, kept.compStart to kept.compEnd)
     }
@@ -321,10 +362,10 @@ class ComposingAndWriterReturnTest {
         val editor = FakeEditor()
         val state = ComposingWordState()
 
-        assertTrue(state.appendChar(editor.ic, 'a', canStartFresh = true))
+        assertTrue(state.type(editor.ic, 'a', canStartFresh = true))
         editor.report(state)
         editor.rejectSetComposing = true
-        assertFalse(state.appendChar(editor.ic, 'b', canStartFresh = false))
+        assertFalse(state.type(editor.ic, 'b', canStartFresh = false))
         assertFalse(state.isActive)
         assertEquals("a", editor.text)
         assertEquals(-1, editor.compStart)
@@ -335,9 +376,9 @@ class ComposingAndWriterReturnTest {
         // The editor drops each span as it is written, and the next key arrives before any report.
         val editor = FakeEditor().apply { dropComposingSilently = true }
         val state = ComposingWordState()
-        assertTrue(state.appendChar(editor.ic, 'a', canStartFresh = true))
+        assertTrue(state.type(editor.ic, 'a', canStartFresh = true))
         assertFalse(state.ownsSpan)
-        assertFalse(state.appendChar(editor.ic, 'b', canStartFresh = false))
+        assertFalse(state.type(editor.ic, 'b', canStartFresh = false))
         assertFalse(state.isActive)
         assertTrue(editor.ic.commitText("b", 1))
         assertEquals("ab", editor.text)
@@ -345,13 +386,13 @@ class ComposingAndWriterReturnTest {
         // Contrast: a report of the span for the latest write lets the buffer be sent again.
         val kept = FakeEditor()
         val owned = ComposingWordState()
-        assertTrue(owned.appendChar(kept.ic, 'a', canStartFresh = true))
+        assertTrue(owned.type(kept.ic, 'a', canStartFresh = true))
         // A report from before the latest write proves nothing.
         owned.observeEditorCandidates(0, 1, noPendingEchoes = false)
         assertFalse(owned.ownsSpan)
         kept.report(owned)
         assertTrue(owned.ownsSpan)
-        assertTrue(owned.appendChar(kept.ic, 'b', canStartFresh = false))
+        assertTrue(owned.type(kept.ic, 'b', canStartFresh = false))
         assertEquals("ab", kept.text)
         assertEquals(0 to 2, kept.compStart to kept.compEnd)
         // A span of another length is not the one this state wrote.
@@ -364,9 +405,9 @@ class ComposingAndWriterReturnTest {
     fun anUnconfirmedSpanIsFinishedBeforeBackspaceOrReplacement() {
         val editor = FakeEditor()
         val state = ComposingWordState()
-        assertTrue(state.appendChar(editor.ic, 'o', canStartFresh = true))
+        assertTrue(state.type(editor.ic, 'o', canStartFresh = true))
         editor.report(state)
-        assertTrue(state.appendChar(editor.ic, 'f', canStartFresh = false))
+        assertTrue(state.type(editor.ic, 'f', canStartFresh = false))
         // No report yet: Backspace runs as a plain deletion after the span is finished.
         assertNull(state.backspace(editor.ic))
         assertFalse(state.isActive)
@@ -380,9 +421,9 @@ class ComposingAndWriterReturnTest {
     fun anIgnoredReplacementLeavesNoSpanForTheNextKeyToOverwrite() {
         val editor = FakeEditor()
         val state = ComposingWordState()
-        assertTrue(state.appendChar(editor.ic, 'c', canStartFresh = true))
+        assertTrue(state.type(editor.ic, 'c', canStartFresh = true))
         editor.report(state)
-        assertTrue(state.appendChar(editor.ic, 'a', canStartFresh = false))
+        assertTrue(state.type(editor.ic, 'a', canStartFresh = false))
         editor.report(state)
         // The editor accepts the commit but changes nothing.
         editor.discardWritesSilently = true
@@ -398,9 +439,9 @@ class ComposingAndWriterReturnTest {
     fun aRejectedComposingBackspaceKeepsTheWordAndFinishesTheSpan() {
         val editor = FakeEditor()
         val state = ComposingWordState()
-        assertTrue(state.appendChar(editor.ic, 'a', canStartFresh = true))
+        assertTrue(state.type(editor.ic, 'a', canStartFresh = true))
         editor.report(state)
-        assertTrue(state.appendChar(editor.ic, 'b', canStartFresh = false))
+        assertTrue(state.type(editor.ic, 'b', canStartFresh = false))
         editor.report(state)
         editor.rejectSetComposing = true
         assertEquals(false, state.backspace(editor.ic))

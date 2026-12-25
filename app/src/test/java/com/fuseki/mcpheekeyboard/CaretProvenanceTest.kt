@@ -70,7 +70,7 @@ class CaretProvenanceTest {
         assertFalse(text.contains("fieldEdits.edited()"))
         // A selection the keyboard did not make or expect advances the generation the checks compare.
         val update = body(text, "override fun onUpdateSelection(")
-        val unqueued = update.indexOf("recordUnqueuedSelection(newSelStart, newSelEnd)\n            composingWord.finish")
+        val unqueued = update.indexOf("recordUnqueuedSelection(oldSelStart, newSelStart, newSelEnd, candidatesStart, candidatesEnd)\n            composingWord.finish")
         assertTrue(unqueued >= 0 && update.indexOf("inputGeneration++", unqueued) > unqueued)
         val refresh = body(text, "private suspend fun runSuggestionRefresh()")
         val mark = refresh.indexOf("fieldEdits.mark()")

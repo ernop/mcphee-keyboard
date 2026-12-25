@@ -43,10 +43,25 @@ class EditingRowTest {
         )
     }
 
-    /** Digits bring no suggestions, whose refresh would tell that the field is not empty any more. */
+    /** Digits and a line break bring no suggestions, whose refresh would tell that the field is not empty any more. What was selected is gone with it. */
     @Test fun textThatWasPutInIsKnownAtOnce() {
-        assertTrue("if (accepted) currentFieldLooksEmpty = false" in ServiceSource.function("onTextPutIn"))
-        val typed = ServiceSource.function("onKeyPress").substringAfter("commitTextWithUndoClear(ic, text)")
+        val known = ServiceSource.function("onWritten").substringAfter("if (!accepted) return\n")
+        val broken = ServiceSource.function("performEnter").substringAfter("enterApplied = ic.commitText(\"\\n\", 1)\n")
+        for (fact in listOf("currentFieldLooksEmpty = false", "hasSelection = false")) assertTrue(fact, fact in known && fact in broken)
+        val typed = ServiceSource.function("typeText").substringAfter("putInAsTouched(ic, text, letter)")
         assertTrue(Regex("""cursorWordContext = null\n\s*clearActiveSuggestions\(\)\n\s*renderStrip\(\)""").containsMatchIn(typed))
+    }
+
+    /** The app can still report a selection from before the edit, as that of all the text which Clear took out. */
+    @Test fun whatAnEditOfThisRowLeftSelectedIsKnownAtOnce() {
+        val edits = ServiceSource.function("onEditCommand")
+        for (left in listOf("ALL && outcome == EditOutcome.APPLIED -> hasSelection = true",
+            "CUT && outcome == EditOutcome.APPLIED -> hasSelection = false", "PASTE && outcome == EditOutcome.DISPATCHED -> hasSelection = false")) {
+            assertTrue(left, "command == EditCommand.$left" in edits)
+        }
+        assertTrue(
+            "an Undo can bring a selection back",
+            "if (outcome == EditOutcome.APPLIED) hasSelection = record.restoreCaretStart != record.restoreCaretEnd" in ServiceSource.function("undoCurrent"),
+        )
     }
 }

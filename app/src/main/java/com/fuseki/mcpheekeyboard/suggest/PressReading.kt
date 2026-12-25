@@ -14,10 +14,9 @@ internal class PressReading(typed: String, presses: List<TapStreamBuffer.Entry>,
     /** The best of these for each press, or 0 where that is more: no reading gains more from the press. */
     val best = FloatArray(size)
 
-    /** The presses that may have been meant for the Space: low on the board, or not known and in the lowest row. */
+    /** The presses that may have been meant for the Space ([TouchChances.mayMeanSpace]). */
     val aboveSpace = BooleanArray(size)
 
-    /** Letters that were picked, or came with a whole word, are the ones meant. */
     private val certain = BooleanArray(size)
 
     init {
@@ -28,8 +27,8 @@ internal class PressReading(typed: String, presses: List<TapStreamBuffer.Entry>,
             if (letter !in 'a'..'z') continue
             val press = presses.getOrNull(at)
             val row = i * 26
-            aboveSpace[i] = touches.isAboveSpace(press?.point?.y ?: touches.keyY(letter))
-            if (press != null && (press.chosen || press.whole)) {
+            aboveSpace[i] = touches.mayMeanSpace(letter, press?.point)
+            if (press != null && press.isCertain) {
                 certain[i] = true
                 aboveSpace[i] = false
                 fit.fill(IMPOSSIBLE, row, row + 26)
@@ -37,7 +36,8 @@ internal class PressReading(typed: String, presses: List<TapStreamBuffer.Entry>,
             } else if (press?.point != null) {
                 touches.ofPoint(press.point, fit, row)
             } else {
-                touches.ofKey(letter, fit, row)
+                // Its place is forgotten. The letter that the keyboard read there says more than the key.
+                touches.ofKey(press?.ch?.lowercaseChar() ?: letter, fit, row)
             }
             for (k in row until row + 26) if (fit[k] > best[i]) best[i] = fit[k]
             i++

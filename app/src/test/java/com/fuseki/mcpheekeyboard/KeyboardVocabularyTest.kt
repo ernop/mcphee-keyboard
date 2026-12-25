@@ -2,10 +2,12 @@ package com.fuseki.mcpheekeyboard
 
 import com.fuseki.mcpheekeyboard.mcphee.HunspellDictionary
 import com.fuseki.mcpheekeyboard.mcphee.McPheeSpec
+import com.fuseki.mcpheekeyboard.suggest.OneLetterWords
 import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
 import com.fuseki.mcpheekeyboard.swipe.LexiconConstants
 import com.fuseki.mcpheekeyboard.swipe.LexiconFilter
 import com.fuseki.mcpheekeyboard.swipe.LexiconWordTier
+import com.fuseki.mcpheekeyboard.swipe.ListedWords
 import com.fuseki.mcpheekeyboard.swipe.SwipeBigramTable
 import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
@@ -14,6 +16,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.nio.file.Files
+import java.nio.file.Path
 
 class KeyboardVocabularyTest {
     private val publicWords = """
@@ -110,6 +114,18 @@ class KeyboardVocabularyTest {
         assertTrue(tap.suggest("anthropi").any { it.word == "Anthropic" })
     }
 
+    /** What the other tests give the suggester has to reach it in the app too, whose start needs Android. */
+    @Test
+    fun theAppGivesTheSuggesterItsRuleAndItsOwnLists() {
+        val start = Files.readString(Path.of("src/main/java/com/fuseki/mcpheekeyboard/swipe/SwipeEngineHolder.kt"))
+        for (step in listOf(
+            "val rule = MeantWordRule.parse(ownAsset(MeantWordRule.ASSET))",
+            "val webList = LexiconConstants.parseWordList(ownAsset(LexiconConstants.WEB_LIST))",
+            "val oneLetterWords = OneLetterWords.parse(ownAsset(OneLetterWords.ASSET))",
+            "TapWordSuggester.fromParsed(listedWords, lexiconFilter, rule, webList, oneLetterWords, commonNames)",
+        )) assertTrue(step, step in start)
+    }
+
     @Test
     fun unrankedCasedWordsKeepDisplayAndRespectLowercaseAndNoSuggest() {
         val dict = HunspellDictionary.parse("NOSUGGEST !", """
@@ -126,7 +142,7 @@ class KeyboardVocabularyTest {
         assertEquals(LexiconWordTier.NO_SUGGEST, filter.classify("secretbrand"))
         assertEquals(LexiconWordTier.STANDARD, filter.classify("lumen"))
         val local = TapWordSuggester.fromParsed(
-            listOf("lumen", "hidden"), SwipeBigramTable.parse(""), filter, TestLexiconAssets.meantWordRule,
+            ListedWords(listOf("lumen", "hidden"), SwipeBigramTable.parse("")), filter, TestLexiconAssets.meantWordRule, webList = emptyList(), OneLetterWords.parse(""),
         )
         assertTrue(local.isKnownWord("XYZ"))
         assertTrue(local.isKnownWord("secretbrand"))

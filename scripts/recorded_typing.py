@@ -26,16 +26,19 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Counter, Dict, Iterable, List, NamedTuple, Optional, Tuple
 
+import free_boards
 import message_revisions
 import word_evidence
 
 LETTERS = frozenset(string.ascii_letters)
 WORD_CHARS = LETTERS | {"'", "\u2019"}
-CHECKED_BOUNDARIES = frozenset(" .,!?;:")  # Space and AUTO_CORRECT_PUNCTUATION: the keys that check the word
+CHECKED_BOUNDARIES = frozenset(" .,!?;:")  # Space and AUTO_CORRECT_PUNCTUATION: the keys that check the word everywhere
 # WordEnd.Enter: from this build on Enter checks the word before it as Space does, but not in the fields for addresses. Since the
 # same build a mark from a popup checks the word too, letters typed directly in front of another word are a word of their own,
 # a key that ended no word names none, and a Backspace is recorded before the correction that it takes back, not after it.
 ENTER_CHECKS_FROM = 440  # git rev-list --count HEAD
+# KeyboardService.endsWord: from this build on every mark checks the word before it where keys carry several letters.
+EVERY_MARK_CHECKS_FROM = 516
 ADDRESS_FIELDS = frozenset({0x11, 0x21, 0xD1})  # InputType: text that is a web address or an e-mail address
 KEPT_BEFORE_CARET = 64  # TypingShadow.TAIL_CHARS
 MAX_ACTIVE_WORD = 24  # TapWordSuggester.MAX_ACTIVE_WORD_CHARS
@@ -60,10 +63,12 @@ def joins_run_to_token(ch: str) -> bool:
 
 
 class Board:
-    """The keys of one layout as one build painted them, from its eval/layout-geometry.json."""
+    """The keys of one layout as one build painted them, in the form of eval/layout-geometry.json, or of a board without rows
+    (`free_boards.design`)."""
 
     def __init__(self, name: str, design: dict):
         self.name, self.design = name, design
+        self.apart = design.get("apart", 1.0)
         self.center = {ch: (float(x), float(y)) for ch, (x, y) in design["keys"].items()}
         groups = design["mergedGroups"]
         self.shared = {ch for ch in self.center if len(groups.get(ch, "")) > 1}  # letters on a key with several
@@ -76,7 +81,7 @@ class Board:
         if self.key[typed] == self.key[meant]:
             return 0.0
         (x1, y1), (x2, y2) = self.center[typed], self.center[meant]
-        return 0.5 if (x1 - x2) ** 2 + (y1 - y2) ** 2 <= 1.7 ** 2 else 1.0
+        return 0.5 if (x1 - x2) ** 2 + (y1 - y2) ** 2 <= (1.7 * self.apart) ** 2 else 1.0
 
     def slips(self, typed: str, word: str) -> List[float]:
         """What it takes to have pressed `typed` for each beginning of `word`, shortest first: 0 for a
@@ -353,6 +358,12 @@ def without_places(presses: List[Press]) -> List[Press]:
     return [replace(press, x=None, y=None) for press in presses]
 
 
+def from_another_board(presses: List[Press]) -> List[Press]:
+    """Presses on a board that is no longer in use: a letter with a key of its own there is as certain as a picked one."""
+    return [replace(press, x=None, y=None, chosen=press.chosen or press.typed and press.ch.lower() not in press.board.shared)
+            for press in presses]
+
+
 class PressBuffer:
     """TapStreamBuffer: the presses behind the letters before the caret, also those before the last Spaces.
     When the caret leaves a word, it is kept how its letters got there until the caret comes back: with their
@@ -368,7 +379,7 @@ class PressBuffer:
         self.presses = (self.presses + [press])[-STREAM_CAPACITY:]
 
     def add_space(self) -> None:
-        self._keep(self._letters())
+        self._keep(self._typed_here())
         self.unread = []
         self.add(Press(" ", None, None, 0, 0))
 
@@ -386,16 +397,17 @@ class PressBuffer:
 
     def forget_places(self) -> None:
         """The letters are typed on another board from now on, whose keys lie elsewhere."""
-        self.presses, self.after_caret = without_places(self.presses), without_places(self.after_caret)
-        self.kept = {text: without_places(word) for text, word in self.kept.items()}
+        self.presses, self.after_caret = from_another_board(self.presses), from_another_board(self.after_caret)
+        self.unread = [from_another_board(letters) for letters in self.unread]
+        self.kept = {text: from_another_board(word) for text, word in self.kept.items()}
 
     def clear(self) -> None:
-        self._keep(self._letters() + self.after_caret)
+        self._keep(self._typed_here() + self.after_caret)
         self.presses, self.unread, self.after_caret = [], [], []
 
     def lose_caret(self) -> None:
         """The app has reported the caret, and only the text can tell whether it is still just behind the last press."""
-        typed = self.unread + [without_places(self._letters())]
+        typed = self.unread + [self._letters()]
         self.clear()
         self.unread = [letters for letters in typed if letters]
 
@@ -425,6 +437,10 @@ class PressBuffer:
         """The presses since the last Space."""
         start = next((i for i in range(len(self.presses), 0, -1) if self.presses[i - 1].ch == " "), 0)
         return self.presses[start:]
+
+    def _typed_here(self) -> List[Press]:
+        """The letters of the word before the caret, as far as they are known without its text."""
+        return sum(self.unread, []) + self._letters()
 
     def _typed(self, text: str) -> List[Press]:
         """The presses that typed the end of `text`, with as many of the unread ones as it goes on from; none when other
@@ -600,6 +616,7 @@ class Typist:
         self.id, self.build, self.board = row["id"], row["version_code"], board
         self.new_word_ends = self.build >= ENTER_CHECKS_FROM
         self.enter_checks = self.new_word_ends and (row["input_type"] or 0) & 0xFFF not in ADDRESS_FIELDS
+        self.every_mark_checks = self.build >= EVERY_MARK_CHECKS_FROM and bool(board.shared)
         if self.new_word_ends:
             events = with_undone_first(events)
         self.texts_recorded = row["message_id"] is not None  # from build 63 on
@@ -620,7 +637,7 @@ class Typist:
                     word_number = None
             elif r["event_type"] in _TYPING_KEYS:
                 kind, shown = r["event_type"], r["active_word_before"]
-                if self.new_word_ends and kind == "long_press" and r["key_label"] in CHECKED_BOUNDARIES:
+                if self.new_word_ends and kind == "long_press" and self.checks_word(r["key_label"] or ""):
                     kind = "boundary"  # a mark from a popup ends the word like a tapped one
                 if shown and not self.field.chars:
                     self.field.write(shown, ts)  # text from before the recording: only this word is known
@@ -834,7 +851,7 @@ class Typist:
         if label != " " and self.last_kind == "tap_suggestion_accepted" and self.field.before(1) == " ":
             self.field.backspace(ts)  # punctuation takes the place of the Space a suggestion added
         active = self.word_read(active, r["active_word_before"], ts)
-        self.finish("space", label, active if label in CHECKED_BOUNDARIES else None, r, ts)
+        self.finish("space", label, active if self.checks_word(label) else None, r, ts)
         if label == " ":
             self.buffer.add_space()
         else:
@@ -845,6 +862,12 @@ class Typist:
         pass
 
     key_boundary_absorbed = key_backspace_swipe = key_ignored
+
+    def checks_word(self, mark: str) -> bool:
+        """Whether Space or this mark, tapped or from a popup, checks the word before it. A saved form that goes on with the
+        mark (`w/o`) is no exception here: which forms were saved is not recorded."""
+        return mark in CHECKED_BOUNDARIES or (
+            self.every_mark_checks and len(mark) == 1 and mark not in WORD_CHARS and not joins_run_to_token(mark))
 
     def word_read(self, active: Optional[List[Char]], shown: Optional[str], ts: int) -> Optional[List[Char]]:
         """The word at the caret, `active` by the keys typed so far, for a key that read `shown` there."""
@@ -1041,6 +1064,7 @@ class Recording(NamedTuple):
     sessions: List[sqlite3.Row]  # with keys, typed in ordinary fields of other apps, oldest first
     events: Dict[int, List[Tuple[int, str, sqlite3.Row]]]
     left_out: Counter[str]  # sessions with keys that are not used, by reason
+    files: Dict[int, str]  # by session, the file of the board without rows that it was typed on
 
 
 def load(phone_db: Path) -> Recording:
@@ -1063,8 +1087,14 @@ def load(phone_db: Path) -> Recording:
         for r in con.execute("SELECT * FROM ui_events WHERE outcome IN ('applied', 'dispatched')"):
             events[r["session_id"]].append((r["ts_ms"], 4, r["id"], "ui", r))
         rows = con.execute("SELECT * FROM typing_sessions ORDER BY started_at_ms, id").fetchall()
+        files = free_boards.files(con)
     finally:
         con.close()
+    # A board without rows can get other keys under the same id, or another id with the same keys: which ones it had, the
+    # presses say.
+    on_file = [(sid, r) for sid, found in events.items() for *_, what, r in found if what == "key" and r["geometry_id"] in files]
+    typed_on = {sid: files[r["geometry_id"]] for sid, r in on_file}
+    ids = {*map(free_boards.id_of, files.values()), *(r["qwerty_design"] for _, r in on_file)}
     sessions, left_out = [], collections.Counter()
     for row in rows:
         if row["id"] not in with_keys:
@@ -1074,11 +1104,13 @@ def load(phone_db: Path) -> Recording:
             left_out["typed in a number field" if origin == "number_field" else "practice in the keyboard's own app"] += 1
         elif "content_withheld" in row.keys() and row["content_withheld"]:
             left_out["its text is not stored"] += 1
+        elif row["qwerty_design"] in ids and row["id"] not in typed_on:
+            left_out["no press says which keys its board had"] += 1
         else:
             sessions.append(row)
     return Recording(sessions, {
         sid: [(ts, what, r) for ts, _, _, what, r in sorted(found, key=lambda e: e[:3])]
-        for sid, found in events.items()}, left_out)
+        for sid, found in events.items()}, left_out, typed_on)
 
 
 def rebuild(recording: Recording, board_of: Callable[[sqlite3.Row], Board]) -> Typist:

@@ -27,13 +27,13 @@ class EnterAfterInsertedTextTest {
 
     private val rules = WordRules(
         autoCorrects = true, autoCapitalizes = true, policy = FieldPolicy.DEFAULT, contentWithheld = false,
-        isDrill = false, profile = "standard", forms = PersonalFormIndex.EMPTY,
+        isDrill = false, lettersFollow = false, profile = "standard", forms = PersonalFormIndex.EMPTY,
     )
 
     /** What is sent of [text] with Enter, after [happened]. */
     private fun sent(text: String, happened: FieldTyping.() -> Unit): String = FieldTyping({}) { suggester }.run {
         useBoard(board)
-        startField("a field")
+        startField("a field", textLeft = null)
         happened()
         val before = text.substringBeforeLast(' ') + " "
         before + atEnd(Enter.ACTION, text.substringAfterLast(' '), before, rules, emptySet())!!.written

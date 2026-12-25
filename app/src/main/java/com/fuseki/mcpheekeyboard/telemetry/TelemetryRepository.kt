@@ -28,6 +28,8 @@ import java.io.FileInputStream
 import java.util.concurrent.Callable
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
+import kotlin.coroutines.resume
+import kotlin.coroutines.suspendCoroutine
 import kotlin.math.roundToInt
 
 /** A finished snapshot export: its status, and the only open stream to its (already unnamed) bytes. */
@@ -127,10 +129,13 @@ class TelemetryRepository private constructor(context: Context) {
         trainingRunId: String? = null,
         contentWithheld: ContentWithheld? = null,
     ): Long {
+        // Looked up now: by the time the row is written, another file may have come in the place of this one.
+        val board = PrefsStore.QwertyDesign.findByIdOrNull(qwertyDesign)?.board
         return queue.open(
             withheld = contentWithheld != null,
             supersede = { old -> store.endSession(old.sessionId, startedAtMs, null, null, entry = null, closeReason = "superseded") },
         ) {
+            if (board != null && contentWithheld == null) store.keepBoard(board, startedAtMs)
             val sessionId = store.startSession(
                 startedAtMs = startedAtMs,
                 appPackage = appPackage,
@@ -188,6 +193,11 @@ class TelemetryRepository private constructor(context: Context) {
             outcome = outcome,
         )
         rows.openImpressionId = -1L
+    }
+
+    /** Aim points learned from so many [presses] came into use after the session had begun. */
+    fun recordAimPoints(sessionToken: Long, presses: Int) {
+        queue.inSession(sessionToken, "aim_points") { rows -> store.updateSessionAimPoints(rows.sessionId, presses) }
     }
 
     fun recordKeyEvent(
@@ -628,11 +638,15 @@ class TelemetryRepository private constructor(context: Context) {
         }
     }
 
+    /** Waits until everything recorded before is written, so that what is read then knows the field that has just closed. */
+    private suspend fun written() = suspendCoroutine { done -> executor.execute { done.resume(Unit) } }
+
     suspend fun loadTouchCalibration(
         qwertyDesign: PrefsStore.QwertyDesign,
         heightPreset: String,
     ): TouchCalibration.Profile = withContext(Dispatchers.IO) {
         try {
+            written()
             store.computeTouchCalibration(
                 qwertyDesign = qwertyDesign,
                 heightPreset = heightPreset,
@@ -650,6 +664,7 @@ class TelemetryRepository private constructor(context: Context) {
         typedElsewhere: TypedCounts,
     ): PersonalTypingModel = withContext(Dispatchers.IO) {
         try {
+            written()
             store.computePersonalTypingModel(isVerifiedWord, typedElsewhere)
         } catch (ce: CancellationException) {
             throw ce

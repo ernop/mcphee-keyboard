@@ -27,7 +27,7 @@ class RowAndSpaceTest {
     private val tap by lazy {
         TapWordSuggester.fromAssets(
             TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter, TestLexiconAssets.meantWordRule,
-            TestLexiconAssets.commonNamesText,
+            TestLexiconAssets.commonNamesText, TestLexiconAssets.webListText, TestLexiconAssets.oneLetterWordsText,
         )
     }
 
@@ -122,7 +122,7 @@ class RowAndSpaceTest {
     }
 
     private fun drawnRow(): String = ServiceSource.main.resolve("ui/UnifiedToolAreaView.kt").readText()
-        .substringAfter("fun bindLower(").substringBefore("finishLowerSlots(lowerUsed)")
+        .substringAfter("fun bindLower(").substringBefore("placeLowerChips(lowerChipScroll.width)")
 
     /** With corrections switched off, inside a word, and for a word that was taken back. */
     @Test

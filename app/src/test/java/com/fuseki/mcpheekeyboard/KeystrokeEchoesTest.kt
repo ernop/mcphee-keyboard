@@ -70,6 +70,30 @@ class KeystrokeEchoesTest {
         assertFalse(echoes.consume(5))
     }
 
+    /** Letters that stand there are changed only while every keystroke is known to be in the field. */
+    @Test
+    fun aReadShowsTheKeystrokesSoFarAndNoneAfterIt() {
+        val echoes = KeystrokeEchoes()
+        assertTrue("nothing typed", echoes.areDone)
+        echoes.expect(6, reported = 5)
+        echoes.expect(7, reported = 5)
+        assertFalse(echoes.areDone)
+        echoes.onSeen()
+        assertTrue(echoes.areDone)
+        assertFalse("their reports can still come", echoes.isEmpty)
+        echoes.expect(8, reported = 5)
+        assertFalse(echoes.areDone)
+        assertTrue(echoes.consume(7))
+        assertFalse("a report of those the read has shown says nothing of the next one", echoes.areDone)
+        assertTrue(echoes.consume(8))
+        assertTrue(echoes.areDone)
+        echoes.expect(9, reported = 8)
+        echoes.onSeen()
+        echoes.clear()
+        echoes.expect(10, reported = 9)
+        assertFalse(echoes.areDone)
+    }
+
     @Test
     fun withNoCollapsedReportEveryKeystrokeIsExpected() {
         val echoes = KeystrokeEchoes()

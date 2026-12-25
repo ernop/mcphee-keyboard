@@ -54,7 +54,7 @@ class WordEndTest {
 
     private fun rules(policy: FieldPolicy, autoCorrects: Boolean = true, contentWithheld: Boolean = policy.contentWithheld != null) = WordRules(
         autoCorrects = autoCorrects, autoCapitalizes = true, policy = policy, contentWithheld = contentWithheld,
-        isDrill = false, profile = "standard", forms = PersonalFormIndex.EMPTY,
+        isDrill = false, lettersFollow = false, profile = "standard", forms = PersonalFormIndex.EMPTY,
     )
 
     /** What Space and the marks, and what Enter may do to a word typed here; [undecided] when its letters may only name keys. */
@@ -158,9 +158,9 @@ class WordEndTest {
             assertMayChangeWord(true, "i", board) { recordChar('i', null) }
             // The field was left with the word unfinished, and typing goes on in it.
             assertMayChangeWord(true, "tradgic", board) {
-                enterField("chat"); type("tradgic"); enterField("search"); enterField("chat")
+                enterField("chat", null); type("tradgic"); enterField("search", leftWith("tradgic")); enterField("chat", null); fieldShows("tradgic")
             }
-            assertMayChangeWord(false, "tradgic", board) { enterField("chat"); type("tradgic"); enterField("search") }
+            assertMayChangeWord(false, "tradgic", board) { enterField("chat", null); type("tradgic"); enterField("search", leftWith("tradgic")) }
         }
     }
 

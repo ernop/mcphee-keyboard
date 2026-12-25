@@ -1,7 +1,9 @@
 # The rows of mcphee's original 30,000-word web frequency list (mcphee 30e7b71, vendor/wordfreq/en-30k.txt,
 # most frequent first) that its build removes from en-30k.txt because Hunspell and the curated
 # vocabulary lack them: ordinary words, names, abbreviations, fragments and web typos together.
-# A row is weak evidence that a spelling is a word. Only scripts/word_evidence.py reads it.
+# A row is weak evidence that a spelling is a word. Nothing in this list may be suggested or written for other
+# letters: the keyboard only leaves such letters standing more readily once they are typed, and
+# scripts/word_evidence.py asks for fewer uses of them.
 c
 e
 s

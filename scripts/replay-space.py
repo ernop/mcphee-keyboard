@@ -3,9 +3,10 @@
 
 `recorded_typing.py` rebuilds what was typed and which word was meant: the one that stood there in the
 end, unless a file of `--truth` knows better. `SpaceReplayTest.kt` then asks the app what Space writes for
-the same presses, given only what the keyboard knew before the session began. Three things come out: how
+the same presses, given only what the keyboard knew before the session began. Four things come out: how
 often the replay decides as the recorded build did, how often Space writes the word that was meant, by
-layout family and by what happened to the word, and what the wrong ones cost. The typed text stays in a
+layout family and by what happened to the word, what the wrong ones cost, and which letters stand on the
+screen until then, as they were touched and as the app reads them with the whole word. The typed text stays in a
 private temporary folder and is removed afterwards; only `--candidates` and `--differing` keep it, outside git.
 `fit-meant-word.py` fits the rule to the same words.
 """
@@ -34,7 +35,8 @@ SCRIPTS = Path(__file__).resolve().parent
 _spec = importlib.util.spec_from_file_location("backfill_personal_dict", SCRIPTS / "backfill-personal-dict.py")
 backfill = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(backfill)
-import recorded_typing as typing_log  # noqa: E402  (backfill puts this folder on the path)
+import free_boards  # noqa: E402  (backfill puts this folder on the path)
+import recorded_typing as typing_log  # noqa: E402
 import word_evidence  # noqa: E402
 
 FAMILIES = ("QWERTY", "ten keys", "other merged")
@@ -58,11 +60,13 @@ REFRESH_MS = 60_000  # KeyboardService.TOUCH_CALIBRATION_REFRESH_MS
 
 
 class Boards:
-    """The layout each session was typed on, as its own build painted it."""
+    """The layout each session was typed on, as its own build painted it. Of a board without rows the recording has the file."""
 
     def __init__(self, recording: typing_log.Recording):
         self._by_keys: Dict[str, typing_log.Board] = {}
+        self._files = recording.files
         self.of = functools.lru_cache(None)(self._of)
+        self._of_file = functools.lru_cache(None)(lambda file: typing_log.Board(free_boards.id_of(file), free_boards.design(file)))
         self.tapped: Dict[Tuple[typing_log.Board, str], Counter[str]] = collections.defaultdict(collections.Counter)
         self._painted_as: Dict[typing_log.Board, set] = collections.defaultdict(set)
         for s in recording.sessions:
@@ -125,9 +129,12 @@ class Boards:
         return self._by_keys[keys]
 
     def of_session(self, session: sqlite3.Row) -> typing_log.Board:
-        return self.of(session["git_ref"], session["qwerty_design"])
+        file = self._files.get(session["id"])
+        return self._of_file(file) if file else self.of(session["git_ref"], session["qwerty_design"])
 
     def to_kotlin(self, board: typing_log.Board) -> dict:
+        if "file" in board.design:
+            return {"file": board.design["file"]}
         groups = {ch: group for ch, group in board.design["mergedGroups"].items() if len(group) > 1}
         # A key that was never tapped types its first letter, as every merged key's label does.
         types = {ch: max(group, key=self.tapped[board, "".join(sorted(group))].__getitem__)
@@ -190,14 +197,23 @@ def layout_then(r: sqlite3.Row) -> Optional[str]:
     return r["geometry_id"].rsplit(":", 1)[-1] if r["geometry_id"] else r["qwerty_design"]
 
 
-def read_times(recording: typing_log.Recording) -> Dict[int, int]:
-    """By session, when the keyboard last read its own records: at the start of a session, at most once a minute."""
-    found, last, layout = {}, 0, None
+def read_times(recording: typing_log.Recording, as_then: bool = False) -> Dict[int, int]:
+    """By session, when the keyboard had last read its own records as the session began. It reads them when a session has
+    ended, or as soon as the minute after the last time is over. The builds recorded so far (`as_then`) read them when a
+    session began, if that minute was over. All read them at once when the layout or its height changes, and when they start:
+    a session that has no end comes before a start."""
+    found, last, due, keys = {}, 0, None, None
     for s in recording.sessions:
-        start = s["started_at_ms"]
-        if start - last >= REFRESH_MS or (s["qwerty_design"], s["height_preset"]) != layout:
-            last, layout = start, (s["qwerty_design"], s["height_preset"])
+        start, end = s["started_at_ms"], s["ended_at_ms"]
+        keys_before, keys = keys, (s["qwerty_design"], recording.files.get(s["id"]), s["height_preset"])
+        if due is None or keys != keys_before:
+            due = last = start
+        elif due <= start:
+            last = start if as_then else due
         found[s["id"]] = last
+        if not as_then and end is not None and due <= end:
+            last = due  # while the session was open, for the next one
+        due = None if end is None else last + REFRESH_MS if as_then else max(end, last + REFRESH_MS)
     return found
 
 
@@ -288,7 +304,7 @@ def own_records(phone_db: Path) -> Records:
         corrections = [(c["ts_ms"], {
             "kind": c["kind"], "before": c["before_word"], "after": c["after_word"], "operation": c["operation_id"],
             "target": c["target_operation_id"], "outcome": c["outcome"] or "applied", "offered": c["offered_json"],
-            "rank": c["chosen_rank"], "ts": c["ts_ms"],
+            "rank": c["chosen_rank"], "ts": c["ts_ms"], "session": c["session_id"],
         }) for c in con.execute(
             f"SELECT c.* FROM correction_events c LEFT JOIN typing_sessions s ON s.id = c.session_id "
             f"WHERE ((c.before_word IS NOT NULL AND c.after_word IS NOT NULL) OR c.target_operation_id IS NOT NULL) "
@@ -366,7 +382,8 @@ def day_of(ts: int) -> datetime.date:
 
 class Answers(NamedTuple):
     """What the app answers. `evidence` holds the numbers of an answer's candidates one after another, as many for each as
-    there are names here."""
+    there are names here, and `leads` one for each: by how much it must be above the letters on the screen, which come first,
+    to be written for them. `evidenceAsRead` and `leadsAsRead` are those of its `candidatesAsRead`."""
     of: Dict[int, dict]
     evidence: List[str]
     estimates: List[str]  # the names of what the odds of a meant word are made of
@@ -386,7 +403,7 @@ class Replay:
         self.first_of_day: Dict[datetime.date, int] = {}  # as of when the evidence of a day is collected
         for s in recording.sessions:
             self.first_of_day.setdefault(day_of(s["started_at_ms"]), s["started_at_ms"])
-        self.read_at = read_times(recording)
+        self.read_at = {as_then: read_times(recording, as_then) for as_then in (False, True)}
         self.presses = presses_of(recording, typist, boards)
         self.pressed_on: Dict[tuple, int] = {}  # the lists of letter presses that the app gets, by their place among these
         # By field and analysed text, the words the field had not shown before.
@@ -414,7 +431,7 @@ class Replay:
         return list(self.words).index(key)
 
     def _group(self, session: sqlite3.Row, as_then: bool) -> dict:
-        board, height, at = self.boards.of_session(session), session["height_preset"], self.read_at[session["id"]]
+        board, height, at = self.boards.of_session(session), session["height_preset"], self.read_at[as_then][session["id"]]
         words = self._words(session, as_then)
         key = (as_then, board, height, at, words)
         if key not in self.groups:
@@ -499,8 +516,12 @@ def read_answers(path: Path) -> Answers:
     numbers = memoryview(Path(f"{path}.evidence").read_bytes()).cast("f")
     size = len(columns["evidence"])
     for answer in answers:
-        at = (answer.pop("evidenceAt", None) or 0) * size
-        answer["evidence"] = numbers[at:at + size * len(answer.get("candidates") or [])]
+        at = (answer.pop("evidenceAt", None) or 0) * (size + 1)
+        for screen in ("", "AsRead"):
+            count = len(answer.get(f"candidates{screen}") or [])
+            for part, length in (("evidence", size * count), ("leads", count)):
+                answer[part + screen] = numbers[at:at + length]
+                at += length
     return Answers({answer["id"]: answer for answer in answers}, columns["evidence"], columns["estimates"])
 
 
@@ -699,6 +720,29 @@ def judge(judged: List[Judged]) -> Dict[str, Dict[str, Counter[str]]]:
     return found
 
 
+# Words that their letters alone do not tell; one can be of two kinds.
+SPELLINGS = ("meant with an apostrophe", "meant without, as in \"its\" or \"were\"", "one letter typed", "meant as two words")
+
+
+def by_spelling(judged: List[Judged]) -> Dict[str, Dict[str, Counter[str]]]:
+    """By family and kind of spelling: how often Space writes the word that was meant, how often it is that one or in the row, and
+    how often Space puts an apostrophe or a gap into a word that was meant without."""
+    spec = json.loads((backfill.ASSETS_DIR / "mcphee/spec/rules.json").read_text(encoding="utf-8"))
+    of_contractions = {typing_log.letters(contraction["display"]) for contraction in spec["contractions"]}
+    found: Dict[str, Dict[str, Counter[str]]] = {
+        family: {kind: collections.Counter() for kind in SPELLINGS} for family in FAMILIES}
+    for word in judged:
+        typed, meant, text = (typing_log.letters_of(text) for text in (word.case.typed, word.accepted[0], word.answer["written"]))
+        cells, right = found[word.case.word.board.family], word.right(text)
+        kinds = "'" in meant, "'" not in meant and typing_log.letters(meant) in of_contractions, len(typed) == 1, " " in meant
+        for kind, holds in zip(SPELLINGS, kinds):
+            if holds:
+                cells[kind].update(words=1, written=right, offered=right or any(map(word.right, word.answer["row"])))
+        for kind, mark in ((SPELLINGS[0], "'"), (SPELLINGS[3], " ")):
+            cells[kind]["put_in_wrongly"] += mark in text and mark not in typed + "".join(word.accepted) and not right
+    return found
+
+
 def row_and_space(judged: List[Judged]) -> Counter[str]:
     """How often the row of suggestions marks what Space then writes, or marks nothing where the letters stay. The app
     works out the one from the text it keeps while typing, and the other anew from the text in the field."""
@@ -708,6 +752,55 @@ def row_and_space(judged: List[Judged]) -> Counter[str]:
         found["words"] += 1
         found["changed"] += written != typed
         found["alike"] += (typed if marked is None else marked) == written
+    return found
+
+
+# What can stand on the screen while a word is typed: the letters of the keys touched, or those that the app reads in the
+# presses with the whole word, after each one anew (LiveReading.kt).
+SCREENS = ("touched", "read")
+Seen = Dict[str, Dict[str, Counter[str]]]  # for some words and each of the SCREENS
+
+
+def on_screen(judged: List[Judged], estimates: List[str]) -> Dict[str, Seen]:
+    """By family, for all words and once more for those that are in no list: how good the letters on the screen are, and
+    what Space makes of them. Words in which the place of a press is not known are not read, and only counted."""
+    lists = [estimates.index(name) for name in ("general word", "known word")]
+    found = {family: {words: {way: collections.Counter() for way in SCREENS} for words in ("all words", "in no list")}
+             for family in FAMILIES}
+    for word in judged:
+        answer, typed = word.answer, word.case.typed
+        cells = [found[word.case.word.board.family]["all words"]]
+        if " " not in word.accepted[0] and not any(answer["estimates"][place] for place in lists):
+            cells.append(found[word.case.word.board.family]["in no list"])
+        for cell in cells:
+            if answer["read"] is None:
+                cell["read"]["not_read"] += 1
+                continue
+            cell["touched"] += seen(word, [typed[:i + 1] for i in range(len(typed))], answer["written"])
+            cell["read"] += seen(word, answer["read"], answer["writtenAsRead"])
+    return found
+
+
+def seen(word: Judged, shown: List[str], written: str) -> Counter[str]:
+    """One word that stood on the screen as `shown`, a string after each press, and of which Space made `written`."""
+    typed, last = word.case.typed, shown[-1]
+    stood, stands = word.right(last), word.right(written)
+    found = collections.Counter(
+        words=1, written_wrong=not stands, spoiled=stood and not stands, mended=stands and not stood,
+        back_to_touched=typing_log.same_word(written, typed) and not typing_log.same_word(last, typed))
+    touched = typing_log.letters(typed)
+    strings = [typing_log.letters(text) for text, ch in zip(shown, typed) if typing_log.letters(ch)]
+    # With a letter too many or too few no press can be said to show a wrong one.
+    as_long = [meant for meant in map(typing_log.letters, word.accepted) if len(meant) == len(touched)]
+    if as_long:
+        meant = min(as_long, key=lambda text: sum(a != b for a, b in zip(text, strings[-1])))
+        right_keys = [i for i, letter in enumerate(meant) if touched[i] == letter]
+        found.update(
+            compared=1, wrong_at_the_end=strings[-1] != meant,
+            presses=len(strings), wrong=sum(text != meant[:len(text)] for text in strings),
+            changed=sum(not text.startswith(before) for before, text in zip(strings, strings[1:])),
+            right_keys=len(right_keys), hidden=sum(strings[i][i] != meant[i] for i in right_keys),
+            hidden_at_the_end=sum(strings[-1][i] != meant[i] for i in right_keys))
     return found
 
 
@@ -894,11 +987,55 @@ def report(found, row_marks, typed, prices, agreement, not_compared, weighed_the
     print(f"{truth['by_final_text']} words are judged by what stood there in the end: a wrong one nobody noticed counts as meant.")
 
 
+def report_spellings(found: Dict[str, Dict[str, Counter[str]]]) -> None:
+    print("\nWords that their letters alone do not tell, and how often Space puts an apostrophe or a gap where none was meant")
+    row = "{:42}{:>8}{:>17}{:>18}{:>14}".format
+    for family, cells in found.items():
+        if not any(n["words"] or n["put_in_wrongly"] for n in cells.values()):
+            continue
+        print("\n" + row(family, "words", "Space writes it", "or it is offered", "not meant"))
+        for kind, n in cells.items():
+            print(row("  " + kind, n["words"], share(n["written"], n["words"]), share(n["offered"], n["words"]),
+                      n["put_in_wrongly"] if "put_in_wrongly" in n else ""))
+
+
+def report_screens(found: Dict[str, Seen]) -> None:
+    print("\nThe letters on the screen while a word is typed: those touched, or those that the app reads in the presses with the "
+          "whole word")
+    row = "{:42}{:>10}{:>8}{:>14}{:>8}".format
+    for family, cells in found.items():
+        counts = [cells[words][way] for words in cells for way in SCREENS]
+        if not counts[0]["words"]:
+            continue
+        print("\n" + row(family, "all words:", "", "in no list:", ""))
+        print(row("", *SCREENS, *SCREENS))
+        for what, part, of in (("wrong letters after a press", "wrong", "presses"),
+                               ("wrong letters at the end of a word", "wrong_at_the_end", "compared"),
+                               ("letters that stood there change", "changed", "presses"),
+                               ("a key touched right shows another letter", "hidden", "right_keys"),
+                               ("  also at the end of the word", "hidden_at_the_end", "right_keys")):
+            print(row("  " + what, *(share(n[part], n[of]) for n in counts)))
+        for what, part in (("words", "words"), ("Space writes a wrong word", "written_wrong"),
+                           ("  where the right one stood there", "spoiled"), ("Space mends a wrong word", "mended"),
+                           ("Space gives the touched letters back", "back_to_touched")):
+            print(row("  " + what, *(n[part] for n in counts)))
+        if counts[1]["not_read"]:
+            print(f"  {counts[1]['not_read']} others are left out: the place of one of their presses is not known")
+
+
 def time_spent(judged: List[Judged]) -> Dict[str, Dict[str, float]]:
-    """The microseconds that one decision took on this computer, at Space and for the row of suggestions."""
+    """The microseconds that one decision took on this computer: at Space, for the row of suggestions, and for a letter while
+    the word is typed, where the first one also brings a new word before it."""
+    places: Dict[str, List[float]] = collections.defaultdict(list)
+    for word in judged:
+        space, shown, *letters = word.answer["times"]
+        places["Space"].append(space)
+        places["the row"].append(shown)
+        for place, time in enumerate(letters):
+            places["a further letter" if place else "a first letter"].append(time)
     found = {}
-    for place, name in enumerate(("Space", "the row")):
-        times = sorted(word.answer["times"][place] for word in judged)
+    for name, times in places.items():
+        times.sort()
         found[name] = {"middle": times[len(times) // 2], "99 of 100": times[len(times) * 99 // 100], "longest": times[-1]}
     return found
 
@@ -960,17 +1097,18 @@ def line_of(judged: Judged) -> dict:
         "truth": judged.truth, "boundary": word.boundary,
         "previous": answer["previous"], "before": case.before, "taken_back": sorted(word.taken_back),
         "presses": [{"x": p.x, "y": p.y, "ts": p.ts, "slid": p.slid, "chosen": p.chosen} for p in case.presses],
-        "written": answer["written"], "row": answer["row"]}
+        "written": answer["written"], "row": answer["row"], "read": answer["read"], "written_as_read": answer["writtenAsRead"]}
 
 
 def weighed(judged: Judged, names: List[str], rule: dict) -> List[dict]:
-    """The words that could have been meant, best first, each with its number and the evidence behind it."""
+    """The words that could have been meant, best first, each with its number, its lead and the evidence behind the number."""
     weights = next(rule["weights"][keys] for keys, families in KEYS.items() if judged.case.word.board.family in families)
     evidence, size, found = judged.answer["evidence"], len(names), []
     for i, text in enumerate(judged.answer["candidates"]):
         known = {name: value for name, value in zip(names, evidence[i * size:(i + 1) * size]) if value}
-        number = sum(weights[name] * value for name, value in known.items()) - (rule["lead"] if i else 0)
-        found.append({"word": text, "number": round(number, 3), "evidence": {name: round(value, 3) for name, value in known.items()}})
+        number, lead = sum(weights[name] * value for name, value in known.items()), judged.answer["leads"][i]
+        found.append({"word": text, "number": round(number, 3), "lead": round(lead, 3) if math.isfinite(lead) else None,
+                      "evidence": {name: round(value, 3) for name, value in known.items()}})
     return sorted(found, key=lambda one: -one["number"])
 
 
@@ -1082,7 +1220,7 @@ def main() -> int:
     # Also those outside the period: what a repair costs is taken from the whole recording.
     everything = recorded.judged(answers)
     judged = [word for word in everything if in_period(word.case.word.ts, word.case.word.board.family)]
-    found, row_marks = judge(judged), row_and_space(judged)
+    found, spellings, row_marks, screens = judge(judged), by_spelling(judged), row_and_space(judged), on_screen(judged, answers.estimates)
     prices = repair_prices(typist.messages, everything, found)
     then = [(word, answers.of[number]) for number, word in decided.items()]
     agreement, weighed_then = compare([(word, answer) for word, answer in then if word.how == "space"]), verdicts(then)
@@ -1097,6 +1235,8 @@ def main() -> int:
     known = origins(recorded.evidence, recorded.saved if args.phone_words else None, [
         replay.first_of_day[day_of(replay.sessions[word.case.word.session]["started_at_ms"])] for word in judged])
     report(found, row_marks, typed, prices, agreement, not_compared, weighed_then, covered, by, known)
+    report_spellings(spellings)
+    report_screens(screens)
     comparison = None
     if args.against:
         here = {id_of(word.case) for word in judged}
@@ -1117,9 +1257,10 @@ def main() -> int:
             **line_of(word), "centers": dict(zip("abcdefghijklmnopqrstuvwxyz", word.answer["centers"])),
             "candidates": weighed(word, answers.evidence, rule)} for word in judged))
     if args.json:
-        counts = {"period_ms": period, "typed_ms": typed, "classes": found, "row_and_space": row_marks, "repairs": prices,
-                  "agreement": agreement, "not_compared": not_compared, "verdicts": weighed_then, "coverage": covered,
-                  "judged": by, "known": known,
+        counts = {"period_ms": period, "typed_ms": typed, "classes": found, "spellings": spellings, "row_and_space": row_marks,
+                  "on_screen": screens,
+                  "repairs": prices, "agreement": agreement, "not_compared": not_compared, "verdicts": weighed_then,
+                  "coverage": covered, "judged": by, "known": known,
                   "against": comparison, "microseconds": spent}
         args.json.parent.mkdir(parents=True, exist_ok=True)
         args.json.write_text(json.dumps(counts, indent=1) + "\n", encoding="utf-8")

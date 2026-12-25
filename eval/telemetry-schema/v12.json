@@ -1,0 +1,562 @@
+{
+    "version": 12,
+    "create": [
+        "CREATE TABLE typing_sessions (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    started_at_ms INTEGER NOT NULL,\n    ended_at_ms INTEGER,\n    app_package TEXT,\n    field_id INTEGER NOT NULL DEFAULT 0,\n    input_type INTEGER NOT NULL DEFAULT 0,\n    profile TEXT NOT NULL,\n    version_code INTEGER NOT NULL,\n    git_ref TEXT NOT NULL,\n    height_preset TEXT NOT NULL,\n    qwerty_design TEXT,\n    touch_adapt_mode TEXT,\n    number_row INTEGER,\n    slide_enabled INTEGER,\n    auto_correct_enabled INTEGER,\n    auto_cap_enabled INTEGER,\n    kb_width_px INTEGER,\n    kb_height_px INTEGER,\n    orientation TEXT,\n    final_text TEXT,\n    final_issue_count INTEGER,\n    message_id TEXT,\n    haptics_enabled INTEGER,\n    calibration_ready INTEGER,\n    calibration_samples INTEGER,\n    pitch_deg REAL,\n    roll_deg REAL,\n    rotation_deg INTEGER,\n    open_reason TEXT,\n    close_reason TEXT,\n    schema_version INTEGER,\n    session_origin TEXT NOT NULL DEFAULT 'organic',\n    training_run_id TEXT,\n    entered_text TEXT,\n    start_text_len INTEGER,\n    entered_text_basis TEXT,\n    content_withheld TEXT\n)",
+        "CREATE TABLE key_events (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    session_id INTEGER NOT NULL,\n    ts_ms INTEGER NOT NULL,\n    event_type TEXT NOT NULL,\n    key_code INTEGER NOT NULL,\n    key_label TEXT,\n    canonical_x REAL,\n    canonical_y REAL,\n    shift_mode TEXT,\n    layout TEXT,\n    active_word_before TEXT,\n    prev_word TEXT,\n    suggestions_json TEXT,\n    swipe_points_json TEXT,\n    down_ts_ms INTEGER,\n    up_ts_ms INTEGER,\n    duration_ms INTEGER,\n    down_x REAL,\n    down_y REAL,\n    up_x REAL,\n    up_y REAL,\n    qwerty_design TEXT,\n    height_preset TEXT,\n    touch_adapt_mode TEXT,\n    number_row INTEGER,\n    key_row INTEGER,\n    key_col INTEGER,\n    key_center_x REAL,\n    key_center_y REAL,\n    key_width_px REAL,\n    key_height_px REAL,\n    merged_chars TEXT,\n    kb_width_px INTEGER,\n    kb_height_px INTEGER,\n    word_seq INTEGER,\n    operation_id TEXT,\n    survived INTEGER,\n    event_mono_ms INTEGER,\n    gesture_id TEXT,\n    pointer_id INTEGER,\n    repeat_index INTEGER,\n    rollover_release INTEGER,\n    touch_angle_rad REAL,\n    touch_major_px REAL,\n    touch_minor_px REAL,\n    touch_pressure REAL,\n    pitch_deg REAL,\n    roll_deg REAL,\n    rotation_deg INTEGER,\n    adapted_active INTEGER,\n    layer_before TEXT,\n    tap_token INTEGER,\n    cancel_reason TEXT,\n    cancel_target_code INTEGER,\n    geometry_id TEXT,\n    key_changed INTEGER,\n    rule_json TEXT,\n    meant_letter TEXT\n)",
+        "CREATE TABLE correction_events (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    session_id INTEGER NOT NULL,\n    ts_ms INTEGER NOT NULL,\n    kind TEXT NOT NULL,\n    before_word TEXT,\n    after_word TEXT,\n    context_before TEXT,\n    context_after TEXT,\n    offered_json TEXT,\n    chosen_rank INTEGER,\n    latency_ms INTEGER,\n    operation_id TEXT,\n    target_operation_id TEXT,\n    modality TEXT DEFAULT 'android_ime',\n    outcome TEXT DEFAULT 'applied',\n    error_code TEXT,\n    qwerty_design TEXT,\n    height_preset TEXT,\n    touch_adapt_mode TEXT,\n    number_row INTEGER,\n    event_mono_ms INTEGER,\n    message_id TEXT,\n    rule_json TEXT,\n    words_in_doubt TEXT\n)",
+        "CREATE TABLE IF NOT EXISTS ui_events (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    session_id INTEGER,\n    ts_ms INTEGER NOT NULL,\n    control_id TEXT NOT NULL,\n    action TEXT NOT NULL,\n    drawer_mode TEXT,\n    shown_summary TEXT,\n    issue_count INTEGER,\n    active_word TEXT,\n    outcome TEXT NOT NULL,\n    error_code TEXT,\n    operation_id TEXT,\n    target_operation_id TEXT,\n    qwerty_design TEXT,\n    event_mono_ms INTEGER,\n    message_id TEXT\n)",
+        "CREATE TABLE IF NOT EXISTS draft_commits (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    session_id INTEGER NOT NULL,\n    ts_ms INTEGER NOT NULL,\n    app_package TEXT,\n    trigger TEXT NOT NULL,\n    text TEXT NOT NULL,\n    word_count INTEGER NOT NULL,\n    issue_count INTEGER,\n    message_id TEXT,\n    outcome TEXT\n)",
+        "CREATE INDEX IF NOT EXISTS idx_corr_events_op_id ON correction_events(operation_id)",
+        "CREATE INDEX IF NOT EXISTS idx_corr_events_target_op ON correction_events(target_operation_id)",
+        "CREATE INDEX IF NOT EXISTS idx_ui_events_session_ts ON ui_events(session_id, ts_ms)",
+        "CREATE INDEX IF NOT EXISTS idx_draft_commits_session_ts ON draft_commits(session_id, ts_ms)",
+        "CREATE INDEX IF NOT EXISTS idx_key_events_geom ON key_events(qwerty_design, height_preset, id)",
+        "CREATE INDEX IF NOT EXISTS idx_key_events_word_seq ON key_events(session_id, word_seq)",
+        "CREATE INDEX IF NOT EXISTS idx_corr_events_design ON correction_events(qwerty_design, kind)",
+        "CREATE INDEX IF NOT EXISTS idx_ui_events_design ON ui_events(qwerty_design, control_id)",
+        "CREATE TABLE IF NOT EXISTS feedback_impressions (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    session_id INTEGER NOT NULL,\n    message_id TEXT,\n    ts_ms INTEGER NOT NULL,\n    input_generation INTEGER NOT NULL,\n    trigger_mono_ms INTEGER,\n    computed_mono_ms INTEGER,\n    rendered_mono_ms INTEGER NOT NULL,\n    compute_ms INTEGER,\n    render_latency_ms INTEGER,\n    dwell_ms INTEGER,\n    qwerty_design TEXT,\n    active_word TEXT,\n    visible_lower_json TEXT,\n    all_lower_json TEXT,\n    visible_upper_json TEXT,\n    issue_count INTEGER,\n    lower_viewport_px INTEGER,\n    outcome TEXT DEFAULT 'shown'\n)",
+        "CREATE TABLE IF NOT EXISTS message_revisions (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    session_id INTEGER NOT NULL,\n    message_id TEXT NOT NULL,\n    ts_ms INTEGER NOT NULL,\n    event_mono_ms INTEGER NOT NULL,\n    reason TEXT NOT NULL,\n    caret_start INTEGER,\n    caret_end INTEGER,\n    text_len INTEGER NOT NULL,\n    text TEXT NOT NULL,\n    issue_count INTEGER,\n    shadow_diverged INTEGER,\n    qwerty_design TEXT,\n    base_revision_id INTEGER,\n    prefix_len INTEGER,\n    suffix_len INTEGER\n)",
+        "CREATE INDEX IF NOT EXISTS idx_feedback_impressions_session ON feedback_impressions(session_id, rendered_mono_ms)",
+        "CREATE INDEX IF NOT EXISTS idx_message_revisions_msg ON message_revisions(message_id, id)",
+        "CREATE INDEX IF NOT EXISTS idx_key_events_tap_token ON key_events(session_id, tap_token)",
+        "CREATE INDEX IF NOT EXISTS idx_key_events_geometry_id ON key_events(geometry_id, height_preset, event_type)",
+        "CREATE TABLE IF NOT EXISTS layout_lineage (\n    recorded_design TEXT PRIMARY KEY,\n    current_layout_id TEXT,\n    disposition TEXT NOT NULL CHECK(disposition IN ('renamed', 'retired'))\n)",
+        "CREATE TABLE IF NOT EXISTS training_runs (\n    run_id TEXT PRIMARY KEY,\n    started_at_ms INTEGER NOT NULL,\n    ended_at_ms INTEGER,\n    mode TEXT NOT NULL,\n    layout_a TEXT NOT NULL,\n    geometry_a TEXT NOT NULL,\n    layout_b TEXT,\n    geometry_b TEXT,\n    seed INTEGER NOT NULL,\n    item_count INTEGER NOT NULL,\n    completed_count INTEGER NOT NULL DEFAULT 0,\n    net_wpm REAL,\n    raw_key_acc_pct REAL,\n    decoder_top1_pct REAL,\n    final_word_acc_pct REAL,\n    chip_rescue_pct REAL,\n    backspace_taps INTEGER NOT NULL DEFAULT 0,\n    backspace_repeats INTEGER NOT NULL DEFAULT 0,\n    summary_json TEXT\n)",
+        "CREATE TABLE IF NOT EXISTS training_results (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    run_id TEXT NOT NULL,\n    block_index INTEGER NOT NULL DEFAULT 0,\n    item_index INTEGER NOT NULL,\n    layout_id TEXT NOT NULL,\n    geometry_id TEXT NOT NULL,\n    target_text TEXT NOT NULL,\n    typed_text TEXT NOT NULL,\n    top1_candidate TEXT,\n    offered_json TEXT,\n    matched_exact INTEGER NOT NULL,\n    top1_matched INTEGER NOT NULL,\n    chip_rescued INTEGER NOT NULL DEFAULT 0,\n    cause_code TEXT,\n    raw_taps INTEGER NOT NULL DEFAULT 0,\n    backspace_taps INTEGER NOT NULL DEFAULT 0,\n    backspace_repeats INTEGER NOT NULL DEFAULT 0,\n    duration_ms INTEGER NOT NULL DEFAULT 0,\n    ts_ms INTEGER NOT NULL,\n    letter_presses INTEGER,\n    letter_presses_right INTEGER\n)",
+        "CREATE TABLE IF NOT EXISTS training_key_stats (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    run_id TEXT NOT NULL,\n    layout_id TEXT NOT NULL,\n    geometry_id TEXT NOT NULL,\n    key_label TEXT NOT NULL,\n    taps INTEGER NOT NULL DEFAULT 0,\n    misses INTEGER NOT NULL DEFAULT 0,\n    backspaces INTEGER NOT NULL DEFAULT 0\n)",
+        "CREATE INDEX IF NOT EXISTS idx_sessions_origin ON typing_sessions(session_origin, training_run_id)",
+        "CREATE INDEX IF NOT EXISTS idx_training_runs_started ON training_runs(started_at_ms DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_training_runs_geom ON training_runs(geometry_a, started_at_ms DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_training_results_run ON training_results(run_id, block_index, item_index)",
+        "CREATE INDEX IF NOT EXISTS idx_training_key_stats_run ON training_key_stats(run_id, geometry_id)",
+        "CREATE TABLE IF NOT EXISTS voice_dictations (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    session_id INTEGER,\n    operation_id TEXT,\n    started_at_ms INTEGER,\n    ended_at_ms INTEGER,\n    listening_ms INTEGER,\n    first_word_ms INTEGER,\n    inserted_at_ms INTEGER,\n    char_count INTEGER NOT NULL,\n    word_count INTEGER NOT NULL,\n    segment_count INTEGER NOT NULL,\n    unconfirmed_words INTEGER NOT NULL,\n    outcome TEXT NOT NULL,\n    error_code TEXT,\n    engine TEXT,\n    qwerty_design TEXT NOT NULL,\n    mic_open_ms INTEGER,\n    early_ends INTEGER,\n    early_closed_ms INTEGER,\n    insert_ms INTEGER,\n    listed_text INTEGER,\n    listed_mended INTEGER,\n    listed_saved INTEGER,\n    listed_learned INTEGER,\n    word_certainty TEXT,\n    word_start_ms TEXT,\n    other_reading_stretches INTEGER,\n    other_readings INTEGER\n)",
+        "UPDATE key_events SET meant_letter = lower(key_label) WHERE event_type = 'tap' AND survived = 1 AND key_label GLOB '[A-Za-z]'",
+        "DROP INDEX IF EXISTS idx_key_events_geometry_id",
+        "CREATE INDEX IF NOT EXISTS idx_key_events_pressed ON key_events(geometry_id, height_preset, event_type, meant_letter)",
+        "CREATE TABLE IF NOT EXISTS boards (\n    geometry_id TEXT PRIMARY KEY,\n    first_used_at_ms INTEGER NOT NULL,\n    file TEXT NOT NULL\n)",
+        "CREATE INDEX idx_key_events_session_ts ON key_events(session_id, ts_ms)",
+        "CREATE INDEX idx_corr_events_session_ts ON correction_events(session_id, ts_ms)",
+        "CREATE INDEX idx_corr_events_kind ON correction_events(kind)"
+    ],
+    "steps": [
+        {
+            "version": 2,
+            "columns": [
+                [
+                    "typing_sessions",
+                    "qwerty_design TEXT"
+                ],
+                [
+                    "typing_sessions",
+                    "touch_adapt_mode TEXT"
+                ],
+                [
+                    "key_events",
+                    "down_ts_ms INTEGER"
+                ],
+                [
+                    "key_events",
+                    "up_ts_ms INTEGER"
+                ],
+                [
+                    "key_events",
+                    "duration_ms INTEGER"
+                ],
+                [
+                    "key_events",
+                    "down_x REAL"
+                ],
+                [
+                    "key_events",
+                    "down_y REAL"
+                ],
+                [
+                    "key_events",
+                    "up_x REAL"
+                ],
+                [
+                    "key_events",
+                    "up_y REAL"
+                ],
+                [
+                    "key_events",
+                    "qwerty_design TEXT"
+                ],
+                [
+                    "key_events",
+                    "height_preset TEXT"
+                ],
+                [
+                    "key_events",
+                    "touch_adapt_mode TEXT"
+                ],
+                [
+                    "key_events",
+                    "word_seq INTEGER"
+                ],
+                [
+                    "key_events",
+                    "operation_id TEXT"
+                ],
+                [
+                    "key_events",
+                    "survived INTEGER"
+                ],
+                [
+                    "correction_events",
+                    "operation_id TEXT"
+                ],
+                [
+                    "correction_events",
+                    "target_operation_id TEXT"
+                ],
+                [
+                    "correction_events",
+                    "modality TEXT DEFAULT 'android_ime'"
+                ],
+                [
+                    "correction_events",
+                    "outcome TEXT DEFAULT 'applied'"
+                ],
+                [
+                    "correction_events",
+                    "error_code TEXT"
+                ]
+            ],
+            "statements": [
+                "CREATE TABLE IF NOT EXISTS ui_events (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    session_id INTEGER,\n    ts_ms INTEGER NOT NULL,\n    control_id TEXT NOT NULL,\n    action TEXT NOT NULL,\n    drawer_mode TEXT,\n    shown_summary TEXT,\n    issue_count INTEGER,\n    active_word TEXT,\n    outcome TEXT NOT NULL,\n    error_code TEXT,\n    operation_id TEXT,\n    target_operation_id TEXT,\n    qwerty_design TEXT,\n    event_mono_ms INTEGER,\n    message_id TEXT\n)",
+                "CREATE TABLE IF NOT EXISTS draft_commits (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    session_id INTEGER NOT NULL,\n    ts_ms INTEGER NOT NULL,\n    app_package TEXT,\n    trigger TEXT NOT NULL,\n    text TEXT NOT NULL,\n    word_count INTEGER NOT NULL,\n    issue_count INTEGER,\n    message_id TEXT,\n    outcome TEXT\n)",
+                "CREATE INDEX IF NOT EXISTS idx_corr_events_op_id ON correction_events(operation_id)",
+                "CREATE INDEX IF NOT EXISTS idx_corr_events_target_op ON correction_events(target_operation_id)",
+                "CREATE INDEX IF NOT EXISTS idx_ui_events_session_ts ON ui_events(session_id, ts_ms)",
+                "CREATE INDEX IF NOT EXISTS idx_draft_commits_session_ts ON draft_commits(session_id, ts_ms)",
+                "CREATE INDEX IF NOT EXISTS idx_key_events_geom ON key_events(qwerty_design, height_preset, id)",
+                "CREATE INDEX IF NOT EXISTS idx_key_events_word_seq ON key_events(session_id, word_seq)"
+            ]
+        },
+        {
+            "version": 3,
+            "columns": [
+                [
+                    "typing_sessions",
+                    "number_row INTEGER"
+                ],
+                [
+                    "typing_sessions",
+                    "slide_enabled INTEGER"
+                ],
+                [
+                    "typing_sessions",
+                    "auto_correct_enabled INTEGER"
+                ],
+                [
+                    "typing_sessions",
+                    "auto_cap_enabled INTEGER"
+                ],
+                [
+                    "typing_sessions",
+                    "kb_width_px INTEGER"
+                ],
+                [
+                    "typing_sessions",
+                    "kb_height_px INTEGER"
+                ],
+                [
+                    "typing_sessions",
+                    "orientation TEXT"
+                ],
+                [
+                    "key_events",
+                    "number_row INTEGER"
+                ],
+                [
+                    "key_events",
+                    "key_row INTEGER"
+                ],
+                [
+                    "key_events",
+                    "key_col INTEGER"
+                ],
+                [
+                    "key_events",
+                    "key_center_x REAL"
+                ],
+                [
+                    "key_events",
+                    "key_center_y REAL"
+                ],
+                [
+                    "key_events",
+                    "key_width_px REAL"
+                ],
+                [
+                    "key_events",
+                    "key_height_px REAL"
+                ],
+                [
+                    "key_events",
+                    "merged_chars TEXT"
+                ],
+                [
+                    "key_events",
+                    "kb_width_px INTEGER"
+                ],
+                [
+                    "key_events",
+                    "kb_height_px INTEGER"
+                ],
+                [
+                    "correction_events",
+                    "qwerty_design TEXT"
+                ],
+                [
+                    "correction_events",
+                    "height_preset TEXT"
+                ],
+                [
+                    "correction_events",
+                    "touch_adapt_mode TEXT"
+                ],
+                [
+                    "correction_events",
+                    "number_row INTEGER"
+                ],
+                [
+                    "ui_events",
+                    "qwerty_design TEXT"
+                ]
+            ],
+            "statements": [
+                "CREATE INDEX IF NOT EXISTS idx_corr_events_design ON correction_events(qwerty_design, kind)",
+                "CREATE INDEX IF NOT EXISTS idx_ui_events_design ON ui_events(qwerty_design, control_id)"
+            ]
+        },
+        {
+            "version": 4,
+            "columns": [
+                [
+                    "typing_sessions",
+                    "message_id TEXT"
+                ],
+                [
+                    "typing_sessions",
+                    "haptics_enabled INTEGER"
+                ],
+                [
+                    "typing_sessions",
+                    "calibration_ready INTEGER"
+                ],
+                [
+                    "typing_sessions",
+                    "calibration_samples INTEGER"
+                ],
+                [
+                    "typing_sessions",
+                    "pitch_deg REAL"
+                ],
+                [
+                    "typing_sessions",
+                    "roll_deg REAL"
+                ],
+                [
+                    "typing_sessions",
+                    "rotation_deg INTEGER"
+                ],
+                [
+                    "typing_sessions",
+                    "open_reason TEXT"
+                ],
+                [
+                    "typing_sessions",
+                    "close_reason TEXT"
+                ],
+                [
+                    "key_events",
+                    "event_mono_ms INTEGER"
+                ],
+                [
+                    "key_events",
+                    "gesture_id TEXT"
+                ],
+                [
+                    "key_events",
+                    "pointer_id INTEGER"
+                ],
+                [
+                    "key_events",
+                    "repeat_index INTEGER"
+                ],
+                [
+                    "key_events",
+                    "rollover_release INTEGER"
+                ],
+                [
+                    "key_events",
+                    "touch_angle_rad REAL"
+                ],
+                [
+                    "key_events",
+                    "touch_major_px REAL"
+                ],
+                [
+                    "key_events",
+                    "touch_minor_px REAL"
+                ],
+                [
+                    "key_events",
+                    "touch_pressure REAL"
+                ],
+                [
+                    "key_events",
+                    "pitch_deg REAL"
+                ],
+                [
+                    "key_events",
+                    "roll_deg REAL"
+                ],
+                [
+                    "key_events",
+                    "rotation_deg INTEGER"
+                ],
+                [
+                    "key_events",
+                    "adapted_active INTEGER"
+                ],
+                [
+                    "key_events",
+                    "layer_before TEXT"
+                ],
+                [
+                    "key_events",
+                    "tap_token INTEGER"
+                ],
+                [
+                    "correction_events",
+                    "event_mono_ms INTEGER"
+                ],
+                [
+                    "correction_events",
+                    "message_id TEXT"
+                ],
+                [
+                    "ui_events",
+                    "event_mono_ms INTEGER"
+                ],
+                [
+                    "ui_events",
+                    "message_id TEXT"
+                ]
+            ],
+            "statements": [
+                "CREATE TABLE IF NOT EXISTS feedback_impressions (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    session_id INTEGER NOT NULL,\n    message_id TEXT,\n    ts_ms INTEGER NOT NULL,\n    input_generation INTEGER NOT NULL,\n    trigger_mono_ms INTEGER,\n    computed_mono_ms INTEGER,\n    rendered_mono_ms INTEGER NOT NULL,\n    compute_ms INTEGER,\n    render_latency_ms INTEGER,\n    dwell_ms INTEGER,\n    qwerty_design TEXT,\n    active_word TEXT,\n    visible_lower_json TEXT,\n    all_lower_json TEXT,\n    visible_upper_json TEXT,\n    issue_count INTEGER,\n    lower_viewport_px INTEGER,\n    outcome TEXT DEFAULT 'shown'\n)",
+                "CREATE TABLE IF NOT EXISTS message_revisions (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    session_id INTEGER NOT NULL,\n    message_id TEXT NOT NULL,\n    ts_ms INTEGER NOT NULL,\n    event_mono_ms INTEGER NOT NULL,\n    reason TEXT NOT NULL,\n    caret_start INTEGER,\n    caret_end INTEGER,\n    text_len INTEGER NOT NULL,\n    text TEXT NOT NULL,\n    issue_count INTEGER,\n    shadow_diverged INTEGER,\n    qwerty_design TEXT,\n    base_revision_id INTEGER,\n    prefix_len INTEGER,\n    suffix_len INTEGER\n)",
+                "CREATE INDEX IF NOT EXISTS idx_feedback_impressions_session ON feedback_impressions(session_id, rendered_mono_ms)",
+                "CREATE INDEX IF NOT EXISTS idx_message_revisions_msg ON message_revisions(message_id, id)",
+                "CREATE INDEX IF NOT EXISTS idx_key_events_tap_token ON key_events(session_id, tap_token)"
+            ]
+        },
+        {
+            "version": 5,
+            "columns": [
+                [
+                    "draft_commits",
+                    "message_id TEXT"
+                ],
+                [
+                    "draft_commits",
+                    "outcome TEXT"
+                ]
+            ],
+            "statements": []
+        },
+        {
+            "version": 6,
+            "columns": [
+                [
+                    "typing_sessions",
+                    "schema_version INTEGER"
+                ],
+                [
+                    "key_events",
+                    "cancel_reason TEXT"
+                ],
+                [
+                    "key_events",
+                    "cancel_target_code INTEGER"
+                ]
+            ],
+            "statements": []
+        },
+        {
+            "version": 7,
+            "columns": [
+                [
+                    "key_events",
+                    "geometry_id TEXT"
+                ]
+            ],
+            "statements": [
+                "CREATE INDEX IF NOT EXISTS idx_key_events_geometry_id ON key_events(geometry_id, height_preset, event_type)"
+            ]
+        },
+        {
+            "version": 8,
+            "columns": [
+                [
+                    "typing_sessions",
+                    "session_origin TEXT NOT NULL DEFAULT 'organic'"
+                ],
+                [
+                    "typing_sessions",
+                    "training_run_id TEXT"
+                ]
+            ],
+            "statements": [
+                "CREATE TABLE IF NOT EXISTS layout_lineage (\n    recorded_design TEXT PRIMARY KEY,\n    current_layout_id TEXT,\n    disposition TEXT NOT NULL CHECK(disposition IN ('renamed', 'retired'))\n)",
+                "CREATE TABLE IF NOT EXISTS training_runs (\n    run_id TEXT PRIMARY KEY,\n    started_at_ms INTEGER NOT NULL,\n    ended_at_ms INTEGER,\n    mode TEXT NOT NULL,\n    layout_a TEXT NOT NULL,\n    geometry_a TEXT NOT NULL,\n    layout_b TEXT,\n    geometry_b TEXT,\n    seed INTEGER NOT NULL,\n    item_count INTEGER NOT NULL,\n    completed_count INTEGER NOT NULL DEFAULT 0,\n    net_wpm REAL,\n    raw_key_acc_pct REAL,\n    decoder_top1_pct REAL,\n    final_word_acc_pct REAL,\n    chip_rescue_pct REAL,\n    backspace_taps INTEGER NOT NULL DEFAULT 0,\n    backspace_repeats INTEGER NOT NULL DEFAULT 0,\n    summary_json TEXT\n)",
+                "CREATE TABLE IF NOT EXISTS training_results (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    run_id TEXT NOT NULL,\n    block_index INTEGER NOT NULL DEFAULT 0,\n    item_index INTEGER NOT NULL,\n    layout_id TEXT NOT NULL,\n    geometry_id TEXT NOT NULL,\n    target_text TEXT NOT NULL,\n    typed_text TEXT NOT NULL,\n    top1_candidate TEXT,\n    offered_json TEXT,\n    matched_exact INTEGER NOT NULL,\n    top1_matched INTEGER NOT NULL,\n    chip_rescued INTEGER NOT NULL DEFAULT 0,\n    cause_code TEXT,\n    raw_taps INTEGER NOT NULL DEFAULT 0,\n    backspace_taps INTEGER NOT NULL DEFAULT 0,\n    backspace_repeats INTEGER NOT NULL DEFAULT 0,\n    duration_ms INTEGER NOT NULL DEFAULT 0,\n    ts_ms INTEGER NOT NULL,\n    letter_presses INTEGER,\n    letter_presses_right INTEGER\n)",
+                "CREATE TABLE IF NOT EXISTS training_key_stats (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    run_id TEXT NOT NULL,\n    layout_id TEXT NOT NULL,\n    geometry_id TEXT NOT NULL,\n    key_label TEXT NOT NULL,\n    taps INTEGER NOT NULL DEFAULT 0,\n    misses INTEGER NOT NULL DEFAULT 0,\n    backspaces INTEGER NOT NULL DEFAULT 0\n)",
+                "CREATE INDEX IF NOT EXISTS idx_sessions_origin ON typing_sessions(session_origin, training_run_id)",
+                "CREATE INDEX IF NOT EXISTS idx_training_runs_started ON training_runs(started_at_ms DESC)",
+                "CREATE INDEX IF NOT EXISTS idx_training_runs_geom ON training_runs(geometry_a, started_at_ms DESC)",
+                "CREATE INDEX IF NOT EXISTS idx_training_results_run ON training_results(run_id, block_index, item_index)",
+                "CREATE INDEX IF NOT EXISTS idx_training_key_stats_run ON training_key_stats(run_id, geometry_id)"
+            ]
+        },
+        {
+            "version": 9,
+            "columns": [
+                [
+                    "typing_sessions",
+                    "entered_text TEXT"
+                ],
+                [
+                    "typing_sessions",
+                    "start_text_len INTEGER"
+                ],
+                [
+                    "typing_sessions",
+                    "entered_text_basis TEXT"
+                ],
+                [
+                    "typing_sessions",
+                    "content_withheld TEXT"
+                ],
+                [
+                    "message_revisions",
+                    "base_revision_id INTEGER"
+                ],
+                [
+                    "message_revisions",
+                    "prefix_len INTEGER"
+                ],
+                [
+                    "message_revisions",
+                    "suffix_len INTEGER"
+                ],
+                [
+                    "key_events",
+                    "key_changed INTEGER"
+                ],
+                [
+                    "training_results",
+                    "letter_presses INTEGER"
+                ],
+                [
+                    "training_results",
+                    "letter_presses_right INTEGER"
+                ]
+            ],
+            "statements": [
+                "CREATE TABLE IF NOT EXISTS voice_dictations (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    session_id INTEGER,\n    operation_id TEXT,\n    started_at_ms INTEGER,\n    ended_at_ms INTEGER,\n    listening_ms INTEGER,\n    first_word_ms INTEGER,\n    inserted_at_ms INTEGER,\n    char_count INTEGER NOT NULL,\n    word_count INTEGER NOT NULL,\n    segment_count INTEGER NOT NULL,\n    unconfirmed_words INTEGER NOT NULL,\n    outcome TEXT NOT NULL,\n    error_code TEXT,\n    engine TEXT,\n    qwerty_design TEXT NOT NULL,\n    mic_open_ms INTEGER,\n    early_ends INTEGER,\n    early_closed_ms INTEGER,\n    insert_ms INTEGER,\n    listed_text INTEGER,\n    listed_mended INTEGER,\n    listed_saved INTEGER,\n    listed_learned INTEGER,\n    word_certainty TEXT,\n    word_start_ms TEXT,\n    other_reading_stretches INTEGER,\n    other_readings INTEGER\n)"
+            ]
+        },
+        {
+            "version": 10,
+            "columns": [
+                [
+                    "key_events",
+                    "rule_json TEXT"
+                ],
+                [
+                    "correction_events",
+                    "rule_json TEXT"
+                ]
+            ],
+            "statements": []
+        },
+        {
+            "version": 11,
+            "columns": [
+                [
+                    "key_events",
+                    "meant_letter TEXT"
+                ],
+                [
+                    "correction_events",
+                    "words_in_doubt TEXT"
+                ],
+                [
+                    "voice_dictations",
+                    "mic_open_ms INTEGER"
+                ],
+                [
+                    "voice_dictations",
+                    "early_ends INTEGER"
+                ],
+                [
+                    "voice_dictations",
+                    "early_closed_ms INTEGER"
+                ],
+                [
+                    "voice_dictations",
+                    "insert_ms INTEGER"
+                ],
+                [
+                    "voice_dictations",
+                    "listed_text INTEGER"
+                ],
+                [
+                    "voice_dictations",
+                    "listed_mended INTEGER"
+                ],
+                [
+                    "voice_dictations",
+                    "listed_saved INTEGER"
+                ],
+                [
+                    "voice_dictations",
+                    "listed_learned INTEGER"
+                ],
+                [
+                    "voice_dictations",
+                    "word_certainty TEXT"
+                ],
+                [
+                    "voice_dictations",
+                    "word_start_ms TEXT"
+                ],
+                [
+                    "voice_dictations",
+                    "other_reading_stretches INTEGER"
+                ],
+                [
+                    "voice_dictations",
+                    "other_readings INTEGER"
+                ]
+            ],
+            "statements": [
+                "UPDATE key_events SET meant_letter = lower(key_label) WHERE event_type = 'tap' AND survived = 1 AND key_label GLOB '[A-Za-z]'",
+                "DROP INDEX IF EXISTS idx_key_events_geometry_id",
+                "CREATE INDEX IF NOT EXISTS idx_key_events_pressed ON key_events(geometry_id, height_preset, event_type, meant_letter)"
+            ]
+        },
+        {
+            "version": 12,
+            "columns": [],
+            "statements": [
+                "CREATE TABLE IF NOT EXISTS boards (\n    geometry_id TEXT PRIMARY KEY,\n    first_used_at_ms INTEGER NOT NULL,\n    file TEXT NOT NULL\n)"
+            ]
+        }
+    ]
+}

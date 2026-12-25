@@ -33,7 +33,8 @@ data class Aim(val shiftX: Double, val shiftY: Double, val spreadX: Double, val 
  *
  * How the phone is held changes faster than that, and for one hand at a time. So what the keys' own shifts
  * leave over is learned for each quarter of the board (the left and the right half, the lowest letter row apart
- * from those above) from about the last twenty presses there, and moves all aim points of that quarter.
+ * from those above) from about the last twenty presses there, and moves all aim points of that quarter. On a board
+ * without rows the lowest row is every key less than one key height above the lowest letter key.
  *
  * The aim points stay as they are while the user types in a field. A press far from its key's aim point as it
  * was when the field opened counts less, and one very far away not at all: it was hardly meant for that key.
@@ -102,7 +103,8 @@ class AimLearning(private val geometry: KeyGeometry) {
     private val now = Known()
     private val whenOpened = Known()
     private val quarterOf = IntArray(26) {
-        (if (geometry.keyX(it) > geometry.rowWidth / 2) 1 else 0) + if (geometry.keyY(it) == geometry.maxLetterRowY) 2 else 0
+        (if (geometry.keyX(it) > geometry.rowWidth / 2) 1 else 0) +
+            if (geometry.keyY(it) > geometry.maxLetterRowY - SwipeGeometry.ROW_ASPECT) 2 else 0
     }
 
     /** How many presses the aim points come from. */
