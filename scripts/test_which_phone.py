@@ -3,7 +3,6 @@
 
 No device takes part: a stand-in for adb has made-up ones. Like adb it fails when a command names none of several."""
 
-import io
 import os
 import sqlite3
 import subprocess
@@ -48,6 +47,10 @@ with open(os.environ["ADB_LOG"], "a") as log:
 command = " ".join(args)
 if "tar cf -" in command:
     sys.stdout.buffer.write(open(os.environ["ARCHIVE"], "rb").read())
+elif "am instrument" in command:
+    print(os.environ.get("TEST_SAYS", "OK (1 test)"))
+elif "tar -cf - -C files/layout_screenshots" in command:
+    sys.stdout.buffer.write(open(os.environ["PICTURES"], "rb").read())
 elif "ime list" in command:
     print("com.fuseki.mcpheekeyboard/.KeyboardService")
 elif "content call" in command:
@@ -160,17 +163,24 @@ class ScriptsTest(StandInAdb):
         con.execute("INSERT INTO writing_entries VALUES (1, 1, 1, 'made up', '', 'Title', 'Body', 1, 0)")
         con.commit()
         con.close()
-        packed = io.BytesIO()
-        with tarfile.open(fileobj=packed, mode="w") as tar:
-            tar.add(db, arcname=db.name)
-        (self.root / "archive.tar").write_bytes(packed.getvalue())
+        self.pack("archive.tar", db)
+        pictures = [self.root / name for name in ("a_board.png", "another_board.png")]
+        for picture in pictures:
+            picture.write_text(picture.stem)
+        self.pack("pictures.tar", *pictures)
+
+    def pack(self, name, *files):
+        with tarfile.open(self.root / name, mode="w") as tar:
+            for file in files:
+                tar.add(file, arcname=file.name)
 
     def run_script(self, connections, name, options, **more):
         program = ["bash", str(self.root / "scripts" / name)]
         if name.endswith(".py"):
             program = [sys.executable, str(SCRIPT_DIR / name)]
         return self.run_with(connections, [*program, *options], JAVA_HOME=str(self.root / "jdk"),
-                             ARCHIVE=str(self.root / "archive.tar"), APP_FOLDER=str(self.app_folder), **more)
+                             ARCHIVE=str(self.root / "archive.tar"), PICTURES=str(self.root / "pictures.tar"),
+                             APP_FOLDER=str(self.app_folder), **more)
 
     def test_every_command_goes_to_the_one_phone(self):
         for connections, phone in (((CABLE, WIFI), "MADEUPNUMBER1"), ((NOT_ALLOWED, WIFI), WIFI_NAME)):
@@ -196,6 +206,19 @@ class ScriptsTest(StandInAdb):
             with self.subTest(script=name):
                 done, went_to = self.run_script((CABLE, WIFI, EMULATOR), name, [*options, "--device", "emulator-5554"])
                 self.assertEqual((0, {"emulator-5554"}), (done.returncode, set(went_to)), done.stderr)
+
+    def test_the_pictures_are_copied_only_when_the_test_that_makes_them_went_well(self):
+        folder = self.root / "eval/screenshots"
+        for says in ("FAILURES!!!\nTests run: 1,  Failures: 1", "INSTRUMENTATION_FAILED: made up", ""):
+            with self.subTest(says=says):
+                done, _ = self.run_script((CABLE,), "capture-layout-screenshots.sh", [], TEST_SAYS=says)
+                self.assertEqual(1, done.returncode)
+                self.assertIn("ERROR: the test that renders the pictures failed; none was copied", done.stderr)
+                self.assertEqual([], list(folder.iterdir()))
+        done, _ = self.run_script((CABLE,), "capture-layout-screenshots.sh", [])
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual({"a_board.png": "a_board", "another_board.png": "another_board"},
+                         {picture.name: picture.read_text() for picture in folder.iterdir()})
 
     def test_the_settings_replace_the_old_ones_only_when_they_arrive_whole(self):
         sent = (self.root / "settings.json").read_bytes()
