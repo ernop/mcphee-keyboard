@@ -29,7 +29,8 @@ no-learning or still-locked fields), pull and analyze real accepts/reverts/ignor
 `eval/data/` outside git, convert real failures into automated tests, and keep
 improving unrestricted multi-edit, length-changing, real-word neighbor, and
 contextual algorithms per modality. See [PLAN.md](PLAN.md) for the full north
-star and Phase 7 roadmap.
+star and Phase 7 roadmap. What comes next, and by which numbers it is judged, is kept in
+the hub repo: `~/proj/mybrowser/projects/input-stats/docs/goal.md`.
 
 ## Central Hub & Documentation Tree
 
@@ -171,6 +172,10 @@ python3 ../mybrowser/utilities/pc-typing-telemetry/eval_pc_telemetry.py
   one process, so an exception from a write in a scope of its own would end the keyboard. Such work runs in
   the service's scope or a screen's `storingScope()`, where a refused write ends that work alone and shows
   `Not done: storage is full` (`StorageProblem.kt`). "Saved" is said only after the write.
+- **A new store gets a place in the daily copy.** The words, saved phrases and settings on the phone are copied to
+  the PC every day by the hub repo (`projects/input-stats/src/input_stats/phone_data.py`), which names each file that it
+  takes, and in the clips' database each table. Whoever adds a file, or a table there, that the user would miss names it
+  in that program too. The clips themselves stay out.
 - **Privacy-safe logging.** Never log typed prose, field contents, private snippets, or clipboard
   items to Logcat; log only structured error codes, counts, and timings.
 - **No silent fallbacks or env-var config.** Keep configuration in
