@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline analyzer for pulled McPhee Keyboard telemetry SQLite databases (schema v1..v10).
+"""Offline analyzer for pulled McPhee Keyboard telemetry SQLite databases (schema v1..v11).
 
 Reads `mcphee_telemetry.db` in read-only URI mode and loads canonical 2D letter coordinates for
 ALL keyboard designs from the single authoritative manifest `eval/layout-geometry.json` (verified
@@ -19,6 +19,8 @@ Key guarantees:
 - Reports v6 cancelled key presses (`press_cancel` rows): why each press typed nothing, which key
   the finger ended on, and how often that key's presses end this way in sessions that record them.
 - Aim figures leave out presses whose finger went down on another key than the one they typed.
+- Reports dictations (`voice_dictations`): how long they listened (v9), and how long the user waited for the
+  microphone and the text, how sure the recognizer was of the words, and how many of the user's own it got (v11).
 """
 
 import argparse
@@ -29,7 +31,7 @@ import random
 import sqlite3
 import sys
 from collections import Counter, defaultdict
-from typing import List, Optional
+from typing import Callable, List, Optional
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, SCRIPT_DIR)
@@ -282,6 +284,57 @@ def report_press_cancels(
         )
 
 
+def report_dictations(dictations: list[sqlite3.Row], cols: set[str]) -> None:
+    """Dictations in times and counts. What a row lacks is not known, so each figure says how many rows it comes from."""
+
+    def known(column: str) -> list:
+        return [r[column] for r in dictations if r[column] is not None]
+
+    def line(label: str, values: list, figure: Callable[[], str]) -> None:
+        print(f"  {label:<15}: n={len(values)}/{len(dictations)}" + (f", {figure()}" if values else ""))
+
+    def times(label: str, column: str) -> None:
+        ms = known(column)
+        line(label, ms, lambda: f"med={median(ms):.0f}ms, p95={percentile(ms, 0.95):.0f}ms")
+
+    outcomes = Counter(r["outcome"] for r in dictations)
+    print("\n--- Dictations (v9; from the microphone's opening on since v11) ---")
+    print(
+        f"Dictations: {len(dictations)} | outcomes: " + ", ".join(f"{k}={v}" for k, v in outcomes.most_common())
+        + f" | words: {sum(known('word_count'))}, never confirmed: {sum(known('unconfirmed_words'))}"
+    )
+    times("Listening", "listening_ms")
+    times("First words", "first_word_ms")
+    if "word_certainty" not in cols:
+        return
+    times("Microphone open", "mic_open_ms")
+    times("Insert to text", "insert_ms")
+    ends = known("early_ends")
+    line("Ended by itself", ends, lambda: (
+        f"{sum(ends)} times in {sum(1 for n in ends if n)} dictations, "
+        f"microphone closed for {sum(known('early_closed_ms'))}ms"
+    ))
+    sources = {name: known(f"listed_{name}") for name in ("text", "mended", "saved", "learned")}
+    lists = list(zip(*sources.values(), strict=True))
+    line("Words listed", lists, lambda: (
+        "med " + ", ".join(f"{name}={median(words):.0f}" for name, words in sources.items())
+        + f", none at all: {sum(1 for words in lists if not any(words))}"
+    ))
+    certainty = known("word_certainty")
+    levels = Counter("".join(certainty))
+    line("Certainty", certainty, lambda: (
+        f"words rated: {pct(levels.total() - levels['0'], levels.total())}, "
+        + ", ".join(f"{level}={levels[level]}" for level in "12345")
+    ))
+    starts = [json.loads(r) for r in known("word_start_ms")]
+    line("Word times", starts, lambda: (
+        f"words timed: {pct(sum(ms is not None for r in starts for ms in r), sum(map(len, starts)))}"
+    ))
+    readings = known("other_readings")
+    line("Other readings", readings, lambda: f"{sum(readings)} in {sum(known('other_reading_stretches'))} stretches")
+    print("    A dictation not counted here had none, or nothing was said about them.")
+
+
 # The first installed build that judges a tap on a merged key by the key (75b01d1).
 MERGED_SURVIVAL_BUILD = 134
 
@@ -515,6 +568,7 @@ def analyze(
     draft_cols = table_columns(conn, "draft_commits") if has_draft_commits else set()
     has_feedback_impressions = table_exists(conn, "feedback_impressions")
     has_message_revisions = table_exists(conn, "message_revisions")
+    voice_cols = table_columns(conn, "voice_dictations")
 
     sessions = conn.execute("SELECT * FROM typing_sessions ORDER BY id ASC").fetchall()
     key_events = conn.execute("SELECT * FROM key_events ORDER BY id ASC").fetchall()
@@ -531,6 +585,7 @@ def analyze(
         if has_message_revisions
         else []
     )
+    dictations = conn.execute("SELECT * FROM voice_dictations ORDER BY id ASC").fetchall() if voice_cols else []
 
     # Trainer drills and playground typing are reported apart from ordinary typing, never pooled.
     # A row whose session is missing counts as organic, as in the keyboard's own queries.
@@ -552,11 +607,14 @@ def analyze(
     draft_commits = in_origin(draft_commits)
     impressions = in_origin(impressions)
     revisions = in_origin(revisions)
+    dictations = in_origin(dictations)
 
     session_by_id = {r["id"]: r for r in sessions}
     sessions_with_keys = len({r["session_id"] for r in key_events})
     sessions_with_text = sum(1 for r in sessions if r["final_text"] and r["final_text"].strip())
-    if "rule_json" in key_cols:
+    if "word_certainty" in voice_cols:
+        schema_ver = 11
+    elif "rule_json" in key_cols:
         schema_ver = 10
     elif "key_changed" in key_cols:
         schema_ver = 9
@@ -814,6 +872,9 @@ def analyze(
             f"shadow_diverged={pct(shadow_div, len(shadow_checked))}"
         )
         print("  Reasons:", ", ".join(f"{k}={v}" for k, v in rev_reasons.most_common()))
+
+    if dictations:
+        report_dictations(dictations, voice_cols)
 
     # --- Physical Touch Contact & Phone Posture Summary (v4) ---
     if "touch_angle_rad" in key_cols or "pitch_deg" in key_cols:

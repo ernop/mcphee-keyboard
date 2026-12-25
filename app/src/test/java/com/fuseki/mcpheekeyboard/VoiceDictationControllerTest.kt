@@ -1,6 +1,7 @@
 package com.fuseki.mcpheekeyboard
 
 import android.speech.SpeechRecognizer
+import com.fuseki.mcpheekeyboard.telemetry.VoiceDictationTable
 import com.fuseki.mcpheekeyboard.voice.DictationWords
 import com.fuseki.mcpheekeyboard.voice.HeardPart
 import com.fuseki.mcpheekeyboard.voice.HeardStretch
@@ -18,7 +19,9 @@ import com.fuseki.mcpheekeyboard.voice.VoiceSessionSnapshot
 import com.fuseki.mcpheekeyboard.voice.VoiceSessionState
 import com.fuseki.mcpheekeyboard.voice.VoiceTextFormatter
 import com.fuseki.mcpheekeyboard.voice.VoiceTiming
+import com.fuseki.mcpheekeyboard.voice.WordSources
 import com.fuseki.mcpheekeyboard.voice.heardSpeech
+import com.fuseki.mcpheekeyboard.voice.toRecord
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -135,7 +138,7 @@ class VoiceDictationControllerTest {
             isContentWithheld = { withheld },
             dictationWords = { said ->
                 wordsAskedAfter.add(said)
-                DictationWords(listOf("Zorbix", "Quasnir${wordsAskedAfter.size}"))
+                DictationWords(listOf("Zorbix", "Quasnir${wordsAskedAfter.size}"), WordSources(text = wordsAskedAfter.size, saved = 1))
             },
         )
         val now: VoiceSessionSnapshot get() = controller.snapshot()
@@ -1198,6 +1201,10 @@ class VoiceDictationControllerTest {
                 listeningMs = 1_700 + 2_000 + 3_000,
                 firstWordMs = 1_000,
                 engine = "test_engine",
+                micOpenMs = 300,
+                earlyEnds = 1,
+                earlyClosedMs = 120 + 80,
+                listed = WordSources(text = 3, saved = 1),
             ),
             bench.inserted.single().timing,
         )
@@ -1210,7 +1217,10 @@ class VoiceDictationControllerTest {
         assertTrue(failed.controller.start())
         failed.pass(200)
         failed.mic.error(SpeechRecognizer.ERROR_NETWORK)
-        assertEquals(VoiceTiming(startedAtMs = 1_000_000L, engine = "test_engine"), failed.ended.single().timing)
+        assertEquals(
+            VoiceTiming(startedAtMs = 1_000_000L, engine = "test_engine", listed = WordSources(text = 1, saved = 1)),
+            failed.ended.single().timing,
+        )
 
         // Listened, and nothing was said: no first word.
         val silent = Bench().listening()
@@ -1240,5 +1250,156 @@ class VoiceDictationControllerTest {
         kept.mic.final("two")
         assertEquals(1_500L, kept.inserted.last().timing!!.listeningMs)
         assertEquals(finished.timing!!.firstWordMs, kept.inserted.last().timing!!.firstWordMs)
+    }
+
+    @Test
+    fun onlyAnEndThatNobodyAskedForIsAnEarlyOne() {
+        fun VoiceSessionSnapshot.early() = timing!!.let { it.earlyEnds to it.earlyClosedMs }
+
+        val asked = Bench().listening("one")
+        asked.mic.partial("two")
+        assertTrue(asked.controller.undoLastSegment())
+        asked.pass(500)
+        asked.timers.last().run()
+        asked.mic.ready()
+        asked.controller.pause()
+        asked.mic.final("three")
+        asked.pass(60_000)
+        assertTrue(asked.controller.resume())
+        asked.mic.ready()
+        asked.controller.stop()
+        asked.mic.error(SpeechRecognizer.ERROR_NO_MATCH)
+        assertEquals("Undo, Pause and Insert", 0 to 0L, asked.inserted.single().early())
+
+        // The microphone was closed until the user no longer waited for it.
+        for ((name, end) in mapOf<String, Bench.() -> Unit>("Insert" to { controller.stop() }, "Pause" to { controller.pause() }, "Cancel" to { controller.cancel() })) {
+            val bench = Bench().listening("one")
+            bench.mic.final(null)
+            bench.pass(90)
+            bench.end()
+            bench.pass(5_000)
+            assertEquals(name, 1 to 90L, (bench.inserted + bench.ended).singleOrNull()?.early() ?: bench.now.early())
+        }
+
+        val failed = Bench().listening("one")
+        failed.mic.error(SpeechRecognizer.ERROR_SERVER)
+        failed.pass(60_000)
+        assertTrue(failed.controller.resume())
+        failed.mic.ready()
+        assertEquals("an error, which the deck shows", 1 to 0L, failed.now.early())
+    }
+
+    @Test
+    fun theWaitAfterInsertBeginsWithTheTapThatBroughtTheWords() {
+        val bench = Bench().listening("one")
+        assertNull(bench.now.insertTappedAtMs)
+        bench.mic.partial("two")
+        bench.pass(1_000)
+        bench.controller.stop()
+        bench.pass(300)
+        bench.controller.stop()
+        assertEquals("the second tap waits for the same words", 1_000L, bench.now.insertTappedAtMs)
+        bench.mic.final(null)
+        assertEquals("it stopped for unconfirmed words", listOf("VOICE_TAIL_UNCONFIRMED"), bench.errors)
+        bench.pass(4_000)
+        bench.controller.stop()
+        assertEquals(5_300L, bench.inserted.single().insertTappedAtMs)
+        assertNull(bench.now.insertTappedAtMs)
+
+        val paused = Bench().listening("one")
+        paused.controller.pause()
+        paused.pass(200)
+        paused.controller.stop()
+        paused.pass(100)
+        paused.mic.final("two")
+        assertEquals("Insert while it still finished for Pause", 200L, paused.inserted.single().insertTappedAtMs)
+    }
+
+    /** RecordedRowsWiringTest: such a dictation gets no row at all. */
+    @Test
+    fun aDictationKnowsThatItListenedWhereNothingIsStored() {
+        val bench = Bench().apply { withheld = true }.listening()
+        bench.withheld = false
+        bench.controller.setAside()
+        bench.mic.final(null)
+        assertEquals("nothing said, and ended in another field", listOf(true), bench.ended.map { it.withheld })
+        assertFalse(bench.listening("one").now.withheld)
+
+        val spoken = Bench().apply { withheld = true }.listening("forty two")
+        spoken.withheld = false
+        spoken.controller.cancel()
+        assertTrue(spoken.ended.single().withheld)
+    }
+
+    /** A made-up dictation with everything in it, counted, against what happened in it. */
+    @Test
+    fun theRowOfADictationSaysWhatHappenedInIt() {
+        val bench = Bench()
+        assertTrue(bench.controller.start())
+        bench.pass(250)
+        bench.mic.ready()
+        bench.pass(2_000)
+        val parts = listOf(HeardPart("Zorbix", 2, 200), HeardPart("came", 5, 900), HeardPart("late.", 4, 1_300))
+        bench.mic.listener.onSegment(heardSpeech(listOf("Zorbix came late."), parts, listOf(listOf(HeardStretch(0, 6, listOf("sore bricks", "Zorbis"))))))
+        bench.pass(1_000)
+        // The recognizer ends by itself, and the microphone is closed for 300 ms.
+        bench.mic.listener.onEndOfSegmentedSession()
+        bench.pass(120)
+        bench.timers.last().run()
+        bench.pass(180)
+        bench.mic.ready()
+        bench.pass(1_500)
+        bench.mic.segment("We left", HeardPart("We", 5, 100), HeardPart("left", 5, 400))
+        assertTrue("taken back: these words are in no count", bench.controller.undoLastSegment())
+        bench.mic.partial("we waited")
+        bench.pass(500)
+        bench.mic.error(SpeechRecognizer.ERROR_NETWORK)
+        bench.pass(60_000)
+        assertTrue(bench.controller.resume())
+        bench.pass(100)
+        bench.mic.ready()
+        bench.pass(1_000)
+        bench.controller.stop()
+        bench.pass(400)
+        bench.mic.final("for Quasnir", HeardPart("for", 5, 300))
+
+        val finished = bench.inserted.single()
+        assertEquals("Zorbix came late. We waited for Quasnir", finished.draft.text)
+        val row = VoiceDictationTable.columns(
+            7L,
+            finished.toRecord("applied", null, "voice_1", bench.wallMs, bench.upMs - finished.insertTappedAtMs!!, "mixed_08"),
+        )
+        assertEquals(
+            mapOf(
+                "session_id" to 7L,
+                "operation_id" to "voice_1",
+                "started_at_ms" to 1_000_000L,
+                "ended_at_ms" to 1_066_650L,
+                "listening_ms" to 3_000L + 2_000L + 1_000L,
+                "first_word_ms" to 2_250L,
+                "inserted_at_ms" to 1_067_050L,
+                "char_count" to 39L,
+                "word_count" to 7L,
+                "segment_count" to 3L,
+                "unconfirmed_words" to 2L,
+                "outcome" to "applied",
+                "error_code" to null,
+                "engine" to "test_engine",
+                "qwerty_design" to "mixed_08",
+                "mic_open_ms" to 250L,
+                "early_ends" to 2L,
+                "early_closed_ms" to 300L,
+                "insert_ms" to 400L,
+                "listed_text" to 3L,
+                "listed_mended" to 0L,
+                "listed_saved" to 1L,
+                "listed_learned" to 0L,
+                "word_certainty" to "2540050",
+                "word_start_ms" to "[450,1150,1550,null,null,65950,null]",
+                "other_reading_stretches" to 1L,
+                "other_readings" to 2L,
+            ),
+            row,
+        )
     }
 }

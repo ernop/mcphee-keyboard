@@ -78,6 +78,17 @@ data class VoiceTiming(
     val firstWordMs: Long? = null,
     /** The speech service that listened: `on_device`, the phone's own. Older builds also used others, named by component. */
     val engine: String? = null,
+    /** From the start until the recognizer first said that it listens. */
+    val micOpenMs: Long? = null,
+    /** How often the recognizer stopped listening before the user ended it. */
+    val earlyEnds: Int = 0,
+    /**
+     * How long the microphone was closed after these, until the next session opened it or the user ended the dictation.
+     * After an error this is not counted: the deck says that dictation stopped.
+     */
+    val earlyClosedMs: Long = 0L,
+    /** How many of the user's words the recognizer got when it was last opened. */
+    val listed: WordSources? = null,
 )
 
 /** How a dictation ended when it was not inserted. */
@@ -95,6 +106,7 @@ fun VoiceSessionSnapshot.toRecord(
     errorCode: String?,
     operationId: String?,
     insertedAtMs: Long?,
+    insertMs: Long?,
     qwertyDesign: String,
 ): VoiceDictationRecord = VoiceDictationRecord(
     operationId = operationId,
@@ -111,4 +123,15 @@ fun VoiceSessionSnapshot.toRecord(
     errorCode = errorCode,
     engine = timing?.engine,
     qwertyDesign = qwertyDesign,
+    micOpenMs = timing?.micOpenMs,
+    earlyEnds = timing?.earlyEnds,
+    earlyClosedMs = timing?.earlyClosedMs,
+    insertMs = insertMs,
+    listedText = timing?.listed?.text,
+    listedMended = timing?.listed?.mended,
+    listedSaved = timing?.listed?.saved,
+    listedLearned = timing?.listed?.learned,
+    wordCertainty = draft.words.map { it.certainty },
+    wordStartMs = draft.words.map { it.startMs },
+    otherReadings = segments.mapNotNull { it.otherReadings }.takeIf { it.isNotEmpty() }?.flatten(),
 )

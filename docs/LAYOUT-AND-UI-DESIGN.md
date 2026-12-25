@@ -206,8 +206,11 @@ suggestion row, and shows notices and errors on its status line.
   after a pause. Inside a sentence an ordinary first word loses it; names, `I` and words that can also
   be a name keep it.
 - **Measurement:** each dictation adds one row of counts and times, never words, to `voice_dictations`
-  (schema v9, columns described at `VoiceDictationTable`), and none in password, number or no-learning
-  fields. Speaking speed is `word_count * 60000.0 / listening_ms`.
+  (columns described at `VoiceDictationTable`), and none when any of it was said, or ends, in a password, number or
+  no-learning field. Speaking speed is `word_count * 60000.0 / listening_ms`. Since schema v11 the row also has how long the
+  microphone took to open, how often the recognizer stopped by itself and how long the microphone was closed then, the time
+  from Insert to the text, how many of the user's words the recognizer got, and for each word how sure it was
+  and when the word was said. Of other readings only their number is kept.
 
 ### Current screens of the app
 

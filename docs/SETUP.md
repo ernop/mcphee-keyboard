@@ -111,7 +111,9 @@ python3 scripts/message_revisions.py eval/data/latest.db
 The personal model does not read `entered_text`. In sessions of every schema it learns the words of the
 stored texts that the keyboard wrote, told from the recorded keys and corrections
 ([KEYBOARD-VOCABULARY.md](KEYBOARD-VOCABULARY.md), queries in `LearningQueries.kt`). `voice_dictations`
-has a row per dictation with its times and counts, and no words.
+has a row per dictation with its times and counts, and no words. The words stand in `after_word` of the
+`voice_commit` with the same `operation_id`, and `word_certainty` has a digit for each of them: 1 (least sure) to 5 as the
+recognizer said, 0 where it said nothing.
 `rule_json` in `key_events` and `correction_events`, on the row that ended a word, says how the rule decided about that
 word and how sure it was ([its fields](KEYBOARD-VOCABULARY.md#how-the-word-is-chosen)). `replay-space.py` compares it
 with what the rule makes of the same typing on the computer.

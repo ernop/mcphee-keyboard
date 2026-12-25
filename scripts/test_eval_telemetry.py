@@ -658,6 +658,54 @@ class EvalTelemetryTests(unittest.TestCase):
                 conn.close()
                 self.assertIn(f"schema v{schema['version']}, PRAGMA user_version={schema['version']}", self._report(db_path))
 
+    def test_dictations_say_how_many_of_them_a_figure_comes_from(self):
+        schema = json.loads(Path(SCRIPT_DIR, "..", "eval", "telemetry-schema", "v11.json").read_text())
+        dictations = [
+            dict(session_id=1, listening_ms=6000, first_word_ms=2250, word_count=7, unconfirmed_words=2, outcome="applied",
+                 mic_open_ms=250, early_ends=2, early_closed_ms=300, insert_ms=400, listed_text=3, listed_mended=0,
+                 listed_saved=1, listed_learned=0, word_certainty="2540050",
+                 word_start_ms="[450,1150,1550,null,null,65950,null]", other_reading_stretches=1, other_readings=2),
+            # Recorded by a build before v11, outside any session.
+            dict(session_id=None, listening_ms=2000, first_word_ms=900, word_count=5, unconfirmed_words=0, outcome="applied"),
+            # The microphone never opened, for a recognizer that got no list.
+            dict(session_id=1, listening_ms=0, word_count=0, unconfirmed_words=0, outcome="error", early_ends=0,
+                 early_closed_ms=0, listed_text=0, listed_mended=0, listed_saved=0, listed_learned=0, word_certainty="",
+                 word_start_ms="[]"),
+            # Words taken from storage, whose times nobody knows.
+            dict(session_id=1, word_count=3, unconfirmed_words=0, outcome="canceled", word_certainty="000",
+                 word_start_ms="[null,null,null]"),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "dictated.db")
+            conn = sqlite3.connect(db_path)
+            for sql in schema["create"]:
+                conn.execute(sql)
+            conn.execute(
+                "INSERT INTO typing_sessions (id, started_at_ms, profile, version_code, git_ref, height_preset) "
+                "VALUES (1, 1700000000000, 'standard', 200, 'new', 'tall')"
+            )
+            for row in dictations:
+                row = {"char_count": 0, "segment_count": 0, "qwerty_design": "slide_test", **row}
+                conn.execute(
+                    f"INSERT INTO voice_dictations ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", tuple(row.values())
+                )
+            conn.commit()
+            conn.close()
+            out = self._report(db_path)
+            self.assertNotIn("Dictations", self._report(db_path, origin="trainer"))
+        self.assertIn("""
+Dictations: 4 | outcomes: applied=2, error=1, canceled=1 | words: 15, never confirmed: 2
+  Listening      : n=3/4, med=2000ms, p95=5600ms
+  First words    : n=2/4, med=1575ms, p95=2182ms
+  Microphone open: n=1/4, med=250ms, p95=250ms
+  Insert to text : n=1/4, med=400ms, p95=400ms
+  Ended by itself: n=2/4, 2 times in 1 dictations, microphone closed for 300ms
+  Words listed   : n=2/4, med text=2, mended=0, saved=0, learned=0, none at all: 1
+  Certainty      : n=3/4, words rated: 4/10 (40.0%), 1=0, 2=1, 3=0, 4=1, 5=2
+  Word times     : n=3/4, words timed: 4/10 (40.0%)
+  Other readings : n=1/4, 2 in 1 stretches
+""", out)
+
     def test_presses_that_slid_from_another_key_are_left_out_of_aim_figures(self):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = self._v7_db_with_taps(tmp, [], with_origin=True)

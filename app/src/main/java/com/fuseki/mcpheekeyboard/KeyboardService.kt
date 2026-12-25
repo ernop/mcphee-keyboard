@@ -3749,13 +3749,15 @@ class KeyboardService :
         errorCode: String?,
         operationId: String? = null,
         insertedAtMs: Long? = null,
+        insertMs: Long? = null,
     ) {
         // Showing the last dictation again is not another dictation.
         if (dictation.origin == VoiceDraftOrigin.LAST_DICTATION) return
-        if (!shouldRecordTelemetry()) return
+        // It may have been spoken in another field than the one it ends in.
+        if (dictation.withheld || !shouldRecordTelemetry()) return
         telemetryRepository?.recordVoiceDictation(
             sessionToken = telemetrySessionToken.takeIf { telemetrySessionOpen && it > 0L },
-            dictation = dictation.toRecord(outcome, errorCode, operationId, insertedAtMs, effectiveQwertyDesign().id),
+            dictation = dictation.toRecord(outcome, errorCode, operationId, insertedAtMs, insertMs, effectiveQwertyDesign().id),
         )
     }
 
@@ -3995,9 +3997,12 @@ class KeyboardService :
             return keepOnDeck("Nothing inserted; dictation kept")
         }
 
+        val insertedAtMs = System.currentTimeMillis()
+        val insertMs = finished.insertTappedAtMs?.let { SystemClock.uptimeMillis() - it }
+
         val kept = voiceDraftStore.moveDraftToLast(finished.draft.copy(withheld = withheld))
         if (!kept) reportVoiceDraftWriteFailure(deleting = true)
-        recordVoiceDictation(finished, outcome.code, outcome.errorCode, operationId, insertedAtMs = System.currentTimeMillis())
+        recordVoiceDictation(finished, outcome.code, outcome.errorCode, operationId, insertedAtMs, insertMs)
         if (outcome == TextEditPlanner.ReplacementOutcome.APPLIED) {
             setUndoRecord(TextEditPlanner.voiceInsertUndo(target, formatted, post), operationId)
             if (formatted.endsWith(" ")) {

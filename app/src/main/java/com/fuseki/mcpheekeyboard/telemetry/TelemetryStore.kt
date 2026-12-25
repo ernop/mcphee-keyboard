@@ -216,8 +216,8 @@ data class TrainingKeyStatRecord(
  *   caret/selection offsets, issue count, and shadow-buffer divergence detection. `text` is the
  *   whole text, or with `base_revision_id` only what differs from that revision ([StoredRevision]);
  *   `scripts/message_revisions.py` gives the whole texts back
- * - `voice_dictations`: how long each dictation listened and how many words it gave, without the
- *   words ([VoiceDictationTable])
+ * - `voice_dictations`: how long each dictation listened, how many words it gave and how sure the
+ *   recognizer was of each, without the words ([VoiceDictationTable])
  */
 class TelemetryStore private constructor(context: Context, private val damaged: DamagedDatabaseKeeper) :
     SQLiteOpenHelper(context, DB_NAME, null, TelemetrySchema.VERSION, damaged) {

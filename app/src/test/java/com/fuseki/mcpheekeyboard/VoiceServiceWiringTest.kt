@@ -171,15 +171,18 @@ class VoiceServiceWiringTest {
         assertInOrder(
             body("commitVoiceDictation"),
             "return keepOnDeck(\"Nothing inserted",
-            "recordVoiceDictation(finished, outcome.code, outcome.errorCode, operationId, insertedAtMs = System.currentTimeMillis())",
+            "val insertedAtMs = System.currentTimeMillis()",
+            "val insertMs = finished.insertTappedAtMs?.let { SystemClock.uptimeMillis() - it }",
+            "recordVoiceDictation(finished, outcome.code, outcome.errorCode, operationId, insertedAtMs, insertMs)",
         )
+        assertTrue("the same clock", "private val elapsedMs: () -> Long = SystemClock::uptimeMillis," in source("voice/VoiceDictationController.kt"))
         assertEquals(1, service.count(" recordVoiceDictation(finished,"))
         assertEquals(1, service.count(" recordVoiceDictation(ended, outcome = how.code, errorCode = errorCode)"))
         assertEquals("one place writes the row", 1, service.count("telemetryRepository?.recordVoiceDictation("))
         assertInOrder(
             body("recordVoiceDictation"),
             "if (dictation.origin == VoiceDraftOrigin.LAST_DICTATION) return",
-            "if (!shouldRecordTelemetry()) return",
+            "if (dictation.withheld || !shouldRecordTelemetry()) return",
             "telemetryRepository?.recordVoiceDictation(",
         )
     }

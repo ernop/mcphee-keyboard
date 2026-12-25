@@ -8,7 +8,7 @@ package com.fuseki.mcpheekeyboard.telemetry
  * [VERSION] and a new [Step].
  */
 object TelemetrySchema {
-    const val VERSION = 10
+    const val VERSION = 11
 
     const val TABLE_SESSIONS = "typing_sessions"
     const val TABLE_KEY_EVENTS = "key_events"
@@ -482,6 +482,24 @@ object TelemetrySchema {
             columns = listOf(
                 Column(TABLE_KEY_EVENTS, "rule_json TEXT"),
                 Column(TABLE_CORRECTION_EVENTS, "rule_json TEXT"),
+            ),
+        ),
+        Step(
+            version = 11,
+            // What the recognizer got, what it said about each word, and when it kept the user waiting.
+            columns = listOf(
+                Column(VoiceDictationTable.NAME, "mic_open_ms INTEGER"),
+                Column(VoiceDictationTable.NAME, "early_ends INTEGER"),
+                Column(VoiceDictationTable.NAME, "early_closed_ms INTEGER"),
+                Column(VoiceDictationTable.NAME, "insert_ms INTEGER"),
+                Column(VoiceDictationTable.NAME, "listed_text INTEGER"),
+                Column(VoiceDictationTable.NAME, "listed_mended INTEGER"),
+                Column(VoiceDictationTable.NAME, "listed_saved INTEGER"),
+                Column(VoiceDictationTable.NAME, "listed_learned INTEGER"),
+                Column(VoiceDictationTable.NAME, "word_certainty TEXT"),
+                Column(VoiceDictationTable.NAME, "word_start_ms TEXT"),
+                Column(VoiceDictationTable.NAME, "other_reading_stretches INTEGER"),
+                Column(VoiceDictationTable.NAME, "other_readings INTEGER"),
             ),
         ),
     )
