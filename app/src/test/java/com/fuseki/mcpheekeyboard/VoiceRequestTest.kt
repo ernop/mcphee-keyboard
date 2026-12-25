@@ -98,6 +98,18 @@ class VoiceRequestTest {
         val source = ServiceSource.main.resolve("voice/VoiceDictationController.kt").readText()
         assertTrue("override fun onSegmentResults(segmentResults: Bundle) = listener.onSegment(heardIn(segmentResults))" in source)
         assertTrue("override fun onResults(results: Bundle?) = listener.onFinal(heardIn(results))" in source)
+        val heard = ServiceSource.main.resolve("voice/HeardSpeech.kt").readText()
+        val read = listOf(
+            "results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()",
+            "results.getParcelableArrayList(SpeechRecognizer.RECOGNITION_PARTS, RecognitionPart::class.java).orEmpty()",
+            "return heardSpeech(texts, parts.map { HeardPart(it.formattedText ?: it.rawText, it.confidenceLevel, it.timestampMillis) }, stretchesIn(results))",
+            "results.getParcelableArrayList(SpeechRecognizer.RESULTS_ALTERNATIVES, Parcelable::class.java) ?: return null",
+            // As Android documents it, and as Google's recognizer sends it.
+            "is AlternativeSpans -> stretches.spans.map { HeardStretch(it.startPosition, it.endPosition, it.alternatives) }",
+            "is Bundle -> stretches.getParcelableArrayList(\"alternative_spans\", Bundle::class.java).orEmpty().map {",
+            "HeardStretch(it.getInt(\"start\"), it.getInt(\"end\"), it.getStringArrayList(\"alternatives\").orEmpty())",
+        )
+        for (part in read) assertTrue(part, part in heard)
     }
 
     /** Sessions in segments came with Android 13. The length alone would hold every word back until Insert. */

@@ -97,6 +97,39 @@ class DictationWordsTest {
         val words = pick(before = "GitHub on an iPhone, mp3 and covid19, a word-DocX file")
         assertEquals(listOf("word-DocX", "covid19", "mp3", "iPhone", "GitHub"), words.list)
         assertEquals("a part decides for the whole", listOf("zorbix-based"), pick(before = "the zorbix-based one").list)
+        assertEquals("also with a short part", listOf("Q-17"), pick(before = "a Q-17 flew by").list)
+        assertEquals("letters are no words", DictationWords(), pick(before = "plan b, x or y, an \u00f6 and a \u017e"))
+    }
+
+    /** As the model learns a word: one that stands often in a single text may be a slip or a passing name. */
+    @Test
+    fun aTypedWordIsListedOnceItStandsInThreeTexts() {
+        fun listed(vararg texts: String) = pick(model = model { texts.forEachIndexed { i, text -> addTypedText(text, sessionId = 1L + i) } }).list
+        assertEquals(emptyList<String>(), listed("an okapi and one okapi more, that okapi"))
+        assertEquals(emptyList<String>(), listed("an okapi and one okapi more", "the okapi"))
+        assertEquals(listOf("okapi"), listed("an okapi", "the okapi", "one okapi more"))
+    }
+
+    @Test
+    fun aMistypedWordPutInForADictatedOneIsNotListed() {
+        val model = model {
+            for ((sid, meant) in listOf(1L to "teh", 2L to "hmmm", 3L to "korvel")) {
+                addDictation(sid, "we saw the other one today", inDoubt = emptyList(), before = "", after = "")
+                pressKeys(sid, "$meant ")
+                addSessionText("we saw the $meant one today", sid)
+            }
+        }
+        assertEquals(listOf("korvel", "hmmm", "teh"), model.mendedWords)
+        assertEquals(listOf("korvel"), pick(model = model).list)
+    }
+
+    /** What the keyboard service hands to it, which only Android can run. */
+    @Test
+    fun theListIsMadeOfWhatTheKeyboardKnowsNow() {
+        assertTrue(
+            "return DictationWordPicker(suggester::isCommonWord, suggester::dictionaryFormOf, latestPersonalKnowledge, latestPersonalModel)" in
+                ServiceSource.function("dictationWords"),
+        )
     }
 
     @Test
@@ -223,6 +256,18 @@ class DictationWordsTest {
             addSessionText("we need the zorbix", 1L)
         }
         assertEquals("said again, not typed", emptyList<String>(), saidAgain.mendedWords)
+    }
+
+    @Test
+    fun aWordPutInAgainIsTheNewest() {
+        val model = model {
+            for ((sid, meant) in listOf(1L to "Quasnir", 2L to "vantor", 3L to "quasnir")) {
+                addDictation(sid, "we saw the other one today", inDoubt = emptyList(), before = "", after = "")
+                pressKeys(sid, "$meant ")
+                addSessionText("we saw the $meant one today", sid)
+            }
+        }
+        assertEquals("as last written", listOf("quasnir", "vantor"), model.mendedWords)
     }
 
     @Test

@@ -138,6 +138,25 @@ class WrittenWordsTest {
     }
 
     @Test
+    fun aWordTypedAndDictatedInOneTextCountsForEach() {
+        val both = PersonalTypingModel.Builder { true }.apply {
+            pressKeys(1L, "the bricks ")
+            addDictation(1L, "the bricks and the stones", inDoubt = emptyList(), before = "the bricks ", after = "")
+            addSessionText("the bricks the bricks and the stones", 1L)
+        }.build()
+        assertEquals(listOf(3, 2, 1), listOf("the", "bricks", "stones").map(both::uses))
+        // Typed over the same word dictated: the user's, so the text counts for the recognizer's list.
+        val over = PersonalTypingModel.Builder { true }.apply {
+            for (sid in 1L..3L) {
+                addDictation(sid, "the stones", inDoubt = emptyList(), before = "", after = "")
+                pressKeys(sid, "stones ")
+                addSessionText("the stones", sid)
+            }
+        }.build()
+        assertEquals(listOf("stones"), over.wordsOfSeveralTexts)
+    }
+
+    @Test
     fun aDictatedWordThatTheRecognizerNeverFinishedTeachesNothing() {
         fun model(dictated: Boolean) = PersonalTypingModel.Builder { it != "zorbix" }.apply {
             for (sid in 1L..5L) {

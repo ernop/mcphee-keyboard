@@ -4,6 +4,7 @@ import android.speech.SpeechRecognizer
 import com.fuseki.mcpheekeyboard.telemetry.VoiceDictationTable
 import com.fuseki.mcpheekeyboard.voice.DictationWords
 import com.fuseki.mcpheekeyboard.voice.HeardPart
+import com.fuseki.mcpheekeyboard.voice.HeardSpeech
 import com.fuseki.mcpheekeyboard.voice.HeardStretch
 import com.fuseki.mcpheekeyboard.voice.HeardWord
 import com.fuseki.mcpheekeyboard.voice.PastDictation
@@ -23,6 +24,7 @@ import com.fuseki.mcpheekeyboard.voice.VoiceTiming
 import com.fuseki.mcpheekeyboard.voice.WordSources
 import com.fuseki.mcpheekeyboard.voice.heardSpeech
 import com.fuseki.mcpheekeyboard.voice.toRecord
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -31,8 +33,14 @@ import org.junit.Test
 
 class VoiceDictationControllerTest {
 
+    /** Lines of the log that hold something the user said, or a word for the recognizer. The log leaves the phone in bug reports. */
+    private val leaks = mutableListOf<String>()
+
+    @After
+    fun theLogHoldsNoneOfTheUsersWords() = assertEquals(emptyList<String>(), leaks)
+
     /** One recognizer pass, driven by the test through [listener]. */
-    private class Mic(val listener: VoiceRecognizerListener, private val bench: Bench) : VoiceRecognizerAdapter {
+    private inner class Mic(val listener: VoiceRecognizerListener, private val bench: Bench) : VoiceRecognizerAdapter {
         override val engine = "test_engine"
         override val mayUseInternet = bench.online
         var words: List<String>? = null
@@ -58,10 +66,16 @@ class VoiceDictationControllerTest {
         fun ready() = listener.onReadyForSpeech()
         fun speaks() = listener.onBeginningOfSpeech()
         fun silent() = listener.onEndOfSpeech()
-        fun partial(words: String) = listener.onPartialText(words)
+        fun partial(words: String) {
+            bench.keepOutOfTheLog(words)
+            listener.onPartialText(words)
+        }
         fun segment(words: String, vararg parts: HeardPart) = listener.onSegment(heard(words, parts))
         fun final(words: String?, vararg parts: HeardPart) = listener.onFinal(heard(words, parts))
-        private fun heard(words: String?, parts: Array<out HeardPart>) = heardSpeech(listOfNotNull(words), parts.asList(), stretches = null)
+        private fun heard(words: String?, parts: Array<out HeardPart>): HeardSpeech? {
+            bench.keepOutOfTheLog(words.orEmpty())
+            return heardSpeech(listOfNotNull(words), parts.asList(), stretches = null)
+        }
         fun error(code: Int) = listener.onError(code)
     }
 
@@ -69,7 +83,7 @@ class VoiceDictationControllerTest {
      * A controller with recorded callbacks and hand-moved clocks. Timers are recorded and never
      * removed, as when a timeout has already been dequeued.
      */
-    private class Bench : VoiceEngineFactory, VoiceDictationController.Callback {
+    private inner class Bench : VoiceEngineFactory, VoiceDictationController.Callback {
         var permission = true
         var available = true
         var online = false
@@ -98,6 +112,18 @@ class VoiceDictationControllerTest {
         val errors = mutableListOf<String>()
         val notices = mutableListOf<String>()
         val logs = mutableListOf<String>()
+        private val ofTheUser = HashSet<String>()
+
+        fun keepOutOfTheLog(words: String) {
+            ofTheUser += words.lowercase().split(' ')
+        }
+
+        private fun log(line: String) {
+            logs.add(line)
+            val values = line.replace(Regex("""\w+="""), " ").lowercase().split(Regex("""[^\p{L}\p{N}_.']+"""))
+            if (values.any { it.isNotEmpty() && it in ofTheUser }) leaks.add(line)
+        }
+
         val timers = mutableListOf<Runnable>()
         var onChanged: (VoiceSessionSnapshot) -> Unit = {}
         var onUndo: (VoiceSessionSnapshot) -> Unit = {}
@@ -132,9 +158,9 @@ class VoiceDictationControllerTest {
         val controller = VoiceDictationController(
             factory = this,
             callback = this,
-            logInfo = logs::add,
-            logWarn = logs::add,
-            logError = logs::add,
+            logInfo = ::log,
+            logWarn = ::log,
+            logError = ::log,
             scheduleDelay = { _, r -> timers.add(r) },
             cancelDelay = {},
             clockMs = { wallMs },
@@ -143,7 +169,9 @@ class VoiceDictationControllerTest {
             isContentWithheld = { withheld },
             dictationWords = { said ->
                 wordsAskedAfter.add(said)
-                DictationWords(listOf("Zorbix", "Quasnir${wordsAskedAfter.size}"), WordSources(text = wordsAskedAfter.size, saved = 1))
+                val list = listOf("Zorbix", "Quasnir${wordsAskedAfter.size}")
+                keepOutOfTheLog(list.joinToString(" "))
+                DictationWords(list, WordSources(text = wordsAskedAfter.size, saved = 1))
             },
         )
         val now: VoiceSessionSnapshot get() = controller.snapshot()
@@ -1394,6 +1422,20 @@ class VoiceDictationControllerTest {
     }
 
     @Test
+    fun theTimesCountFromWhenTheRecognizerFirstListens() {
+        val bench = Bench()
+        assertTrue(bench.controller.start())
+        bench.pass(300)
+        bench.mic.ready()
+        bench.pass(700)
+        bench.mic.ready()
+        bench.pass(1_000)
+        bench.mic.segment("We left", HeardPart("We", 5, 200), HeardPart("left", 5, 1_500))
+        assertEquals(listOf(500L, 1_800L), bench.now.times)
+        assertEquals(300L, bench.now.timing!!.micOpenMs)
+    }
+
+    @Test
     fun aTimeCountedFromSomewhereElseIsNotKnown() {
         val bench = Bench()
         assertTrue(bench.controller.start())
@@ -1525,6 +1567,17 @@ class VoiceDictationControllerTest {
             val timing = (bench.ended.singleOrNull() ?: bench.now).timing!!
             assertEquals(name, listOf(5_000L, bench.wallMs), listOf(timing.listeningMs, timing.endedAtMs))
         }
+        // The silence before the next recognizer says nothing about that one.
+        val next = Bench().listening()
+        next.mic.speaks()
+        next.pass(1_000)
+        next.mic.silent()
+        next.mic.final("one")
+        next.timers.last().run()
+        next.mic.ready()
+        next.pass(2_000)
+        next.mic.final("two")
+        assertEquals(3_000L, next.now.timing!!.listeningMs)
         // A recognizer that only says when somebody speaks.
         val sparse = Bench()
         assertTrue(sparse.controller.start())
@@ -1597,6 +1650,12 @@ class VoiceDictationControllerTest {
             val columns = row()
             assertEquals(name, listOf(1L, 0L, 1L, 0L), listOf("listed_text", "listed_mended", "listed_saved", "listed_learned").map(columns::get))
             for (time in listOf("started_at_ms", "listening_ms", "mic_open_ms", "early_ends", "early_closed_ms", "engine")) assertNull("$name $time", columns[time])
+
+            // One that gets no recognizer after it has no counts.
+            bench.controller.cancel()
+            bench.available = false
+            assertFalse(bench.controller.start())
+            assertNull(name, bench.ended.last().listed)
         }
     }
 
@@ -1711,6 +1770,28 @@ class VoiceDictationControllerTest {
         spoken.withheld = false
         spoken.controller.cancel()
         assertTrue(spoken.ended.single().withheld)
+
+        // It listened there first, and went on elsewhere more than once.
+        val on = Bench().apply { withheld = true }.listening()
+        on.withheld = false
+        for (words in listOf("one", "two")) {
+            on.mic.final(null)
+            on.timers.last().run()
+            on.mic.ready()
+            on.mic.segment(words)
+        }
+        assertTrue(on.now.segments.none { it.withheld })
+        assertTrue(on.now.withheld)
+
+        // Words from there that are shown again bring it along.
+        val shown = Bench()
+        assertTrue(shown.controller.showPast(listOf(PastDictation(VoiceDraft("bricks forty two", withheld = listOf(7..15)), "a"))))
+        assertTrue(shown.now.withheld)
+        assertTrue(shown.controller.resume())
+        shown.mic.ready()
+        shown.mic.segment("and more")
+        assertTrue(shown.now.withheld)
+        assertEquals("bricks and more", shown.now.persistableDraft?.text)
     }
 
     /** A made-up dictation with everything in it, counted, against what happened in it. */

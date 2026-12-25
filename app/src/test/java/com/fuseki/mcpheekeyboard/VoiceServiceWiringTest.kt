@@ -223,6 +223,7 @@ class VoiceServiceWiringTest {
             "if (dictation.origin == VoiceDraftOrigin.LAST_DICTATION) return",
             "if (dictation.withheld || !shouldRecordTelemetry()) return",
             "telemetryRepository?.recordVoiceDictation(",
+            "dictation = dictation.toRecord(outcome, errorCode, insertedAtMs, insertMs, effectiveQwertyDesign().id),",
         )
     }
 }
