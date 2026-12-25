@@ -42,7 +42,7 @@ class MissedSpacePressScoringTest {
     private fun List<TapSuggestion>.top(): TapSuggestion = first()
 
     @Test
-    fun spaceReachIsReadyFromItsOwnPressesWhateverTheLetters() {
+    fun spaceReachIsReadyFromEightPresses() {
         fun reach(xs: List<Double>) = TouchCalibration.buildSpaceReach(xs.size, xs.sum(), xs.sumOf { it * it })
         assertFalse(reach(List(7) { 5.0 + it * 0.1 }).isReady)
         val eight = reach(List(8) { 5.0 + it * 0.1 })
@@ -51,10 +51,6 @@ class MissedSpacePressScoringTest {
         assertEquals(5.35f, eight.meanX, 1e-4f)
         assertEquals(0.2291f, eight.stdX, 1e-3f)
         assertFalse(TouchCalibration.buildSpaceReach(9, Double.NaN, 1.0).isReady)
-        // Too few letter taps for letter calibration does not hold back the Space reach.
-        val profile = TouchCalibration.buildProfile(emptyList()).copy(spaceReach = eight)
-        assertFalse(profile.isReady)
-        assertTrue(profile.spaceReach.isReady)
     }
 
     @Test

@@ -37,6 +37,19 @@ class LetterBoardTest {
     }
 
     @Test
+    fun paintedKeysDoNotOverlap() {
+        for (board in PaintedBoard.everyOne()) {
+            val keys = board.rows.flatMapIndexed { r, row -> row.indices.filterNot { row[it].isSpacer }.map { r to it } }
+            for (one in keys) for (other in keys) {
+                if (one == other) continue
+                val (a, b) = listOf(one, other).map { (r, c) -> board.boxes[r][c] }
+                val apart = a.right < b.left || b.right < a.left || a.bottom < b.top || b.bottom < a.top
+                assertTrue("${board.design.id}: ${board.key(one).label} and ${board.key(other).label}", apart)
+            }
+        }
+    }
+
+    @Test
     fun aPressInThePaintedMiddleOfAKeyTypesThatKey() = forEachBoard { board, case, aims ->
         val letters = board.letters(aims)
         assertTrue(case, letters.borders.middlesHold)

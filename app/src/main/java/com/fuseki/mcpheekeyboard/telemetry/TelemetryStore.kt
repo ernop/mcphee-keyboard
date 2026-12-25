@@ -20,13 +20,13 @@ import com.fuseki.mcpheekeyboard.telemetry.TelemetrySchema.TABLE_TRAINING_KEY_ST
 import com.fuseki.mcpheekeyboard.telemetry.TelemetrySchema.TABLE_TRAINING_RESULTS
 import com.fuseki.mcpheekeyboard.telemetry.TelemetrySchema.TABLE_TRAINING_RUNS
 import com.fuseki.mcpheekeyboard.telemetry.TelemetrySchema.TABLE_UI_EVENTS
+import com.fuseki.mcpheekeyboard.ui.AimLearning
 import com.fuseki.mcpheekeyboard.ui.KeyCode
 import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
 import java.io.File
 import java.io.FileInputStream
 import java.security.MessageDigest
-import kotlin.math.abs
 
 data class TelemetryStats(
     val sessionCount: Long = 0L,
@@ -830,14 +830,13 @@ class TelemetryStore private constructor(context: Context, private val damaged: 
     }
 
     /**
-     * Computes per-key touch bias and scatter from surviving tap telemetry (`key_events`).
-     *
-     * Queries ALL verified surviving taps (`survived = 1`) on the revision of [qwertyDesign] painted
+     * What the recorded presses say about how the user presses the revision of [qwertyDesign] painted
      * now (`geometry_id`, recorded from v7, under any of [KeyboardLayout.recordedGeometryIds]) at
-     * [heightPreset], without arbitrary row cutoffs, in ordinary typing sessions only: Trainer and
-     * playground presses are practice, not where the user types. Every letter tap since v4 carries
-     * a `tap_token`, so taps with an unknown outcome do not count. Neither do presses that began on
-     * another key ([TouchCalibration.wentDownOnItsKey]).
+     * [heightPreset]: the aim points of its letter keys ([AimLearning]) and where Space is pressed.
+     *
+     * Reads every letter tap that stayed as typed (`survived = 1`), in the order of typing, in ordinary
+     * typing sessions only: Trainer and playground presses are practice, not where the user types.
+     * Presses that began on another key do not count ([TouchCalibration.wentDownOnItsKey]).
      */
     @Synchronized
     fun computeTouchCalibration(
@@ -845,17 +844,8 @@ class TelemetryStore private constructor(context: Context, private val damaged: 
         heightPreset: String,
     ): TouchCalibration.Profile {
         val db = readableDatabase
-        val geometry = KeyboardLayout.computeKeyGeometry(qwertyDesign)
-        val geometryId = KeyboardLayout.geometryId(qwertyDesign)
-        val count = IntArray(26)
-        val sumDx = DoubleArray(26)
-        val sumDy = DoubleArray(26)
-        val sumDxSq = DoubleArray(26)
-        val sumDySq = DoubleArray(26)
-        val outlierY = geometry.spacebarOutlierY
-        val geomKey = TouchCalibration.profileKey(geometryId, heightPreset)
         // Only presses on the revision of the layout painted now: an earlier revision of the same
-        // design put its keys elsewhere, so its presses would bias these keys' centers.
+        // design put its keys elsewhere, so its presses say nothing about these keys.
         val recordedIds = KeyboardLayout.recordedGeometryIds(qwertyDesign)
         val sameGeometry = (recordedIds + heightPreset).toTypedArray()
         val sameGeometryWhere = listOf(
@@ -865,58 +855,31 @@ class TelemetryStore private constructor(context: Context, private val damaged: 
         )
         val fromOrganicKeyEvents = "FROM $TABLE_KEY_EVENTS k LEFT JOIN $TABLE_SESSIONS s ON s.id = k.session_id"
 
-        val whereClauses = ArrayList<String>(10)
-        whereClauses.addAll(sameGeometryWhere)
-        whereClauses.add("k.event_type = 'tap'")
-        whereClauses.add("length(k.key_label) = 1")
-        whereClauses.add("k.canonical_x IS NOT NULL")
-        whereClauses.add("k.canonical_y IS NOT NULL")
-        whereClauses.add("k.survived = 1")
-
-        val sql = """
-            SELECT lower(k.key_label), k.canonical_x, k.canonical_y, $TOUCH_DOWN_COLUMNS
-            $fromOrganicKeyEvents
-            WHERE ${whereClauses.joinToString(" AND ")}
-            ORDER BY k.id ASC
-        """.trimIndent()
-
-        db.rawQuery(sql, sameGeometry).use { cursor ->
+        val letterWhere = sameGeometryWhere + listOf(
+            "k.event_type = 'tap'",
+            "length(k.key_label) = 1",
+            "k.canonical_x IS NOT NULL",
+            "k.canonical_y IS NOT NULL",
+            "k.survived = 1",
+        )
+        val aims = AimLearning(KeyboardLayout.computeKeyGeometry(qwertyDesign))
+        var session: Long? = null
+        db.rawQuery(
+            "SELECT k.session_id, lower(k.key_label), k.canonical_x, k.canonical_y, $TOUCH_DOWN_COLUMNS " +
+                "$fromOrganicKeyEvents WHERE ${letterWhere.joinToString(" AND ")} ORDER BY k.id",
+            sameGeometry,
+        ).use { cursor ->
             while (cursor.moveToNext()) {
-                val label = cursor.getString(0) ?: continue
-                if (label.length != 1) continue
-                val ch = label[0]
-                if (ch !in 'a'..'z') continue
-                if (!wentDownOnItsKey(cursor, firstColumn = 3)) continue
-                val cx = cursor.getFloat(1)
-                val cy = cursor.getFloat(2)
-                if (cy > outlierY) continue
-                val idx = ch - 'a'
-                val dx = cx - geometry.keyX(idx)
-                val dy = cy - geometry.keyY(idx)
-                if (abs(dx) > TouchCalibration.MAX_CLEAN_ABS_DX || abs(dy) > TouchCalibration.MAX_CLEAN_ABS_DY) continue
-                count[idx]++
-                sumDx[idx] += dx.toDouble()
-                sumDy[idx] += dy.toDouble()
-                sumDxSq[idx] += dx.toDouble() * dx.toDouble()
-                sumDySq[idx] += dy.toDouble() * dy.toDouble()
+                val meant = cursor.getString(1).singleOrNull() ?: continue
+                if (meant !in 'a'..'z' || !wentDownOnItsKey(cursor, firstColumn = 4)) continue
+                if (cursor.getLong(0) != session) {
+                    aims.openField()
+                    session = cursor.getLong(0)
+                }
+                aims.add(meant, x = cursor.getDouble(2), y = cursor.getDouble(3))
             }
         }
 
-        val aggregates = ArrayList<TouchCalibration.RawKeyAggregate>(26)
-        for (i in 0 until 26) {
-            if (count[i] > 0) {
-                aggregates.add(
-                    TouchCalibration.RawKeyAggregate(
-                        ch = ('a'.code + i).toChar(),
-                        count = count[i],
-                        sumDx = sumDx[i],
-                        sumDy = sumDy[i],
-                        sumDxSq = sumDxSq[i],
-                        sumDySq = sumDySq[i],
-                    ),
-                )
-            }
-        }
         // Space presses, selected apart from letter taps and their filters: where this layout's Space is
         // pressed. Boundary rows are written before the commit, so they give press positions only.
         val spaceWhere = sameGeometryWhere + listOf(
@@ -940,7 +903,12 @@ class TelemetryStore private constructor(context: Context, private val damaged: 
             }
         }
         val spaceReach = TouchCalibration.buildSpaceReach(count = spaceCount, sumX = spaceSumX, sumXSq = spaceSumXSq)
-        return TouchCalibration.buildProfile(aggregates, geometryKey = geomKey).copy(spaceReach = spaceReach)
+        return TouchCalibration.Profile(
+            aims = aims.aims(),
+            presses = aims.presses,
+            geometryKey = TouchCalibration.profileKey(KeyboardLayout.geometryId(qwertyDesign), heightPreset),
+            spaceReach = spaceReach,
+        )
     }
 
     /** [TouchCalibration.wentDownOnItsKey] for the row at [cursor], whose [TOUCH_DOWN_COLUMNS] start at [firstColumn]. */

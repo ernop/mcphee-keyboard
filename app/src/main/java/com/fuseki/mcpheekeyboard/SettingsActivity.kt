@@ -1955,14 +1955,13 @@ class SettingsActivity : AppCompatActivity() {
             design: PrefsStore.QwertyDesign,
             adaptMode: PrefsStore.TouchAdaptMode,
             profile: TouchCalibration.Profile?,
-        ): String = when {
-            profile == null -> "Calibration: failed to read local tap history."
-            profile.isReady -> {
-                val formattedSamples = "%,d".format(profile.totalSamples)
-                "Calibration ready [${design.label}]: ${profile.calibratedKeys}/26 letters from $formattedSamples clean taps (${adaptMode.label})."
+        ): String {
+            if (profile == null) return "The recorded presses could not be read."
+            val presses = "%,d".format(profile.presses)
+            return when (adaptMode) {
+                PrefsStore.TouchAdaptMode.OFF -> "${design.label}: $presses presses recorded to learn from. ${adaptMode.label} does not use them."
+                else -> "${design.label}: borders learned from $presses presses (${adaptMode.label})."
             }
-            else ->
-                "Collecting taps [${design.label}]: ${profile.totalSamples} / ${TouchCalibration.MIN_TOTAL_SAMPLES} clean taps needed before adaptation activates."
         }
     }
 }

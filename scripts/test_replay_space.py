@@ -623,8 +623,11 @@ class WhatTheKeyboardRememberedTest(RecordingTest):
                           {"qwerty_classic": {"letters": "acdeghot", "onMergedKeys": ""}}],
                          [g["tapped"] for g in (first, second, third)])
         self.assertEqual([0, 2, 3], [g["spacePresses"]["count"] for g in (first, second, third)])
-        self.assertEqual([[], ["d", "g", "o"], ["a", "c", "d", "g", "o", "t"]],
-                         [[p["ch"] for p in g["letterPresses"]] for g in (first, second, third)])
+        asked.write(self.folder / "questions.jsonl")
+        with (self.folder / "questions.jsonl").open(encoding="utf-8") as lines:
+            pressed = json.loads(next(lines))["pressed"]
+        self.assertEqual(["", "dog", "dogcat"], ["".join(p["meant"] for p in pressed[g["pressedOn"]][:g["letterPresses"]])
+                                                 for g in (first, second, third)])
         known = list(asked.words.values())
         self.assertEqual([["word of day 1"], ["glimmerbox", "word of day 1"], ["glimmerbox", "word of day 2"]],
                          [known[g["words"]]["words"] for g in (first, second, third)])

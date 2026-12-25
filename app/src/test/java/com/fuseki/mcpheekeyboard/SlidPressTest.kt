@@ -112,21 +112,19 @@ class SlidPressTest {
     }
 
     @Test
-    fun slidPressesNoLongerMoveTheirKeysCalibration() {
+    fun slidPressesDoNotMoveTheAimPointOfTheKeyTheyEndOn() {
         val rX = SwipeGeometry.DEFAULT_GEOMETRY.keyX('r' - 'a')
         val rY = SwipeGeometry.DEFAULT_GEOMETRY.keyY('r' - 'a')
         // Presses on r itself, a little right of its middle, and fingers that slid over from e: they
-        // went down 0.6 key widths left of r, close enough to pass the limit for gross slips.
+        // went down 0.6 key widths left of r, near enough to count if nothing else spoke against them.
         val onKey = List(60) { Triple('r', rX + 0.05f, rY) to false }
         val fromNeighbour = List(30) { Triple('r', rX - 0.6f, rY) to true }
         val all = onKey + fromNeighbour
         val kept = all.filter { (_, changed) ->
             TouchCalibration.wentDownOnItsKey(changed, null, null, null, null, null, null)
         }
-        val clean = TouchCalibration.buildFromSamples(onKey.map { it.first }).forChar('r')!!
-        val filtered = TouchCalibration.buildFromSamples(kept.map { it.first }).forChar('r')!!
-        val polluted = TouchCalibration.buildFromSamples(all.map { it.first }).forChar('r')!!
-        assertEquals(clean.biasX, filtered.biasX, 0f)
-        assertTrue("${polluted.biasX} would put r toward e", clean.biasX > 0f && polluted.biasX < 0f)
+        fun shiftOfR(presses: List<Pair<Triple<Char, Float, Float>, Boolean>>) = learnedFrom(presses.map { it.first }).aims['r' - 'a'].shiftX
+        assertEquals(shiftOfR(onKey), shiftOfR(kept), 0.0)
+        assertTrue("${shiftOfR(all)} would put r toward e", shiftOfR(onKey) > 0 && shiftOfR(all) < 0)
     }
 }

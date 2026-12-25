@@ -594,10 +594,17 @@ class PrefsStore(context: Context) {
     }
 
     enum class TouchAdaptMode(val id: String, val label: String) {
-        OFF("off", "Standard (uniform)"),
-        INVISIBLE("invisible", "Invisible hitboxes"),
-        VISIBLE("visible", "Visible adaptive keys"),
-        DIAGNOSTIC("diagnostic", "Diagnostic (true Voronoi + dots)");
+        /** The keys as painted; nothing learned from presses is used. */
+        OFF("off", "Standard"),
+
+        /** The keys look as painted, and presses follow the learned borders. */
+        INVISIBLE("invisible", "Invisible"),
+
+        /** The keys are drawn where the learned borders are. */
+        VISIBLE("visible", "Visible"),
+
+        /** As [VISIBLE], with a dot where each key is aimed for. */
+        DIAGNOSTIC("diagnostic", "Diagnostic");
 
         companion object {
             fun fromId(id: String?): TouchAdaptMode =

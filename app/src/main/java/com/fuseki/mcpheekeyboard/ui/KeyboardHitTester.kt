@@ -97,28 +97,11 @@ object KeyboardHitTester {
         val vBound = marginPx * 4f
         if (y < -vBound || y > viewHeight + vBound) return -1 to -1
 
-        // 1. Direct 2D box containment with Voronoi center tie-breaking (supports per-key vertical adaptation).
-        var hitRow = -1
-        var hitCol = -1
-        var bestHitDistSq = Float.POSITIVE_INFINITY
+        // 1. On a key: painted keys do not overlap.
         for (rowIdx in rows.indices) {
-            val row = rows[rowIdx]
-            for (colIdx in row.indices) {
-                val box = row[colIdx]
-                if (box.isSpacer) continue
-                if (x >= box.left && x <= box.right && y >= box.top && y <= box.bottom) {
-                    val dx = x - (box.left + box.right) * 0.5f
-                    val dy = y - (box.top + box.bottom) * 0.5f
-                    val dSq = dx * dx + dy * dy
-                    if (dSq < bestHitDistSq) {
-                        bestHitDistSq = dSq
-                        hitRow = rowIdx
-                        hitCol = colIdx
-                    }
-                }
-            }
+            val colIdx = rows[rowIdx].indexOfFirst { !it.isSpacer && x >= it.left && x <= it.right && y >= it.top && y <= it.bottom }
+            if (colIdx >= 0) return rowIdx to colIdx
         }
-        if (hitRow >= 0) return hitRow to hitCol
 
         // 2. Outside all keycaps (inter-key gap, row-edge spacer, or bottom cushion): nearest row then nearest key in row.
         var bestRow = -1

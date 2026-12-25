@@ -491,7 +491,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:buttonTint="@color/secondary"
-                android:text="Standard (uniform keys)"
+                android:text="Standard (keys as painted)"
                 android:textColor="@color/text_primary" />
 
             <RadioButton
@@ -499,7 +499,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:buttonTint="@color/secondary"
-                android:text="Invisible hitboxes (uniform look, 2D Voronoi tap zones)"
+                android:text="Invisible (keys look as painted, presses follow learned borders)"
                 android:textColor="@color/text_primary" />
 
             <RadioButton
@@ -507,7 +507,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:buttonTint="@color/secondary"
-                android:text="Visible adaptive keys (constrained 2D borders, clean keycaps)"
+                android:text="Visible (keys drawn where the learned borders are)"
                 android:textColor="@color/text_primary" />
 
             <RadioButton
@@ -515,7 +515,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:buttonTint="@color/secondary"
-                android:text="Diagnostic overlay (true 1:1 Voronoi boundaries + thumb dots)"
+                android:text="Diagnostic (as Visible, with a dot where each key is aimed for)"
                 android:textColor="@color/text_primary" />
         </RadioGroup>
 

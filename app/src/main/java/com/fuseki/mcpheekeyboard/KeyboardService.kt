@@ -375,6 +375,10 @@ class KeyboardService :
     private var latestTouchCalibration: TouchCalibration.Profile = TouchCalibration.EMPTY
     /** The geometry [latestTouchCalibration]'s presses were measured on. */
     private var latestTouchGeometry: KeyGeometry = SwipeGeometry.DEFAULT_GEOMETRY
+
+    /** What was learned of how the keys are pressed. The Standard setting goes by the painted keys alone, in finding words too. */
+    private val touchCalibrationInUse: TouchCalibration.Profile
+        get() = if (prefsStore.touchAdaptMode == PrefsStore.TouchAdaptMode.OFF) TouchCalibration.EMPTY else latestTouchCalibration
     private var latestPersonalModel: PersonalTypingModel = PersonalTypingModel.EMPTY
     private var llmConfigStore: LlmConfigStore? = null
     private var latestLlmConfig: LlmConfig = LlmConfig()
@@ -515,12 +519,12 @@ class KeyboardService :
                 prevConfig.heightPreset != nextConfig.heightPreset ||
                 prevConfig.numberRowEnabled != nextConfig.numberRowEnabled
             )
-        if (geometryChanged) {
-            // Clear stale layout calibration synchronously in BOTH KeyboardService and
-            // SwipeEngineHolder/TapWordSuggester BEFORE applyPrefsToViews() so the old layout's
-            // profile is never combined with the new physical layout geometry.
-            latestTouchCalibration = TouchCalibration.EMPTY
-            SwipeEngineHolder.updateTouchCalibration(TouchCalibration.EMPTY, latestTouchGeometry)
+        // Clear stale layout calibration synchronously in BOTH KeyboardService and
+        // SwipeEngineHolder/TapWordSuggester BEFORE applyPrefsToViews() so the old layout's
+        // profile is never combined with the new physical layout geometry.
+        if (geometryChanged) latestTouchCalibration = TouchCalibration.EMPTY
+        if (geometryChanged || (prevConfig != null && prevConfig.touchAdaptMode != nextConfig.touchAdaptMode)) {
+            SwipeEngineHolder.updateTouchCalibration(touchCalibrationInUse, latestTouchGeometry)
         }
         if (prevConfig != null && prevConfig.slideTypingEnabled && !nextConfig.slideTypingEnabled) {
             SwipeEngineHolder.releaseTemplates()
@@ -632,7 +636,7 @@ class KeyboardService :
         serviceScope.launch {
             SwipeEngineHolder.state.collectLatest { state ->
                 if (state.status == SwipeEngineHolder.Status.READY) {
-                    SwipeEngineHolder.updatePersonalization(latestTouchCalibration, latestTouchGeometry, latestPersonalModel)
+                    SwipeEngineHolder.updatePersonalization(touchCalibrationInUse, latestTouchGeometry, latestPersonalModel)
                     refreshTouchCalibrationAsync(force = !latestPersonalModel.isReady)
                     scheduleSuggestionRefresh(delayMs = 0L)
                 }
@@ -1406,8 +1410,8 @@ class KeyboardService :
             orientation = orient,
             messageId = currentMessageId,
             hapticsEnabled = prefsStore.hapticsEnabled,
-            calibrationReady = latestTouchCalibration.isReady,
-            calibrationSamples = latestTouchCalibration.totalSamples,
+            calibrationReady = latestTouchCalibration.geometryKey.isNotEmpty(),
+            calibrationSamples = latestTouchCalibration.presses,
             pitchDeg = posture.pitchDeg,
             rollDeg = posture.rollDeg,
             rotationDeg = posture.rotationDeg ?: DevicePostureTracker.surfaceRotationToDegrees(currentDisplayRotation()),
@@ -5609,7 +5613,7 @@ class KeyboardService :
             if (freezeAdaptation) {
                 setTouchAdaptation(PrefsStore.TouchAdaptMode.OFF, TouchCalibration.EMPTY)
             } else {
-                setTouchAdaptation(prefsStore.touchAdaptMode, latestTouchCalibration)
+                setTouchAdaptation(prefsStore.touchAdaptMode, touchCalibrationInUse)
             }
             val kbH = currentKeyboardHeightPx()
             mcpheePanelView?.setPanelHeightPx(kbH)
@@ -5623,7 +5627,6 @@ class KeyboardService :
 
     private fun refreshTouchCalibrationAsync(force: Boolean) {
         if (activeTrainerSpec?.freezeCalibration == true) return
-        val mode = prefsStore.touchAdaptMode
         val repo = telemetryRepository ?: return
         // The model is built from the saved words, once they are loaded.
         if (personalKnowledgeStore == null) return
@@ -5631,11 +5634,11 @@ class KeyboardService :
         val now = SystemClock.uptimeMillis()
         if (
             !force &&
-            (latestTouchCalibration.isReady || latestPersonalModel.isReady) &&
+            latestTouchCalibration.geometryKey.isNotEmpty() &&
             (now - touchCalibrationLoadedAtMs) < TOUCH_CALIBRATION_REFRESH_MS
         ) {
             if (effectiveQwertyDesign() == prefsStore.qwertyDesign) {
-                keyboardView?.setTouchAdaptation(mode, latestTouchCalibration)
+                keyboardView?.setTouchAdaptation(prefsStore.touchAdaptMode, touchCalibrationInUse)
             }
             return
         }
@@ -5698,9 +5701,9 @@ class KeyboardService :
                 touchCalibrationLoadedAtMs = SystemClock.uptimeMillis()
             }
             if (anyUpdated) {
-                SwipeEngineHolder.updatePersonalization(latestTouchCalibration, latestTouchGeometry, latestPersonalModel)
+                SwipeEngineHolder.updatePersonalization(touchCalibrationInUse, latestTouchGeometry, latestPersonalModel)
                 if (effectiveQwertyDesign() == prefsStore.qwertyDesign) {
-                    keyboardView?.setTouchAdaptation(prefsStore.touchAdaptMode, latestTouchCalibration)
+                    keyboardView?.setTouchAdaptation(prefsStore.touchAdaptMode, touchCalibrationInUse)
                 }
             }
         }

@@ -16,6 +16,7 @@ import com.fuseki.mcpheekeyboard.suggest.WordQuestion
 import com.fuseki.mcpheekeyboard.suggest.WordReading
 import com.fuseki.mcpheekeyboard.swipe.KeyGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
+import com.fuseki.mcpheekeyboard.ui.AimLearning
 import com.fuseki.mcpheekeyboard.ui.TouchCalibration
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
@@ -46,6 +47,8 @@ class SpaceReplayTest {
     @Serializable
     private class Recording(
         val boards: List<Board>,
+        /** For each layout and keyboard height, every press that says where its letter is pressed, oldest first. */
+        val pressed: List<List<LetterPress>>,
         val words: List<Words>,
         /** What the learned model reads, oldest first; a group knows the first ones. */
         val keys: List<Key>,
@@ -129,15 +132,9 @@ class SpaceReplayTest {
         val ts: Long,
     )
 
+    /** Where a finger went down, and the letter that this was meant for. */
     @Serializable
-    private class KeyPresses(
-        val ch: String,
-        val count: Int,
-        val sumDx: Double,
-        val sumDy: Double,
-        val sumDxSq: Double,
-        val sumDySq: Double,
-    )
+    private class LetterPress(val session: Long, val meant: String, val x: Double, val y: Double)
 
     @Serializable
     private class SpacePresses(val count: Int, val sumX: Double, val sumXSq: Double)
@@ -155,7 +152,9 @@ class SpaceReplayTest {
         val corrections: Int,
         /** By layout, the letters tapped on it so far. */
         val tapped: Map<String, Tapped>,
-        val letterPresses: List<KeyPresses>,
+        /** Its layout and height in [Recording.pressed], and how many of the presses there it knows. */
+        val pressedOn: Int,
+        val letterPresses: Int,
         val spacePresses: SpacePresses,
         val typed: List<Typed>,
     )
@@ -333,12 +332,15 @@ class SpaceReplayTest {
             val saved = recording.words[group.words]
             suggester.updateUserLists(saved.words, saved.ignored, saved.contacts)
             forms = PersonalKnowledgeSnapshot(customWords = byKey(saved.words), contactNames = byKey(saved.contacts)).formIndex
-            val calibration = TouchCalibration.buildProfile(
-                group.letterPresses.map {
-                    TouchCalibration.RawKeyAggregate(it.ch.single(), it.count, it.sumDx, it.sumDy, it.sumDxSq, it.sumDySq)
-                },
-            ).copy(spaceReach = group.spacePresses.let { TouchCalibration.buildSpaceReach(it.count, it.sumX, it.sumXSq) })
-            suggester.updateLayoutGeometry(geometries[group.board], calibration)
+            val aims = AimLearning(geometries[group.board])
+            var session: Long? = null
+            for (press in recording.pressed[group.pressedOn].subList(0, group.letterPresses)) {
+                if (press.session != session) aims.openField()
+                session = press.session
+                aims.add(press.meant.single(), press.x, press.y)
+            }
+            val spaceReach = group.spacePresses.let { TouchCalibration.buildSpaceReach(it.count, it.sumX, it.sumXSq) }
+            suggester.updateLayoutGeometry(geometries[group.board], TouchCalibration.Profile(aims.aims(), aims.presses, spaceReach = spaceReach))
 
             val boards = group.tapped.mapValues { (_, t) ->
                 PersonalTypingModel.TappedLetters(t.letters.toSet(), t.onMergedKeys.toSet())

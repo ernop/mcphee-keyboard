@@ -48,7 +48,6 @@ RULE = "app/src/main/assets/meant-word-rule.json"
 KEYS = {"one letter on each key": FAMILIES[:1], "several letters on a key": FAMILIES[1:]}
 CAPITALIZING_FIELD = 0x3000  # InputType.TYPE_TEXT_FLAG_CAP_WORDS and TYPE_TEXT_FLAG_CAP_CHARACTERS
 REFRESH_MS = 60_000  # KeyboardService.TOUCH_CALIBRATION_REFRESH_MS
-MAX_DX, MAX_DY = 0.85, 0.95  # TouchCalibration.MAX_CLEAN_ABS_DX, MAX_CLEAN_ABS_DY
 
 
 # --- layouts --------------------------------------------------------------------------------------------
@@ -131,42 +130,28 @@ class Boards:
 # --- what the keyboard knew -----------------------------------------------------------------------------
 
 
-class Sums:
-    """Presses in the order they became known, summed up to any moment."""
-
-    def __init__(self):
-        self.times: List[int] = []
-        self.sums: List[Tuple[float, ...]] = [(0, 0.0, 0.0, 0.0, 0.0)]
-
-    def add(self, ts: int, dx: float, dy: float = 0.0) -> None:
-        n, x, y, xx, yy = self.sums[-1]
-        self.times.append(ts)
-        self.sums.append((n + 1, x + dx, y + dy, xx + dx * dx, yy + dy * dy))
-
-    def until(self, ts: int) -> Tuple[float, ...]:
-        return self.sums[bisect.bisect_right(self.times, ts)]
-
-
 class Presses:
-    """Where the keys of each layout and keyboard height were pressed: TelemetryStore.computeTouchCalibration."""
+    """The presses that TelemetryStore.computeTouchCalibration reads, each list oldest first with the time of every one.
+    `keys` tells the layouts and keyboard heights apart whose keys are pressed at places of their own."""
 
     def __init__(self):
-        self.letters: Dict[tuple, Dict[str, Sums]] = collections.defaultdict(lambda: collections.defaultdict(Sums))
-        self.spaces: Dict[tuple, Sums] = collections.defaultdict(Sums)
+        self.letters: Dict[tuple, List[Tuple[int, dict]]] = collections.defaultdict(list)
+        # With each Space how many there were until then, the sum of their places and that of the squares.
+        self.spaces: Dict[tuple, List[Tuple[int, int, float, float]]] = collections.defaultdict(lambda: [(0, 0, 0.0, 0.0)])
 
-    def add_letter(self, painted: tuple, board: typing_log.Board, ts: int, ch: str, x: float, y: float) -> None:
-        (cx, cy), low = board.center[ch], board.design["spacebarOutlierY"]
-        if y <= low and abs(x - cx) <= MAX_DX and abs(y - cy) <= MAX_DY:
-            self.letters[painted][ch].add(ts, x - cx, y - cy)
+    def add_letter(self, keys: tuple, ts: int, session: int, meant: str, x: float, y: float) -> None:
+        self.letters[keys].append((ts, {"session": session, "meant": meant, "x": x, "y": y}))
 
-    def until(self, painted: tuple, ts: int) -> dict:
-        found = {ch: sums.until(ts) for ch, sums in sorted(self.letters[painted].items())}
-        n, x, _, xx, _ = self.spaces[painted].until(ts)
-        return {
-            "letterPresses": [{"ch": ch, "count": n, "sumDx": x, "sumDy": y, "sumDxSq": xx, "sumDySq": yy}
-                              for ch, (n, x, y, xx, yy) in found.items() if n],
-            "spacePresses": {"count": n, "sumX": x, "sumXSq": xx},
-        }
+    def add_space(self, keys: tuple, ts: int, x: float) -> None:
+        _, count, total, squares = self.spaces[keys][-1]
+        self.spaces[keys].append((ts, count + 1, total + x, squares + x * x))
+
+    def until(self, keys: tuple, ts: int) -> dict:
+        def known(presses: list) -> int:
+            return bisect.bisect_right(presses, ts, key=lambda press: press[0])
+
+        _, count, total, squares = self.spaces[keys][known(self.spaces[keys]) - 1]
+        return {"letterPresses": known(self.letters[keys]), "spacePresses": {"count": count, "sumX": total, "sumXSq": squares}}
 
 
 def went_down_on_its_key(r: sqlite3.Row, board: typing_log.Board) -> bool:
@@ -359,7 +344,8 @@ class Replay:
             if start - last >= REFRESH_MS or (s["qwerty_design"], s["height_preset"]) != layout:
                 last, layout = start, (s["qwerty_design"], s["height_preset"])
             self.read_at[s["id"]] = last
-        self.presses, self.presses_then = self._presses(recording)
+        self.presses = self._presses(recording)
+        self.pressed_on: Dict[tuple, int] = {}  # the lists of letter presses that the app gets, by their place among these
         # By field and analysed text, the words the field had not shown before.
         self.new_words: List[List[List[str]]] = []
         for texts in typist.texts:
@@ -370,8 +356,8 @@ class Replay:
                 seen.update(words)
                 self.new_words[-1].append(words)
 
-    def _presses(self, recording: typing_log.Recording) -> Tuple[Presses, Presses]:
-        """By today's rules, from the presses of every build on the same painted keys; and as the recorded
+    def _presses(self, recording: typing_log.Recording) -> Dict[bool, Presses]:
+        """By today's rules, from the presses of every build on the same painted keys; and, under True, as the recorded
         builds counted them, by the marks they left on the letters that turned out right."""
         today, then = Presses(), Presses()
         right = {p.key_id for m in self.typist.messages for w in m.words if survived(w) for p in w.presses if p}
@@ -383,15 +369,15 @@ class Replay:
                 painted, named = (board, s["height_preset"]), (layout_then(r), s["height_preset"])
                 if r["event_type"] == "boundary" and r["key_label"] == " ":
                     if went_down_on_its_key(r, board):
-                        today.spaces[painted].add(ts, r["canonical_x"])
-                    then.spaces[named].add(ts, r["canonical_x"])
+                        today.add_space(painted, ts, r["canonical_x"])
+                    then.add_space(named, ts, r["canonical_x"])
                 elif r["event_type"] == "tap" and r["key_label"].lower() in board.center:
-                    press = board, ts, r["key_label"].lower(), r["canonical_x"], r["canonical_y"]
+                    press = ts, s["id"], r["key_label"].lower(), r["canonical_x"], r["canonical_y"]
                     if r["id"] in right and went_down_on_its_key(r, board):
                         today.add_letter(painted, *press)
                     if r["survived"] == 1 or (r["survived"] is None and r["tap_token"] is None):
                         then.add_letter(named, *press)
-        return today, then
+        return {False: today, True: then}
 
     def _words(self, session: sqlite3.Row, as_then: bool) -> int:
         """The place in the list of the words and names known when the session began: those saved on the
@@ -412,11 +398,7 @@ class Replay:
         words = self._words(session, as_then)
         key = (as_then, board, height, at, words)
         if key not in self.groups:
-            if as_then:
-                layout = next(layout_then(r) for _, what, r in self.events[session["id"]] if what == "key")
-                presses = self.presses_then.until((layout, height), at)
-            else:
-                presses = self.presses.until((board, height), at)
+            layout = next(layout_then(r) for _, what, r in self.events[session["id"]] if what == "key") if as_then else board
             tapped: Dict[str, Tuple[set, set]] = collections.defaultdict(lambda: (set(), set()))
             for ts, design, letter, merged in self.records.tapped:
                 if ts <= at:
@@ -429,7 +411,8 @@ class Replay:
                    for part in LEARNED_FROM},
                 "tapped": {design: {"letters": "".join(sorted(a)), "onMergedKeys": "".join(sorted(b))}
                            for design, (a, b) in tapped.items()},
-                **presses, "typed": [],
+                "pressedOn": self.pressed_on.setdefault((as_then, layout, height), len(self.pressed_on)),
+                **self.presses[as_then].until((layout, height), at), "typed": [],
             }
         return self.groups[key]
 
@@ -458,6 +441,7 @@ class Replay:
     def write(self, path: Path, rule: Optional[dict] = None, candidates: bool = False, times: bool = False) -> None:
         """What SpaceReplayTest reads. Without `rule` it takes the numbers of the app."""
         first = {"boards": [self.boards.to_kotlin(board) for board in self.boards.width], "words": list(self.words.values()),
+                 "pressed": [[press for _, press in self.presses[then].letters[layout, height]] for then, layout, height in self.pressed_on],
                  **{part: [row for _, row in getattr(self.records, part)] for part in LEARNED_FROM},
                  "rule": rule, "candidates": candidates, "times": times}
         with path.open("w", encoding="utf-8") as out:

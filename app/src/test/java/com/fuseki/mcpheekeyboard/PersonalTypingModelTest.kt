@@ -4,7 +4,6 @@ import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
 import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
 import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipePoint
-import com.fuseki.mcpheekeyboard.ui.TouchCalibration
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -82,7 +81,7 @@ class PersonalTypingModelTest {
         val lwtWords = suggester.suggest("lwt", maxResults = 4).map { it.word.lowercase() }
         assertTrue("Expected 'later' or 'let' for 'lwt', got $lwtWords", "later" in lwtWords || "let" in lwtWords)
 
-        // Calibrated personal touch profile shifts spatial decoding toward the user's landing bias.
+        // The learned aim points move the word check to where the user presses.
         val samples = mutableListOf<Triple<Char, Float, Float>>()
         for (ch in 'a'..'z') {
             val idx = ch - 'a'
@@ -91,7 +90,7 @@ class PersonalTypingModelTest {
             // User systematically taps 0.22u left of every key center.
             repeat(30) { samples.add(Triple(ch, kx - 0.22f, ky)) }
         }
-        suggester.updateTouchCalibration(TouchCalibration.buildFromSamples(samples))
+        suggester.updateTouchCalibration(learnedFrom(samples))
         val biasedPts = "test".map { c ->
             val idx = c - 'a'
             SwipePoint(SwipeGeometry.keyX(idx) - 0.22f, SwipeGeometry.keyY(idx))
