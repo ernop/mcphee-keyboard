@@ -2,6 +2,9 @@ package com.fuseki.mcpheekeyboard
 
 import android.speech.SpeechRecognizer
 import com.fuseki.mcpheekeyboard.voice.DictationWords
+import com.fuseki.mcpheekeyboard.voice.HeardPart
+import com.fuseki.mcpheekeyboard.voice.HeardStretch
+import com.fuseki.mcpheekeyboard.voice.HeardWord
 import com.fuseki.mcpheekeyboard.voice.VoiceDictationController
 import com.fuseki.mcpheekeyboard.voice.VoiceDraft
 import com.fuseki.mcpheekeyboard.voice.VoiceDraftOrigin
@@ -15,6 +18,7 @@ import com.fuseki.mcpheekeyboard.voice.VoiceSessionSnapshot
 import com.fuseki.mcpheekeyboard.voice.VoiceSessionState
 import com.fuseki.mcpheekeyboard.voice.VoiceTextFormatter
 import com.fuseki.mcpheekeyboard.voice.VoiceTiming
+import com.fuseki.mcpheekeyboard.voice.heardSpeech
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -49,8 +53,9 @@ class VoiceDictationControllerTest {
 
         fun ready() = listener.onReadyForSpeech()
         fun partial(words: String) = listener.onPartialText(words)
-        fun segment(words: String) = listener.onSegmentText(words)
-        fun final(words: String?) = listener.onFinalText(words)
+        fun segment(words: String, vararg parts: HeardPart) = listener.onSegment(heard(words, parts))
+        fun final(words: String?, vararg parts: HeardPart) = listener.onFinal(heard(words, parts))
+        private fun heard(words: String?, parts: Array<out HeardPart>) = heardSpeech(listOfNotNull(words), parts.asList(), stretches = null)
         fun error(code: Int) = listener.onError(code)
     }
 
@@ -141,7 +146,7 @@ class VoiceDictationControllerTest {
         fun listening(vararg segments: String): Bench {
             assertTrue(controller.start())
             mic.ready()
-            segments.forEach(mic::segment)
+            segments.forEach { mic.segment(it) }
             return this
         }
     }
@@ -1066,6 +1071,96 @@ class VoiceDictationControllerTest {
         assertEquals(listOf("forty two eleven"), bench.insertedTexts)
         assertEquals(emptyMap<String, String?>(), prefs.stored)
         assertNull("known to that process only", VoiceDraftStore(prefs).lastDictation)
+    }
+
+    // ---- What the recognizer says about the words ----
+
+    private val VoiceSessionSnapshot.certainties: String get() = draft.words.joinToString("") { "${it.certainty ?: 0}" }
+    private val VoiceSessionSnapshot.times: List<Long?> get() = draft.words.map { it.startMs }
+
+    @Test
+    fun certaintyAndTimeStayWithTheirWords() {
+        val bench = Bench()
+        assertTrue(bench.controller.start())
+        bench.pass(300)
+        bench.mic.ready()
+        bench.pass(4_000)
+        bench.mic.segment("We need", HeardPart("We", 5, 200), HeardPart("need", 4, 900))
+        assertEquals("54", bench.now.certainties)
+        assertEquals("counted from the start of the dictation", listOf(500L, 1_200L), bench.now.times)
+
+        // It goes on after a pause: the word loses its capital, not what is known about it.
+        bench.mic.segment("The bricks today", HeardPart("The", 3, 2_500), HeardPart("bricks", 1, 3_000))
+        assertEquals("We need the bricks today", bench.text)
+        assertEquals("54310", bench.now.certainties)
+        assertEquals(listOf(500L, 1_200L, 2_800L, 3_300L, null), bench.now.times)
+
+        // Another session counts its times from its own beginning.
+        bench.mic.final(null)
+        bench.timers.last().run()
+        bench.pass(700)
+        bench.mic.ready()
+        bench.pass(1_000)
+        bench.mic.partial("or")
+        assertEquals("shown and not finished", "54310", bench.now.certainties)
+        bench.mic.segment("Or not", HeardPart("Or", 2, 100), HeardPart("not", 5, 400))
+        assertEquals("5431025", bench.now.certainties)
+        assertEquals(listOf(5_100L, 5_400L), bench.now.times.takeLast(2))
+
+        assertTrue(bench.controller.undoLastSegment())
+        assertEquals("54310", bench.now.certainties)
+        bench.controller.pause()
+        bench.mic.final("Then", HeardPart("Then", 4, 0))
+        assertEquals("543104", bench.now.certainties)
+        assertNull("without a time", bench.now.times.last())
+        bench.controller.stop()
+        assertEquals("543104", bench.inserted.single().certainties)
+    }
+
+    @Test
+    fun whatTheRecognizerDidNotSayIsUnknown() {
+        val bench = Bench().listening("no more")
+        bench.mic.partial("and never")
+        bench.mic.error(SpeechRecognizer.ERROR_NETWORK)
+        assertEquals("nothing said about them, and never finished", "0000", bench.now.certainties)
+        assertEquals(List(4) { null }, bench.now.times)
+
+        // The words of a draft that was read back count as unknown, also when speaking goes on after them.
+        val again = Bench()
+        assertTrue(again.controller.showPaused(bench.now.draft.toSegments(), VoiceDraftOrigin.RECOVERED, timing = null))
+        assertTrue(again.controller.resume())
+        again.mic.ready()
+        again.pass(2_000)
+        again.mic.segment("Sure", HeardPart("Sure", 5, 500))
+        assertEquals("00005", again.now.certainties)
+        assertNull("when that dictation began is lost", again.now.times.last())
+    }
+
+    @Test
+    fun aTimeCountedFromSomewhereElseIsNotKnown() {
+        val bench = Bench()
+        assertTrue(bench.controller.start())
+        bench.mic.partial("one")
+        bench.pass(3_000)
+        bench.mic.segment("one", HeardPart("one", 5, 500))
+        assertNull("it never said that it listens", bench.now.times.single())
+        assertEquals("5", bench.now.certainties)
+
+        val clock = Bench().listening()
+        clock.pass(3_000)
+        clock.mic.segment("one two", HeardPart("one", 5, 1_790_000_000_000), HeardPart("two", 5, 2_900))
+        assertEquals("a time of day", listOf(null, 2_900L), clock.now.times)
+    }
+
+    @Test
+    fun theNumberOfOtherReadingsStaysWithItsPiece() {
+        val bench = Bench().listening()
+        val text = "we need the bricks"
+        bench.mic.listener.onSegment(heardSpeech(listOf(text), emptyList(), listOf(listOf(HeardStretch(12, 18, listOf("bridge", "brick"))))))
+        bench.mic.segment("and more")
+        assertEquals(listOf(listOf(2), null), bench.now.segments.map { it.otherReadings })
+        assertEquals("the readings go no further", "we need the bricks and more", bench.text)
+        assertFalse(bench.snapshots.any { "bridge" in it.toString() } || bench.logs.any { "bridge" in it })
     }
 
     // ---- How long it took ----

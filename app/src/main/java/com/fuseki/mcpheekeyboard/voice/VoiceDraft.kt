@@ -7,20 +7,34 @@ import com.fuseki.mcpheekeyboard.writing.WritingArchiveHelper
  * One stretch of dictated words. [confirmed] is false for words the recognizer showed but never
  * finished, and [withheld] true for words of a field whose content may not be stored (`ContentWithheld`).
  */
-data class VoiceSegment(val text: String, val confirmed: Boolean = true, val withheld: Boolean = false)
+data class VoiceSegment(
+    val text: String,
+    val confirmed: Boolean = true,
+    val withheld: Boolean = false,
+    /** What the recognizer says about each word of [text]. The times count from the start of the dictation. */
+    val words: List<HeardWord> = HeardWord.unknown(text),
+    /** As in [HeardSpeech]. */
+    val otherReadings: List<Int>? = null,
+)
 
 /**
  * Dictated words as one text. [unconfirmed] marks the parts of [text] that no final result confirmed, and
- * [withheld] says that some of it belongs to a field whose content may not be stored.
+ * [withheld] says that some of it belongs to a field whose content may not be stored. [words] has one entry for
+ * each word of [text]; of words that come back from storage nothing is known.
  */
-data class VoiceDraft(val text: String, val unconfirmed: List<IntRange> = emptyList(), val withheld: Boolean = false) {
+data class VoiceDraft(
+    val text: String,
+    val unconfirmed: List<IntRange> = emptyList(),
+    val withheld: Boolean = false,
+    val words: List<HeardWord> = HeardWord.unknown(text),
+) {
 
-    val wordCount: Int get() = WritingArchiveHelper.countWords(text)
+    val wordCount: Int get() = words.size
 
     val unconfirmedWords: Int
         get() = unconfirmed.sumOf { WritingArchiveHelper.countWords(text.substring(it)) }
 
-    /** The text as segments again, split where confirmed and unconfirmed words meet. */
+    /** The text as segments again, split where confirmed and unconfirmed words meet, and with nothing known about them. */
     fun toSegments(): List<VoiceSegment> {
         val segments = ArrayList<VoiceSegment>()
         fun add(start: Int, end: Int, confirmed: Boolean) {

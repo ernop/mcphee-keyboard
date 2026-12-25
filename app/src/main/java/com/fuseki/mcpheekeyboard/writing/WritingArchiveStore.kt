@@ -31,11 +31,9 @@ object WritingArchiveHelper {
 
     private val WHITESPACE_RE = Regex("\\s+")
 
-    fun countWords(text: String): Int {
-        val trimmed = text.trim()
-        if (trimmed.isEmpty()) return 0
-        return trimmed.split(WHITESPACE_RE).count { it.isNotEmpty() }
-    }
+    fun wordsOf(text: String): List<String> = text.trim().split(WHITESPACE_RE).filter { it.isNotEmpty() }
+
+    fun countWords(text: String): Int = wordsOf(text).size
 
     fun deriveTitle(text: String, maxChars: Int = 56): String {
         val firstNonBlank = text.lineSequence()

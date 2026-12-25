@@ -89,6 +89,7 @@ object VoiceTextFormatter {
     fun joinSegments(segments: List<VoiceSegment>): VoiceDraft {
         val text = StringBuilder()
         val unconfirmed = ArrayList<IntRange>()
+        val heard = ArrayList<HeardWord>()
         for (segment in segments) {
             val words = segment.text.trim()
             if (words.isEmpty()) continue
@@ -96,8 +97,12 @@ object VoiceTextFormatter {
             val start = text.length
             text.append(words)
             if (!segment.confirmed) unconfirmed.add(start until text.length)
+            // Without a space between them the last word goes on in this segment.
+            val goesOn = start > 0 && !text[start - 1].isWhitespace()
+            if (goesOn) heard[heard.lastIndex] = heard.last().joinedWith(segment.words.first())
+            heard.addAll(if (goesOn) segment.words.drop(1) else segment.words)
         }
-        return VoiceDraft(text.toString(), unconfirmed, withheld = segments.any { it.withheld })
+        return VoiceDraft(text.toString(), unconfirmed, withheld = segments.any { it.withheld }, words = heard)
     }
 
     /**
@@ -208,9 +213,13 @@ internal interface VoiceRecognizerAdapter {
 internal interface VoiceRecognizerListener {
     fun onReadyForSpeech()
     fun onPartialText(partial: String?)
-    fun onSegmentText(segmentText: String?) {}
-    fun onEndOfSegmentedSession() {}
-    fun onFinalText(finalText: String?)
+
+    /** One piece of a session that goes on, null when it has no words. */
+    fun onSegment(heard: HeardSpeech?)
+    fun onEndOfSegmentedSession()
+
+    /** The end of a session, with its last words if there are any. */
+    fun onFinal(heard: HeardSpeech?)
     fun onError(errorCode: Int)
 }
 
@@ -307,6 +316,9 @@ class VoiceDictationController internal constructor(
 
     /** When the microphone opened in the current recognizer pass; null while it is closed. */
     private var micOpenedAtElapsedMs: Long? = null
+
+    /** When the recognizer of this pass said that it listens. It counts the times of its words from there. */
+    private var readyAtElapsedMs: Long? = null
     private var finishIntent: FinishIntent = FinishIntent.COMMIT
     private val segments = ArrayList<VoiceSegment>()
     private var latestPartial: String = ""
@@ -559,9 +571,12 @@ class VoiceDictationController internal constructor(
 
     private fun beginRecognizerPass(isRearm: Boolean): Boolean {
         val gen = ++recognizerGen
+        readyAtElapsedMs = null
         val listener = object : VoiceRecognizerListener {
             override fun onReadyForSpeech() {
-                if (gen == recognizerGen) noteListening()
+                if (gen != recognizerGen) return
+                if (readyAtElapsedMs == null) readyAtElapsedMs = elapsedMs()
+                noteListening()
             }
 
             override fun onPartialText(partial: String?) {
@@ -574,19 +589,19 @@ class VoiceDictationController internal constructor(
                 emitSnapshot()
             }
 
-            override fun onSegmentText(segmentText: String?) {
+            override fun onSegment(heard: HeardSpeech?) {
                 if (gen != recognizerGen) return
                 noteListening()
-                addUtterance(segmentText)
+                addUtterance(heard)
                 emitSnapshot()
             }
 
             override fun onEndOfSegmentedSession() {
-                if (gen == recognizerGen) handlePassEnd(finalText = null)
+                if (gen == recognizerGen) handlePassEnd(lastWords = null)
             }
 
-            override fun onFinalText(finalText: String?) {
-                if (gen == recognizerGen) handlePassEnd(finalText)
+            override fun onFinal(heard: HeardSpeech?) {
+                if (gen == recognizerGen) handlePassEnd(heard)
             }
 
             override fun onError(errorCode: Int) {
@@ -633,36 +648,50 @@ class VoiceDictationController internal constructor(
     }
 
     /** Adds what the recognizer made of an utterance; an empty result leaves the words it had shown. */
-    private fun addUtterance(result: String?) {
-        val words = result?.trim().orEmpty()
-        if (words.isEmpty()) {
+    private fun addUtterance(heard: HeardSpeech?) {
+        if (heard == null) {
             keepPartial()
             return
         }
         noteFirstWords()
-        addSegment(words, confirmed = true)
-        logInfo("VOICE_SEGMENT sid=$currentSessionId segs=${segments.size} chars=${words.length}")
+        val words = heard.words.map { it.copy(startMs = it.startMs?.let(::sinceStart)) }
+        addSegment(VoiceSegment(heard.text, words = words, otherReadings = heard.otherReadings))
+        logInfo(
+            "VOICE_SEGMENT sid=$currentSessionId segs=${segments.size} chars=${heard.text.length} words=${words.size} " +
+                "rated=${words.count { it.certainty != null }} timed=${words.count { it.startMs != null }} " +
+                "stretches=${heard.otherReadings?.size}",
+        )
+    }
+
+    /**
+     * The time of a word that began [ms] after the recognizer said that it listens, counted from the start of the dictation.
+     * One that lies after this moment was counted from somewhere else, and is not known.
+     */
+    private fun sinceStart(ms: Long): Long? {
+        val readyAt = readyAtElapsedMs ?: return null
+        if (timing == null || ms > elapsedMs() - readyAt) return null
+        return readyAt - startedAtElapsedMs + ms
     }
 
     /** Words that were shown and will get no final result stay, marked, for the user to keep or drop. */
     private fun keepPartial() {
         val words = latestPartial
         if (words.isEmpty()) return
-        addSegment(words, confirmed = false)
+        addSegment(VoiceSegment(words, confirmed = false))
         logWarn("VOICE_WORDS_UNCONFIRMED sid=$currentSessionId segs=${segments.size} chars=${words.length}")
     }
 
     /** The first segment keeps the recognizer's capital until Insert, which knows the text before the cursor. */
-    private fun addSegment(words: String, confirmed: Boolean) {
+    private fun addSegment(said: VoiceSegment) {
         val before = VoiceTextFormatter.joinSegments(segments).text
-        val cased = if (before.isEmpty()) words else VoiceTextFormatter.caseFirstWord(words, before, isOrdinaryWord)
-        segments.add(VoiceSegment(cased, confirmed, withheld))
+        val cased = if (before.isEmpty()) said.text else VoiceTextFormatter.caseFirstWord(said.text, before, isOrdinaryWord)
+        segments.add(said.copy(text = cased, withheld = withheld))
         latestPartial = ""
     }
 
-    private fun handlePassEnd(finalText: String?) {
-        if (!finalText.isNullOrBlank()) noteListening()
-        addUtterance(finalText)
+    private fun handlePassEnd(lastWords: HeardSpeech?) {
+        if (lastWords != null) noteListening()
+        addUtterance(lastWords)
         when {
             sessionState == VoiceSessionState.FINISHING -> endFinishing()
             micOpenedAtElapsedMs != null -> scheduleRearm(reason = "pass_end")
@@ -796,7 +825,7 @@ private const val SESSION_LENGTH_MS = 300_000
  * How long a silence may be is left out, since they cut it to 10 seconds.
  *
  * [words] are the user's own. The names of the phone's contacts are not among them: the recognizer is asked to look them
- * up itself.
+ * up itself. From Android 14 on it is also asked how sure it is of each word and when the word began.
  */
 internal fun dictationRequest(language: String, callingPackage: String, sdk: Int, words: List<String>): Map<String, Any> = buildMap {
     put(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -813,6 +842,10 @@ internal fun dictationRequest(language: String, callingPackage: String, sdk: Int
         // They refuse an empty list.
         if (words.isNotEmpty()) put(RecognizerIntent.EXTRA_BIASING_STRINGS, ArrayList(words))
         put(RecognizerIntent.EXTRA_ENABLE_BIASING_DEVICE_CONTEXT, true)
+    }
+    if (sdk >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        put(RecognizerIntent.EXTRA_REQUEST_WORD_CONFIDENCE, true)
+        put(RecognizerIntent.EXTRA_REQUEST_WORD_TIMING, true)
     }
 }
 
@@ -861,19 +894,9 @@ private class AndroidVoiceEngineFactory(
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() {}
             override fun onError(error: Int) = listener.onError(error)
-            override fun onSegmentResults(segmentResults: Bundle) {
-                val seg = segmentResults
-                    .getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    ?.firstOrNull { it.isNotBlank() }
-                listener.onSegmentText(seg)
-            }
+            override fun onSegmentResults(segmentResults: Bundle) = listener.onSegment(heardIn(segmentResults))
             override fun onEndOfSegmentedSession() = listener.onEndOfSegmentedSession()
-            override fun onResults(results: Bundle?) {
-                val best = results
-                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    ?.firstOrNull { it.isNotBlank() }
-                listener.onFinalText(best)
-            }
+            override fun onResults(results: Bundle?) = listener.onFinal(heardIn(results))
             override fun onPartialResults(partialResults: Bundle?) {
                 val partial = partialResults
                     ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)

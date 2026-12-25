@@ -2,6 +2,7 @@ package com.fuseki.mcpheekeyboard
 
 import android.speech.SpeechRecognizer
 import com.fuseki.mcpheekeyboard.mcphee.TextEditPlanner
+import com.fuseki.mcpheekeyboard.voice.HeardWord
 import com.fuseki.mcpheekeyboard.voice.VoiceDraft
 import com.fuseki.mcpheekeyboard.voice.VoiceSegment
 import com.fuseki.mcpheekeyboard.voice.VoiceTextFormatter
@@ -100,6 +101,18 @@ class VoiceTextFormatterTest {
             draft.toSegments(),
         )
         assertEquals("splitting and joining again changes nothing", draft, VoiceTextFormatter.joinSegments(draft.toSegments()))
+
+        val heard = VoiceTextFormatter.joinSegments(
+            listOf(
+                VoiceSegment("Very good", words = listOf(HeardWord(5, 100), HeardWord(3, 200))),
+                VoiceSegment(", and more", words = listOf(HeardWord(4, 300), HeardWord(5, 400), HeardWord(2, 500))),
+                VoiceSegment("last (", words = listOf(HeardWord(5, 600), HeardWord(5, 700))),
+                VoiceSegment("bit"),
+            ),
+        )
+        assertEquals("Very good, and more last (bit", heard.text)
+        assertEquals("a word made of two is as sure as both are", listOf(5, 3, 5, 2, 5, null), heard.words.map { it.certainty })
+        assertEquals(listOf<Long?>(100, 200, 400, 500, 600, 700), heard.words.map { it.startMs })
 
         val confirmed = VoiceTextFormatter.joinSegments(listOf(VoiceSegment("all of it")))
         assertEquals(VoiceDraft("all of it"), confirmed)

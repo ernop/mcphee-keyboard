@@ -25,6 +25,8 @@ class VoiceRequestTest {
         RecognizerIntent.EXTRA_PARTIAL_RESULTS to Boolean::class.javaObjectType,
         RecognizerIntent.EXTRA_MASK_OFFENSIVE_WORDS to Boolean::class.javaObjectType,
         RecognizerIntent.EXTRA_ENABLE_BIASING_DEVICE_CONTEXT to Boolean::class.javaObjectType,
+        RecognizerIntent.EXTRA_REQUEST_WORD_CONFIDENCE to Boolean::class.javaObjectType,
+        RecognizerIntent.EXTRA_REQUEST_WORD_TIMING to Boolean::class.javaObjectType,
         RecognizerIntent.EXTRA_MAX_RESULTS to Int::class.javaObjectType,
         RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS to Int::class.javaObjectType,
         RecognizerIntent.EXTRA_BIASING_STRINGS to ArrayList::class.java,
@@ -72,6 +74,21 @@ class VoiceRequestTest {
             extras,
         )
         assertTrue("the extra that the session names is set", extras[extras[RecognizerIntent.EXTRA_SEGMENTED_SESSION]] is Int)
+    }
+
+    @Test
+    fun fromAndroid14OnItIsAskedAboutEachWord() {
+        val added = request(sdk = 34) - request(sdk = 33).keys
+        assertEquals(mapOf<String, Any>(RecognizerIntent.EXTRA_REQUEST_WORD_CONFIDENCE to true, RecognizerIntent.EXTRA_REQUEST_WORD_TIMING to true), added)
+        assertEquals("they answer only when they may not use the internet", true, request(sdk = 34)[RecognizerIntent.EXTRA_PREFER_OFFLINE])
+    }
+
+    /** HeardSpeechTest: what is made of it. */
+    @Test
+    fun everythingThatAResultSaysIsRead() {
+        val source = ServiceSource.main.resolve("voice/VoiceDictationController.kt").readText()
+        assertTrue("override fun onSegmentResults(segmentResults: Bundle) = listener.onSegment(heardIn(segmentResults))" in source)
+        assertTrue("override fun onResults(results: Bundle?) = listener.onFinal(heardIn(results))" in source)
     }
 
     /** Sessions in segments came with Android 13. The length alone would hold every word back until Insert. */
