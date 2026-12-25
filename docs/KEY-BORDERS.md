@@ -76,8 +76,9 @@ when the finger came from another key.
 
 The borders do not move while the user types. They are learned anew when a field is opened, at most once a minute, and when
 the layout, its height or the saved words change. Only the newest 459 presses of each letter are read
-(`LearningQueries.letterPresses`): all the earlier ones together would count less than one new press. So it takes no longer
-after a year of typing than after some weeks.
+(`LearningQueries.letterPresses`): all the earlier ones together would count less than one new press. So reading them takes
+no longer after a year of typing than after some weeks. The presses of Space all count; the database adds them up
+(`LearningQueries.spacePresses`).
 
 ## The borders
 
@@ -89,8 +90,11 @@ The distances are those from the aim point. Between two keys the one that is mea
 each letter comes in English is counted in `en-30k.txt`, the word list of general English.
 
 All these borders are straight lines (a power diagram), so the keys can be drawn exactly as they are hit
-(`LetterBoard.cells`). The free space beside a row or in the middle of a split keyboard stays empty in the drawing, and a
-press there still types a key beside it.
+(`LetterBoard.cells`). Two kinds of places stay empty in the drawing, and a press there still types a key:
+
+- the free space beside a row and in the middle of a split keyboard. It types a key beside it;
+- a small corner beside a key that is no letter, because a letter key is cut off straight there. It types the letter key
+  that the rule above gives. What a letter key types of its own painted place is always drawn.
 
 **A press in the painted middle of a key always types that key.** Where a border would come nearer to a painted middle than
 the gap painted between two keys, that key gets more room, and only as much as it takes. This is seldom needed. The log

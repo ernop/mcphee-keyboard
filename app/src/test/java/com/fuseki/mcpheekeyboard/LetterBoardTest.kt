@@ -84,6 +84,28 @@ class LetterBoardTest {
         }
     }
 
+    /** Of the place where a key is painted, all is drawn that types it, up to the gap to the next key. */
+    @Test
+    fun whatIsHitWithinAPaintedKeyIsDrawn() = forEachBoard { board, case, aims ->
+        val letters = board.letters(aims)
+        fun types(place: Pair<Int, Int>, x: Float, y: Float) = letters.keyAt(board.painted(x, y), x, y) == place
+        for ((place, cell) in letters.cells()) {
+            val box = board.boxes[place.first][place.second]
+            var y = box.top
+            while (y <= box.bottom) {
+                var x = box.left
+                while (x <= box.right) {
+                    val around = listOf(-1, 0, 1).flatMap { i -> listOf(-1, 0, 1).map { x + i * PaintedBoard.GAP_X to y + it * PaintedBoard.GAP_Y } }
+                    if (around.all { (px, py) -> types(place, px, py) }) {
+                        assertTrue("$case ($x, $y) in ${board.key(place).label}", cell.contains(x, y))
+                    }
+                    x += 6f
+                }
+                y += 6f
+            }
+        }
+    }
+
     @Test
     fun otherKeysKeepTheirPlaces() = forEachBoard { board, case, aims ->
         val letters = board.letters(aims)

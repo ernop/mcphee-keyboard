@@ -50,22 +50,28 @@ class LetterBoard(
     private val lettersTop = places.minOf { (r, c) -> boxes[r][c].top }
     private val lettersBottom = places.maxOf { (r, c) -> boxes[r][c].bottom }
 
-    /** Between the letters, the room of every key that is no letter. */
+    /** The room of every key that is no letter, in the rows from the first letters down to the last. */
     private val otherKeys: List<Room> = (places.first().first..places.last().first).flatMap { r ->
         val inRow = rows[r].indices.filter { !rows[r][it].isSpacer }
         inRow.withIndex().filter { (_, c) -> !rows[r][c].isLetterKey }.map { (i, c) ->
             val box = boxes[r][c]
             Room(
-                left = if (i == 0) Float.NEGATIVE_INFINITY else (boxes[r][inRow[i - 1]].right + box.left) / 2,
-                top = box.top - gapY / 2,
-                right = if (i == inRow.lastIndex) Float.POSITIVE_INFINITY else (box.right + boxes[r][inRow[i + 1]].left) / 2,
-                bottom = box.bottom + gapY / 2,
+                left = if (i == 0) Float.NEGATIVE_INFINITY else (boxes[r][inRow[i - 1]].right + box.left - gapX) / 2,
+                top = box.top - gapY,
+                right = if (i == inRow.lastIndex) Float.POSITIVE_INFINITY else (box.right + boxes[r][inRow[i + 1]].left + gapX) / 2,
+                bottom = box.bottom + gapY,
             )
         }
     }
 
-    /** Where a press belongs to a key: up to the middle between it and what is painted round it. */
-    private class Room(val left: Float, val top: Float, val right: Float, val bottom: Float)
+    /**
+     * Where no letter key is drawn beside another key: presses belong to that one up to the middle between it and what is
+     * painted round it, and the letter keys are drawn half a gap further away.
+     */
+    private class Room(val left: Float, val top: Float, val right: Float, val bottom: Float) {
+        fun partOf(shape: List<KeyCell.Point>): List<KeyCell.Point> =
+            KeyCell.cut(KeyCell.cut(KeyCell.cut(KeyCell.cut(shape, -1f, 0f, -left), 0f, -1f, -top), 1f, 0f, right), 0f, 1f, bottom)
+    }
 
     /** Which key a press at ([x], [y]) belongs to, by row and column, where [painted] is the key painted nearest to it. */
     fun keyAt(painted: Pair<Int, Int>, x: Float, y: Float): Pair<Int, Int> {
@@ -83,7 +89,7 @@ class LetterBoard(
         }
     }
 
-    /** Half a gap within the borders of the key, and as far from the room of the keys that are no letters. */
+    /** Half a gap within the borders of the key, and outside the rooms of the keys that are no letters. */
     private fun shapeOf(key: Int): List<KeyCell.Point> {
         val (r, c) = places[key]
         val own = boxes[r][c]
@@ -113,26 +119,22 @@ class LetterBoard(
             val b = border.b / length
             shape = KeyCell.cut(shape, a.toFloat(), b.toFloat(), (border.c / length - hypot(a * gapX, b * gapY) / 2).toFloat())
         }
-        for (other in otherKeys) shape = besides(shape, other, own)
-        return shape
+        return besidesOtherKeys(shape, own)
     }
 
-    /** What is left of [shape] beside the room of [other], cut off straight on the side that leaves the most of it. */
-    private fun besides(shape: List<KeyCell.Point>, other: Room, own: KeyHitBox): List<KeyCell.Point> {
-        val left = other.left - gapX / 2
-        val top = other.top - gapY / 2
-        val right = other.right + gapX / 2
-        val bottom = other.bottom + gapY / 2
-        val over = KeyCell.cut(KeyCell.cut(KeyCell.cut(KeyCell.cut(shape, -1f, 0f, -left), 0f, -1f, -top), 1f, 0f, right), 0f, 1f, bottom)
-        if (KeyCell.areaOf(over) < 1f) return shape
-        val x = (own.left + own.right) / 2
-        val y = (own.top + own.bottom) / 2
+    /**
+     * [shape] without the room of the keys that are no letters. A straight cut keeps it off each of them, on a side where the
+     * key as painted ([own]) stays whole. Of all such cuts together those are taken that leave the most: one can be enough for
+     * a whole row of keys.
+     */
+    private fun besidesOtherKeys(shape: List<KeyCell.Point>, own: KeyHitBox): List<KeyCell.Point> {
+        val other = otherKeys.firstOrNull { KeyCell.areaOf(it.partOf(shape)) >= 1f } ?: return shape
         return listOfNotNull(
-            if (x < left) KeyCell.cut(shape, 1f, 0f, left) else null,
-            if (x > right) KeyCell.cut(shape, -1f, 0f, -right) else null,
-            if (y < top) KeyCell.cut(shape, 0f, 1f, top) else null,
-            if (y > bottom) KeyCell.cut(shape, 0f, -1f, -bottom) else null,
-        ).maxBy(KeyCell::areaOf)
+            if (own.right < other.left + 1f) KeyCell.cut(shape, 1f, 0f, other.left) else null,
+            if (own.left > other.right - 1f) KeyCell.cut(shape, -1f, 0f, -other.right) else null,
+            if (own.bottom < other.top + 1f) KeyCell.cut(shape, 0f, 1f, other.top) else null,
+            if (own.top > other.bottom - 1f) KeyCell.cut(shape, 0f, -1f, -other.bottom) else null,
+        ).map { besidesOtherKeys(it, own) }.maxBy(KeyCell::areaOf)
     }
 
     private companion object {
