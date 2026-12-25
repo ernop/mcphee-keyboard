@@ -17,26 +17,47 @@ internal class WordOdds(
     private val mixture: MeantWordRule.Mixture,
 ) {
     /**
-     * What is known of the words that follow [previous] ([PersonalTypingModel.contextOf]). [isListed] tells whether
-     * the dictionary or a list of the user has a word.
+     * What any word may have behind an apostrophe, and the share that has it of all listed words with an apostrophe. The other
+     * endings belong to the words that are listed with them: `don't`, `I'm`.
      */
-    inner class After(private val previous: String, private val personal: PersonalTypingModel, private val isListed: (String) -> Boolean) {
+    val endings: Map<String, Float> = run {
+        val marked = (0 until general.size).filter { '\'' in general.textAt(it) }
+        val all = marked.sumOf { general.share(it).toDouble() }
+        listOf("s", "d", "ll", "re", "ve").associateWith { ending ->
+            marked.sumOf { if (general.textAt(it).endsWith("'$ending")) general.share(it) / all else 0.0 }.toFloat()
+        }
+    }
+
+    /**
+     * What is known of the words that follow [previous] ([PersonalTypingModel.contextOf]). [isListed] tells whether
+     * the dictionary or a list of the user has a word. Where an apostrophe [isTyped], it divides the word: any may stand in
+     * front of it, and behind it one of the [endings] or any other, as likely as the spelling goes on like that.
+     */
+    inner class After(
+        private val previous: String,
+        private val personal: PersonalTypingModel,
+        private val isTyped: Boolean,
+        private val isListed: (String) -> Boolean,
+    ) {
         private val id = general.pairId(previous)
 
         /** The log of the odds of [word]; of two words, one after the other. */
         fun logOf(word: String): Float {
             val space = word.indexOf(' ')
-            if (space < 0) return one(word)
+            if (space < 0) return max(LEAST, ln(odds(word)))
             val first = word.substring(0, space)
-            return max(LEAST, one(first) + After(first, personal, isListed).logOf(word.substring(space + 1)))
+            return max(LEAST, max(LEAST, ln(odds(first))) + After(first, personal, isTyped, isListed).logOf(word.substring(space + 1)))
         }
 
-        private fun one(word: String): Float {
+        private fun odds(word: String): Float {
             val place = general.placeOf(word)
-            val odds = mixture.ownPair * ownPair(word) + mixture.ownWord * ownWord(word) +
+            val listed = mixture.ownPair * ownPair(word) + mixture.ownWord * ownWord(word) +
                 mixture.generalPair * generalPair(place) + mixture.generalWord * general.share(place) +
                 mixture.rareWord * rareWord(word, place) + mixture.spelling * exp(general.spelling(word, place))
-            return max(LEAST, ln(odds))
+            val mark = if (isTyped) word.lastIndexOf('\'') else -1
+            if (mark < 0) return listed
+            val ending = endings[word.substring(mark + 1)] ?: 0f
+            return listed + odds(word.substring(0, mark)) * (ending + mixture.spelling * exp(general.spellingFrom(word, mark + 1)))
         }
 
         private fun ownPair(word: String): Float = personal.pairShare(previous, word)

@@ -400,7 +400,7 @@ class TapWordSuggester private constructor(
      * key ([TypedLetters]), so the string typed is no evidence of any word, a saved one included.
      */
     private fun isUndecided(lower: String, typed: TypedLetters): Boolean =
-        typed.hasOpen && lower.length in 2..MAX_SPATIAL_LEN && lower.all { it in 'a'..'z' }
+        typed.hasOpen && lower.length in 2..MAX_SPATIAL_LEN && lower.all { it in 'a'..'z' || it == '\'' }
 
     /**
      * True when [rawWord] is no word to save: letters of it only name the keys they were typed on. One
@@ -425,6 +425,12 @@ class TapWordSuggester private constructor(
     internal fun oddsEstimates(word: String, textBefore: String): FloatArray =
         meantWord.estimates(lettersOf(word), PersonalTypingModel.contextOf(textBefore), personalModel, ::isVerifiedWord)
 
+    /** What stands in front of an ending that any word may have behind an apostrophe: `man` of `man's`. [word] itself without one, or when it is listed so. */
+    private fun frontOf(word: String): String {
+        val mark = word.lastIndexOf('\'')
+        return if (mark > 0 && word !in entryByLower && word.substring(mark + 1) in meantWord.endings) word.substring(0, mark) else word
+    }
+
     /**
      * What Space, a mark or Enter makes of the word in [question], and the row of suggestions until then.
      *
@@ -437,6 +443,42 @@ class TapWordSuggester private constructor(
         seenWords: Set<String>,
         maxResults: Int = ROW_WORDS,
         readings: MutableList<WordReading>? = null,
+    ): WordDecision {
+        val word = question.word
+        val inside = word.trim('\'', '\u2019')
+        // What is kept, known or saved as it stands is not taken apart.
+        if (word.none(::isApostrophe) || inside.isEmpty() || question.kept || isKnownWord(word) || question.forms.exactProtectedDisplay(word) != null) {
+            return decideWord(question, emptyList(), emptyList(), seenWords, maxResults, readings)
+        }
+        // Only a whole word is a shorthand.
+        fun part(from: Int, until: Int) = question.part(from, until).copy(expandsShorthands = false)
+        if (inside.length < word.length) {
+            // Quote marks round a word are no part of it.
+            val start = word.indexOf(inside)
+            val end = start + inside.length
+            return decide(part(start, end), seenWords, maxResults, readings).within(question) { written ->
+                // One that stands behind the word alone was meant for it where it is written with one: `dont'`.
+                if (start == 0 && inside.none(::isApostrophe) && written.any(::isApostrophe)) written else word.take(start) + written + word.drop(end)
+            }
+        }
+        // Further in, an apostrophe divides a word: what stands in front of it is a word like any other.
+        val mark = word.indexOfLast(::isApostrophe)
+        val fronts = ArrayList<WordReading>()
+        val front = decide(part(0, mark), seenWords, maxResults, fronts)
+        if (fronts.isEmpty()) fronts += WordReading(front.written, FloatArray(Evidence.entries.size))
+        val joined = ArrayList<WordReading>()
+        decide(part(0, mark) + part(mark + 1, word.length), seenWords, maxResults, joined)
+        return decideWord(question, fronts, joined, seenWords, maxResults, readings)
+    }
+
+    /** [fronts] and [joined] are what was weighed for the letters of a word with an apostrophe that was typed ([MeantWord.Question]). */
+    private fun decideWord(
+        question: WordQuestion,
+        fronts: List<WordReading>,
+        joined: List<WordReading>,
+        seenWords: Set<String>,
+        maxResults: Int,
+        readings: MutableList<WordReading>?,
     ): WordDecision {
         val rawWord = question.word
         val presses = question.presses
@@ -479,7 +521,8 @@ class TapWordSuggester private constructor(
         }
         val overlay = userOverlay
         val isCustomWord = overlay.customLowerToDisplay.containsKey(lower)
-        if (!isCustomWord && lexiconFilter.isNoSuggest(lower)) return certain(null)
+        val isNeverSuggested = !isCustomWord && lexiconFilter.isNoSuggest(lower)
+        if (!undecided && isNeverSuggested) return certain(null)
         // Standalone lowercase "i"
         if (lower == "i") {
             if (rawWord == "I") return certain(null)
@@ -495,10 +538,11 @@ class TapWordSuggester private constructor(
         // letters make it one candidate among the words of the same keys (addMergedKeyExactCandidates).
         val isUserWord = spellsUserWord && !undecided
         val extendedKnown = !spellsUserWord && !entryByLower.containsKey(lower) && isExtendedHunspellWord(lower)
-        val knownEntry = entryByLower[lower] ?: if (extendedKnown) {
-            LexEntry(lower, lower, EXTENDED_HUNSPELL_RANK, -1)
-        } else {
-            null
+        val knownEntry = when {
+            // Where letters only name keys nobody typed the word they spell, and it is not suggested for them either.
+            undecided && isNeverSuggested -> null
+            extendedKnown -> LexEntry(lower, lower, EXTENDED_HUNSPELL_RANK, -1)
+            else -> entryByLower[lower]
         }
         val contactDisplay = overlay.contactLowerToDisplay[lower] ?: overlay.contactLettersToDisplay[lower]
         val isExplicitProperLiteral = knownEntry != null && knownEntry.isProperNoun && knownEntry.display == rawWord
@@ -854,26 +898,35 @@ class TapWordSuggester private constructor(
         // Capitals further in are typed on purpose. Where letters only name keys, the word is still to be found.
         val hasInnerCapital = hasInnerCapital(rawWord)
         val stands = stays || (!undecided && (hasInnerCapital || isCustomWord || isIgnoredWord || exactProtected != null))
-        fun shownAs(word: String): String = meant[word]?.display ?: ownFormOf(word) ?: styleCandidate(
-            rawWord,
-            if (' ' in word) word.split(' ').joinToString(" ") { splitDisplay(entryByLower.getValue(it), ctx) } else entryByLower[word]?.display ?: word,
-        )
-        fun mayBeMeant(word: String): Boolean {
-            if (overlay.ignoredLower.isNotEmpty() && word.split(' ').any { !mayBeOffered(it, overlay) }) return false
-            if (!typed.hasChosen && !hasInnerCapital) return true
-            // Once a letter is picked or a capital typed inside the word, only the letters of the same keys are open.
-            val letters = if ('\'' in lower) word else word.replace("'", "")
-            if (letters.length != lower.length || ' ' in word || !typed.reads(letters, lower)) return false
-            return !hasInnerCapital || shownAs(word).filter { it.isLetter() }.let { form -> rawWord.indices.all { it == 0 || form[it].isUpperCase() == rawWord[it].isUpperCase() } }
-        }
         // The letters typed, in the user's form of the word or as the name is written.
-        val lettersAs = when {
+        val typedAs = when {
             stays -> rawWord
             restoresCapitals -> styleCandidate(rawWord, ownForm)
             // A name gets no capital in the profile that leaves a lone `i` small either.
             hasInnerCapital || question.profile == "casual" -> rawWord
             else -> personForm ?: rawWord
         }
+        val shownFronts = fronts.associateBy({ lettersOf(it.word) }, { it.word })
+        val shownJoined = joined.associateBy({ lettersOf(it.word) }, { it.word })
+        fun shownAs(word: String): String {
+            val front = frontOf(word)
+            shownFronts[front]?.takeIf { front != word }?.let { return styleCandidate(rawWord, it + word.drop(front.length)) }
+            if (word == lower) return typedAs
+            shownJoined[word]?.let { return it }
+            return meant[word]?.display ?: ownFormOf(word) ?: styleCandidate(
+                rawWord,
+                if (' ' in word) word.split(' ').joinToString(" ") { splitDisplay(entryByLower.getValue(it), ctx) } else entryByLower[word]?.display ?: word,
+            )
+        }
+        fun mayBeMeant(word: String): Boolean {
+            if (overlay.ignoredLower.isNotEmpty() && word.split(' ').any { !mayBeOffered(frontOf(it), overlay) }) return false
+            if (!typed.hasChosen && !hasInnerCapital) return true
+            // Once a letter is picked or a capital typed inside the word, only the letters of the same keys are open.
+            val letters = if ('\'' in lower) word else word.replace("'", "")
+            if (letters.length != lower.length || ' ' in word || !typed.reads(letters, lower)) return false
+            return !hasInnerCapital || shownAs(word).filter { it.isLetter() }.let { form -> rawWord.indices.all { it == 0 || form[it].isUpperCase() == rawWord[it].isUpperCase() } }
+        }
+        val lettersAs = shownAs(lower)
         val weighed = readings?.let { ArrayList<WordReading>() }
         val chosen = if (stands) {
             null
@@ -887,10 +940,12 @@ class TapWordSuggester private constructor(
                     previous = question.previous,
                     isKnown = isKnownWord || isKnownPersonName,
                     scored = scored,
+                    fronts = fronts,
+                    joined = joined,
                     personal = model,
                     own = ownWords(overlay, model),
                     isListed = { isVerifiedWord(it, overlay) },
-                    isPersonName = { isPersonName(it, overlay) },
+                    isPersonName = { isPersonName(frontOf(it), overlay) },
                     mayBeMeant = ::mayBeMeant,
                 ),
                 weighed,

@@ -43,6 +43,8 @@ internal class GeneralWords(ranked: List<Word>, rareCount: Int) {
     /** The words that may be written for other letters, most frequent first, and the place of each among all. */
     val offered: IntArray = words.indices.filter { words[it].mayBeWritten }.toIntArray()
 
+    val size: Int get() = words.size
+
     fun textAt(place: Int): String = words[place].text
 
     fun rankAt(place: Int): Int = words[place].rank
@@ -64,6 +66,14 @@ internal class GeneralWords(ranked: List<Word>, rareCount: Int) {
 
     /** The log of the odds of this spelling, letter by letter, each after the two before it. */
     fun spelling(word: String, place: Int = placeOf(word)): Float = if (place >= 0) spellings[place] else spelled(word)
+
+    /** The part of [spelling] that is about the letters of [word] from [from] on and its end. */
+    fun spellingFrom(word: String, from: Int): Float {
+        var sum = 0f
+        var place = 0
+        forEachLetter(word) { two, next -> if (place++ >= from) sum += nextLetter[two * LETTERS + next] }
+        return sum
+    }
 
     private fun spelled(word: String): Float {
         var sum = 0f

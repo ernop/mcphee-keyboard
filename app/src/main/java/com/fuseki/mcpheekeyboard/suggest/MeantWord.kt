@@ -6,13 +6,16 @@ import kotlin.math.ln
 import kotlin.math.min
 
 /** A word that could be meant with its evidence, by [Evidence.ordinal]. */
-class WordReading(val word: String, val evidence: FloatArray)
+class WordReading(val word: String, val evidence: FloatArray) {
+    operator fun get(kind: Evidence): Float = evidence[kind.ordinal]
+}
 
 /**
  * Chooses the word that was meant among all that could be. Every one gets one number, the sum of weight x
  * evidence ([Evidence]) by the weights of the [rule], and the highest wins; another word than the letters typed
  * only with the rule's lead. The words are those the scorer offers ([TapWordSuggester]), the ones nearest to the
- * presses, and pairs of words for a missed Space.
+ * presses, and pairs of words for a missed Space. Behind an apostrophe that was typed any word may have one of the
+ * [endings], so there they are also those that fit in front of it.
  */
 internal class MeantWord(
     private val general: GeneralWords,
@@ -20,6 +23,9 @@ internal class MeantWord(
     private val rule: MeantWordRule,
 ) {
     private val odds = WordOdds(general, bigrams, rule.odds)
+
+    /** What any word may have behind an apostrophe that was typed. */
+    val endings: Set<String> get() = odds.endings.keys
 
     private val generalLetters = WordsByLetters(general.offered.map { general.textAt(it) })
 
@@ -43,6 +49,9 @@ internal class MeantWord(
         /** The letters typed spell a word the keyboard knows. */
         val isKnown: Boolean,
         val scored: List<Scored>,
+        /** Where an apostrophe was typed, what was weighed for the letters in front of it, those letters first, and for all letters without it. */
+        val fronts: List<WordReading>,
+        val joined: List<WordReading>,
         val personal: PersonalTypingModel,
         val own: OwnWords,
         /** The dictionary or a list of the user has the word. */
@@ -69,11 +78,14 @@ internal class MeantWord(
 
     /** What the odds of [word] after [previous] are made of ([WordOdds.ESTIMATES]), to fit their mixture. */
     fun estimates(word: String, previous: String, personal: PersonalTypingModel, isListed: (String) -> Boolean): FloatArray =
-        odds.After(previous, personal, isListed).estimates(word)
+        odds.After(previous, personal, isTyped = false, isListed).estimates(word)
 
     private inner class Choice(private val q: Question, private val readings: MutableList<WordReading>?) {
         private val reading = PressReading(q.typed, q.presses, q.touches)
-        private val after = odds.After(q.previous, q.personal, q.isListed)
+
+        /** An apostrophe is typed on purpose. */
+        private val hasApostrophe = '\'' in q.typed
+        private val after = odds.After(q.previous, q.personal, isTyped = hasApostrophe, q.isListed)
         private val weights = rule.weights(q.keys)
         private val evidence = FloatArray(Evidence.entries.size)
         private val seen = HashSet<String>()
@@ -105,10 +117,15 @@ internal class MeantWord(
 
         fun run(): Chosen {
             weighTyped()
+            // The scorer knows no apostrophes. A word that is listed with one gets what it says of its letters, and another what it says of those in front.
+            for (reading in q.joined) lettersOf(reading.word).let { word -> if ('\'' in word && q.isListed(word)) weigh(word) { scoredAs(reading) } }
+            val behind = q.typed.substringAfterLast('\'')
+            val endings = endings.filter { it.length == behind.length }
+            for (front in q.fronts) for (ending in endings) weigh("${lettersOf(front.word)}'$ending") { scoredAs(front) }
             val scores = q.scored
             if (scores.isNotEmpty()) {
                 val top = scores.minOf { it.score }
-                for (word in scores) weigh(word.word, word, top)
+                for (word in scores) weigh(word.word) { scored(word, top) }
             }
             val nearest = NearestWords(reading)
             nearest.search(generalLetters, offset = 0)
@@ -144,18 +161,20 @@ internal class MeantWord(
             }
             if (q.isPersonName(word)) set(Evidence.PERSON, 1f)
             q.scored.firstOrNull { it.word == word }?.let { scored(it, q.scored.minOf { other -> other.score }) }
+            // An ending that any word may have says nothing about the one in front of it.
+            if (word.substringAfterLast('\'') in endings) q.fronts.firstOrNull()?.let { front -> for (kind in SCORED + UNKNOWN) set(kind, front[kind]) }
             typedNumber = number()
             count(typedNumber)
             done(word)
         }
 
-        private fun weigh(word: String, scored: Scored? = null, top: Float = 0f) {
+        private inline fun weigh(word: String, scored: () -> Unit = {}) {
             if (word in seen || !mayBe(word) || !reading.align(word)) return
             touched()
             set(Evidence.ODDS, after.logOf(word))
             if (' ' in word) set(Evidence.TWO_WORDS, 1f)
             if (q.isPersonName(word)) set(Evidence.PERSON, 1f)
-            if (scored != null) scored(scored, top)
+            scored()
             val number = number()
             if (number > otherNumber) {
                 other = word
@@ -165,8 +184,7 @@ internal class MeantWord(
             done(word)
         }
 
-        /** An apostrophe is typed on purpose. */
-        private fun mayBe(word: String) = ('\'' !in q.typed || '\'' in word) && q.mayBeMeant(word)
+        private fun mayBe(word: String) = (!hasApostrophe || '\'' in word) && q.mayBeMeant(word)
 
         private fun touched() {
             set(Evidence.TOUCH, reading.touch)
@@ -185,6 +203,10 @@ internal class MeantWord(
                 1 -> set(Evidence.SCORED_SECOND, 1f)
                 else -> set(Evidence.SCORED_LATER, 1f)
             }
+        }
+
+        private fun scoredAs(other: WordReading) {
+            for (kind in SCORED) set(kind, other[kind])
         }
 
         private fun done(word: String) {
@@ -251,6 +273,9 @@ internal class MeantWord(
     }
 
     private companion object {
+        val SCORED = listOf(Evidence.SCORED_BEHIND, Evidence.SCORED_FIRST, Evidence.SCORED_SECOND, Evidence.SCORED_LATER)
+        val UNKNOWN = listOf(Evidence.TYPED_UNKNOWN, Evidence.TYPED_UNKNOWN_LETTERS, Evidence.TYPED_UNKNOWN_SPELLING)
+
         /** A score further behind the best says no more than this. */
         const val MOST_BEHIND = 12f
 

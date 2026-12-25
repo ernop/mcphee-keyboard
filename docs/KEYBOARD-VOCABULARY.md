@@ -281,6 +281,14 @@ that file (below).
 - That the word is *two words*, or *a person's name*.
 - *The scorer's opinion*: its first, second or a later place, and how far behind the first one the word is.
 
+**Apostrophes and quote marks** come from the same key. Round a word they are no part of it: `'house'` is decided like
+`house`, unless the word is one that is written with an apostrophe (`dont'`, `don't`). Further in, the last one divides
+the word. What stands in front of it is decided like any other word, so `technology's` stands as firmly as `technology`,
+and gets the same form (`McPhee's`). Behind it stands one of the endings that any word may have, `s`, `d`, `ll`, `re` or
+`ve`, with as many letters as were pressed there; how likely each of them is comes from the listed words that have it.
+Other letters behind it are as likely as the spelling goes on like that (`rock'n'roll`). The words that are listed with an
+apostrophe (`don't`, `o'clock`) are weighed as well.
+
 **What stays as it is, whatever the evidence**
 
 - letters that were put back in this field after a change, or tapped in the row as typed, whatever word they are and
@@ -297,7 +305,7 @@ that file (below).
   a personal form (`w/o`);
 - a word on the ignore list. It is also never written for other letters nor offered, not even as one of two words or
   as the next word;
-- a typed apostrophe: only words that have one can take the place of the letters;
+- an apostrophe that was typed between letters: only words that have one can take their place;
 - strings without a letter, and letters that touch a digit, a `_` or an accented letter: they are a piece of something
   longer (`1990s`, `mañana`);
 - anything when auto-correct is off or the field does not allow it;
@@ -305,12 +313,11 @@ that file (below).
   typed here.
 
 Always written: a saved shorthand that is set to expand by itself (the row marks it too, also one that ends in a mark,
-as `w/` does), and `I` for `i`. Never written for other letters:
-words the dictionary only accepts and never suggests (`!`), known typos of the word list, and spellings that are only
+as `w/` does), and `I` for `i`. Never written for other letters: words the dictionary only accepts and never suggests
+(`!`; keys that only spell one are worked out like any others), known typos of the word list, and spellings that are only
 recognized when typed exactly (on keys with several letters, by their keys) until the user has written them twice: from
-then on they count among the user's own words. A name typed by its letters gets its
-spelling (`obrien`, `O'Brien`), except where the letters are an ordinary word. In the casual profile `i` and names stay
-as they are typed.
+then on they count among the user's own words. A name typed by its letters gets its spelling (`obrien`, `O'Brien`),
+except where the letters are an ordinary word. In the casual profile `i` and names stay as they are typed.
 
 **Taking a change back** is one tap, for a real word as for any other string:
 
@@ -321,8 +328,8 @@ as they are typed.
 - after Space, a mark or a line break, on Backspace or Undo. They take the Space, mark or break away too, so that more
   letters can follow.
 
-From then on these letters stay in this field, however often they are typed (`KeptWords`), unless they only name keys and
-spell no word.
+From then on these letters stay in this field, however often they are typed, also within quote marks (`KeptWords`), unless
+they only name keys and spell no word.
 
 **What the keyboard knows of the typing in a field** is in one place, `FieldTyping.kt`: the press behind each letter, the
 words that came in one piece, the letters that stay, and the answer the row shows. The service only reports what happens

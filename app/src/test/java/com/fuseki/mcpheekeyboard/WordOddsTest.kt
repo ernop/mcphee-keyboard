@@ -33,7 +33,7 @@ class WordOddsTest {
         MeantWordRule.Mixture(ownPair, ownWord, generalPair, generalWord, rareWord, spelling)
 
     private fun logOf(word: String, previous: String, mixture: MeantWordRule.Mixture): Float =
-        WordOdds(general, bigrams, mixture).After(previous, personal) { it in listed }.logOf(word)
+        WordOdds(general, bigrams, mixture).After(previous, personal, isTyped = false) { it in listed }.logOf(word)
 
     private val impossible = -69f
 
@@ -78,15 +78,41 @@ class WordOddsTest {
         assertEquals(3 * seen, general.spelling("ab"), 1e-4f)
         // `ac`: as above, then a letter that never followed, and an end after two letters never seen.
         assertEquals(seen + ln(0.1f / 7f) + ln(0.1f / 3f), general.spelling("ac"), 1e-4f)
-        val spelled = WordOdds(general, bigrams, mixture(spelling = 1f)).After("", personal) { false }
+        val spelled = WordOdds(general, bigrams, mixture(spelling = 1f)).After("", personal, isTyped = false) { false }
         assertEquals(general.spelling("ac"), spelled.logOf("ac"), 1e-4f)
         assertEquals("however long", -60f, general.spelling("z".repeat(40)), 0f)
+        assertEquals("the second letter and the end", ln(0.1f / 7f) + ln(0.1f / 3f), general.spellingFrom("ac", 1), 1e-4f)
+    }
+
+    /** What stands in front of an apostrophe is a word like any other, and most endings are the few that listed words have. */
+    @Test
+    fun aTypedApostropheDividesTheWord() {
+        val general = GeneralWords(
+            listOf("the", "it's", "didn't", "fox", "we'll", "i'm").mapIndexed { rank, text -> GeneralWords.Word(text, rank, listId = rank, mayBeWritten = true) },
+            rareCount = 199,
+        )
+        val shares = mixture(ownWord = 0.2f, generalPair = 0.2f, generalWord = 0.44f, rareWord = 0.1f, spelling = 0.06f)
+        val odds = WordOdds(general, SwipeBigramTable.parse("0 3:6\n"), shares)
+        fun share(word: String) = general.share(general.placeOf(word))
+        val marked = share("it's") + share("didn't") + share("we'll") + share("i'm")
+        val endings = mapOf("s" to share("it's") / marked, "d" to 0f, "ll" to share("we'll") / marked, "re" to 0f, "ve" to 0f)
+        assertEquals("`n't` and `'m` belong to their words", endings.keys, odds.endings.keys)
+        for ((ending, share) in endings) assertEquals(ending, share, odds.endings.getValue(ending), 1e-6f)
+
+        val (divided, whole) = listOf(true, false).map { odds.After("the", personal, isTyped = it) { word -> word == "quagga" } }
+        for ((front, ending) in listOf("fox" to "s", "red" to "ll", "quagga" to "s", "qzx" to "s", "it" to "s", "fox" to "zz")) {
+            val word = "$front'$ending"
+            val expected = exp(whole.logOf(word)) + exp(whole.logOf(front)) * ((endings[ending] ?: 0f) + 0.06f * exp(general.spellingFrom(word, front.length + 1)))
+            assertEquals(word, ln(expected), divided.logOf(word), 1e-3f)
+        }
+        assertEquals("the word in front is divided too", divided.logOf("fox's") + ln(endings.getValue("ll")), divided.logOf("fox's'll"), 1e-1f)
+        for (word in listOf("fox", "quagga", "the fox")) assertEquals(word, whole.logOf(word), divided.logOf(word), 0f)
     }
 
     @Test
     fun theEstimatesAddUpByTheirShares() {
         val parts = floatArrayOf(0.1f, 0.2f, 0.3f, 0.25f, 0.1f, 0.05f)
-        val odds = WordOdds(general, bigrams, mixture(parts[0], parts[1], parts[2], parts[3], parts[4], parts[5])).After("the", personal) { it in listed }
+        val odds = WordOdds(general, bigrams, mixture(parts[0], parts[1], parts[2], parts[3], parts[4], parts[5])).After("the", personal, isTyped = false) { it in listed }
         for (word in listOf("red", "fox", "quagga", "didn't", "zzz")) {
             val estimates = odds.estimates(word)
             assertEquals(WordOdds.ESTIMATES.size, estimates.size)

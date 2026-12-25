@@ -83,9 +83,12 @@ internal fun typedOn(board: KeyGeometry, word: String, picked: Set<Int> = emptyS
     val stream = TapStreamBuffer()
     val typed = word.mapIndexed { i, ch ->
         val low = ch.lowercaseChar()
-        val letter = if (i in picked) low else board.tapLetterOf(low)
+        // An apostrophe has a key of its own, away from the letters.
+        val isLetter = low in 'a'..'z'
+        val letter = if (i in picked || !isLetter) low else board.tapLetterOf(low)
         val shown = if (ch.isUpperCase()) letter.uppercaseChar() else letter
-        stream.recordChar(shown, SwipePoint(board.keyX(low - 'a'), board.keyY(low - 'a')), chosen = i in picked)
+        val place = if (isLetter) SwipePoint(board.keyX(low - 'a'), board.keyY(low - 'a')) else SwipePoint(9f, 2.5f)
+        stream.recordChar(shown, place, chosen = i in picked)
         shown
     }
     return stream.pressesOf(typed.joinToString(""))

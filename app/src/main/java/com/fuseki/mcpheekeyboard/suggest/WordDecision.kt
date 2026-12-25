@@ -7,6 +7,9 @@ import java.util.Locale
 /** [word] as the word lists have it: in lowercase, with straight apostrophes. */
 internal fun lettersOf(word: String): String = word.replace('\u2019', '\'').lowercase(Locale.US)
 
+/** One key types the apostrophe and the quote mark. */
+internal fun isApostrophe(ch: Char): Boolean = ch == '\'' || ch == '\u2019'
+
 /** The words that the user has said in this field are right as typed: by taking back what was written for them, or by a tap. */
 class KeptWords {
     private val letters = HashSet<String>()
@@ -17,7 +20,8 @@ class KeptWords {
         letters.add(lettersOf(word))
     }
 
-    operator fun contains(word: String): Boolean = lettersOf(word) in letters
+    /** Quote marks round a word are no part of it. */
+    operator fun contains(word: String): Boolean = lettersOf(word).trim('\'').let { inside -> letters.any { it.trim('\'') == inside } }
 
     fun clear() = letters.clear()
 }
@@ -49,6 +53,12 @@ data class WordQuestion(
     init {
         check(presses.isEmpty() || presses.size == word.length) { "PRESSES_DO_NOT_MATCH_WORD" }
     }
+
+    /** The same about the letters from [from] until [until] alone. */
+    internal fun part(from: Int, until: Int) =
+        copy(word = word.substring(from, until), presses = if (presses.isEmpty()) presses else presses.subList(from, until))
+
+    internal operator fun plus(other: WordQuestion) = copy(word = word + other.word, presses = presses + other.presses)
 }
 
 /** What the end of a word makes of it ([TapWordSuggester.decide]). */
@@ -71,6 +81,12 @@ class WordDecision(
      * words with none marked. Words the letters could become are among them. Worked out when it is first asked for.
      */
     val row: List<TapSuggestion> by lazy(row)
+
+    /** The same about [question], whose word has marks round the one that was decided: [around] puts them there. */
+    internal fun within(question: WordQuestion, around: (String) -> String): WordDecision {
+        fun marked(words: List<TapSuggestion>) = words.map { it.copy(word = around(it.word), label = around(it.label)) }
+        return WordDecision(question, marked(candidates), verdict?.let { it.copy(letters = around(it.letters), other = it.other?.let(around)) }) { marked(row) }
+    }
 }
 
 /** How the rule decided about a word, as it is recorded to compare it with a replay of the same typing. */
