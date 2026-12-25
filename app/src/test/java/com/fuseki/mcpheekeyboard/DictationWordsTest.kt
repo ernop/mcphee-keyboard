@@ -141,6 +141,18 @@ class DictationWordsTest {
         assertEquals(listOf("KorVel"), pick(before = "KORVEL now", model = model).list)
         assertEquals(WordSources(learned = 1), pick(model = model).sources)
         assertEquals("letters beyond a to z", listOf("Zörbix"), pick(before = "with Zörbix’s").list)
+        // Words that the dictionary writes otherwise, with a capital of the user's own.
+        assertEquals(listOf("Okapi"), pick(before = "We met Okapi").list)
+        assertEquals(listOf("oKapi"), pick(before = "oKapi it is").list)
+        assertEquals("put in for a misheard one, where a sentence may start", listOf("okapi"), pick(model = mendedModel("Okapi")).list)
+        assertEquals("a short one", listOf("Zq"), pick(before = "ask Zq").list)
+    }
+
+    /** [meant] was typed over a dictated word. */
+    private fun mendedModel(meant: String) = model {
+        addDictation(1L, "we saw the other one today", inDoubt = emptyList(), before = "", after = "")
+        pressKeys(1L, "$meant ")
+        addSessionText("we saw the $meant one today", 1L)
     }
 
     @Test
@@ -250,12 +262,15 @@ class DictationWordsTest {
         assertEquals("another text", emptyList<String>(), mended("we need the bricks and stones", "korvel said the word", "korvel said the word"))
         assertEquals("a passage pasted over a word", emptyList<String>(), mended("we need the bricks today", "", "we need the korvel vantor zindle today"))
         assertEquals("half a word", emptyList<String>(), mended("we need the big old bricks today", "ller", "we need the Müller today"))
-        val saidAgain = model {
-            addDictation(1L, "we need the store bricks", emptyList(), "", "")
-            addDictation(1L, "zorbix", emptyList(), "we need the ", "")
-            addSessionText("we need the zorbix", 1L)
+        assertEquals("the same word typed again", emptyList<String>(), mended("zorbix came home late", "zorbix", "zorbix came home late"))
+        for (inDoubt in listOf(emptyList(), listOf(0))) {
+            val saidAgain = model {
+                addDictation(1L, "we need the store bricks", emptyList(), "", "")
+                addDictation(1L, "zorbix", inDoubt, "we need the ", "")
+                addSessionText("we need the zorbix", 1L)
+            }
+            assertEquals("said again, not typed", emptyList<String>(), saidAgain.mendedWords)
         }
-        assertEquals("said again, not typed", emptyList<String>(), saidAgain.mendedWords)
     }
 
     @Test

@@ -98,7 +98,7 @@ class VoiceDictationControllerTest {
         val mic: Mic get() = mics.last()
 
         var wallMs = 1_000_000L
-        var upMs = 0L
+        var upMs = 70_000L
         fun pass(ms: Long) {
             wallMs += ms
             upMs += ms
@@ -175,6 +175,11 @@ class VoiceDictationControllerTest {
             },
         )
         val now: VoiceSessionSnapshot get() = controller.snapshot()
+
+        /** The deck was told of everything that it shows. Times and counts are for the recording only. */
+        fun assertShown(message: String) = assertEquals(message, now.shown, snapshots.last().shown)
+        private val VoiceSessionSnapshot.shown get() = copy(timing = null, listed = null)
+
         val state: VoiceSessionState get() = now.state
         val text: String get() = now.draft.text
 
@@ -221,6 +226,20 @@ class VoiceDictationControllerTest {
                 assertTrue("$name: the deck stays", bench.ends.isEmpty())
             }
         }
+    }
+
+    /** The recognizer goes on, and its next words stand beside those that it never finished. */
+    @Test
+    fun anEmptyResultTakesNoWordsAway() {
+        val bench = Bench().listening()
+        bench.mic.partial("one two")
+        for (empty in listOf("", " ", null)) bench.mic.listener.onPartialText(empty)
+        assertEquals("one two", bench.now.currentPartial)
+        bench.mic.segment("")
+        assertEquals("one two" to VoiceSessionState.LISTENING, bench.text to bench.state)
+        bench.mic.partial("three")
+        bench.mic.segment("three")
+        assertEquals("one two three" to listOf(0, 1), bench.text to bench.now.draft.unconfirmedPlaces)
     }
 
     @Test
@@ -657,6 +676,54 @@ class VoiceDictationControllerTest {
         bench.timers.forEach(Runnable::run)
         assertEquals(VoiceSessionState.IDLE, bench.state)
         assertEquals(1, bench.inserted.size)
+
+        // The one that would open the microphone again, after the user paused or closed the deck in the meantime.
+        for (close in listOf<Bench.() -> Unit>({ controller.pause() }, { controller.cancel() }, { controller.stop() }, { controller.setAside() })) {
+            val closed = Bench().listening("one")
+            closed.mic.final(null)
+            closed.close()
+            val then = closed.now
+            closed.timers.single().run()
+            assertEquals(1 to then, closed.mics.size to closed.now)
+        }
+    }
+
+    @Test
+    fun nothingHappensToADeckThatIsClosed() {
+        val bench = Bench()
+        val taps = listOf<Bench.() -> Unit>(
+            { controller.setAside() }, { controller.bringBack() }, { controller.pause() }, { controller.stop() }, { controller.cancel() },
+            { controller.destroy() }, { assertFalse(controller.undoLastSegment()) }, { assertFalse(controller.resume()) },
+        )
+        for (tap in taps) bench.tap()
+        assertTrue(bench.snapshots.isEmpty() && bench.ends.isEmpty() && bench.inserted.isEmpty() && bench.errors.isEmpty())
+        bench.listening("one")
+        assertFalse(bench.now.setAside || bench.now.targetChanged || bench.now.withheld)
+        assertFalse("it listens already", bench.controller.resume())
+        assertEquals(1, bench.mics.size)
+    }
+
+    @Test
+    fun theNextDictationTakesNothingOverFromTheOneBefore() {
+        val bench = Bench().listening()
+        assertTrue(bench.controller.showPast(past("one", "two")))
+        assertTrue(bench.controller.resume())
+        repeat(2) {
+            bench.mic.ready()
+            bench.mic.final(null)
+            bench.timers.last().run()
+        }
+        bench.controller.cancel()
+        assertEquals(2, bench.ended.last().restartCount)
+        assertTrue(bench.controller.start())
+        assertEquals(0, bench.now.restartCount)
+        bench.controller.cancel()
+
+        assertTrue(bench.controller.showPast(past("one", "two")))
+        bench.controller.stop()
+        bench.listening("three")
+        assertTrue(bench.controller.undoLastSegment())
+        assertEquals("none of the past ones takes its place", VoiceSessionState.LISTENING to "", bench.state to bench.text)
     }
 
     @Test
@@ -668,6 +735,7 @@ class VoiceDictationControllerTest {
         assertEquals(VoiceSessionState.INTERRUPTED, bench.state)
         assertTrue("a recognizer that never listened is not restarted", bench.timers.isEmpty())
         assertEquals("kept text", bench.text)
+        assertEquals(VoiceTextFormatter.describeError(SpeechRecognizer.ERROR_SPEECH_TIMEOUT).second, bench.now.errorMessage)
         bench.controller.stop()
         assertEquals(listOf("kept text"), bench.insertedTexts)
 
@@ -696,6 +764,14 @@ class VoiceDictationControllerTest {
         quiet.timers.last().run()
         quiet.mic.final("two")
         assertEquals(VoiceSessionState.REARMING to "one two", quiet.state to quiet.text)
+        for (words in listOf<Bench.() -> Unit>({ mic.partial("one") }, { mic.segment("one") })) {
+            val going = Bench()
+            assertTrue(going.controller.start())
+            going.words()
+            assertEquals(VoiceSessionState.LISTENING, going.state)
+            going.mic.error(SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+            assertEquals(VoiceSessionState.REARMING, going.state)
+        }
     }
 
     @Test
@@ -705,14 +781,18 @@ class VoiceDictationControllerTest {
         bench.controller.cancel()
         assertEquals("cancel ends silently, though the recognizer answers it with an error", emptyList<String>(), bench.errors)
         assertEquals(listOf(VoiceEnd.CANCELED to null), bench.ends)
-        bench.listening()
+        assertTrue(bench.controller.start())
+        val before = bench.now
         old.ready()
+        old.speaks()
         old.partial("stale partial")
         old.segment("stale segment")
+        old.silent()
         old.final("stale final")
         old.error(SpeechRecognizer.ERROR_SERVER)
-        assertEquals(VoiceSessionState.LISTENING, bench.state)
-        assertFalse(bench.now.hasAnyText)
+        assertEquals("the new one does not listen yet", VoiceSessionState.STARTING, bench.state)
+        assertEquals(before, bench.now)
+        bench.mic.ready()
         bench.controller.stop()
         bench.mic.final("fresh final")
         assertEquals(listOf("fresh final"), bench.insertedTexts)
@@ -970,6 +1050,7 @@ class VoiceDictationControllerTest {
                         bench.mic.ready()
                     }
                 }
+                bench.assertShown("seed $seed goes on $goesOn")
                 val shown = (pieces + saying.joinToString(" ")).filter { it.isNotEmpty() }.joinToString(" ")
                 assertEquals("seed $seed goes on $goesOn", shown, "${bench.text} ${bench.now.currentPartial}".trim())
             }
@@ -1189,8 +1270,8 @@ class VoiceDictationControllerTest {
                     4, 5 -> bench.controller.undoLastSegment()
                     6 -> bench.controller.cancel()
                     7 -> if (now.isActive && !now.hasAnyText) bench.controller.showPast(store.past)
-                    8 -> if (now.isActive) bench.controller.pause()
-                    9 -> if (now.isActive) bench.controller.resume()
+                    8 -> if (now.isActive) if (rnd.nextBoolean()) bench.controller.pause() else bench.controller.setAside()
+                    9 -> if (now.isActive) if (now.setAside) bench.controller.bringBack() else bench.controller.resume()
                     10 -> {
                         val inserts = bench.inserted.size
                         bench.controller.stop()
@@ -1205,6 +1286,7 @@ class VoiceDictationControllerTest {
                         bench = Bench().keepIn(store)
                     }
                 }
+                if (bench.snapshots.isNotEmpty()) bench.assertShown("seed $seed step $step")
                 settle()
                 if (!bench.now.isActive) store.draft?.let {
                     // A draft that an earlier process left opens before anything else.
@@ -1447,8 +1529,8 @@ class VoiceDictationControllerTest {
 
         val clock = Bench().listening()
         clock.pass(3_000)
-        clock.mic.segment("one two", HeardPart("one", 5, 1_790_000_000_000), HeardPart("two", 5, 2_900))
-        assertEquals("a time of day", listOf(null, 2_900L), clock.now.times)
+        clock.mic.segment("one two three", HeardPart("one", 5, 1_790_000_000_000), HeardPart("two", 5, 3_000), HeardPart("three", 5, 3_001))
+        assertEquals("a time of day, and one that is still to come", listOf(null, 3_000L, null), clock.now.times)
     }
 
     @Test
@@ -1730,6 +1812,11 @@ class VoiceDictationControllerTest {
             bench.mic.final(null)
             assertEquals(name, 30L, bench.waited())
         }
+        val shown = Bench()
+        assertTrue(shown.controller.showPast(past("one")))
+        shown.pass(9_000)
+        shown.controller.stop()
+        assertEquals("a past one", 0L, shown.waited())
     }
 
     @Test
@@ -1739,21 +1826,23 @@ class VoiceDictationControllerTest {
         bench.mic.partial("two")
         bench.pass(1_000)
         bench.controller.stop()
+        val tapped = bench.upMs
         bench.pass(300)
         bench.controller.stop()
-        assertEquals(1_000L, bench.now.insertTappedAtMs)
+        assertEquals(tapped, bench.now.insertTappedAtMs)
         bench.pass(200)
         bench.mic.final("two")
-        assertEquals(1_000L, bench.inserted.single().insertTappedAtMs)
+        assertEquals(tapped, bench.inserted.single().insertTappedAtMs)
         assertNull(bench.now.insertTappedAtMs)
 
         val paused = Bench().listening("one")
         paused.controller.pause()
         paused.pass(200)
+        val tappedThen = paused.upMs
         paused.controller.stop()
         paused.pass(100)
         paused.mic.final("two")
-        assertEquals("Insert while it still finished for Pause", 200L, paused.inserted.single().insertTappedAtMs)
+        assertEquals("Insert while it still finished for Pause", tappedThen, paused.inserted.single().insertTappedAtMs)
     }
 
     /** RecordedRowsWiringTest: such a dictation gets no row at all. */

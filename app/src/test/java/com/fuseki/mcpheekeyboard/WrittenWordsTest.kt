@@ -11,6 +11,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.file.Files
@@ -176,6 +177,23 @@ class WrittenWordsTest {
 
         val nothingFinished = PersonalTypingModel.Builder { true }.apply { dictateAfter("", "nobody said this", 1L, inDoubt = listOf(0, 1, 2)) }.build()
         assertEquals(listOf(0, 0), listOf(nothingFinished.totalTokens, nothingFinished.sessionCount))
+    }
+
+    /** The text still holds it. */
+    @Test
+    fun aRemovedWordIsGoneFromEverythingThatTheModelLearned() {
+        val model = PersonalTypingModel.Builder { it != "zorbix" }.apply {
+            addThreeUses("zorbix", "korvel")
+            addDictation(9L, "we saw the other one today", emptyList(), before = "", after = "")
+            pressKeys(9L, "quasnir ")
+            addSessionText("we saw the quasnir one today", 9L)
+        }.build()
+        fun PersonalTypingModel.lists() = listOf(learnedWords.toList(), wordsOfSeveralTexts.filter { it in setOf("zorbix", "korvel") }.sorted(), mendedWords)
+        assertEquals(listOf(listOf("zorbix"), listOf("korvel", "zorbix"), listOf("quasnir")), model.lists())
+        for (word in listOf("korvel", "quasnir", "zorbix", "today")) {
+            assertEquals(word, model.lists().map { it - word }, model.without(setOf(word)).lists())
+        }
+        assertNull(model.without(setOf("zorbix")).displayForLearnedWord("zorbix"))
     }
 
     @Test

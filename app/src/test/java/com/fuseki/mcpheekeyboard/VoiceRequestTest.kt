@@ -85,11 +85,18 @@ class VoiceRequestTest {
 
     /** VoiceDictationControllerTest: what is made of it. */
     @Test
-    fun theRecognizerIsHeardWhenItListensAndWhenSomebodySpeaks() {
+    fun everythingThatTheRecognizerReportsIsHeard() {
         val source = ServiceSource.main.resolve("voice/VoiceDictationController.kt").readText()
-        assertTrue("override fun onReadyForSpeech(params: Bundle?) = listener.onReadyForSpeech()" in source)
-        assertTrue("override fun onBeginningOfSpeech() = listener.onBeginningOfSpeech()" in source)
-        assertTrue("override fun onEndOfSpeech() = listener.onEndOfSpeech()" in source)
+        val reports = listOf(
+            "onReadyForSpeech(params: Bundle?) = listener.onReadyForSpeech()",
+            "onBeginningOfSpeech() = listener.onBeginningOfSpeech()",
+            "onEndOfSpeech() = listener.onEndOfSpeech()",
+            "onError(error: Int) = listener.onError(error)",
+            "onEndOfSegmentedSession() = listener.onEndOfSegmentedSession()",
+        )
+        for (report in reports) assertTrue(report, "override fun $report" in source)
+        val partial = source.substringAfter("override fun onPartialResults(").substringBefore("override fun")
+        for (part in listOf("getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)", "listener.onPartialText(partial)")) assertTrue(part, part in partial)
     }
 
     /** HeardSpeechTest: what is made of it. */
@@ -102,6 +109,7 @@ class VoiceRequestTest {
         val read = listOf(
             "results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()",
             "results.getParcelableArrayList(SpeechRecognizer.RECOGNITION_PARTS, RecognitionPart::class.java).orEmpty()",
+            "if (results == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return heardSpeech(texts, emptyList(), null)",
             "return heardSpeech(texts, parts.map { HeardPart(it.formattedText ?: it.rawText, it.confidenceLevel, it.timestampMillis) }, stretchesIn(results))",
             "results.getParcelableArrayList(SpeechRecognizer.RESULTS_ALTERNATIVES, Parcelable::class.java) ?: return null",
             // As Android documents it, and as Google's recognizer sends it.
@@ -146,6 +154,9 @@ class VoiceRequestTest {
             "if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || !SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) return null" in source,
         )
         assertTrue("override val mayUseInternet = recognizerMayUseInternet()" in source)
+        assertTrue("getIdentifier(\"config_defaultOnDeviceSpeechRecognitionService\", \"string\", \"android\")" in source)
+        assertTrue("val app = if (id == 0) null else ComponentName.unflattenFromString(context.getString(id))?.packageName" in source)
+        assertTrue("val shown = app != null && runCatching { context.packageManager.getPackageInfo(app, 0) }.isSuccess" in source)
         assertTrue(
             "an app that Android does not show may have the permission",
             "return !shown || context.packageManager.checkPermission(Manifest.permission.INTERNET, app) == PackageManager.PERMISSION_GRANTED" in source,
