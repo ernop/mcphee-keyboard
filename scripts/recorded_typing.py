@@ -335,8 +335,12 @@ def differences(have: str, want: str) -> List[Tuple[int, int, int, int]]:
 
 
 def spelled(presses: List[Press]) -> str:
-    """The letters of the presses in lowercase: an app may turn what was typed into capitals."""
-    return "".join(press.ch for press in presses).lower()
+    """The letters of the presses: an app may turn what was typed into capitals, or an apostrophe into a curved one."""
+    return letters_of("".join(press.ch for press in presses))
+
+
+def without_places(presses: List[Press]) -> List[Press]:
+    return [replace(press, x=None, y=None) for press in presses]
 
 
 class PressBuffer:
@@ -346,18 +350,24 @@ class PressBuffer:
 
     def __init__(self):
         self.presses: List[Press] = []  # a Space is one too
+        self.unread: List[List[Press]] = []  # typed before each report of the caret since a word was begun
         self.after_caret: List[Press] = []  # the rest of the word the caret is in
-        self.kept: Dict[str, List[Press]] = {}  # by word, in lowercase
+        self.kept: Dict[str, List[Press]] = {}  # by the letters of the word
 
     def add(self, press: Press) -> None:
         self.presses = (self.presses + [press])[-STREAM_CAPACITY:]
 
     def add_space(self) -> None:
         self._keep(self._letters())
+        self.unread = []
         self.add(Press(" ", None, None, 0, 0))
 
     def drop_last(self) -> None:
-        self.presses = self.presses[:-1]
+        if self.presses:
+            self.presses = self.presses[:-1]
+        elif self.unread:
+            letters = self.unread.pop()[:-1]
+            self.unread += [letters] if letters else []
 
     def put_whole(self, text: str) -> None:
         self.clear()
@@ -366,22 +376,26 @@ class PressBuffer:
 
     def forget_places(self) -> None:
         """The letters are typed on another board from now on, whose keys lie elsewhere."""
-        def without(word: List[Press]) -> List[Press]:
-            return [replace(press, x=None, y=None) for press in word]
-
-        self.presses, self.after_caret = without(self.presses), without(self.after_caret)
-        self.kept = {text: without(word) for text, word in self.kept.items()}
+        self.presses, self.after_caret = without_places(self.presses), without_places(self.after_caret)
+        self.kept = {text: without_places(word) for text, word in self.kept.items()}
 
     def clear(self) -> None:
         self._keep(self._letters() + self.after_caret)
-        self.presses, self.after_caret = [], []
+        self.presses, self.unread, self.after_caret = [], [], []
+
+    def lose_caret(self) -> None:
+        """The app has reported the caret, and only the text can tell whether it is still just behind the last press."""
+        typed = self.unread + [without_places(self._letters())]
+        self.clear()
+        self.unread = [letters for letters in typed if letters]
 
     def resume(self, word: str, caret: int) -> None:
         """The keyboard has read that the caret stands in `word`, after its first `caret` letters."""
         while self.presses and self.presses[-1].ch == " ":
             self.presses.pop()
         found = self.of(word, caret)
-        self.presses = self.presses[:len(self.presses) - caret] if len(self._typed(word[:caret])) == caret else []
+        self.presses = self.presses[:len(self.presses) - len(self._letters())] if len(self._typed(word[:caret])) == caret else []
+        self.unread = []
         for press in found[:caret]:
             self.add(press)
         self.after_caret = found[caret:]
@@ -390,10 +404,10 @@ class PressBuffer:
         """The press behind each letter of `word`; one that is not `known` where the keyboard has none."""
         caret = len(word) if caret is None else caret
         typed = self._typed(word[:caret])
-        after = self.after_caret if spelled(self.after_caret) == word[caret:].lower() else []
+        after = self.after_caret if spelled(self.after_caret) == letters_of(word[caret:]) else []
         here = [None] * (caret - len(typed)) + typed + (after or [None] * (len(word) - caret))
         # Typed directly in front of a word, the letters were kept as one of their own.
-        kept = self.kept.get(word.lower()) or self.kept.get(word[:caret].lower(), [])
+        kept = self.kept.get(letters_of(word)) or self.kept.get(letters_of(word[:caret]), [])
         return [now if now and now.known else replace(then, ch=ch) if then else Press(ch, None, None, 0, 0)
                 for ch, now, then in itertools.zip_longest(word, here, kept)]
 
@@ -403,16 +417,24 @@ class PressBuffer:
         return self.presses[start:]
 
     def _typed(self, text: str) -> List[Press]:
-        """The presses that typed the end of `text`; none when other letters stand there now."""
-        letters = self._letters()
-        return letters if text.lower().endswith(spelled(letters)) else []
+        """The presses that typed the end of `text`, with as many of the unread ones as it goes on from; none when other
+        letters stand there now."""
+        last = self._letters()
+        for start in range(len(self.unread) + 1):
+            typed = sum(self.unread[start:], []) + last
+            # With no letter typed since the last report the caret may be behind any word that ends in the same letters.
+            fits = len(typed) <= len(text) if last else len(typed) == len(text)
+            if fits and letters_of(text).endswith(spelled(typed)):
+                return typed
+        return []
 
     def _keep(self, word: List[Press]) -> None:
         letters = spelled(word)
         if any(p.chosen or p.whole for p in word):
             self.kept[letters] = word
         elif any(p.typed for p in word):
-            self.kept.setdefault(letters, [replace(press, x=None, y=None) for press in word])
+            now = without_places(word)
+            self.kept[letters] = [press if press.known else added for press, added in zip(self.kept.get(letters, now), now)]
 
 
 # --- what was typed -------------------------------------------------------------------------------------
@@ -524,6 +546,8 @@ class Typist:
         before, after = ("".join(c.ch for c in run) for run in (self.field.run_before(), self.field.run_after()))
         if self.field.active_word():
             self.buffer.resume(before + after, len(before))
+        else:
+            self.buffer.unread = []
 
     # --- one session ---
 
@@ -564,7 +588,8 @@ class Typist:
                     self.see_word(shown, ts)
                 if (word_number is not None and r["word_seq"] is not None and r["word_seq"] > word_number
                         and self.last_kind in _LETTER_KEYS and self.field.run_before()):
-                    self.forget_caret()  # it took the editor's report for a caret moved by hand
+                    self.buffer.lose_caret()  # it took the editor's report for a caret moved by hand
+                    self.follows_text = False
                 word_number = r["word_seq"] if r["word_seq"] is not None else word_number
                 getattr(self, "key_" + kind)(r, ts, r["key_label"] or "")
                 self.last_kind, self.last_ts = kind, ts

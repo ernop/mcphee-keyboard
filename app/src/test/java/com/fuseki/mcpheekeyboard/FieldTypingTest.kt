@@ -567,4 +567,35 @@ class FieldTypingTest {
         assertEquals("(house)", wordsOf("one (horse)", "r", "u"))
         assertEquals("zorbax", wordsOf("zorbux", "zorbux", "zorbax"))
     }
+
+    /** Typed over a selection or behind a word just given back, faster than the field is read: the app reports the caret after each letter. */
+    @Test
+    fun lettersTypedBeforeTheFieldIsReadAreKnownAsTyped() {
+        val field = Field(tap, astra)
+        for (letter in field.typedFor("you")) {
+            field.tap(letter)
+            field.typing.caretMoved()
+        }
+        field.read()
+        assertEquals("you", field.row().row.singleOrNull { it.autoCommit }?.word)
+        assertEquals("you", field.end(WordEnd.Enter.ACTION))
+    }
+
+    /** Such letters typed directly in front of another word, in an app that reports the caret late, at any pace. */
+    @Test
+    fun lettersTypedInFrontOfAnotherWordAreKnownHoweverLateTheFieldIsRead() {
+        val letters = Field(tap, astra).typedFor("you")
+        for (reported in 1..letters.length) for (read in reported..letters.length) {
+            val field = Field(tap, astra).apply { text = "one "; after = "house" }
+            assertNull(field.rowAsRead())
+            letters.forEachIndexed { i, letter ->
+                field.tap(letter)
+                if (i + 1 == reported) field.typing.caretMoved()
+                if (i + 1 == read) field.typing.wordAt(field.text, field.after, field.rules.forms)
+            }
+            val case = "reported after $reported letters and read after $read"
+            assertEquals(case, "you", field.rowAsRead()!!.row.firstOrNull { it.autoCommit }?.word)
+            assertEquals(case, "you", field.askAsRead()!!.written)
+        }
+    }
 }

@@ -543,14 +543,30 @@ class WhatTheKeyboardRememberedTest(RecordingTest):
         _, asked = self.questions()
         self.assertEqual([(False, True)] * 3 + [(True, True)], [(held["x"] is not None, held["typed"]) for held in asked["cats"]["held"]])
 
-    def test_a_backspace_after_a_pause_deletes_from_the_word_as_it_was_read(self):
-        # The keyboard had taken the report of its own letters for a moved caret; in the pause it read them again.
-        for pause, known in ((200, True), (40, False)):
+    def test_letters_go_on_with_those_typed_before_a_late_report(self):
+        # The keyboard took the report of its own letters for a moved caret. It knows them whether or not it has read them since.
+        for pause in (200, 40):
             with self.subTest(pause=pause):
                 self.phone.open().type("lett", word_seq=1).type("<", step=pause, word_seq=2).type("s ", word_seq=2)
                 self.rebuild()
-                self.assertEqual([("lets", [known] * 3 + [True])],
-                                 [(word.typed, [press.typed for press in word.held]) for word in self.typist.messages[-1].words])
+                self.assertEqual([("lets", [(False, True)] * 3 + [(True, True)])],
+                                 [(word.typed, [(press.x is not None, press.typed) for press in word.held])
+                                  for word in self.typist.messages[-1].words])
+
+    def test_what_was_not_known_of_a_letter_is_added_the_next_time(self):
+        self.phone.open().type("see ").pauses(text="see lett", caret=8).type("er ").type("letter ").pauses(caret=10).type(" ")
+        self.rebuild()
+        words = self.typist.messages[0].words
+        self.assertEqual(["see", "letter", "letter", "letter"], [word.typed for word in words])
+        self.assertEqual([[False] * 4 + [True] * 2, [True] * 6, [True] * 6], [[press.typed for press in word.held] for word in words[1:]])
+
+    def test_an_apostrophe_may_be_curved_by_the_app(self):
+        buffer = recorded.PressBuffer()
+        for ch in "don't":
+            buffer.add(recorded.Press(ch, 1.0, 1.0, 0, 1))
+        self.assertEqual([1.0] * 5, [press.x for press in buffer.of("don\u2019t")])
+        buffer.add_space()
+        self.assertEqual([(None, True)] * 5, [(press.x, press.typed) for press in buffer.of("Don\u2019t")])
 
     def test_letters_that_nobody_typed_here_are_told_from_those_without_a_place(self):
         # The caret goes behind a word that the app put there, and behind one that was typed and turned into capitals.

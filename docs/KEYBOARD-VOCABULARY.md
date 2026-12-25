@@ -328,6 +328,10 @@ forgotten. How the words of a field got there is kept for the way back to it, un
 layout is switched inside a word, the places of its presses are forgotten, since they belong to the keys of the other
 layout; the letters count from then on as pressed somewhere on their keys.
 
+An app may report the caret only after more letters were typed, and such a report looks the same as one of another place.
+The letters typed before each report are therefore kept until the text shows whether the word at the caret goes on from
+them (`TapStreamBuffer.loseCaret`).
+
 **The phone records how each word was decided**, from version 10 of its database on: in `rule_json`, on the row in
 `key_events` of the Space, mark or Enter that ended the word, or on the row in `correction_events` of the tapped
 suggestion. It holds the version of the numbers (the first 12 digits of git's name for `meant-word-rule.json`), what

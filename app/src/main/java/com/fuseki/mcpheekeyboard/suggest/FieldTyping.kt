@@ -119,8 +119,8 @@ internal class FieldTyping(private val engine: () -> TapWordSuggester?) {
         behind = Behind(behind.letters.drop(1), isWord = false)
     }
 
-    /** The caret is no longer just behind the last press. */
-    fun caretMoved() = presses.clear()
+    /** The caret is no longer known to be just behind the last press, until the field is read. */
+    fun caretMoved() = presses.loseCaret()
 
     // --- the word at the caret ---
 
@@ -134,7 +134,10 @@ internal class FieldTyping(private val engine: () -> TapWordSuggester?) {
     fun wordAt(textBefore: String, textAfter: String, forms: PersonalFormIndex): ActiveWordSlice? {
         val found = TapWordSuggester.extractActiveWord(textBefore, textAfter, forms)
         standsBehind(textAfter.takeWhile(TapWordSuggester::isWordChar), isWord = found == null)
-        if (found == null) return null
+        if (found == null) {
+            presses.beginWord()
+            return null
+        }
         val parted = endedBy(SPACE, found)
         return if (behind.isWord && parted != null) parted else found
     }

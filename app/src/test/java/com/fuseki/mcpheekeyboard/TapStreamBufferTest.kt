@@ -144,10 +144,13 @@ class TapStreamBufferTest {
         assertEquals(List(3) { true }, whole("lot"))
         buf.putWhole("Say it's late, too. ")
         for (word in listOf("Say", "it's", "late", "too")) assertEquals(word, List(word.length) { true }, whole(word))
-        // The same letters tapped are only tapped.
+        // The same letters tapped are only tapped, and say nothing of the word that was put in.
         buf.clear()
         "hole".forEachIndexed { i, ch -> buf.recordChar(ch, at(i.toFloat())) }
         assertEquals(List(4) { false }, whole("hole"))
+        buf.recordSpace()
+        buf.clear()
+        assertEquals(List(4) { true }, whole("hole"))
         buf.enterField("another")
         assertEquals("another field", List(4) { false }, whole("hole"))
     }
@@ -166,6 +169,84 @@ class TapStreamBufferTest {
         buf.putWhole("hole")
         assertEquals(List(4) { true }, buf.pressesOf("hole").map { it.whole })
         assertEquals("nothing was picked", "hole", chosenIn("hole", buf.pickedPressesOf("hole")))
+    }
+
+    /** `p` for a letter whose place is known, `t` for one that is only known as typed here, `w` for one put in whole. */
+    private fun TapStreamBuffer.known(word: String, caret: Int = word.length): String =
+        pressesOf(word, caret).joinToString("") { if (it.point != null) "p" else if (it.typed) "t" else if (it.whole) "w" else "?" }
+
+    /** Some apps report the caret after each letter, and late, so that more letters come before the keyboard has read the field. */
+    @Test
+    fun lettersTypedBeforeAReportOfTheCaretGoOnWithTheNextOnes() {
+        val buf = TapStreamBuffer()
+        "ho".forEach { buf.recordChar(it, at(1f)) }
+        buf.loseCaret()
+        buf.recordChar('l', at(2f))
+        assertEquals("ttp", buf.known("hol"))
+        buf.loseCaret()
+        assertEquals("ttt", buf.known("hol"))
+        buf.recordChar('e', at(3f))
+        assertEquals("typed directly in front of another word", "tttp??", buf.known("holeso", caret = 4))
+        // Backspace goes back past the last report.
+        buf.popLast()
+        buf.popLast()
+        assertEquals("tt", buf.known("ho"))
+        buf.recordChar('t', at(4f))
+        assertEquals("ttp", buf.known("hot"))
+        buf.resumeWord("hot")
+        buf.recordChar('s', at(5f))
+        assertEquals("ttpp", buf.known("hots"))
+        buf.recordSpace()
+        assertEquals("tttt", buf.known("hots"))
+    }
+
+    @Test
+    fun aReportOfAnotherPlaceMakesNoOtherWordOneTypedHere() {
+        val buf = TapStreamBuffer()
+        "hot".forEach { buf.recordChar(it, at(1f)) }
+        buf.loseCaret()
+        assertEquals("it only ends in the same letters", "????", buf.known("shot"))
+        buf.recordChar('s', at(2f))
+        assertEquals("only what was typed there", "?p", buf.known("is"))
+        assertEquals("another field", "????", buf.apply { loseCaret(); enterField("another") }.known("hots"))
+        // A mark, a Space, a word put in, a read of the field and another field each end what could go on.
+        val ends = listOf<TapStreamBuffer.() -> Unit>(
+            { clear() }, { recordSpace() }, { putWhole("so") }, { beginWord() }, { enterField("another") }, { forgetWords() },
+        )
+        fun afterReports() = TapStreamBuffer().apply { "shot".forEach { recordChar(it, at(1f)); loseCaret() } }
+        assertEquals("ttttp", afterReports().apply { recordChar('s', at(2f)) }.known("shots"))
+        ends.forEachIndexed { i, end ->
+            assertEquals("$i", "????p", afterReports().apply { end(); recordChar('s', at(2f)) }.known("shots"))
+        }
+        assertEquals("what was read there goes on", "???tp", afterReports().apply { resumeWord("t"); recordChar('s', at(2f)) }.known("shots"))
+    }
+
+    /** A word of which not every letter was known once is known in full after it was typed so. */
+    @Test
+    fun whatWasNotKnownOfALetterIsAddedTheNextTime() {
+        val buf = TapStreamBuffer()
+        buf.resumeWord("hol")
+        buf.recordChar('e', at(1f), chosen = true)
+        buf.recordSpace()
+        buf.clear()
+        assertEquals("???p", buf.known("hole"))
+        "hole".forEach { buf.recordChar(it, at(2f)) }
+        buf.recordSpace()
+        buf.clear()
+        assertEquals("tttp", buf.known("hole"))
+        assertEquals("the pick is not undone", "holE", chosenIn("hole", buf.pressesOf("hole")))
+    }
+
+    /** Google Docs, for one, writes a curved apostrophe for the one typed. */
+    @Test
+    fun theLettersAreTheSameWithACurvedApostrophe() {
+        val buf = TapStreamBuffer()
+        "don't".forEach { buf.recordChar(it, at(1f)) }
+        assertEquals("ppppp", buf.known("don\u2019t"))
+        buf.recordSpace()
+        assertEquals("ttttt", buf.known("Don\u2019t"))
+        buf.putWhole("Zorbax\u2019s")
+        assertEquals("wwwwwwww", buf.known("zorbax's"))
     }
 
     /** On another board the same letters lie elsewhere. */
@@ -189,6 +270,15 @@ class TapStreamBufferTest {
         buf.clear()
         buf.recordChar('a', at(5f))
         assertEquals("letters typed since", listOf(at(5f)), places("a"))
+        // Also in a field that is entered again only on the other board.
+        buf.enterField("chat")
+        buf.recordChar('h', at(6f), chosen = true)
+        buf.recordChar('e', at(7f))
+        buf.enterField("search")
+        buf.forgetPlaces()
+        buf.enterField("chat")
+        assertEquals(listOf(null, null), places("he"))
+        assertEquals("He", chosenIn("he", buf.pressesOf("he")))
     }
 
     @Test
@@ -233,8 +323,15 @@ class TapStreamBufferTest {
         assertEquals(List(5) { true }, typed("losts"))
         buf.enterField("password")
         type("secret")
+        buf.recordSpace()
+        buf.putWhole("zorbax")
+        type("quill")
+        buf.loseCaret()
         buf.forgetWords()
-        assertEquals(List(6) { false }, typed("secret"))
+        fun assertForgotten() {
+            for (word in listOf("secret", "zorbax", "quill")) assertEquals(word, List(word.length) { false }, buf.pressesOf(word).map { it.isKnown })
+        }
+        assertForgotten()
         buf.enterField("chat")
         buf.enterField("password")
         assertEquals(List(6) { false }, typed("secret"))
