@@ -906,7 +906,7 @@ class KeyboardService :
             fieldId = newFieldId,
             isEditor = (attribute?.inputType ?: InputType.TYPE_NULL) != InputType.TYPE_NULL,
             ownApp = newPkg == packageName,
-            sameEditor = !fieldChanged,
+            sameEditor = sameField,
         )
         if (endedWriterAutoReturn) {
             recordUiTelemetry("strip_writer_return", "auto_apply", outcome = "aborted", errorCode = "OTHER_EDITOR_FIRST")
@@ -4264,7 +4264,10 @@ class KeyboardService :
         val baseOffset = extracted.startOffset
         serviceScope.launch {
             try {
-                latestOriginReport = engine.originReport(text, currentProfile)
+                val report = engine.originReport(text, currentProfile)
+                // The field was left, and the report is about its text.
+                if (currentInputConnection !== ic) return@launch
+                latestOriginReport = report
                 latestOriginSourceText = text
                 latestOriginBaseOffset = baseOffset
                 renderUi()

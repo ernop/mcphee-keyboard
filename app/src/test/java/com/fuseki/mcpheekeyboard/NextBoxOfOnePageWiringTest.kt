@@ -11,9 +11,9 @@ class NextBoxOfOnePageWiringTest {
 
     /** Else Caps Lock from one box writes the next one, while the Undo of a Clear knows it is another. */
     @Test
-    fun undoShiftAndAHeldBackEnterAgreeWhichBoxIsTheSame() {
+    fun undoShiftAHeldBackEnterAndAWriterDraftAgreeWhichBoxIsTheSame() {
         assertEquals(1, Regex("""val sameField = !fieldChanged && attribute\?\.inputType == currentInputType\n""").findAll(start).count())
-        for (use in listOf("endEditSession(sameField)", "shiftState.onStartInput(sameField)", "if (sameField) performHeldEnter()")) {
+        for (use in listOf("endEditSession(sameField)", "shiftState.onStartInput(sameField)", "if (sameField) performHeldEnter()", "sameEditor = sameField,")) {
             assertTrue(use, use in start)
         }
     }
