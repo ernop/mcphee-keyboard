@@ -169,8 +169,10 @@ data class TrainingKeyStatRecord(
  *
  * Stores raw Layer-A interaction telemetry cleanly decoupled from durable user knowledge:
  * - `typing_sessions`: per-focus/per-config session metadata, stable `message_id`, full active
- *   keyboard configuration (layout, height, number row, touch adaptation, calibration readiness,
- *   haptics, slide, autocorrect, autocap, viewport, orientation, phone tilt), open/close reasons,
+ *   keyboard configuration (layout, height, number row, touch adaptation, haptics, slide,
+ *   autocorrect, autocap, viewport, orientation, phone tilt), whether the aim points had been read
+ *   (`calibration_ready`; before v11 whether there were enough presses for them) and from how many
+ *   presses they come (`calibration_samples`), open/close reasons,
  *   and the `schema_version` it was recorded under (NULL before v6), which says what that session
  *   could record (e.g. `press_cancel` rows need 6). `final_text` is what the field showed last,
  *   border-scrubbed, or the last message the app took out of a field left empty. `entered_text` is

@@ -43,7 +43,7 @@ organization, product requirements, UI architecture, issue tracking, and telemet
 - [PLAN.md](PLAN.md) — long-term cross-device personalization north star, completed Phases 1–3 and 5, and upcoming Phases 4, 6, and 7.
 - [docs/MCPHEE-INTEGRATION.md](docs/MCPHEE-INTEGRATION.md) — active native Kotlin + `spec/rules.json` integration contract (`CrossPlatformParityTest`, `--data-only` sync) and archived historical QuickJS notes.
 - [docs/KEYBOARD-VOCABULARY.md](docs/KEYBOARD-VOCABULARY.md) — tap and swipe vocabulary, typo recovery, on-device learning, and private import decisions.
-- [docs/TOUCH-CALIBRATION-WORK-ORDER.md](docs/TOUCH-CALIBRATION-WORK-ORDER.md) — work order to replace hardcoded touch-calibration heuristics with an empirical per-geometry 2D model using causal v2 verified taps.
+- [docs/KEY-BORDERS.md](docs/KEY-BORDERS.md) — which key a press belongs to: how the keyboard learns where each letter key is pressed and puts the borders there, how it is known what a press was meant for, the four settings of Touch Adaptation, and what was measured.
 - [docs/COMBINABLE-LETTERS-RESEARCH.md](docs/COMBINABLE-LETTERS-RESEARCH.md) — empirical & literature research on combinable letters, k-way superkeys across Ernest's corpus (`V+C` complementarity law, biomechanics × ambiguity sweet spot), and lower-right letter rearrangement for one-handed typing (`C15E Arc`, `C16E Arc`, `scripts/optimize-ergonomic-layout.py`; simulated, and out of sample only for groups the script picks from earlier sessions; which hand types not yet measured).
 - [docs/HANDWRITING-PNG-OUTPUT.md](docs/HANDWRITING-PNG-OUTPUT.md) — local offline handwritten PNG renderer (`LocalHandwritingRenderer` + bundled SIL OFL fonts), MultiImageClient-aligned AI image provider clients (`Google Nano Banana`, `OpenAI GPT Image`, `xAI Grok`, `Ideogram`, `Recraft`, `BFL FLUX`), editable `{{input}}` outer prompts, and `commitContent` / `MediaStore` / Share delivery.
 - [../mcphee/docs/ARCHITECTURE-PRINCIPLES.md](../mcphee/docs/ARCHITECTURE-PRINCIPLES.md) — shared cross-platform engineering principles (internal honesty, border quarantine, causal telemetry, Layer A/B/C separation, no fake loading placeholders, mandatory workaround call-out).
@@ -148,7 +148,9 @@ python3 ../mybrowser/utilities/pc-typing-telemetry/eval_pc_telemetry.py
   goes through `replaceAroundCaretVerified` or `replacePlannedVerified`, and a dictation through
   `commitVoiceDictation`, which read the field back; an editor's `true` proves nothing. The row of the
   key or tapped suggestion that ended a word says how the rule decided (`rule_json`, a `RuleVerdict`), so that
-  `scripts/replay-space.py` can hold the replay against it. Whenever
+  `scripts/replay-space.py` can hold the replay against it. The row of a letter tap says which letter it was meant for
+  (`meant_letter`), from which the key borders are learned: a new way to change text in the field tells `FieldTyping`,
+  which passes it on to `MeantLetters`. Whenever
   adding/editing a `QwertyDesign`, regenerate
   `eval/layout-geometry.json` (`LayoutGeometryParityTest` enforces Kotlin↔Python parity). A change
   to the telemetry tables gets a new version and step in `TelemetrySchema.kt` and its exported

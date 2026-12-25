@@ -11,8 +11,8 @@ See [docs/LAYOUT-AND-UI-DESIGN.md](docs/LAYOUT-AND-UI-DESIGN.md) for the active 
 architecture, layout redesign, space-agnostic decoder, and unified Track A/B/C roadmap;
 [docs/issues/README.md](docs/issues/README.md) for all tracked field-test and telemetry issues
 (`01`–`14`); [docs/MCPHEE-INTEGRATION.md](docs/MCPHEE-INTEGRATION.md) for the native McPhee
-engine integration and parity contract; [docs/TOUCH-CALIBRATION-WORK-ORDER.md](docs/TOUCH-CALIBRATION-WORK-ORDER.md)
-for the empirical touch-calibration redesign plan; and [docs/EXISTING-PROJECTS.md](docs/EXISTING-PROJECTS.md)
+engine integration and parity contract; [docs/KEY-BORDERS.md](docs/KEY-BORDERS.md) for how the keyboard learns
+where each key is pressed; and [docs/EXISTING-PROJECTS.md](docs/EXISTING-PROJECTS.md)
 for the open-source survey.
 
 ## Long-Term North Star: Continuous Cross-Device Personalization Loop

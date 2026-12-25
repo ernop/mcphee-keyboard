@@ -265,33 +265,31 @@ keyboards refuse to ship:
    (fixes `,` ↔ `Nav` mis-taps in [Issue 06](issues/06-bottom-row-nav-crowding-and-top-bar-jump.md)
    and expands Space to `4.9–5.0u`; optionally relocating forward `Del` expands Space to `5.8u`
    cleanly spanning `c v b n m`).
-5. **Per-key 2D Voronoi touch adaptation from telemetry (implemented as 3-way option):**
-   `TouchCalibration` computes a 2D Power-Diagram (weighted Voronoi) tessellation over all 26
-   letters from local `mcphee_telemetry.db` while anchoring `SwipeCoordMapper` to fixed uniform
-   key rects (anti-runaway invariant). User picks **Standard (uniform)**, **Invisible hitboxes**
-   (uniform keycaps + 2D Voronoi tap zones), or **Visible adaptive keys** (2D morphed rounded
-   polygon borders across horizontal, vertical, and diagonal neighbors + subtle thumb-landing
-   dots + 1:1 WYSIWYG hitboxes) in `SettingsActivity`. If any letter cell is clipped away,
-   no adapted layout is built: taps use the uniform keys, the log shows
-   `TOUCH_ADAPT_UNAVAILABLE`, and key events record `adapted_active = 0`. A per-design test
-   keeps every layout's cells clear of all control keys.
+5. **Borders between the letter keys learned from typing** ([KEY-BORDERS.md](KEY-BORDERS.md)):
+   the keyboard learns from the recorded presses where the user presses each letter key, and puts
+   the borders there. Settings offers **Standard** (the keys as painted), **Invisible** (drawn as
+   painted, presses follow the learned borders), **Visible** (drawn within the learned borders, so
+   what is drawn is what is hit) and **Diagnostic** (the same with a dot where each key is aimed
+   for). A press in the painted middle of a key always types that key, keys without letters keep
+   their place, and what is learned is measured from the painted keys, so it cannot change its own
+   measure.
    Mid-word, a press becomes a swipe only after reaching other letter keys; arrows, Shift, and
    other controls between letters do not count (Q12 places arrows inside a letter row).
    Each layout's letters directly above a Space key are derived from its rows
    (`KeyGeometry.spaceNeighbors` and the Space span below each, exported to
    `eval/layout-geometry.json`). The split decoders treat a press on one as a possible missed Space
    and score it: low on its key, and within where this layout's Space presses land at this
-   height (measured from Space presses, apart from letter calibration)
+   height (measured from the presses of Space alone)
    ([Issue 04](issues/04-multi-word-spacebar-miss-chain.md#press-scoring-for-a-letter-typed-in-place-of-space-2026-12-21)).
    Every layout's canonical key centers come from its own rows (x in median letter-key widths
    across the row, y one row unit per letter row), and `CanonicalKeyMapper` maps a press the same
    way from the painted keys, so a press on the middle of a painted key reaches the decoders,
-   telemetry and calibration as that key's center; `CanonicalGeometryAlignmentTest` checks this
+   telemetry and the learning as that key's center; `CanonicalGeometryAlignmentTest` checks this
    for every design. (Until 2026-12-21, Classic, A1, A2 and A3 were mapped onto a fixed even grid,
    which stopped matching Classic, A1 and A2 when their lower rows got uneven key widths.) Each key
-   event records the painted layout revision (`geometry_id`), and touch calibration and Space reach
-   use only taps on the revision painted now
-   ([work order](TOUCH-CALIBRATION-WORK-ORDER.md#why-the-existing-heuristic-calibration-must-be-replaced)).
+   event records the painted layout revision (`geometry_id`), and the aim points and Space reach
+   come only from presses on the revision painted now
+   ([what is recorded with a press](KEY-BORDERS.md#what-is-recorded-with-a-press)).
 6. **Turn off Android's OS `Add to dictionary` popup (implemented):** `deploy.sh --full` sets
    `spell_checker_enabled 0` and `SettingsActivity` recommends keeping Android's system spell
    checker OFF so Gboard and Android's hardcoded `"Add to dictionary"` popup never interfere.
@@ -438,6 +436,10 @@ Telemetry evaluation is a **living foundation that evolves with the data**, not 
   - **`C9` (`C9_SUPER_NAV`, 17th chooser design) & deeper `C9` ladder (`C10`–`C21`):** Balanced Option A architecture (`8/8/8` on `C9` stepping cleanly through `7/7/7` on `C11`, `6/6/6` on `C14`, `5/5/5` on `C17`, 8-key T9-beating `5/4/5` on `C18`, `4/4/4` on `C20`, all the way to 5-key 5-vowel-separated `4/3/4` on `C21`): wide `20–24% ⌫` on Row 0; promoted `?` + `Del` on Row 1; shrunk `⇧` + `,` `.` on Row 2; centered `50%` Spacebar (`25%..75%`) straddled by `←` and `→` (`?123 ← Space → ↵`) on Row 3. All 5 vowels stay strictly separated across every board down to 5-key `C21`, with full tap disambiguation, glide swipe, and Voronoi calibration (`>= 4` letter keys) verified across `C9`–`C21`.
   - **Clean merged-key long-press popups (`KeyDef.effectiveLongPressChars`, `KeyboardHitTester.layoutPopupHorizontal`):** All merged/superkeys across every layout expose ONLY the letters printed on the keycap (no hidden digits or diacritics) in exact keycap left-to-right reading order, suppress redundant corner hints on merged keycaps, and anchor the highest-frequency non-primary letter directly above the resting thumb (`lastX`) with zero 1px jitter jump.
   - **Tile-adaptive keycap typography (`KeyboardHitTester.resolveKeyTextSizePx`, `KeyboardView`):** Keycap letters now scale to each key's actual tile dimensions (up to `58%` key height for single letters, `53%` for 2-letter keys, `48%` for 3-letter keys, and `39%` per line for 2-line 4–6-letter superkeys, nearly `2×` larger on `C15`'s `i·j·g / v·f·b`) with automatic `measureText` horizontal fitting across lowercase, Shift/uppercase, and Voronoi-adapted cells.
+- [x] **Key borders that follow the user's own presses in full ([KEY-BORDERS.md](KEY-BORDERS.md), 2026-12-24):**
+  - Takes the place of the touch calibration of 2026-12-11 and its geometry rules of 2026-12-18: no damping, no limit on how far a border may move, and no number of presses to be collected first.
+  - Each press is stored with the letter it was meant for (`meant_letter`, `MeantLetters`), known once its word has ended, so misses teach the borders too.
+  - The Visible keys are drawn where the borders are. `scripts/count-wrong-letters.py` counts the letters from a wrong key with each setting.
 
 ### Next Up — Cross-Device Unification
 1. **Cross-device Android + PC telemetry unification:** Compare Android vs PC backspace/typo distributions and feed combined personal confusion tables & vocabulary back into the decoder.
