@@ -119,8 +119,9 @@ scrolls sideways when they do not fit.
 - **Filled with the blue of the Enter key** is the word that Space or a mark will write in place of the letters. An open
   tool has the same look: it is what is in effect. The letters as typed stand to its left, unless they only name keys,
   and a tap keeps them. Where Space leaves the letters, no word is filled or bold.
-- Enter writes the filled word too, except in address, e-mail and private fields, unless the letters only name keys,
-  and where no letter of the word was typed here. There it leaves the word as it stands (`WordEnd.Enter`).
+- Enter writes the filled word too, except in address, e-mail and private fields, unless the letters only name keys.
+  There it leaves the word as it stands (`WordEnd.Enter`).
+- A word with no letter typed here is left as it stands by every key, so none is filled for it. A tap still changes it.
 - **`↶` with the letters as typed**, on a plain chip left of the next words, is there when Space or a mark has just
   written another word, until the next key. A tap puts the letters back and leaves the Space or mark. The filled chip
   alone often comes too late to stop Space, which follows the last letter within a fraction of a second. How else a

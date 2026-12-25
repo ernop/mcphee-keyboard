@@ -15,11 +15,8 @@ internal sealed interface WordEnd {
     /** The character the key stands for: words are scored, and capitals and layers follow, by it. */
     val boundary: String
 
-    /**
-     * Whether the key may change a word with these [presses] ([TapStreamBuffer.pressesOf]) under these [rules].
-     * The word is [undecided] when its letters may only name keys.
-     */
-    fun mayChangeWord(rules: WordRules, presses: List<TapStreamBuffer.Entry>, undecided: Boolean): Boolean
+    /** Whether the key may write another word under these [rules]. The typed one is [undecided] when its letters only name keys. */
+    fun mayChangeWord(rules: WordRules, undecided: () -> Boolean): Boolean
 
     /** Whether the key puts [boundary] into the text, so that a word the caret is in ends before it. */
     val partsText: Boolean
@@ -47,7 +44,7 @@ internal sealed interface WordEnd {
 
     /** Space or a mark. It goes into the field in one edit with the word. */
     data class Typed(override val boundary: String) : WordEnd {
-        override fun mayChangeWord(rules: WordRules, presses: List<TapStreamBuffer.Entry>, undecided: Boolean) = rules.mayChange
+        override fun mayChangeWord(rules: WordRules, undecided: () -> Boolean) = true
         override val partsText get() = true
         override fun written(word: String) = word + boundary
         override val canBeTakenBack get() = true
@@ -71,16 +68,12 @@ internal sealed interface WordEnd {
         override val partsText get() = this == LINE_BREAK
 
         /**
-         * Only a word with a letter typed here can hold a slip. One that was put in whole, was there before or
-         * was filled in by the app stays.
-         *
          * Space can change a word of an address or of private text, where it is seen and can be taken back.
          * Enter opens or sends it at once, so there it leaves the letters typed, unless they only name keys and
          * still have to become a word.
          */
-        override fun mayChangeWord(rules: WordRules, presses: List<TapStreamBuffer.Entry>, undecided: Boolean) =
-            rules.mayChange && presses.any { it.typed } &&
-                (undecided || !(rules.policy.isUriOrEmailField || rules.contentWithheld))
+        override fun mayChangeWord(rules: WordRules, undecided: () -> Boolean) =
+            !(rules.policy.isUriOrEmailField || rules.contentWithheld) || undecided()
 
         override fun written(word: String) = word
 

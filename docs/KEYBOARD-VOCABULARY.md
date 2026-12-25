@@ -288,8 +288,9 @@ that file (below).
   meant, or only the Space was too much;
 - letters picked from a key's popup, each in its place; around them no slip is corrected;
 - words that came into the text in one piece: by a chip, a swipe or dictation, with a paste, a saved phrase or snippet,
-  a fix, or a text of the AI writer, also when the caret comes back to them later. What the app puts in by itself, by
-  its own menu for example, the keyboard cannot tell from letters whose presses it no longer knows;
+  a fix, or a text of the AI writer, also when the caret comes back to them later;
+- words with no letter typed here: what stood in the field when it was entered, and what the app puts in by itself, by
+  its own menu for example. The row offers other words for them, and only a tap changes them;
 - words in capitals, and capitals inside a word. Where taps only name keys, the letters are still worked out and the
   capitals stay;
 - a word the user saved, typed exactly on a board with one letter per key; only its capitals are restored. The same for
@@ -577,11 +578,12 @@ the last word first and then breaks the line, searches or sends. Where the field
 the change, Enter does nothing more, a notice says so, and the next Enter takes the text as it stands. Backspace right
 after a line break gives the typed letters back, as after Space; what was sent cannot be taken back. An app's own send
 button tells the keyboard nothing before it sends, so the last word of a message sent with it stays as typed. Until
-2026-12-23 Enter left the last word as its keys' letters. It changes only a word with a letter typed in this field, also
-when the touches are forgotten because the keyboard was hidden or the field was left in between. A picked or dictated
-word, a saved phrase, a paste, a draft or what a search box filled in goes out as it is. In address and e-mail fields and
-in private text Enter corrects no slips either; there it only works out letters that name keys (`WordEnd.Enter`). A text
-is private because of its field or because a private clip was pasted into it. Some apps begin their input anew at every
+2026-12-23 Enter left the last word as its keys' letters. No key changes a word with no letter typed in this field; that
+one was typed here is still known when the touches are forgotten because the keyboard was hidden or the field was left in
+between. A picked or dictated word, a saved phrase, a paste, a draft or what a search box filled in goes out as it is. In
+address and e-mail fields and in private text Enter corrects no slips either; there it only works out letters that name
+keys, around picked ones too (`WordEnd.Enter`). A text is private because of its field or because a private clip was
+pasted into it. Some apps begin their input anew at every
 change of the text, which closes the connection right after the word is written. Enter then waits and acts as soon as the
 same field shows that word before the cursor, or a notice says that it was skipped (`HeldEnter`).
 

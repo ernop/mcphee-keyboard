@@ -52,8 +52,6 @@ class WordEndTest {
             isUserUnlocked = unlocked,
         )
 
-    private val tapped = listOf(TapStreamBuffer.Entry('e', SwipePoint(0f, 0f), isSpace = false))
-
     private fun rules(policy: FieldPolicy, autoCorrects: Boolean = true, contentWithheld: Boolean = policy.contentWithheld != null) = WordRules(
         autoCorrects = autoCorrects, autoCapitalizes = true, policy = policy, contentWithheld = contentWithheld,
         isDrill = false, profile = "standard", forms = PersonalFormIndex.EMPTY,
@@ -61,10 +59,9 @@ class WordEndTest {
 
     /** What Space and the marks, and what Enter may do to a word typed here; [undecided] when its letters may only name keys. */
     private fun assertMayChange(space: Boolean, enter: Boolean, rules: WordRules, undecided: Boolean = false) {
-        for (typed in listOf(" ", ".", ",", "!", "?", ";", ":")) {
-            assertEquals("'$typed' in $rules", space, WordEnd.Typed(typed).mayChangeWord(rules, tapped, undecided))
-        }
-        for (kind in Enter.entries) assertEquals("$kind in $rules", enter, kind.mayChangeWord(rules, tapped, undecided))
+        fun WordEnd.mayChange() = rules.mayChange && mayChangeWord(rules) { undecided }
+        for (typed in listOf(" ", ".", ",", "!", "?", ";", ":")) assertEquals("'$typed' in $rules", space, WordEnd.Typed(typed).mayChange())
+        for (kind in Enter.entries) assertEquals("$kind in $rules", enter, kind.mayChange())
     }
 
     private fun assertMayChange(space: Boolean, enter: Boolean, policy: FieldPolicy, undecided: Boolean = false) {
@@ -113,19 +110,19 @@ class WordEndTest {
         for (policy in noWords) for (undecided in listOf(false, true)) assertMayChange(space = false, enter = false, policy, undecided)
     }
 
-    private val suggester by lazy {
-        TapWordSuggester.fromAssets(TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter, TestLexiconAssets.meantWordRule)
+    /** Writes another word whenever it may. */
+    private val eager by lazy {
+        TapWordSuggester.fromAssets(
+            TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter, ruleWith(lead = -1_000f),
+        )
     }
 
-    /** What Space and Enter may do to [word] before the caret on [board], when [stream] holds what was typed here. */
-    private fun assertMayChangeWord(enter: Boolean, word: String, board: KeyGeometry, stream: TapStreamBuffer.() -> Unit) {
-        suggester.updateLayoutGeometry(board)
-        val presses = TapStreamBuffer().apply(stream).pressesOf(word)
-        val undecided = suggester.isUndecidedWord(word, presses)
-        assertTrue(word, space.mayChangeWord(rules(FieldPolicy.DEFAULT), presses, undecided))
-        for (kind in Enter.entries) {
-            assertEquals("$kind after $word", enter, kind.mayChangeWord(rules(FieldPolicy.DEFAULT), presses, undecided))
-        }
+    /** Whether every key and the row may change [word] before the caret on [board], when [stream] holds what was typed here. */
+    private fun assertMayChangeWord(may: Boolean, word: String, board: KeyGeometry, stream: TapStreamBuffer.() -> Unit) {
+        eager.updateLayoutGeometry(board)
+        val decision = eager.decide(word, presses = TapStreamBuffer().apply(stream).pressesOf(word))
+        assertEquals(word, may, decision.change != null)
+        assertEquals("$word in the row", may, decision.row.any { it.autoCommit })
     }
 
     private fun TapStreamBuffer.type(letters: String) = letters.forEach { recordChar(it, SwipePoint(0f, 0f)) }
@@ -135,35 +132,35 @@ class WordEndTest {
 
     /** Also where every letter is one that a tap types on a board with several letters on a key, as in `dad`. */
     @Test
-    fun enterLeavesAWordWithNoLetterTypedHere() {
+    fun aWordWithNoLetterTypedHereStays() {
         for (board in listOf(classic, astra)) for (word in listOf("tradgic", "dad")) {
-            assertMayChangeWord(enter = true, word, board) { type(word) }
-            assertMayChangeWord(enter = true, word, board) { type(word.takeLast(1)) }
-            assertMayChangeWord(enter = true, word, board) { putWhole(word.dropLast(1)); type(word.takeLast(1)) }
+            assertMayChangeWord(true, word, board) { type(word) }
+            assertMayChangeWord(true, word, board) { type(word.takeLast(1)) }
+            assertMayChangeWord(true, word, board) { putWhole(word.dropLast(1)); type(word.takeLast(1)) }
             // Picked from the strip, swiped, dictated or put in from a phrase, also over the same letters typed.
-            assertMayChangeWord(enter = false, word, board) { type(word); putWhole(word) }
+            assertMayChangeWord(false, word, board) { type(word); putWhole(word) }
             // Pasted, there from before, or filled in by the app while its first letters were being typed.
-            assertMayChangeWord(enter = false, word, board) { }
-            assertMayChangeWord(enter = false, word, board) { type(word.dropLast(1)) }
+            assertMayChangeWord(false, word, board) { }
+            assertMayChangeWord(false, word, board) { type(word.dropLast(1)) }
         }
     }
 
-    /** Typed here is typed here, whatever the keyboard forgets of the touches: Space corrects each of these. */
+    /** Typed here is typed here, whatever the keyboard forgets of the touches. */
     @Test
-    fun enterStillKnowsAWordTypedHere() {
+    fun aWordTypedHereIsStillKnownAsTyped() {
         for (board in listOf(classic, astra)) {
             // The view starts again in the same field, or the app reports a caret nobody expected.
-            assertMayChangeWord(enter = true, "tradgic", board) { type("tradgic"); clear() }
-            assertMayChangeWord(enter = true, "tradgic", board) { type("tradgic"); clear(); resumeWord("tradgic"); clear() }
+            assertMayChangeWord(true, "tradgic", board) { type("tradgic"); clear() }
+            assertMayChangeWord(true, "tradgic", board) { type("tradgic"); loseCaret(); resumeWord("tradgic"); loseCaret() }
             // A pick, a slide or a dictation that the app refused.
-            assertMayChangeWord(enter = true, "tradgic", board) { type("tradgic"); putWhole("tragic") }
+            assertMayChangeWord(true, "tradgic", board) { type("tradgic"); putWhole("tragic") }
             // No position is known for a letter that the finger slid to from the key beside it.
-            assertMayChangeWord(enter = true, "i", board) { recordChar('i', null) }
+            assertMayChangeWord(true, "i", board) { recordChar('i', null) }
             // The field was left with the word unfinished, and typing goes on in it.
-            assertMayChangeWord(enter = true, "tradgic", board) {
+            assertMayChangeWord(true, "tradgic", board) {
                 enterField("chat"); type("tradgic"); enterField("search"); enterField("chat")
             }
-            assertMayChangeWord(enter = false, "tradgic", board) { enterField("chat"); type("tradgic"); enterField("search") }
+            assertMayChangeWord(false, "tradgic", board) { enterField("chat"); type("tradgic"); enterField("search") }
         }
     }
 
@@ -182,8 +179,9 @@ class WordEndTest {
         for (end in breaks) {
             assertEquals("wotd" to 0, ended(end, "the wotd", "next one") { type("wotd") })
             // The app reports the caret after a letter before the field is read again, and once it was.
-            assertEquals("wotd" to 0, ended(end, "the wotd", "next one") { type("wotd"); clear() })
-            assertEquals("wotd" to 0, ended(end, "the wotd", "next one") { type("wo"); clear(); resumeWord("wonext", 2); type("td"); clear() })
+            assertEquals("wotd" to 0, ended(end, "the wotd", "next one") { type("wotd"); loseCaret() })
+            assertEquals("wotd" to 0, ended(end, "the wotd", "next one") { type("wo"); loseCaret(); type("td") })
+            assertEquals("wotd" to 0, ended(end, "the wotd", "next one") { type("wo"); loseCaret(); resumeWord("wonext", 2); type("td"); loseCaret() })
             assertEquals("the end of the text", "wotd" to 0, ended(end, "the wotd", "") { type("wotd") })
         }
         assertEquals("what was there goes on as it was", "next" to 0, ended(space, "the next", "") { })

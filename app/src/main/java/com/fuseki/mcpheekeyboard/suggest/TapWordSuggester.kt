@@ -441,7 +441,10 @@ class TapWordSuggester private constructor(
         val rawWord = question.word
         val presses = question.presses
         // Taken back, tapped or put in whole: it is the word that was meant, with the capitals it has.
-        val stays = question.kept || (presses.isNotEmpty() && presses.all { it.whole })
+        val isMeant = question.kept || (presses.isNotEmpty() && presses.all { it.whole })
+        // Only a word with a letter typed here can hold a slip. One that was there before or was filled in by the app stays,
+        // but for what the user has saved: how those letters got there cannot be known behind a mark.
+        val stays = isMeant || (presses.isNotEmpty() && presses.none { it.typed })
 
         /** The letters as typed, for the row beside a marked word that takes their place: one tap keeps them. */
         fun lettersBeside(words: List<TapSuggestion>): TapSuggestion? =
@@ -463,7 +466,7 @@ class TapWordSuggester private constructor(
         val typed = TypedLetters.of(rawWord, presses, cal.geometry)
         val undecided = isUndecided(lower, typed)
         // An explicit automatic shorthand expands before protection, which covers its own trigger.
-        if (question.expandsShorthands && !stays) {
+        if (question.expandsShorthands && !isMeant) {
             question.forms.autoShorthandForExact(rawWord, question.profile, allowPrivate = false)?.let { sh ->
                 val isWritten = question.mayChange && sh.expansion != rawWord
                 return certain(TapSuggestion(sh.expansion, isWritten, TapSuggestion.Kind.CORRECTION, label = sh.toSnippet().chipDisplayLabel()))
@@ -471,7 +474,7 @@ class TapWordSuggester private constructor(
         }
         val exactProtected = question.forms.exactProtectedDisplay(rawWord)
         if (exactProtected != null && !PersonalFormIndex.isPlainStandardToken(exactProtected)) {
-            val shouldRestoreCase = !isAllCaps && !stays && exactProtected != rawWord && exactProtected.any { it.isUpperCase() }
+            val shouldRestoreCase = !isAllCaps && !isMeant && exactProtected != rawWord && exactProtected.any { it.isUpperCase() }
             return certain(TapSuggestion(word = exactProtected, autoCommit = question.mayChange && shouldRestoreCase, kind = TapSuggestion.Kind.LITERAL))
         }
         val overlay = userOverlay

@@ -195,9 +195,10 @@ internal class FieldTyping(private val engine: () -> TapWordSuggester?) {
      */
     fun atEnd(end: WordEnd, word: String, textBefore: String, rules: WordRules, seenWords: Set<String>): WordDecision? {
         val engine = engine() ?: return null
+        if (!rules.mayChange) return null
         val question = question(word, textBefore, rules)
-        if (!end.mayChangeWord(rules, question.presses, engine.isUndecidedWord(word, question.presses))) return null
-        return shownFor(question) ?: engine.decide(question, seenWords)
+        val decision = shownFor(question) ?: engine.decide(question, seenWords)
+        return decision.takeIf { end.mayChangeWord(rules) { engine.isUndecidedWord(decision) } }
     }
 
     /** What the row offers for [word] before the caret, behind [textBefore]; nothing where it has not caught up with the typing. */
@@ -208,7 +209,7 @@ internal class FieldTyping(private val engine: () -> TapWordSuggester?) {
 
     /** Whether the letters of the word that the row is about say no more than which keys were pressed. */
     val shownNamesKeys: Boolean
-        get() = shown?.let { engine()?.isUndecidedWord(it.question.word, it.question.presses, it.row.map(TapSuggestion::word)) } == true
+        get() = shown?.let { engine()?.isUndecidedWord(it) } == true
 
     /** Whether the letters of [word] before the caret say no more than that where [written] took their place. */
     fun namesKeys(word: String, written: String): Boolean =
@@ -218,9 +219,13 @@ internal class FieldTyping(private val engine: () -> TapWordSuggester?) {
     fun isUndecidedWord(word: String, rules: WordRules, seenWords: Set<String>): Boolean {
         val engine = engine() ?: return false
         val picked = presses.pickedPressesOf(word)
-        val offered = if (picked.isEmpty()) emptyList() else engine.decide(question(word, "", rules, picked), seenWords).row
-        return engine.isUndecidedWord(word, picked, offered.map { it.word })
+        if (picked.isEmpty()) return engine.isUndecidedWord(word, picked)
+        return engine.isUndecidedWord(engine.decide(question(word, "", rules, picked), seenWords))
     }
+
+    /** As [TapWordSuggester.isUndecidedWord], for the word that [decision] is about, beside the words of its row. */
+    private fun TapWordSuggester.isUndecidedWord(decision: WordDecision): Boolean =
+        isUndecidedWord(decision.question.word, decision.question.presses, decision.row.map(TapSuggestion::word))
 
     private companion object {
         val SPACE = WordEnd.Typed(" ")

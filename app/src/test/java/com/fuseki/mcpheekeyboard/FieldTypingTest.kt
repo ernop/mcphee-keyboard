@@ -349,14 +349,30 @@ class FieldTypingTest {
             field.text = pasted.substringBefore(word) + word
             field.typing.caretMoved()
             assertEquals(word, field.end())
-            assertEquals("Enter leaves it too", null, Field().run { putIn(word); ask(WordEnd.Enter.ACTION) })
+            assertEquals("Enter leaves it too", word, Field().putIn(word).end(WordEnd.Enter.ACTION))
         }
         // Typed letter by letter in the same field, and in the next one.
         field.text = "one "
         assertNotEquals("form", field.type("form").end())
         field.typing.startField("another field")
-        field.text = "form"
-        assertNotEquals("form", field.end())
+        field.text = ""
+        assertNotEquals("form", field.type("form").end())
+    }
+
+    /** Nobody slipped in a word that was there before or that the app filled in: no key changes it, and the row marks nothing. */
+    @Test
+    fun aWordThatStoodThereBeforeStays() {
+        for (board in listOf(qwerty, astra)) for (word in listOf("form", "house", "zorbax", "i")) {
+            for (end in listOf(space, WordEnd.Typed(".")) + WordEnd.Enter.entries) {
+                val field = Field(board = board).apply { text = "one $word" }.read()
+                assertTrue("$word: nothing is marked", field.row().row.none { it.autoCommit })
+                assertEquals("$word at $end", word, field.end(end))
+                val changed = Field(board = board).apply { text = "one ${word.dropLast(1)}" }.read().tap(word.last())
+                assertNotEquals("$word, its last letter typed here, at $end", word, changed.end(end))
+            }
+        }
+        val field = Field().apply { text = "one house" }.read()
+        assertTrue("the other words are offered all the same", field.row().row.any { it.word != "house" })
     }
 
     /** A letter typed on goes with what was put in. */
@@ -618,6 +634,20 @@ class FieldTypingTest {
         assertEquals("zorbax", spelled.end())
     }
 
+    /** One letter was picked from its popup and the others were tapped: Enter writes the word that the row marks, in every field. */
+    @Test
+    fun enterWorksOutTappedLettersBesideAPickedOne() {
+        val address = ordinary.copy(policy = FieldPolicy(isUriOrEmailField = true))
+        for ((where, rules) in listOf("ordinary" to ordinary, "address" to address, "private" to ordinary.copy(contentWithheld = true))) {
+            for (enter in WordEnd.Enter.entries) {
+                val field = Field(tap, astra, rules).pick('w')
+                field.type(field.typedFor("ork"))
+                assertEquals("$where, $enter: marked", "work", field.row().row.singleOrNull { it.autoCommit }?.word)
+                assertEquals("$where, $enter: written", "work", field.end(enter))
+            }
+        }
+    }
+
     /** A correction was taken back, then another app was looked at: Enter does not make it again. */
     @Test
     fun enterLeavesAWordTakenBackBeforeTheFieldWasLeft() {
@@ -649,6 +679,18 @@ class FieldTypingTest {
                 field.text = word
                 assertTrue("$word in $name", field.question().run { !kept && presses.none { it.isKnown } })
             }
+        }
+    }
+
+    /** A shorthand that ends in a mark: the row marks what it stands for, and Enter writes that as Space does. */
+    @Test
+    fun enterWritesAShorthandThatEndsInAMark() {
+        val shorthand = PersonalShorthandRule("z", "zq/", "zorbax quill", activation = PersonalShorthandRule.ACTIVATION_AUTO)
+        val forms = PersonalKnowledgeSnapshot(shorthands = listOf(shorthand)).formIndex
+        for (enter in WordEnd.Enter.entries) {
+            val field = Field(tap, rules = ordinary.copy(forms = forms)).type("one zq/")
+            assertEquals("zorbax quill", field.row().row.single { it.autoCommit }.word)
+            assertEquals("$enter", "zorbax quill", field.end(enter))
         }
     }
 

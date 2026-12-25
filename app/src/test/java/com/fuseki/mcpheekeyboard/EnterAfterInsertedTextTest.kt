@@ -7,8 +7,8 @@ import com.fuseki.mcpheekeyboard.suggest.FieldTyping
 import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
 import com.fuseki.mcpheekeyboard.suggest.WordRules
 import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
-import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Test
 
 /**
@@ -18,9 +18,10 @@ import org.junit.Test
 class EnterAfterInsertedTextTest {
     private val board = KeyboardLayout.computeKeyGeometry(PrefsStore.QwertyDesign.COMPACT_16_ASTRA)
 
+    /** Writes another word whenever it may. */
     private val suggester by lazy {
         TapWordSuggester.fromAssets(
-            TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter, TestLexiconAssets.meantWordRule,
+            TestLexiconAssets.en30kText, TestLexiconAssets.bigramsText, TestLexiconAssets.lexiconFilter, ruleWith(lead = -1_000f),
         ).also { it.updateLayoutGeometry(board) }
     }
 
@@ -29,12 +30,13 @@ class EnterAfterInsertedTextTest {
         isDrill = false, profile = "standard", forms = PersonalFormIndex.EMPTY,
     )
 
-    /** What becomes of the last word of [text] when Enter sends it, after [happened]; null when it is not even asked. */
-    private fun decided(text: String, happened: FieldTyping.() -> Unit) = FieldTyping { suggester }.run {
+    /** What is sent of [text] with Enter, after [happened]. */
+    private fun sent(text: String, happened: FieldTyping.() -> Unit): String = FieldTyping { suggester }.run {
         useBoard(board)
         startField("a field")
         happened()
-        atEnd(Enter.ACTION, text.substringAfterLast(' '), text.substringBeforeLast(' ') + " ", rules, emptySet())
+        val before = text.substringBeforeLast(' ') + " "
+        before + atEnd(Enter.ACTION, text.substringAfterLast(' '), before, rules, emptySet())!!.written
     }
 
     // Every letter of the last words is one that a tap types on this board, whichever letter of the key was meant.
@@ -43,9 +45,9 @@ class EnterAfterInsertedTextTest {
     @Test
     fun textThatNobodyTypedHereIsSentAsItIs() {
         for (text in texts) {
-            assertNull("put in by the keyboard", decided(text) { putIn(text) })
-            assertNull("pasted by the app, or there before", decided(text) { })
-            assertNotNull("typed", decided(text) { text.substringAfterLast(' ').forEach { typed("$it", place = null) } })
+            assertEquals("put in by the keyboard", text, sent(text) { putIn(text) })
+            assertEquals("pasted by the app, or there before", text, sent(text) { })
+            assertNotEquals("typed", text, sent(text) { text.substringAfterLast(' ').forEach { typed("$it", place = null) } })
         }
     }
 }
