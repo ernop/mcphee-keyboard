@@ -74,6 +74,7 @@ import com.fuseki.mcpheekeyboard.mcphee.FieldEditClock
 import com.fuseki.mcpheekeyboard.mcphee.InputBufferBorder
 import com.fuseki.mcpheekeyboard.mcphee.KeystrokeEchoes
 import com.fuseki.mcpheekeyboard.mcphee.OwnSelections
+import com.fuseki.mcpheekeyboard.mcphee.PrivateTexts
 import com.fuseki.mcpheekeyboard.mcphee.Rewrite
 import com.fuseki.mcpheekeyboard.mcphee.RewriteResult
 import com.fuseki.mcpheekeyboard.mcphee.McPheeAnalysis
@@ -288,11 +289,15 @@ class KeyboardService :
     private var pendingEnterLabel: String = "\u21b5"
     private var currentPackageName: String? = null
     private var currentFieldId: Int = 0
+
+    /** What the keyboard knows of a field goes by this name, for the way back to it. */
+    private val fieldName: String get() = "$currentPackageName/$currentFieldId"
     private var currentProfile: String = PrefsStore.PROFILE_STANDARD
     private var currentFieldPolicy: FieldPolicy = FieldPolicy.DEFAULT
     private var currentFieldIsPassword: Boolean = false
     private var currentFieldIsIncognito: Boolean = false
     private var currentFieldSawSensitivePaste: Boolean = false
+    private val privateTexts = PrivateTexts()
     private var currentFieldDisabledReason: String? = null
     private var activeTrainerSpec: TrainerEngine.PrivateImeSpec? = null
 
@@ -828,7 +833,7 @@ class KeyboardService :
             clearAutoInsertedSpace()
             setAsideVoiceDictation()
             forgetLastWord()
-            typing.startField("$newPkg/$newFieldId")
+            typing.startField(fieldName)
             clearActiveSuggestions(clearNextWords = true)
             cursorWordContext = null
             endNotices()
@@ -1226,7 +1231,22 @@ class KeyboardService :
 
     private fun isContentWithheld(): Boolean = contentWithheldWhere() != null
 
-    private fun markSensitivePasteForCurrentField(reason: String = "sensitive_paste") {
+    /** The private [text] goes into this field, whose content is withheld from here on, also when it is entered again. */
+    private fun withholdFor(text: String?, reason: String) {
+        text?.let { privateTexts.putInto(fieldName, it) }
+        markSensitivePasteForCurrentField(reason)
+    }
+
+    /**
+     * Before [text], as the field shows it, is stored: an app pastes a private clip without telling the keyboard, and what
+     * was put into this field may still be there from the last time.
+     */
+    private fun noticePrivateText(text: String) {
+        if (isContentWithheld()) return
+        if (privateTexts.standIn(fieldName, text, clipboardRepository?.privateClip)) markSensitivePasteForCurrentField("private_text")
+    }
+
+    private fun markSensitivePasteForCurrentField(reason: String) {
         currentFieldSawSensitivePaste = true
         discardUndo()
         lastAutoCorrectState = null
@@ -1336,7 +1356,7 @@ class KeyboardService :
 
     /** Takes in what the field shows. A message that left it through the app is kept as a draft row. */
     private fun observeField(reading: FieldReading) {
-        // A private clip may have been pasted since the read began.
+        noticePrivateText(reading.text)
         if (!shouldRecordTelemetry()) return
         val left = enteredText.observe(reading)
         if (messageIdentity.onFieldTextObserved(reading.text)) {
@@ -1426,9 +1446,11 @@ class KeyboardService :
     ) {
         feedbackLatency.onSessionClosed()
         if (!telemetrySessionOpen) return
-        val allowCapture = captureFinalText && shouldRecordTelemetry()
         val readingIsCurrent = fieldReadJob?.isActive != true && enteredText.isCurrent(editMeter.mark)
-        if (allowCapture && ic != null && !readingIsCurrent) readFieldNow(ic)?.let(::observeField)
+        if (captureFinalText && shouldRecordTelemetry() && ic != null && !readingIsCurrent) readFieldNow(ic)?.let(::observeField)
+        // Private text shown by that read has ended the session.
+        if (!telemetrySessionOpen) return
+        val allowCapture = captureFinalText && shouldRecordTelemetry()
         val closingToken = telemetrySessionToken
         telemetrySessionOpen = false
         telemetrySessionToken = 0L
@@ -3044,7 +3066,7 @@ class KeyboardService :
         // Strict no-leak guardrail: poison field telemetry BEFORE inserting any private snippet so
         // its expansion can never leak into final_text, draft_commits, message_revisions, or personal model.
         if (snippet.isPrivate) {
-            markSensitivePasteForCurrentField(reason = "private_snippet")
+            withholdFor(snippet.expansion, reason = "private_snippet")
         }
         val snippetEdit = replaceAroundCaretVerified(
             ic,
@@ -3943,7 +3965,7 @@ class KeyboardService :
         )
         val withheld = isContentWithheld() || finished.segments.any { it.withheld }
         // Words spoken where nothing is recorded are not recorded here either, like a private clip.
-        if (withheld && !isContentWithheld()) markSensitivePasteForCurrentField(reason = "withheld_dictation")
+        if (withheld && !isContentWithheld()) withholdFor(formatted, reason = "withheld_dictation")
         val operationId = TelemetryIds.newOperationId("voice")
         val inFlightCarets = pendingExpectedSelections.carets()
         refreshJob?.cancel()
@@ -5472,7 +5494,7 @@ class KeyboardService :
     private suspend fun pasteCurrent(ic: InputConnection, current: () -> Boolean): EditOutcome {
         val repo = clipboardRepository ?: return EditOutcome.UNAVAILABLE
         if (repo.hasSensitivePrimaryClip()) {
-            markSensitivePasteForCurrentField()
+            withholdFor(repo.primaryClipText(), reason = "sensitive_paste")
         } else if (!isSensitiveFieldSession() && repo.hasImagePrimaryClip()) {
             val clip = repo.capturePrimaryImageNow(currentPackageName) ?: return EditOutcome.UNAVAILABLE
             if (!current()) return EditOutcome.CHANGED
@@ -5480,7 +5502,7 @@ class KeyboardService :
         }
         // The clipboard drawer is asynchronous. Its first entry can belong to a previous clip.
         if (!ic.performContextMenuAction(android.R.id.paste)) return EditOutcome.REJECTED
-        // Also of a private clip: its words are kept in memory only, until another field starts.
+        // Also of a private clip: its words are kept in memory only.
         repo.primaryClipText()?.let(typing::putIn)
         return EditOutcome.DISPATCHED
     }
@@ -5922,12 +5944,13 @@ class KeyboardService :
         heldEnter = null
         // An app can send on any kind of Enter: read before it, the field shows what is sent.
         val sending = if (shouldRecordTelemetry()) readFieldNow(ic) else null
-        val sentDraft = sending?.text?.takeIf { it.isNotBlank() }
-        if (sentDraft != null) {
+        if (sending != null && sending.text.isNotBlank()) {
             if (!telemetrySessionOpen) openTelemetrySessionIfNeeded()
             // Text that differs from a pending earlier send is a new message.
             observeField(sending)
         }
+        // The field may have turned out to hold private text.
+        val sentDraft = sending?.text?.takeIf { it.isNotBlank() && shouldRecordTelemetry() }
         val enterApplied: Boolean
         if (enter == WordEnd.Enter.ACTION) {
             val action = (currentInputEditorInfo?.imeOptions ?: 0) and EditorInfo.IME_MASK_ACTION
@@ -7623,6 +7646,7 @@ class KeyboardService :
                 renderUi()
                 return@launch
             }
+            noticePrivateText(text)
             val caret = if (extracted.selectionStart == extracted.selectionEnd) {
                 extracted.selectionStart.coerceIn(0, text.length)
             } else {

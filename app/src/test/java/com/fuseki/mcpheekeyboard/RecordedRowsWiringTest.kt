@@ -37,12 +37,12 @@ class RecordedRowsWiringTest {
     /** A private clip, a private snippet, and words dictated in a field whose content is not stored. */
     @Test
     fun textThatMayNotBeStoredTakesThatAlongIntoTheFieldItIsPutIn() {
-        assertInOrder("onPersonalSnippetClicked", "markSensitivePasteForCurrentField(", "replaceAroundCaretVerified(")
+        assertInOrder("onPersonalSnippetClicked", "withholdFor(snippet.expansion,", "replaceAroundCaretVerified(")
         assertInOrder(
-            "commitVoiceDictation", "finished.segments.any { it.withheld }", "markSensitivePasteForCurrentField(", "ic.commitText(formatted, 1)",
+            "commitVoiceDictation", "finished.segments.any { it.withheld }", "withholdFor(formatted,", "ic.commitText(formatted, 1)",
             "recordCorrectionTelemetry(",
         )
-        assertTrue("markSensitivePasteForCurrentField()" in ServiceSource.function("pasteCurrent"))
+        assertInOrder("pasteCurrent", "withholdFor(repo.primaryClipText(),", "performContextMenuAction(android.R.id.paste)")
     }
 
     /** The Undo of a Clear can outlast the session that saw the text taken out. */

@@ -225,6 +225,24 @@ class WordEndWiringTest {
         assertEquals("until another field starts", setOf("onStartInput"), functionsWith("typing.startField("))
     }
 
+    /** Whether the text left behind is private is asked while the field, its rules and what was put into it are still known. */
+    @Test
+    fun aPrivateFieldIsForgottenBeforeAnotherOneStarts() {
+        assertInOrder(
+            "onStartInput", "if (isContentWithheld()) typing.forgetField()\n", "currentPackageName = newPkg\n", "currentFieldPolicy = newPolicy\n",
+            "currentFieldSawSensitivePaste = false\n", "typing.startField(fieldName)\n",
+        )
+        val service = ServiceSource.main.resolve("KeyboardService.kt").readText()
+        assertTrue("the number alone is not the field's", "val fieldName: String get() = \"\$currentPackageName/\$currentFieldId\"\n" in service)
+        assertEquals(setOf("onStartInput"), functionsWith("typing.forgetField("))
+    }
+
+    /** Letters that only name keys are no word to save. */
+    @Test
+    fun theStripOffersNoKeyLettersForTheDictionary() {
+        assertTrue("activeWordIsUndecided = typing.shownNamesKeys,\n" in ServiceSource.function("renderStrip"))
+    }
+
     /** On the one row of the key or tap that ended the word, also where the rule left the letters. */
     @Test
     fun howTheRuleDecidedIsRecordedWithTheWord() {

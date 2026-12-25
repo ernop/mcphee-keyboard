@@ -138,7 +138,7 @@ class CaretProvenanceTest {
         // what was read before the rewrite.
         val close = body(service(), "private fun closeTelemetrySession(")
         assertTrue(close.contains("val readingIsCurrent = fieldReadJob?.isActive != true && enteredText.isCurrent(editMeter.mark)"))
-        assertTrue(close.contains("if (allowCapture && ic != null && !readingIsCurrent) readFieldNow(ic)?.let(::observeField)"))
+        assertTrue(close.contains("if (captureFinalText && shouldRecordTelemetry() && ic != null && !readingIsCurrent) readFieldNow(ic)?.let(::observeField)"))
     }
 
     @Test

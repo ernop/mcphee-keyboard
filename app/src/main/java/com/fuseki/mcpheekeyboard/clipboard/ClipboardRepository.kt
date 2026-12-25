@@ -71,8 +71,13 @@ class ClipboardRepository private constructor(context: Context) {
     private val _hasPrimaryClip = MutableStateFlow(false)
     val hasPrimaryClip: StateFlow<Boolean> = _hasPrimaryClip.asStateFlow()
 
+    /** The text of the current clip when its app has marked it as private, else null. Kept in memory only. */
+    var privateClip: String? = null
+        private set
+
     fun refreshAvailability() {
         _hasPrimaryClip.value = systemClipboard.hasPrimaryClip()
+        privateClip = if (hasSensitivePrimaryClip()) primaryClipText() else null
     }
 
     private val clipListener = ClipboardManager.OnPrimaryClipChangedListener {

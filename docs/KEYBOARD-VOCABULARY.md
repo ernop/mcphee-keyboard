@@ -582,8 +582,8 @@ button tells the keyboard nothing before it sends, so the last word of a message
 one was typed here is still known when the touches are forgotten because the keyboard was hidden or the field was left in
 between. A picked or dictated word, a saved phrase, a paste, a draft or what a search box filled in goes out as it is. In
 address and e-mail fields and in private text Enter corrects no slips either; there it only works out letters that name
-keys, around picked ones too (`WordEnd.Enter`). A text is private because of its field or because a private clip was
-pasted into it. Some apps begin their input anew at every
+keys, around picked ones too (`WordEnd.Enter`). A text is private because of its field, or because a private clip, a
+private snippet or words dictated in such a field stand in it. Some apps begin their input anew at every
 change of the text, which closes the connection right after the word is written. Enter then waits and acts as soon as the
 same field shows that word before the cursor, or a notice says that it was skipped (`HeldEnter`).
 

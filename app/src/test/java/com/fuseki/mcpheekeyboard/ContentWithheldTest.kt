@@ -127,6 +127,32 @@ class ContentWithheldTest {
         }
     }
 
+    /** What goes in by the keyboard is noted as it goes in, and every text read for storing is searched for what came another way. */
+    @Test
+    fun privateTextIsFoundBeforeTheTextOfAFieldIsStored() {
+        fun functionsWith(part: String) = ServiceSource.functions.filterValues { part in it }.keys
+        assertEquals(setOf("withholdFor", "pasteCurrent", "onPersonalSnippetClicked", "commitVoiceDictation"), functionsWith("withholdFor("))
+        assertEquals(setOf("withholdFor", "noticePrivateText", "markSensitivePasteForCurrentField"), functionsWith("markSensitivePasteForCurrentField("))
+        assertEquals(setOf("noticePrivateText", "observeField", "scheduleAnalyze"), functionsWith("noticePrivateText("))
+        for ((function, parts) in mapOf(
+            "observeField" to listOf("noticePrivateText(reading.text)\n", "if (!shouldRecordTelemetry()) return\n", "enteredText.observe(reading)"),
+            "scheduleAnalyze" to listOf("readExtractedText(ic)", "noticePrivateText(text)\n", "shouldRecordTelemetry()", "recordMessageRevisionIfChanged("),
+            "performEnter" to listOf("observeField(sending)\n", "val sentDraft = sending?.text?.takeIf { it.isNotBlank() && shouldRecordTelemetry() }\n", "performEditorAction("),
+            "closeTelemetrySession" to listOf(
+                "readFieldNow(ic)?.let(::observeField)\n", "if (!telemetrySessionOpen) return\n        val allowCapture = captureFinalText && shouldRecordTelemetry()\n",
+                "val liveText = if (allowCapture) session.text else null\n",
+            ),
+        )) {
+            val body = ServiceSource.function(function)
+            val places = parts.map { part -> body.indexOf(part).also { assertTrue("$function has no $part", it >= 0) } }
+            assertEquals(function, places.sorted(), places)
+        }
+        // No other read of the field is handed to the recording.
+        assertEquals(setOf("observeField", "performEnter"), functionsWith("enteredText.observe(") + functionsWith("enteredText::observe"))
+        assertEquals("only after a text that was no private one", 1, Regex("enteredText::observe").findAll(ServiceSource.function("performEnter")).count())
+        assertTrue("val afterSend = if (enterApplied && sentDraft != null) readFieldNow(ic) else null\n" in ServiceSource.function("performEnter"))
+    }
+
     @Test
     fun aPrivatePasteStopsEveryAiRequestStillRunning() {
         val body = ServiceSource.function("markSensitivePasteForCurrentField")
