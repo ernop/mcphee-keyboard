@@ -645,7 +645,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         voiceCancelBtn = makeTileBtn("Cancel", voiceCancelBg, errColor, textSp = 13f, bold = true) {
             listener?.onCancelVoiceInput()
         }.apply {
-            contentDescription = "Discard voice dictation without inserting"
+            contentDescription = "Close dictation without inserting, kept as last dictation"
             setPadding(dp(8), 0, dp(8), 0)
         }
         voiceUndoBg = makeDrawable().apply {

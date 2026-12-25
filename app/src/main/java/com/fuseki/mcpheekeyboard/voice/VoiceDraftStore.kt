@@ -5,8 +5,8 @@ import android.content.SharedPreferences
 import com.fuseki.mcpheekeyboard.PrefsStore
 
 /**
- * The unsent voice draft, and the last dictation that left the deck through Insert. Dictated prose
- * lives in credential-protected storage, which no one can read until the user first unlocks the
+ * The unsent voice draft, and the last dictation that left the deck through Insert or Cancel. Dictated
+ * prose lives in credential-protected storage, which no one can read until the user first unlocks the
  * device; opening this store before then throws.
  *
  * Writes are synchronous, so an acknowledged write survives a process kill.
@@ -15,17 +15,14 @@ class VoiceDraftStore internal constructor(private val prefs: SharedPreferences)
 
     constructor(context: Context) : this(openCredentialProtected(context))
 
-    var draft: VoiceDraft? = prefs.getString(KEY_DRAFT, null)?.takeIf { it.isNotBlank() }?.let { text ->
-        // Marks past the end belong to other words: a build that knows no marks replaced only the text.
-        VoiceDraft(text, decodeRanges(prefs.getString(KEY_UNCONFIRMED, null).orEmpty()).filter { it.last < text.length })
-    }
+    var draft: VoiceDraft? = read(KEY_DRAFT, KEY_UNCONFIRMED)
         private set
 
     /**
-     * Insertable again until the next dictation replaces it, since no read of a field proves what it
-     * kept. A withheld one is known to this process only.
+     * Insertable until the next dictation replaces it: no read of a field proves what it kept, and Cancel can
+     * be a slip of the finger. A withheld one is known to this process only.
      */
-    var lastDictation: VoiceSegment? = prefs.getString(KEY_LAST, null)?.let { VoiceSegment(it) }
+    var lastDictation: VoiceDraft? = read(KEY_LAST, KEY_LAST_UNCONFIRMED)
         private set
 
     /** Writes [next], or deletes the draft when null, and returns whether that reached storage. */
@@ -36,15 +33,18 @@ class VoiceDraftStore internal constructor(private val prefs: SharedPreferences)
         return true
     }
 
-    /** The draft was inserted: [inserted] becomes the last dictation in the same write that deletes the draft. */
-    fun moveDraftToLast(inserted: VoiceSegment): Boolean {
-        val write = prefs.edit().putDraft(null)
-        if (inserted.withheld) write.remove(KEY_LAST) else write.putString(KEY_LAST, inserted.text)
+    /** [words] left the deck, and become the last dictation in the same write that deletes the draft. */
+    fun moveDraftToLast(words: VoiceDraft): Boolean {
+        val write = prefs.edit().putDraft(null).put(KEY_LAST, KEY_LAST_UNCONFIRMED, words.takeUnless { it.withheld })
         if (!write.commit()) return false
         draft = null
-        lastDictation = inserted
+        lastDictation = words
         return true
     }
+
+    /** The deck closed without an insert, with [words] on it. With none, the last dictation stays the one before. */
+    fun closeWithoutInsert(words: VoiceDraft): Boolean =
+        if (words.text.isEmpty()) save(null) else moveDraftToLast(words)
 
     /** Moves a draft that builds 136 to 146 kept in device-protected storage here, then deletes that copy. */
     fun adoptLegacyDraft(prefsStore: PrefsStore) {
@@ -55,11 +55,19 @@ class VoiceDraftStore internal constructor(private val prefs: SharedPreferences)
         prefsStore.removeLegacyVoiceDraft()
     }
 
-    private fun SharedPreferences.Editor.putDraft(draft: VoiceDraft?): SharedPreferences.Editor =
-        if (draft == null) {
-            remove(KEY_DRAFT).remove(KEY_UNCONFIRMED)
+    private fun read(textKey: String, marksKey: String): VoiceDraft? =
+        prefs.getString(textKey, null)?.takeIf { it.isNotBlank() }?.let { text ->
+            // Marks past the end belong to other words: a build that knows no marks replaced only the text.
+            VoiceDraft(text, decodeRanges(prefs.getString(marksKey, null).orEmpty()).filter { it.last < text.length })
+        }
+
+    private fun SharedPreferences.Editor.putDraft(draft: VoiceDraft?) = put(KEY_DRAFT, KEY_UNCONFIRMED, draft)
+
+    private fun SharedPreferences.Editor.put(textKey: String, marksKey: String, words: VoiceDraft?): SharedPreferences.Editor =
+        if (words == null) {
+            remove(textKey).remove(marksKey)
         } else {
-            putString(KEY_DRAFT, draft.text).putString(KEY_UNCONFIRMED, encodeRanges(draft.unconfirmed))
+            putString(textKey, words.text).putString(marksKey, encodeRanges(words.unconfirmed))
         }
 
     private companion object {
@@ -67,6 +75,7 @@ class VoiceDraftStore internal constructor(private val prefs: SharedPreferences)
         const val KEY_DRAFT = "voice_draft_text"
         const val KEY_UNCONFIRMED = "voice_draft_unconfirmed"
         const val KEY_LAST = "voice_last_dictation"
+        const val KEY_LAST_UNCONFIRMED = "voice_last_unconfirmed"
 
         fun openCredentialProtected(context: Context): SharedPreferences {
             val appContext = context.applicationContext

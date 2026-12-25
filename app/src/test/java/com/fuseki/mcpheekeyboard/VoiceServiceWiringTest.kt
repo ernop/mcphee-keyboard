@@ -68,12 +68,22 @@ class VoiceServiceWiringTest {
     }
 
     @Test
-    fun onlyCancelDiscardsDictatedWords() {
+    fun dictatedWordsLeaveTheDeckOnlyByInsertOrCancel() {
         fun callers(call: Regex) = functions.filterValues { call.containsMatchIn(it) }.keys
         assertEquals(setOf("onCancelVoiceInput"), callers(Regex("""(?:voiceController\?|vc)\.cancel\(\)""")))
-        assertEquals("the draft in storage goes with the session that held it", setOf("onVoiceEnded"), Regex("""saveVoiceDraft\(null\)""").findAll(service).map {
-            service.substring(0, it.range.first).substringAfterLast(" fun ").substringBefore("(")
-        }.toSet())
+        // VoiceDictationControllerTest: what these three writes make of a cancelled dictation.
+        for ((write, writer) in listOf("save" to "onCreate", "closeWithoutInsert" to "onCreate", "moveDraftToLast" to "commitVoiceDictation")) {
+            assertEquals(write, 1, service.count("voiceDraftStore.$write("))
+            assertTrue("$write in $writer", "voiceDraftStore.$write(" in body(writer))
+        }
+        assertInOrder(
+            body("onCreate"),
+            "override fun onVoiceSessionChanged(",
+            "if (snapshot.isActive && !voiceDraftStore.save(snapshot.persistableDraft)) {",
+            "override fun onVoiceEnded(",
+            "if (!voiceDraftStore.closeWithoutInsert(ended.draft)) reportVoiceDraftWriteFailure(deleting = true)",
+        )
+        assertTrue("showPaused(last.toSegments(), VoiceDraftOrigin.LAST_DICTATION, timing = null)" in body("onOpenLastDictation"))
         val takesOver = listOf(
             "onKeyPress", "onKeyLongPressCommit", "onSwipeGesture", "onBackspaceSwipeDeleteWord",
             "onOpenFullScreenWriter", "onOpenSettings", "onStartInput", "markSensitivePasteForCurrentField",
@@ -107,8 +117,8 @@ class VoiceServiceWiringTest {
         assertTrue("isContentWithheld = ::isContentWithheld," in body("onCreate"))
         assertInOrder(
             body("commitVoiceDictation"),
-            "val withheld = isContentWithheld() || finished.segments.any { it.withheld }",
-            "moveDraftToLast(VoiceSegment(spoken, withheld = withheld))",
+            "val withheld = isContentWithheld() || finished.draft.withheld",
+            "moveDraftToLast(finished.draft.copy(withheld = withheld))",
         )
     }
 

@@ -9,8 +9,11 @@ import com.fuseki.mcpheekeyboard.writing.WritingArchiveHelper
  */
 data class VoiceSegment(val text: String, val confirmed: Boolean = true, val withheld: Boolean = false)
 
-/** Dictated words as one text; [unconfirmed] marks the parts of [text] that no final result confirmed. */
-data class VoiceDraft(val text: String, val unconfirmed: List<IntRange> = emptyList()) {
+/**
+ * Dictated words as one text. [unconfirmed] marks the parts of [text] that no final result confirmed, and
+ * [withheld] says that some of it belongs to a field whose content may not be stored.
+ */
+data class VoiceDraft(val text: String, val unconfirmed: List<IntRange> = emptyList(), val withheld: Boolean = false) {
 
     val wordCount: Int get() = WritingArchiveHelper.countWords(text)
 
@@ -22,7 +25,7 @@ data class VoiceDraft(val text: String, val unconfirmed: List<IntRange> = emptyL
         val segments = ArrayList<VoiceSegment>()
         fun add(start: Int, end: Int, confirmed: Boolean) {
             val words = text.substring(start, end).trim()
-            if (words.isNotEmpty()) segments.add(VoiceSegment(words, confirmed))
+            if (words.isNotEmpty()) segments.add(VoiceSegment(words, confirmed, withheld))
         }
         var from = 0
         for (range in unconfirmed) {
@@ -43,7 +46,7 @@ enum class VoiceDraftOrigin {
     /** Left unsent by an earlier keyboard process, so where it was spoken is unknown. */
     RECOVERED,
 
-    /** Already inserted once, and shown again. */
+    /** The last one that left the deck, inserted or cancelled, and shown again. */
     LAST_DICTATION,
 }
 

@@ -4,6 +4,7 @@ import android.speech.SpeechRecognizer
 import com.fuseki.mcpheekeyboard.voice.VoiceDictationController
 import com.fuseki.mcpheekeyboard.voice.VoiceDraft
 import com.fuseki.mcpheekeyboard.voice.VoiceDraftOrigin
+import com.fuseki.mcpheekeyboard.voice.VoiceDraftStore
 import com.fuseki.mcpheekeyboard.voice.VoiceEnd
 import com.fuseki.mcpheekeyboard.voice.VoiceEngineFactory
 import com.fuseki.mcpheekeyboard.voice.VoiceRecognizerAdapter
@@ -77,6 +78,9 @@ class VoiceDictationControllerTest {
         val errors = mutableListOf<String>()
         val logs = mutableListOf<String>()
         val timers = mutableListOf<Runnable>()
+        var onChanged: (VoiceSessionSnapshot) -> Unit = {}
+        var onInserted: (VoiceSessionSnapshot) -> Unit = {}
+        var onEnded: (VoiceSessionSnapshot) -> Unit = {}
 
         override fun hasRecordAudioPermission() = permission
         override fun create(listener: VoiceRecognizerListener): VoiceRecognizerAdapter? =
@@ -84,13 +88,16 @@ class VoiceDictationControllerTest {
 
         override fun onVoiceSessionChanged(snapshot: VoiceSessionSnapshot) {
             snapshots.add(snapshot)
+            onChanged(snapshot)
         }
         override fun onVoiceFinalText(finished: VoiceSessionSnapshot) {
             inserted.add(finished)
+            onInserted(finished)
         }
         override fun onVoiceEnded(ended: VoiceSessionSnapshot, how: VoiceEnd, errorCode: String?) {
             this.ended.add(ended)
             ends.add(how to errorCode)
+            onEnded(ended)
         }
         override fun onVoiceError(errorCode: String, userMessage: String) {
             errors.add(errorCode)
@@ -915,6 +922,69 @@ class VoiceDictationControllerTest {
         bench.mic.segment("three")
         assertEquals(VoiceDraft("one two three"), saved())
         assertEquals(listOf("forty", "five"), bench.now.segments.filter { it.withheld }.map { it.text })
+    }
+
+    // ---- Cancel ----
+
+    /** The bench's dictations with [store] behind them, as the keyboard service keeps them (VoiceServiceWiringTest). */
+    private fun Bench.keepIn(store: VoiceDraftStore) = apply {
+        onChanged = { if (it.isActive) store.save(it.persistableDraft) }
+        onInserted = { store.moveDraftToLast(it.draft) }
+        onEnded = { store.closeWithoutInsert(it.draft) }
+    }
+
+    @Test
+    fun canceledWordsComeBackAsTheLastDictation() {
+        val sentences = List(15) { s -> List(10) { w -> "w${s * 10 + w}" }.joinToString(" ", postfix = ".") }
+        val prefs = FakePrefs()
+        val said = Bench().keepIn(VoiceDraftStore(prefs)).listening(*sentences.dropLast(1).toTypedArray())
+        said.mic.partial(sentences.last())
+        said.controller.cancel()
+        assertEquals(VoiceSessionState.IDLE to false, said.state to said.now.hasAnyText)
+        assertTrue("the field is not touched", said.inserted.isEmpty())
+
+        // Also after a restart: a deck without words yet, Last, Insert.
+        val store = VoiceDraftStore(prefs)
+        assertNull("no unsent draft waits", store.draft)
+        val bench = Bench().keepIn(store).listening()
+        assertTrue(bench.controller.showPaused(store.lastDictation!!.toSegments(), VoiceDraftOrigin.LAST_DICTATION, timing = null))
+        assertEquals("the words Cancel cut short are marked as such", 10, bench.now.draft.unconfirmedWords)
+        bench.controller.stop()
+        assertEquals(150, bench.inserted.single().wordCount)
+        assertEquals(sentences.joinToString(" ").lowercase(), bench.insertedTexts.single().lowercase())
+
+        // Closed with nothing on it, a deck leaves the last dictation as it is.
+        val silent = Bench().keepIn(store).listening("gone again")
+        silent.controller.undoLastSegment()
+        silent.controller.cancel()
+        assertEquals(150, store.lastDictation!!.wordCount)
+        assertNull(VoiceDraftStore(prefs).draft)
+
+        // The next dictation takes its place, inserted or cancelled.
+        Bench().keepIn(store).listening("something else").controller.cancel()
+        assertEquals(VoiceDraft("something else"), VoiceDraftStore(prefs).lastDictation)
+    }
+
+    @Test
+    fun wordsCanceledInAWithheldFieldComeBackWithoutReachingStorage() {
+        val prefs = FakePrefs()
+        val store = VoiceDraftStore(prefs)
+        store.moveDraftToLast(VoiceDraft("said before"))
+        val bench = Bench().keepIn(store)
+        bench.withheld = true
+        bench.listening("forty two")
+        bench.mic.partial("eleven")
+        bench.controller.cancel()
+        assertEquals("nothing of it, nor of the one before", emptyMap<String, String?>(), prefs.stored)
+
+        assertTrue(bench.controller.start())
+        assertTrue(bench.controller.showPaused(store.lastDictation!!.toSegments(), VoiceDraftOrigin.LAST_DICTATION, timing = null))
+        assertEquals("forty two eleven", bench.text)
+        assertTrue("and still may not be stored", bench.now.segments.all { it.withheld })
+        bench.controller.stop()
+        assertEquals(listOf("forty two eleven"), bench.insertedTexts)
+        assertEquals(emptyMap<String, String?>(), prefs.stored)
+        assertNull("known to that process only", VoiceDraftStore(prefs).lastDictation)
     }
 
     // ---- How long it took ----

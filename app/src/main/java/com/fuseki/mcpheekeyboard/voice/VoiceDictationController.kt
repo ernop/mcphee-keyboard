@@ -64,7 +64,7 @@ data class VoiceSessionSnapshot(
 
     /**
      * What a restart should recover: exactly the unsent words of an active session that may be
-     * stored, else nothing. The last dictation was inserted before, and is stored as that.
+     * stored, else nothing. The last dictation left the deck before, and is stored as that.
      */
     val persistableDraft: VoiceDraft?
         get() = if (isActive && origin != VoiceDraftOrigin.LAST_DICTATION) {
@@ -97,7 +97,7 @@ object VoiceTextFormatter {
             text.append(words)
             if (!segment.confirmed) unconfirmed.add(start until text.length)
         }
-        return VoiceDraft(text.toString(), unconfirmed)
+        return VoiceDraft(text.toString(), unconfirmed, withheld = segments.any { it.withheld })
     }
 
     /**
@@ -272,7 +272,7 @@ class VoiceDictationController internal constructor(
         /** The finished dictation to insert, already saved through an active snapshot. */
         fun onVoiceFinalText(finished: VoiceSessionSnapshot)
 
-        /** The session ended without an insert, and its words are discarded. */
+        /** The session ended without an insert, with the words of [ended] on the deck. */
         fun onVoiceEnded(ended: VoiceSessionSnapshot, how: VoiceEnd, errorCode: String?) {}
 
         /** Recognition failed. Words said before that wait on the deck; without any the session has ended. */
@@ -532,7 +532,7 @@ class VoiceDictationController internal constructor(
         callback.onVoiceFinalText(finished)
     }
 
-    /** Immediately aborts voice input and discards all buffered text without touching the host field. */
+    /** Ends dictation at once without touching the field. Words still being recognized leave the deck with the others. */
     fun cancel() {
         if (sessionState != VoiceSessionState.IDLE) end(VoiceEnd.CANCELED)
     }

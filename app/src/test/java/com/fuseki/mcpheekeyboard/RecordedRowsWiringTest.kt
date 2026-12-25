@@ -39,7 +39,7 @@ class RecordedRowsWiringTest {
     fun textThatMayNotBeStoredTakesThatAlongIntoTheFieldItIsPutIn() {
         assertInOrder("onPersonalSnippetClicked", "markSensitivePasteForCurrentField(", "replaceAroundCaretVerified(")
         assertInOrder(
-            "commitVoiceDictation", "finished.segments.any { it.withheld }", "markSensitivePasteForCurrentField(", "ic.commitText(formatted, 1)",
+            "commitVoiceDictation", "finished.draft.withheld", "markSensitivePasteForCurrentField(", "ic.commitText(formatted, 1)",
             "recordCorrectionTelemetry(",
         )
         assertTrue("markSensitivePasteForCurrentField()" in ServiceSource.function("pasteCurrent"))

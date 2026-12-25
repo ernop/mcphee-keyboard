@@ -137,11 +137,9 @@ import com.fuseki.mcpheekeyboard.ui.UnifiedToolAreaView
 import com.fuseki.mcpheekeyboard.ui.VoiceDeckMode
 import com.fuseki.mcpheekeyboard.ui.VoiceDeckPlanner
 import com.fuseki.mcpheekeyboard.voice.VoiceDictationController
-import com.fuseki.mcpheekeyboard.voice.VoiceDraft
 import com.fuseki.mcpheekeyboard.voice.VoiceDraftOrigin
 import com.fuseki.mcpheekeyboard.voice.VoiceDraftStore
 import com.fuseki.mcpheekeyboard.voice.VoiceEnd
-import com.fuseki.mcpheekeyboard.voice.VoiceSegment
 import com.fuseki.mcpheekeyboard.voice.VoiceSessionSnapshot
 import com.fuseki.mcpheekeyboard.voice.VoiceSessionState
 import com.fuseki.mcpheekeyboard.voice.VoiceTextFormatter
@@ -594,7 +592,9 @@ class KeyboardService :
                 override fun onVoiceSessionChanged(snapshot: VoiceSessionSnapshot) {
                     voiceSession = snapshot
                     // Whatever ends a session decides about its stored draft: an insert, or onVoiceEnded.
-                    if (snapshot.isActive) saveVoiceDraft(snapshot.persistableDraft)
+                    if (snapshot.isActive && !voiceDraftStore.save(snapshot.persistableDraft)) {
+                        reportVoiceDraftWriteFailure(deleting = snapshot.persistableDraft == null)
+                    }
                     renderStrip()
                 }
 
@@ -602,7 +602,7 @@ class KeyboardService :
 
                 override fun onVoiceEnded(ended: VoiceSessionSnapshot, how: VoiceEnd, errorCode: String?) {
                     activeVoiceAnchor = null
-                    saveVoiceDraft(null)
+                    if (!voiceDraftStore.closeWithoutInsert(ended.draft)) reportVoiceDraftWriteFailure(deleting = true)
                     recordVoiceDictation(ended, outcome = how.code, errorCode = errorCode)
                 }
 
@@ -3700,17 +3700,15 @@ class KeyboardService :
         }
     }
 
-    /** Writes or deletes the stored draft; a failure is logged and shown. */
-    private fun saveVoiceDraft(draft: VoiceDraft?) {
-        if (voiceDraftStore.save(draft)) return
-        Log.e(TAG, "VOICE_DRAFT_WRITE_FAILED delete=${draft == null}")
-        reportNotice(if (draft == null) "Voice draft not deleted from storage" else "Voice draft not saved")
+    private fun reportVoiceDraftWriteFailure(deleting: Boolean) {
+        Log.e(TAG, "VOICE_DRAFT_WRITE_FAILED delete=$deleting")
+        reportNotice(if (deleting) "Voice draft not deleted from storage" else "Voice draft not saved")
     }
 
     /**
      * Something else took over: a field change, a key, a slide, Writer, Settings. Words spoken and
      * words still being recognized wait for Insert here. In a private field they stay hidden, and
-     * only Cancel discards them.
+     * only Cancel takes them off the deck.
      */
     private fun setAsideVoiceDictation() {
         activeVoiceAnchor = null
@@ -3879,7 +3877,7 @@ class KeyboardService :
 
     override fun onOpenLastDictation() {
         val last = voiceDraftStore.lastDictation ?: return
-        if (voiceController?.showPaused(listOf(last), VoiceDraftOrigin.LAST_DICTATION, timing = null) == true) {
+        if (voiceController?.showPaused(last.toSegments(), VoiceDraftOrigin.LAST_DICTATION, timing = null) == true) {
             recordUiTelemetry("voice_dictation", "show_last")
         }
     }
@@ -3941,7 +3939,7 @@ class KeyboardService :
             appendTrailingSpace = TextEditPlanner.shouldAppendTrailingSpace(after),
             isOrdinaryWord = ::isOrdinaryDictatedWord,
         )
-        val withheld = isContentWithheld() || finished.segments.any { it.withheld }
+        val withheld = isContentWithheld() || finished.draft.withheld
         // Words spoken where nothing is recorded are not recorded here either, like a private clip.
         if (withheld && !isContentWithheld()) markSensitivePasteForCurrentField(reason = "withheld_dictation")
         val operationId = TelemetryIds.newOperationId("voice")
@@ -3981,11 +3979,8 @@ class KeyboardService :
             return keepOnDeck("Nothing inserted; dictation kept")
         }
 
-        val kept = voiceDraftStore.moveDraftToLast(VoiceSegment(spoken, withheld = withheld))
-        if (!kept) {
-            Log.e(TAG, "VOICE_DRAFT_WRITE_FAILED move=true")
-            reportNotice("Voice draft not deleted from storage")
-        }
+        val kept = voiceDraftStore.moveDraftToLast(finished.draft.copy(withheld = withheld))
+        if (!kept) reportVoiceDraftWriteFailure(deleting = true)
         recordVoiceDictation(finished, outcome.code, outcome.errorCode, operationId, insertedAtMs = System.currentTimeMillis())
         if (outcome == TextEditPlanner.ReplacementOutcome.APPLIED) {
             setUndoRecord(TextEditPlanner.voiceInsertUndo(target, formatted, post), operationId)
