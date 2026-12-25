@@ -2,6 +2,7 @@ package com.fuseki.mcpheekeyboard.voice
 
 import com.fuseki.mcpheekeyboard.knowledge.PersonalKnowledgeSnapshot
 import com.fuseki.mcpheekeyboard.mcphee.McPheeSpec
+import com.fuseki.mcpheekeyboard.mcphee.forEachMatch
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
 import com.fuseki.mcpheekeyboard.suggest.hasInnerCapital
 import com.fuseki.mcpheekeyboard.swipe.LexiconConstants
@@ -63,10 +64,14 @@ internal class DictationWordPicker(
 
     /** The words of [text] outside links, addresses and code. */
     private fun wordsOf(text: String): List<String> {
-        val prose = McPheeSpec.get().coreExclusionRegex.replace(text) { " ".repeat(it.value.length) }
-        return WORD.findAll(prose)
-            .map { formOf(bare(it.value), capitalMayBeAutomatic = PersonalTypingModel.startsSentence(prose, it.range.first)) }
-            .filterNot(::isTypo).toList()
+        val blanked = StringBuilder(text)
+        McPheeSpec.get().coreExclusionRegex.forEachMatch(text) { start, end -> for (i in start until end) blanked[i] = ' ' }
+        val prose = blanked.toString()
+        val words = ArrayList<String>()
+        WORD.forEachMatch(prose) { start, end ->
+            words += formOf(bare(prose.substring(start, end)), capitalMayBeAutomatic = PersonalTypingModel.startsSentence(prose, start))
+        }
+        return words.filterNot(::isTypo)
     }
 
     /** [word] without the ending of `Anna's` or `Anna'll`. */

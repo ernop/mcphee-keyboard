@@ -2,6 +2,7 @@ package com.fuseki.mcpheekeyboard
 
 import com.fuseki.mcpheekeyboard.knowledge.PersonalKnowledgeSnapshot
 import com.fuseki.mcpheekeyboard.mcphee.TextEditPlanner
+import com.fuseki.mcpheekeyboard.mcphee.forEachMatch
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
 import com.fuseki.mcpheekeyboard.suggest.TapWordSuggester
 import com.fuseki.mcpheekeyboard.voice.DictationWordPicker
@@ -138,6 +139,30 @@ class DictationWordsTest {
             listOf("Quasnir"),
             pick(before = "https://zorbix.example/korvel me.drelmo@belvory.example `val snorvax = 1` Quasnir").list,
         )
+    }
+
+    /**
+     * On Android each matcher copies the text it searches. Kotlin's `findAll` and `replace` make a new one for every match,
+     * and with a long text in the field the keyboard stood still while the microphone opened.
+     */
+    @Test
+    fun aLongTextIsSearchedWithOneMatcher() {
+        class Text(private val text: String) : CharSequence by text {
+            /** Once for each matcher that takes the text. */
+            var measured = 0
+            override val length: Int get() = text.length.also { measured++ }
+        }
+        fun measured(words: Int): Int {
+            val text = Text("word ".repeat(words))
+            var found = 0
+            Regex("""\w+""").forEachMatch(text) { start, end -> found += (end - start) / 4 }
+            assertEquals(words, found)
+            return text.measured
+        }
+        assertEquals(measured(words = 10), measured(words = 10_000))
+        for (file in ServiceSource.main.resolve("voice").listFiles()!!) {
+            assertFalse(file.name, Regex("""findAll\(|egex\.replace\(""").containsMatchIn(file.readText()))
+        }
     }
 
     /** What the picker gets of the field: `KeyboardService.dictationWords`. */
