@@ -54,6 +54,28 @@ object KeyboardHitTester {
         return result
     }
 
+    /** The boxes of all keys, painted row under row across [width] with [gapY] between the rows. The last row has its own [lastRowGapX]. */
+    fun paintRows(
+        rows: List<List<KeyDef>>,
+        heights: List<Float>,
+        width: Float,
+        gapX: Float,
+        lastRowGapX: Float,
+        gapY: Float,
+    ): List<List<KeyHitBox>> {
+        var top = gapY * 0.72f
+        return rows.mapIndexed { r, row ->
+            computeRowKeyRects(
+                widths = FloatArray(row.size) { row[it].width },
+                isSpacers = BooleanArray(row.size) { row[it].isSpacer },
+                totalWidth = width,
+                rowTop = top,
+                rowHeight = heights[r],
+                gapPx = if (r == rows.lastIndex) lastRowGapX else gapX,
+            ).also { top += heights[r] + gapY }
+        }
+    }
+
     /**
      * Physical horizontal drag threshold (in px) for Backspace swipe-left whole-word delete.
      * Tracks `1.15 * unitWidthPx` on 10-column QWERTY while capping at `62dp` (~9.8 mm) so wide
