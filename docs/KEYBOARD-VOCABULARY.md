@@ -38,8 +38,7 @@ Hunspell words remains specific to tap.
 An explicit `+ word` save goes into the persistent personal dictionary. The
 on-device model separately rebuilds temporary candidates from local telemetry.
 It looks for an unknown spelling in at least three sessions with different
-neighboring words or a linked undo of an automatic correction. A session in which
-the word was only dictated is none of the three. A retained manual
+neighboring words or a linked undo of an automatic correction. A retained manual
 correction to a verified spelling blocks promotion. Retained automatic
 corrections of the spelling must be fewer than the sessions whose recorded text
 contains it (sent drafts and unsent closing text): each kept correction counts
@@ -137,9 +136,9 @@ in a number field), only the words the keyboard wrote in its sessions count:
   between presses is caught only when a later recorded word shows it. Android reports no edit that
   leaves the selection where it was, so such an edit by another app is not seen; a typed word it
   replaced then still vouches for one use of that word.
-- what corrections, swipes, merges and chosen synonyms wrote (`WRITTEN_KINDS`). A whole-field fix records
-  only the start of the field, so it is not one. Nor is dictation: the recognizer chose its words, and a
-  misheard one looks like any other.
+- what corrections, swipes, merges, chosen synonyms and dictation wrote (`WRITTEN_KINDS`). A whole-field
+  fix records only the start of the field, so it is not one. Of a dictation the words are left out that the
+  recognizer showed and never finished (`words_in_doubt`, since telemetry schema v11): they may be misheard.
 
 Each written word vouches for one use, in the first text of its session that has it. Every other word
 is left out and breaks the text there, so no pair is counted across it. The import and the phone's own
@@ -147,10 +146,6 @@ model split text into words the same way (letters, digits, apostrophes and hyphe
 links, addresses and code, with the spec's patterns matching as in JavaScript, where McPhee compiles
 them: its white space, and each ASCII letter in both cases and no other letter) and use this rule; `eval/written-words-fixture.json` checks that both keep the same words. A
 spelling with digits or hyphens can be a neighbor but is never imported.
-
-The phone's model counts a dictated word where it is the user's already: a saved one like a typed one, and
-for one that it learned from typing each further session as another use. So dictation never makes a word
-the user's own, and what was typed or picked in the place of a dictated word counts as typed.
 
 The plan's summary says under `phone_left_out` how many texts and words this leaves out. On the pull of
 2026-12-23 it kept nearly every word of the texts that hold no more letters than were typed, somewhat

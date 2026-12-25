@@ -112,6 +112,19 @@ class VoiceServiceWiringTest {
         assertInOrder(body("onToggleVoiceInput"), "if (currentFieldIsPassword) {", "if (currentFieldIsIncognito || currentFieldSawSensitivePaste) {", "voiceDraftStore.draft")
     }
 
+    /** Else a misheard word would teach the keyboard (WrittenWordsTest). */
+    @Test
+    fun theWordsThatTheRecognizerNeverFinishedAreRecordedAsInDoubt() {
+        assertInOrder(body("commitVoiceDictation"), "kind = \"voice_commit\",", "afterWord = spoken,", "wordsInDoubt = finished.draft.unconfirmedPlaces,")
+        assertTrue("val spoken = finished.draft.text" in body("commitVoiceDictation"))
+        assertTrue("wordsInDoubt = wordsInDoubt," in body("recordCorrectionTelemetry"))
+        assertTrue(
+            "wordsInDoubt = wordsInDoubt?.let { Json.encodeToString(it) }," in
+                source("telemetry/TelemetryRepository.kt").substringAfter("fun recordCorrectionEvent(").substringBefore("fun recordUiEvent("),
+        )
+        assertTrue("if (wordsInDoubt != null) put(\"words_in_doubt\", wordsInDoubt)" in source("telemetry/TelemetryStore.kt"))
+    }
+
     /** VoiceDictationControllerTest and VoiceDraftStoreTest: such words never reach storage. */
     @Test
     fun wordsSpokenOrInsertedWhereContentIsWithheldAreMarked() {

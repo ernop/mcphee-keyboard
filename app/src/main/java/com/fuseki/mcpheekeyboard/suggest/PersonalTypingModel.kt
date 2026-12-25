@@ -4,6 +4,7 @@ import android.text.InputType
 import com.fuseki.mcpheekeyboard.knowledge.TypedCounts
 import com.fuseki.mcpheekeyboard.mcphee.McPheeSpec
 import com.fuseki.mcpheekeyboard.swipe.LexiconConstants
+import com.fuseki.mcpheekeyboard.writing.WritingArchiveHelper
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.jsonPrimitive
@@ -14,9 +15,9 @@ import kotlin.math.ln
 /**
  * Pure-Kotlin on-device personal language, proper-noun, collision-preference, and error model
  * trained strictly from the user's own organic typing: the words the keyboard wrote in this phone's
- * fields ([Builder.addKeyEvent]), never a reopened or pasted text around them nor what a recognizer
- * made of the user's speech ([Builder.addDictation]), plus counts of the words the user wrote in
- * sent mail ([Builder.addTypedElsewhere]).
+ * fields ([Builder.addKeyEvent]), never a reopened or pasted text around them nor a dictated word
+ * that is in doubt ([Builder.addDictation]), plus counts of the words the user wrote in sent mail
+ * ([Builder.addTypedElsewhere]).
  *
  * Verified words train unigrams and bigrams. Unknown words (including mixed-case proper nouns like
  * `SpaceX` and hyphenated/alphanumeric terms like `GPT-6`) need three independent sessions, plus
@@ -39,7 +40,7 @@ class PersonalTypingModel private constructor(
     private val pairwiseCollisionStats: Map<Pair<String, String>, Pair<Double, Double>>,
     /** The words the user put in place of dictated ones, as typed, the newest first. */
     val mendedWords: List<String>,
-    /** The words the user wrote in at least [TEXTS_TO_LEARN] texts, in lowercase, the most used first. */
+    /** The words the user typed in at least [TEXTS_TO_LEARN] texts, and [learnedWords], in lowercase, the most used first. */
     val wordsOfSeveralTexts: List<String>,
     val sessionCount: Int,
     val totalTokens: Int,
@@ -447,25 +448,25 @@ class PersonalTypingModel private constructor(
         /** The capitals rule of each message, joined over its sessions' fields ([FieldCaps.union]). */
         private val capsByMessage = HashMap<String, FieldCaps>()
 
-        /** Per session, how many times taps, keys and picks wrote each word (lowercase); see [addKeyEvent]. */
-        private val written = HashMap<Long, HashMap<String, Int>>()
+        /** Who wrote a word: the user with taps, keys and picks ([addKeyEvent]), or a recognizer, which may have left it in doubt. */
+        private enum class Writer { USER, RECOGNIZER, RECOGNIZER_IN_DOUBT }
+
+        /** How many times each of them wrote each word (lowercase), by session. */
+        private val written = Writer.entries.associateWith { HashMap<Long, HashMap<String, Int>>() }
 
         /** The words of a dictation, and whether nothing stood before and after them when it was inserted. */
         private class Dictation(val words: List<String>, val beganText: Boolean, val endedText: Boolean)
 
-        /** Per session, how many times dictation wrote each word, and its dictations in their order. */
-        private val dictated = HashMap<Long, HashMap<String, Int>>()
+        /** Per session, its dictations in their order. */
         private val dictations = HashMap<Long, ArrayList<Dictation>>()
-
-        private val savedWords = HashSet<String>()
-
-        /** By dictated word that taught nothing where it stands, the sessions of its texts. */
-        private val dictatedIn = HashMap<String, HashSet<Long>>()
 
         /** What replaced dictated words, by the word in lowercase, the newest last. */
         private val mended = LinkedHashMap<String, String>()
 
-        /** In how many texts each verified word stands. */
+        /**
+         * In how many texts the user typed each verified word. Dictated ones are left out: these words go to the recognizer,
+         * which would write a misheard one all the more.
+         */
         private val textsWith = HashMap<String, Int>(1024)
 
         /** Per session, the tokens its presses typed. */
@@ -484,7 +485,7 @@ class PersonalTypingModel private constructor(
          * written ([TypedTokens]). `scripts/backfill-personal-dict.py` (`written_words`) uses the same rule.
          */
         fun addKeyEvent(sessionId: Long, eventType: String, label: String?, activeWordBefore: String?) {
-            val tokens = typedTokens.getOrPut(sessionId) { TypedTokens { written.count(sessionId, wordsOf(it)) } }
+            val tokens = typedTokens.getOrPut(sessionId) { TypedTokens { count(sessionId, Writer.USER, wordsOf(it)) } }
             if (eventType in EDIT_EVENTS) {
                 tokens.endToken()
                 tokens.clear()
@@ -496,52 +497,51 @@ class PersonalTypingModel private constructor(
         }
 
         /** Text an applied correction of a [WRITTEN_KINDS] kind wrote in session [sessionId]. */
-        fun addWrite(sessionId: Long, afterWord: String?) = written.count(sessionId, wordsOf(afterWord))
+        fun addWrite(sessionId: Long, afterWord: String?) = count(sessionId, Writer.USER, wordsOf(afterWord))
 
         /**
          * Text an applied dictation wrote in session [sessionId] between [before] and [after], null where that is not known.
-         * The recognizer chose these words, and a misheard one looks like any other. So a word teaches nothing here
-         * unless it is the user's already: saved ([addSavedWords]), or learned from what was typed.
+         * Its words count like typed ones, except those at the places [inDoubt], counted from 0 over what spaces separate:
+         * the recognizer showed these and never finished them, so they may be misheard, and teach nothing.
          */
-        fun addDictation(sessionId: Long, text: String?, before: String?, after: String?) {
-            val words = wordsOf(text)
-            dictated.count(sessionId, words)
-            dictations.getOrPut(sessionId) { ArrayList() }.add(Dictation(words, before?.isBlank() == true, after?.isBlank() == true))
-        }
-
-        /** The words the user saved, in lowercase. */
-        fun addSavedWords(words: Set<String>) {
-            savedWords.addAll(words)
+        fun addDictation(sessionId: Long, text: String, inDoubt: List<Int>, before: String?, after: String?) {
+            val (unfinished, finished) = WritingArchiveHelper.wordsOf(text).withIndex().partition { it.index in inDoubt }
+            count(sessionId, Writer.RECOGNIZER, wordsOf(finished.joinToString(" ") { it.value }))
+            count(sessionId, Writer.RECOGNIZER_IN_DOUBT, wordsOf(unfinished.joinToString(" ") { it.value }))
+            dictations.getOrPut(sessionId) { ArrayList() }.add(Dictation(wordsOf(text), before?.isBlank() == true, after?.isBlank() == true))
         }
 
         private fun wordsOf(fragment: String?): List<String> =
             extractCleanTokensWithSurface(fragment.orEmpty(), McPheeSpec.get().coreExclusionRegex).map { it.lower }
 
-        private fun HashMap<Long, HashMap<String, Int>>.count(sessionId: Long, words: List<String>) {
-            val counts = getOrPut(sessionId) { HashMap() }
+        private fun count(sessionId: Long, writer: Writer, words: List<String>) {
+            val counts = written.getValue(writer).getOrPut(sessionId) { HashMap() }
             for (word in words) counts[word] = (counts[word] ?: 0) + 1
         }
 
         /**
-         * Which of [tokens] these counts account for: each word written vouches for one use, in the first text that has
-         * it, taken from the earliest of the [sessions]. [unless] marks the tokens that need no other account.
+         * Who wrote each of [tokens], null where the keyboard did not: each word written vouches for one use, in the first
+         * text that has it, taken from the earliest of the [sessions]. A word in doubt does so only where no other can.
          */
-        private fun HashMap<Long, HashMap<String, Int>>.vouchFor(
-            tokens: List<SurfaceToken>,
-            sessions: List<Long>,
-            unless: BooleanArray? = null,
-        ) = BooleanArray(tokens.size) { i ->
-            val word = tokens[i].lower
-            val counts = if (unless?.get(i) == true) null else sessions.firstNotNullOfOrNull { this[it]?.takeIf { c -> (c[word] ?: 0) > 0 } }
-            if (counts != null) counts[word] = counts.getValue(word) - 1
-            counts != null
+        private fun writersOf(tokens: List<SurfaceToken>, sessions: List<Long>): List<Writer?> {
+            fun take(sessionId: Long, writer: Writer, word: String): Writer? {
+                val counts = written.getValue(writer)[sessionId] ?: return null
+                val left = counts[word] ?: 0
+                if (left == 0) return null
+                counts[word] = left - 1
+                return writer
+            }
+            return tokens.map { token ->
+                sessions.firstNotNullOfOrNull { take(it, Writer.USER, token.lower) ?: take(it, Writer.RECOGNIZER, token.lower) }
+                    ?: sessions.firstNotNullOfOrNull { take(it, Writer.RECOGNIZER_IN_DOUBT, token.lower) }
+            }
         }
 
         /**
          * A field's text. The phone records the field's whole content, which can hold a reopened
          * document or a paste, so only the words the keyboard wrote in the text's sessions
-         * ([addKeyEvent], [addWrite], and some of [addDictation]) are counted, each as often as it was
-         * written; the others break the text there. Texts are counted at [build].
+         * ([addKeyEvent], [addWrite], [addDictation]) are counted, each as often as it was written; the
+         * others break the text there. Texts are counted at [build].
          */
         fun addSessionText(
             finalText: String?,
@@ -579,13 +579,11 @@ class PersonalTypingModel private constructor(
         private fun countText(pending: PendingText) {
             val tokens = extractCleanTokensWithSurface(pending.text, McPheeSpec.get().coreExclusionRegex)
             val sessions = pending.sessions.sorted()
-            val typed = written.vouchFor(tokens, sessions)
-            val spoken = dictated.vouchFor(tokens, sessions, unless = typed)
-            noteMendedWords(tokens, typed, spoken, sessions)
-            val sidKey = pending.sidKey
-            val kept = BooleanArray(tokens.size) { typed[it] || (spoken[it] && tokens[it].lower in savedWords) }
-            for (i in tokens.indices) if (spoken[i] && !kept[i]) dictatedIn.getOrPut(tokens[i].lower) { HashSet() }.add(sidKey)
+            val writers = writersOf(tokens, sessions)
+            noteMendedWords(tokens, writers, sessions)
+            val kept = BooleanArray(tokens.size) { writers[it] == Writer.USER || writers[it] == Writer.RECOGNIZER }
             if (kept.none { it }) return
+            val sidKey = pending.sidKey
             val fieldCaps = pending.fieldCaps
             val boards = pending.boards
             val seen = HashSet<String>()
@@ -598,7 +596,7 @@ class PersonalTypingModel private constructor(
                 if (verified) {
                     sessionUnigramCounts[tok] = (sessionUnigramCounts[tok] ?: 0) + 1
                     sessionTotalTokens++
-                    if (seen.add(tok)) textsWith[tok] = (textsWith[tok] ?: 0) + 1
+                    if (writers[i] == Writer.USER && seen.add(tok)) textsWith[tok] = (textsWith[tok] ?: 0) + 1
                     val previous = token.previous
                     if (previous == SENTENCE_START || (i > 0 && kept[i - 1] && isVerifiedWord(previous))) {
                         val nextMap = bigramCounts.getOrPut(previous) { HashMap() }
@@ -630,7 +628,7 @@ class PersonalTypingModel private constructor(
          * gone, which leaves out a pasted passage. A text that holds less than half of a dictation is another one, or was
          * written anew.
          */
-        private fun noteMendedWords(tokens: List<SurfaceToken>, typed: BooleanArray, spoken: BooleanArray, sessions: List<Long>) {
+        private fun noteMendedWords(tokens: List<SurfaceToken>, writers: List<Writer?>, sessions: List<Long>) {
             val words = tokens.map { it.lower }
             for (dictation in sessions.flatMap { dictations[it].orEmpty() }) {
                 val places = placesIn(dictation.words, words)
@@ -647,8 +645,8 @@ class PersonalTypingModel private constructor(
                         val until = after ?: minOf(tokens.size, from + gone)
                         val nothingElseStoodHere = (before != null || dictation.beganText) && (after != null || dictation.endedText)
                         for (at in from until until) {
-                            val changed = nothingElseStoodHere && until - from <= gone && !spoken[at]
-                            if (tokens[at].whole && (typed[at] || changed)) {
+                            val changed = nothingElseStoodHere && until - from <= gone && writers[at] == null
+                            if (tokens[at].whole && (writers[at] == Writer.USER || changed)) {
                                 mended.remove(words[at])
                                 mended[words[at]] = tokens[at].surface
                             }
@@ -868,12 +866,9 @@ class PersonalTypingModel private constructor(
             for ((tok, evidence) in unknown) {
                 val count = evidence.sessions.size
                 if (count < TEXTS_TO_LEARN || tok in manuallyCorrected || count <= (keptAutoCorrections[tok] ?: 0)) continue
-                val isLearned = evidence.contexts.size > 1 || tok in restored
-                // Once learned from typing, the word is the user's where it was dictated too.
-                val uses = if (isLearned) (evidence.sessions + dictatedIn[tok].orEmpty()).size else count
-                unigramCounts[tok] = uses
-                totalTokens += uses
-                if (isLearned) {
+                unigramCounts[tok] = count
+                totalTokens += count
+                if (evidence.contexts.size > 1 || tok in restored) {
                     learned.add(tok)
                     pairAccepts.remove(tok)
                     val bestForm = selectCanonicalSurface(tok, evidence.surfaceCounts)
@@ -967,18 +962,18 @@ class PersonalTypingModel private constructor(
         private const val MAX_COLLISION_PREF_BITS = 3.2f
         private const val MIN_COLLISION_WEIGHT = 1.5
         /**
-         * Corrections whose `after_word` is text the keyboard wrote into the field for what the user pressed. A
-         * whole-field fix records only the start of the field, and an undo no text, so neither is one.
+         * Corrections whose `after_word` is text the keyboard wrote into the field. A whole-field fix
+         * records only the start of the field, and an undo no text, so neither is one.
          * `scripts/backfill-personal-dict.py` reads the same list.
          */
         val WRITTEN_KINDS = listOf(
             "auto_correct", "auto_correct_reverted", "tap_suggestion_accepted", "swipe_commit", "swipe_reverted",
             "swipe_alt_accepted", "backward_fix_accepted", "backward_alt_accepted", "suggestion_reverted",
             "next_word_accepted", "issue_chip_accepted", "panel_fix_accepted", "word_capitalized",
-            "capitalize_reverted", "cross_space_merge", "synonym_chosen", "synonym_ai_chosen",
+            "capitalize_reverted", "cross_space_merge", "synonym_chosen", "synonym_ai_chosen", "voice_commit",
         )
 
-        /** What a dictation wrote ([Builder.addDictation]). */
+        /** The one of them whose words a recognizer chose, not the user ([Builder.addDictation]). */
         const val DICTATED_KIND = "voice_commit"
 
         /**

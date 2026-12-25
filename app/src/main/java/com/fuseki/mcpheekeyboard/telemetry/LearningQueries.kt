@@ -1,8 +1,10 @@
 package com.fuseki.mcpheekeyboard.telemetry
 
 import com.fuseki.mcpheekeyboard.mcphee.FieldPolicy
+import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel.TextSource
 import com.fuseki.mcpheekeyboard.telemetry.TelemetryStore.Companion.SESSION_ORIGIN_ORGANIC
+import kotlinx.serialization.json.Json
 
 /**
  * What calibration, statistics and the personal model read from the recordings: what the user did in
@@ -46,6 +48,18 @@ internal class LearningQueries(private val ownPackage: String) {
         ORDER BY session_id, is_final, row_id
         """.trimIndent()
 
+    /** What the keyboard wrote into those fields other than by single presses, in the order written ([addWrittenText]). */
+    val writtenTexts: String =
+        """
+        SELECT c.session_id, c.kind, c.after_word, c.words_in_doubt, c.context_before, c.context_after
+        FROM correction_events c JOIN typing_sessions s ON s.id = c.session_id
+        WHERE c.after_word IS NOT NULL
+          AND COALESCE(c.outcome, 'applied') = 'applied'
+          AND c.kind IN (${PersonalTypingModel.WRITTEN_KINDS.joinToString { "'$it'" }})
+          AND ${organicSession("s")}
+        ORDER BY c.id
+        """.trimIndent()
+
     val corrections: String =
         """
         SELECT c.kind, c.before_word, c.after_word, c.operation_id, c.target_operation_id,
@@ -55,4 +69,19 @@ internal class LearningQueries(private val ownPackage: String) {
           AND ${organicSession("s")}
         ORDER BY c.id
         """.trimIndent()
+}
+
+/** Hands a row of [LearningQueries.writtenTexts] to the model; [column] gives the value of a column by its name. */
+internal fun PersonalTypingModel.Builder.addWrittenText(column: (String) -> String?) {
+    val sessionId = column("session_id")!!.toLong()
+    val text = column("after_word")!!
+    if (column("kind") != PersonalTypingModel.DICTATED_KIND) return addWrite(sessionId, text)
+    addDictation(
+        sessionId,
+        text,
+        // Rows of builds before v11 do not say.
+        inDoubt = column("words_in_doubt")?.let { Json.decodeFromString<List<Int>>(it) }.orEmpty(),
+        before = column("context_before"),
+        after = column("context_after"),
+    )
 }

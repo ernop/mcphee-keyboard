@@ -31,8 +31,12 @@ data class VoiceDraft(
 
     val wordCount: Int get() = words.size
 
-    val unconfirmedWords: Int
-        get() = unconfirmed.sumOf { WritingArchiveHelper.countWords(text.substring(it)) }
+    /** The places in [words] of those that no final result confirmed, in whole or in part. */
+    val unconfirmedPlaces: List<Int>
+        get() {
+            fun placeOfWordAt(index: Int) = WritingArchiveHelper.countWords(text.substring(0, index + 1)) - 1
+            return unconfirmed.flatMap { placeOfWordAt(it.first)..placeOfWordAt(it.last) }.distinct()
+        }
 
     /** The text as segments again, split where confirmed and unconfirmed words meet, and with nothing known about them. */
     fun toSegments(): List<VoiceSegment> {
@@ -118,7 +122,7 @@ fun VoiceSessionSnapshot.toRecord(
     charCount = draft.text.length,
     wordCount = draft.wordCount,
     segmentCount = segments.size,
-    unconfirmedWords = draft.unconfirmedWords,
+    unconfirmedWords = draft.unconfirmedPlaces.size,
     outcome = outcome,
     errorCode = errorCode,
     engine = timing?.engine,

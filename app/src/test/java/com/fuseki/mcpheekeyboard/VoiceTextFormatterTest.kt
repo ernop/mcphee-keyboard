@@ -90,7 +90,7 @@ class VoiceTextFormatterTest {
         assertEquals("First sentence. Very very good, and more last bit", draft.text)
         assertEquals(listOf("Very very good", "last bit"), draft.unconfirmed.map { draft.text.substring(it) })
         assertEquals(9, draft.wordCount)
-        assertEquals(5, draft.unconfirmedWords)
+        assertEquals("the word that a confirmed comma follows too", listOf(2, 3, 4, 7, 8), draft.unconfirmedPlaces)
         assertEquals(
             listOf(
                 VoiceSegment("First sentence."),
@@ -114,10 +114,14 @@ class VoiceTextFormatterTest {
         assertEquals("a word made of two is as sure as both are", listOf(5, 3, 5, 2, 5, null), heard.words.map { it.certainty })
         assertEquals(listOf<Long?>(100, 200, 400, 500, 600, 700), heard.words.map { it.startMs })
 
+        val oneWordTwice = VoiceTextFormatter.joinSegments(listOf(VoiceSegment("so (", confirmed = false), VoiceSegment("they say)", confirmed = false)))
+        assertEquals("a word made of two counts once", listOf(0, 1, 2), oneWordTwice.unconfirmedPlaces)
+
         val confirmed = VoiceTextFormatter.joinSegments(listOf(VoiceSegment("all of it")))
         assertEquals(VoiceDraft("all of it"), confirmed)
         assertEquals(listOf(VoiceSegment("all of it")), confirmed.toSegments())
         assertEquals(VoiceDraft(""), VoiceTextFormatter.joinSegments(emptyList()))
+        assertEquals(emptyList<Int>(), confirmed.unconfirmedPlaces)
     }
 
     @Test

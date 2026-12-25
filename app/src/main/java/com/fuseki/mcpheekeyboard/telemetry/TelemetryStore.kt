@@ -203,7 +203,9 @@ data class TrainingKeyStatRecord(
  *   showed after the edit (`applied`, `no_op`, `unverified`), `editor_rejected`, or `aborted*` when
  *   nothing was sent to it. Before v9 `applied` in rows of swipes (and their alternatives and
  *   reverts), next words, word deletions, and McPhee and AI edits is only the editor's return value.
- *   `rule_json` as in `key_events`, for a word that a tapped suggestion ended
+ *   `rule_json` as in `key_events`, for a word that a tapped suggestion ended.
+ *   `words_in_doubt` in a `voice_commit`: a JSON array with the places of the words of `after_word`, counted from 0
+ *   over what spaces separate, that the recognizer showed and never finished; NULL in other rows and before v11
  * - `ui_events`: every button click, chip tap, drawer tab switch, and dismiss with monotonic timing
  * - `draft_commits`: one border-scrubbed draft per message, with its `message_id`: `enter_send`,
  *   with the editor action `outcome` (`applied` / `editor_rejected`; NULL for the others),
@@ -541,6 +543,7 @@ class TelemetryStore private constructor(context: Context, private val damaged: 
         eventMonoMs: Long? = null,
         messageId: String? = null,
         ruleJson: String?,
+        wordsInDoubt: String?,
     ): Long {
         val values = ContentValues().apply {
             put("session_id", sessionId)
@@ -565,6 +568,7 @@ class TelemetryStore private constructor(context: Context, private val damaged: 
             if (eventMonoMs != null) put("event_mono_ms", eventMonoMs)
             if (messageId != null) put("message_id", messageId)
             if (ruleJson != null) put("rule_json", ruleJson)
+            if (wordsInDoubt != null) put("words_in_doubt", wordsInDoubt)
         }
         return writableDatabase.insertOrThrow(TABLE_CORRECTION_EVENTS, null, values)
     }
@@ -960,18 +964,15 @@ class TelemetryStore private constructor(context: Context, private val damaged: 
     /**
      * Trains a local-only [PersonalTypingModel] from the words the keyboard wrote and from ALL
      * causally linked `correction_events` (no silent row cap). Text that was already in a field, or
-     * that an app wrote, teaches nothing ([LearningQueries.fieldTexts]), and dictated text only the
-     * words that are the user's already ([PersonalTypingModel.Builder.addDictation]).
+     * that an app wrote, teaches nothing ([LearningQueries.fieldTexts]).
      */
     @Synchronized
     fun computePersonalTypingModel(
         isVerifiedWord: (String) -> Boolean,
-        savedWords: Set<String>,
         typedElsewhere: TypedCounts,
     ): PersonalTypingModel {
         val db = readableDatabase
         val builder = PersonalTypingModel.Builder(isVerifiedWord)
-        builder.addSavedWords(savedWords)
         builder.addTypedElsewhere(typedElsewhere)
         val boards = tappedLettersByBoard(db)
 
@@ -996,28 +997,8 @@ class TelemetryStore private constructor(context: Context, private val damaged: 
                 )
             }
         }
-        val textKinds = PersonalTypingModel.WRITTEN_KINDS + PersonalTypingModel.DICTATED_KIND
-        db.rawQuery(
-            """
-            SELECT c.session_id, c.after_word, c.kind, c.context_before, c.context_after
-            FROM $TABLE_CORRECTION_EVENTS c JOIN $TABLE_SESSIONS s ON s.id = c.session_id
-            WHERE c.after_word IS NOT NULL
-              AND COALESCE(c.outcome, 'applied') = 'applied'
-              AND c.kind IN (${textKinds.joinToString(",") { "?" }})
-              AND ${learning.organicSession("s")}
-            ORDER BY c.id
-            """.trimIndent(),
-            textKinds.toTypedArray(),
-        ).use { cursor ->
-            while (cursor.moveToNext()) {
-                val sessionId = cursor.getLong(0)
-                val text = cursor.getString(1)
-                if (cursor.getString(2) == PersonalTypingModel.DICTATED_KIND) {
-                    builder.addDictation(sessionId, text, before = cursor.getString(3), after = cursor.getString(4))
-                } else {
-                    builder.addWrite(sessionId, text)
-                }
-            }
+        db.rawQuery(learning.writtenTexts, null).use { cursor ->
+            while (cursor.moveToNext()) builder.addWrittenText { cursor.getString(cursor.getColumnIndexOrThrow(it)) }
         }
 
         db.rawQuery(learning.fieldTexts, null).use { cursor ->

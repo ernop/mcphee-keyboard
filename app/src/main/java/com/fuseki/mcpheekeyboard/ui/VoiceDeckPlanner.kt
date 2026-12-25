@@ -54,7 +54,7 @@ object VoiceDeckPlanner {
             parts += String.format(Locale.US, "%d:%02d", seconds / 60L, seconds % 60L)
         }
         if (session.hasAnyText) parts += if (session.wordCount == 1) "1 word" else "${session.wordCount} words"
-        val unconfirmed = session.draft.unconfirmedWords
+        val unconfirmed = session.draft.unconfirmedPlaces.size
         if (unconfirmed > 0) parts += "$unconfirmed unconfirmed"
         when (session.origin) {
             VoiceDraftOrigin.DICTATED -> Unit

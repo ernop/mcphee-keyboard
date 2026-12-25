@@ -77,7 +77,8 @@ def phone_db(folder, sessions, drafts=(), corrections=(), boards=None):
     """A phone telemetry file with only the columns the import reads.
 
     A session is (id, started, final text, message id[, keys, origin, package, ended, input type]); without
-    keys its text is typed key by key (`key_presses`). A correction is (session, kind, before, after[, outcome]).
+    keys its text is typed key by key (`key_presses`). A correction is (session, kind, before, after[, outcome, places of
+    the words in doubt]).
     `boards` names the board of a session, by its id; the others were typed on QWERTY. A letter that no tap
     writes there was picked from the popup of its key."""
     db = folder / "phone.db"
@@ -88,7 +89,7 @@ def phone_db(folder, sessions, drafts=(), corrections=(), boards=None):
         CREATE TABLE draft_commits(id, session_id, ts_ms, message_id, trigger, text);
         CREATE TABLE key_events(id INTEGER PRIMARY KEY, session_id, event_type, key_label, active_word_before,
                                 qwerty_design, merged_chars);
-        CREATE TABLE correction_events(session_id, ts_ms, kind, before_word, after_word, outcome);
+        CREATE TABLE correction_events(session_id, ts_ms, kind, before_word, after_word, outcome, words_in_doubt);
     """)
     for sid, started, text, mid, *rest in sessions:
         keys, origin, package, ended, input_type = (*rest, *(None, "organic", "com.example.mail", None, 1)[len(rest):])
@@ -103,9 +104,10 @@ def phone_db(folder, sessions, drafts=(), corrections=(), boards=None):
                          for event, label, word in key_presses(text if keys is None else keys)])
     for row_id, sid, mid, trigger, text in drafts:
         con.execute("INSERT INTO draft_commits VALUES (?, ?, NULL, ?, ?, ?)", (row_id, sid, mid, trigger, text))
-    for sid, kind, before, after, *outcome in corrections:
-        con.execute("INSERT INTO correction_events VALUES (?, 1, ?, ?, ?, ?)",
-                    (sid, kind, before, after, outcome[0] if outcome else "applied"))
+    for sid, kind, before, after, *rest in corrections:
+        outcome, in_doubt = (*rest, *("applied", None)[len(rest):])
+        con.execute("INSERT INTO correction_events VALUES (?, 1, ?, ?, ?, ?, ?)",
+                    (sid, kind, before, after, outcome, in_doubt and json.dumps(in_doubt)))
     con.commit()
     con.close()
     return db
@@ -312,7 +314,7 @@ class BackfillPersonalDictTest(unittest.TestCase):
                 (1, 10, "typed here", "a"),
                 # A reopened document: only the word typed into it counts, and the text breaks there.
                 (2, 20, "a long document opened again", "b", "long "),
-                # Swipes write without letter presses, and so does dictation, whose words the recognizer chose.
+                # Swipes and dictation write without letter presses; dictation's record names the word before it.
                 (3, 30, "hello swiped and dictated words", "c", "hello "),
                 # Typing erased, then a paste: the erased words vouch for nothing.
                 (4, 35, "pasted text", "f", "gone\b\b\b\b"),
@@ -324,11 +326,11 @@ class BackfillPersonalDictTest(unittest.TestCase):
                              (4, "voice_commit", "gone", "pasted text", "unverified")])
             docs, left_out = mod.mine_phone_telemetry(db)
         self.assertEqual([["typed", "here"], [None, "long", None, None, None],
-                          ["hello", "swiped", None, None, None]], [typed.doc[1] for typed in docs])
+                          ["hello", "swiped", "and", "dictated", "words"]], [typed.doc[1] for typed in docs])
         self.assertEqual({"no_session": {"texts": 1, "words": 4}, "practice_or_number_field": {"texts": 2, "words": 6},
                           "spans_the_window": {"texts": 0, "words": 0},
                           "nothing_the_keyboard_wrote": {"texts": 1, "words": 2},
-                          "words_the_keyboard_did_not_write": {"texts": 2, "words": 7}}, left_out)
+                          "words_the_keyboard_did_not_write": {"texts": 1, "words": 4}}, left_out)
 
     def test_sessions_of_schema_9_count_what_was_typed_in_them_once(self):
         """In the phone's own tables, with the rows the app writes when a message is sent and when a session ends."""
@@ -414,7 +416,7 @@ class BackfillPersonalDictTest(unittest.TestCase):
         for session in fixture["sessions"]:
             sid = session["id"]
             sessions.append((sid, sid * 10, None, None, session["events"] if "events" in session else session["keys"]))
-            corrections += [(sid, kind, None, after, outcome) for kind, after, outcome in session["writes"]]
+            corrections += [(sid, kind, None, *written) for kind, *written in session["writes"]]
             for text in session["texts"]:
                 drafts.append((len(drafts) + 1, sid, text["message"], "draft", text["text"]))
                 if "kept" in text:

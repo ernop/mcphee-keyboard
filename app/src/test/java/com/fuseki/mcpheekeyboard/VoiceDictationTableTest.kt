@@ -128,8 +128,7 @@ class VoiceDictationTableTest {
         assertEquals(listOf(9), TelemetrySchema.steps.filter { VoiceDictationTable.CREATE in it.statements }.map { it.version })
         assertTrue(VoiceDictationTable.CREATE.startsWith("CREATE TABLE IF NOT EXISTS voice_dictations ("))
         // Version 11 adds the last ones, and a dictation recorded before it says that nothing is known of them.
-        val added = TelemetrySchema.steps.single { it.version == 11 }.columns
-        assertEquals(setOf(VoiceDictationTable.NAME), added.map { it.table }.toSet())
+        val added = TelemetrySchema.steps.single { it.version == 11 }.columns.filter { it.table == VoiceDictationTable.NAME }
         assertEquals(declared.entries.toList().takeLast(added.size).map { "${it.key} ${it.value}" }, added.map { it.definition })
     }
 }

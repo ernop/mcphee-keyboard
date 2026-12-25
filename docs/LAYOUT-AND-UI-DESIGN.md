@@ -166,17 +166,16 @@ suggestion row, and shows notices and errors on its status line.
   so and opens no other.
 - **The user's words** go to the recognizer each time it opens, so that it can tell them from similar ones. In
   this order (`DictationWordPicker`): unusual words of the dictation so far and of the field's text, those nearest
-  to the cursor first; words that the user put in the place of dictated ones, the newest first; saved words; words
-  learned from the user's typing, the most used first. Common words stay out, also those that are a name as well.
+  to the cursor first; words that the user put in the place of dictated ones, the newest first; saved words; learned
+  words and those the user typed in three texts, the most used first. Common words stay out, also those that are a name as well.
   Contacts' names are not on the list; the recognizer is asked to look them up itself. The text of a password,
   number or no-learning field gives none. A recognizer whose app has permission to use the internet gets no list,
   and Android is asked about that each time.
 - **Words put in for dictated ones** are read from the recording (`PersonalTypingModel.mendedWords`): what stands
   between two dictated words where others are gone, whether typed, picked or made by changing letters. The model is
   built again as soon as such a text is recorded, so the next dictation knows them.
-- **Learning:** dictated words teach the keyboard nothing, because the recognizer chose them and may have misheard.
-  The exceptions are words that are the user's already, saved or learned from typing, and what the user typed or
-  picked in the place of a dictated word ([KEYBOARD-VOCABULARY.md](KEYBOARD-VOCABULARY.md)).
+- **Learning:** dictated words teach the keyboard like typed ones, except unconfirmed ones, which may be misheard. The
+  `voice_commit` row in the recording says which these were (`words_in_doubt`).
 - **What it knows about each word:** from Android 14 on the recognizer is asked how sure it is of each word, from 1
   to 5, and when the word began. A finished piece can also say which stretches of it could be read another way
   (`HeardSpeech.kt`). The deck shows none of this. What the recognizer does not say is unknown, which is neither

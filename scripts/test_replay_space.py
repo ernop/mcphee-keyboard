@@ -676,13 +676,19 @@ class WhatTheKeyboardRememberedTest(RecordingTest):
         self.assertEqual({1}, {row["session"] for part in (records.keys, records.writes, records.texts) for _, row in part})
         self.assertEqual((8, 1, 2, 1), tuple(map(len, (records.keys, records.writes, records.texts, records.corrections))))
 
-    def test_dictated_words_are_told_apart_from_those_the_user_wrote(self):
+    def test_a_dictated_word_counts_unless_the_recognizer_never_finished_it(self):
+        def dictate(words, **row):
+            self.phone._add("correction_events", session_id=self.phone.session, ts_ms=self.phone.now, kind="voice_commit",
+                            before_word="the", after_word=words, outcome="applied", **row)
         self.phone.open().type("teh ").corrects("teh", "the")
-        self.phone._add("correction_events", session_id=self.phone.session, ts_ms=self.phone.now, kind="voice_commit",
-                        before_word="the", after_word="store bricks", outcome="applied")
+        dictate("store bricks")
+        self.phone.con.commit()
+        self.assertEqual(["the", "store bricks"], [row["word"] for _, row in replay.own_records(self.phone.path).writes])
+        self.phone.con.execute("ALTER TABLE correction_events ADD COLUMN words_in_doubt")
+        dictate("came by store  bricks today", words_in_doubt="[2, 3]")
         self.phone.close()
-        self.assertEqual([("the", False), ("store bricks", True)],
-                         [(row["word"], row.get("dictated", False)) for _, row in replay.own_records(self.phone.path).writes])
+        self.assertEqual(["the", "store bricks", "came by today"],
+                         [row["word"] for _, row in replay.own_records(self.phone.path).writes])
 
     def test_the_layouts_fall_into_three_families(self):
         for layout in (None, "qwerty_nav", "compact_16_astra", "merge_06"):

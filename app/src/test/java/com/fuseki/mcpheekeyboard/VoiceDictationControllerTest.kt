@@ -183,7 +183,7 @@ class VoiceDictationControllerTest {
                 val expected = earlier.map { VoiceSegment(it) } + VoiceSegment(tail, confirmed = false)
                 assertEquals("$name after $earlier", expected, bench.now.segments)
                 assertEquals("$name: saved with its mark", bench.now.draft, bench.snapshots.last().persistableDraft)
-                assertEquals("$name: marked words", 3, bench.now.draft.unconfirmedWords)
+                assertEquals("$name: marked words", 3, bench.now.draft.unconfirmedPlaces.size)
                 assertTrue("$name: nothing inserted unasked", bench.inserted.isEmpty())
                 assertTrue("$name: the deck stays", bench.ends.isEmpty())
             }
@@ -225,7 +225,7 @@ class VoiceDictationControllerTest {
         val kept = held()
         kept.controller.stop()
         assertEquals(listOf("Meet at noon. Bring the"), kept.insertedTexts)
-        assertEquals(2, kept.inserted.single().draft.unconfirmedWords)
+        assertEquals(2, kept.inserted.single().draft.unconfirmedPlaces.size)
 
         val dropped = held()
         assertTrue(dropped.controller.undoLastSegment())
@@ -278,7 +278,7 @@ class VoiceDictationControllerTest {
         bench.controller.stop()
         bench.mic.final("and the rest")
         assertEquals(listOf("half heard and the rest"), bench.insertedTexts)
-        assertEquals(2, bench.inserted.single().draft.unconfirmedWords)
+        assertEquals(2, bench.inserted.single().draft.unconfirmedPlaces.size)
 
         // From a still deck the marks are in view, so Insert takes the tail along.
         val paused = Bench().listening()
@@ -809,7 +809,7 @@ class VoiceDictationControllerTest {
         assertTrue("the session has not ended yet", bench.inserted.isEmpty())
         bench.mic.listener.onEndOfSegmentedSession()
         assertEquals(listOf("We met Anna. It rained. Then we left."), bench.insertedTexts)
-        assertEquals(0, bench.inserted.single().draft.unconfirmedWords)
+        assertEquals(0, bench.inserted.single().draft.unconfirmedPlaces.size)
         assertEquals("one recognizer for the whole dictation", 1 to 0, bench.mics.size to bench.inserted.single().restartCount)
 
         // Whatever the recognizer still says is not said twice.
@@ -1037,7 +1037,7 @@ class VoiceDictationControllerTest {
         assertNull("no unsent draft waits", store.draft)
         val bench = Bench().keepIn(store).listening()
         assertTrue(bench.controller.showPaused(store.lastDictation!!.toSegments(), VoiceDraftOrigin.LAST_DICTATION, timing = null))
-        assertEquals("the words Cancel cut short are marked as such", 10, bench.now.draft.unconfirmedWords)
+        assertEquals("the words Cancel cut short are marked as such", 10, bench.now.draft.unconfirmedPlaces.size)
         bench.controller.stop()
         assertEquals(150, bench.inserted.single().wordCount)
         assertEquals(sentences.joinToString(" ").lowercase(), bench.insertedTexts.single().lowercase())

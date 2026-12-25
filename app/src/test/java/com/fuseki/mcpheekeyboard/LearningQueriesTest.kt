@@ -19,6 +19,20 @@ class LearningQueriesTest {
 
     private val json = Json { prettyPrint = true }
 
+    /** The store itself needs a phone. WrittenWordsTest: what the model makes of a row. */
+    @Test
+    fun theStoreHandsEveryWrittenTextToTheModel() {
+        val building = ServiceSource.main.resolve("telemetry/TelemetryStore.kt").readText()
+            .substringAfter("fun computePersonalTypingModel(").substringBefore("return builder.build()")
+        assertTrue(
+            """
+            |        db.rawQuery(learning.writtenTexts, null).use { cursor ->
+            |            while (cursor.moveToNext()) builder.addWrittenText { cursor.getString(cursor.getColumnIndexOrThrow(it)) }
+            |        }
+            """.trimMargin() in building,
+        )
+    }
+
     @Test
     fun theCheckedInQueriesAreTheOnesThePhoneRuns() {
         val queries = LearningQueries(ownPackage = "com.fuseki.mcpheekeyboard")
@@ -28,6 +42,7 @@ class LearningQueriesTest {
             mapOf(
                 "organic_session" to JsonPrimitive(queries.organicSession("s")),
                 "field_texts" to JsonPrimitive(queries.fieldTexts),
+                "written_texts" to JsonPrimitive(queries.writtenTexts),
                 "corrections" to JsonPrimitive(queries.corrections),
             ),
         )

@@ -39,8 +39,8 @@ class PracticeIsolationTest {
         assertEquals(setOf("LearningQueries.kt"), tests.keys)
         assertEquals(1, Regex("""COALESCE\([^)]*session_origin""").findAll(tests.values.single()).count())
         fun uses(file: String) = Regex("""\borganicSession\((?!alias)""").findAll(telemetry.getValue(file)).count()
-        assertEquals("layout statistics, calibration, keys and corrections that wrote words", 5, uses("TelemetryStore.kt"))
-        assertEquals("drafts, final texts, corrections", 3, uses("LearningQueries.kt"))
+        assertEquals("layout statistics, calibration and keys", 4, uses("TelemetryStore.kt"))
+        assertEquals("drafts, final texts, corrections and those that wrote words", 4, uses("LearningQueries.kt"))
     }
 
     @Test

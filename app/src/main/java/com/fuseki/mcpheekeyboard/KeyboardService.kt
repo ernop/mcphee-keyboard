@@ -1602,6 +1602,7 @@ class KeyboardService :
         outcome: String = "applied",
         errorCode: String? = null,
         verdict: RuleVerdict? = null,
+        wordsInDoubt: List<Int>? = null,
     ) {
         if (!shouldRecordTelemetry()) return
         if (!telemetrySessionOpen) openTelemetrySessionIfNeeded()
@@ -1627,6 +1628,7 @@ class KeyboardService :
             touchAdaptMode = prefsStore.touchAdaptMode.id,
             numberRow = prefsStore.numberRowEnabled,
             verdict = verdict,
+            wordsInDoubt = wordsInDoubt,
         )
     }
 
@@ -3988,6 +3990,7 @@ class KeyboardService :
             contextAfter = after,
             outcome = outcome.code,
             errorCode = outcome.errorCode,
+            wordsInDoubt = finished.draft.unconfirmedPlaces,
         )
         editSession.afterWrite(outcome.editorAccepted)
         if (outcome != TextEditPlanner.ReplacementOutcome.APPLIED) {
@@ -5685,7 +5688,6 @@ class KeyboardService :
                             ignoredWords = knowledge.ignoredWords,
                             contactNames = knowledge.contactNames.values,
                         ),
-                        savedWords = knowledge.customWords.keys,
                         typedElsewhere = knowledge.typedCounts,
                     )
                 } catch (ce: CancellationException) {

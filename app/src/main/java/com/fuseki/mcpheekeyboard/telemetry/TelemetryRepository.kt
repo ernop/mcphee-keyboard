@@ -344,6 +344,7 @@ class TelemetryRepository private constructor(context: Context) {
         touchAdaptMode: String? = null,
         numberRow: Boolean? = null,
         verdict: RuleVerdict?,
+        wordsInDoubt: List<Int>?,
     ) {
         val offeredSnap = if (offered.isEmpty()) emptyList() else ArrayList(offered)
         val trimmedBefore = contextBefore?.takeLast(MAX_CONTEXT_CHARS)
@@ -372,6 +373,7 @@ class TelemetryRepository private constructor(context: Context) {
                 eventMonoMs = eventMonoMs,
                 messageId = messageId,
                 ruleJson = verdict?.let { Json.encodeToString(it) },
+                wordsInDoubt = wordsInDoubt?.let { Json.encodeToString(it) },
             )
             if (kind == PersonalTypingModel.DICTATED_KIND) dictatedMessageId = messageId
         }
@@ -641,11 +643,10 @@ class TelemetryRepository private constructor(context: Context) {
 
     suspend fun loadPersonalTypingModel(
         isVerifiedWord: (String) -> Boolean,
-        savedWords: Set<String>,
         typedElsewhere: TypedCounts,
     ): PersonalTypingModel = withContext(Dispatchers.IO) {
         try {
-            store.computePersonalTypingModel(isVerifiedWord, savedWords, typedElsewhere)
+            store.computePersonalTypingModel(isVerifiedWord, typedElsewhere)
         } catch (ce: CancellationException) {
             throw ce
         } catch (err: Throwable) {

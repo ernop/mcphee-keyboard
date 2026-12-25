@@ -2,6 +2,7 @@ package com.fuseki.mcpheekeyboard
 
 import com.fuseki.mcpheekeyboard.mcphee.McPheeSpec
 import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
+import com.fuseki.mcpheekeyboard.telemetry.addWrittenText
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.jsonArray
@@ -33,12 +34,12 @@ class WrittenWordsTest {
                     builder.addKeyEvent(sid, row[0]!!, row[1], row[2])
                 }
             }
-            for (write in session.getValue("writes").jsonArray.map { w -> w.jsonArray.map { it.jsonPrimitive.content } }) {
-                val (kind, after, outcome) = write
-                // As TelemetryStore reads them.
-                if (outcome != "applied") continue
-                if (kind == PersonalTypingModel.DICTATED_KIND) builder.addDictation(sid, after, before = null, after = null)
-                if (kind in PersonalTypingModel.WRITTEN_KINDS) builder.addWrite(sid, after)
+            for (write in session.getValue("writes").jsonArray.map { it.jsonArray }) {
+                val (kind, after, outcome) = write.take(3).map { it.jsonPrimitive.content }
+                // As LearningQueries.writtenTexts selects them.
+                if (kind in PersonalTypingModel.WRITTEN_KINDS && outcome == "applied") {
+                    builder.addWrittenText(writtenText(sid, kind, after, inDoubt = write.getOrNull(3)?.toString())::getValue)
+                }
             }
             for (text in session.getValue("texts").jsonArray.map { it.jsonObject }) {
                 val message = text.getValue("message").jsonPrimitive.content
@@ -77,6 +78,13 @@ class WrittenWordsTest {
         }
     }
 
+    /** A row of [com.fuseki.mcpheekeyboard.telemetry.LearningQueries.writtenTexts]. */
+    private fun writtenText(sid: Long, kind: String, text: String, inDoubt: String? = null, before: String? = null, after: String? = null) =
+        mapOf(
+            "session_id" to "$sid", "kind" to kind, "after_word" to text, "words_in_doubt" to inDoubt,
+            "context_before" to before, "context_after" to after,
+        )
+
     private fun tokens(text: String) =
         PersonalTypingModel.extractCleanTokensWithSurface(text, McPheeSpec.get().coreExclusionRegex)
 
@@ -98,62 +106,76 @@ class WrittenWordsTest {
         assertEquals(4, typed.uses("notes"))
     }
 
-    /** Texts of one session each: what was typed before the dictated words. */
-    private fun PersonalTypingModel.Builder.dictateAfter(typed: String, said: String, sid: Long) {
+    /** A text of session [sid]: [typed], then the dictated words [said]. */
+    private fun PersonalTypingModel.Builder.dictateAfter(typed: String, said: String, sid: Long, inDoubt: List<Int> = emptyList()) {
         pressKeys(sid, typed)
-        addDictation(sid, said, before = typed, after = "")
+        addDictation(sid, said, inDoubt, before = typed, after = "")
         addSessionText(typed + said, sid)
     }
 
+    /** Everything that the row of words, Space and swipes read of a model about [words]. */
+    private fun PersonalTypingModel.about(words: List<String>): List<Any> = listOf(
+        words.map { it to uses(it) }, words.map { a -> words.map { b -> bigramCount(a, b) } }, words.map { topNextWords(it, limit = 9) },
+        learnedWords, words.map { displayForLearnedWord(it) }, sessionCount, totalTokens,
+    )
+
     @Test
-    fun aDictatedWordChangesNoCount() {
-        fun model(said: String?) = PersonalTypingModel.Builder { it != "zorbix" }.apply {
+    fun aDictatedWordCountsLikeATypedOne() {
+        fun model(dictated: Boolean) = PersonalTypingModel.Builder { it != "zorbix" }.apply {
             for (sid in 1L..5L) {
-                if (said != null) dictateAfter("we met ", said, sid) else {
-                    pressKeys(sid, "we met ")
-                    addSessionText("we met ", sid)
+                val said = "their Zorbix ${if (sid % 2 == 0L) "today" else "there"}. We met "
+                if (dictated) dictateAfter("we met ", said, sid) else {
+                    pressKeys(sid, "we met $said")
+                    addSessionText("we met $said", sid)
                 }
             }
         }.build()
-        // As often as a word has to be typed to be learned, and in different sentences.
-        val typed = model(said = null)
-        val dictated = model(said = "their zorbix today. We met zorbix there")
-        assertEquals(emptySet<String>(), dictated.learnedWords)
-        assertEquals(typed.usedAtLeast(1), dictated.usedAtLeast(1))
-        for (word in listOf("we", "met", "their", "zorbix", "today", "there")) assertEquals(word, typed.uses(word), dictated.uses(word))
-        assertEquals(listOf(10, 5), listOf(dictated.totalTokens, dictated.uses("met")))
-        assertEquals(typed.sessionCount, dictated.sessionCount)
-        assertEquals(typed.wordsOfSeveralTexts, dictated.wordsOfSeveralTexts)
-        assertEquals(listOf("met"), dictated.topNextWords("we", limit = 9))
-        assertEquals(emptyList<String>(), dictated.topNextWords("met", limit = 9) + dictated.topNextWords("their", limit = 9))
-
-        val onlyDictated = PersonalTypingModel.Builder { true }.apply { dictateAfter("", "nobody typed this", 1L) }.build()
-        assertEquals(listOf(0, 0), listOf(onlyDictated.totalTokens, onlyDictated.sessionCount))
+        val words = listOf("", "we", "met", "their", "zorbix", "today", "there")
+        assertEquals(model(dictated = false).about(words), model(dictated = true).about(words))
+        // The list for the recognizer has the words it did not have to find by itself.
+        assertEquals(listOf("met", "we", "their", "zorbix", "there"), model(dictated = false).wordsOfSeveralTexts)
+        assertEquals(listOf("met", "we", "zorbix"), model(dictated = true).wordsOfSeveralTexts)
     }
 
     @Test
-    fun aDictatedWordCountsWhereItIsTheUsersAlready() {
-        val saved = PersonalTypingModel.Builder { true }.apply {
-            addSavedWords(setOf("quasnir"))
-            dictateAfter("we met ", "Quasnir and Quasnir again", 1L)
-        }.build()
-        assertEquals(listOf(2, 0, 0), listOf("quasnir", "and", "again").map(saved::uses))
-        assertEquals("the word before was typed", 1, saved.bigramCount("met", "quasnir"))
-        assertEquals("the word before was not", 0, saved.bigramCount("and", "quasnir"))
-
-        fun learned(typedIn: LongRange, dictatedIn: LongRange) = PersonalTypingModel.Builder { it != "zorbix" }.apply {
-            for (sid in typedIn) {
-                pressKeys(sid, "the zorbix ${if (sid % 2 == 0L) "came" else "went"} ")
-                addSessionText("the zorbix ${if (sid % 2 == 0L) "came" else "went"}", sid)
+    fun aDictatedWordThatTheRecognizerNeverFinishedTeachesNothing() {
+        fun model(dictated: Boolean) = PersonalTypingModel.Builder { it != "zorbix" }.apply {
+            for (sid in 1L..5L) {
+                val said = "their zorbix, ${if (sid % 2 == 0L) "today" else "there"} again"
+                if (dictated) dictateAfter("we met ", said, sid, inDoubt = listOf(0, 1)) else {
+                    // The same words in doubt pasted: the keyboard did not write them.
+                    pressKeys(sid, "we met [their zorbix, ]${said.substringAfter(", ")} ")
+                    addSessionText("we met $said", sid)
+                }
             }
-            for (sid in dictatedIn) dictateAfter("we met ", "a zorbix", sid)
         }.build()
-        val known = learned(typedIn = 1L..3L, dictatedIn = 4L..5L)
-        assertEquals(setOf("zorbix"), known.learnedWords)
-        assertEquals("typed in three texts and dictated in two", 5, known.uses("zorbix"))
-        val unknown = learned(typedIn = 1L..2L, dictatedIn = 3L..9L)
-        assertEquals("dictation does not make a word the user's", emptySet<String>(), unknown.learnedWords)
-        assertEquals(0, unknown.uses("zorbix"))
+        val words = listOf("", "we", "met", "their", "zorbix", "today", "there", "again")
+        val dictated = model(dictated = true)
+        assertEquals(model(dictated = false).about(words), dictated.about(words))
+        assertEquals(listOf(0, 0, 5), listOf("their", "zorbix", "again").map(dictated::uses))
+        assertEquals(emptySet<String>(), dictated.learnedWords)
+
+        val nothingFinished = PersonalTypingModel.Builder { true }.apply { dictateAfter("", "nobody said this", 1L, inDoubt = listOf(0, 1, 2)) }.build()
+        assertEquals(listOf(0, 0), listOf(nothingFinished.totalTokens, nothingFinished.sessionCount))
+    }
+
+    @Test
+    fun aRecordedDictationReachesTheModelWithEverythingItSays() {
+        fun model(vararg rows: Map<String, String?>) = PersonalTypingModel.Builder { true }.apply {
+            rows.forEach { addWrittenText(it::getValue) }
+            // What was put in at the end of a dictation is known only where nothing stood after it.
+            addSessionText("we met the zorbix", 1L)
+        }.build()
+        val said = "we met the bricks"
+        val atTheEnd = model(writtenText(1L, "voice_commit", said, before = "so ", after = ""))
+        assertEquals(listOf("zorbix"), atTheEnd.mendedWords)
+        assertEquals(listOf(1, 1, 1, 0), listOf("we", "met", "the", "zorbix").map(atTheEnd::uses))
+        assertEquals(emptyList<String>(), model(writtenText(1L, "voice_commit", said, before = "", after = " so")).mendedWords)
+        assertEquals("a row of an older build", emptyList<String>(), model(writtenText(1L, "voice_commit", said)).mendedWords)
+        val inDoubt = model(writtenText(1L, "voice_commit", said, inDoubt = "[1,3]", before = "", after = ""))
+        assertEquals(listOf(1, 0, 1), listOf("we", "met", "the").map(inDoubt::uses))
+        assertEquals("mended", listOf("zorbix"), inDoubt.mendedWords)
+        assertEquals("a correction is no dictation", emptyList<String>(), model(writtenText(1L, "auto_correct", said, before = "", after = "")).mendedWords)
     }
 
     @Test

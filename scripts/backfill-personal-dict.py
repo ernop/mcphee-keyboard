@@ -456,14 +456,13 @@ class TypedDoc(NamedTuple):
 Window = Tuple[int, int]
 ALL_TIME: Window = (0, 2**62)
 
-# Corrections whose `after_word` is text the keyboard wrote into the field for what the user pressed. A
-# whole-field fix records only the start of the field, and an undo no text, so neither is one. Nor is
-# dictation: the recognizer chose its words, and a misheard one looks like any other. The phone's model
+# Corrections whose `after_word` is text the keyboard wrote into the field. A whole-field fix
+# records only the start of the field, and an undo no text, so neither is one. The phone's model
 # reads the same list (`PersonalTypingModel.WRITTEN_KINDS`).
 WRITTEN_KINDS = ("auto_correct", "auto_correct_reverted", "tap_suggestion_accepted", "swipe_commit", "swipe_reverted",
                  "swipe_alt_accepted", "backward_fix_accepted", "backward_alt_accepted", "suggestion_reverted",
                  "next_word_accepted", "issue_chip_accepted", "panel_fix_accepted", "word_capitalized",
-                 "capitalize_reverted", "cross_space_merge", "synonym_chosen", "synonym_ai_chosen")
+                 "capitalize_reverted", "cross_space_merge", "synonym_chosen", "synonym_ai_chosen", "voice_commit")
 
 # Key events that type or erase one character before the caret, each with the editor's word before
 # the caret as the keyboard last knew it (`active_word_before`); key events that change the field or
@@ -598,9 +597,16 @@ class TypedTokens:
             self._restart()
 
 
+def counted_text(row: sqlite3.Row) -> str:
+    """What a row of `WRITTEN_KINDS` wrote, without the words of a dictation that the recognizer never finished: they
+    may be misheard, and teach nothing. `words_in_doubt` has their places among what spaces separate, from schema v11 on."""
+    in_doubt = json.loads(row["words_in_doubt"] or "[]") if "words_in_doubt" in row.keys() else []
+    return " ".join(word for place, word in enumerate(row["after_word"].split()) if place not in in_doubt)
+
+
 def written_words(con: sqlite3.Connection) -> Dict[int, Counter[str]]:
-    """Per phone session, how many times the keyboard itself wrote each word for the user: the tokens its
-    presses typed (`TypedTokens`), and what corrections and swipes wrote."""
+    """Per phone session, how many times the keyboard itself wrote each word: the tokens its presses
+    typed (`TypedTokens`), and what corrections, swipes and dictation wrote (`counted_text`)."""
     out: Dict[int, Counter[str]] = collections.defaultdict(collections.Counter)
     typed: Dict[int, TypedTokens] = {}
     events = PRESS_EVENTS + EDIT_EVENTS + DOUBT_EVENTS
@@ -621,10 +627,12 @@ def written_words(con: sqlite3.Connection) -> Dict[int, Counter[str]]:
     for tokens in typed.values():
         tokens.end_token()
     marks = ",".join("?" * len(WRITTEN_KINDS))
-    for sid, after in con.execute(
-            "SELECT session_id, after_word FROM correction_events WHERE after_word IS NOT NULL "
+    writes = con.cursor()
+    writes.row_factory = sqlite3.Row
+    for row in writes.execute(
+            "SELECT * FROM correction_events WHERE after_word IS NOT NULL "
             f"AND COALESCE(outcome, 'applied') = 'applied' AND kind IN ({marks})", WRITTEN_KINDS):
-        out[sid].update(word_keys(after))
+        out[row["session_id"]].update(word_keys(counted_text(row)))
     return out
 
 

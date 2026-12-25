@@ -44,7 +44,7 @@ class DictationWordsTest {
         val model = model {
             // Twice over a dictated word, the later one last.
             for ((sid, meant) in listOf(1L to "Plimrose", 2L to "vantor")) {
-                addDictation(sid, "we saw the other one today", before = "", after = "")
+                addDictation(sid, "we saw the other one today", inDoubt = emptyList(), before = "", after = "")
                 pressKeys(sid, "$meant ")
                 addSessionText("we saw the $meant one today", sid)
             }
@@ -73,7 +73,7 @@ class DictationWordsTest {
     @Test
     fun aWordStandsOnceWhereItComesFirstAndAsSaved() {
         val model = model {
-            addDictation(1L, "we saw the other one today", before = "", after = "")
+            addDictation(1L, "we saw the other one today", inDoubt = emptyList(), before = "", after = "")
             pressKeys(1L, "zindle ")
             addSessionText("we saw the zindle one today", 1L)
         }
@@ -124,7 +124,7 @@ class DictationWordsTest {
     fun aRemovedOrIgnoredWordIsNotOffered() {
         val model = model {
             addThreeUses("korvel", "zindle")
-            addDictation(1L, "we saw the other one today", before = "", after = "")
+            addDictation(1L, "we saw the other one today", inDoubt = emptyList(), before = "", after = "")
             pressKeys(1L, "quasnir ")
             addSessionText("we saw the quasnir one today", 1L)
         }
@@ -180,7 +180,7 @@ class DictationWordsTest {
 
     /** [said] was inserted between [before] and [after]; then [typed] came by taps, and the text ended as [text]. */
     private fun mended(said: String, typed: String, text: String, before: String? = "", after: String? = ""): List<String> = model {
-        addDictation(1L, said, before, after)
+        addDictation(1L, said, emptyList(), before, after)
         pressKeys(1L, "$typed ")
         addSessionText(text, 1L)
     }.mendedWords
@@ -218,8 +218,8 @@ class DictationWordsTest {
         assertEquals("a passage pasted over a word", emptyList<String>(), mended("we need the bricks today", "", "we need the korvel vantor zindle today"))
         assertEquals("half a word", emptyList<String>(), mended("we need the big old bricks today", "ller", "we need the Müller today"))
         val saidAgain = model {
-            addDictation(1L, "we need the store bricks", "", "")
-            addDictation(1L, "zorbix", "we need the ", "")
+            addDictation(1L, "we need the store bricks", emptyList(), "", "")
+            addDictation(1L, "zorbix", emptyList(), "we need the ", "")
             addSessionText("we need the zorbix", 1L)
         }
         assertEquals("said again, not typed", emptyList<String>(), saidAgain.mendedWords)
@@ -228,7 +228,7 @@ class DictationWordsTest {
     @Test
     fun aMessageThatGoesOnInAnotherSessionIsReadAsOne() {
         val model = model {
-            addDictation(1L, "ask quiz near about it", "", "")
+            addDictation(1L, "ask quiz near about it", emptyList(), "", "")
             addSessionText("ask quiz near about it", 1L, messageId = "m")
             pressKeys(2L, "Quasnir ")
             addSessionText("ask Quasnir about it", 2L, messageId = "m")

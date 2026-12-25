@@ -204,7 +204,7 @@ class Records(NamedTuple):
     """What the keyboard reads of its own records to learn from, each list oldest first with the time of
     every row."""
     keys: List[Tuple[int, dict]]
-    writes: List[Tuple[int, dict]]  # the words that corrections wrote, and those of a recognizer
+    writes: List[Tuple[int, dict]]  # the words that corrections wrote
     texts: List[Tuple[int, dict]]
     corrections: List[Tuple[int, dict]]
     tapped: List[Tuple[int, str, str, bool]]  # (first time, layout, letter, on a merged key)
@@ -228,13 +228,12 @@ def own_records(phone_db: Path) -> Records:
                               "word": k["active_word_before"]})
                 for k in con.execute(f"SELECT k.* FROM key_events k JOIN typing_sessions s ON s.id = k.session_id "
                                      f"WHERE k.event_type IN ({marks(events)}) AND {organic} ORDER BY k.ts_ms, k.id", events)]
-        text_kinds = (*backfill.WRITTEN_KINDS, "voice_commit")
-        writes = [(c["ts_ms"], {"session": c["session_id"], "word": c["after_word"],
-                                **({"dictated": True} if c["kind"] == "voice_commit" else {})})
+        writes = [(c["ts_ms"], {"session": c["session_id"], "word": backfill.counted_text(c)})
                   for c in con.execute(
                       f"SELECT c.* FROM correction_events c JOIN typing_sessions s ON s.id = c.session_id "
                       f"WHERE c.after_word IS NOT NULL AND COALESCE(c.outcome, 'applied') = 'applied' "
-                      f"AND c.kind IN ({marks(text_kinds)}) AND {organic} ORDER BY c.ts_ms, c.id", text_kinds)]
+                      f"AND c.kind IN ({marks(backfill.WRITTEN_KINDS)}) AND {organic} ORDER BY c.ts_ms, c.id",
+                      backfill.WRITTEN_KINDS)]
         # LearningQueries.fieldTexts: each draft, then the session's final text, written as it ended.
         texts = [(t["ts_ms"], {
             "session": t["session_id"], "source": t["source"], "message": t["message_id"], "text": t["text"],

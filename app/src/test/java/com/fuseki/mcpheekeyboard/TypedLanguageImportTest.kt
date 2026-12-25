@@ -120,7 +120,6 @@ class TypedLanguageImportTest {
         assertTrue("val knowledge = latestPersonalKnowledge" in rebuild)
         assertTrue("customWords = knowledge.customWords.values," in rebuild)
         assertTrue("contactNames = knowledge.contactNames.values," in rebuild)
-        assertTrue("savedWords = knowledge.customWords.keys," in rebuild)
         assertTrue("typedElsewhere = knowledge.typedCounts," in rebuild)
         assertFalse("suggester::isVerifiedWord" in rebuild)
         val collector = service.substringAfter("pkStore.state.collectLatest { snap ->").substringBefore("refreshTouchCalibrationAsync(force = true)")

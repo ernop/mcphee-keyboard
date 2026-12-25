@@ -161,7 +161,8 @@ object TelemetrySchema {
             number_row INTEGER,
             event_mono_ms INTEGER,
             message_id TEXT,
-            rule_json TEXT
+            rule_json TEXT,
+            words_in_doubt TEXT
         )
         """.trimIndent(),
     )
@@ -488,6 +489,7 @@ object TelemetrySchema {
             version = 11,
             // What the recognizer got, what it said about each word, and when it kept the user waiting.
             columns = listOf(
+                Column(TABLE_CORRECTION_EVENTS, "words_in_doubt TEXT"),
                 Column(VoiceDictationTable.NAME, "mic_open_ms INTEGER"),
                 Column(VoiceDictationTable.NAME, "early_ends INTEGER"),
                 Column(VoiceDictationTable.NAME, "early_closed_ms INTEGER"),
