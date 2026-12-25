@@ -6492,7 +6492,7 @@ class KeyboardService :
         }
 
         val hasMerged = KeyboardLayout.computeKeyGeometry(effectiveQwertyDesign()).hasMergedKeys
-        if (hasMerged) {
+        if (hasMerged || TapWordSuggester.isAmbiguousContractionWord(committedWord)) {
             val alts = suggestions.asSequence()
                 .filter { it.kind != TapSuggestion.Kind.COMPLETION && it.kind != TapSuggestion.Kind.SPLIT }
                 .map { it.word }
@@ -7377,6 +7377,7 @@ class KeyboardService :
         // The snapshots below are stale once the keyboard edits the field (a Writer rewrite, a paste).
         val editMark = fieldEdits.mark()
         val wordSnapshot = localShadow.activeWord().orEmpty()
+        val prefixClauseSnapshot = localShadow.textBeforeActiveWord()
         val beforeSuffixSnapshot = localShadow.bindingBeforeSuffix()
         val prevSnapshot = localPrevWord
         val caretSnapshot = if (expectedSelPos >= 0) expectedSelPos else null
@@ -7417,6 +7418,8 @@ class KeyboardService :
                     recentContextWords = ctxSnapshot,
                     maxResults = 4,
                     leadingCapsAreAutomatic = autoCapsSnapshot,
+                    prefixClause = prefixClauseSnapshot,
+                    grammarScorer = HarperGrammarBridge::scoreCandidatesIfLoaded,
                 )
                 if (!prevSnapshot.isNullOrEmpty()) {
                     suggester.suggestCrossSpaceMerge(prevSnapshot, wordSnapshot)?.let { merged ->
@@ -7544,8 +7547,9 @@ class KeyboardService :
                             null
                         }
                         val prefixLen = (effectiveBefore.length - slice.charsBeforeCursor).coerceAtLeast(0)
+                        val prefixClause = if (prefixLen > 0) effectiveBefore.substring(0, prefixLen) else ""
                         val mergedCtx = if (prefixLen > 0) {
-                            val beforeWords = TapWordSuggester.extractContextWords(effectiveBefore.substring(0, prefixLen))
+                            val beforeWords = TapWordSuggester.extractContextWords(prefixClause)
                             if (beforeWords.isEmpty()) ctxSnapshot else LinkedHashSet(ctxSnapshot).apply { addAll(beforeWords) }
                         } else {
                             ctxSnapshot
@@ -7559,6 +7563,8 @@ class KeyboardService :
                             recentContextWords = mergedCtx,
                             maxResults = 4,
                             leadingCapsAreAutomatic = autoCapsSnapshot,
+                            prefixClause = prefixClause,
+                            grammarScorer = HarperGrammarBridge::scoreCandidatesIfLoaded,
                         )
                         nextBinding = TextEditPlanner.ActiveSuggestionBinding(
                             sourceWord = slice.word,
@@ -8416,7 +8422,9 @@ class KeyboardService :
         private const val TAG = "KeyboardService"
         private const val ANALYZE_DEBOUNCE_MS = 450L
         private const val BOUNDARY_ANALYZE_DEBOUNCE_MS = 280L
-        private const val LOCAL_SUGGEST_DEBOUNCE_MS = 16L
+        // Zero artificial coalescing wait on local shadow taps: refreshJob?.cancel() already
+        // cancels stale jobs during rapid bursts, shaving 16 ms off every keystroke's strip render.
+        private const val LOCAL_SUGGEST_DEBOUNCE_MS = 0L
         private const val REFRESH_DEBOUNCE_MS = 60L
         private const val DELETE_REFRESH_DEBOUNCE_MS = 55L
         private const val TRANSIENT_NOTICE_MS = 2500L

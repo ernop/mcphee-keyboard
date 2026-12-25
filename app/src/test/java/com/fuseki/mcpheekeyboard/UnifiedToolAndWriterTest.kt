@@ -7,6 +7,7 @@ import com.fuseki.mcpheekeyboard.mcphee.McPheeIssue
 import com.fuseki.mcpheekeyboard.mcphee.McPheeOriginInfo
 import com.fuseki.mcpheekeyboard.mcphee.McPheeOriginReport
 import com.fuseki.mcpheekeyboard.mcphee.McPheeOriginSuggestion
+import com.fuseki.mcpheekeyboard.suggest.TapSuggestion
 import com.fuseki.mcpheekeyboard.telemetry.LayoutTelemetryStats
 import com.fuseki.mcpheekeyboard.ui.KeyboardChangerState
 import com.fuseki.mcpheekeyboard.ui.UnifiedToolAreaPlanner
@@ -227,5 +228,30 @@ class UnifiedToolAndWriterTest {
         assertEquals("ds", WritingSpanHighlighter.stepIssue(analysis, 12, +1)?.id)
         assertEquals("rep", WritingSpanHighlighter.stepIssue(analysis, 25, +1)?.id)
         assertEquals("ds", WritingSpanHighlighter.stepIssue(analysis, 0, -1)?.id)
+    }
+
+    @Test
+    fun mergedKeyRawUnknownChipsAreSuppressedWhenExactMergedReadingExists() {
+        val mergedMatches = listOf(
+            TapSuggestion("keyboard", autoCommit = true, kind = TapSuggestion.Kind.CORRECTION, isMergedExact = true),
+            TapSuggestion("keyboards", autoCommit = false, kind = TapSuggestion.Kind.COMPLETION, isMergedExact = false),
+            TapSuggestion("keyboarded", autoCommit = false, kind = TapSuggestion.Kind.COMPLETION, isMergedExact = false),
+            TapSuggestion("keyboarder", autoCommit = false, kind = TapSuggestion.Kind.COMPLETION, isMergedExact = false),
+        )
+        assertFalse(
+            "Merged-key gibberish like 'oehdoae' must not emit +add or cap chips when exact merged readings exist",
+            UnifiedToolAreaPlanner.shouldShowRawUnknownChips(activeWordIsUnknown = true, activeSuggestions = mergedMatches),
+        )
+        assertEquals(8, UnifiedToolAreaPlanner.suggestionChipPadHDp(mergedMatches))
+
+        val oovOnly = listOf(
+            TapSuggestion("kits", autoCommit = false, kind = TapSuggestion.Kind.CORRECTION, isMergedExact = false),
+        )
+        assertTrue(
+            "Genuinely unknown word with no exact merged reading must still show +add chip",
+            UnifiedToolAreaPlanner.shouldShowRawUnknownChips(activeWordIsUnknown = true, activeSuggestions = oovOnly),
+        )
+        assertEquals(12, UnifiedToolAreaPlanner.suggestionChipPadHDp(oovOnly))
+        assertFalse(UnifiedToolAreaPlanner.shouldShowRawUnknownChips(activeWordIsUnknown = false, activeSuggestions = oovOnly))
     }
 }

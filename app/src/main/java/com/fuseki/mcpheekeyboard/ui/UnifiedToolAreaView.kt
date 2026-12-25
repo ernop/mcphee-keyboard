@@ -87,6 +87,30 @@ object UnifiedToolAreaPlanner {
         )
     }
 
+    /**
+     * Suppresses raw `+ <gibberish>` and `↑X` capitalize chips when typing on a merged-key layout
+     * that already has exact merged-key dictionary readings (e.g. `oehdoae` -> `keyboard`).
+     * On unmerged layouts (`isMergedExact` always false) or genuinely OOV words with no exact
+     * merged-key match, raw unknown chips remain visible.
+     */
+    fun shouldShowRawUnknownChips(
+        activeWordIsUnknown: Boolean,
+        activeSuggestions: List<TapSuggestion>,
+    ): Boolean = activeWordIsUnknown && activeSuggestions.none { it.isMergedExact }
+
+    /**
+     * Chooses tighter horizontal chip padding when 4 long suggestions would otherwise clip off
+     * the lower-band viewport.
+     */
+    fun suggestionChipPadHDp(activeSuggestions: List<TapSuggestion>): Int {
+        val totalChars = activeSuggestions.sumOf { it.word.length }
+        return when {
+            activeSuggestions.size >= 4 && totalChars >= 26 -> 8
+            activeSuggestions.size >= 3 && totalChars >= 24 -> 9
+            else -> 12
+        }
+    }
+
     private fun issuePriority(category: McPheeIssueCategory): Int = when (category) {
         McPheeIssueCategory.SPELLING -> 0
         McPheeIssueCategory.GRAMMAR -> 1
@@ -950,13 +974,14 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
         updateDelWordEnabledState()
 
         // 2. Compute high-priority prediction count so unused Row 2 room fills cleanly with global fixes
+        val showRawUnknown = UnifiedToolAreaPlanner.shouldShowRawUnknownChips(activeWordIsUnknown, activeSuggestions)
         val predictionCount = when {
             fieldDisabledReason != null -> 0
             voiceActive -> 4
             swipeAlternatives.isNotEmpty() -> swipeAlternatives.size.coerceAtMost(4)
             curActive != null -> {
                 var c = activeSuggestions.size.coerceAtMost(4)
-                if (activeWordIsUnknown) c++
+                if (showRawUnknown) c++
                 if (crossSpaceMerge != null) c++
                 c += matchingSnippets.size.coerceAtMost(2)
                 c += matchingPhrases.size.coerceAtMost(2)
@@ -1182,7 +1207,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
                         listener?.onCrossSpaceMergeClicked(prevWord, currentWord, merged, boundGen)
                     }
                 }
-                if (activeWordIsUnknown) {
+                if (showRawUnknown) {
                     val alreadyQuoted = activeSuggestions.any { it.word == "\"$curActive\"" }
                     if (!alreadyQuoted) {
                         bindLower(
@@ -1197,9 +1222,10 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
                     }
                 }
 
-                val capLabel = if (activeWordIsUnknown) TextEditPlanner.capitalizeChipLabel(curActive) else null
+                val capLabel = if (showRawUnknown) TextEditPlanner.capitalizeChipLabel(curActive) else null
                 val titledWord = if (capLabel != null) curActive.replaceFirstChar { it.titlecase(Locale.US) } else null
                 val showCapChip = capLabel != null && activeSuggestions.take(2).none { it.word == titledWord }
+                val sugPadH = dp(UnifiedToolAreaPlanner.suggestionChipPadHDp(activeSuggestions))
 
                 val revIndices = activeSuggestions.indices.reversed().toList()
                 var capEmitted = false
@@ -1227,6 +1253,7 @@ class UnifiedToolAreaView(context: Context) : LinearLayout(context) {
                         bold = (idx == 0),
                         highlighted = isAutoTop,
                         strokeColor = if (!isAutoTop) keyBorderColor else null,
+                        padH = sugPadH,
                         onLongClick = { listener?.onLongPressSuggestionWord(sug.word) },
                     ) {
                         listener?.onActiveSuggestionClicked(sug, boundGen)

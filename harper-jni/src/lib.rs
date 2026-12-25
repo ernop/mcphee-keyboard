@@ -551,9 +551,28 @@ pub fn score_candidates(
         }
         score += (grammar_hits as f32) * 3.2;
 
+        // 1b. Run POS-based `its`/`it's` predicate check when suffix context is present.
+        if !suffix.is_empty() && trimmed.eq_ignore_ascii_case("its") {
+            let mut u16_map: Vec<usize> = Vec::with_capacity(source.len() + 1);
+            let mut u16_pos = 0usize;
+            for ch in source {
+                u16_map.push(u16_pos);
+                u16_pos += ch.len_utf16();
+            }
+            u16_map.push(u16_pos);
+            let mut its_lints = Vec::new();
+            add_pos_its_predicate_lints(&doc, &u16_map, &mut its_lints);
+            let cand_u16_s = u16_map[cand_char_start.min(source.len())];
+            let cand_u16_e = u16_map[cand_char_end.min(source.len())];
+            if its_lints.iter().any(|l| l.start < cand_u16_e && l.end > cand_u16_s) {
+                score += 2.6;
+            }
+        }
+
         // 2. Lexical feasibility (curated FST dictionary POS flags) + Brill UPOS transition check.
         if let Some(wi) = cand_word_pos {
             let cand_tok = &tokens[word_indices[wi]];
+            let cand_low = trimmed.to_ascii_lowercase();
             let cand_meta = cand_tok.kind.as_word().and_then(|m| m.as_ref());
             let cand_pos = cand_meta.and_then(|m| m.pos_tag);
             let has_lex_flags = cand_tok.kind.is_noun()
@@ -584,6 +603,35 @@ pub fn score_candidates(
             } else {
                 matches!(cand_pos, Some(UPOS::ADV))
             };
+            let cand_is_pron = if has_lex_flags {
+                cand_tok.kind.is_pronoun()
+            } else {
+                matches!(cand_pos, Some(UPOS::PRON))
+            };
+            let cand_is_det = if has_lex_flags {
+                cand_tok.kind.is_determiner()
+            } else {
+                matches!(cand_pos, Some(UPOS::DET))
+            };
+            let cand_is_num = matches!(cand_pos, Some(UPOS::NUM))
+                || matches!(
+                    cand_low.as_str(),
+                    "zero" | "one" | "two" | "three" | "four" | "five" | "six" | "seven"
+                        | "eight" | "nine" | "ten" | "eleven" | "twelve" | "hundred" | "thousand"
+                );
+            let cand_is_intj = matches!(cand_pos, Some(UPOS::INTJ))
+                || matches!(
+                    cand_low.as_str(),
+                    "wow" | "yeah" | "yes" | "no" | "okay" | "ok" | "hey" | "oh" | "whoa" | "man" | "god" | "nice" | "cool" | "great" | "really" | "right" | "sure"
+                );
+            let cand_is_pure_det = matches!(
+                cand_low.as_str(),
+                "a" | "an" | "the" | "my" | "your" | "our" | "their" | "his" | "her" | "its" | "every" | "each" | "another"
+            ) || (cand_is_det && !cand_is_noun && !cand_is_adj && !cand_is_pron);
+            let cand_is_pure_prep_or_conj = (cand_tok.kind.is_preposition() || cand_tok.kind.is_conjunction())
+                && !cand_is_noun
+                && !cand_is_adj
+                && !cand_is_num;
 
             let next_tok_opt = word_indices.get(wi + 1).map(|&ti| &tokens[ti]);
             let next_is_noun = next_tok_opt
@@ -593,75 +641,306 @@ pub fn score_candidates(
                 })
                 .unwrap_or(false);
 
-            if wi > 0 {
-                let prev_ti = word_indices[wi - 1];
-                let has_punct_between = tokens[prev_ti + 1..word_indices[wi]]
+            let prev_ti_opt = if wi > 0 { Some(word_indices[wi - 1]) } else { None };
+            let has_punct_between = prev_ti_opt
+                .map(|prev_ti| {
+                    tokens[prev_ti + 1..word_indices[wi]]
+                        .iter()
+                        .any(|t| t.kind.is_punctuation() || t.kind.is_newline())
+                })
+                .unwrap_or(true);
+            let prev_tok_opt = if !has_punct_between {
+                prev_ti_opt.map(|ti| &tokens[ti])
+            } else {
+                None
+            };
+            let prev_low = prev_tok_opt
+                .map(|t| t.get_str(source).to_ascii_lowercase())
+                .unwrap_or_default();
+            let prev_pos = prev_tok_opt.and_then(|t| t.kind.as_word().and_then(|m| m.as_ref()?.pos_tag));
+            let prev2_low = if wi >= 2 && !has_punct_between {
+                let p2_ti = word_indices[wi - 2];
+                let p1_ti = word_indices[wi - 1];
+                let p2_punct = tokens[p2_ti + 1..p1_ti]
                     .iter()
                     .any(|t| t.kind.is_punctuation() || t.kind.is_newline());
-                if !has_punct_between {
-                    let prev_tok = &tokens[prev_ti];
-                    let prev_low = prev_tok.get_str(source).to_ascii_lowercase();
-                    let prev_pos = prev_tok.kind.as_word().and_then(|m| m.as_ref()?.pos_tag);
+                if !p2_punct {
+                    tokens[p2_ti].get_str(source).to_ascii_lowercase()
+                } else {
+                    String::new()
+                }
+            } else {
+                String::new()
+            };
 
-                    // Determiners ("a", "an", "the", "this", "that", "these", "those", "my", "our", "your", "their", "his", "her", "every", "each", "some", "any", "no")
-                    let prev_is_det = matches!(
+            // 2a. Clause-aware scoring for high-frequency ambiguous contractions & standalone I/you.
+            let is_clause_start = prev_tok_opt.is_none();
+            let prev_is_clause_intro = is_clause_start
+                || matches!(
+                    prev_low.as_str(),
+                    "because" | "since" | "if" | "unless" | "though" | "although" | "while"
+                        | "until" | "til" | "so" | "but" | "and" | "or" | "that" | "now" | "then"
+                        | "think" | "know" | "hope" | "guess" | "believe" | "feel" | "find"
+                        | "mean" | "say" | "said" | "told" | "sure" | "glad" | "bet" | "wish"
+                        | "yeah" | "yes" | "no" | "ok" | "okay" | "well" | "wait" | "hey"
+                        | "maybe" | "probably" | "actually" | "honestly" | "hopefully"
+                        | "tomorrow" | "later" | "soon" | "tonight" | "otherwise"
+                );
+            let prev_is_poss_prep = matches!(
+                prev_low.as_str(),
+                "in" | "for" | "of" | "on" | "at" | "by" | "from" | "into" | "with" | "over"
+                    | "under" | "without" | "through" | "via" | "despite" | "against" | "about"
+                    | "the" | "a" | "an"
+            );
+
+            match cand_low.as_str() {
+                "it's" | "its" => {
+                    let is_contr = cand_low == "it's";
+                    if prev_is_poss_prep {
+                        score += if is_contr { 1.8 } else { -1.2 };
+                    } else if prev_is_clause_intro || matches!(prev_low.as_str(), "like" | "weird" | "nice" | "cool" | "crazy") {
+                        score += if is_contr { -1.2 } else { 1.4 };
+                    }
+                }
+                "i'll" | "ill" => {
+                    let is_contr = cand_low == "i'll";
+                    let prev_ill_literal = matches!(
+                        prev_low.as_str(),
+                        "am" | "is" | "was" | "were" | "be" | "been" | "being" | "feel" | "feels"
+                            | "felt" | "feeling" | "become" | "became" | "get" | "got" | "getting"
+                            | "fall" | "fell" | "fallen" | "very" | "quite" | "too" | "extremely"
+                            | "severely" | "mentally" | "terminally" | "critically" | "chronically"
+                            | "physically" | "seriously" | "the" | "an" | "a" | "my" | "your" | "his" | "her"
+                    );
+                    if prev_ill_literal {
+                        score += if is_contr { 2.0 } else { -1.4 };
+                    } else if prev_is_clause_intro || matches!(prev_low.as_str(), "after" | "when" | "once") {
+                        score += if is_contr { -0.9 } else { 1.4 };
+                    }
+                }
+                "i'd" | "id" => {
+                    let is_contr = cand_low == "i'd";
+                    let prev_id_literal = matches!(
+                        prev_low.as_str(),
+                        "the" | "a" | "an" | "my" | "your" | "his" | "her" | "our" | "their"
+                            | "this" | "each" | "every" | "any" | "no" | "same" | "new" | "old"
+                            | "valid" | "fake" | "real" | "unique" | "user" | "photo" | "caller"
+                            | "face" | "touch" | "session" | "message" | "event" | "account"
+                            | "tax" | "student" | "state" | "gov" | "government" | "apple"
+                            | "google" | "device" | "layout" | "card" | "number" | "by" | "with" | "for" | "of"
+                    );
+                    if prev_id_literal {
+                        score += if is_contr { 2.2 } else { -1.4 };
+                    } else if prev_is_clause_intro {
+                        if !is_contr { score += 1.8; }
+                    }
+                }
+                "let's" | "lets" => {
+                    let is_contr = cand_low == "let's";
+                    let prev_3sg = matches!(
+                        prev_low.as_str(),
+                        "he" | "she" | "it" | "this" | "which" | "who" | "what"
+                    ) || (prev_low == "that" && !matches!(prev2_low.as_str(), "think" | "know" | "hope" | "said" | "mean" | "sure" | "glad"))
+                        || prev_tok_opt
+                            .map(|t| {
+                                !prev_is_clause_intro
+                                    && t.kind.is_noun()
+                                    && !t.kind.is_plural_noun()
+                                    && !t.kind.is_preposition()
+                                    && !t.kind.is_conjunction()
+                            })
+                            .unwrap_or(false);
+                    if prev_3sg {
+                        score += if is_contr { 2.2 } else { -1.4 };
+                    } else if prev_is_clause_intro || matches!(prev_low.as_str(), "first" | "next" | "also") {
+                        score += if is_contr { -1.1 } else { 1.4 };
+                    }
+                }
+                "we're" | "were" => {
+                    let is_contr = cand_low == "we're";
+                    let prev_plural_subj = matches!(
+                        prev_low.as_str(),
+                        "we" | "they" | "you" | "there" | "who" | "which" | "all" | "both"
+                            | "many" | "some" | "few" | "these" | "those" | "people" | "things"
+                    ) || (prev_low == "that" && !matches!(prev2_low.as_str(), "think" | "know" | "hope" | "said" | "believe" | "feel" | "sure" | "glad" | "mean"))
+                        || prev_tok_opt.map(|t| t.kind.is_plural_noun()).unwrap_or(false);
+                    if prev_plural_subj {
+                        score += if is_contr { 2.0 } else { -1.4 };
+                    } else if prev_is_clause_intro {
+                        score += if is_contr { -1.2 } else { 1.4 };
+                    }
+                }
+                "we'll" | "well" => {
+                    let is_contr = cand_low == "we'll";
+                    let prev_well_literal = matches!(
+                        prev_low.as_str(),
+                        "as" | "very" | "pretty" | "quite" | "so" | "too" | "really" | "super"
+                            | "fairly" | "equally" | "how" | "the" | "a" | "an" | "do" | "does"
+                            | "did" | "doing" | "done" | "go" | "goes" | "went" | "gone" | "going"
+                            | "work" | "works" | "worked" | "working" | "feel" | "feels" | "felt"
+                            | "feeling" | "know" | "knows" | "knew" | "known" | "fit" | "fits"
+                            | "play" | "plays" | "played" | "sleep" | "slept" | "fare" | "fared"
+                            | "age" | "aged" | "hold" | "held" | "turn" | "turned" | "run" | "ran"
+                            | "written" | "made" | "built" | "designed" | "said" | "put"
+                    );
+                    let prev_well_contr = matches!(
+                        prev_low.as_str(),
+                        "tomorrow" | "later" | "soon" | "tonight" | "hopefully" | "maybe"
+                            | "then" | "otherwise" | "if" | "unless" | "once" | "when" | "until"
+                            | "til" | "think" | "hope" | "bet" | "guess" | "sure"
+                    );
+                    if prev_well_literal {
+                        score += if is_contr { 1.8 } else { -1.4 };
+                    } else if prev_well_contr {
+                        score += if is_contr { -1.0 } else { 1.2 };
+                    }
+                }
+                "i" | "you" => {
+                    let is_you = cand_low == "you";
+                    let prev_obj_you = matches!(
+                        prev_low.as_str(),
+                        "to" | "for" | "with" | "of" | "from" | "at" | "about" | "by" | "on"
+                            | "without" | "against" | "thank" | "thanks" | "tell" | "told" | "see"
+                            | "saw" | "give" | "gave" | "ask" | "asked" | "help" | "helped"
+                            | "miss" | "missed" | "love" | "loved" | "meet" | "met" | "call"
+                            | "called" | "text" | "email" | "send" | "sent" | "show" | "showed"
+                            | "let" | "are" | "were" | "hate" | "need" | "want" | "believe"
+                            | "trust" | "watch" | "hear" | "heard" | "wish" | "remind" | "join"
+                            | "visit" | "follow"
+                    );
+                    let prev_subj_i = matches!(prev_low.as_str(), "am" | "was");
+                    if prev_obj_you {
+                        score += if is_you { -2.0 } else { 2.0 };
+                    } else if prev_subj_i {
+                        score += if is_you { 2.0 } else { -2.0 };
+                    }
+                }
+                _ => {}
+            }
+
+            if prev_tok_opt.is_some() {
+                // `that` after epistemic verbs ("think that ...", "know that ...") introduces a clause, not a noun phrase.
+                let that_is_complementizer = prev_low == "that"
+                    && matches!(
+                        prev2_low.as_str(),
+                        "think" | "know" | "hope" | "believe" | "feel" | "said" | "say" | "told"
+                            | "mean" | "means" | "sure" | "glad" | "wish" | "see" | "saw" | "find"
+                            | "found" | "notice" | "noticed" | "realize" | "heard" | "guess" | "assume"
+                    );
+
+                // Determiners ("a", "an", "the", "this", "that", "these", "those", "my", "our", "your", "their", "his", "her", "every", "each", "some", "any", "no")
+                let prev_is_det = !that_is_complementizer
+                    && (matches!(
                         prev_low.as_str(),
                         "a" | "an" | "the" | "this" | "that" | "these" | "those"
                             | "my" | "your" | "our" | "their" | "his" | "her"
                             | "every" | "each" | "some" | "any" | "no" | "another"
-                    ) || matches!(prev_pos, Some(UPOS::DET));
+                    ) || matches!(prev_pos, Some(UPOS::DET)));
 
-                    if prev_is_det {
-                        if next_is_noun {
-                            // DET [cand] NOUN -> adjective strongly preferred ("a wide road" vs "a ride road")
-                            if cand_is_adj && !cand_is_verb {
-                                score -= 1.4;
-                            } else if cand_is_adj {
-                                score -= 0.7;
-                            } else if !cand_is_noun && !cand_is_adv {
-                                score += 1.8;
-                            } else if cand_is_verb && !cand_is_adj {
-                                score += 0.9;
-                            }
-                        } else if cand_is_noun || cand_is_adj {
+                if prev_is_det {
+                    if cand_is_pure_det && prev_low != "all" && prev_low != "both" && prev_low != "half" {
+                        // Reject stacked determiners ("the your", "a my", "this the")
+                        score += 2.4;
+                    } else if cand_is_pure_prep_or_conj {
+                        // Reject determiner followed directly by preposition/conjunction ("the for", "a to")
+                        score += 2.2;
+                    } else if next_is_noun {
+                        // DET [cand] NOUN -> adjective/number strongly preferred ("a wide road" vs "a ride road")
+                        if (cand_is_adj || cand_is_num) && !cand_is_verb {
+                            score -= 1.4;
+                        } else if cand_is_adj {
                             score -= 0.7;
-                        } else if cand_is_verb && !cand_is_noun {
-                            // "this hear" vs "this year"
-                            score += 2.2;
-                        }
-                    }
-
-                    // Infinitive "to" or modal/auxiliary ("can", "will", "would", "could", "should", "must", "might", "may", "did", "don't", "doesn't", "didn't", "won't", "can't")
-                    let prev_expects_verb = matches!(
-                        prev_low.as_str(),
-                        "can" | "will" | "would" | "could" | "should" | "must" | "might" | "may"
-                            | "did" | "do" | "does" | "don't" | "doesn't" | "didn't" | "won't" | "can't"
-                            | "cannot" | "couldn't" | "wouldn't" | "shouldn't" | "let's"
-                    );
-                    if prev_expects_verb {
-                        if cand_is_verb {
-                            score -= 1.2;
-                        } else if !cand_is_adv {
-                            score += 2.2;
-                        }
-                    } else if prev_low == "to" {
-                        if cand_is_verb && !cand_is_noun {
-                            score -= 1.0;
-                        } else if cand_is_verb {
-                            score -= 0.4;
-                        } else if !cand_is_noun && !cand_is_adj {
-                            score += 1.0;
-                        }
-                    }
-
-                    // Subject pronouns ("i", "we", "they", "you") -> verb/aux/adv expected
-                    let prev_is_subj_pron = matches!(prev_low.as_str(), "i" | "we" | "they" | "you" | "he" | "she");
-                    if prev_is_subj_pron {
-                        if cand_is_verb || cand_is_adv {
-                            score -= 0.8;
-                        } else if cand_is_noun && !cand_is_verb {
+                        } else if !cand_is_noun && !cand_is_adv {
                             score += 1.8;
+                        } else if cand_is_verb && !cand_is_adj {
+                            score += 0.9;
                         }
+                    } else if cand_is_noun || cand_is_adj || cand_is_num {
+                        score -= 0.7;
+                    } else if cand_is_verb && !cand_is_noun {
+                        // "this hear" vs "this year"
+                        score += 2.2;
+                    }
+                }
+
+                // Prepositions ("in", "on", "at", "for", "of", "with", "from", "into", "about", "by", ...)
+                let prev_is_prep = matches!(
+                    prev_low.as_str(),
+                    "in" | "on" | "at" | "for" | "of" | "with" | "from" | "into" | "about" | "by"
+                        | "under" | "over" | "through" | "without" | "during" | "between" | "against"
+                        | "around" | "behind" | "beside" | "toward" | "towards" | "upon" | "within"
+                );
+                if prev_is_prep {
+                    let cand_is_gerund = cand_is_verb && cand_low.ends_with("ing");
+                    if cand_is_noun || cand_is_pron || cand_is_det || cand_is_adj || cand_is_num || cand_is_gerund {
+                        score -= 0.6;
+                    } else if cand_is_verb && !cand_is_noun && !cand_is_gerund {
+                        // "at go", "for took"
+                        score += 1.6;
+                    }
+                }
+
+                // Infinitive "to" or modal/auxiliary/contraction-modal ("can", "will", "would", ..., "I'd", "I'll", "we'll", "let's")
+                let prev_expects_verb = matches!(
+                    prev_low.as_str(),
+                    "can" | "will" | "would" | "could" | "should" | "must" | "might" | "may"
+                        | "did" | "do" | "does" | "don't" | "doesn't" | "didn't" | "won't" | "can't"
+                        | "cannot" | "couldn't" | "wouldn't" | "shouldn't" | "let's"
+                        | "i'd" | "i'll" | "we'll" | "we'd" | "you'd" | "you'll"
+                        | "they'd" | "they'll" | "he'd" | "he'll" | "she'd" | "she'll"
+                );
+                if prev_expects_verb {
+                    if cand_is_verb {
+                        score -= 1.2;
+                    } else if !cand_is_adv {
+                        score += 2.2;
+                    }
+                } else if prev_low == "to" {
+                    if cand_is_verb && !cand_is_noun {
+                        score -= 1.0;
+                    } else if cand_is_verb {
+                        score -= 0.4;
+                    } else if !cand_is_noun && !cand_is_adj && !cand_is_det && !cand_is_pron {
+                        score += 1.0;
+                    }
+                }
+
+                // Subject pronouns ("i", "we", "they", "you", "he", "she", "it") -> verb/aux/adv expected
+                let prev_is_subj_pron = matches!(prev_low.as_str(), "i" | "we" | "they" | "you" | "he" | "she" | "it");
+                if prev_is_subj_pron {
+                    let prev_is_3sg_pron = matches!(prev_low.as_str(), "he" | "she" | "it");
+                    if cand_is_verb || cand_is_adv {
+                        // For 3rd-person singular subject ("he", "she", "it"), penalize bare uninflected
+                        // non-past non-modal verbs ("he book" vs "he took", "she make" vs "she made").
+                        let is_modal_or_aux = matches!(
+                            cand_low.as_str(),
+                            "can" | "could" | "will" | "would" | "should" | "must" | "might" | "may"
+                                | "did" | "had" | "was" | "is" | "has" | "doesn't" | "didn't"
+                                | "won't" | "can't" | "couldn't" | "wouldn't" | "shouldn't" | "isn't" | "wasn't" | "hasn't"
+                        );
+                        let is_inflected_3sg_or_past = is_modal_or_aux
+                            || cand_meta
+                                .map(|m| m.is_verb_past_form() || m.is_verb_third_person_singular_present_form())
+                                .unwrap_or(false)
+                            || cand_low.ends_with('s')
+                            || cand_low.ends_with("ed");
+                        if prev_is_3sg_pron && !cand_is_adv && !is_inflected_3sg_or_past {
+                            score += 1.6;
+                        } else {
+                            score -= 0.8;
+                        }
+                    } else if cand_is_noun && !cand_is_verb {
+                        score += 1.8;
+                    }
+                }
+
+                // Discourse interjections ("oh", "whoa", "hey", "ah") prefer interjections/adverbs over bare singular nouns ("oh wow" vs "oh row").
+                let prev_is_intj = matches!(prev_low.as_str(), "oh" | "ah" | "whoa" | "ooh" | "oof" | "hey" | "uh" | "um");
+                if prev_is_intj {
+                    if cand_is_intj {
+                        score -= 1.2;
+                    } else if cand_is_noun && !cand_tok.kind.is_plural_noun() && !cand_is_adv && !cand_is_adj && !cand_is_pron {
+                        score += 0.9;
                     }
                 }
             } else if next_is_noun {
@@ -741,6 +1020,52 @@ mod tests {
 
         let s4 = score_candidates("take a", "", &["apple".into(), "banana".into()]).unwrap();
         assert!(s4[1] < s4[0], "expected 'take a banana' to beat 'take a apple', got {:?}", s4);
+
+        // Determiner + number vs stacked determiner ("the four" vs "the your")
+        let s5 = score_candidates("the", "", &["your".into(), "four".into()]).unwrap();
+        assert!(s5[1] < s5[0], "expected 'the four' to beat 'the your', got {:?}", s5);
+
+        // 3rd-person singular subject agreement ("he took" vs "he book")
+        let s6 = score_candidates("he", "", &["book".into(), "took".into()]).unwrap();
+        assert!(s6[1] < s6[0], "expected 'he took' to beat 'he book', got {:?}", s6);
+
+        // Contraction vs literal (positive and contrasting negative cases)
+        let s7a = score_candidates("because", "", &["its".into(), "it's".into()]).unwrap();
+        assert!(s7a[1] < s7a[0], "expected 'because it's' > 'because its', got {:?}", s7a);
+        let s7b = score_candidates("in", "", &["its".into(), "it's".into()]).unwrap();
+        assert!(s7b[0] < s7b[1], "expected 'in its' > 'in it's', got {:?}", s7b);
+        let s7c = score_candidates("", "less dense", &["its".into(), "it's".into()]).unwrap();
+        assert!(s7c[1] < s7c[0], "expected 'it's less dense' > 'its less dense', got {:?}", s7c);
+
+        let s8a = score_candidates("they", "", &["were".into(), "we're".into()]).unwrap();
+        assert!(s8a[0] < s8a[1], "expected 'they were' > 'they we're', got {:?}", s8a);
+        let s8b = score_candidates("now", "", &["were".into(), "we're".into()]).unwrap();
+        assert!(s8b[1] < s8b[0], "expected 'now we're' > 'now were', got {:?}", s8b);
+
+        let s9a = score_candidates("my", "", &["id".into(), "I'd".into()]).unwrap();
+        assert!(s9a[0] < s9a[1], "expected 'my id' > 'my I'd', got {:?}", s9a);
+        let s9b = score_candidates("but", "", &["id".into(), "I'd".into()]).unwrap();
+        assert!(s9b[1] < s9b[0], "expected 'but I'd' > 'but id', got {:?}", s9b);
+
+        let s10a = score_candidates("feel", "", &["ill".into(), "I'll".into()]).unwrap();
+        assert!(s10a[0] < s10a[1], "expected 'feel ill' > 'feel I'll', got {:?}", s10a);
+        let s10b = score_candidates("so", "", &["ill".into(), "I'll".into()]).unwrap();
+        assert!(s10b[1] < s10b[0], "expected 'so I'll' > 'so ill', got {:?}", s10b);
+
+        let s11a = score_candidates("he", "", &["lets".into(), "let's".into()]).unwrap();
+        assert!(s11a[0] < s11a[1], "expected 'he lets' > 'he let's', got {:?}", s11a);
+        let s11b = score_candidates("so", "", &["lets".into(), "let's".into()]).unwrap();
+        assert!(s11b[1] < s11b[0], "expected 'so let's' > 'so lets', got {:?}", s11b);
+
+        // Interjection ("Oh wow" vs "Oh row")
+        let s12 = score_candidates("Oh", "", &["row".into(), "wow".into()]).unwrap();
+        assert!(s12[1] < s12[0], "expected 'Oh wow' > 'Oh row', got {:?}", s12);
+
+        // Standalone I vs you
+        let s13a = score_candidates("thank", "", &["I".into(), "you".into()]).unwrap();
+        assert!(s13a[1] < s13a[0], "expected 'thank you' > 'thank I', got {:?}", s13a);
+        let s13b = score_candidates("was", "", &["I".into(), "you".into()]).unwrap();
+        assert!(s13b[0] < s13b[1], "expected 'was I' > 'was you', got {:?}", s13b);
     }
 
     #[test]

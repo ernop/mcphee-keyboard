@@ -86,7 +86,7 @@ class TapWordSuggesterTest {
     }
 
     @Test
-    fun keepsAmbiguousContractionsManualAndContextSensitive() {
+    fun prioritizesAmbiguousContractionsByGrammarAndFrequencyAndAlwaysOffersApostrophe() {
         for ((raw, contr) in listOf(
             "its" to "it's",
             "ill" to "I'll",
@@ -96,18 +96,85 @@ class TapWordSuggesterTest {
             "lets" to "let's",
         )) {
             val res = suggester.suggest(raw)
-            assertFalse("Ambiguous valid word '$raw' must never autoCommit", res.first().autoCommit)
-            assertTrue("Expected contraction '$contr' in $res", res.any { it.word == contr })
+            assertTrue("Expected contraction '$contr' always offered in $res", res.any { it.word == contr })
+            assertTrue("Expected boundary auto-correct check for '$raw'", suggester.needsBoundaryAutoCorrectCheck(raw))
         }
 
-        val afterThink = suggester.suggest("its", previousWord = "think")
+        // Grammar/context chooses contraction when clause-introductory, and literal when grammatically required
+        val afterThink = suggester.suggestForBoundary("its", previousWord = "think")
         assertEquals("it's", afterThink.first().word)
-        assertFalse(afterThink.first().autoCommit)
+        assertTrue("Expected 'think its' to auto-commit \"it's\"", afterThink.first().autoCommit)
 
-        val afterIn = suggester.suggest("its", previousWord = "in")
+        val afterIn = suggester.suggestForBoundary("its", previousWord = "in")
         assertEquals("its", afterIn.first().word)
-        assertFalse(afterIn.first().autoCommit)
-        assertTrue(afterIn.any { it.word == "it's" })
+        assertFalse("Expected 'in its' to stay literal 'its'", afterIn.first().autoCommit)
+        assertTrue("Expected contraction \"it's\" kept as visual suggestion after 'in'", afterIn.any { it.word == "it's" })
+
+        val afterThey = suggester.suggestForBoundary("were", previousWord = "they")
+        assertEquals("were", afterThey.first().word)
+        assertFalse(afterThey.first().autoCommit)
+        assertTrue(afterThey.any { it.word == "we're" })
+
+        val afterNow = suggester.suggestForBoundary("were", previousWord = "now")
+        assertEquals("we're", afterNow.first().word)
+        assertTrue(afterNow.first().autoCommit)
+
+        val afterMy = suggester.suggestForBoundary("id", previousWord = "my")
+        assertEquals("id", afterMy.first().word)
+        assertFalse(afterMy.first().autoCommit)
+        assertTrue(afterMy.any { it.word == "I'd" })
+
+        val afterSoIll = suggester.suggestForBoundary("ill", previousWord = "so")
+        assertEquals("I'll", afterSoIll.first().word)
+        assertTrue(afterSoIll.first().autoCommit)
+
+        val afterFeelIll = suggester.suggestForBoundary("ill", previousWord = "feel")
+        assertEquals("ill", afterFeelIll.first().word)
+        assertFalse(afterFeelIll.first().autoCommit)
+        assertTrue(afterFeelIll.any { it.word == "I'll" })
+
+        val afterHeLets = suggester.suggestForBoundary("lets", previousWord = "he")
+        assertEquals("lets", afterHeLets.first().word)
+        assertFalse(afterHeLets.first().autoCommit)
+        assertTrue(afterHeLets.any { it.word == "let's" })
+
+        val startLets = suggester.suggestForBoundary("lets")
+        assertEquals("let's", startLets.first().word)
+        assertTrue(startLets.first().autoCommit)
+
+        val afterVeryWell = suggester.suggestForBoundary("well", previousWord = "very")
+        assertEquals("well", afterVeryWell.first().word)
+        assertFalse(afterVeryWell.first().autoCommit)
+        assertTrue(afterVeryWell.any { it.word == "we'll" })
+
+        // Standalone "u" never stays bare "u" — resolves to "I" or "you" based on context
+        assertTrue(suggester.needsBoundaryAutoCorrectCheck("u"))
+        val bareU = suggester.suggestForBoundary("u")
+        assertEquals("I", bareU.first().word)
+        assertTrue(bareU.first().autoCommit)
+        assertTrue(bareU.any { it.word == "you" })
+        val thankU = suggester.suggestForBoundary("u", previousWord = "thank")
+        assertEquals("you", thankU.first().word)
+        assertTrue(thankU.first().autoCommit)
+        assertTrue(thankU.any { it.word == "I" })
+
+        // Exact two-word non-word compounds auto-split cleanly ("toprow" -> "top row")
+        val toprow = suggester.suggestForBoundary("toprow")
+        assertEquals("top row", toprow.first().word)
+        assertTrue("Expected exact 0-edit split 'toprow' -> 'top row' to autoCommit", toprow.first().autoCommit)
+
+        // 2-edit contractions & possessive stems recover cleanly
+        val dudbt = suggester.suggestForBoundary("dudbt")
+        assertTrue("Expected didn't for 'dudbt', got $dudbt", dudbt.any { it.word == "didn't" })
+        val theews = suggester.suggestForBoundary("theews")
+        assertTrue("Expected there's for 'theews', got $theews", theews.any { it.word == "there's" })
+        val micgaels = suggester.suggestForBoundary("micgaels")
+        assertTrue("Expected Michael's for 'micgaels', got $micgaels", micgaels.any { it.word.equals("Michael's", ignoreCase = true) })
+        val sarahs = suggester.suggestForBoundary("sarahs")
+        assertTrue("Expected Sarah's for 'sarahs', got $sarahs", sarahs.any { it.word.equals("Sarah's", ignoreCase = true) })
+        // Contrasting negative case: typo of a standard plural must resolve to the plural, never "<stem>'s"
+        val plwces = suggester.suggestForBoundary("plwces")
+        assertEquals("Expected 'places' (not 'place's') for 'plwces', got $plwces", "places", plwces.first().word)
     }
 
     @Test
@@ -247,14 +314,14 @@ class TapWordSuggesterTest {
     @Test
     fun boundaryFastPathSkipsValidWordsAndMatchesFullAutoCorrect() {
         // Common valid words must skip boundary lexicon scans in O(1)
-        for (valid in listOf("the", "software", "testing", "event", "today", "baseball", "its", "well", "NASA")) {
+        for (valid in listOf("the", "software", "testing", "event", "today", "baseball", "NASA")) {
             assertFalse(
                 "Valid word '$valid' should skip boundary auto-correct scan",
                 suggester.needsBoundaryAutoCorrectCheck(valid, profile = "standard"),
             )
         }
-        // Curated contractions, standalone lowercase 'i', and unknown typos must still check
-        for (needsCheck in listOf("i", "im", "dont", "cant", "teh", "hellp", "inbthe", "walke")) {
+        // Curated & ambiguous contractions, standalone 'i'/'u', and unknown typos must still check
+        for (needsCheck in listOf("i", "u", "im", "dont", "cant", "its", "well", "ill", "id", "lets", "were", "teh", "hellp", "inbthe", "walke")) {
             assertTrue(
                 "Expected '$needsCheck' to require boundary auto-correct check",
                 suggester.needsBoundaryAutoCorrectCheck(needsCheck, profile = "standard"),

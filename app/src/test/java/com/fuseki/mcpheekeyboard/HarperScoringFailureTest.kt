@@ -44,7 +44,7 @@ class HarperScoringFailureTest {
         val src = listOf(File("src/main/java"), File("app/src/main/java")).first { it.isDirectory }
         val service = File(src, "com/fuseki/mcpheekeyboard/KeyboardService.kt").readText()
         assertFalse("the input thread must not call the throwing variant", "HarperGrammarBridge.scoreCandidates(" in service)
-        assertEquals(3, Regex("""HarperGrammarBridge(::|\.)scoreCandidatesIfLoaded""").findAll(service).count())
+        assertEquals(5, Regex("""HarperGrammarBridge(::|\.)scoreCandidatesIfLoaded""").findAll(service).count())
         assertTrue("HarperGrammarBridge.setScoringFailureListener {" in service)
         val bridge = File(src, "com/fuseki/mcpheekeyboard/mcphee/HarperGrammarBridge.kt").readText()
         val warmup = bridge.substringAfter("fun ensureLoaded()").substringBefore("\n    }\n")
