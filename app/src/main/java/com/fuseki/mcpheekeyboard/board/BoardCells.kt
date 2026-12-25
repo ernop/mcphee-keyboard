@@ -6,22 +6,19 @@ import com.fuseki.mcpheekeyboard.ui.KeyBorders
 import com.fuseki.mcpheekeyboard.ui.KeyCell
 import com.fuseki.mcpheekeyboard.ui.KeyDef
 import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
+import kotlin.math.exp
 import kotlin.math.ln
 
 /**
  * The keys of a [FreeBoard] laid out [width] wide and [keyHeight] for each key height, in px or in any other unit: which key a
- * press belongs to, and the shape of each key. Both come from the same borders ([KeyBorders]). Every key is part of them, Space
- * and Shift as well as the letters, so the keys fill the whole board, without rows and without gaps.
+ * press belongs to, and the shape of each key.
  *
- * Places count from the upper left corner of all that is laid out. The digits, where they are switched on, are a strip above the
- * board, one key height high and divided by the same borders.
- *
- * A press on the point of a key always types that key, also where the keys round it have far more room: no border comes nearer
- * to a point than [POINT_MARGIN]. The points of a file are farther apart than two of these margins ([BoardFile.NEAREST]), so
- * there are always borders that keep it.
+ * In `voronoi` mode (default), every key is partitioned by weighted Voronoi [KeyBorders]. In `rectilinear` (stepped bands) and
+ * `rect` (uniform rows) modes, keys are clustered into horizontal rows and partitioned into axis-aligned rectangles matching the
+ * Layout Studio JS geometry 1:1.
  */
 class BoardCells(
-    board: FreeBoard,
+    private val board: FreeBoard,
     /** What [KeyboardLayout.getRows] gives for the board: its keys, and before them the digits where they are switched on. */
     rows: List<List<KeyDef>>,
     /** By letter, where the user aims ([Aim]): the points of the letter keys move by it, those of all other keys stay. */
@@ -51,16 +48,143 @@ class BoardCells(
         gapY = POINT_MARGIN * KeyBorders.DOWN * keyHeight,
     )
 
+    private class BandCell(val placedIdx: Int, val left: Double, val right: Double, val top: Double, val bottom: Double)
+    private class BandRow(val top: Double, val bottom: Double, val cells: List<BandCell>)
+
+    private val rectRows: List<BandRow>? =
+        if (board.shape == FreeBoard.SHAPE_RECTILINEAR || board.shape == FreeBoard.SHAPE_RECT) buildRectRows(aims) else null
+
+    private val rectByPlaced: Map<Int, BandCell> =
+        rectRows?.flatMap { it.cells }?.associateBy { it.placedIdx }.orEmpty()
+
+    private fun buildRectRows(aims: List<Aim>): List<BandRow> {
+        val out = ArrayList<BandRow>()
+        if (digits.isNotEmpty()) {
+            val digitCells = digits.indices.map { c ->
+                BandCell(
+                    placedIdx = c,
+                    left = c.toDouble() / digits.size * width,
+                    right = (c + 1).toDouble() / digits.size * width,
+                    top = 0.0,
+                    bottom = boardTop,
+                )
+            }
+            out += BandRow(0.0, boardTop, digitCells)
+        }
+        val offset = digits.size
+        val keys = board.keys
+        val order = keys.indices.sortedWith(compareBy({ keys[it].y }, { keys[it].x }, { it }))
+        val groups = ArrayList<MutableList<Int>>()
+        val groupSums = ArrayList<Double>()
+        for (k in order) {
+            if (groups.isEmpty() || keys[k].y - groupSums.last() / groups.last().size > 0.45) {
+                groups += mutableListOf(k)
+                groupSums += keys[k].y
+            } else {
+                groups.last() += k
+                groupSums[groupSums.lastIndex] = groupSums.last() + keys[k].y
+            }
+        }
+        val rowCount = groups.size
+        val means = groups.indices.map { r -> groupSums[r] / groups[r].size }
+        val isRect = board.shape == FreeBoard.SHAPE_RECT
+        for (r in 0 until rowCount) {
+            val topFrac = if (r == 0) 0.0 else if (isRect) r * board.height / rowCount else (means[r - 1] + means[r]) / 2.0
+            val botFrac = if (r == rowCount - 1) board.height else if (isRect) (r + 1) * board.height / rowCount else (means[r] + means[r + 1]) / 2.0
+            val topPx = boardTop + topFrac * keyHeight
+            val botPx = boardTop + botFrac * keyHeight
+            val ids = groups[r].sortedWith(compareBy({ keys[it].x }, { keys[it].y }, { it }))
+            val cuts = ArrayList<Double>(ids.size + 1).apply { add(0.0) }
+            if (!isRect) {
+                // Rectilinear: 1D weighted Voronoi bisectors along X matching board.js
+                val xs = ids.map { k ->
+                    val letters = keys[k].letters
+                    val aimShiftX = if (letters.isNotEmpty()) {
+                        letters.map { ch -> aims.getOrNull(ch - 'a')?.shiftX ?: 0.0 }.average() / KeyBorders.ACROSS
+                    } else {
+                        0.0
+                    }
+                    keys[k].x / KeyBorders.ACROSS + aimShiftX
+                }
+                val ws = ids.map { k -> ln(KeyBorders.shareOf(placed[offset + k].def)) + keys[k].room }
+                for (i in 0 until ids.size - 1) {
+                    val xa = xs[i]
+                    val xb = xs[i + 1]
+                    val dx = xb - xa
+                    val raw = if (dx > 1e-6) 0.5 * (xa + xb + (ws[i] - ws[i + 1]) / dx) else 0.5 * (xa + xb)
+                    val clamped = if (dx > 1e-6) raw.coerceIn(xa + 0.18 * dx, xb - 0.18 * dx) else raw
+                    val frac = (clamped * KeyBorders.ACROSS).coerceIn(0.0, 1.0)
+                    cuts += maxOf(cuts.last() + 1e-5, frac)
+                }
+            } else {
+                // Rectangular: proportional clean blocks respecting key roles and room adjustments
+                val units = ids.map { k ->
+                    val key = keys[k]
+                    val base = when {
+                        key.does == "space" -> 2.6
+                        key.letters.isNotEmpty() -> 1.0 + 0.08 * minOf(3, key.letters.length - 1)
+                        else -> 0.92
+                    }
+                    base * exp(key.room.coerceIn(-24.0, 48.0) / 36.0)
+                }
+                val total = units.sum()
+                var acc = 0.0
+                for (i in 0 until ids.size - 1) {
+                    acc += units[i] / total
+                    cuts += acc
+                }
+            }
+            cuts += 1.0
+            val cells = ids.mapIndexed { i, k ->
+                BandCell(
+                    placedIdx = offset + k,
+                    left = cuts[i] * width,
+                    right = cuts[i + 1] * width,
+                    top = topPx,
+                    bottom = botPx,
+                )
+            }
+            out += BandRow(topPx, botPx, cells)
+        }
+        return out
+    }
+
     /** The key that a press at ([x], [y]) belongs to, by row and column in [KeyboardLayout.getRows]. */
-    fun keyAt(x: Double, y: Double): Pair<Int, Int> = placed[borders.keyAt(x, y)].run { row to column }
+    fun keyAt(x: Double, y: Double): Pair<Int, Int> {
+        val bands = rectRows
+        if (bands != null) {
+            val bandRow = bands.firstOrNull { y <= it.bottom } ?: bands.last()
+            val cell = bandRow.cells.firstOrNull { x <= it.right } ?: bandRow.cells.last()
+            return placed[cell.placedIdx].run { row to column }
+        }
+        return placed[borders.keyAt(x, y)].run { row to column }
+    }
 
     /**
      * The shape of every key, by row and column in [KeyboardLayout.getRows], with a gap between neighbours: [gapAcross] between
      * two that stand beside each other, [gapDown] between two above each other. At the edges of the board there is half a gap.
-     * Round a key so small that this would take half of it or more, the gaps are narrower. All keys have a shape when
-     * [KeyBorders.middlesHold]; without learned aim points it always does.
      */
     fun cells(gapAcross: Float, gapDown: Float): Map<Pair<Int, Int>, KeyCell> = buildMap {
+        if (rectRows != null) {
+            for ((key, at) in placed.withIndex()) {
+                val cell = rectByPlaced[key] ?: continue
+                val rawW = (cell.right - cell.left).toFloat()
+                val rawH = (cell.bottom - cell.top).toFloat()
+                if (rawW <= 0f || rawH <= 0f) continue
+                var part = 1f
+                while (part > 1f / 64f && (part * gapAcross * 2f >= rawW || part * gapDown * 2f >= rawH)) part /= 2f
+                val gx = part * gapAcross / 2f
+                val gy = part * gapDown / 2f
+                val poly = KeyCell.rectangle(
+                    (cell.left + gx).toFloat(),
+                    (cell.top + gy).toFloat(),
+                    (cell.right - gx).toFloat(),
+                    (cell.bottom - gy).toFloat(),
+                )
+                put(at.row to at.column, KeyCell(poly, aim = KeyCell.Point(((cell.left + cell.right) / 2).toFloat(), ((cell.top + cell.bottom) / 2).toFloat())))
+            }
+            return@buildMap
+        }
         for ((key, at) in placed.withIndex()) {
             fun shape(part: Float) = shapeOf(key, part * gapAcross, part * gapDown)
             fun isThere(part: Float) = KeyCell.areaOf(shape(part)) > 0f
@@ -72,8 +196,8 @@ class BoardCells(
     }
 
     private fun shapeOf(key: Int, gapAcross: Float, gapDown: Float): List<KeyCell.Point> {
-        val board = KeyCell.rectangle(gapAcross / 2, gapDown / 2, width.toFloat() - gapAcross / 2, height.toFloat() - gapDown / 2)
-        return borders.within(board, key, gapAcross, gapDown)
+        val boardRect = KeyCell.rectangle(gapAcross / 2, gapDown / 2, width.toFloat() - gapAcross / 2, height.toFloat() - gapDown / 2)
+        return borders.within(boardRect, key, gapAcross, gapDown)
     }
 
     companion object {

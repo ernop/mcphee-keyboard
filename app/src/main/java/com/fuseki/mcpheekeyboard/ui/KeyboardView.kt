@@ -32,6 +32,7 @@ import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /**
@@ -975,22 +976,39 @@ class KeyboardView @JvmOverloads constructor(
                     textPaint.isFakeBoldText = false
                     textPaint.textSize = boardLetterSz
                     if (keyDef.mergedChars.length >= 2) {
-                        val (topLine, botLine) = KeyboardHitTester.formatMergedKeyLines(
-                            orderedChars = keyDef.orderedMergedChars(alphabeticalWithinKey),
-                            uppercase = renderUppercase,
-                        )
-                        if (botLine != null) {
-                            val lineOffset = KeyboardHitTester.resolveTwoLineHalfOffsetPx(
-                                keyHeightPx = fitHeight,
-                                textSizePx = textPaint.textSize,
-                                spread = spreadKeyLetters,
+                        val freeFace = qwertyDesign.board?.face?.takeIf { freeBoardOnScreen != null && it != com.fuseki.mcpheekeyboard.board.FreeBoard.FACE_PLAIN }
+                        if (freeFace != null) {
+                            drawStyledFaceLetters(
+                                canvas = canvas,
+                                centerX = labelCenterX,
+                                centerY = labelCenterY,
+                                boxW = fitWidth.coerceAtLeast(24f * density),
+                                boxH = fitHeight.coerceAtLeast(24f * density),
+                                rawLetters = keyDef.mergedChars.lowercase(),
+                                face = freeFace,
+                                uppercase = renderUppercase,
+                                baseSizePx = boardLetterSz,
+                                defaultColor = fgColor,
+                                isAccentKey = isAccentKey,
                             )
-                            val baseY = labelCenterY - (textPaint.descent() + textPaint.ascent()) / 2f
-                            drawMergedKeyLine(canvas, topLine, labelCenterX, baseY - lineOffset, fitWidth, fgColor, isAccentKey)
-                            drawMergedKeyLine(canvas, botLine, labelCenterX, baseY + lineOffset, fitWidth, fgColor, isAccentKey)
                         } else {
-                            val textY = labelCenterY - (textPaint.descent() + textPaint.ascent()) / 2f
-                            drawMergedKeyLine(canvas, topLine, labelCenterX, textY, fitWidth, fgColor, isAccentKey)
+                            val (topLine, botLine) = KeyboardHitTester.formatMergedKeyLines(
+                                orderedChars = keyDef.orderedMergedChars(alphabeticalWithinKey),
+                                uppercase = renderUppercase,
+                            )
+                            if (botLine != null) {
+                                val lineOffset = KeyboardHitTester.resolveTwoLineHalfOffsetPx(
+                                    keyHeightPx = fitHeight,
+                                    textSizePx = textPaint.textSize,
+                                    spread = spreadKeyLetters,
+                                )
+                                val baseY = labelCenterY - (textPaint.descent() + textPaint.ascent()) / 2f
+                                drawMergedKeyLine(canvas, topLine, labelCenterX, baseY - lineOffset, fitWidth, fgColor, isAccentKey)
+                                drawMergedKeyLine(canvas, botLine, labelCenterX, baseY + lineOffset, fitWidth, fgColor, isAccentKey)
+                            } else {
+                                val textY = labelCenterY - (textPaint.descent() + textPaint.ascent()) / 2f
+                                drawMergedKeyLine(canvas, topLine, labelCenterX, textY, fitWidth, fgColor, isAccentKey)
+                            }
                         }
                     } else {
                         textPaint.letterSpacing = 0f
@@ -1184,6 +1202,194 @@ class KeyboardView @JvmOverloads constructor(
             textPaint.isFakeBoldText = false
             canvas.drawText(line, centerX, baselineY, textPaint)
         }
+    }
+
+    /** Draws relational multi-letter key-face layouts matching Layout Studio (`hero`, `compass`, `flow`, `spectrum`). */
+    private fun drawStyledFaceLetters(
+        canvas: Canvas,
+        centerX: Float,
+        centerY: Float,
+        boxW: Float,
+        boxH: Float,
+        rawLetters: String,
+        face: String,
+        uppercase: Boolean,
+        baseSizePx: Float,
+        defaultColor: Int,
+        isAccentKey: Boolean,
+    ) {
+        val chars = rawLetters.toList()
+        if (chars.isEmpty()) return
+        val w = (boxW * 0.84f).coerceAtLeast(18f * density)
+        val h = (boxH * 0.84f).coerceAtLeast(18f * density)
+        val minSz = 10f * density
+        val maxSz = 28f * density
+        fun clampSz(s: Float) = s.coerceIn(minSz, maxSz)
+        fun shareOf(ch: Char) = KeyBorders.SHARES.getOrElse(ch - 'a') { 0.01 }
+        fun drawGlyph(ch: Char, x: Float, y: Float, sizePx: Float) {
+            textPaint.letterSpacing = 0f
+            textPaint.textSize = sizePx
+            textPaint.color = resolveLetterInkColor(ch, defaultColor, isAccentKey)
+            textPaint.isFakeBoldText = vowelAccentEnabled &&
+                KeyboardHitTester.classifyLetterVisualRole(ch) == KeyboardHitTester.LetterVisualRole.VOWEL
+            val baselineY = y - (textPaint.descent() + textPaint.ascent()) * 0.5f
+            val shown = if (uppercase) ch.uppercaseChar().toString() else ch.toString()
+            canvas.drawText(shown, x, baselineY, textPaint)
+        }
+        fun drawPip(x: Float, y: Float) {
+            canvas.drawCircle(x, y, 2.0f * density, centroidDotPaint)
+        }
+
+        when (face) {
+            com.fuseki.mcpheekeyboard.board.FreeBoard.FACE_HERO -> {
+                val hero = chars.first()
+                val sats = chars.drop(1).sortedByDescending { shareOf(it) }
+                val heroSz = clampSz(minOf(baseSizePx * 1.18f, h * 0.80f, w * 0.52f))
+                val satMax = clampSz(minOf(baseSizePx * 0.74f, (h / maxOf(1, sats.size)) * 0.88f))
+                drawGlyph(hero, centerX - w * 0.22f, centerY, heroSz)
+                drawPip(centerX - w * 0.01f, centerY)
+                val satSpan = minOf(h * 0.74f, maxOf(0, sats.size - 1) * satMax * 1.05f)
+                val maxF = sats.maxOfOrNull { shareOf(it) } ?: 1e-4
+                val minF = sats.minOfOrNull { shareOf(it) } ?: maxF
+                sats.forEachIndexed { i, ch ->
+                    val t = if (sats.size == 1) 0.5f else i.toFloat() / (sats.size - 1)
+                    val rel = if (maxF > minF) {
+                        ((kotlin.math.ln(shareOf(ch) + 1e-4) - kotlin.math.ln(minF + 1e-4)) /
+                            (kotlin.math.ln(maxF + 1e-4) - kotlin.math.ln(minF + 1e-4))).toFloat()
+                    } else {
+                        1f
+                    }
+                    drawGlyph(ch, centerX + w * 0.25f, centerY + (t - 0.5f) * satSpan, clampSz(satMax * (0.82f + 0.18f * rel)))
+                }
+            }
+            com.fuseki.mcpheekeyboard.board.FreeBoard.FACE_COMPASS -> {
+                val vowels = chars.filter { KeyboardHitTester.classifyLetterVisualRole(it) == KeyboardHitTester.LetterVisualRole.VOWEL }.sortedByDescending { shareOf(it) }
+                val normals = chars.filter { KeyboardHitTester.classifyLetterVisualRole(it) == KeyboardHitTester.LetterVisualRole.NORMAL }.sortedByDescending { shareOf(it) }
+                val rares = chars.filter { KeyboardHitTester.classifyLetterVisualRole(it) == KeyboardHitTester.LetterVisualRole.RARE }.sortedByDescending { shareOf(it) }
+                val ordered = vowels + normals + rares
+                val slots = when (chars.size) {
+                    2 -> listOf(-0.26f to -0.04f, 0.26f to 0.06f)
+                    3 -> listOf(-0.28f to -0.22f, 0.28f to -0.18f, 0.02f to 0.28f)
+                    4 -> listOf(-0.28f to -0.24f, -0.28f to 0.25f, 0.28f to -0.24f, 0.28f to 0.25f)
+                    else -> listOf(-0.32f to -0.24f, 0f to -0.26f, 0.32f to -0.24f, -0.24f to 0.26f, 0.24f to 0.26f, 0f to 0.28f)
+                }
+                val szMain = clampSz(minOf(baseSizePx * if (chars.size <= 2) 1.05f else 0.90f, h * 0.48f, w * 0.40f))
+                drawPip(centerX, centerY)
+                ordered.forEachIndexed { i, ch ->
+                    val (fx, fy) = slots[i % slots.size]
+                    val role = KeyboardHitTester.classifyLetterVisualRole(ch)
+                    val sz = clampSz(when (role) {
+                        KeyboardHitTester.LetterVisualRole.RARE -> szMain * 0.82f
+                        KeyboardHitTester.LetterVisualRole.VOWEL -> szMain * 1.06f
+                        KeyboardHitTester.LetterVisualRole.NORMAL -> szMain
+                    })
+                    drawGlyph(ch, centerX + fx * w, centerY + fy * h, sz)
+                }
+            }
+            com.fuseki.mcpheekeyboard.board.FreeBoard.FACE_FLOW -> {
+                data class QPt(val ch: Char, val qx: Float, val qy: Float, val f: Double, val role: KeyboardHitTester.LetterVisualRole)
+                val pts = chars.map { ch ->
+                    val (qx, qy) = QWERTY_HOME[ch] ?: (0.5f to 0.5f)
+                    QPt(ch, qx, qy, shareOf(ch), KeyboardHitTester.classifyLetterVisualRole(ch))
+                }
+                val meanQx = pts.map { it.qx }.average().toFloat()
+                val meanQy = pts.map { it.qy }.average().toFloat()
+                val spanQx = maxOf(0.18f, pts.maxOf { kotlin.math.abs(it.qx - meanQx) } * 2f)
+                val spanQy = maxOf(0.24f, pts.maxOf { kotlin.math.abs(it.qy - meanQy) } * 2f)
+                val twoRails = chars.size >= 3 && (pts.maxOf { it.qy } - pts.minOf { it.qy } > 0.15f || chars.size >= 4)
+                val sortedY = pts.sortedWith(compareBy({ it.qy }, { it.qx }))
+                val rails = if (twoRails) {
+                    val cut = (chars.size + 1) / 2
+                    listOf(sortedY.take(cut), sortedY.drop(cut))
+                } else {
+                    listOf(sortedY)
+                }
+                val maxF = pts.maxOf { it.f }.coerceAtLeast(1e-4)
+                val baseSz = clampSz(minOf(baseSizePx * if (twoRails) 0.88f else 0.98f, h / if (twoRails) 2.15f else 1.25f))
+                if (twoRails) drawPip(centerX, centerY)
+                rails.forEachIndexed { rIdx, rawRail ->
+                    val rail = rawRail.sortedWith(compareBy({ it.qx }, { it.qy }))
+                    val ry = if (rails.size == 1) centerY else centerY + (if (rIdx == 0) -0.25f else 0.26f) * h
+                    val targetX = FloatArray(rail.size) { i -> centerX + ((rail[i].qx - meanQx) / spanQx) * w * 0.64f }
+                    val sizes = FloatArray(rail.size) { i -> clampSz(baseSz * (0.76f + 0.30f * (rail[i].f / maxF).pow(0.35).toFloat())) }
+                    val seps = FloatArray(maxOf(0, rail.size - 1)) { i ->
+                        0.55f * (sizes[i] + sizes[i + 1]) * if (rail[i].role != rail[i + 1].role) 1.22f else 1.0f
+                    }
+                    val padX = maxOf(6f * density, sizes.maxOrNull()!! * 0.42f)
+                    val xs = projectPav1D(targetX, seps, centerX - w * 0.5f + padX, centerX + w * 0.5f - padX)
+                    rail.forEachIndexed { i, p ->
+                        val dy = if (rails.size == 1) ((p.qy - meanQy) / spanQy) * h * 0.22f else 0f
+                        drawGlyph(p.ch, xs[i], ry + dy, sizes[i])
+                    }
+                }
+            }
+            else -> {
+                // FACE_SPECTRUM: frequency-ranked diagonal arc with log-frequency weighted Gestalt spacing
+                val ranked = chars.sortedByDescending { shareOf(it) }
+                val maxF = ranked.maxOf { shareOf(it) }.coerceAtLeast(1e-4)
+                val minF = ranked.minOf { shareOf(it) }.coerceAtMost(maxF)
+                val szMax = clampSz(minOf(baseSizePx * 1.12f, h * 0.72f))
+                val sizes = FloatArray(ranked.size) { i ->
+                    val rel = if (maxF > minF) {
+                        ((kotlin.math.ln(shareOf(ranked[i]) + 1e-4) - kotlin.math.ln(minF + 1e-4)) /
+                            (kotlin.math.ln(maxF + 1e-4) - kotlin.math.ln(minF + 1e-4))).toFloat()
+                    } else {
+                        1f
+                    }
+                    clampSz(szMax * (0.60f + 0.40f * rel))
+                }
+                val gaps = FloatArray(maxOf(0, ranked.size - 1)) { i ->
+                    val drop = maxOf(0.0, kotlin.math.ln((shareOf(ranked[i]) + 1e-4) / (shareOf(ranked[i + 1]) + 1e-4)))
+                    0.52f * (sizes[i] + sizes[i + 1]) * (1f + minOf(0.65f, drop.toFloat() * 0.22f))
+                }
+                val totalSpan = gaps.sum()
+                val padX = maxOf(6f * density, szMax * 0.44f)
+                val availW = maxOf(10f * density, w - 2f * padX)
+                val scaleX = if (totalSpan > availW && totalSpan > 0f) availW / totalSpan else 1f
+                var curX = centerX - totalSpan * scaleX * 0.5f
+                ranked.forEachIndexed { i, ch ->
+                    if (i > 0) curX += gaps[i - 1] * scaleX
+                    val t = if (ranked.size == 1) 0f else i.toFloat() / (ranked.size - 1)
+                    val arcY = centerY + (t - 0.42f) * minOf(h * 0.46f, szMax * 0.75f)
+                    drawGlyph(ch, curX, arcY, sizes[i])
+                }
+            }
+        }
+        textPaint.isFakeBoldText = false
+        textPaint.textSize = baseSizePx
+    }
+
+    private fun projectPav1D(values: FloatArray, seps: FloatArray, lo: Float, hi: Float): FloatArray {
+        val k = values.size
+        if (k <= 1) return FloatArray(k) { values[it].coerceIn(lo, hi) }
+        val total = seps.sum()
+        val s = if (total > (hi - lo) && total > 0f) (hi - lo) / total else 1f
+        val off = FloatArray(k)
+        for (i in 1 until k) off[i] = off[i - 1] + seps[i - 1] * s
+        val sum = FloatArray(k)
+        val cnt = IntArray(k)
+        var bLen = 0
+        for (i in 0 until k) {
+            sum[bLen] = values[i] - off[i]
+            cnt[bLen] = 1
+            bLen++
+            while (bLen >= 2 && sum[bLen - 2] * cnt[bLen - 1] > sum[bLen - 1] * cnt[bLen - 2]) {
+                sum[bLen - 2] += sum[bLen - 1]
+                cnt[bLen - 2] += cnt[bLen - 1]
+                bLen--
+            }
+        }
+        val hiMean = hi - off[k - 1]
+        val out = FloatArray(k)
+        var idx = 0
+        for (b in 0 until bLen) {
+            val mean = (sum[b] / cnt[b]).coerceIn(lo, hiMean)
+            repeat(cnt[b]) {
+                out[idx] = mean + off[idx]
+                idx++
+            }
+        }
+        return out
     }
 
     private fun displayLabelFor(keyDef: KeyDef): String = when {
@@ -1983,5 +2189,13 @@ class KeyboardView @JvmOverloads constructor(
         private const val SPACE_TRACKPAD_STEP_DP = 13f
         private const val MERGED_LETTER_SPACING = 0.05f
         private val OPTICALLY_CENTERED_GLYPHS = setOf(",", ".", "\u2190", "\u2192", "\u2191", "\u2193")
+        private val QWERTY_HOME: Map<Char, Pair<Float, Float>> = mapOf(
+            'q' to (0.05f to 0.16f), 'w' to (0.15f to 0.16f), 'e' to (0.25f to 0.16f), 'r' to (0.35f to 0.16f), 't' to (0.45f to 0.16f),
+            'y' to (0.55f to 0.16f), 'u' to (0.65f to 0.16f), 'i' to (0.75f to 0.16f), 'o' to (0.85f to 0.16f), 'p' to (0.95f to 0.16f),
+            'a' to (0.09f to 0.50f), 's' to (0.19f to 0.50f), 'd' to (0.29f to 0.50f), 'f' to (0.39f to 0.50f), 'g' to (0.49f to 0.50f),
+            'h' to (0.59f to 0.50f), 'j' to (0.69f to 0.50f), 'k' to (0.79f to 0.50f), 'l' to (0.89f to 0.50f),
+            'z' to (0.16f to 0.84f), 'x' to (0.26f to 0.84f), 'c' to (0.36f to 0.84f), 'v' to (0.46f to 0.84f),
+            'b' to (0.56f to 0.84f), 'n' to (0.66f to 0.84f), 'm' to (0.76f to 0.84f),
+        )
     }
 }

@@ -87,6 +87,8 @@ It is JSON in UTF-8. The order of the keys says nothing.
 | `name` | up to 40 characters |
 | `code` | up to 5 characters, for the small button |
 | `height` | in key heights, up to 10 |
+| `shape` | optional: `voronoi` (default), `rectilinear` (stepped rows), or `rect` (uniform rows) |
+| `face` | optional: `plain` (default), `hero`, `compass`, `flow`, or `spectrum` multi-letter layout |
 | `keys` | the list of keys |
 
 | Field of a key | |

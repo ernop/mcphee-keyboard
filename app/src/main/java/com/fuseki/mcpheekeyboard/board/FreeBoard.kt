@@ -18,6 +18,10 @@ data class FreeBoard(
     val height: Double,
     /** From the top down, keys of the same height from left to right: the order in a file says nothing. */
     val keys: List<Key>,
+    /** Cell geometry mode: `voronoi` (default), `rectilinear` (stepped bands), or `rect` (uniform rows). */
+    val shape: String = SHAPE_VORONOI,
+    /** Multi-letter key-face layout style: `plain` (default), `hero`, `compass`, `flow`, or `spectrum`. */
+    val face: String = FACE_PLAIN,
 ) {
     /** What it does is said by one of [letters], [does] and [types]; the other two are empty. */
     data class Key(
@@ -69,6 +73,7 @@ data class FreeBoard(
                 bits(key.room)
                 append(key.letters).append('|').append(key.does).append('|').append(key.types).append('|').append(key.long)
             }
+            if (shape != SHAPE_VORONOI) append("\nshape=").append(shape)
         }
         val digest = MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
         GEOMETRY_ID_SCHEME + digest.joinToString("") { "%02x".format(it) }.take(16)
@@ -77,6 +82,18 @@ data class FreeBoard(
     companion object {
         /** Says that a geometry id names a board that has a file. */
         const val GEOMETRY_ID_SCHEME = "b1:"
+
+        const val SHAPE_VORONOI = "voronoi"
+        const val SHAPE_RECTILINEAR = "rectilinear"
+        const val SHAPE_RECT = "rect"
+        val SHAPES: Set<String> = setOf(SHAPE_VORONOI, SHAPE_RECTILINEAR, SHAPE_RECT)
+
+        const val FACE_PLAIN = "plain"
+        const val FACE_HERO = "hero"
+        const val FACE_COMPASS = "compass"
+        const val FACE_FLOW = "flow"
+        const val FACE_SPECTRUM = "spectrum"
+        val FACES: Set<String> = setOf(FACE_PLAIN, FACE_HERO, FACE_COMPASS, FACE_FLOW, FACE_SPECTRUM)
 
         internal val FROM_THE_TOP: Comparator<Key> = compareBy({ it.y }, { it.x })
 

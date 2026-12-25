@@ -234,4 +234,21 @@ class BoardFileTest {
         assertEquals("The link is damaged: what it holds is not text in UTF-8.", why(Base64.getUrlEncoder().encodeToString(byteArrayOf(-1, -2, -3))))
         assertEquals("Line 1: a { is missing.", why(Base64.getUrlEncoder().encodeToString("board".toByteArray())))
     }
+
+    @Test
+    fun shapeAndFaceRoundTripAndRejectUnknownValues() {
+        val base = TestBoards.ofFile("voronoi_10_a")
+        for (shape in FreeBoard.SHAPES) for (face in FreeBoard.FACES) {
+            val styled = base.copy(shape = shape, face = face)
+            val written = BoardFile.write(styled)
+            if (shape == FreeBoard.SHAPE_VORONOI) assertTrue("\"shape\"" !in written) else assertTrue("\"shape\": \"$shape\"" in written)
+            if (face == FreeBoard.FACE_PLAIN) assertTrue("\"face\"" !in written) else assertTrue("\"face\": \"$face\"" in written)
+            assertEquals(styled, TestBoards.read(written))
+        }
+        assertNotEquals(base.geometryId, base.copy(shape = FreeBoard.SHAPE_RECTILINEAR).geometryId)
+        assertNotEquals(base.geometryId, base.copy(shape = FreeBoard.SHAPE_RECT).geometryId)
+        assertEquals(base.geometryId, base.copy(face = FreeBoard.FACE_FLOW).geometryId)
+        assertTrue(refusal(with("\"height\": 4.3", "\"height\": 4.3, \"shape\": \"hex\"")).contains("shape \"hex\" is unknown"))
+        assertTrue(refusal(with("\"height\": 4.3", "\"height\": 4.3, \"face\": \"spiral\"")).contains("key face \"spiral\" is unknown"))
+    }
 }

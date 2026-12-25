@@ -235,6 +235,27 @@ class BoardCellsTest {
         }
     }
 
+    @Test
+    fun rectilinearAndRectShapesTileBoardAndMatchKeyAt() {
+        val base = TestBoards.ofFile("voronoi_10_a")
+        for (shape in listOf(FreeBoard.SHAPE_RECTILINEAR, FreeBoard.SHAPE_RECT)) {
+            val board = base.copy(shape = shape)
+            for (numberRow in listOf(false, true)) {
+                val laid = cells(board, numberRow)
+                val drawn = laid.cells(0f, 0f)
+                val rows = rows(board, numberRow)
+                assertEquals(rows.sumOf { it.size }, drawn.size)
+                assertEquals("$shape/$numberRow full area", WIDTH * laid.height, drawn.values.sumOf { KeyCell.areaOf(it.shape).toDouble() }, 5.0)
+                // Every cell is a clean 4-corner axis-aligned rectangle.
+                drawn.values.forEach { cell -> assertEquals(4, cell.shape.size) }
+                for (x in 7..1000 step 31) for (y in 5 until laid.height.toInt() step 17) {
+                    val key = laid.keyAt(x.toDouble(), y.toDouble())
+                    assertTrue("$shape: $x,$y in cell", drawn.getValue(key).distanceTo(KeyCell.Point(x.toFloat(), y.toFloat())) < 0.05f)
+                }
+            }
+        }
+    }
+
     private companion object {
         const val WIDTH = 1008.0
         const val KEY_HEIGHT = 162.0

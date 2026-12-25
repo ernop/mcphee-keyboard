@@ -104,7 +104,16 @@ object BoardFile {
         text(board.name)
         append(", \"code\": ")
         text(board.code)
-        append(", \"height\": ").append(board.height).append(",\n \"keys\": [")
+        append(", \"height\": ").append(board.height)
+        if (board.shape != FreeBoard.SHAPE_VORONOI) {
+            append(", \"shape\": ")
+            text(board.shape)
+        }
+        if (board.face != FreeBoard.FACE_PLAIN) {
+            append(", \"face\": ")
+            text(board.face)
+        }
+        append(",\n \"keys\": [")
         for ((i, key) in board.keys.withIndex()) {
             append(if (i == 0) "\n" else ",\n").append("  {\"x\": ").append(key.x).append(", \"y\": ").append(key.y)
             for ((name, value) in listOf("letters" to key.letters, "does" to key.does, "types" to key.types, "long" to key.long)) {
@@ -129,6 +138,8 @@ object BoardFile {
             var name: String? = null
             var code: String? = null
             var height: Double? = null
+            var shape: String = FreeBoard.SHAPE_VORONOI
+            var face: String = FreeBoard.FACE_PLAIN
             var keys: List<FreeBoard.Key>? = null
             var format: Double? = null
             fields { field ->
@@ -140,6 +151,12 @@ object BoardFile {
                     "name" -> name = string(field)
                     "code" -> code = string(field)
                     "height" -> height = number(field)
+                    "shape" -> shape = string(field).also {
+                        if (it !in FreeBoard.SHAPES) refuse("The shape \"${shown(it)}\" is unknown. Use one of ${FreeBoard.SHAPES.joinToString(", ")}.")
+                    }
+                    "face" -> face = string(field).also {
+                        if (it !in FreeBoard.FACES) refuse("The key face \"${shown(it)}\" is unknown. Use one of ${FreeBoard.FACES.joinToString(", ")}.")
+                    }
                     "keys" -> keys = keys()
                     else -> refuseHere("a board has no field \"${shown(field)}\"")
                 }
@@ -154,6 +171,8 @@ object BoardFile {
                     code = code ?: missing("code"),
                     height = height ?: missing("height"),
                     keys = (keys ?: missing("keys")).sortedWith(FreeBoard.FROM_THE_TOP),
+                    shape = shape,
+                    face = face,
                 ),
             )
         }
