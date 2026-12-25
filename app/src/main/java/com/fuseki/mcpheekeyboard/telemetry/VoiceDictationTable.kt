@@ -43,6 +43,8 @@ data class VoiceDictationRecord(
  * Speaking speed in words per minute is `word_count * 60000.0 / listening_ms`.
  * - `listening_ms`: microphone open, summed over every stretch of listening, without the pauses
  * - `started_at_ms`, `ended_at_ms`: the dictation's start, and when the microphone last closed
+ * - a recognizer that ends by itself closed the microphone when the speaker fell silent. Builds before v11 counted it as
+ *   open until the last words were recognized
  * - `first_word_ms`: from the start to the first words shown
  * - all of these and `engine` are NULL when earlier words were read back from storage and their times
  *   are unknown: a draft found after a restart, or a past dictation continued, whose words count again
@@ -56,13 +58,14 @@ data class VoiceDictationRecord(
  * New in schema v11, and NULL in rows of earlier builds:
  * - `mic_open_ms`: from the start until the recognizer first said that it listens, NULL when it never did
  * - `early_ends`: how often the recognizer stopped listening before the user ended it. `early_closed_ms`: how long the
- *   microphone was closed then, until the next session opened it or the user ended the dictation. An end with an
- *   error counts in the first only, since the deck says that dictation stopped
+ *   microphone was closed then, from the end of the speech until the next session opened it or the user ended the
+ *   dictation. An end with an error counts in the first only, since the deck says that dictation stopped
  * - `listed_text`, `listed_mended`, `listed_saved`, `listed_learned`: how many of the user's words the recognizer got
  *   when it was last opened (`WordSources`): from the dictation and the field's text, put in for misheard ones, saved,
  *   and learned. All 0 where it got no list, as one that may use the internet. NULL when none was opened
  * - all of these are NULL too where the times are unknown, as above
- * - `insert_ms`: from the tap on Insert until the field was read with the words in it, NULL unless inserted
+ * - `insert_ms`: from the tap on Insert until the field was read with the words in it, NULL unless inserted. Where Insert
+ *   stopped before that, as for unconfirmed words, the wait after that tap is in it, and the time until the next one not
  * - `word_certainty`: a digit for each word, 1 (least sure) to 5 as the recognizer said, 0 where it said nothing.
  *   `word_start_ms`: a JSON array with, for each word, when it began, counted from the start, null where not known.
  *   Words are what spaces separate in the text, which stands in `after_word` of the `voice_commit`: the same words

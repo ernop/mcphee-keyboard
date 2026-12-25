@@ -83,6 +83,15 @@ class VoiceRequestTest {
         assertEquals("they answer only when they may not use the internet", true, request(sdk = 34)[RecognizerIntent.EXTRA_PREFER_OFFLINE])
     }
 
+    /** VoiceDictationControllerTest: what is made of it. */
+    @Test
+    fun theRecognizerIsHeardWhenItListensAndWhenSomebodySpeaks() {
+        val source = ServiceSource.main.resolve("voice/VoiceDictationController.kt").readText()
+        assertTrue("override fun onReadyForSpeech(params: Bundle?) = listener.onReadyForSpeech()" in source)
+        assertTrue("override fun onBeginningOfSpeech() = listener.onBeginningOfSpeech()" in source)
+        assertTrue("override fun onEndOfSpeech() = listener.onEndOfSpeech()" in source)
+    }
+
     /** HeardSpeechTest: what is made of it. */
     @Test
     fun everythingThatAResultSaysIsRead() {

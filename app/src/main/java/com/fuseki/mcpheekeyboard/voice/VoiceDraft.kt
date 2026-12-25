@@ -96,8 +96,8 @@ data class VoiceTiming(
     /** How often the recognizer stopped listening before the user ended it. */
     val earlyEnds: Int = 0,
     /**
-     * How long the microphone was closed after these, until the next session opened it or the user ended the dictation.
-     * After an error this is not counted: the deck says that dictation stopped.
+     * How long the microphone was closed after these, from the end of the speech until the next session opened it or the
+     * user ended the dictation. After an error this is not counted: the deck says that dictation stopped.
      */
     val earlyClosedMs: Long = 0L,
     /** How many of the user's words the recognizer got when it was last opened. */

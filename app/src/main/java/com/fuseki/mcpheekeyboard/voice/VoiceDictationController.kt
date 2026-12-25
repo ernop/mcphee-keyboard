@@ -55,7 +55,10 @@ data class VoiceSessionSnapshot(
     val timing: VoiceTiming? = null,
     /** It listened in a field whose content may not be stored, or holds words from one. */
     val withheld: Boolean = false,
-    /** When Insert was tapped for these words, by `SystemClock.uptimeMillis`. */
+    /**
+     * When Insert was tapped for these words, by `SystemClock.uptimeMillis`. Earlier taps that brought no text move it
+     * back by the time that the user waited after them.
+     */
     val insertTappedAtMs: Long? = null,
 ) {
     val isActive: Boolean get() = state != VoiceSessionState.IDLE
@@ -222,6 +225,10 @@ internal interface VoiceRecognizerAdapter {
 
 internal interface VoiceRecognizerListener {
     fun onReadyForSpeech()
+
+    /** Somebody began to speak, or stopped: at every pause of a session that goes on, and at the last one when it ends by itself. */
+    fun onBeginningOfSpeech()
+    fun onEndOfSpeech()
     fun onPartialText(partial: String?)
 
     /** One piece of a session that goes on, null when it has no words. */
@@ -335,11 +342,17 @@ class VoiceDictationController internal constructor(
     /** When the recognizer of this pass said that it listens. It counts the times of its words from there. */
     private var readyAtElapsedMs: Long? = null
 
+    /** When the speaker fell silent in this pass, null while one speaks. */
+    private var silentSinceElapsedMs: Long? = null
+
     /** When the recognizer stopped listening by itself, until the next one listens. */
     private var closedEarlyAtElapsedMs: Long? = null
 
-    /** Null until Insert is tapped. After it stopped for unconfirmed words, the next tap counts. */
+    /** As [VoiceSessionSnapshot.insertTappedAtMs]; null while no Insert is under way. */
     private var insertTappedAtElapsedMs: Long? = null
+
+    /** How long the user waited after the taps on Insert that brought no text. */
+    private var waitedMs: Long = 0L
     private var finishIntent: FinishIntent = FinishIntent.COMMIT
     private val segments = ArrayList<VoiceSegment>()
     private var latestPartial: String = ""
@@ -426,6 +439,7 @@ class VoiceDictationController internal constructor(
         timing = held.timing
         restartCount = held.restartCount
         withheldOnce = held.withheld
+        waitedMs = held.insertTappedAtMs?.let { elapsedMs() - it } ?: 0L
         errorCode = null
         errorMessage = null
         targetChanged = true
@@ -450,6 +464,7 @@ class VoiceDictationController internal constructor(
             sessionState == VoiceSessionState.IDLE -> return
             sessionState == VoiceSessionState.FINISHING -> {
                 finishIntent = FinishIntent.PAUSE
+                insertGaveWay()
                 emitSnapshot()
             }
             sessionState == VoiceSessionState.LISTENING && rec != null -> beginFinishing(rec, FinishIntent.PAUSE)
@@ -557,8 +572,8 @@ class VoiceDictationController internal constructor(
     fun stop() {
         val rec = recognizer
         if (sessionState == VoiceSessionState.IDLE) return
-        val alreadyWaiting = sessionState == VoiceSessionState.FINISHING && finishIntent == FinishIntent.COMMIT
-        if (!alreadyWaiting) insertTappedAtElapsedMs = elapsedMs()
+        // A second tap waits for the same words.
+        if (insertTappedAtElapsedMs == null) insertTappedAtElapsedMs = elapsedMs() - waitedMs
         when {
             sessionState == VoiceSessionState.FINISHING -> {
                 finishIntent = FinishIntent.COMMIT
@@ -589,6 +604,12 @@ class VoiceDictationController internal constructor(
             logError("VOICE_STOP_FAILED err=${err.javaClass.simpleName} intent=$intent")
             if (recognizer === rec) fail("VOICE_STOP_FAILED", "Voice stop failed")
         }
+    }
+
+    /** Insert was under way and brought no text: what it stopped for or what the user tapped instead comes first. */
+    private fun insertGaveWay() {
+        waitedMs = elapsedMs() - (insertTappedAtElapsedMs ?: return)
+        insertTappedAtElapsedMs = null
     }
 
     /** The recognizer returned all it had: insert or pause, as asked. */
@@ -636,11 +657,22 @@ class VoiceDictationController internal constructor(
     private fun beginRecognizerPass(isRearm: Boolean): Boolean {
         val gen = ++recognizerGen
         readyAtElapsedMs = null
+        silentSinceElapsedMs = null
         val listener = object : VoiceRecognizerListener {
             override fun onReadyForSpeech() {
                 if (gen != recognizerGen) return
                 noteReady()
                 noteListening()
+            }
+
+            override fun onBeginningOfSpeech() {
+                if (gen != recognizerGen) return
+                noteListening()
+                silentSinceElapsedMs = null
+            }
+
+            override fun onEndOfSpeech() {
+                if (gen == recognizerGen) silentSinceElapsedMs = elapsedMs()
             }
 
             override fun onPartialText(partial: String?) {
@@ -772,11 +804,11 @@ class VoiceDictationController internal constructor(
 
     private fun handlePassEnd(lastWords: HeardSpeech?) {
         if (lastWords != null) noteListening()
-        noteEarlyEnd()
+        val wasListening = noteEarlyEnd(closedAt = silentSinceElapsedMs ?: elapsedMs())
         addUtterance(lastWords)
         when {
             sessionState == VoiceSessionState.FINISHING -> endFinishing()
-            micOpenedAtElapsedMs != null -> scheduleRearm(reason = "pass_end", early = true)
+            wasListening -> scheduleRearm(reason = "pass_end", early = true)
             else -> fail("VOICE_NO_MATCH", "No speech recognized")
         }
     }
@@ -785,20 +817,30 @@ class VoiceDictationController internal constructor(
         val (code, message) = VoiceTextFormatter.describeError(rawErrorCode)
         val isSilence = rawErrorCode == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ||
             rawErrorCode == SpeechRecognizer.ERROR_NO_MATCH
-        noteEarlyEnd()
+        // Only this one comes after speech, about which the recognizer then thought.
+        val afterSpeech = rawErrorCode == SpeechRecognizer.ERROR_NO_MATCH
+        val wasListening = noteEarlyEnd(closedAt = silentSinceElapsedMs?.takeIf { afterSpeech } ?: elapsedMs())
         when {
             isSilence && sessionState == VoiceSessionState.FINISHING -> {
                 keepPartial()
                 endFinishing()
             }
-            isSilence && micOpenedAtElapsedMs != null -> scheduleRearm(reason = code, early = true)
+            isSilence && wasListening -> scheduleRearm(reason = code, early = true)
             else -> fail(code, message)
         }
     }
 
-    /** The recognizer ended its session. When it was still listening, nobody had asked for that. */
-    private fun noteEarlyEnd() {
-        if (micOpenedAtElapsedMs != null) timing = timing?.let { it.copy(earlyEnds = it.earlyEnds + 1) }
+    /**
+     * The recognizer ended its session, having closed the microphone at [closedAt]: when it ends by itself, that is when
+     * the speaker fell silent, before it works on the last words. Returns whether it was still listening, so that nobody
+     * had asked for the end.
+     */
+    private fun noteEarlyEnd(closedAt: Long): Boolean {
+        if (micOpenedAtElapsedMs == null) return false
+        closeMicrophone(closedAt)
+        closedEarlyAtElapsedMs = closedAt
+        timing = timing?.let { it.copy(earlyEnds = it.earlyEnds + 1) }
+        return true
     }
 
     /** The microphone is open again, or the user no longer waits for it. */
@@ -833,6 +875,7 @@ class VoiceDictationController internal constructor(
 
     /** Recognition failed: words already said wait on the deck, and a session without any ends. */
     private fun fail(code: String, message: String): Boolean {
+        insertGaveWay()
         closeRecognizer()
         logWarn("VOICE_ERROR code=$code state=$sessionState segs=${segments.size}")
         if (segments.isEmpty()) {
@@ -867,10 +910,12 @@ class VoiceDictationController internal constructor(
         rearmRunnable = null
     }
 
-    private fun closeMicrophone() {
+    private fun closeMicrophone(closedAt: Long = elapsedMs()) {
         val openedAt = micOpenedAtElapsedMs ?: return
         micOpenedAtElapsedMs = null
-        timing = timing?.let { it.copy(listeningMs = it.listeningMs + elapsedMs() - openedAt, endedAtMs = clockMs()) }
+        timing = timing?.let {
+            it.copy(listeningMs = it.listeningMs + closedAt - openedAt, endedAtMs = clockMs() - (elapsedMs() - closedAt))
+        }
     }
 
     /** Ends the recognizer pass, however it came to its end. */
@@ -902,6 +947,7 @@ class VoiceDictationController internal constructor(
         timing = null
         withheldOnce = false
         insertTappedAtElapsedMs = null
+        waitedMs = 0L
         finishIntent = FinishIntent.COMMIT
         emitSnapshot()
     }
@@ -991,10 +1037,10 @@ private class AndroidVoiceEngineFactory(
         val rec = SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
         rec.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) = listener.onReadyForSpeech()
-            override fun onBeginningOfSpeech() {}
+            override fun onBeginningOfSpeech() = listener.onBeginningOfSpeech()
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() {}
+            override fun onEndOfSpeech() = listener.onEndOfSpeech()
             override fun onError(error: Int) = listener.onError(error)
             override fun onSegmentResults(segmentResults: Bundle) = listener.onSegment(heardIn(segmentResults))
             override fun onEndOfSegmentedSession() = listener.onEndOfSegmentedSession()

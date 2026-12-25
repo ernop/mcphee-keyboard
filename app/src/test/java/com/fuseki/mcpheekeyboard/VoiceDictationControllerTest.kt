@@ -56,6 +56,8 @@ class VoiceDictationControllerTest {
         }
 
         fun ready() = listener.onReadyForSpeech()
+        fun speaks() = listener.onBeginningOfSpeech()
+        fun silent() = listener.onEndOfSpeech()
         fun partial(words: String) = listener.onPartialText(words)
         fun segment(words: String, vararg parts: HeardPart) = listener.onSegment(heard(words, parts))
         fun final(words: String?, vararg parts: HeardPart) = listener.onFinal(heard(words, parts))
@@ -1462,6 +1464,80 @@ class VoiceDictationControllerTest {
         )
     }
 
+    /** The recognizer closes it when the speaker falls silent, and works on the words after that. */
+    @Test
+    fun aRecognizerThatEndsByItselfHadClosedTheMicrophoneWithTheLastSpeech() {
+        val ends = mapOf<String, Bench.() -> Unit>(
+            "final" to { mic.final("three") },
+            "segment, session end" to { mic.segment("three"); pass(5); mic.listener.onEndOfSegmentedSession() },
+            "nothing recognized" to { mic.error(SpeechRecognizer.ERROR_NO_MATCH) },
+        )
+        for ((name, end) in ends) for (delay in listOf(0L, 300L, 1_000L)) {
+            val bench = Bench()
+            assertTrue(bench.controller.start())
+            bench.pass(300)
+            bench.mic.ready()
+            bench.pass(500)
+            bench.mic.speaks()
+            bench.pass(2_000)
+            // A pause in which it goes on listening, and speech that begins again.
+            bench.mic.silent()
+            bench.pass(200)
+            bench.mic.segment("one two")
+            bench.pass(3_000)
+            bench.mic.speaks()
+            bench.pass(1_000)
+            bench.mic.silent()
+            val closedAt = bench.wallMs
+            bench.pass(delay)
+            val before = bench.upMs
+            bench.end()
+            val answered = bench.upMs - before
+            assertEquals(VoiceSessionState.REARMING, bench.state)
+            assertEquals("$name $delay", listOf(6_700L, closedAt), bench.now.timing!!.let { listOf(it.listeningMs, it.endedAtMs) })
+            bench.pass(120)
+            bench.timers.last().run()
+            bench.pass(80)
+            bench.mic.ready()
+            assertEquals("$name $delay", listOf(1L, delay + answered + 200L), bench.now.timing!!.let { listOf(it.earlyEnds.toLong(), it.earlyClosedMs) })
+        }
+    }
+
+    /** Then nothing says that it had closed the microphone before. */
+    @Test
+    fun aRecognizerThatFailsOrIsStoppedHadListenedUntilThen() {
+        val ends = mapOf<String, Bench.() -> Unit>(
+            "error" to { mic.error(SpeechRecognizer.ERROR_SERVER) },
+            "nobody spoke" to { mic.error(SpeechRecognizer.ERROR_SPEECH_TIMEOUT) },
+            "Pause" to { controller.pause() },
+            "Cancel" to { controller.cancel() },
+            "Insert" to { controller.stop() },
+            "speaking when it ended" to { mic.speaks(); mic.final("two") },
+        )
+        for ((name, end) in ends) {
+            val bench = Bench().listening()
+            bench.mic.speaks()
+            bench.pass(1_000)
+            bench.mic.silent()
+            bench.mic.segment("one")
+            bench.pass(4_000)
+            bench.end()
+            val timing = (bench.ended.singleOrNull() ?: bench.now).timing!!
+            assertEquals(name, listOf(5_000L, bench.wallMs), listOf(timing.listeningMs, timing.endedAtMs))
+        }
+        // A recognizer that only says when somebody speaks.
+        val sparse = Bench()
+        assertTrue(sparse.controller.start())
+        sparse.pass(500)
+        sparse.mic.speaks()
+        assertEquals(VoiceSessionState.LISTENING, sparse.state)
+        sparse.pass(700)
+        sparse.mic.silent()
+        sparse.pass(400)
+        sparse.mic.final("one")
+        assertEquals(700L, sparse.now.timing!!.listeningMs)
+    }
+
     @Test
     fun timingSaysWhatIsNotKnown() {
         // The recognizer failed before it listened: no microphone time, and no time it closed.
@@ -1541,8 +1617,44 @@ class VoiceDictationControllerTest {
         assertEquals("an error, which the deck shows", 1 to 0L, failed.now.early())
     }
 
+    /** The user's own time between the taps is not in it. */
     @Test
-    fun theWaitAfterInsertBeginsWithTheTapThatBroughtTheWords() {
+    fun theWaitAfterInsertIsThatOfEveryTap() {
+        fun Bench.waited() = upMs - inserted.last().insertTappedAtMs!!
+        val stops = mapOf<String, Bench.() -> Unit>(
+            "last words not confirmed" to { pass(1_500); mic.final(null) },
+            "no answer" to { pass(1_500); timers.last().run() },
+            "an error" to { pass(1_500); mic.error(SpeechRecognizer.ERROR_NETWORK) },
+            "Pause after Insert" to { pass(1_500); controller.pause(); pass(700); mic.final("two") },
+            "typing after Insert" to { pass(1_500); controller.setAside(); pass(700); mic.final("two") },
+            "Insert that did nothing" to {
+                pass(1_000)
+                mic.final("two")
+                pass(500)
+                assertTrue(controller.putBack(inserted.removeLast()))
+            },
+        )
+        for ((name, stop) in stops) {
+            val bench = Bench().listening("one")
+            bench.mic.partial("two")
+            bench.controller.stop()
+            bench.stop()
+            assertTrue(name, bench.inserted.isEmpty())
+            bench.pass(9_000)
+            bench.controller.stop()
+            bench.pass(40)
+            assertEquals(name, 1_540L, bench.waited())
+
+            // The next dictation begins without it.
+            bench.listening("three").controller.stop()
+            bench.pass(30)
+            bench.mic.final(null)
+            assertEquals(name, 30L, bench.waited())
+        }
+    }
+
+    @Test
+    fun theWaitAfterInsertBeginsWithTheFirstTapForTheSameWords() {
         val bench = Bench().listening("one")
         assertNull(bench.now.insertTappedAtMs)
         bench.mic.partial("two")
@@ -1550,12 +1662,10 @@ class VoiceDictationControllerTest {
         bench.controller.stop()
         bench.pass(300)
         bench.controller.stop()
-        assertEquals("the second tap waits for the same words", 1_000L, bench.now.insertTappedAtMs)
-        bench.mic.final(null)
-        assertEquals("it stopped for unconfirmed words", listOf("VOICE_TAIL_UNCONFIRMED"), bench.errors)
-        bench.pass(4_000)
-        bench.controller.stop()
-        assertEquals(5_300L, bench.inserted.single().insertTappedAtMs)
+        assertEquals(1_000L, bench.now.insertTappedAtMs)
+        bench.pass(200)
+        bench.mic.final("two")
+        assertEquals(1_000L, bench.inserted.single().insertTappedAtMs)
         assertNull(bench.now.insertTappedAtMs)
 
         val paused = Bench().listening("one")
