@@ -92,6 +92,7 @@ class TapWordSuggesterTest {
         )) {
             for (before in listOf("", "think", "in")) {
                 val res = suggester.suggest(raw, textBefore = before)
+                assertTrue("Expected contraction '$contr' always offered after '$before': $res", res.any { it.word == contr })
                 assertEquals("both are offered after '$before': $res", setOf(raw, contr), res.take(2).map { it.word }.toSet())
             }
         }
@@ -100,6 +101,28 @@ class TapWordSuggesterTest {
         assertEquals("well", suggester.written("well", textBefore = "as"))
         assertEquals("I'd", suggester.written("id", textBefore = "I think"))
         assertEquals("let's", suggester.written("lets", textBefore = "ok"))
+
+        // Standalone "u" never stays bare "u" — resolves to "I" or "you" based on context
+        val bareU = suggester.suggestForBoundary("u")
+        assertEquals("I", bareU.first().word)
+        assertTrue(bareU.first().autoCommit)
+        assertTrue(bareU.any { it.word == "you" })
+        val thankU = suggester.suggestForBoundary("u", textBefore = "thank")
+        assertEquals("you", thankU.first().word)
+        assertTrue(thankU.first().autoCommit)
+        assertTrue(thankU.any { it.word == "I" })
+
+        // 2-edit contractions & possessive stems recover cleanly without clobbering standard plurals
+        val dudbt = suggester.suggestForBoundary("dudbt")
+        assertTrue("Expected didn't for 'dudbt', got $dudbt", dudbt.any { it.word == "didn't" })
+        val theews = suggester.suggestForBoundary("theews")
+        assertTrue("Expected there's for 'theews', got $theews", theews.any { it.word == "there's" })
+        val micgaels = suggester.suggestForBoundary("micgaels")
+        assertTrue("Expected Michael's for 'micgaels', got $micgaels", micgaels.any { it.word.equals("Michael's", ignoreCase = true) })
+        val sarahs = suggester.suggestForBoundary("sarahs")
+        assertTrue("Expected Sarah's for 'sarahs', got $sarahs", sarahs.any { it.word.equals("Sarah's", ignoreCase = true) })
+        val plwces = suggester.suggestForBoundary("plwces")
+        assertEquals("Expected 'places' (not 'place's') for 'plwces', got $plwces", "places", plwces.first().word)
     }
 
     @Test
@@ -237,9 +260,14 @@ class TapWordSuggesterTest {
 
     @Test
     fun spaceLeavesWordsAndTheRowMarksWhatItWrites() {
-        for (word in listOf("the", "software", "testing", "event", "today", "baseball", "its", "well", "NASA")) {
+        for (word in listOf("the", "software", "testing", "event", "today", "baseball", "well", "NASA")) {
             assertEquals(word, suggester.written(word))
         }
+        // Sentence-start "its" favors "it's", while possessive context ("in its") keeps "its".
+        assertEquals("it's", suggester.written("its"))
+        assertEquals("its", suggester.written("its", textBefore = "in"))
+        assertTrue("live strip offers 1-slip contraction companion for 'ice'", "I've" in suggester.suggest("ice").map { it.word })
+        assertEquals("ice", suggester.written("ice"))
         assertFalse("the casual profile leaves an i", suggester.suggestForBoundary("i", profile = "casual").any { it.autoCommit })
         assertEquals("taken back in this field", "teh", suggester.written("teh", kept = true))
 

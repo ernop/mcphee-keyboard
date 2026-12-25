@@ -25,6 +25,7 @@ data class TapSuggestion(
     val kind: Kind,
     /** What its chip shows: a long text of the user's own is cut short. */
     val label: String = word,
+    val isMergedExact: Boolean = false,
 ) {
     enum class Kind {
         CONTRACTION,
@@ -530,6 +531,16 @@ class TapWordSuggester private constructor(
             val isWritten = question.mayChange && question.profile != "casual" && !stays
             return certain(TapSuggestion(word = "I", autoCommit = isWritten, kind = TapSuggestion.Kind.CORRECTION))
         }
+        // Standalone "u" never stays bare "u": resolves to "I" (adjacent key slip) or "you".
+        if (lower == "u" && !overlay.customLowerToDisplay.containsKey("u") && !overlay.ignoredLower.contains("u")) {
+            val prevWord = question.previous.takeIf { it != PersonalTypingModel.SENTENCE_START }
+            val youDisp = if (rawWord == "U" && prevWord == null) "You" else "you"
+            val preferYou = prevWord != null && prevWord in PREV_YOU_OBJECT_CUES
+            val first = TapSuggestion(if (preferYou) youDisp else "I", autoCommit = question.mayChange && !stays, kind = TapSuggestion.Kind.CORRECTION)
+            val second = TapSuggestion(if (preferYou) "I" else youDisp, autoCommit = false, kind = TapSuggestion.Kind.CORRECTION)
+            val words = listOf(first, second).take(maxResults)
+            return WordDecision(question, words, verdict = null) { words + listOfNotNull(lettersBeside(words)) }
+        }
         val isIgnoredWord = overlay.ignoredLower.contains(lower)
         val model = personalModel
         val learned = lower in model.learnedWords && !isCustomWord && !isIgnoredWord &&
@@ -674,24 +685,22 @@ class TapWordSuggester private constructor(
         }
 
         // 3. Valid words with high-frequency apostrophe contractions ("its"/"it's", "ill"/"I'll", "id"/"I'd", ...)
+        // Prioritized by grammar/context first, then frequency (no artificial bias against apostrophes),
+        // and auto-commit-eligible when grammar or frequency clearly favors the contraction.
         val ambiguousSpec = AMBIGUOUS_CONTRACTIONS[lower]
         if (ambiguousSpec != null && !isUserWord && knownEntry != null) {
             val contrStyled = styleCandidate(rawWord, ambiguousSpec.display)
-            var litScore = lmBits(knownEntry.rank, knownEntry.wordId, lower, ctx)
             val contrLow = ambiguousSpec.display.lowercase(Locale.US)
-            var contrScore = lmBits(
+            val (litAdj, contrAdj) = ambiguousContractionContextDelta(lower, prevNorm)
+            val litScore = lmBits(knownEntry.rank, knownEntry.wordId, lower, ctx) + litAdj - 2.0f
+            val contrScore = lmBits(
                 ambiguousSpec.rank,
                 wordToId[contrLow] ?: wordToId[ambiguousSpec.letters] ?: -1,
                 contrLow,
                 ctx,
-            )
-            when {
-                prevNorm != null && prevNorm in PREV_CONTRACTION_CUES -> contrScore -= 3.2f
-                prevNorm != null && prevNorm in PREV_LITERAL_CUES -> litScore -= 2.8f
-                else -> litScore -= 0.7f
-            }
-            push(rawWord, TapSuggestion.Kind.LITERAL, litScore - 2.0f)
-            push(contrStyled, TapSuggestion.Kind.CONTRACTION, contrScore - 2.0f)
+            ) + contrAdj - 2.0f
+            push(rawWord, TapSuggestion.Kind.LITERAL, litScore)
+            push(contrStyled, TapSuggestion.Kind.CONTRACTION, contrScore)
         }
 
         // Where every letter was pressed; null when one of the places is not known.
@@ -712,18 +721,29 @@ class TapWordSuggester private constructor(
             addCorrelatedDriftCandidates(rawWord, lower, tapPoints, ctx, push = ::push)
         }
 
-        // 5. Missing apostrophes, stripped contractions, and custom dictionary / contact recovery
-        if (!isKnownWord && hasSlips) {
-            addMissingApostropheAndCustomCandidates(
-                rawWord = rawWord,
-                lower = lower,
-                tapDistSq = tapDistSq,
-                ctx = ctx,
-                overlay = overlay,
-                isMidSentenceExplicitCap = isMidSentenceExplicitCap,
-                push = ::push,
-                pushContact = ::pushContact,
-            )
+        // 5. Missing apostrophes, stripped contractions, possessives, and custom dictionary / contact recovery
+        if (hasSlips) {
+            if (!isKnownWord) {
+                addMissingApostropheAndCustomCandidates(
+                    rawWord = rawWord,
+                    lower = lower,
+                    tapDistSq = tapDistSq,
+                    ctx = ctx,
+                    overlay = overlay,
+                    isMidSentenceExplicitCap = isMidSentenceExplicitCap,
+                    push = ::push,
+                    pushContact = ::pushContact,
+                )
+            } else if (!isUserWord) {
+                addPossessiveStemCandidates(
+                    rawWord = rawWord,
+                    lower = lower,
+                    isKnownWord = true,
+                    ctx = ctx,
+                    overlay = overlay,
+                    push = ::push,
+                )
+            }
         }
 
         // 6. Missing spacebar, compound typo+spacebar splits (Issue 01), and multi-word chains (Issue 04)
@@ -773,6 +793,37 @@ class TapWordSuggester private constructor(
         val manualLiteral = isAmbiguousLiteral && !isUserWord && lower !in cands
         if (manualLiteral) {
             push(styleCandidate(rawWord, knownEntry.display), TapSuggestion.Kind.LITERAL, lmBits(knownEntry.rank, knownEntry.wordId, lower, ctx))
+        }
+        // Ensure any candidate matching an ambiguous contraction key (via spatial slip like "ita"->"its",
+        // "ull"->"ill", "leys"->"lets", or merged-key reading like "eere"->"were") ALSO surfaces its
+        // apostrophe contraction partner with fair context + frequency scoring.
+        if (!isUserWord && cands.isNotEmpty()) {
+            val ambKeysPresent = cands.values
+                .filter { it.kind != TapSuggestion.Kind.COMPLETION && it.normLower in AMBIGUOUS_CONTRACTIONS }
+                .toList()
+            for (litCand in ambKeysPresent) {
+                if (litCand.normLower == lower && ambiguousSpec != null && !litCand.isMergedExact) continue
+                val spec = AMBIGUOUS_CONTRACTIONS[litCand.normLower] ?: continue
+                val litEntry = entryByLower[litCand.normLower] ?: continue
+                val contrLow = spec.display.lowercase(Locale.US)
+                val (litAdj, contrAdj) = ambiguousContractionContextDelta(litCand.normLower, prevNorm)
+                val litBaseLm = lmBits(litEntry.rank, litEntry.wordId, litCand.normLower, ctx)
+                val contrBaseLm = lmBits(spec.rank, wordToId[contrLow] ?: wordToId[spec.letters] ?: -1, contrLow, ctx)
+                val alreadyHasLitAdj = litCand.normLower == lower && ambiguousSpec != null
+                val channelOverhead = litCand.score - litBaseLm - (if (alreadyHasLitAdj) litAdj else 0f)
+                if (!alreadyHasLitAdj) {
+                    litCand.score += litAdj
+                }
+                val contrScore = channelOverhead + contrBaseLm + contrAdj
+                val contrStyled = styleCandidate(rawWord, spec.display)
+                pushWithFlags(
+                    display = contrStyled,
+                    kind = TapSuggestion.Kind.CONTRACTION,
+                    score = contrScore,
+                    isCurated = false,
+                    isMergedExact = litCand.isMergedExact,
+                )
+            }
         }
 
         fun isExactNameMatch(cand: ScoredCand): Boolean =
@@ -964,7 +1015,12 @@ class TapWordSuggester private constructor(
                 another != null && ('\'' in writtenAs || '\u2019' in writtenAs) -> TapSuggestion.Kind.CONTRACTION
                 else -> TapSuggestion.Kind.CORRECTION
             }
-            TapSuggestion(writtenAs, autoCommit = question.mayChange, kind = kind)
+            TapSuggestion(
+                writtenAs,
+                autoCommit = question.mayChange,
+                kind = kind,
+                isMergedExact = meant[another]?.isMergedExact == true,
+            )
         }
 
         /** [change], if any, with the best of [sorted]; [beside] it comes on top of the number that is shown. */
@@ -979,7 +1035,35 @@ class TapWordSuggester private constructor(
             }
             val hasName = !manualLiteral && sorted.any { it.isPersonName && (it in shown || it.display == change?.word) }
             if (pushedOut != null && !hasName && shown.isNotEmpty()) shown[shown.lastIndex] = pushedOut
-            return first + shown.map { TapSuggestion(word = it.display, autoCommit = false, kind = it.kind) }
+            val out = (first + shown.map {
+                TapSuggestion(word = it.display, autoCommit = false, kind = it.kind, isMergedExact = it.isMergedExact)
+            }).toMutableList()
+            // Always keep the apostrophe contraction partner visible at least as a suggestion when an
+            // ambiguous literal ("its", "ill", "id", "were", "well", "lets", ...) is active or wins.
+            if (maxResults >= 2) {
+                val topWordLow = (change?.word ?: sorted.firstOrNull()?.display)?.replace('\u2019', '\'')?.lowercase(Locale.US)
+                val partnerSpec = (topWordLow?.let { AMBIGUOUS_CONTRACTIONS[it] }) ?: AMBIGUOUS_CONTRACTIONS[lower]
+                if (partnerSpec != null) {
+                    val partnerLow = partnerSpec.display.lowercase(Locale.US)
+                    if (out.none { it.word.replace('\u2019', '\'').lowercase(Locale.US) == partnerLow }) {
+                        val partnerCand = cands[partnerLow]
+                        if (partnerCand != null) {
+                            val sug = TapSuggestion(
+                                word = partnerCand.display,
+                                autoCommit = false,
+                                kind = TapSuggestion.Kind.CONTRACTION,
+                                isMergedExact = partnerCand.isMergedExact,
+                            )
+                            if (out.size < maxResults) {
+                                out.add(sug)
+                            } else {
+                                out[out.lastIndex] = sug
+                            }
+                        }
+                    }
+                }
+            }
+            return out
         }
         val candidates = list(found)
 
@@ -1013,6 +1097,15 @@ class TapWordSuggester private constructor(
                     val litFloor = (cands[lower]?.score ?: literalBits) + 0.35f
                     addRealWordNeighbors(rawWord, lower, knownEntry, ctx, allowSameLength = false, litFloorScore = litFloor, push = ::push)
                 }
+            }
+            if (hasSlips && isKnownWord && !isUserWord) {
+                addRealWordContractionNeighbors(
+                    rawWord = rawWord,
+                    lower = lower,
+                    tapDistSq = tapDistSq,
+                    ctx = ctx,
+                    push = ::push,
+                )
             }
             addUnfinishedChains()
             // 8. Prefix completions (1-letter completions, document-context cache boost, and keyboard-fuzzy prefix fallback)
@@ -1119,20 +1212,23 @@ class TapWordSuggester private constructor(
             }
         }
 
-        // 3. Curated contractions ("dont"->"don't", "wont"->"won't", "cant"->"can't", etc.) —
-        // only when the target word's own letters physically match the merged key sequence (never
-        // taking typo repairs like "woudl"->"would" for a word of the same keys).
-        for ((kLow, targetDisp) in CURATED_AUTO_MAP) {
-            if (kLow.length != len || !matches(kLow)) continue
-            val targetLow = targetDisp.lowercase(Locale.US)
-            val targetLetters = targetLow.replace("'", "")
-            if (targetLetters.length != len || !matches(targetLetters)) continue
+        // 3. All apostrophe contractions (curated + ambiguous: "don't", "can't", "it's", "I'd",
+        //    "I'll", "we're", "we'll", "let's", ...) whose stripped letters physically match the
+        //    merged key sequence — scored at exact zero-edit merged-key priority.
+        for (spec in LexiconConstants.CONTRACTIONS) {
+            val letters = spec.letters
+            if (letters.length != len || !matches(letters)) continue
+            val targetLow = spec.display.lowercase(Locale.US)
             val targetEntry = entryByLower[targetLow]
             if (targetEntry?.isNoSuggest == true) continue
-            val score = lmBits(targetEntry?.rank ?: 250, targetEntry?.wordId ?: -1, targetLow, ctx) - 2.6f
-            val styled = styleCandidate(rawWord, targetDisp)
-            val kind = if ('\'' in styled) TapSuggestion.Kind.CONTRACTION else TapSuggestion.Kind.CORRECTION
-            pushMerged(styled, kind, score, false)
+            val (_, contrAdj) = if (letters in AMBIGUOUS_CONTRACTIONS) {
+                ambiguousContractionContextDelta(letters, ctx.prevNorm)
+            } else {
+                0f to 0f
+            }
+            val score = lmBits(targetEntry?.rank ?: spec.rank, targetEntry?.wordId ?: -1, targetLow, ctx) + contrAdj - 2.6f
+            val styled = styleCandidate(rawWord, spec.display)
+            pushMerged(styled, TapSuggestion.Kind.CONTRACTION, score, false)
         }
     }
 
@@ -1685,9 +1781,84 @@ class TapWordSuggester private constructor(
                         TapSuggestion.Kind.CONTRACTION,
                         channelCost + lmBits(rank, wid, targetLow, ctx),
                     )
+                } else if (keyEdits == 2 && lower.length >= 4 && abs(stripped.length - lower.length) <= 1) {
+                    // Keyboard-adjacent 2-edit contraction recovery (e.g. "dudbt"->"didn't", "theews"->"there's", "iirs"->"it's")
+                    val targetLow = spec.display.lowercase(Locale.US)
+                    val targetEntry = entryByLower[targetLow]
+                    val rank = targetEntry?.rank ?: spec.rank
+                    val wid = targetEntry?.wordId ?: -1
+                    var twoEditCost: Float? = null
+                    if (lower.length == stripped.length && lower.length >= 5) {
+                        var diffs = 0
+                        var p1 = -1
+                        var p2 = -1
+                        for (i in lower.indices) {
+                            if (!geom.sameKey(lower[i], stripped[i])) {
+                                diffs++
+                                if (diffs == 1) p1 = i else if (diffs == 2) p2 = i else break
+                            }
+                        }
+                        if (diffs == 2) {
+                            val d1 = ctx.cal.geometry.distance(lower[p1], stripped[p1])
+                            val d2 = ctx.cal.geometry.distance(lower[p2], stripped[p2])
+                            if (d1 <= 1.55f && d2 <= 1.55f) {
+                                val conf = ctx.personal.substitutionCostDiscount(lower[p1], stripped[p1]) +
+                                    ctx.personal.substitutionCostDiscount(lower[p2], stripped[p2])
+                                twoEditCost = (2.65f + 0.9f * (d1 + d2) - conf).coerceAtLeast(1.75f)
+                            }
+                        }
+                    } else if (lower.length == stripped.length + 1) {
+                        // Doubled/extra letter + 1 adjacent slip (e.g. "iirs" -> "its" -> "it's")
+                        var bestDup = Float.POSITIVE_INFINITY
+                        for (delIdx in lower.indices) {
+                            val isDup = (delIdx > 0 && geom.sameKey(lower[delIdx], lower[delIdx - 1])) ||
+                                (delIdx + 1 < lower.length && geom.sameKey(lower[delIdx], lower[delIdx + 1]))
+                            if (!isDup) continue
+                            var diffs = 0
+                            var subKd = 0f
+                            var j = 0
+                            for (i in lower.indices) {
+                                if (i == delIdx) continue
+                                if (!geom.sameKey(lower[i], stripped[j])) {
+                                    diffs++
+                                    subKd = ctx.cal.geometry.distance(lower[i], stripped[j])
+                                    if (diffs > 1) break
+                                }
+                                j++
+                            }
+                            if (diffs == 1 && subKd <= 1.55f) {
+                                val c = 2.55f + 0.9f * subKd
+                                if (c < bestDup) bestDup = c
+                            }
+                        }
+                        if (bestDup < Float.POSITIVE_INFINITY) twoEditCost = bestDup
+                    }
+                    if (twoEditCost != null) {
+                        val (_, contrAdj) = if (stripped in AMBIGUOUS_CONTRACTIONS) {
+                            ambiguousContractionContextDelta(stripped, ctx.prevNorm)
+                        } else {
+                            0f to 0f
+                        }
+                        push(
+                            styleCandidate(rawWord, spec.display),
+                            TapSuggestion.Kind.CONTRACTION,
+                            twoEditCost + lmBits(rank, wid, targetLow, ctx) + contrAdj,
+                        )
+                    }
                 }
             }
         }
+
+        // Possessive stem recovery ("sarahs"->"Sarah's", "micgaels"->"Michael's",
+        // "eilsons"->"Wilson's", "peooles"->"people's").
+        addPossessiveStemCandidates(
+            rawWord = rawWord,
+            lower = lower,
+            isKnownWord = false,
+            ctx = ctx,
+            overlay = overlay,
+            push = push,
+        )
 
         // Custom user dictionary OSA<=2 recovery (dynamically scored with personal frequency/context)
         if (overlay.customLowerToDisplay.isNotEmpty()) {
@@ -1721,6 +1892,125 @@ class TapWordSuggester private constructor(
                     pushContact(styleCandidate(rawWord, cDisp), TapSuggestion.Kind.CORRECTION, cost)
                 }
             }
+        }
+    }
+
+    /**
+     * For known words on the live strip, offers 1-key-neighbor contractions without clobbering
+     * real words on Space ("ice"->"I've", "dint"->"don't", "um"->"I'm", "irs"->"it's").
+     */
+    private fun addRealWordContractionNeighbors(
+        rawWord: String,
+        lower: String,
+        tapDistSq: FloatArray?,
+        ctx: ScoreCtx,
+        push: (String, TapSuggestion.Kind, Float) -> Unit,
+    ) {
+        if (lower.length !in 2..8) return
+        val geom = ctx.cal.geometry
+        for (spec in LexiconConstants.CONTRACTIONS) {
+            val stripped = spec.letters
+            if (stripped.length != lower.length || stripped == lower) continue
+            var diffs = 0
+            var diffPos = -1
+            for (i in lower.indices) {
+                if (!geom.sameKey(lower[i], stripped[i])) {
+                    diffs++
+                    diffPos = i
+                    if (diffs > 1) break
+                }
+            }
+            if (diffs != 1 || diffPos < 0) continue
+            val kd = geom.distance(lower[diffPos], stripped[diffPos])
+            if (kd > 1.35f) continue
+            val targetLow = spec.display.lowercase(Locale.US)
+            val targetEntry = entryByLower[targetLow]
+            val spatial = if (tapDistSq != null) {
+                spatialCostForWord(stripped, tapDistSq)
+            } else {
+                0.95f * kd * kd
+            }
+            val score = 1.65f + spatial + lmBits(targetEntry?.rank ?: spec.rank, targetEntry?.wordId ?: -1, targetLow, ctx)
+            push(styleCandidate(rawWord, spec.display), TapSuggestion.Kind.CONTRACTION, score)
+        }
+    }
+
+    /**
+     * Generates possessive `<Stem>'s` suggestions when typing a word ending in `s` without an
+     * apostrophe (`sarahs`->`Sarah's`, `micgaels`->`Michael's`, `eilsons`->`Wilson's`,
+     * `peooles`->`people's`, `crowds`->`crowd's`). Never auto-commits over a known plural word.
+     */
+    private fun addPossessiveStemCandidates(
+        rawWord: String,
+        lower: String,
+        isKnownWord: Boolean,
+        ctx: ScoreCtx,
+        overlay: UserOverlay,
+        push: (String, TapSuggestion.Kind, Float) -> Unit,
+    ) {
+        if (lower.length < 4 || !lower.endsWith('s') || lower.endsWith("ss") || lower.endsWith("us") || lower.endsWith("is")) {
+            return
+        }
+        val stemLower = lower.dropLast(1)
+        val geom = ctx.cal.geometry
+        fun pushPossessive(stemDisp: String, lm: Float, channelCost: Float) {
+            val possDisp = styleCandidate(rawWord, "$stemDisp's")
+            val score = channelCost + lm + 0.9f
+            push(possDisp, TapSuggestion.Kind.CONTRACTION, score)
+        }
+
+        // 1. Exact stem match (custom word, contact, proper noun, person name, or common singular noun).
+        //    When the typed word is already a known word (e.g. "places", "keys", "works"), only add a
+        //    visual possessive if the stem is a proper noun, name, custom word, or explicitly capitalized.
+        val customStem = overlay.customLowerToDisplay[stemLower]
+        val contactStem = overlay.contactLowerToDisplay[stemLower] ?: overlay.contactLettersToDisplay[stemLower]
+        val lexStem = entryByLower[stemLower]
+        when {
+            customStem != null -> pushPossessive(customStem, savedWordBits(stemLower, ctx), 1.35f)
+            contactStem != null -> pushPossessive(contactStem, lmBits(CONTACT_NAME_RANK, -1, stemLower, ctx), 1.45f)
+            lexStem != null && !lexStem.isNoSuggest &&
+                (!isKnownWord || lexStem.isProperNoun || lexStem.isPersonName || rawWord[0].isUpperCase()) -> {
+                val baseCost = if (isKnownWord) 2.25f else 1.35f
+                pushPossessive(lexStem.display, lmBits(lexStem.rank, lexStem.wordId, lexStem.lower, ctx), baseCost)
+            }
+        }
+        if (isKnownWord || stemLower.length !in 4..16) return
+
+        // 2. 1-key-neighbor fuzzy stem match when the typed word is unknown ("micgaels"->"Michael's",
+        //    "eilsons"->"Wilson's", "peooles"->"people's").
+        //    Skip ordinary nouns whose plural "<stem>s" is already a standard dictionary word so typos
+        //    like "plwces" resolve to "places" rather than "place's".
+        val bucket = byLength.getOrNull(stemLower.length) ?: return
+        var bestEntry: LexEntry? = null
+        var bestCost = Float.POSITIVE_INFINITY
+        for (entry in bucket) {
+            if (entry.isNoSuggest) continue
+            val w = entry.lower
+            var diffs = 0
+            var diffPos = -1
+            for (i in w.indices) {
+                if (!geom.sameKey(w[i], stemLower[i])) {
+                    diffs++
+                    diffPos = i
+                    if (diffs > 1) break
+                }
+            }
+            if (diffs != 1 || diffPos < 0) continue
+            val kd = geom.distance(stemLower[diffPos], w[diffPos])
+            if (kd > 1.45f) continue
+            val pluralEntry = entryByLower["${w}s"]
+            if (pluralEntry != null && !pluralEntry.isProperNoun && !pluralEntry.isPersonName && pluralEntry.rank < EXTENDED_HUNSPELL_RANK) {
+                continue
+            }
+            val candCost = 1.65f + 0.95f * kd * kd + lmBits(entry.rank, entry.wordId, w, ctx)
+            if (candCost < bestCost) {
+                bestCost = candCost
+                bestEntry = entry
+            }
+        }
+        bestEntry?.let { entry ->
+            val possDisp = styleCandidate(rawWord, "${entry.display}'s")
+            push(possDisp, TapSuggestion.Kind.CONTRACTION, bestCost + 0.55f)
         }
     }
 
@@ -2611,16 +2901,109 @@ class TapWordSuggester private constructor(
         )
 
         private val PREV_CONTRACTION_CUES = hashSetOf(
-            "think", "know", "hope", "believe", "guess", "suppose", "assume", "feel",
-            "say", "said", "told", "sure", "bet", "maybe", "probably", "actually",
-            "honestly", "yes", "no", "if", "because", "since", "though", "although",
-            "that", "wish", "glad", "mean", "heard", "realize", "promise",
+            "think", "know", "hope", "believe", "guess", "suppose", "assume", "feel", "find",
+            "say", "said", "told", "sure", "bet", "maybe", "probably", "actually", "hopefully",
+            "honestly", "yes", "yeah", "no", "ok", "okay", "if", "because", "since", "though",
+            "although", "that", "wish", "glad", "mean", "heard", "realize", "promise", "so",
+            "but", "and", "or", "now", "then", "wait", "til", "until", "tomorrow", "later", "soon",
         )
 
         private val PREV_LITERAL_CUES = hashSetOf(
             "in", "for", "of", "on", "at", "by", "from", "into", "with", "over",
-            "under", "as", "very", "quite", "felt", "feeling", "user", "photo", "your",
+            "under", "without", "through", "via", "despite", "against", "as",
+            "very", "quite", "felt", "feeling", "user", "photo", "your", "the", "a", "an",
         )
+
+        private val PREV_WERE_LITERAL_CUES = hashSetOf(
+            "we", "they", "you", "there", "who", "which", "all", "both",
+            "many", "some", "few", "these", "those", "people", "things",
+        )
+
+        private val PREV_WELL_LITERAL_CUES = hashSetOf(
+            "as", "very", "pretty", "quite", "so", "too", "really", "super", "fairly",
+            "how", "the", "a", "an", "do", "does", "did", "doing", "done",
+            "go", "goes", "went", "gone", "going", "work", "works", "worked", "working",
+            "feel", "feels", "felt", "feeling", "know", "knows", "knew", "known",
+            "fit", "fits", "play", "plays", "played", "sleep", "slept", "written", "made",
+        )
+
+        private val PREV_WELL_CONTRACTION_CUES = hashSetOf(
+            "tomorrow", "later", "soon", "tonight", "hopefully", "maybe", "then",
+            "otherwise", "if", "unless", "once", "when", "until", "til",
+            "think", "hope", "bet", "guess", "sure",
+        )
+
+        private val PREV_ILL_LITERAL_CUES = hashSetOf(
+            "am", "is", "was", "were", "be", "been", "being", "feel", "feels", "felt", "feeling",
+            "become", "became", "get", "got", "getting", "fall", "fell", "fallen",
+            "very", "quite", "too", "extremely", "severely", "mentally", "terminally",
+            "critically", "chronically", "physically", "seriously", "the", "an", "a", "my", "your",
+        )
+
+        private val PREV_ID_LITERAL_CUES = hashSetOf(
+            "the", "a", "an", "my", "your", "his", "her", "our", "their", "this",
+            "each", "every", "any", "no", "same", "new", "old", "valid", "fake", "real",
+            "unique", "user", "photo", "caller", "face", "touch", "session", "message",
+            "event", "account", "tax", "student", "state", "gov", "government", "apple",
+            "google", "device", "layout", "card", "number", "by", "with", "for", "of",
+        )
+
+        private val PREV_LETS_LITERAL_CUES = hashSetOf(
+            "he", "she", "it", "this", "that", "which", "who", "what",
+        )
+
+        private val PREV_YOU_OBJECT_CUES = hashSetOf(
+            "to", "for", "with", "of", "from", "at", "about", "by", "on", "without", "against",
+            "thank", "thanks", "tell", "told", "see", "saw", "give", "gave", "ask", "asked",
+            "help", "helped", "miss", "missed", "love", "loved", "meet", "met", "call", "called",
+            "text", "email", "send", "sent", "show", "showed", "let", "are", "were",
+            "hate", "need", "want", "believe", "trust", "watch", "hear", "heard", "wish",
+            "remind", "join", "visit", "follow",
+        )
+
+        /**
+         * Non-negative context penalties `(literalPenalty, contractionPenalty)` for ambiguous
+         * apostrophe-stripped words (`its`/`it's`, `ill`/`I'll`, `id`/`I'd`, `were`/`we're`,
+         * `well`/`we'll`, `lets`/`let's`, ...). Strictly penalizing the disfavored form (never
+         * subsidizing below 0) prevents a contraction from stealing unrelated merged-key rivals
+         * like `"if"` vs `"I'd"` on `d·f·b`.
+         */
+        private fun ambiguousContractionContextDelta(literalKey: String, prevNorm: String?): Pair<Float, Float> =
+            when (literalKey) {
+                "its" -> when {
+                    prevNorm != null && prevNorm in PREV_LITERAL_CUES -> -1.4f to 2.2f
+                    prevNorm == null || prevNorm in PREV_CONTRACTION_CUES || prevNorm == "like" -> 1.2f to -1.2f
+                    else -> 0f to 0f
+                }
+                "ill" -> when {
+                    prevNorm != null && prevNorm in PREV_ILL_LITERAL_CUES -> -1.6f to 2.4f
+                    else -> 1.0f to -0.8f
+                }
+                "id" -> when {
+                    prevNorm != null && prevNorm in PREV_ID_LITERAL_CUES -> -1.6f to 2.4f
+                    prevNorm != null && prevNorm in PREV_CONTRACTION_CUES -> 1.2f to -0.7f
+                    else -> 1.4f to 0f
+                }
+                "lets" -> when {
+                    prevNorm != null && prevNorm in PREV_LETS_LITERAL_CUES -> -1.6f to 2.4f
+                    else -> 1.0f to -1.0f
+                }
+                "were" -> when {
+                    prevNorm != null && prevNorm in PREV_WERE_LITERAL_CUES -> -1.6f to 2.0f
+                    prevNorm == null || prevNorm in PREV_CONTRACTION_CUES -> 1.2f to -1.2f
+                    else -> 0f to 0f
+                }
+                "well" -> when {
+                    prevNorm != null && prevNorm in PREV_WELL_LITERAL_CUES -> -1.6f to 2.0f
+                    prevNorm != null && prevNorm in PREV_WELL_CONTRACTION_CUES -> 1.0f to -1.2f
+                    else -> 0f to 0f
+                }
+                else -> when {
+                    prevNorm != null && prevNorm in PREV_CONTRACTION_CUES -> 1.0f to -1.2f
+                    prevNorm != null && prevNorm in PREV_LITERAL_CUES -> -1.4f to 1.2f
+                    else -> 0f to 0f
+                }
+            }
 
         private val AMBIGUOUS_CONTRACTIONS: Map<String, ContractionSpec> by lazy {
             listOf(
@@ -2628,6 +3011,11 @@ class TapWordSuggester private constructor(
             ).mapNotNull { key ->
                 LexiconConstants.CONTRACTION_BY_LETTERS[key]?.let { key to it }
             }.toMap()
+        }
+
+        fun isAmbiguousContractionWord(word: String): Boolean {
+            val norm = word.replace('\u2019', '\'').lowercase(Locale.US)
+            return norm in AMBIGUOUS_CONTRACTIONS || norm.replace("'", "") in AMBIGUOUS_CONTRACTIONS
         }
 
         private val CURATED_AUTO_MAP: Map<String, String> by lazy {

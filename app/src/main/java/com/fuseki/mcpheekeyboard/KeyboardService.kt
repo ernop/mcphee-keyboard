@@ -6360,7 +6360,7 @@ class KeyboardService :
             ?.let { PendingRetrospectiveCheck(it, followingWord = committedWord, createdAtWordSeq = currentWordSeq) }
 
         val hasMerged = KeyboardLayout.computeKeyGeometry(effectiveQwertyDesign()).hasMergedKeys
-        if (hasMerged) {
+        if (hasMerged || TapWordSuggester.isAmbiguousContractionWord(committedWord)) {
             val alts = suggestions.asSequence()
                 .filter { it.kind != TapSuggestion.Kind.COMPLETION && it.kind != TapSuggestion.Kind.SPLIT }
                 .map { it.word }
@@ -8300,7 +8300,9 @@ class KeyboardService :
         private const val TAG = "KeyboardService"
         private const val ANALYZE_DEBOUNCE_MS = 450L
         private const val BOUNDARY_ANALYZE_DEBOUNCE_MS = 280L
-        private const val LOCAL_SUGGEST_DEBOUNCE_MS = 16L
+        // Zero artificial coalescing wait on local shadow taps: refreshJob?.cancel() already
+        // cancels stale jobs during rapid bursts, shaving 16 ms off every keystroke's strip render.
+        private const val LOCAL_SUGGEST_DEBOUNCE_MS = 0L
         private const val REFRESH_DEBOUNCE_MS = 60L
         private const val DELETE_REFRESH_DEBOUNCE_MS = 55L
         private const val TRANSIENT_NOTICE_MS = 2500L
