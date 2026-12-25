@@ -31,6 +31,8 @@
         "CREATE INDEX IF NOT EXISTS idx_training_key_stats_run ON training_key_stats(run_id, geometry_id)",
         "CREATE TABLE IF NOT EXISTS voice_dictations (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    session_id INTEGER,\n    operation_id TEXT,\n    started_at_ms INTEGER,\n    ended_at_ms INTEGER,\n    listening_ms INTEGER,\n    first_word_ms INTEGER,\n    inserted_at_ms INTEGER,\n    char_count INTEGER NOT NULL,\n    word_count INTEGER NOT NULL,\n    segment_count INTEGER NOT NULL,\n    unconfirmed_words INTEGER NOT NULL,\n    outcome TEXT NOT NULL,\n    error_code TEXT,\n    engine TEXT,\n    qwerty_design TEXT NOT NULL\n)",
         "UPDATE key_events SET meant_letter = lower(key_label) WHERE event_type = 'tap' AND survived = 1 AND key_label GLOB '[A-Za-z]'",
+        "DROP INDEX IF EXISTS idx_key_events_geometry_id",
+        "CREATE INDEX IF NOT EXISTS idx_key_events_pressed ON key_events(geometry_id, height_preset, event_type, meant_letter)",
         "CREATE INDEX idx_key_events_session_ts ON key_events(session_id, ts_ms)",
         "CREATE INDEX idx_corr_events_session_ts ON correction_events(session_id, ts_ms)",
         "CREATE INDEX idx_corr_events_kind ON correction_events(kind)"
@@ -491,7 +493,9 @@
                 ]
             ],
             "statements": [
-                "UPDATE key_events SET meant_letter = lower(key_label) WHERE event_type = 'tap' AND survived = 1 AND key_label GLOB '[A-Za-z]'"
+                "UPDATE key_events SET meant_letter = lower(key_label) WHERE event_type = 'tap' AND survived = 1 AND key_label GLOB '[A-Za-z]'",
+                "DROP INDEX IF EXISTS idx_key_events_geometry_id",
+                "CREATE INDEX IF NOT EXISTS idx_key_events_pressed ON key_events(geometry_id, height_preset, event_type, meant_letter)"
             ]
         }
     ]

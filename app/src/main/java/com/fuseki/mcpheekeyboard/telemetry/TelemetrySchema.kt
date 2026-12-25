@@ -494,6 +494,10 @@ object TelemetrySchema {
             statements = listOf(
                 "UPDATE $TABLE_KEY_EVENTS SET meant_letter = lower(key_label) " +
                     "WHERE event_type = 'tap' AND survived = 1 AND key_label GLOB '[A-Za-z]'",
+                // With the letter, for the newest presses of each (LearningQueries.letterPresses).
+                "DROP INDEX IF EXISTS idx_key_events_geometry_id",
+                "CREATE INDEX IF NOT EXISTS idx_key_events_pressed ON " +
+                    "$TABLE_KEY_EVENTS(geometry_id, height_preset, event_type, meant_letter)",
             ),
         ),
     )

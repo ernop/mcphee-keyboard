@@ -2,7 +2,9 @@ package com.fuseki.mcpheekeyboard.ui
 
 import com.fuseki.mcpheekeyboard.swipe.KeyGeometry
 import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
+import kotlin.math.ceil
 import kotlin.math.hypot
+import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.sqrt
 
@@ -136,19 +138,25 @@ class AimLearning(private val geometry: KeyGeometry) {
         }
     }
 
-    private companion object {
+    companion object {
         /** What the mean of all keys counts for a key, in presses. */
-        const val KEY_PRIOR = 20.0
+        private const val KEY_PRIOR = 20.0
 
         /** What the painted middles count for the mean of all keys. */
-        const val ALL_KEYS_PRIOR = 30.0
+        private const val ALL_KEYS_PRIOR = 30.0
 
         /** What no shift at all counts for a quarter of the board. */
-        const val QUARTER_PRIOR = 5.0
-        const val KEPT_BY_KEY = 0.99
-        const val KEPT_BY_QUARTER = 0.95
+        private const val QUARTER_PRIOR = 5.0
+        private const val KEPT_BY_KEY = 0.99
+        private const val KEPT_BY_QUARTER = 0.95
 
         /** In standard deviations. A press counts less beyond this, and not at all beyond twice as much. */
-        const val FULL_WEIGHT_WITHIN = 2.5
+        private const val FULL_WEIGHT_WITHIN = 2.5
+
+        /**
+         * After this many more presses of a letter, all the ones before them together count less than one new press:
+         * they need not be read.
+         */
+        val PRESSES_THAT_COUNT: Int = ceil(ln(1 - KEPT_BY_KEY) / ln(KEPT_BY_KEY)).toInt()
     }
 }

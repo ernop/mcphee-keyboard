@@ -44,10 +44,13 @@ internal class RecordedPress(val session: Long, val x: Double, val y: Double, pr
 
 /** What the keyboard has learned from these presses on one board when it reads them [at] that time (TelemetryStore.computeTouchCalibration). */
 internal fun List<RecordedPress>.learnedAt(at: Long, geometry: KeyGeometry): AimLearning {
+    val known = mapNotNull { press -> press.meantAt(at)?.let { press to it } }
+    val left = known.groupingBy { (_, meant) -> meant }.eachCount().toMutableMap()
     val aims = AimLearning(geometry)
     var session: Long? = null
-    for (press in this) {
-        val meant = press.meantAt(at) ?: continue
+    for ((press, meant) in known) {
+        // Of each letter it reads only the newest presses.
+        if (left.merge(meant, -1, Int::plus)!! >= AimLearning.PRESSES_THAT_COUNT) continue
         if (press.session != session) aims.openField()
         session = press.session
         aims.add(meant, press.x, press.y)

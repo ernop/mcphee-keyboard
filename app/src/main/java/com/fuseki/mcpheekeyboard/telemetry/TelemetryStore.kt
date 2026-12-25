@@ -2,7 +2,6 @@ package com.fuseki.mcpheekeyboard.telemetry
 
 import android.content.ContentValues
 import android.content.Context
-import android.database.Cursor
 import android.database.DatabaseUtils
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
@@ -859,9 +858,9 @@ class TelemetryStore private constructor(context: Context, private val damaged: 
      * now (`geometry_id`, recorded from v7, under any of [KeyboardLayout.recordedGeometryIds]) at
      * [heightPreset]: the aim points of its letter keys ([AimLearning]) and where Space is pressed.
      *
-     * Reads every letter tap of which it is known what it was meant for (`meant_letter`), in the order of
-     * typing, in ordinary typing sessions only: Trainer and playground presses are practice, not where the
-     * user types. Presses that began on another key do not count ([TouchCalibration.wentDownOnItsKey]).
+     * Learns from the letter taps of which it is known what they were meant for (`meant_letter`), in the
+     * order of typing, in ordinary typing sessions only: Trainer and playground presses are practice, not
+     * where the user types ([LearningQueries.letterPresses]).
      */
     @Synchronized
     fun computeTouchCalibration(
@@ -876,47 +875,22 @@ class TelemetryStore private constructor(context: Context, private val damaged: 
         var session: Long? = null
         db.rawQuery(learning.letterPresses(recordedIds.size), board).use { cursor ->
             while (cursor.moveToNext()) {
-                if (!wentDownOnItsKey(cursor)) continue
-                if (cursor.getLong(7) != session) {
+                if (cursor.getLong(0) != session) {
                     aims.openField()
-                    session = cursor.getLong(7)
+                    session = cursor.getLong(0)
                 }
-                aims.add(cursor.getString(8).single(), x = cursor.getDouble(9), y = cursor.getDouble(10))
+                aims.add(cursor.getString(1).single(), x = cursor.getDouble(2), y = cursor.getDouble(3))
             }
         }
-
-        var spaceCount = 0
-        var spaceSumX = 0.0
-        var spaceSumXSq = 0.0
-        db.rawQuery(learning.spacePresses(recordedIds.size), board).use { cursor ->
-            while (cursor.moveToNext()) {
-                if (!wentDownOnItsKey(cursor)) continue
-                val x = cursor.getDouble(7)
-                spaceCount++
-                spaceSumX += x
-                spaceSumXSq += x * x
-            }
+        val spaceReach = db.rawQuery(learning.spacePresses(recordedIds.size), board).use { cursor ->
+            check(cursor.moveToFirst()) { "a count without a row" }
+            TouchCalibration.buildSpaceReach(count = cursor.getInt(0), sumX = cursor.getDouble(1), sumXSq = cursor.getDouble(2))
         }
-        val spaceReach = TouchCalibration.buildSpaceReach(count = spaceCount, sumX = spaceSumX, sumXSq = spaceSumXSq)
         return TouchCalibration.Profile(
             aims = aims.aims(),
             presses = aims.presses,
             geometryKey = TouchCalibration.profileKey(KeyboardLayout.geometryId(qwertyDesign), heightPreset),
             spaceReach = spaceReach,
-        )
-    }
-
-    /** [TouchCalibration.wentDownOnItsKey] for the row at [cursor] of [LearningQueries.letterPresses] or `spacePresses`. */
-    private fun wentDownOnItsKey(cursor: Cursor): Boolean {
-        fun px(column: Int): Float? = if (cursor.isNull(column)) null else cursor.getFloat(column)
-        return TouchCalibration.wentDownOnItsKey(
-            keyChanged = if (cursor.isNull(0)) null else cursor.getInt(0) != 0,
-            downX = px(1),
-            downY = px(2),
-            keyCenterX = px(3),
-            keyCenterY = px(4),
-            keyWidthPx = px(5),
-            keyHeightPx = px(6),
         )
     }
 

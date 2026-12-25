@@ -1,6 +1,5 @@
 package com.fuseki.mcpheekeyboard.ui
 
-import kotlin.math.abs
 import kotlin.math.sqrt
 
 /**
@@ -43,27 +42,6 @@ object TouchCalibration {
     val EMPTY = Profile()
 
     private const val MIN_SPACE_PRESSES = 8
-
-    /**
-     * Whether a recorded press went down on the key it typed. Only then is its touch-down evidence of where
-     * that key is pressed: a finger that slid over from a neighbour went down where the neighbour is.
-     * Telemetry records it as [keyChanged] since schema v9. For an older press (null) only a touch-down
-     * inside the typed key's painted box shows it.
-     */
-    fun wentDownOnItsKey(
-        keyChanged: Boolean?,
-        downX: Float?,
-        downY: Float?,
-        keyCenterX: Float?,
-        keyCenterY: Float?,
-        keyWidthPx: Float?,
-        keyHeightPx: Float?,
-    ): Boolean {
-        if (keyChanged != null) return !keyChanged
-        if (downX == null || downY == null || keyCenterX == null || keyCenterY == null) return false
-        if (keyWidthPx == null || keyHeightPx == null) return false
-        return abs(downX - keyCenterX) <= keyWidthPx / 2f && abs(downY - keyCenterY) <= keyHeightPx / 2f
-    }
 
     /**
      * Mean and spread of [count] Space press positions (canonical x) from their sum and sum of

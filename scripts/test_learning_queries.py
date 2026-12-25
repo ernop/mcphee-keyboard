@@ -5,6 +5,7 @@ The SQL comes from LearningQueries.kt through eval/telemetry-schema/learning-que
 (LearningQueriesTest keeps the two equal).
 """
 import json
+import re
 import sqlite3
 import unittest
 
@@ -48,8 +49,8 @@ class LearningQueriesTest(DatabaseTest):
             "height_preset": "normal", "canonical_x": 1.0, "canonical_y": 2.5, "key_changed": 0, **values})
 
     def presses(self, query):
-        """What the phone reads behind the columns that say where the finger went down."""
-        return [row[7:] for row in self.db.execute(QUERIES[query], ("a board", "normal"))]
+        """What the phone reads for one layout and height."""
+        return self.db.execute(QUERIES[query], ("a board", "normal")).fetchall()
 
     def texts(self, *columns):
         """The [columns] of every text the model reads, in its order."""
@@ -156,7 +157,54 @@ class LearningQueriesTest(DatabaseTest):
         self.press(sid, **space, geometry_id="another board")
         self.press(self.session(session_origin="playground"), **space)
         self.press(sid)
-        self.assertEqual(self.presses("space_presses"), [(4.5,)])
+        self.assertEqual(self.presses("space_presses"), [(1, 4.5, 20.25)])
+        self.press(sid, **space, canonical_x=5.5)
+        self.assertEqual(self.presses("space_presses"), [(2, 10.0, 50.5)])
+
+    def test_a_finger_that_came_from_another_key_says_nothing_about_the_one_it_ended_on(self):
+        self.assertEqual(self.presses("space_presses"), [(0, 0.0, 0.0)])
+        # The box of a key as it was drawn, and touch-downs in it, in the gap beside it, and above it.
+        box = {"key_center_x": 250.0, "key_center_y": 75.0, "key_width_px": 88.0, "key_height_px": 150.0}
+        inside, beside, above = ({"down_x": x, "down_y": y} for x, y in ((210.0, 140.0), (204.0, 75.0), (250.0, -1.0)))
+        space = {"event_type": "boundary", "key_code": SPACE_KEY, "meant_letter": None}
+        sid = self.session()
+        for number, (values, counts) in enumerate((
+            ({"key_changed": 0, **box, **beside}, True),
+            ({"key_changed": 1, **box, **inside}, False),
+            # Before v9 only the place could say it.
+            ({"key_changed": None, **box, **inside}, True),
+            ({"key_changed": None, **box, **beside}, False),
+            ({"key_changed": None, **box, **above}, False),
+            ({"key_changed": None, **inside}, False),
+            ({"key_changed": None, **box}, False),
+        )):
+            with self.subTest(values):
+                letters, (spaces, *_), = self.presses("letter_presses"), self.presses("space_presses")[0]
+                self.press(sid, **values, canonical_x=float(number))
+                self.press(sid, **values, **space)
+                self.assertEqual(self.presses("letter_presses"), letters + [(sid, "a", float(number), 2.5)] * counts)
+                self.assertEqual(self.presses("space_presses")[0][0], spaces + counts)
+
+    def test_only_the_newest_presses_of_each_letter_are_read(self):
+        most = int(re.search(r"LIMIT (\d+)", QUERIES["letter_presses"])[1])
+        sid, slid = self.session(), {"key_changed": 1}
+        self.press(sid, meant_letter="q", canonical_x=0.5)
+        for x in range(most + 3):
+            self.press(sid, meant_letter="e", canonical_x=float(x))
+            self.press(sid, meant_letter="e", canonical_x=float(x), **slid)
+        found = self.presses("letter_presses")
+        self.assertEqual(found[0], (sid, "q", 0.5, 2.5))
+        self.assertEqual([x for _, _, x, _ in found[1:]], [float(x) for x in range(3, most + 3)])
+        # The index leads to them, however many older ones there are.
+        plan = " ".join(row[3] for row in self.db.execute("EXPLAIN QUERY PLAN " + QUERIES["letter_presses"], ("a board", "normal")))
+        self.assertIn("(geometry_id=? AND height_preset=? AND event_type=? AND meant_letter=?)", plan)
+
+    def test_a_board_can_have_been_recorded_under_several_names(self):
+        sid = self.session()
+        for x, board in enumerate(("its name", "a name before", "another board", "its name")):
+            self.press(sid, geometry_id=board, canonical_x=float(x))
+        two = QUERIES["letter_presses"].replace("(VALUES (?))", "(VALUES (?), (?))")
+        self.assertEqual([x for _, _, x, _ in self.db.execute(two, ("its name", "a name before", "normal"))], [0.0, 1.0, 3.0])
 
 
 if __name__ == "__main__":

@@ -166,7 +166,7 @@ class Presses:
 
 
 def went_down_on_its_key(r: sqlite3.Row, board: typing_log.Board) -> bool:
-    """TouchCalibration.wentDownOnItsKey. Before build 57 the finger's place was only recorded in units of
+    """LearningQueries.wentDownOnItsKey. Before build 57 the finger's place was only recorded in units of
     keys; then its key must be the nearest one."""
     if "key_changed" in r.keys() and r["key_changed"] is not None:
         return not r["key_changed"]

@@ -65,6 +65,23 @@ class AimLearningTest {
         }
     }
 
+    /** The phone reads only the newest presses of each letter (`LearningQueries.letterPresses`). */
+    @Test
+    fun thePressesBeforeTheNewestOfEachLetterChangeNothingToSpeakOf() {
+        val random = java.util.Random(7)
+        // `e` is pressed far more often than its newest presses are read, `z` seldom; the thumbs drift all the time.
+        val presses = List(6 * AimLearning.PRESSES_THAT_COUNT) { i -> "eeeeeeeeaaattoz"[i % 15] to 0.02 * i / 2754 + 0.02 * random.nextGaussian() }
+        fun learned(from: List<IndexedValue<Pair<Char, Double>>>) = AimLearning(straight).apply {
+            for ((i, press) in from) {
+                if (i % 10 == 0) openField()
+                press(straight, press.first, across = press.second)
+            }
+        }.aims()
+        val newest = presses.withIndex().groupBy { it.value.first }.values.flatMap { it.takeLast(AimLearning.PRESSES_THAT_COUNT) }.sortedBy { it.index }
+        assertTrue("${newest.size}", newest.size < presses.size * 0.7)
+        for ((all, some) in learned(presses.withIndex().toList()) zip learned(newest)) assertEquals(all.shiftX, some.shiftX, 0.05 * Aim.SPREAD_X)
+    }
+
     @Test
     fun withoutPressesEveryKeyIsPressedInItsPaintedMiddle() {
         assertEquals(List(26) { Aim.PAINTED }, AimLearning(compact).aims())

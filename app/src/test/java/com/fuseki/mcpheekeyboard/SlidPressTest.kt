@@ -1,20 +1,20 @@
 package com.fuseki.mcpheekeyboard
 
-import com.fuseki.mcpheekeyboard.swipe.SwipeGeometry
 import com.fuseki.mcpheekeyboard.ui.KeyboardHitTester
 import com.fuseki.mcpheekeyboard.ui.KeyboardLayout
 import com.fuseki.mcpheekeyboard.ui.LongPressSelection
 import com.fuseki.mcpheekeyboard.ui.PointerGestureState.KeyPressed
 import com.fuseki.mcpheekeyboard.ui.PointerGestureState.LongPressPopupActive
-import com.fuseki.mcpheekeyboard.ui.Press
-import com.fuseki.mcpheekeyboard.ui.TouchCalibration
 import com.fuseki.mcpheekeyboard.ui.TouchContactInfo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** A finger that goes down on one key and types another: what is recorded, and what calibration may learn from it. */
+/**
+ * A finger that goes down on one key and types another: what is recorded. That such a press says nothing about its key is
+ * in the queries for the aim points (`scripts/test_learning_queries.py`).
+ */
 class SlidPressTest {
 
     private val keys = KeyboardLayout.QWERTY.getRows(false, PrefsStore.QwertyDesign.QWERTY_CLASSIC).first()
@@ -37,17 +37,6 @@ class SlidPressTest {
     }
 
     private fun KeyPressed.slideToKeyAt(x: Float) = keyAt(x).let { (r, c) -> slideTo(r, c, keys[c]) }
-
-    /** Whether the row recorded for [press] counts as evidence of where its key is pressed. */
-    private fun counts(press: Press, recordedKeyChanged: Boolean?): Boolean {
-        val box = boxes[press.row][press.col]
-        return TouchCalibration.wentDownOnItsKey(
-            keyChanged = recordedKeyChanged,
-            downX = press.downX, downY = press.downY,
-            keyCenterX = (box.left + box.right) / 2f, keyCenterY = (box.top + box.bottom) / 2f,
-            keyWidthPx = box.right - box.left, keyHeightPx = box.bottom - box.top,
-        )
-    }
 
     @Test
     fun aSlideOntoTheNeighbourSaysThatTheKeyChanged() {
@@ -91,40 +80,5 @@ class SlidPressTest {
         val popup = LongPressPopupActive(press, selection)
         assertTrue(popup.keyChanged)
         assertEquals(press.col, popup.col)
-    }
-
-    @Test
-    fun onlyPressesThatWentDownOnTheirKeyAreEvidenceForIt() {
-        val stayed = pressAt(250f)
-        val slid = pressAt(250f).apply { slideToKeyAt(350f) }
-        assertTrue(counts(stayed, recordedKeyChanged = stayed.keyChanged))
-        assertFalse(counts(slid, recordedKeyChanged = slid.keyChanged))
-        // Before schema v9 the change was not recorded; the typed key's box decides.
-        assertTrue(counts(stayed, recordedKeyChanged = null))
-        assertFalse(counts(slid, recordedKeyChanged = null))
-        // In the gap between two keys an old row does not show which key was touched first; a new one says it.
-        val inGap = pressAt(204f)
-        assertEquals("e", inGap.key.label.lowercase())
-        assertFalse(counts(inGap, recordedKeyChanged = null))
-        assertTrue(counts(inGap, recordedKeyChanged = false))
-        // An old row with no recorded box shows nothing.
-        assertFalse(TouchCalibration.wentDownOnItsKey(null, 250f, 75f, null, null, null, null))
-    }
-
-    @Test
-    fun slidPressesDoNotMoveTheAimPointOfTheKeyTheyEndOn() {
-        val rX = SwipeGeometry.DEFAULT_GEOMETRY.keyX('r' - 'a')
-        val rY = SwipeGeometry.DEFAULT_GEOMETRY.keyY('r' - 'a')
-        // Presses on r itself, a little right of its middle, and fingers that slid over from e: they
-        // went down 0.6 key widths left of r, near enough to count if nothing else spoke against them.
-        val onKey = List(60) { Triple('r', rX + 0.05f, rY) to false }
-        val fromNeighbour = List(30) { Triple('r', rX - 0.6f, rY) to true }
-        val all = onKey + fromNeighbour
-        val kept = all.filter { (_, changed) ->
-            TouchCalibration.wentDownOnItsKey(changed, null, null, null, null, null, null)
-        }
-        fun shiftOfR(presses: List<Pair<Triple<Char, Float, Float>, Boolean>>) = learnedFrom(presses.map { it.first }).aims['r' - 'a'].shiftX
-        assertEquals(shiftOfR(onKey), shiftOfR(kept), 0.0)
-        assertTrue("${shiftOfR(all)} would put r toward e", shiftOfR(onKey) > 0 && shiftOfR(all) < 0)
     }
 }
