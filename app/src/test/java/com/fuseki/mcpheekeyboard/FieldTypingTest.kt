@@ -707,6 +707,22 @@ class FieldTypingTest {
         assertEquals("you", field.end(WordEnd.Enter.ACTION))
     }
 
+    /** Only until the field is read with the caret behind no word: then the next letters begin another one. */
+    @Test
+    fun lettersTypedBeforeTheCaretStoodBehindNoWordDoNotGoOn() {
+        for (read in listOf(false, true)) {
+            val field = Field()
+            for (letter in "shot") {
+                field.tap(letter)
+                field.typing.caretMoved()
+            }
+            field.text = "one "
+            if (read) assertNull(field.rowAsRead())
+            field.text = "a shot"
+            assertEquals("read $read", List(4) { !read } + true, field.tap('s').question().presses.map { it.typed })
+        }
+    }
+
     /** Such letters typed directly in front of another word, in an app that reports the caret late, at any pace. */
     @Test
     fun lettersTypedInFrontOfAnotherWordAreKnownHoweverLateTheFieldIsRead() {
