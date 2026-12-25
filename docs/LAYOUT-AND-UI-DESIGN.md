@@ -195,15 +195,18 @@ suggestion row, and shows notices and errors on its status line.
   draft, grey and underlined like words still being recognized. Insert stops on them once; `Drop` removes them.
 - **After Insert** the field is read once. Only a field that reads exactly as before keeps the words on
   the deck, because nothing was inserted. After any other read they leave it, so a second Insert cannot
-  repeat them, and they stay available as the last dictation (`Last`, on a deck without words) until the
-  next dictation replaces it. Shown again it is no unsent draft, and a restart does not bring it back. Undo
-  is offered when the read shows the words.
-- **Cancel** closes the deck and leaves the field alone. Its words become the last dictation too, with those
-  that were still being recognized marked as unconfirmed. A deck closed without words changes no last dictation.
+  repeat them. Undo is offered when the read shows the words.
+- **Cancel** closes the deck and leaves the field alone. Words that were still being recognized are kept with
+  the others, as unconfirmed.
+- **Last** stands in the place of Undo on a deck that listens and has no words yet. It shows what the deck held
+  when it was last closed, by Insert or Cancel, or before the last Undo, whichever was later. Undo then goes on to
+  what it held before that (`VoiceDraftStore.past`). All of it stays until the next dictation is inserted, so
+  neither a slip of the finger nor a sound that the microphone catches loses anything. Words shown again are no
+  unsent draft, and a restart does not bring them back by itself.
 - **Without words** a dictation that stops ends, and its deck closes. One set aside before any word
   gives way to a new one.
-- **Number fields** take dictation, but words spoken, inserted or cancelled there are not stored: the draft and
-  the last dictation hold them only until the keyboard's process ends.
+- **Number fields** take dictation, but words spoken or inserted there are not stored: they are known only until
+  the keyboard's process ends. What was spoken in another field before or after them is stored as usual.
 - **Capitals and spaces:** the recognizer starts every transcript with a capital, also one that goes on
   after a pause. Inside a sentence an ordinary first word loses it; names, `I` and words that can also
   be a name keep it.

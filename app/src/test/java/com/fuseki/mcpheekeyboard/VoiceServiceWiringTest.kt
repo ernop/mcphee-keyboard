@@ -41,7 +41,7 @@ class VoiceServiceWiringTest {
         assertEquals(1, commit.count("ic.commitText("))
         val after = commit.substringAfter("ic.commitText(")
         assertEquals(1, after.count("readVoiceTargetSnapshot(ic)"))
-        assertInOrder(after, "readVoiceTargetSnapshot(ic)", "TextEditPlanner.judgeVoiceInsert(target, formatted, post)", "keepOnDeck(", "moveDraftToLast(")
+        assertInOrder(after, "readVoiceTargetSnapshot(ic)", "TextEditPlanner.judgeVoiceInsert(target, formatted, post)", "keepOnDeck(", "closeInserted(")
         // Only a refused commit or an unchanged field keeps the words on the deck.
         assertEquals(1, after.count("keepOnDeck("))
         assertTrue("if (!accepted || outcome == TextEditPlanner.ReplacementOutcome.NO_OP) {" in after)
@@ -69,11 +69,13 @@ class VoiceServiceWiringTest {
     }
 
     @Test
-    fun dictatedWordsLeaveTheDeckOnlyByInsertOrCancel() {
+    fun dictatedWordsLeaveTheDeckOnlyByInsertCancelOrUndo() {
         fun callers(call: Regex) = functions.filterValues { call.containsMatchIn(it) }.keys
         assertEquals(setOf("onCancelVoiceInput"), callers(Regex("""(?:voiceController\?|vc)\.cancel\(\)""")))
-        // VoiceDictationControllerTest: what these three writes make of a cancelled dictation.
-        for ((write, writer) in listOf("save" to "onCreate", "closeWithoutInsert" to "onCreate", "moveDraftToLast" to "commitVoiceDictation")) {
+        assertEquals(setOf("onUndoVoiceSegment"), callers(Regex("""\.undoLastSegment\(\)""")))
+        // VoiceDictationControllerTest: what these writes make of a dictation that was cancelled or taken back.
+        val writes = listOf("save" to "onCreate", "keepBeforeUndo" to "onCreate", "closeWithoutInsert" to "onCreate", "closeInserted" to "commitVoiceDictation")
+        for ((write, writer) in writes) {
             assertEquals(write, 1, service.count("voiceDraftStore.$write("))
             assertTrue("$write in $writer", "voiceDraftStore.$write(" in body(writer))
         }
@@ -81,10 +83,14 @@ class VoiceServiceWiringTest {
             body("onCreate"),
             "override fun onVoiceSessionChanged(",
             "if (snapshot.isActive && !voiceDraftStore.save(snapshot.persistableDraft)) {",
+            "override fun onVoiceUndo(",
+            "if (!voiceDraftStore.keepBeforeUndo(all.asPast)) reportVoiceDraftWriteFailure(deleting = false)",
             "override fun onVoiceEnded(",
-            "if (!voiceDraftStore.closeWithoutInsert(ended.draft)) reportVoiceDraftWriteFailure(deleting = true)",
+            "if (!voiceDraftStore.closeWithoutInsert(ended.asPast)) reportVoiceDraftWriteFailure(deleting = true)",
         )
-        assertTrue("showPaused(last.toSegments(), VoiceDraftOrigin.LAST_DICTATION, timing = null)" in body("onOpenLastDictation"))
+        assertTrue("voiceController?.showPast(voiceDraftStore.past)" in body("onOpenLastDictation"))
+        assertTrue("hasLastDictation = voiceSession.isActive && voiceDraftStore.past.isNotEmpty()," in body("renderStrip"))
+        assertTrue("voiceController?.putBack(finished)" in body("commitVoiceDictation"))
         val takesOver = listOf(
             "onKeyPress", "onKeyLongPressCommit", "onSwipeGesture", "onBackspaceSwipeDeleteWord",
             "onOpenFullScreenWriter", "onOpenSettings", "onStartInput", "markSensitivePasteForCurrentField",
@@ -131,8 +137,12 @@ class VoiceServiceWiringTest {
         assertTrue("isContentWithheld = ::isContentWithheld," in body("onCreate"))
         assertInOrder(
             body("commitVoiceDictation"),
-            "val withheld = isContentWithheld() || finished.draft.withheld",
-            "moveDraftToLast(finished.draft.copy(withheld = withheld))",
+            // Before the mark, after which the field withholds its content too.
+            "val fieldWithheld = isContentWithheld()",
+            "if (finished.draft.withheld.isNotEmpty() && !fieldWithheld) markSensitivePasteForCurrentField(",
+            "val again = finished.origin == VoiceDraftOrigin.LAST_DICTATION",
+            "val kept = voiceDraftStore.closeInserted(finished.asPast, again, fieldWithheld)",
+            "if (!kept) reportVoiceDraftWriteFailure(deleting = true)",
         )
     }
 

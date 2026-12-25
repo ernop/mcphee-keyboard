@@ -1,5 +1,6 @@
 package com.fuseki.mcpheekeyboard.voice
 
+import com.fuseki.mcpheekeyboard.telemetry.TelemetryIds
 import com.fuseki.mcpheekeyboard.telemetry.VoiceDictationRecord
 import com.fuseki.mcpheekeyboard.writing.WritingArchiveHelper
 
@@ -19,17 +20,24 @@ data class VoiceSegment(
 
 /**
  * Dictated words as one text. [unconfirmed] marks the parts of [text] that no final result confirmed, and
- * [withheld] says that some of it belongs to a field whose content may not be stored. [words] has one entry for
- * each word of [text]; of words that come back from storage nothing is known.
+ * [withheld] those of a field whose content may not be stored. [words] has one entry for each word of [text]; of
+ * words that come back from storage nothing is known.
  */
 data class VoiceDraft(
     val text: String,
     val unconfirmed: List<IntRange> = emptyList(),
-    val withheld: Boolean = false,
+    val withheld: List<IntRange> = emptyList(),
     val words: List<HeardWord> = HeardWord.unknown(text),
 ) {
 
     val wordCount: Int get() = words.size
+
+    /** What of it may be stored, null when that is nothing. */
+    val storable: VoiceDraft?
+        get() {
+            val rest = if (withheld.isEmpty()) this else VoiceTextFormatter.joinSegments(toSegments().filterNot { it.withheld })
+            return rest.takeIf { it.text.isNotEmpty() }
+        }
 
     /** The places in [words] of those that no final result confirmed, in whole or in part. */
     val unconfirmedPlaces: List<Int>
@@ -38,23 +46,23 @@ data class VoiceDraft(
             return unconfirmed.flatMap { placeOfWordAt(it.first)..placeOfWordAt(it.last) }.distinct()
         }
 
-    /** The text as segments again, split where confirmed and unconfirmed words meet, and with nothing known about them. */
+    /** The text as segments again, split where [unconfirmed] or [withheld] begins or ends, and with nothing known about their words. */
     fun toSegments(): List<VoiceSegment> {
-        val segments = ArrayList<VoiceSegment>()
-        fun add(start: Int, end: Int, confirmed: Boolean) {
-            val words = text.substring(start, end).trim()
-            if (words.isNotEmpty()) segments.add(VoiceSegment(words, confirmed, withheld))
-        }
-        var from = 0
-        for (range in unconfirmed) {
-            add(from, range.first, confirmed = true)
-            add(range.first, range.last + 1, confirmed = false)
-            from = range.last + 1
-        }
-        add(from, text.length, confirmed = true)
-        return segments
+        val edges = (unconfirmed + withheld).flatMap { listOf(it.first, it.last + 1) } + 0 + text.length
+        return edges.distinct().sorted().zipWithNext { from, until ->
+            VoiceSegment(
+                text.substring(from, until).trim(),
+                confirmed = unconfirmed.none { from in it },
+                withheld = withheld.any { from in it },
+            )
+        }.filter { it.text.isNotEmpty() }
     }
 }
+
+/** Words that left the deck, and the name of the dictation they are from ([newDictationId]). */
+data class PastDictation(val words: VoiceDraft, val id: String)
+
+internal fun newDictationId(): String = TelemetryIds.newOperationId("voice")
 
 /** Where the words on the deck come from. */
 enum class VoiceDraftOrigin {
@@ -64,7 +72,7 @@ enum class VoiceDraftOrigin {
     /** Left unsent by an earlier keyboard process, so where it was spoken is unknown. */
     RECOVERED,
 
-    /** The last one that left the deck, inserted or cancelled, and shown again. */
+    /** They had left the deck, and are shown again ([VoiceDraftStore.past]). */
     LAST_DICTATION,
 }
 

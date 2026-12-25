@@ -6,6 +6,7 @@ import com.fuseki.mcpheekeyboard.voice.DictationWords
 import com.fuseki.mcpheekeyboard.voice.HeardPart
 import com.fuseki.mcpheekeyboard.voice.HeardStretch
 import com.fuseki.mcpheekeyboard.voice.HeardWord
+import com.fuseki.mcpheekeyboard.voice.PastDictation
 import com.fuseki.mcpheekeyboard.voice.VoiceDictationController
 import com.fuseki.mcpheekeyboard.voice.VoiceDraft
 import com.fuseki.mcpheekeyboard.voice.VoiceDraftOrigin
@@ -97,6 +98,7 @@ class VoiceDictationControllerTest {
         val logs = mutableListOf<String>()
         val timers = mutableListOf<Runnable>()
         var onChanged: (VoiceSessionSnapshot) -> Unit = {}
+        var onUndo: (VoiceSessionSnapshot) -> Unit = {}
         var onInserted: (VoiceSessionSnapshot) -> Unit = {}
         var onEnded: (VoiceSessionSnapshot) -> Unit = {}
 
@@ -110,6 +112,7 @@ class VoiceDictationControllerTest {
             snapshots.add(snapshot)
             onChanged(snapshot)
         }
+        override fun onVoiceUndo(all: VoiceSessionSnapshot) = onUndo(all)
         override fun onVoiceFinalText(finished: VoiceSessionSnapshot) {
             inserted.add(finished)
             onInserted(finished)
@@ -430,7 +433,7 @@ class VoiceDictationControllerTest {
     fun aDraftIsShownPausedWithoutTheMicrophone() {
         val bench = Bench()
         val words = listOf(VoiceSegment("words from"), VoiceSegment("before", confirmed = false))
-        assertTrue(bench.controller.showPaused(words, VoiceDraftOrigin.RECOVERED, timing = null))
+        assertTrue(bench.controller.showRecovered(VoiceDraft("words from before", listOf(11..16))))
         assertEquals(VoiceSessionState.PAUSED, bench.state)
         assertEquals(VoiceDraftOrigin.RECOVERED, bench.now.origin)
         assertTrue(bench.now.targetChanged)
@@ -440,7 +443,7 @@ class VoiceDictationControllerTest {
         assertTrue(bench.mics.isEmpty())
 
         // Words on the deck are never replaced.
-        assertFalse(bench.controller.showPaused(listOf(VoiceSegment("other")), VoiceDraftOrigin.LAST_DICTATION, timing = null))
+        assertFalse(bench.controller.showPast(past("other")))
         assertFalse(bench.controller.start())
         assertEquals(words, bench.now.segments)
 
@@ -459,9 +462,10 @@ class VoiceDictationControllerTest {
 
     @Test
     fun aDictationInWhichNothingWasSaidGivesWayToTheLastOne() {
-        val last = listOf(VoiceSegment("said before"))
         val bench = Bench().listening()
-        assertTrue(bench.controller.showPaused(last, VoiceDraftOrigin.LAST_DICTATION, timing = null))
+        assertFalse("there is none", bench.controller.showPast(emptyList()))
+        assertEquals(VoiceSessionState.LISTENING, bench.state)
+        assertTrue(bench.controller.showPast(past("said before")))
         assertEquals(1, bench.mic.canceled)
         assertEquals(listOf(VoiceEnd.NO_WORDS to null), bench.ends)
         assertEquals("said before", bench.text)
@@ -473,7 +477,7 @@ class VoiceDictationControllerTest {
         // One word on its way is enough to keep the dictation.
         val speaking = Bench().listening()
         speaking.mic.partial("new")
-        assertFalse(speaking.controller.showPaused(last, VoiceDraftOrigin.LAST_DICTATION, timing = null))
+        assertFalse(speaking.controller.showPast(past("said before")))
         assertEquals(VoiceSessionState.LISTENING, speaking.state)
     }
 
@@ -558,7 +562,7 @@ class VoiceDictationControllerTest {
 
         // Speaking on from words shown again goes on in their sentence.
         val again = Bench()
-        assertTrue(again.controller.showPaused(listOf(VoiceSegment("We walked to")), VoiceDraftOrigin.RECOVERED, timing = null))
+        assertTrue(again.controller.showRecovered(VoiceDraft("We walked to")))
         assertTrue(again.controller.resume())
         again.mic.ready()
         again.mic.segment("The store")
@@ -974,7 +978,7 @@ class VoiceDictationControllerTest {
     fun theLastDictationShownAgainIsNotAnUnsentDraft() {
         val bench = Bench()
         val saved = { bench.snapshots.last().persistableDraft }
-        assertTrue(bench.controller.showPaused(listOf(VoiceSegment("sent before")), VoiceDraftOrigin.LAST_DICTATION, timing = null))
+        assertTrue(bench.controller.showPast(past("sent before")))
         assertNull("a restart would bring it back as if it had never been inserted", saved())
         // Speaking on makes one unsent dictation of the old words and the new.
         assertTrue(bench.controller.resume())
@@ -983,7 +987,7 @@ class VoiceDictationControllerTest {
         assertEquals(VoiceDraft("sent before and more"), saved())
 
         val recovered = Bench()
-        assertTrue(recovered.controller.showPaused(listOf(VoiceSegment("never sent")), VoiceDraftOrigin.RECOVERED, timing = null))
+        assertTrue(recovered.controller.showRecovered(VoiceDraft("never sent")))
         assertEquals(VoiceDraft("never sent"), recovered.snapshots.last().persistableDraft)
     }
 
@@ -1018,9 +1022,20 @@ class VoiceDictationControllerTest {
     /** The bench's dictations with [store] behind them, as the keyboard service keeps them (VoiceServiceWiringTest). */
     private fun Bench.keepIn(store: VoiceDraftStore) = apply {
         onChanged = { if (it.isActive) store.save(it.persistableDraft) }
-        onInserted = { store.moveDraftToLast(it.draft) }
-        onEnded = { store.closeWithoutInsert(it.draft) }
+        onUndo = { store.keepBeforeUndo(it.asPast) }
+        onInserted = { store.closeInserted(it.asPast, again = it.origin == VoiceDraftOrigin.LAST_DICTATION, fieldWithheld = withheld) }
+        onEnded = { store.closeWithoutInsert(it.asPast) }
     }
+
+    /** Opens the deck and taps Last, before anything is said. */
+    private fun Bench.last(store: VoiceDraftStore) = apply {
+        listening()
+        assertTrue(controller.showPast(store.past))
+    }
+
+    private fun past(vararg texts: String) = texts.map { PastDictation(VoiceDraft(it), "of $it") }
+
+    private val VoiceDraftStore.pastTexts: List<String> get() = past.map { it.words.text }
 
     @Test
     fun canceledWordsComeBackAsTheLastDictation() {
@@ -1035,45 +1050,243 @@ class VoiceDictationControllerTest {
         // Also after a restart: a deck without words yet, Last, Insert.
         val store = VoiceDraftStore(prefs)
         assertNull("no unsent draft waits", store.draft)
-        val bench = Bench().keepIn(store).listening()
-        assertTrue(bench.controller.showPaused(store.lastDictation!!.toSegments(), VoiceDraftOrigin.LAST_DICTATION, timing = null))
+        val bench = Bench().keepIn(store).last(store)
         assertEquals("the words Cancel cut short are marked as such", 10, bench.now.draft.unconfirmedPlaces.size)
         bench.controller.stop()
         assertEquals(150, bench.inserted.single().wordCount)
         assertEquals(sentences.joinToString(" ").lowercase(), bench.insertedTexts.single().lowercase())
 
-        // Closed with nothing on it, a deck leaves the last dictation as it is.
-        val silent = Bench().keepIn(store).listening("gone again")
-        silent.controller.undoLastSegment()
-        silent.controller.cancel()
-        assertEquals(150, store.lastDictation!!.wordCount)
+        // Closed with nothing on it, a deck leaves them as they are.
+        Bench().keepIn(store).listening().controller.cancel()
+        assertEquals(listOf(150), VoiceDraftStore(prefs).past.map { it.words.wordCount })
         assertNull(VoiceDraftStore(prefs).draft)
 
-        // The next dictation takes its place, inserted or cancelled.
-        Bench().keepIn(store).listening("something else").controller.cancel()
-        assertEquals(VoiceDraft("something else"), VoiceDraftStore(prefs).lastDictation)
+        // The next dictation that is inserted takes their place.
+        val next = Bench().keepIn(store).listening("something else")
+        next.controller.stop()
+        next.mic.final(null)
+        assertEquals(listOf("something else"), VoiceDraftStore(prefs).pastTexts)
+    }
+
+    @Test
+    fun undoGoesOnToTheDictationBeforeAndLeavesThePastOnesAsTheyAre() {
+        val bench = Bench().listening()
+        val undone = mutableListOf<String>()
+        bench.onUndo = { undone.add(it.draft.text) }
+        val all = listOf(PastDictation(VoiceDraft("uh", listOf(0..1)), "c"), PastDictation(VoiceDraft("one two three", listOf(8..12)), "b")) + past("first")
+        assertTrue(bench.controller.showPast(all))
+        fun assertShown(text: String, id: String) {
+            assertEquals(text to id, bench.text to bench.now.id)
+            assertEquals(VoiceSessionState.PAUSED to VoiceDraftOrigin.LAST_DICTATION, bench.state to bench.now.origin)
+            assertNull(bench.now.persistableDraft)
+        }
+        assertShown("uh", "c")
+        bench.controller.undoLastSegment()
+        assertShown("one two three", "b")
+        assertEquals(1, bench.now.draft.unconfirmedPlaces.size)
+        bench.controller.undoLastSegment()
+        assertShown("one two", "b")
+        bench.controller.undoLastSegment()
+        assertShown("first", "of first")
+        bench.controller.undoLastSegment()
+        assertEquals("none is left", VoiceSessionState.IDLE, bench.state)
+        assertEquals(listOf(VoiceEnd.NO_WORDS, VoiceEnd.CANCELED), bench.ends.map { it.first })
+        assertEquals(emptyList<String>(), undone)
+
+        // The one that goes on is the same dictation, and no longer a past one.
+        assertTrue(bench.controller.showPast(all.drop(1)))
+        assertTrue(bench.controller.resume())
+        bench.mic.ready()
+        assertEquals("b" to VoiceDraftOrigin.DICTATED, bench.now.id to bench.now.origin)
+        bench.controller.undoLastSegment()
+        bench.controller.undoLastSegment()
+        assertEquals(VoiceSessionState.LISTENING to "", bench.state to bench.text)
+        assertEquals(listOf("one two three", "one two"), undone)
+    }
+
+    /** An insert that did nothing changes nothing about the dictation. */
+    @Test
+    fun aDictationPutBackIsTheOneItWas() {
+        val spoken = Bench().apply { withheld = true }.listening()
+        spoken.mic.final(null)
+        spoken.withheld = false
+        spoken.timers.last().run()
+        spoken.mic.ready()
+        spoken.mic.segment("We left.")
+        val shown = Bench().apply { controller.showPast(past("one", "two")) }
+        for ((name, bench) in mapOf("listened in a number field" to spoken, "a past one" to shown)) {
+            bench.controller.stop()
+            if (bench.inserted.isEmpty()) bench.mic.final(null)
+            val finished = bench.inserted.single()
+            assertTrue(bench.controller.putBack(finished))
+            val back = bench.now
+            val still = finished.copy(sessionId = back.sessionId, state = VoiceSessionState.PAUSED, targetChanged = true, insertTappedAtMs = null)
+            assertEquals(name, still, back)
+        }
+        assertTrue(spoken.now.withheld)
+        shown.controller.undoLastSegment()
+        assertEquals("two", shown.text)
+    }
+
+    /**
+     * Speaks numbered words, and cancels, takes back, shows again, goes on, inserts and restarts in any order. Until the next
+     * dictation is inserted, everything that was said can still be reached with Last and Undo.
+     */
+    @Test
+    fun nothingSaidIsLostUntilTheNextDictationIsInserted() {
+        for (seed in 0 until 300) {
+            val rnd = java.util.Random(seed.toLong())
+            val prefs = FakePrefs()
+            var store = VoiceDraftStore(prefs)
+            var bench = Bench().keepIn(store)
+            /** What was said in each dictation. */
+            val said = HashMap<String, MutableSet<String>>()
+            var count = 0
+            fun settle() {
+                if (bench.state == VoiceSessionState.REARMING) bench.timers.last().run()
+                if (bench.controller.isCapturing) bench.mic.ready()
+                if (bench.state == VoiceSessionState.FINISHING) bench.mic.final(null)
+            }
+            repeat(60) { step ->
+                val now = bench.now
+                when (rnd.nextInt(12)) {
+                    in 0..3 -> if (bench.controller.isCapturing) {
+                        val words = List(1 + rnd.nextInt(3)) { "w${++count}" }
+                        said.getOrPut(now.id) { mutableSetOf() }.addAll(words)
+                        if (now.currentPartial.isEmpty() && rnd.nextBoolean()) bench.mic.segment(words.joinToString(" "))
+                        else bench.mic.partial((now.currentPartial + " " + words.joinToString(" ")).trim())
+                    }
+                    4, 5 -> bench.controller.undoLastSegment()
+                    6 -> bench.controller.cancel()
+                    7 -> if (now.isActive && !now.hasAnyText) bench.controller.showPast(store.past)
+                    8 -> if (now.isActive) bench.controller.pause()
+                    9 -> if (now.isActive) bench.controller.resume()
+                    10 -> {
+                        val inserts = bench.inserted.size
+                        bench.controller.stop()
+                        settle()
+                        bench.inserted.drop(inserts).singleOrNull()?.takeIf { it.origin != VoiceDraftOrigin.LAST_DICTATION }?.let { new ->
+                            said.keys.retainAll(setOf(new.id))
+                        }
+                    }
+                    11 -> {
+                        bench.controller.destroy()
+                        store = VoiceDraftStore(prefs)
+                        bench = Bench().keepIn(store)
+                    }
+                }
+                settle()
+                if (!bench.now.isActive) store.draft?.let {
+                    // A draft that an earlier process left opens before anything else.
+                    bench.controller.showRecovered(it)
+                    said.getOrPut(bench.now.id) { mutableSetOf() }.addAll(it.text.split(' '))
+                } ?: bench.controller.start().also { settle() }
+                val deck = "${bench.text} ${bench.now.currentPartial}"
+                val reached = (store.pastTexts + deck).flatMap { it.split(' ') }.toSet()
+                assertEquals("seed $seed step $step", emptySet<String>(), said.values.flatten().toSet() - reached)
+            }
+        }
+    }
+
+    /** Fifteen sentences of ten words each. */
+    private val longOne = List(15) { s -> List(10) { w -> "W${s * 10 + w}" }.joinToString(" ", postfix = ".") }
+
+    /** The recognizer hears something before Last is tapped, and the deck is closed again with that on it. */
+    @Test
+    fun aSoundHeardBeforeLastIsTappedReplacesNothing() {
+        for ((name, close) in mapOf<String, Bench.() -> Unit>("Cancel" to { controller.cancel() }, "Undo, Cancel" to { controller.undoLastSegment(); controller.cancel() })) {
+            val prefs = FakePrefs()
+            val store = VoiceDraftStore(prefs)
+            Bench().keepIn(store).listening(*longOne.toTypedArray()).controller.cancel()
+            repeat(3) {
+                val stray = Bench().keepIn(store).listening()
+                stray.mic.partial("uh")
+                stray.close()
+            }
+            for (kept in listOf(store, VoiceDraftStore(prefs))) {
+                val bench = Bench().keepIn(kept).last(kept)
+                assertEquals(name, "uh", bench.text)
+                assertTrue(bench.controller.undoLastSegment())
+                assertEquals("$name: the dictation before it", longOne.joinToString(" "), bench.text)
+            }
+        }
+    }
+
+    @Test
+    fun aNumberSaidIntoANumberFieldLeavesTheWordsThatAreStored() {
+        for (how in listOf<Bench.() -> Unit>({ controller.cancel() }, { controller.stop(); mic.final(null) })) {
+            val prefs = FakePrefs()
+            val store = VoiceDraftStore(prefs)
+            Bench().keepIn(store).listening("said before").controller.cancel()
+            val number = Bench().keepIn(store).apply { withheld = true }.listening("forty two")
+            number.how()
+            assertEquals(listOf("said before"), VoiceDraftStore(prefs).pastTexts)
+            assertEquals(listOf("forty two", "said before"), store.pastTexts)
+            assertFalse(prefs.stored.values.any { "forty" in it.orEmpty() })
+        }
+    }
+
+    @Test
+    fun wordsOfAMessageAreKeptWhenTheDictationGoesOnInANumberField() {
+        val backInTheMessage: Bench.() -> Unit = { controller.setAside(); mic.final(null); withheld = false; controller.stop() }
+        for (how in listOf<Bench.() -> Unit>({ controller.cancel() }, backInTheMessage)) {
+            val prefs = FakePrefs()
+            val store = VoiceDraftStore(prefs)
+            val bench = Bench().keepIn(store).listening("We need bricks.")
+            bench.controller.setAside()
+            bench.mic.final(null)
+            bench.withheld = true
+            assertTrue(bench.controller.resume())
+            bench.mic.ready()
+            bench.mic.segment("forty two")
+            bench.how()
+            assertEquals(listOf("We need bricks. Forty two"), store.pastTexts)
+            assertEquals(listOf("We need bricks."), VoiceDraftStore(prefs).pastTexts)
+            assertFalse(prefs.stored.values.any { "orty" in it.orEmpty() })
+        }
+    }
+
+    @Test
+    fun wordsTakenBackWithUndoComeBackWithLast() {
+        val ways = mapOf<String, Bench.() -> Unit>(
+            "one finished piece, listening" to { mic.segment(longOne.first()); controller.undoLastSegment(); controller.cancel() },
+            "words still being recognized" to { mic.partial(longOne.first()); controller.undoLastSegment(); controller.cancel() },
+            "one piece on a still deck" to { mic.segment(longOne.first()); controller.pause(); mic.final(null); controller.undoLastSegment() },
+            "while Insert waits for them" to { mic.partial(longOne.first()); controller.stop(); controller.undoLastSegment() },
+        )
+        for ((name, undo) in ways) {
+            val prefs = FakePrefs()
+            val store = VoiceDraftStore(prefs)
+            store.closeWithoutInsert(past("said before").single())
+            val slip = Bench().keepIn(store).listening()
+            slip.undo()
+            assertEquals(name, VoiceSessionState.IDLE, slip.state)
+            for (kept in listOf(store, VoiceDraftStore(prefs))) {
+                assertEquals(name, longOne.first(), Bench().keepIn(kept).last(kept).text)
+            }
+        }
     }
 
     @Test
     fun wordsCanceledInAWithheldFieldComeBackWithoutReachingStorage() {
         val prefs = FakePrefs()
         val store = VoiceDraftStore(prefs)
-        store.moveDraftToLast(VoiceDraft("said before"))
+        store.closeWithoutInsert(past("said before").single())
+        val stored = prefs.stored.toMap()
         val bench = Bench().keepIn(store)
         bench.withheld = true
         bench.listening("forty two")
         bench.mic.partial("eleven")
         bench.controller.cancel()
-        assertEquals("nothing of it, nor of the one before", emptyMap<String, String?>(), prefs.stored)
+        assertEquals("nothing of it, and the one before", stored, prefs.stored)
 
-        assertTrue(bench.controller.start())
-        assertTrue(bench.controller.showPaused(store.lastDictation!!.toSegments(), VoiceDraftOrigin.LAST_DICTATION, timing = null))
+        bench.withheld = false
+        bench.last(store)
         assertEquals("forty two eleven", bench.text)
         assertTrue("and still may not be stored", bench.now.segments.all { it.withheld })
         bench.controller.stop()
         assertEquals(listOf("forty two eleven"), bench.insertedTexts)
-        assertEquals(emptyMap<String, String?>(), prefs.stored)
-        assertNull("known to that process only", VoiceDraftStore(prefs).lastDictation)
+        assertEquals("known to that process only", stored, prefs.stored)
     }
 
     // ---- What the recognizer says about the words ----
@@ -1130,7 +1343,7 @@ class VoiceDictationControllerTest {
 
         // The words of a draft that was read back count as unknown, also when speaking goes on after them.
         val again = Bench()
-        assertTrue(again.controller.showPaused(bench.now.draft.toSegments(), VoiceDraftOrigin.RECOVERED, timing = null))
+        assertTrue(again.controller.showRecovered(bench.now.draft))
         assertTrue(again.controller.resume())
         again.mic.ready()
         again.pass(2_000)
@@ -1242,7 +1455,7 @@ class VoiceDictationControllerTest {
         kept.controller.stop()
         kept.mic.final("")
         val finished = kept.inserted.single()
-        assertTrue(kept.controller.showPaused(finished.segments, finished.origin, finished.timing))
+        assertTrue(kept.controller.putBack(finished))
         assertTrue(kept.controller.resume())
         kept.mic.ready()
         kept.pass(500)

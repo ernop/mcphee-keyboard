@@ -33,16 +33,16 @@ data class VoiceDictationRecord(
 
 /**
  * `voice_dictations`, new in schema v9: one row per dictation, written when it is inserted or ends
- * without that. Inserting the last dictation adds none, also one that was cancelled before.
+ * without that. A past dictation that is shown again and inserted adds none, also one that was cancelled before.
  *
  * Speaking speed in words per minute is `word_count * 60000.0 / listening_ms`.
  * - `listening_ms`: microphone open, summed over every stretch of listening, without the pauses
  * - `started_at_ms`, `ended_at_ms`: the dictation's start, and when the microphone last closed
  * - `first_word_ms`: from the start to the first words shown
  * - all of these and `engine` are NULL when earlier words were read back from storage and their times
- *   are unknown: a draft found after a restart, or the last dictation continued, whose words count again
+ *   are unknown: a draft found after a restart, or a past dictation continued, whose words count again
  * - `outcome`: `applied` or `unverified` (inserted, as its `voice_commit` was judged), `canceled` (its
- *   words, if any, became the last dictation), `no_words` (it stopped before anything was said), or `error`
+ *   words, if any, are a past dictation then), `no_words` (it stopped before anything was said), or `error`
  *   (recognition failed, and nothing was said); `inserted_at_ms` and `operation_id` (that `voice_commit`)
  *   are NULL unless it was inserted
  * - the counts describe the words inserted, or on the deck at Cancel; segments removed before that

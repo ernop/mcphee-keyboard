@@ -601,11 +601,15 @@ class KeyboardService :
                     renderStrip()
                 }
 
+                override fun onVoiceUndo(all: VoiceSessionSnapshot) {
+                    if (!voiceDraftStore.keepBeforeUndo(all.asPast)) reportVoiceDraftWriteFailure(deleting = false)
+                }
+
                 override fun onVoiceFinalText(finished: VoiceSessionSnapshot) = commitVoiceDictation(finished)
 
                 override fun onVoiceEnded(ended: VoiceSessionSnapshot, how: VoiceEnd, errorCode: String?) {
                     activeVoiceAnchor = null
-                    if (!voiceDraftStore.closeWithoutInsert(ended.draft)) reportVoiceDraftWriteFailure(deleting = true)
+                    if (!voiceDraftStore.closeWithoutInsert(ended.asPast)) reportVoiceDraftWriteFailure(deleting = true)
                     recordVoiceDictation(ended, outcome = how.code, errorCode = errorCode)
                 }
 
@@ -3753,7 +3757,7 @@ class KeyboardService :
         insertedAtMs: Long? = null,
         insertMs: Long? = null,
     ) {
-        // Showing the last dictation again is not another dictation.
+        // Showing a past dictation again is not another one.
         if (dictation.origin == VoiceDraftOrigin.LAST_DICTATION) return
         // It may have been spoken in another field than the one it ends in.
         if (dictation.withheld || !shouldRecordTelemetry()) return
@@ -3804,7 +3808,7 @@ class KeyboardService :
         if (recoveredDraft != null) {
             // Nothing records which field an earlier process's draft was spoken for, so it opens
             // paused and reaches this field only through an explicit Insert here.
-            if (vc.showPaused(recoveredDraft.toSegments(), VoiceDraftOrigin.RECOVERED, timing = null)) {
+            if (vc.showRecovered(recoveredDraft)) {
                 recordUiTelemetry("voice_dictation", "recover_draft")
             }
             return
@@ -3896,8 +3900,7 @@ class KeyboardService :
     }
 
     override fun onOpenLastDictation() {
-        val last = voiceDraftStore.lastDictation ?: return
-        if (voiceController?.showPaused(last.toSegments(), VoiceDraftOrigin.LAST_DICTATION, timing = null) == true) {
+        if (voiceController?.showPast(voiceDraftStore.past) == true) {
             recordUiTelemetry("voice_dictation", "show_last")
         }
     }
@@ -3921,14 +3924,13 @@ class KeyboardService :
     /**
      * Inserts a finished dictation at the cursor it was anchored to, then reads the field once. Only
      * a field that reads exactly as before keeps the words on the deck: nothing was inserted. After
-     * any change the draft leaves the deck, so Insert cannot repeat it unasked, and stays available
-     * as the last dictation.
+     * any change the draft leaves the deck, so Insert cannot repeat it unasked, and `Last` can show it again.
      */
     private fun commitVoiceDictation(finished: VoiceSessionSnapshot) {
         val anchor = activeVoiceAnchor
         activeVoiceAnchor = null
         fun keepOnDeck(notice: String) {
-            voiceController?.showPaused(finished.segments, finished.origin, finished.timing)
+            voiceController?.putBack(finished)
             showTransientNotice(notice)
         }
         fun abort(reason: String, notice: String) {
@@ -3959,9 +3961,9 @@ class KeyboardService :
             appendTrailingSpace = TextEditPlanner.shouldAppendTrailingSpace(after),
             isOrdinaryWord = ::isOrdinaryDictatedWord,
         )
-        val withheld = isContentWithheld() || finished.draft.withheld
+        val fieldWithheld = isContentWithheld()
         // Words spoken where nothing is recorded are not recorded here either, like a private clip.
-        if (withheld && !isContentWithheld()) markSensitivePasteForCurrentField(reason = "withheld_dictation")
+        if (finished.draft.withheld.isNotEmpty() && !fieldWithheld) markSensitivePasteForCurrentField(reason = "withheld_dictation")
         val operationId = TelemetryIds.newOperationId("voice")
         val inFlightCarets = pendingExpectedSelections.carets()
         refreshJob?.cancel()
@@ -4003,7 +4005,8 @@ class KeyboardService :
         val insertedAtMs = System.currentTimeMillis()
         val insertMs = finished.insertTappedAtMs?.let { SystemClock.uptimeMillis() - it }
 
-        val kept = voiceDraftStore.moveDraftToLast(finished.draft.copy(withheld = withheld))
+        val again = finished.origin == VoiceDraftOrigin.LAST_DICTATION
+        val kept = voiceDraftStore.closeInserted(finished.asPast, again, fieldWithheld)
         if (!kept) reportVoiceDraftWriteFailure(deleting = true)
         recordVoiceDictation(finished, outcome.code, outcome.errorCode, operationId, insertedAtMs, insertMs)
         if (outcome == TextEditPlanner.ReplacementOutcome.APPLIED) {
@@ -8144,7 +8147,7 @@ class KeyboardService :
             activeLayoutCode = effectiveQwertyDesign().chipCode,
             transientNotice = noticeLine.shown,
             voiceSession = shownVoiceSession(),
-            hasLastDictation = voiceSession.isActive && voiceDraftStore.lastDictation != null,
+            hasLastDictation = voiceSession.isActive && voiceDraftStore.past.isNotEmpty(),
             swipeAlternatives = lastSwipeState?.alternatives.orEmpty(),
             activeSuggestions = activeSuggestions,
             activeWord = curWord,

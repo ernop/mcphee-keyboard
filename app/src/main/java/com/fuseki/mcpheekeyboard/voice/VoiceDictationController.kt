@@ -36,6 +36,8 @@ enum class VoiceSessionState {
 
 data class VoiceSessionSnapshot(
     val sessionId: Long = 0L,
+    /** Names the dictation, also when it goes on after it was closed and shown again. Empty when there is none. */
+    val id: String = "",
     val state: VoiceSessionState = VoiceSessionState.IDLE,
     val segments: List<VoiceSegment> = emptyList(),
     /** Words still being recognized. */
@@ -48,6 +50,8 @@ data class VoiceSessionSnapshot(
     /** Typing or another field took over, and the draft waits. */
     val setAside: Boolean = false,
     val origin: VoiceDraftOrigin = VoiceDraftOrigin.DICTATED,
+    /** The ones before a past dictation that is shown, the newest first. */
+    val before: List<PastDictation> = emptyList(),
     val timing: VoiceTiming? = null,
     /** It listened in a field whose content may not be stored, or holds words from one. */
     val withheld: Boolean = false,
@@ -69,14 +73,13 @@ data class VoiceSessionSnapshot(
 
     /**
      * What a restart should recover: exactly the unsent words of an active session that may be
-     * stored, else nothing. The last dictation left the deck before, and is stored as that.
+     * stored, else nothing. A past dictation left the deck before, and is stored as that.
      */
     val persistableDraft: VoiceDraft?
-        get() = if (isActive && origin != VoiceDraftOrigin.LAST_DICTATION) {
-            VoiceTextFormatter.joinSegments(segments.filterNot { it.withheld }).takeIf { it.text.isNotEmpty() }
-        } else {
-            null
-        }
+        get() = if (isActive && origin != VoiceDraftOrigin.LAST_DICTATION) draft.storable else null
+
+    /** What is kept of it when its words leave the deck. */
+    val asPast: PastDictation get() = PastDictation(draft, id)
 }
 
 /** Pure-Kotlin dictation text formatting, segment stitching, and SpeechRecognizer error mapping. */
@@ -94,6 +97,7 @@ object VoiceTextFormatter {
     fun joinSegments(segments: List<VoiceSegment>): VoiceDraft {
         val text = StringBuilder()
         val unconfirmed = ArrayList<IntRange>()
+        val withheld = ArrayList<IntRange>()
         val heard = ArrayList<HeardWord>()
         for (segment in segments) {
             val words = segment.text.trim()
@@ -102,12 +106,13 @@ object VoiceTextFormatter {
             val start = text.length
             text.append(words)
             if (!segment.confirmed) unconfirmed.add(start until text.length)
+            if (segment.withheld) withheld.add(start until text.length)
             // Without a space between them the last word goes on in this segment.
             val goesOn = start > 0 && !text[start - 1].isWhitespace()
             if (goesOn) heard[heard.lastIndex] = heard.last().joinedWith(segment.words.first())
             heard.addAll(if (goesOn) segment.words.drop(1) else segment.words)
         }
-        return VoiceDraft(text.toString(), unconfirmed, withheld = segments.any { it.withheld }, words = heard)
+        return VoiceDraft(text.toString(), unconfirmed, withheld, heard)
     }
 
     /**
@@ -296,6 +301,9 @@ class VoiceDictationController internal constructor(
     interface Callback {
         fun onVoiceSessionChanged(snapshot: VoiceSessionSnapshot) {}
 
+        /** Undo takes words off the deck, which held those of [all], the ones still being recognized as unconfirmed. */
+        fun onVoiceUndo(all: VoiceSessionSnapshot) {}
+
         /** The finished dictation to insert, already saved through an active snapshot. */
         fun onVoiceFinalText(finished: VoiceSessionSnapshot)
 
@@ -309,6 +317,7 @@ class VoiceDictationController internal constructor(
     private var recognizer: VoiceRecognizerAdapter? = null
     private var sessionState: VoiceSessionState = VoiceSessionState.IDLE
     private var currentSessionId: Long = 0L
+    private var dictationId: String = ""
     private var recognizerGen: Long = 0L
     private var restartCount: Int = 0
     private var errorCode: String? = null
@@ -316,6 +325,7 @@ class VoiceDictationController internal constructor(
     private var targetChanged: Boolean = false
     private var setAside: Boolean = false
     private var origin: VoiceDraftOrigin = VoiceDraftOrigin.DICTATED
+    private var before: List<PastDictation> = emptyList()
     private var timing: VoiceTiming? = null
     private var startedAtElapsedMs: Long = 0L
 
@@ -352,6 +362,7 @@ class VoiceDictationController internal constructor(
 
     fun snapshot(): VoiceSessionSnapshot = VoiceSessionSnapshot(
         sessionId = currentSessionId,
+        id = dictationId,
         state = sessionState,
         segments = segments.toList(),
         currentPartial = latestPartial,
@@ -361,6 +372,7 @@ class VoiceDictationController internal constructor(
         targetChanged = targetChanged,
         setAside = setAside,
         origin = origin,
+        before = before,
         timing = timing,
         withheld = withheldOnce || segments.any { it.withheld },
         insertTappedAtMs = insertTappedAtElapsedMs,
@@ -378,27 +390,55 @@ class VoiceDictationController internal constructor(
         }
         if (sessionState != VoiceSessionState.IDLE) end(VoiceEnd.NO_WORDS)
         currentSessionId++
+        dictationId = newDictationId()
         startedAtElapsedMs = elapsedMs()
         timing = VoiceTiming(startedAtMs = clockMs())
         return beginRecognizerPass(isRearm = false)
     }
 
+    /** Shows the unsent [draft] that an earlier process left. */
+    fun showRecovered(draft: VoiceDraft): Boolean =
+        showPaused(VoiceSessionSnapshot(id = newDictationId(), segments = draft.toSegments(), origin = VoiceDraftOrigin.RECOVERED))
+
+    /** Shows the first of [past] again. Where Undo has taken all its words, it shows the one before. */
+    fun showPast(past: List<PastDictation>): Boolean = past.isNotEmpty() && showPaused(firstOf(past))
+
+    /** Shows [finished] again as it was: it reached no field. */
+    fun putBack(finished: VoiceSessionSnapshot): Boolean = showPaused(finished)
+
     /**
-     * Shows [words] paused, without opening the microphone, for an explicit Insert here. A session
+     * Shows the words of [held] paused, without opening the microphone, for an explicit Insert here. A session
      * in which nothing has been said gives way to them.
      */
-    fun showPaused(words: List<VoiceSegment>, origin: VoiceDraftOrigin, timing: VoiceTiming?): Boolean {
-        if (words.isEmpty() || hasWords) return false
+    private fun showPaused(held: VoiceSessionSnapshot): Boolean {
+        if (hasWords) return false
         if (sessionState != VoiceSessionState.IDLE) end(VoiceEnd.NO_WORDS)
         currentSessionId++
-        segments.addAll(words)
-        this.origin = origin
-        this.timing = timing
+        place(held)
+        return true
+    }
+
+    private fun place(held: VoiceSessionSnapshot) {
+        dictationId = held.id
+        segments.addAll(held.segments)
+        origin = held.origin
+        before = held.before
+        timing = held.timing
+        restartCount = held.restartCount
+        withheldOnce = held.withheld
+        errorCode = null
+        errorMessage = null
         targetChanged = true
         sessionState = VoiceSessionState.PAUSED
         emitSnapshot()
-        return true
     }
+
+    private fun firstOf(past: List<PastDictation>) = VoiceSessionSnapshot(
+        id = past.first().id,
+        segments = past.first().words.toSegments(),
+        origin = VoiceDraftOrigin.LAST_DICTATION,
+        before = past.drop(1),
+    )
 
     /**
      * Stops microphone capture and keeps the transcript. Speech the recognizer is still working on
@@ -441,15 +481,20 @@ class VoiceDictationController internal constructor(
         errorMessage = null
         setAside = false
         origin = VoiceDraftOrigin.DICTATED
+        before = emptyList()
         return beginRecognizerPass(isRearm = false)
     }
 
     /**
      * Takes the last piece back: the words still being recognized, else the most recent segment. A still
-     * deck ends with the last of its words.
+     * deck ends with the last of its words, or shows the dictation [before] them.
      */
     fun undoLastSegment(): Boolean {
         if (!hasWords) return false
+        // The words of a past one are kept already.
+        if (origin != VoiceDraftOrigin.LAST_DICTATION) {
+            callback.onVoiceUndo(snapshot().copy(segments = segments + listOfNotNull(partialSegment()), currentPartial = ""))
+        }
         if (latestPartial.isNotEmpty()) {
             forgetPartial()
             return true
@@ -457,6 +502,7 @@ class VoiceDictationController internal constructor(
         segments.removeAt(segments.lastIndex)
         val wordsMayFollow = isCapturing || sessionState == VoiceSessionState.FINISHING
         when {
+            segments.isEmpty() && before.isNotEmpty() -> place(firstOf(before))
             segments.isEmpty() && !wordsMayFollow -> end(VoiceEnd.CANCELED)
             // The words Insert stopped for are gone, and what it said about them with them.
             errorCode == TAIL_UNCONFIRMED && segments.last().confirmed -> enterPaused()
@@ -640,7 +686,7 @@ class VoiceDictationController internal constructor(
         emitSnapshot()
 
         // Without what was said into a field whose content is withheld.
-        val said = VoiceTextFormatter.joinSegments(segments.filterNot { it.withheld }).text
+        val said = VoiceTextFormatter.joinSegments(segments).storable?.text.orEmpty()
         val words = if (rec.mayUseInternet) DictationWords() else dictationWords(said)
         timing = timing?.copy(listed = words.sources)
         val started = runCatching { rec.startListening(words.list) }
@@ -684,7 +730,7 @@ class VoiceDictationController internal constructor(
         }
         noteFirstWords()
         val words = heard.words.map { it.copy(startMs = it.startMs?.let(::sinceStart)) }
-        addSegment(VoiceSegment(heard.text, words = words, otherReadings = heard.otherReadings))
+        add(segmentFor(VoiceSegment(heard.text, words = words, otherReadings = heard.otherReadings)))
         logInfo(
             "VOICE_SEGMENT sid=$currentSessionId segs=${segments.size} chars=${heard.text.length} words=${words.size} " +
                 "rated=${words.count { it.certainty != null }} timed=${words.count { it.startMs != null }} " +
@@ -704,18 +750,24 @@ class VoiceDictationController internal constructor(
 
     /** Words that were shown and will get no final result stay, marked, for the user to keep or drop. */
     private fun keepPartial() {
-        val words = latestPartial
-        if (words.isEmpty()) return
-        addSegment(VoiceSegment(words, confirmed = false))
-        logWarn("VOICE_WORDS_UNCONFIRMED sid=$currentSessionId segs=${segments.size} chars=${words.length}")
+        val unfinished = partialSegment() ?: return
+        add(unfinished)
+        logWarn("VOICE_WORDS_UNCONFIRMED sid=$currentSessionId segs=${segments.size} chars=${unfinished.text.length}")
     }
 
-    /** The first segment keeps the recognizer's capital until Insert, which knows the text before the cursor. */
-    private fun addSegment(said: VoiceSegment) {
-        val before = VoiceTextFormatter.joinSegments(segments).text
-        val cased = if (before.isEmpty()) said.text else VoiceTextFormatter.caseFirstWord(said.text, before, isOrdinaryWord)
-        segments.add(said.copy(text = cased, withheld = withheld))
+    private fun partialSegment(): VoiceSegment? =
+        if (latestPartial.isEmpty()) null else segmentFor(VoiceSegment(latestPartial, confirmed = false))
+
+    private fun add(segment: VoiceSegment) {
+        segments.add(segment)
         latestPartial = ""
+    }
+
+    /** [said] after the segments so far. The first one keeps the recognizer's capital until Insert, which knows the text before the cursor. */
+    private fun segmentFor(said: VoiceSegment): VoiceSegment {
+        val textBefore = VoiceTextFormatter.joinSegments(segments).text
+        val cased = if (textBefore.isEmpty()) said.text else VoiceTextFormatter.caseFirstWord(said.text, textBefore, isOrdinaryWord)
+        return said.copy(text = cased, withheld = withheld)
     }
 
     private fun handlePassEnd(lastWords: HeardSpeech?) {
@@ -837,6 +889,7 @@ class VoiceDictationController internal constructor(
 
     private fun reset() {
         currentSessionId++
+        dictationId = ""
         sessionState = VoiceSessionState.IDLE
         segments.clear()
         restartCount = 0
@@ -845,6 +898,7 @@ class VoiceDictationController internal constructor(
         targetChanged = false
         setAside = false
         origin = VoiceDraftOrigin.DICTATED
+        before = emptyList()
         timing = null
         withheldOnce = false
         insertTappedAtElapsedMs = null
