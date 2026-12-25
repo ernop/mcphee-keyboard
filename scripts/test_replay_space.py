@@ -124,6 +124,7 @@ class Phone:
             self._add("key_events", **{
                 "session_id": self.session, "ts_ms": self.now, "event_type": kind, "key_label": "" if ch == "<" else ch,
                 "canonical_x": at and at[0] + off[0], "canonical_y": at and at[1] + off[1],
+                "down_x": at and (at[0] + off[0]) / design["rowWidth"] * WIDTH_PX,
                 "key_center_x": at and at[0] / design["rowWidth"] * WIDTH_PX, "kb_width_px": WIDTH_PX,
                 "active_word_before": self._word() or None, "qwerty_design": self.layout,
                 "merged_chars": design["mergedGroups"].get(ch.lower()),
@@ -686,11 +687,27 @@ class WhatTheKeyboardRememberedTest(RecordingTest):
         self.assertEqual(["QWERTY", "QWERTY", "ten keys", "other merged"], [c.word.board.family for c in self.rebuild()])
 
     def test_the_width_of_a_layout_is_measured(self):
-        """From the pixels of its keys: older layout files do not state it."""
-        self.phone.open().type("cat ").open(layout="compact_16_astra").type("oak ").open(layout="merge_06").type("cat ", key_center_x=None)
+        """From where the fingers went down: older layout files do not state it, and the middle of a key is recorded as the key
+        was drawn, which is not always where it is painted."""
+        self.phone.open().type("q", key_center_x=35.0).type("p", key_center_x=970.0).type(" ")
+        self.phone.open(layout="compact_16_astra").type("oak ").open(layout="merge_06").type("cat ", down_x=None)
         self.rebuild()
         self.assertEqual({"qwerty_classic": 10.0, "compact_16_astra": 4.878},
                          {board.name: round(width, 3) for board, width in self.boards.width.items()})
+
+
+class TheKeysOfOldBuildsTest(unittest.TestCase):
+    def test_a_build_gets_the_keys_that_it_painted(self):
+        """Most keys have another place since build 58, and only build 62 (b3ceb2b) brought a file that says where. The rows of
+        r2_merged_qwerty as they stand in KeyboardLayout.kt: Del and eight letter keys in the middle, and below them Shift and
+        z·x before the keys that all others are measured by."""
+        for commit, delete, letter, shift, first in (("ff1568e", 1.20, 0.975, 1.15, 0.95), ("0a0c0ed", 1.48, 0.94, 1.05, 0.90),
+                                                     ("b3ceb2b", 1.48, 0.94, 1.05, 0.90)):
+            with self.subTest(commit):
+                keys = replay.Boards._designs(commit)["r2_merged_qwerty"]["keys"]
+                middle = [(delete + letter * (n + 0.5)) / 0.98 for n in range(6)]
+                lowest = [(shift + first) / 0.98 + n + 0.5 for n in range(5)]
+                self.assertEqual([round(x, 3) for x in middle + lowest], [round(keys[ch][0], 3) for ch in "asdfghcvbnm"])
 
 
 class WhatAPressWasMeantForTest(RecordingTest):
@@ -1095,7 +1112,7 @@ class WholeRunTest(RunTest):
         self.phone.open(layout="compact_16_astra").type("three ")
         self.phone.open(app_package=replay.word_evidence.OWN_PACKAGE).type("four ")
         self.phone.open(git_ref="before the rule", build=190).type("five ")
-        self.phone.open(layout="merge_06").type("six ", key_center_x=None)
+        self.phone.open(layout="merge_06").type("six ", down_x=None)
         self.phone.close()
         _, printed = self.run_script("--json", self.folder / "counts.json")
         # Only a build with the same rule can be compared.

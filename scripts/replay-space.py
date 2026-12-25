@@ -38,9 +38,13 @@ import recorded_typing as typing_log  # noqa: E402  (backfill puts this folder o
 import word_evidence  # noqa: E402
 
 FAMILIES = ("QWERTY", "ten keys", "other merged")
-# The first commit with a file of the painted layouts; the builds before it painted the same keys.
+# Until this commit (build 57) there was no file of the painted layouts, and on many of them the keys have other places since.
+# This file has them as they were, worked out later from the rows in the KeyboardLayout.kt of that commit.
+OLD_KEYS_UNTIL, OLD_KEYS = "ff1568e", SCRIPTS.parent / "eval/layout-geometry-until-build-57.json"
+# The first commit with a file of its own. The builds between the two painted the same keys as this one.
 OLDEST_GEOMETRY = "b3ceb2b"
-# The first commit that also has the reach of the Space key below them.
+# The first commit whose file has the reach of the Space key below the letters. It is taken for the builds between the two as
+# well. On some of their layouts Space was a little wider or narrower; that changes next to nothing in what the replay writes.
 OLDEST_SPACE_REACH = "801c292"
 # The numbers of the app's rule (MeantWordRule.kt); a build whose commit has this file chose by the rule too.
 RULE = "app/src/main/assets/meant-word-rule.json"
@@ -71,18 +75,14 @@ class Boards:
         self.width = self._widths(recording)  # only words on these layouts can be put to the app
 
     def _widths(self, recording: typing_log.Recording) -> Dict[typing_log.Board, float]:
-        """The width of each layout in its units, from the pixels recorded for the middles of its keys, since the older
-        layout files do not state it. Layouts without recorded pixels are missing."""
+        """The width of each layout in its units, from where the fingers went down, which is recorded in pixels and in units: the
+        older layout files do not state it. Until build 120 the units of QWERTY did not begin at the edge of the screen, so there
+        it is only right to about one part in a hundred. Layouts without recorded pixels are missing."""
         found: Dict[typing_log.Board, List[float]] = collections.defaultdict(list)
         for s in recording.sessions:
-            board, middles = self.of_session(s), {}
             for _, what, r in recording.events[s["id"]]:
-                if what == "key" and r["event_type"] == "tap" and r["key_center_x"] is not None and r["kb_width_px"]:
-                    if r["key_label"].lower() in board.center:
-                        middles[board.center[r["key_label"].lower()][0]] = r["key_center_x"], r["kb_width_px"]
-            if middles and max(middles) - min(middles) >= 2:  # far enough apart for the rounding not to matter
-                (left, width), (right, _) = middles[min(middles)], middles[max(middles)]
-                found[board].append(width * (max(middles) - min(middles)) / (right - left))
+                if what == "key" and r["event_type"] == "tap" and r["canonical_x"] and r["down_x"] and r["kb_width_px"]:
+                    found[self.of_session(s)].append(r["kb_width_px"] * r["canonical_x"] / r["down_x"])
         return {board: statistics.median(widths) for board, widths in found.items()}
 
     def of_the_app(self, board: typing_log.Board) -> Optional[str]:
@@ -95,7 +95,13 @@ class Boards:
     @functools.lru_cache(None)
     def _designs(commit: str) -> dict:
         git = ["git", "-C", str(SCRIPTS.parent)]
-        if subprocess.run([*git, "merge-base", "--is-ancestor", commit, OLDEST_GEOMETRY]).returncode == 0:
+
+        def no_later_than(other: str) -> bool:
+            return subprocess.run([*git, "merge-base", "--is-ancestor", commit, other]).returncode == 0
+
+        if no_later_than(OLD_KEYS_UNTIL):
+            return json.loads(OLD_KEYS.read_text(encoding="utf-8"))["designs"]
+        if no_later_than(OLDEST_GEOMETRY):
             commit = OLDEST_GEOMETRY
         return json.loads(subprocess.check_output([*git, "show", f"{commit}:eval/layout-geometry.json"]))["designs"]
 

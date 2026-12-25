@@ -135,8 +135,8 @@ typing, so they do not stand here; the script below prints them. They show:
 
 - On boards with one letter per key the learned borders give less than half as many letters from a wrong key as the painted
   keys, and about half as many as the rule before gave in its Visible setting, which moved the drawn keys by a third of what
-  it had learned. On boards with two or three letters per key it is about a third fewer than with that rule. On ten letter
-  keys hardly a letter is wrong with any borders.
+  it had learned. On boards with two or three letters per key it is about a quarter fewer than with that rule. On ten
+  letter keys hardly a letter is wrong with any borders, so nothing is gained there.
 - After Space fewer words are wrong as well, but not nearly by as much: the check at Space had put most of these letters
   right before.
 - Each part adds to it: no limit on the shift, newer presses that count more, learning from the words that Space wrote and
@@ -164,7 +164,9 @@ python3 scripts/count-wrong-letters.py --truth <file of meant words>
 
 It counts the letters from a wrong key in the latest pulled recording (`--phone-db` for another one): as recorded, and with
 each of the four settings. The app's own code answers which key a press hits (`LettersReplayTest.kt`). Where a layout of the
-recording is not in the app any more, its letter keys are laid out from its recorded places. The script also says how often
-a key needed more room round its painted middle, on these layouts and on all layouts of the app pressed as far beside their
-keys. [Replaying the words](KEYBOARD-VOCABULARY.md#replaying-every-recorded-word) with `replay-space.py` learns in the same
-way. Both work out from the recorded typing what each press was meant for, also for builds that did not store it.
+recording is not in the app any more, its letter keys are laid out from the file of layouts in the commit of the build that
+painted them. The builds until 57 had no such file; `eval/layout-geometry-until-build-57.json` has their keys, worked out
+later from the rows in their source. The script also says how often a key needed more room round its painted middle, on
+these layouts and on all layouts of the app pressed as far beside their keys.
+[Replaying the words](KEYBOARD-VOCABULARY.md#replaying-every-recorded-word) with `replay-space.py` learns in the same way.
+Both work out from the recorded typing what each press was meant for, also for builds that did not store it.
