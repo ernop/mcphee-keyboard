@@ -284,7 +284,8 @@ that file (below).
 **What stays as it is, whatever the evidence**
 
 - letters that were put back in this field after a change, or tapped in the row as typed, whatever word they are and
-  with the capitals they have;
+  with the capitals they have. Letters that only name keys and spell no word are worked out again: another word was
+  meant, or only the Space was too much;
 - letters picked from a key's popup, each in its place; around them no slip is corrected;
 - words that came into the text in one piece: by a chip, a swipe or dictation, with a paste, a saved phrase or snippet,
   a fix, or a text of the AI writer, also when the caret comes back to them later. What the app puts in by itself, by
@@ -319,14 +320,16 @@ as they are typed.
 - after Space, a mark or a line break, on Backspace or Undo. They take the Space, mark or break away too, so that more
   letters can follow.
 
-From then on these letters stay in this field, however often they are typed (`KeptWords`).
+From then on these letters stay in this field, however often they are typed (`KeptWords`), unless they only name keys and
+spell no word.
 
 **What the keyboard knows of the typing in a field** is in one place, `FieldTyping.kt`: the press behind each letter, the
 words that came in one piece, the letters that stay, and the answer the row shows. The service only reports what happens
-and hands over the text it reads. When another field starts, the letters that stay and the answer of the row are
-forgotten. How the words of a field got there is kept for the way back to it, unless its text is private. When the
-layout is switched inside a word, the places of its presses are forgotten, since they belong to the keys of the other
-layout; the letters count from then on as pressed somewhere on their keys.
+and hands over the text it reads. When another field starts, the answer of the row is forgotten. How the words of a field
+got there is kept for the way back to it, unless its text is private, and letters that stay count from then on as put in
+whole: they stay where they stand, and are worked out again when they are typed again. When the layout is switched inside
+a word, the places of its presses are forgotten, since they belong to the keys of the other layout; the letters count from
+then on as pressed somewhere on their keys.
 
 An app may report the caret only after more letters were typed, and such a report looks the same as one of another place.
 The letters typed before each report are therefore kept until the text shows whether the word at the caret goes on from

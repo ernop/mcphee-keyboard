@@ -51,16 +51,22 @@ internal class FieldTyping(private val engine: () -> TapWordSuggester?) {
 
     // --- what happens ---
 
-    /** Typing goes on in [field], with what is known of the words typed and put in there before. */
+    /**
+     * Typing goes on in [field], with what is known of the words typed and put in there before. The words that stay in the
+     * field that is left do so for the way back as well, where they stand; typed again, they are worked out again.
+     */
     fun startField(field: String) {
-        presses.enterField(field)
+        presses.enterField(field, right = kept.words)
         kept.clear()
         shown = null
         behind = NOT_READ
     }
 
     /** The text of the field that is left is private: how it was typed is not kept for the way back. */
-    fun forgetField() = presses.forgetWords()
+    fun forgetField() {
+        presses.forgetWords()
+        kept.clear()
+    }
 
     /** The letters are typed on [board] from now on. */
     fun useBoard(board: KeyGeometry) {
@@ -101,9 +107,13 @@ internal class FieldTyping(private val engine: () -> TapWordSuggester?) {
         putIn(chosen + end)
     }
 
-    /** What was written for [word] was taken back. It is at the caret again, unless what ended it still stands behind it. */
-    fun tookBack(word: String, atCaret: Boolean) {
-        kept.add(word)
+    /**
+     * [written] was taken back, and [word] is at the caret again as it was typed, unless what ended it still stands behind
+     * it. It stays now. Letters that only name keys and spell no word do not: another word was meant, or only the Space was
+     * too much, so they are worked out again.
+     */
+    fun tookBack(word: String, written: String, atCaret: Boolean) {
+        if (!namesKeys(word, written) || engine()?.isKnownWord(word) == true) kept.add(word)
         if (atCaret) presses.resumeWord(word)
     }
 

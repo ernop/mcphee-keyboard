@@ -93,7 +93,7 @@ class WordEndWiringTest {
             "handleDelete" to "if (ok) typing.deletedBeforeCaret()\n",
             "handleWordDelete" to "typing.caretMoved()\n",
             "handleForwardDelete" to "} else if (deleteSignAfterCaret(ic)) {\n            typing.deletedAfterCaret()\n",
-            "revertAutoCorrectState" to "typing.tookBack(state.originalWord, atCaret = !keepsEnd)\n",
+            "revertAutoCorrectState" to "typing.tookBack(state.originalWord, state.correctedWord, atCaret = !keepsEnd)\n",
             "onActiveSuggestionClicked" to "typing.tapped(suggestion.word, trailing)\n",
             "onSwipeGesture" to "typing.putIn(insertion.committedWord)\n",
             "onSwipeAlternativeClicked" to "typing.putIn(word)\n",

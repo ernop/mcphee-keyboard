@@ -6554,7 +6554,7 @@ class KeyboardService :
             renderStrip()
             return RevertResult.NOT_APPLIED
         }
-        typing.tookBack(state.originalWord, atCaret = !keepsEnd)
+        typing.tookBack(state.originalWord, state.correctedWord, atCaret = !keepsEnd)
         lastRevertedAutoCorrect = RevertedAutoCorrect(state.originalWord, state.correctedWord, end).takeIf {
             state.offersOriginal || !typing.namesKeys(state.originalWord, state.correctedWord)
         }

@@ -453,7 +453,8 @@ class Word:
     typed: str
     before: str  # the text before the caret, this word included
     held: List[Press]  # each letter's press as the keyboard still had it (PressBuffer.of)
-    taken_back: frozenset  # the letters that stay in this field: taken back after a correction, or tapped as typed
+    taken_back: frozenset  # the letters that stay in this field: taken back after a correction, or tapped as typed. If they
+    # only name keys, the ones taken back stay only where they spell a word, which the app knows (FieldTyping.tookBack)
     texts_seen: Tuple[int, int]  # the field, and how many of its analysed texts were known by then
     typed_chars: List[Char]
     chars: List[Char]  # these, then what was written in their place

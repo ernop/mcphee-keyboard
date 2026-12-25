@@ -125,9 +125,13 @@ class TapStreamBuffer(private val capacity: Int = 32) {
         (lettersBeforeCaret() + afterCaret).takeIf { here -> spells(here, word) && here.any { it.chosen } }
             ?: keptOf(word).takeIf { kept -> kept.any { it.chosen || it.whole } }.orEmpty()
 
-    /** Typing goes on in [field], with what is known of the words typed and put in there before. */
-    fun enterField(field: String) {
+    /**
+     * Typing goes on in [field], with what is known of the words typed and put in there before. Those of the field left
+     * that are [right] as they stand count from now on as put in whole.
+     */
+    fun enterField(field: String, right: Iterable<String> = emptyList()) {
         clear()
+        right.forEach(::keepWhole)
         words = wordsByField.getOrPut(field) { Words() }
     }
 

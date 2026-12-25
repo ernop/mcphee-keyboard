@@ -334,7 +334,21 @@ class TapStreamBufferTest {
         assertForgotten()
         buf.enterField("chat")
         buf.enterField("password")
-        assertEquals(List(6) { false }, typed("secret"))
+        assertForgotten()
+    }
+
+    /** What stays in the field when it is left stays there on the way back. */
+    @Test
+    fun aWordThatIsRightAsItStandsCountsAsPutInWhole() {
+        val buf = TapStreamBuffer()
+        buf.enterField("chat")
+        "teh".forEach { buf.recordChar(it, at(1f)) }
+        buf.enterField("search", right = setOf("teh"))
+        assertEquals("???", buf.known("teh"))
+        buf.enterField("chat")
+        assertEquals("www", buf.known("Teh"))
+        "teh".forEach { buf.recordChar(it, at(2f)) }
+        assertEquals("typed again", "ppp", buf.known("teh"))
     }
 
     @Test

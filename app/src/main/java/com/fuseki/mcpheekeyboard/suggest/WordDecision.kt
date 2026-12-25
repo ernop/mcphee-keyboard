@@ -9,15 +9,17 @@ internal fun lettersOf(word: String): String = word.replace('\u2019', '\'').lowe
 
 /** The words that the user has said in this field are right as typed: by taking back what was written for them, or by a tap. */
 class KeptWords {
-    private val words = HashSet<String>()
+    private val letters = HashSet<String>()
+
+    val words: Set<String> get() = letters
 
     fun add(word: String) {
-        words.add(lettersOf(word))
+        letters.add(lettersOf(word))
     }
 
-    operator fun contains(word: String): Boolean = lettersOf(word) in words
+    operator fun contains(word: String): Boolean = lettersOf(word) in letters
 
-    fun clear() = words.clear()
+    fun clear() = letters.clear()
 }
 
 /**

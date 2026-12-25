@@ -371,9 +371,11 @@ class SpaceReplayTest {
                 TapStreamBuffer.Entry(word[i], point, isSpace = false, chosen = p.chosen, whole = p.whole, typed = p.typed)
             }
             val keptWords = KeptWords().apply { typed.takenBack.forEach(::add) }
+            // As FieldTyping.tookBack: letters that only name keys do not stay unless they spell a word.
+            val stays = word in keptWords && (!suggester.isUndecidedWord(word, presses) || suggester.isKnownWord(word))
             fun questionAfter(textBefore: String) = WordQuestion(
                 word = word, previous = PersonalTypingModel.contextOf(textBefore), presses = presses, mayChange = true,
-                kept = word in keptWords, automaticCapitals = typed.automaticCapitals, expandsShorthands = true, profile = typed.profile,
+                kept = stays, automaticCapitals = typed.automaticCapitals, expandsShorthands = true, profile = typed.profile,
                 forms = forms,
             )
             val seen = TapWordSuggester.extractContextWords(typed.context).filterTo(HashSet(), suggester::isKnownWord)

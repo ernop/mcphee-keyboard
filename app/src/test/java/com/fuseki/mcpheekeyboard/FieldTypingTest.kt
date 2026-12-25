@@ -258,7 +258,7 @@ class FieldTypingTest {
         }
         tapped().type("orm").assertAlone("orm")
         // Backspace gives the letters back.
-        tapped().apply { typing.tookBack("form", atCaret = true); text = "one form" }.assertAlone("form")
+        tapped().apply { typing.tookBack("form", "horse", atCaret = true); text = "one form" }.assertAlone("form")
         // Space was pressed there before the row had read the field: what is typed next has the same word behind it.
         val fast = Field().type("form").apply { after = "house" }
         fast.askAsRead()
@@ -494,7 +494,7 @@ class FieldTypingTest {
         val field = Field().type("one form")
         val places = field.question().presses
         assertNotEquals("form", field.end())
-        field.typing.tookBack("form", atCaret = true)
+        field.typing.tookBack("form", "from", atCaret = true)
         field.text = "one form"
         assertEquals("typing goes on from its presses", places, field.question().presses)
         assertEquals("form", field.end())
@@ -504,7 +504,7 @@ class FieldTypingTest {
         // The Space behind them stays with a tap on them: the next letter begins a word.
         val kept = Field().type("one form")
         kept.end()
-        kept.typing.tookBack("form", atCaret = false)
+        kept.typing.tookBack("form", "from", atCaret = false)
         kept.text = "one form "
         assertEquals(listOf(true, true), kept.type("al").question().presses.map { it.isKnown })
         // After an edit that the editor garbled, the word the field shows stays.
@@ -566,6 +566,90 @@ class FieldTypingTest {
         assertEquals("quill form", wordsOf("one house two", "house", "quill form"))
         assertEquals("(house)", wordsOf("one (horse)", "r", "u"))
         assertEquals("zorbax", wordsOf("zorbux", "zorbux", "zorbax"))
+    }
+
+    /**
+     * Backspace gives the key letters back, for a comma in place of the Space or for another word from the row. They name
+     * keys as before, so they are worked out again, there and the next time they are typed, as after a tap on them
+     * ([lettersThatOnlyNameKeysAreNotKept]).
+     */
+    @Test
+    fun keyLettersThatWereTakenBackAreWorkedOutAgain() {
+        val field = Field(tap, astra)
+        val typed = field.typedFor("you")
+        assertNotEquals("you", typed)
+        fun takeBack() {
+            field.typing.tookBack(typed, "you", atCaret = true)
+            field.text = field.text.removeSuffix("you ") + typed
+        }
+        assertEquals("you", field.type(typed).end())
+        takeBack()
+        assertEquals("the row says so", "you", field.row().row.single { it.autoCommit }.word)
+        assertEquals("you", field.end(WordEnd.Typed(",")))
+        assertEquals("you", field.type(" $typed").end())
+        takeBack()
+        field.row()
+        field.typing.tapped("your", " ")
+        field.text = "you, your "
+        assertEquals("you", field.type(typed).end())
+        assertEquals("nor do they stay in the field once it is left", "you", field.run {
+            takeBack()
+            typing.startField("another field")
+            typing.startField("a field")
+            read().end()
+        })
+    }
+
+    /** Letters that spell a word can be the word that was meant, also where they could stand for others of their keys. */
+    @Test
+    fun aWordOfKeyLettersThatWasTakenBackStays() {
+        val field = Field(board = astra)
+        assertEquals("tap types each of its letters", "dad", field.typedFor("dad"))
+        val written = field.type("dad").end()
+        assertNotEquals("dad", written)
+        field.typing.tookBack("dad", written, atCaret = true)
+        field.text = "dad"
+        assertEquals("dad", field.end())
+        // With one letter picked it is a word that is being spelled.
+        val spelled = Field(board = astra).run { pick('z').type("or").pick('b').type("ax") }
+        val instead = spelled.end()
+        spelled.typing.tookBack("zorbax", instead, atCaret = true)
+        spelled.text = "zorbax"
+        assertEquals("zorbax", spelled.end())
+    }
+
+    /** A correction was taken back, then another app was looked at: Enter does not make it again. */
+    @Test
+    fun enterLeavesAWordTakenBackBeforeTheFieldWasLeft() {
+        val field = Field(tap)
+        assertEquals("the", field.type("teh").end())
+        field.typing.tookBack("teh", "the", atCaret = true)
+        field.text = "teh"
+        assertEquals("at once", "teh", Field(tap).run { type("teh").end(); typing.tookBack("teh", "the", atCaret = true); text = "teh"; end(WordEnd.Enter.ACTION) })
+        field.typing.startField("another field")
+        assertEquals("not there", "the", field.run { text = ""; type("teh").end() })
+        field.typing.startField("a field")
+        field.text = "teh"
+        assertEquals("teh", field.read().end(WordEnd.Enter.ACTION))
+        field.text = "one "
+        assertEquals("typed anew it is worked out", "the", field.type("teh").end())
+    }
+
+    /** Nothing of a private text is kept for the way back to its field, neither how it was typed nor what was taken back. */
+    @Test
+    fun aPrivateFieldThatWasLeftIsForgotten() {
+        val field = Field().type("form")
+        field.typing.tookBack("form", "from", atCaret = false)
+        field.typing.typed(" ", null)
+        field.putIn("house")
+        field.typing.forgetField()
+        for (name in listOf("another field", "a field")) {
+            field.typing.startField(name)
+            for (word in listOf("form", "house")) {
+                field.text = word
+                assertTrue("$word in $name", field.question().run { !kept && presses.none { it.isKnown } })
+            }
+        }
     }
 
     /** Typed over a selection or behind a word just given back, faster than the field is read: the app reports the caret after each letter. */
