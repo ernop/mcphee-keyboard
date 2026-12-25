@@ -208,7 +208,9 @@ data class TrainingKeyStatRecord(
  *   showed after the edit (`applied`, `no_op`, `unverified`), `editor_rejected`, or `aborted*` when
  *   nothing was sent to it. Before v9 `applied` in rows of swipes (and their alternatives and
  *   reverts), next words, word deletions, and McPhee and AI edits is only the editor's return value.
- *   `rule_json` as in `key_events`, for a word that a tapped suggestion ended
+ *   `rule_json` as in `key_events`, for a word that a tapped suggestion ended.
+ *   `words_in_doubt` in a `voice_commit`: a JSON array with the places of the words of `after_word`, counted from 0
+ *   over what spaces separate, that the recognizer showed and never finished; NULL in other rows and before v11
  * - `ui_events`: every button click, chip tap, drawer tab switch, and dismiss with monotonic timing
  * - `draft_commits`: one border-scrubbed draft per message, with its `message_id`: `enter_send`,
  *   with the editor action `outcome` (`applied` / `editor_rejected`; NULL for the others),
@@ -221,8 +223,8 @@ data class TrainingKeyStatRecord(
  *   caret/selection offsets, issue count, and shadow-buffer divergence detection. `text` is the
  *   whole text, or with `base_revision_id` only what differs from that revision ([StoredRevision]);
  *   `scripts/message_revisions.py` gives the whole texts back
- * - `voice_dictations`: how long each dictation listened and how many words it gave, without the
- *   words ([VoiceDictationTable])
+ * - `voice_dictations`: how long each dictation listened, how many words it gave and how sure the
+ *   recognizer was of each, without the words ([VoiceDictationTable])
  */
 class TelemetryStore private constructor(context: Context, private val damaged: DamagedDatabaseKeeper) :
     SQLiteOpenHelper(context, DB_NAME, null, TelemetrySchema.VERSION, damaged) {
@@ -567,6 +569,7 @@ class TelemetryStore private constructor(context: Context, private val damaged: 
         eventMonoMs: Long? = null,
         messageId: String? = null,
         ruleJson: String?,
+        wordsInDoubt: String?,
     ): Long {
         val values = ContentValues().apply {
             put("session_id", sessionId)
@@ -591,6 +594,7 @@ class TelemetryStore private constructor(context: Context, private val damaged: 
             if (eventMonoMs != null) put("event_mono_ms", eventMonoMs)
             if (messageId != null) put("message_id", messageId)
             if (ruleJson != null) put("rule_json", ruleJson)
+            if (wordsInDoubt != null) put("words_in_doubt", wordsInDoubt)
         }
         return writableDatabase.insertOrThrow(TABLE_CORRECTION_EVENTS, null, values)
     }
@@ -932,19 +936,8 @@ class TelemetryStore private constructor(context: Context, private val damaged: 
                 )
             }
         }
-        val writtenKinds = PersonalTypingModel.WRITTEN_KINDS.joinToString(",") { "?" }
-        db.rawQuery(
-            """
-            SELECT c.session_id, c.after_word
-            FROM $TABLE_CORRECTION_EVENTS c JOIN $TABLE_SESSIONS s ON s.id = c.session_id
-            WHERE c.after_word IS NOT NULL
-              AND COALESCE(c.outcome, 'applied') = 'applied'
-              AND c.kind IN ($writtenKinds)
-              AND ${learning.organicSession("s")}
-            """.trimIndent(),
-            PersonalTypingModel.WRITTEN_KINDS.toTypedArray(),
-        ).use { cursor ->
-            while (cursor.moveToNext()) builder.addWrite(sessionId = cursor.getLong(0), afterWord = cursor.getString(1))
+        db.rawQuery(learning.writtenTexts, null).use { cursor ->
+            while (cursor.moveToNext()) builder.addWrittenText { cursor.getString(cursor.getColumnIndexOrThrow(it)) }
         }
 
         db.rawQuery(learning.fieldTexts, null).use { cursor ->

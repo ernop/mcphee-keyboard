@@ -32,6 +32,19 @@ inside `quickjs-kt-jvm`), and produces `app/build/outputs/apk/debug/app-debug.ap
 ./scripts/build.sh
 ```
 
+### Trying dictation in an emulator
+
+The real recognizers of an emulator hear nothing without their language files, which they load from Google. A
+made-up `RecognitionService` can answer in the place of the phone's own one, for a minute each time:
+
+```bash
+adb -s <emulator> shell service call speech_recognition 2 i32 1 s16 <package> s16 <full name of the service class>
+```
+
+Its app needs the permission `RECORD_AUDIO` and a `<queries>` entry for the keyboard. Whether a real recognizer reads
+the request as it was meant shows in the log even without language files: under the tag `Bundle`, Android writes down
+each value that an app reads as another type than it was sent.
+
 ## Deploy to Pixel 9 Pro XL
 
 Connect the phone via USB (or wireless ADB) and verify `adb devices` lists it,
@@ -118,7 +131,10 @@ python3 scripts/message_revisions.py eval/data/latest.db
 The personal model does not read `entered_text`. In sessions of every schema it learns the words of the
 stored texts that the keyboard wrote, told from the recorded keys and corrections
 ([KEYBOARD-VOCABULARY.md](KEYBOARD-VOCABULARY.md), queries in `LearningQueries.kt`). `voice_dictations`
-has a row per dictation with its times and counts, and no words.
+has a row per dictation with its times and counts, and no words. The words stand in `after_word` of the
+`voice_commit` with the same `operation_id`, and `word_certainty` has a digit for each of them: 1 (least sure) to 5 as the
+recognizer said, 0 where it said nothing. A cancelled dictation that was shown again and inserted has such a commit too, so
+that one, and not `outcome`, tells whether a dictation got into a field.
 `rule_json` in `key_events` and `correction_events`, on the row that ended a word, says how the rule decided about that
 word and how sure it was ([its fields](KEYBOARD-VOCABULARY.md#how-the-word-is-chosen)). `replay-space.py` compares it
 with what the rule makes of the same typing on the computer.

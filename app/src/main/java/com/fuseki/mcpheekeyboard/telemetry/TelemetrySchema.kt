@@ -162,7 +162,8 @@ object TelemetrySchema {
             number_row INTEGER,
             event_mono_ms INTEGER,
             message_id TEXT,
-            rule_json TEXT
+            rule_json TEXT,
+            words_in_doubt TEXT
         )
         """.trimIndent(),
     )
@@ -488,8 +489,23 @@ object TelemetrySchema {
         Step(
             version = 11,
             // Which letter a tap was meant for. Of earlier rows that is known where the word stayed as typed.
+            // And what the recognizer got, what it said about each word, and when it kept the user waiting.
+            // Two branches each made a v11 of half of this; the phone never had either.
             columns = listOf(
                 Column(TABLE_KEY_EVENTS, "meant_letter TEXT"),
+                Column(TABLE_CORRECTION_EVENTS, "words_in_doubt TEXT"),
+                Column(VoiceDictationTable.NAME, "mic_open_ms INTEGER"),
+                Column(VoiceDictationTable.NAME, "early_ends INTEGER"),
+                Column(VoiceDictationTable.NAME, "early_closed_ms INTEGER"),
+                Column(VoiceDictationTable.NAME, "insert_ms INTEGER"),
+                Column(VoiceDictationTable.NAME, "listed_text INTEGER"),
+                Column(VoiceDictationTable.NAME, "listed_mended INTEGER"),
+                Column(VoiceDictationTable.NAME, "listed_saved INTEGER"),
+                Column(VoiceDictationTable.NAME, "listed_learned INTEGER"),
+                Column(VoiceDictationTable.NAME, "word_certainty TEXT"),
+                Column(VoiceDictationTable.NAME, "word_start_ms TEXT"),
+                Column(VoiceDictationTable.NAME, "other_reading_stretches INTEGER"),
+                Column(VoiceDictationTable.NAME, "other_readings INTEGER"),
             ),
             statements = listOf(
                 "UPDATE $TABLE_KEY_EVENTS SET meant_letter = lower(key_label) " +

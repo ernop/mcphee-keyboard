@@ -39,7 +39,7 @@ class RecordedRowsWiringTest {
     fun textThatMayNotBeStoredTakesThatAlongIntoTheFieldItIsPutIn() {
         assertInOrder("onPersonalSnippetClicked", "withholdFor(snippet.expansion,", "replaceAroundCaretVerified(")
         assertInOrder(
-            "commitVoiceDictation", "finished.segments.any { it.withheld }", "withholdFor(formatted,", "ic.commitText(formatted, 1)",
+            "commitVoiceDictation", "finished.draft.withheld", "withholdFor(formatted,", "ic.commitText(formatted, 1)",
             "recordCorrectionTelemetry(",
         )
         assertInOrder("pasteCurrent", "withholdFor(repo.primaryClipText(),", "performContextMenuAction(android.R.id.paste)")

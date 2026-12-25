@@ -262,7 +262,7 @@ def own_records(phone_db: Path) -> Records:
                               "word": k["active_word_before"]})
                 for k in con.execute(f"SELECT k.* FROM key_events k JOIN typing_sessions s ON s.id = k.session_id "
                                      f"WHERE k.event_type IN ({marks(events)}) AND {organic} ORDER BY k.ts_ms, k.id", events)]
-        writes = [(c["ts_ms"], {"session": c["session_id"], "word": c["after_word"]})
+        writes = [(c["ts_ms"], {"session": c["session_id"], "word": backfill.counted_text(c)})
                   for c in con.execute(
                       f"SELECT c.* FROM correction_events c JOIN typing_sessions s ON s.id = c.session_id "
                       f"WHERE c.after_word IS NOT NULL AND COALESCE(c.outcome, 'applied') = 'applied' "

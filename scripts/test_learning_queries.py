@@ -40,8 +40,15 @@ class LearningQueriesTest(DatabaseTest):
     def draft(self, sid, text, **values):
         return insert(self.db, "draft_commits", session_id=sid, text=text, **{"trigger": "enter_send", **values})
 
-    def correction(self, sid, kind, before, after):
-        return insert(self.db, "correction_events", session_id=sid, kind=kind, before_word=before, after_word=after)
+    def correction(self, sid, kind, before, after, **values):
+        return insert(self.db, "correction_events", session_id=sid, kind=kind, before_word=before, after_word=after, **values)
+
+    def written(self, *columns):
+        """The [columns] of every text the keyboard wrote other than by single presses, in the order the model gets them."""
+        self.db.row_factory = sqlite3.Row
+        rows = self.db.execute(QUERIES["written_texts"]).fetchall()
+        self.db.row_factory = None
+        return [tuple(row[column] for column in columns) for row in rows]
 
     def press(self, sid, **values):
         return insert(self.db, "key_events", session_id=sid, **{
@@ -120,6 +127,31 @@ class LearningQueriesTest(DatabaseTest):
         # The condition of the queries for calibration, statistics and the words the keyboard wrote.
         organic = f"SELECT count(*) FROM typing_sessions s WHERE {QUERIES['organic_session']}"
         self.assertEqual(self.db.execute(organic).fetchone(), (0,))
+
+    def test_what_the_keyboard_wrote_comes_in_the_order_written(self):
+        # The clock went back, and the sessions, kinds and times are in other orders.
+        later, earlier = self.session(), self.session()
+        self.correction(earlier, "voice_commit", "met", "the store bricks", ts_ms=30, words_in_doubt="[1,2]",
+                        context_before="we met ", context_after=" today")
+        self.correction(later, "auto_correct", "teh", "the", ts_ms=20)
+        self.correction(earlier, "tap_suggestion_accepted", "zor", "zorbix", ts_ms=10)
+        self.correction(later, "voice_commit", None, "see you", ts_ms=5)
+        self.assertEqual(self.written("session_id", "kind", "after_word", "words_in_doubt", "context_before", "context_after"), [
+            (earlier, "voice_commit", "the store bricks", "[1,2]", "we met ", " today"),
+            (later, "auto_correct", "the", None, None, None),
+            (earlier, "tap_suggestion_accepted", "zorbix", None, None, None),
+            (later, "voice_commit", "see you", None, None, None),
+        ])
+
+    def test_only_text_that_reached_an_ordinary_field_was_written(self):
+        sid = self.session()
+        self.correction(sid, "voice_commit", None, "kept", outcome=None)
+        self.correction(sid, "voice_commit", None, "not seen in the field", outcome="unverified")
+        self.correction(sid, "voice_commit", None, None)
+        self.correction(sid, "fix_all_accepted", None, "start of everything")
+        self.correction(self.session(input_type=2), "voice_commit", None, "forty two")
+        self.correction(self.session(app_package=OWN_PACKAGE), "voice_commit", None, "practice")
+        self.assertEqual(self.written("after_word"), [("kept",)])
 
     def test_ordinary_fields_teach_their_corrections(self):
         fields = ({}, {"app_package": None}, {"input_type": 0})

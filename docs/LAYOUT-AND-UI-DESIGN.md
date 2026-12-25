@@ -163,6 +163,24 @@ scrolls sideways when they do not fit.
 Dictation listens until Insert, Pause or Cancel. Its deck takes the place of the tools strip and the
 suggestion row, and shows notices and errors on its status line.
 
+- **The recognizer** is the phone's own, which works without the internet. On a phone without one, dictation says
+  so and opens no other.
+- **The user's words** go to the recognizer each time it opens, so that it can tell them from similar ones. In
+  this order (`DictationWordPicker`): unusual words of the dictation so far and of the field's text, those nearest
+  to the cursor first; words that the user put in the place of dictated ones, the newest first; saved words; learned
+  words and those the user typed in three texts, the most used first. Common words stay out, also those that are a name as well.
+  Contacts' names are not on the list; the recognizer is asked to look them up itself. The text of a password,
+  number or no-learning field gives none. A recognizer whose app has permission to use the internet gets no list,
+  and Android is asked about that each time.
+- **Words put in for dictated ones** are read from the recording (`PersonalTypingModel.mendedWords`): what stands
+  between two dictated words where others are gone, whether typed, picked or made by changing letters. The model is
+  built again as soon as such a text is recorded, so the next dictation knows them.
+- **Learning:** dictated words teach the keyboard like typed ones, except unconfirmed ones, which may be misheard. The
+  `voice_commit` row in the recording says which these were (`words_in_doubt`).
+- **What it knows about each word:** from Android 14 on the recognizer is asked how sure it is of each word, from 1
+  to 5, and when the word began. A finished piece can also say which stretches of it could be read another way
+  (`HeardSpeech.kt`). The deck shows none of this. What the recognizer does not say is unknown, which is neither
+  sure nor unsure.
 - **Pauses** end nothing. The recognizer is asked for one session of five minutes, the longest it accepts, and
   gives the text in segments, one for each stretch between two pauses (`dictationRequest`). After that it ends at
   the next silence, and another session begins. A recognizer that ignores the request ends one at every pause.
@@ -178,19 +196,27 @@ suggestion row, and shows notices and errors on its status line.
   draft, grey and underlined like words still being recognized. Insert stops on them once; `Drop` removes them.
 - **After Insert** the field is read once. Only a field that reads exactly as before keeps the words on
   the deck, because nothing was inserted. After any other read they leave it, so a second Insert cannot
-  repeat them, and they stay available as the last dictation (`Last`, on a deck without words) until the
-  next insert replaces it. Shown again it is no unsent draft, and a restart does not bring it back. Undo
-  is offered when the read shows the words.
+  repeat them. Undo is offered when the read shows the words.
+- **Cancel** closes the deck and leaves the field alone. Words that were still being recognized are kept with
+  the others, as unconfirmed.
+- **Last** stands in the place of Undo on a deck that listens and has no words yet. It shows what the deck held
+  when it was last closed, by Insert or Cancel, or before the last Undo, whichever was later. Undo then goes on to
+  what it held before that (`VoiceDraftStore.past`). All of it stays until the next dictation is inserted, so
+  neither a slip of the finger nor a sound that the microphone catches loses anything. Words shown again are no
+  unsent draft, and a restart does not bring them back by itself.
 - **Without words** a dictation that stops ends, and its deck closes. One set aside before any word
   gives way to a new one.
-- **Number fields** take dictation, but words spoken or inserted there are not stored: the draft and the
-  last dictation hold them only until the keyboard's process ends.
+- **Number fields** take dictation, but words spoken or inserted there are not stored: they are known only until
+  the keyboard's process ends. What was spoken in another field before or after them is stored as usual.
 - **Capitals and spaces:** the recognizer starts every transcript with a capital, also one that goes on
   after a pause. Inside a sentence an ordinary first word loses it; names, `I` and words that can also
   be a name keep it.
 - **Measurement:** each dictation adds one row of counts and times, never words, to `voice_dictations`
-  (schema v9, columns described at `VoiceDictationTable`), and none in password, number or no-learning
-  fields. Speaking speed is `word_count * 60000.0 / listening_ms`.
+  (columns described at `VoiceDictationTable`), and none when any of it was said, or ends, in a password, number or
+  no-learning field. Speaking speed is `word_count * 60000.0 / listening_ms`. Since schema v11 the row also has how long the
+  microphone took to open, how often the recognizer stopped by itself and how long the microphone was closed then, the time
+  from Insert to the text, how many of the user's words the recognizer got, and for each word how sure it was
+  and when the word was said. Of other readings only their number is kept.
 
 ### Current screens of the app
 

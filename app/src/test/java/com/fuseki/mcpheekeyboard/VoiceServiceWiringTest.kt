@@ -1,5 +1,6 @@
 package com.fuseki.mcpheekeyboard
 
+import com.fuseki.mcpheekeyboard.suggest.PersonalTypingModel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -40,10 +41,11 @@ class VoiceServiceWiringTest {
         assertEquals(1, commit.count("ic.commitText("))
         val after = commit.substringAfter("ic.commitText(")
         assertEquals(1, after.count("readVoiceTargetSnapshot(ic)"))
-        assertInOrder(after, "readVoiceTargetSnapshot(ic)", "TextEditPlanner.judgeVoiceInsert(target, formatted, post)", "keepOnDeck(", "moveDraftToLast(")
+        assertInOrder(after, "readVoiceTargetSnapshot(ic)", "TextEditPlanner.judgeVoiceInsert(target, formatted, post)", "keepOnDeck(", "closeInserted(")
         // Only a refused commit or an unchanged field keeps the words on the deck.
         assertEquals(1, after.count("keepOnDeck("))
-        assertTrue("if (!accepted || outcome == TextEditPlanner.ReplacementOutcome.NO_OP) {" in after)
+        assertTrue("val nothingInserted = !accepted || outcome == TextEditPlanner.ReplacementOutcome.NO_OP" in after)
+        assertTrue("if (nothingInserted) return keepOnDeck(" in after)
     }
 
     @Test
@@ -68,12 +70,28 @@ class VoiceServiceWiringTest {
     }
 
     @Test
-    fun onlyCancelDiscardsDictatedWords() {
+    fun dictatedWordsLeaveTheDeckOnlyByInsertCancelOrUndo() {
         fun callers(call: Regex) = functions.filterValues { call.containsMatchIn(it) }.keys
         assertEquals(setOf("onCancelVoiceInput"), callers(Regex("""(?:voiceController\?|vc)\.cancel\(\)""")))
-        assertEquals("the draft in storage goes with the session that held it", setOf("onVoiceEnded"), Regex("""saveVoiceDraft\(null\)""").findAll(service).map {
-            service.substring(0, it.range.first).substringAfterLast(" fun ").substringBefore("(")
-        }.toSet())
+        assertEquals(setOf("onUndoVoiceSegment"), callers(Regex("""\.undoLastSegment\(\)""")))
+        // VoiceDictationControllerTest: what these writes make of a dictation that was cancelled or taken back.
+        val writes = listOf("save" to "onCreate", "keepBeforeUndo" to "onCreate", "closeWithoutInsert" to "onCreate", "closeInserted" to "commitVoiceDictation")
+        for ((write, writer) in writes) {
+            assertEquals(write, 1, service.count("voiceDraftStore.$write("))
+            assertTrue("$write in $writer", "voiceDraftStore.$write(" in body(writer))
+        }
+        assertInOrder(
+            body("onCreate"),
+            "override fun onVoiceSessionChanged(",
+            "if (snapshot.isActive && !voiceDraftStore.save(snapshot.persistableDraft)) {",
+            "override fun onVoiceUndo(",
+            "if (!voiceDraftStore.keepBeforeUndo(all.asPast)) reportVoiceDraftWriteFailure(deleting = false)",
+            "override fun onVoiceEnded(",
+            "if (!voiceDraftStore.closeWithoutInsert(ended.asPast)) reportVoiceDraftWriteFailure(deleting = true)",
+        )
+        assertTrue("voiceController?.showPast(voiceDraftStore.past)" in body("onOpenLastDictation"))
+        assertTrue("hasLastDictation = voiceSession.isActive && voiceDraftStore.past.isNotEmpty()," in body("renderStrip"))
+        assertTrue("voiceController?.putBack(finished)" in body("commitVoiceDictation"))
         val takesOver = listOf(
             "onKeyPress", "onKeyLongPressCommit", "onSwipeGesture", "onBackspaceSwipeDeleteWord",
             "onOpenFullScreenWriter", "onOpenSettings", "onStartInput", "markSensitivePasteForCurrentField",
@@ -101,15 +119,73 @@ class VoiceServiceWiringTest {
         assertInOrder(body("onToggleVoiceInput"), "if (currentFieldIsPassword) {", "if (currentFieldIsIncognito || currentFieldSawSensitivePaste) {", "voiceDraftStore.draft")
     }
 
+    /** Else a misheard word would teach the keyboard (WrittenWordsTest). */
+    @Test
+    fun theWordsThatTheRecognizerNeverFinishedAreRecordedAsInDoubt() {
+        assertInOrder(body("commitVoiceDictation"), "kind = \"voice_commit\",", "afterWord = spoken,", "wordsInDoubt = finished.draft.unconfirmedPlaces,")
+        assertTrue("val spoken = finished.draft.text" in body("commitVoiceDictation"))
+        assertTrue("wordsInDoubt = wordsInDoubt," in body("recordCorrectionTelemetry"))
+        assertTrue(
+            "wordsInDoubt = wordsInDoubt?.let { Json.encodeToString(it) }," in
+                source("telemetry/TelemetryRepository.kt").substringAfter("fun recordCorrectionEvent(").substringBefore("fun recordUiEvent("),
+        )
+        assertTrue("if (wordsInDoubt != null) put(\"words_in_doubt\", wordsInDoubt)" in source("telemetry/TelemetryStore.kt"))
+    }
+
+    /** VoiceDictationControllerTest: which one that is. An attempt that did nothing is an operation of its own. */
+    @Test
+    fun theCommitThatInsertsADictationHasItsName() {
+        assertInOrder(
+            body("commitVoiceDictation"),
+            "val nothingInserted = !accepted || outcome == TextEditPlanner.ReplacementOutcome.NO_OP",
+            "val operationId = if (nothingInserted) newDictationId() else finished.id",
+            "kind = \"voice_commit\",",
+            "operationId = operationId,",
+            "if (nothingInserted) return keepOnDeck(",
+            "voiceDraftStore.closeInserted(finished.asPast,",
+            "setUndoRecord(TextEditPlanner.voiceInsertUndo(target, formatted, post), operationId)",
+        )
+    }
+
     /** VoiceDictationControllerTest and VoiceDraftStoreTest: such words never reach storage. */
     @Test
     fun wordsSpokenOrInsertedWhereContentIsWithheldAreMarked() {
         assertTrue("isContentWithheld = ::isContentWithheld," in body("onCreate"))
         assertInOrder(
             body("commitVoiceDictation"),
-            "val withheld = isContentWithheld() || finished.segments.any { it.withheld }",
-            "moveDraftToLast(VoiceSegment(spoken, withheld = withheld))",
+            // Before the mark, after which the field withholds its content too.
+            "val fieldWithheld = isContentWithheld()",
+            "if (finished.draft.withheld.isNotEmpty() && !fieldWithheld) withholdFor(formatted, ",
+            "val again = finished.origin == VoiceDraftOrigin.LAST_DICTATION",
+            "val kept = voiceDraftStore.closeInserted(finished.asPast, again, fieldWithheld)",
+            "if (!kept) reportVoiceDraftWriteFailure(deleting = true)",
         )
+    }
+
+    /** DictationWordsTest: which words these are. */
+    @Test
+    fun theRecognizerGetsNoWordOfAFieldWhoseContentIsWithheld() {
+        assertTrue("dictationWords = ::dictationWords," in body("onCreate"))
+        val words = body("dictationWords")
+        assertTrue("val field = if (isContentWithheld()) null else currentInputConnection?.let(::readVoiceTargetSnapshot)" in words)
+        assertTrue(".pick(said, textBefore = field?.textToCursor.orEmpty(), textAfter = field?.textFromCursor.orEmpty())" in words)
+        assertEquals("nothing else reads the field there", 1, Regex("""currentInputConnection|\bic\b""").findAll(words).count())
+    }
+
+    /** What was typed over a misheard word is read from the recording, where it stands once its text is written. */
+    @Test
+    fun theModelIsReadAgainOnceATextWithADictationIsRecorded() {
+        assertTrue("recording.dictatedTexts.collect { refreshTouchCalibrationAsync(force = true) }" in body("startUnlockedServices"))
+        val repository = source("telemetry/TelemetryRepository.kt")
+        assertInOrder(
+            repository.substringAfter("fun recordCorrectionEvent("),
+            "store.insertCorrectionEvent(",
+            "if (kind == PersonalTypingModel.DICTATED_KIND) dictatedMessageId = messageId",
+            "fun recordDraftCommit(",
+            "store.insertDraftCommit(",
+            "if (messageId == dictatedMessageId) dictatedTextsRecorded.tryEmit(Unit)",
+        )
+        assertTrue("kind = \"${PersonalTypingModel.DICTATED_KIND}\"," in body("commitVoiceDictation"))
     }
 
     @Test
@@ -134,16 +210,20 @@ class VoiceServiceWiringTest {
         assertInOrder(
             body("commitVoiceDictation"),
             "return keepOnDeck(\"Nothing inserted",
-            "recordVoiceDictation(finished, outcome.code, outcome.errorCode, operationId, insertedAtMs = System.currentTimeMillis())",
+            "val insertedAtMs = System.currentTimeMillis()",
+            "val insertMs = finished.insertTappedAtMs?.let { SystemClock.uptimeMillis() - it }",
+            "recordVoiceDictation(finished, outcome.code, outcome.errorCode, insertedAtMs, insertMs)",
         )
+        assertTrue("the same clock", "private val elapsedMs: () -> Long = SystemClock::uptimeMillis," in source("voice/VoiceDictationController.kt"))
         assertEquals(1, service.count(" recordVoiceDictation(finished,"))
         assertEquals(1, service.count(" recordVoiceDictation(ended, outcome = how.code, errorCode = errorCode)"))
         assertEquals("one place writes the row", 1, service.count("telemetryRepository?.recordVoiceDictation("))
         assertInOrder(
             body("recordVoiceDictation"),
             "if (dictation.origin == VoiceDraftOrigin.LAST_DICTATION) return",
-            "if (!shouldRecordTelemetry()) return",
+            "if (dictation.withheld || !shouldRecordTelemetry()) return",
             "telemetryRepository?.recordVoiceDictation(",
+            "dictation = dictation.toRecord(outcome, errorCode, insertedAtMs, insertMs, effectiveQwertyDesign().id),",
         )
     }
 }

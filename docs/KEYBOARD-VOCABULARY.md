@@ -137,7 +137,8 @@ in a number field), only the words the keyboard wrote in its sessions count:
   leaves the selection where it was, so such an edit by another app is not seen; a typed word it
   replaced then still vouches for one use of that word.
 - what corrections, swipes, merges, chosen synonyms and dictation wrote (`WRITTEN_KINDS`). A whole-field
-  fix records only the start of the field, so it is not one.
+  fix records only the start of the field, so it is not one. Of a dictation the words are left out that the
+  recognizer showed and never finished (`words_in_doubt`, since telemetry schema v11): they may be misheard.
 
 Each written word vouches for one use, in the first text of its session that has it. Every other word
 is left out and breaks the text there, so no pair is counted across it. The import and the phone's own

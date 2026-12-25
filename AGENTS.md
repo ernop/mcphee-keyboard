@@ -165,11 +165,16 @@ python3 ../mybrowser/utilities/pc-typing-telemetry/eval_pc_telemetry.py
 - **Fail closed on text edits.** Always verify the live `ExtractedText` slice
   matches `expectedOriginal` before calling `setSelection` + `commitText`.
 - **One decision about field content.** `FieldPolicy.contentWithheld` alone decides whether a
-  field's text may be stored, learned from, or sent to an AI provider (withheld: password; number,
-  phone and date-time; no-learning; locked; plus any field while it shows a private clip, a private
-  snippet or words dictated in such a field, whoever put them there and also when it is entered again:
-  `PrivateTexts`). Every new path that takes text out of a field asks `isContentWithheld()` first, and one
-  that stores what it read calls `noticePrivateText` before that (`ContentWithheldTest`).
+  field's text may be stored, learned from, sent to an AI provider or handed to the speech recognizer
+  (withheld: password; number, phone and date-time; no-learning; locked; plus any field while it shows a
+  private clip, a private snippet or words dictated in such a field, whoever put them there and also when
+  it is entered again: `PrivateTexts`). Every new path that takes text out of a field asks
+  `isContentWithheld()` first, and one that stores what it read calls `noticePrivateText` before that
+  (`ContentWithheldTest`).
+- **Dictation uses the phone's own recognizer and no other.** Without one it says so. The user's unusual words
+  (`DictationWordPicker`) go to it only while Android says that its app has no permission to use the internet. A
+  recognizer drops a value of the wrong type without an error, so `VoiceRequestTest` holds the type of each value
+  of `dictationRequest` against how Google's recognizers read it.
 - **Every edit goes through `currentInputConnection`.** It (`MeteredInputConnection`) ticks the edit
   clock, so a field read that an edit overtook is not applied, and it counts what the keyboard sends,
   which is how `EnteredText` tells the user's text from text the app put into the field. An edit that
