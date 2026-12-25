@@ -27,7 +27,7 @@ WIFI_NAME, WIFI_AGAIN_NAME = (line.partition(" device ")[0] for line in (WIFI, W
 
 # Logs the device each command goes to, and answers what the scripts wait for.
 STAND_IN_ADB = f'''#!{sys.executable}
-import os, re, sys
+import os, re, subprocess, sys
 args = sys.argv[1:]
 listed = os.environ["ADB_LISTS"].splitlines()
 if args == ["devices", "-l"]:
@@ -44,7 +44,7 @@ elif not name:
 if state_of.get(name) != "device":
     sys.exit(f"error: device {{state_of[name]}}." if name in state_of else f"error: device '{{name}}' not found")
 with open(os.environ["ADB_LOG"], "a") as log:
-    print(name, *args[:2], sep="\\t", file=log)
+    print(name, file=log)
 command = " ".join(args)
 if "tar cf -" in command:
     sys.stdout.buffer.write(open(os.environ["ARCHIVE"], "rb").read())
@@ -52,6 +52,12 @@ elif "ime list" in command:
     print("com.fuseki.mcpheekeyboard/.KeyboardService")
 elif "content call" in command:
     print("Result: Bundle[{{ok=true}}]")
+elif "settings.json" in command:
+    # The phone's own shell, in the app's folder. ARRIVES: how many bytes of the file come through.
+    sent = sys.stdin.buffer.read()
+    done = subprocess.run(["sh", "-c", command.removeprefix("shell run-as com.fuseki.mcpheekeyboard ")],
+                          input=sent[:int(os.environ.get("ARRIVES", len(sent)))], cwd=os.environ["APP_FOLDER"])
+    sys.exit(done.returncode)
 '''
 
 
@@ -76,7 +82,7 @@ class StandInAdb(unittest.TestCase):
         done = subprocess.run(command, capture_output=True, text=True, env={
             **env, "PATH": f"{self.tools}{os.pathsep}{env['PATH']}", "ANDROID_HOME": str(self.root / "sdk"),
             "ADB_LISTS": "\n".join(connections), "ADB_LOG": str(self.log), **more})
-        return done, [line.split("\t")[0] for line in self.log.read_text().splitlines()]
+        return done, self.log.read_text().splitlines()
 
 
 class WhichPhoneTest(StandInAdb):
@@ -145,6 +151,8 @@ class ScriptsTest(StandInAdb):
         self.program(self.root / "jdk/bin/java", "#!/bin/sh\necho 'openjdk version \"21.0.1\"' >&2\n")
         self.program(self.root / "gradlew", "#!/bin/sh\n")
         (self.root / "settings.json").write_text('{"endpointUrl": "http://made-up.test", "model": "m"}')
+        self.app_folder = self.root / "app"
+        self.app_folder.mkdir()
         db = self.root / "mcphee_writing_archive.db"
         con = sqlite3.connect(db)
         con.execute("CREATE TABLE writing_entries (id, created_at_ms, updated_at_ms, source, app_package, title, body, "
@@ -157,12 +165,12 @@ class ScriptsTest(StandInAdb):
             tar.add(db, arcname=db.name)
         (self.root / "archive.tar").write_bytes(packed.getvalue())
 
-    def run_script(self, connections, name, options):
+    def run_script(self, connections, name, options, **more):
         program = ["bash", str(self.root / "scripts" / name)]
         if name.endswith(".py"):
             program = [sys.executable, str(SCRIPT_DIR / name)]
         return self.run_with(connections, [*program, *options], JAVA_HOME=str(self.root / "jdk"),
-                             ARCHIVE=str(self.root / "archive.tar"))
+                             ARCHIVE=str(self.root / "archive.tar"), APP_FOLDER=str(self.app_folder), **more)
 
     def test_every_command_goes_to_the_one_phone(self):
         for connections, phone in (((CABLE, WIFI), "MADEUPNUMBER1"), ((NOT_ALLOWED, WIFI), WIFI_NAME)):
@@ -188,6 +196,28 @@ class ScriptsTest(StandInAdb):
             with self.subTest(script=name):
                 done, went_to = self.run_script((CABLE, WIFI, EMULATOR), name, [*options, "--device", "emulator-5554"])
                 self.assertEqual((0, {"emulator-5554"}), (done.returncode, set(went_to)), done.stderr)
+
+    def test_the_settings_replace_the_old_ones_only_when_they_arrive_whole(self):
+        sent = (self.root / "settings.json").read_bytes()
+        kept = self.app_folder / "files/settings.json"
+
+        # An app that was never opened: it has no folder files yet.
+        done, _ = self.run_script((CABLE,), "push-llm-settings.sh", [])
+        self.assertEqual((0, sent), (done.returncode, kept.read_bytes()), done.stderr)
+        self.assertEqual(0o600, kept.stat().st_mode & 0o777)
+
+        kept.write_text("the old settings")
+        for arrives in (0, len(sent) - 1):
+            with self.subTest(arrives=arrives):
+                done, _ = self.run_script((CABLE,), "push-llm-settings.sh", [], ARRIVES=str(arrives))
+                self.assertEqual(1, done.returncode)
+                self.assertNotIn("Pushed", done.stdout)
+                self.assertIn("ERROR: settings.json did not arrive whole.", done.stderr)
+                self.assertEqual("the old settings", kept.read_text())
+
+        done, _ = self.run_script((CABLE,), "push-llm-settings.sh", [])
+        self.assertEqual((0, sent), (done.returncode, kept.read_bytes()), done.stderr)
+        self.assertEqual([kept], list(kept.parent.iterdir()))
 
 
 if __name__ == "__main__":

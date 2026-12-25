@@ -39,5 +39,13 @@ source "$SCRIPT_DIR/toolchain-env.sh"
 init_android_toolchain
 use_phone
 
-adb exec-in "run-as $PKG sh -c 'cat > files/settings.json.tmp && chmod 600 files/settings.json.tmp && mv files/settings.json.tmp files/settings.json'" < "$SRC"
+SUM="$(python3 -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$SRC")"
+
+# `adb exec-in` would end the phone's shell as soon as the file is sent, before the commands after cat. An app that was
+# never opened has no folder files yet. The phone compares what arrived before it replaces the file it has.
+adb shell "run-as $PKG sh -c 'mkdir -p files && cat > files/settings.json.tmp && chmod 600 files/settings.json.tmp &&
+  case \"\$(sha256sum files/settings.json.tmp)\" in
+    $SUM*) mv files/settings.json.tmp files/settings.json ;;
+    *) rm files/settings.json.tmp; echo \"ERROR: settings.json did not arrive whole. The phone keeps the one it had.\" >&2; exit 1 ;;
+  esac'" < "$SRC"
 echo "Pushed settings.json to device app-private storage."
